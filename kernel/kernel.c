@@ -3,17 +3,22 @@
 #include "kernel.h"
 #include "../libc/string.h"
 #include "../libc/mem.h"
+#include "../drivers/serialport.h"
+#include "../drivers/hdd.h"
 #include <stdint.h>
 
 void kernel_main() {
     isr_install();
     irq_install();
 
+    init_serial();
+
     asm("int $2");
     asm("int $3");
 
-    kprint("Type something, it will go through the kernel\n"
-        "Type END to halt the CPU or PAGE to request a kmalloc()\n> ");
+    clear_screen();
+    kprint("MantOS\n"
+        "> ");
 }
 
 void user_input(char *input) {
@@ -21,7 +26,9 @@ void user_input(char *input) {
       kprint("Stopping the CPU. Bye!\n");
       asm volatile("hlt");
   } else if (strcmp(input, "READ") == 0) {
-      kprint("Reading from disk\n");      
+      kprint("Reading from disk\n");
+      hdd_read();
+      hdd_write();
   } else if (strcmp(input, "PAGE") == 0) {
         /* Lesson 22: Code to test kmalloc, the rest is unchanged */
         uint32_t phys_addr;
@@ -35,8 +42,8 @@ void user_input(char *input) {
         kprint(", physical address: ");
         kprint(phys_str);
         kprint("\n");
+    } else {
+        kprint("unknown Command");
     }
-    kprint("You said: ");
-    kprint(input);
     kprint("\n> ");
 }
