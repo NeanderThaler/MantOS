@@ -33,7 +33,7 @@ const char sc_asciiLower[] = { '?', '?', '1', '2', '3', '4', '5', '6',
 
 static void keyboard_callback(registers_t *regs) {
     /* The PIC leaves us the scancode in port 0x60 */
-    uint8_t scancode = port_byte_in(0x60);
+    uint8_t scancode = inb(0x60);
 
     if (scancode>=128){
       key_pressed[scancode-128] = 0;

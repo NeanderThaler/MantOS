@@ -6,5 +6,7 @@
 
 void init_serial();
 void write_serial(char* a);
+void write_serial_byte(unsigned char byte);
+void write_serial_word(uint16_t byte);
 
 #endif

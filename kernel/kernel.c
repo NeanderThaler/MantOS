@@ -8,17 +8,24 @@
 #include <stdint.h>
 
 void kernel_main() {
+
+    clear_screen();
+
     isr_install();
     irq_install();
 
     init_serial();
+    init_timer();
 
-    asm("int $2");
-    asm("int $3");
 
-    clear_screen();
+    //ide_initialize(0x1F0, 0x3F4, 0x170, 0x374, 0x000);
+
     kprint("MantOS\n"
         "> ");
+
+
+    hdd_read();
+
 }
 
 void user_input(char *input) {

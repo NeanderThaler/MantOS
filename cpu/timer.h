@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
-void init_timer(uint32_t freq);
+void init_timer();
+void sleep (uint32_t ms);
+
 
 #endif

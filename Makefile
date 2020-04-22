@@ -25,8 +25,10 @@ kernel.elf: boot/kernel_entry.o ${OBJ}
 	${LD} -o $@ -Ttext 0x1000 $^
 
 run: os-image.bin
-	qemu-system-i386 -fda os-image.bin -serial file:serial.log
+	qemu-system-i386 -fda os-image.bin -hda hd0.bin -serial file:serial.log
 
+emptyDiskImage:
+		qemu-img create -f raw hd0.bin 135M
 # Open the connection to qemu and load our kernel-object file with symbols
 debug: os-image.bin kernel.elf
 	qemu-system-i386 -s -fda os-image.bin -d guest_errors,int &

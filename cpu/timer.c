@@ -10,7 +10,8 @@ static void timer_callback(registers_t *regs) {
     UNUSED(regs);
 }
 
-void init_timer(uint32_t freq) {
+void init_timer() {
+    uint32_t freq = 10000; // tick every 0.1 ms
     /* Install the function we just wrote */
     register_interrupt_handler(IRQ0, timer_callback);
 
@@ -19,8 +20,16 @@ void init_timer(uint32_t freq) {
     uint8_t low  = (uint8_t)(divisor & 0xFF);
     uint8_t high = (uint8_t)( (divisor >> 8) & 0xFF);
     /* Send the command */
-    port_byte_out(0x43, 0x36); /* Command port */
-    port_byte_out(0x40, low);
-    port_byte_out(0x40, high);
+    outb(0x43, 0x36); /* Command port */
+    outb(0x40, low);
+    outb(0x40, high);
 }
 
+void sleep (uint32_t ms){
+    uint32_t starttick = tick;
+
+    while (tick<starttick+(ms*10)){
+      if (tick<starttick)
+        break;
+    }
+}
