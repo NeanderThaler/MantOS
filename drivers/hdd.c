@@ -420,7 +420,6 @@ void _hdd_initdevice(unsigned char devno){
     uint16_t identify[256];
     for (int i=0;i<256;i++){
       identify[i] = inw(port);
-      write_serial_word(identify[i]);
     }
 
     ide_devices[devno].capabilities = identify[83];
@@ -433,14 +432,9 @@ void _hdd_initdevice(unsigned char devno){
     ide_devices[devno].channel   = channel;
     ide_devices[devno].drive   = drive;
 
-    write_serial_word(identify[100]);
-    write_serial_word(identify[101]);
-    write_serial_word(identify[102]);
-
 
     int start=27;
     for (int i=start;i<47;i++){
-      write_serial_word(identify[i]);
       ide_devices[devno].model[(i-start)*2] =  identify[i]>>8;
       ide_devices[devno].model[(i-start)*2+1] = identify[i] & 0x00FF;
     }
@@ -461,26 +455,10 @@ void hdd_read(){
     _hdd_printDeviceInfo(i);
   }
 
-  return;
-  /*write_serial_word(identify[0]);
-  write_serial_byte(0x45);
-  write_serial_word(identify[60]);
-  write_serial_word(identify[61]);
-  write_serial_byte(0x45);
-  write_serial_word(identify[83]); // suports LDA mode
-  write_serial_byte(0x45);
-  write_serial_word(identify[88]); // UDMA
-  write_serial_byte(0x45);
-  write_serial_word(identify[100]);
-  write_serial_word(identify[101]);
-  write_serial_word(identify[102]);
-  write_serial_word(identify[103]);
-
-  write_serial_byte(0x45);
-  write_serial_byte(0x46);
-  write_serial_byte(0x47);
-
-  // reading
+  unsigned char devno = 0;
+  unsigned char drive = devno%2;
+  unsigned char channel = (devno>>1);
+  uint16_t port = 0x1F0-(channel*0x80);
 
   outb(port+6,0x40); // set master
   outb(port+2,0x00);
@@ -491,22 +469,22 @@ void hdd_read(){
   outb(port+3,0x00);
   outb(port+4,0x00);
   outb(port+5,0x00);
-  /*for (int i=0;i<10;i++){
+  uint8_t status;
+  for (int i=0;i<10;i++){
     status = inb(port+7);
     write_serial_byte(status);
     sleep(1);
-  }*/
-  /*outb(port+7,0x24);
+  }
+  outb(port+7,0x24);
   write_serial_byte(inb(port+5));
   for (int i=0;i<256;i++){
-    inw(port+0);
-    write_serial_word(0x1234);
+    write_serial_word(inw(port+0));
   }
   for (int i=0;i<10;i++){
     status = inb(port+7);
     write_serial_byte(status);
     sleep(1);
-  }*/
+  }
 
 }
 

@@ -25,14 +25,21 @@ kernel.elf: boot/kernel_entry.o ${OBJ}
 	${LD} -o $@ -Ttext 0x1000 $^
 
 run: os-image.bin
-	qemu-system-i386 -fda os-image.bin -hda hd0.bin -serial file:serial.log
+	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
 emptyDiskImage:
 		qemu-img create -f raw hd0.bin 135M
+
+mountImage:
+	sudo losetup -o32256 /dev/loop14 hdd0_fat32.img
+	sudo mount /dev/loop50 /mnt/mantosHD -t vfat
+
 # Open the connection to qemu and load our kernel-object file with symbols
 debug: os-image.bin kernel.elf
 	qemu-system-i386 -s -fda os-image.bin -d guest_errors,int &
 	${GDB} -ex "target remote localhost:1234" -ex "symbol-file kernel.elf"
+
+
 
 # Generic rules for wildcards
 # To make an object, always compile from its .c
