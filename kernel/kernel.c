@@ -5,6 +5,7 @@
 #include "../libc/mem.h"
 #include "../drivers/serialport.h"
 #include "../drivers/hdd.h"
+#include "../libc/mini_printf.h"
 #include <stdint.h>
 
 void kernel_main() {
@@ -20,11 +21,13 @@ void kernel_main() {
 
     //ide_initialize(0x1F0, 0x3F4, 0x170, 0x374, 0x000);
 
-    kprint("MantOS\n"
-        "> ");
+
+    kprint("MantOS\n");
 
 
     hdd_read();
+
+    kprint("> ");
 
 }
 

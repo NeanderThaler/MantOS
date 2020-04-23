@@ -1,6 +1,7 @@
 #include "serialport.h"
 #include "../cpu/ports.h"
 #include "screen.h"
+#include "../libc/mini_printf.h"
 
 /*
 #define insl(port, buf, nr) __asm__ ("cld;rep;insl\n\t"   ::"d"(port), "D"(buf), "c"(nr))
@@ -54,11 +55,6 @@
 #define   ATA_IDENT_COMMANDSETS   164
 #define    ATA_IDENT_MAX_LBA_EXT   200
 
-#define      ATA_MASTER      0x00
-#define      ATA_SLAVE      0x01
-
-#define      IDE_ATA         0x00
-#define      IDE_ATAPI      0x01
 
 // ATA-ATAPI Task-File:
 #define      ATA_REG_DATA      0x00
@@ -79,13 +75,7 @@
 #define      ATA_REG_ALTSTATUS   0x0C
 #define      ATA_REG_DEVADDRESS   0x0D
 
-// Channels:
-#define      ATA_PRIMARY      0x00
-#define      ATA_SECONDARY      0x01
 
-// Directions:
-#define      ATA_READ      0x00
-#define      ATA_WRITE      0x01
 
 struct channel {
    unsigned short base;  // I/O Base.
@@ -327,48 +317,152 @@ unsigned int BAR4) {
      }
 }*/
 
+#define      ATA_MASTER      0x00
+#define      ATA_SLAVE      0x01
 
-void hdd_read(){
-  uint16_t port = 0x1F0;
+#define      IDE_ATA         0x00
+#define      IDE_SATA      0x01
+#define      IDE_ATAPI      0x02
+
+// Channels:
+#define      ATA_PRIMARY      0x00
+#define      ATA_SECONDARY      0x01
+// Directions:
+#define      ATA_READ      0x00
+#define      ATA_WRITE      0x01
+
+
+struct ide_device {
+   unsigned char  reserved;    // 0 (Empty) or 1 (This Drive really exists).
+   unsigned char  channel;     // 0 (Primary Channel) or 1 (Secondary Channel).
+   unsigned char  drive;       // 0 (Master Drive) or 1 (Slave Drive).
+   unsigned short type;        // 0: ATA, 1:SATA 2:ATAPI.
+   unsigned short sign;       // Drive Signature
+   unsigned short capabilities;// Features.
+   unsigned int   commandsets; // Command Sets Supported.
+   unsigned int   size;       // Size in Sectors.
+   unsigned char  model[41];   // Model in string.
+} ide_devices[4];
+
+void _hdd_printDeviceInfo(unsigned char devno){
+  if (ide_devices[devno].reserved==0)
+    return;
+
+    write_serial_byte(ide_devices[devno].reserved);
+
+  char textbuf[100];
+  mini_snprintf(textbuf, sizeof textbuf, "device %u ",devno);
+  kprint(textbuf);
+
+
+  if (ide_devices[devno].type==IDE_ATA)
+    kprint("ATA");
+  if (ide_devices[devno].type==IDE_SATA)
+    kprint("SATA");
+  if (ide_devices[devno].type==IDE_ATAPI)
+    kprint("ATAPI");
+
+  mini_snprintf(textbuf, sizeof textbuf, "size: %u KB ",ide_devices[devno].size>>1);
+  kprint(textbuf);
+
+  kprint(ide_devices[devno].model);
+  kprint("|\n");
+
+
+}
+
+void _hdd_initdevice(unsigned char devno){
+  if (devno>=4)
+    return;
+
+  unsigned char drive = devno%2;
+  unsigned char channel = (devno>>1);
+  uint16_t port = 0x1F0-(channel*0x80);
+
+
   unsigned char status = inb(port+7);
-  outb(port+6,0xA1); // set master
+  outb(port+6,0xA0+drive*0x10); // master (0xA0) or slave (0xB0)
   outb(port+2,0x00);
   outb(port+3,0x00);
   outb(port+4,0x00);
   outb(port+5,0x00);
   outb(port+7,0xEC);
 
+  // test for device
+  ide_devices[devno].reserved=0;
+  ide_devices[devno].type=0;
   for (int i=0;i<10;i++){
     status = inb(port+7);
     write_serial_byte(status);
     if (status&0x01){
-      kprint("ERROR");
       write_serial_word(inb(port+1));
-      if (inb(port+4)==0x14 & inb(port+5)==0xEB)
-        kprint("ATAPI");
-        if (inb(port+4)==0x3C & inb(port+5)==0xC3)
-          kprint("SATA");
+      if (inb(port+4)==0x14 & inb(port+5)==0xEB) //ATAPI
+        ide_devices[devno].type=IDE_ATAPI;
+      if (inb(port+4)==0x3C & inb(port+5)==0xC3) //SATA
+        ide_devices[devno].type=IDE_SATA;
+      if (ide_devices[devno].type)
+        ide_devices[devno].reserved=1;
       break;
     }
     if (status&0x08){
-      kprint("OK");
+      ide_devices[devno].type=IDE_ATA; // ATA
+      ide_devices[devno].reserved=1;
       break;
     }
-    sleep(10);
-
+    sleep(1);
   }
-  write_serial_byte(inb(port+4));
-  write_serial_byte(inb(port+5));
+  if (!ide_devices[devno].reserved)
+    return;
 
-  uint16_t identify[256];
-  for (int i=0;i<256;i++){
-    identify[i] = inw(port);
+    write_serial_byte(inb(port+4));
+    write_serial_byte(inb(port+5));
+
+    uint16_t identify[256];
+    for (int i=0;i<256;i++){
+      identify[i] = inw(port);
+      write_serial_word(identify[i]);
+    }
+
+    ide_devices[devno].capabilities = identify[83];
+    if (identify[83]&0x400){
+       // supports 48 mode
+    }
+
+
+
+    ide_devices[devno].channel   = channel;
+    ide_devices[devno].drive   = drive;
+
+    write_serial_word(identify[100]);
+    write_serial_word(identify[101]);
+    write_serial_word(identify[102]);
+
+
+    int start=27;
+    for (int i=start;i<47;i++){
+      write_serial_word(identify[i]);
+      ide_devices[devno].model[(i-start)*2] =  identify[i]>>8;
+      ide_devices[devno].model[(i-start)*2+1] = identify[i] & 0x00FF;
+    }
+    ide_devices[devno].model[41]=0;
+
+    ide_devices[devno].size = (unsigned int)(identify[101]<<16 | identify[100]);
+    if (identify[102] | identify[103]){
+      kprint("disk too large");
+      ide_devices[devno].reserved = 0;
+    }
+
+
+}
+
+void hdd_read(){
+  for (unsigned char i=0;i<4;i++){
+    _hdd_initdevice(i);
+    _hdd_printDeviceInfo(i);
   }
 
-  if (identify[83]&0x400)
-    kprint("48");
-
-  write_serial_word(identify[0]);
+  return;
+  /*write_serial_word(identify[0]);
   write_serial_byte(0x45);
   write_serial_word(identify[60]);
   write_serial_word(identify[61]);
@@ -382,9 +476,9 @@ void hdd_read(){
   write_serial_word(identify[102]);
   write_serial_word(identify[103]);
 
-write_serial_byte(0x45);
-write_serial_byte(0x46);
-write_serial_byte(0x47);
+  write_serial_byte(0x45);
+  write_serial_byte(0x46);
+  write_serial_byte(0x47);
 
   // reading
 
@@ -402,7 +496,7 @@ write_serial_byte(0x47);
     write_serial_byte(status);
     sleep(1);
   }*/
-  outb(port+7,0x24);
+  /*outb(port+7,0x24);
   write_serial_byte(inb(port+5));
   for (int i=0;i<256;i++){
     inw(port+0);
@@ -412,7 +506,7 @@ write_serial_byte(0x47);
     status = inb(port+7);
     write_serial_byte(status);
     sleep(1);
-  }
+  }*/
 
 }
 
