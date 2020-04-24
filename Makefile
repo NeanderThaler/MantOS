@@ -31,8 +31,8 @@ emptyDiskImage:
 		qemu-img create -f raw hd0.bin 135M
 
 mountImage:
-	sudo losetup -o32256 /dev/loop14 hdd0_fat32.img
-	sudo mount /dev/loop50 /mnt/mantosHD -t vfat
+	sudo losetup -o1048576 /dev/loop40 hdd0_fat32.img
+	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 
 # Open the connection to qemu and load our kernel-object file with symbols
 debug: os-image.bin kernel.elf
