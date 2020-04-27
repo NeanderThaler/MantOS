@@ -15,6 +15,10 @@ CFLAGS = -g -ffreestanding -Wall -Wextra -fno-exceptions -m32
 os-image.bin: boot/bootsect.bin kernel.bin
 	cat $^ > os-image.bin
 
+os-bootmant.bin: boot/bootmantos.bin
+	cat $^ > boot-image.bin
+
+
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
 kernel.bin: boot/kernel_entry.o ${OBJ}
@@ -27,10 +31,14 @@ kernel.elf: boot/kernel_entry.o ${OBJ}
 run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
+runMant: os-bootmant.bin
+	python copyboot.py
+	qemu-system-i386 -hda mantoshdd.img -serial file:serial.log
+
 emptyDiskImage:
 		qemu-img create -f raw hd0.bin 135M
 
-mountImage:
+mountImage: #sectors: 2048 1005951 1003904
 	sudo losetup -o1048576 /dev/loop40 hdd0_fat32.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 
