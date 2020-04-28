@@ -12,20 +12,34 @@ init:
     mov bx, BOOT_MSG
     call print
 
-    mov dx, [BOOT_DRIVE]
-    call print_hex
 
-
-    mov ax, 0x00
+    mov ax, 0x00    ; set up memory, to store data in es:bx
     mov es, ax
     mov bx, 0x9000
-    mov dh, 0x01
-    mov cl, 0x80
+    mov ax, 0x0000  ; read sector 0
+
+    call disk_init
+
+    call ParseSector
     call disk_load
 
-    mov dx, [0x9002]
+    mov dx, [0x9000]
     call print_hex
 
+
+    ; partition table start at 0x01be
+    cmp BYTE[0x91be], 0x80   ; check if partition is bootable
+    jne  error_nobootable
+
+    mov ax, 0x0800 ;[0x91be+8]     ; get start of partition
+    call ParseSector
+    call disk_load
+
+    mov dx, [0x9000]
+    call print_hex
+
+    mov dx,0x1234
+    call print_hex
 
     jmp $ ;
 
@@ -35,8 +49,13 @@ init:
 
 BOOT_DRIVE db 0;  store which drive was used to boot
 BOOT_MSG db "Booting...", 0
+ERROR_NOBOOT db "part 1 not bootable", 0
 
+error_nobootable:
+    mov bx, ERROR_NOBOOT
+    call print
+    jmp $
 
 ; padding
-times 510 - ($-$$) db 0
-dw 0xaa55
+;times 510 - ($-$$) db 0
+;dw 0xaa55

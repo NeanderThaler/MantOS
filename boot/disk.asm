@@ -4,27 +4,71 @@
 ; cl    which sector
 ; ES:BX where to store data
 
+    SectorsPerTrack       dw 		0x0000
+    SectorsPerHead        dw 		0x0000
+
+disk_init:
+    mov ah, 0x08
+    int 0x13
+    sub dh, 0x01
+    mov [SectorsPerHead],dh
+    and cl, 0x3f
+    mov [SectorsPerTrack], cl
+
+    ret
+
 disk_load:
+
     pusha
     push dx
 
-    mov ah, 0x02 ; ah <- int 0x13 function. 0x02 = 'read'
-    mov al, dh   ; al <- number of sectors to read (0x01 .. 0x80)    
-    mov ch, 0x00 ; ch <- cylinder (0x0 .. 0x3FF, upper 2 bits in 'cl')
-    ;mov dl, 0x80; dl <- drive number. Our caller sets it as a parameter and gets it from BIOS
+
+    mov ah, 0x02   ; command to read
+    mov al, 0x01   ; read 1 sectors
+    mov ch, BYTE[HDD_TRACK];
+    mov cl, BYTE[HDD_SECTOR];
+    mov dl, 0x80; dl <- drive number. Our caller sets it as a parameter and gets it from BIOS
     ; (0 = floppy, 1 = floppy2, 0x80 = hdd, 0x81 = hdd2)
-    mov dh, 0x00 ; dh <- head number (0x0 .. 0xF)
+    mov dh, BYTE[HDD_HEAD] ; dh <- head number (0x0 .. 0xF)
+
 
     ; [es:bx] <- pointer to buffer where the data will be stored
     int 0x13
+
+
     jc disk_error ; if error (stored in the carry bit)
 
     pop dx
-    cmp al, dh    ; BIOS also sets 'al' to the # of sectors read. Compare it.
+    cmp al, 0x01    ; BIOS also sets 'al' to the # of sectors read. Compare it.
     jne sectors_error
     popa
     ret
 
+  ;*************************************************************************
+  ; ax
+  ; absolute sector = (logical sector / sectors per track) + 1                 (0x21)
+  ; absolute head   = (logical sector / sectors per track) MOD number of heads
+  ; absolute track  = logical sector / (sectors per track * number of heads)
+  ;*************************************************************************
+  ParseSector:
+       xor     dx, dx                 ; clear dx
+       div     WORD [SectorsPerTrack]              ; calculate
+       inc     dl                                  ; adjust for sector 0
+       mov     BYTE [HDD_SECTOR], dl
+       mov dx, ax
+       call print_hex
+       xor     dx, dx                              ; prepare dx:ax for operation
+       div     WORD [SectorsPerHead]               ; calculate
+       mov     BYTE [HDD_HEAD], dl
+       mov     BYTE [HDD_TRACK], al
+
+
+       ret
+   ;*********
+
+   HDD_SECTOR db 0x0000
+   HDD_HEAD db 0x0000
+   HDD_TRACK db 0x0000
 
 disk_error:
     mov bx, DISK_ERROR
