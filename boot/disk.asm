@@ -7,11 +7,18 @@
     SectorsPerTrack       dw 		0x0000
     SectorsPerHead        dw 		0x0000
 
+    FAT32_SECTORSPERCLUSTER dw 0x00
+    FAT32_PARTSTART dw 0x0000
+    FAT32_RESERVEDSECTORS dw 0x0000
+    FAT32_FATNUMS dw 0x00
+    FAT32_FATSECTORS dw 0x0000
+    FAT32_BYTEPERSECTOR dw 0x0000
+
 disk_init:
     mov ah, 0x08
     int 0x13
-    sub dh, 0x01
-    mov [SectorsPerHead],dh
+    add dh, 0x01
+    mov [SectorsPerHead], dh
     and cl, 0x3f
     mov [SectorsPerTrack], cl
 
@@ -45,23 +52,22 @@ disk_load:
     ret
 
   ;*************************************************************************
-  ; ax
-  ; absolute sector = (logical sector / sectors per track) + 1                 (0x21)
-  ; absolute head   = (logical sector / sectors per track) MOD number of heads
-  ; absolute track  = logical sector / (sectors per track * number of heads)
+  ; ax                              * Sectors per Track 0x3f   per head  0x0E               shoudl be
+  ; absolute sector = (logical sector / sectors per track) + 1                 (0x21)  |
+  ; absolute head   = (logical sector / sectors per track) MOD number of heads (0x04)  |
+  ; absolute track  = logical sector / (sectors per track * number of heads)   (0x02)  |
   ;*************************************************************************
   ParseSector:
        xor     dx, dx                 ; clear dx
        div     WORD [SectorsPerTrack]              ; calculate
        inc     dl                                  ; adjust for sector 0
        mov     BYTE [HDD_SECTOR], dl
-       mov dx, ax
-       call print_hex
-       xor     dx, dx                              ; prepare dx:ax for operation
+       xor     dx, dx
+                      ; prepare dx:ax for operation
        div     WORD [SectorsPerHead]               ; calculate
        mov     BYTE [HDD_HEAD], dl
-       mov     BYTE [HDD_TRACK], al
 
+       mov     BYTE [HDD_TRACK], al
 
        ret
    ;*********
@@ -85,5 +91,5 @@ sectors_error:
 disk_loop:
     jmp $
 
-DISK_ERROR: db "Disk read error", 0
-SECTORS_ERROR: db "Incorrect number of sectors read", 0
+DISK_ERROR: db "Err2", 0
+SECTORS_ERROR: db "Err3", 0
