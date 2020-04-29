@@ -12,11 +12,28 @@ LD = /usr/local/i386elfgcc/bin/i386-elf-ld
 CFLAGS = -g -ffreestanding -Wall -Wextra -fno-exceptions -m32
 
 # First rule is run by default
-os-image.bin: boot/bootsect.bin kernel.bin
-	cat $^ > os-image.bin
+boot_stage1: boot/boot_stage1.bin
+	cat $^ > boot_stage1.bin
 
-os-bootmant.bin: boot/bootmantos.bin
-	cat $^ > boot-image.bin
+boot_stage2: boot/boot_stage2.bin
+		cat $^ > boot_stage2.bin
+
+		sudo losetup -o1048576 /dev/loop40 mantoshdd.img
+		sudo mount /dev/loop40 /mnt/mantosHD -t vfat
+		sudo sync
+		sudo cp boot_stage2.bin /mnt/mantosHD/ABC.D
+		sudo umount /dev/loop40
+		sudo losetup -d /dev/loop40
+
+kernelhello.bin: boot/bootsect_hello.bin
+		cat $^ > kernelhello.bin
+
+		sudo losetup -o1048576 /dev/loop40 mantoshdd.img
+		sudo mount /dev/loop40 /mnt/mantosHD -t vfat
+		sudo sync
+		sudo cp kernelhello.bin /mnt/mantosHD/ABC.D
+		sudo umount /dev/loop40
+		sudo losetup -d /dev/loop40
 
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
@@ -31,7 +48,7 @@ kernel.elf: boot/kernel_entry.o ${OBJ}
 run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
-runMant: os-bootmant.bin
+runMant: boot_stage1 boot_stage2
 	python copyboot.py
 	qemu-system-i386 -hda mantoshdd.img -serial file:serial.log
 
@@ -39,8 +56,14 @@ emptyDiskImage:
 		qemu-img create -f raw hd0.bin 135M
 
 mountImage: #sectors: 2048 1005951 1003904
-	sudo losetup -o1048576 /dev/loop40 hdd0_fat32.img
+	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
+
+umountImage:
+	sudo sync
+	sudo umount /dev/loop40
+	sudo losetup -d /dev/loop40
+
 
 # Open the connection to qemu and load our kernel-object file with symbols
 debug: os-image.bin kernel.elf

@@ -1,6 +1,6 @@
 import os
 
-with open('boot-image.bin','rb') as in_file:
+with open('boot_stage1.bin','rb') as in_file:
     bootdata = in_file.read(512)
 print(bootdata)
 
