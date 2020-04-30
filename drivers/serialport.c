@@ -1,5 +1,4 @@
 #include "../cpu/ports.h"
-#include "screen.h"
 
 #define PORT 0x3f8   /* COM1 */
 
@@ -21,11 +20,10 @@ void write_serial(char* str) {
    while (is_transmit_empty() == 0);
 
    int i = 0;
-   kprint(str);
    while (str[i] != 0) {
         outb(PORT,str[i++]);
    }
-   outb(PORT,"\n");
+   outb(PORT,'\n');
 
 }
 
@@ -37,5 +35,5 @@ void write_serial_byte(unsigned char byte) {
 void write_serial_word(uint16_t word) {
   while (is_transmit_empty() == 0);
   outb(PORT,word&0x00FF);
-  outb(PORT,word>>8);  
+  outb(PORT,word>>8);
 }

@@ -3,7 +3,7 @@
 
 init:
 
-    mov bp, 0x8000 ; set stack; grows downwards
+    mov bp, 0x9000 ; set stack; grows downwards
     mov sp, bp     ; set stack pointer
 
     mov ax, 0x00    ; set up memory, to store data in es:bx
@@ -27,6 +27,7 @@ init:
     mov WORD[FAT32_PARTSTART], ax   ; save start sector
     call ParseSector
     call disk_load
+
 
     ; get Sectors per Cluster
     xor dx,dx
@@ -78,14 +79,12 @@ checkValidFile:
     cmp BYTE[bx], 0x00
     je fin
 
-    cmp BYTE[bx], 0x41
-    jne nextfile
-    cmp BYTE[bx+1], 0x42
-    jne nextfile
-    cmp BYTE[bx+2], 0x43
-    jne nextfile
-    cmp BYTE[bx+8], 0x44
-    jne nextfile
+;    cmp WORD[bx], 0x4142
+;    jne nextfile
+;    cmp WORD[bx+2], 0x4344
+;    jne nextfile
+;    cmp BYTE[bx+8], 0x44
+;    jne nextfile
 
     jmp file_found
 
@@ -108,29 +107,46 @@ file_found:
     mul WORD[FAT32_SECTORSPERCLUSTER]
     add ax, [CURRSECTOR]
     mov [CURRSECTOR], ax
-    mov bx, 0xA000
+    mov WORD[CURRPOINTER], 0xA000
+
+    mov ecx,8
+
+loop_start:
+    mov bx, [CURRPOINTER]
+
     call ParseSector
     call disk_load
+
     mov dx, [bx]
     call print_hex
-    mov bx, 0xA200
+
+    add bx, 0x200
+    mov [CURRPOINTER], bx
     mov ax, [CURRSECTOR]
     add ax, 1
-    call ParseSector
-    call disk_load
-    mov dx, [0xA200]
-    call print_hex
+    mov [CURRSECTOR], ax
+
+
+    loop loop_start
+
     jmp 0xA000 ;
 fin:
     mov dx, 0xEEE1
     call print_hex
     jmp $ ;
 
-  %include "boot/print_hex.asm"
-  %include "boot/print.asm"
+
+print_hex:
+; -------- for debugging, change printhex
+    ret
+
+;  %include "boot/print_hex.asm"
+;  %include "boot/print.asm"
+; --------
+
   %include "boot/disk.asm"
 
-
+CURRPOINTER dw 0xA000
 CURRSECTOR db 0x0000;
 BOOT_DRIVE db 0;  store which drive was used to boot
 
