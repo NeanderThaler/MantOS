@@ -81,12 +81,12 @@ checkValidFile:
     cmp BYTE[bx], 0x00
     je fin
 
-;    cmp WORD[bx], 0x4142
-;    jne nextfile
-;    cmp WORD[bx+2], 0x4344
-;    jne nextfile
-;    cmp BYTE[bx+8], 0x44
-;    jne nextfile
+    cmp WORD[bx], 0x4241
+    jne nextfile
+    cmp BYTE[bx+2], 0x43
+    jne nextfile
+    cmp BYTE[bx+8], 0x44
+    jne nextfile
 
     jmp file_found
 
@@ -138,8 +138,8 @@ fin:
     jmp $ ;
 
 
-print_hex:
 ; -------- for debugging, change printhex
+print_hex:
     ret
 
 ;  %include "boot/print_hex.asm"

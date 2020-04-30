@@ -36,7 +36,7 @@ disk_load:
     mov al, 0x01   ; read 1 sectors
     mov ch, BYTE[HDD_TRACK];
     mov cl, BYTE[HDD_SECTOR];
-    mov dl, 0x80; dl <- drive number. Our caller sets it as a parameter and gets it from BIOS
+    mov dl, [0x9002]; dl <- drive number. Our caller sets it as a parameter and gets it from BIOS
     ; (0 = floppy, 1 = floppy2, 0x80 = hdd, 0x81 = hdd2)
     mov dh, BYTE[HDD_HEAD] ; dh <- head number (0x0 .. 0xF)
 
@@ -80,14 +80,7 @@ disk_load:
    HDD_TRACK db 0x0000
 
 disk_error:
-;    mov bx, DISK_ERROR
-;    call print
-;    call print_nl
-;    mov dh, ah ; ah = error code, dl = disk drive that dropped the error
-;    call print_hex ; check out the code at http://stanislavs.org/helppc/int_13-1.html
     jmp $
 
 sectors_error:
-;    mov bx, SECTORS_ERROR
-;    call print
   jmp $
