@@ -4,9 +4,17 @@
 
 /* Public serial port API */
 
-void init_serial();
-void write_serial(char* a);
-void write_serial_byte(unsigned char byte);
-void write_serial_word(uint16_t byte);
+class SerialPort{
+  private:
+    uint8_t is_transmit_empty();
+    uint16_t port = 0x3f8;   /* COM1 */
+  public:
+    void init();
+    void write(char* a);
+    void write_byte(unsigned char byte);
+    void write_word(uint16_t word);
+    void write_dword(uint32_t dword);
+
+};
 
 #endif

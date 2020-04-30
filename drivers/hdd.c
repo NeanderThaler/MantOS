@@ -141,8 +141,6 @@ void _hdd_initdevice(uint8_t devno){
       kprint("disk too large");
       ide_devices[devno].reserved = 0;
     }
-
-
 }
 
 void hdd_partition_read(uint8_t devno){

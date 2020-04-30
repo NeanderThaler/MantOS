@@ -11,6 +11,8 @@ init:
     mov bx, 0xA000
     mov ax, 0x0000  ; read sector 0
 
+    mov [0x9002], dl
+
     call disk_init
 
     call ParseSector
@@ -109,7 +111,7 @@ file_found:
     mov [CURRSECTOR], ax
     mov WORD[CURRPOINTER], 0xA000
 
-    mov ecx,8
+    mov ecx, 24  ; read 24 sectors | TODO: should be max 8 sectors for one cluster
 
 loop_start:
     mov bx, [CURRPOINTER]
