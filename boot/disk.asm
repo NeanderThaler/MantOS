@@ -91,8 +91,3 @@ sectors_error:
 ;    mov bx, SECTORS_ERROR
 ;    call print
   jmp $
-
-
-
-;DISK_ERROR: db "E2", 0
-;SECTORS_ERROR: db "E3", 0

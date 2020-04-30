@@ -15,41 +15,34 @@ CFLAGS = -g -ffreestanding -Wall -Wextra -fno-exceptions -m32
 boot_stage1: boot/boot_stage1.bin
 	cat $^ > boot_stage1.bin
 
-boot_stage2: boot/boot_stage2.bin
+boot_stage2: boot/boot_stage2.bin kernel.bin
 		cat $^ > boot_stage2.bin
 
-		sudo losetup -o1048576 /dev/loop40 mantoshdd.img
-		sudo mount /dev/loop40 /mnt/mantosHD -t vfat
-		sudo sync
-		sudo cp boot_stage2.bin /mnt/mantosHD/ABC.D
-		sudo umount /dev/loop40
-		sudo losetup -d /dev/loop40
+copystuff:
+	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
+	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
+	sudo sync
+	sudo cp boot_stage2.bin /mnt/mantosHD/ABC.D
+	sudo umount /dev/loop40
+	sudo losetup -d /dev/loop40
+	python copyboot.py
 
 kernelhello.bin: boot/bootsect_hello.bin
 		cat $^ > kernelhello.bin
 
-		sudo losetup -o1048576 /dev/loop40 mantoshdd.img
-		sudo mount /dev/loop40 /mnt/mantosHD -t vfat
-		sudo sync
-		sudo cp kernelhello.bin /mnt/mantosHD/ABC.D
-		sudo umount /dev/loop40
-		sudo losetup -d /dev/loop40
-
-
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernel_entry.o ${OBJ}
-	${LD} -o $@ -Ttext 0x1000 $^ --oformat binary
+kernel.bin: boot/kernel_entry.o kernel/kernel.o
+	${LD} -o $@ $^ --oformat binary
 
 # Used for debugging purposes
 kernel.elf: boot/kernel_entry.o ${OBJ}
-	${LD} -o $@ -Ttext 0x1000 $^
+	${LD} -o $@ $^
 
 run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
-runMant: boot_stage1 boot_stage2
-	python copyboot.py
+runMant: boot_stage1 boot_stage2 copystuff
 	qemu-system-i386 -hda mantoshdd.img -serial file:serial.log
 
 emptyDiskImage:
@@ -63,13 +56,6 @@ umountImage:
 	sudo sync
 	sudo umount /dev/loop40
 	sudo losetup -d /dev/loop40
-
-
-# Open the connection to qemu and load our kernel-object file with symbols
-debug: os-image.bin kernel.elf
-	qemu-system-i386 -s -fda os-image.bin -d guest_errors,int &
-	${GDB} -ex "target remote localhost:1234" -ex "symbol-file kernel.elf"
-
 
 
 # Generic rules for wildcards

@@ -3,8 +3,8 @@
 
 init:
 
-    mov bp, 0x8000 ; this is an address far away from 0x7c00 so that we don't get overwritten
-    mov sp, bp ; if the stack is empty then sp points to bp
+    mov bp, 0x8000 ; set stack; grows downwards
+    mov sp, bp     ; set stack pointer
 
     mov ax, 0x00    ; set up memory, to store data in es:bx
     mov es, ax
@@ -107,12 +107,18 @@ file_found:
     sub ax,2
     mul WORD[FAT32_SECTORSPERCLUSTER]
     add ax, [CURRSECTOR]
-    mov dx, ax
-    call print_hex
+    mov [CURRSECTOR], ax
     mov bx, 0xA000
     call ParseSector
     call disk_load
-    mov dx, [0xA000]
+    mov dx, [bx]
+    call print_hex
+    mov bx, 0xA200
+    mov ax, [CURRSECTOR]
+    add ax, 1
+    call ParseSector
+    call disk_load
+    mov dx, [0xA200]
     call print_hex
     jmp 0xA000 ;
 fin:
