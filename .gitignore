@@ -3,3 +3,4 @@ hdd0_fat32.img
 mantoshdd.img
 *.o
 *.bin
+*.sys

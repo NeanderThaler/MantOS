@@ -32,13 +32,17 @@ disk_load:
     push cx
 
 
+
+
     mov ah, 0x02   ; command to read
     mov al, 0x01   ; read 1 sectors
     mov ch, BYTE[HDD_TRACK];
     mov cl, BYTE[HDD_SECTOR];
-    mov dl, [0x9002]; dl <- drive number. Our caller sets it as a parameter and gets it from BIOS
+
+    mov dl, BYTE[0x9002]; dl <- drive number. Our caller sets it as a parameter and gets it from BIOS
     ; (0 = floppy, 1 = floppy2, 0x80 = hdd, 0x81 = hdd2)
     mov dh, BYTE[HDD_HEAD] ; dh <- head number (0x0 .. 0xF)
+
 
 
     ; [es:bx] <- pointer to buffer where the data will be stored
@@ -61,6 +65,8 @@ disk_load:
   ; absolute track  = logical sector / (sectors per track * number of heads)   (0x02)  |
   ;*************************************************************************
   ParseSector:
+
+
        xor     dx, dx                 ; clear dx
        div     WORD [SectorsPerTrack]              ; calculate
        inc     dl                                  ; adjust for sector 0
@@ -71,6 +77,8 @@ disk_load:
        mov     BYTE [HDD_HEAD], dl
 
        mov     BYTE [HDD_TRACK], al
+
+
 
        ret
    ;*********

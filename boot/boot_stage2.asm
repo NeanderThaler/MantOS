@@ -1,33 +1,173 @@
-
 [org 0xA000]
-KERNEL_OFFSET equ 0xA200 ; Same when linking boot_stage2
 
-    mov bx, MSG_STAGE2
-    call print
-    call print_nl
+MEMORY_START equ 0xB000
 
-    call switch_to_pm ; disable interrupts, load GDT,  etc. Finally jumps to 'BEGIN_PM'
-    jmp $ ; Never executed
+init:
+    mov  dx, 0xD001
+    call print_hex
 
-%include "boot/print.asm"
-%include "boot/print_hex.asm"
-%include "boot/disk.asm"
-%include "boot/gdt.asm"
-%include "boot/32bit_print.asm"
-%include "boot/switch_pm.asm"
+    mov bp, 0x9000 ; set stack; grows downwards
+    mov sp, bp     ; set stack pointer
 
-[bits 32]
-BEGIN_PM:
-    mov ebx, MSG_PROT_MODE
-    call print_string_pm
-    call KERNEL_OFFSET ; Give control to the kernel
-    jmp $ ; Stay here when the kernel returns control to us (if ever)
+    mov ax, 0x00    ; set up memory, to store data in es:bx
+    mov es, ax
+    mov bx, MEMORY_START
 
 
-BOOT_DRIVE db 0 ; It is a good idea to store it in memory because 'dl' may get overwritten
-MSG_STAGE2 db "Switched to Stage2", 0
-MSG_PROT_MODE db "Switched to 32-bit Protected Mode", 0
+    mov dl, [0x9002]
+    call disk_init
+
+
+
+    mov ax, 0x0000  ; read sector 0
+    call ParseSector
+    call disk_load
+
+
+    ; partition table start at 0x01be
+    cmp BYTE[MEMORY_START+0x01be], 0x80   ; check if partition is bootable
+    jne  error_nobootable
+
+
+    mov ax, [MEMORY_START+0x01be+8]     ; get start of partition
+    mov WORD[FAT32_PARTSTART], ax   ; save start sector
+    call ParseSector
+    call disk_load
+
+
+    ; get Sectors per Cluster
+    xor dx,dx
+    mov dl, [MEMORY_START+0x000D]
+    mov BYTE[FAT32_SECTORSPERCLUSTER], dl
+
+    xor dx,dx
+    mov dx, [MEMORY_START+0x000E]
+    mov WORD[FAT32_RESERVEDSECTORS], dx
+
+    xor dx,dx
+    mov dl, [MEMORY_START+0x0010]
+    mov BYTE[FAT32_FATNUMS], dl
+
+    xor dx,dx
+    mov dx, [MEMORY_START+0x000B]
+    mov WORD[FAT32_BYTEPERSECTOR], dx
+
+    xor dx,dx
+    mov dx, [MEMORY_START+0x0024]
+    mov WORD[FAT32_FATSECTORS], dx
+
+    xor ax, ax
+    add ax, [FAT32_FATSECTORS]
+    mov cx, [FAT32_FATNUMS]
+    mul cx
+    add ax, [FAT32_PARTSTART]
+    add ax, [FAT32_RESERVEDSECTORS]
+
+
+
+
+    mov [CURRSECTOR],ax
+    mov dx, ax
+
+readSector:
+    call ParseSector
+    call disk_load
+
+
+checkValidFile:
+
+    cmp BYTE[bx], 0xe5
+    je nextfile
+
+    cmp BYTE[bx+0x0B], 0x0F
+    je nextfile
+
+    cmp BYTE[bx], 0x00
+    je finished_error
+
+
+    ; find KERNEL.SYS
+    ; HEX: 4b 45 52 4e 45 4c 20 20 . 53 59 53
+
+    cmp WORD[bx], 0x454b
+    jne nextfile
+    cmp WORD[bx+2], 0x4e52
+    jne nextfile
+    cmp WORD[bx+4], 0x4c45
+    jne nextfile
+    cmp WORD[bx+6], 0x2020
+    jne nextfile
+    cmp WORD[bx+8], 0x5953
+    jne nextfile
+    cmp BYTE[bx+10], 0x53
+    jne nextfile
+
+    jmp file_found
+
+
+nextfile:
+    add bx, 0x20
+    cmp bx, 0x200
+    jl checkValidFile
+    add ax, 1
+    jmp readSector
+
+
+
+file_found:
+    xor ax,ax
+    mov ax, WORD[BX+26]
+    sub ax,2
+    mul WORD[FAT32_SECTORSPERCLUSTER]
+    add ax, [CURRSECTOR]
+    mov [CURRSECTOR], ax
+    mov WORD[CURRPOINTER], MEMORY_START
+
+    mov ecx, [FAT32_SECTORSPERCLUSTER] ;read one cluser
+
+loop_start:
+    mov bx, [CURRPOINTER]
+
+    call ParseSector
+    call disk_load
+
+    mov dx, [bx]
+    call print_hex
+
+    add bx, 0x200
+    mov [CURRPOINTER], bx
+    mov ax, [CURRSECTOR]
+    add ax, 1
+    mov [CURRSECTOR], ax
+
+    loop loop_start
+
+
+finished_reading:
+    mov dx, 0xFDFD
+    call print_hex
+    jmp 0xB000 ;
+
+finished_error:
+    mov dx, 0xEEE1
+    call print_hex
+    jmp $ ;
+
+  %include "boot/print_hex.asm"
+  %include "boot/print.asm"
+
+  %include "boot/disk.asm"
+
+CURRPOINTER dw 0x0000
+CURRSECTOR db 0x0000;
+BOOT_DRIVE db 0;  store which drive was used to boot
+
+
+error_nobootable:
+    mov dx, 0xEEE3
+    call print_hex
+    jmp $
 
 ; padding
-times 510 - ($-$$) db 0
-dw 0xaa55
+;times 510 - ($-$$) db 0
+;dw 0xaa55

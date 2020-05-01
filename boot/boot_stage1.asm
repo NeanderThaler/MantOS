@@ -81,11 +81,21 @@ checkValidFile:
     cmp BYTE[bx], 0x00
     je fin
 
-    cmp WORD[bx], 0x4241
+    ; find BOOT2.SYS
+    ; HEX: 42 4f 4f 54 32 20 20 20 . 53 59 53
+
+
+    cmp WORD[bx], 0x4F42
     jne nextfile
-    cmp BYTE[bx+2], 0x43
+    cmp WORD[bx+2], 0x544F
     jne nextfile
-    cmp BYTE[bx+8], 0x44
+    cmp WORD[bx+4], 0x2032
+    jne nextfile
+    cmp WORD[bx+6], 0x2020
+    jne nextfile
+    cmp WORD[bx+8], 0x5953
+    jne nextfile
+    cmp BYTE[bx+10], 0x53
     jne nextfile
 
     jmp file_found

@@ -15,14 +15,18 @@ CFLAGS = -g -ffreestanding -Wall -Wextra -fno-exceptions -m32
 boot_stage1: boot/boot_stage1.bin
 	cat $^ > boot_stage1.bin
 
-boot_stage2: boot/boot_stage2.bin kernel.bin
-		cat $^ > boot_stage2.bin
+boot_stage2: boot/boot_stage2.bin
+		cat $^ > boot_stage2.sys
+
+bootkernel: boot/bootkernel.bin kernel.bin
+		cat $^ > kernel.sys
 
 copystuff:
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
-	sudo cp boot_stage2.bin /mnt/mantosHD/ABC.D
+	sudo cp boot_stage2.sys /mnt/mantosHD/BOOT2.SYS
+	sudo cp kernel.sys /mnt/mantosHD/KERNEL.SYS
 	sudo umount /dev/loop40
 	sudo losetup -d /dev/loop40
 	python copyboot.py
@@ -32,8 +36,8 @@ kernelhello.bin: boot/bootsect_hello.bin
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernel_entry.o boot/boot_stage2.o ${OBJ}
-	${LD} -o $@ $^ -Ttext 0xA200 --oformat binary
+kernel.bin: boot/kernel_entry.o kernel/kernel.o ${OBJ}
+	${LD} -o $@ $^ -Ttext 0xB200 --oformat binary
 
 # Used for debugging purposes
 kernel.elf: boot/kernel_entry.o ${OBJ}
@@ -42,7 +46,7 @@ kernel.elf: boot/kernel_entry.o ${OBJ}
 run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
-runMant: boot_stage1 boot_stage2 copystuff
+runMant: boot_stage1 boot_stage2 bootkernel copystuff
 	qemu-system-i386 -hda mantoshdd.img -serial file:serial.log
 
 emptyDiskImage:
