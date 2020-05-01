@@ -59,7 +59,7 @@ disk_load:
     ret
 
   ;*************************************************************************
-  ; ax                              * Sectors per Track 0x3f   per head  0x0E               shoudl be
+  ; ax                              * Sectors per Track 0x3f   per head  0x0E
   ; absolute sector = (logical sector / sectors per track) + 1                 (0x21)  |
   ; absolute head   = (logical sector / sectors per track) MOD number of heads (0x04)  |
   ; absolute track  = logical sector / (sectors per track * number of heads)   (0x02)  |

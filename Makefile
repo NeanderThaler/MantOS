@@ -36,7 +36,7 @@ kernelhello.bin: boot/bootsect_hello.bin
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernel_entry.o kernel/kernel.o ${OBJ}
+kernel.bin: boot/kernel_entry.o cpu/_Assembly.o kernel/kernel.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200 --oformat binary
 
 # Used for debugging purposes
