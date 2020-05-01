@@ -1,6 +1,15 @@
 #include "Screen.h"
 #include "../cpu/ports.h"
 
+
+Screen* Screen::instance = 0;
+Screen* Screen::getInstance(){
+  return Screen::instance;
+}
+void Screen::init(){
+  Screen::instance = this;
+}
+
 void Screen::moveCursor(uint8_t x, uint8_t y){
   uint16_t pos = y * 80 + x;
 

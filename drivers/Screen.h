@@ -14,10 +14,12 @@ class Screen{
     uint8_t color_back = COLOR_BLACK;
     uint8_t color_front = COLOR_LIGHTGREEN;//COLOR_WHITE;
     uint8_t linenum = 0;
-
-    void moveCursor(uint8_t x, uint8_t y);
-  public:
     char buffer[2000];
+    void moveCursor(uint8_t x, uint8_t y);
+    static Screen *instance;
+  public:
+    static Screen* getInstance();
+    void init();
     void paint();
     void printLine(const char* text);
 };

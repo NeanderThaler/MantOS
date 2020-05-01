@@ -1,15 +1,19 @@
 #include <stdint.h>
 #include "../cpu/ports.h"
-#include "../drivers/serialport.h"
+#include "../drivers/Serialport.h"
 #include "../drivers/Screen.h"
 #include "../drivers/Disk.h"
 #include "../cpu/DescriptorTable.h"
 #include "../drivers/Keyboard.h"
 #include "../cpu/InterruptHandler.h"
+#include "../kernel/Timer.h"
 
 
 void main() {
+
+    // initialize Basic Stuff
     Screen screen = Screen();
+    screen.init();
     SerialPort serialport = SerialPort();
     DescriptorTable desctable = DescriptorTable();
     desctable.init(&screen);
@@ -18,15 +22,18 @@ void main() {
     InterruptHandler interruptHandler = InterruptHandler();
     interruptHandler.init(&screen);
 
+    Timer timer = Timer();
+    timer.init(&interruptHandler);
+    interruptHandler.setIgnoreInterrupts(false);
+
+    // GDT, interrupts, timer now sets
+
     Disk disk = Disk();
     Keyboard keyboard = Keyboard();
 
 
     screen.printLine("MantOS");
     screen.printLine("----------------");
-
-    screen.printLine("filling Descriptor Table");
-    desctable.init_gdt();
 
     screen.printLine("initialising Serial Port");
     serialport.init();
@@ -44,7 +51,7 @@ void main() {
       disk.init(0);
       disk.read(0x200,buffer,sizeof buffer);
       for (int i=0;i<512;i++)
-        SerialPort().write_byte(buffer[i]);
+        serialport.write_byte(buffer[i]);
     }else{
       screen.printLine("cannot find boot device");
     }
@@ -52,6 +59,7 @@ void main() {
     asm volatile ("int $0x3");
     asm volatile ("int $0x4");
 
+    screen.printLine("end");
     while (true);
 
 }
