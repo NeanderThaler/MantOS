@@ -1,22 +1,34 @@
 [org 0xA000]
 
 MEMORY_START equ 0xB000
+CURRPOINTER dw 0x0000
+CURRSECTOR dw 0x0000;
+CURRCLUSTER dw 0x0000;
+TEMPVAR1 dw 0x0000
+TEMPVAR2 dw 0x0000
+BOOT_DRIVE db 0;  store which drive was used to boot
+MSG_STARTED db "Stage 2 loaded",0
 
 init:
-    mov  dx, 0xD001
-    call print_hex
 
+    ; init stack
     mov bp, 0x9000 ; set stack; grows downwards
     mov sp, bp     ; set stack pointer
 
-    mov ax, 0x00    ; set up memory, to store data in es:bx
+    ; welcome to stage 2
+    mov  bx, MSG_STARTED
+    call print
+    call print_nl
+
+    ; set up memory, to store data in es:bx
+    mov ax, 0x00
     mov es, ax
     mov bx, MEMORY_START
 
 
+    ; [0x9002] contains booted device
     mov dl, [0x9002]
     call disk_init
-
 
 
     mov ax, 0x0000  ; read sector 0
@@ -117,11 +129,21 @@ nextfile:
 file_found:
     xor ax,ax
     mov ax, WORD[BX+26]
+    mov [CURRCLUSTER], ax
+
+    mov WORD[CURRPOINTER], MEMORY_START
+
+load_cluster:
+    mov dx, [CURRCLUSTER]
+    mov ax, [CURRCLUSTER]
+    call print_hex
+    call print_nl
+
     sub ax,2
     mul WORD[FAT32_SECTORSPERCLUSTER]
     add ax, [CURRSECTOR]
     mov [CURRSECTOR], ax
-    mov WORD[CURRPOINTER], MEMORY_START
+
 
     mov ecx, [FAT32_SECTORSPERCLUSTER] ;read one cluser
 
@@ -142,11 +164,49 @@ loop_start:
 
     loop loop_start
 
+check_more_cluster:      ; check if more clusters for that file
+    call print_nl
+    xor dx, dx
+    mov ax, WORD[CURRCLUSTER]
+    mov ecx, 0x0080
+    div ecx  ; result is in ax
+    add ax, WORD[FAT32_PARTSTART]
+    add ax, WORD[FAT32_RESERVEDSECTORS]
+    mov [TEMPVAR1], dx ; remainder (byte offset)
+
+    mov dx, ax
+    mov bx, 0xAB00
+    call ParseSector
+    call disk_load
+    mov ax, WORD[TEMPVAR1]
+    mov cx, 0x04
+    mul cx
+    add bx, ax
+    ;add ax, [TEMPVAR2]
+
+    mov dx, [bx+2]
+    cmp dx, 0x0fff
+    je finished_reading
+
+    mov ax, [bx]
+    mov [CURRCLUSTER], ax
+
+
+    xor ax, ax
+    add ax, [FAT32_FATSECTORS]
+    mov cx, [FAT32_FATNUMS]
+    mul cx
+    add ax, [FAT32_PARTSTART]
+    add ax, [FAT32_RESERVEDSECTORS]
+    mov WORD[CURRSECTOR], ax
+
+    xor dx,dx
+    jmp load_cluster
+
 
 finished_reading:
-    mov dx, 0xFDFD
-    call print_hex
-    jmp 0xB000 ;
+    call print_nl
+    jmp MEMORY_START;
 
 finished_error:
     mov dx, 0xEEE1
@@ -158,9 +218,6 @@ finished_error:
 
   %include "boot/disk.asm"
 
-CURRPOINTER dw 0x0000
-CURRSECTOR db 0x0000;
-BOOT_DRIVE db 0;  store which drive was used to boot
 
 
 error_nobootable:

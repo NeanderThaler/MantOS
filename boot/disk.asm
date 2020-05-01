@@ -88,7 +88,9 @@ disk_load:
    HDD_TRACK db 0x0000
 
 disk_error:
+    mov WORD[bx], 0xEED1
     jmp $
 
 sectors_error:
-  jmp $
+    mov WORD[bx], 0xEED2
+    jmp $

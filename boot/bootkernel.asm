@@ -24,8 +24,7 @@ BEGIN_PM:
     jmp $ ; Stay here when the kernel returns control to us (if ever)
 
 
-BOOT_DRIVE db 0 ; It is a good idea to store it in memory because 'dl' may get overwritten
-MSG_STAGE2 db "Switched to Stage2", 0
+MSG_STAGE2 db "Booting Kernel", 0
 MSG_PROT_MODE db "Switched to 32-bit Protected Mode", 0
 
 ; padding
