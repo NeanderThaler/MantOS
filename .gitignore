@@ -4,3 +4,5 @@ mantoshdd.img
 *.o
 *.bin
 *.sys
+/CMakeLists.txt
+.idea

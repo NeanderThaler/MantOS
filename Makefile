@@ -9,7 +9,7 @@ GDB = /usr/local/i386elfgcc/bin/i386-elf-gdb
 LD = /usr/local/i386elfgcc/bin/i386-elf-ld
 
 # -g: Use debugging symbols in gcc
-CFLAGS = -g -ffreestanding -Wall -Wextra -fno-exceptions -m32
+CFLAGS = -g -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32
 
 # First rule is run by default
 boot_stage1: boot/boot_stage1.bin
@@ -36,12 +36,9 @@ kernelhello.bin: boot/bootsect_hello.bin
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernel_entry.o cpu/_Assembly.o kernel/kernel.o ${OBJ}
+kernel.bin: boot/kernel_entry.o cpu/_Assembly.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200 --oformat binary
 
-# Used for debugging purposes
-kernel.elf: boot/kernel_entry.o ${OBJ}
-	${LD} -o $@ $^
 
 run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d

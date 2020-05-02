@@ -2,6 +2,7 @@
 #include "../cpu/InterruptHandler.h"
 #include "../cpu/ports.h"
 #include "../drivers/Screen.h"
+#include "../libc/function.h"
 
 
 void timer_callback(registers_t* regs) {
@@ -16,8 +17,6 @@ Timer* Timer::getInstance(){
 void Timer::init(InterruptHandler* irh){
       Timer::instance = this;
 
-
-
       irh->register_interrupt_handler(IRQ0, (isr_t)&timer_callback);
 
       /* Get the PIT value: hardware clock at 1193180 Hz */
@@ -28,12 +27,13 @@ void Timer::init(InterruptHandler* irh){
       outb(0x43, 0x36); /* Command port */
       outb(0x40, low);
       outb(0x40, high);
+
 }
 
 
 void Timer::callback(registers_t *regs) {
       tick++;
-      //UNUSED(regs);
+      UNUSED(regs);
       //Screen::getInstance()->printLine("timer");
   }
 

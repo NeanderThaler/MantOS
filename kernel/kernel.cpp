@@ -8,8 +8,11 @@
 #include "../cpu/InterruptHandler.h"
 #include "../kernel/Timer.h"
 
+const char Logo1[] = {' ',0xC9,0xCD,0xCD ,0xCD ,0xCD ,0xCD ,0xCD ,0xCD ,0xCD ,0xBB,0};
+const char Logo2[] = {' ',0xBA,' ','M','a','n','t','O','S' , ' ',0xBA,0};
+const char Logo3[] = {' ',0xC8,0xCD,0xCD ,0xCD ,0xCD ,0xCD,0xCD ,0xCD  ,0xCD ,0xBC,0};
 
-void main() {
+extern "C" void kernel_main() {
 
     // initialize Basic Stuff
     Screen screen = Screen();
@@ -22,18 +25,26 @@ void main() {
     InterruptHandler interruptHandler = InterruptHandler();
     interruptHandler.init(&screen);
 
+    // start listening to interrupts
+    interruptHandler.setIgnoreInterrupts(false);
+
     Timer timer = Timer();
     timer.init(&interruptHandler);
-    interruptHandler.setIgnoreInterrupts(false);
+
 
     // GDT, interrupts, timer now sets
 
     Disk disk = Disk();
     Keyboard keyboard = Keyboard();
+    keyboard.init(&interruptHandler);
 
 
-    screen.printLine("MantOS");
-    screen.printLine("----------------");
+    // print Logo
+    screen.printLine("");
+    screen.printLine(Logo1);
+    screen.printLine(Logo2);
+    screen.printLine(Logo3);
+    screen.printLine("");
 
     screen.printLine("initialising Serial Port");
     serialport.init();
@@ -56,8 +67,12 @@ void main() {
       screen.printLine("cannot find boot device");
     }
 
+
+
+
     asm volatile ("int $0x3");
     asm volatile ("int $0x4");
+
 
     screen.printLine("end");
     while (true);

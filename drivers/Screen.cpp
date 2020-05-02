@@ -20,11 +20,11 @@ void Screen::moveCursor(uint8_t x, uint8_t y){
 }
 
 void Screen::printLine(const char* text){
-    char* cursor = &(this->buffer[0]);
+    uint8_t* cursor = &(this->buffer[0]);
     cursor+=this->linenum*80;
     uint8_t i=0;
     while(text[i]!=0){
-      *cursor++ = *(text+i);
+      *cursor++ = (uint8_t)*(text+i);
       i++;
     }
     this->moveCursor(i,linenum);
