@@ -184,7 +184,10 @@ check_more_cluster:      ; check if more clusters for that file
     add bx, ax
     ;add ax, [TEMPVAR2]
 
-    mov dx, [bx+2]
+    mov dx, WORD[bx+4]
+    call print_hex
+    mov dx, WORD[bx+6]
+    call print_hex
     cmp dx, 0x0fff
     je finished_reading
 

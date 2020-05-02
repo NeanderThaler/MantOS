@@ -45,7 +45,7 @@
 
      ; 3. Restore state
  	pop eax
-     pop eax
+    pop eax
  	mov ds, ax
  	mov es, ax
  	mov fs, ax
@@ -257,6 +257,7 @@
 
  ; 21: Reserved
  isr21:
+     push byte 0
      push byte 21
      jmp isr_common_stub
 
@@ -310,7 +311,6 @@
 
  ; 30: Reserved
  isr30:
-     push byte 0
      push byte 30
      jmp isr_common_stub
 

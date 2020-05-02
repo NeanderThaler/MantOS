@@ -45,7 +45,7 @@ void InterruptHandler::irq_handler(registers_t *r) {
     }else{
         char textbuf[80];
         mini_snprintf(textbuf, sizeof textbuf, "unhandled irs(IRQ) %u err: %u",r->int_no,r->err_code);
-        this->screen->printLine(textbuf);
+        this->screen->printNewLine(textbuf);
     }
 }
 
@@ -62,6 +62,6 @@ void InterruptHandler::irs_handler(registers_t *r) {
     }else{
         char textbuf[80];
         mini_snprintf(textbuf, sizeof textbuf, "unhandled interrupt %u err: %u",r->int_no,r->err_code);
-        this->screen->printLine(textbuf);
+        this->screen->printNewLine(textbuf);
     }
 }

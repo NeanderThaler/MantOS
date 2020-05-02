@@ -4,12 +4,11 @@
 #include <stdint.h>
 #include "../cpu/InterruptHandler.h"
 
-
 class Timer{
 
   private:
     uint32_t tick = 0;
-    const uint32_t freq = 10000; // tick every 0.1 ms
+    uint32_t freq = 10000; // tick every 0.1 ms
     static Timer* instance;
   public:
     static Timer* getInstance();

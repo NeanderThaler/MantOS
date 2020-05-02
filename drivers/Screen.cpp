@@ -1,5 +1,7 @@
 #include "Screen.h"
 #include "../cpu/ports.h"
+#include "../libc/mini_printf.h"
+#include "../drivers/Serialport.h"
 
 
 Screen* Screen::instance = 0;
@@ -17,11 +19,30 @@ void Screen::moveCursor(uint8_t x, uint8_t y){
   outb(0x3D5, (uint8_t) (pos & 0xFF));
   outb(0x3D4, 0x0E);
   outb(0x3D5, (uint8_t) ((pos >> 8) & 0xFF));
+
+    this->cursor_lastx = x;
+    this->cursor_lasty = y;
+
 }
 
-void Screen::printLine(const char* text){
+void Screen::replaceCurrentLine(const char* text){
     uint8_t* cursor = &(this->buffer[0]);
-    cursor+=this->linenum*80;
+    cursor+=this->linenum*NUM_CHARS;
+    uint8_t i=0;
+    while(text[i]!=0){
+        *cursor++ = (uint8_t)*(text+i);
+        i++;
+    }
+    this->moveCursor(i,linenum);
+    for (;i<NUM_CHARS;i++)
+        *cursor++ =' ';
+    this->paint();
+}
+
+void Screen::printNewLine(const char* text){
+
+    uint8_t* cursor = &(this->buffer[0]);
+    cursor+=this->linenum*NUM_CHARS;
     uint8_t i=0;
     while(text[i]!=0){
       *cursor++ = (uint8_t)*(text+i);
@@ -29,14 +50,31 @@ void Screen::printLine(const char* text){
     }
     this->moveCursor(i,linenum);
     this->paint();
+
+    if (this->linenum>=NUM_LINES-1)
+        this->ShiftLinesUp();
+
     this->linenum++;
 }
+
+void Screen::ShiftLinesUp() {
+    int i=0;
+    for (;i<sizeof this->buffer-NUM_CHARS;i++)
+        this->buffer[i]=this->buffer[i+NUM_CHARS];
+    for (;i<sizeof this->buffer;i++)
+        this->buffer[i] = ' ';
+    this->paint();
+    this->cursor_lasty--;
+    this->moveCursor(this->cursor_lastx,this->cursor_lasty);
+    this->linenum--;
+}
+
 
 void Screen::paint(){
   uint8_t* cursor = (uint8_t*) Screen::VIDEO_MEMORY_POINTER;
   uint16_t cur =0;
-  for (int x=0;x<80;x++)
-    for (int y=0;y<25;y++){
+  for (int x=0;x<NUM_CHARS;x++)
+      for (int y=0;y<NUM_LINES;y++){
       *cursor = this->buffer[cur];
       cur++;
       *(cursor+1) = this->color_back*16+this->color_front;//(this->color_back);//<<1+this->color_front;

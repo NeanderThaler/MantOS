@@ -9,7 +9,7 @@ void DescriptorTable::init(Screen* screen) {
 }
 
 void DescriptorTable::init_gdt(){
-    return;
+
      gdt_ptr.limit = (sizeof(gdt_entry_t) * 5) - 1;
      gdt_ptr.base  = (uint32_t)&gdt_entries;
 
