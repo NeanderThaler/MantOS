@@ -26,6 +26,10 @@ void Screen::moveCursor(uint8_t x, uint8_t y){
 }
 
 void Screen::replaceCurrentLine(const char* text){
+    //asm volatile ("int $0x3");
+    char buf[2500];
+    for (int i=0;i<sizeof buf;i++)
+        buf[i] = '_';
     uint8_t* cursor = &(this->buffer[0]);
     cursor+=this->linenum*NUM_CHARS;
     uint8_t i=0;

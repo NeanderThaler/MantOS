@@ -39,12 +39,19 @@ kernelhello.bin: boot/bootsect_hello.bin
 kernel.bin: boot/kernel_entry.o cpu/_Assembly.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200 --oformat binary
 
+kernel.elf: boot/kernel_entry.o cpu/_Assembly.o ${OBJ}
+	${LD} -o $@ $^ -Ttext 0xB200
+
 
 run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
 runMant: boot_stage1 boot_stage2 bootkernel copystuff
 	qemu-system-i386 -hda mantoshdd.img -serial file:serial.log
+
+runDebug: boot_stage1 boot_stage2 bootkernel kernel.elf copystuff
+    qemu-system-i386 -hda mantoshdd.img -serial file:serial.log &
+    ${GDB} -ex "target remote localhost:1234" -ex "symbol-file kernel.elf"
 
 emptyDiskImage:
 		qemu-img create -f raw hd0.bin 135M

@@ -34,7 +34,7 @@ void Timer::init(InterruptHandler* irh){
 void Timer::callback(registers_t *regs) {
       tick++;
       UNUSED(regs);
-      //Screen::getInstance()->printLine("timer");
+      //Screen::getInstance()->printNewLine("timer");
   }
 
 void Timer::sleep (uint32_t ms){

@@ -15,13 +15,15 @@
   .flush:
     ret
 
-
 [GLOBAL idt_flush]    ; Allows the C code to call idt_flush().
 
   idt_flush:
      mov eax, [esp+4]  ; Get the pointer to the IDT, passed as a parameter.
      lidt [eax]        ; Load the IDT pointer.
+
      ret
+
+
 
 
  [extern isr_handler]
@@ -40,8 +42,9 @@
  	mov gs, ax
  	push esp ; registers_t *r
      ; 2. Call C handler
-     cld ; C code following the sysV ABI requires DF to be clear on function entry
+    cld ; C code following the sysV ABI requires DF to be clear on function entry
  	call isr_handler
+
 
      ; 3. Restore state
  	pop eax

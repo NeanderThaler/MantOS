@@ -95,5 +95,5 @@ void Kernel::init(){
     ks.init();
     this->keyboard.setKeyHandler(&ks);
 
-
+    while (true);
 }
