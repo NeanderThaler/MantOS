@@ -38,7 +38,6 @@ void hex_to_ascii(int n, char str[]) {
     else append(str, tmp + '0');
 }
 
-/* K&R */
 void reverse(char s[]) {
     int c, i, j;
     for (i = 0, j = strlen(s)-1; i < j; i++, j--) {
@@ -48,8 +47,7 @@ void reverse(char s[]) {
     }
 }
 
-/* K&R */
-int strlen(char s[]) {
+int strlen(char* s) {
     int i = 0;
     while (s[i] != '\0') ++i;
     return i;

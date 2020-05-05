@@ -1,0 +1,14 @@
+ 0x00007C00     Bootloader
+(0x1000 4KB free for stack)
+ 0x00009000     Stack for BootStage2
+ 0x00009002     info about boot device
+ 0x00009010     memory map
+ 0x0000A000     BootStage2
+ 0x0000B000     Kernel
+!!   0xFFFF     CURRENTLY MAX SIZE FOR KERNEL (20kb)
+ 0x00080000     Extended Bios Data Area
+>0x0009FFFF     end of EBDA
+ 0x000B8000     Video memory
+>0x000CFFFF
+(0x10000 65kb free for kernel stack)
+ 0x00E00000      Kernel Stack

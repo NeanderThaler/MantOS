@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stddef.h>
 #include "../cpu/ports.h"
 #include "../drivers/Serialport.h"
 #include "../drivers/Screen.h"
@@ -8,15 +9,18 @@
 #include "../cpu/InterruptHandler.h"
 #include "../kernel/Timer.h"
 #include "Kernel.h"
+#include "../libc/mem.h"
 #include "KernelShell.h"
 #include "../libc/mini_printf.h"
+#include "MemoryManager.h"
 
 
 
 extern "C" void kernel_main() {
     SerialPort().write_word(0xDDD0);
-    Kernel kernel = Kernel();
-    kernel.init();
+    MemoryManager memman = MemoryManager();
+    memman.init();
+    Kernel* kernel = new Kernel();
 }
 
 Kernel* Kernel::instance = 0;
@@ -24,35 +28,28 @@ Kernel* Kernel::getInstance(){
     return Kernel::instance;
 }
 
-void Kernel::init(){
+Kernel::Kernel(){
     Kernel::instance = this;
+    this->init();
+}
 
+void Kernel::init(){
 
     // initialize Basic Stuff
-    this->screen = Screen();
     this->screen.init();
-
-    this->serialport = SerialPort();
     this->serialport.init();
-
-    this->desctable = DescriptorTable();
     this->desctable.init(&screen);
     this->desctable.init_gdt();
     this->desctable.init_idt();
-
-    this->interruptHandler = InterruptHandler();
     this->interruptHandler.init(&screen);
     // start listening to interrupts
     this->interruptHandler.setIgnoreInterrupts(false);
 
-    this->timer = Timer();
     this->timer.init(&interruptHandler);
 
 
     // GDT, interrupts, timer now sets
 
-    this->disk = Disk();
-    this->keyboard = Keyboard();
     this->keyboard.init(&interruptHandler);
 
 
@@ -85,8 +82,6 @@ void Kernel::init(){
     }
 
 
-
-
     asm volatile ("int $0x3");
     asm volatile ("int $0x4");
 
@@ -94,6 +89,29 @@ void Kernel::init(){
     KernelShell ks = KernelShell();
     ks.init();
     this->keyboard.setKeyHandler(&ks);
+    ks.executeCommand("meminfo");
 
     while (true);
 }
+
+
+void *operator new(size_t size)
+{
+    return calloc(size);
+}
+
+void *operator new[](size_t size)
+{
+    return calloc(size);
+}
+
+void operator delete(void *p)
+{
+    free(p);
+}
+
+void operator delete[](void *p)
+{
+    free(p);
+}
+

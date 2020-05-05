@@ -1,6 +1,7 @@
 [org 0xA000]
 
 MEMORY_START equ 0xB000
+ISLASTSECTOR dw 0x0000
 CURRPOINTER dw 0x0000
 CURRSECTOR dw 0x0000;
 CURRCLUSTER dw 0x0000;
@@ -20,10 +21,29 @@ init:
     call print
     call print_nl
 
+
+    ; get memory map
+    push es
+    push di
+    push bp
+    push sp
+    jmp do_e820
+after_memorymap:
+    mov dx, 0xFEEA
+    call print_hex
+    call print_nl
+    pop sp
+    pop bp
+    pop di
+    pop es
+
+
+
     ; set up memory, to store data in es:bx
     mov ax, 0x00
     mov es, ax
     mov bx, MEMORY_START
+
 
 
     ; [0x9002] contains booted device
@@ -145,7 +165,7 @@ load_cluster:
     mov [CURRSECTOR], ax
 
 
-    mov ecx, [FAT32_SECTORSPERCLUSTER] ;read one cluser
+    mov ecx, [FAT32_SECTORSPERCLUSTER] ; loop over all sectors for one cluster
 
 loop_start:
     mov bx, [CURRPOINTER]
@@ -162,14 +182,21 @@ loop_start:
     add ax, 1
     mov [CURRSECTOR], ax
 
-    loop loop_start
+    loop loop_start  ; loop from mov ecx, [FAT32_SECTORSPERCLUSTER]
+
+    mov dx, [ISLASTSECTOR]
+    cmp dx, 0x0001
+    je finished_reading
+
 
 check_more_cluster:      ; check if more clusters for that file
     call print_nl
     xor dx, dx
-    mov ax, WORD[CURRCLUSTER]
-    mov ecx, 0x0080
-    div ecx  ; result is in ax
+    xor ax, ax
+    mov cx, 0x0080
+    add ax, WORD[CURRCLUSTER]
+    div cx  ; result is in a
+
     add ax, WORD[FAT32_PARTSTART]
     add ax, WORD[FAT32_RESERVEDSECTORS]
     mov [TEMPVAR1], dx ; remainder (byte offset)
@@ -188,9 +215,12 @@ check_more_cluster:      ; check if more clusters for that file
     call print_hex
     mov dx, WORD[bx+6]
     call print_hex
-    cmp dx, 0x0fff
-    je finished_reading
 
+
+    cmp dx, 0x0fff
+    je found_last_cluster
+
+continuecluster:
     mov ax, [bx]
     mov [CURRCLUSTER], ax
 
@@ -209,16 +239,24 @@ check_more_cluster:      ; check if more clusters for that file
 
 finished_reading:
     call print_nl
+    mov dx, 0xFEEF
+    call print_hex
+    call print_nl
     jmp MEMORY_START;
+
 
 finished_error:
     mov dx, 0xEEE1
     call print_hex
     jmp $ ;
 
+found_last_cluster:
+    mov WORD[ISLASTSECTOR], 0x0001
+    jmp continuecluster
+
   %include "boot/print_hex.asm"
   %include "boot/print.asm"
-
+  %include "boot/detect_memory.asm"
   %include "boot/disk.asm"
 
 

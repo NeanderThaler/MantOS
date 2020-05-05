@@ -3,7 +3,8 @@
 #include "../drivers/Keyboard.h"
 #include "../libc/string.h"
 #include "../drivers/Serialport.h"
-
+#include "../libc/mini_printf.h"
+#include "MemoryManager.h"
 
 void KernelShell::init(){
     this->clearBuffer();
@@ -19,7 +20,17 @@ void KernelShell::clearBuffer(){
 }
 
 void KernelShell::executeCommand(char* cmd){
-    Screen::getInstance()->printNewLine(cmd);
+    if (strlen(cmd)>0) {
+        if (strcmp(cmd, "cls")==0){
+            Screen::getInstance()->clear();
+        }else if (strcmp(cmd, "meminfo")==0){
+            MemoryManager::getInstance()->printMemoryInfo(Screen::getInstance());
+        }else {
+            char out[256];
+            mini_snprintf(out, sizeof out,"Unknown Command: %s",cmd);
+            Screen::getInstance()->printNewLine(out);
+        }
+    }
 }
 
 void KernelShell::handleOnKeyRelease(char chr){

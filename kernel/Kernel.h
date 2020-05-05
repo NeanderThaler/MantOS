@@ -26,6 +26,7 @@ private:
     static Kernel *instance;
 public:
     static Kernel* getInstance();
+    Kernel();
     void init();
 
 };

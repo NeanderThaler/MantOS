@@ -29,6 +29,7 @@ class Screen{
     void printNewLine(const char* text);
     void replaceCurrentLine(const char* text);
     void ShiftLinesUp();
+    void clear();
 };
 
 #endif
