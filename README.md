@@ -1,1 +1,113 @@
 # MantOS
+
+MantOS is a hobby x86 operating system written in freestanding 32-bit C++ and NASM assembly. It boots from a FAT32-formatted hard disk image with a custom two-stage bootloader, switches to protected mode, and starts a small kernel with interrupt handling, VGA text output, a keyboard driver, serial logging, and a basic shell.
+
+## Features
+
+- **Custom bootloader**
+  - Stage 1 (MBR code) finds the active partition, parses the FAT32 BPB, and loads `BOOT2.SYS`.
+  - Stage 2 reads the BIOS E820 memory map and loads `KERNEL.SYS` from the FAT32 root directory, following its FAT cluster chain.
+  - A small stub at the start of `KERNEL.SYS` loads a GDT, switches to 32-bit protected mode, and jumps to the kernel.
+- **CPU setup**: GDT (kernel and user segments), 256-entry IDT, CPU exception handlers (0–31), IRQ handlers (32–47), and 8259 PIC remapping.
+- **Drivers**
+  - VGA text mode (80×25) with hardware cursor and scrolling
+  - PS/2 keyboard (scancode set 1, German QWERTZ layout)
+  - Serial port COM1 (38400 baud, 8N1) for debug output
+  - PIT timer (about 10 kHz tick) with busy-wait `sleep`
+  - ATA/IDE disk identification (PIO read is still incomplete)
+- **Memory**: simple bump allocator starting at `0x200000` (`free` is a no-op).
+- **Mini libc**: memory and string helpers, plus `snprintf` / `vsnprintf` (`%d %u %x %X %c %s`, simple zero padding).
+- **Kernel shell** with a `K>` prompt.
+
+## Shell Commands
+
+| Command   | Description                                  |
+|-----------|----------------------------------------------|
+| `cls`     | Clear the screen                             |
+| `meminfo` | Show the BIOS E820 memory map                |
+
+Any other input prints `Unknown Command: <command>`.
+
+## Boot Process
+
+```mermaid
+flowchart LR
+    A[BIOS] --> B["Stage 1 (MBR)<br/>0x7C00"]
+    B -->|loads BOOT2.SYS| C["Stage 2<br/>0xA000"]
+    C -->|E820 map, loads KERNEL.SYS| D["bootkernel stub<br/>0xB000"]
+    D -->|GDT + protected mode| E["kernel_entry<br/>0xB200"]
+    E --> F["kernel_main()"]
+```
+
+## Memory Map
+
+| Address      | Usage                                      |
+|--------------|--------------------------------------------|
+| `0x7C00`     | Stage 1 bootloader                         |
+| `0x9000`     | Stage 2 stack                              |
+| `0x9002`     | BIOS boot drive number                     |
+| `0x9100`     | E820 entry count                           |
+| `0x9104`     | E820 entries (24 bytes each)               |
+| `0xA000`     | Stage 2 bootloader                         |
+| `0xB000`     | `KERNEL.SYS` (protected mode stub)         |
+| `0xB200`     | Kernel code (link address)                 |
+| `0xB8000`    | VGA text memory                            |
+| `0x200000`   | Kernel heap (bump allocator)               |
+| `0xE00000`   | Kernel stack top                           |
+
+The kernel currently has to fit below `0xFFFF`. See [#documentation/memorymap.txt](%23documentation/memorymap.txt) for details.
+
+## Project Structure
+
+```
+boot/      Bootloader stages, GDT, protected mode switch, kernel entry
+cpu/       GDT/IDT, ISR/IRQ stubs, interrupt dispatch, port I/O
+drivers/   Screen, keyboard, serial port, ATA disk
+kernel/    Kernel main, shell, memory manager, timer
+libc/      Freestanding memory/string helpers, mini printf, C++ runtime support
+```
+
+Files that are not part of the current build: `boot/bootsect.asm`, `boot/bootsect_hello.asm`, `cpu/interrupt.asm`, `kernel/kernelold.c`, and `drivers/hdd.c`.
+
+## Requirements
+
+- Linux (or WSL) with `make`, `sudo`, `losetup`, and `mount`
+- `i386-elf` cross-compiler toolchain (`g++`, `ld`, `gdb`), by default in `/usr/local/i386elfgcc/bin`
+- `nasm`
+- `qemu-system-i386` (or Bochs)
+- Python 3
+- A FAT32-formatted disk image `mantoshdd.img` with the partition starting at sector 2048, and a mount point at `/mnt/mantosHD`
+
+Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is installed elsewhere.
+
+## Building and Running
+
+```sh
+make runMant
+```
+
+This assembles both bootloader stages, builds the kernel, copies `BOOT2.SYS` and `KERNEL.SYS` into the image, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
+
+Other targets:
+
+| Target           | Description                                         |
+|------------------|-----------------------------------------------------|
+| `runDebug`       | Build `kernel.elf` and attach GDB to QEMU           |
+| `mountImage`     | Mount the image partition at `/mnt/mantosHD`        |
+| `umountImage`    | Unmount the image                                   |
+| `emptyDiskImage` | Create an empty 135 MB raw disk image               |
+| `clean`          | Remove build artifacts                              |
+
+To run with Bochs instead, use [bochs.cfg](bochs.cfg):
+
+```sh
+bochs -f bochs.cfg
+```
+
+## Known Limitations
+
+- Stage 1 uses CHS reads, only the low 16 bits of the partition LBA, and loads a fixed number of sectors for `BOOT2.SYS`.
+- A20 is not explicitly enabled; no paging.
+- The C++ ATA driver does not yet copy sector data or support writes.
+- Memory is never freed, and the allocator ignores the E820 map.
+- No user mode, multitasking, or filesystem driver in the kernel.
