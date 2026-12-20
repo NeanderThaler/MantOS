@@ -6,6 +6,19 @@ MantOS does not have a device-driver framework or a bus enumerator. The kernel d
 
 Interrupt-driven drivers register callbacks with `InterruptHandler::register_interrupt_handler()`. The keyboard and timer are the current interrupt-driven examples. The disk driver is synchronous and incomplete.
 
+## 64-bit Rust driver foundation
+
+The 64-bit kernel has independent Rust driver modules using the port-I/O helpers in [port.rs](../kernel64/src/drivers/port.rs):
+
+- [serial.rs](../kernel64/src/drivers/serial.rs): COM1 initialization and output.
+- [vga.rs](../kernel64/src/drivers/vga.rs): volatile 80×25 VGA text output with scrolling.
+- [keyboard.rs](../kernel64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue.
+- [timer.rs](../kernel64/src/drivers/timer.rs): 100 Hz PIT tick counter.
+- [ata.rs](../kernel64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
+- [idt.rs](../kernel64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
+
+These drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending.
+
 ## Screen driver
 
 [ drivers/Screen.cpp](../drivers/Screen.cpp) implements an 80×25 VGA text console.

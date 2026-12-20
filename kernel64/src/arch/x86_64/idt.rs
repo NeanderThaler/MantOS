@@ -1,0 +1,106 @@
+use core::arch::asm;
+use core::mem::size_of;
+
+use crate::drivers::port::outb;
+use crate::drivers::{keyboard, timer};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct IdtEntry {
+    offset_low: u16,
+    selector: u16,
+    ist: u8,
+    type_attributes: u8,
+    offset_middle: u16,
+    offset_high: u32,
+    zero: u32,
+}
+
+impl IdtEntry {
+    const fn empty() -> Self {
+        Self {
+            offset_low: 0,
+            selector: 0,
+            ist: 0,
+            type_attributes: 0,
+            offset_middle: 0,
+            offset_high: 0,
+            zero: 0,
+        }
+    }
+}
+
+#[repr(C, packed)]
+struct IdtPointer {
+    limit: u16,
+    base: u64,
+}
+
+extern "C" {
+    fn irq0_stub();
+    fn irq1_stub();
+}
+
+static mut IDT: [IdtEntry; 256] = [IdtEntry::empty(); 256];
+
+fn set_gate(index: usize, handler: u64) {
+    let entry = unsafe { &mut *core::ptr::addr_of_mut!(IDT[index]) };
+    entry.offset_low = (handler & 0xffff) as u16;
+    entry.selector = 0x08;
+    entry.ist = 0;
+    entry.type_attributes = 0x8e;
+    entry.offset_middle = ((handler >> 16) & 0xffff) as u16;
+    entry.offset_high = (handler >> 32) as u32;
+    entry.zero = 0;
+}
+
+fn remap_pic() {
+    outb(0x20, 0x11);
+    outb(0xa0, 0x11);
+    outb(0x21, 0x20);
+    outb(0xa0, 0x28);
+    outb(0x21, 0x04);
+    outb(0xa0, 0x02);
+    outb(0x21, 0x01);
+    outb(0xa0, 0x01);
+    outb(0x21, 0xfc);
+    outb(0xa0, 0xff);
+}
+
+pub fn init() {
+    for index in 0..256 {
+        unsafe {
+            core::ptr::addr_of_mut!(IDT[index]).write(IdtEntry::empty());
+        }
+    }
+
+    set_gate(32, irq0_stub as *const () as usize as u64);
+    set_gate(33, irq1_stub as *const () as usize as u64);
+    remap_pic();
+
+    let pointer = IdtPointer {
+        limit: (size_of::<IdtEntry>() * 256 - 1) as u16,
+        base: core::ptr::addr_of!(IDT) as u64,
+    };
+    unsafe {
+        asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack));
+    }
+}
+
+pub fn enable_interrupts() {
+    unsafe {
+        asm!("sti", options(nomem, nostack));
+    }
+}
+
+#[no_mangle]
+extern "C" fn irq0_handler() {
+    timer::on_irq();
+    outb(0x20, 0x20);
+}
+
+#[no_mangle]
+extern "C" fn irq1_handler() {
+    keyboard::on_irq();
+    outb(0x20, 0x20);
+}

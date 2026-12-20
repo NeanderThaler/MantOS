@@ -115,6 +115,8 @@ Exit criterion: the 64-bit Rust kernel boots in QEMU and prints its serial marke
 
 Exit criterion: each core driver can be initialized and exercised in QEMU.
 
+Phase 2 is implemented and verified in QEMU: ATA reads the boot signature, PIT produces ticks, PS/2 scancodes are queued, and VGA text is written at `0xB8000`.
+
 ### 3. Add read-only FAT32
 
 - Parse the MBR/BPB, FAT, directories, and cluster chains through the block-device interface.

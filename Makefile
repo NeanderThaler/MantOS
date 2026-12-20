@@ -13,6 +13,7 @@ KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
+KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/fs/*.rs)
 
 # -g: Use debugging symbols in gcc
 CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
@@ -33,7 +34,7 @@ kernel64_image: $(KERNEL64_SYS)
 $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 	nasm -f elf64 $< -o $@
 
-$(KERNEL64_ELF): $(KERNEL64_DIR)/src/main.rs $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
+$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(KERNEL64_DIR) && cargo build --release
 

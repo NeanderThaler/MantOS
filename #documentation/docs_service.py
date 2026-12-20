@@ -22,7 +22,7 @@ DOCS = (
 )
 DOC_BY_ID = {doc_id: (title, filename) for doc_id, title, filename in DOCS}
 DOC_BY_FILENAME = {filename: (doc_id, title) for doc_id, title, filename in DOCS}
-SAFE_SUFFIXES = {".md", ".txt", ".asm", ".cpp", ".h", ".c", ".py", ".sh", ".cfg", ".json", ".toml", ".yaml", ".yml"}
+SAFE_SUFFIXES = {".md", ".txt", ".asm", ".cpp", ".h", ".c", ".py", ".rs", ".sh", ".cfg", ".json", ".toml", ".yaml", ".yml"}
 SAFE_FILENAMES = {"Makefile", "bochs.cfg"}
 
 

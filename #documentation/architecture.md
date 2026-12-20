@@ -2,7 +2,7 @@
 
 ## Design overview
 
-MantOS currently boots through a 32-bit C++ loader into a minimal 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel currently provides serial output; module loading, process isolation, and the remaining drivers are planned.
+MantOS currently boots through a 32-bit C++ loader into a minimal 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel currently provides serial, VGA, keyboard, timer, and ATA/IDE driver foundations; module loading, process isolation, and FAT32 are planned.
 
 ```mermaid
 flowchart LR
@@ -41,6 +41,12 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `kernel/Loader64.cpp` | Identity page tables for the first 16 MiB | Implemented |
 | `kernel64/src/main.rs` | Minimal 64-bit Rust kernel and serial output | Implemented |
 | `kernel64/src/arch/x86_64/entry.asm` | 64-bit stack setup and kernel entry | Implemented |
+| `kernel64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
+| `kernel64/src/drivers/serial.rs` | COM1 serial driver | Implemented |
+| `kernel64/src/drivers/vga.rs` | VGA text driver | Implemented |
+| `kernel64/src/drivers/keyboard.rs` | PS/2 scancode queue | Implemented |
+| `kernel64/src/drivers/timer.rs` | PIT tick driver | Implemented |
+| `kernel64/src/drivers/ata.rs` | ATA/IDE PIO block driver | Implemented; hardware validation pending |
 | `kernel/Kernel.cpp` | Kernel singleton and initialization sequence | Implemented |
 | `kernel/KernelShell.cpp` | Interactive command line | Implemented |
 | `kernel/MemoryManager.cpp` | Bump allocator and E820 display | Implemented, not a general-purpose allocator |
