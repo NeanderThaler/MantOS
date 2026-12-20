@@ -1,3 +1,5 @@
+pub use super::lfn::DirectoryEntryInfo;
+use super::lfn::{entry_matches, DirectoryDecoder};
 use crate::drivers::block::BlockDevice;
 
 const SECTOR_SIZE: usize = 512;
@@ -5,9 +7,7 @@ const MBR_PARTITION_TABLE: usize = 446;
 const PARTITION_ENTRY_SIZE: usize = 16;
 const FAT32_EOC: u32 = 0x0fff_fff8;
 const FAT32_MAX_CLUSTER: u64 = 0x0fff_ffef;
-const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_DIRECTORY: u8 = 0x10;
-const ATTR_LONG_NAME: u8 = 0x0f;
 
 pub struct Fat32<B: BlockDevice> {
     device: B,
@@ -35,23 +35,6 @@ struct DirectoryEntry {
     attributes: u8,
     first_cluster: u32,
     file_size: u32,
-}
-
-#[derive(Clone, Copy)]
-pub struct DirectoryEntryInfo {
-    pub name: [u8; 11],
-    pub attributes: u8,
-    pub first_cluster: u32,
-    pub file_size: u32,
-}
-
-impl DirectoryEntryInfo {
-    pub const EMPTY: Self = Self {
-        name: [0; 11],
-        attributes: 0,
-        first_cluster: 0,
-        file_size: 0,
-    };
 }
 
 impl<B: BlockDevice> Fat32<B> {
@@ -174,6 +157,7 @@ impl<B: BlockDevice> Fat32<B> {
         }
 
         self.validate_chain(directory_cluster)?;
+        let mut decoder = DirectoryDecoder::new();
         let mut cluster = directory_cluster;
         let mut chain_length = 0u64;
         let mut count = 0usize;
@@ -192,29 +176,16 @@ impl<B: BlockDevice> Fat32<B> {
                 }
 
                 for entry_bytes in sector.chunks_exact(32) {
-                    let first_byte = entry_bytes[0];
-                    if first_byte == 0x00 {
+                    if entry_bytes[0] == 0x00 {
                         return Some(count);
                     }
-                    if first_byte == 0xe5 {
-                        continue;
+                    if let Some(info) = decoder.decode_entry(entry_bytes) {
+                        if count >= output.len() {
+                            return None;
+                        }
+                        output[count] = info;
+                        count += 1;
                     }
-                    let attributes = entry_bytes[11];
-                    if attributes == ATTR_LONG_NAME || attributes & ATTR_VOLUME_ID != 0 {
-                        continue;
-                    }
-                    if count >= output.len() {
-                        return None;
-                    }
-                    let mut name = [0u8; 11];
-                    name.copy_from_slice(&entry_bytes[..11]);
-                    output[count] = DirectoryEntryInfo {
-                        name,
-                        attributes,
-                        first_cluster: directory_entry_cluster(entry_bytes),
-                        file_size: u32_at(entry_bytes, 28),
-                    };
-                    count += 1;
                 }
             }
 
@@ -378,8 +349,11 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     fn find_entry(&mut self, directory_cluster: u32, component: &str) -> Option<DirectoryEntry> {
-        let wanted_name = short_name(component)?;
+        if component.is_empty() {
+            return None;
+        }
         self.validate_chain(directory_cluster)?;
+        let mut decoder = DirectoryDecoder::new();
         let mut cluster = directory_cluster;
         let mut chain_length = 0u64;
 
@@ -398,24 +372,17 @@ impl<B: BlockDevice> Fat32<B> {
                 }
 
                 for entry_bytes in sector.chunks_exact(32) {
-                    let first_byte = entry_bytes[0];
-                    if first_byte == 0x00 {
+                    if entry_bytes[0] == 0x00 {
                         return None;
                     }
-                    if first_byte == 0xe5 {
-                        continue;
-                    }
-
-                    let attributes = entry_bytes[11];
-                    if attributes == ATTR_LONG_NAME || attributes & ATTR_VOLUME_ID != 0 {
-                        continue;
-                    }
-                    if short_name_matches(&entry_bytes[..11], &wanted_name) {
-                        return Some(DirectoryEntry {
-                            attributes,
-                            first_cluster: directory_entry_cluster(entry_bytes),
-                            file_size: u32_at(entry_bytes, 28),
-                        });
+                    if let Some(info) = decoder.decode_entry(entry_bytes) {
+                        if entry_matches(&info, component, &entry_bytes[..11]) {
+                            return Some(DirectoryEntry {
+                                attributes: info.attributes,
+                                first_cluster: info.first_cluster,
+                                file_size: info.file_size,
+                            });
+                        }
                     }
                 }
             }
@@ -578,73 +545,6 @@ impl<B: BlockDevice> Fat32<B> {
             Some(lba)
         }
     }
-}
-
-fn short_name(component: &str) -> Option<[u8; 11]> {
-    let bytes = component.as_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-
-    let mut dot = None;
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'.' {
-            if dot.is_some() {
-                return None;
-            }
-            dot = Some(index);
-        }
-    }
-
-    let (base_length, extension_length) = match dot {
-        Some(index) => (index, bytes.len() - index - 1),
-        None => (bytes.len(), 0),
-    };
-    if base_length == 0
-        || base_length > 8
-        || extension_length > 3
-        || (dot.is_some() && extension_length == 0)
-    {
-        return None;
-    }
-
-    let mut result = [b' '; 11];
-    for index in 0..base_length {
-        result[index] = valid_short_name_byte(bytes[index])?.to_ascii_uppercase();
-    }
-    if let Some(index) = dot {
-        for extension_index in 0..extension_length {
-            result[8 + extension_index] =
-                valid_short_name_byte(bytes[index + 1 + extension_index])?.to_ascii_uppercase();
-        }
-    }
-    Some(result)
-}
-
-fn valid_short_name_byte(byte: u8) -> Option<u8> {
-    if byte < 0x21 || byte > 0x7e {
-        return None;
-    }
-    match byte {
-        b'"' | b'*' | b'+' | b',' | b'/' | b':' | b';' | b'<' | b'=' | b'>' | b'?' | b'['
-        | b'\\' | b']' | b'|' => None,
-        _ => Some(byte),
-    }
-}
-
-fn short_name_matches(entry_name: &[u8], wanted_name: &[u8; 11]) -> bool {
-    for index in 0..11 {
-        if entry_name[index].to_ascii_uppercase() != wanted_name[index] {
-            return false;
-        }
-    }
-    true
-}
-
-fn directory_entry_cluster(entry: &[u8]) -> u32 {
-    let high = u16_at(entry, 20) as u32;
-    let low = u16_at(entry, 26) as u32;
-    (high << 16) | low
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {

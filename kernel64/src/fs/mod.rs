@@ -1,4 +1,5 @@
 pub mod fat32;
+mod lfn;
 
 use crate::drivers::ata::AtaDrive;
 

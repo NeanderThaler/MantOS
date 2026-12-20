@@ -2,7 +2,8 @@ use super::loader::{self, ModuleEntry};
 use crate::fs::{self, DirectoryEntryInfo};
 
 const MAX_MODULES: usize = 4;
-const PATH_CAPACITY: usize = 64;
+const PATH_CAPACITY: usize = 512;
+const DISCOVERY_CAPACITY: usize = 32;
 
 #[derive(Clone, Copy)]
 struct Slot {
@@ -24,6 +25,8 @@ impl Slot {
 }
 
 static mut SLOTS: [Slot; MAX_MODULES] = [Slot::EMPTY; MAX_MODULES];
+static mut DISCOVERY_ENTRIES: [DirectoryEntryInfo; DISCOVERY_CAPACITY] =
+    [DirectoryEntryInfo::EMPTY; DISCOVERY_CAPACITY];
 
 fn path_matches(slot: &Slot, path: &str) -> bool {
     let bytes = path.as_bytes();
@@ -31,21 +34,25 @@ fn path_matches(slot: &Slot, path: &str) -> bool {
         && bytes
             .iter()
             .zip(slot.path[..slot.path_len].iter())
-            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+            .all(|(left, right)| left == right)
 }
 
 fn is_module_entry(entry: &DirectoryEntryInfo) -> bool {
-    if entry.attributes & 0x10 != 0 {
+    if entry.attributes & 0x10 != 0 || entry.name_len == 0 {
         return false;
     }
-    let has_base = entry.name[..8].iter().any(|byte| *byte != b' ');
-    has_base && entry.name[8..11].eq_ignore_ascii_case(b"MOD")
+    let name = &entry.name[..entry.name_len];
+    let dot = match name.iter().rposition(|byte| *byte == b'.') {
+        Some(dot) => dot,
+        None => return false,
+    };
+    dot > 0 && dot + 1 < name.len() && name[dot + 1..].eq_ignore_ascii_case(b"mod")
 }
 
 fn make_module_path(
     directory: &str,
-    name: &[u8; 11],
-    output: &mut [u8; 64],
+    entry: &DirectoryEntryInfo,
+    output: &mut [u8; PATH_CAPACITY],
 ) -> Option<usize> {
     let mut length = 0usize;
     for byte in directory.as_bytes() {
@@ -63,52 +70,37 @@ fn make_module_path(
         length += 1;
     }
 
-    let base_length = (0..8)
-        .rev()
-        .find(|index| name[*index] != b' ')
-        .map(|index| index + 1)
-        .unwrap_or(0);
-    if base_length == 0 || length + base_length + 5 > output.len() {
+    let name = &entry.name[..entry.name_len];
+    if name.is_empty() || length + name.len() >= output.len() {
         return None;
     }
-    output[length..length + base_length].copy_from_slice(&name[..base_length]);
-    length += base_length;
-
-    let extension_length = (0..3)
-        .rev()
-        .find(|index| name[8 + *index] != b' ')
-        .map(|index| index + 1)
-        .unwrap_or(0);
-    if extension_length != 0 {
-        output[length] = b'.';
-        length += 1;
-        output[length..length + extension_length]
-            .copy_from_slice(&name[8..8 + extension_length]);
-        length += extension_length;
-    }
+    output[length..length + name.len()].copy_from_slice(name);
+    length += name.len();
+    output[length] = 0;
     Some(length)
 }
 
 pub fn load_all(directory: &str) -> i32 {
-    let mut entries = [DirectoryEntryInfo::EMPTY; 32];
+    let entries = unsafe { &mut *core::ptr::addr_of_mut!(DISCOVERY_ENTRIES) };
     let count = {
         let file_system = match fs::file_system() {
             Some(file_system) => file_system,
             None => return -1,
         };
-        match file_system.list_directory(directory, &mut entries) {
+        match file_system.list_directory(directory, entries) {
             Some(count) => count,
             None => return -2,
         }
     };
 
     let mut loaded = 0i32;
-    for entry in entries[..count].iter() {
-        if !is_module_entry(entry) {
+    for index in 0..count {
+        let entry = entries[index];
+        if !is_module_entry(&entry) {
             continue;
         }
-        let mut path = [0u8; 64];
-        let path_length = match make_module_path(directory, &entry.name, &mut path) {
+        let mut path = [0u8; PATH_CAPACITY];
+        let path_length = match make_module_path(directory, &entry, &mut path) {
             Some(length) => length,
             None => return -3,
         };
@@ -126,7 +118,7 @@ pub fn load_all(directory: &str) -> i32 {
 }
 
 pub fn load(path: &str) -> i32 {
-    if path.len() > PATH_CAPACITY {
+    if path.is_empty() || path.len() >= PATH_CAPACITY {
         return -1;
     }
 
