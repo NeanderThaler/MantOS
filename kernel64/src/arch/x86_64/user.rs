@@ -155,8 +155,36 @@ struct GdtPointer {
 static mut TSS: Tss = Tss::empty();
 static mut GDT: Gdt64 = Gdt64::empty();
 
+#[no_mangle]
+pub static mut USER_ENTRY: u64 = 0;
+#[no_mangle]
+pub static mut USER_STACK_POINTER: u64 = 0;
+static mut KERNEL_CONTEXT_RSP: u64 = 0;
+static mut USER_TRAMPOLINE_STACK: [u8; 128] = [0; 128];
+
 extern "C" {
-    pub fn enter_user_mode(entry: u64, stack: u64) -> !;
+    fn switch_context(old_rsp: *mut u64, new_rsp: u64);
+    fn start_thread(new_rsp: u64) -> !;
+    fn user_mode_trampoline();
+}
+
+pub fn enter_user_mode(entry: u64, stack: u64) {
+    unsafe {
+        USER_ENTRY = entry;
+        USER_STACK_POINTER = stack;
+        let stack_start = core::ptr::addr_of_mut!(USER_TRAMPOLINE_STACK) as *mut u8 as u64;
+        let entry_rsp = ((stack_start + 128) & !0xfu64) - 8;
+        let return_slot = (entry_rsp - 8) as *mut u64;
+        return_slot.write(user_mode_trampoline as *const () as usize as u64);
+        switch_context(core::ptr::addr_of_mut!(KERNEL_CONTEXT_RSP), entry_rsp - 56);
+    }
+}
+
+pub fn exit_user_mode() -> ! {
+    unsafe {
+        asm!("sti", options(nomem, nostack));
+        start_thread(KERNEL_CONTEXT_RSP)
+    }
 }
 
 pub fn init() {

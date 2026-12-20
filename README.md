@@ -26,8 +26,13 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
 |-----------|----------------------------------------------|
 | `cls`     | Clear the screen                             |
 | `meminfo` | Show the BIOS E820 memory map                |
+| `msh`     | Start the user-mode MantOS Shell             |
 
 Any other input prints `Unknown Command: <command>`.
+
+## MantOS Shell
+
+The user-mode `msh` program provides a `msh>` prompt. Its initial commands are `help` for a command list and `exit` to return to the kernel shell.
 
 ## Boot Process
 
