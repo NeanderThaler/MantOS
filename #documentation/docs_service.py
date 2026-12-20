@@ -18,6 +18,7 @@ DOCS = (
     ("drivers", "Drivers", "drivers.md"),
     ("boot", "Boot process", "boot.md"),
     ("implementation", "Features and limitations", "implementation.md"),
+    ("plan", "64-bit kernel plan", "plan.md"),
 )
 DOC_BY_ID = {doc_id: (title, filename) for doc_id, title, filename in DOCS}
 DOC_BY_FILENAME = {filename: (doc_id, title) for doc_id, title, filename in DOCS}

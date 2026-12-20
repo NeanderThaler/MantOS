@@ -10,6 +10,7 @@ DOCS = [
     ("drivers", "Drivers"),
     ("boot", "Boot process"),
     ("implementation", "Features and limitations"),
+    ("plan", "64-bit kernel plan"),
 ]
 
 
