@@ -1,0 +1,59 @@
+# Implemented features and limitations
+
+## Implemented features
+
+| Feature | Implementation | Notes |
+| --- | --- | --- |
+| Protected mode | GDT, `CR0.PE`, far jump, 32-bit segments | No paging or user-mode transition |
+| GDT | Five entries: null, kernel code/data, user code/data | Kernel descriptors are used in the current kernel |
+| IDT | 256 entries with exception stubs 0–31 and IRQ stubs 32–47 | PIC remapped to `0x20`/`0x28` |
+| Interrupt dispatch | Register save/restore, C++ handler table, PIC EOI | Drivers register callbacks |
+| VGA text output | 80×25 buffer at `0xB8000` | Light-green on black, cursor control, scrolling |
+| Keyboard | PS/2 port `0x60`, IRQ1, scancode set 1 | German QWERTZ tables and Shift handling |
+| Serial | COM1 at `0x3F8` | 38400 baud, 8N1; byte/word/dword output helpers |
+| Timer | PIT IRQ0 | Approximately 10 kHz tick; busy-wait `sleep()` |
+| Memory map | BIOS E820 collection | Displayed by `meminfo` |
+| Allocation | Bump allocator starting counter at `0x200000` | 4 KiB granularity; no free list |
+| Shell | Keyboard-driven command line | `cls` and `meminfo` |
+| C++ support | `new`/`delete`, pure-virtual stub | Allocation uses the bump allocator |
+| Formatting | Minimal `snprintf`/`vsnprintf` | `%d`, `%u`, `%x`, `%X`, `%c`, `%s`, simple zero padding |
+
+## Kernel shell
+
+The shell prompt is `K>`. It accepts printable characters, backspace, and Enter. Commands are case-sensitive.
+
+| Command | Behavior |
+| --- | --- |
+| `cls` | Clears the VGA text buffer and resets the cursor |
+| `meminfo` | Prints the E820 entries captured during boot |
+| Anything else | Prints `Unknown Command: <command>` |
+
+The shell has a 65-byte command buffer. It is a diagnostic command line, not a full filesystem or process shell.
+
+## Diagnostics and debugging
+
+At the start of `kernel_main()`, the kernel writes the word `0xDDD0` to the serial port. In the QEMU command used by `runMant`, COM1 is redirected to `serial.log`; the little-endian bytes are `d0 dd`.
+
+The `runDebug` target builds `kernel.elf` and attempts to attach GDB to QEMU on `localhost:1234`. The normal QEMU invocation does not include an explicit `-s`/`-S` pair, so debuggers should verify the target configuration before relying on that target.
+
+## Known limitations
+
+- **Storage:** the ATA/IDE driver identifies devices and issues a PIO read command, but does not copy sector data into the supplied buffer. `Disk::write()` is empty.
+- **Filesystem:** there is no kernel FAT32 driver or general file API. FAT32 support is concentrated in the experimental bootloader.
+- **Memory:** `free()` is a no-op. The allocator ignores the E820 map and does not reclaim memory.
+- **CPU state:** A20 is not explicitly enabled and paging is not used.
+- **Execution model:** there is no user mode, multitasking, scheduler, process creation, or isolation between kernel and user code.
+- **Bootloader portability:** stage 1 uses CHS reads, limited partition-LBA bits, and a fixed 24-sector load. Stage 2's FAT32 cluster handling is experimental.
+- **Input/output:** keyboard handling is focused on the current QWERTZ shell; serial output is primarily diagnostic rather than a complete console.
+- **Legacy code:** several old source files are present but excluded from the current Makefile build, including `kernel/kernelold.c`, `drivers/hdd.c`, `cpu/interrupt.asm`, and the old `bootsect` variants.
+
+## Current build artifacts
+
+| Artifact | Purpose |
+| --- | --- |
+| `boot_stage1.bin` | Stage 1 bytes written to image sector 0 |
+| `boot_stage2.sys` | Stage 2 copied as `BOOT2.SYS` |
+| `kernel.bin` | Flat kernel binary linked at `0xB200` |
+| `kernel.sys` | Protected-mode stub followed by `kernel.bin`; copied as `KERNEL.SYS` |
+| `kernel.elf` | Symbolic kernel image for debugging |
+| `mantoshdd.img` | Raw disk image containing the MBR and FAT32 partition |

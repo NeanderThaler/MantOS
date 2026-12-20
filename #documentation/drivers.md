@@ -1,0 +1,89 @@
+# Drivers
+
+## Driver model
+
+MantOS does not have a device-driver framework or a bus enumerator. The kernel directly constructs driver objects and initializes them during boot. Hardware access uses x86 port I/O through `inb`, `inw`, `outb`, and `outw` in [cpu/ports.cpp](../cpu/ports.cpp).
+
+Interrupt-driven drivers register callbacks with `InterruptHandler::register_interrupt_handler()`. The keyboard and timer are the current interrupt-driven examples. The disk driver is synchronous and incomplete.
+
+## Screen driver
+
+[ drivers/Screen.cpp](../drivers/Screen.cpp) implements an 80×25 VGA text console.
+
+- Video memory is at `0xB8000`.
+- The internal buffer contains 2,000 character bytes.
+- The default colors are black background and light-green foreground.
+- `printNewLine()` appends text and advances to another line.
+- `replaceCurrentLine()` redraws the current line, used by the shell prompt.
+- `ShiftLinesUp()` scrolls the buffer when the bottom is reached.
+- `clear()` fills the buffer with spaces and resets the cursor.
+- The hardware cursor is controlled through ports `0x3D4` and `0x3D5`.
+
+`Screen::init()` registers the static instance used by other subsystems. The driver renders text memory; it is not a graphical framebuffer driver.
+
+## Keyboard driver
+
+[Keyboard.cpp](../drivers/Keyboard.cpp) handles PS/2 keyboard IRQ1.
+
+- The callback reads the scancode from port `0x60`.
+- Scancodes with the high bit set are treated as key releases.
+- Enter is `0x1C`; backspace is `0x0E`.
+- Scancode values above `SC_MAX` are ignored.
+- Lowercase and uppercase German QWERTZ mapping tables provide characters.
+- Left Shift (`0x2A`) selects the uppercase table.
+- Characters are forwarded to an `IKeyHandler`, which is the kernel shell in the current kernel.
+
+The driver tracks key state in `key_pressed`. It does not implement a complete modifier-state model, all keyboard layouts, or a general input event system.
+
+## Serial port driver
+
+[Serialport.cpp](../drivers/Serialport.cpp) implements COM1 at port `0x3F8`.
+
+Initialization configures:
+
+- Baud-rate divisor 3, approximately 38400 baud.
+- 8 data bits, no parity, one stop bit (8N1).
+- FIFO enable and clear.
+- RTS/DSR-related modem control bits.
+
+The class provides `write()` for strings, `write_byte()`, `write_word()`, and `write_dword()`. Output waits for the transmitter-empty status before writing. The kernel uses this interface for its boot marker and other diagnostics.
+
+QEMU's `runMant` target redirects COM1 to `serial.log`, making the serial output available as a boot log.
+
+## ATA/IDE disk driver
+
+[Disk.cpp](../drivers/Disk.cpp) contains a partial ATA/IDE PIO implementation.
+
+- `DeviceInfo` stores drive type, channel, capabilities, size, and model information.
+- `devno` selects drive and channel: drive is `devno % 2`, channel is `devno >> 1`.
+- The primary command port is derived from `0x1F0`.
+- Device identification uses the ATA IDENTIFY command `0xEC`.
+- `read_sector()` programs LBA registers and issues command `0x24`.
+- `read()` currently has a TODO for multiple sectors.
+- `write()` is empty.
+
+The read path does not yet copy the returned sector data into the caller's buffer. The kernel's disk initialization/read exercise should therefore not be interpreted as a working filesystem or disk-read service.
+
+The older `drivers/hdd.c`, `drivers/hdd.h`, and partition-related files are not part of the current Makefile source list.
+
+## Hardware port summary
+
+| Hardware | Ports |
+| --- | --- |
+| VGA cursor | `0x3D4`, `0x3D5` |
+| PS/2 keyboard data | `0x60` |
+| COM1 serial | `0x3F8`–`0x3FF` |
+| PIC master/slave | `0x20`–`0x21`, `0xA0`–`0xA1` |
+| PIT | `0x40`, command `0x43` |
+| Primary ATA/IDE | Derived from `0x1F0` |
+
+## Driver source map
+
+| File | Responsibility |
+| --- | --- |
+| [Screen.cpp](../drivers/Screen.cpp) | VGA text output, cursor, clearing, and scrolling |
+| [Keyboard.cpp](../drivers/Keyboard.cpp) | PS/2 scancode input and QWERTZ mapping |
+| [Serialport.cpp](../drivers/Serialport.cpp) | COM1 setup and diagnostic output |
+| [Disk.cpp](../drivers/Disk.cpp) | ATA identification and incomplete PIO read support |
+
+For kernel initialization and interrupt registration, see [Kernel](kernel.md). For the list of unimplemented functionality, see [Implemented features and limitations](implementation.md).

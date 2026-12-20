@@ -104,6 +104,23 @@ To run with Bochs instead, use [bochs.cfg](bochs.cfg):
 bochs -f bochs.cfg
 ```
 
+## Documentation
+
+- [Documentation overview](%23documentation/index.md)
+- [Architecture](%23documentation/architecture.md)
+- [Kernel](%23documentation/kernel.md)
+- [Drivers](%23documentation/drivers.md)
+- [Boot process and disk layout](%23documentation/boot.md)
+- [Implemented features and limitations](%23documentation/implementation.md)
+- [HTML documentation viewer](http://127.0.0.1:8765/) — dynamic navigation, search, and Mermaid diagrams.
+
+To start the documentation service from WSL:
+
+```sh
+cd /mnt/c/Projects/MantOS/#documentation
+python3 docs_service.py --host 127.0.0.1 --port 8765
+```
+
 ## Known Limitations
 
 - Stage 1 uses CHS reads, only the low 16 bits of the partition LBA, and loads a fixed number of sectors for `BOOT2.SYS`.
