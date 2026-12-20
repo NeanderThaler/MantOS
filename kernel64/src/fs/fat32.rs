@@ -229,6 +229,43 @@ impl<B: BlockDevice> Fat32<B> {
         }
     }
 
+    pub fn directory_exists(&mut self, path: &str) -> bool {
+        let path_bytes = path.as_bytes();
+        let mut position = 0usize;
+        if path_bytes.first() == Some(&b'/') {
+            position = 1;
+        }
+        if position == path_bytes.len() {
+            return true;
+        }
+
+        let mut directory_cluster = self.root_cluster;
+        loop {
+            let component_start = position;
+            while position < path_bytes.len() && path_bytes[position] != b'/' {
+                position += 1;
+            }
+            if position == component_start {
+                return false;
+            }
+            let entry = match self.find_entry(directory_cluster, &path[component_start..position]) {
+                Some(entry) => entry,
+                None => return false,
+            };
+            if position == path_bytes.len() {
+                return entry.attributes & ATTR_DIRECTORY != 0;
+            }
+            if entry.attributes & ATTR_DIRECTORY == 0 {
+                return false;
+            }
+            directory_cluster = entry.first_cluster;
+            position += 1;
+            if position == path_bytes.len() {
+                return true;
+            }
+        }
+    }
+
     fn read_bpb(
         device: &mut B,
         partition_lba: u64,

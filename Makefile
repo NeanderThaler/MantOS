@@ -69,7 +69,7 @@ $(MSH_ELF): $(MSH_RS_SOURCES) $(MSH_ENTRY) $(MSH_DIR)/linker.ld $(MSH_DIR)/Cargo
 	rm -f $@
 	cd $(MSH_DIR) && cargo build --release
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image $(MODULE_EXAMPLE) $(MODULE_DRIVER)
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -77,6 +77,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image $(MODULE_
 	sudo cp kernel.sys /mnt/mantosHD/KERNEL.SYS
 	sudo mkdir -p /mnt/mantosHD/bin
 	sudo cp $(MSH_ELF) /mnt/mantosHD/bin/msh
+	sudo cp $(MSH_DIR)/hello.txt /mnt/mantosHD/hello.txt
 	sudo mkdir -p /mnt/mantosHD/modules
 	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod
 	sudo cp $(MODULE_DRIVER) /mnt/mantosHD/modules/driver.mod

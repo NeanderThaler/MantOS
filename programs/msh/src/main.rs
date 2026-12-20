@@ -4,6 +4,8 @@
 use core::arch::asm;
 use core::panic::PanicInfo;
 
+mod path;
+
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     loop {
@@ -19,14 +21,62 @@ fn syscall1(number: u64, arg1: u64) -> u64 {
     result
 }
 
+const SYS_FS_LIST: u64 = 3;
+const SYS_FS_READ: u64 = 4;
+const SYS_FS_IS_DIR: u64 = 5;
+const LIST_CAPACITY: usize = 4096;
+const FILE_CAPACITY: usize = 65536;
+
+static mut LIST_BUFFER: [u8; LIST_CAPACITY] = [0; LIST_CAPACITY];
+static mut FILE_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
+
+fn syscall2(number: u64, arg1: u64, arg2: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") arg1,
+            in("rsi") arg2
+        );
+    }
+    result
+}
+
 fn sys_write_char(byte: u8) {
     syscall1(1, byte as u64);
 }
 
-fn sys_write_str(text: &str) {
-    for byte in text.bytes() {
-        sys_write_char(byte);
+fn sys_write_bytes(bytes: &[u8]) {
+    for byte in bytes {
+        sys_write_char(*byte);
     }
+}
+
+fn sys_write_str(text: &str) {
+    sys_write_bytes(text.as_bytes());
+}
+
+fn list_output() -> &'static mut [u8] {
+    unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(LIST_BUFFER) as *mut u8,
+            LIST_CAPACITY,
+        )
+    }
+}
+
+fn file_output() -> &'static mut [u8] {
+    unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(FILE_BUFFER) as *mut u8,
+            FILE_CAPACITY,
+        )
+    }
+}
+
+fn sys_failed(result: u64) -> bool {
+    (result as i64) < 0
 }
 
 fn sys_read_char() -> u8 {
@@ -94,10 +144,136 @@ fn command_equals(command: &[u8], expected: &[u8]) -> bool {
             .all(|(left, right)| left == right)
 }
 
+fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    if command.len() <= prefix.len() || command[..prefix.len()] != prefix[..] {
+        return None;
+    }
+    Some(&command[prefix.len()..])
+}
+
+fn list_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
+    let mut resolved = [0u8; path::PATH_CAPACITY];
+    let _path_length = match path::resolve(&cwd[..cwd_length], argument, &mut resolved) {
+        Some(length) => length,
+        None => {
+            sys_write_str("Path too long\n");
+            return;
+        }
+    };
+    let output = list_output();
+    let result = syscall2(
+        SYS_FS_LIST,
+        resolved.as_ptr() as u64,
+        output.as_mut_ptr() as u64,
+    );
+    if sys_failed(result) {
+        sys_write_str("Could not list directory\n");
+        return;
+    }
+    let length = result as usize;
+    if length > output.len() {
+        sys_write_str("Invalid directory response\n");
+        return;
+    }
+    sys_write_bytes(&output[..length]);
+}
+
+fn read_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
+    let mut resolved = [0u8; path::PATH_CAPACITY];
+    let _path_length = match path::resolve(&cwd[..cwd_length], argument, &mut resolved) {
+        Some(length) => length,
+        None => {
+            sys_write_str("Path too long\n");
+            return;
+        }
+    };
+    let output = file_output();
+    let result = syscall2(
+        SYS_FS_READ,
+        resolved.as_ptr() as u64,
+        output.as_mut_ptr() as u64,
+    );
+    if sys_failed(result) {
+        sys_write_str("Could not read file\n");
+        return;
+    }
+    let length = result as usize;
+    if length > output.len() {
+        sys_write_str("Invalid file response\n");
+        return;
+    }
+    sys_write_bytes(&output[..length]);
+}
+
+fn change_directory(argument: &[u8], cwd: &mut [u8; path::PATH_CAPACITY], cwd_length: &mut usize) {
+    let mut resolved = [0u8; path::PATH_CAPACITY];
+    let path_length = match path::resolve(&cwd[..*cwd_length], argument, &mut resolved) {
+        Some(length) => length,
+        None => {
+            sys_write_str("Path too long\n");
+            return;
+        }
+    };
+    if syscall1(SYS_FS_IS_DIR, resolved.as_ptr() as u64) != 1 {
+        sys_write_str("Not a directory\n");
+        return;
+    }
+    cwd[..path_length].copy_from_slice(&resolved[..path_length]);
+    cwd[path_length] = 0;
+    *cwd_length = path_length;
+}
+
+fn handle_command(
+    command: &[u8],
+    cwd: &mut [u8; path::PATH_CAPACITY],
+    cwd_length: &mut usize,
+) -> bool {
+    if command.is_empty() {
+        return false;
+    }
+    if command_equals(command, b"exit") {
+        return true;
+    }
+    if command_equals(command, b"help") {
+        sys_write_str("Commands: help, exit, ls [path], cat <path>, cd [path], pwd\n");
+        return false;
+    }
+    if command_equals(command, b"pwd") {
+        sys_write_bytes(&cwd[..*cwd_length]);
+        sys_write_char(b'\n');
+        return false;
+    }
+    if command_equals(command, b"ls") {
+        list_directory(b"", cwd, *cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"ls ") {
+        list_directory(argument, cwd, *cwd_length);
+        return false;
+    }
+    if command_equals(command, b"cd") {
+        change_directory(b"/", cwd, cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"cd ") {
+        change_directory(argument, cwd, cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"cat ") {
+        read_file(argument, cwd, *cwd_length);
+        return false;
+    }
+    sys_write_str("Unknown command\n");
+    false
+}
+
 #[no_mangle]
 extern "C" fn msh_main() -> ! {
-    let mut line = [0u8; 64];
+    let mut line = [0u8; path::MAX_PATH];
     let mut length = 0usize;
+    let mut cwd = [0u8; path::PATH_CAPACITY];
+    cwd[0] = b'/';
+    let mut cwd_length = 1usize;
     sys_write_str("msh> ");
 
     loop {
@@ -110,11 +286,8 @@ extern "C" fn msh_main() -> ! {
         match scancode {
             0x1c => {
                 sys_write_char(b'\n');
-                if command_equals(&line[..length], b"exit") {
+                if handle_command(&line[..length], &mut cwd, &mut cwd_length) {
                     sys_exit();
-                }
-                if command_equals(&line[..length], b"help") {
-                    sys_write_str("Commands: help, exit\n");
                 }
                 length = 0;
                 sys_write_str("msh> ");
