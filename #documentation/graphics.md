@@ -2,20 +2,31 @@
 
 ## Status and scope
 
-The current display support is an 80×25 VGA text console using video memory at `0xB8000`. It is not a graphical framebuffer driver. There is no VBE mode setup, linear framebuffer mapping, GPU driver, software renderer, graphical cursor, or window manager yet. A PS/2 mouse event driver is available separately.
+The current display support includes an 80×25 VGA text console and an experimental QEMU DISPI 1920×1080 32-bit framebuffer path. The QEMU path includes PCI/BAR discovery, explicit framebuffer mapping, a software test desktop, and a saved-background mouse cursor with button colors. VBE mode setup, generic GPU drivers, and a window manager are not implemented yet. A PS/2 mouse event driver is also available separately.
 
 This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader and provide a text-mode fallback. The initial graphical target is a single 1920×1080 display with 32-bit pixels and a kernel-mode window manager. This document does not replace the [64-bit kernel plan](plan.md) or the [networking plan](network.md).
 
 ## Reference target and constraints
 
-- Use a VESA BIOS Extensions (VBE) linear framebuffer when the firmware provides a suitable mode. This is the preferred first path because it keeps the first renderer independent of a specific GPU.
-- If VBE cannot provide the required mode, add a PCI display-controller driver and program the mode through that device. PCI and DMA work can share the prerequisites described in the [networking plan](network.md), but graphics does not require a network card.
+- Use a VESA BIOS Extensions (VBE) linear framebuffer when the firmware provides a suitable mode. This keeps the renderer independent of a specific GPU where VBE supports the requested resolution.
+- For QEMU's standard VGA adapter, use the PCI DISPI interface for 1920×1080; SeaBIOS VBE does not expose that resolution. The current implementation targets this QEMU path, while VBE and other GPU drivers remain later work. PCI and DMA work can share the prerequisites described in the [networking plan](network.md), but graphics does not require a network card.
 - Query and set the display mode while firmware services are available, in real mode or through the VBE protected-mode interface. Do not call legacy BIOS services after entering long mode. Pass the resulting mode information to the 64-bit kernel in a fixed-width boot-information structure.
 - A 1920×1080 32-bit frame is about 8 MiB. Double buffering needs about 16 MiB before window buffers and page tables. Use the mode's pitch, not just its width, when calculating buffer sizes and row addresses.
 - The current transition identity-maps only the first 16 MiB. A linear framebuffer is often at a high physical address, so its mapping must be added explicitly; do not assume that the existing mapping covers it.
 - The current kernel image is padded to 128 KiB and the loader reads 256 sectors. If the graphics code grows the image, update the image padding/truncation and loader read length together and add a size check.
 - Frame and window buffers need a kernel allocator or fixed pools with checked sizes and explicit lifetimes. The existing non-reclaiming bump-allocation approach is not sufficient for a long-lived window manager.
 - Keep VGA text output available for early diagnostics and fallback. Once graphical mode is active, use the framebuffer API rather than mixing text-memory writes with graphical output.
+
+## Current implementation status
+
+The `graphics-framebuffer` branch implements the QEMU DISPI milestone:
+
+- The 32-bit loader discovers the QEMU VGA PCI device, enables its memory BAR, and records a validated graphics-information structure at `0x8000`.
+- The Rust kernel maps the linear framebuffer at virtual address `0x20000000`, activates DISPI, and draws a clipped test desktop.
+- The shell loop consumes PS/2 mouse events and moves a saved-background cursor with button colors. Relative QMP input events are used for testing; overflow packets are rejected. Use small relative QMP events for deterministic tests.
+- The initial implementation does not allocate a full back buffer or implement windows. Those remain phase 4 and later work.
+
+QEMU validation confirmed the 1920×1080 capture, expected corner/panel colors, and cursor movement. Physical GPU and VBE behavior remain untested.
 
 ## Proposed architecture
 
