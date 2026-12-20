@@ -5,8 +5,6 @@ global start_thread
 global thread_trampoline
 global user_mode_trampoline
 global syscall_stub
-extern USER_ENTRY
-extern USER_STACK_POINTER
 extern kernel_main
 extern irq0_handler
 extern irq1_handler
@@ -110,16 +108,17 @@ user_mode_trampoline:
     mov es, ax
     mov fs, ax
     mov gs, ax
-    mov rax, [rel USER_ENTRY]
-    mov rdx, [rel USER_STACK_POINTER]
+    mov rax, [rsp]
+    mov rdx, [rax]
+    mov rcx, [rax + 8]
     push 0x1b
-    push rdx
+    push rcx
     pushfq
     pop rcx
     or rcx, 0x200
     push rcx
     push 0x23
-    push rax
+    push rdx
     iretq
 
 syscall_stub:

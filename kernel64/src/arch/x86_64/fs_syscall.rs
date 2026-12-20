@@ -1,14 +1,10 @@
 use crate::fs::{self, DirectoryEntryInfo};
+use crate::process::memory::valid_user_range;
 
 const PATH_CAPACITY: usize = 512;
 const LIST_CAPACITY: usize = 4096;
 const READ_CAPACITY: usize = 65536;
 const MAX_DIRECTORY_ENTRIES: usize = 256;
-
-const USER_PROGRAM_START: u64 = 0x400000;
-const USER_PROGRAM_END: u64 = 0x500000;
-const USER_STACK_START: u64 = 0x700000;
-const USER_STACK_END: u64 = 0x800000;
 
 const ERROR_INVALID_PATH: u64 = u64::MAX;
 const ERROR_INVALID_OUTPUT: u64 = u64::MAX - 1;
@@ -18,15 +14,6 @@ const ERROR_NOT_MOUNTED: u64 = u64::MAX - 4;
 
 static mut DIRECTORY_ENTRIES: [DirectoryEntryInfo; MAX_DIRECTORY_ENTRIES] =
     [DirectoryEntryInfo::EMPTY; MAX_DIRECTORY_ENTRIES];
-
-fn valid_user_range(address: u64, length: usize) -> bool {
-    let end = match address.checked_add(length as u64) {
-        Some(end) => end,
-        None => return false,
-    };
-    (address >= USER_PROGRAM_START && end <= USER_PROGRAM_END)
-        || (address >= USER_STACK_START && end <= USER_STACK_END)
-}
 
 fn copy_path(pointer: u64, output: &mut [u8; PATH_CAPACITY]) -> Option<usize> {
     let mut length = 0usize;
@@ -117,7 +104,7 @@ pub fn list(path_pointer: u64, output_pointer: u64) -> u64 {
         Some(output) => output,
         None => return ERROR_INVALID_OUTPUT,
     };
-    let file_system = match fs::file_system() {
+    let mut file_system = match fs::file_system() {
         Some(file_system) => file_system,
         None => return ERROR_NOT_MOUNTED,
     };
@@ -147,7 +134,7 @@ pub fn read(path_pointer: u64, output_pointer: u64) -> u64 {
     if !valid_user_range(output_pointer, READ_CAPACITY) {
         return ERROR_INVALID_OUTPUT;
     }
-    let file_system = match fs::file_system() {
+    let mut file_system = match fs::file_system() {
         Some(file_system) => file_system,
         None => return ERROR_NOT_MOUNTED,
     };
@@ -169,7 +156,7 @@ pub fn is_directory(path_pointer: u64) -> u64 {
         Some(path) => path,
         None => return ERROR_INVALID_PATH,
     };
-    let file_system = match fs::file_system() {
+    let mut file_system = match fs::file_system() {
         Some(file_system) => file_system,
         None => return ERROR_NOT_MOUNTED,
     };

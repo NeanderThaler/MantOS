@@ -83,7 +83,7 @@ fn make_module_path(
 pub fn load_all(directory: &str) -> i32 {
     let entries = unsafe { &mut *core::ptr::addr_of_mut!(DISCOVERY_ENTRIES) };
     let count = {
-        let file_system = match fs::file_system() {
+        let mut file_system = match fs::file_system() {
             Some(file_system) => file_system,
             None => return -1,
         };

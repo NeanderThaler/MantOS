@@ -66,6 +66,33 @@ fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a str> {
     core::str::from_utf8(&command[prefix.len()..]).ok()
 }
 
+fn write_pid(pid: u32) {
+    let mut digits = [0u8; 8];
+    for index in 0..digits.len() {
+        let shift = (digits.len() - index - 1) * 4;
+        let value = ((pid >> shift) & 0xf) as u8;
+        digits[index] = if value < 10 {
+            b'0' + value
+        } else {
+            b'a' + value - 10
+        };
+    }
+    for digit in digits {
+        serial::write(digit);
+        vga::write_char(digit);
+    }
+}
+
+fn process_state_name(state: crate::process::ProcessState) -> &'static str {
+    match state {
+        crate::process::ProcessState::Empty => "empty",
+        crate::process::ProcessState::Ready => "ready",
+        crate::process::ProcessState::Running => "running",
+        crate::process::ProcessState::Blocked => "blocked",
+        crate::process::ProcessState::Exited => "exited",
+    }
+}
+
 pub fn run() -> ! {
     let mut command = [0u8; 64];
     let mut length = 0usize;
@@ -83,7 +110,43 @@ pub fn run() -> ! {
                     serial::write(b'\n');
                     vga::write_str("\n");
                     let mut handled = false;
-                    if command_equals(&command[..length], b"msh") {
+                    if let Some(path) = command_argument(&command[..length], b"spawn ") {
+                        handled = true;
+                        match crate::program::spawn(path) {
+                            Ok(pid) => {
+                                serial::write_str("pid=");
+                                vga::write_str("pid=");
+                                write_pid(pid);
+                                serial::write_str("\n");
+                                vga::write_str("\n");
+                            }
+                            Err(()) => {
+                                serial::write_str("Could not spawn process\n");
+                                vga::write_str("Could not spawn process\n");
+                            }
+                        }
+                    } else if command_equals(&command[..length], b"waitall") {
+                        handled = true;
+                        if crate::process::waitall().is_ok() {
+                            serial::write_str("processes reaped\n");
+                            vga::write_str("processes reaped\n");
+                        } else {
+                            serial::write_str("Could not wait for processes\n");
+                            vga::write_str("Could not wait for processes\n");
+                        }
+                    } else if let Some(path) = command_argument(&command[..length], b"run ") {
+                        handled = true;
+                        match crate::program::start(path) {
+                            Ok(()) => {
+                                serial::write_str("process exited\n");
+                                vga::write_str("process exited\n");
+                            }
+                            Err(()) => {
+                                serial::write_str("Could not run process\n");
+                                vga::write_str("Could not run process\n");
+                            }
+                        }
+                    } else if command_equals(&command[..length], b"msh") {
                         handled = true;
                         match crate::program::start_msh() {
                             Ok(()) => {
@@ -94,6 +157,30 @@ pub fn run() -> ! {
                                 serial::write_str("Could not start msh\n");
                                 vga::write_str("Could not start msh\n");
                             }
+                        }
+                    } else if command_equals(&command[..length], b"ps") {
+                        handled = true;
+                        let processes = crate::process::snapshot();
+                        let mut count = 0;
+                        for process in processes
+                            .iter()
+                            .filter(|process| process.state != crate::process::ProcessState::Empty)
+                        {
+                            count += 1;
+                            serial::write_str("pid=");
+                            vga::write_str("pid=");
+                            write_pid(process.id);
+                            serial::write_str(" state=");
+                            vga::write_str(" state=");
+                            let state = process_state_name(process.state);
+                            serial::write_str(state);
+                            vga::write_str(state);
+                            serial::write(b'\n');
+                            vga::write_char(b'\n');
+                        }
+                        if count == 0 {
+                            serial::write_str("no processes\n");
+                            vga::write_str("no processes\n");
                         }
                     } else if let Some(path) = command_argument(&command[..length], b"modload ") {
                         handled = true;

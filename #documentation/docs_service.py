@@ -20,6 +20,7 @@ DOCS = (
     ("boot", "Boot process", "boot.md"),
     ("implementation", "Features and limitations", "implementation.md"),
     ("plan", "64-bit kernel plan", "plan.md"),
+    ("process", "Processes and multithreading plan", "process.md"),
     ("network", "Networking plan", "network.md"),
     ("graphics", "Graphics and window manager plan", "graphics.md"),
 )

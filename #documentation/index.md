@@ -12,6 +12,7 @@ These documents describe the current source tree. They distinguish implemented f
 - [Boot process and disk layout](boot.md): the MBR, FAT32 loading stages, protected-mode transition, and kernel entry.
 - [Implemented features and limitations](implementation.md): a feature inventory, shell commands, debugging information, and known gaps.
 - [64-bit kernel plan](plan.md): the planned boot, kernel, driver, filesystem, multithreading, module, and program-execution architecture and repository layout.
+- [Processes and multithreading plan](process.md): the process model, private address spaces, unified scheduler, syscall ABI, validated two-process milestone, and implementation phases.
 - [Networking plan](network.md): the proposed PCI/NIC driver, Ethernet, IPv4, ARP, UDP, and TCP architecture and implementation phases.
 - [Graphics and window manager plan](graphics.md): the proposed 1920×1080 framebuffer, software renderer, input, compositor, and window-manager architecture.
 - [HTML documentation viewer](http://127.0.0.1:8765/): dynamic navigation, search, Mermaid diagrams, and zoom controls.

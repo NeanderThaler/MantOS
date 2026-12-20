@@ -18,7 +18,7 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
   - ATA/IDE disk identification and PIO read/write support (hardware validation pending)
 - **Memory**: simple bump allocator starting at `0x200000` (`free` is a no-op).
 - **Mini libc**: memory and string helpers, plus `snprintf` / `vsnprintf` (`%d %u %x %X %c %s`, simple zero padding).
-- **Kernel shell** with a `K>` prompt, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
+- **Kernel shell** with a `K>` prompt, two concurrent user-process slots with private memory, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
 
 ## Shell Commands
 
@@ -27,6 +27,10 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
 | `cls`     | Clear the screen                             |
 | `meminfo` | Show the BIOS E820 memory map                |
 | `msh`     | Start the user-mode MantOS Shell             |
+| `spawn <path>` | Start a background process (two slots)   |
+| `waitall` | Wait for and reap all background processes |
+| `run <path>` | Run a process and wait for it             |
+| `ps`      | List process IDs and states                  |
 
 The 64-bit kernel shell also accepts `modload <path>`, `modunload <path>`, `modreload <path>`, and `modscan <directory>` for modules stored under `/modules`.
 
@@ -66,7 +70,9 @@ flowchart LR
 | `0x70000`–`0x72000` | 64-bit transition page tables       |
 | `0x100000` | 64-bit Rust kernel load address            |
 | `0x200000` | 64-bit kernel stack top                    |
+| `0x300000`–`0x314000` | Five ring-0 scheduler stacks |
 | `0x600000`–`0x640000` | Kernel-module slots              |
+| `0x800000`–`0x1000000` | Fixed two-process physical memory pool |
 
 The kernel currently has to fit below `0xFFFF`. See [#documentation/memorymap.txt](%23documentation/memorymap.txt) for details.
 
@@ -105,7 +111,7 @@ Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is in
 make runMant
 ```
 
-This assembles both bootloader stages, builds the 32-bit loader, 64-bit Rust kernel, and `msh`, generates the test modules, copies the FAT32 files into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
+This assembles both bootloader stages, builds the 32-bit loader, 64-bit Rust kernel, `msh`, and the process-test `worker`, generates the test modules, copies the FAT32 files into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
 
 From WSL, the same build-and-run flow can also be started with:
 
@@ -138,6 +144,7 @@ bochs -f bochs.cfg
 - [Boot process and disk layout](%23documentation/boot.md)
 - [Implemented features and limitations](%23documentation/implementation.md)
 - [64-bit kernel plan](%23documentation/plan.md) — planned architecture and repository layout
+- [Processes and multithreading plan](%23documentation/process.md) — proposed process model, private address spaces, unified scheduler, syscall ABI, and implementation phases
 - [Networking plan](%23documentation/network.md) — proposed NIC, IPv4, ARP, UDP, and TCP architecture and phases
 - [Graphics and window manager plan](%23documentation/graphics.md) — proposed 1920×1080 framebuffer, renderer, compositor, and window manager
 - [HTML documentation viewer](http://127.0.0.1:8765/) — dynamic navigation, search, automatic Markdown refresh, and Mermaid diagrams.
@@ -155,4 +162,5 @@ python3 docs_service.py --host 127.0.0.1 --port 8765
 - A20 is not explicitly enabled; no paging.
 - ATA/IDE PIO support still needs QEMU and physical-hardware validation; writes are limited to whole sectors.
 - Memory is never freed, and the allocator ignores the E820 map.
-- No user mode, multitasking, or filesystem driver in the kernel.
+- Process memory uses fixed low-RAM pools rather than E820-aware allocation.
+- User-initiated process creation/wait syscalls, per-process keyboard routing, and comprehensive console/driver locking are not implemented.

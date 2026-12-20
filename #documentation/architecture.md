@@ -2,7 +2,7 @@
 
 ## Design overview
 
-MantOS currently boots through a 32-bit C++ loader into a 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel provides serial, VGA, keyboard, timer, ATA/IDE driver foundations, kernel threads, read-only FAT32 with case-sensitive long filenames, user-mode program execution, and dynamically loaded position-independent kernel modules with a reference-counted driver registry.
+MantOS currently boots through a 32-bit C++ loader into a 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel provides serial, VGA, keyboard, timer, ATA/IDE driver foundations, kernel threads, two concurrent user-process slots with private address spaces, read-only FAT32 with case-sensitive long filenames, and dynamically loaded position-independent kernel modules with a reference-counted driver registry.
 
 ```mermaid
 flowchart LR
@@ -42,14 +42,16 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `kernel64/src/main.rs` | Minimal 64-bit Rust kernel and serial output | Implemented |
 | `kernel64/src/arch/x86_64/entry.asm` | 64-bit stack setup and kernel entry | Implemented |
 | `kernel64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
-| `kernel64/src/sched/mod.rs` | Kernel thread stacks, run queues, and context switching | Implemented |
+| `kernel64/src/sched/mod.rs` | Unified kernel/user slots, ring-0 stacks, run queues, and context switching | Implemented for fixed capacities |
 | `kernel64/src/fs/fat32.rs` | Read-only FAT32 mounting, file reads, and directory listing | Implemented |
 | `kernel64/src/fs/lfn.rs` | Case-sensitive long-filename decoding and exact short-name fallback | Implemented |
 | `kernel64/src/program/elf.rs` | ELF64 executable parser | Implemented |
-| `kernel64/src/program/loader.rs` | Program loading into user memory | Implemented |
+| `kernel64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
+| `kernel64/src/process/memory.rs` | Private process image/stack pages and page tables | Two-process implementation |
+| `kernel64/src/process/mod.rs` | Process IDs, lifecycle, waiting, and process table | Two-process implementation |
 | `kernel64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
-| `kernel64/src/arch/x86_64/syscall.rs` | Console and process-exit syscalls | Implemented |
-| `kernel64/src/shell.rs` | Kernel shell, `msh` launcher, and module commands | Implemented |
+| `kernel64/src/arch/x86_64/syscall.rs` | Console, filesystem, exit, yield, and PID syscalls | Implemented |
+| `kernel64/src/shell.rs` | Kernel shell, `spawn`, `waitall`, `run`, `msh`, `ps`, and module commands | Implemented |
 | `kernel64/src/modules/format.rs` | Module header validation and malformed-input tests | Implemented |
 | `kernel64/src/modules/loader.rs` | FAT32 module loading, exports, and slot cleanup | Implemented |
 | `kernel64/src/modules/registry.rs` | Module discovery, reference counts, and load/unload/reload | Implemented |
@@ -97,9 +99,11 @@ The bootloader and kernel use fixed low-memory addresses. The kernel is linked a
 | `0x72000` | Page directory with 2 MiB mappings |
 | `0x100000` | 64-bit Rust kernel load address |
 | `0x200000` | 64-bit kernel stack top |
-| `0x400000`–`0x500000` | User program region |
+| `0x300000`–`0x314000` | Five fixed 16 KiB ring-0 scheduler stacks |
+| `0x400000`–`0x500000` | Per-process virtual ELF image region |
 | `0x600000`–`0x640000` | Four 64 KiB kernel-module slots |
-| `0x700000`–`0x800000` | User stack region |
+| `0x700000`–`0x800000` | Per-process virtual user stack region |
+| `0x800000`–`0x1000000` | Fixed physical pool for two process image/stack/page-table slots |
 
 The E820 count and entries are consumed by `MemoryManager::printMemoryInfo()`. The allocator advances in 4 KiB units; it does not use the E820 map to reserve or exclude memory regions.
 
@@ -149,7 +153,7 @@ boot_stage1.bin
   -> first bytes of mantoshdd.img sector 0
 ```
 
-The 64-bit kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit loader reads that image with the ATA driver before entering long mode. The `msh` program is built as ELF64 and copied to `/bin/msh`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
+The 64-bit kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit loader reads that image with the ATA driver before entering long mode. The `msh` and process-test `worker` programs are built as ELF64 and copied to `/bin/msh` and `/bin/worker`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
 
 `copystuff` uses a loop device with a 1,048,576-byte offset (sector 2048), mounts it at `/mnt/mantosHD`, copies the two files, unmounts it, and runs `copyboot.py`. `copyboot.py` writes the stage 1 bytes to the beginning of the image while preserving the partition table.
 

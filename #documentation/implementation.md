@@ -29,7 +29,7 @@ The shell prompt is `K>`. It accepts printable characters, backspace, and Enter.
 | `meminfo` | Prints the E820 entries captured during boot |
 | Anything else | Prints `Unknown Command: <command>` |
 
-The shell has a 65-byte command buffer. It is a diagnostic command line, not a full filesystem or process shell.
+The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `ps` for PID/state reporting, and the existing module commands. Two user-process slots are available; a third spawn while both are occupied returns an error.
 
 ## MantOS Shell
 
@@ -49,7 +49,7 @@ The `runDebug` target builds `kernel.elf`, starts QEMU paused with a GDB server 
 - **Filesystem:** FAT32 is read-only; shell file APIs use fixed buffers. Long names are limited to 20 LFN entries and 255 UTF-8 bytes, with exact short-name fallback when LFN validation fails.
 - **Memory:** `free()` is a no-op. The allocator ignores the E820 map and does not reclaim memory.
 - **CPU state:** A20 is not explicitly enabled and paging is not used.
-- **Execution model:** there is no user mode, multitasking, scheduler, process creation, or isolation between kernel and user code.
+- **Execution model:** the `process-manager` worktree has reusable kernel-thread slots and two user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, and `ps` are available, and QEMU tests cover timer preemption and repeated lifecycle cleanup. General user-pointer helpers, user-initiated process syscalls, per-process keyboard routing, comprehensive console/driver locking, and E820-aware allocation remain unimplemented.
 - **Bootloader portability:** stage 1 uses CHS reads, limited partition-LBA bits, and a fixed 24-sector load. Stage 2's FAT32 cluster handling is experimental.
 - **Input/output:** keyboard handling is focused on the current QWERTZ shell; serial output is primarily diagnostic rather than a complete console.
 - **Legacy code:** several old source files are present but excluded from the current Makefile build, including `kernel/kernelold.c`, `drivers/hdd.c`, `cpu/interrupt.asm`, and the old `bootsect` variants.
