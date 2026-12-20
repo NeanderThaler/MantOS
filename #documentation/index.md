@@ -1,6 +1,6 @@
 # MantOS documentation
 
-MantOS is a hobby 32-bit x86 operating system written in freestanding C++ and NASM assembly. It boots from a FAT32 hard-disk image, enters protected mode, and starts a small kernel with text output, keyboard input, interrupts, a timer, serial diagnostics, and a minimal shell.
+MantOS is a hobby x86 operating system. Its current boot path uses a 32-bit C++ loader to enter a minimal 64-bit Rust kernel, while retaining the original 32-bit kernel components.
 
 These documents describe the current source tree. They distinguish implemented functionality from experimental or incomplete code.
 

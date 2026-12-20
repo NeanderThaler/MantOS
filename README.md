@@ -1,6 +1,6 @@
 # MantOS
 
-MantOS is a hobby x86 operating system written in freestanding 32-bit C++ and NASM assembly. It boots from a FAT32-formatted hard disk image with a custom two-stage bootloader, switches to protected mode, and starts a small kernel with interrupt handling, VGA text output, a keyboard driver, serial logging, and a basic shell.
+MantOS is a hobby x86 operating system. Its current boot path uses a custom two-stage NASM bootloader and a 32-bit C++ loader to enter a minimal 64-bit Rust kernel. The original 32-bit kernel remains available as the loader stage.
 
 ## Features
 
@@ -8,6 +8,7 @@ MantOS is a hobby x86 operating system written in freestanding 32-bit C++ and NA
   - Stage 1 (MBR code) finds the active partition, parses the FAT32 BPB, and loads `BOOT2.SYS`.
   - Stage 2 reads the BIOS E820 memory map and loads `KERNEL.SYS` from the FAT32 root directory, following its FAT cluster chain.
   - A small stub at the start of `KERNEL.SYS` loads a GDT, switches to 32-bit protected mode, and jumps to the kernel.
+  - The 32-bit loader reads a raw 64-bit Rust kernel from LBA 1, enables long mode, and jumps to it.
 - **CPU setup**: GDT (kernel and user segments), 256-entry IDT, CPU exception handlers (0–31), IRQ handlers (32–47), and 8259 PIC remapping.
 - **Drivers**
   - VGA text mode (80×25) with hardware cursor and scrolling
@@ -36,7 +37,8 @@ flowchart LR
     B -->|loads BOOT2.SYS| C["Stage 2<br/>0xA000"]
     C -->|E820 map, loads KERNEL.SYS| D["bootkernel stub<br/>0xB000"]
     D -->|GDT + protected mode| E["kernel_entry<br/>0xB200"]
-    E --> F["kernel_main()"]
+    E --> F["kernel_main()<br/>32-bit loader"]
+    F -->|reads LBA 1| G["64-bit Rust kernel<br/>0x100000"]
 ```
 
 ## Memory Map
@@ -54,6 +56,9 @@ flowchart LR
 | `0xB8000`    | VGA text memory                            |
 | `0x200000`   | Kernel heap (bump allocator)               |
 | `0xE00000`   | Kernel stack top                           |
+| `0x70000`–`0x72000` | 64-bit transition page tables       |
+| `0x100000` | 64-bit Rust kernel load address            |
+| `0x200000` | 64-bit kernel stack top                    |
 
 The kernel currently has to fit below `0xFFFF`. See [#documentation/memorymap.txt](%23documentation/memorymap.txt) for details.
 
@@ -76,7 +81,7 @@ Files that are not part of the current build: `boot/bootsect.asm`, `boot/bootsec
 - Linux (or WSL) with `make`, `sudo`, `losetup`, and `mount`
 - `i386-elf` cross-compiler toolchain (`g++`, `ld`, `gdb`), by default in `/usr/local/i386elfgcc/bin`
 - `nasm`
-- `qemu-system-i386` (or Bochs)
+- `qemu-system-x86_64`
 - Python 3
 - A FAT32-formatted disk image `mantoshdd.img` with the partition starting at sector 2048, and a mount point at `/mnt/mantosHD`
 
@@ -88,7 +93,7 @@ Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is in
 make runMant
 ```
 
-This assembles both bootloader stages, builds the kernel, copies `BOOT2.SYS` and `KERNEL.SYS` into the image, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
+This assembles both bootloader stages, builds the 32-bit loader and 64-bit Rust kernel, copies `BOOT2.SYS` and `KERNEL.SYS` into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
 
 From WSL, the same build-and-run flow can also be started with:
 

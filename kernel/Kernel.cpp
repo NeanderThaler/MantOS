@@ -16,11 +16,25 @@
 
 
 
+extern "C" void prepare_long_mode();
+extern "C" void enter_long_mode(uint32_t kernel_address);
+
 extern "C" void kernel_main() {
     SerialPort().write_word(0xDDD0);
-    MemoryManager memman = MemoryManager();
-    memman.init();
-    Kernel* kernel = new Kernel();
+
+    constexpr uint32_t KERNEL64_ADDRESS = 0x100000;
+    constexpr uint32_t KERNEL64_SECTORS = 256;
+
+    Disk disk;
+    disk.init(0);
+    if (!disk.read(1, reinterpret_cast<uint8_t*>(KERNEL64_ADDRESS), KERNEL64_SECTORS * 512)) {
+        SerialPort().write_word(0xDDD1);
+        while (true) {}
+    }
+
+    prepare_long_mode();
+    enter_long_mode(KERNEL64_ADDRESS);
+    while (true) {}
 }
 
 Kernel* Kernel::instance = 0;
