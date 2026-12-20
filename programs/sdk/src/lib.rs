@@ -32,6 +32,28 @@ pub fn write_str(text: &str) {
     write_bytes(text.as_bytes());
 }
 
+pub fn run(path: &str) -> i64 {
+    let mut buffer = [0u8; 512];
+    let bytes = path.as_bytes();
+    if bytes.len() >= buffer.len() {
+        return -1;
+    }
+    buffer[..bytes.len()].copy_from_slice(bytes);
+    syscall1(14, buffer.as_ptr() as u64) as i64
+}
+
+pub fn wait(pid: u32) -> i64 {
+    syscall1(15, pid as u64) as i64
+}
+
+pub fn getpid() -> u32 {
+    syscall1(17, 0) as u32
+}
+
+pub fn yield_now() {
+    let _ = syscall1(16, 0);
+}
+
 pub fn exit(status: u64) -> ! {
     syscall1(SYS_EXIT, status);
     loop {

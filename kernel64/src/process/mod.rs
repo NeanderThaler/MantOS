@@ -93,7 +93,10 @@ fn find_pid(pid: u32) -> Option<usize> {
 
 pub fn create_from_elf<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Result<u32, i32> {
     let index = find_free().ok_or(ERROR_FULL)?;
-    let loaded = memory::load_process_image(fs, path, index).ok_or(ERROR_INVALID)?;
+    let loaded = memory::load_process_image(fs, path, index).map_err(|error| match error {
+        memory::LoadError::NotFound => ERROR_NOT_FOUND,
+        memory::LoadError::Invalid => ERROR_INVALID,
+    })?;
     let id = allocate_pid();
     let process = Process {
         id,
