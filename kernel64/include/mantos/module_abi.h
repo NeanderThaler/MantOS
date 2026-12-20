@@ -27,6 +27,16 @@ typedef struct MantosModuleExports {
     uint64_t register_driver;
 } MantosModuleExports;
 
+typedef struct MantosDriverOperations {
+    uint32_t abi_version;
+    uint32_t size;
+    uint64_t open;
+    uint64_t close;
+    uint64_t read;
+    uint64_t write;
+    uint64_t ioctl;
+} MantosDriverOperations;
+
 typedef struct MantosModuleInfo {
     uint32_t magic;
     uint16_t format_version;

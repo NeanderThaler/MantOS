@@ -37,6 +37,23 @@ struct DirectoryEntry {
     file_size: u32,
 }
 
+#[derive(Clone, Copy)]
+pub struct DirectoryEntryInfo {
+    pub name: [u8; 11],
+    pub attributes: u8,
+    pub first_cluster: u32,
+    pub file_size: u32,
+}
+
+impl DirectoryEntryInfo {
+    pub const EMPTY: Self = Self {
+        name: [0; 11],
+        attributes: 0,
+        first_cluster: 0,
+        file_size: 0,
+    };
+}
+
 impl<B: BlockDevice> Fat32<B> {
     pub fn mount(mut device: B) -> Option<Self> {
         let mut sector = [0u8; SECTOR_SIZE];
@@ -123,6 +140,92 @@ impl<B: BlockDevice> Fat32<B> {
             if position == path_bytes.len() {
                 return None;
             }
+        }
+    }
+
+    pub fn list_directory(
+        &mut self,
+        path: &str,
+        output: &mut [DirectoryEntryInfo],
+    ) -> Option<usize> {
+        let path_bytes = path.as_bytes();
+        let mut position = 0usize;
+        if path_bytes.first() == Some(&b'/') {
+            position = 1;
+        }
+
+        let mut directory_cluster = self.root_cluster;
+        while position < path_bytes.len() {
+            let component_start = position;
+            while position < path_bytes.len() && path_bytes[position] != b'/' {
+                position += 1;
+            }
+            if position == component_start {
+                return None;
+            }
+            let entry = self.find_entry(directory_cluster, &path[component_start..position])?;
+            if entry.attributes & ATTR_DIRECTORY == 0 {
+                return None;
+            }
+            directory_cluster = entry.first_cluster;
+            if position < path_bytes.len() {
+                position += 1;
+            }
+        }
+
+        self.validate_chain(directory_cluster)?;
+        let mut cluster = directory_cluster;
+        let mut chain_length = 0u64;
+        let mut count = 0usize;
+        loop {
+            if chain_length >= self.cluster_count {
+                return None;
+            }
+            chain_length += 1;
+            self.validate_cluster(cluster)?;
+
+            for sector_index in 0..self.sectors_per_cluster {
+                let lba = self.cluster_lba(cluster, sector_index)?;
+                let mut sector = [0u8; SECTOR_SIZE];
+                if !self.device.read_sector(lba, &mut sector) {
+                    return None;
+                }
+
+                for entry_bytes in sector.chunks_exact(32) {
+                    let first_byte = entry_bytes[0];
+                    if first_byte == 0x00 {
+                        return Some(count);
+                    }
+                    if first_byte == 0xe5 {
+                        continue;
+                    }
+                    let attributes = entry_bytes[11];
+                    if attributes == ATTR_LONG_NAME || attributes & ATTR_VOLUME_ID != 0 {
+                        continue;
+                    }
+                    if count >= output.len() {
+                        return None;
+                    }
+                    let mut name = [0u8; 11];
+                    name.copy_from_slice(&entry_bytes[..11]);
+                    output[count] = DirectoryEntryInfo {
+                        name,
+                        attributes,
+                        first_cluster: directory_entry_cluster(entry_bytes),
+                        file_size: u32_at(entry_bytes, 28),
+                    };
+                    count += 1;
+                }
+            }
+
+            let next = self.next_cluster(cluster)?;
+            if next >= FAT32_EOC {
+                return Some(count);
+            }
+            if !self.is_valid_cluster(next) {
+                return None;
+            }
+            cluster = next;
         }
     }
 

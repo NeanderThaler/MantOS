@@ -159,7 +159,7 @@ Phase 5 is implemented and verified in QEMU: the kernel shell starts `/bin/msh` 
 
 Exit criterion: the kernel can read a complete module image from disk.
 
-Phase 6 is implemented: module images are read from `/modules` through the FAT32 filesystem, including short-read and missing-file handling. The build installs `/modules/example.mod` and `/modules/driver.mod` for integration testing.
+Phase 6 is implemented: module images are read from `/modules` through the FAT32 filesystem, including short-read and missing-file handling. Directory listing and `load_all` discovery load every `.mod` file in a directory. The build installs `/modules/example.mod` and `/modules/driver.mod` for integration testing.
 
 ### 7. Implement the module loader
 
@@ -194,7 +194,7 @@ Phase 8 is implemented with a generic driver registry and a PIC driver-module in
 
 Exit criterion: malformed modules are rejected cleanly and valid modules work repeatedly across reboots.
 
-Phase 9 is partially implemented: the format validator has focused malformed-input tests and the loader rejects unsupported relocations. FAT32 directory discovery, ELF64 relocatable modules, relocation processing, and detailed GDB/serial diagnostics remain planned.
+Phase 9 is implemented for the current position-independent format: FAT32 directory discovery, focused malformed-input tests, and repeated QEMU load/unload/reload tests pass. ELF64 relocatable modules and nonzero relocation processing remain optional extensions because the current module format requires PIC; detailed GDB symbol diagnostics remain future work.
 
 ## Driver scope
 

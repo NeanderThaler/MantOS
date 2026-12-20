@@ -28,7 +28,7 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
 | `meminfo` | Show the BIOS E820 memory map                |
 | `msh`     | Start the user-mode MantOS Shell             |
 
-The 64-bit kernel shell also accepts `modload <path>`, `modunload <path>`, and `modreload <path>` for modules stored under `/modules`.
+The 64-bit kernel shell also accepts `modload <path>`, `modunload <path>`, `modreload <path>`, and `modscan <directory>` for modules stored under `/modules`.
 
 Any other input prints `Unknown Command: <command>`.
 
