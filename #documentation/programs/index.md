@@ -1,0 +1,20 @@
+# MantOS programs
+
+This section documents the source directories in [programs/](../../programs/). The application directories produce user-mode executables; `sdk` is the shared library and build-time validation tools used by several applications.
+
+## Program guides
+
+| Program | Purpose | Guide |
+| --- | --- | --- |
+| `desktop` | Separate user-mode graphical desktop and test window manager | [Desktop](desktop.md) |
+| `hello` | Minimal SDK example application | [Hello](hello.md) |
+| `msh` | User-mode shell, filesystem commands, process launching, and console editor | [MantOS Shell](msh.md) |
+| `parent` | Process creation, waiting, and error-handling test application | [Parent process test](parent.md) |
+| `worker` | Private-memory, filesystem, scheduling, and exit-status test process | [Worker process test](worker.md) |
+| `top` | Process list, termination, memory, and CPU monitor | [Process monitor](top.md) |
+| `webserver` | Static HTTP server process for the QEMU e1000 network path | [Webserver](webserver.md) |
+| `telnetd` | Basic remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
+| `mrustc` | Self-hosted Rust-subset compiler and ELF64 generator | [mrustc](mrustc.md) |
+| `sdk` | Shared Rust syscall wrappers, startup code, linker script, and ELF validator | [User-program SDK](sdk.md) |
+
+The [Makefile](../../Makefile) builds the applications and installs them into `/bin` in the FAT32 disk image. The SDK is a path dependency rather than a separate disk executable. See the [executables and user-program ABI plan](../executables.md) for the executable format and [processes and multithreading plan](../process.md) for process lifecycle details.

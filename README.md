@@ -18,7 +18,9 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
   - ATA/IDE disk identification and PIO read/write support (hardware validation pending)
 - **Memory**: simple bump allocator starting at `0x200000` (`free` is a no-op).
 - **Mini libc**: memory and string helpers, plus `snprintf` / `vsnprintf` (`%d %u %x %X %c %s`, simple zero padding).
-- **Kernel shell** with a `K>` prompt, two concurrent user-process slots with private memory, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
+- **Kernel shell** with a `K>` prompt, four concurrent user-process slots with private memory, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
+- **Network services**: an automatically started `webserver` for static HTTP content and `telnetd` for a basic remote shell, with concurrent QEMU host forwarding.
+- **Self-hosted compiler**: `mrustc` compiles a small Rust subset inside MantOS into a runnable ELF64 program.
 - **Separate desktop process**: the text shell starts at boot; `desktop` launches `/bin/desktop`, a user-mode 1920×1080 window manager using kernel framebuffer/input syscalls.
 
 ## Shell Commands
@@ -29,7 +31,7 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
 | `meminfo` | Show the BIOS E820 memory map                |
 | `msh`     | Start the user-mode MantOS Shell             |
 | `desktop` | Start `/bin/desktop` without blocking; reject duplicate instances |
-| `spawn <path>` | Start a background process (two slots)   |
+| `spawn <path>` | Start a background process (four slots)  |
 | `waitall` | Wait for and reap all background processes |
 | `run <path>` | Run a process and wait for it             |
 | `ps`      | List process IDs and states                  |
@@ -40,7 +42,7 @@ Any other input prints `Unknown Command: <command>`.
 
 ## MantOS Shell
 
-The user-mode `msh` program provides a `msh>` prompt. It supports `help`, `exit`, `ls [path]`, `cat <path>`, `cd [path]`, `pwd`, `layout`, and `edit`/`nano`. Filesystem access supports case-sensitive FAT32 long filenames and writing existing files or new 8.3 files; `/hello.txt` is included as a small `cat` test file. The editor preserves existing LF and CRLF newline styles independently when saving.
+The user-mode `msh` program provides a `msh>` prompt. It supports `help`, `exit`, `ls [path]`, `cat <path>`, `cd [path]`, `pwd`, `path`/`PATH`, `layout`, and `edit`/`nano`. With the default `PATH=/bin`, a bare command such as `HELLO` runs `/bin/HELLO`; names containing `/` are executed directly. Programs can receive whitespace-separated arguments, for example `mrustc /compiler/hello.rs /bin/hello`. Commands run in the foreground and wait for exit. `spawn <executable>` starts a background process and prints its PID; `wait <pid>` waits for it and prints the exit status. `PATH=/bin:/other` changes the colon-separated search path, and `PATH` displays it. Filesystem access supports case-sensitive FAT32 long filenames and writing existing files or new 8.3 files; `/hello.txt` is included as a small `cat` test file. The editor preserves existing LF and CRLF newline styles independently when saving.
 
 ## Boot Process
 
@@ -72,9 +74,9 @@ flowchart LR
 | `0x70000`–`0x72000` | 64-bit transition page tables       |
 | `0x100000` | 64-bit Rust kernel load address            |
 | `0x200000` | 64-bit kernel stack top                    |
-| `0x300000`–`0x314000` | Five ring-0 scheduler stacks |
+| `0x300000`–`0x31C000` | Seven ring-0 scheduler stacks             |
 | `0x600000`–`0x640000` | Kernel-module slots              |
-| `0x800000`–`0x1000000` | Fixed two-process physical memory pool |
+| `0x2000000`–`0x3000000` | Fixed four-process physical memory pool |
 
 The kernel currently has to fit below `0xFFFF`. See [#documentation/memorymap.txt](%23documentation/memorymap.txt) for details.
 
@@ -87,12 +89,12 @@ drivers/   Screen, keyboard, serial port, ATA disk
 kernel/    Kernel main, shell, memory manager, timer
 kernel64/  64-bit Rust kernel, module manager, and driver registry
 modules/   Loadable module sources and generated test images
-programs/  Disk-based user programs such as `msh`
+programs/  Disk-based user programs such as `msh` and the `top` process monitor
 tools/     Module generators and disk-image utilities
 libc/      Freestanding memory/string helpers, mini printf, C++ runtime support
 ```
 
-The [64-bit kernel plan](%23documentation/plan.md) proposes separating boot stages, `kernel32/`, `kernel64/`, loadable modules, and user programs. No folders have been moved yet.
+The [64-bit kernel plan](%23documentation/plan.md) proposes separating boot stages, `kernel32/`, `kernel64/`, loadable modules, and user programs. No folders have been moved yet. Individual [program guides](%23documentation/programs/index.md) document the desktop, shell, examples, process tests, and SDK.
 
 Files that are not part of the current build: `boot/bootsect.asm`, `boot/bootsect_hello.asm`, `cpu/interrupt.asm`, `kernel/kernelold.c`, and `drivers/hdd.c`.
 
@@ -113,7 +115,7 @@ Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is in
 make runMant
 ```
 
-This assembles both bootloader stages, builds the 32-bit loader, 64-bit Rust kernel, `msh`, `desktop`, the process-test `worker` and `parent`, and the SDK `hello` example, generates the test modules, copies the FAT32 files into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
+This assembles both bootloader stages, builds the 32-bit loader, 64-bit Rust kernel, `msh`, `desktop`, `top`, the process-test `worker` and `parent`, the SDK `hello` example, `webserver`, `telnetd`, and the self-hosted `mrustc` compiler, generates the test modules, copies the FAT32 files and compiler sample into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
 
 From WSL, the same build-and-run flow can also be started with:
 

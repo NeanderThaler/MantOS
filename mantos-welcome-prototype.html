@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MantOS — Welcome</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --mono: Consolas, "Liberation Mono", monospace;
+      --paper: #060e0d;
+      --ink: #f1f7ee;
+      --accent: #bcfa73;
+      --quiet: #a4b8af;
+      --rule: #b5f2cc38;
+      --gutter: clamp(22px, 5vw, 90px);
+    }
+    * { box-sizing: border-box; }
+    body, h1, p, pre, figure { margin: 0; }
+    body {
+      display: flex;
+      flex-direction: column;
+      min-height: 100svh;
+      font: 16px "Segoe UI", system-ui, sans-serif;
+      background: #101214;
+    }
+    svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.7; }
+    button {
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      gap: .65em;
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: 0;
+      cursor: pointer;
+      padding: 0;
+    }
+    button:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+    .screen {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: clamp(20px, 4.5vh, 55px) var(--gutter);
+      color: var(--ink);
+      background: radial-gradient(ellipse at 71% 51%, #184833 0, #0b291f 28%, transparent 64%),
+                  linear-gradient(120deg, #050c0c 20%, #081c17);
+    }
+    .bar, .foot, .chooser {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand, .status, .specs, .actions, .options, .switch, .mode {
+      display: flex;
+      align-items: center;
+    }
+    .brand { gap: 10px; font-weight: 700; letter-spacing: -.04em; font-size: 21px; }
+    .mark { color: var(--accent); width: 36px; height: 36px; }
+    .status, .foot, .kicker, .chooser { font: 13px var(--mono); }
+    .status { gap: 10px; }
+    .status::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      background: var(--accent);
+      border-radius: 50%;
+      box-shadow: 0 0 12px var(--accent);
+    }
+    time { padding-left: 20px; margin-left: 10px; color: var(--quiet); border-left: 1px solid var(--rule); }
+    .hero {
+      flex: 1;
+      display: grid;
+      align-items: center;
+      grid-template-columns: 41% 59%;
+      width: min(100%, 1500px);
+      margin: 0 auto;
+      padding: 3vh 0;
+    }
+    .intro { padding-left: 2vw; }
+    .kicker {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      letter-spacing: .24em;
+      color: var(--accent);
+      text-transform: uppercase;
+      font-weight: bold;
+    }
+    .kicker::before { content: ""; width: 34px; height: 1px; background: currentColor; }
+    h1 {
+      margin: .12em 0 .17em -.055em;
+      font: 700 min(10.1vw, 170px)/1.07 "Segoe UI", sans-serif;
+      letter-spacing: -.065em;
+    }
+    h1 span { color: var(--accent); }
+    .ready { color: var(--quiet); font-size: clamp(16px, 1.5vw, 23px); }
+    .actions { margin-top: clamp(28px, 5.5vh, 64px); gap: clamp(20px, 2.4vw, 42px); }
+    .actions button { min-height: 48px; font-size: 15px; font-weight: 600; }
+    .enter {
+      background: var(--accent);
+      color: var(--paper);
+      padding: 0 23px;
+      border-radius: 7px;
+      gap: 24px;
+    }
+    .enter:hover { filter: brightness(1.1); }
+    .enter:focus-visible { outline-color: var(--accent); }
+    .replay { color: var(--quiet); }
+    .replay:hover { color: var(--ink); }
+    .foot { font-size: 12px; color: var(--quiet); letter-spacing: .06em; }
+    .specs { gap: 10px; }
+    .specs i { margin: 0 5px; font-style: normal; color: var(--accent); }
+    .foot button { padding: 6px 0; }
+    .foot button:hover { color: var(--accent); }
+    kbd { font: inherit; border: 1px solid var(--rule); border-radius: 4px; padding: 3px 6px; }
+
+    /* The entire character grid scales together; never center individual rows. */
+    figure {
+      position: relative;
+      container-type: inline-size;
+      width: 100%;
+      max-width: max(350px, 91vh - 92px);
+      justify-self: center;
+    }
+    .art {
+      width: max-content;
+      margin-inline: auto;
+      font: bold 1.81cqw/.95 var(--mono);
+      font-variant-ligatures: none;
+      letter-spacing: calc(.55em - 1ch);
+      text-align: left;
+      color: var(--accent);
+      text-shadow: 0 0 10px #9bff7638;
+      --shade: #65bd89;
+      --mid: #6bd584;
+      --light: #e2ff9c;
+    }
+    .art .shade { color: var(--shade); }
+    .art .mid { color: var(--mid); }
+    .art .light { color: var(--light); }
+    .landscape {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: max(100%, 125vh);
+      height: 100%;
+      z-index: -1;
+      stroke: none;
+    }
+
+    .pixel, .console-key { display: none; }
+    #phosphor {
+      font-family: var(--mono);
+      background: radial-gradient(ellipse at 71% 51%, #103424, var(--paper) 75%);
+    }
+    #phosphor .landscape { opacity: .6; }
+    #phosphor::after {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      content: "";
+      background: repeating-linear-gradient(transparent 0 2px, #0002 2px 4px);
+    }
+    #phosphor .bar { padding-bottom: 12px; border-bottom: 3px double var(--rule); }
+    #phosphor .foot { padding-top: 12px; border-top: 3px double var(--rule); }
+    #phosphor .brand::after {
+      content: "/ CONSOLE";
+      font: 12px var(--mono);
+      color: var(--quiet);
+      letter-spacing: .1em;
+    }
+    #phosphor h1, #phosphor .actions svg, #phosphor .enter-label { display: none; }
+    #phosphor .pixel {
+      display: block;
+      font: bold min(1.1vw, 18px)/.92 var(--mono);
+      letter-spacing: calc(.55em - 1ch);
+      text-align: left;
+      text-shadow: 0 0 9px #bcfa7340;
+      margin: 24px 0;
+      width: max-content;
+    }
+    .pixel span, #phosphor .ready::before { color: var(--accent); }
+    #phosphor .ready::before { content: "K> "; }
+    #phosphor .ready::after { content: ""; display: inline-block; width: .55em; height: 1em; margin-left: .6em; background: var(--accent); vertical-align: middle; }
+    #phosphor .actions { gap: clamp(12px, 2vw, 32px); }
+    #phosphor .actions button { font: bold clamp(13px, 1.25vw, 17px) var(--mono); min-height: 38px; border-radius: 0; }
+    #phosphor .enter { padding-inline: 12px; gap: .65em; }
+    #phosphor .console-key { display: inline; }
+    #phosphor .enter:hover { box-shadow: 0 0 20px #bcfa7340; }
+
+    .vga-text { display: none; }
+    #vga { padding: 0; background: black; }
+    #vga .landscape, #vga .bar, #vga .hero, #vga .foot { display: none; }
+    /* 80 columns of 9x16 cells, 25 rows, VGA attribute 0x0A. */
+    #vga .vga-text {
+      display: block;
+      margin: auto;
+      font: bold min(2.1vw, (100svh - 100px) / 25)/1 var(--mono);
+      font-variant-ligatures: none;
+      letter-spacing: calc(.5625em - 1ch);
+      width: 45em;
+      height: 25em;
+      color: #55ff55;
+    }
+    .vga-text::after {
+      content: "";
+      display: inline-block;
+      width: .5625em;
+      height: .125em;
+      background: currentColor;
+    }
+
+    .chooser {
+      position: sticky;
+      bottom: 0;
+      background: #101214;
+      border-top: 1px solid #ffffff1c;
+      padding: 13px var(--gutter);
+      color: #b0b4bd;
+      gap: 10px;
+      --rule: #ffffff40;
+    }
+    .mode { font: 600 11px "Segoe UI", sans-serif; letter-spacing: .16em; gap: 10px; }
+    .mode svg { width: 18px; height: 18px; }
+    .options { gap: 5px; }
+    .options button {
+      padding: 9px 15px;
+      border-radius: 7px;
+      font: 500 14px "Segoe UI", sans-serif;
+      border: 1px solid transparent;
+    }
+    .options button:hover { color: white; background: #ffffff08; }
+    .options button[aria-pressed="true"] { color: white; background: #292d32; border-color: #ffffff26; }
+    .options kbd { font: 12px var(--mono); padding: 1px 5px; }
+    .switch { gap: 6px; }
+    .switch button { border: 1px solid var(--rule); width: 32px; height: 30px; border-radius: 5px; }
+    .switch button:hover { color: white; border-color: white; }
+    dialog {
+      width: min(460px, 90vw);
+      padding: 26px;
+      background: var(--paper);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      font: 15px/1.8 var(--mono);
+    }
+    dialog::backdrop { background: #010907d9; backdrop-filter: blur(8px); }
+    dialog h2 { margin: 0 0 1em; font-size: 19px; }
+    dialog pre { font: inherit; white-space: pre-wrap; color: var(--accent); min-height: 5lh; }
+    dialog button { margin-top: 20px; color: var(--quiet); }
+    dialog button:hover { color: var(--ink); }
+    @media (max-width: 840px) {
+      .chooser { justify-content: center; }
+      .mode, .switch { display: none; }
+      .actions { gap: 16px; }
+      .enter { padding: 0 17px; gap: 12px; }
+      .actions button { font-size: 14px; }
+    }
+    @media (max-height: 700px) {
+      .screen { padding-block: 16px; }
+      #phosphor .bar { padding-bottom: 4px; }
+      #phosphor .foot { padding-top: 4px; }
+    }
+    @media (max-width: 730px) {
+      .screen { padding-block: 20px; }
+      .hero { display: flex; flex-direction: column-reverse; justify-content: center; gap: 20px; padding: 14px 0; }
+      figure { width: min(100%, 48vh, 460px); }
+      .intro { text-align: center; padding: 0; }
+      .kicker, .actions { justify-content: center; }
+      .kicker { font-size: 11px; }
+      .kicker::before { display: none; }
+      h1 { font-size: min(21vw, 100px); }
+      .actions { margin-top: 23px; gap: 22px; }
+      .actions button { min-height: 44px; }
+      .status { font-size: 12px; }
+      .brand { font-size: 18px; gap: 6px; }
+      .mark { width: 30px; height: 30px; }
+      time, .specs svg { display: none; }
+      .foot { font-size: 11px; letter-spacing: 0; }
+      .specs { gap: 4px; }
+      .options button { font-size: 13px; padding: 9px; gap: 6px; }
+      .options { gap: 1px; }
+      .chooser { padding: 10px 4px; }
+      #phosphor .pixel { font-size: min(2.72vw, 14px); margin: 16px auto; }
+      #phosphor .brand::after { display: none; }
+    }
+    @media (max-width: 730px) and (max-height: 730px) {
+      .screen { padding-block: 12px; }
+      .hero { padding-block: 8px; gap: 12px; }
+      .actions { margin-top: 14px; }
+      h1 { font-size: min(21vw, 11vh); }
+    }
+    @media (max-width: 370px) {
+      .options kbd, .specs i, .specs span { display: none; }
+      .actions { gap: 14px; }
+      .enter { padding-inline: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="screen" id="nightfall">
+    <svg class="landscape" aria-hidden="true" viewBox="0 0 1440 800" preserveAspectRatio="none" stroke="none">
+      <defs>
+        <radialGradient id="glow">
+          <stop stop-color="#e7ffab"/>
+          <stop offset=".16" stop-color="#cafa83" stop-opacity=".6"/>
+          <stop offset="1" stop-color="#a2fe76" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <g id="stars"></g>
+      <g id="forest"></g>
+    </svg>
+    <header class="bar">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 40 40" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Z" stroke-width="2.2"/>
+          <path d="M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z" fill="currentColor"/>
+          <path d="m17 27 3 3 3-3"/>
+        </svg>
+        MantOS
+      </div>
+      <div class="status">Boot complete <time></time></div>
+    </header>
+    <div class="hero">
+      <section class="intro" aria-label="Welcome to MantOS">
+        <p class="kicker">Welcome to</p>
+        <h1>Mant<span>OS</span></h1>
+        <pre class="pixel" role="heading" aria-level="1" aria-label="MantOS">##     ##                      ##      <span>######    #######</span>
+###   ###                      ##     <span>##    ##  ##</span>
+#### ####   ######   #######  ######  <span>##    ##  ##</span>
+## ### ##       ##   ##   ##   ##     <span>##    ##   ######</span>
+##  #  ##   ######   ##   ##   ##     <span>##    ##        ##</span>
+##     ##  ##   ##   ##   ##   ##     <span>##    ##        ##</span>
+##     ##   #######  ##   ##    ####   <span>######   #######</span></pre>
+        <p class="ready">Your system is ready.</p>
+        <div class="actions">
+          <button class="enter" type="button"><span class="console-key">[ENTER] Shell</span><span class="enter-label">Enter shell</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v10H4m6-6-6 6 6 6"/></svg>
+          </button>
+          <button class="replay" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.5 10a8.5 8.5 0 1 1 .6 6"/></svg>
+            <span class="console-key">[F2]</span> Replay boot
+          </button>
+        </div>
+      </section>
+      <figure role="img" aria-label="ASCII side view of a praying mantis with long antennae and folded, spiny forelegs">
+<pre class="art" aria-hidden="true">
+          __..--------..__
+      .--'                `-._
+                              `-.
+    __..-----------..__          `.
+ .-'                   `--._       \
+'                           `-.     \
+                              `:=++=#-.
+                          .+%@@@@@@@@@@%+.
+                         +@@@%*++*%@@@%#%#
+                        :@@#  .@   %@@#*+#:
+                        +@@@.     .@@@@%*:
+                        :%@@@%%%%@@@%##=.
+                         *%@@@%##***+#@%+.
+                         :#%#=:.     *@@@%=
+                         .*=          #@@@%=
+                                      .%@@@%+
+              .:-.                   .+@@@@@%+
+             +@@@@*.    .+*:.      .+%@@##@@@%+
+            +@%#@@@@+  =####*.   .+%@@*##:=%@@%+
+           =@%: *@@@@*+#+ '=##*.+@@@*: ##: +%@@@+
+          :@#:  /+%@@@#=   '*%@@@@*:  +#-   *%@@@+
+          %@+    '/%@@@%:   :#@@*:   +#=     *%@@@+                   .+#%#:
+         *@*      '/%@@@%: .+%+:##+ =#=       +%@@@*              .-*%@@@*%=
+        +@*       =#'+%@@@%+%#- '####+         +%@@@#         .-+%@@@@#=   *+
+       =@+       *#: '+%@@@@#-   '*#+           +%@@@%.   .-+%@@@@%+:       #:
+      :%+       *#:  '*@@@#-       -  .:=*##%=.  +%@@@@%#%@@@@%+:           :#
+      #=       =#-    .%#:          .+@@%*%@@@@%##@@@@@@@@@@%##**++==--::.._ +=
+     *:       =*-      -           .%@#-   :=*%@@@@@@@@@@@@@@@@@@@@@@@%%%%%%###**+=-:..
+    +.       :*'                  :%@+        .+@@@%#%@@%##%@@@@@%%%%%%%%%####***++==-::..
+   /        .+                   +@%:       .+%@%+:  :#@@%@#*+*#%%%%%%#####*****++++===--::.._
+  '        .'                  .#@*        +@@*:       *@%##%%#**++++*#*****++++====----:::::--==:
+                              =@%:       :%@+           :*%+.:=+*##**++========------:::::...
+                            .#@+        +@#               =%+     .:-==+**++==--:::::..
+                           =@%:       .#%-                 -%+           `'''~~*+-----'
+                         .#@+        =@+                    :%+                :%:
+                        =@#:       .#*:                      .#+                +#
+                      .*@+        =*-                          #+                %=
+                     =%*:       .++                             ++               :#
+                   .#*:        :*-                               ++               #:
+                 .++:        .++                                  =+              :*
+               .+*-       _.:=.                                    =+.             *=
+         .:--==-.     .:--:.                                        :*=-.._       .-#:
+    ..::--:.                                                          `--=++=:. .:--'
+</pre>
+      </figure>
+    </div>
+    <footer class="foot">
+      <div class="specs">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>
+        x86_64 <i>/</i> <span>Rust kernel</span>
+      </div>
+      <button type="button" class="info"><kbd>F1</kbd> System info</button>
+    </footer>
+    <pre class="vga-text" aria-label="MantOS 80 by 25 VGA welcome screen">
+
+   MantOS  /  x86_64                                         [ BOOT COMPLETE ]
+  ----------------------------------------------------------------------------
+
+                                            __..-----.._
+                                         .-'   __.._    `.
+                                           .--'     `-.   \
+   -- WELCOME TO                                      .+####+.
+                                                     +#(@)@@@#
+   ##   ##               ##   ####   ####            `##%#\##:
+   ### ###               ##  ##  ## ##                `'   \##.
+   ## # ##  ####  ####  #### ##  ##  ###       .+.    .+.  /###.
+   ##   ##     ## ## ##  ##  ##  ##    ##     /@@#   /###/@#'\##.
+   ##   ##  ##### ## ##  ##  ##  ##    ##    /# `##./# \@@/   \##.     .+.
+   ##   ## ##  ## ## ##  ##  ##  ##    ##   /#   `#@#'  `'     \##. .+#' \
+   ##   ##  ##### ## ##   ##  ####  ####   /'   /' `'      .##-.+####+....\_
+                                          /    /          /#' `#@@@@@######*=-
+   Your system is ready.                 '    '          /#   /# `+##++===+--'
+                                                        /'   /'    \#      \
+   Type 'msh' to start the shell.                     _/   _/       `\.     \
+                                                   .-'   -'           `--.  _\
+
+  ----------------------------------------------------------------------------
+
+K&gt; </pre>
+    <dialog>
+      <h2></h2>
+      <pre></pre>
+      <form method="dialog"><button>Back to welcome <kbd>Esc</kbd></button></form>
+    </dialog>
+  </main>
+  <nav class="chooser" aria-label="Welcome screen designs">
+    <span class="mode">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
+      PROTOTYPE
+    </span>
+    <div class="options">
+      <button data-theme="nightfall" aria-pressed="true"><kbd>1</kbd> Nightfall</button>
+      <button data-theme="phosphor" aria-pressed="false"><kbd>2</kbd> Console</button>
+      <button data-theme="vga" aria-pressed="false"><kbd>3</kbd> VGA 80x25</button>
+    </div>
+    <div class="switch">
+      <button aria-label="Previous design"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12H3m7-7-7 7 7 7"/></svg></button>
+      <button aria-label="Next design"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18m-7-7 7 7-7 7"/></svg></button>
+    </div>
+  </nav>
+  <script>
+    const screen = document.querySelector('.screen');
+    const designs = [...document.querySelectorAll('[data-theme]')];
+    const dialog = document.querySelector('dialog');
+    const output = dialog.querySelector('pre');
+    const time = document.querySelector('time');
+
+    function selectDesign(index) {
+      const selected = designs[(index + designs.length) % designs.length];
+      screen.id = selected.dataset.theme;
+      designs.forEach(button => button.setAttribute('aria-pressed', button === selected));
+      if (designs.includes(document.activeElement)) selected.focus();
+      history.replaceState(null, '', '#' + screen.id);
+    }
+
+    function cycle(step) {
+      selectDesign(designs.findIndex(button => button.dataset.theme === screen.id) + step);
+    }
+
+    designs.forEach((button, index) => button.addEventListener('click', () => selectDesign(index)));
+    document.querySelectorAll('.switch button').forEach((button, index) => {
+      button.addEventListener('click', () => cycle(index ? 1 : -1));
+    });
+    const requested = designs.findIndex(button => button.dataset.theme === location.hash.slice(1));
+    if (requested >= 0) selectDesign(requested);
+
+    // Color runs of ASCII characters without changing their spacing.
+    const art = document.querySelector('.art');
+    const tones = { shade: /[.,:`'~_-]/, mid: /[=+*#]/, light: /@/ };
+    const runs = art.textContent.trimEnd().split(/([.,:`'~_-]+|[=+*#]+|@+)/);
+    art.replaceChildren();
+    for (const text of runs) {
+      const tone = Object.keys(tones).find(key => tones[key].test(text));
+      if (!tone) art.append(text);
+      else {
+        const span = document.createElement('span');
+        span.className = tone;
+        span.textContent = text;
+        art.append(span);
+      }
+    }
+
+    // A repeatable night sky and three ridgelines behind the ASCII silhouette.
+    let seed = 42;
+    function random() {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    }
+    const stars = document.querySelector('#stars');
+    for (let i = 0; i < 145; i++) {
+      const star = document.createElementNS(stars.namespaceURI, 'circle');
+      const x = random() * 1440;
+      const y = random() * 710;
+      if (x < 600 && y > 180 && y < 615) continue;
+      star.setAttribute('cx', x);
+      star.setAttribute('cy', y);
+      star.setAttribute('r', i % 8 ? .6 + random() : 6 + random() * 10);
+      star.setAttribute('fill', i % 8 ? '#c1f6ba' : 'url(#glow)');
+      star.setAttribute('opacity', .15 + random() * .65);
+      stars.append(star);
+    }
+    const forest = document.querySelector('#forest');
+    ['#11372a', '#0b251e', '#061210'].forEach((color, layer) => {
+      let d = 'M0 800';
+      for (let x = 0; x < 1450; x += 5 + layer * 3) {
+        const y = 686 + 36 * layer + 36 * Math.sin(x / 235 + layer) + 20 * Math.cos(x / 85 + layer);
+        const h = (14 + 16 * layer) * (random() + .5);
+        const w = h * .2;
+        d += ` L${x - w} ${y}l${w * .6} ${-h * .4}h${-w * .3}l${w * .7} ${-h * .6}`;
+        d += ` l${w * .7} ${h * .6}h${-w * .3}l${w * .6} ${h * .4}`;
+      }
+      const ridge = document.createElementNS(forest.namespaceURI, 'path');
+      ridge.setAttribute('d', d + 'L1440 800Z');
+      ridge.setAttribute('fill', color);
+      forest.append(ridge);
+    });
+
+    function updateClock() {
+      time.textContent = new Date().toTimeString().slice(0, 5);
+    }
+    updateClock();
+    setInterval(updateClock, 1000);
+
+    function preview(title, text) {
+      dialog.querySelector('h2').textContent = title;
+      output.textContent = text;
+      dialog.showModal();
+    }
+    function systemInfo() {
+      preview('MantOS / System info', 'Architecture   x86_64\nKernel         64-bit Rust\nConsole        VGA text, 80 x 25\n\nHTML prototype · simulated system');
+    }
+    function enterShell() {
+      preview('MantOS / Shell preview', 'Kernel shell ready.\nThis preview is not connected to a kernel.\n\nK> _');
+    }
+    function replayBoot() {
+      const steps = ['Bootloader', 'E820 memory map', '64-bit Rust kernel', 'VGA and PS/2', 'System ready'];
+      preview('MantOS / Boot', '');
+      const timer = setInterval(() => {
+        if (steps.length) output.textContent += `[ OK ]  ${steps.shift()}\n`;
+        else dialog.close();
+      }, 350);
+      dialog.addEventListener('close', () => clearInterval(timer), { once: true });
+    }
+    document.querySelector('.info').addEventListener('click', systemInfo);
+    document.querySelector('.enter').addEventListener('click', enterShell);
+    document.querySelector('.replay').addEventListener('click', replayBoot);
+    document.addEventListener('keydown', event => {
+      if (dialog.open) {
+        if (event.key === 'Escape') dialog.close();
+        return;
+      }
+      if (event.ctrlKey || event.altKey || event.metaKey) return;
+      if (event.key === '1' || event.key === '2' || event.key === '3') selectDesign(Number(event.key) - 1);
+      if (event.key === 'ArrowLeft') cycle(-1);
+      if (event.key === 'ArrowRight') cycle(1);
+      if (event.key === 'Enter' && (!event.target.closest('button') || event.target.matches('[data-theme][aria-pressed="true"]'))) {
+        event.preventDefault();
+        enterShell();
+      }
+      if (event.key === 'F1') {
+        event.preventDefault();
+        systemInfo();
+      }
+      if (event.key === 'F2' && screen.id === 'phosphor') {
+        event.preventDefault();
+        replayBoot();
+      }
+    });
+  </script>
+</body>
+</html>

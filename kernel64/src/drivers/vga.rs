@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::port::outb;
+use crate::arch::x86_64::idt::{irq_restore, irq_save};
 
 const WIDTH: usize = 80;
 const HEIGHT: usize = 25;
@@ -10,7 +11,7 @@ const LIGHT_GREEN_ON_BLACK: u16 = 0x0a << 8;
 
 static CURSOR: AtomicUsize = AtomicUsize::new(0);
 
-fn set_cursor(index: usize) {
+fn set_cursor_unlocked(index: usize) {
     CURSOR.store(index, Ordering::Relaxed);
     let position = index as u16;
     outb(0x3d4, 0x0f);
@@ -20,11 +21,7 @@ fn set_cursor(index: usize) {
 }
 
 pub fn set_cursor_position(row: usize, column: usize) -> bool {
-    if row >= HEIGHT || column >= WIDTH {
-        return false;
-    }
-    set_cursor(row * WIDTH + column);
-    true
+    set_cursor(row, column)
 }
 
 fn write_cell(index: usize, byte: u8) {
@@ -51,37 +48,37 @@ fn scroll() {
     for column in 0..WIDTH {
         write_cell((HEIGHT - 1) * WIDTH + column, b' ');
     }
-    set_cursor((HEIGHT - 1) * WIDTH);
+    set_cursor_unlocked((HEIGHT - 1) * WIDTH);
 }
 
 #[inline(never)]
-pub fn clear() {
+fn clear_unlocked() {
     for index in 0..CELL_COUNT {
         write_cell(index, b' ');
     }
-    set_cursor(0);
+    set_cursor_unlocked(0);
 }
 
 #[inline(never)]
-pub fn write_char(byte: u8) {
+fn write_char_unlocked(byte: u8) {
     match byte {
         b'\n' => {
             let next_row = (CURSOR.load(Ordering::Relaxed) / WIDTH + 1) * WIDTH;
             if next_row >= CELL_COUNT {
                 scroll();
             } else {
-                set_cursor(next_row);
+                set_cursor_unlocked(next_row);
             }
         }
         b'\r' => {
             let row_start = CURSOR.load(Ordering::Relaxed) / WIDTH * WIDTH;
-            set_cursor(row_start);
+            set_cursor_unlocked(row_start);
         }
         0x08 => {
             let cursor = CURSOR.load(Ordering::Relaxed);
             if cursor > 0 {
                 write_cell(cursor - 1, b' ');
-                set_cursor(cursor - 1);
+                set_cursor_unlocked(cursor - 1);
             }
         }
         _ => {
@@ -90,10 +87,32 @@ pub fn write_char(byte: u8) {
             if cursor + 1 >= CELL_COUNT {
                 scroll();
             } else {
-                set_cursor(cursor + 1);
+                set_cursor_unlocked(cursor + 1);
             }
         }
     }
+}
+
+pub fn clear() {
+    let flags = irq_save();
+    clear_unlocked();
+    irq_restore(flags);
+}
+
+pub fn write_char(byte: u8) {
+    let flags = irq_save();
+    write_char_unlocked(byte);
+    irq_restore(flags);
+}
+
+pub fn set_cursor(row: usize, column: usize) -> bool {
+    if row >= HEIGHT || column >= WIDTH {
+        return false;
+    }
+    let flags = irq_save();
+    set_cursor_unlocked(row * WIDTH + column);
+    irq_restore(flags);
+    true
 }
 
 #[inline(never)]
@@ -119,8 +138,14 @@ pub fn write_unicode(character: char) {
 }
 
 #[inline(never)]
-pub fn write_str(text: &str) {
+fn write_str_unlocked(text: &str) {
     for byte in text.bytes() {
-        write_char(byte);
+        write_char_unlocked(byte);
     }
+}
+
+pub fn write_str(text: &str) {
+    let flags = irq_save();
+    write_str_unlocked(text);
+    irq_restore(flags);
 }

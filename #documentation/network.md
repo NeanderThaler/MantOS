@@ -2,18 +2,31 @@
 
 ## Status and scope
 
-Networking is a proposed expansion, not an implemented feature. The 64-bit Rust kernel has driver, filesystem, scheduler, module, and program-loading foundations, but no PCI or network stack yet.
+A basic QEMU networking path is implemented in the 64-bit Rust kernel. It includes PCI enumeration, an `e1000` polling DMA driver, Ethernet II, IPv4, ARP, a small TCP connection state machine, nonblocking user socket syscalls, and the `webserver` and `telnetd` processes. The broader UDP, interrupt-driven, and hardening work remains a plan rather than a claim of completed support.
 
-Implement the first version in the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader unless a later requirement specifically needs legacy-kernel networking. Keep the initial driver built into the kernel; do not make networking depend on the experimental module loader. A module can be considered after the network interface ABI and DMA/interrupt lifetime rules are stable.
+The 32-bit C++ component remains the boot loader. The initial NIC driver is built into the kernel and does not depend on the experimental module loader.
 
 This document complements the [64-bit kernel plan](plan.md), which lists networking as a separate expansion. It does not replace that plan.
+
+## Implemented QEMU milestone
+
+- Static guest configuration: `10.0.2.15/24`, gateway `10.0.2.2`.
+- PCI `8086:100e` detection, memory BAR mapping, bus mastering, and low-RAM RX/TX descriptor rings.
+- Polling packet I/O with checksum validation and bounded buffers.
+- Four socket descriptors with handshake, ordered delivery, retransmission, close handling, and demultiplexing by local port and peer address.
+- Syscalls 25–31 for socket creation, bind, listen, accept, send, receive, and close.
+- Automatic `webserver` startup with static content from `/www`, plus automatic `telnetd` startup with a remote shell on guest port 23.
+
+The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet connection to `127.0.0.1:2323` when QEMU forwards host ports 8080 and 2323 to guest ports 80 and 23. See the [webserver guide](programs/webserver.md) and [telnetd guide](programs/telnetd.md) for process and SDK details.
+
+## Reference environment and future goals
 
 ## Reference environment and goals
 
 - Use a QEMU `e1000` PCI NIC as the first hardware target (Intel 82540EM-compatible, commonly PCI ID `8086:100e`). Add other NIC models as separate drivers later.
-- Start with Ethernet II, IPv4, ARP, and UDP. Implement TCP after UDP has a working socket and packet-buffer path.
-- Start with a static IPv4 address, netmask, and default gateway. A common QEMU user-networking test configuration is `10.0.2.15/24` via `10.0.2.2`; verify whether the selected QEMU setup requires DHCP before choosing the final test setup.
-- Start with a kernel-mode socket API. User-mode socket syscalls require separate scheduler and syscall integration.
+- Extend the implemented Ethernet II, IPv4, and ARP path with UDP sockets and a packet-buffer API.
+- Retain the static QEMU address configuration for this milestone; evaluate DHCP separately if a different test setup requires it.
+- Extend the nonblocking user socket API with blocking waits and safer scheduler integration before general-purpose TCP workloads.
 - Validate in QEMU first. Physical-NIC support is a later validation milestone, not something inferred from a successful QEMU test.
 
 ## Proposed architecture
@@ -134,32 +147,33 @@ Exit criterion: a TCP echo connection completes its handshake, transfers data in
 
 - Make IRQ-driven operation the normal path and add diagnostics for dropped packets and queue overflows.
 - Add IPv4 fragmentation/reassembly, DHCP if required by the test environment, DNS, and additional NIC drivers only as separate milestones.
-- Integrate sockets with user-mode syscalls after the scheduler and syscall interfaces support blocking and buffer copying safely.
+- Extend the existing user-mode socket syscalls with blocking waits after the scheduler and buffer-copy interfaces support them safely.
 - Validate supported physical hardware separately from QEMU.
 
-## Validation plan
+## Validation
 
-Use host-side tests for pure parsers and checksums where practical, plus QEMU integration tests for the complete path. A possible QEMU invocation is:
+Build and boot with a forwarded host port:
 
 ```sh
 qemu-system-x86_64 -hda mantoshdd.img -serial file:serial64.log \
-  -netdev user,id=net0 -device e1000,netdev=net0
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:2323-:23 \
+  -device e1000,netdev=net0
 ```
 
-Validate at least:
+Then request <http://127.0.0.1:8080/> and connect a telnet client to `127.0.0.1:2323` from the host. The implemented QEMU milestone has been checked for PCI/DMA setup, ARP and IPv4 delivery, TCP handshake and data transfer, repeated static-file responses, `404` handling, concurrent HTTP/telnet sessions, remote shell commands, and telnet reconnects. SDK, webserver, telnetd, and path tests cover the ABI and parsing helpers; hardware validation remains QEMU-only.
 
-- PCI enumeration, BAR setup, MAC address reading, and DMA buffer setup.
-- Ethernet TX/RX in polling mode and with NIC interrupts enabled.
-- ARP resolution and IPv4 delivery through the default gateway.
-- UDP echo, unknown-port handling, bad lengths, and bad checksums.
-- TCP handshake, ordered delivery, retransmission after loss, and clean close.
-- Existing boot, storage, keyboard, timer, module, and program-execution tests remain unchanged.
+The following remain validation or implementation work:
+
+- IRQ-driven receive and transmit completion.
+- UDP echo, malformed-datagram handling, and additional TCP loss/reordering cases.
+- IPv4 fragmentation/reassembly and more general TCP flow/congestion control.
+- Existing boot, storage, keyboard, timer, module, and program-execution regression tests.
 
 Do not claim physical-hardware support until the selected NIC has been tested on that hardware.
 
-## Explicit non-goals for the first version
+## Explicit non-goals for the current milestone
 
 - IPv6, VLANs, jumbo frames, wireless, NAT, and general-purpose routing.
 - Checksum offload, advanced TCP options, and production-grade congestion control.
 - Automatic DHCP/DNS configuration unless required by the chosen QEMU test setup.
-- User-mode socket syscalls, multiple simultaneous NICs, or hot-unloading a NIC with active DMA/IRQ users.
+- Multiple simultaneous NICs, hot-unloading a NIC with active DMA/IRQ users, or general blocking socket semantics.

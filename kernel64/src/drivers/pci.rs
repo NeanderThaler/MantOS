@@ -1,0 +1,61 @@
+use crate::drivers::port::{inl, inw, outl, outw};
+
+const CONFIG_ADDRESS: u16 = 0xcf8;
+const CONFIG_DATA: u16 = 0xcfc;
+
+#[derive(Clone, Copy)]
+pub struct PciDevice {
+    pub bus: u8,
+    pub slot: u8,
+    pub function: u8,
+    pub bar0: u32,
+    pub command: u16,
+}
+
+fn address(bus: u8, slot: u8, function: u8, offset: u8) -> u32 {
+    0x8000_0000
+        | (u32::from(bus) << 16)
+        | (u32::from(slot) << 11)
+        | (u32::from(function) << 8)
+        | u32::from(offset & 0xfc)
+}
+
+pub fn read32(bus: u8, slot: u8, function: u8, offset: u8) -> u32 {
+    outl(CONFIG_ADDRESS, address(bus, slot, function, offset));
+    inl(CONFIG_DATA)
+}
+
+pub fn read16(bus: u8, slot: u8, function: u8, offset: u8) -> u16 {
+    outl(
+        CONFIG_ADDRESS,
+        address(bus, slot, function, offset),
+    );
+    inw(CONFIG_DATA + u16::from(offset & 2))
+}
+
+pub fn write16(bus: u8, slot: u8, function: u8, offset: u8, value: u16) {
+    outl(
+        CONFIG_ADDRESS,
+        address(bus, slot, function, offset),
+    );
+    outw(CONFIG_DATA + u16::from(offset & 2), value);
+}
+
+pub fn find(vendor: u16, device: u16) -> Option<PciDevice> {
+    for slot in 0..32u8 {
+        for function in 0..8u8 {
+            let id = read32(0, slot, function, 0);
+            if id & 0xffff != u32::from(vendor) || (id >> 16) != u32::from(device) {
+                continue;
+            }
+            return Some(PciDevice {
+                bus: 0,
+                slot,
+                function,
+                bar0: read32(0, slot, function, 0x10),
+                command: read16(0, slot, function, 0x04),
+            });
+        }
+    }
+    None
+}

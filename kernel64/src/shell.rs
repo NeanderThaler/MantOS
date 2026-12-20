@@ -74,7 +74,29 @@ fn process_state_name(state: crate::process::ProcessState) -> &'static str {
     }
 }
 
+pub fn read_keyboard() -> Option<u8> {
+    let flags = crate::sched::interrupt_save();
+    let desktop_pid = DESKTOP_PID.load(Ordering::Acquire);
+    let desktop_running = desktop_pid != 0 && crate::process::is_running(desktop_pid);
+    let current_pid = crate::sched::current_id();
+    let allowed = ( !desktop_running || current_pid == desktop_pid )
+        && crate::drivers::framebuffer::input_allowed(current_pid);
+    let result = if allowed { keyboard::read() } else { None };
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
 pub fn run() -> ! {
+    if crate::net::initialized() {
+        match crate::program::spawn("/bin/webserver") {
+            Ok(_) => serial::write_str("WEBSERVER STARTED\n"),
+            Err(()) => serial::write_str("WEBSERVER SPAWN FAILED\n"),
+        }
+        match crate::program::spawn("/bin/telnetd") {
+            Ok(_) => serial::write_str("TELNETD STARTED\n"),
+            Err(()) => serial::write_str("TELNETD SPAWN FAILED\n"),
+        }
+    }
     let mut command = [0u8; 256];
     let mut length = 0usize;
     let mut shift = false;
@@ -83,7 +105,7 @@ pub fn run() -> ! {
     vga::write_str("K> ");
 
     loop {
-        if let Some(scancode) = keyboard::read() {
+        if let Some(scancode) = read_keyboard() {
             match scancode {
                 0x2a | 0x36 => shift = true,
                 0xaa | 0xb6 => shift = false,

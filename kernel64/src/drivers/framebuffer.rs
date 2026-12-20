@@ -259,19 +259,23 @@ impl Framebuffer {
         &self.back_buffer
     }
 
-    pub fn present(&self) -> bool {
+    fn compatible(&self) -> bool {
         let source = &self.back_buffer;
         let destination = &self.canvas;
-        if source.info.width != destination.info.width
-            || source.info.height != destination.info.height
-            || source.info.pitch != destination.info.pitch
-            || source.info.red_mask != destination.info.red_mask
-            || source.info.green_mask != destination.info.green_mask
-            || source.info.blue_mask != destination.info.blue_mask
-        {
+        source.info.width == destination.info.width
+            && source.info.height == destination.info.height
+            && source.info.pitch == destination.info.pitch
+            && source.info.red_mask == destination.info.red_mask
+            && source.info.green_mask == destination.info.green_mask
+            && source.info.blue_mask == destination.info.blue_mask
+    }
+
+    pub fn present(&self) -> bool {
+        if !self.compatible() {
             return false;
         }
-
+        let source = &self.back_buffer;
+        let destination = &self.canvas;
         let row_bytes = destination.info.width as usize * 4;
         for row in 0..destination.info.height as usize {
             let offset = row * destination.info.pitch as usize;
@@ -283,6 +287,82 @@ impl Framebuffer {
                 );
             }
         }
+        true
+    }
+
+    pub fn present_region(&self, x: i32, y: i32, width: i32, height: i32) -> bool {
+        if !self.compatible() {
+            return false;
+        }
+        let Some((x0, y0, x1, y1)) = clip_rect(
+            x,
+            y,
+            width,
+            height,
+            self.canvas.width(),
+            self.canvas.height(),
+        ) else {
+            return true;
+        };
+        let source = &self.back_buffer;
+        let destination = &self.canvas;
+        let row_bytes = (x1 - x0) as usize * 4;
+        for row in y0..y1 {
+            let offset = row as usize * destination.info.pitch as usize + x0 as usize * 4;
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (source.base as *const u8).add(offset),
+                    (destination.base as *mut u8).add(offset),
+                    row_bytes,
+                );
+            }
+        }
+        true
+    }
+
+    fn draw_cursor(&self, x: i32, y: i32, color: u32) {
+        for offset in 0..16 {
+            self.canvas.set_pixel((x + offset) as u32, y as u32, color);
+            self.canvas.set_pixel(x as u32, (y + offset) as u32, color);
+            self.canvas.set_pixel(
+                (x + offset) as u32,
+                (y + 15 - offset) as u32,
+                color,
+            );
+            self.canvas.set_pixel(
+                (x + 15 - offset) as u32,
+                (y + offset) as u32,
+                color,
+            );
+            self.canvas.set_pixel((x + offset) as u32, (y + offset) as u32, color);
+        }
+    }
+
+    pub fn present_with_cursor(&self, x: i32, y: i32, color: u32) -> bool {
+        if !self.present() {
+            return false;
+        }
+        self.draw_cursor(x, y, color);
+        true
+    }
+
+    pub fn present_cursor(
+        &self,
+        old_x: i32,
+        old_y: i32,
+        new_x: i32,
+        new_y: i32,
+        color: u32,
+    ) -> bool {
+        if !self.compatible() {
+            return false;
+        }
+        if !self.present_region(old_x, old_y, 16, 16)
+            || !self.present_region(new_x, new_y, 16, 16)
+        {
+            return false;
+        }
+        self.draw_cursor(new_x, new_y, color);
         true
     }
 }
@@ -360,6 +440,7 @@ fn read_back_buffer(info: &GraphicsInfo) -> Option<(u64, u64)> {
 }
 
 static mut FRAMEBUFFER: Framebuffer = Framebuffer::EMPTY;
+static mut CURSOR_POSITION: (i32, i32, u32) = (0, 0, 0);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static GRAPHICS_OWNER: AtomicU32 = AtomicU32::new(0);
@@ -513,6 +594,25 @@ pub fn get() -> Option<&'static Framebuffer> {
     Some(unsafe { &*core::ptr::addr_of!(FRAMEBUFFER) })
 }
 
+pub fn present_with_cursor(x: i32, y: i32, color: u32) -> bool {
+    let Some(framebuffer) = get() else { return false };
+    let result = framebuffer.present_with_cursor(x, y, color);
+    if result {
+        unsafe { CURSOR_POSITION = (x, y, color) };
+    }
+    result
+}
+
+pub fn move_cursor(x: i32, y: i32, color: u32) -> bool {
+    let Some(framebuffer) = get() else { return false };
+    let (old_x, old_y, _) = unsafe { CURSOR_POSITION };
+    let result = framebuffer.present_cursor(old_x, old_y, x, y, color);
+    if result {
+        unsafe { CURSOR_POSITION = (x, y, color) };
+    }
+    result
+}
+
 pub fn acquire_graphics(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -531,6 +631,14 @@ pub fn acquire_graphics(pid: u32) -> bool {
 
 pub fn owns_graphics(pid: u32) -> bool {
     pid != 0 && GRAPHICS_OWNER.load(Ordering::Acquire) == pid
+}
+
+pub fn input_allowed(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let owner = GRAPHICS_OWNER.load(Ordering::Acquire);
+    owner == 0 || owner == pid
 }
 
 pub fn graphics_owner() -> u32 {

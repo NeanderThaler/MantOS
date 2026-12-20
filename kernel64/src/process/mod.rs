@@ -5,7 +5,7 @@ pub mod range;
 use crate::drivers::block::BlockDevice;
 use crate::fs::Fat32;
 
-pub const MAX_PROCESSES: usize = 2;
+pub const MAX_PROCESSES: usize = 8;
 pub const ERROR_INVALID: i32 = -1;
 pub const ERROR_FULL: i32 = -2;
 pub const ERROR_NO_MEMORY: i32 = -3;
@@ -22,6 +22,23 @@ pub enum ProcessState {
     Exited,
 }
 
+pub const MAX_PROCESS_ARGS: usize = 4;
+pub const PROCESS_ARG_CAPACITY: usize = 512;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ProcessArgument {
+    pub bytes: [u8; PROCESS_ARG_CAPACITY],
+    pub len: usize,
+}
+
+impl ProcessArgument {
+    pub const EMPTY: Self = Self {
+        bytes: [0; PROCESS_ARG_CAPACITY],
+        len: 0,
+    };
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Process {
@@ -33,6 +50,7 @@ pub struct Process {
     pub page_directory: u64,
     pub parent_id: u32,
     pub exit_status: i32,
+    pub cpu_ticks: u64,
     pub image_pages: u32,
     pub stack_pages: u32,
     pub page_table_pages: u32,
@@ -40,7 +58,7 @@ pub struct Process {
 }
 
 impl Process {
-    const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         id: 0,
         state: ProcessState::Empty,
         entry: 0,
@@ -49,6 +67,7 @@ impl Process {
         page_directory: 0,
         parent_id: 0,
         exit_status: 0,
+        cpu_ticks: 0,
         image_pages: 0,
         stack_pages: 0,
         page_table_pages: 0,
@@ -57,6 +76,9 @@ impl Process {
 }
 
 static mut PROCESSES: [Process; MAX_PROCESSES] = [Process::EMPTY; MAX_PROCESSES];
+static mut PROCESS_ARGUMENTS: [[ProcessArgument; MAX_PROCESS_ARGS]; MAX_PROCESSES] =
+    [[ProcessArgument::EMPTY; MAX_PROCESS_ARGS]; MAX_PROCESSES];
+static mut PROCESS_ARG_COUNTS: [usize; MAX_PROCESSES] = [0; MAX_PROCESSES];
 static mut WAITERS: [usize; MAX_PROCESSES] = [usize::MAX; MAX_PROCESSES];
 static mut NEXT_PID: u32 = 1;
 
@@ -92,6 +114,25 @@ fn find_pid(pid: u32) -> Option<usize> {
 }
 
 pub fn create_from_elf<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Result<u32, i32> {
+    create_from_elf_with_args(fs, path, &[])
+}
+
+pub fn create_from_elf_with_args<B: BlockDevice>(
+    fs: &mut Fat32<B>,
+    path: &str,
+    args: &[&str],
+) -> Result<u32, i32> {
+    if args.len() > MAX_PROCESS_ARGS
+        || args.iter().any(|argument| argument.len() >= PROCESS_ARG_CAPACITY)
+    {
+        return Err(ERROR_INVALID);
+    }
+    let mut process_args = [ProcessArgument::EMPTY; MAX_PROCESS_ARGS];
+    for (index, argument) in args.iter().enumerate() {
+        let bytes = argument.as_bytes();
+        process_args[index].bytes[..bytes.len()].copy_from_slice(bytes);
+        process_args[index].len = bytes.len();
+    }
     let index = find_free().ok_or(ERROR_FULL)?;
     let loaded = memory::load_process_image(fs, path, index).map_err(|error| match error {
         memory::LoadError::NotFound => ERROR_NOT_FOUND,
@@ -107,6 +148,7 @@ pub fn create_from_elf<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Result<
         page_directory: loaded.page_directory,
         parent_id: crate::sched::current_id(),
         exit_status: 0,
+        cpu_ticks: 0,
         image_pages: loaded.image_pages,
         stack_pages: loaded.stack_pages,
         page_table_pages: loaded.page_table_pages,
@@ -114,6 +156,8 @@ pub fn create_from_elf<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Result<
     };
     unsafe {
         PROCESSES[index] = process;
+        PROCESS_ARGUMENTS[index] = process_args;
+        PROCESS_ARG_COUNTS[index] = args.len();
         WAITERS[index] = usize::MAX;
     }
     if crate::sched::spawn_user(
@@ -129,6 +173,8 @@ pub fn create_from_elf<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Result<
         memory::release_process(loaded.slot);
         unsafe {
             PROCESSES[index] = Process::EMPTY;
+            PROCESS_ARGUMENTS[index] = [ProcessArgument::EMPTY; MAX_PROCESS_ARGS];
+            PROCESS_ARG_COUNTS[index] = 0;
         }
         return Err(ERROR_FULL);
     }
@@ -158,6 +204,8 @@ fn reap(index: usize) -> i32 {
     memory::release_process(slot);
     unsafe {
         PROCESSES[index] = Process::EMPTY;
+        PROCESS_ARGUMENTS[index] = [ProcessArgument::EMPTY; MAX_PROCESS_ARGS];
+        PROCESS_ARG_COUNTS[index] = 0;
         WAITERS[index] = usize::MAX;
     }
     status
@@ -229,6 +277,55 @@ pub fn waitall() -> Result<(), i32> {
     }
 }
 
+pub fn kill(pid: u32) -> Result<(), i32> {
+    let flags = crate::sched::interrupt_save();
+    let index = match find_pid(pid) {
+        Some(index) => index,
+        None => {
+            crate::sched::interrupt_restore(flags);
+            return Err(ERROR_NOT_FOUND);
+        }
+    };
+    if crate::sched::current_process() == Some(index) {
+        crate::sched::interrupt_restore(flags);
+        return Err(ERROR_BUSY);
+    }
+    if crate::sched::process_state(index) == ProcessState::Exited {
+        crate::sched::interrupt_restore(flags);
+        return Err(ERROR_NOT_FOUND);
+    }
+
+    let waiter = unsafe { WAITERS[index] };
+    let target_slot = crate::sched::USER_SLOT_BASE + index;
+    for other in 0..MAX_PROCESSES {
+        if unsafe { WAITERS[other] } == target_slot {
+            unsafe { WAITERS[other] = usize::MAX; }
+        }
+    }
+    crate::drivers::framebuffer::release_graphics(pid);
+    crate::sched::kill_user(index);
+    unsafe {
+        PROCESSES[index].state = ProcessState::Exited;
+        PROCESSES[index].exit_status = -1;
+        WAITERS[index] = usize::MAX;
+    }
+    if waiter == usize::MAX {
+        reap(index);
+    } else {
+        crate::sched::wake(waiter);
+    }
+    crate::sched::interrupt_restore(flags);
+    Ok(())
+}
+
+pub fn account_tick(index: usize) {
+    if index < MAX_PROCESSES {
+        unsafe {
+            PROCESSES[index].cpu_ticks = PROCESSES[index].cpu_ticks.saturating_add(1);
+        }
+    }
+}
+
 pub fn is_running(pid: u32) -> bool {
     let flags = crate::sched::interrupt_save();
     let running = find_pid(pid)
@@ -244,6 +341,28 @@ pub fn list() -> usize {
             .filter(|&index| PROCESSES[index].state != ProcessState::Empty)
             .count()
     }
+}
+
+pub fn current_argument_count() -> usize {
+    let Some(index) = crate::sched::current_process() else {
+        return 0;
+    };
+    unsafe { (*core::ptr::addr_of!(PROCESS_ARG_COUNTS)).get(index).copied().unwrap_or(0) }
+}
+
+pub fn copy_current_argument(index: usize, output: &mut [u8]) -> Option<usize> {
+    let process_index = crate::sched::current_process()?;
+    let count = unsafe { (*core::ptr::addr_of!(PROCESS_ARG_COUNTS)).get(process_index)? };
+    if index >= *count {
+        return None;
+    }
+    let arguments = unsafe { &*core::ptr::addr_of!(PROCESS_ARGUMENTS) };
+    let argument = arguments.get(process_index)?.get(index)?;
+    if output.len() < argument.len {
+        return None;
+    }
+    output[..argument.len].copy_from_slice(&argument.bytes[..argument.len]);
+    Some(argument.len)
 }
 
 pub fn snapshot() -> [Process; MAX_PROCESSES] {

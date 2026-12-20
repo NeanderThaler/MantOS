@@ -24,6 +24,27 @@ pub const SYS_GFX_INFO: u64 = 18;
 pub const SYS_GFX_DRAW: u64 = 19;
 pub const SYS_GFX_PRESENT: u64 = 20;
 pub const SYS_GFX_MOUSE: u64 = 21;
+pub const SYS_WRITE_BYTES: u64 = 22;
+pub const SYS_PS: u64 = 23;
+pub const SYS_KILL: u64 = 24;
+pub const SYS_NET_SOCKET: u64 = 25;
+pub const SYS_NET_BIND: u64 = 26;
+pub const SYS_NET_LISTEN: u64 = 27;
+pub const SYS_NET_ACCEPT: u64 = 28;
+pub const SYS_NET_RECV: u64 = 29;
+pub const SYS_NET_SEND: u64 = 30;
+pub const SYS_NET_CLOSE: u64 = 31;
+pub const SYS_RUN_WITH_ARGS: u64 = 32;
+pub const SYS_ARGUMENT_COUNT: u64 = 33;
+pub const SYS_ARGUMENT: u64 = 34;
+pub const SYS_TERMINAL_CREATE: u64 = 35;
+pub const SYS_TERMINAL_BIND: u64 = 36;
+pub const SYS_TERMINAL_SEND: u64 = 37;
+pub const SYS_TERMINAL_READ: u64 = 38;
+pub const SYS_TERMINAL_WRITE: u64 = 39;
+pub const SYS_TERMINAL_RECV: u64 = 40;
+pub const SYS_TERMINAL_CLOSE: u64 = 41;
+pub const SYS_GFX_CURSOR: u64 = 42;
 
 #[repr(C)]
 pub struct GraphicsInfo {
@@ -192,6 +213,23 @@ fn gfx_mouse(pointer: u64) -> u64 {
     }
 }
 
+fn write_bytes(pointer: u64, length: u64) -> u64 {
+    if length == 0 {
+        return 0;
+    }
+    if length > 4096 || !fs_syscall::valid_user_range(pointer, length as usize) {
+        return u64::MAX;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(pointer as *const u8, length as usize) };
+    let text = match core::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => return u64::MAX,
+    };
+    vga::write_str(text);
+    serial::write_str(text);
+    length
+}
+
 #[no_mangle]
 pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
     match number {
@@ -202,7 +240,10 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
             serial::write(byte);
             byte as u64
         }
-        SYS_READ_CHAR => keyboard::read().map(|value| value as u64).unwrap_or(0),
+        SYS_WRITE_BYTES => write_bytes(arg1, arg2),
+        SYS_READ_CHAR => crate::shell::read_keyboard()
+            .map(|value| value as u64)
+            .unwrap_or(0),
         SYS_FS_LIST => fs_syscall::list(arg1, arg2),
         SYS_FS_READ => fs_syscall::read(arg1, arg2),
         SYS_FS_IS_DIR => fs_syscall::is_directory(arg1),
@@ -262,6 +303,25 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_FS_WRITE => fs_syscall::write(arg1, arg2, arg3),
         SYS_RUN => process_syscall::run(arg1),
         SYS_WAIT => process_syscall::wait(arg1),
+        SYS_PS => process_syscall::ps(arg1, arg2),
+        SYS_KILL => process_syscall::kill(arg1),
+        SYS_NET_SOCKET => super::net_syscall::socket(),
+        SYS_NET_BIND => super::net_syscall::bind(arg1, arg2),
+        SYS_NET_LISTEN => super::net_syscall::listen(arg1),
+        SYS_NET_ACCEPT => super::net_syscall::accept(arg1),
+        SYS_NET_RECV => super::net_syscall::receive(arg1, arg2, arg3),
+        SYS_NET_SEND => super::net_syscall::send(arg1, arg2, arg3),
+        SYS_NET_CLOSE => super::net_syscall::close(arg1),
+        SYS_RUN_WITH_ARGS => process_syscall::run_with_args(arg1, arg2, arg3),
+        SYS_ARGUMENT_COUNT => process_syscall::argument_count(),
+        SYS_ARGUMENT => process_syscall::argument(arg1, arg2, arg3),
+        SYS_TERMINAL_CREATE => super::terminal_syscall::create(),
+        SYS_TERMINAL_BIND => super::terminal_syscall::bind(arg1),
+        SYS_TERMINAL_SEND => super::terminal_syscall::send(arg1, arg2),
+        SYS_TERMINAL_READ => super::terminal_syscall::read(arg1, arg2, arg3),
+        SYS_TERMINAL_WRITE => super::terminal_syscall::write(arg1, arg2, arg3),
+        SYS_TERMINAL_RECV => super::terminal_syscall::recv(arg1, arg2, arg3),
+        SYS_TERMINAL_CLOSE => super::terminal_syscall::close(arg1),
         SYS_YIELD => {
             crate::sched::yield_now();
             0
@@ -281,6 +341,20 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
             }
         }
         SYS_GFX_MOUSE => gfx_mouse(arg1),
+        SYS_GFX_CURSOR => {
+            let pid = crate::sched::current_id();
+            if !crate::drivers::framebuffer::owns_graphics(pid)
+                || !crate::drivers::framebuffer::ensure_initialized()
+            {
+                0
+            } else {
+                u64::from(crate::drivers::framebuffer::move_cursor(
+                    arg1 as i32,
+                    arg2 as i32,
+                    arg3 as u32,
+                ))
+            }
+        }
         _ => u64::MAX,
     }
 }

@@ -24,6 +24,7 @@ a { color:var(--accent); }
 .nav-doc { display:flex; width:100%; flex-direction:column; align-items:flex-start; gap:2px; margin:4px 0; padding:10px 12px; border:0; border-radius:8px; background:transparent; color:var(--text); text-align:left; }
 .nav-doc small { color:var(--muted); font-size:.72rem; }
 .nav-doc:hover,.nav-doc.active { background:var(--accent-soft); color:var(--accent); }
+.nav-group { margin:16px 12px 5px; color:var(--muted); font-size:.72rem; letter-spacing:.1em; text-transform:uppercase; }
 .search-wrap { padding:0 8px 12px; }
 #search { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:7px; background:var(--bg); color:var(--text); }
 #search-results { display:none; margin:0 8px 14px; }
@@ -84,13 +85,52 @@ footer { margin-top:50px; padding-top:18px; border-top:1px solid var(--line); co
   main { width:100%; padding:0; }
   body { background:#fff; color:#000; }
 }
+/* Welcome-prototype Nightfall treatment. */
+:root { color-scheme:dark; --bg:#101214; --panel:#0b1713; --text:#f1f7ee; --muted:#a4b8af; --line:#b5f2cc38; --accent:#bcfa73; --accent-soft:#184833; --code:#081c17; --paper:#060e0d; --ink:#f1f7ee; --quiet:#a4b8af; --rule:#b5f2cc38; --mono:Consolas,"Liberation Mono",monospace; }
+:root[data-theme="light"] { color-scheme:light; --bg:#f5f7fb; --panel:#fff; --text:#1d2733; --muted:#617083; --line:#dce3ec; --accent:#1769aa; --accent-soft:#e7f1fb; --code:#eef2f6; --paper:#f5f7fb; --ink:#1d2733; --quiet:#617083; --rule:#dce3ec; }
+body { background:var(--bg); color:var(--text); }
+.topbar { background:var(--panel); border-bottom:1px solid var(--line); }
+.brand { display:flex; align-items:center; gap:10px; color:var(--text); }
+.brand .mark { width:34px; height:34px; color:var(--accent); flex:0 0 auto; }
+.brand span { color:var(--text); }
+.brand .brand-subtitle { color:var(--quiet); font:12px var(--mono); letter-spacing:.04em; }
+.mark,.hero-mark { fill:none; stroke:currentColor; stroke-width:1.7; }
+.status { display:flex; align-items:center; gap:8px; color:var(--quiet); font:12px var(--mono); white-space:nowrap; }
+.status::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--accent); box-shadow:0 0 12px var(--accent); }
+.tool { border-color:var(--line); background:var(--panel); color:var(--text); }
+.sidebar { background:var(--panel); border-right:1px solid var(--line); }
+.nav-doc { color:var(--text); }
+.nav-doc small,.nav-group { color:var(--quiet); }
+.nav-doc:hover,.nav-doc.active { background:var(--accent-soft); color:var(--accent); }
+#search,.search-result { background:var(--bg); color:var(--text); border-color:var(--line); }
+main { background:radial-gradient(ellipse at 82% 0%,#18483355,transparent 48%); }
+.welcome { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:30px; padding:0 0 28px; margin-bottom:24px; border-bottom:1px solid var(--rule); }
+.welcome .kicker { display:flex; align-items:center; gap:12px; color:var(--accent); font:12px var(--mono); letter-spacing:.2em; text-transform:uppercase; }
+.welcome .kicker::before { content:""; width:34px; height:1px; background:currentColor; }
+.welcome h1 { margin:.12em 0 .17em; font-size:clamp(2.2rem,5vw,4.8rem); line-height:1.05; letter-spacing:-.055em; }
+.welcome h1 span { color:var(--accent); }
+.welcome .ready { color:var(--quiet); font-size:clamp(15px,1.5vw,21px); }
+.hero-mark { width:clamp(80px,12vw,150px); height:clamp(80px,12vw,150px); color:var(--accent); filter:drop-shadow(0 0 18px #bcfa7330); }
+.source-link a,footer { color:var(--quiet); }
+a { color:var(--accent); }
+.diagram-modal { background:var(--panel); color:var(--text); border-color:var(--line); }
+@media (max-width:800px) { .status,.brand-subtitle,.hero-mark { display:none; } .welcome { grid-template-columns:1fr; gap:0; } .welcome .kicker::before { display:none; } }
+@media print { .welcome { display:none; } body { background:#fff; color:#000; } }
 </style>
 <script src="/assets/mermaid.min.js" defer></script>
 </head>
 <body>
 <header class="topbar">
   <button id="menu" class="tool" type="button" aria-label="Toggle navigation">Menu</button>
-  <div class="brand"><span>MantOS</span> documentation</div>
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 40 40" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Z" stroke-width="2.2"/>
+      <path d="M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z" fill="currentColor"/>
+      <path d="m17 27 3 3 3-3"/>
+    </svg>
+    <span>MantOS</span><span class="brand-subtitle">/ documentation</span>
+  </div>
+  <div class="status">Documentation online</div>
   <button id="theme" class="tool" type="button">Dark theme</button>
   <button id="refresh" class="tool" type="button">Refresh</button>
   <button id="print" class="tool" type="button">Print</button>
@@ -103,6 +143,18 @@ footer { margin-top:50px; padding-top:18px; border-top:1px solid var(--line); co
     <nav id="docs-nav" aria-label="Documentation sections"></nav>
   </aside>
   <main>
+    <section class="welcome" aria-label="Welcome to MantOS documentation">
+      <div>
+        <p class="kicker">MantOS / Documentation</p>
+        <h1>Explore the <span>system.</span></h1>
+        <p class="ready">Kernel, drivers, programs, and implementation notes.</p>
+      </div>
+      <svg class="hero-mark" viewBox="0 0 40 40" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Z" stroke-width="2.2"/>
+        <path d="M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z" fill="currentColor"/>
+        <path d="m17 27 3 3 3-3"/>
+      </svg>
+    </section>
     <div class="source-link"><a id="source-link" href="/docs/index.md">Markdown source</a></div>
     <article id="content"><div id="status">Loading documentation…</div></article>
     <footer>Dynamic Markdown documentation served by the local Python service. Changes are detected automatically every 2 seconds. Diagrams support zoom and enlarge.</footer>
@@ -149,7 +201,7 @@ function setTheme(theme) {
   themeButton.textContent = theme === 'dark' ? 'Light theme' : 'Dark theme';
   try { localStorage.setItem('mantos-theme', theme); } catch (error) {}
 }
-let savedTheme = 'light';
+let savedTheme = 'dark';
 try { savedTheme = localStorage.getItem('mantos-theme') || 'light'; } catch (error) {}
 setTheme(savedTheme);
 themeButton.addEventListener('click', async () => {
@@ -200,7 +252,19 @@ async function renderMermaid() {
 
 function updateNavigation() {
   nav.replaceChildren();
+  let currentGroup = null;
   documents.forEach(doc => {
+    const parts = doc.file.split('/');
+    const group = parts.length > 1 ? parts[0] : '';
+    if (group !== currentGroup) {
+      if (group) {
+        const heading = document.createElement('h3');
+        heading.className = 'nav-group';
+        heading.textContent = group === 'programs' ? 'Programs' : group;
+        nav.append(heading);
+      }
+      currentGroup = group;
+    }
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'nav-doc' + (doc.id === current ? ' active' : '');
@@ -229,7 +293,7 @@ async function loadDocument(id) {
     const doc = await response.json();
     if (sequence !== loadSequence) return;
     const metadata = documents.find(item => item.id === id);
-    sourceLink.href = '/docs/' + encodeURIComponent(metadata.file);
+    sourceLink.href = '/docs/' + metadata.file.split('/').map(encodeURIComponent).join('/');
     content.innerHTML = doc.html;
     history.replaceState(null, '', '#' + id);
     document.body.classList.remove('sidebar-open');

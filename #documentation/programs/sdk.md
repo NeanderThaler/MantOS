@@ -1,0 +1,39 @@
+# MantOS user-program SDK
+
+The SDK is a shared `no_std` Rust library and a small set of build-time files for MantOS user programs. It is not installed as a separate executable. The [hello](hello.md), [parent](parent.md), and [desktop](desktop.md) applications use it; `msh` and `worker` currently provide their own syscall wrappers.
+
+## Components
+
+| File | Responsibility |
+| --- | --- |
+| [lib.rs](../../programs/sdk/src/lib.rs) | `int 0x80` wrappers for console, filesystem, process, graphics, and socket syscalls |
+| [abi.rs](../../programs/sdk/src/abi.rs) | C-compatible process, graphics, and mouse structures, constructors, and layout tests |
+| [entry.asm](../../programs/sdk/src/entry.asm) | Startup stub that calls `app_main()` and exits with its return value |
+| [linker.ld](../../programs/sdk/linker.ld) | Static image layout beginning at `0x400000` |
+| [validate_elf.py](../../programs/sdk/validate_elf.py) | Host-side MantOS ELF64 profile validator |
+| [tests/test_validate_elf.py](../../programs/sdk/tests/test_validate_elf.py) | Validator unit tests |
+
+The startup stub clears the direction flag, sets the stack pointer to `0x800000`, calls `app_main()`, and passes the returned value to the exit syscall. The linker script places the image in the user image window and discards unsupported metadata sections.
+
+## Syscall wrappers
+
+The library exposes console input/output, filesystem reads, writes, directory listing, existence and directory checks, `run`, `run_with_args`, `argument_count`, `argument`, `wait`, `kill`, `processes`, `getpid`, `yield_now`, and `exit`. `write_bytes` and `write_str` use syscall 22 for atomic string output, falling back to individual `write_char` calls when the kernel returns `u64::MAX`. `processes` fills a `ProcessSnapshot` through syscall 23, and `kill` terminates a PID through syscall 24. Graphics wrappers provide `graphics_info`, `graphics_draw`, `graphics_present`, `graphics_cursor`, and `mouse_event`. Drawing accepts at most 256 commands per call. Terminal wrappers provide `terminal_create`, `terminal_bind`, `terminal_send`, `terminal_read`, `terminal_write`, `terminal_recv`, and `terminal_close` (syscalls 35–41); cursor movement uses syscall 42.
+
+The nonblocking socket wrappers are `socket`, `bind`, `listen`, `accept`, `send`, `recv`, and `close` (syscalls 25–31). A would-block result is `-2`; callers should yield and retry. The [webserver](webserver.md) and [telnetd](telnetd.md) demonstrate their use.
+
+The C-compatible ABI structures are `GraphicsInfo`, `DrawCommand`, and `MouseEvent`. `GraphicsInfo::rgb` converts RGB components using the masks and shifts reported by the kernel. The ABI layout tests are in [abi.rs](../../programs/sdk/src/abi.rs).
+
+## ELF validation
+
+[validate_elf.py](../../programs/sdk/validate_elf.py) checks the static x86-64 ELF profile used by MantOS, including:
+
+- ELF64 little-endian `ET_EXEC` images;
+- loadable segments within `0x400000`–`0x500000`;
+- file and memory sizes, segment overlap, alignment, and an executable entry point;
+- rejection of dynamic and interpreter segments and images with too many load segments.
+
+Run its unit tests from the SDK directory with `python3 -m unittest discover -s tests -p 'test_*.py'` in WSL, or use the Windows Python launcher from the repository root. The validator is a host-side check; it does not replace kernel loader validation.
+
+## Build usage
+
+Applications declare `mantos-sdk = { path = "../sdk" }` in their Cargo manifests. The root Makefile provides `hello_image`, `parent_image`, `desktop_image`, `webserver_image`, `telnetd_image`, and `mrustc_image` targets and installs the resulting programs into `/bin`. See the [executables and user-program ABI plan](../executables.md) for the complete format and startup contract.

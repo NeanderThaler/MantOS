@@ -12,10 +12,12 @@ These documents describe the current source tree. They distinguish implemented f
 - [Boot process and disk layout](boot.md): the MBR, FAT32 loading stages, protected-mode transition, and kernel entry.
 - [Implemented features and limitations](implementation.md): a feature inventory, shell commands, debugging information, and known gaps.
 - [64-bit kernel plan](plan.md): the planned boot, kernel, driver, filesystem, multithreading, module, and program-execution architecture and repository layout.
-- [Processes and multithreading plan](process.md): the process model, private address spaces, unified scheduler, syscall ABI, validated two-process milestone, and implementation phases.
+- [Processes and multithreading plan](process.md): the process model, private address spaces, unified scheduler, syscall ABI, validated eight-process milestone, and implementation phases.
 - [Executables and user-program ABI plan](executables.md): the proposed static ELF64 profile, memory layout, startup and syscall contracts, SDK, and implementation phases.
-- [Networking plan](network.md): the proposed PCI/NIC driver, Ethernet, IPv4, ARP, UDP, and TCP architecture and implementation phases.
+- [Networking plan](network.md): the QEMU e1000, Ethernet, IPv4, ARP, TCP, socket syscall, HTTP-server, and telnet-shell implementation and remaining phases.
 - [Graphics and window manager plan](graphics.md): the proposed 1920×1080 framebuffer, software renderer, input, compositor, and window-manager architecture.
+- [Multiple-shell window manager plan](window-manager-plan.md): the implemented terminal windows, taskbar, keyboard routing, resizing, cleanup, and cursor-overlay design.
+- [Programs](programs/index.md): guides for the desktop, shell, example applications, process tests, webserver, telnetd, mrustc, and shared user-program SDK.
 - [HTML documentation viewer](http://127.0.0.1:8765/): dynamic navigation, search, Mermaid diagrams, and zoom controls.
 
 ## Documentation viewer
@@ -27,14 +29,14 @@ cd /mnt/c/Projects/MantOS/#documentation
 python3 docs_service.py --host 127.0.0.1 --port 8765
 ```
 
-Then open `http://127.0.0.1:8765/`. The service reads the Markdown files on each request, and the viewer checks for changes every two seconds. Editing a Markdown file refreshes the current document automatically without a page reload; the **Refresh** button forces an immediate update. No static HTML regeneration is needed. Opening `viewer.html` directly through `file://` is not supported because browsers block dynamic local-file requests; use the HTTP service instead. Mermaid is bundled locally, and diagrams have zoom, reset, and enlarged-dialog controls.
+Then open `http://127.0.0.1:8765/`. The viewer uses the Nightfall welcome-prototype layout with the mantis mark. The service reads the Markdown files on each request, and the viewer checks for changes every two seconds. Editing a Markdown file refreshes the current document automatically without a page reload; the **Refresh** button forces an immediate update. No static HTML regeneration is needed. Opening `viewer.html` directly through `file://` is not supported because browsers block dynamic local-file requests; use the HTTP service instead. Mermaid is bundled locally, and diagrams have zoom, reset, and enlarged-dialog controls.
 
 ## At a glance
 
 | Area | Current implementation |
 | --- | --- |
 | CPU | 32-bit protected mode, GDT, IDT, exceptions 0–31, IRQs 32–47 |
-| Storage | BIOS CHS bootloader reads, ATA/IDE PIO support, case-sensitive FAT32 long filenames, and file writing |
+| Storage | BIOS CHS bootloader reads, ATA/IDE PIO support, case-sensitive FAT32 long filenames with case-insensitive short-name fallback, and file writing |
 | Display | 80×25 VGA text mode; double-buffered QEMU DISPI 1920×1080 framebuffer with a separate desktop process |
 | Input | PS/2 keyboard with selectable English/German QWERTZ layouts and a mouse event queue |
 | Memory | BIOS E820 map and a simple bump allocator |
@@ -62,5 +64,6 @@ bash run.sh
 | [cpu/](../cpu/) | GDT/IDT, interrupt stubs and dispatch, and port I/O |
 | [drivers/](../drivers/) | VGA screen, PS/2 keyboard, serial port, and ATA/IDE disk support |
 | [libc/](../libc/) | Freestanding memory, string, formatting, and C++ runtime helpers |
+| [programs/](../programs/) | User-mode desktop, shell, examples, process tests, `top` monitor, and SDK; see [program guides](programs/index.md) |
 
 Files such as `boot/bootsect.asm`, `boot/bootsect_hello.asm`, `cpu/interrupt.asm`, `kernel/kernelold.c`, and `drivers/hdd.c` are legacy or unused by the current Makefile build.
