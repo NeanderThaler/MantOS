@@ -1,8 +1,12 @@
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
 use core::panic::PanicInfo;
+
+mod arch;
+mod drivers;
+
+use drivers::{ata::AtaDrive, keyboard, serial, timer, vga};
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
@@ -11,29 +15,53 @@ fn panic(_: &PanicInfo) -> ! {
     }
 }
 
-fn outb(port: u16, value: u8) {
-    unsafe {
-        asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack));
-    }
-}
-
-fn serial_write(value: u8) {
-    outb(0x3f8, value);
-}
-
 #[no_mangle]
 extern "C" fn kernel_main() -> ! {
-    outb(0x3f9, 0x00);
-    outb(0x3fb, 0x80);
-    outb(0x3f8, 0x03);
-    outb(0x3f9, 0x00);
-    outb(0x3fb, 0x03);
-    outb(0x3fa, 0xc7);
-    outb(0x3fc, 0x0b);
+    serial::init();
+    serial::write_str("K6\n");
 
-    serial_write(b'K');
-    serial_write(b'6');
-    serial_write(b'\n');
+    vga::clear();
+    vga::write_str("MantOS 64");
+
+    let mut ata = AtaDrive::new();
+    ata.init();
+    let mut sector = [0u8; 512];
+    let ata_ok = ata.read_sector(0, &mut sector) && sector[510] == 0x55 && sector[511] == 0xaa;
+    serial::write(if ata_ok { b'A' } else { b'a' });
+    serial::write(b'\n');
+
+    arch::x86_64::idt::init();
+    timer::init();
+    keyboard::init();
+    arch::x86_64::idt::enable_interrupts();
+
+    let start = timer::ticks();
+    let mut spins = 0u32;
+    while timer::ticks() - start < 10 && spins < 10_000_000 {
+        spins += 1;
+        core::hint::spin_loop();
+    }
+
+    if timer::ticks() - start >= 10 {
+        serial::write(b'T');
+    } else {
+        serial::write(b'F');
+    }
+    serial::write(b'\n');
+
+    let key_start = timer::ticks();
+    let mut scanned = None;
+    while scanned.is_none() && timer::ticks() - key_start < 200 {
+        scanned = keyboard::read();
+        if scanned.is_none() {
+            core::hint::spin_loop();
+        }
+    }
+    if let Some(scancode) = scanned {
+        serial::write(b'K');
+        serial::write(scancode);
+        serial::write(b'\n');
+    }
 
     loop {
         core::hint::spin_loop();
