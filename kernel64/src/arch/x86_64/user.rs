@@ -1,5 +1,6 @@
 use core::arch::asm;
 use core::mem::size_of;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 #[repr(C, packed)]
 pub struct Tss {
@@ -155,41 +156,40 @@ struct GdtPointer {
 static mut TSS: Tss = Tss::empty();
 static mut GDT: Gdt64 = Gdt64::empty();
 
-#[no_mangle]
-pub static mut USER_ENTRY: u64 = 0;
-#[no_mangle]
-pub static mut USER_STACK_POINTER: u64 = 0;
-static mut KERNEL_CONTEXT_RSP: u64 = 0;
-static mut USER_TRAMPOLINE_STACK: [u8; 128] = [0; 128];
-
-extern "C" {
-    fn switch_context(old_rsp: *mut u64, new_rsp: u64);
-    fn start_thread(new_rsp: u64) -> !;
-    fn user_mode_trampoline();
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UserStart {
+    pub entry: u64,
+    pub stack: u64,
 }
 
-pub fn enter_user_mode(entry: u64, stack: u64) {
-    unsafe {
-        USER_ENTRY = entry;
-        USER_STACK_POINTER = stack;
-        let stack_start = core::ptr::addr_of_mut!(USER_TRAMPOLINE_STACK) as *mut u8 as u64;
-        let entry_rsp = ((stack_start + 128) & !0xfu64) - 8;
-        let return_slot = (entry_rsp - 8) as *mut u64;
-        return_slot.write(user_mode_trampoline as *const () as usize as u64);
-        switch_context(core::ptr::addr_of_mut!(KERNEL_CONTEXT_RSP), entry_rsp - 56);
+impl UserStart {
+    pub const fn empty() -> Self {
+        Self { entry: 0, stack: 0 }
     }
 }
 
-pub fn exit_user_mode() -> ! {
+static USER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_active(active: bool) {
+    USER_ACTIVE.store(active, Ordering::Release);
+}
+
+pub fn set_kernel_stack_top(stack_top: u64) {
     unsafe {
-        asm!("sti", options(nomem, nostack));
-        start_thread(KERNEL_CONTEXT_RSP)
+        core::ptr::addr_of_mut!(TSS.rsp0).write_unaligned(stack_top);
     }
+}
+
+pub fn is_active() -> bool {
+    USER_ACTIVE.load(Ordering::Acquire)
 }
 
 pub fn init() {
+    USER_ACTIVE.store(false, Ordering::Relaxed);
     unsafe {
-        core::ptr::addr_of_mut!(TSS.rsp0).write_unaligned(0x300000);
+        core::ptr::addr_of_mut!(TSS.rsp0)
+            .write_unaligned(crate::sched::kernel_stack_top(crate::sched::IDLE_INDEX));
         core::ptr::addr_of_mut!(TSS.io_map_base).write_unaligned(size_of::<Tss>() as u16);
         GDT = Gdt64::new(core::ptr::addr_of!(TSS) as u64);
         let pointer = GdtPointer {

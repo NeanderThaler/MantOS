@@ -120,7 +120,7 @@ pub fn load(path: &str, slot: usize) -> Result<ModuleEntry, i32> {
         return Err(-1);
     }
 
-    let file_system = fs::file_system().ok_or(-2)?;
+    let mut file_system = fs::file_system().ok_or(-2)?;
     let buffer = unsafe { &mut *core::ptr::addr_of_mut!(MODULE_FILE_BUFFER) };
     let length = file_system.read_file(path, buffer).ok_or(-3)?;
     let image = &buffer[..length];

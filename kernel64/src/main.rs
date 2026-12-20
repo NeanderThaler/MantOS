@@ -7,6 +7,7 @@ mod arch;
 mod drivers;
 mod fs;
 mod modules;
+mod process;
 mod program;
 mod sched;
 mod shell;
@@ -42,7 +43,7 @@ extern "C" fn kernel_main() -> ! {
     let mut file_data = [0u8; 65536];
     let fat_ok = if fs::mount(ata) {
         fs::file_system()
-            .and_then(|fat| fat.read_file("KERNEL.SYS", &mut file_data))
+            .and_then(|mut fat| fat.read_file("KERNEL.SYS", &mut file_data))
             .is_some()
     } else {
         false
