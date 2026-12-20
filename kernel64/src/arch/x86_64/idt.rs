@@ -95,6 +95,20 @@ pub fn enable_interrupts() {
     }
 }
 
+pub fn irq_save() -> u64 {
+    let flags: u64;
+    unsafe {
+        asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem));
+    }
+    flags
+}
+
+pub fn irq_restore(flags: u64) {
+    if flags & (1 << 9) != 0 {
+        enable_interrupts();
+    }
+}
+
 pub fn disable_interrupts() {
     unsafe {
         asm!("cli", options(nomem, nostack));

@@ -159,6 +159,8 @@ Phase 5 is implemented and verified in QEMU: the kernel shell starts `/bin/msh` 
 
 Exit criterion: the kernel can read a complete module image from disk.
 
+Phase 6 is implemented: module images are read from `/modules` through the FAT32 filesystem, including short-read and missing-file handling. The build installs `/modules/example.mod` and `/modules/driver.mod` for integration testing.
+
 ### 7. Implement the module loader
 
 - Validate magic, version, architecture, sizes, offsets, and entry points.
@@ -170,6 +172,8 @@ Exit criterion: the kernel can read a complete module image from disk.
 
 Exit criterion: a minimal serial module loads, initializes, and produces output through the kernel export table.
 
+Phase 7 is implemented and verified in QEMU: the serial module writes through the export table, invalid headers are rejected before entry, failed initialization is cleaned up, and unloaded module memory is cleared. The pure format validator has six host-side tests covering valid input, truncation, bad magic, relocations, invalid entries, and truncated sections.
+
 ### 8. Add the driver registry and lifecycle
 
 - Register modules as drivers with names, versions, and operation tables.
@@ -179,6 +183,8 @@ Exit criterion: a minimal serial module loads, initializes, and produces output 
 
 Exit criterion: a VGA or keyboard module can be loaded, used, unloaded, and reloaded safely.
 
+Phase 8 is implemented with a generic driver registry and a PIC driver-module integration test. Registration includes names, versions, operation tables, and module ownership. Reference counts and active-interrupt counts block unsafe unload; interrupt state is saved and restored around registry changes. QEMU verifies driver use, busy-unload rejection, unload, reload, and repeated use with interrupts enabled. The kernel shell also provides `modload <path>`, `modunload <path>`, and `modreload <path>`.
+
 ### 9. Harden and extend
 
 - Add an ELF64 relocatable-module reader if the simple format is insufficient.
@@ -187,6 +193,8 @@ Exit criterion: a VGA or keyboard module can be loaded, used, unloaded, and relo
 - Add module symbols and loader diagnostics for GDB and serial logging.
 
 Exit criterion: malformed modules are rejected cleanly and valid modules work repeatedly across reboots.
+
+Phase 9 is partially implemented: the format validator has focused malformed-input tests and the loader rejects unsupported relocations. FAT32 directory discovery, ELF64 relocatable modules, relocation processing, and detailed GDB/serial diagnostics remain planned.
 
 ## Driver scope
 
