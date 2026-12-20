@@ -1,6 +1,7 @@
 pub mod ata;
 pub mod block;
 pub mod keyboard;
+pub mod mouse;
 pub mod port;
 pub mod registry;
 pub mod serial;

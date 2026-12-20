@@ -11,7 +11,7 @@ mod program;
 mod sched;
 mod shell;
 
-use drivers::{ata::AtaDrive, keyboard, serial, timer, vga};
+use drivers::{ata::AtaDrive, keyboard, mouse, serial, timer, vga};
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
@@ -65,6 +65,8 @@ extern "C" fn kernel_main() -> ! {
     arch::x86_64::idt::init();
     timer::init();
     keyboard::init();
+    let mouse_ready = mouse::init();
+    arch::x86_64::idt::set_mouse_irq_enabled(mouse_ready);
     arch::x86_64::user::init();
     arch::x86_64::idt::enable_interrupts();
 
