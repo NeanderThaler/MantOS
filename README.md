@@ -111,7 +111,7 @@ Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is in
 make runMant
 ```
 
-This assembles both bootloader stages, builds the 32-bit loader, 64-bit Rust kernel, `msh`, and the process-test `worker`, generates the test modules, copies the FAT32 files into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
+This assembles both bootloader stages, builds the 32-bit loader, 64-bit Rust kernel, `msh`, the process-test `worker`, and the SDK `hello` example, generates the test modules, copies the FAT32 files into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
 
 From WSL, the same build-and-run flow can also be started with:
 

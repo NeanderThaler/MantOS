@@ -323,7 +323,7 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 
 - The 64-bit kernel and worker test program build successfully with Cargo. The raw kernel image is padded to the existing 128 KiB boot limit.
 - Fifteen standalone Rust tests pass for address ranges, page-table permission walks, and ELF parsing.
-- QEMU sequential tests pass for `msh`, filesystem commands, `run`, exit, `ps`, missing files, and non-ELF input.
+- QEMU sequential tests pass for `msh`, the SDK `hello` example, filesystem commands, `run`, exit, `ps`, missing files, and non-ELF input.
 - QEMU concurrent tests pass for two workers with distinct nonzero PIDs, private-memory and syscall-pointer checks, timer preemption, zombie reporting, `waitall`, table exhaustion, and repeated slot reuse.
 - These tests use a disposable copy of the disk image. ATA/IDE physical-hardware validation and a production-grade dynamic memory/console design remain outside this milestone.
 

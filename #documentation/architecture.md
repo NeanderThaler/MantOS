@@ -155,7 +155,7 @@ boot_stage1.bin
   -> first bytes of mantoshdd.img sector 0
 ```
 
-The 64-bit kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit loader reads that image with the ATA driver before entering long mode. The `msh` and process-test `worker` programs are built as ELF64 and copied to `/bin/msh` and `/bin/worker`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
+The 64-bit kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit loader reads that image with the ATA driver before entering long mode. The `msh`, process-test `worker`, and SDK `hello` programs are built as ELF64 and copied to `/bin/msh`, `/bin/worker`, and `/bin/hello`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
 
 `copystuff` uses a loop device with a 1,048,576-byte offset (sector 2048), mounts it at `/mnt/mantosHD`, copies the two files, unmounts it, and runs `copyboot.py`. `copyboot.py` writes the stage 1 bytes to the beginning of the image while preserving the partition table.
 

@@ -28,6 +28,11 @@ WORKER_ELF = $(WORKER_DIR)/target/x86_64-unknown-none/release/worker
 WORKER_ENTRY = $(WORKER_DIR)/src/entry.o
 WORKER_RS_SOURCES = $(wildcard $(WORKER_DIR)/src/*.rs)
 
+HELLO_DIR = programs/hello
+HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
+HELLO_ENTRY = $(HELLO_DIR)/target/entry.o
+HELLO_RS_SOURCES = $(wildcard $(HELLO_DIR)/src/*.rs $(HELLO_DIR)/../sdk/src/*.rs)
+
 # -g: Use debugging symbols in gcc
 CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
 
@@ -84,7 +89,17 @@ $(WORKER_ELF): $(WORKER_RS_SOURCES) $(WORKER_ENTRY) $(WORKER_DIR)/linker.ld $(WO
 	rm -f $@
 	cd $(WORKER_DIR) && cargo build --release
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt
+.PHONY: hello_image
+hello_image: $(HELLO_ELF)
+
+$(HELLO_ENTRY): $(HELLO_DIR)/../sdk/src/entry.asm
+	mkdir -p $(HELLO_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(HELLO_ELF): $(HELLO_RS_SOURCES) $(HELLO_ENTRY) $(HELLO_DIR)/../sdk/linker.ld $(HELLO_DIR)/Cargo.toml $(HELLO_DIR)/.cargo/config.toml
+	cd $(HELLO_DIR) && cargo build --release
+
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -93,6 +108,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo mkdir -p /mnt/mantosHD/bin
 	sudo cp $(MSH_ELF) /mnt/mantosHD/bin/msh
 	sudo cp $(WORKER_ELF) /mnt/mantosHD/bin/worker
+	sudo cp $(HELLO_ELF) /mnt/mantosHD/bin/hello
 	sudo cp $(MSH_DIR)/hello.txt /mnt/mantosHD/hello.txt
 	sudo mkdir -p /mnt/mantosHD/modules
 	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod
@@ -157,3 +173,4 @@ clean:
 	rm -f $(MSH_ENTRY) $(MODULE_EXAMPLE) $(MODULE_DRIVER)
 	cd $(WORKER_DIR) && cargo clean
 	rm -f $(WORKER_ENTRY)
+	cd $(HELLO_DIR) && cargo clean
