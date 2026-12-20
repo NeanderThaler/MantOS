@@ -51,7 +51,8 @@ The profile name is a MantOS contract, not a new file magic or a replacement for
 - Validate the ELF header, program-header table, file bounds, virtual addresses, memory sizes, and all addition and multiplication operations for overflow.
 - Require `p_filesz <= p_memsz`; copy file data and zero the remaining BSS bytes.
 - Require the entry point to lie in a loaded executable segment and every segment to fit in the permitted user image window.
-- Define segment overlap and alignment rules explicitly so malformed images cannot alias memory unexpectedly.
+- Reject `PT_INTERP` and `PT_DYNAMIC` images, and reject overlapping load segments so malformed images cannot alias memory unexpectedly.
+- Define segment alignment rules explicitly; page-level read/write/execute permissions remain a later hardening milestone.
 - Optional sections such as symbols and debug information may be ignored by the kernel.
 - Filename extensions are not used for format detection; the ELF header identifies the file.
 

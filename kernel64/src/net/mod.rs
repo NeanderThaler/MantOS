@@ -465,9 +465,17 @@ fn handle_payload(sequence: u32, payload: &[u8]) {
     send_ack();
 }
 
+fn valid_fin_sequence(sequence: u32, payload_length: usize, receive_next: u32) -> bool {
+    sequence.wrapping_add(payload_length as u32) == receive_next
+}
+
 fn handle_fin(sequence: u32, payload_length: usize) {
     let socket = socket();
-    socket.receive_next = sequence.wrapping_add(payload_length as u32).wrapping_add(1);
+    if !valid_fin_sequence(sequence, payload_length, socket.receive_next) {
+        send_ack();
+        return;
+    }
+    socket.receive_next = socket.receive_next.wrapping_add(1);
     send_ack();
     socket.peer_closed = true;
     if socket.state == TcpState::FinWait1 {
@@ -874,4 +882,17 @@ pub fn close(fd: u64) -> i64 {
     };
     crate::sched::interrupt_restore(flags);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fin_sequence_must_match_the_next_expected_sequence() {
+        assert!(valid_fin_sequence(100, 4, 104));
+        assert!(!valid_fin_sequence(100, 4, 105));
+        assert!(!valid_fin_sequence(100, 4, 103));
+        assert!(valid_fin_sequence(u32::MAX, 2, 1));
+    }
 }

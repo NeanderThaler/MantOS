@@ -18,7 +18,7 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
   - ATA/IDE disk identification and PIO read/write support (hardware validation pending)
 - **Memory**: simple bump allocator starting at `0x200000` (`free` is a no-op).
 - **Mini libc**: memory and string helpers, plus `snprintf` / `vsnprintf` (`%d %u %x %X %c %s`, simple zero padding).
-- **Kernel shell** with a `K>` prompt, four concurrent user-process slots with private memory, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
+- **Kernel shell** with a `K>` prompt, eight concurrent user-process slots with private memory, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
 - **Network services**: an automatically started `webserver` for static HTTP content and `telnetd` for a basic remote shell, with concurrent QEMU host forwarding.
 - **Self-hosted compiler**: `mrustc` compiles a small Rust subset inside MantOS into a runnable ELF64 program.
 - **Separate desktop process**: the text shell starts at boot; `desktop` launches `/bin/desktop`, a user-mode 1920×1080 window manager using kernel framebuffer/input syscalls.
@@ -31,7 +31,7 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
 | `meminfo` | Show the BIOS E820 memory map                |
 | `msh`     | Start the user-mode MantOS Shell             |
 | `desktop` | Start `/bin/desktop` without blocking; reject duplicate instances |
-| `spawn <path>` | Start a background process (four slots)  |
+| `spawn <path>` | Start a background process (eight slots) |
 | `waitall` | Wait for and reap all background processes |
 | `run <path>` | Run a process and wait for it             |
 | `ps`      | List process IDs and states                  |
@@ -74,9 +74,9 @@ flowchart LR
 | `0x70000`–`0x72000` | 64-bit transition page tables       |
 | `0x100000` | 64-bit Rust kernel load address            |
 | `0x200000` | 64-bit kernel stack top                    |
-| `0x300000`–`0x31C000` | Seven ring-0 scheduler stacks             |
+| `0x500000`–`0x52C000` | Eleven ring-0 scheduler stacks            |
 | `0x600000`–`0x640000` | Kernel-module slots              |
-| `0x2000000`–`0x3000000` | Fixed four-process physical memory pool |
+| `0x2000000`–`0x4000000` | Fixed eight-process physical memory pool |
 
 The kernel currently has to fit below `0xFFFF`. See [#documentation/memorymap.txt](%23documentation/memorymap.txt) for details.
 

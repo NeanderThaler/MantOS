@@ -8,6 +8,9 @@ const EV_CURRENT: u32 = 1;
 const ET_EXEC: u16 = 2;
 const EM_X86_64: u16 = 62;
 const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
+const PT_INTERP: u32 = 3;
+const PF_X: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProgramSegment {
@@ -73,7 +76,11 @@ pub fn parse_elf64(bytes: &[u8]) -> Option<ElfImage> {
         let header_end = header_offset.checked_add(usize::from(PROGRAM_HEADER_SIZE))?;
         let header = bytes.get(header_offset..header_end)?;
 
-        if u32_at(header, 0)? != PT_LOAD {
+        let segment_type = u32_at(header, 0)?;
+        if segment_type == PT_DYNAMIC || segment_type == PT_INTERP {
+            return None;
+        }
+        if segment_type != PT_LOAD {
             continue;
         }
         if segment_count == MAX_LOAD_SEGMENTS {
@@ -88,6 +95,16 @@ pub fn parse_elf64(bytes: &[u8]) -> Option<ElfImage> {
         if file_end > bytes.len() as u64 || mem_size < file_size {
             return None;
         }
+        let segment_end = vaddr.checked_add(mem_size)?;
+        for previous in &segments[..segment_count] {
+            if previous.mem_size == 0 || mem_size == 0 {
+                continue;
+            }
+            let previous_end = previous.vaddr.checked_add(previous.mem_size)?;
+            if vaddr < previous_end && previous.vaddr < segment_end {
+                return None;
+            }
+        }
 
         segments[segment_count] = ProgramSegment {
             vaddr,
@@ -97,6 +114,15 @@ pub fn parse_elf64(bytes: &[u8]) -> Option<ElfImage> {
             flags: u32_at(header, 4)?,
         };
         segment_count += 1;
+    }
+
+    let entry_is_executable = segments[..segment_count].iter().any(|segment| {
+        segment.flags & PF_X != 0
+            && entry >= segment.vaddr
+            && entry - segment.vaddr < segment.mem_size
+    });
+    if !entry_is_executable {
+        return None;
     }
 
     Some(ElfImage {
@@ -150,7 +176,7 @@ mod tests {
         for index in 0..program_count {
             let header = PROGRAM_OFFSET + index * usize::from(PROGRAM_HEADER_SIZE);
             put_u32(&mut bytes, header, PT_LOAD);
-            put_u32(&mut bytes, header + 4, 4 + index as u32);
+            put_u32(&mut bytes, header + 4, if index == 0 { 5 } else { 4 });
             put_u64(&mut bytes, header + 8, (256 + index * 16) as u64);
             put_u64(
                 &mut bytes,
@@ -178,11 +204,11 @@ mod tests {
                 mem_size: 8,
                 file_offset: 256,
                 file_size: 4,
-                flags: 4,
+                flags: 5,
             }
         );
         assert_eq!(parsed.segments[1].vaddr, 0x0040_1000);
-        assert_eq!(parsed.segments[1].flags, 5);
+        assert_eq!(parsed.segments[1].flags, 4);
     }
 
     #[test]
@@ -254,6 +280,33 @@ mod tests {
 
         let mut bytes = image(1);
         put_u64(&mut bytes, PROGRAM_OFFSET + 40, 3);
+        assert!(parse_elf64(&bytes).is_none());
+    }
+
+    #[test]
+    fn rejects_entry_outside_executable_segments() {
+        let mut bytes = image(2);
+        put_u64(&mut bytes, 24, 0x0040_2000);
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(2);
+        put_u64(&mut bytes, 24, 0x0040_1000);
+        assert!(parse_elf64(&bytes).is_none());
+    }
+
+    #[test]
+    fn rejects_dynamic_and_interpreter_segments() {
+        for segment_type in [PT_DYNAMIC, PT_INTERP] {
+            let mut bytes = image(1);
+            put_u32(&mut bytes, PROGRAM_OFFSET, segment_type);
+            assert!(parse_elf64(&bytes).is_none());
+        }
+    }
+
+    #[test]
+    fn rejects_overlapping_load_segments() {
+        let mut bytes = image(2);
+        put_u64(&mut bytes, PROGRAM_OFFSET + 56 + 16, 0x0040_0004);
         assert!(parse_elf64(&bytes).is_none());
     }
 

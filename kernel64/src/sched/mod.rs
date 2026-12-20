@@ -59,6 +59,7 @@ extern "C" {
     fn user_mode_trampoline();
 }
 
+#[cfg(not(test))]
 pub fn interrupt_save() -> u64 {
     let flags: u64;
     unsafe {
@@ -67,11 +68,20 @@ pub fn interrupt_save() -> u64 {
     flags
 }
 
+#[cfg(test)]
+pub fn interrupt_save() -> u64 {
+    0
+}
+
+#[cfg(not(test))]
 pub fn interrupt_restore(flags: u64) {
     if flags & (1 << 9) != 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
     }
 }
+
+#[cfg(test)]
+pub fn interrupt_restore(_flags: u64) {}
 
 fn is_user_slot(index: usize) -> bool {
     index >= USER_SLOT_BASE && index < USER_SLOT_BASE + USER_SLOT_COUNT
@@ -469,18 +479,9 @@ mod tests {
 
     #[test]
     fn uses_idle_when_no_application_is_ready() {
-        let threads = [
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Exited),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Ready),
-        ];
+        let mut threads = [thread(ThreadState::Blocked); MAX_THREADS];
+        threads[1] = thread(ThreadState::Exited);
+        threads[IDLE_INDEX] = thread(ThreadState::Ready);
         assert_eq!(select_next(&threads, 0), Some(IDLE_INDEX));
     }
 
