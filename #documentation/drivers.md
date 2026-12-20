@@ -14,7 +14,7 @@ The 64-bit kernel has independent Rust driver modules using the port-I/O helpers
 - [vga.rs](../kernel64/src/drivers/vga.rs): volatile 80×25 VGA text output with scrolling.
 - [keyboard.rs](../kernel64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue.
 - [mouse.rs](../kernel64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
-- [framebuffer.rs](../kernel64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer mapping, and clipped pixel/rectangle operations.
+- [framebuffer.rs](../kernel64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped canvas operations, and full-frame presentation.
 - [timer.rs](../kernel64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
 - [block.rs](../kernel64/src/drivers/block.rs): block-device interface used by the filesystem.
