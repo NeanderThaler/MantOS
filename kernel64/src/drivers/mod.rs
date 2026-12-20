@@ -2,6 +2,7 @@ pub mod ata;
 pub mod block;
 pub mod framebuffer;
 pub mod keyboard;
+mod keyboard_layout;
 pub mod mouse;
 pub mod port;
 pub mod registry;

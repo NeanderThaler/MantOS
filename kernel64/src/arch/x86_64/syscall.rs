@@ -8,6 +8,14 @@ pub const SYS_READ_CHAR: u64 = 2;
 pub const SYS_FS_LIST: u64 = 3;
 pub const SYS_FS_READ: u64 = 4;
 pub const SYS_FS_IS_DIR: u64 = 5;
+pub const SYS_TRANSLATE: u64 = 6;
+pub const SYS_LAYOUT_RELOAD: u64 = 7;
+pub const SYS_WRITE_UNICODE: u64 = 8;
+pub const SYS_CLEAR_SCREEN: u64 = 9;
+pub const SYS_SET_CURSOR: u64 = 10;
+pub const SYS_WRITE_VGA: u64 = 11;
+pub const SYS_FS_EXISTS: u64 = 12;
+pub const SYS_FS_WRITE: u64 = 13;
 pub const SYS_RUN: u64 = 14;
 pub const SYS_WAIT: u64 = 15;
 pub const SYS_YIELD: u64 = 16;
@@ -185,7 +193,7 @@ fn gfx_mouse(pointer: u64) -> u64 {
 }
 
 #[no_mangle]
-pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64) -> u64 {
+pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
     match number {
         SYS_EXIT => crate::process::exit_active(arg1 as i32),
         SYS_WRITE_CHAR => {
@@ -198,6 +206,60 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64) -> u64 {
         SYS_FS_LIST => fs_syscall::list(arg1, arg2),
         SYS_FS_READ => fs_syscall::read(arg1, arg2),
         SYS_FS_IS_DIR => fs_syscall::is_directory(arg1),
+        SYS_TRANSLATE => keyboard::translate(arg1 as u8, arg2 != 0)
+            .map(|character| character as u32 as u64)
+            .unwrap_or(0),
+        SYS_LAYOUT_RELOAD => {
+            if crate::keyboard_config::reload() {
+                keyboard::layout() as u64
+            } else {
+                u64::MAX
+            }
+        }
+        SYS_WRITE_UNICODE => {
+            if arg1 > 0x10ffff {
+                u64::MAX
+            } else if let Some(character) = core::char::from_u32(arg1 as u32) {
+                vga::write_unicode(character);
+                serial::write_unicode(character);
+                character as u32 as u64
+            } else {
+                u64::MAX
+            }
+        }
+        SYS_CLEAR_SCREEN => {
+            vga::clear();
+            0
+        }
+        SYS_SET_CURSOR => {
+            if vga::set_cursor_position(arg1 as usize, arg2 as usize) {
+                0
+            } else {
+                u64::MAX
+            }
+        }
+        SYS_WRITE_VGA => {
+            if arg2 == 0 {
+                0
+            } else if arg2 > 4096 || !fs_syscall::valid_user_range(arg1, arg2 as usize) {
+                u64::MAX
+            } else {
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(arg1 as *const u8, arg2 as usize)
+                };
+                match core::str::from_utf8(bytes) {
+                    Ok(text) => {
+                        for character in text.chars() {
+                            vga::write_unicode(character);
+                        }
+                        arg2
+                    }
+                    Err(_) => u64::MAX,
+                }
+            }
+        }
+        SYS_FS_EXISTS => fs_syscall::exists(arg1),
+        SYS_FS_WRITE => fs_syscall::write(arg1, arg2, arg3),
         SYS_RUN => process_syscall::run(arg1),
         SYS_WAIT => process_syscall::wait(arg1),
         SYS_YIELD => {

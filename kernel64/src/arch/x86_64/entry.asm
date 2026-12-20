@@ -138,6 +138,7 @@ syscall_stub:
     push r13
     push r14
     push r15
+    mov rcx, rdx
     mov rdx, rsi
     mov rsi, rdi
     mov rdi, rax

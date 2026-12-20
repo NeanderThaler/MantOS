@@ -12,7 +12,7 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
 - **CPU setup**: GDT (kernel and user segments), 256-entry IDT, CPU exception handlers (0–31), IRQ handlers (32–47), and 8259 PIC remapping.
 - **Drivers**
   - VGA text mode (80×25) with hardware cursor and scrolling
-  - PS/2 keyboard (scancode set 1, German QWERTZ layout)
+  - PS/2 keyboard (scancode set 1, selectable English/German QWERTZ layouts)
   - Serial port COM1 (38400 baud, 8N1) for debug output
   - PIT timer (about 10 kHz tick) with busy-wait `sleep`
   - ATA/IDE disk identification and PIO read/write support (hardware validation pending)
@@ -40,7 +40,7 @@ Any other input prints `Unknown Command: <command>`.
 
 ## MantOS Shell
 
-The user-mode `msh` program provides a `msh>` prompt. It supports `help`, `exit`, `ls [path]`, `cat <path>`, `cd [path]`, and `pwd`. Filesystem access is read-only and currently uses FAT32 8.3 names; `/hello.txt` is included as a small `cat` test file.
+The user-mode `msh` program provides a `msh>` prompt. It supports `help`, `exit`, `ls [path]`, `cat <path>`, `cd [path]`, `pwd`, `layout`, and `edit`/`nano`. Filesystem access supports case-sensitive FAT32 long filenames and writing existing files or new 8.3 files; `/hello.txt` is included as a small `cat` test file. The editor preserves existing LF and CRLF newline styles independently when saving.
 
 ## Boot Process
 
@@ -147,6 +147,7 @@ bochs -f bochs.cfg
 - [Implemented features and limitations](%23documentation/implementation.md)
 - [64-bit kernel plan](%23documentation/plan.md) — planned architecture and repository layout
 - [Processes and multithreading plan](%23documentation/process.md) — proposed process model, private address spaces, unified scheduler, syscall ABI, and implementation phases
+- [Executables and user-program ABI plan](%23documentation/executables.md) — proposed static ELF64 profile, memory layout, startup and syscall contracts, SDK, and implementation phases
 - [Networking plan](%23documentation/network.md) — proposed NIC, IPv4, ARP, UDP, and TCP architecture and phases
 - [Graphics and window manager plan](%23documentation/graphics.md) — proposed 1920×1080 framebuffer, renderer, compositor, and window manager
 - [HTML documentation viewer](http://127.0.0.1:8765/) — dynamic navigation, search, automatic Markdown refresh, and Mermaid diagrams.

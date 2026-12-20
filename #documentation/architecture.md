@@ -2,7 +2,7 @@
 
 ## Design overview
 
-MantOS currently boots through a 32-bit C++ loader into a 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel provides serial, VGA, keyboard, timer, ATA/IDE driver foundations, kernel threads, two concurrent user-process slots with private address spaces, read-only FAT32 with case-sensitive long filenames, and dynamically loaded position-independent kernel modules with a reference-counted driver registry. It boots into the text `K>` shell; the shell's `desktop` command starts `/bin/desktop` as a separate user-mode window manager with checked framebuffer and mouse syscalls.
+MantOS currently boots through a 32-bit C++ loader into a 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel provides serial, VGA, keyboard with selectable English/German QWERTZ layouts, timer, ATA/IDE driver foundations, kernel threads, two concurrent user-process slots with private address spaces, FAT32 with case-sensitive long filenames and file writing, user-mode program execution, and dynamically loaded position-independent kernel modules with a reference-counted driver registry. It boots into the text `K>` shell; the shell's `desktop` command starts `/bin/desktop` as a separate user-mode window manager with checked framebuffer and mouse syscalls.
 
 ```mermaid
 flowchart LR
@@ -43,7 +43,7 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `kernel64/src/arch/x86_64/entry.asm` | 64-bit stack setup and kernel entry | Implemented |
 | `kernel64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
 | `kernel64/src/sched/mod.rs` | Unified kernel/user slots, ring-0 stacks, run queues, and context switching | Implemented for fixed capacities |
-| `kernel64/src/fs/fat32.rs` | Read-only FAT32 mounting, file reads, and directory listing | Implemented |
+| `kernel64/src/fs/fat32.rs` | FAT32 mounting, file reads/writes, and directory listing | Implemented |
 | `kernel64/src/fs/lfn.rs` | Case-sensitive long-filename decoding and exact short-name fallback | Implemented |
 | `kernel64/src/program/elf.rs` | ELF64 executable parser | Implemented |
 | `kernel64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
@@ -58,10 +58,13 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `kernel64/src/modules/loader.rs` | FAT32 module loading, exports, and slot cleanup | Implemented |
 | `kernel64/src/modules/registry.rs` | Module discovery, reference counts, and load/unload/reload | Implemented |
 | `kernel64/src/drivers/registry.rs` | Driver operations, ownership, and interrupt-safe lifecycle | Implemented |
-| `programs/msh/src/main.rs` | User-mode MantOS Shell | Implemented |
+| `programs/msh/src/main.rs` | User-mode MantOS Shell and console editor commands | Implemented |
+| `programs/msh/src/editor.rs` | Full-screen UTF-8 console text editor | Implemented |
 | `kernel64/src/drivers/serial.rs` | COM1 serial driver | Implemented |
 | `kernel64/src/drivers/vga.rs` | VGA text driver | Implemented |
-| `kernel64/src/drivers/keyboard.rs` | PS/2 scancode queue | Implemented |
+| `kernel64/src/drivers/keyboard.rs` | PS/2 scancode queue and shared layout interface | Implemented |
+| `kernel64/src/drivers/keyboard_layout.rs` | English/German QWERTZ translation and configuration parsing | Implemented |
+| `kernel64/src/keyboard_config.rs` | `/keyboard.conf` loading and runtime layout reload | Implemented |
 | `kernel64/src/drivers/timer.rs` | PIT tick driver | Implemented |
 | `kernel64/src/drivers/ata.rs` | ATA/IDE PIO block driver | Implemented; hardware validation pending |
 | `kernel/Kernel.cpp` | Kernel singleton and initialization sequence | Implemented |

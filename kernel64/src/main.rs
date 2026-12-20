@@ -1,11 +1,13 @@
 #![no_std]
-#![no_main]
+#![cfg_attr(not(test), no_main)]
 
+#[cfg(not(test))]
 use core::panic::PanicInfo;
 
 mod arch;
 mod drivers;
 mod fs;
+mod keyboard_config;
 mod modules;
 mod process;
 mod program;
@@ -14,6 +16,7 @@ mod shell;
 
 use drivers::{ata::AtaDrive, framebuffer, keyboard, mouse, serial, timer, vga};
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     loop {
@@ -50,6 +53,7 @@ extern "C" fn kernel_main() -> ! {
     };
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
+    let _ = keyboard_config::reload();
 
     let module_path = "/modules/example.mod";
     let module_load = modules::load(module_path);

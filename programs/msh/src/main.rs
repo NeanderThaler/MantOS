@@ -1,11 +1,14 @@
 #![no_std]
-#![no_main]
+#![cfg_attr(not(test), no_main)]
 
 use core::arch::asm;
+#[cfg(not(test))]
 use core::panic::PanicInfo;
 
+mod editor;
 mod path;
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     loop {
@@ -24,11 +27,21 @@ fn syscall1(number: u64, arg1: u64) -> u64 {
 const SYS_FS_LIST: u64 = 3;
 const SYS_FS_READ: u64 = 4;
 const SYS_FS_IS_DIR: u64 = 5;
+const SYS_TRANSLATE: u64 = 6;
+const SYS_LAYOUT_RELOAD: u64 = 7;
+const SYS_WRITE_UNICODE: u64 = 8;
+const SYS_CLEAR_SCREEN: u64 = 9;
+const SYS_SET_CURSOR: u64 = 10;
+const SYS_WRITE_VGA: u64 = 11;
+const SYS_FS_EXISTS: u64 = 12;
+const SYS_FS_WRITE: u64 = 13;
 const LIST_CAPACITY: usize = 4096;
 const FILE_CAPACITY: usize = 65536;
+const SAVE_CAPACITY: usize = FILE_CAPACITY * 2;
 
 static mut LIST_BUFFER: [u8; LIST_CAPACITY] = [0; LIST_CAPACITY];
 static mut FILE_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
+static mut SAVE_BUFFER: [u8; SAVE_CAPACITY] = [0; SAVE_CAPACITY];
 
 fn syscall2(number: u64, arg1: u64, arg2: u64) -> u64 {
     let result: u64;
@@ -38,6 +51,20 @@ fn syscall2(number: u64, arg1: u64, arg2: u64) -> u64 {
             inlateout("rax") number => result,
             in("rdi") arg1,
             in("rsi") arg2
+        );
+    }
+    result
+}
+
+fn syscall3(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") arg1,
+            in("rsi") arg2,
+            in("rdx") arg3
         );
     }
     result
@@ -53,8 +80,49 @@ fn sys_write_bytes(bytes: &[u8]) {
     }
 }
 
-fn sys_write_str(text: &str) {
+pub(crate) fn sys_write_str(text: &str) {
     sys_write_bytes(text.as_bytes());
+}
+
+fn sys_write_unicode(character: char) {
+    syscall1(SYS_WRITE_UNICODE, character as u32 as u64);
+}
+
+pub(crate) fn sys_translate(scancode: u8, shift: bool) -> Option<char> {
+    let result = syscall2(SYS_TRANSLATE, scancode as u64, shift as u64);
+    if result == 0 || result > 0x10ffff {
+        None
+    } else {
+        core::char::from_u32(result as u32)
+    }
+}
+
+fn sys_reload_layout() -> Option<u64> {
+    let result = syscall1(SYS_LAYOUT_RELOAD, 0);
+    if result == u64::MAX {
+        None
+    } else {
+        Some(result)
+    }
+}
+
+fn append_character(buffer: &mut [u8], length: &mut usize, character: char) -> bool {
+    let mut encoded = [0u8; 4];
+    let bytes = character.encode_utf8(&mut encoded).as_bytes();
+    if *length + bytes.len() > buffer.len() {
+        return false;
+    }
+    buffer[*length..*length + bytes.len()].copy_from_slice(bytes);
+    *length += bytes.len();
+    true
+}
+
+fn remove_last_character(buffer: &[u8], length: &mut usize) {
+    let mut start = *length - 1;
+    while start > 0 && buffer[start] & 0xc0 == 0x80 {
+        start -= 1;
+    }
+    *length = start;
 }
 
 fn list_output() -> &'static mut [u8] {
@@ -66,7 +134,7 @@ fn list_output() -> &'static mut [u8] {
     }
 }
 
-fn file_output() -> &'static mut [u8] {
+pub(crate) fn file_output() -> &'static mut [u8] {
     unsafe {
         core::slice::from_raw_parts_mut(
             core::ptr::addr_of_mut!(FILE_BUFFER) as *mut u8,
@@ -75,11 +143,65 @@ fn file_output() -> &'static mut [u8] {
     }
 }
 
+pub(crate) fn save_output() -> &'static mut [u8] {
+    unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(SAVE_BUFFER) as *mut u8,
+            SAVE_CAPACITY,
+        )
+    }
+}
+
 fn sys_failed(result: u64) -> bool {
     (result as i64) < 0
 }
 
-fn sys_read_char() -> u8 {
+pub(crate) fn sys_clear_screen() {
+    syscall1(SYS_CLEAR_SCREEN, 0);
+}
+
+pub(crate) fn sys_set_cursor(row: usize, column: usize) {
+    syscall2(SYS_SET_CURSOR, row as u64, column as u64);
+}
+
+pub(crate) fn sys_write_vga(bytes: &[u8]) {
+    if !bytes.is_empty() {
+        syscall2(SYS_WRITE_VGA, bytes.as_ptr() as u64, bytes.len() as u64);
+    }
+}
+
+pub(crate) fn sys_file_exists(path: &[u8]) -> Option<bool> {
+    let result = syscall1(SYS_FS_EXISTS, path.as_ptr() as u64);
+    if sys_failed(result) {
+        None
+    } else {
+        Some(result == 1)
+    }
+}
+
+pub(crate) fn sys_path_is_directory(path: &[u8]) -> bool {
+    syscall1(SYS_FS_IS_DIR, path.as_ptr() as u64) == 1
+}
+
+pub(crate) fn sys_read_file(path: &[u8], output: &mut [u8]) -> Option<usize> {
+    let result = syscall2(SYS_FS_READ, path.as_ptr() as u64, output.as_mut_ptr() as u64);
+    if sys_failed(result) || result as usize > output.len() {
+        None
+    } else {
+        Some(result as usize)
+    }
+}
+
+pub(crate) fn sys_write_file(path: &[u8], data: &[u8]) -> bool {
+    syscall3(
+        SYS_FS_WRITE,
+        path.as_ptr() as u64,
+        data.as_ptr() as u64,
+        data.len() as u64,
+    ) == 0
+}
+
+pub(crate) fn sys_read_char() -> u8 {
     syscall1(2, 0) as u8
 }
 
@@ -87,57 +209,6 @@ fn sys_exit() -> ! {
     syscall1(0, 0);
     loop {
         core::hint::spin_loop();
-    }
-}
-
-fn scancode_to_ascii(scancode: u8, shift: bool) -> Option<u8> {
-    let character = match scancode {
-        0x02 => b'1',
-        0x03 => b'2',
-        0x04 => b'3',
-        0x05 => b'4',
-        0x06 => b'5',
-        0x07 => b'6',
-        0x08 => b'7',
-        0x09 => b'8',
-        0x0a => b'9',
-        0x0b => b'0',
-        0x10 => b'q',
-        0x11 => b'w',
-        0x12 => b'e',
-        0x13 => b'r',
-        0x14 => b't',
-        0x15 => b'y',
-        0x16 => b'u',
-        0x17 => b'i',
-        0x18 => b'o',
-        0x19 => b'p',
-        0x1e => b'a',
-        0x1f => b's',
-        0x20 => b'd',
-        0x21 => b'f',
-        0x22 => b'g',
-        0x23 => b'h',
-        0x24 => b'j',
-        0x25 => b'k',
-        0x26 => b'l',
-        0x2c => b'z',
-        0x2d => b'x',
-        0x2e => b'c',
-        0x2f => b'v',
-        0x30 => b'b',
-        0x31 => b'n',
-        0x32 => b'm',
-        0x33 => b',',
-        0x34 => b'.',
-        0x35 => b'/',
-        0x39 => b' ',
-        _ => return None,
-    };
-    if shift && character.is_ascii_lowercase() {
-        Some(character.to_ascii_uppercase())
-    } else {
-        Some(character)
     }
 }
 
@@ -240,7 +311,31 @@ fn handle_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, ls [path], cat <path>, cd [path], pwd\n");
+        sys_write_str("Commands: help, exit, ls [path], cat <path>, edit [file], nano [file], cd [path], pwd, layout\n");
+        return false;
+    }
+    if command_equals(command, b"edit") || command_equals(command, b"nano") {
+        editor::run(b"", cwd, *cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"edit ") {
+        editor::run(argument, cwd, *cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"nano ") {
+        editor::run(argument, cwd, *cwd_length);
+        return false;
+    }
+    if command_equals(command, b"layout") {
+        if let Some(layout) = sys_reload_layout() {
+            if layout == 1 {
+                sys_write_str("Keyboard layout: German\n");
+            } else {
+                sys_write_str("Keyboard layout: English\n");
+            }
+        } else {
+            sys_write_str("Could not reload keyboard layout\n");
+        }
         return false;
     }
     if command_equals(command, b"pwd") {
@@ -298,20 +393,19 @@ extern "C" fn msh_main() -> ! {
                     sys_exit();
                 }
                 length = 0;
+                shift = false;
                 sys_write_str("msh> ");
             }
             0x0e => {
                 if length > 0 {
-                    length -= 1;
+                    remove_last_character(&line, &mut length);
                     sys_write_char(0x08);
                 }
             }
             _ => {
-                if let Some(character) = scancode_to_ascii(scancode, shift) {
-                    if length < line.len() {
-                        line[length] = character;
-                        length += 1;
-                        sys_write_char(character);
+                if let Some(character) = sys_translate(scancode, shift) {
+                    if append_character(&mut line, &mut length, character) {
+                        sys_write_unicode(character);
                     }
                 }
             }

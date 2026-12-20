@@ -12,7 +12,8 @@ The 64-bit kernel has independent Rust driver modules using the port-I/O helpers
 
 - [serial.rs](../kernel64/src/drivers/serial.rs): COM1 initialization and output.
 - [vga.rs](../kernel64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
-- [keyboard.rs](../kernel64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue; the Rust shells track Shift for uppercase input.
+- [keyboard.rs](../kernel64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
+- [keyboard_layout.rs](../kernel64/src/drivers/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
 - [mouse.rs](../kernel64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
 - [framebuffer.rs](../kernel64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped canvas operations, and full-frame presentation.
 - [window_manager.rs](../programs/desktop/src/window_manager.rs): user-mode fixed-capacity test windows with focus/z-order, dragging, close buttons, and batched rendering.
@@ -26,6 +27,24 @@ These drivers are implemented and exercised in QEMU. ATA and physical-hardware v
 The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes standard three-byte packets, and queues relative movement and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
 
 The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as characters are typed. Backspace erases the previous character cell and moves the cursor back, including at a wrapped line boundary. Shift press and release scancodes are tracked so uppercase path components can be entered.
+
+## Keyboard layouts
+
+The kernel and `msh` share the same layout translator. The built-in default is German QWERTZ; `/keyboard.conf` on the FAT32 disk can override it with either:
+
+```text
+layout=de
+```
+
+or:
+
+```text
+layout=en
+```
+
+The values `german` and `english` are accepted as well, and blank lines and `#` or `;` comments are ignored. German covers the Y/Z swap, umlauts, `ß`, and the German shifted punctuation. Input is stored as UTF-8; the VGA text console renders the available CP437 glyphs and uses an ASCII fallback for accents without a CP437 glyph.
+
+The `layout` command in either shell reloads `/keyboard.conf` and prints the active layout. After changing the file externally, run `layout` or reboot to apply it. A missing or invalid file leaves the current layout unchanged.
 
 ## Screen driver
 

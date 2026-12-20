@@ -10,7 +10,7 @@
 | Interrupt dispatch | Register save/restore, C++ handler table, PIC EOI | Drivers register callbacks |
 | ATA/IDE PIO | 28/48-bit LBA reads, multi-sector reads, and whole-sector writes | Hardware validation pending |
 | VGA text output | 80×25 buffer at `0xB8000` | Light-green on black, cursor control, scrolling |
-| Keyboard | PS/2 port `0x60`, IRQ1, scancode set 1 | German QWERTZ tables and Shift handling |
+| Keyboard | PS/2 port `0x60`, IRQ1, scancode set 1 | Selectable English/German QWERTZ layouts and Shift handling |
 | Serial | COM1 at `0x3F8` | 38400 baud, 8N1; byte/word/dword output helpers |
 | Timer | PIT IRQ0 | Approximately 10 kHz tick; busy-wait `sleep()` |
 | Memory map | BIOS E820 collection | Displayed by `meminfo` |
@@ -34,7 +34,11 @@ The shell has a 64-byte command buffer. It supports `spawn <path>` for backgroun
 
 ## MantOS Shell
 
-The 64-bit user-mode `msh` program supports read-only filesystem navigation through `ls [path]`, `cat <path>`, `cd [path]`, and `pwd`, in addition to `help` and `exit`. Paths may be absolute or relative and `.` and `..` components are normalized by the shell. FAT32 long filenames are decoded with exact-case matching; entries without a valid long name use an exact short-name match. Filesystem writes are not implemented. The disk image includes `/hello.txt` as a small file for testing `cat`.
+The 64-bit user-mode `msh` program supports filesystem navigation through `ls [path]`, `cat <path>`, `cd [path]`, and `pwd`, in addition to `help`, `exit`, and `layout`. Paths may be absolute or relative and `.` and `..` components are normalized by the shell. FAT32 long filenames are decoded with exact-case matching; entries without a valid long name use an exact short-name match. The disk image includes `/hello.txt` as a small file for testing `cat`.
+
+The `edit [file]` and `nano [file]` commands open a full-screen UTF-8 console editor with a 64 KiB buffer. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are preserved independently when saving. **Ctrl+O** saves (promoting an untitled buffer to a named file when needed), and **Ctrl+X** exits, with a second **Ctrl+X** confirming unsaved changes. Existing files can be overwritten; new files use 8.3 names in existing directories.
+
+The `layout` command reloads `/keyboard.conf` and reports the active English or German QWERTZ layout. German is the built-in default; the file accepts `layout=de` or `layout=en`.
 
 Both the kernel shell and `msh` keep the VGA hardware cursor synchronized with typed text. Backspace erases the previous character and repositions the cursor, including when a command wraps to another screen row.
 
@@ -47,12 +51,12 @@ The `runDebug` target builds `kernel.elf`, starts QEMU paused with a GDB server 
 ## Known limitations
 
 - **Storage:** ATA/IDE PIO reads and whole-sector writes are implemented, but still need QEMU and physical-hardware validation.
-- **Filesystem:** FAT32 is read-only; shell file APIs use fixed buffers. Long names are limited to 20 LFN entries and 255 UTF-8 bytes, with exact short-name fallback when LFN validation fails.
+- **Filesystem:** FAT32 file writes support existing files and new 8.3 files in existing directories; shell file APIs use fixed buffers. Long names are limited to 20 LFN entries and 255 UTF-8 bytes, with exact short-name fallback when LFN validation fails. Disk writes still need QEMU and physical-hardware validation.
 - **Memory:** `free()` is a no-op. The allocator ignores the E820 map and does not reclaim memory.
 - **CPU state:** A20 is not explicitly enabled and paging is not used.
 - **Execution model:** the `process-manager` worktree has reusable kernel-thread slots and two user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, `ps`, and user-initiated `SYS_RUN`/`SYS_WAIT` are available. QEMU tests cover timer preemption, parent/child status propagation, invalid pointers, and repeated lifecycle cleanup. Per-process keyboard routing, comprehensive console/driver locking, and E820-aware allocation remain unimplemented.
 - **Bootloader portability:** stage 1 uses CHS reads, limited partition-LBA bits, and a fixed 24-sector load. Stage 2's FAT32 cluster handling is experimental.
-- **Input/output:** keyboard handling is focused on the current QWERTZ shell; serial output is primarily diagnostic rather than a complete console.
+- **Input/output:** keyboard handling supports English and German QWERTZ through `/keyboard.conf`, but not every modifier or international key; serial output is primarily diagnostic rather than a complete console.
 - **Legacy code:** several old source files are present but excluded from the current Makefile build, including `kernel/kernelold.c`, `drivers/hdd.c`, `cpu/interrupt.asm`, and the old `bootsect` variants.
 
 ## Current build artifacts

@@ -3,7 +3,7 @@ from html.parser import HTMLParser
 import re
 
 root = Path(__file__).resolve().parent
-names = ["index", "architecture", "kernel", "drivers", "boot", "implementation", "plan", "process", "network", "graphics"]
+names = ["index", "architecture", "kernel", "drivers", "boot", "implementation", "plan", "process", "executables", "network", "graphics"]
 errors = []
 
 for name in names:

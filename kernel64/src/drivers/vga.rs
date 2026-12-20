@@ -19,6 +19,14 @@ fn set_cursor(index: usize) {
     outb(0x3d5, ((position >> 8) & 0xff) as u8);
 }
 
+pub fn set_cursor_position(row: usize, column: usize) -> bool {
+    if row >= HEIGHT || column >= WIDTH {
+        return false;
+    }
+    set_cursor(row * WIDTH + column);
+    true
+}
+
 fn write_cell(index: usize, byte: u8) {
     unsafe {
         core::ptr::write_volatile(
@@ -28,6 +36,7 @@ fn write_cell(index: usize, byte: u8) {
     }
 }
 
+#[inline(never)]
 fn scroll() {
     for row in 1..HEIGHT {
         for column in 0..WIDTH {
@@ -45,6 +54,7 @@ fn scroll() {
     set_cursor((HEIGHT - 1) * WIDTH);
 }
 
+#[inline(never)]
 pub fn clear() {
     for index in 0..CELL_COUNT {
         write_cell(index, b' ');
@@ -52,6 +62,7 @@ pub fn clear() {
     set_cursor(0);
 }
 
+#[inline(never)]
 pub fn write_char(byte: u8) {
     match byte {
         b'\n' => {
@@ -85,6 +96,29 @@ pub fn write_char(byte: u8) {
     }
 }
 
+#[inline(never)]
+pub fn write_unicode(character: char) {
+    let byte = if character.is_ascii() {
+        character as u8
+    } else {
+        match character {
+            'ä' => 0x84,
+            'ö' => 0x94,
+            'ü' => 0x81,
+            'Ä' => 0x8e,
+            'Ö' => 0x99,
+            'Ü' => 0x9a,
+            'ß' => 0xe1,
+            '§' => 0x15,
+            '°' => 0xf8,
+            '´' => b'\'',
+            _ => b'?',
+        }
+    };
+    write_char(byte);
+}
+
+#[inline(never)]
 pub fn write_str(text: &str) {
     for byte in text.bytes() {
         write_char(byte);
