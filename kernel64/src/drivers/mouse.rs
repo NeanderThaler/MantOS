@@ -189,7 +189,16 @@ pub fn init() -> bool {
     if mouse_command(SET_DEFAULTS) != Some(ACK) {
         return false;
     }
-    mouse_command(ENABLE_REPORTING) == Some(ACK)
+    let ready = mouse_command(ENABLE_REPORTING) == Some(ACK);
+    for _ in 0..16 {
+        let status = inb(STATUS_PORT);
+        if status & STATUS_OUTPUT_FULL == 0 || status & STATUS_MOUSE_DATA == 0 {
+            break;
+        }
+        let _ = inb(DATA_PORT);
+    }
+    PACKET_INDEX.store(0, Ordering::Relaxed);
+    ready
 }
 
 fn process_byte(byte: u8) {
@@ -216,7 +225,13 @@ fn process_byte(byte: u8) {
 }
 
 pub fn on_irq() {
-    process_byte(inb(DATA_PORT));
+    for _ in 0..16 {
+        let status = inb(STATUS_PORT);
+        if status & STATUS_OUTPUT_FULL == 0 || status & STATUS_MOUSE_DATA == 0 {
+            break;
+        }
+        process_byte(inb(DATA_PORT));
+    }
 }
 
 pub fn read() -> Option<MouseEvent> {

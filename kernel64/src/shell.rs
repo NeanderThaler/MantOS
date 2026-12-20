@@ -1,4 +1,5 @@
 use crate::drivers::{keyboard, serial, vga};
+use crate::graphics::desktop;
 
 fn scancode_to_ascii(scancode: u8) -> Option<u8> {
     match scancode {
@@ -69,6 +70,7 @@ pub fn run() -> ! {
     vga::write_str("K> ");
 
     loop {
+        desktop::update_mouse();
         if let Some(scancode) = keyboard::read() {
             match scancode {
                 0x1c => {
