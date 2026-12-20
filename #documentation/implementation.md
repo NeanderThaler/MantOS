@@ -31,6 +31,10 @@ The shell prompt is `K>`. It accepts printable characters, backspace, and Enter.
 
 The shell has a 65-byte command buffer. It is a diagnostic command line, not a full filesystem or process shell.
 
+## MantOS Shell
+
+The 64-bit user-mode `msh` program supports read-only filesystem navigation through `ls [path]`, `cat <path>`, `cd [path]`, and `pwd`, in addition to `help` and `exit`. Paths may be absolute or relative and `.` and `..` components are normalized by the shell. FAT32 names currently use the 8.3 format, and filesystem writes are not implemented. The disk image includes `/hello.txt` as a small file for testing `cat`.
+
 ## Diagnostics and debugging
 
 At the start of `kernel_main()`, the kernel writes the word `0xDDD0` to the serial port. In the QEMU command used by `runMant`, COM1 is redirected to `serial.log`; the little-endian bytes are `d0 dd`.
@@ -40,7 +44,7 @@ The `runDebug` target builds `kernel.elf`, starts QEMU paused with a GDB server 
 ## Known limitations
 
 - **Storage:** ATA/IDE PIO reads and whole-sector writes are implemented, but still need QEMU and physical-hardware validation.
-- **Filesystem:** there is no kernel FAT32 driver or general file API. FAT32 support is concentrated in the experimental bootloader.
+- **Filesystem:** FAT32 is read-only; shell file APIs use fixed buffers and 8.3 names.
 - **Memory:** `free()` is a no-op. The allocator ignores the E820 map and does not reclaim memory.
 - **CPU state:** A20 is not explicitly enabled and paging is not used.
 - **Execution model:** there is no user mode, multitasking, scheduler, process creation, or isolation between kernel and user code.

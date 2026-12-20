@@ -34,7 +34,7 @@ Any other input prints `Unknown Command: <command>`.
 
 ## MantOS Shell
 
-The user-mode `msh` program provides a `msh>` prompt. Its initial commands are `help` for a command list and `exit` to return to the kernel shell.
+The user-mode `msh` program provides a `msh>` prompt. It supports `help`, `exit`, `ls [path]`, `cat <path>`, `cd [path]`, and `pwd`. Filesystem access is read-only and currently uses FAT32 8.3 names; `/hello.txt` is included as a small `cat` test file.
 
 ## Boot Process
 
