@@ -85,6 +85,7 @@ The root [Makefile](../Makefile) remains the build orchestrator. Moves should us
 - Use fixed-width types and C-compatible layouts at every language boundary.
 - Prefer position-independent modules to reduce relocation complexity. If absolute relocations are used, restrict and validate them.
 - Do not use a hosted Rust `cdylib` workflow; build freestanding modules without `std` or hosted runtime dependencies.
+- The initial specification is [MODULE_FORMAT.md](../kernel64/MODULE_FORMAT.md), with a C ABI header and a Rust example module.
 
 Exit criterion: a written ABI and module-format specification with an example module.
 
