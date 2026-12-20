@@ -62,8 +62,8 @@ fn write_pid(pid: u64) {
     }
 }
 
-fn sys_exit() -> ! {
-    syscall1(0, 0);
+fn sys_exit(status: u64) -> ! {
+    syscall1(0, status);
     loop {
         core::hint::spin_loop();
     }
@@ -124,5 +124,5 @@ extern "C" fn worker_main() -> ! {
         write_str("preempt-failed\n");
     }
     write_str("worker done\n");
-    sys_exit()
+    sys_exit(42)
 }

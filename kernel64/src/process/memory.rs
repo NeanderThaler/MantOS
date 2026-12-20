@@ -29,6 +29,12 @@ pub struct LoadedImage {
     pub page_table_pages: u32,
 }
 
+#[derive(Clone, Copy)]
+pub enum LoadError {
+    NotFound,
+    Invalid,
+}
+
 fn image_physical(slot: usize) -> u64 {
     POOL_BASE + slot as u64 * SLOT_STRIDE
 }
@@ -108,17 +114,17 @@ fn load_into_slot<B: BlockDevice>(
     fs: &mut Fat32<B>,
     path: &str,
     slot: usize,
-) -> Option<LoadedImage> {
+) -> Result<LoadedImage, LoadError> {
     let bytes = unsafe {
         core::slice::from_raw_parts_mut(
             core::ptr::addr_of_mut!(PROGRAM_BUFFER) as *mut u8,
             PROGRAM_BUFFER_SIZE,
         )
     };
-    let size = fs.read_file(path, bytes)?;
-    let image = crate::program::elf::parse_elf64(&bytes[..size])?;
+    let size = fs.read_file(path, bytes).ok_or(LoadError::NotFound)?;
+    let image = crate::program::elf::parse_elf64(&bytes[..size]).ok_or(LoadError::Invalid)?;
     if image.entry < USER_START || image.entry >= USER_END {
-        return None;
+        return Err(LoadError::Invalid);
     }
 
     for index in 0..image.segment_count {
@@ -126,13 +132,19 @@ fn load_into_slot<B: BlockDevice>(
         if segment.mem_size == 0 {
             continue;
         }
-        let segment_end = segment.vaddr.checked_add(segment.mem_size)?;
+        let segment_end = segment
+            .vaddr
+            .checked_add(segment.mem_size)
+            .ok_or(LoadError::Invalid)?;
         if segment.vaddr < USER_START || segment_end > USER_END {
-            return None;
+            return Err(LoadError::Invalid);
         }
-        let file_end = segment.file_offset.checked_add(segment.file_size)?;
+        let file_end = segment
+            .file_offset
+            .checked_add(segment.file_size)
+            .ok_or(LoadError::Invalid)?;
         if file_end > size as u64 || segment.file_size > segment.mem_size {
-            return None;
+            return Err(LoadError::Invalid);
         }
     }
 
@@ -161,7 +173,7 @@ fn load_into_slot<B: BlockDevice>(
         }
     }
 
-    Some(LoadedImage {
+    Ok(LoadedImage {
         slot,
         entry: image.entry,
         page_directory,
@@ -175,15 +187,15 @@ pub fn load_process_image<B: BlockDevice>(
     fs: &mut Fat32<B>,
     path: &str,
     slot: usize,
-) -> Option<LoadedImage> {
+) -> Result<LoadedImage, LoadError> {
     if slot >= MAX_SLOTS || unsafe { SLOT_USED[slot] } {
-        return None;
+        return Err(LoadError::Invalid);
     }
     unsafe {
         SLOT_USED[slot] = true;
     }
     let loaded = load_into_slot(fs, path, slot);
-    if loaded.is_none() {
+    if loaded.is_err() {
         unsafe {
             SLOT_USED[slot] = false;
         }
@@ -217,6 +229,32 @@ fn user_page_mapped(address: u64) -> bool {
 
 pub fn valid_user_range(address: u64, length: usize) -> bool {
     crate::arch::x86_64::user::is_active() && range::mapped_range(address, length, user_page_mapped)
+}
+
+pub fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
+    if output.is_empty() {
+        return true;
+    }
+    if !valid_user_range(address, output.len()) {
+        return false;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(address as *const u8, output.as_mut_ptr(), output.len());
+    }
+    true
+}
+
+pub fn copy_to_user(address: u64, input: &[u8]) -> bool {
+    if input.is_empty() {
+        return true;
+    }
+    if !valid_user_range(address, input.len()) {
+        return false;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(input.as_ptr(), address as *mut u8, input.len());
+    }
+    true
 }
 
 #[cfg(test)]

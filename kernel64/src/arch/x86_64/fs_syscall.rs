@@ -1,5 +1,5 @@
 use crate::fs::{self, DirectoryEntryInfo};
-use crate::process::memory::valid_user_range;
+use crate::process::memory::{copy_to_user, valid_user_range};
 
 const PATH_CAPACITY: usize = 512;
 const LIST_CAPACITY: usize = 4096;
@@ -62,8 +62,8 @@ impl UserOutput {
         if end > self.capacity {
             return false;
         }
-        unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.next as *mut u8, bytes.len());
+        if !copy_to_user(self.next, bytes) {
+            return false;
         }
         self.next += bytes.len() as u64;
         self.written = end;

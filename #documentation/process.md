@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This document is an implementation plan and status record. The `process-manager` worktree currently contains reusable kernel-thread slots, two user-process slots, private per-process image/stack mappings, process IDs and exit statuses, blocking kernel-shell waits, `spawn`, `waitall`, `run`, `msh`, and `ps` shell commands, and timer-driven round-robin scheduling. Each scheduler slot has a fixed 16 KiB ring-0 stack in the reserved low-RAM region at `0x300000`–`0x314000`. Filesystem syscall pointers are checked against the current process's actual user mappings, including page permissions and range overflow, and filesystem operations are serialized with interrupt-safe guards. QEMU tests cover sequential shell/filesystem use, two concurrent workers with timer preemption and private-memory checks, table exhaustion, failed loads, and repeated create/exit/reap cycles. The current milestone still uses fixed low-RAM pools rather than E820-aware allocation. General user-copy helpers, user-initiated process creation/wait syscalls, per-process keyboard routing, comprehensive console/driver locking, and the later phases are not implemented yet.
+This document is an implementation plan and status record. The `process-manager` worktree currently contains reusable kernel-thread slots, two user-process slots, private per-process image/stack mappings, process IDs and exit statuses, blocking waits, `spawn`, `waitall`, `run`, `msh`, and `ps` shell commands, timer-driven round-robin scheduling, and user-initiated `SYS_RUN`/`SYS_WAIT` with checked path copying and exit-status propagation. Each scheduler slot has a fixed 16 KiB ring-0 stack in the reserved low-RAM region at `0x300000`–`0x314000`. Filesystem and process syscall pointers are checked against the current process's actual user mappings, including page permissions and range overflow, and filesystem operations are serialized with interrupt-safe guards. QEMU tests cover sequential shell/filesystem use, SDK programs, parent/child run/wait and error paths, two concurrent workers with timer preemption and private-memory checks, table exhaustion, failed loads, and repeated create/exit/reap cycles. The current milestone still uses fixed low-RAM pools rather than E820-aware allocation. Per-process keyboard routing, comprehensive console/driver locking, and the later phases are not implemented yet.
 
 The first target is a fixed-capacity, single-CPU process system with:
 
@@ -28,7 +28,7 @@ The current source has useful foundations, but they are not a process implementa
 | Memory mapping | [Loader64.cpp](../kernel/Loader64.cpp) identity-maps low memory, while [memory.rs](../kernel64/src/process/memory.rs) builds private process page-table trees. | Fixed low-RAM pools and shared kernel entries still need E820-aware allocation and a complete permission audit. |
 | TSS | [user.rs](../kernel64/src/arch/x86_64/user.rs) selects a per-process ring-0 stack when a user slot is activated. | Each of the two user slots has a 16 KiB ring-0 stack. |
 | Shared services | Filesystem access uses interrupt-safe guards; keyboard, console, and driver registry state still need complete ownership rules. | Filesystem serialization is implemented, but foreground-input routing and broader locking remain open. |
-| Build/image | The Makefile discovers selected Rust directories and pads the kernel image to 128 KiB. | The kernel and worker test program are built; image growth remains a checked constraint. |
+| Build/image | The Makefile discovers selected Rust directories and pads the kernel image to 128 KiB. The kernel uses `opt-level = "z"` to stay within that limit. | Kernel, worker, SDK hello, and parent/child test programs are built; image growth remains a checked constraint. |
 
 The documentation currently contains conflicting claims about user mode and multitasking. The source and fresh QEMU tests, rather than those claims, must be the baseline for implementation.
 
@@ -221,9 +221,9 @@ Preserve existing syscall numbers for current programs and add new operations wi
 
 | Number | Operation | Initial arguments and result |
 | --- | --- | --- |
-| 0 | `SYS_EXIT` | Existing exit operation; define an exit-status argument without breaking old callers. |
-| 14 | `SYS_RUN` | User path pointer; return a new PID or a negative error. Initially may be kernel-only. |
-| 15 | `SYS_WAIT` | PID; return the exit status or a negative error, blocking until exit. |
+| 0 | `SYS_EXIT` | Exit-status argument; returns the status to a waiter. |
+| 14 | `SYS_RUN` | User path pointer; return a new PID or a negative error. Implemented for user processes. |
+| 15 | `SYS_WAIT` | PID; return the exit status or a negative error, blocking until exit. Implemented for user processes. |
 | 16 | `SYS_YIELD` | Voluntarily schedule the current process. |
 | 17 | `SYS_GETPID` | Return the current PID. |
 | 18 | `SYS_PS` | Optional output buffer and capacity; return the required/actual length. |
@@ -239,7 +239,7 @@ All user pointers must be validated against the **current process's** mapped ran
 - Reject kernel addresses, unmapped addresses, and invalid capacities.
 - Avoid retaining a user pointer after a blocking operation or context switch.
 
-The filesystem syscalls use the current `CR3` page tables for these checks. The pure range and page-walk tests cover image/stack boundaries, overflow, kernel/gap addresses, missing permissions, unmapped pages, and large-page rejection. The worker QEMU test checks valid and invalid pointers and verifies private markers after timer preemption. This is not yet a general `copy_from_user`/`copy_to_user` API or a complete protection audit for every syscall.
+Filesystem and process syscalls use checked `copy_from_user`/`copy_to_user` helpers backed by the current `CR3` page tables. The pure range and page-walk tests cover image/stack boundaries, overflow, kernel/gap addresses, missing permissions, unmapped pages, and large-page rejection. QEMU tests cover valid and invalid pointers, parent/child run/wait, missing files, malformed images, private markers, and timer preemption. This is not yet a complete protection audit for every syscall.
 
 ## Implementation phases
 
@@ -323,7 +323,7 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 
 - The 64-bit kernel and worker test program build successfully with Cargo. The raw kernel image is padded to the existing 128 KiB boot limit.
 - Fifteen standalone Rust tests pass for address ranges, page-table permission walks, and ELF parsing.
-- QEMU sequential tests pass for `msh`, the SDK `hello` example, filesystem commands, `run`, exit, `ps`, missing files, and non-ELF input.
+- QEMU sequential tests pass for `msh`, the SDK `hello` example, user-initiated parent/child `run`/`wait`, exit-status and error propagation, filesystem commands, `run`, exit, `ps`, missing files, and non-ELF input.
 - QEMU concurrent tests pass for two workers with distinct nonzero PIDs, private-memory and syscall-pointer checks, timer preemption, zombie reporting, `waitall`, table exhaustion, and repeated slot reuse.
 - These tests use a disposable copy of the disk image. ATA/IDE physical-hardware validation and a production-grade dynamic memory/console design remain outside this milestone.
 
