@@ -33,7 +33,7 @@ Then open `http://127.0.0.1:8765/`. The service reads the Markdown files on each
 | --- | --- |
 | CPU | 32-bit protected mode, GDT, IDT, exceptions 0–31, IRQs 32–47 |
 | Storage | BIOS CHS bootloader reads and ATA/IDE PIO read/write support |
-| Display | 80×25 VGA text mode; experimental double-buffered QEMU DISPI 1920×1080 framebuffer |
+| Display | 80×25 VGA text mode; experimental double-buffered QEMU DISPI 1920×1080 framebuffer with basic test windows |
 | Input | PS/2 keyboard and mouse event queues |
 | Memory | BIOS E820 map and a simple bump allocator |
 | Time | PIT timer at approximately 10 kHz with busy-wait sleep |

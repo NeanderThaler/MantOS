@@ -1,5 +1,6 @@
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
+use super::window_manager;
 use crate::drivers::{framebuffer::Canvas, mouse};
 
 const CURSOR_SIZE: i32 = 16;
@@ -80,31 +81,7 @@ fn erase_cursor(framebuffer: &Canvas) {
 }
 
 fn draw_desktop(framebuffer: &Canvas) {
-    let width = framebuffer.width() as i32;
-    let height = framebuffer.height() as i32;
-    framebuffer.fill_rect(0, 0, width, height, framebuffer.rgb(18, 28, 45));
-
-    for x in (0..width).step_by(120) {
-        framebuffer.fill_rect(x, 0, 1, height, framebuffer.rgb(30, 45, 65));
-    }
-    for y in (0..height).step_by(120) {
-        framebuffer.fill_rect(0, y, width, 1, framebuffer.rgb(30, 45, 65));
-    }
-
-    framebuffer.fill_rect(80, 80, 640, 400, framebuffer.rgb(35, 55, 80));
-    framebuffer.fill_rect(100, 100, 600, 48, framebuffer.rgb(50, 110, 170));
-    framebuffer.fill_rect(100, 170, 280, 220, framebuffer.rgb(45, 125, 105));
-    framebuffer.fill_rect(400, 170, 280, 220, framebuffer.rgb(145, 85, 55));
-    framebuffer.fill_rect(0, 0, 32, 32, framebuffer.rgb(240, 240, 240));
-    framebuffer.fill_rect(width - 32, 0, 32, 32, framebuffer.rgb(240, 220, 80));
-    framebuffer.fill_rect(0, height - 32, 32, 32, framebuffer.rgb(80, 220, 240));
-    framebuffer.fill_rect(
-        width - 32,
-        height - 32,
-        32,
-        32,
-        framebuffer.rgb(240, 80, 120),
-    );
+    window_manager::render(framebuffer);
 }
 
 pub fn init() -> bool {
@@ -112,6 +89,7 @@ pub fn init() -> bool {
         return false;
     };
     let canvas = framebuffer.back_buffer();
+    window_manager::init();
     draw_desktop(canvas);
     CURSOR_X.store((canvas.width() / 2) as i32, Ordering::Relaxed);
     CURSOR_Y.store((canvas.height() / 2) as i32, Ordering::Relaxed);
@@ -135,18 +113,27 @@ pub fn update_mouse() {
         erase_cursor(canvas);
         let buttons =
             u8::from(event.left) | (u8::from(event.right) << 1) | (u8::from(event.middle) << 2);
-        CURSOR_BUTTONS.store(buttons, Ordering::Relaxed);
+        let previous_buttons = CURSOR_BUTTONS.swap(buttons, Ordering::Relaxed);
         let max_x = canvas.width() as i32 - 1;
         let max_y = canvas.height() as i32 - 1;
         let x = (CURSOR_X.load(Ordering::Relaxed) + i32::from(event.dx)).clamp(0, max_x);
         let y = (CURSOR_Y.load(Ordering::Relaxed) + i32::from(event.dy)).clamp(0, max_y);
         CURSOR_X.store(x, Ordering::Relaxed);
         CURSOR_Y.store(y, Ordering::Relaxed);
-        draw_cursor(canvas);
+        window_manager::handle_mouse(
+            x,
+            y,
+            previous_buttons,
+            buttons,
+            canvas.width() as i32,
+            canvas.height() as i32,
+        );
         changed = true;
     }
 
     if changed {
+        draw_desktop(canvas);
+        draw_cursor(canvas);
         framebuffer.present();
     }
 }
