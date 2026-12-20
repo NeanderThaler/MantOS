@@ -2,20 +2,33 @@
 
 ## Status and scope
 
-The current display support is an 80×25 VGA text console using video memory at `0xB8000`. It is not a graphical framebuffer driver. There is no VBE mode setup, linear framebuffer mapping, GPU driver, software renderer, graphical cursor, or window manager yet. A PS/2 mouse event driver is available separately.
+The current display support includes an 80×25 VGA text console and an experimental QEMU DISPI 1920×1080 32-bit framebuffer path. The QEMU path includes PCI/BAR discovery, explicit framebuffer and back-buffer mapping, double-buffered presentation, a saved-background mouse cursor, and a basic kernel-mode window manager with overlapping test windows, focus/z-order, title-bar dragging, and close buttons. VBE mode setup, generic GPU drivers, dirty-region presentation, per-window buffers, resizing, and keyboard focus routing are not implemented yet. A PS/2 mouse event driver is also available separately.
 
 This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader and provide a text-mode fallback. The initial graphical target is a single 1920×1080 display with 32-bit pixels and a kernel-mode window manager. This document does not replace the [64-bit kernel plan](plan.md) or the [networking plan](network.md).
 
 ## Reference target and constraints
 
-- Use a VESA BIOS Extensions (VBE) linear framebuffer when the firmware provides a suitable mode. This is the preferred first path because it keeps the first renderer independent of a specific GPU.
-- If VBE cannot provide the required mode, add a PCI display-controller driver and program the mode through that device. PCI and DMA work can share the prerequisites described in the [networking plan](network.md), but graphics does not require a network card.
+- Use a VESA BIOS Extensions (VBE) linear framebuffer when the firmware provides a suitable mode. This keeps the renderer independent of a specific GPU where VBE supports the requested resolution.
+- For QEMU's standard VGA adapter, use the PCI DISPI interface for 1920×1080; SeaBIOS VBE does not expose that resolution. The current implementation targets this QEMU path, while VBE and other GPU drivers remain later work. PCI and DMA work can share the prerequisites described in the [networking plan](network.md), but graphics does not require a network card.
 - Query and set the display mode while firmware services are available, in real mode or through the VBE protected-mode interface. Do not call legacy BIOS services after entering long mode. Pass the resulting mode information to the 64-bit kernel in a fixed-width boot-information structure.
 - A 1920×1080 32-bit frame is about 8 MiB. Double buffering needs about 16 MiB before window buffers and page tables. Use the mode's pitch, not just its width, when calculating buffer sizes and row addresses.
 - The current transition identity-maps only the first 16 MiB. A linear framebuffer is often at a high physical address, so its mapping must be added explicitly; do not assume that the existing mapping covers it.
 - The current kernel image is padded to 128 KiB and the loader reads 256 sectors. If the graphics code grows the image, update the image padding/truncation and loader read length together and add a size check.
 - Frame and window buffers need a kernel allocator or fixed pools with checked sizes and explicit lifetimes. The existing non-reclaiming bump-allocation approach is not sufficient for a long-lived window manager.
 - Keep VGA text output available for early diagnostics and fallback. Once graphical mode is active, use the framebuffer API rather than mixing text-memory writes with graphical output.
+
+## Current implementation status
+
+The `graphics-framebuffer` branch implements the QEMU DISPI milestone:
+
+- The 32-bit loader discovers the QEMU VGA PCI device, enables its memory BAR, and records a validated graphics-information structure at `0x8000`.
+- The Rust kernel maps the linear framebuffer at virtual address `0x20000000` and activates DISPI.
+- A full-size back buffer is selected from a usable E820 RAM range, explicitly mapped at virtual address `0x30000000`, and used by the clipped canvas renderer. The current fixed candidate is physical `0x1000000`; initialization fails safely if that range is not usable.
+- The shell loop consumes PS/2 mouse events, moves a saved-background cursor with button colors in the back buffer, and presents complete frames. Relative QMP input events are used for testing; overflow packets are rejected. Use small relative QMP events for deterministic tests.
+- Three fixed-size test windows demonstrate overlapping z-order, focus highlighting, title-bar dragging with screen-bound clamping, and title-bar close buttons. The manager uses fixed-capacity window records and redraws the scene into the back buffer.
+- The implementation does not yet allocate per-window canvases, track dirty regions, support resizing, or route keyboard events to focused windows. Those remain phase 4 and later work.
+
+QEMU validation confirmed the 1920×1080 capture, expected desktop colors, back-buffer presentation, bounded relative cursor movement, button colors, window raising, dragging, and closing. Physical GPU and VBE behavior remain untested.
 
 ## Proposed architecture
 
@@ -140,8 +153,8 @@ Exit criterion: a user can move and focus overlapping test windows with the mous
 
 ### 4. Add compositing and presentation
 
-- Implement the back buffer, dirty-region tracking, cursor rendering, and frame presentation.
-- Add double buffering and define timer or vertical-synchronization behavior.
+- The initial fixed back buffer, cursor rendering, and full-frame presentation are implemented; add dirty-region tracking and window canvases next.
+- Define timer or vertical-synchronization behavior after the initial full-frame double buffering milestone.
 - Test overlapping windows, clipping, focus changes, and rapid input while frames are being presented.
 
 Exit criterion: the window manager presents complete 1920×1080 frames without tearing, stale pointers, or kernel panics during the test scenarios.

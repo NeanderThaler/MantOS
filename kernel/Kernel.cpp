@@ -13,6 +13,7 @@
 #include "KernelShell.h"
 #include "../libc/mini_printf.h"
 #include "MemoryManager.h"
+#include "Graphics.h"
 
 
 
@@ -32,6 +33,7 @@ extern "C" void kernel_main() {
         while (true) {}
     }
 
+    graphics_probe();
     prepare_long_mode();
     enter_long_mode(KERNEL64_ADDRESS);
     while (true) {}

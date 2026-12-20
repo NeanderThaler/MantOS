@@ -51,7 +51,7 @@ The documentation currently contains conflicting claims about user mode and mult
 - 32-bit compatibility mode, relocatable ELF loading, or shared libraries.
 - A general-purpose virtual-memory allocator with demand paging.
 - A security boundary for malicious kernel modules or untrusted native code.
-- Graphics, networking, or window-manager integration.
+- Networking integration.
 
 Process isolation in the first version is primarily protection against accidental memory corruption. A stronger security boundary requires a later syscall and page-permission audit.
 
@@ -146,7 +146,7 @@ Introduce a page allocator or fixed page pools with these rules:
 - Check all size and offset arithmetic for overflow.
 - Do not use the current non-reclaiming bump allocator as the long-term process-memory design.
 
-If graphics work is later merged, its framebuffer/back-buffer reservations must also be included in the reservation map.
+Graphics framebuffer/back-buffer reservations are included in the fixed reservation map; graphics page tables use `0x320000`–`0x328000`, and the back buffer starts at `0x1000000`.
 
 ### Page tables and CR3 switching
 
