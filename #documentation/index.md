@@ -1,0 +1,61 @@
+# MantOS documentation
+
+MantOS is a hobby 32-bit x86 operating system written in freestanding C++ and NASM assembly. It boots from a FAT32 hard-disk image, enters protected mode, and starts a small kernel with text output, keyboard input, interrupts, a timer, serial diagnostics, and a minimal shell.
+
+These documents describe the current source tree. They distinguish implemented functionality from experimental or incomplete code.
+
+## Documentation
+
+- [Architecture](architecture.md): component responsibilities, memory layout, initialization order, and the build pipeline.
+- [Kernel](kernel.md): kernel entry, initialization, object model, memory manager, shell, and timer.
+- [Drivers](drivers.md): VGA screen, PS/2 keyboard, serial port, ATA/IDE disk support, and hardware ports.
+- [Boot process and disk layout](boot.md): the MBR, FAT32 loading stages, protected-mode transition, and kernel entry.
+- [Implemented features and limitations](implementation.md): a feature inventory, shell commands, debugging information, and known gaps.
+- [HTML documentation viewer](http://127.0.0.1:8765/): dynamic navigation, search, Mermaid diagrams, and zoom controls.
+
+## Documentation viewer
+
+Start the local Python service from WSL:
+
+```sh
+cd /mnt/c/Projects/MantOS/#documentation
+python3 docs_service.py --host 127.0.0.1 --port 8765
+```
+
+Then open `http://127.0.0.1:8765/`. The service reads the Markdown files on each request, so edits appear after reloading the page; no static HTML regeneration is needed. Mermaid is bundled locally, and diagrams have zoom, reset, and enlarged-dialog controls.
+
+## At a glance
+
+| Area | Current implementation |
+| --- | --- |
+| CPU | 32-bit protected mode, GDT, IDT, exceptions 0–31, IRQs 32–47 |
+| Storage | BIOS CHS bootloader reads and a partial ATA/IDE PIO driver |
+| Display | 80×25 VGA text mode with scrolling and hardware cursor |
+| Input | PS/2 keyboard with scancode set 1 and German QWERTZ mapping |
+| Memory | BIOS E820 map and a simple bump allocator |
+| Time | PIT timer at approximately 10 kHz with busy-wait sleep |
+| Diagnostics | COM1 serial port at 38400 baud, 8N1 |
+| Shell | `cls`, `meminfo`, backspace, and unknown-command reporting |
+
+## Quick start
+
+The normal build and run path is WSL with QEMU. The disk image must already contain an active FAT32 partition starting at sector 2048.
+
+```sh
+cd /mnt/c/Projects/MantOS
+bash run.sh
+```
+
+[run.sh](../run.sh) checks for `mantoshdd.img` and executes `make runMant`. The Makefile mounts the partition to copy the boot files, so WSL root access or an interactive `sudo` password may be required. See [the repository README](../README.md) for toolchain details.
+
+## Source map
+
+| Path | Purpose |
+| --- | --- |
+| [boot/](../boot/) | BIOS bootloader stages, FAT loading, GDT, protected-mode switch, and kernel entry assembly |
+| [kernel/](../kernel/) | Kernel initialization, singleton objects, shell, memory manager, and timer |
+| [cpu/](../cpu/) | GDT/IDT, interrupt stubs and dispatch, and port I/O |
+| [drivers/](../drivers/) | VGA screen, PS/2 keyboard, serial port, and ATA/IDE disk support |
+| [libc/](../libc/) | Freestanding memory, string, formatting, and C++ runtime helpers |
+
+Files such as `boot/bootsect.asm`, `boot/bootsect_hello.asm`, `cpu/interrupt.asm`, `kernel/kernelold.c`, and `drivers/hdd.c` are legacy or unused by the current Makefile build.
