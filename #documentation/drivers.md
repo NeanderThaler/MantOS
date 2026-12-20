@@ -15,6 +15,7 @@ The 64-bit kernel has independent Rust driver modules using the port-I/O helpers
 - [keyboard.rs](../kernel64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue.
 - [timer.rs](../kernel64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
+- [block.rs](../kernel64/src/drivers/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
 These drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending.

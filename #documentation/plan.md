@@ -126,6 +126,8 @@ Phase 2 is implemented and verified in QEMU: ATA reads the boot signature, PIT p
 
 Exit criterion: a known file and `/bin/msh` can be read byte-for-byte, and a module can be loaded from FAT32.
 
+Phase 3 is implemented and verified in QEMU: FAT32 mounts the disk and reads `KERNEL.SYS`. Loading `/bin/msh` remains part of the program-execution phase.
+
 ### 4. Add kernel multithreading
 
 - Define kernel thread states, allocated stacks, run queues, and an assembly context switch.
