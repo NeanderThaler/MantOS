@@ -6,7 +6,6 @@ use core::panic::PanicInfo;
 mod arch;
 mod drivers;
 mod fs;
-mod graphics;
 mod modules;
 mod process;
 mod program;
@@ -69,9 +68,7 @@ extern "C" fn kernel_main() -> ! {
     keyboard::init();
     let mouse_ready = mouse::init();
     arch::x86_64::idt::set_mouse_irq_enabled(mouse_ready);
-    if framebuffer::init() {
-        let _ = graphics::desktop::init();
-    }
+    framebuffer::prepare();
     arch::x86_64::user::init();
     arch::x86_64::idt::enable_interrupts();
 

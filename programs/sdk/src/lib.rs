@@ -4,6 +4,27 @@ use core::arch::asm;
 
 const SYS_EXIT: u64 = 0;
 const SYS_WRITE_CHAR: u64 = 1;
+const SYS_GFX_INFO: u64 = 18;
+const SYS_GFX_DRAW: u64 = 19;
+const SYS_GFX_PRESENT: u64 = 20;
+const SYS_GFX_MOUSE: u64 = 21;
+
+mod abi;
+pub use abi::*;
+
+#[inline]
+fn syscall2(number: u64, arg1: u64, arg2: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") arg1,
+            in("rsi") arg2
+        );
+    }
+    result
+}
 
 #[inline]
 fn syscall1(number: u64, arg1: u64) -> u64 {
@@ -59,4 +80,27 @@ pub fn exit(status: u64) -> ! {
     loop {
         core::hint::spin_loop();
     }
+}
+
+pub fn graphics_info(info: &mut GraphicsInfo) -> bool {
+    syscall1(SYS_GFX_INFO, core::ptr::addr_of_mut!(*info) as u64) == 1
+}
+
+pub fn graphics_draw(commands: &[DrawCommand]) -> bool {
+    if commands.len() > 256 {
+        return false;
+    }
+    syscall2(
+        SYS_GFX_DRAW,
+        commands.as_ptr() as u64,
+        commands.len() as u64,
+    ) == 1
+}
+
+pub fn graphics_present() -> bool {
+    syscall1(SYS_GFX_PRESENT, 0) == 1
+}
+
+pub fn mouse_event(event: &mut MouseEvent) -> bool {
+    syscall1(SYS_GFX_MOUSE, core::ptr::addr_of_mut!(*event) as u64) == 1
 }

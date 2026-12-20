@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-The current display support includes an 80×25 VGA text console and an experimental QEMU DISPI 1920×1080 32-bit framebuffer path. The QEMU path includes PCI/BAR discovery, explicit framebuffer and back-buffer mapping, double-buffered presentation, a saved-background mouse cursor, and a basic kernel-mode window manager with overlapping test windows, focus/z-order, title-bar dragging, and close buttons. VBE mode setup, generic GPU drivers, dirty-region presentation, per-window buffers, resizing, and keyboard focus routing are not implemented yet. A PS/2 mouse event driver is also available separately.
+The current display support includes an 80×25 VGA text console and a QEMU DISPI 1920×1080 32-bit framebuffer path. MantOS boots into the text-mode `K>` shell without activating DISPI. Entering `desktop` starts `/bin/desktop` as a separate user process; the shell remains responsive and can inspect it with `ps`. The user-mode window manager provides overlapping test windows, focus/z-order, title-bar dragging, close buttons, and a mouse cursor. The kernel owns the framebuffer/back-buffer mappings and exposes checked syscalls for graphics information, batched drawing, presentation, and mouse events. Graphics ownership is exclusive to the desktop PID and released on process exit; repeated `desktop` commands are rejected while that process is running. Draw batches are validated in full before any command is applied, and mouse events are consumed only after the destination buffer is validated. VBE mode setup, generic GPU drivers, dirty-region presentation, per-window buffers, resizing, graphical shell windows, and keyboard focus routing are not implemented yet.
 
 This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader and provide a text-mode fallback. The initial graphical target is a single 1920×1080 display with 32-bit pixels and a kernel-mode window manager. This document does not replace the [64-bit kernel plan](plan.md) or the [networking plan](network.md).
 
@@ -24,11 +24,11 @@ The `graphics-framebuffer` branch implements the QEMU DISPI milestone:
 - The 32-bit loader discovers the QEMU VGA PCI device, enables its memory BAR, and records a validated graphics-information structure at `0x8000`.
 - The Rust kernel maps the linear framebuffer at virtual address `0x20000000` and activates DISPI.
 - A full-size back buffer is selected from a usable E820 RAM range, explicitly mapped at virtual address `0x30000000`, and used by the clipped canvas renderer. The current fixed candidate is physical `0x1000000`; initialization fails safely if that range is not usable.
-- The shell loop consumes PS/2 mouse events, moves a saved-background cursor with button colors in the back buffer, and presents complete frames. Relative QMP input events are used for testing; overflow packets are rejected. Use small relative QMP events for deterministic tests.
-- Three fixed-size test windows demonstrate overlapping z-order, focus highlighting, title-bar dragging with screen-bound clamping, and title-bar close buttons. The manager uses fixed-capacity window records and redraws the scene into the back buffer.
+- The `/bin/desktop` process consumes PS/2 mouse events through `SYS_GFX_MOUSE`, moves a cursor with button colors, and redraws complete frames through checked syscalls. The kernel retains ownership of the framebuffer and back buffer. Relative QMP input events are used for testing; overflow packets are rejected. Use small relative QMP events for deterministic tests.
+- Three fixed-size test windows demonstrate overlapping z-order, focus highlighting, title-bar dragging with screen-bound clamping, and title-bar close buttons. The user-mode manager uses fixed-capacity window records and sends batched draw commands to the kernel.
 - The implementation does not yet allocate per-window canvases, track dirty regions, support resizing, or route keyboard events to focused windows. Those remain phase 4 and later work.
 
-QEMU validation confirmed the 1920×1080 capture, expected desktop colors, back-buffer presentation, bounded relative cursor movement, button colors, window raising, dragging, and closing. Physical GPU and VBE behavior remain untested.
+QEMU validation confirmed text-shell startup, `desktop` process creation, rejection of an immediate duplicate launch, a responsive `K>` prompt and `ps` while only one desktop runs, 1920×1080 back-buffer presentation, bounded relative cursor movement, and pixel changes after mouse input. Physical GPU and VBE behavior remain untested.
 
 ## Proposed architecture
 
@@ -94,7 +94,7 @@ Start with a software renderer rather than GPU acceleration:
 
 ## Window manager
 
-The first window manager should be kernel-mode, single-display, and software-composited. It should support overlapping windows, z-order, keyboard focus, movement, resizing, closing, and a mouse cursor.
+The first window manager is the separate `/bin/desktop` user process. It is single-display and software-composited through checked kernel syscalls. It supports overlapping windows, z-order, movement, closing, and a mouse cursor; keyboard focus remains later work.
 
 ### Window state
 
@@ -114,7 +114,7 @@ Each window needs an identifier, bounds, visibility, z-order, focus state, optio
 - Use double buffering or another explicit synchronization strategy to avoid exposing partially drawn frames.
 - Define timer and vertical-synchronization behavior. Do not block or allocate in an interrupt handler while waiting for a frame.
 
-A possible kernel-mode interface is `create_window`, `destroy_window`, `move_window`, `resize_window`, `raise_window`, `focus_window`, `handle_event`, and `present`. User-mode window applications require a later syscall and shared-memory design.
+The current kernel interface provides `SYS_GFX_INFO`, `SYS_GFX_DRAW`, `SYS_GFX_PRESENT`, and `SYS_GFX_MOUSE`. Drawing is batched into at most 256 commands per call, and all user pointers are checked against the active process's mappings. Additional window applications require a later window-management IPC/shared-memory design.
 
 ## Implementation phases
 

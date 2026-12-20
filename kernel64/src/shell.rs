@@ -1,5 +1,8 @@
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use crate::drivers::{keyboard, serial, vga};
-use crate::graphics::desktop;
+
+static DESKTOP_PID: AtomicU32 = AtomicU32::new(0);
 
 fn scancode_to_ascii(scancode: u8, shift: bool) -> Option<u8> {
     let character = match scancode {
@@ -103,7 +106,6 @@ pub fn run() -> ! {
     vga::write_str("K> ");
 
     loop {
-        desktop::update_mouse();
         if let Some(scancode) = keyboard::read() {
             match scancode {
                 0x2a | 0x36 => shift = true,
@@ -146,6 +148,29 @@ pub fn run() -> ! {
                             Err(()) => {
                                 serial::write_str("Could not run process\n");
                                 vga::write_str("Could not run process\n");
+                            }
+                        }
+                    } else if command_equals(&command[..length], b"desktop") {
+                        handled = true;
+                        if crate::drivers::framebuffer::graphics_owner() != 0
+                            || crate::process::is_running(DESKTOP_PID.load(Ordering::Acquire))
+                        {
+                            serial::write_str("Desktop already running\n");
+                            vga::write_str("Desktop already running\n");
+                        } else {
+                            match crate::program::spawn("/bin/DESKTOP") {
+                                Ok(pid) => {
+                                    DESKTOP_PID.store(pid, Ordering::Release);
+                                    serial::write_str("desktop pid=");
+                                    vga::write_str("desktop pid=");
+                                    write_pid(pid);
+                                    serial::write_str("\n");
+                                    vga::write_str("\n");
+                                }
+                                Err(()) => {
+                                    serial::write_str("Could not start desktop\n");
+                                    vga::write_str("Could not start desktop\n");
+                                }
                             }
                         }
                     } else if command_equals(&command[..length], b"msh") {

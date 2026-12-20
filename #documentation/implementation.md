@@ -15,7 +15,8 @@
 | Timer | PIT IRQ0 | Approximately 10 kHz tick; busy-wait `sleep()` |
 | Memory map | BIOS E820 collection | Displayed by `meminfo` |
 | Allocation | Bump allocator starting counter at `0x200000` | 4 KiB granularity; no free list |
-| Shell | Keyboard-driven command line | `cls` and `meminfo` |
+| Shell | Keyboard-driven command line | `cls`, `meminfo`, process and desktop commands |
+| Graphics | QEMU DISPI framebuffer and separate user-mode desktop | 1920×1080 batched drawing, presentation, and mouse input |
 | C++ support | `new`/`delete`, pure-virtual stub | Allocation uses the bump allocator |
 | Formatting | Minimal `snprintf`/`vsnprintf` | `%d`, `%u`, `%x`, `%X`, `%c`, `%s`, simple zero padding |
 
@@ -29,7 +30,7 @@ The shell prompt is `K>`. It accepts printable characters, backspace, and Enter.
 | `meminfo` | Prints the E820 entries captured during boot |
 | Anything else | Prints `Unknown Command: <command>` |
 
-The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `ps` for PID/state reporting, and the existing module commands. Two user-process slots are available; a third spawn while both are occupied returns an error.
+The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `desktop` to start `/bin/desktop` without blocking the shell and reject duplicate instances, `ps` for PID/state reporting, and the existing module commands. Two user-process slots are available; a third spawn while both are occupied returns an error.
 
 ## MantOS Shell
 

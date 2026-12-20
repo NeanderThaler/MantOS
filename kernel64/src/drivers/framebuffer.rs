@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::drivers::port::{inw, outw};
 
@@ -139,6 +139,34 @@ impl Canvas {
         self.info.height
     }
 
+    pub fn pitch(&self) -> u32 {
+        self.info.pitch
+    }
+
+    pub fn red_mask(&self) -> u32 {
+        self.info.red_mask
+    }
+
+    pub fn red_shift(&self) -> u32 {
+        self.info.red_shift
+    }
+
+    pub fn green_mask(&self) -> u32 {
+        self.info.green_mask
+    }
+
+    pub fn green_shift(&self) -> u32 {
+        self.info.green_shift
+    }
+
+    pub fn blue_mask(&self) -> u32 {
+        self.info.blue_mask
+    }
+
+    pub fn blue_shift(&self) -> u32 {
+        self.info.blue_shift
+    }
+
     pub fn rgb(&self, red: u8, green: u8, blue: u8) -> u32 {
         ((u32::from(red) << self.info.red_shift) & self.info.red_mask)
             | ((u32::from(green) << self.info.green_shift) & self.info.green_mask)
@@ -186,6 +214,42 @@ pub struct Framebuffer {
 }
 
 impl Framebuffer {
+    pub fn width(&self) -> u32 {
+        self.canvas.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.canvas.height()
+    }
+
+    pub fn pitch(&self) -> u32 {
+        self.canvas.pitch()
+    }
+
+    pub fn red_mask(&self) -> u32 {
+        self.canvas.red_mask()
+    }
+
+    pub fn red_shift(&self) -> u32 {
+        self.canvas.red_shift()
+    }
+
+    pub fn green_mask(&self) -> u32 {
+        self.canvas.green_mask()
+    }
+
+    pub fn green_shift(&self) -> u32 {
+        self.canvas.green_shift()
+    }
+
+    pub fn blue_mask(&self) -> u32 {
+        self.canvas.blue_mask()
+    }
+
+    pub fn blue_shift(&self) -> u32 {
+        self.canvas.blue_shift()
+    }
+
     const EMPTY: Self = Self {
         canvas: Canvas::EMPTY,
         back_buffer: Canvas::EMPTY,
@@ -297,6 +361,8 @@ fn read_back_buffer(info: &GraphicsInfo) -> Option<(u64, u64)> {
 
 static mut FRAMEBUFFER: Framebuffer = Framebuffer::EMPTY;
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+static DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+static GRAPHICS_OWNER: AtomicU32 = AtomicU32::new(0);
 
 fn dispi_read(index: u16) -> u16 {
     outw(DISPI_INDEX, index);
@@ -397,7 +463,10 @@ fn activate_dispi(info: &GraphicsInfo) -> bool {
         && dispi_read(DISPI_BPP) == info.bpp as u16
 }
 
-pub fn init() -> bool {
+pub fn prepare() -> bool {
+    if INITIALIZED.load(Ordering::Acquire) {
+        return true;
+    }
     let Some(info) = read_info() else {
         return false;
     };
@@ -410,10 +479,6 @@ pub fn init() -> bool {
     let Some(back_base) = map_back_buffer(back_physical, frame_size) else {
         return false;
     };
-    if !activate_dispi(&info) {
-        return false;
-    }
-
     unsafe {
         FRAMEBUFFER = Framebuffer {
             canvas: Canvas::new(info, base),
@@ -424,11 +489,61 @@ pub fn init() -> bool {
     true
 }
 
+pub fn ensure_initialized() -> bool {
+    if !prepare() {
+        return false;
+    }
+    if DISPLAY_ACTIVE.load(Ordering::Acquire) {
+        return true;
+    }
+    let Some(framebuffer) = get() else {
+        return false;
+    };
+    if !activate_dispi(&framebuffer.canvas.info) {
+        return false;
+    }
+    DISPLAY_ACTIVE.store(true, Ordering::Release);
+    true
+}
+
 pub fn get() -> Option<&'static Framebuffer> {
     if !INITIALIZED.load(Ordering::Acquire) {
         return None;
     }
     Some(unsafe { &*core::ptr::addr_of!(FRAMEBUFFER) })
+}
+
+pub fn acquire_graphics(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let owner = GRAPHICS_OWNER.load(Ordering::Acquire);
+    if owner == pid {
+        return true;
+    }
+    if owner != 0 {
+        return false;
+    }
+    GRAPHICS_OWNER
+        .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+pub fn owns_graphics(pid: u32) -> bool {
+    pid != 0 && GRAPHICS_OWNER.load(Ordering::Acquire) == pid
+}
+
+pub fn graphics_owner() -> u32 {
+    GRAPHICS_OWNER.load(Ordering::Acquire)
+}
+
+pub fn release_graphics(pid: u32) {
+    let _ = GRAPHICS_OWNER.compare_exchange(
+        pid,
+        0,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
 }
 
 #[cfg(test)]
@@ -484,6 +599,22 @@ mod tests {
             base: 0,
         };
         assert_eq!(canvas.rgb(240, 220, 80), 0x00F0_DC50);
+    }
+
+    #[test]
+    fn graphics_ownership_is_exclusive_and_released_by_owner() {
+        release_graphics(1);
+        release_graphics(2);
+        assert!(acquire_graphics(1));
+        assert!(acquire_graphics(1));
+        assert!(!acquire_graphics(2));
+        release_graphics(2);
+        assert!(owns_graphics(1));
+        release_graphics(1);
+        assert!(acquire_graphics(2));
+        assert!(owns_graphics(2));
+        release_graphics(2);
+        assert!(!owns_graphics(2));
     }
 
     #[test]
