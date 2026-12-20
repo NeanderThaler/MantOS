@@ -10,6 +10,7 @@ extern USER_STACK_POINTER
 extern kernel_main
 extern irq0_handler
 extern irq1_handler
+extern irq12_handler
 extern thread_main
 extern scheduler_exit
 extern syscall_handler
@@ -65,6 +66,7 @@ irq%1_stub:
 
 IRQ_STUB 0
 IRQ_STUB 1
+IRQ_STUB 12
 
 switch_context:
     push rbp

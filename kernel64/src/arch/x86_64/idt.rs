@@ -1,8 +1,8 @@
 use core::arch::asm;
 use core::mem::size_of;
 
-use crate::drivers::port::outb;
-use crate::drivers::{keyboard, timer};
+use crate::drivers::port::{inb, outb};
+use crate::drivers::{keyboard, mouse, timer};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -39,6 +39,7 @@ struct IdtPointer {
 extern "C" {
     fn irq0_stub();
     fn irq1_stub();
+    fn irq12_stub();
     fn syscall_stub();
 }
 
@@ -59,13 +60,13 @@ fn remap_pic() {
     outb(0x20, 0x11);
     outb(0xa0, 0x11);
     outb(0x21, 0x20);
-    outb(0xa0, 0x28);
+    outb(0xa1, 0x28);
     outb(0x21, 0x04);
-    outb(0xa0, 0x02);
+    outb(0xa1, 0x02);
     outb(0x21, 0x01);
-    outb(0xa0, 0x01);
-    outb(0x21, 0xfc);
-    outb(0xa0, 0xff);
+    outb(0xa1, 0x01);
+    outb(0x21, 0xf8);
+    outb(0xa1, 0xff);
 }
 
 pub fn init() {
@@ -77,6 +78,11 @@ pub fn init() {
 
     set_gate(32, irq0_stub as *const () as usize as u64, 0x8e);
     set_gate(33, irq1_stub as *const () as usize as u64, 0x8e);
+    set_gate(
+        32 + usize::from(mouse::IRQ),
+        irq12_stub as *const () as usize as u64,
+        0x8e,
+    );
     set_gate(0x80, syscall_stub as *const () as usize as u64, 0xee);
     remap_pic();
 
@@ -87,6 +93,12 @@ pub fn init() {
     unsafe {
         asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack));
     }
+}
+
+pub fn set_mouse_irq_enabled(enabled: bool) {
+    let mask = inb(0xa1);
+    let mask = if enabled { mask & !0x10 } else { mask | 0x10 };
+    outb(0xa1, mask);
 }
 
 pub fn enable_interrupts() {
@@ -125,5 +137,12 @@ extern "C" fn irq0_handler() {
 #[no_mangle]
 extern "C" fn irq1_handler() {
     keyboard::on_irq();
+    outb(0x20, 0x20);
+}
+
+#[no_mangle]
+extern "C" fn irq12_handler() {
+    mouse::on_irq();
+    outb(0xa0, 0x20);
     outb(0x20, 0x20);
 }

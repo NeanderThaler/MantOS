@@ -13,12 +13,15 @@ The 64-bit kernel has independent Rust driver modules using the port-I/O helpers
 - [serial.rs](../kernel64/src/drivers/serial.rs): COM1 initialization and output.
 - [vga.rs](../kernel64/src/drivers/vga.rs): volatile 80×25 VGA text output with scrolling.
 - [keyboard.rs](../kernel64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue.
+- [mouse.rs](../kernel64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
 - [timer.rs](../kernel64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
 - [block.rs](../kernel64/src/drivers/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
 These drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending.
+
+The 64-bit PS/2 mouse driver enables the second controller port, decodes standard three-byte packets, and queues relative movement and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery is tested; physical mouse hardware still needs validation.
 
 ## Screen driver
 
