@@ -66,9 +66,11 @@ mod tests {
 
     #[test]
     fn checks_every_page_crossed_by_a_range() {
-        let mut checked = Vec::new();
+        let mut checked = [0; 2];
+        let mut count = 0;
         assert!(mapped_range(0x400ffe, 4, |address| {
-            checked.push(address);
+            checked[count] = address;
+            count += 1;
             true
         }));
         assert_eq!(checked, [0x400ffe, 0x401000]);

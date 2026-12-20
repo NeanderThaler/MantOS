@@ -19,8 +19,6 @@ This document complements the [64-bit kernel plan](plan.md), which lists network
 
 The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet connection to `127.0.0.1:2323` when QEMU forwards host ports 8080 and 2323 to guest ports 80 and 23. See the [webserver guide](programs/webserver.md) and [telnetd guide](programs/telnetd.md) for process and SDK details.
 
-## Reference environment and future goals
-
 ## Reference environment and goals
 
 - Use a QEMU `e1000` PCI NIC as the first hardware target (Intel 82540EM-compatible, commonly PCI ID `8086:100e`). Add other NIC models as separate drivers later.
@@ -67,7 +65,7 @@ When these files are added, update the source discovery in [Makefile](../Makefil
 
 | Area | Required work | Reason |
 | --- | --- | --- |
-| PCI | Add configuration-mechanism access, enumeration, BAR decoding, bus mastering, and interrupt-pin handling. | The current kernel does not have a PCI enumerator. |
+| PCI | Extend configuration-mechanism access and enumeration beyond bus 0, and add interrupt-pin handling. | The current NIC path scans bus 0 and enables memory/bus-mastering for the e1000, but does not enumerate other buses or handle NIC interrupts. |
 | Wide I/O and MMIO | Extend [port.rs](../kernel64/src/drivers/port.rs) with the required wide port operations and add volatile MMIO accessors where the NIC needs them. | Device registers are not all byte-wide or port-mapped. |
 | DMA memory | Provide a fixed DMA pool or a physical-page allocator with explicit physical addresses, stable lifetimes, and mapping rules. | RX/TX rings and packet buffers must remain valid while the device uses them. Do not use an unreclaimable bump allocation as a DMA design. |
 | Interrupts | Add generic IRQ stubs, registration, dispatch, and PIC EOI handling for the NIC IRQ. Start with the legacy PIC; MSI/APIC can follow later. | [idt.rs](../kernel64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel64/src/arch/x86_64/entry.asm) currently expose only the IRQ0/IRQ1 paths needed by the existing drivers. |

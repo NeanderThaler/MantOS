@@ -268,8 +268,8 @@ mod tests {
             let image = image_physical(slot);
             let stack = stack_physical(slot);
             let tables = page_tables_physical(slot);
-            let kernel_stack_top = kernel_stack_top(slot);
-            let kernel_stack_base = kernel_stack_top - crate::sched::STACK_SIZE;
+            let kernel_stack_limit = kernel_stack_top(slot);
+            let kernel_stack_base = kernel_stack_limit - crate::sched::STACK_SIZE;
             assert_eq!(stack - image, IMAGE_SIZE);
             assert_eq!(tables - stack, STACK_SIZE);
             assert_eq!(
@@ -277,12 +277,12 @@ mod tests {
                 crate::sched::KERNEL_STACK_BASE
                     + (crate::sched::USER_SLOT_BASE + slot) as u64 * crate::sched::STACK_SIZE
             );
-            assert!(kernel_stack_top
+            assert!(kernel_stack_limit
                 <= crate::sched::KERNEL_STACK_BASE
                     + crate::sched::MAX_THREADS as u64 * crate::sched::STACK_SIZE);
             if slot + 1 < MAX_SLOTS {
                 let next_kernel_stack_base = kernel_stack_top(slot + 1) - crate::sched::STACK_SIZE;
-                assert!(kernel_stack_top <= next_kernel_stack_base);
+                assert!(kernel_stack_limit <= next_kernel_stack_base);
                 assert!(tables + PAGE_TABLE_PAGES as u64 * PAGE_SIZE <= image_physical(slot + 1));
             }
         }

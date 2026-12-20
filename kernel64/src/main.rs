@@ -16,6 +16,9 @@ mod sched;
 mod shell;
 mod terminal;
 
+#[cfg(test)]
+mod host_stubs;
+
 use drivers::{ata::AtaDrive, framebuffer, keyboard, mouse, serial, timer, vga};
 
 #[cfg(not(test))]

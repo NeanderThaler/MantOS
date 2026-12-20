@@ -19,7 +19,7 @@ This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ componen
 
 ## Current implementation status
 
-The `graphics-framebuffer` branch implements the QEMU DISPI milestone:
+The current `master` implements the QEMU DISPI milestone:
 
 - The 32-bit loader discovers the QEMU VGA PCI device, enables its memory BAR, and records a validated graphics-information structure at `0x8000`.
 - The Rust kernel maps the linear framebuffer at virtual address `0x20000000` and activates DISPI.
