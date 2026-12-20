@@ -19,3 +19,8 @@ pub fn write_str(text: &str) {
         write(byte);
     }
 }
+
+pub fn write_unicode(character: char) {
+    let mut encoded = [0u8; 4];
+    write_str(character.encode_utf8(&mut encoded));
+}

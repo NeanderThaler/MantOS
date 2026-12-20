@@ -37,3 +37,11 @@
 - `view`, `edit`, `grep`, and `glob`: inspect files and make precise changes.
 - `powershell` plus WSL: Windows-compatible commands and project builds.
 - `py`: documentation validation and Python syntax checks.
+
+## QEMU testing
+
+- The project extension in [.github/extensions/mantos-qemu](extensions/mantos-qemu/extension.mjs) provides `mantos_qemu_status`, `mantos_qemu_screenshot`, `mantos_qemu_sendkey`, `mantos_qemu_type`, `mantos_qemu_vga_text`, `mantos_qemu_serial`, `mantos_qemu_mouse_move`, `mantos_qemu_mouse_click`, `mantos_qemu_mouse_drag`, `mantos_qemu_mouse_scroll`, and `mantos_qemu_control`.
+- These tools use the QEMU monitor (default `127.0.0.1:4445`) and do not require SSH or X11 inside MantOS.
+- Use `mantos_qemu_vga_text` for the 80x25 text console and `mantos_qemu_serial` for diagnostic output. Use `mantos_qemu_type` for shell input; input, screenshot, and VM-control tools require the normal tool-permission flow.
+- Mouse tools use relative QEMU monitor events: `mantos_qemu_mouse_move` accepts `dx`/`dy`, `mantos_qemu_mouse_click` accepts `left`, `middle`, or `right`, and `mantos_qemu_mouse_scroll` accepts `dz`. Absolute cursor positioning is not available through the monitor.
+- After editing the extension, run `node --check .github/extensions/mantos-qemu/extension.mjs` and reload extensions.

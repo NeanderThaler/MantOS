@@ -4,57 +4,6 @@ use crate::drivers::{keyboard, serial, vga};
 
 static DESKTOP_PID: AtomicU32 = AtomicU32::new(0);
 
-fn scancode_to_ascii(scancode: u8, shift: bool) -> Option<u8> {
-    let character = match scancode {
-        0x02 => b'1',
-        0x03 => b'2',
-        0x04 => b'3',
-        0x05 => b'4',
-        0x06 => b'5',
-        0x07 => b'6',
-        0x08 => b'7',
-        0x09 => b'8',
-        0x0a => b'9',
-        0x0b => b'0',
-        0x10 => b'q',
-        0x11 => b'w',
-        0x12 => b'e',
-        0x13 => b'r',
-        0x14 => b't',
-        0x15 => b'y',
-        0x16 => b'u',
-        0x17 => b'i',
-        0x18 => b'o',
-        0x19 => b'p',
-        0x1e => b'a',
-        0x1f => b's',
-        0x20 => b'd',
-        0x21 => b'f',
-        0x22 => b'g',
-        0x23 => b'h',
-        0x24 => b'j',
-        0x25 => b'k',
-        0x26 => b'l',
-        0x2c => b'z',
-        0x2d => b'x',
-        0x2e => b'c',
-        0x2f => b'v',
-        0x30 => b'b',
-        0x31 => b'n',
-        0x32 => b'm',
-        0x33 => b',',
-        0x34 => b'.',
-        0x35 => b'/',
-        0x39 => b' ',
-        _ => return None,
-    };
-    if shift && character.is_ascii_lowercase() {
-        Some(character.to_ascii_uppercase())
-    } else {
-        Some(character)
-    }
-}
-
 fn command_equals(command: &[u8], expected: &[u8]) -> bool {
     command.len() == expected.len()
         && command
@@ -68,6 +17,34 @@ fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a str> {
         return None;
     }
     core::str::from_utf8(&command[prefix.len()..]).ok()
+}
+
+fn append_character(buffer: &mut [u8], length: &mut usize, character: char) -> bool {
+    let mut encoded = [0u8; 4];
+    let bytes = character.encode_utf8(&mut encoded).as_bytes();
+    if *length + bytes.len() > buffer.len() {
+        return false;
+    }
+    buffer[*length..*length + bytes.len()].copy_from_slice(bytes);
+    *length += bytes.len();
+    true
+}
+
+fn remove_last_character(buffer: &[u8], length: &mut usize) {
+    let mut start = *length - 1;
+    while start > 0 && buffer[start] & 0xc0 == 0x80 {
+        start -= 1;
+    }
+    *length = start;
+}
+
+fn write_layout_status() {
+    serial::write_str("Keyboard layout: ");
+    serial::write_str(keyboard::layout_name());
+    serial::write(b'\n');
+    vga::write_str("Keyboard layout: ");
+    vga::write_str(keyboard::layout_name());
+    vga::write_str("\n");
 }
 
 fn write_pid(pid: u32) {
@@ -98,7 +75,7 @@ fn process_state_name(state: crate::process::ProcessState) -> &'static str {
 }
 
 pub fn run() -> ! {
-    let mut command = [0u8; 64];
+    let mut command = [0u8; 256];
     let mut length = 0usize;
     let mut shift = false;
 
@@ -185,6 +162,14 @@ pub fn run() -> ! {
                                 vga::write_str("Could not start msh\n");
                             }
                         }
+                    } else if command_equals(&command[..length], b"layout") {
+                        handled = true;
+                        if crate::keyboard_config::reload() {
+                            write_layout_status();
+                        } else {
+                            serial::write_str("Could not reload keyboard layout\n");
+                            vga::write_str("Could not reload keyboard layout\n");
+                        }
                     } else if command_equals(&command[..length], b"ps") {
                         handled = true;
                         let processes = crate::process::snapshot();
@@ -255,22 +240,21 @@ pub fn run() -> ! {
                         vga::write_str("Unknown command\n");
                     }
                     length = 0;
+                    shift = false;
                     serial::write_str("K> ");
                     vga::write_str("K> ");
                 }
                 0x0e => {
                     if length > 0 {
-                        length -= 1;
+                        remove_last_character(&command, &mut length);
                         vga::write_char(0x08);
                     }
                 }
                 _ => {
-                    if let Some(character) = scancode_to_ascii(scancode, shift) {
-                        if length < command.len() {
-                            command[length] = character;
-                            length += 1;
-                            serial::write(character);
-                            vga::write_char(character);
+                    if let Some(character) = keyboard::translate(scancode, shift) {
+                        if append_character(&mut command, &mut length, character) {
+                            serial::write_unicode(character);
+                            vga::write_unicode(character);
                         }
                     }
                 }

@@ -13,6 +13,7 @@ These documents describe the current source tree. They distinguish implemented f
 - [Implemented features and limitations](implementation.md): a feature inventory, shell commands, debugging information, and known gaps.
 - [64-bit kernel plan](plan.md): the planned boot, kernel, driver, filesystem, multithreading, module, and program-execution architecture and repository layout.
 - [Processes and multithreading plan](process.md): the process model, private address spaces, unified scheduler, syscall ABI, validated two-process milestone, and implementation phases.
+- [Executables and user-program ABI plan](executables.md): the proposed static ELF64 profile, memory layout, startup and syscall contracts, SDK, and implementation phases.
 - [Networking plan](network.md): the proposed PCI/NIC driver, Ethernet, IPv4, ARP, UDP, and TCP architecture and implementation phases.
 - [Graphics and window manager plan](graphics.md): the proposed 1920×1080 framebuffer, software renderer, input, compositor, and window-manager architecture.
 - [HTML documentation viewer](http://127.0.0.1:8765/): dynamic navigation, search, Mermaid diagrams, and zoom controls.
@@ -33,13 +34,13 @@ Then open `http://127.0.0.1:8765/`. The service reads the Markdown files on each
 | Area | Current implementation |
 | --- | --- |
 | CPU | 32-bit protected mode, GDT, IDT, exceptions 0–31, IRQs 32–47 |
-| Storage | BIOS CHS bootloader reads, ATA/IDE PIO read/write support, and case-sensitive FAT32 long filenames |
-| Display | 80×25 VGA text mode; experimental double-buffered QEMU DISPI 1920×1080 framebuffer with basic test windows |
-| Input | PS/2 keyboard and mouse event queues with German QWERTZ mapping |
+| Storage | BIOS CHS bootloader reads, ATA/IDE PIO support, case-sensitive FAT32 long filenames, and file writing |
+| Display | 80×25 VGA text mode; double-buffered QEMU DISPI 1920×1080 framebuffer with a separate desktop process |
+| Input | PS/2 keyboard with selectable English/German QWERTZ layouts and a mouse event queue |
 | Memory | BIOS E820 map and a simple bump allocator |
 | Time | PIT timer at approximately 10 kHz with busy-wait sleep |
 | Diagnostics | COM1 serial port at 38400 baud, 8N1 |
-| Shell | `cls`, `meminfo`, backspace, and unknown-command reporting |
+| Shell | `K>` kernel shell and `msh>` user shell with filesystem, editor, process, layout, and desktop commands |
 
 ## Quick start
 

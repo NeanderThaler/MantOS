@@ -1,5 +1,6 @@
 use crate::fs::{self, DirectoryEntryInfo};
-use crate::process::memory::{copy_to_user, valid_user_range};
+use crate::process::memory::copy_to_user;
+pub(crate) use crate::process::memory::valid_user_range;
 
 const PATH_CAPACITY: usize = 512;
 const LIST_CAPACITY: usize = 4096;
@@ -143,6 +144,60 @@ pub fn read(path_pointer: u64, output_pointer: u64) -> u64 {
     match file_system.read_file(path, output) {
         Some(length) => length as u64,
         None => ERROR_FILESYSTEM,
+    }
+}
+
+pub fn exists(path_pointer: u64) -> u64 {
+    let mut path = [0u8; PATH_CAPACITY];
+    let path_length = match copy_path(path_pointer, &mut path) {
+        Some(length) => length,
+        None => return ERROR_INVALID_PATH,
+    };
+    let path = match path_str(&path, path_length) {
+        Some(path) => path,
+        None => return ERROR_INVALID_PATH,
+    };
+    let mut file_system = match fs::file_system() {
+        Some(file_system) => file_system,
+        None => return ERROR_NOT_MOUNTED,
+    };
+    if file_system.file_exists(path) {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn write(path_pointer: u64, input_pointer: u64, length: u64) -> u64 {
+    let mut path = [0u8; PATH_CAPACITY];
+    let path_length = match copy_path(path_pointer, &mut path) {
+        Some(length) => length,
+        None => return ERROR_INVALID_PATH,
+    };
+    let path = match path_str(&path, path_length) {
+        Some(path) => path,
+        None => return ERROR_INVALID_PATH,
+    };
+    let length = match usize::try_from(length) {
+        Ok(length) => length,
+        Err(_) => return ERROR_INVALID_OUTPUT,
+    };
+    if length != 0 && !valid_user_range(input_pointer, length) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let mut file_system = match fs::file_system() {
+        Some(file_system) => file_system,
+        None => return ERROR_NOT_MOUNTED,
+    };
+    let input: &[u8] = if length == 0 {
+        &[]
+    } else {
+        unsafe { core::slice::from_raw_parts(input_pointer as *const u8, length) }
+    };
+    if file_system.write_file(path, input) {
+        0
+    } else {
+        ERROR_FILESYSTEM
     }
 }
 

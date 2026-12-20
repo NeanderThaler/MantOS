@@ -10,3 +10,4 @@ mantoshdd.img
 *.sys
 /CMakeLists.txt
 .idea
+.env

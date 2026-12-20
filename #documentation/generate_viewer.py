@@ -12,6 +12,7 @@ DOCS = [
     ("implementation", "Features and limitations"),
     ("plan", "64-bit kernel plan"),
     ("process", "Processes and multithreading plan"),
+    ("executables", "Executables and user-program ABI plan"),
     ("network", "Networking plan"),
     ("graphics", "Graphics and window manager plan"),
 ]

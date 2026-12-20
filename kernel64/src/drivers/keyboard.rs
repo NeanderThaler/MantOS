@@ -2,6 +2,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::drivers::port::inb;
 
+pub use super::keyboard_layout::{layout, layout_name, set_layout_from_config, translate};
+
 const QUEUE_CAPACITY: usize = 128;
 
 // The IRQ handler is the sole producer and `read` is the sole consumer.
