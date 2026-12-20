@@ -85,30 +85,14 @@ impl UserOutput {
 }
 
 fn format_entry(entry: &DirectoryEntryInfo, output: &mut UserOutput) -> bool {
-    let mut name = [0u8; 14];
+    let mut name = [0u8; 258];
+    if entry.name_len == 0 || entry.name_len + 2 > name.len() {
+        return false;
+    }
     let mut length = 0usize;
-    let base_length = (0..8)
-        .rev()
-        .find(|index| entry.name[*index] != b' ')
-        .map(|index| index + 1)
-        .unwrap_or(0);
-    let extension_length = (0..3)
-        .rev()
-        .find(|index| entry.name[8 + *index] != b' ')
-        .map(|index| index + 1)
-        .unwrap_or(0);
-
-    for index in 0..base_length {
+    for index in 0..entry.name_len {
         name[length] = entry.name[index];
         length += 1;
-    }
-    if extension_length != 0 {
-        name[length] = b'.';
-        length += 1;
-        for index in 0..extension_length {
-            name[length] = entry.name[8 + index];
-            length += 1;
-        }
     }
     if entry.attributes & 0x10 != 0 {
         name[length] = b'/';

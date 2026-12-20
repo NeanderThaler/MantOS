@@ -1,5 +1,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use super::port::outb;
+
 const WIDTH: usize = 80;
 const HEIGHT: usize = 25;
 const CELL_COUNT: usize = WIDTH * HEIGHT;
@@ -7,6 +9,15 @@ const VGA_MEMORY: *mut u16 = 0xb8000 as *mut u16;
 const LIGHT_GREEN_ON_BLACK: u16 = 0x0a << 8;
 
 static CURSOR: AtomicUsize = AtomicUsize::new(0);
+
+fn set_cursor(index: usize) {
+    CURSOR.store(index, Ordering::Relaxed);
+    let position = index as u16;
+    outb(0x3d4, 0x0f);
+    outb(0x3d5, (position & 0xff) as u8);
+    outb(0x3d4, 0x0e);
+    outb(0x3d5, ((position >> 8) & 0xff) as u8);
+}
 
 fn write_cell(index: usize, byte: u8) {
     unsafe {
@@ -31,14 +42,14 @@ fn scroll() {
     for column in 0..WIDTH {
         write_cell((HEIGHT - 1) * WIDTH + column, b' ');
     }
-    CURSOR.store((HEIGHT - 1) * WIDTH, Ordering::Relaxed);
+    set_cursor((HEIGHT - 1) * WIDTH);
 }
 
 pub fn clear() {
     for index in 0..CELL_COUNT {
         write_cell(index, b' ');
     }
-    CURSOR.store(0, Ordering::Relaxed);
+    set_cursor(0);
 }
 
 pub fn write_char(byte: u8) {
@@ -48,12 +59,19 @@ pub fn write_char(byte: u8) {
             if next_row >= CELL_COUNT {
                 scroll();
             } else {
-                CURSOR.store(next_row, Ordering::Relaxed);
+                set_cursor(next_row);
             }
         }
         b'\r' => {
             let row_start = CURSOR.load(Ordering::Relaxed) / WIDTH * WIDTH;
-            CURSOR.store(row_start, Ordering::Relaxed);
+            set_cursor(row_start);
+        }
+        0x08 => {
+            let cursor = CURSOR.load(Ordering::Relaxed);
+            if cursor > 0 {
+                write_cell(cursor - 1, b' ');
+                set_cursor(cursor - 1);
+            }
         }
         _ => {
             let cursor = CURSOR.load(Ordering::Relaxed);
@@ -61,7 +79,7 @@ pub fn write_char(byte: u8) {
             if cursor + 1 >= CELL_COUNT {
                 scroll();
             } else {
-                CURSOR.store(cursor + 1, Ordering::Relaxed);
+                set_cursor(cursor + 1);
             }
         }
     }
@@ -69,28 +87,6 @@ pub fn write_char(byte: u8) {
 
 pub fn write_str(text: &str) {
     for byte in text.bytes() {
-        match byte {
-            b'\n' => {
-                let next_row = (CURSOR.load(Ordering::Relaxed) / WIDTH + 1) * WIDTH;
-                if next_row >= CELL_COUNT {
-                    scroll();
-                } else {
-                    CURSOR.store(next_row, Ordering::Relaxed);
-                }
-            }
-            b'\r' => {
-                let row_start = CURSOR.load(Ordering::Relaxed) / WIDTH * WIDTH;
-                CURSOR.store(row_start, Ordering::Relaxed);
-            }
-            _ => {
-                let cursor = CURSOR.load(Ordering::Relaxed);
-                write_cell(cursor, byte);
-                if cursor + 1 >= CELL_COUNT {
-                    scroll();
-                } else {
-                    CURSOR.store(cursor + 1, Ordering::Relaxed);
-                }
-            }
-        }
+        write_char(byte);
     }
 }

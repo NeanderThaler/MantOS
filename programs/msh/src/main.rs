@@ -90,49 +90,54 @@ fn sys_exit() -> ! {
     }
 }
 
-fn scancode_to_ascii(scancode: u8) -> Option<u8> {
-    match scancode {
-        0x02 => Some(b'1'),
-        0x03 => Some(b'2'),
-        0x04 => Some(b'3'),
-        0x05 => Some(b'4'),
-        0x06 => Some(b'5'),
-        0x07 => Some(b'6'),
-        0x08 => Some(b'7'),
-        0x09 => Some(b'8'),
-        0x0a => Some(b'9'),
-        0x0b => Some(b'0'),
-        0x10 => Some(b'q'),
-        0x11 => Some(b'w'),
-        0x12 => Some(b'e'),
-        0x13 => Some(b'r'),
-        0x14 => Some(b't'),
-        0x15 => Some(b'y'),
-        0x16 => Some(b'u'),
-        0x17 => Some(b'i'),
-        0x18 => Some(b'o'),
-        0x19 => Some(b'p'),
-        0x1e => Some(b'a'),
-        0x1f => Some(b's'),
-        0x20 => Some(b'd'),
-        0x21 => Some(b'f'),
-        0x22 => Some(b'g'),
-        0x23 => Some(b'h'),
-        0x24 => Some(b'j'),
-        0x25 => Some(b'k'),
-        0x26 => Some(b'l'),
-        0x2c => Some(b'z'),
-        0x2d => Some(b'x'),
-        0x2e => Some(b'c'),
-        0x2f => Some(b'v'),
-        0x30 => Some(b'b'),
-        0x31 => Some(b'n'),
-        0x32 => Some(b'm'),
-        0x33 => Some(b','),
-        0x34 => Some(b'.'),
-        0x35 => Some(b'/'),
-        0x39 => Some(b' '),
-        _ => None,
+fn scancode_to_ascii(scancode: u8, shift: bool) -> Option<u8> {
+    let character = match scancode {
+        0x02 => b'1',
+        0x03 => b'2',
+        0x04 => b'3',
+        0x05 => b'4',
+        0x06 => b'5',
+        0x07 => b'6',
+        0x08 => b'7',
+        0x09 => b'8',
+        0x0a => b'9',
+        0x0b => b'0',
+        0x10 => b'q',
+        0x11 => b'w',
+        0x12 => b'e',
+        0x13 => b'r',
+        0x14 => b't',
+        0x15 => b'y',
+        0x16 => b'u',
+        0x17 => b'i',
+        0x18 => b'o',
+        0x19 => b'p',
+        0x1e => b'a',
+        0x1f => b's',
+        0x20 => b'd',
+        0x21 => b'f',
+        0x22 => b'g',
+        0x23 => b'h',
+        0x24 => b'j',
+        0x25 => b'k',
+        0x26 => b'l',
+        0x2c => b'z',
+        0x2d => b'x',
+        0x2e => b'c',
+        0x2f => b'v',
+        0x30 => b'b',
+        0x31 => b'n',
+        0x32 => b'm',
+        0x33 => b',',
+        0x34 => b'.',
+        0x35 => b'/',
+        0x39 => b' ',
+        _ => return None,
+    };
+    if shift && character.is_ascii_lowercase() {
+        Some(character.to_ascii_uppercase())
+    } else {
+        Some(character)
     }
 }
 
@@ -274,6 +279,7 @@ extern "C" fn msh_main() -> ! {
     let mut cwd = [0u8; path::PATH_CAPACITY];
     cwd[0] = b'/';
     let mut cwd_length = 1usize;
+    let mut shift = false;
     sys_write_str("msh> ");
 
     loop {
@@ -284,6 +290,8 @@ extern "C" fn msh_main() -> ! {
         }
 
         match scancode {
+            0x2a | 0x36 => shift = true,
+            0xaa | 0xb6 => shift = false,
             0x1c => {
                 sys_write_char(b'\n');
                 if handle_command(&line[..length], &mut cwd, &mut cwd_length) {
@@ -295,10 +303,11 @@ extern "C" fn msh_main() -> ! {
             0x0e => {
                 if length > 0 {
                     length -= 1;
+                    sys_write_char(0x08);
                 }
             }
             _ => {
-                if let Some(character) = scancode_to_ascii(scancode) {
+                if let Some(character) = scancode_to_ascii(scancode, shift) {
                     if length < line.len() {
                         line[length] = character;
                         length += 1;
