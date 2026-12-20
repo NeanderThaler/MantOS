@@ -5,7 +5,9 @@ use core::panic::PanicInfo;
 
 mod arch;
 mod drivers;
+mod fs;
 mod sched;
+mod shell;
 
 use drivers::{ata::AtaDrive, keyboard, serial, timer, vga};
 
@@ -16,18 +18,8 @@ fn panic(_: &PanicInfo) -> ! {
     }
 }
 
-extern "C" fn thread_a() {
-    serial::write(b'A');
-    sched::yield_now();
-    serial::write(b'a');
-    sched::exit_current();
-}
-
-extern "C" fn thread_b() {
-    serial::write(b'B');
-    sched::yield_now();
-    serial::write(b'b');
-    sched::exit_current();
+extern "C" fn shell_thread() {
+    shell::run();
 }
 
 #[no_mangle]
@@ -45,9 +37,18 @@ extern "C" fn kernel_main() -> ! {
     serial::write(if ata_ok { b'A' } else { b'a' });
     serial::write(b'\n');
 
+    let mut file_data = [0u8; 65536];
+    let fat_ok = match fs::Fat32::mount(ata) {
+        Some(mut fat) => fat.read_file("KERNEL.SYS", &mut file_data).is_some(),
+        None => false,
+    };
+    serial::write(if fat_ok { b'F' } else { b'f' });
+    serial::write(b'\n');
+
     arch::x86_64::idt::init();
     timer::init();
     keyboard::init();
+    arch::x86_64::user::init();
     arch::x86_64::idt::enable_interrupts();
 
     let start = timer::ticks();
@@ -64,8 +65,7 @@ extern "C" fn kernel_main() -> ! {
     }
     serial::write(b'\n');
 
-    sched::spawn(thread_a);
-    sched::spawn(thread_b);
+    sched::spawn(shell_thread);
     arch::x86_64::idt::disable_interrupts();
     sched::start();
 }

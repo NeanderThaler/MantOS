@@ -3,6 +3,7 @@ global _start
 global switch_context
 global start_thread
 global thread_trampoline
+global enter_user_mode
 extern kernel_main
 extern irq0_handler
 extern irq1_handler
@@ -95,3 +96,20 @@ thread_trampoline:
     call scheduler_exit
 .hang:
     jmp .hang
+
+enter_user_mode:
+    cli
+    mov ax, 0x1b
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    push 0x1b
+    push rsi
+    pushfq
+    pop rax
+    or rax, 0x200
+    push rax
+    push 0x23
+    push rdi
+    iretq
