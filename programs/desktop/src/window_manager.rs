@@ -1,4 +1,4 @@
-use crate::drivers::framebuffer::Canvas;
+use super::desktop::Canvas;
 
 pub const MAX_WINDOWS: usize = 4;
 const TITLE_HEIGHT: i32 = 32;
@@ -90,7 +90,14 @@ impl WindowManager {
         accent: [u8; 3],
         body: [u8; 3],
     ) -> Option<u32> {
-        if self.len == MAX_WINDOWS || width < 80 || height < 60 {
+        if self.len == MAX_WINDOWS
+            || width < 80
+            || height < 60
+            || x < 0
+            || y < 0
+            || x.checked_add(width).is_none()
+            || y.checked_add(height).is_none()
+        {
             return None;
         }
         let id = self.next_id;
@@ -182,6 +189,7 @@ impl WindowManager {
         let is_left = buttons & 1 != 0;
 
         if is_left && !was_left {
+            self.dragging_id = 0;
             if let Some((index, region)) = self.hit_test(x, y) {
                 let id = self.windows[index].id;
                 self.focused_id = id;
@@ -217,7 +225,7 @@ impl WindowManager {
         }
     }
 
-    pub fn render(&self, canvas: &Canvas) {
+    pub fn render(&self, canvas: &mut Canvas) {
         draw_desktop(canvas);
         for window in self.windows[..self.len]
             .iter()
@@ -228,7 +236,7 @@ impl WindowManager {
     }
 }
 
-fn draw_desktop(canvas: &Canvas) {
+fn draw_desktop(canvas: &mut Canvas) {
     let width = canvas.width() as i32;
     let height = canvas.height() as i32;
     canvas.fill_rect(0, 0, width, height, canvas.rgb(18, 28, 45));
@@ -246,7 +254,7 @@ fn draw_desktop(canvas: &Canvas) {
     canvas.fill_rect(width - 32, height - 32, 32, 32, canvas.rgb(240, 80, 120));
 }
 
-fn draw_window(canvas: &Canvas, window: &Window, focused: bool) {
+fn draw_window(canvas: &mut Canvas, window: &Window, focused: bool) {
     let body = canvas.rgb(window.body[0], window.body[1], window.body[2]);
     let accent = canvas.rgb(window.accent[0], window.accent[1], window.accent[2]);
     let title = if focused {
@@ -309,7 +317,7 @@ pub fn init() {
     }
 }
 
-pub fn render(canvas: &Canvas) {
+pub fn render(canvas: &mut Canvas) {
     unsafe {
         (&*core::ptr::addr_of!(MANAGER)).render(canvas);
     }
@@ -370,6 +378,27 @@ mod tests {
         let index = manager.position(id).unwrap();
         assert_eq!(manager.windows[index].x, 1720);
         assert_eq!(manager.windows[index].y, 960);
+    }
+
+    #[test]
+    fn rejects_negative_and_overflowing_window_geometry() {
+        let mut manager = WindowManager::EMPTY;
+        assert!(manager.create_window(-1, 0, 100, 100, [0; 3], [0; 3]).is_none());
+        assert!(manager.create_window(i32::MAX, 0, 100, 100, [0; 3], [0; 3]).is_none());
+        assert!(manager.create_window(0, i32::MAX, 100, 100, [0; 3], [0; 3]).is_none());
+        assert_eq!(manager.len, 0);
+    }
+
+    #[test]
+    fn new_click_cancels_an_active_drag() {
+        let mut manager = manager();
+        let first_id = manager.windows[0].id;
+        let second_close = manager.windows[1].close_rect();
+        manager.handle_mouse(110, 110, 0, 1, 1920, 1080);
+        manager.handle_mouse(second_close.0 + 5, second_close.1 + 5, 0, 1, 1920, 1080);
+        assert_eq!(manager.dragging_id, 0);
+        let first = manager.position(first_id).unwrap();
+        assert_eq!((manager.windows[first].x, manager.windows[first].y), (100, 100));
     }
 
     #[test]

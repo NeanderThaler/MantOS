@@ -137,6 +137,7 @@ pub fn create_from_elf<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Result<
 
 pub fn exit_active(status: i32) -> ! {
     if let Some(index) = crate::sched::current_process() {
+        crate::drivers::framebuffer::release_graphics(crate::sched::current_id());
         unsafe {
             PROCESSES[index].state = ProcessState::Exited;
             PROCESSES[index].exit_status = status;
@@ -228,6 +229,15 @@ pub fn waitall() -> Result<(), i32> {
     }
 }
 
+pub fn is_running(pid: u32) -> bool {
+    let flags = crate::sched::interrupt_save();
+    let running = find_pid(pid)
+        .map(|index| crate::sched::process_state(index) != ProcessState::Exited)
+        .unwrap_or(false);
+    crate::sched::interrupt_restore(flags);
+    running
+}
+
 pub fn list() -> usize {
     unsafe {
         (0..MAX_PROCESSES)
@@ -253,6 +263,7 @@ mod tests {
     #[test]
     fn process_table_starts_empty() {
         assert_eq!(list(), 0);
+        assert!(!is_running(1));
     }
 
     #[test]

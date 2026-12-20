@@ -13,7 +13,7 @@ KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
-KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/graphics/*.rs)
+KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs $(KERNEL64_DIR)/src/process/*.rs)
 
 MODULE_EXAMPLE = modules/example.mod
 MODULE_DRIVER = modules/driver.mod
@@ -37,6 +37,11 @@ PARENT_DIR = programs/parent
 PARENT_ELF = $(PARENT_DIR)/target/x86_64-unknown-none/release/parent
 PARENT_ENTRY = $(PARENT_DIR)/target/entry.o
 PARENT_RS_SOURCES = $(wildcard $(PARENT_DIR)/src/*.rs $(PARENT_DIR)/../sdk/src/*.rs)
+
+DESKTOP_DIR = programs/desktop
+DESKTOP_ELF = $(DESKTOP_DIR)/target/x86_64-unknown-none/release/desktop
+DESKTOP_ENTRY = $(DESKTOP_DIR)/target/entry.o
+DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs $(DESKTOP_DIR)/../sdk/src/*.rs)
 
 # -g: Use debugging symbols in gcc
 CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
@@ -114,7 +119,17 @@ $(PARENT_ENTRY): $(PARENT_DIR)/../sdk/src/entry.asm
 $(PARENT_ELF): $(PARENT_RS_SOURCES) $(PARENT_ENTRY) $(PARENT_DIR)/../sdk/linker.ld $(PARENT_DIR)/Cargo.toml $(PARENT_DIR)/.cargo/config.toml
 	cd $(PARENT_DIR) && cargo build --release
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt
+.PHONY: desktop_image
+desktop_image: $(DESKTOP_ELF)
+
+$(DESKTOP_ENTRY): $(DESKTOP_DIR)/../sdk/src/entry.asm
+	mkdir -p $(DESKTOP_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(DESKTOP_ELF): $(DESKTOP_RS_SOURCES) $(DESKTOP_ENTRY) $(DESKTOP_DIR)/../sdk/linker.ld $(DESKTOP_DIR)/Cargo.toml $(DESKTOP_DIR)/.cargo/config.toml
+	cd $(DESKTOP_DIR) && cargo build --release
+
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -125,6 +140,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(WORKER_ELF) /mnt/mantosHD/bin/worker
 	sudo cp $(HELLO_ELF) /mnt/mantosHD/bin/hello
 	sudo cp $(PARENT_ELF) /mnt/mantosHD/bin/parent
+	sudo cp $(DESKTOP_ELF) /mnt/mantosHD/bin/desktop
 	sudo cp $(MSH_DIR)/hello.txt /mnt/mantosHD/hello.txt
 	sudo mkdir -p /mnt/mantosHD/modules
 	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod

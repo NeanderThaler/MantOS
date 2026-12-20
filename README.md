@@ -19,6 +19,7 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
 - **Memory**: simple bump allocator starting at `0x200000` (`free` is a no-op).
 - **Mini libc**: memory and string helpers, plus `snprintf` / `vsnprintf` (`%d %u %x %X %c %s`, simple zero padding).
 - **Kernel shell** with a `K>` prompt, two concurrent user-process slots with private memory, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
+- **Separate desktop process**: the text shell starts at boot; `desktop` launches `/bin/desktop`, a user-mode 1920×1080 window manager using kernel framebuffer/input syscalls.
 
 ## Shell Commands
 
@@ -27,6 +28,7 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
 | `cls`     | Clear the screen                             |
 | `meminfo` | Show the BIOS E820 memory map                |
 | `msh`     | Start the user-mode MantOS Shell             |
+| `desktop` | Start `/bin/desktop` without blocking; reject duplicate instances |
 | `spawn <path>` | Start a background process (two slots)   |
 | `waitall` | Wait for and reap all background processes |
 | `run <path>` | Run a process and wait for it             |
@@ -111,7 +113,7 @@ Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is in
 make runMant
 ```
 
-This assembles both bootloader stages, builds the 32-bit loader, 64-bit Rust kernel, `msh`, the process-test `worker` and `parent`, and the SDK `hello` example, generates the test modules, copies the FAT32 files into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
+This assembles both bootloader stages, builds the 32-bit loader, 64-bit Rust kernel, `msh`, `desktop`, the process-test `worker` and `parent`, and the SDK `hello` example, generates the test modules, copies the FAT32 files into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
 
 From WSL, the same build-and-run flow can also be started with:
 

@@ -2,7 +2,7 @@
 
 ## Design overview
 
-MantOS currently boots through a 32-bit C++ loader into a 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel provides serial, VGA, keyboard, timer, ATA/IDE driver foundations, kernel threads, two concurrent user-process slots with private address spaces, read-only FAT32 with case-sensitive long filenames, and dynamically loaded position-independent kernel modules with a reference-counted driver registry.
+MantOS currently boots through a 32-bit C++ loader into a 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel provides serial, VGA, keyboard, timer, ATA/IDE driver foundations, kernel threads, two concurrent user-process slots with private address spaces, read-only FAT32 with case-sensitive long filenames, and dynamically loaded position-independent kernel modules with a reference-counted driver registry. It boots into the text `K>` shell; the shell's `desktop` command starts `/bin/desktop` as a separate user-mode window manager with checked framebuffer and mouse syscalls.
 
 ```mermaid
 flowchart LR
@@ -50,8 +50,10 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `kernel64/src/process/memory.rs` | Private process image/stack pages and page tables | Two-process implementation |
 | `kernel64/src/process/mod.rs` | Process IDs, lifecycle, waiting, and process table | Two-process implementation |
 | `kernel64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
-| `kernel64/src/arch/x86_64/syscall.rs` | Console, filesystem, exit, yield, and PID syscalls | Implemented |
-| `kernel64/src/shell.rs` | Kernel shell, `spawn`, `waitall`, `run`, `msh`, `ps`, and module commands | Implemented |
+| `kernel64/src/arch/x86_64/syscall.rs` | Console, filesystem, process, graphics, and mouse syscalls | Implemented |
+| `kernel64/src/drivers/framebuffer.rs` | Framebuffer/back-buffer mapping and presentation | Implemented for QEMU DISPI |
+| `kernel64/src/shell.rs` | Kernel shell, `spawn`, `waitall`, `run`, `msh`, `desktop`, `ps`, and module commands | Implemented |
+| `programs/desktop/src/main.rs` | Separate user-mode desktop/window-manager process | Implemented |
 | `kernel64/src/modules/format.rs` | Module header validation and malformed-input tests | Implemented |
 | `kernel64/src/modules/loader.rs` | FAT32 module loading, exports, and slot cleanup | Implemented |
 | `kernel64/src/modules/registry.rs` | Module discovery, reference counts, and load/unload/reload | Implemented |
@@ -155,7 +157,7 @@ boot_stage1.bin
   -> first bytes of mantoshdd.img sector 0
 ```
 
-The 64-bit kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit loader reads that image with the ATA driver before entering long mode. The `msh`, process-test `worker` and `parent`, and SDK `hello` programs are built as ELF64 and copied to `/bin/msh`, `/bin/worker`, `/bin/parent`, and `/bin/hello`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
+The 64-bit kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit loader reads that image with the ATA driver before entering long mode. The `msh`, `desktop`, process-test `worker` and `parent`, and SDK `hello` programs are built as ELF64 and copied to `/bin/msh`, `/bin/desktop`, `/bin/worker`, `/bin/parent`, and `/bin/hello`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
 
 `copystuff` uses a loop device with a 1,048,576-byte offset (sector 2048), mounts it at `/mnt/mantosHD`, copies the two files, unmounts it, and runs `copyboot.py`. `copyboot.py` writes the stage 1 bytes to the beginning of the image while preserving the partition table.
 
