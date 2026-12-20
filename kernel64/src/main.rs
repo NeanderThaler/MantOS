@@ -1,7 +1,13 @@
 #![no_std]
-#![cfg_attr(not(test), no_main)]
+#![cfg_attr(not(any(test, not(target_os = "none"))), no_main)]
 
-#[cfg(not(test))]
+#[cfg(any(test, not(target_os = "none")))]
+extern crate std;
+
+#[cfg(all(not(test), not(target_os = "none")))]
+fn main() {}
+
+#[cfg(all(not(test), target_os = "none"))]
 use core::panic::PanicInfo;
 
 mod arch;
@@ -16,12 +22,12 @@ mod sched;
 mod shell;
 mod terminal;
 
-#[cfg(test)]
+#[cfg(any(test, not(target_os = "none")))]
 mod host_stubs;
 
 use drivers::{ata::AtaDrive, framebuffer, keyboard, mouse, serial, timer, vga};
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     loop {
@@ -60,6 +66,7 @@ extern "C" fn kernel_main() -> ! {
     serial::write(b'\n');
     let _ = keyboard_config::reload();
     terminal::init();
+    process::allocator::init();
     let _network_ready = net::init();
 
     let module_path = "/modules/example.mod";

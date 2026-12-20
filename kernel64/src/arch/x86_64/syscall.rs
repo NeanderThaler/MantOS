@@ -45,6 +45,12 @@ pub const SYS_TERMINAL_WRITE: u64 = 39;
 pub const SYS_TERMINAL_RECV: u64 = 40;
 pub const SYS_TERMINAL_CLOSE: u64 = 41;
 pub const SYS_GFX_CURSOR: u64 = 42;
+pub const SYS_UDP_SOCKET: u64 = 43;
+pub const SYS_UDP_BIND: u64 = 44;
+pub const SYS_UDP_CONNECT: u64 = 45;
+pub const SYS_UDP_SEND: u64 = 46;
+pub const SYS_UDP_RECV: u64 = 47;
+pub const SYS_UDP_CLOSE: u64 = 48;
 
 #[repr(C)]
 pub struct GraphicsInfo {
@@ -312,6 +318,12 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_NET_RECV => super::net_syscall::receive(arg1, arg2, arg3),
         SYS_NET_SEND => super::net_syscall::send(arg1, arg2, arg3),
         SYS_NET_CLOSE => super::net_syscall::close(arg1),
+        SYS_UDP_SOCKET => super::net_syscall::udp_socket(),
+        SYS_UDP_BIND => super::net_syscall::udp_bind(arg1, arg2),
+        SYS_UDP_CONNECT => super::net_syscall::udp_connect(arg1, arg2, arg3),
+        SYS_UDP_SEND => super::net_syscall::udp_send(arg1, arg2, arg3),
+        SYS_UDP_RECV => super::net_syscall::udp_receive(arg1, arg2, arg3),
+        SYS_UDP_CLOSE => super::net_syscall::udp_close(arg1),
         SYS_RUN_WITH_ARGS => process_syscall::run_with_args(arg1, arg2, arg3),
         SYS_ARGUMENT_COUNT => process_syscall::argument_count(),
         SYS_ARGUMENT => process_syscall::argument(arg1, arg2, arg3),

@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-The current display support includes an 80×25 VGA text console and a QEMU DISPI 1920×1080 32-bit framebuffer path. MantOS boots into the text-mode `K>` shell without activating DISPI. Entering `desktop` starts `/bin/desktop` as a separate user process; the shell remains responsive and can inspect it with `ps`. The user-mode window manager provides up to four independent terminal windows with focus/z-order, title-bar dragging, bottom-right resizing, close buttons, a Shell/Hello taskbar, and a smooth kernel cursor overlay. Each window runs its own terminal-bound `msh` process with independent input, output, and working directory. The kernel owns the framebuffer/back-buffer mappings and exposes checked syscalls for graphics information, batched drawing, presentation, mouse events, terminals, and cursor movement. Graphics ownership is exclusive to the desktop PID and released on process exit; repeated `desktop` commands are rejected while that process is running. Draw batches are validated in full before any command is applied, and mouse events are consumed only after the destination buffer is validated. VBE mode setup, generic GPU drivers, per-window backing buffers, and production window IPC remain later work.
+The current display support includes an 80×25 VGA text console and a QEMU DISPI 1920×1080 32-bit framebuffer path. MantOS boots into the text-mode `K>` shell without activating DISPI. Entering `desktop` starts `/bin/desktop` as a separate user process; the shell remains responsive and can inspect it with `ps`. The user-mode compositor provides up to four independent terminal windows with focus/z-order, title-bar dragging, bottom-right resizing, close buttons, a Shell/Hello taskbar, and a smooth kernel cursor overlay. Each window runs its own terminal-bound `msh` process with independent input, output, and working directory. The kernel owns the framebuffer/back-buffer mappings and exposes checked syscalls for graphics information, batched drawing, dirty-region presentation, mouse events, terminals, and cursor movement. Graphics ownership is exclusive to the desktop PID and released on process exit; repeated `desktop` commands are rejected while that process is running. Draw batches are validated in full before any command is applied, and mouse events are consumed only after the destination buffer is validated. The compositor uses four bounded window command buffers and falls back to direct rendering if a buffer overflows. VBE mode setup, generic GPU drivers, general per-window backing buffers, and production window IPC remain later work.
 
 This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader and provide a text-mode fallback. The initial graphical target is a single 1920×1080 display with 32-bit pixels and a kernel-mode window manager. This document does not replace the [64-bit kernel plan](plan.md) or the [networking plan](network.md).
 
@@ -24,13 +24,13 @@ The current `master` implements the QEMU DISPI milestone:
 - The 32-bit loader discovers the QEMU VGA PCI device, enables its memory BAR, and records a validated graphics-information structure at `0x8000`.
 - The Rust kernel maps the linear framebuffer at virtual address `0x20000000` and activates DISPI.
 - A full-size back buffer is selected from a usable E820 RAM range, explicitly mapped at virtual address `0x30000000`, and used by the clipped canvas renderer. The current fixed candidate is physical `0x1000000`; initialization fails safely if that range is not usable.
-- The `/bin/desktop` process consumes PS/2 mouse events through `SYS_GFX_MOUSE`, moves a cursor with button colors, and redraws complete frames through checked syscalls. The kernel retains ownership of the framebuffer and back buffer. Relative QMP input events are used for testing; overflow packets are rejected. Use small relative QMP events for deterministic tests.
+- The `/bin/desktop` process consumes PS/2 mouse events through `SYS_GFX_MOUSE`, moves a cursor with button colors, and redraws changed regions through checked syscalls. The kernel retains ownership of the framebuffer and back buffer. Relative QMP input events are used for testing; overflow packets are rejected. Use small relative QMP events for deterministic tests.
 - Up to four terminal windows demonstrate overlapping z-order, focus highlighting, title-bar dragging with screen/taskbar clamping, bottom-right resizing with minimum dimensions, and close buttons. The user-mode manager uses fixed-capacity window records and sends batched draw commands to the kernel.
 - Terminal output is rendered with an original 5×7 bitmap font into a fixed 40×15 screen model and clipped to the visible window body. Resizing changes the visible viewport without reallocating the screen model.
-- The kernel cursor is an overlay rather than pixels baked into the clean back buffer. Cursor-only movement presents only the old and new 16×16 regions; layout/output changes use a full redraw.
-- The implementation does not yet allocate per-window backing canvases or track general dirty regions. Those remain later work.
+- The kernel cursor is an overlay rather than pixels baked into the clean back buffer. Cursor-only movement restores and presents only the old and new 16×16 regions. The kernel and compositor track clipped dirty regions; layout changes invalidate the full frame, while terminal changes redraw only the affected region.
+- Four bounded per-window command buffers cache clipped drawing commands for compositor replay. If a command buffer overflows, that window is rendered directly instead of exceeding the fixed storage.
 
-QEMU validation confirmed text-shell startup, `desktop` process creation, rejection of an immediate duplicate launch, a responsive `K>` prompt and `ps` while only one desktop runs, 1920×1080 back-buffer presentation, bounded relative cursor movement, and pixel changes after mouse input. Physical GPU and VBE behavior remain untested.
+QEMU validation confirmed text-shell startup, `desktop` process creation, rejection of an immediate duplicate launch, a responsive `K>` prompt and `ps` while only one desktop runs, 1920×1080 back-buffer presentation, bounded relative cursor movement, and pixel changes after mouse input. The latest isolated tests also confirmed old/new cursor-region restoration, focused terminal redraws without changes to the other window, creation of a second shell window, and window cleanup. Physical GPU and VBE behavior remain untested.
 
 ## Proposed architecture
 
@@ -155,8 +155,8 @@ Exit criterion: a user can move and focus overlapping test windows with the mous
 
 ### 4. Add compositing and presentation
 
-- The initial fixed back buffer, cursor rendering, and full-frame presentation are implemented; add dirty-region tracking and window canvases next.
-- Define timer or vertical-synchronization behavior after the initial full-frame double buffering milestone.
+- The fixed back buffer, cursor overlay, dirty-region presentation, and bounded compositor command buffers are implemented; general per-window pixel backing canvases remain later work.
+- Define timer or vertical-synchronization behavior after the initial double-buffering milestone.
 - Test overlapping windows, clipping, focus changes, and rapid input while frames are being presented.
 
 Exit criterion: the window manager presents complete 1920×1080 frames without tearing, stale pointers, or kernel panics during the test scenarios.

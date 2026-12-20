@@ -24,6 +24,12 @@ const SYS_NET_ACCEPT: u64 = 28;
 const SYS_NET_RECV: u64 = 29;
 const SYS_NET_SEND: u64 = 30;
 const SYS_NET_CLOSE: u64 = 31;
+const SYS_UDP_SOCKET: u64 = 43;
+const SYS_UDP_BIND: u64 = 44;
+const SYS_UDP_CONNECT: u64 = 45;
+const SYS_UDP_SEND: u64 = 46;
+const SYS_UDP_RECV: u64 = 47;
+const SYS_UDP_CLOSE: u64 = 48;
 const SYS_RUN_WITH_ARGS: u64 = 32;
 const SYS_ARGUMENT_COUNT: u64 = 33;
 const SYS_ARGUMENT: u64 = 34;
@@ -384,4 +390,38 @@ pub fn recv(fd: u64, output: &mut [u8]) -> i64 {
 
 pub fn close(fd: u64) -> i64 {
     syscall1(SYS_NET_CLOSE, fd) as i64
+}
+
+pub fn udp_socket() -> i64 {
+    syscall1(SYS_UDP_SOCKET, 0) as i64
+}
+
+pub fn udp_bind(fd: u64, port: u16) -> i64 {
+    syscall2(SYS_UDP_BIND, fd, u64::from(port)) as i64
+}
+
+pub fn udp_connect(fd: u64, destination_ip: u32, destination_port: u16) -> i64 {
+    syscall3(
+        SYS_UDP_CONNECT,
+        fd,
+        u64::from(destination_ip),
+        u64::from(destination_port),
+    ) as i64
+}
+
+pub fn udp_send(fd: u64, bytes: &[u8]) -> i64 {
+    syscall3(SYS_UDP_SEND, fd, bytes.as_ptr() as u64, bytes.len() as u64) as i64
+}
+
+pub fn udp_recv(fd: u64, output: &mut [u8]) -> i64 {
+    syscall3(
+        SYS_UDP_RECV,
+        fd,
+        output.as_mut_ptr() as u64,
+        output.len() as u64,
+    ) as i64
+}
+
+pub fn udp_close(fd: u64) -> i64 {
+    syscall1(SYS_UDP_CLOSE, fd) as i64
 }

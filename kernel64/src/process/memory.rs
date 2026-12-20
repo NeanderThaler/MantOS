@@ -1,14 +1,13 @@
+use super::allocator;
 use super::page_table::PRESENT_USER;
 use super::{page_table, range};
+
+pub use allocator::{MAX_SLOTS, PAGE_SIZE, SLOT_STRIDE};
 use crate::drivers::block::BlockDevice;
 use crate::fs::Fat32;
 
 pub use range::{IMAGE_END as USER_END, IMAGE_START as USER_START, STACK_END as USER_STACK_TOP};
 
-pub const MAX_SLOTS: usize = 8;
-pub const PAGE_SIZE: u64 = 4096;
-const POOL_BASE: u64 = 0x2000000;
-const SLOT_STRIDE: u64 = 0x400000;
 pub const PROCESS_POOL_SIZE: u64 = MAX_SLOTS as u64 * SLOT_STRIDE;
 const IMAGE_SIZE: u64 = 0x100000;
 const STACK_SIZE: u64 = 0x100000;
@@ -19,6 +18,7 @@ const KERNEL_PAGE_TABLE_COUNT: usize = 32;
 const PROGRAM_BUFFER_SIZE: usize = 262144;
 
 static mut PROGRAM_BUFFER: [u8; PROGRAM_BUFFER_SIZE] = [0; PROGRAM_BUFFER_SIZE];
+static mut SLOT_BASES: [u64; MAX_SLOTS] = [0; MAX_SLOTS];
 static mut SLOT_USED: [bool; MAX_SLOTS] = [false; MAX_SLOTS];
 
 pub struct LoadedImage {
@@ -33,11 +33,12 @@ pub struct LoadedImage {
 #[derive(Clone, Copy)]
 pub enum LoadError {
     NotFound,
+    NoMemory,
     Invalid,
 }
 
 fn image_physical(slot: usize) -> u64 {
-    POOL_BASE + slot as u64 * SLOT_STRIDE
+    unsafe { SLOT_BASES[slot] }
 }
 
 fn stack_physical(slot: usize) -> u64 {
@@ -189,27 +190,54 @@ pub fn load_process_image<B: BlockDevice>(
     path: &str,
     slot: usize,
 ) -> Result<LoadedImage, LoadError> {
-    if slot >= MAX_SLOTS || unsafe { SLOT_USED[slot] } {
+    if slot >= MAX_SLOTS {
         return Err(LoadError::Invalid);
     }
+
+    let flags = crate::sched::interrupt_save();
+    let bases = unsafe { &*core::ptr::addr_of!(SLOT_BASES) };
+    let used = unsafe { &*core::ptr::addr_of!(SLOT_USED) };
+    if used[slot] {
+        crate::sched::interrupt_restore(flags);
+        return Err(LoadError::Invalid);
+    }
+    let Some(base) = allocator::allocate_slot(slot, bases, used) else {
+        let was_used = used[slot];
+        crate::sched::interrupt_restore(flags);
+        return if was_used {
+            Err(LoadError::Invalid)
+        } else {
+            Err(LoadError::NoMemory)
+        };
+    };
     unsafe {
+        SLOT_BASES[slot] = base;
         SLOT_USED[slot] = true;
     }
+    crate::sched::interrupt_restore(flags);
+
     let loaded = load_into_slot(fs, path, slot);
     if loaded.is_err() {
+        let flags = crate::sched::interrupt_save();
         unsafe {
             SLOT_USED[slot] = false;
+            SLOT_BASES[slot] = 0;
         }
+        crate::sched::interrupt_restore(flags);
     }
     loaded
 }
 
 pub fn release_process(slot: usize) {
-    if slot < MAX_SLOTS {
-        unsafe {
-            SLOT_USED[slot] = false;
-        }
+    if slot >= MAX_SLOTS {
+        return;
     }
+    let flags = crate::sched::interrupt_save();
+    unsafe {
+        SLOT_USED[slot] = false;
+        SLOT_BASES[slot] = 0;
+    }
+    crate::sched::interrupt_restore(flags);
 }
 
 fn current_cr3() -> u64 {
@@ -265,9 +293,9 @@ mod tests {
     #[test]
     fn slots_have_disjoint_layouts() {
         for slot in 0..MAX_SLOTS {
-            let image = image_physical(slot);
-            let stack = stack_physical(slot);
-            let tables = page_tables_physical(slot);
+            let image = 0x800000 + slot as u64 * SLOT_STRIDE;
+            let stack = image + IMAGE_SIZE;
+            let tables = stack + STACK_SIZE;
             let kernel_stack_limit = kernel_stack_top(slot);
             let kernel_stack_base = kernel_stack_limit - crate::sched::STACK_SIZE;
             assert_eq!(stack - image, IMAGE_SIZE);
@@ -283,7 +311,7 @@ mod tests {
             if slot + 1 < MAX_SLOTS {
                 let next_kernel_stack_base = kernel_stack_top(slot + 1) - crate::sched::STACK_SIZE;
                 assert!(kernel_stack_limit <= next_kernel_stack_base);
-                assert!(tables + PAGE_TABLE_PAGES as u64 * PAGE_SIZE <= image_physical(slot + 1));
+                assert!(tables + PAGE_TABLE_PAGES as u64 * PAGE_SIZE <= image + SLOT_STRIDE);
             }
         }
     }

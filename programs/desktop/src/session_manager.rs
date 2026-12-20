@@ -550,6 +550,24 @@ pub fn remove_shell(shell_pid: u32) -> Option<u64> {
     unsafe { (&mut *core::ptr::addr_of_mut!(MANAGER)).remove_shell(shell_pid) }
 }
 
+#[derive(Clone, Copy)]
+pub struct WindowSnapshot {
+    pub windows: [Window; MAX_WINDOWS],
+    pub len: usize,
+    pub focused_id: u32,
+}
+
+pub fn snapshot() -> WindowSnapshot {
+    unsafe {
+        let manager = &*core::ptr::addr_of!(MANAGER);
+        WindowSnapshot {
+            windows: manager.windows,
+            len: manager.len,
+            focused_id: manager.focused_id,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

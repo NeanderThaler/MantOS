@@ -1,3 +1,4 @@
+pub mod allocator;
 pub mod memory;
 pub mod page_table;
 pub mod range;
@@ -136,6 +137,7 @@ pub fn create_from_elf_with_args<B: BlockDevice>(
     let index = find_free().ok_or(ERROR_FULL)?;
     let loaded = memory::load_process_image(fs, path, index).map_err(|error| match error {
         memory::LoadError::NotFound => ERROR_NOT_FOUND,
+        memory::LoadError::NoMemory => ERROR_NO_MEMORY,
         memory::LoadError::Invalid => ERROR_INVALID,
     })?;
     let id = allocate_pid();
@@ -366,12 +368,14 @@ pub fn copy_current_argument(index: usize, output: &mut [u8]) -> Option<usize> {
 }
 
 pub fn snapshot() -> [Process; MAX_PROCESSES] {
+    let flags = crate::sched::interrupt_save();
     let mut snapshot = unsafe { PROCESSES };
     for (index, process) in snapshot.iter_mut().enumerate() {
         if process.state != ProcessState::Empty {
             process.state = crate::sched::process_state(index);
         }
     }
+    crate::sched::interrupt_restore(flags);
     snapshot
 }
 

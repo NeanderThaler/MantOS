@@ -90,7 +90,7 @@ The bootloader and kernel use fixed low-memory addresses. The kernel is linked a
 | `0x7C00` | Stage 1 MBR bootloader entry |
 | `0x9000` | Stage 2 stack area |
 | `0x9002` | BIOS boot drive number saved by stage 1 |
-| `0x9100` | E820 entry count |
+| `0x9100` | 16-bit E820 entry count; following two bytes are padding |
 | `0x9104` | E820 entries, 24 bytes each |
 | `0xA000` | Stage 2 code and boot-time scratch buffer |
 | `0xB000` | Protected-mode stub and boot-time scratch buffer |
@@ -110,10 +110,10 @@ The bootloader and kernel use fixed low-memory addresses. The kernel is linked a
 | `0x400000`–`0x500000` | Per-process virtual ELF image region |
 | `0x600000`–`0x640000` | Four 64 KiB kernel-module slots |
 | `0x700000`–`0x800000` | Per-process virtual user stack region |
-| `0x2000000`–`0x4000000` | Fixed physical pool for eight process image/stack/page-table slots |
+| `0x400000`–`0x4000000` | E820-checked first-fit pool for eight reusable process slots; reserved ranges are excluded |
 | `0x1000000` | Graphics back buffer (about 8 MiB) |
 
-The E820 count and entries are consumed by `MemoryManager::printMemoryInfo()`. The allocator advances in 4 KiB units; it does not use the E820 map to reserve or exclude memory regions.
+The E820 count and entries are consumed by `MemoryManager::printMemoryInfo()`. The legacy 32-bit bump allocator advances in 4 KiB units and does not use E820. The 64-bit process loader uses a separate E820-checked first-fit slot allocator, excluding boot, kernel, graphics, and other reserved ranges; reaped slots can be reused.
 
 ## Kernel initialization sequence
 

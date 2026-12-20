@@ -22,10 +22,18 @@ pub fn ipv4(header: &[u8]) -> u16 {
 }
 
 pub fn tcp(source: u32, destination: u32, segment: &[u8]) -> u16 {
+    transport(6, source, destination, segment)
+}
+
+pub fn udp(source: u32, destination: u32, segment: &[u8]) -> u16 {
+    transport(17, source, destination, segment)
+}
+
+fn transport(protocol: u32, source: u32, destination: u32, segment: &[u8]) -> u16 {
     let mut sum = 0;
     add_bytes(&mut sum, &source.to_be_bytes());
     add_bytes(&mut sum, &destination.to_be_bytes());
-    sum = sum.wrapping_add(6);
+    sum = sum.wrapping_add(protocol);
     sum = sum.wrapping_add(segment.len() as u32);
     add_bytes(&mut sum, segment);
     finish(sum)
@@ -40,6 +48,12 @@ mod tests {
         let mut sum = 0;
         add_bytes(&mut sum, &[0x12]);
         assert_eq!(finish(sum), 0xedff);
+    }
+
+    #[test]
+    fn udp_checksum_covers_the_ipv4_pseudo_header() {
+        let segment = [0x04, 0xd2, 0x00, 0x35, 0x00, 0x0b, 0, 0, b'a', b'b', b'c'];
+        assert_eq!(udp(0x0a00_0202, 0x0a00_020f, &segment), 0x1e5e);
     }
 
     #[test]

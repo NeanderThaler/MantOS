@@ -1,4 +1,5 @@
 mod checksum;
+mod udp;
 
 use crate::drivers::{e1000, timer};
 
@@ -14,6 +15,7 @@ const SEND_CAPACITY: usize = 16 * 1024;
 const RECEIVE_CAPACITY: usize = 4096;
 const ARP_CACHE_SIZE: usize = 4;
 const MAX_SOCKETS: usize = 4;
+pub const UDP_FD_BASE: u64 = MAX_SOCKETS as u64;
 const RETRANSMIT_TICKS: u64 = 50;
 
 const TCP_FIN: u8 = 1 << 0;
@@ -109,6 +111,8 @@ impl ArpEntry {
 }
 
 static mut SOCKETS: [Socket; MAX_SOCKETS] = [Socket::EMPTY; MAX_SOCKETS];
+static mut UDP_SOCKETS: [udp::Socket; udp::MAX_SOCKETS] =
+    [udp::Socket::EMPTY; udp::MAX_SOCKETS];
 static mut ACTIVE_SOCKET: usize = 0;
 static mut ARP_CACHE: [ArpEntry; ARP_CACHE_SIZE] = [ArpEntry::EMPTY; ARP_CACHE_SIZE];
 static mut IP_ID: u16 = 1;
@@ -148,6 +152,24 @@ fn socket_at(fd: u64) -> Option<&'static mut Socket> {
         return None;
     }
     Some(&mut socket_table()[fd as usize])
+}
+
+fn udp_socket_table() -> &'static mut [udp::Socket; udp::MAX_SOCKETS] {
+    unsafe { &mut *core::ptr::addr_of_mut!(UDP_SOCKETS) }
+}
+
+fn udp_fd_index(fd: u64) -> Option<usize> {
+    let index = fd.checked_sub(UDP_FD_BASE)?;
+    if index < udp::MAX_SOCKETS as u64 {
+        Some(index as usize)
+    } else {
+        None
+    }
+}
+
+fn udp_socket_at(fd: u64) -> Option<&'static mut udp::Socket> {
+    let index = udp_fd_index(fd)?;
+    Some(&mut udp_socket_table()[index])
 }
 
 fn learn_arp(ip: u32, mac: [u8; 6]) {
@@ -661,33 +683,118 @@ fn handle_arp(payload: &[u8], source_mac: [u8; 6]) {
     }
 }
 
-fn handle_ipv4(packet: &[u8], source_mac: [u8; 6]) {
-    if packet.len() < IPV4_HEADER || packet[0] >> 4 != 4 {
-        return;
+fn send_udp(
+    source_port: u16,
+    destination_ip: u32,
+    destination_port: u16,
+    payload: &[u8],
+) -> bool {
+    if payload.len() > udp::MAX_PAYLOAD || destination_ip == 0 || destination_port == 0 {
+        return false;
     }
-    let header_length = usize::from(packet[0] & 0x0f) * 4;
-    if header_length < IPV4_HEADER || header_length > packet.len() {
-        return;
-    }
-    let total_length = get16(packet, 2) as usize;
-    if total_length < header_length || total_length > packet.len() {
-        return;
-    }
-    if checksum::ipv4(&packet[..header_length]) != 0
-        || get16(packet, 6) & 0x3fff != 0
-        || get32(packet, 16) != MY_IP
-        || packet[9] != 6
-    {
-        return;
-    }
-    let source_ip = get32(packet, 12);
-    learn_arp(source_ip, source_mac);
-    handle_tcp(
-        source_ip,
-        get32(packet, 16),
-        &packet[header_length..total_length],
-        source_mac,
+    let Some(destination_mac) = resolve_mac(destination_ip) else {
+        return false;
+    };
+    let total_length = IPV4_HEADER + udp::HEADER_LEN + payload.len();
+    let frame_length = ETHERNET_HEADER + total_length;
+    let mut frame = [0u8; ETHERNET_HEADER + IPV4_HEADER + udp::HEADER_LEN + udp::MAX_PAYLOAD];
+    frame[..6].copy_from_slice(&destination_mac);
+    frame[6..12].copy_from_slice(&e1000::mac_address());
+    put16(&mut frame, 12, 0x0800);
+
+    let ip = ETHERNET_HEADER;
+    frame[ip] = 0x45;
+    put16(&mut frame, ip + 2, total_length as u16);
+    let id = unsafe { IP_ID };
+    put16(&mut frame, ip + 4, id);
+    unsafe { IP_ID = id.wrapping_add(1) };
+    put16(&mut frame, ip + 6, 0x4000);
+    frame[ip + 8] = 64;
+    frame[ip + 9] = 17;
+    put32(&mut frame, ip + 12, MY_IP);
+    put32(&mut frame, ip + 16, destination_ip);
+    let ip_checksum = checksum::ipv4(&frame[ip..ip + IPV4_HEADER]);
+    put16(&mut frame, ip + 10, ip_checksum);
+
+    let udp_header = ip + IPV4_HEADER;
+    put16(&mut frame, udp_header, source_port);
+    put16(&mut frame, udp_header + 2, destination_port);
+    put16(
+        &mut frame,
+        udp_header + 4,
+        (udp::HEADER_LEN + payload.len()) as u16,
     );
+    put16(&mut frame, udp_header + 6, 0);
+    frame[udp_header + udp::HEADER_LEN..udp_header + udp::HEADER_LEN + payload.len()]
+        .copy_from_slice(payload);
+    let udp_checksum = checksum::udp(
+        MY_IP,
+        destination_ip,
+        &frame[udp_header..udp_header + udp::HEADER_LEN + payload.len()],
+    );
+    put16(
+        &mut frame,
+        udp_header + 6,
+        if udp_checksum == 0 { 0xffff } else { udp_checksum },
+    );
+    e1000::send_frame(&frame[..frame_length])
+}
+
+fn handle_udp(source_ip: u32, destination_ip: u32, segment: &[u8]) {
+    let Some(datagram) = udp::parse_udp(source_ip, destination_ip, segment) else {
+        return;
+    };
+    if datagram.destination_ip != MY_IP {
+        return;
+    }
+    let index = {
+        let table = udp_socket_table();
+        table
+            .iter()
+            .position(|socket| {
+                socket.in_use
+                    && socket.local_port != 0
+                    && socket.local_port == datagram.destination_port
+                    && socket.peer_ip == datagram.source_ip
+                    && socket.peer_port == datagram.source_port
+            })
+            .or_else(|| {
+                table.iter().position(|socket| {
+                    socket.in_use
+                        && socket.local_port != 0
+                        && socket.local_port == datagram.destination_port
+                        && socket.peer_ip == 0
+                        && socket.peer_port == 0
+                })
+            })
+    };
+    if let Some(index) = index {
+        udp_socket_table()[index].enqueue(
+            datagram.source_ip,
+            datagram.source_port,
+            datagram.payload,
+        );
+    }
+}
+
+fn handle_ipv4(packet: &[u8], source_mac: [u8; 6]) {
+    let Some(ip) = udp::parse_ipv4(packet) else {
+        return;
+    };
+    if ip.destination_ip != MY_IP {
+        return;
+    }
+    learn_arp(ip.source_ip, source_mac);
+    match ip.protocol {
+        6 => handle_tcp(
+            ip.source_ip,
+            ip.destination_ip,
+            ip.payload,
+            source_mac,
+        ),
+        17 => handle_udp(ip.source_ip, ip.destination_ip, ip.payload),
+        _ => {}
+    }
 }
 
 pub fn receive_frame(frame: &[u8]) {
@@ -712,6 +819,14 @@ pub fn init() -> bool {
 
 pub fn initialized() -> bool {
     unsafe { INITIALIZED }
+}
+
+pub fn on_irq() {
+    let flags = crate::sched::interrupt_save();
+    if unsafe { INITIALIZED } {
+        e1000::on_irq();
+    }
+    crate::sched::interrupt_restore(flags);
 }
 
 pub fn poll() {
@@ -884,9 +999,170 @@ pub fn close(fd: u64) -> i64 {
     result
 }
 
+pub fn udp_socket_open() -> i64 {
+    let flags = crate::sched::interrupt_save();
+    let mut result = WOULD_BLOCK;
+    for index in 0..udp::MAX_SOCKETS {
+        if !udp_socket_table()[index].in_use {
+            udp_socket_table()[index] = udp::Socket::EMPTY;
+            udp_socket_table()[index].in_use = true;
+            result = (UDP_FD_BASE + index as u64) as i64;
+            break;
+        }
+    }
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
+pub fn udp_bind(fd: u64, port: u16) -> i64 {
+    let Some(index) = udp_fd_index(fd) else {
+        return INVALID;
+    };
+    if port == 0 {
+        return INVALID;
+    }
+    let flags = crate::sched::interrupt_save();
+    let table = udp_socket_table();
+    if table.iter().any(|socket| socket.in_use && socket.local_port == port) {
+        crate::sched::interrupt_restore(flags);
+        return ERROR;
+    }
+    let result = if !table[index].in_use || table[index].local_port != 0 {
+        ERROR
+    } else {
+        table[index].local_port = port;
+        0
+    };
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
+pub fn udp_connect(fd: u64, destination_ip: u32, destination_port: u16) -> i64 {
+    if destination_ip == 0 || destination_port == 0 || udp_fd_index(fd).is_none() {
+        return INVALID;
+    }
+    let flags = crate::sched::interrupt_save();
+    let Some(socket) = udp_socket_at(fd) else {
+        crate::sched::interrupt_restore(flags);
+        return INVALID;
+    };
+    let result = if socket.in_use && socket.local_port != 0 {
+        socket.peer_ip = destination_ip;
+        socket.peer_port = destination_port;
+        0
+    } else {
+        ERROR
+    };
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
+pub fn udp_send(
+    fd: u64,
+    destination_ip: u32,
+    destination_port: u16,
+    bytes: &[u8],
+) -> i64 {
+    if bytes.len() > udp::MAX_PAYLOAD || udp_fd_index(fd).is_none() {
+        return INVALID;
+    }
+    let flags = crate::sched::interrupt_save();
+    let Some(socket) = udp_socket_at(fd) else {
+        crate::sched::interrupt_restore(flags);
+        return INVALID;
+    };
+    if !socket.in_use || socket.local_port == 0 {
+        crate::sched::interrupt_restore(flags);
+        return ERROR;
+    }
+    let destination_ip = if destination_ip == 0 {
+        socket.peer_ip
+    } else {
+        destination_ip
+    };
+    let destination_port = if destination_port == 0 {
+        socket.peer_port
+    } else {
+        destination_port
+    };
+    let result = if destination_ip == 0 || destination_port == 0 {
+        ERROR
+    } else if send_udp(
+        socket.local_port,
+        destination_ip,
+        destination_port,
+        bytes,
+    ) {
+        bytes.len() as i64
+    } else {
+        WOULD_BLOCK
+    };
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
+pub fn udp_receive_from(
+    fd: u64,
+    output: &mut [u8],
+    source_ip: &mut u32,
+    source_port: &mut u16,
+) -> i64 {
+    if output.len() > 2048 || udp_fd_index(fd).is_none() {
+        return INVALID;
+    }
+    let flags = crate::sched::interrupt_save();
+    let Some(socket) = udp_socket_at(fd) else {
+        crate::sched::interrupt_restore(flags);
+        return INVALID;
+    };
+    let result = if !socket.in_use || socket.local_port == 0 {
+        ERROR
+    } else if let Some((length, ip, port)) = socket.receive(output) {
+        *source_ip = ip;
+        *source_port = port;
+        length as i64
+    } else {
+        WOULD_BLOCK
+    };
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
+pub fn udp_receive(fd: u64, output: &mut [u8]) -> i64 {
+    let mut source_ip = 0;
+    let mut source_port = 0;
+    udp_receive_from(fd, output, &mut source_ip, &mut source_port)
+}
+
+pub fn udp_close(fd: u64) -> i64 {
+    if udp_fd_index(fd).is_none() {
+        return INVALID;
+    }
+    let flags = crate::sched::interrupt_save();
+    let Some(socket) = udp_socket_at(fd) else {
+        crate::sched::interrupt_restore(flags);
+        return INVALID;
+    };
+    if !socket.in_use {
+        crate::sched::interrupt_restore(flags);
+        return ERROR;
+    }
+    *socket = udp::Socket::EMPTY;
+    crate::sched::interrupt_restore(flags);
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn udp_descriptors_do_not_collide_with_tcp_descriptors() {
+        assert_eq!(udp_fd_index(UDP_FD_BASE), Some(0));
+        assert_eq!(udp_fd_index(UDP_FD_BASE + 3), Some(3));
+        assert_eq!(udp_fd_index(UDP_FD_BASE - 1), None);
+        assert_eq!(udp_fd_index(UDP_FD_BASE + 4), None);
+    }
 
     #[test]
     fn fin_sequence_must_match_the_next_expected_sequence() {
@@ -894,5 +1170,14 @@ mod tests {
         assert!(!valid_fin_sequence(100, 4, 105));
         assert!(!valid_fin_sequence(100, 4, 103));
         assert!(valid_fin_sequence(u32::MAX, 2, 1));
+    }
+
+    #[test]
+    fn unbound_udp_sockets_cannot_receive() {
+        let fd = udp_socket_open();
+        assert!(fd >= UDP_FD_BASE as i64);
+        let mut output = [0u8; 1];
+        assert_eq!(udp_receive(fd as u64, &mut output), ERROR);
+        assert_eq!(udp_close(fd as u64), 0);
     }
 }

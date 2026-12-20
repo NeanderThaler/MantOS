@@ -1,15 +1,21 @@
 #![no_std]
-#![cfg_attr(not(test), no_main)]
+#![cfg_attr(not(any(test, not(target_os = "none"))), no_main)]
+
+#[cfg(any(test, not(target_os = "none")))]
+extern crate std;
+
+#[cfg(all(not(test), not(target_os = "none")))]
+fn main() {}
 
 use core::arch::asm;
 use mantos_sdk as sdk;
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "none"))]
 use core::panic::PanicInfo;
 
 mod editor;
 mod path;
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     loop {

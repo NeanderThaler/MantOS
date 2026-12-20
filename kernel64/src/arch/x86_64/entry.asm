@@ -9,6 +9,7 @@ extern kernel_main
 extern irq0_handler
 extern irq1_handler
 extern irq12_handler
+extern irq_network_handler
 extern thread_main
 extern scheduler_exit
 extern syscall_handler
@@ -65,6 +66,44 @@ irq%1_stub:
 IRQ_STUB 0
 IRQ_STUB 1
 IRQ_STUB 12
+
+; The network gate is installed at the PCI interrupt line reported by e1000.
+global irq_network_stub
+irq_network_stub:
+    cli
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    cld
+    call irq_network_handler
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    iretq
 
 switch_context:
     push rbp

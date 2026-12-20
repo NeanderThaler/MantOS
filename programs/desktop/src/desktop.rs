@@ -1,5 +1,9 @@
 use mantos_sdk as sdk;
 
+#[path = "compositor.rs"]
+pub mod compositor;
+
+use self::compositor::{Compositor, DirtyRegion, DrawTarget, Rect};
 use super::session_manager;
 use super::terminal_screen::TerminalScreen;
 
@@ -11,6 +15,8 @@ pub struct Canvas {
     commands: [sdk::DrawCommand; MAX_DRAW_COMMANDS],
     len: usize,
     failed: bool,
+    clip: Option<Rect>,
+    dirty: DirtyRegion,
 }
 
 impl Canvas {
@@ -20,6 +26,8 @@ impl Canvas {
             commands: [sdk::DrawCommand::pixel(0, 0, 0); MAX_DRAW_COMMANDS],
             len: 0,
             failed: false,
+            clip: None,
+            dirty: DirtyRegion::EMPTY,
         }
     }
 
@@ -35,15 +43,33 @@ impl Canvas {
         self.info.rgb(red, green, blue)
     }
 
+    fn clipped(&self, rect: Rect) -> Option<Rect> {
+        let rect = rect.intersect(Rect::full(self.info.width, self.info.height))?;
+        match self.clip {
+            Some(clip) => rect.intersect(clip),
+            None => Some(rect),
+        }
+    }
+
     pub fn set_pixel(&mut self, x: u32, y: u32, color: u32) {
-        if x >= self.width() || y >= self.height() {
+        if x >= self.width()
+            || y >= self.height()
+            || self
+                .clip
+                .is_some_and(|clip| !clip.contains(i64::from(x), i64::from(y)))
+        {
             return;
         }
         self.push(sdk::DrawCommand::pixel(x as i32, y as i32, color));
+        self.dirty.mark(Rect::new(x as i32, y as i32, 1, 1));
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: u32) {
-        self.push(sdk::DrawCommand::rect(x, y, width, height, color));
+        let Some(rect) = self.clipped(Rect::new(x, y, width, height)) else {
+            return;
+        };
+        self.push(sdk::DrawCommand::rect(rect.x, rect.y, rect.width, rect.height, color));
+        self.dirty.mark(rect);
     }
 
     fn push(&mut self, command: sdk::DrawCommand) {
@@ -66,7 +92,41 @@ impl Canvas {
     }
 
     fn present(&mut self) -> bool {
-        self.flush() && sdk::graphics_present()
+        let presented = self.flush() && sdk::graphics_present();
+        if presented {
+            self.dirty.clear();
+        }
+        presented
+    }
+}
+
+impl DrawTarget for Canvas {
+    fn graphics_info(&self) -> sdk::GraphicsInfo {
+        self.info
+    }
+
+    fn width(&self) -> u32 {
+        Canvas::width(self)
+    }
+
+    fn height(&self) -> u32 {
+        Canvas::height(self)
+    }
+
+    fn set_clip(&mut self, clip: Option<Rect>) {
+        self.clip = clip;
+    }
+
+    fn rgb(&self, red: u8, green: u8, blue: u8) -> u32 {
+        self.info.rgb(red, green, blue)
+    }
+
+    fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: u32) {
+        Canvas::fill_rect(self, x, y, width, height, color);
+    }
+
+    fn set_pixel(&mut self, x: u32, y: u32, color: u32) {
+        Canvas::set_pixel(self, x, y, color);
     }
 }
 
@@ -81,13 +141,26 @@ fn cursor_color(canvas: &Canvas, buttons: u8) -> u32 {
 
 static mut SCREENS: [TerminalScreen; session_manager::MAX_WINDOWS] =
     [TerminalScreen::new(); session_manager::MAX_WINDOWS];
+static mut COMPOSITOR: Compositor = Compositor::new();
 
 fn screens() -> &'static mut [TerminalScreen; session_manager::MAX_WINDOWS] {
     unsafe { &mut *core::ptr::addr_of_mut!(SCREENS) }
 }
 
+fn compositor() -> &'static mut Compositor {
+    unsafe { &mut *core::ptr::addr_of_mut!(COMPOSITOR) }
+}
+
 fn draw_desktop(canvas: &mut Canvas) {
-    session_manager::render(canvas, screens());
+    let snapshot = session_manager::snapshot();
+    let Some(region) = compositor().dirty_region(&snapshot, canvas.width(), canvas.height()) else {
+        return;
+    };
+    compositor().render(canvas, snapshot, screens(), Some(region));
+}
+
+fn invalidate_all() {
+    compositor().invalidate_all();
 }
 
 fn create_shell() {
@@ -143,6 +216,7 @@ fn drain_terminal(id: u64) -> bool {
         }
         let length = (length as usize).min(buffer.len());
         screens()[(id - 1) as usize].write(&buffer[..length]);
+        compositor().invalidate_terminal(id);
         changed = true;
     }
     changed
@@ -207,8 +281,8 @@ pub fn run(info: sdk::GraphicsInfo) -> ! {
     }
 
     loop {
-        let mut layout_changed = drain_terminals();
-        layout_changed |= reap_exited_shells();
+        let terminal_changed = drain_terminals();
+        let mut layout_changed = reap_exited_shells();
         let mut mouse_changed = false;
         while sdk::mouse_event(&mut event) {
             if event.overflow != 0 {
@@ -255,12 +329,15 @@ pub fn run(info: sdk::GraphicsInfo) -> ! {
         }
 
         if layout_changed {
+            invalidate_all();
+        }
+        if layout_changed || terminal_changed {
             draw_desktop(&mut canvas);
             if !canvas.present() {
                 sdk::exit(1);
             }
         }
-        if layout_changed || mouse_changed {
+        if layout_changed || terminal_changed || mouse_changed {
             if !sdk::graphics_cursor(
                 cursor_x,
                 cursor_y,
