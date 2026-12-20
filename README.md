@@ -138,6 +138,8 @@ bochs -f bochs.cfg
 - [Boot process and disk layout](%23documentation/boot.md)
 - [Implemented features and limitations](%23documentation/implementation.md)
 - [64-bit kernel plan](%23documentation/plan.md) — planned architecture and repository layout
+- [Networking plan](%23documentation/network.md) — proposed NIC, IPv4, ARP, UDP, and TCP architecture and phases
+- [Graphics and window manager plan](%23documentation/graphics.md) — proposed 1920×1080 framebuffer, renderer, compositor, and window manager
 - [HTML documentation viewer](http://127.0.0.1:8765/) — dynamic navigation, search, and Mermaid diagrams.
 
 To start the documentation service from WSL:
