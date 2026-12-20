@@ -41,6 +41,32 @@ pub fn clear() {
     CURSOR.store(0, Ordering::Relaxed);
 }
 
+pub fn write_char(byte: u8) {
+    match byte {
+        b'\n' => {
+            let next_row = (CURSOR.load(Ordering::Relaxed) / WIDTH + 1) * WIDTH;
+            if next_row >= CELL_COUNT {
+                scroll();
+            } else {
+                CURSOR.store(next_row, Ordering::Relaxed);
+            }
+        }
+        b'\r' => {
+            let row_start = CURSOR.load(Ordering::Relaxed) / WIDTH * WIDTH;
+            CURSOR.store(row_start, Ordering::Relaxed);
+        }
+        _ => {
+            let cursor = CURSOR.load(Ordering::Relaxed);
+            write_cell(cursor, byte);
+            if cursor + 1 >= CELL_COUNT {
+                scroll();
+            } else {
+                CURSOR.store(cursor + 1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 pub fn write_str(text: &str) {
     for byte in text.bytes() {
         match byte {

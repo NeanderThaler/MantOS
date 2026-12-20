@@ -149,6 +149,8 @@ Phase 4 is implemented and verified in QEMU: two kernel threads alternate serial
 
 Exit criterion: from the kernel shell, `msh` starts a user-mode shell that can read keyboard input and write to VGA or serial output.
 
+Phase 5 is implemented and verified in QEMU: the kernel shell starts `/bin/msh` in user mode, `msh` accepts keyboard input, and `exit` returns to the kernel shell.
+
 ### 6. Add read-only module storage
 
 - Start with a simple module archive at fixed disk sectors for loader bring-up.

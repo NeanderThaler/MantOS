@@ -3,12 +3,16 @@ global _start
 global switch_context
 global start_thread
 global thread_trampoline
-global enter_user_mode
+global user_mode_trampoline
+global syscall_stub
+extern USER_ENTRY
+extern USER_STACK_POINTER
 extern kernel_main
 extern irq0_handler
 extern irq1_handler
 extern thread_main
 extern scheduler_exit
+extern syscall_handler
 
 section .text.start
 _start:
@@ -97,19 +101,61 @@ thread_trampoline:
 .hang:
     jmp .hang
 
-enter_user_mode:
+user_mode_trampoline:
     cli
     mov ax, 0x1b
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
+    mov rax, [rel USER_ENTRY]
+    mov rdx, [rel USER_STACK_POINTER]
     push 0x1b
-    push rsi
+    push rdx
     pushfq
-    pop rax
-    or rax, 0x200
-    push rax
+    pop rcx
+    or rcx, 0x200
+    push rcx
     push 0x23
+    push rax
+    iretq
+
+syscall_stub:
+    cli
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
     push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdx, rsi
+    mov rsi, rdi
+    mov rdi, rax
+    cld
+    call syscall_handler
+    mov [rsp + 112], rax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
     iretq

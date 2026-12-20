@@ -6,6 +6,7 @@ use core::panic::PanicInfo;
 mod arch;
 mod drivers;
 mod fs;
+mod program;
 mod sched;
 mod shell;
 
@@ -38,9 +39,12 @@ extern "C" fn kernel_main() -> ! {
     serial::write(b'\n');
 
     let mut file_data = [0u8; 65536];
-    let fat_ok = match fs::Fat32::mount(ata) {
-        Some(mut fat) => fat.read_file("KERNEL.SYS", &mut file_data).is_some(),
-        None => false,
+    let fat_ok = if fs::mount(ata) {
+        fs::file_system()
+            .and_then(|fat| fat.read_file("KERNEL.SYS", &mut file_data))
+            .is_some()
+    } else {
+        false
     };
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');

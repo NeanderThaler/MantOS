@@ -15,6 +15,11 @@ KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
 KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs)
 
+MSH_DIR = programs/msh
+MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
+MSH_ENTRY = $(MSH_DIR)/src/entry.o
+MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs)
+
 # -g: Use debugging symbols in gcc
 CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
 
@@ -45,12 +50,24 @@ $(KERNEL64_SYS): $(KERNEL64_BIN)
 	dd if=$< of=$@ bs=512 conv=sync status=none
 	truncate -s 131072 $@
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image
+.PHONY: msh_image
+msh_image: $(MSH_ELF)
+
+$(MSH_ENTRY): $(MSH_DIR)/src/entry.asm
+	nasm -f elf64 $< -o $@
+
+$(MSH_ELF): $(MSH_RS_SOURCES) $(MSH_ENTRY) $(MSH_DIR)/linker.ld $(MSH_DIR)/Cargo.toml $(MSH_DIR)/.cargo/config.toml
+	rm -f $@
+	cd $(MSH_DIR) && cargo build --release
+
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
 	sudo cp boot_stage2.sys /mnt/mantosHD/BOOT2.SYS
 	sudo cp kernel.sys /mnt/mantosHD/KERNEL.SYS
+	sudo mkdir -p /mnt/mantosHD/bin
+	sudo cp $(MSH_ELF) /mnt/mantosHD/bin/msh
 	sudo umount /dev/loop40
 	sudo losetup -d /dev/loop40
 	python copyboot.py
@@ -107,3 +124,5 @@ clean:
 	rm -rf kernel/*.o boot/*.bin drivers/*.o boot/*.o cpu/*.o libc/*.o
 	cd $(KERNEL64_DIR) && cargo clean
 	rm -f $(KERNEL64_BIN) $(KERNEL64_SYS) $(KERNEL64_ENTRY)
+	cd $(MSH_DIR) && cargo clean
+	rm -f $(MSH_ENTRY)

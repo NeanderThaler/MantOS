@@ -68,8 +68,16 @@ pub fn run() -> ! {
                     serial::write(b'\n');
                     vga::write_str("\n");
                     if command_equals(&command[..length], b"msh") {
-                        serial::write_str("msh: program loader pending\n");
-                        vga::write_str("msh: program loader pending\n");
+                        match crate::program::start_msh() {
+                            Ok(()) => {
+                                serial::write_str("msh exited\n");
+                                vga::write_str("msh exited\n");
+                            }
+                            Err(()) => {
+                                serial::write_str("Could not start msh\n");
+                                vga::write_str("Could not start msh\n");
+                            }
+                        }
                     } else if length != 0 {
                         serial::write_str("Unknown command\n");
                         vga::write_str("Unknown command\n");

@@ -15,7 +15,7 @@ constexpr uint64_t USER_PAGE = 0x04;
 
 bool is_user_page(uint32_t address) {
     const bool program = address >= 0x400000 && address < 0x500000;
-    const bool stack = address >= 0x800000 && address < 0x801000;
+    const bool stack = address >= 0x700000 && address < 0x800000;
     return program || stack;
 }
 

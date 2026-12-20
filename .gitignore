@@ -1,5 +1,6 @@
 serial.log
 serial64.log
+qemu64.log
 hdd0_fat32.img
 mantoshdd.img
 *.o

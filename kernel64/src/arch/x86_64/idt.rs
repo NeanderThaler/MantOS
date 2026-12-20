@@ -39,16 +39,17 @@ struct IdtPointer {
 extern "C" {
     fn irq0_stub();
     fn irq1_stub();
+    fn syscall_stub();
 }
 
 static mut IDT: [IdtEntry; 256] = [IdtEntry::empty(); 256];
 
-fn set_gate(index: usize, handler: u64) {
+fn set_gate(index: usize, handler: u64, type_attributes: u8) {
     let entry = unsafe { &mut *core::ptr::addr_of_mut!(IDT[index]) };
     entry.offset_low = (handler & 0xffff) as u16;
     entry.selector = 0x08;
     entry.ist = 0;
-    entry.type_attributes = 0x8e;
+    entry.type_attributes = type_attributes;
     entry.offset_middle = ((handler >> 16) & 0xffff) as u16;
     entry.offset_high = (handler >> 32) as u32;
     entry.zero = 0;
@@ -74,8 +75,9 @@ pub fn init() {
         }
     }
 
-    set_gate(32, irq0_stub as *const () as usize as u64);
-    set_gate(33, irq1_stub as *const () as usize as u64);
+    set_gate(32, irq0_stub as *const () as usize as u64, 0x8e);
+    set_gate(33, irq1_stub as *const () as usize as u64, 0x8e);
+    set_gate(0x80, syscall_stub as *const () as usize as u64, 0xee);
     remap_pic();
 
     let pointer = IdtPointer {
