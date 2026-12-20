@@ -5,6 +5,7 @@ use core::panic::PanicInfo;
 
 mod arch;
 mod drivers;
+mod sched;
 
 use drivers::{ata::AtaDrive, keyboard, serial, timer, vga};
 
@@ -13,6 +14,20 @@ fn panic(_: &PanicInfo) -> ! {
     loop {
         core::hint::spin_loop();
     }
+}
+
+extern "C" fn thread_a() {
+    serial::write(b'A');
+    sched::yield_now();
+    serial::write(b'a');
+    sched::exit_current();
+}
+
+extern "C" fn thread_b() {
+    serial::write(b'B');
+    sched::yield_now();
+    serial::write(b'b');
+    sched::exit_current();
 }
 
 #[no_mangle]
@@ -49,21 +64,8 @@ extern "C" fn kernel_main() -> ! {
     }
     serial::write(b'\n');
 
-    let key_start = timer::ticks();
-    let mut scanned = None;
-    while scanned.is_none() && timer::ticks() - key_start < 200 {
-        scanned = keyboard::read();
-        if scanned.is_none() {
-            core::hint::spin_loop();
-        }
-    }
-    if let Some(scancode) = scanned {
-        serial::write(b'K');
-        serial::write(scancode);
-        serial::write(b'\n');
-    }
-
-    loop {
-        core::hint::spin_loop();
-    }
+    sched::spawn(thread_a);
+    sched::spawn(thread_b);
+    arch::x86_64::idt::disable_interrupts();
+    sched::start();
 }

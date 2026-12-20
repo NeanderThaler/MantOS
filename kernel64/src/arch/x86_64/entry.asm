@@ -1,8 +1,13 @@
 [bits 64]
 global _start
+global switch_context
+global start_thread
+global thread_trampoline
 extern kernel_main
 extern irq0_handler
 extern irq1_handler
+extern thread_main
+extern scheduler_exit
 
 section .text.start
 _start:
@@ -55,3 +60,38 @@ irq%1_stub:
 
 IRQ_STUB 0
 IRQ_STUB 1
+
+switch_context:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rdi], rsp
+    mov rsp, rsi
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
+start_thread:
+    mov rsp, rdi
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
+thread_trampoline:
+    sub rsp, 8
+    sti
+    call thread_main
+    call scheduler_exit
+.hang:
+    jmp .hang

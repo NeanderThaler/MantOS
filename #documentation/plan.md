@@ -135,6 +135,8 @@ Exit criterion: a known file and `/bin/msh` can be read byte-for-byte, and a mod
 
 Exit criterion: two kernel threads alternate serial output and one thread can exit cleanly.
 
+Phase 4 is implemented and verified in QEMU: two kernel threads alternate serial output and both exit cleanly.
+
 ### 5. Add program execution and msh
 
 - Define an executable format, initially ELF64, and keep the program loader separate from the kernel-module loader.

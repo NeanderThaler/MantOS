@@ -93,10 +93,17 @@ pub fn enable_interrupts() {
     }
 }
 
+pub fn disable_interrupts() {
+    unsafe {
+        asm!("cli", options(nomem, nostack));
+    }
+}
+
 #[no_mangle]
 extern "C" fn irq0_handler() {
     timer::on_irq();
     outb(0x20, 0x20);
+    crate::sched::on_timer_tick();
 }
 
 #[no_mangle]
