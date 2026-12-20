@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
-use crate::drivers::{framebuffer::Framebuffer, mouse};
+use crate::drivers::{framebuffer::Canvas, mouse};
 
 const CURSOR_SIZE: i32 = 16;
 const CURSOR_PIXEL_COUNT: usize = (CURSOR_SIZE * CURSOR_SIZE) as usize;
@@ -11,7 +11,7 @@ static CURSOR_DRAWN: AtomicBool = AtomicBool::new(false);
 static CURSOR_BUTTONS: AtomicU8 = AtomicU8::new(0);
 static mut CURSOR_BACKGROUND: [u32; CURSOR_PIXEL_COUNT] = [0; CURSOR_PIXEL_COUNT];
 
-fn cursor_color(framebuffer: &Framebuffer, buttons: u8) -> u32 {
+fn cursor_color(framebuffer: &Canvas, buttons: u8) -> u32 {
     match buttons {
         1 => framebuffer.rgb(255, 0, 0),
         2 => framebuffer.rgb(0, 255, 0),
@@ -20,7 +20,7 @@ fn cursor_color(framebuffer: &Framebuffer, buttons: u8) -> u32 {
     }
 }
 
-fn draw_cursor(framebuffer: &Framebuffer) {
+fn draw_cursor(framebuffer: &Canvas) {
     let origin_x = CURSOR_X.load(Ordering::Relaxed);
     let origin_y = CURSOR_Y.load(Ordering::Relaxed);
     let buttons = CURSOR_BUTTONS.load(Ordering::Relaxed);
@@ -54,7 +54,7 @@ fn draw_cursor(framebuffer: &Framebuffer) {
     CURSOR_DRAWN.store(true, Ordering::Release);
 }
 
-fn erase_cursor(framebuffer: &Framebuffer) {
+fn erase_cursor(framebuffer: &Canvas) {
     if !CURSOR_DRAWN.load(Ordering::Acquire) {
         return;
     }
@@ -79,7 +79,7 @@ fn erase_cursor(framebuffer: &Framebuffer) {
     CURSOR_DRAWN.store(false, Ordering::Release);
 }
 
-fn draw_desktop(framebuffer: &Framebuffer) {
+fn draw_desktop(framebuffer: &Canvas) {
     let width = framebuffer.width() as i32;
     let height = framebuffer.height() as i32;
     framebuffer.fill_rect(0, 0, width, height, framebuffer.rgb(18, 28, 45));
@@ -111,34 +111,42 @@ pub fn init() -> bool {
     let Some(framebuffer) = crate::drivers::framebuffer::get() else {
         return false;
     };
-    draw_desktop(framebuffer);
-    CURSOR_X.store((framebuffer.width() / 2) as i32, Ordering::Relaxed);
-    CURSOR_Y.store((framebuffer.height() / 2) as i32, Ordering::Relaxed);
+    let canvas = framebuffer.back_buffer();
+    draw_desktop(canvas);
+    CURSOR_X.store((canvas.width() / 2) as i32, Ordering::Relaxed);
+    CURSOR_Y.store((canvas.height() / 2) as i32, Ordering::Relaxed);
     CURSOR_DRAWN.store(false, Ordering::Relaxed);
     CURSOR_BUTTONS.store(0, Ordering::Relaxed);
-    draw_cursor(framebuffer);
-    true
+    draw_cursor(canvas);
+    framebuffer.present()
 }
 
 pub fn update_mouse() {
     let Some(framebuffer) = crate::drivers::framebuffer::get() else {
         return;
     };
+    let canvas = framebuffer.back_buffer();
+    let mut changed = false;
 
     while let Some(event) = mouse::read() {
         if event.overflow {
             continue;
         }
-        erase_cursor(framebuffer);
+        erase_cursor(canvas);
         let buttons =
             u8::from(event.left) | (u8::from(event.right) << 1) | (u8::from(event.middle) << 2);
         CURSOR_BUTTONS.store(buttons, Ordering::Relaxed);
-        let max_x = framebuffer.width() as i32 - 1;
-        let max_y = framebuffer.height() as i32 - 1;
+        let max_x = canvas.width() as i32 - 1;
+        let max_y = canvas.height() as i32 - 1;
         let x = (CURSOR_X.load(Ordering::Relaxed) + i32::from(event.dx)).clamp(0, max_x);
         let y = (CURSOR_Y.load(Ordering::Relaxed) + i32::from(event.dy)).clamp(0, max_y);
         CURSOR_X.store(x, Ordering::Relaxed);
         CURSOR_Y.store(y, Ordering::Relaxed);
-        draw_cursor(framebuffer);
+        draw_cursor(canvas);
+        changed = true;
+    }
+
+    if changed {
+        framebuffer.present();
     }
 }
