@@ -2,7 +2,7 @@
 
 ## Design overview
 
-MantOS currently boots through a 32-bit C++ loader into a minimal 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel currently provides serial, VGA, keyboard, timer, ATA/IDE driver foundations, kernel threads, read-only FAT32, and user-mode program execution. Dynamic kernel modules remain planned.
+MantOS currently boots through a 32-bit C++ loader into a 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel provides serial, VGA, keyboard, timer, ATA/IDE driver foundations, kernel threads, read-only FAT32, user-mode program execution, and dynamically loaded position-independent kernel modules with a reference-counted driver registry.
 
 ```mermaid
 flowchart LR
@@ -48,7 +48,11 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `kernel64/src/program/loader.rs` | Program loading into user memory | Implemented |
 | `kernel64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
 | `kernel64/src/arch/x86_64/syscall.rs` | Console and process-exit syscalls | Implemented |
-| `kernel64/src/shell.rs` | Kernel shell and `msh` launcher | Implemented |
+| `kernel64/src/shell.rs` | Kernel shell, `msh` launcher, and module commands | Implemented |
+| `kernel64/src/modules/format.rs` | Module header validation and malformed-input tests | Implemented |
+| `kernel64/src/modules/loader.rs` | FAT32 module loading, exports, and slot cleanup | Implemented |
+| `kernel64/src/modules/registry.rs` | Module reference counts and load/unload/reload | Implemented |
+| `kernel64/src/drivers/registry.rs` | Driver operations, ownership, and interrupt-safe lifecycle | Implemented |
 | `programs/msh/src/main.rs` | User-mode MantOS Shell | Implemented |
 | `kernel64/src/drivers/serial.rs` | COM1 serial driver | Implemented |
 | `kernel64/src/drivers/vga.rs` | VGA text driver | Implemented |
@@ -92,6 +96,9 @@ The bootloader and kernel use fixed low-memory addresses. The kernel is linked a
 | `0x72000` | Page directory with 2 MiB mappings |
 | `0x100000` | 64-bit Rust kernel load address |
 | `0x200000` | 64-bit kernel stack top |
+| `0x400000`–`0x500000` | User program region |
+| `0x600000`–`0x640000` | Four 64 KiB kernel-module slots |
+| `0x700000`–`0x800000` | User stack region |
 
 The E820 count and entries are consumed by `MemoryManager::printMemoryInfo()`. The allocator advances in 4 KiB units; it does not use the E820 map to reserve or exclude memory regions.
 
@@ -141,7 +148,7 @@ boot_stage1.bin
   -> first bytes of mantoshdd.img sector 0
 ```
 
-The 64-bit kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit loader reads that image with the ATA driver before entering long mode. The `msh` program is also built as ELF64 and copied to `/bin/msh` on the FAT32 image. QEMU is invoked as `qemu-system-x86_64`.
+The 64-bit kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit loader reads that image with the ATA driver before entering long mode. The `msh` program is built as ELF64 and copied to `/bin/msh`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
 
 `copystuff` uses a loop device with a 1,048,576-byte offset (sector 2048), mounts it at `/mnt/mantosHD`, copies the two files, unmounts it, and runs `copyboot.py`. `copyboot.py` writes the stage 1 bytes to the beginning of the image while preserving the partition table.
 

@@ -54,6 +54,13 @@ fn command_equals(command: &[u8], expected: &[u8]) -> bool {
             .all(|(left, right)| left == right)
 }
 
+fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a str> {
+    if command.len() <= prefix.len() || command[..prefix.len()] != prefix[..] {
+        return None;
+    }
+    core::str::from_utf8(&command[prefix.len()..]).ok()
+}
+
 pub fn run() -> ! {
     let mut command = [0u8; 64];
     let mut length = 0usize;
@@ -67,7 +74,9 @@ pub fn run() -> ! {
                 0x1c => {
                     serial::write(b'\n');
                     vga::write_str("\n");
+                    let mut handled = false;
                     if command_equals(&command[..length], b"msh") {
+                        handled = true;
                         match crate::program::start_msh() {
                             Ok(()) => {
                                 serial::write_str("msh exited\n");
@@ -78,7 +87,38 @@ pub fn run() -> ! {
                                 vga::write_str("Could not start msh\n");
                             }
                         }
-                    } else if length != 0 {
+                    } else if let Some(path) = command_argument(&command[..length], b"modload ") {
+                        handled = true;
+                        let result = crate::modules::load(path);
+                        if result == 0 {
+                            serial::write_str("Module loaded\n");
+                            vga::write_str("Module loaded\n");
+                        } else {
+                            serial::write_str("Module load failed\n");
+                            vga::write_str("Module load failed\n");
+                        }
+                    } else if let Some(path) = command_argument(&command[..length], b"modunload ") {
+                        handled = true;
+                        let result = crate::modules::unload(path);
+                        if result == 0 {
+                            serial::write_str("Module unloaded\n");
+                            vga::write_str("Module unloaded\n");
+                        } else {
+                            serial::write_str("Module unload failed\n");
+                            vga::write_str("Module unload failed\n");
+                        }
+                    } else if let Some(path) = command_argument(&command[..length], b"modreload ") {
+                        handled = true;
+                        let result = crate::modules::reload(path);
+                        if result == 0 {
+                            serial::write_str("Module reloaded\n");
+                            vga::write_str("Module reloaded\n");
+                        } else {
+                            serial::write_str("Module reload failed\n");
+                            vga::write_str("Module reload failed\n");
+                        }
+                    }
+                    if !handled && length != 0 {
                         serial::write_str("Unknown command\n");
                         vga::write_str("Unknown command\n");
                     }

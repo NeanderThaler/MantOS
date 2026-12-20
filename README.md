@@ -18,7 +18,7 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
   - ATA/IDE disk identification and PIO read/write support (hardware validation pending)
 - **Memory**: simple bump allocator starting at `0x200000` (`free` is a no-op).
 - **Mini libc**: memory and string helpers, plus `snprintf` / `vsnprintf` (`%d %u %x %X %c %s`, simple zero padding).
-- **Kernel shell** with a `K>` prompt.
+- **Kernel shell** with a `K>` prompt, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
 
 ## Shell Commands
 
@@ -27,6 +27,8 @@ MantOS is a hobby x86 operating system. Its current boot path uses a custom two-
 | `cls`     | Clear the screen                             |
 | `meminfo` | Show the BIOS E820 memory map                |
 | `msh`     | Start the user-mode MantOS Shell             |
+
+The 64-bit kernel shell also accepts `modload <path>`, `modunload <path>`, and `modreload <path>` for modules stored under `/modules`.
 
 Any other input prints `Unknown Command: <command>`.
 
@@ -64,6 +66,7 @@ flowchart LR
 | `0x70000`–`0x72000` | 64-bit transition page tables       |
 | `0x100000` | 64-bit Rust kernel load address            |
 | `0x200000` | 64-bit kernel stack top                    |
+| `0x600000`–`0x640000` | Kernel-module slots              |
 
 The kernel currently has to fit below `0xFFFF`. See [#documentation/memorymap.txt](%23documentation/memorymap.txt) for details.
 
@@ -74,6 +77,10 @@ boot/      Bootloader stages, GDT, protected mode switch, kernel entry
 cpu/       GDT/IDT, ISR/IRQ stubs, interrupt dispatch, port I/O
 drivers/   Screen, keyboard, serial port, ATA disk
 kernel/    Kernel main, shell, memory manager, timer
+kernel64/  64-bit Rust kernel, module manager, and driver registry
+modules/   Loadable module sources and generated test images
+programs/  Disk-based user programs such as `msh`
+tools/     Module generators and disk-image utilities
 libc/      Freestanding memory/string helpers, mini printf, C++ runtime support
 ```
 
@@ -98,7 +105,7 @@ Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is in
 make runMant
 ```
 
-This assembles both bootloader stages, builds the 32-bit loader and 64-bit Rust kernel, copies `BOOT2.SYS` and `KERNEL.SYS` into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
+This assembles both bootloader stages, builds the 32-bit loader, 64-bit Rust kernel, and `msh`, generates the test modules, copies the FAT32 files into the image, writes the 64-bit image to LBA 1, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
 
 From WSL, the same build-and-run flow can also be started with:
 

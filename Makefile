@@ -13,7 +13,10 @@ KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
-KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs)
+KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs)
+
+MODULE_EXAMPLE = modules/example.mod
+MODULE_DRIVER = modules/driver.mod
 
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
@@ -50,6 +53,12 @@ $(KERNEL64_SYS): $(KERNEL64_BIN)
 	dd if=$< of=$@ bs=512 conv=sync status=none
 	truncate -s 131072 $@
 
+$(MODULE_EXAMPLE): tools/make_example_module.py
+	python3 tools/make_example_module.py
+
+$(MODULE_DRIVER): tools/make_driver_module.py
+	python3 tools/make_driver_module.py
+
 .PHONY: msh_image
 msh_image: $(MSH_ELF)
 
@@ -60,7 +69,7 @@ $(MSH_ELF): $(MSH_RS_SOURCES) $(MSH_ENTRY) $(MSH_DIR)/linker.ld $(MSH_DIR)/Cargo
 	rm -f $@
 	cd $(MSH_DIR) && cargo build --release
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image $(MODULE_EXAMPLE) $(MODULE_DRIVER)
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -68,6 +77,9 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image
 	sudo cp kernel.sys /mnt/mantosHD/KERNEL.SYS
 	sudo mkdir -p /mnt/mantosHD/bin
 	sudo cp $(MSH_ELF) /mnt/mantosHD/bin/msh
+	sudo mkdir -p /mnt/mantosHD/modules
+	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod
+	sudo cp $(MODULE_DRIVER) /mnt/mantosHD/modules/driver.mod
 	sudo umount /dev/loop40
 	sudo losetup -d /dev/loop40
 	python copyboot.py
@@ -125,4 +137,4 @@ clean:
 	cd $(KERNEL64_DIR) && cargo clean
 	rm -f $(KERNEL64_BIN) $(KERNEL64_SYS) $(KERNEL64_ENTRY)
 	cd $(MSH_DIR) && cargo clean
-	rm -f $(MSH_ENTRY)
+	rm -f $(MSH_ENTRY) $(MODULE_EXAMPLE) $(MODULE_DRIVER)

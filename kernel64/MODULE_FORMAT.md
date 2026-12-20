@@ -28,6 +28,8 @@ The loader reads a 36-byte header at the start of the module image. Offsets are 
 
 The loader must reject invalid magic, versions, architecture, sizes, offsets, and entry points before calling module code.
 
+The current loader supports position-independent modules with `relocation_count = 0`; nonzero relocation counts are rejected until relocation support is added. Module images are copied, including their header, to one of four 64 KiB slots starting at `0x600000`. Entry offsets are relative to the start of the copied image.
+
 ## Context and exports
 
 The init and exit functions receive a pointer to a `MantosModuleContext`. The context contains the ABI version, flags, a 64-bit kernel export-table address, and an opaque 64-bit user-data value.
@@ -50,3 +52,21 @@ Init returns `0` on success. Negative values indicate failure:
 4. Resolve required kernel exports.
 5. Call the init function with the context.
 6. Call the exit function during unload after drivers and users have been released.
+
+## Driver registration
+
+`register_driver` in the export table has the signature `(name: *const u8, operations: *const u8) -> i32`. The name is a NUL-terminated UTF-8 string. The operations pointer refers to a C-compatible `DriverOperations` table:
+
+| Offset | Field | Meaning |
+| --- | --- | --- |
+| 0 | `abi_version: u32` | Must be `1` |
+| 4 | `size: u32` | Must be at least 48 |
+| 8 | `open: u64` | Optional operation pointer |
+| 16 | `close: u64` | Optional unload callback |
+| 24 | `read: u64` | Optional operation pointer |
+| 32 | `write: u64` | Optional operation pointer |
+| 40 | `ioctl: u64` | Optional operation pointer |
+
+The kernel tracks module ownership, driver users, and active interrupt handlers. Unload fails while either count is nonzero. Otherwise the kernel removes the driver registrations, calls the module exit function, and clears the module slot so stale operation pointers are not retained.
+
+The `tools/make_example_module.py` and `tools/make_driver_module.py` scripts generate the PIC test images installed as `/modules/example.mod` and `/modules/driver.mod`.

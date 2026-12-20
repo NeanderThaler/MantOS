@@ -6,6 +6,7 @@ use core::panic::PanicInfo;
 mod arch;
 mod drivers;
 mod fs;
+mod modules;
 mod program;
 mod sched;
 mod shell;
@@ -49,6 +50,18 @@ extern "C" fn kernel_main() -> ! {
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
 
+    let module_path = "/modules/example.mod";
+    let module_load = modules::load(module_path);
+    serial::write(if module_load == 0 { b'L' } else { b'l' });
+    let module_unload = modules::unload(module_path);
+    serial::write(if module_unload == 0 { b'U' } else { b'u' });
+    let module_reload = modules::reload(module_path);
+    serial::write(if module_reload == 0 { b'R' } else { b'r' });
+    let module_final_unload = modules::unload(module_path);
+    serial::write(if module_final_unload == 0 { b'X' } else { b'x' });
+
+    serial::write(b'\n');
+
     arch::x86_64::idt::init();
     timer::init();
     keyboard::init();
@@ -67,6 +80,41 @@ extern "C" fn kernel_main() -> ! {
     } else {
         serial::write(b'F');
     }
+    serial::write(b'\n');
+
+    let driver_path = "/modules/driver.mod";
+    let driver_load = modules::load(driver_path);
+    serial::write(if driver_load == 0 { b'D' } else { b'd' });
+    let driver_write = crate::drivers::registry::write("example", b'W');
+    serial::write(if driver_write == 0 { b'W' } else { b'w' });
+    let driver_acquire = crate::drivers::registry::acquire("example");
+    let driver_busy = if driver_acquire {
+        modules::unload(driver_path)
+    } else {
+        -1
+    };
+    serial::write(if driver_busy == -3 { b'B' } else { b'b' });
+    if driver_acquire {
+        crate::drivers::registry::release("example");
+    }
+    let driver_interrupt = crate::drivers::registry::enter_interrupt("example");
+    let driver_interrupt_busy = if driver_interrupt {
+        modules::unload(driver_path)
+    } else {
+        -1
+    };
+    serial::write(if driver_interrupt_busy == -3 { b'N' } else { b'n' });
+    if driver_interrupt {
+        crate::drivers::registry::leave_interrupt("example");
+    }
+    let driver_unload = modules::unload(driver_path);
+    serial::write(if driver_unload == 0 { b'U' } else { b'u' });
+    let driver_reload = modules::reload(driver_path);
+    serial::write(if driver_reload == 0 { b'R' } else { b'r' });
+    let driver_write_reload = crate::drivers::registry::write("example", b'V');
+    serial::write(if driver_write_reload == 0 { b'V' } else { b'v' });
+    let driver_final_unload = modules::unload(driver_path);
+    serial::write(if driver_final_unload == 0 { b'X' } else { b'x' });
     serial::write(b'\n');
 
     sched::spawn(shell_thread);
