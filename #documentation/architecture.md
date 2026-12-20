@@ -43,7 +43,7 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `kernel64/src/arch/x86_64/entry.asm` | 64-bit stack setup and kernel entry | Implemented |
 | `kernel64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
 | `kernel64/src/sched/mod.rs` | Kernel thread stacks, run queues, and context switching | Implemented |
-| `kernel64/src/fs/fat32.rs` | Read-only FAT32 mounting and file reads | Implemented |
+| `kernel64/src/fs/fat32.rs` | Read-only FAT32 mounting, file reads, and directory listing | Implemented |
 | `kernel64/src/program/elf.rs` | ELF64 executable parser | Implemented |
 | `kernel64/src/program/loader.rs` | Program loading into user memory | Implemented |
 | `kernel64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
@@ -51,7 +51,7 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `kernel64/src/shell.rs` | Kernel shell, `msh` launcher, and module commands | Implemented |
 | `kernel64/src/modules/format.rs` | Module header validation and malformed-input tests | Implemented |
 | `kernel64/src/modules/loader.rs` | FAT32 module loading, exports, and slot cleanup | Implemented |
-| `kernel64/src/modules/registry.rs` | Module reference counts and load/unload/reload | Implemented |
+| `kernel64/src/modules/registry.rs` | Module discovery, reference counts, and load/unload/reload | Implemented |
 | `kernel64/src/drivers/registry.rs` | Driver operations, ownership, and interrupt-safe lifecycle | Implemented |
 | `programs/msh/src/main.rs` | User-mode MantOS Shell | Implemented |
 | `kernel64/src/drivers/serial.rs` | COM1 serial driver | Implemented |

@@ -2,7 +2,7 @@ pub mod fat32;
 
 use crate::drivers::ata::AtaDrive;
 
-pub use fat32::Fat32;
+pub use fat32::{DirectoryEntryInfo, Fat32};
 
 static mut FILE_SYSTEM: Option<Fat32<AtaDrive>> = None;
 

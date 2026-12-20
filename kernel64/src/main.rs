@@ -115,6 +115,17 @@ extern "C" fn kernel_main() -> ! {
     serial::write(if driver_write_reload == 0 { b'V' } else { b'v' });
     let driver_final_unload = modules::unload(driver_path);
     serial::write(if driver_final_unload == 0 { b'X' } else { b'x' });
+    let discovered = modules::load_all("/modules");
+    serial::write(if discovered == 2 { b'S' } else { b's' });
+    let discovery_example_unload = modules::unload("/modules/example.mod");
+    let discovery_driver_unload = modules::unload("/modules/driver.mod");
+    serial::write(
+        if discovery_example_unload == 0 && discovery_driver_unload == 0 {
+            b'X'
+        } else {
+            b'x'
+        },
+    );
     serial::write(b'\n');
 
     sched::spawn(shell_thread);
