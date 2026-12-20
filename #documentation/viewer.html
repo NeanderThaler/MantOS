@@ -92,6 +92,7 @@ footer { margin-top:50px; padding-top:18px; border-top:1px solid var(--line); co
   <button id="menu" class="tool" type="button" aria-label="Toggle navigation">Menu</button>
   <div class="brand"><span>MantOS</span> documentation</div>
   <button id="theme" class="tool" type="button">Dark theme</button>
+  <button id="refresh" class="tool" type="button">Refresh</button>
   <button id="print" class="tool" type="button">Print</button>
 </header>
 <div class="layout">
@@ -104,7 +105,7 @@ footer { margin-top:50px; padding-top:18px; border-top:1px solid var(--line); co
   <main>
     <div class="source-link"><a id="source-link" href="/docs/index.md">Markdown source</a></div>
     <article id="content"><div id="status">Loading documentation…</div></article>
-    <footer>Dynamic Markdown documentation served by the local Python service. Diagrams support zoom and enlarge.</footer>
+    <footer>Dynamic Markdown documentation served by the local Python service. Changes are detected automatically every 2 seconds. Diagrams support zoom and enlarge.</footer>
   </main>
 </div>
 <dialog id="diagram-modal" class="diagram-modal" aria-label="Enlarged Mermaid diagram">
@@ -124,11 +125,14 @@ const nav = document.getElementById('docs-nav');
 const search = document.getElementById('search');
 const searchResults = document.getElementById('search-results');
 const themeButton = document.getElementById('theme');
+const refreshButton = document.getElementById('refresh');
 const diagramModal = document.getElementById('diagram-modal');
 const modalCanvas = diagramModal.querySelector('.modal-canvas');
 let current = 'index';
 let documents = [];
+let documentsVersion = '';
 let loadSequence = 0;
+let refreshInProgress = false;
 let searchTimer;
 const mermaidScript = document.querySelector('script[src="/assets/mermaid.min.js"]');
 const mermaidReady = new Promise(resolve => {
@@ -238,6 +242,50 @@ async function loadDocument(id) {
   }
 }
 
+async function refreshCurrentDocument() {
+  const id = current;
+  if (!documents.some(doc => doc.id === id)) return false;
+  const sequence = loadSequence;
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
+  try {
+    const response = await fetch('/api/documents/' + encodeURIComponent(id), {cache:'no-store'});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const doc = await response.json();
+    if (sequence !== loadSequence || current !== id) return true;
+    content.innerHTML = doc.html;
+    setupDiagrams(content);
+    await mermaidReady;
+    await renderMermaid();
+    if (sequence === loadSequence && current === id) {
+      window.scrollTo({left:scrollX, top:scrollY, behavior:'auto'});
+    }
+    return true;
+  } catch (error) {
+    console.error('Could not refresh document', error);
+    return false;
+  }
+}
+
+async function checkForChanges(force = false) {
+  if (refreshInProgress || !documents.length) return;
+  refreshInProgress = true;
+  try {
+    const response = await fetch('/api/documents', {cache:'no-store'});
+    if (!response.ok) return;
+    const data = await response.json();
+    if (!force && data.version === documentsVersion) return;
+    documents = data.documents;
+    updateNavigation();
+    const refreshed = await refreshCurrentDocument();
+    if (refreshed) documentsVersion = data.version || documentsVersion;
+  } catch (error) {
+    console.warn('Documentation refresh failed', error);
+  } finally {
+    refreshInProgress = false;
+  }
+}
+
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
 }
@@ -245,7 +293,9 @@ function escapeHtml(value) {
 async function loadDocuments() {
   const response = await fetch('/api/documents', {cache:'no-store'});
   if (!response.ok) throw new Error('Could not load the document list');
-  documents = (await response.json()).documents;
+  const data = await response.json();
+  documents = data.documents;
+  documentsVersion = data.version || '';
   updateNavigation();
 }
 
@@ -286,7 +336,12 @@ window.addEventListener('hashchange', () => {
   if (documents.some(doc => doc.id === id) && id !== current) loadDocument(id);
 });
 
+refreshButton.addEventListener('click', () => checkForChanges(true));
 window.addEventListener('DOMContentLoaded', async () => {
+  if (location.protocol === 'file:') {
+    content.innerHTML = '<div id="status" class="error">Dynamic loading requires the local documentation service. Start <code>docs_service.py</code> and open <a href="http://127.0.0.1:8765/">http://127.0.0.1:8765/</a>.</div>';
+    return;
+  }
   try {
     await loadDocuments();
     const initial = location.hash.slice(1);
@@ -294,6 +349,10 @@ window.addEventListener('DOMContentLoaded', async () => {
   } catch (error) {
     content.innerHTML = '<div id="status" class="error">' + escapeHtml(error.message) + '</div>';
   }
+});
+window.setInterval(() => checkForChanges(), 2000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) checkForChanges();
 });
 </script>
 </body>

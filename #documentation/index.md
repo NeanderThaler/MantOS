@@ -25,7 +25,7 @@ cd /mnt/c/Projects/MantOS/#documentation
 python3 docs_service.py --host 127.0.0.1 --port 8765
 ```
 
-Then open `http://127.0.0.1:8765/`. The service reads the Markdown files on each request, so edits appear after reloading the page; no static HTML regeneration is needed. Mermaid is bundled locally, and diagrams have zoom, reset, and enlarged-dialog controls.
+Then open `http://127.0.0.1:8765/`. The service reads the Markdown files on each request, and the viewer checks for changes every two seconds. Editing a Markdown file refreshes the current document automatically without a page reload; the **Refresh** button forces an immediate update. No static HTML regeneration is needed. Opening `viewer.html` directly through `file://` is not supported because browsers block dynamic local-file requests; use the HTTP service instead. Mermaid is bundled locally, and diagrams have zoom, reset, and enlarged-dialog controls.
 
 ## At a glance
 

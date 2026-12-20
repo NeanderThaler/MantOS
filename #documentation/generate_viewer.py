@@ -231,7 +231,7 @@ footer { margin-top:50px; padding-top:18px; border-top:1px solid var(--line); co
   <main>
     __ARTICLES__
     <div id="no-results">No documentation matches your search.</div>
-    <footer>Offline MantOS documentation. Edit the Markdown files in this folder and regenerate this viewer to update it.</footer>
+    <footer>Static MantOS documentation fallback. Use docs_service.py for dynamic Markdown loading and automatic refresh.</footer>
   </main>
 </div>
 <script>

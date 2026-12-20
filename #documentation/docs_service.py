@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Serve MantOS documentation as Markdown rendered on demand."""
 
+import hashlib
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -196,6 +197,21 @@ def markdown_to_html(source, doc_id):
     return "\n".join(output)
 
 
+def document_version():
+    digest = hashlib.sha256()
+    for doc_id, _, filename in DOCS:
+        digest.update(doc_id.encode("utf-8"))
+        digest.update(b"\0")
+        try:
+            data = (BASE_DIR / filename).read_bytes()
+        except OSError:
+            digest.update(b"<missing>")
+        else:
+            digest.update(data)
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def document_payload(doc_id):
     title, filename = DOC_BY_ID[doc_id]
     source = (BASE_DIR / filename).read_text(encoding="utf-8")
@@ -284,7 +300,10 @@ class DocumentationHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "ok"})
             return
         if path == "/api/documents":
-            self.send_json({"documents": [{"id": doc_id, "title": title, "file": filename} for doc_id, title, filename in DOCS]})
+            self.send_json({
+                "version": document_version(),
+                "documents": [{"id": doc_id, "title": title, "file": filename} for doc_id, title, filename in DOCS],
+            })
             return
         if path == "/api/search":
             query = parse_qs(parsed.query).get("q", [""])[0]
