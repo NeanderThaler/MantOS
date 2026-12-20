@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-The current display support is an 80×25 VGA text console using video memory at `0xB8000`. It is not a graphical framebuffer driver. There is no VBE mode setup, linear framebuffer mapping, GPU driver, software renderer, mouse input, or window manager yet.
+The current display support is an 80×25 VGA text console using video memory at `0xB8000`. It is not a graphical framebuffer driver. There is no VBE mode setup, linear framebuffer mapping, GPU driver, software renderer, graphical cursor, or window manager yet. A PS/2 mouse event driver is available separately.
 
 This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader and provide a text-mode fallback. The initial graphical target is a single 1920×1080 display with 32-bit pixels and a kernel-mode window manager. This document does not replace the [64-bit kernel plan](plan.md) or the [networking plan](network.md).
 
@@ -89,8 +89,8 @@ Each window needs an identifier, bounds, visibility, z-order, focus state, optio
 
 ### Input and focus
 
-- Add a PS/2 mouse driver and use the existing keyboard input path. The current [IDT](../kernel64/src/arch/x86_64/idt.rs) and [IRQ assembly](../kernel64/src/arch/x86_64/entry.asm) only expose IRQ0 and IRQ1, so mouse IRQ12 also needs a generic IRQ stub, registration, dispatch, and PIC acknowledgement path.
-- Put interrupt handlers on a bounded event queue; perform hit testing, focus changes, and window drawing outside interrupt context.
+- Use the existing PS/2 mouse event queue and keyboard input path. The mouse driver supplies IRQ12 handling and bounded packet events; the window manager should consume them outside interrupt context.
+- Put interrupt handlers on bounded event queues; perform hit testing, focus changes, and window drawing outside interrupt context.
 - Route pointer events to the topmost visible window containing the point, accounting for clipping and window borders.
 - Route keyboard events to the focused window and define what happens when no window is focused.
 
@@ -132,7 +132,7 @@ Exit criterion: a test canvas can draw overlapping rectangles and text correctly
 
 ### 3. Add input and the window manager
 
-- Add PS/2 mouse input and event queuing alongside the existing keyboard support.
+- Connect the PS/2 mouse event queue alongside the existing keyboard support.
 - Implement window creation, movement, resizing, z-order, focus, clipping, and destruction.
 - Route pointer and keyboard events to the appropriate window without doing complex work in IRQ handlers.
 
