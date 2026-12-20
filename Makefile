@@ -9,7 +9,7 @@ GDB = /usr/local/i386elfgcc/bin/i386-elf-gdb
 LD = /usr/local/i386elfgcc/bin/i386-elf-ld
 
 # -g: Use debugging symbols in gcc
-CFLAGS = -g -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings
+CFLAGS = -g -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
 
 # First rule is run by default
 boot_stage1: boot/boot_stage1.bin
@@ -50,8 +50,8 @@ runMant: boot_stage1 boot_stage2 bootkernel copystuff
 	qemu-system-i386 -hda mantoshdd.img -serial file:serial.log
 
 runDebug: boot_stage1 boot_stage2 bootkernel kernel.elf copystuff
-    qemu-system-i386 -hda mantoshdd.img -serial file:serial.log &
-    ${GDB} -ex "target remote localhost:1234" -ex "symbol-file kernel.elf"
+	qemu-system-i386 -hda mantoshdd.img -serial file:serial.log -s -S &
+	${GDB} -ex "file kernel.elf" -ex "target remote localhost:1234"
 
 emptyDiskImage:
 		qemu-img create -f raw hd0.bin 135M

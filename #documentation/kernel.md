@@ -29,7 +29,7 @@ The `Kernel` constructor stores itself in the static `Kernel::instance` and call
 | 8 | Timer | Registers IRQ0 and programs the PIT |
 | 9 | Keyboard | Registers the IRQ1 callback |
 | 10 | Logo and diagnostics | Prints the logo and reinitializes the serial port |
-| 11 | Boot device | Checks the saved BIOS drive and exercises the partial disk path |
+| 11 | Boot device | Checks the saved BIOS drive and exercises the disk read path |
 | 12 | Exceptions | Executes `int 3` and `int 4` as explicit diagnostic instructions |
 | 13 | Shell | Creates the shell, connects it to the keyboard, and runs `meminfo` |
 | 14 | Idle | Enters `while (true);` |

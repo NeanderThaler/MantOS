@@ -16,7 +16,7 @@ struct DeviceInfo{
    uint16_t capabilities;// Features.
    uint16_t udma1;      // udma mode
    uint16_t udma2;      // cable information
-   uint32_t   size;       // Size in Sectors.
+   uint64_t size;        // Size in Sectors.
    uint8_t  model[41];   // Model in string.
 };
 
@@ -26,11 +26,14 @@ class Disk{
     DeviceInfo info;
     uint8_t devno;
 
-      void read_sector(uint32_t sector, uint16_t *sectordata);
+    bool transfer(uint64_t sector, const uint8_t* source, uint8_t* destination,
+                  uint32_t buffersize, bool write);
+
   public:
+      Disk();
       void init(uint8_t devno);
-      void read(uint32_t sector, uint8_t* buffer, uint32_t buffersize);
-      void write();
+      bool read(uint64_t sector, uint8_t* buffer, uint32_t buffersize);
+      bool write(uint64_t sector, const uint8_t* buffer, uint32_t buffersize);
 };
 
 #endif

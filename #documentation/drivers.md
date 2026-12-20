@@ -52,17 +52,17 @@ QEMU's `runMant` target redirects COM1 to `serial.log`, making the serial output
 
 ## ATA/IDE disk driver
 
-[Disk.cpp](../drivers/Disk.cpp) contains a partial ATA/IDE PIO implementation.
+[Disk.cpp](../drivers/Disk.cpp) implements ATA/IDE PIO transfers.
 
-- `DeviceInfo` stores drive type, channel, capabilities, size, and model information.
+- `DeviceInfo` stores drive type, channel, capabilities, 64-bit size, and model information.
 - `devno` selects drive and channel: drive is `devno % 2`, channel is `devno >> 1`.
 - The primary command port is derived from `0x1F0`.
 - Device identification uses the ATA IDENTIFY command `0xEC`.
-- `read_sector()` programs LBA registers and issues command `0x24`.
-- `read()` currently has a TODO for multiple sectors.
-- `write()` is empty.
+- `read()` supports 28-bit and 48-bit LBA transfers, multiple sectors, and partial buffers.
+- `write()` supports whole-sector writes and cache flushing.
+- Transfers poll for BSY/DRQ and report errors through `bool` return values.
 
-The read path does not yet copy the returned sector data into the caller's buffer. The kernel's disk initialization/read exercise should therefore not be interpreted as a working filesystem or disk-read service.
+Reads copy all 256 words from each sector into the caller's buffer. The driver still requires QEMU and physical-hardware validation; it does not provide a kernel filesystem.
 
 The older `drivers/hdd.c`, `drivers/hdd.h`, and partition-related files are not part of the current Makefile source list.
 
@@ -84,6 +84,6 @@ The older `drivers/hdd.c`, `drivers/hdd.h`, and partition-related files are not 
 | [Screen.cpp](../drivers/Screen.cpp) | VGA text output, cursor, clearing, and scrolling |
 | [Keyboard.cpp](../drivers/Keyboard.cpp) | PS/2 scancode input and QWERTZ mapping |
 | [Serialport.cpp](../drivers/Serialport.cpp) | COM1 setup and diagnostic output |
-| [Disk.cpp](../drivers/Disk.cpp) | ATA identification and incomplete PIO read support |
+| [Disk.cpp](../drivers/Disk.cpp) | ATA identification and PIO read/write support |
 
 For kernel initialization and interrupt registration, see [Kernel](kernel.md). For the list of unimplemented functionality, see [Implemented features and limitations](implementation.md).

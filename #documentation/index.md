@@ -29,7 +29,7 @@ Then open `http://127.0.0.1:8765/`. The service reads the Markdown files on each
 | Area | Current implementation |
 | --- | --- |
 | CPU | 32-bit protected mode, GDT, IDT, exceptions 0–31, IRQs 32–47 |
-| Storage | BIOS CHS bootloader reads and a partial ATA/IDE PIO driver |
+| Storage | BIOS CHS bootloader reads and ATA/IDE PIO read/write support |
 | Display | 80×25 VGA text mode with scrolling and hardware cursor |
 | Input | PS/2 keyboard with scancode set 1 and German QWERTZ mapping |
 | Memory | BIOS E820 map and a simple bump allocator |

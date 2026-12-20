@@ -14,7 +14,7 @@ MantOS is a hobby x86 operating system written in freestanding 32-bit C++ and NA
   - PS/2 keyboard (scancode set 1, German QWERTZ layout)
   - Serial port COM1 (38400 baud, 8N1) for debug output
   - PIT timer (about 10 kHz tick) with busy-wait `sleep`
-  - ATA/IDE disk identification (PIO read is still incomplete)
+  - ATA/IDE disk identification and PIO read/write support (hardware validation pending)
 - **Memory**: simple bump allocator starting at `0x200000` (`free` is a no-op).
 - **Mini libc**: memory and string helpers, plus `snprintf` / `vsnprintf` (`%d %u %x %X %c %s`, simple zero padding).
 - **Kernel shell** with a `K>` prompt.
@@ -88,6 +88,12 @@ make runMant
 
 This assembles both bootloader stages, builds the kernel, copies `BOOT2.SYS` and `KERNEL.SYS` into the image, writes stage 1 to the first sector with [copyboot.py](copyboot.py), and starts QEMU. Serial output is written to `serial.log`.
 
+From WSL, the same build-and-run flow can also be started with:
+
+```sh
+bash run.sh
+```
+
 Other targets:
 
 | Target           | Description                                         |
@@ -125,6 +131,6 @@ python3 docs_service.py --host 127.0.0.1 --port 8765
 
 - Stage 1 uses CHS reads, only the low 16 bits of the partition LBA, and loads a fixed number of sectors for `BOOT2.SYS`.
 - A20 is not explicitly enabled; no paging.
-- The C++ ATA driver does not yet copy sector data or support writes.
+- ATA/IDE PIO support still needs QEMU and physical-hardware validation; writes are limited to whole sectors.
 - Memory is never freed, and the allocator ignores the E820 map.
 - No user mode, multitasking, or filesystem driver in the kernel.
