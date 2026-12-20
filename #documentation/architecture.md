@@ -13,6 +13,20 @@ flowchart LR
     KE --> K["C++ kernel and drivers"]
 ```
 
+## Planned 64-bit repository layout
+
+The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) proposes the following target organization; no folders have been moved yet.
+
+| Directory | Purpose |
+| --- | --- |
+| `boot/` | BIOS bootloader stages |
+| `kernel32/` | Existing C++ kernel and future 32-bit loader |
+| `kernel64/` | Rust 64-bit kernel |
+| `modules/` | Loadable driver-module sources |
+| `programs/` | Disk-based user programs such as `msh` |
+| `build/` | Generated artifacts |
+| `tools/` | Build and disk-image utilities |
+
 ## Component responsibilities
 
 | Component | Responsibility | Current status |

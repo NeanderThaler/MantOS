@@ -67,6 +67,8 @@ kernel/    Kernel main, shell, memory manager, timer
 libc/      Freestanding memory/string helpers, mini printf, C++ runtime support
 ```
 
+The [64-bit kernel plan](%23documentation/plan.md) proposes separating boot stages, `kernel32/`, `kernel64/`, loadable modules, and user programs. No folders have been moved yet.
+
 Files that are not part of the current build: `boot/bootsect.asm`, `boot/bootsect_hello.asm`, `cpu/interrupt.asm`, `kernel/kernelold.c`, and `drivers/hdd.c`.
 
 ## Requirements
@@ -118,6 +120,7 @@ bochs -f bochs.cfg
 - [Drivers](%23documentation/drivers.md)
 - [Boot process and disk layout](%23documentation/boot.md)
 - [Implemented features and limitations](%23documentation/implementation.md)
+- [64-bit kernel plan](%23documentation/plan.md) — planned architecture and repository layout
 - [HTML documentation viewer](http://127.0.0.1:8765/) — dynamic navigation, search, and Mermaid diagrams.
 
 To start the documentation service from WSL:

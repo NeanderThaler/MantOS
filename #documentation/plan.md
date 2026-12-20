@@ -6,7 +6,7 @@
 - Modules are trusted x86-64 kernel code loaded after boot.
 - The first version supports read-only module storage and does not sandbox modules or support user-mode module loading.
 - The module interface is language-neutral and uses a C ABI.
-- A separate agent is working on the 32-bit C++ disk code; coordinate changes to avoid conflicts. The 64-bit Rust drivers will use a block-device interface.
+- The 32-bit C++ disk work is complete. The 64-bit Rust drivers will use a block-device interface.
 - `msh` is a user-mode program; the kernel shell remains in kernel mode for recovery and administration.
 - All code in this repository is user-owned and may be used or modified.
 
@@ -30,6 +30,51 @@ flowchart LR
 ```
 
 The 32-bit loader enters long mode and does not return. The 64-bit kernel owns memory management, program and module loading, scheduling, and driver registration after the handoff.
+
+## Repository organization
+
+The following layout is proposed; no folders have been moved yet.
+
+```text
+MantOS/
+├── boot/
+│   ├── stage1/
+│   ├── stage2/
+│   └── common/
+├── kernel32/
+│   ├── kernel/
+│   ├── cpu/
+│   ├── drivers/
+│   └── libc/
+├── kernel64/
+│   ├── src/
+│   │   ├── arch/x86_64/
+│   │   ├── drivers/
+│   │   ├── fs/
+│   │   ├── mm/
+│   │   ├── sched/
+│   │   ├── modules/
+│   │   └── user/
+│   └── Cargo.toml
+├── modules/
+├── programs/
+│   └── msh/
+├── tools/
+├── build/
+├── #documentation/
+├── .github/
+└── Makefile
+```
+
+- `boot/`: BIOS bootloader stages only.
+- `kernel32/`: the existing C++ kernel, later reduced to the 32-bit loader.
+- `kernel64/`: the Rust kernel and its module manager.
+- `modules/`: loadable driver-module sources.
+- `programs/`: disk-based user programs such as `msh`.
+- `build/`: generated binaries and objects.
+- `tools/`: build and disk-image utilities.
+
+The root [Makefile](../Makefile) remains the build orchestrator. Moves should use `git mv` and preserve existing history.
 
 ## Phases
 
@@ -56,7 +101,7 @@ Exit criterion: the 64-bit Rust kernel boots in QEMU and prints its serial marke
 
 - Define block-device and driver-operation interfaces before implementing hardware code.
 - Implement the required drivers in Rust: COM1 serial, VGA text output, PS/2 keyboard, PIT/PIC or APIC timer, and legacy ATA/IDE block I/O.
-- Keep AHCI as a later storage backend; do not change the separate 32-bit C++ disk implementation.
+- Keep AHCI as a later storage backend.
 - Bootstrap in this order: serial, timer/interrupts, VGA/keyboard, block device, then FAT32.
 
 Exit criterion: each core driver can be initialized and exercised in QEMU.
