@@ -8,6 +8,7 @@
 | GDT | Five entries: null, kernel code/data, user code/data | Kernel descriptors are used in the current kernel |
 | IDT | 256 entries with exception stubs 0–31 and IRQ stubs 32–47 | PIC remapped to `0x20`/`0x28` |
 | Interrupt dispatch | Register save/restore, C++ handler table, PIC EOI | Drivers register callbacks |
+| ATA/IDE PIO | 28/48-bit LBA reads, multi-sector reads, and whole-sector writes | Hardware validation pending |
 | VGA text output | 80×25 buffer at `0xB8000` | Light-green on black, cursor control, scrolling |
 | Keyboard | PS/2 port `0x60`, IRQ1, scancode set 1 | German QWERTZ tables and Shift handling |
 | Serial | COM1 at `0x3F8` | 38400 baud, 8N1; byte/word/dword output helpers |
@@ -34,11 +35,11 @@ The shell has a 65-byte command buffer. It is a diagnostic command line, not a f
 
 At the start of `kernel_main()`, the kernel writes the word `0xDDD0` to the serial port. In the QEMU command used by `runMant`, COM1 is redirected to `serial.log`; the little-endian bytes are `d0 dd`.
 
-The `runDebug` target builds `kernel.elf` and attempts to attach GDB to QEMU on `localhost:1234`. The normal QEMU invocation does not include an explicit `-s`/`-S` pair, so debuggers should verify the target configuration before relying on that target.
+The `runDebug` target builds `kernel.elf`, starts QEMU paused with a GDB server on `localhost:1234`, loads its symbols, and attaches GDB. The normal `runMant` target does not start a debugger.
 
 ## Known limitations
 
-- **Storage:** the ATA/IDE driver identifies devices and issues a PIO read command, but does not copy sector data into the supplied buffer. `Disk::write()` is empty.
+- **Storage:** ATA/IDE PIO reads and whole-sector writes are implemented, but still need QEMU and physical-hardware validation.
 - **Filesystem:** there is no kernel FAT32 driver or general file API. FAT32 support is concentrated in the experimental bootloader.
 - **Memory:** `free()` is a no-op. The allocator ignores the E820 map and does not reclaim memory.
 - **CPU state:** A20 is not explicitly enabled and paging is not used.

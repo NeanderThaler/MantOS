@@ -30,7 +30,7 @@ flowchart LR
 | `drivers/Screen.cpp` | VGA text buffer, cursor, clearing, and scrolling | Implemented |
 | `drivers/Keyboard.cpp` | PS/2 scancode handling and QWERTZ mapping | Implemented |
 | `drivers/Serialport.cpp` | COM1 initialization and output helpers | Implemented |
-| `drivers/Disk.cpp` | ATA/IDE identification and partial PIO read path | Incomplete |
+| `drivers/Disk.cpp` | ATA/IDE identification and PIO read/write path | Implemented; hardware validation pending |
 | `libc/` | Freestanding memory, string, formatting, and C++ helpers | Implemented |
 
 Detailed component guides: [Kernel](kernel.md) and [Drivers](drivers.md).
