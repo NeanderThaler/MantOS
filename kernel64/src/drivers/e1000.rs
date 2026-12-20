@@ -26,6 +26,7 @@ const TDH: u32 = 0x3810;
 const TDT: u32 = 0x3818;
 const RAL0: u32 = 0x5400;
 const RAH0: u32 = 0x5404;
+const ICR: u32 = 0x00c0;
 
 const CTRL_RST: u32 = 1 << 26;
 const RCTL_EN: u32 = 1 << 1;
@@ -34,8 +35,22 @@ const RCTL_SECRC: u32 = 1 << 26;
 const TCTL_EN: u32 = 1 << 1;
 const TCTL_PSP: u32 = 1 << 3;
 const RAH_AV: u32 = 1 << 31;
+const IMS_TXDW: u32 = 1 << 0;
+const IMS_TXQE: u32 = 1 << 1;
+const IMS_LSC: u32 = 1 << 2;
+const IMS_RXSEQ: u32 = 1 << 3;
+const IMS_RXDMT0: u32 = 1 << 4;
+const IMS_RXO: u32 = 1 << 6;
+const IMS_RXT0: u32 = 1 << 7;
 const DESCRIPTOR_DD: u8 = 1;
 const TX_CMD: u8 = (1 << 0) | (1 << 3);
+const IRQ_MASK: u32 = IMS_TXDW
+    | IMS_TXQE
+    | IMS_LSC
+    | IMS_RXSEQ
+    | IMS_RXDMT0
+    | IMS_RXO
+    | IMS_RXT0;
 
 const RX_COUNT: usize = 16;
 const TX_COUNT: usize = 16;
@@ -114,6 +129,26 @@ static mut RX_HEAD: usize = 0;
 static mut TX_HEAD: usize = 0;
 static mut TX_TAIL: usize = 0;
 static mut INITIALIZED: bool = false;
+static mut IRQ_LINE: u8 = 0;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RingState {
+    rx_head: usize,
+    tx_head: usize,
+    tx_tail: usize,
+}
+
+fn advance_tx_tail(state: &mut RingState, descriptor_done: bool) -> bool {
+    if state.tx_tail == state.tx_head || !descriptor_done {
+        return false;
+    }
+    state.tx_tail = (state.tx_tail + 1) % TX_COUNT;
+    true
+}
+
+fn rx_is_ready(head: usize, device_head: usize, descriptor_done: bool) -> bool {
+    head < RX_COUNT && device_head < RX_COUNT && head != device_head && descriptor_done
+}
 
 fn rx_descriptor(index: usize) -> *mut RxDescriptor {
     unsafe { core::ptr::addr_of_mut!(RX_RING.0).cast::<RxDescriptor>().add(index) }
@@ -170,6 +205,22 @@ fn map_mmio(physical: u64) -> Option<u64> {
         );
     }
     Some(MMIO_VIRTUAL)
+}
+
+fn ring_state() -> RingState {
+    RingState {
+        rx_head: unsafe { RX_HEAD },
+        tx_head: unsafe { TX_HEAD },
+        tx_tail: unsafe { TX_TAIL },
+    }
+}
+
+fn set_ring_state(state: RingState) {
+    unsafe {
+        RX_HEAD = state.rx_head;
+        TX_HEAD = state.tx_head;
+        TX_TAIL = state.tx_tail;
+    }
 }
 
 fn initialize_descriptors(rx_base: u64, tx_base: u64) {
@@ -233,6 +284,12 @@ pub fn init() -> bool {
     }
     if !reset {
         return false;
+    }
+    write(IMC, 0xffff_ffff);
+    write(IMS, 0);
+    let _ = read(ICR);
+    unsafe {
+        IRQ_LINE = pci::interrupt_line(device.bus, device.slot, device.function);
     }
     pci::write16(
         device.bus,
@@ -307,10 +364,35 @@ pub fn mac_address() -> [u8; 6] {
     unsafe { MAC }
 }
 
+pub fn irq_line() -> Option<u8> {
+    if !unsafe { INITIALIZED } {
+        return None;
+    }
+    let line = unsafe { IRQ_LINE };
+    if line < 16 { Some(line) } else { None }
+}
+
+pub fn enable_irq() {
+    if !unsafe { INITIALIZED } || irq_line().is_none() {
+        return;
+    }
+    let _ = read(ICR);
+    write(IMS, IRQ_MASK);
+}
+
+pub fn on_irq() {
+    if !unsafe { INITIALIZED } {
+        return;
+    }
+    let _ = read(ICR);
+    poll();
+}
+
 pub fn send_frame(frame: &[u8]) -> bool {
     if !unsafe { INITIALIZED } || frame.is_empty() || frame.len() > BUFFER_SIZE {
         return false;
     }
+    complete_transmits();
     let next = (unsafe { TX_HEAD } + 1) % TX_COUNT;
     if next == unsafe { TX_TAIL } {
         return false;
@@ -333,19 +415,19 @@ pub fn send_frame(frame: &[u8]) -> bool {
 }
 
 fn complete_transmits() {
+    let mut state = ring_state();
     loop {
-        let tail = unsafe { TX_TAIL };
-        let head = unsafe { TX_HEAD };
-        if tail == head {
+        if state.tx_tail == state.tx_head {
             break;
         }
+        let tail = state.tx_tail;
         let status = unsafe { core::ptr::read_volatile(&(*tx_descriptor(tail)).status) };
-        if status & DESCRIPTOR_DD == 0 {
+        if !advance_tx_tail(&mut state, status & DESCRIPTOR_DD != 0) {
             break;
         }
-        unsafe { TX_TAIL = (tail + 1) % TX_COUNT };
     }
-    write(TDH, unsafe { TX_TAIL } as u32);
+    set_ring_state(state);
+    write(TDH, state.tx_tail as u32);
 }
 
 pub fn poll() {
@@ -356,16 +438,14 @@ pub fn poll() {
     loop {
         let head = unsafe { RX_HEAD };
         let device_head = read(RDH) as usize;
-        if head == device_head {
-            break;
-        }
         let descriptor = rx_descriptor(head);
         let status = unsafe { core::ptr::read_volatile(&(*descriptor).status) };
-        if status & DESCRIPTOR_DD == 0 {
+        if !rx_is_ready(head, device_head, status & DESCRIPTOR_DD != 0) {
             break;
         }
         let length = unsafe { (*descriptor).length } as usize;
-        if length != 0 && length <= BUFFER_SIZE {
+        let errors = unsafe { (*descriptor).errors };
+        if length != 0 && length <= BUFFER_SIZE && errors == 0 {
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     rx_buffer(head),
@@ -392,5 +472,34 @@ pub fn poll() {
             write(RDT, head as u32);
             unsafe { RX_HEAD = (head + 1) % RX_COUNT };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transmit_completion_advances_only_done_descriptors() {
+        let mut state = RingState {
+            rx_head: 0,
+            tx_head: 2,
+            tx_tail: TX_COUNT - 1,
+        };
+        assert!(!advance_tx_tail(&mut state, false));
+        assert_eq!(state.tx_tail, TX_COUNT - 1);
+        assert!(advance_tx_tail(&mut state, true));
+        assert_eq!(state.tx_tail, 0);
+        state.tx_head = 0;
+        assert!(!advance_tx_tail(&mut state, true));
+    }
+
+    #[test]
+    fn receive_requires_a_device_head_and_done_descriptor() {
+        assert!(!rx_is_ready(0, 0, true));
+        assert!(!rx_is_ready(0, 1, false));
+        assert!(rx_is_ready(0, 1, true));
+        assert!(!rx_is_ready(RX_COUNT, 1, true));
+        assert!(!rx_is_ready(0, RX_COUNT, true));
     }
 }

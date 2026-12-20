@@ -41,6 +41,10 @@ pub fn write16(bus: u8, slot: u8, function: u8, offset: u8, value: u16) {
     outw(CONFIG_DATA + u16::from(offset & 2), value);
 }
 
+pub fn interrupt_line(bus: u8, slot: u8, function: u8) -> u8 {
+    read32(bus, slot, function, 0x3c) as u8
+}
+
 pub fn find(vendor: u16, device: u16) -> Option<PciDevice> {
     for slot in 0..32u8 {
         for function in 0..8u8 {

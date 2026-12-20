@@ -76,7 +76,7 @@ flowchart LR
 | `0x200000` | 64-bit kernel stack top                    |
 | `0x500000`–`0x52C000` | Eleven ring-0 scheduler stacks            |
 | `0x600000`–`0x640000` | Kernel-module slots              |
-| `0x2000000`–`0x4000000` | Fixed eight-process physical memory pool |
+| `0x400000`–`0x4000000` | E820-checked reusable eight-process slot pool |
 
 The kernel currently has to fit below `0xFFFF`. See [#documentation/memorymap.txt](%23documentation/memorymap.txt) for details.
 
@@ -166,6 +166,6 @@ python3 docs_service.py --host 127.0.0.1 --port 8765
 - Stage 1 uses CHS reads, only the low 16 bits of the partition LBA, and loads a fixed number of sectors for `BOOT2.SYS`.
 - A20 is not explicitly enabled; no paging.
 - ATA/IDE PIO support still needs QEMU and physical-hardware validation; writes are limited to whole sectors.
-- Memory is never freed, and the allocator ignores the E820 map.
-- Process memory uses fixed low-RAM pools rather than E820-aware allocation.
+- The legacy 32-bit allocator never frees memory and ignores the E820 map.
+- The 64-bit process loader uses E820-checked reusable slot allocation; a general page allocator remains future work.
 - Per-process keyboard routing and comprehensive console/driver locking are not implemented.

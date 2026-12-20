@@ -43,6 +43,14 @@ extern "C" {
     fn syscall_stub();
 }
 
+#[cfg(any(test, not(target_os = "none")))]
+extern "C" fn irq_network_stub() {}
+
+#[cfg(all(not(test), target_os = "none"))]
+extern "C" {
+    fn irq_network_stub();
+}
+
 static mut IDT: [IdtEntry; 256] = [IdtEntry::empty(); 256];
 
 fn set_gate(index: usize, handler: u64, type_attributes: u8) {
@@ -85,6 +93,7 @@ pub fn init() {
     );
     set_gate(0x80, syscall_stub as *const () as usize as u64, 0xee);
     remap_pic();
+    configure_network_irq();
 
     let pointer = IdtPointer {
         limit: (size_of::<IdtEntry>() * 256 - 1) as u16,
@@ -99,6 +108,43 @@ pub fn set_mouse_irq_enabled(enabled: bool) {
     let mask = inb(0xa1);
     let mask = if enabled { mask & !0x10 } else { mask | 0x10 };
     outb(0xa1, mask);
+}
+
+fn pic_mask(line: u8) -> Option<(u16, u8)> {
+    if line >= 16 {
+        return None;
+    }
+    if line < 8 {
+        Some((0x21, 1u8 << line))
+    } else {
+        Some((0xa1, 1u8 << (line - 8)))
+    }
+}
+
+fn network_irq_conflicts(line: u8) -> bool {
+    matches!(line, 0 | 1 | 12)
+}
+
+fn configure_network_irq() {
+    let Some(line) = crate::drivers::e1000::irq_line() else {
+        return;
+    };
+    let Some((port, mask)) = pic_mask(line) else {
+        return;
+    };
+    if network_irq_conflicts(line) {
+        return;
+    }
+    set_gate(
+        32 + usize::from(line),
+        irq_network_stub as *const () as usize as u64,
+        0x8e,
+    );
+    outb(port, inb(port) & !mask);
+    if line >= 8 {
+        outb(0x21, inb(0x21) & !0x04);
+    }
+    crate::drivers::e1000::enable_irq();
 }
 
 pub fn enable_interrupts() {
@@ -146,4 +192,30 @@ extern "C" fn irq12_handler() {
     mouse::on_irq();
     outb(0xa0, 0x20);
     outb(0x20, 0x20);
+}
+
+#[no_mangle]
+extern "C" fn irq_network_handler() {
+    crate::net::on_irq();
+    let irq = crate::drivers::e1000::irq_line().unwrap_or(0);
+    if irq >= 8 {
+        outb(0xa0, 0x20);
+    }
+    outb(0x20, 0x20);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pic_routing_uses_master_and_slave_ranges() {
+        assert_eq!(pic_mask(3), Some((0x21, 1 << 3)));
+        assert_eq!(pic_mask(12), Some((0xa1, 1 << 4)));
+        assert_eq!(pic_mask(16), None);
+        assert!(network_irq_conflicts(0));
+        assert!(network_irq_conflicts(1));
+        assert!(network_irq_conflicts(12));
+        assert!(!network_irq_conflicts(10));
+    }
 }

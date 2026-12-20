@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-A basic QEMU networking path is implemented in the 64-bit Rust kernel. It includes PCI enumeration, an `e1000` polling DMA driver, Ethernet II, IPv4, ARP, a small TCP connection state machine, nonblocking user socket syscalls, and the `webserver` and `telnetd` processes. The broader UDP, interrupt-driven, and hardening work remains a plan rather than a claim of completed support.
+A QEMU networking path is implemented in the 64-bit Rust kernel. It includes PCI enumeration, an `e1000` DMA driver with polling and IRQ completion, Ethernet II, IPv4, ARP, UDP datagram sockets, a small TCP connection state machine, nonblocking user socket syscalls, and the `webserver` and `telnetd` processes. UDP parsing validates lengths, fragmentation, TTL, and checksums; received datagrams use bounded per-socket queues. UDP payloads are limited to 1472 bytes so unfragmented IPv4 packets stay within the 1500-byte MTU. Port-zero datagrams and receives on unbound sockets are rejected.
 
 The 32-bit C++ component remains the boot loader. The initial NIC driver is built into the kernel and does not depend on the experimental module loader.
 
@@ -12,17 +12,18 @@ This document complements the [64-bit kernel plan](plan.md), which lists network
 
 - Static guest configuration: `10.0.2.15/24`, gateway `10.0.2.2`.
 - PCI `8086:100e` detection, memory BAR mapping, bus mastering, and low-RAM RX/TX descriptor rings.
-- Polling packet I/O with checksum validation and bounded buffers.
-- Four socket descriptors with handshake, ordered delivery, retransmission, close handling, and demultiplexing by local port and peer address.
-- Syscalls 25–31 for socket creation, bind, listen, accept, send, receive, and close.
+- Polling and IRQ-driven packet I/O with checksum validation, bounded buffers, and TX completion handling.
+- Four TCP socket descriptors with handshake, ordered delivery, retransmission, close handling, and demultiplexing by local port and peer address.
+- Four UDP socket descriptors with bind/connect/send/receive/close operations, source metadata in the kernel API, bounded datagram queues, and connected-socket filtering.
+- Syscalls 25–31 for TCP socket creation, bind, listen, accept, send, receive, and close; syscalls 43–48 for UDP socket, bind, connect, send, receive, and close.
 - Automatic `webserver` startup with static content from `/www`, plus automatic `telnetd` startup with a remote shell on guest port 23.
 
-The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet connection to `127.0.0.1:2323` when QEMU forwards host ports 8080 and 2323 to guest ports 80 and 23. See the [webserver guide](programs/webserver.md) and [telnetd guide](programs/telnetd.md) for process and SDK details.
+The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet connection to `127.0.0.1:2323` when QEMU forwards host ports 8080 and 2323 to guest ports 80 and 23. A temporary SDK UDP client also completed a DNS query/response exchange with QEMU's `10.0.2.3:53` service. The SDK's `udp_recv` currently discards source address metadata; the kernel API retains it for future `recvfrom`-style extensions. See the [webserver guide](programs/webserver.md) and [telnetd guide](programs/telnetd.md) for process and SDK details.
 
 ## Reference environment and goals
 
 - Use a QEMU `e1000` PCI NIC as the first hardware target (Intel 82540EM-compatible, commonly PCI ID `8086:100e`). Add other NIC models as separate drivers later.
-- Extend the implemented Ethernet II, IPv4, and ARP path with UDP sockets and a packet-buffer API.
+- Extend the implemented Ethernet II, IPv4, ARP, and UDP path with a general packet-buffer API and additional socket options.
 - Retain the static QEMU address configuration for this milestone; evaluate DHCP separately if a different test setup requires it.
 - Extend the nonblocking user socket API with blocking waits and safer scheduler integration before general-purpose TCP workloads.
 - Validate in QEMU first. Physical-NIC support is a later validation milestone, not something inferred from a successful QEMU test.
@@ -41,7 +42,7 @@ flowchart LR
 
 The receive path runs in reverse: NIC RX ring, Ethernet, optional ARP, IPv4, then UDP or TCP socket delivery. Transmit uses the same layers in the opposite direction. Each layer must validate lengths and applicable checksums before passing a packet upward.
 
-### Proposed source layout
+### Source layout
 
 ```text
 kernel64/src/
@@ -59,18 +60,18 @@ kernel64/src/
     └── socket.rs       # kernel-mode socket API and buffer ownership
 ```
 
-When these files are added, update the source discovery in [Makefile](../Makefile) if the new `net/` directory is not covered by its wildcard. Do not assume that adding a directory automatically adds it to the build.
+The [Makefile](../Makefile) includes `kernel64/src/net/*.rs` in kernel source discovery. Keep new network sources within that wildcard or update the build explicitly.
 
 ## Prerequisites and integration work
 
 | Area | Required work | Reason |
 | --- | --- | --- |
-| PCI | Extend configuration-mechanism access and enumeration beyond bus 0, and add interrupt-pin handling. | The current NIC path scans bus 0 and enables memory/bus-mastering for the e1000, but does not enumerate other buses or handle NIC interrupts. |
+| PCI | Extend configuration-mechanism access and enumeration beyond bus 0. | The current NIC path scans bus 0, enables memory/bus-mastering for the e1000, and uses the PCI-reported interrupt line for legacy PIC routing. |
 | Wide I/O and MMIO | Extend [port.rs](../kernel64/src/drivers/port.rs) with the required wide port operations and add volatile MMIO accessors where the NIC needs them. | Device registers are not all byte-wide or port-mapped. |
-| DMA memory | Provide a fixed DMA pool or a physical-page allocator with explicit physical addresses, stable lifetimes, and mapping rules. | RX/TX rings and packet buffers must remain valid while the device uses them. Do not use an unreclaimable bump allocation as a DMA design. |
-| Interrupts | Add generic IRQ stubs, registration, dispatch, and PIC EOI handling for the NIC IRQ. Start with the legacy PIC; MSI/APIC can follow later. | [idt.rs](../kernel64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel64/src/arch/x86_64/entry.asm) currently expose only the IRQ0/IRQ1 paths needed by the existing drivers. |
+| DMA memory | Provide a general physical-page allocator with explicit physical addresses, stable lifetimes, and mapping rules. | The e1000 currently uses fixed low-RAM RX/TX rings and packet buffers; a general DMA allocator remains future work. |
+| Interrupts | Add MSI/APIC routing and more general IRQ registration if required by other hardware. | The legacy PIC path now has a NIC IRQ stub, dispatch, PIC unmasking, and slave/master EOI handling in [idt.rs](../kernel64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel64/src/arch/x86_64/entry.asm). |
 | Build and image size | Add new sources to the build and check the kernel image size. | The current loader reads a fixed 256 sectors (128 KiB). If the network stack exceeds that size, update the image padding/truncation and loader read length together and add a size check. |
-| Concurrency | Define packet-pool ownership, interrupt-safe queues/locking, and timer-based timeouts. | RX/TX completion and protocol processing can race; no packet allocation or blocking wait should occur in an IRQ handler. |
+| Concurrency | Extend packet-pool ownership and timer-based timeouts for more general workloads. | Socket state and packet queues are protected by interrupt-safe guards; the current IRQ path performs bounded protocol processing without allocation or blocking waits. |
 
 PCI MMIO BARs and DMA memory must be mapped explicitly where required. Do not assume that every BAR or DMA buffer is covered by the existing identity mapping.
 
@@ -158,14 +159,13 @@ qemu-system-x86_64 -hda mantoshdd.img -serial file:serial64.log \
   -device e1000,netdev=net0
 ```
 
-Then request <http://127.0.0.1:8080/> and connect a telnet client to `127.0.0.1:2323` from the host. The implemented QEMU milestone has been checked for PCI/DMA setup, ARP and IPv4 delivery, TCP handshake and data transfer, repeated static-file responses, `404` handling, concurrent HTTP/telnet sessions, remote shell commands, and telnet reconnects. SDK, webserver, telnetd, and path tests cover the ABI and parsing helpers; hardware validation remains QEMU-only.
+Then request <http://127.0.0.1:8080/> and connect a telnet client to `127.0.0.1:2323` from the host. The implemented QEMU milestone has been checked for PCI/DMA setup, ARP and IPv4 delivery, TCP handshake and data transfer, repeated static-file responses, `404` handling, concurrent HTTP/telnet sessions, remote shell commands, telnet reconnects, and a UDP DNS query/response exchange. SDK, webserver, telnetd, and path tests cover the ABI and parsing helpers; hardware validation remains QEMU-only.
 
 The following remain validation or implementation work:
 
-- IRQ-driven receive and transmit completion.
-- UDP echo, malformed-datagram handling, and additional TCP loss/reordering cases.
+- Additional UDP malformed-datagram, queue-overflow, truncation, and TCP loss/reordering cases.
 - IPv4 fragmentation/reassembly and more general TCP flow/congestion control.
-- Existing boot, storage, keyboard, timer, module, and program-execution regression tests.
+- Physical NIC validation and broader boot, storage, keyboard, timer, module, and program-execution regression coverage.
 
 Do not claim physical-hardware support until the selected NIC has been tested on that hardware.
 

@@ -46,7 +46,7 @@ Stage 1 uses BIOS INT 13 CHS reads. Its partition LBA handling is limited to the
 [Stage 2](../boot/boot_stage2.asm) is loaded at `0xA000`.
 
 1. Prints a BIOS text-mode message.
-2. Calls BIOS INT 15 E820 to collect memory regions. The count is stored at `0x9100`; entries begin at `0x9104` and use 24-byte records.
+2. Calls BIOS INT 15 E820 to collect memory regions. The 16-bit count is stored at `0x9100`; entries begin at `0x9104` and use 24-byte records. Kernel readers must load the count as `u16`; the following two bytes are padding, not part of the count.
 3. Reads the MBR and partition boot sector again to recover the partition layout.
 4. Searches the FAT32 root directory for `KERNEL.SYS`.
 5. Reads the file's cluster data into `0xB000`, with code intended to follow subsequent FAT clusters.

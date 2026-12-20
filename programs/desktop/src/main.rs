@@ -1,13 +1,16 @@
 #![no_std]
-#![cfg_attr(not(test), no_main)]
+#![cfg_attr(not(any(test, not(target_os = "none"))), no_main)]
 
-#[cfg(not(test))]
+#[cfg(any(test, not(target_os = "none")))]
+extern crate std;
+
+#[cfg(all(not(test), not(target_os = "none")))]
+fn main() {}
+
+#[cfg(all(not(test), target_os = "none"))]
 use core::panic::PanicInfo;
 
 use mantos_sdk as sdk;
-
-#[cfg(test)]
-extern crate std;
 
 mod desktop;
 mod font;
@@ -15,7 +18,7 @@ mod session_manager;
 mod terminal_screen;
 mod window_manager;
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     sdk::exit(1)
