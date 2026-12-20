@@ -1,0 +1,49 @@
+# MantOS Shell
+
+`msh` is the user-mode interactive shell. It provides filesystem navigation, a full-screen console editor, keyboard-layout selection, and execution of other user programs. Its entry point is [msh_main()](../../programs/msh/src/main.rs).
+
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `help` | List the available commands |
+| `exit` | Leave the shell |
+| `ls [path]` | List a directory, defaulting to the current directory |
+| `cat <path>` | Write a file's contents to the console |
+| `cd [path]` | Change directory; no argument selects `/` |
+| `pwd` | Print the current directory |
+| `edit [file]`, `nano [file]` | Open the full-screen console editor |
+| `layout` | Reload `/keyboard.conf` and report the active layout |
+| `path` or `PATH` | Display the executable search path |
+| `path <dirs>`, `PATH=<dirs>` | Replace the colon-separated executable search path |
+| `<executable> [args...]` | Resolve and run a program with optional whitespace-separated arguments, then wait for it |
+| `spawn <executable>` | Start a background process and print its PID |
+| `wait <pid>` | Wait for a process and print its exit status |
+
+The default search path is `/bin`. A bare command is searched in each colon-separated directory; a name containing `/` is resolved directly. An empty search-path entry denotes the current directory. Paths may be absolute or relative, and `.` and `..` components are normalized by [path.rs](../../programs/msh/src/path.rs).
+
+Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_WITH_ARGS` when arguments are present, followed by `SYS_WAIT`. For example, `mrustc /compiler/hello.rs /bin/hello` passes both paths to the compiler. A nonzero exit status is reported by the shell. `spawn` returns immediately with `pid=<number>`, and `wait` reports `exit status=<number>`.
+
+## Console editor
+
+The editor in [editor.rs](../../programs/msh/src/editor.rs) provides an 80×25 UTF-8 console interface with a 64 KiB document buffer. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are tracked independently when saving.
+
+- **Ctrl+O** saves. An untitled buffer is promoted to a named file when possible.
+- **Ctrl+X** exits. If changes are unsaved, a second **Ctrl+X** confirms the exit.
+- Existing files can be overwritten; new files use 8.3 names in existing directories.
+
+## Source map
+
+| File | Responsibility |
+| --- | --- |
+| [main.rs](../../programs/msh/src/main.rs) | Syscall wrappers, command dispatch, process execution, and shell input loop |
+| [editor.rs](../../programs/msh/src/editor.rs) | UTF-8 document editing, rendering, navigation, and saving |
+| [path.rs](../../programs/msh/src/path.rs) | Path normalization and executable search-path resolution |
+| [entry.asm](../../programs/msh/src/entry.asm) | User-mode startup stub |
+| [linker.ld](../../programs/msh/linker.ld) | Static ELF layout |
+
+Host-side editor and path tests are in [tests/editor.rs](../../programs/msh/tests/editor.rs) and the test module in [path.rs](../../programs/msh/src/path.rs).
+
+## Build and install
+
+Run `make msh_image` from the repository root. The normal `copystuff` target installs the executable as `/bin/msh` and includes `/hello.txt` as a small filesystem test file. The shell can then launch other programs from `/bin` through its search path.

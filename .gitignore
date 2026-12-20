@@ -8,6 +8,9 @@ mantoshdd.img
 *.o
 *.bin
 *.sys
+target/
+__pycache__/
+*.py[cod]
 /CMakeLists.txt
 .idea
 .env

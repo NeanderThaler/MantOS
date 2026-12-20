@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This document is an implementation plan and status record. The `process-manager` worktree currently contains reusable kernel-thread slots, two user-process slots, private per-process image/stack mappings, process IDs and exit statuses, blocking waits, `spawn`, `waitall`, `run`, `msh`, and `ps` shell commands, timer-driven round-robin scheduling, and user-initiated `SYS_RUN`/`SYS_WAIT` with checked path copying and exit-status propagation. The kernel boots into its text shell; the `desktop` command starts `/bin/desktop` as a separate user process with checked framebuffer-draw, presentation, and mouse syscalls. Graphics ownership is exclusive, released on process exit, and duplicate desktop launches are rejected. Each scheduler slot has a fixed 16 KiB ring-0 stack in the reserved low-RAM region at `0x300000`–`0x314000`. Filesystem and process syscall pointers are checked against the current process's actual user mappings, including page permissions and range overflow, and filesystem operations are serialized with interrupt-safe guards. QEMU tests cover sequential shell/filesystem use, SDK programs, parent/child run/wait and error paths, two concurrent workers with timer preemption and private-memory checks, table exhaustion, failed loads, and repeated create/exit/reap cycles. The current milestone still uses fixed low-RAM pools rather than E820-aware allocation. Per-process keyboard routing, comprehensive console/driver locking, and the later phases are not implemented yet.
+This document is an implementation plan and status record. The `process-manager` worktree currently contains reusable kernel-thread slots, eight user-process slots, private per-process image/stack mappings, process IDs and exit statuses, blocking waits, `spawn`, `waitall`, `run`, `msh`, and `ps` shell commands, timer-driven round-robin scheduling, and user-initiated `SYS_RUN`/`SYS_WAIT` with checked path copying and exit-status propagation. The kernel boots into its text shell; the `desktop` command starts `/bin/desktop` as a separate user process with checked framebuffer-draw, presentation, mouse, terminal, and cursor syscalls. Graphics ownership is exclusive, released on process exit, and duplicate desktop launches are rejected. Each scheduler slot has a fixed 16 KiB ring-0 stack in the reserved low-RAM region at `0x500000`–`0x52C000`. Filesystem and process syscall pointers are checked against the current process's actual user mappings, including page permissions and range overflow, and filesystem operations are serialized with interrupt-safe guards. QEMU tests cover sequential shell/filesystem use, SDK programs, parent/child run/wait and error paths, concurrent workers with timer preemption and private-memory checks, table exhaustion, failed loads, repeated create/exit/reap cycles, and independent graphical shell windows. The current milestone still uses fixed low-RAM pools rather than E820-aware allocation. Comprehensive console/driver locking and the later phases are not implemented yet.
 
 The first target is a fixed-capacity, single-CPU process system with:
 
@@ -21,12 +21,12 @@ The current source has useful foundations, but they are not a process implementa
 
 | Area | Current behavior | Consequence for this feature |
 | --- | --- | --- |
-| Scheduler | [sched/mod.rs](../kernel64/src/sched/mod.rs) has two kernel slots, two user slots, an idle slot, reusable states, and timer-driven round-robin scheduling. | The fixed-capacity scheduler is implemented; general thread creation and dynamic run queues remain later work. |
+| Scheduler | [sched/mod.rs](../kernel64/src/sched/mod.rs) has two kernel slots, eight user slots, an idle slot, reusable states, and timer-driven round-robin scheduling. | The fixed-capacity scheduler is implemented; general thread creation and dynamic run queues remain later work. |
 | Kernel startup | [main.rs](../kernel64/src/main.rs) spawns the kernel shell thread and starts the unified scheduler. | The normal boot path enters the scheduler with an idle fallback. |
-| User entry | [user.rs](../kernel64/src/arch/x86_64/user.rs) keeps per-process user entry/stack data and updates the TSS ring-0 stack on each user-slot activation. | Sequential and concurrent user entry are implemented for the fixed two-process layout. |
+| User entry | [user.rs](../kernel64/src/arch/x86_64/user.rs) keeps per-process user entry/stack data and updates the TSS ring-0 stack on each user-slot activation. | Sequential and concurrent user entry are implemented for the fixed eight-process layout. |
 | Program loading | [memory.rs](../kernel64/src/process/memory.rs) loads ELF images into process-owned physical pages at fixed virtual addresses. | Two private address spaces and cleanup are implemented; malformed loads are rejected without leaking slots. |
 | Memory mapping | [Loader64.cpp](../kernel/Loader64.cpp) identity-maps low memory, while [memory.rs](../kernel64/src/process/memory.rs) builds private process page-table trees. | Fixed low-RAM pools and shared kernel entries still need E820-aware allocation and a complete permission audit. |
-| TSS | [user.rs](../kernel64/src/arch/x86_64/user.rs) selects a per-process ring-0 stack when a user slot is activated. | Each of the two user slots has a 16 KiB ring-0 stack. |
+| TSS | [user.rs](../kernel64/src/arch/x86_64/user.rs) selects a per-process ring-0 stack when a user slot is activated. | Each of the eight user slots has a 16 KiB ring-0 stack. |
 | Shared services | Filesystem access uses interrupt-safe guards; keyboard, console, and driver registry state still need complete ownership rules. | Filesystem serialization is implemented, but foreground-input routing and broader locking remain open. |
 | Build/image | The Makefile discovers selected Rust directories and pads the kernel image to 128 KiB. The kernel uses `opt-level = "z"` to stay within that limit. | Kernel, worker, SDK hello, and parent/child test programs are built; image growth remains a checked constraint. |
 
@@ -107,7 +107,7 @@ Each PCB should contain, at minimum:
 - Parent PID, exit status, and wait-queue linkage where applicable.
 - Reference counts for mappings and resources that cannot be freed immediately.
 
-Use a fixed process-table capacity initially. A reasonable starting limit is four processes, with explicit errors for table exhaustion. PID allocation must not reuse a live PID; reuse after wraparound is a later concern.
+Use a fixed process-table capacity initially. The current limit is eight processes, with explicit errors for table exhaustion. PID allocation must not reuse a live PID; reuse after wraparound is a later concern.
 
 ### State transitions
 
@@ -205,7 +205,7 @@ A single full-frame representation is preferable initially to separate, subtly d
 
 ## Shared services and console routing
 
-Process creation does not make global resources thread-safe. Define ownership and locking before enabling concurrent user processes:
+Process creation does not make global resources thread-safe. Console writes use short interrupt critical sections and complete string writes through syscall 22 are atomic; per-process input routing and broader resource ownership still need work:
 
 - The filesystem needs serialization or per-process handles; the current single mutable filesystem reference is not sufficient for concurrent callers.
 - Keyboard input currently has one producer and one consumer. Add a dispatcher with per-process input queues or an explicit foreground-console owner. Do not let several processes independently consume the same scancode queue.
@@ -213,7 +213,7 @@ Process creation does not make global resources thread-safe. Define ownership an
 - The driver registry and module lifecycle need interrupt-safe reference counting and a defined lock order.
 - Never hold a resource lock across a context switch or while waiting for another process.
 
-For the first console milestone, only the foreground process receives keyboard input. Background processes may produce output but cannot unexpectedly steal input. A later terminal/multiplexer design can add per-process consoles.
+The desktop owns global keyboard input while graphics are active and routes scancodes to the focused terminal. Terminal-bound `msh` processes use per-terminal input/output queues; ordinary console invocation remains available when no desktop owns graphics. Background processes cannot unexpectedly steal input.
 
 ## Syscall ABI
 
@@ -226,8 +226,30 @@ Preserve existing syscall numbers for current programs and add new operations wi
 | 15 | `SYS_WAIT` | PID; return the exit status or a negative error, blocking until exit. Implemented for user processes. |
 | 16 | `SYS_YIELD` | Voluntarily schedule the current process. |
 | 17 | `SYS_GETPID` | Return the current PID. |
-| 18 | `SYS_PS` | Optional output buffer and capacity; return the required/actual length. |
-| 19 | `SYS_KILL` | Later lifecycle extension; not required for the first milestone. |
+| 18 | `SYS_GFX_INFO` | Graphics information output pointer. |
+| 19 | `SYS_GFX_DRAW` | Draw-command pointer and command count. |
+| 20 | `SYS_GFX_PRESENT` | Present the owned framebuffer. |
+| 21 | `SYS_GFX_MOUSE` | Mouse-event output pointer. |
+| 22 | `SYS_WRITE_BYTES` | User buffer pointer and length; writes one UTF-8 string atomically to VGA and serial, returning its length or an error. |
+| 23 | `SYS_PS` | `ProcessSnapshot` pointer and capacity; return `1` on success or `0` for an invalid buffer. |
+| 24 | `SYS_KILL` | PID; return `0` on success, `-4` for a missing/exited PID, or `-5` when targeting the current process. |
+| 32 | `SYS_RUN_WITH_ARGS` | Executable path pointer, pointer array of argument-string pointers, and count; return a new PID or a negative error. |
+| 33 | `SYS_ARGUMENT_COUNT` | Return the current process's argument count. |
+| 34 | `SYS_ARGUMENT` | Argument index, output pointer, and capacity; copy one NUL-terminated argument and return its length or a negative error. |
+| 35 | `SYS_TERMINAL_CREATE` | Allocate a desktop-owned terminal and return its ID. |
+| 36 | `SYS_TERMINAL_BIND` | Bind the calling shell PID to a terminal. |
+| 37 | `SYS_TERMINAL_SEND` | Enqueue one scancode for the terminal owner. |
+| 38 | `SYS_TERMINAL_READ` | Copy pending scancodes to the bound shell. |
+| 39 | `SYS_TERMINAL_WRITE` | Append bound-shell output to the terminal ring. |
+| 40 | `SYS_TERMINAL_RECV` | Drain terminal output for the desktop renderer. |
+| 41 | `SYS_TERMINAL_CLOSE` | Close a terminal and detach its shell. |
+| 42 | `SYS_GFX_CURSOR` | Move and color the kernel cursor overlay. |
+
+Arguments are stored per process, with at most four arguments and 511 bytes per argument. `SYS_RUN` retains its original behavior and starts a process with no arguments. User pointers are checked before copying, and argument strings are copied into kernel-owned storage before the child is started.
+
+`SYS_PS` returns eight fixed `ProcessInfo` records followed by `SystemInfo`; every field is a `u64`. Each process record contains `id`, `state`, `memory_bytes`, and `cpu_ticks`. The system record contains the active process count, allocated memory, reserved process-pool capacity, total scheduler ticks, and idle ticks. Memory usage includes image, stack, and page-table pages; it is not a measurement of total physical RAM. CPU percentages use these ticks since scheduler startup and are approximate.
+
+`SYS_KILL` marks another process exited with status `-1`, releases its graphics ownership, and wakes its waiter. A killed process with no waiter is reaped immediately. Outgoing wait relationships are cleared when a blocked process is killed. The caller must still use `wait` or `waitall` for processes that have waiters.
 
 Use signed, documented error values for new calls. Do not use a valid large `u64` result as an error sentinel without an explicit ABI rule.
 
@@ -325,6 +347,7 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 - Fifteen standalone Rust tests pass for address ranges, page-table permission walks, and ELF parsing.
 - QEMU sequential tests pass for `msh`, the SDK `hello` example, user-initiated parent/child `run`/`wait`, exit-status and error propagation, filesystem commands, `run`, exit, `ps`, missing files, and non-ELF input.
 - QEMU concurrent tests pass for two workers with distinct nonzero PIDs, private-memory and syscall-pointer checks, timer preemption, zombie reporting, `waitall`, table exhaustion, and repeated slot reuse.
+- QEMU `msh` tests cover `PATH` lookup, absolute executable paths, `spawn`/`wait`, table-full errors, and atomic concurrent console output.
 - These tests use a disposable copy of the disk image. ATA/IDE physical-hardware validation and a production-grade dynamic memory/console design remain outside this milestone.
 
 ## Delivery rules

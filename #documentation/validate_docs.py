@@ -3,18 +3,18 @@ from html.parser import HTMLParser
 import re
 
 root = Path(__file__).resolve().parent
-names = ["index", "architecture", "kernel", "drivers", "boot", "implementation", "plan", "process", "executables", "network", "graphics"]
+names = sorted(path.relative_to(root).as_posix() for path in root.rglob("*.md"))
 errors = []
 
 for name in names:
-    path = root / (name + ".md")
+    path = root / name
     text = path.read_text(encoding="utf-8")
     for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", text):
         if target.startswith(("http://", "https://", "#")):
             continue
         target = target.split("#", 1)[0]
-        if target and not (root / target).resolve().exists():
-            errors.append(f"{name}.md: missing {target}")
+        if target and not (path.parent / target).resolve().exists():
+            errors.append(f"{name}: missing {target}")
 
 class ViewerParser(HTMLParser):
     def __init__(self):
@@ -47,8 +47,8 @@ if is_dynamic_viewer:
     else:
         service_text = service_path.read_text(encoding="utf-8")
         for name in names:
-            if f'("{name}",' not in service_text:
-                errors.append(f"docs_service.py does not register {name}.md")
+            if f'"{name}"' not in service_text:
+                errors.append(f"docs_service.py does not register {name}")
 else:
     if parser.articles != len(names):
         errors.append(f"viewer has {parser.articles} articles, expected {len(names)}")

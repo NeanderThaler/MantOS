@@ -5,16 +5,17 @@ use crate::fs::Fat32;
 
 pub use range::{IMAGE_END as USER_END, IMAGE_START as USER_START, STACK_END as USER_STACK_TOP};
 
-pub const MAX_SLOTS: usize = 2;
-const PAGE_SIZE: u64 = 4096;
-const POOL_BASE: u64 = 0x800000;
+pub const MAX_SLOTS: usize = 8;
+pub const PAGE_SIZE: u64 = 4096;
+const POOL_BASE: u64 = 0x2000000;
 const SLOT_STRIDE: u64 = 0x400000;
+pub const PROCESS_POOL_SIZE: u64 = MAX_SLOTS as u64 * SLOT_STRIDE;
 const IMAGE_SIZE: u64 = 0x100000;
 const STACK_SIZE: u64 = 0x100000;
-const PAGE_TABLE_PAGES: usize = 13;
+const PAGE_TABLE_PAGES: usize = 37;
 const KERNEL_PD: *const u64 = 0x72000 as *const u64;
 const KERNEL_PAGE_TABLES: *const u64 = 0x73000 as *const u64;
-const KERNEL_PAGE_TABLE_COUNT: usize = 8;
+const KERNEL_PAGE_TABLE_COUNT: usize = 32;
 const PROGRAM_BUFFER_SIZE: usize = 262144;
 
 static mut PROGRAM_BUFFER: [u8; PROGRAM_BUFFER_SIZE] = [0; PROGRAM_BUFFER_SIZE];

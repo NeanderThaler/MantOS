@@ -258,7 +258,11 @@ fn valid_short_name_byte(byte: u8) -> Option<u8> {
 }
 
 pub fn short_name_matches(entry_name: &[u8], wanted_name: &[u8; 11]) -> bool {
-    entry_name.len() >= 11 && entry_name[..11] == wanted_name[..]
+    entry_name.len() >= 11
+        && entry_name[..11]
+            .iter()
+            .zip(wanted_name.iter())
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
 pub fn entry_matches(info: &DirectoryEntryInfo, component: &str, short_entry: &[u8]) -> bool {
@@ -379,13 +383,14 @@ mod tests {
         assert_eq!(&info.name[..info.name_len], b"HELLO.TXT");
         assert!(!info.has_long_name);
         assert!(entry_matches(&info, "HELLO.TXT", &short[..11]));
-        assert!(!entry_matches(&info, "hello.txt", &short[..11]));
+        assert!(entry_matches(&info, "hello.txt", &short[..11]));
     }
 
     #[test]
-    fn short_names_preserve_case() {
+    fn short_names_match_ascii_case_insensitively() {
         let wanted = short_name("hello.txt").unwrap();
         assert!(short_name_matches(b"hello   txt", &wanted));
-        assert!(!short_name_matches(b"HELLO   TXT", &wanted));
+        assert!(short_name_matches(b"HELLO   TXT", &wanted));
+        assert!(short_name_matches(b"HeLlO   TxT", &wanted));
     }
 }

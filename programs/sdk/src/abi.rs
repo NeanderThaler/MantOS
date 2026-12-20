@@ -1,3 +1,62 @@
+pub const MAX_PROCESSES: usize = 8;
+pub const PROCESS_EMPTY: u64 = 0;
+pub const PROCESS_READY: u64 = 1;
+pub const PROCESS_RUNNING: u64 = 2;
+pub const PROCESS_BLOCKED: u64 = 3;
+pub const PROCESS_EXITED: u64 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ProcessInfo {
+    pub id: u64,
+    pub state: u64,
+    pub memory_bytes: u64,
+    pub cpu_ticks: u64,
+}
+
+impl ProcessInfo {
+    pub const EMPTY: Self = Self {
+        id: 0,
+        state: PROCESS_EMPTY,
+        memory_bytes: 0,
+        cpu_ticks: 0,
+    };
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SystemInfo {
+    pub process_count: u64,
+    pub memory_used_bytes: u64,
+    pub memory_total_bytes: u64,
+    pub total_ticks: u64,
+    pub idle_ticks: u64,
+}
+
+impl SystemInfo {
+    pub const EMPTY: Self = Self {
+        process_count: 0,
+        memory_used_bytes: 0,
+        memory_total_bytes: 0,
+        total_ticks: 0,
+        idle_ticks: 0,
+    };
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ProcessSnapshot {
+    pub processes: [ProcessInfo; MAX_PROCESSES],
+    pub system: SystemInfo,
+}
+
+impl ProcessSnapshot {
+    pub const EMPTY: Self = Self {
+        processes: [ProcessInfo::EMPTY; MAX_PROCESSES],
+        system: SystemInfo::EMPTY,
+    };
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GraphicsInfo {
@@ -96,6 +155,15 @@ impl MouseEvent {
 mod tests {
     use super::*;
     use core::mem::{offset_of, size_of};
+
+    #[test]
+    fn process_snapshot_abi_has_stable_layout() {
+        assert_eq!(size_of::<ProcessInfo>(), 32);
+        assert_eq!(offset_of!(ProcessInfo, cpu_ticks), 24);
+        assert_eq!(size_of::<SystemInfo>(), 40);
+        assert_eq!(size_of::<ProcessSnapshot>(), 296);
+        assert_eq!(offset_of!(ProcessSnapshot, system), 256);
+    }
 
     #[test]
     fn graphics_abi_matches_kernel_layout() {

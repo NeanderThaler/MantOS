@@ -1,4 +1,5 @@
 use super::port::outb;
+use crate::arch::x86_64::idt::{irq_restore, irq_save};
 
 pub fn init() {
     outb(0x3f9, 0x00);
@@ -10,14 +11,26 @@ pub fn init() {
     outb(0x3fc, 0x0b);
 }
 
-pub fn write(value: u8) {
+fn write_unlocked(value: u8) {
     outb(0x3f8, value);
 }
 
-pub fn write_str(text: &str) {
+pub fn write(value: u8) {
+    let flags = irq_save();
+    write_unlocked(value);
+    irq_restore(flags);
+}
+
+fn write_str_unlocked(text: &str) {
     for byte in text.bytes() {
-        write(byte);
+        write_unlocked(byte);
     }
+}
+
+pub fn write_str(text: &str) {
+    let flags = irq_save();
+    write_str_unlocked(text);
+    irq_restore(flags);
 }
 
 pub fn write_unicode(character: char) {

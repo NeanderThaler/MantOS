@@ -9,10 +9,12 @@ mod drivers;
 mod fs;
 mod keyboard_config;
 mod modules;
+mod net;
 mod process;
 mod program;
 mod sched;
 mod shell;
+mod terminal;
 
 use drivers::{ata::AtaDrive, framebuffer, keyboard, mouse, serial, timer, vga};
 
@@ -54,6 +56,8 @@ extern "C" fn kernel_main() -> ! {
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
     let _ = keyboard_config::reload();
+    terminal::init();
+    let _network_ready = net::init();
 
     let module_path = "/modules/example.mod";
     let module_load = modules::load(module_path);

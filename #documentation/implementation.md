@@ -19,6 +19,7 @@
 | Graphics | QEMU DISPI framebuffer and separate user-mode desktop | 1920×1080 batched drawing, presentation, and mouse input |
 | C++ support | `new`/`delete`, pure-virtual stub | Allocation uses the bump allocator |
 | Formatting | Minimal `snprintf`/`vsnprintf` | `%d`, `%u`, `%x`, `%X`, `%c`, `%s`, simple zero padding |
+| Rust-subset compiler | `mrustc` user process and x86-64 ELF64 generator | Default or explicit input/output paths; not full `rustc` |
 
 ## Kernel shell
 
@@ -30,11 +31,13 @@ The shell prompt is `K>`. It accepts printable characters, backspace, and Enter.
 | `meminfo` | Prints the E820 entries captured during boot |
 | Anything else | Prints `Unknown Command: <command>` |
 
-The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `desktop` to start `/bin/desktop` without blocking the shell and reject duplicate instances, `ps` for PID/state reporting, and the existing module commands. Two user-process slots are available; a third spawn while both are occupied returns an error.
+The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `desktop` to start `/bin/desktop` without blocking the shell and reject duplicate instances, `ps` for PID/state reporting, and the existing module commands. Eight user-process slots are available; a ninth spawn while all are occupied returns an error.
 
 ## MantOS Shell
 
-The 64-bit user-mode `msh` program supports filesystem navigation through `ls [path]`, `cat <path>`, `cd [path]`, and `pwd`, in addition to `help`, `exit`, and `layout`. Paths may be absolute or relative and `.` and `..` components are normalized by the shell. FAT32 long filenames are decoded with exact-case matching; entries without a valid long name use an exact short-name match. The disk image includes `/hello.txt` as a small file for testing `cat`.
+The 64-bit user-mode `msh` program supports filesystem navigation through `ls [path]`, `cat <path>`, `cd [path]`, and `pwd`, in addition to `help`, `exit`, and `layout`. Paths may be absolute or relative and `.` and `..` components are normalized by the shell. FAT32 long filenames are decoded with exact-case matching; entries without a valid long name use ASCII case-insensitive short-name matching. The disk image includes `/hello.txt` as a small file for testing `cat`.
+
+`msh` executes programs through `SYS_RUN` and `SYS_WAIT`. Its default `PATH` is `/bin`; bare names are searched in colon-separated directories, while names containing `/` are resolved directly. `path` or `PATH` displays the search path, and `path <dirs>` or `PATH=<dirs>` changes it. Commands run in the foreground and wait for the child process to exit. `spawn <executable>` starts a background process and prints its PID; `wait <pid>` waits for that process and prints its exit status. The `/bin/top` monitor provides `refresh`, `kill <pid>`, and `quit` commands for process, memory, and CPU statistics.
 
 The `edit [file]` and `nano [file]` commands open a full-screen UTF-8 console editor with a 64 KiB buffer. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are preserved independently when saving. **Ctrl+O** saves (promoting an untitled buffer to a named file when needed), and **Ctrl+X** exits, with a second **Ctrl+X** confirming unsaved changes. Existing files can be overwritten; new files use 8.3 names in existing directories.
 
@@ -54,7 +57,8 @@ The `runDebug` target builds `kernel.elf`, starts QEMU paused with a GDB server 
 - **Filesystem:** FAT32 file writes support existing files and new 8.3 files in existing directories; shell file APIs use fixed buffers. Long names are limited to 20 LFN entries and 255 UTF-8 bytes, with exact short-name fallback when LFN validation fails. Disk writes still need QEMU and physical-hardware validation.
 - **Memory:** `free()` is a no-op. The allocator ignores the E820 map and does not reclaim memory.
 - **CPU state:** A20 is not explicitly enabled and paging is not used.
-- **Execution model:** the `process-manager` worktree has reusable kernel-thread slots and two user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, `ps`, and user-initiated `SYS_RUN`/`SYS_WAIT` are available. QEMU tests cover timer preemption, parent/child status propagation, invalid pointers, and repeated lifecycle cleanup. Per-process keyboard routing, comprehensive console/driver locking, and E820-aware allocation remain unimplemented.
+- **Compiler:** `mrustc` supports only `fn main()` and `print("...");` statements with basic string escapes. Full Rust, the standard library, and self-compiling the kernel remain future work.
+- **Execution model:** the `process-manager` worktree has reusable kernel-thread slots and eight user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, `ps`, and user-initiated `SYS_RUN`/`SYS_WAIT` are available. QEMU tests cover timer preemption, parent/child status propagation, invalid pointers, repeated lifecycle cleanup, and independent graphical shell windows. The desktop routes focused keyboard input through terminal queues; comprehensive console/driver locking and E820-aware allocation remain unimplemented.
 - **Bootloader portability:** stage 1 uses CHS reads, limited partition-LBA bits, and a fixed 24-sector load. Stage 2's FAT32 cluster handling is experimental.
 - **Input/output:** keyboard handling supports English and German QWERTZ through `/keyboard.conf`, but not every modifier or international key; serial output is primarily diagnostic rather than a complete console.
 - **Legacy code:** several old source files are present but excluded from the current Makefile build, including `kernel/kernelold.c`, `drivers/hdd.c`, `cpu/interrupt.asm`, and the old `bootsect` variants.

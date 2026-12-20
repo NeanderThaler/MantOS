@@ -13,7 +13,7 @@ KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
-KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs $(KERNEL64_DIR)/src/process/*.rs)
+KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
 
 MODULE_EXAMPLE = modules/example.mod
 MODULE_DRIVER = modules/driver.mod
@@ -21,7 +21,7 @@ MODULE_DRIVER = modules/driver.mod
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
 MSH_ENTRY = $(MSH_DIR)/src/entry.o
-MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs)
+MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs $(MSH_DIR)/../sdk/src/*.rs)
 
 WORKER_DIR = programs/worker
 WORKER_ELF = $(WORKER_DIR)/target/x86_64-unknown-none/release/worker
@@ -42,6 +42,26 @@ DESKTOP_DIR = programs/desktop
 DESKTOP_ELF = $(DESKTOP_DIR)/target/x86_64-unknown-none/release/desktop
 DESKTOP_ENTRY = $(DESKTOP_DIR)/target/entry.o
 DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs $(DESKTOP_DIR)/../sdk/src/*.rs)
+
+TOP_DIR = programs/top
+TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
+TOP_ENTRY = $(TOP_DIR)/target/entry.o
+TOP_RS_SOURCES = $(wildcard $(TOP_DIR)/src/*.rs $(TOP_DIR)/../sdk/src/*.rs)
+
+WEBSERVER_DIR = programs/webserver
+WEBSERVER_ELF = $(WEBSERVER_DIR)/target/x86_64-unknown-none/release/webserver
+WEBSERVER_ENTRY = $(WEBSERVER_DIR)/target/entry.o
+WEBSERVER_RS_SOURCES = $(wildcard $(WEBSERVER_DIR)/src/*.rs $(WEBSERVER_DIR)/../sdk/src/*.rs)
+
+TELNETD_DIR = programs/telnetd
+TELNETD_ELF = $(TELNETD_DIR)/target/x86_64-unknown-none/release/telnetd
+TELNETD_ENTRY = $(TELNETD_DIR)/target/entry.o
+TELNETD_RS_SOURCES = $(wildcard $(TELNETD_DIR)/src/*.rs $(TELNETD_DIR)/../sdk/src/*.rs)
+
+MRUSTC_DIR = programs/mrustc
+MRUSTC_ELF = $(MRUSTC_DIR)/target/x86_64-unknown-none/release/mrustc
+MRUSTC_ENTRY = $(MRUSTC_DIR)/target/entry.o
+MRUSTC_RS_SOURCES = $(wildcard $(MRUSTC_DIR)/src/*.rs $(MRUSTC_DIR)/../sdk/src/*.rs)
 
 # -g: Use debugging symbols in gcc
 CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
@@ -70,6 +90,7 @@ $(KERNEL64_BIN): $(KERNEL64_ELF)
 	objcopy -O binary $< $@
 
 $(KERNEL64_SYS): $(KERNEL64_BIN)
+	@size=$$(stat -c %s $<); if [ $$size -gt 131072 ]; then echo "kernel64 image exceeds 128 KiB loader capacity" >&2; exit 1; fi
 	dd if=$< of=$@ bs=512 conv=sync status=none
 	truncate -s 131072 $@
 
@@ -129,7 +150,47 @@ $(DESKTOP_ENTRY): $(DESKTOP_DIR)/../sdk/src/entry.asm
 $(DESKTOP_ELF): $(DESKTOP_RS_SOURCES) $(DESKTOP_ENTRY) $(DESKTOP_DIR)/../sdk/linker.ld $(DESKTOP_DIR)/Cargo.toml $(DESKTOP_DIR)/.cargo/config.toml
 	cd $(DESKTOP_DIR) && cargo build --release
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt
+.PHONY: top_image
+top_image: $(TOP_ELF)
+
+$(TOP_ENTRY): $(TOP_DIR)/../sdk/src/entry.asm
+	mkdir -p $(TOP_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(TOP_ELF): $(TOP_RS_SOURCES) $(TOP_ENTRY) $(TOP_DIR)/../sdk/linker.ld $(TOP_DIR)/Cargo.toml $(TOP_DIR)/.cargo/config.toml
+	cd $(TOP_DIR) && cargo build --release
+
+.PHONY: webserver_image
+webserver_image: $(WEBSERVER_ELF)
+
+$(WEBSERVER_ENTRY): $(WEBSERVER_DIR)/../sdk/src/entry.asm
+	mkdir -p $(WEBSERVER_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(WEBSERVER_ELF): $(WEBSERVER_RS_SOURCES) $(WEBSERVER_ENTRY) $(WEBSERVER_DIR)/../sdk/linker.ld $(WEBSERVER_DIR)/Cargo.toml $(WEBSERVER_DIR)/.cargo/config.toml
+	cd $(WEBSERVER_DIR) && cargo build --release
+
+.PHONY: telnetd_image
+telnetd_image: $(TELNETD_ELF)
+
+$(TELNETD_ENTRY): $(TELNETD_DIR)/../sdk/src/entry.asm
+	mkdir -p $(TELNETD_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(TELNETD_ELF): $(TELNETD_RS_SOURCES) $(TELNETD_ENTRY) $(TELNETD_DIR)/../sdk/linker.ld $(TELNETD_DIR)/Cargo.toml $(TELNETD_DIR)/.cargo/config.toml
+	cd $(TELNETD_DIR) && cargo build --release
+
+.PHONY: mrustc_image
+mrustc_image: $(MRUSTC_ELF)
+
+$(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
+	mkdir -p $(MRUSTC_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
+	cd $(MRUSTC_DIR) && cargo build --release
+
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image top_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -141,7 +202,15 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(HELLO_ELF) /mnt/mantosHD/bin/hello
 	sudo cp $(PARENT_ELF) /mnt/mantosHD/bin/parent
 	sudo cp $(DESKTOP_ELF) /mnt/mantosHD/bin/desktop
+	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
+	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver
+	sudo cp $(TELNETD_ELF) /mnt/mantosHD/bin/telnetd
+	sudo cp $(MRUSTC_ELF) /mnt/mantosHD/bin/mrustc
+	sudo mkdir -p /mnt/mantosHD/compiler
+	sudo cp compiler/hello.rs /mnt/mantosHD/compiler/hello.rs
 	sudo cp $(MSH_DIR)/hello.txt /mnt/mantosHD/hello.txt
+	sudo mkdir -p /mnt/mantosHD/www
+	sudo cp www/index.html /mnt/mantosHD/www/index.html
 	sudo mkdir -p /mnt/mantosHD/modules
 	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod
 	sudo cp $(MODULE_DRIVER) /mnt/mantosHD/modules/driver.mod
@@ -166,10 +235,10 @@ run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
 runMant: boot_stage1 boot_stage2 bootkernel copystuff
-	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log
+	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log -netdev user,id=net0,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:2323-:23 -device e1000,netdev=net0
 
 runDebug: boot_stage1 boot_stage2 bootkernel kernel.elf copystuff
-	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log -s -S &
+	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log -netdev user,id=net0,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:2323-:23 -device e1000,netdev=net0 -s -S &
 	${GDB} -ex "file kernel.elf" -ex "target remote localhost:1234"
 
 emptyDiskImage:
@@ -207,3 +276,11 @@ clean:
 	rm -f $(WORKER_ENTRY)
 	cd $(HELLO_DIR) && cargo clean
 	cd $(PARENT_DIR) && cargo clean
+	cd $(TOP_DIR) && cargo clean
+	rm -f $(TOP_ENTRY)
+	cd $(WEBSERVER_DIR) && cargo clean
+	rm -f $(WEBSERVER_ENTRY)
+	cd $(TELNETD_DIR) && cargo clean
+	rm -f $(TELNETD_ENTRY)
+	cd $(MRUSTC_DIR) && cargo clean
+	rm -f $(MRUSTC_ENTRY)

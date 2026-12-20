@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-The current display support includes an 80×25 VGA text console and a QEMU DISPI 1920×1080 32-bit framebuffer path. MantOS boots into the text-mode `K>` shell without activating DISPI. Entering `desktop` starts `/bin/desktop` as a separate user process; the shell remains responsive and can inspect it with `ps`. The user-mode window manager provides overlapping test windows, focus/z-order, title-bar dragging, close buttons, and a mouse cursor. The kernel owns the framebuffer/back-buffer mappings and exposes checked syscalls for graphics information, batched drawing, presentation, and mouse events. Graphics ownership is exclusive to the desktop PID and released on process exit; repeated `desktop` commands are rejected while that process is running. Draw batches are validated in full before any command is applied, and mouse events are consumed only after the destination buffer is validated. VBE mode setup, generic GPU drivers, dirty-region presentation, per-window buffers, resizing, graphical shell windows, and keyboard focus routing are not implemented yet.
+The current display support includes an 80×25 VGA text console and a QEMU DISPI 1920×1080 32-bit framebuffer path. MantOS boots into the text-mode `K>` shell without activating DISPI. Entering `desktop` starts `/bin/desktop` as a separate user process; the shell remains responsive and can inspect it with `ps`. The user-mode window manager provides up to four independent terminal windows with focus/z-order, title-bar dragging, bottom-right resizing, close buttons, a Shell/Hello taskbar, and a smooth kernel cursor overlay. Each window runs its own terminal-bound `msh` process with independent input, output, and working directory. The kernel owns the framebuffer/back-buffer mappings and exposes checked syscalls for graphics information, batched drawing, presentation, mouse events, terminals, and cursor movement. Graphics ownership is exclusive to the desktop PID and released on process exit; repeated `desktop` commands are rejected while that process is running. Draw batches are validated in full before any command is applied, and mouse events are consumed only after the destination buffer is validated. VBE mode setup, generic GPU drivers, per-window backing buffers, and production window IPC remain later work.
 
 This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader and provide a text-mode fallback. The initial graphical target is a single 1920×1080 display with 32-bit pixels and a kernel-mode window manager. This document does not replace the [64-bit kernel plan](plan.md) or the [networking plan](network.md).
 
@@ -12,7 +12,7 @@ This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ componen
 - For QEMU's standard VGA adapter, use the PCI DISPI interface for 1920×1080; SeaBIOS VBE does not expose that resolution. The current implementation targets this QEMU path, while VBE and other GPU drivers remain later work. PCI and DMA work can share the prerequisites described in the [networking plan](network.md), but graphics does not require a network card.
 - Query and set the display mode while firmware services are available, in real mode or through the VBE protected-mode interface. Do not call legacy BIOS services after entering long mode. Pass the resulting mode information to the 64-bit kernel in a fixed-width boot-information structure.
 - A 1920×1080 32-bit frame is about 8 MiB. Double buffering needs about 16 MiB before window buffers and page tables. Use the mode's pitch, not just its width, when calculating buffer sizes and row addresses.
-- The current transition identity-maps only the first 16 MiB. A linear framebuffer is often at a high physical address, so its mapping must be added explicitly; do not assume that the existing mapping covers it.
+- The current transition identity-maps the first 64 MiB. A linear framebuffer is often at a high physical address, so its mapping must be added explicitly; do not assume that the existing mapping covers it.
 - The current kernel image is padded to 128 KiB and the loader reads 256 sectors. If the graphics code grows the image, update the image padding/truncation and loader read length together and add a size check.
 - Frame and window buffers need a kernel allocator or fixed pools with checked sizes and explicit lifetimes. The existing non-reclaiming bump-allocation approach is not sufficient for a long-lived window manager.
 - Keep VGA text output available for early diagnostics and fallback. Once graphical mode is active, use the framebuffer API rather than mixing text-memory writes with graphical output.
@@ -25,8 +25,10 @@ The `graphics-framebuffer` branch implements the QEMU DISPI milestone:
 - The Rust kernel maps the linear framebuffer at virtual address `0x20000000` and activates DISPI.
 - A full-size back buffer is selected from a usable E820 RAM range, explicitly mapped at virtual address `0x30000000`, and used by the clipped canvas renderer. The current fixed candidate is physical `0x1000000`; initialization fails safely if that range is not usable.
 - The `/bin/desktop` process consumes PS/2 mouse events through `SYS_GFX_MOUSE`, moves a cursor with button colors, and redraws complete frames through checked syscalls. The kernel retains ownership of the framebuffer and back buffer. Relative QMP input events are used for testing; overflow packets are rejected. Use small relative QMP events for deterministic tests.
-- Three fixed-size test windows demonstrate overlapping z-order, focus highlighting, title-bar dragging with screen-bound clamping, and title-bar close buttons. The user-mode manager uses fixed-capacity window records and sends batched draw commands to the kernel.
-- The implementation does not yet allocate per-window canvases, track dirty regions, support resizing, or route keyboard events to focused windows. Those remain phase 4 and later work.
+- Up to four terminal windows demonstrate overlapping z-order, focus highlighting, title-bar dragging with screen/taskbar clamping, bottom-right resizing with minimum dimensions, and close buttons. The user-mode manager uses fixed-capacity window records and sends batched draw commands to the kernel.
+- Terminal output is rendered with an original 5×7 bitmap font into a fixed 40×15 screen model and clipped to the visible window body. Resizing changes the visible viewport without reallocating the screen model.
+- The kernel cursor is an overlay rather than pixels baked into the clean back buffer. Cursor-only movement presents only the old and new 16×16 regions; layout/output changes use a full redraw.
+- The implementation does not yet allocate per-window backing canvases or track general dirty regions. Those remain later work.
 
 QEMU validation confirmed text-shell startup, `desktop` process creation, rejection of an immediate duplicate launch, a responsive `K>` prompt and `ps` while only one desktop runs, 1920×1080 back-buffer presentation, bounded relative cursor movement, and pixel changes after mouse input. Physical GPU and VBE behavior remain untested.
 
@@ -94,7 +96,7 @@ Start with a software renderer rather than GPU acceleration:
 
 ## Window manager
 
-The first window manager is the separate `/bin/desktop` user process. It is single-display and software-composited through checked kernel syscalls. It supports overlapping windows, z-order, movement, closing, and a mouse cursor; keyboard focus remains later work.
+The first window manager is the separate `/bin/desktop` user process. It is single-display and software-composited through checked kernel syscalls. It supports overlapping terminal windows, z-order, movement, resizing, closing, a taskbar, focused keyboard routing, and a mouse cursor. The taskbar Shell button creates another shell window; Hello launches the installed example program.
 
 ### Window state
 
@@ -114,7 +116,7 @@ Each window needs an identifier, bounds, visibility, z-order, focus state, optio
 - Use double buffering or another explicit synchronization strategy to avoid exposing partially drawn frames.
 - Define timer and vertical-synchronization behavior. Do not block or allocate in an interrupt handler while waiting for a frame.
 
-The current kernel interface provides `SYS_GFX_INFO`, `SYS_GFX_DRAW`, `SYS_GFX_PRESENT`, and `SYS_GFX_MOUSE`. Drawing is batched into at most 256 commands per call, and all user pointers are checked against the active process's mappings. Additional window applications require a later window-management IPC/shared-memory design.
+The current kernel interface provides `SYS_GFX_INFO`, `SYS_GFX_DRAW`, `SYS_GFX_PRESENT`, `SYS_GFX_MOUSE`, terminal syscalls 35–41, and `SYS_GFX_CURSOR` (42). Drawing is batched into at most 256 commands per call, and all user pointers are checked against the active process's mappings. Terminal records provide bounded input/output queues and owner/shell binding; the desktop reaps exited shells and releases their terminals. Additional general window applications require a later window-management IPC/shared-memory design.
 
 ## Implementation phases
 

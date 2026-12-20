@@ -1,21 +1,35 @@
 from pathlib import Path
 from html import escape
+import os
 import re
 
 ROOT = Path(__file__).resolve().parent
 DOCS = [
-    ("index", "Overview"),
-    ("architecture", "Architecture"),
-    ("kernel", "Kernel"),
-    ("drivers", "Drivers"),
-    ("boot", "Boot process"),
-    ("implementation", "Features and limitations"),
-    ("plan", "64-bit kernel plan"),
-    ("process", "Processes and multithreading plan"),
-    ("executables", "Executables and user-program ABI plan"),
-    ("network", "Networking plan"),
-    ("graphics", "Graphics and window manager plan"),
+    ("index", "Overview", "index.md"),
+    ("architecture", "Architecture", "architecture.md"),
+    ("kernel", "Kernel", "kernel.md"),
+    ("drivers", "Drivers", "drivers.md"),
+    ("boot", "Boot process", "boot.md"),
+    ("implementation", "Features and limitations", "implementation.md"),
+    ("plan", "64-bit kernel plan", "plan.md"),
+    ("process", "Processes and multithreading plan", "process.md"),
+    ("executables", "Executables and user-program ABI plan", "executables.md"),
+    ("network", "Networking plan", "network.md"),
+    ("graphics", "Graphics and window manager plan", "graphics.md"),
+    ("window-manager", "Multiple-shell window manager plan", "window-manager-plan.md"),
+    ("programs-index", "Programs", "programs/index.md"),
+    ("programs-desktop", "Desktop", "programs/desktop.md"),
+    ("programs-hello", "Hello", "programs/hello.md"),
+    ("programs-msh", "MantOS Shell", "programs/msh.md"),
+    ("programs-parent", "Parent process test", "programs/parent.md"),
+    ("programs-worker", "Worker process test", "programs/worker.md"),
+    ("programs-top", "Process monitor", "programs/top.md"),
+    ("programs-webserver", "Webserver", "programs/webserver.md"),
+    ("programs-telnetd", "Telnetd", "programs/telnetd.md"),
+    ("programs-mrustc", "Rust-subset compiler", "programs/mrustc.md"),
+    ("programs-sdk", "User-program SDK", "programs/sdk.md"),
 ]
+DOC_BY_FILENAME = {filename: (doc_id, title) for doc_id, title, filename in DOCS}
 
 
 def slug(text):
@@ -27,10 +41,40 @@ def cells(line):
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def inline(text):
+def link_url(target, source_filename):
+    target = target.replace("&amp;", "&")
+    if target.startswith(("http://", "https://", "mailto:", "#")):
+        return target
+    path, separator, fragment = target.partition("#")
+    if not path:
+        return target
+    candidate = ((ROOT / source_filename).parent / path).resolve()
+    try:
+        docs_relative = candidate.relative_to(ROOT).as_posix()
+    except ValueError:
+        docs_relative = None
+    if docs_relative in DOC_BY_FILENAME:
+        url = "#doc-" + DOC_BY_FILENAME[docs_relative][0]
+    else:
+        try:
+            candidate.relative_to(ROOT.parent)
+        except ValueError:
+            return target
+        url = Path(os.path.relpath(candidate, ROOT)).as_posix()
+    if separator:
+        url += "#" + fragment
+    return url
+
+
+def inline(text, source_filename):
     text = escape(text, quote=False)
     text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
-    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', text)
+
+    def replace_link(match):
+        label, target = match.groups()
+        return '<a href="%s">%s</a>' % (escape(link_url(target, source_filename), quote=True), label)
+
+    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", replace_link, text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
     return text
 
@@ -41,7 +85,7 @@ def is_separator(line):
     return all(re.fullmatch(r":?-{3,}:?", cell.replace(" ", "")) for cell in cells(line))
 
 
-def markdown_to_html(source, doc_id):
+def markdown_to_html(source, doc_id, source_filename):
     lines = source.splitlines()
     output = []
     i = 0
@@ -82,7 +126,7 @@ def markdown_to_html(source, doc_id):
             title = heading.group(2).strip()
             output.append(
                 '<h%d id="%s-%s">%s</h%d>'
-                % (level, doc_id, slug(title), inline(title), level)
+                % (level, doc_id, slug(title), inline(title, source_filename), level)
             )
             i += 1
             continue
@@ -95,11 +139,11 @@ def markdown_to_html(source, doc_id):
                 rows.append(cells(lines[i]))
                 i += 1
             html = ["<table><thead><tr>"]
-            html.extend("<th>%s</th>" % inline(cell) for cell in headers)
+            html.extend("<th>%s</th>" % inline(cell, source_filename) for cell in headers)
             html.append("</tr></thead><tbody>")
             for row in rows:
                 html.append("<tr>")
-                html.extend("<td>%s</td>" % inline(cell) for cell in row)
+                html.extend("<td>%s</td>" % inline(cell, source_filename) for cell in row)
                 html.append("</tr>")
             html.append("</tbody></table>")
             output.append("".join(html))
@@ -110,7 +154,7 @@ def markdown_to_html(source, doc_id):
             while i < len(lines) and re.match(r"^\s*[-*]\s+", lines[i]):
                 items.append(re.sub(r"^\s*[-*]\s+", "", lines[i]))
                 i += 1
-            output.append("<ul>" + "".join("<li>%s</li>" % inline(item) for item in items) + "</ul>")
+            output.append("<ul>" + "".join("<li>%s</li>" % inline(item, source_filename) for item in items) + "</ul>")
             continue
 
         if re.match(r"^\s*\d+\.\s+", line):
@@ -118,7 +162,7 @@ def markdown_to_html(source, doc_id):
             while i < len(lines) and re.match(r"^\s*\d+\.\s+", lines[i]):
                 items.append(re.sub(r"^\s*\d+\.\s+", "", lines[i]))
                 i += 1
-            output.append("<ol>" + "".join("<li>%s</li>" % inline(item) for item in items) + "</ol>")
+            output.append("<ol>" + "".join("<li>%s</li>" % inline(item, source_filename) for item in items) + "</ol>")
             continue
 
         paragraph = [line.strip()]
@@ -126,24 +170,30 @@ def markdown_to_html(source, doc_id):
         while i < len(lines) and lines[i].strip() and not special(i):
             paragraph.append(lines[i].strip())
             i += 1
-        output.append("<p>%s</p>" % inline(" ".join(paragraph)))
+        output.append("<p>%s</p>" % inline(" ".join(paragraph), source_filename))
 
     return "\n".join(output)
 
 
 nav = []
 articles = []
-for doc_id, title in DOCS:
-    source = (ROOT / (doc_id + ".md")).read_text(encoding="utf-8")
+current_group = None
+for doc_id, title, filename in DOCS:
+    source = (ROOT / filename).read_text(encoding="utf-8")
+    group = filename.split("/", 1)[0] if "/" in filename else ""
+    if group != current_group:
+        if group:
+            nav.append('<h3 class="nav-group">%s</h3>' % escape(group.capitalize()))
+        current_group = group
     nav.append(
-        '<button class="nav-doc" data-target="doc-%s"><span>%s</span><small>%s.md</small></button>'
-        % (doc_id, escape(title), doc_id)
+        '<button class="nav-doc" data-target="doc-%s"><span>%s</span><small>%s</small></button>'
+        % (doc_id, escape(title), escape(filename))
     )
     articles.append(
         '<article class="doc" id="doc-%s" data-doc="%s">'
-        '<div class="source-link"><a href="%s.md">Markdown source</a></div>'
+        '<div class="source-link"><a href="%s">Markdown source</a></div>'
         "%s</article>"
-        % (doc_id, doc_id, doc_id, markdown_to_html(source, doc_id))
+        % (doc_id, doc_id, escape(filename), markdown_to_html(source, doc_id, filename))
     )
 
 page = r'''<!doctype html>
@@ -172,6 +222,7 @@ a { color:var(--accent); }
 .nav-doc { display:flex; width:100%; flex-direction:column; align-items:flex-start; gap:2px; margin:4px 0; padding:10px 12px; border:0; border-radius:8px; background:transparent; color:var(--text); text-align:left; }
 .nav-doc small { color:var(--muted); font-size:.72rem; }
 .nav-doc:hover,.nav-doc.active { background:var(--accent-soft); color:var(--accent); }
+.nav-group { margin:16px 12px 5px; color:var(--muted); font-size:.72rem; letter-spacing:.1em; text-transform:uppercase; }
 .search-wrap { padding:0 8px 16px; }
 #search { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:7px; background:var(--bg); color:var(--text); }
 main { width:min(100%,1000px); padding:34px clamp(20px,5vw,64px) 70px; }
@@ -215,12 +266,50 @@ footer { margin-top:50px; padding-top:18px; border-top:1px solid var(--line); co
   .doc:first-of-type { break-before:auto; }
   body { background:#fff; color:#000; }
 }
+/* Welcome-prototype Nightfall treatment. */
+:root { color-scheme:dark; --bg:#101214; --panel:#0b1713; --text:#f1f7ee; --muted:#a4b8af; --line:#b5f2cc38; --accent:#bcfa73; --accent-soft:#184833; --code:#081c17; --paper:#060e0d; --ink:#f1f7ee; --quiet:#a4b8af; --rule:#b5f2cc38; --mono:Consolas,"Liberation Mono",monospace; }
+:root[data-theme="light"] { color-scheme:light; --bg:#f5f7fb; --panel:#fff; --text:#1d2733; --muted:#617083; --line:#dce3ec; --accent:#1769aa; --accent-soft:#e7f1fb; --code:#eef2f6; --paper:#f5f7fb; --ink:#1d2733; --quiet:#617083; --rule:#dce3ec; }
+body { background:var(--bg); color:var(--text); }
+.topbar { background:var(--panel); border-bottom:1px solid var(--line); }
+.brand { display:flex; align-items:center; gap:10px; color:var(--text); }
+.brand .mark { width:34px; height:34px; color:var(--accent); flex:0 0 auto; }
+.brand span { color:var(--text); }
+.brand .brand-subtitle { color:var(--quiet); font:12px var(--mono); letter-spacing:.04em; }
+.mark,.hero-mark { fill:none; stroke:currentColor; stroke-width:1.7; }
+.status { display:flex; align-items:center; gap:8px; color:var(--quiet); font:12px var(--mono); white-space:nowrap; }
+.status::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--accent); box-shadow:0 0 12px var(--accent); }
+.tool { border-color:var(--line); background:var(--panel); color:var(--text); }
+.sidebar { background:var(--panel); border-right:1px solid var(--line); }
+.nav-doc { color:var(--text); }
+.nav-doc small,.nav-group { color:var(--quiet); }
+.nav-doc:hover,.nav-doc.active { background:var(--accent-soft); color:var(--accent); }
+#search { background:var(--bg); color:var(--text); border-color:var(--line); }
+main { background:radial-gradient(ellipse at 82% 0%,#18483355,transparent 48%); }
+.welcome { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:30px; padding:0 0 28px; margin-bottom:24px; border-bottom:1px solid var(--rule); }
+.welcome .kicker { display:flex; align-items:center; gap:12px; color:var(--accent); font:12px var(--mono); letter-spacing:.2em; text-transform:uppercase; }
+.welcome .kicker::before { content:""; width:34px; height:1px; background:currentColor; }
+.welcome h1 { margin:.12em 0 .17em; font-size:clamp(2.2rem,5vw,4.8rem); line-height:1.05; letter-spacing:-.055em; }
+.welcome h1 span { color:var(--accent); }
+.welcome .ready { color:var(--quiet); font-size:clamp(15px,1.5vw,21px); }
+.hero-mark { width:clamp(80px,12vw,150px); height:clamp(80px,12vw,150px); color:var(--accent); filter:drop-shadow(0 0 18px #bcfa7330); }
+.source-link a,footer { color:var(--quiet); }
+a { color:var(--accent); }
+@media (max-width:800px) { .status,.brand-subtitle,.hero-mark { display:none; } .welcome { grid-template-columns:1fr; gap:0; } .welcome .kicker::before { display:none; } }
+@media print { .welcome { display:none; } body { background:#fff; color:#000; } }
 </style>
 </head>
 <body>
 <header class="topbar">
   <button id="menu" class="tool" type="button" aria-label="Toggle navigation">Menu</button>
-  <div class="brand"><span>MantOS</span> documentation</div>
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 40 40" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Z" stroke-width="2.2"/>
+      <path d="M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z" fill="currentColor"/>
+      <path d="m17 27 3 3 3-3"/>
+    </svg>
+    <span>MantOS</span><span class="brand-subtitle">/ documentation</span>
+  </div>
+  <div class="status">Documentation online</div>
   <button id="theme" class="tool" type="button">Dark theme</button>
   <button id="print" class="tool" type="button">Print</button>
 </header>
@@ -231,6 +320,18 @@ footer { margin-top:50px; padding-top:18px; border-top:1px solid var(--line); co
     <nav aria-label="Documentation sections">__NAV__</nav>
   </aside>
   <main>
+    <section class="welcome" aria-label="Welcome to MantOS documentation">
+      <div>
+        <p class="kicker">MantOS / Documentation</p>
+        <h1>Explore the <span>system.</span></h1>
+        <p class="ready">Kernel, drivers, programs, and implementation notes.</p>
+      </div>
+      <svg class="hero-mark" viewBox="0 0 40 40" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Z" stroke-width="2.2"/>
+        <path d="M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z" fill="currentColor"/>
+        <path d="m17 27 3 3 3-3"/>
+      </svg>
+    </section>
     __ARTICLES__
     <div id="no-results">No documentation matches your search.</div>
     <footer>Static MantOS documentation fallback. Use docs_service.py for dynamic Markdown loading and automatic refresh.</footer>
@@ -266,6 +367,10 @@ function showDoc(id) {
 }
 
 navButtons.forEach(button => button.addEventListener('click', () => showDoc(button.dataset.target)));
+window.addEventListener('hashchange', () => {
+  const id = location.hash.slice(1);
+  if (docs.some(doc => doc.id === id) && id !== current) showDoc(id);
+});
 search.addEventListener('input', render);
 document.getElementById('menu').addEventListener('click', () => document.body.classList.toggle('sidebar-open'));
 document.getElementById('print').addEventListener('click', () => window.print());
@@ -276,7 +381,7 @@ function setTheme(theme) {
   themeButton.textContent = theme === 'dark' ? 'Light theme' : 'Dark theme';
   try { localStorage.setItem('mantos-theme', theme); } catch (error) {}
 }
-let savedTheme = 'light';
+let savedTheme = 'dark';
 try { savedTheme = localStorage.getItem('mantos-theme') || 'light'; } catch (error) {}
 setTheme(savedTheme);
 themeButton.addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));

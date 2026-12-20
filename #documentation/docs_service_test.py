@@ -35,5 +35,28 @@ class DocumentVersionTests(unittest.TestCase):
                 self.assertNotEqual(missing, docs_service.document_version())
 
 
+class NestedDocumentTests(unittest.TestCase):
+    def test_links_are_resolved_from_the_nested_markdown_file(self):
+        self.assertEqual(
+            docs_service.link_url("desktop.md", "programs/index.md"),
+            "/#programs-desktop",
+        )
+        self.assertEqual(
+            docs_service.link_url("../graphics.md", "programs/desktop.md"),
+            "/#graphics",
+        )
+        self.assertEqual(
+            docs_service.link_url(
+                "../../programs/desktop/src/main.rs", "programs/desktop.md"
+            ),
+            "/files/programs/desktop/src/main.rs",
+        )
+
+    def test_nested_document_payload_renders_internal_links(self):
+        payload = docs_service.document_payload("programs-index")
+        self.assertIn('href="/#programs-desktop"', payload["html"])
+        self.assertIn('href="/files/programs/desktop/src/main.rs"', docs_service.document_payload("programs-desktop")["html"])
+
+
 if __name__ == "__main__":
     unittest.main()

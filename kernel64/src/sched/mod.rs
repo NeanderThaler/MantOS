@@ -1,16 +1,16 @@
 use core::arch::asm;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::process::ProcessState;
 
-pub const MAX_THREADS: usize = 5;
+pub const MAX_THREADS: usize = 11;
 pub const KERNEL_SLOTS: usize = 2;
 pub const USER_SLOT_BASE: usize = 2;
-pub const USER_SLOT_COUNT: usize = 2;
-pub const IDLE_INDEX: usize = 4;
+pub const USER_SLOT_COUNT: usize = 8;
+pub const IDLE_INDEX: usize = 10;
 pub const SPAWN_ERROR: usize = MAX_THREADS;
 pub const STACK_SIZE: u64 = 16384;
-pub const KERNEL_STACK_BASE: u64 = 0x300000;
+pub const KERNEL_STACK_BASE: u64 = 0x500000;
 
 pub type ThreadState = ProcessState;
 pub type ThreadEntry = extern "C" fn();
@@ -49,6 +49,8 @@ static mut THREADS: [Thread; MAX_THREADS] = [Thread::empty(); MAX_THREADS];
 static mut CURRENT: usize = 0;
 static mut INITIALIZED: bool = false;
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+static TOTAL_TICKS: AtomicU64 = AtomicU64::new(0);
+static IDLE_TICKS: AtomicU64 = AtomicU64::new(0);
 
 extern "C" {
     fn switch_context(old_rsp: *mut u64, new_rsp: u64);
@@ -233,6 +235,20 @@ pub fn reap_user(process_index: usize) {
     interrupt_restore(flags);
 }
 
+pub fn kill_user(process_index: usize) {
+    if process_index >= USER_SLOT_COUNT {
+        return;
+    }
+    let slot = USER_SLOT_BASE + process_index;
+    let flags = interrupt_save();
+    unsafe {
+        if THREADS[slot].state != ThreadState::Empty {
+            THREADS[slot].state = ThreadState::Exited;
+        }
+    }
+    interrupt_restore(flags);
+}
+
 pub fn current_process() -> Option<usize> {
     unsafe {
         if is_user_slot(CURRENT) && THREADS[CURRENT].state != ThreadState::Empty {
@@ -354,7 +370,25 @@ pub fn current_id() -> u32 {
     unsafe { THREADS[CURRENT].id }
 }
 
+pub fn cpu_stats() -> (u64, u64) {
+    (
+        TOTAL_TICKS.load(Ordering::Relaxed),
+        IDLE_TICKS.load(Ordering::Relaxed),
+    )
+}
+
 pub fn on_timer_tick() {
+    if unsafe { INITIALIZED } {
+        TOTAL_TICKS.fetch_add(1, Ordering::Relaxed);
+        let current = unsafe { CURRENT };
+        if current == IDLE_INDEX {
+            IDLE_TICKS.fetch_add(1, Ordering::Relaxed);
+        } else if unsafe { THREADS[current].state } == ThreadState::Running {
+            if let Some(index) = current_process() {
+                crate::process::account_tick(index);
+            }
+        }
+    }
     schedule();
 }
 
@@ -370,6 +404,8 @@ pub fn start() -> ! {
             .find(|&index| THREADS[index].state == ThreadState::Ready)
             .unwrap_or(IDLE_INDEX);
         CURRENT = selected;
+        TOTAL_TICKS.store(0, Ordering::Relaxed);
+        IDLE_TICKS.store(0, Ordering::Relaxed);
         INITIALIZED = true;
         THREADS[selected].state = ThreadState::Running;
         activate_slot(selected);
@@ -419,6 +455,12 @@ mod tests {
             thread(ThreadState::Ready),
             thread(ThreadState::Empty),
             thread(ThreadState::Empty),
+            thread(ThreadState::Empty),
+            thread(ThreadState::Empty),
+            thread(ThreadState::Empty),
+            thread(ThreadState::Empty),
+            thread(ThreadState::Empty),
+            thread(ThreadState::Empty),
             thread(ThreadState::Ready),
         ];
         assert_eq!(select_next(&threads, 0), Some(1));
@@ -432,6 +474,11 @@ mod tests {
             thread(ThreadState::Exited),
             thread(ThreadState::Blocked),
             thread(ThreadState::Blocked),
+            thread(ThreadState::Blocked),
+            thread(ThreadState::Blocked),
+            thread(ThreadState::Blocked),
+            thread(ThreadState::Blocked),
+            thread(ThreadState::Blocked),
             thread(ThreadState::Ready),
         ];
         assert_eq!(select_next(&threads, 0), Some(IDLE_INDEX));
@@ -439,22 +486,12 @@ mod tests {
 
     #[test]
     fn does_not_select_current_or_blocked_threads() {
-        let threads = [
-            thread(ThreadState::Running),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Ready),
-        ];
+        let mut threads = [thread(ThreadState::Blocked); MAX_THREADS];
+        threads[0] = thread(ThreadState::Running);
+        threads[IDLE_INDEX] = thread(ThreadState::Ready);
         assert_eq!(select_next(&threads, 0), Some(IDLE_INDEX));
 
-        let threads = [
-            thread(ThreadState::Running),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-            thread(ThreadState::Blocked),
-        ];
+        threads[IDLE_INDEX] = thread(ThreadState::Blocked);
         assert_eq!(select_next(&threads, 0), None);
     }
 }

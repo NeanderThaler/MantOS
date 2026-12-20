@@ -17,6 +17,32 @@ fn invalid_run() -> i64 {
     result as i64
 }
 
+fn invalid_write() -> i64 {
+    let result: u64;
+    unsafe {
+        asm!(
+            "int 0x80",
+            inlateout("rax") 22u64 => result,
+            in("rdi") 0x1000u64,
+            in("rsi") 1u64
+        );
+    }
+    result as i64
+}
+
+fn empty_write() -> i64 {
+    let result: u64;
+    unsafe {
+        asm!(
+            "int 0x80",
+            inlateout("rax") 22u64 => result,
+            in("rdi") 0u64,
+            in("rsi") 0u64
+        );
+    }
+    result as i64
+}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     sdk::write_str("parent panic\n");
@@ -46,6 +72,14 @@ pub extern "C" fn app_main() -> u64 {
     }
     if invalid_run() != -1 {
         sdk::write_str("parent invalid pointer failed\n");
+        return 1;
+    }
+    if invalid_write() != -1 {
+        sdk::write_str("parent invalid write failed\n");
+        return 1;
+    }
+    if empty_write() != 0 {
+        sdk::write_str("parent empty write failed\n");
         return 1;
     }
     if sdk::wait(pid as u32) != -4 {

@@ -86,6 +86,48 @@ pub fn resolve(cwd: &[u8], input: &[u8], output: &mut [u8; PATH_CAPACITY]) -> Op
     Some(output_length)
 }
 
+pub fn resolve_executable(
+    cwd: &[u8],
+    search_path: &[u8],
+    input: &[u8],
+    output: &mut [u8; PATH_CAPACITY],
+    mut exists: impl FnMut(&[u8]) -> bool,
+) -> Option<usize> {
+    if input.is_empty() || cwd.len() > MAX_PATH {
+        return None;
+    }
+
+    if input.contains(&b'/') {
+        let length = resolve(cwd, input, output)?;
+        return exists(&output[..=length]).then_some(length);
+    }
+    if search_path.is_empty() {
+        return None;
+    }
+
+    for entry in search_path.split(|byte| *byte == b':') {
+        let mut directory = [0u8; PATH_CAPACITY];
+        let directory_length = if entry.is_empty() {
+            directory[..cwd.len()].copy_from_slice(cwd);
+            cwd.len()
+        } else {
+            let Some(length) = resolve(cwd, entry, &mut directory) else {
+                continue;
+            };
+            length
+        };
+        let mut candidate = [0u8; PATH_CAPACITY];
+        let Some(length) = resolve(&directory[..directory_length], input, &mut candidate) else {
+            continue;
+        };
+        if exists(&candidate[..=length]) {
+            output.copy_from_slice(&candidate);
+            return Some(length);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +168,46 @@ mod tests {
         let input = [b'a'; MAX_PATH + 1];
         let mut output = [0u8; PATH_CAPACITY];
         assert!(resolve(b"/", &input, &mut output).is_none());
+    }
+
+    fn assert_executable(
+        cwd: &[u8],
+        search_path: &[u8],
+        input: &[u8],
+        expected: &[u8],
+    ) {
+        let mut output = [0u8; PATH_CAPACITY];
+        let length = resolve_executable(cwd, search_path, input, &mut output, |path| {
+            path.len() == expected.len() + 1
+                && &path[..expected.len()] == expected
+                && path[expected.len()] == 0
+        })
+        .unwrap();
+        assert_eq!(&output[..length], expected);
+        assert_eq!(output[length], 0);
+    }
+
+    #[test]
+    fn finds_bare_executables_through_search_path() {
+        assert_executable(b"/", b"/bin", b"HELLO", b"/bin/HELLO");
+        assert_executable(b"/", b"/missing:/bin", b"HELLO", b"/bin/HELLO");
+    }
+
+    #[test]
+    fn absolute_executable_paths_bypass_search_path() {
+        assert_executable(b"/", b"/other", b"/bin/HELLO", b"/bin/HELLO");
+        assert_executable(b"/bin", b"/other", b"./HELLO", b"/bin/HELLO");
+    }
+
+    #[test]
+    fn empty_search_path_entry_uses_current_directory() {
+        assert_executable(b"/bin", b":/other", b"HELLO", b"/bin/HELLO");
+    }
+
+    #[test]
+    fn missing_executables_are_not_accepted() {
+        let mut output = [0u8; PATH_CAPACITY];
+        assert!(resolve_executable(b"/", b"/bin", b"MISSING", &mut output, |_| false).is_none());
+        assert!(resolve_executable(b"/", b"/bin", b"/bin/MISSING", &mut output, |_| false).is_none());
     }
 }

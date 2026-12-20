@@ -24,6 +24,18 @@ DOCS = (
     ("executables", "Executables and user-program ABI plan", "executables.md"),
     ("network", "Networking plan", "network.md"),
     ("graphics", "Graphics and window manager plan", "graphics.md"),
+    ("window-manager", "Multiple-shell window manager plan", "window-manager-plan.md"),
+    ("programs-index", "Programs", "programs/index.md"),
+    ("programs-desktop", "Desktop", "programs/desktop.md"),
+    ("programs-hello", "Hello", "programs/hello.md"),
+    ("programs-msh", "MantOS Shell", "programs/msh.md"),
+    ("programs-parent", "Parent process test", "programs/parent.md"),
+    ("programs-worker", "Worker process test", "programs/worker.md"),
+    ("programs-top", "Process monitor", "programs/top.md"),
+    ("programs-webserver", "Webserver", "programs/webserver.md"),
+    ("programs-telnetd", "Telnetd", "programs/telnetd.md"),
+    ("programs-mrustc", "Rust-subset compiler", "programs/mrustc.md"),
+    ("programs-sdk", "User-program SDK", "programs/sdk.md"),
 )
 DOC_BY_ID = {doc_id: (title, filename) for doc_id, title, filename in DOCS}
 DOC_BY_FILENAME = {filename: (doc_id, title) for doc_id, title, filename in DOCS}
@@ -49,22 +61,27 @@ def cells(line):
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def link_url(target):
+def link_url(target, source_filename=None):
     target = target.replace("&amp;", "&")
     if target.startswith(("http://", "https://", "mailto:", "#")):
         return target
     path, separator, fragment = target.partition("#")
     if not path:
         return target
-    candidate = (BASE_DIR / path).resolve()
+    base_dir = (BASE_DIR / source_filename).parent if source_filename else BASE_DIR
+    candidate = (base_dir / path).resolve()
     try:
         relative = candidate.relative_to(REPO_ROOT)
     except ValueError:
         return target
-    if candidate.parent == BASE_DIR and candidate.suffix == ".md":
-        if candidate.name in DOC_BY_FILENAME:
-            doc_id = DOC_BY_FILENAME[candidate.name][0]
-            return "/#" + doc_id + (("#" + fragment) if separator else "")
+    try:
+        docs_relative = candidate.relative_to(BASE_DIR).as_posix()
+    except ValueError:
+        docs_relative = None
+    if docs_relative in DOC_BY_FILENAME:
+        doc_id = DOC_BY_FILENAME[docs_relative][0]
+        url = "/#" + doc_id
+    elif candidate.parent == BASE_DIR and candidate.suffix == ".md":
         url = "/docs/" + quote(candidate.name)
     elif candidate.parent == BASE_DIR and candidate.name == "viewer.html":
         url = "/"
@@ -75,13 +92,13 @@ def link_url(target):
     return url
 
 
-def inline(text):
+def inline(text, source_filename=None):
     text = escape(text, quote=False)
     text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
 
     def replace_link(match):
         label, target = match.groups()
-        return '<a href="%s">%s</a>' % (escape(link_url(target), quote=True), label)
+        return '<a href="%s">%s</a>' % (escape(link_url(target, source_filename), quote=True), label)
 
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", replace_link, text)
     return re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
@@ -93,7 +110,9 @@ def is_separator(line):
     return all(re.fullmatch(r":?-{3,}:?", cell.replace(" ", "")) for cell in cells(line))
 
 
-def markdown_to_html(source, doc_id):
+def markdown_to_html(source, doc_id, source_filename=None):
+    if source_filename is None:
+        source_filename = DOC_BY_ID.get(doc_id, (None, doc_id + ".md"))[1]
     lines = source.splitlines()
     output = []
     i = 0
@@ -150,7 +169,7 @@ def markdown_to_html(source, doc_id):
             title = heading.group(2).strip()
             output.append(
                 '<h%d id="%s-%s">%s</h%d>'
-                % (level, doc_id, slug(title), inline(title), level)
+                % (level, doc_id, slug(title), inline(title, source_filename), level)
             )
             i += 1
             continue
@@ -163,11 +182,11 @@ def markdown_to_html(source, doc_id):
                 rows.append(cells(lines[i]))
                 i += 1
             html = ["<table><thead><tr>"]
-            html.extend("<th>%s</th>" % inline(cell) for cell in headers)
+            html.extend("<th>%s</th>" % inline(cell, source_filename) for cell in headers)
             html.append("</tr></thead><tbody>")
             for row in rows:
                 html.append("<tr>")
-                html.extend("<td>%s</td>" % inline(cell) for cell in row)
+                html.extend("<td>%s</td>" % inline(cell, source_filename) for cell in row)
                 html.append("</tr>")
             html.append("</tbody></table>")
             output.append("".join(html))
@@ -178,7 +197,7 @@ def markdown_to_html(source, doc_id):
             while i < len(lines) and re.match(r"^\s*[-*]\s+", lines[i]):
                 items.append(re.sub(r"^\s*[-*]\s+", "", lines[i]))
                 i += 1
-            output.append("<ul>" + "".join("<li>%s</li>" % inline(item) for item in items) + "</ul>")
+            output.append("<ul>" + "".join("<li>%s</li>" % inline(item, source_filename) for item in items) + "</ul>")
             continue
 
         if re.match(r"^\s*\d+\.\s+", line):
@@ -186,7 +205,7 @@ def markdown_to_html(source, doc_id):
             while i < len(lines) and re.match(r"^\s*\d+\.\s+", lines[i]):
                 items.append(re.sub(r"^\s*\d+\.\s+", "", lines[i]))
                 i += 1
-            output.append("<ol>" + "".join("<li>%s</li>" % inline(item) for item in items) + "</ol>")
+            output.append("<ol>" + "".join("<li>%s</li>" % inline(item, source_filename) for item in items) + "</ol>")
             continue
 
         paragraph = [line.strip()]
@@ -194,7 +213,7 @@ def markdown_to_html(source, doc_id):
         while i < len(lines) and lines[i].strip() and not special(i):
             paragraph.append(lines[i].strip())
             i += 1
-        output.append("<p>%s</p>" % inline(" ".join(paragraph)))
+        output.append("<p>%s</p>" % inline(" ".join(paragraph), source_filename))
 
     return "\n".join(output)
 
@@ -220,7 +239,7 @@ def document_payload(doc_id):
     return {
         "id": doc_id,
         "title": title,
-        "html": markdown_to_html(source, doc_id),
+        "html": markdown_to_html(source, doc_id, filename),
     }
 
 
@@ -312,7 +331,7 @@ class DocumentationHandler(BaseHTTPRequestHandler):
             self.send_json({"results": search_documents(query)})
             return
 
-        match = re.fullmatch(r"/api/documents/([a-z]+)", path)
+        match = re.fullmatch(r"/api/documents/([a-z0-9-]+)", path)
         if match and match.group(1) in DOC_BY_ID:
             self.send_json(document_payload(match.group(1)))
             return
@@ -324,7 +343,7 @@ class DocumentationHandler(BaseHTTPRequestHandler):
             self.send_file(BASE_DIR / "mermaid.LICENSE", "text/plain; charset=utf-8")
             return
 
-        match = re.fullmatch(r"/docs/([^/]+\.md)", path)
+        match = re.fullmatch(r"/docs/(.+\.md)", path)
         if match and match.group(1) in DOC_BY_FILENAME:
             filename = match.group(1)
             self.send_file(BASE_DIR / filename, "text/markdown; charset=utf-8")
