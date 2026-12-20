@@ -2,7 +2,7 @@
 
 ## Design overview
 
-MantOS is a monolithic, 32-bit x86 kernel with a small assembly bootloader. There is no kernel module system, process isolation, or dynamic loader. The bootloader loads a flat kernel image into low memory; the kernel then installs its own descriptor tables and interrupt handlers.
+MantOS currently boots through a 32-bit C++ loader into a minimal 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel currently provides serial output; module loading, process isolation, and the remaining drivers are planned.
 
 ```mermaid
 flowchart LR
@@ -10,7 +10,9 @@ flowchart LR
     S1 -->|"Loads BOOT2.SYS"| S2["Stage 2<br/>0xA000"]
     S2 -->|"Loads KERNEL.SYS"| PM["Protected-mode stub<br/>0xB000"]
     PM -->|"Enters 32-bit mode"| KE["Kernel entry<br/>0xB200"]
-    KE --> K["C++ kernel and drivers"]
+    KE --> K["32-bit C++ loader"]
+    K -->|"Reads 256 sectors from LBA 1"| L["64-bit kernel image<br/>0x100000"]
+    L -->|"Paging + long mode"| R["Rust kernel entry<br/>_start"]
 ```
 
 ## Planned 64-bit repository layout
@@ -35,6 +37,10 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `boot/boot_stage2.asm` | E820 memory map and `KERNEL.SYS` loading | Implemented experimentally |
 | `boot/bootkernel.asm` | Protected-mode transition and transfer to the kernel | Implemented |
 | `boot/kernel_entry.asm` | Kernel stack setup and call to `kernel_main()` | Implemented |
+| `boot/long_mode.asm` | 64-bit GDT, paging enable, and long-mode transition | Implemented |
+| `kernel/Loader64.cpp` | Identity page tables for the first 16 MiB | Implemented |
+| `kernel64/src/main.rs` | Minimal 64-bit Rust kernel and serial output | Implemented |
+| `kernel64/src/arch/x86_64/entry.asm` | 64-bit stack setup and kernel entry | Implemented |
 | `kernel/Kernel.cpp` | Kernel singleton and initialization sequence | Implemented |
 | `kernel/KernelShell.cpp` | Interactive command line | Implemented |
 | `kernel/MemoryManager.cpp` | Bump allocator and E820 display | Implemented, not a general-purpose allocator |
@@ -67,6 +73,11 @@ The bootloader and kernel use fixed low-memory addresses. The kernel is linked a
 | `0x200000` | Starting point of the kernel bump-allocator counter |
 | `0x90000` | Temporary stack used during the protected-mode transition |
 | `0xE00000` | Kernel stack top set by `kernel_entry.asm` |
+| `0x70000` | PML4 page table for the 64-bit transition |
+| `0x71000` | Page-directory-pointer table |
+| `0x72000` | Page directory with 2 MiB mappings |
+| `0x100000` | 64-bit Rust kernel load address |
+| `0x200000` | 64-bit kernel stack top |
 
 The E820 count and entries are consumed by `MemoryManager::printMemoryInfo()`. The allocator advances in 4 KiB units; it does not use the E820 map to reserve or exclude memory regions.
 
@@ -115,6 +126,8 @@ boot_stage2.sys + kernel.sys
 boot_stage1.bin
   -> first bytes of mantoshdd.img sector 0
 ```
+
+The 64-bit kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit loader reads that image with the ATA driver before entering long mode. QEMU is invoked as `qemu-system-x86_64`.
 
 `copystuff` uses a loop device with a 1,048,576-byte offset (sector 2048), mounts it at `/mnt/mantosHD`, copies the two files, unmounts it, and runs `copyboot.py`. `copyboot.py` writes the stage 1 bytes to the beginning of the image while preserving the partition table.
 

@@ -8,8 +8,14 @@ CC = /usr/local/i386elfgcc/bin/i386-elf-g++
 GDB = /usr/local/i386elfgcc/bin/i386-elf-gdb
 LD = /usr/local/i386elfgcc/bin/i386-elf-ld
 
+KERNEL64_DIR = kernel64
+KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
+KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
+KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
+KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
+
 # -g: Use debugging symbols in gcc
-CFLAGS = -g -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
+CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
 
 # First rule is run by default
 boot_stage1: boot/boot_stage1.bin
@@ -21,7 +27,24 @@ boot_stage2: boot/boot_stage2.bin
 bootkernel: boot/bootkernel.bin kernel.bin
 		cat $^ > kernel.sys
 
-copystuff:
+.PHONY: kernel64_image
+kernel64_image: $(KERNEL64_SYS)
+
+$(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
+	nasm -f elf64 $< -o $@
+
+$(KERNEL64_ELF): $(KERNEL64_DIR)/src/main.rs $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
+	rm -f $@
+	cd $(KERNEL64_DIR) && cargo build --release
+
+$(KERNEL64_BIN): $(KERNEL64_ELF)
+	objcopy -O binary $< $@
+
+$(KERNEL64_SYS): $(KERNEL64_BIN)
+	dd if=$< of=$@ bs=512 conv=sync status=none
+	truncate -s 131072 $@
+
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -30,16 +53,17 @@ copystuff:
 	sudo umount /dev/loop40
 	sudo losetup -d /dev/loop40
 	python copyboot.py
+	dd if=$(KERNEL64_SYS) of=mantoshdd.img bs=512 seek=1 conv=notrunc status=none
 
 kernelhello.bin: boot/bootsect_hello.bin
 		cat $^ > kernelhello.bin
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernel_entry.o cpu/_Assembly.o ${OBJ}
+kernel.bin: boot/kernel_entry.o cpu/_Assembly.o boot/long_mode.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200 --oformat binary
 
-kernel.elf: boot/kernel_entry.o cpu/_Assembly.o ${OBJ}
+kernel.elf: boot/kernel_entry.o cpu/_Assembly.o boot/long_mode.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200
 
 
@@ -47,10 +71,10 @@ run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
 runMant: boot_stage1 boot_stage2 bootkernel copystuff
-	qemu-system-i386 -hda mantoshdd.img -serial file:serial.log
+	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log
 
 runDebug: boot_stage1 boot_stage2 bootkernel kernel.elf copystuff
-	qemu-system-i386 -hda mantoshdd.img -serial file:serial.log -s -S &
+	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log -s -S &
 	${GDB} -ex "file kernel.elf" -ex "target remote localhost:1234"
 
 emptyDiskImage:
@@ -80,3 +104,5 @@ umountImage:
 clean:
 	rm -rf *.bin *.dis *.o os-image.bin *.elf
 	rm -rf kernel/*.o boot/*.bin drivers/*.o boot/*.o cpu/*.o libc/*.o
+	cd $(KERNEL64_DIR) && cargo clean
+	rm -f $(KERNEL64_BIN) $(KERNEL64_SYS) $(KERNEL64_ENTRY)
