@@ -100,10 +100,12 @@ The bootloader and kernel use fixed low-memory addresses. The kernel is linked a
 | `0x100000` | 64-bit Rust kernel load address |
 | `0x200000` | 64-bit kernel stack top |
 | `0x300000`–`0x314000` | Five fixed 16 KiB ring-0 scheduler stacks |
+| `0x320000`–`0x328000` | Graphics framebuffer/back-buffer page tables |
 | `0x400000`–`0x500000` | Per-process virtual ELF image region |
 | `0x600000`–`0x640000` | Four 64 KiB kernel-module slots |
 | `0x700000`–`0x800000` | Per-process virtual user stack region |
 | `0x800000`–`0x1000000` | Fixed physical pool for two process image/stack/page-table slots |
+| `0x1000000` | Graphics back buffer (about 8 MiB) |
 
 The E820 count and entries are consumed by `MemoryManager::printMemoryInfo()`. The allocator advances in 4 KiB units; it does not use the E820 map to reserve or exclude memory regions.
 

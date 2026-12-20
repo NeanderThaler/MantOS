@@ -6,13 +6,14 @@ use core::panic::PanicInfo;
 mod arch;
 mod drivers;
 mod fs;
+mod graphics;
 mod modules;
 mod process;
 mod program;
 mod sched;
 mod shell;
 
-use drivers::{ata::AtaDrive, keyboard, mouse, serial, timer, vga};
+use drivers::{ata::AtaDrive, framebuffer, keyboard, mouse, serial, timer, vga};
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
@@ -68,6 +69,9 @@ extern "C" fn kernel_main() -> ! {
     keyboard::init();
     let mouse_ready = mouse::init();
     arch::x86_64::idt::set_mouse_irq_enabled(mouse_ready);
+    if framebuffer::init() {
+        let _ = graphics::desktop::init();
+    }
     arch::x86_64::user::init();
     arch::x86_64::idt::enable_interrupts();
 

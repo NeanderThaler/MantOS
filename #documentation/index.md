@@ -33,9 +33,9 @@ Then open `http://127.0.0.1:8765/`. The service reads the Markdown files on each
 | Area | Current implementation |
 | --- | --- |
 | CPU | 32-bit protected mode, GDT, IDT, exceptions 0–31, IRQs 32–47 |
-| Storage | BIOS CHS bootloader reads, ATA/IDE PIO support, and case-sensitive FAT32 long filenames |
-| Display | 80×25 VGA text mode with scrolling and hardware cursor |
-| Input | PS/2 keyboard with scancode set 1 and German QWERTZ mapping |
+| Storage | BIOS CHS bootloader reads, ATA/IDE PIO read/write support, and case-sensitive FAT32 long filenames |
+| Display | 80×25 VGA text mode; experimental double-buffered QEMU DISPI 1920×1080 framebuffer with basic test windows |
+| Input | PS/2 keyboard and mouse event queues with German QWERTZ mapping |
 | Memory | BIOS E820 map and a simple bump allocator |
 | Time | PIT timer at approximately 10 kHz with busy-wait sleep |
 | Diagnostics | COM1 serial port at 38400 baud, 8N1 |
