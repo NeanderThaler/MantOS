@@ -11,6 +11,8 @@ DOCS = [
     ("boot", "Boot process"),
     ("implementation", "Features and limitations"),
     ("plan", "64-bit kernel plan"),
+    ("network", "Networking plan"),
+    ("graphics", "Graphics and window manager plan"),
 ]
 
 

@@ -1,0 +1,165 @@
+# Networking plan
+
+## Status and scope
+
+Networking is a proposed expansion, not an implemented feature. The 64-bit Rust kernel has driver, filesystem, scheduler, module, and program-loading foundations, but no PCI or network stack yet.
+
+Implement the first version in the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader unless a later requirement specifically needs legacy-kernel networking. Keep the initial driver built into the kernel; do not make networking depend on the experimental module loader. A module can be considered after the network interface ABI and DMA/interrupt lifetime rules are stable.
+
+This document complements the [64-bit kernel plan](plan.md), which lists networking as a separate expansion. It does not replace that plan.
+
+## Reference environment and goals
+
+- Use a QEMU `e1000` PCI NIC as the first hardware target (Intel 82540EM-compatible, commonly PCI ID `8086:100e`). Add other NIC models as separate drivers later.
+- Start with Ethernet II, IPv4, ARP, and UDP. Implement TCP after UDP has a working socket and packet-buffer path.
+- Start with a static IPv4 address, netmask, and default gateway. A common QEMU user-networking test configuration is `10.0.2.15/24` via `10.0.2.2`; verify whether the selected QEMU setup requires DHCP before choosing the final test setup.
+- Start with a kernel-mode socket API. User-mode socket syscalls require separate scheduler and syscall integration.
+- Validate in QEMU first. Physical-NIC support is a later validation milestone, not something inferred from a successful QEMU test.
+
+## Proposed architecture
+
+```mermaid
+flowchart LR
+    A[Kernel socket API] --> B[UDP and TCP]
+    B --> C[IPv4]
+    C --> D[ARP]
+    D --> E[Ethernet]
+    E --> F[NIC driver]
+    F --> G[PCI, DMA, and interrupts]
+```
+
+The receive path runs in reverse: NIC RX ring, Ethernet, optional ARP, IPv4, then UDP or TCP socket delivery. Transmit uses the same layers in the opposite direction. Each layer must validate lengths and applicable checksums before passing a packet upward.
+
+### Proposed source layout
+
+```text
+kernel64/src/
+├── drivers/
+│   ├── pci.rs          # PCI configuration and device enumeration
+│   ├── e1000.rs        # e1000 register, descriptor, RX, and TX support
+│   └── port.rs         # existing port-I/O helpers, extended as needed
+└── net/
+    ├── mod.rs          # network interface registration and initialization
+    ├── ethernet.rs     # Ethernet header and EtherType handling
+    ├── ipv4.rs         # IPv4 headers, checksums, and protocol dispatch
+    ├── arp.rs          # ARP cache, requests, and replies
+    ├── udp.rs          # UDP headers and datagram sockets
+    ├── tcp.rs          # TCP connection state and reliable byte stream
+    └── socket.rs       # kernel-mode socket API and buffer ownership
+```
+
+When these files are added, update the source discovery in [Makefile](../Makefile) if the new `net/` directory is not covered by its wildcard. Do not assume that adding a directory automatically adds it to the build.
+
+## Prerequisites and integration work
+
+| Area | Required work | Reason |
+| --- | --- | --- |
+| PCI | Add configuration-mechanism access, enumeration, BAR decoding, bus mastering, and interrupt-pin handling. | The current kernel does not have a PCI enumerator. |
+| Wide I/O and MMIO | Extend [port.rs](../kernel64/src/drivers/port.rs) with the required wide port operations and add volatile MMIO accessors where the NIC needs them. | Device registers are not all byte-wide or port-mapped. |
+| DMA memory | Provide a fixed DMA pool or a physical-page allocator with explicit physical addresses, stable lifetimes, and mapping rules. | RX/TX rings and packet buffers must remain valid while the device uses them. Do not use an unreclaimable bump allocation as a DMA design. |
+| Interrupts | Add generic IRQ stubs, registration, dispatch, and PIC EOI handling for the NIC IRQ. Start with the legacy PIC; MSI/APIC can follow later. | [idt.rs](../kernel64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel64/src/arch/x86_64/entry.asm) currently expose only the IRQ0/IRQ1 paths needed by the existing drivers. |
+| Build and image size | Add new sources to the build and check the kernel image size. | The current loader reads a fixed 256 sectors (128 KiB). If the network stack exceeds that size, update the image padding/truncation and loader read length together and add a size check. |
+| Concurrency | Define packet-pool ownership, interrupt-safe queues/locking, and timer-based timeouts. | RX/TX completion and protocol processing can race; no packet allocation or blocking wait should occur in an IRQ handler. |
+
+PCI MMIO BARs and DMA memory must be mapped explicitly where required. Do not assume that every BAR or DMA buffer is covered by the existing identity mapping.
+
+## Network interfaces
+
+| Layer | Responsibility |
+| --- | --- |
+| NIC driver | Initialize the device, read its MAC address, manage RX/TX descriptors, transmit frames, receive frames, and report link/IRQ status. |
+| Ethernet | Parse and build Ethernet II headers, validate frame lengths, and dispatch by EtherType. VLAN and jumbo frames are not initial requirements. |
+| ARP | Resolve IPv4 addresses to MAC addresses, maintain a small cache, send requests, and process replies. Use the default gateway for off-link destinations. |
+| IPv4 | Validate header length, total length, TTL, and checksum; dispatch by protocol; support the default gateway and define fragmentation behavior. |
+| UDP | Validate UDP length and its checksum when present, demultiplex by source/destination port, and provide datagram send/receive operations. |
+| TCP | Validate TCP headers and checksums, manage connection state and sequence numbers, retransmit lost data, deliver an ordered byte stream, and close connections cleanly. |
+| Socket API | Provide `bind`, `connect`, `send`, `recv`, and `close` operations with explicit buffer ownership and error results. |
+
+Use a fixed packet pool or another explicitly managed buffer allocator. A received buffer must not be released until all protocol and socket consumers have finished with it. Transmit buffers must remain alive until the NIC completes the transfer.
+
+## Implementation phases
+
+### 0. Define contracts and the test setup
+
+- Specify the NIC, packet-buffer, network-interface, and socket interfaces before writing protocol code.
+- Select the QEMU NIC model and document its PCI identity, BAR type, interrupt behavior, and test addressing.
+- Decide how fragmented IPv4 packets are handled. Dropping them with a diagnostic is acceptable for the first small-packet milestones; reassembly is a later phase.
+- Add parser/checksum test cases for truncated headers, invalid lengths, and invalid checksums.
+
+Exit criterion: the interfaces and QEMU test setup are documented, and the build includes a kernel-image size check.
+
+### 1. Add PCI and DMA foundations
+
+- Implement PCI configuration access and enumerate the target NIC.
+- Decode its BARs, enable bus mastering, and map MMIO if required.
+- Allocate and map stable DMA memory for descriptors and packet buffers.
+- Add the generic interrupt path needed by the NIC, while retaining polling as a bring-up option.
+
+Exit criterion: PCI detection, BAR decoding, and DMA allocation work in QEMU without corrupting existing drivers.
+
+### 2. Implement the e1000 driver
+
+- Reset and initialize the NIC, read its MAC address, and configure RX/TX rings.
+- Implement polling transmit and receive first, then enable IRQ-driven receive when the interrupt path is ready.
+- Add bounded RX/TX queues and explicit packet-buffer ownership.
+- Disable checksum offload and other optional features until the corresponding software paths are tested.
+
+Exit criterion: the driver sends and receives Ethernet frames in QEMU, including under polling and IRQ operation, without invalid memory access or stale buffer pointers.
+
+### 3. Add Ethernet, IPv4, and ARP
+
+- Configure the interface MAC, static IPv4 address, netmask, and default gateway.
+- Implement Ethernet parsing/building, IPv4 header validation and checksums, and ARP request/reply handling with a small cache.
+- Send off-link traffic through the gateway and define behavior for unsupported fragmentation.
+
+Exit criterion: MantOS can resolve a test peer's MAC address and exchange IPv4 packets with it. An ICMP ping implementation may be added as a separate diagnostic.
+
+### 4. Add UDP sockets
+
+- Implement UDP header parsing/building, length checks, checksums when present, and port demultiplexing.
+- Implement the kernel-mode socket operations and datagram buffer lifetime rules.
+- Test send/receive in both directions, including malformed datagrams and unknown ports.
+
+Exit criterion: a UDP echo exchange succeeds between MantOS and a QEMU test peer, and invalid packets are rejected without a kernel panic.
+
+### 5. Add TCP connections
+
+- Implement TCP header/checksum handling and the connection states needed for connect, send/receive, and close.
+- Track sequence and acknowledgment numbers, retransmit unacknowledged data using timer ticks, handle reordering, and apply receive-window/flow-control limits.
+- Keep blocking and timer waits outside IRQ handlers. Add congestion control and optional TCP features in later hardening work.
+
+Exit criterion: a TCP echo connection completes its handshake, transfers data in both directions, retransmits after a simulated loss, and closes cleanly.
+
+### 6. Harden and extend
+
+- Make IRQ-driven operation the normal path and add diagnostics for dropped packets and queue overflows.
+- Add IPv4 fragmentation/reassembly, DHCP if required by the test environment, DNS, and additional NIC drivers only as separate milestones.
+- Integrate sockets with user-mode syscalls after the scheduler and syscall interfaces support blocking and buffer copying safely.
+- Validate supported physical hardware separately from QEMU.
+
+## Validation plan
+
+Use host-side tests for pure parsers and checksums where practical, plus QEMU integration tests for the complete path. A possible QEMU invocation is:
+
+```sh
+qemu-system-x86_64 -hda mantoshdd.img -serial file:serial64.log \
+  -netdev user,id=net0 -device e1000,netdev=net0
+```
+
+Validate at least:
+
+- PCI enumeration, BAR setup, MAC address reading, and DMA buffer setup.
+- Ethernet TX/RX in polling mode and with NIC interrupts enabled.
+- ARP resolution and IPv4 delivery through the default gateway.
+- UDP echo, unknown-port handling, bad lengths, and bad checksums.
+- TCP handshake, ordered delivery, retransmission after loss, and clean close.
+- Existing boot, storage, keyboard, timer, module, and program-execution tests remain unchanged.
+
+Do not claim physical-hardware support until the selected NIC has been tested on that hardware.
+
+## Explicit non-goals for the first version
+
+- IPv6, VLANs, jumbo frames, wireless, NAT, and general-purpose routing.
+- Checksum offload, advanced TCP options, and production-grade congestion control.
+- Automatic DHCP/DNS configuration unless required by the chosen QEMU test setup.
+- User-mode socket syscalls, multiple simultaneous NICs, or hot-unloading a NIC with active DMA/IRQ users.

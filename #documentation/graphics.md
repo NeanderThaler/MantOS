@@ -1,0 +1,181 @@
+# Graphics and window manager plan
+
+## Status and scope
+
+The current display support is an 80×25 VGA text console using video memory at `0xB8000`. It is not a graphical framebuffer driver. There is no VBE mode setup, linear framebuffer mapping, GPU driver, software renderer, mouse input, or window manager yet.
+
+This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader and provide a text-mode fallback. The initial graphical target is a single 1920×1080 display with 32-bit pixels and a kernel-mode window manager. This document does not replace the [64-bit kernel plan](plan.md) or the [networking plan](network.md).
+
+## Reference target and constraints
+
+- Use a VESA BIOS Extensions (VBE) linear framebuffer when the firmware provides a suitable mode. This is the preferred first path because it keeps the first renderer independent of a specific GPU.
+- If VBE cannot provide the required mode, add a PCI display-controller driver and program the mode through that device. PCI and DMA work can share the prerequisites described in the [networking plan](network.md), but graphics does not require a network card.
+- Query and set the display mode while firmware services are available, in real mode or through the VBE protected-mode interface. Do not call legacy BIOS services after entering long mode. Pass the resulting mode information to the 64-bit kernel in a fixed-width boot-information structure.
+- A 1920×1080 32-bit frame is about 8 MiB. Double buffering needs about 16 MiB before window buffers and page tables. Use the mode's pitch, not just its width, when calculating buffer sizes and row addresses.
+- The current transition identity-maps only the first 16 MiB. A linear framebuffer is often at a high physical address, so its mapping must be added explicitly; do not assume that the existing mapping covers it.
+- The current kernel image is padded to 128 KiB and the loader reads 256 sectors. If the graphics code grows the image, update the image padding/truncation and loader read length together and add a size check.
+- Frame and window buffers need a kernel allocator or fixed pools with checked sizes and explicit lifetimes. The existing non-reclaiming bump-allocation approach is not sufficient for a long-lived window manager.
+- Keep VGA text output available for early diagnostics and fallback. Once graphical mode is active, use the framebuffer API rather than mixing text-memory writes with graphical output.
+
+## Proposed architecture
+
+```mermaid
+flowchart LR
+    A[VBE or PCI display driver] --> B[Framebuffer driver]
+    C[Keyboard and mouse drivers] --> D[Input event queue]
+    B --> E[Software renderer]
+    D --> F[Window manager]
+    E --> F
+    F --> G[Double-buffer compositor]
+    G --> B
+```
+
+The framebuffer driver owns the mode description and device memory mapping. The renderer draws primitives into a canvas. The window manager owns window state, focus, and z-order. The compositor renders visible windows and the cursor into a back buffer, then presents that buffer to the framebuffer.
+
+### Proposed source layout
+
+The exact filenames can change, but the responsibilities should remain separate:
+
+```text
+boot/                         # firmware mode query/set, if done before long mode
+kernel/                       # 32-bit boot handoff and legacy fallback
+kernel64/src/
+├── drivers/
+│   ├── framebuffer.rs        # mapped framebuffer and pixel operations
+│   ├── mouse.rs              # PS/2 mouse input and event production
+│   └── gpu.rs                # optional PCI GPU driver fallback
+└── gfx/
+    ├── mod.rs                # graphics initialization and public interface
+    ├── mode.rs               # mode and pixel-format description
+    ├── canvas.rs             # clipped drawing and blitting
+    ├── font.rs               # bitmap font rendering
+    ├── window.rs             # window state and lifetime
+    ├── window_manager.rs     # z-order, focus, movement, and events
+    └── compositor.rs         # back buffering, dirty regions, and presentation
+```
+
+Add new source directories to the build discovery in [Makefile](../Makefile) when implementing them. Do not assume that a new directory is included automatically.
+
+## Display and framebuffer work
+
+| Area | Required work |
+| --- | --- |
+| Mode setup | Enumerate modes, select 1920×1080 with a linear framebuffer and a known pixel format, set the mode, and record width, height, pitch, bits per pixel, physical framebuffer address, and color masks. |
+| Firmware handoff | Pass a validated graphics-information structure to the Rust kernel. Include enough information to map and use the framebuffer without calling firmware again. |
+| PCI fallback | Enumerate display-class PCI devices, decode and map BARs, enable the required device functions, and program the mode through the device registers. |
+| Memory mapping | Map the physical framebuffer and back-buffer memory with explicit page tables and appropriate cache attributes. Handle any required memory barriers or volatile accesses. |
+| Buffer allocation | Add checked frame and window-buffer allocation with stable lifetimes, or fixed pools sized for the supported windows. Account for pitch padding and double buffering. |
+| Framebuffer API | Provide dimensions, pitch, pixel format, clipped pixel writes, rectangle fills, blits, and presentation. Reject out-of-bounds coordinates and unsupported formats. |
+
+Do not use a fixed framebuffer address such as `0xA0000` for a high-resolution linear mode. Use the address returned by mode setup or the GPU driver. Also do not assume a particular byte order for 32-bit pixels; use the reported red, green, and blue masks.
+
+## Software rendering
+
+Start with a software renderer rather than GPU acceleration:
+
+- Fill rectangles, draw pixels, blit canvases, and clip drawing to the destination bounds.
+- Render a small bitmap font for window titles, labels, and diagnostics.
+- Keep a canvas abstraction so a window can render into its own buffer before compositing.
+- Use dirty rectangles for the first compositor optimization. A full-screen redraw is acceptable as an initial correctness milestone.
+- Define pixel-format conversion and clipping tests before adding fonts or more complex drawing.
+
+## Window manager
+
+The first window manager should be kernel-mode, single-display, and software-composited. It should support overlapping windows, z-order, keyboard focus, movement, resizing, closing, and a mouse cursor.
+
+### Window state
+
+Each window needs an identifier, bounds, visibility, z-order, focus state, optional backing canvas, and drawing or event callbacks. Window creation must validate dimensions and allocate buffers with checked sizes. Window destruction must not leave the compositor or input queue holding a dangling pointer.
+
+### Input and focus
+
+- Add a PS/2 mouse driver and use the existing keyboard input path. The current [IDT](../kernel64/src/arch/x86_64/idt.rs) and [IRQ assembly](../kernel64/src/arch/x86_64/entry.asm) only expose IRQ0 and IRQ1, so mouse IRQ12 also needs a generic IRQ stub, registration, dispatch, and PIC acknowledgement path.
+- Put interrupt handlers on a bounded event queue; perform hit testing, focus changes, and window drawing outside interrupt context.
+- Route pointer events to the topmost visible window containing the point, accounting for clipping and window borders.
+- Route keyboard events to the focused window and define what happens when no window is focused.
+
+### Compositing
+
+- Render the desktop background, visible windows in z-order, and the cursor into a back buffer.
+- Present the back buffer to the linear framebuffer, initially with a full copy and later with dirty rectangles.
+- Use double buffering or another explicit synchronization strategy to avoid exposing partially drawn frames.
+- Define timer and vertical-synchronization behavior. Do not block or allocate in an interrupt handler while waiting for a frame.
+
+A possible kernel-mode interface is `create_window`, `destroy_window`, `move_window`, `resize_window`, `raise_window`, `focus_window`, `handle_event`, and `present`. User-mode window applications require a later syscall and shared-memory design.
+
+## Implementation phases
+
+### 0. Define the graphics contract
+
+- Specify the graphics-information handoff, framebuffer API, canvas API, window records, and input events.
+- Select and verify a QEMU display configuration that can expose the required VBE mode. Record its actual pitch, pixel format, and framebuffer address.
+- Decide whether the first version uses VBE only or also includes the PCI GPU fallback.
+- Add tests for invalid modes, unsupported pixel formats, buffer-size overflow, and clipping.
+
+Exit criterion: the mode handoff and graphics interfaces are specified, and a test configuration for 1920×1080 is available.
+
+### 1. Establish graphical mode and memory mapping
+
+- Query and set the display mode before entering long mode, or implement the PCI fallback.
+- Pass mode information to the 64-bit kernel and map the framebuffer and back buffer explicitly.
+- Implement bounded pixel writes and rectangle fills, with serial diagnostics for mode and mapping failures.
+
+Exit criterion: the kernel can draw test pixels at the corners and center of a 1920×1080 framebuffer without a page fault or out-of-bounds access.
+
+### 2. Add the software renderer
+
+- Implement clipping, blitting, rectangle drawing, bitmap fonts, and pixel-format handling.
+- Render a simple desktop and diagnostic text through the framebuffer API.
+- Keep the VGA text driver available as a fallback and for boot-time diagnostics.
+
+Exit criterion: a test canvas can draw overlapping rectangles and text correctly at the target resolution.
+
+### 3. Add input and the window manager
+
+- Add PS/2 mouse input and event queuing alongside the existing keyboard support.
+- Implement window creation, movement, resizing, z-order, focus, clipping, and destruction.
+- Route pointer and keyboard events to the appropriate window without doing complex work in IRQ handlers.
+
+Exit criterion: a user can move and focus overlapping test windows with the mouse and keyboard, and closing a window does not corrupt the compositor.
+
+### 4. Add compositing and presentation
+
+- Implement the back buffer, dirty-region tracking, cursor rendering, and frame presentation.
+- Add double buffering and define timer or vertical-synchronization behavior.
+- Test overlapping windows, clipping, focus changes, and rapid input while frames are being presented.
+
+Exit criterion: the window manager presents complete 1920×1080 frames without tearing, stale pointers, or kernel panics during the test scenarios.
+
+### 5. Harden and extend
+
+- Optimize dirty-region updates and frame scheduling after correctness is established.
+- Add user-mode window applications through syscalls and a carefully designed shared-buffer interface.
+- Add multiple monitors, DPI scaling, transparency, animations, and hardware acceleration only as separate milestones.
+- Validate supported physical GPUs separately from QEMU.
+
+## Validation plan
+
+Use host-side tests for mode parsing, size calculations, clipping, and pixel-format conversion, plus QEMU integration tests for the complete display path. A possible QEMU starting point is:
+
+```sh
+qemu-system-x86_64 -hda mantoshdd.img -serial file:serial64.log -vga std
+```
+
+Use a graphical QEMU display or VNC on the host to inspect the result. Verify at least:
+
+- Mode setup reports 1920×1080 and a usable pitch, pixel format, and framebuffer address.
+- Framebuffer mapping works for the full frame, including rows affected by pitch padding.
+- Rectangle, blit, clipping, and font rendering produce the expected pixels.
+- Window move, resize, z-order, focus, and close operations remain correct with overlapping windows.
+- Keyboard and mouse events reach the correct window, and interrupt handlers only enqueue events.
+- Double buffering and presentation do not expose incomplete frames.
+- Existing serial, keyboard, storage, module, and program-execution behavior remains intact.
+
+Do not claim physical-GPU support until the selected hardware has been tested.
+
+## Explicit non-goals for the first version
+
+- 3D acceleration, GPU compositing, multiple monitors, and hardware cursors.
+- Transparent or animated windows, DPI scaling, and a complete desktop environment.
+- User-mode window applications or shared-memory rendering before the syscall and memory interfaces are designed.
+- Hot-unloading a display driver or freeing window buffers while the compositor or device still uses them.
