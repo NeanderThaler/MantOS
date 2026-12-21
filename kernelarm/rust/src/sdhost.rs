@@ -7,8 +7,8 @@
 //! Controller initialization does not discover or select a card. The optional
 //! `SdHostCardTransport` adapter issues command-only native-SD commands through
 //! `RegisterIo`; settling remains an explicit caller callback because register
-//! access cannot provide wall-clock delays. CSD/RCA geometry handling belongs
-//! to `card.rs`.
+//! access cannot provide wall-clock delays. CSD/RCA parsing and discovery belong
+//! to `card.rs`; `SdHost` applies the resulting geometry without doing I/O.
 
 pub use crate::block::SECTOR_SIZE;
 use crate::block::{sector_byte_range, BlockDevice, BlockError, Sector};
@@ -106,6 +106,7 @@ pub enum SdHostError {
     RegisterFailed,
     NotInitialized,
     InvalidBufferLength,
+    InvalidGeometry,
     OutOfBounds,
     OffsetOverflow,
     AddressTooLarge,
@@ -154,6 +155,42 @@ impl<T: RegisterIo> SdHost<T> {
 
     pub fn sector_count(&self) -> u64 {
         self.sector_count
+    }
+
+    pub fn block_addressing(&self) -> bool {
+        self.block_addressing
+    }
+
+    /// Updates the sector geometry after card discovery without issuing I/O.
+    ///
+    /// The card's capacity must agree with its sector count. Configuration is
+    /// atomic: invalid geometry leaves the previous settings unchanged.
+    pub fn configure_from_card(
+        &mut self,
+        card: &crate::card::DiscoveredCard,
+    ) -> Result<(), SdHostError> {
+        let sector_count = card.sector_count();
+        let capacity_bytes = sector_count
+            .checked_mul(SECTOR_SIZE as u64)
+            .ok_or(SdHostError::InvalidGeometry)?;
+        if card.capacity_bytes() != capacity_bytes {
+            return Err(SdHostError::InvalidGeometry);
+        }
+        self.configure_geometry(sector_count, card.block_addressing())
+    }
+
+    /// Validates and updates geometry without issuing sector or register I/O.
+    /// Every LBA in the configured capacity must have a CMD17-representable
+    /// argument and a representable 512-byte byte range.
+    pub fn configure_geometry(
+        &mut self,
+        sector_count: u64,
+        block_addressing: bool,
+    ) -> Result<(), SdHostError> {
+        validate_geometry(sector_count, block_addressing)?;
+        self.sector_count = sector_count;
+        self.block_addressing = block_addressing;
+        Ok(())
     }
 
     pub fn is_initialized(&self) -> bool {
@@ -631,6 +668,26 @@ impl<T: RegisterIo> CardTransport for SdHostCardTransport<T> {
             None => Err(TransportError::Failed),
         }
     }
+}
+
+fn validate_geometry(sector_count: u64, block_addressing: bool) -> Result<(), SdHostError> {
+    if sector_count == 0 {
+        return Err(SdHostError::InvalidGeometry);
+    }
+    let last_lba = sector_count - 1;
+    let last_byte_offset = last_lba
+        .checked_mul(SECTOR_SIZE as u64)
+        .ok_or(SdHostError::InvalidGeometry)?;
+    last_byte_offset
+        .checked_add(SECTOR_SIZE as u64)
+        .ok_or(SdHostError::InvalidGeometry)?;
+    let address = if block_addressing {
+        last_lba
+    } else {
+        last_byte_offset
+    };
+    u32::try_from(address).map_err(|_| SdHostError::InvalidGeometry)?;
+    Ok(())
 }
 
 fn map_host_error(error: SdHostError) -> BlockError {
