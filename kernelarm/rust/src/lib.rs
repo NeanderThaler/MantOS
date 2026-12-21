@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod block;
+pub mod card;
 pub mod elf32;
 pub mod fat32;
 pub mod filesystem;
