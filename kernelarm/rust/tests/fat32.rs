@@ -1,0 +1,687 @@
+use std::vec::Vec;
+
+use mantos_arm_smoke::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
+use mantos_arm_smoke::fat32::{DirectoryEntryInfo, Fat32, Fat32Error};
+use mantos_arm_smoke::filesystem::WritableFileSystem;
+use mantos_arm_smoke::lfn::short_name_checksum;
+use mantos_arm_smoke::partition::{BpbError, PartitionError};
+use mantos_core::files::{FileError, ReadOnlyFileSystem};
+
+const PARTITION_START: u64 = 8;
+const PARTITION_SECTORS: u64 = 256;
+const DEVICE_SECTORS: u64 = PARTITION_START + PARTITION_SECTORS;
+const FAT1_LBA: u64 = PARTITION_START + 1;
+const FAT2_LBA: u64 = FAT1_LBA + 4;
+const DATA_LBA: u64 = PARTITION_START + 1 + 2 * 4;
+const ROOT_LBA: u64 = DATA_LBA;
+const FILE_LBA: u64 = DATA_LBA + 1;
+const SECOND_PARTITION_START: u64 = 300;
+const SECOND_PARTITION_SECTORS: u64 = PARTITION_SECTORS;
+const SECOND_DEVICE_SECTORS: u64 = SECOND_PARTITION_START + SECOND_PARTITION_SECTORS;
+const SECOND_FAT1_LBA: u64 = SECOND_PARTITION_START + 1;
+const SECOND_DATA_LBA: u64 = SECOND_PARTITION_START + 1 + 2 * 4;
+const FAT32_EOC: u32 = 0x0fff_fff8;
+const MAX_CLUSTER: u32 = 248;
+
+struct FakeDevice {
+    sectors: Vec<Sector>,
+    fail_read_lba: Option<u64>,
+    fail_write_lba: Option<u64>,
+    fail_write_at: Option<usize>,
+    fail_write_at_lba: Vec<(usize, u64)>,
+    write_calls: usize,
+}
+
+impl FakeDevice {
+    fn new(sector_count: u64) -> Self {
+        Self {
+            sectors: vec![[0; SECTOR_SIZE]; sector_count as usize],
+            fail_read_lba: None,
+            fail_write_lba: None,
+            fail_write_at: None,
+            fail_write_at_lba: Vec::new(),
+            write_calls: 0,
+        }
+    }
+
+    fn set_sector(&mut self, lba: u64, sector: &Sector) {
+        self.sectors[lba as usize] = *sector;
+    }
+}
+
+impl BlockDevice for FakeDevice {
+    fn sector_count(&self) -> u64 {
+        self.sectors.len() as u64
+    }
+
+    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        if self.fail_read_lba == Some(lba) {
+            return Err(BlockError::ReadFailed);
+        }
+        let source = self
+            .sectors
+            .get(lba as usize)
+            .ok_or(BlockError::OutOfBounds)?;
+        buffer.copy_from_slice(source);
+        Ok(())
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        self.write_calls += 1;
+        if self.fail_write_at == Some(self.write_calls) {
+            self.fail_write_at = None;
+            return Err(BlockError::WriteFailed);
+        }
+        if let Some(index) = self
+            .fail_write_at_lba
+            .iter()
+            .position(|(call, failed_lba)| *call == self.write_calls && *failed_lba == lba)
+        {
+            self.fail_write_at_lba.remove(index);
+            return Err(BlockError::WriteFailed);
+        }
+        if self.fail_write_lba == Some(lba) {
+            self.fail_write_lba = None;
+            return Err(BlockError::WriteFailed);
+        }
+        let destination = self
+            .sectors
+            .get_mut(lba as usize)
+            .ok_or(BlockError::OutOfBounds)?;
+        destination.copy_from_slice(buffer);
+        Ok(())
+    }
+}
+
+fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn get_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn set_partition(sector: &mut [u8], index: usize, partition_type: u8, start: u32, count: u32) {
+    let offset = 446 + index * 16;
+    sector[offset] = 0x80;
+    sector[offset + 4] = partition_type;
+    put_u32(sector, offset + 8, start);
+    put_u32(sector, offset + 12, count);
+}
+
+fn valid_mbr() -> Sector {
+    let mut sector = [0; SECTOR_SIZE];
+    set_partition(
+        &mut sector,
+        0,
+        0x0c,
+        PARTITION_START as u32,
+        PARTITION_SECTORS as u32,
+    );
+    sector[510] = 0x55;
+    sector[511] = 0xaa;
+    sector
+}
+
+fn valid_bpb() -> Sector {
+    let mut sector = [0; SECTOR_SIZE];
+    sector[0..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
+    put_u16(&mut sector, 11, SECTOR_SIZE as u16);
+    sector[13] = 1;
+    put_u16(&mut sector, 14, 1);
+    sector[16] = 2;
+    put_u16(&mut sector, 17, 0);
+    put_u16(&mut sector, 19, 0);
+    put_u32(&mut sector, 32, PARTITION_SECTORS as u32);
+    put_u32(&mut sector, 36, 4);
+    put_u16(&mut sector, 40, 0);
+    put_u16(&mut sector, 42, 0);
+    put_u32(&mut sector, 44, 2);
+    sector[510] = 0x55;
+    sector[511] = 0xaa;
+    sector
+}
+
+fn set_fat(device: &mut FakeDevice, fat_lba: u64, cluster: u32, value: u32) {
+    let offset = cluster as usize * 4;
+    let lba = fat_lba + (offset / SECTOR_SIZE) as u64;
+    let mut sector = device.sectors[lba as usize];
+    put_u32(&mut sector, offset % SECTOR_SIZE, value);
+    device.set_sector(lba, &sector);
+}
+
+fn fat_entry(device: &FakeDevice, fat_lba: u64, cluster: u32) -> u32 {
+    let offset = cluster as usize * 4;
+    let sector = device.sectors[(fat_lba + (offset / SECTOR_SIZE) as u64) as usize];
+    get_u32(&sector, offset % SECTOR_SIZE) & 0x0fff_ffff
+}
+
+fn valid_device() -> FakeDevice {
+    let mut device = FakeDevice::new(DEVICE_SECTORS);
+    device.set_sector(0, &valid_mbr());
+    device.set_sector(PARTITION_START, &valid_bpb());
+    for fat_lba in [FAT1_LBA, FAT2_LBA] {
+        set_fat(&mut device, fat_lba, 2, FAT32_EOC);
+        set_fat(&mut device, fat_lba, 3, FAT32_EOC);
+    }
+
+    let mut root = [0; SECTOR_SIZE];
+    root[..11].copy_from_slice(b"HELLO   TXT");
+    root[11] = 0x20;
+    put_u16(&mut root, 26, 3);
+    put_u32(&mut root, 28, 5);
+    device.set_sector(ROOT_LBA, &root);
+    let mut file = [0; SECTOR_SIZE];
+    file[..5].copy_from_slice(b"hello");
+    device.set_sector(FILE_LBA, &file);
+    device
+}
+
+fn add_partition_fixture(device: &mut FakeDevice, start: u64, name: [u8; 11], contents: &[u8]) {
+    let fat1 = start + 1;
+    let fat2 = fat1 + 4;
+    let data = start + 9;
+    for fat_lba in [fat1, fat2] {
+        set_fat(device, fat_lba, 2, FAT32_EOC);
+        set_fat(device, fat_lba, 3, FAT32_EOC);
+    }
+    let mut root = [0; SECTOR_SIZE];
+    root[..11].copy_from_slice(&name);
+    root[11] = 0x20;
+    put_u16(&mut root, 26, 3);
+    put_u32(&mut root, 28, contents.len() as u32);
+    device.set_sector(data, &root);
+    let mut file = [0; SECTOR_SIZE];
+    file[..contents.len()].copy_from_slice(contents);
+    device.set_sector(data + 1, &file);
+}
+
+fn multiple_partition_device() -> FakeDevice {
+    let mut device = FakeDevice::new(SECOND_DEVICE_SECTORS);
+    let mut mbr = valid_mbr();
+    set_partition(
+        &mut mbr,
+        2,
+        0x0c,
+        SECOND_PARTITION_START as u32,
+        SECOND_PARTITION_SECTORS as u32,
+    );
+    device.set_sector(0, &mbr);
+    device.set_sector(PARTITION_START, &valid_bpb());
+    device.set_sector(SECOND_PARTITION_START, &valid_bpb());
+    add_partition_fixture(&mut device, PARTITION_START, *b"HELLO   TXT", b"hello");
+    add_partition_fixture(&mut device, SECOND_PARTITION_START, *b"P3ONLY  TXT", b"p3");
+    device
+}
+
+fn fill_root_through_end_slot(device: &mut FakeDevice) {
+    for fat_lba in [FAT1_LBA, FAT2_LBA] {
+        set_fat(device, fat_lba, 2, 4);
+        set_fat(device, fat_lba, 4, FAT32_EOC);
+    }
+
+    let mut root = device.sectors[ROOT_LBA as usize];
+    for index in 1..15usize {
+        let offset = index * 32;
+        let mut name = [b' '; 11];
+        name[0] = b'F';
+        name[1] = b'0' + (index / 10) as u8;
+        name[2] = b'0' + (index % 10) as u8;
+        name[8..11].copy_from_slice(b"TXT");
+        root[offset..offset + 11].copy_from_slice(&name);
+        root[offset + 11] = 0x20;
+    }
+    root[15 * 32..16 * 32].fill(0);
+    device.set_sector(ROOT_LBA, &root);
+
+    let mut next = [0xa5; SECTOR_SIZE];
+    next[..11].copy_from_slice(b"STALE   TXT");
+    next[11] = 0x20;
+    device.set_sector(DATA_LBA + 2, &next);
+}
+
+fn mounted() -> Fat32<FakeDevice> {
+    Fat32::mount(valid_device()).unwrap()
+}
+
+fn read(fat: &mut Fat32<FakeDevice>, path: &str) -> Vec<u8> {
+    let mut output = vec![0u8; 8192];
+    let length = ReadOnlyFileSystem::read(fat, path, &mut output).unwrap();
+    output[..length].to_vec()
+}
+
+fn append(fat: &mut Fat32<FakeDevice>, path: &str, bytes: &[u8]) -> Result<(), Fat32Error> {
+    WritableFileSystem::append_file(fat, path, bytes)
+}
+
+fn fat_snapshot(fat: &Fat32<FakeDevice>) -> Vec<u32> {
+    (2..=MAX_CLUSTER)
+        .flat_map(|cluster| {
+            [
+                fat_entry(fat.device(), FAT1_LBA, cluster),
+                fat_entry(fat.device(), FAT2_LBA, cluster),
+            ]
+        })
+        .collect()
+}
+
+fn add_directory(device: &mut FakeDevice) {
+    let mut root = device.sectors[ROOT_LBA as usize];
+    root[32..43].copy_from_slice(b"DOCS       ");
+    root[32 + 11] = 0x10;
+    put_u16(&mut root, 32 + 26, 4);
+    device.set_sector(ROOT_LBA, &root);
+    for fat_lba in [FAT1_LBA, FAT2_LBA] {
+        set_fat(device, fat_lba, 4, FAT32_EOC);
+        set_fat(device, fat_lba, 5, FAT32_EOC);
+    }
+
+    let mut directory = [0; SECTOR_SIZE];
+    directory[..11].copy_from_slice(b"INNER   TXT");
+    directory[11] = 0x20;
+    put_u16(&mut directory, 26, 5);
+    put_u32(&mut directory, 28, 6);
+    device.set_sector(DATA_LBA + 2, &directory);
+    let mut file = [0; SECTOR_SIZE];
+    file[..6].copy_from_slice(b"nested");
+    device.set_sector(DATA_LBA + 3, &file);
+}
+
+fn add_long_file(device: &mut FakeDevice) {
+    let text = b"long-file-name.txt";
+    let short = b"LONGFI~1TXT";
+    let checksum = short_name_checksum(short);
+    let root_lba = ROOT_LBA;
+    let mut root = device.sectors[root_lba as usize];
+
+    for (slot, sequence, chunk) in [(1usize, 0x42u8, 13usize), (2, 0x01, 0)] {
+        let mut entry = [0u8; 32];
+        entry[0] = sequence;
+        entry[11] = 0x0f;
+        entry[13] = checksum;
+        let offsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        for (index, offset) in offsets.iter().enumerate() {
+            let character_index = chunk + index;
+            let value = if character_index < text.len() {
+                text[character_index] as u16
+            } else {
+                0
+            };
+            entry[*offset..*offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        root[slot * 32..slot * 32 + 32].copy_from_slice(&entry);
+    }
+    root[3 * 32..3 * 32 + 11].copy_from_slice(short);
+    root[3 * 32 + 11] = 0x20;
+    put_u16(&mut root, 3 * 32 + 26, 4);
+    put_u32(&mut root, 3 * 32 + 28, text.len() as u32);
+    device.set_sector(root_lba, &root);
+
+    for fat_lba in [FAT1_LBA, FAT2_LBA] {
+        set_fat(device, fat_lba, 4, FAT32_EOC);
+    }
+    let mut file = [0; SECTOR_SIZE];
+    file[..text.len()].copy_from_slice(text);
+    device.set_sector(DATA_LBA + 2, &file);
+}
+
+#[test]
+fn reads_and_lists_short_and_long_names() {
+    let mut fat = mounted();
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+    assert_eq!(read(&mut fat, "/hello.txt"), b"hello");
+    let mut entries = [DirectoryEntryInfo::EMPTY; 2];
+    assert_eq!(ReadOnlyFileSystem::list(&mut fat, "/", &mut entries), Ok(1));
+    assert_eq!(&entries[0].name[..entries[0].name_len], b"HELLO.TXT");
+
+    let mut device = valid_device();
+    add_long_file(&mut device);
+    let mut fat = Fat32::mount(device).unwrap();
+    assert_eq!(read(&mut fat, "/long-file-name.txt"), b"long-file-name.txt");
+    let mut entries = [DirectoryEntryInfo::EMPTY; 4];
+    assert_eq!(ReadOnlyFileSystem::list(&mut fat, "/", &mut entries), Ok(2));
+    assert!(entries.iter().any(|entry| {
+        &entry.name[..entry.name_len] == b"long-file-name.txt" && entry.has_long_name
+    }));
+    assert_eq!(
+        ReadOnlyFileSystem::list(&mut fat, "/", &mut entries[..1]),
+        Err(FileError::OutputTooSmall)
+    );
+}
+
+#[test]
+fn traverses_nested_directories_and_lists_with_trailing_slash() {
+    let mut device = valid_device();
+    add_directory(&mut device);
+    let mut fat = Fat32::mount(device).unwrap();
+    assert_eq!(read(&mut fat, "/docs/inner.txt"), b"nested");
+    let mut entries = [DirectoryEntryInfo::EMPTY; 1];
+    assert_eq!(
+        ReadOnlyFileSystem::list(&mut fat, "/docs/", &mut entries),
+        Ok(1)
+    );
+    assert_eq!(&entries[0].name[..entries[0].name_len], b"INNER.TXT");
+    assert_eq!(
+        fat.read_file("/docs/inner.txt/child", &mut [0u8; 8]),
+        Err(FileError::NotDirectory)
+    );
+}
+
+#[test]
+fn creates_and_appends_missing_and_existing_files() {
+    let mut fat = mounted();
+    append(&mut fat, "/notes.txt", b"first").unwrap();
+    assert_eq!(read(&mut fat, "/notes.txt"), b"first");
+    append(&mut fat, "/notes.txt", b" second").unwrap();
+    assert_eq!(read(&mut fat, "/notes.txt"), b"first second");
+
+    append(&mut fat, "/HELLO.TXT", b" world").unwrap();
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello world");
+    append(&mut fat, "/empty.txt", b"").unwrap();
+    assert_eq!(read(&mut fat, "/empty.txt"), b"");
+}
+
+#[test]
+fn grows_files_across_clusters_without_losing_old_bytes() {
+    let mut fat = mounted();
+    let old = vec![b'o'; 700];
+    let extra = vec![b'a'; 1200];
+    append(&mut fat, "/GROW.TXT", &old).unwrap();
+    append(&mut fat, "/GROW.TXT", &extra).unwrap();
+    let expected = old.iter().chain(extra.iter()).copied().collect::<Vec<_>>();
+    assert_eq!(read(&mut fat, "/GROW.TXT"), expected);
+}
+
+#[test]
+fn append_handles_sector_and_cluster_boundaries() {
+    for old_len in [511usize, 512, 1024] {
+        let mut fat = mounted();
+        let old = vec![b'o'; old_len];
+        append(&mut fat, "/BOUND.TXT", &old).unwrap();
+        append(&mut fat, "/BOUND.TXT", b"xy").unwrap();
+        let expected = old.iter().chain(b"xy".iter()).copied().collect::<Vec<_>>();
+        assert_eq!(
+            read(&mut fat, "/BOUND.TXT"),
+            expected,
+            "old length {old_len}"
+        );
+    }
+}
+
+#[test]
+fn rejects_malformed_geometry_and_cluster_cycles() {
+    let mut device = valid_device();
+    let mut bpb = valid_bpb();
+    put_u16(&mut bpb, 11, 256);
+    device.set_sector(PARTITION_START, &bpb);
+    assert!(matches!(
+        Fat32::mount(device),
+        Err(Fat32Error::Partition(PartitionError::InvalidBpb(
+            BpbError::InvalidBytesPerSector(256)
+        )))
+    ));
+
+    let mut device = valid_device();
+    for fat_lba in [FAT1_LBA, FAT2_LBA] {
+        set_fat(&mut device, fat_lba, 2, 3);
+        set_fat(&mut device, fat_lba, 3, 2);
+    }
+    let mut fat = Fat32::mount(device).unwrap();
+    let mut output = [0u8; 16];
+    assert_eq!(
+        fat.read_file("/HELLO.TXT", &mut output),
+        Err(FileError::Corrupt)
+    );
+}
+
+#[test]
+fn reports_device_errors_and_partitions_outside_the_device() {
+    let mut fat = mounted();
+    fat.device_mut().fail_read_lba = Some(FILE_LBA);
+    let mut output = [0u8; 16];
+    assert_eq!(fat.read_file("/HELLO.TXT", &mut output), Err(FileError::Io));
+
+    let mut device = valid_device();
+    let mut mbr = valid_mbr();
+    set_partition(&mut mbr, 0, 0x0c, PARTITION_START as u32, 1000);
+    device.set_sector(0, &mbr);
+    assert!(matches!(
+        Fat32::mount(device),
+        Err(Fat32Error::Partition(PartitionError::OutsideDevice))
+    ));
+}
+
+#[test]
+fn failed_directory_commit_preserves_bytes_and_frees_new_chain() {
+    let mut fat = mounted();
+    let before = fat_snapshot(&fat);
+    fat.device_mut().fail_write_lba = Some(ROOT_LBA);
+    let extra = vec![b'x'; 700];
+    assert!(append(&mut fat, "/HELLO.TXT", &extra).is_err());
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+    assert_eq!(fat_snapshot(&fat), before);
+    assert_eq!(fat.take_cleanup_error(), None);
+}
+
+#[test]
+fn failed_create_rolls_back_directory_and_allocated_clusters() {
+    let mut fat = mounted();
+    let before = fat_snapshot(&fat);
+    fat.device_mut().fail_write_lba = Some(ROOT_LBA);
+    let input = vec![b'n'; 700];
+    assert!(append(&mut fat, "/notes.txt", &input).is_err());
+    let mut output = [0u8; 16];
+    assert_eq!(
+        fat.read_file("/notes.txt", &mut output),
+        Err(FileError::NotFound)
+    );
+    assert_eq!(fat_snapshot(&fat), before);
+}
+
+#[test]
+fn failed_staging_write_preserves_old_file_and_fat() {
+    let mut fat = mounted();
+    let before = fat_snapshot(&fat);
+    // The reverse-allocated chain writes its second logical sector here.
+    fat.device_mut().fail_write_lba = Some(DATA_LBA + 2);
+    let input = vec![b'x'; 700];
+    assert!(append(&mut fat, "/HELLO.TXT", &input).is_err());
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+    assert_eq!(fat_snapshot(&fat), before);
+}
+
+#[test]
+fn failed_fat_writes_roll_back_without_touching_old_file() {
+    for fail_at in 1..=4 {
+        let mut fat = mounted();
+        let before = fat_snapshot(&fat);
+        fat.device_mut().fail_write_at = Some(fail_at);
+        let input = vec![b'x'; 700];
+        assert!(append(&mut fat, "/HELLO.TXT", &input).is_err(), "{fail_at}");
+        assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello", "{fail_at}");
+        assert_eq!(fat_snapshot(&fat), before, "{fail_at}");
+    }
+}
+
+#[test]
+fn failed_directory_write_and_chain_rollback_preserve_absence() {
+    let mut device = valid_device();
+    fill_root_through_end_slot(&mut device);
+    let root_before = device.sectors[ROOT_LBA as usize];
+    let mut fat = Fat32::mount(device).unwrap();
+    // Allocation uses two FAT writes and staging uses one. The marker write
+    // succeeds, then the directory commit and first rollback write fail.
+    fat.device_mut()
+        .fail_write_at_lba
+        .extend([(5, ROOT_LBA), (6, FAT1_LBA)]);
+
+    assert_eq!(
+        append(&mut fat, "/NEWFILE.TXT", b"new"),
+        Err(Fat32Error::RollbackFailed)
+    );
+    assert_eq!(fat.device().sectors[ROOT_LBA as usize], root_before);
+    assert_eq!(
+        fat.read_file("/NEWFILE.TXT", &mut [0u8; 16]),
+        Err(FileError::NotFound)
+    );
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+    assert!(fat_entry(fat.device(), FAT1_LBA, 3) >= FAT32_EOC);
+    assert!(fat_entry(fat.device(), FAT2_LBA, 3) >= FAT32_EOC);
+    // The failed first cleanup write leaves the unreferenced chain allocated;
+    // no partially freed chain is exposed through the directory.
+    assert_ne!(fat_entry(fat.device(), FAT1_LBA, 5), 0);
+    assert_ne!(fat_entry(fat.device(), FAT2_LBA, 5), 0);
+    assert_eq!(fat.take_cleanup_error(), None);
+}
+
+#[test]
+fn failed_marker_write_and_chain_rollback_preserve_absence() {
+    let mut device = valid_device();
+    fill_root_through_end_slot(&mut device);
+    let root_before = device.sectors[ROOT_LBA as usize];
+    let next_before = device.sectors[(DATA_LBA + 2) as usize];
+    let mut fat = Fat32::mount(device).unwrap();
+    // The marker write is call four. Fail it and the first chain-cleanup write.
+    fat.device_mut()
+        .fail_write_at_lba
+        .extend([(4, DATA_LBA + 2), (5, FAT1_LBA)]);
+
+    assert_eq!(
+        append(&mut fat, "/NEWFILE.TXT", b"new"),
+        Err(Fat32Error::RollbackFailed)
+    );
+    assert_eq!(fat.device().sectors[ROOT_LBA as usize], root_before);
+    assert_eq!(fat.device().sectors[(DATA_LBA + 2) as usize], next_before);
+    assert_eq!(
+        fat.read_file("/NEWFILE.TXT", &mut [0u8; 16]),
+        Err(FileError::NotFound)
+    );
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+    assert!(fat_entry(fat.device(), FAT1_LBA, 3) >= FAT32_EOC);
+    assert!(fat_entry(fat.device(), FAT2_LBA, 3) >= FAT32_EOC);
+    // Cleanup stopped at its first failed write; do not assume the chain was
+    // freed or that either FAT copy was restored.
+    assert_ne!(fat_entry(fat.device(), FAT1_LBA, 5), 0);
+}
+
+#[test]
+fn preexisting_zero_marker_skips_prepare_write() {
+    let mut device = valid_device();
+    fill_root_through_end_slot(&mut device);
+    let mut next = device.sectors[(DATA_LBA + 2) as usize];
+    next[..32].fill(0xa5);
+    next[0] = 0;
+    device.set_sector(DATA_LBA + 2, &next);
+    let root_before = device.sectors[ROOT_LBA as usize];
+    let mut fat = Fat32::mount(device).unwrap();
+    // With no marker write needed, the directory commit is call four and the
+    // first cleanup write is call five. Both fail without exposing the file.
+    fat.device_mut()
+        .fail_write_at_lba
+        .extend([(4, ROOT_LBA), (5, FAT1_LBA)]);
+
+    assert_eq!(
+        append(&mut fat, "/NEWFILE.TXT", b"new"),
+        Err(Fat32Error::RollbackFailed)
+    );
+    assert_eq!(fat.device().sectors[ROOT_LBA as usize], root_before);
+    assert_eq!(fat.device().sectors[(DATA_LBA + 2) as usize], next);
+    assert_eq!(
+        fat.read_file("/NEWFILE.TXT", &mut [0u8; 16]),
+        Err(FileError::NotFound)
+    );
+    assert_ne!(fat_entry(fat.device(), FAT1_LBA, 5), 0);
+    assert_ne!(fat_entry(fat.device(), FAT2_LBA, 5), 0);
+}
+
+#[test]
+fn mounts_selected_third_partition_with_absolute_lbas() {
+    assert!(matches!(
+        Fat32::mount(multiple_partition_device()),
+        Err(Fat32Error::Partition(PartitionError::MultipleFat32Partitions))
+    ));
+
+    let mut fat = Fat32::mount_partition_at(multiple_partition_device(), 2).unwrap();
+    assert_eq!(fat.geometry().partition().index(), 2);
+    assert_eq!(fat.geometry().partition().start_lba(), SECOND_PARTITION_START);
+    assert_eq!(
+        fat.geometry().data_start_absolute_lba().unwrap(),
+        SECOND_DATA_LBA
+    );
+    assert_eq!(read(&mut fat, "/P3ONLY.TXT"), b"p3");
+    assert_eq!(
+        fat.read_file("/HELLO.TXT", &mut [0u8; 16]),
+        Err(FileError::NotFound)
+    );
+
+    let p1_root = fat.device().sectors[ROOT_LBA as usize];
+    append(&mut fat, "/NEW.TXT", b"new").unwrap();
+    assert_eq!(read(&mut fat, "/NEW.TXT"), b"new");
+    assert_eq!(fat.device().sectors[ROOT_LBA as usize], p1_root);
+
+    let mut entries = [DirectoryEntryInfo::EMPTY; 2];
+    assert_eq!(ReadOnlyFileSystem::list(&mut fat, "/", &mut entries), Ok(2));
+    let new_cluster = entries[1].first_cluster;
+    assert!(fat_entry(fat.device(), SECOND_FAT1_LBA, new_cluster) >= FAT32_EOC);
+    assert_eq!(fat_entry(fat.device(), FAT1_LBA, new_cluster), 0);
+}
+
+#[test]
+fn creates_at_final_directory_slot_and_marks_next_sector_end() {
+    let mut device = valid_device();
+    fill_root_through_end_slot(&mut device);
+    let next_before = device.sectors[(DATA_LBA + 2) as usize];
+    let mut fat = Fat32::mount(device).unwrap();
+
+    append(&mut fat, "/NEWFILE.TXT", b"new").unwrap();
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+    assert_eq!(read(&mut fat, "/NEWFILE.TXT"), b"new");
+    let mut entries = [DirectoryEntryInfo::EMPTY; 17];
+    let count = ReadOnlyFileSystem::list(&mut fat, "/", &mut entries).unwrap();
+    assert_eq!(count, 16);
+    assert_eq!(&entries[0].name[..entries[0].name_len], b"HELLO.TXT");
+    assert_eq!(
+        &entries[15].name[..entries[15].name_len],
+        b"NEWFILE.TXT"
+    );
+    assert!(!entries[..count]
+        .iter()
+        .any(|entry| &entry.name[..entry.name_len] == b"STALE.TXT"));
+
+    let next = fat.device().sectors[(DATA_LBA + 2) as usize];
+    assert!(next[..32].iter().all(|byte| *byte == 0));
+    assert_eq!(&next[32..], &next_before[32..]);
+}
+
+#[test]
+fn failed_marker_write_preserves_original_directory() {
+    let mut device = valid_device();
+    fill_root_through_end_slot(&mut device);
+    let root_before = device.sectors[ROOT_LBA as usize];
+    let next_before = device.sectors[(DATA_LBA + 2) as usize];
+    let mut fat = Fat32::mount(device).unwrap();
+    let fat_before = fat_snapshot(&fat);
+    fat.device_mut().fail_write_lba = Some(DATA_LBA + 2);
+
+    assert!(matches!(
+        append(&mut fat, "/NEWFILE.TXT", b"new"),
+        Err(Fat32Error::Device(BlockError::WriteFailed))
+    ));
+    assert_eq!(fat.device().sectors[ROOT_LBA as usize], root_before);
+    assert_eq!(fat.device().sectors[(DATA_LBA + 2) as usize], next_before);
+    assert_eq!(fat_snapshot(&fat), fat_before);
+    assert_eq!(
+        fat.read_file("/NEWFILE.TXT", &mut [0u8; 16]),
+        Err(FileError::NotFound)
+    );
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+}
