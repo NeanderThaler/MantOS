@@ -1,6 +1,8 @@
 #![no_std]
 
+pub mod block;
 pub mod elf32;
+pub mod sd;
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_smoke(value: u32) -> u32 {
