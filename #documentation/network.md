@@ -4,11 +4,11 @@
 
 A QEMU networking path is implemented in the 64-bit Rust kernel. It includes PCI enumeration, an `e1000` DMA driver with polling and IRQ completion, Ethernet II, IPv4, ARP, UDP datagram sockets, a small TCP connection state machine, nonblocking user socket syscalls, and the `webserver` and `telnetd` processes. UDP parsing validates lengths, fragmentation, TTL, and checksums; received datagrams use bounded per-socket queues. UDP payloads are limited to 1472 bytes so unfragmented IPv4 packets stay within the 1500-byte MTU. Port-zero datagrams and receives on unbound sockets are rejected.
 
-The 32-bit C++ component remains the boot loader. The initial NIC driver is built into the kernel and does not depend on the experimental module loader.
+The 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) remains the one-way boot loader. The initial NIC driver is built into the 64-bit Rust kernel and does not depend on the experimental module loader.
 
 This document complements the [64-bit kernel plan](plan.md), which lists networking as a separate expansion. It does not replace that plan.
 
-The [Raspberry Pi Ethernet trial](raspberry-pi-plan.md) shares [Ethernet/ARP/IPv4/UDP encoding](../shared/src/net/frame.rs) and [checksums](../shared/src/net/checksum.rs) with this kernel. Its separate ARM image uses the B+ USB host and LAN9514, not PCI, QEMU addresses or x86 sockets. Simulator results are not evidence of physical Ethernet operation.
+The [Raspberry Pi Ethernet trial](raspberry-pi-plan.md) shares [Ethernet/ARP/IPv4/UDP encoding](../shared/src/net/frame.rs) and [checksums](../shared/src/net/checksum.rs) with the 64-bit Rust kernel. Its separate ARM image uses the B+ USB host and LAN9514, not PCI, QEMU addresses or x86 sockets. Simulator results are not evidence of physical Ethernet operation.
 
 **2026-12-21 Linux-assisted B+ evidence:** run `1538106117` used a nonprivileged ARMv6 ELF and the same `mantos_core::net::diagnostics` codec to send six distinct MANT messages from `192.168.178.36:5001` to the PC at `192.168.178.27:5000` (eth0, 100/full). The PC's random `MWCH0001` challenge and the returning `MWACK001` matched. The ARM encoder ran on the physical B+, while Linux provided UDP/IP/Ethernet/USB and Python replies. This is not proof of native MantOS USB, firmware boot or Ethernet. Seven baseline hashes remained intact on the same Linux boot; no reboot or deployment occurred.
 
@@ -20,11 +20,11 @@ The native trial is separate: after six events it accepts only a peer `MTCH0001`
 - PCI `8086:100e` detection, memory BAR mapping, bus mastering, and low-RAM RX/TX descriptor rings.
 - Polling and IRQ-driven packet I/O with checksum validation, bounded buffers, and TX completion handling.
 - Four TCP socket descriptors with handshake, ordered delivery, retransmission, close handling, and demultiplexing by local port and peer address.
-- Four UDP socket descriptors with bind/connect/send/receive/close operations, source metadata in the kernel API, bounded datagram queues, and connected-socket filtering.
+- Four UDP socket descriptors with bind/connect/send/receive/close operations, source metadata in the Rust kernel API, bounded datagram queues, and connected-socket filtering.
 - Syscalls 25–31 for TCP socket creation, bind, listen, accept, send, receive, and close; syscalls 43–48 for UDP socket, bind, connect, send, receive, and close.
 - Automatic `webserver` startup with static content from `/www`, plus automatic `telnetd` startup with a remote shell on guest port 23.
 
-The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet connection to `127.0.0.1:2323` when QEMU forwards host ports 8080 and 2323 to guest ports 80 and 23. A temporary SDK UDP client also completed a DNS query/response exchange with QEMU's `10.0.2.3:53` service. The SDK's `udp_recv` currently discards source address metadata; the kernel API retains it for future `recvfrom`-style extensions. See the [webserver guide](programs/webserver.md) and [telnetd guide](programs/telnetd.md) for process and SDK details.
+The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet connection to `127.0.0.1:2323` when QEMU forwards host ports 8080 and 2323 to guest ports 80 and 23. A temporary SDK UDP client also completed a DNS query/response exchange with QEMU's `10.0.2.3:53` service. The SDK's `udp_recv` currently discards source address metadata; the Rust kernel API retains it for future `recvfrom`-style extensions. See the [webserver guide](programs/webserver.md) and [telnetd guide](programs/telnetd.md) for process and SDK details.
 
 ## Reference environment and goals
 
@@ -66,7 +66,7 @@ kernel64/src/
     └── socket.rs       # kernel-mode socket API and buffer ownership
 ```
 
-The [Makefile](../Makefile) includes `kernel64/src/net/*.rs` in kernel source discovery. Keep new network sources within that wildcard or update the build explicitly.
+The [Makefile](../Makefile) includes `kernel64/src/net/*.rs` in Rust kernel source discovery. Keep new network sources within that wildcard or update the build explicitly.
 
 ## Prerequisites and integration work
 
@@ -76,7 +76,7 @@ The [Makefile](../Makefile) includes `kernel64/src/net/*.rs` in kernel source di
 | Wide I/O and MMIO | Extend [port.rs](../kernel64/src/drivers/port.rs) with the required wide port operations and add volatile MMIO accessors where the NIC needs them. | Device registers are not all byte-wide or port-mapped. |
 | DMA memory | Provide a general physical-page allocator with explicit physical addresses, stable lifetimes, and mapping rules. | The e1000 currently uses fixed low-RAM RX/TX rings and packet buffers; a general DMA allocator remains future work. |
 | Interrupts | Add MSI/APIC routing and more general IRQ registration if required by other hardware. | The legacy PIC path now has a NIC IRQ stub, dispatch, PIC unmasking, and slave/master EOI handling in [idt.rs](../kernel64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel64/src/arch/x86_64/entry.asm). |
-| Build and image size | Add new sources to the build and check the kernel image size. | The current loader reads a fixed 256 sectors (128 KiB). If the network stack exceeds that size, update the image padding/truncation and loader read length together and add a size check. |
+| Build and image size | Add new sources to the build and check the Rust kernel image size. | The current pre-kernel reads a fixed 256 sectors (128 KiB). If the network stack exceeds that size, update the image padding/truncation and pre-kernel read length together and add a size check. |
 | Concurrency | Extend packet-pool ownership and timer-based timeouts for more general workloads. | Socket state and packet queues are protected by interrupt-safe guards; the current IRQ path performs bounded protocol processing without allocation or blocking waits. |
 
 PCI MMIO BARs and DMA memory must be mapped explicitly where required. Do not assume that every BAR or DMA buffer is covered by the existing identity mapping.

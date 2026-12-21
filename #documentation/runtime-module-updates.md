@@ -27,7 +27,7 @@ The project roadmap schedules this work **after stable native Raspberry Pi Ether
 
 ## Current starting point
 
-The existing [64-bit kernel plan](plan.md) defines trusted, position-independent x86-64 modules with a C ABI. The current [module loader](../kernel64/src/modules/loader.rs) copies images into fixed kernel slots and directly calls module entry points. The current [module ABI](../kernel64/include/mantos/module_abi.h) exposes raw port I/O, memory mapping, and driver registration, while the [driver registry](../kernel64/src/drivers/registry.rs) retains direct operation pointers.
+The current [Module ABI v1 guide](module-abi.md) documents trusted, position-independent x86-64 modules with a C ABI. The current [module loader](../kernel64/src/modules/loader.rs) copies images into fixed kernel slots and directly calls module entry points. The [module ABI](../kernel64/include/mantos/module_abi.h) exposes raw port I/O, placeholder allocation and memory-mapping functions, serial output, and driver registration, while the driver registry retains direct operation pointers.
 
 Those mechanisms are not sufficient for AI-controlled runtime updates. The existing process, address-space, user-transition, and syscall work in [Processes and multithreading](process.md) and [Syscalls](syscalls.md) provides reusable foundations, but the module ABI and driver callback model must be replaced before user-space modules can be safe.
 

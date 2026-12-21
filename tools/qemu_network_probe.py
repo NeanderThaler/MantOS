@@ -8,6 +8,7 @@ loopback peer in this process; slirp and external networks are not used.
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import ipaddress
 import math
 import os
@@ -237,7 +238,8 @@ def parse_udp_frame(frame):
     total_length = struct.unpack_from("!H", frame, ip_start + 2)[0]
     if total_length < header_length + 8 or ip_start + total_length > len(frame):
         return None
-    if frame[ip_start + 9] != 17:
+    if (frame[ip_start + 9] != 17 or frame[ip_start + 8] == 0
+            or struct.unpack_from("!H", frame, ip_start + 6)[0] & 0xBFFF):
         return None
     if internet_checksum(frame[ip_start:ip_start + header_length]) != 0:
         return None
@@ -379,11 +381,12 @@ def _ack_from_frame(frame, config, token):
     return True
 
 
-def verify_trial(sock, config, timeout=20, output=None):
+def verify_trial(sock, config, timeout=20, output=None, evidence=None):
     """Capture sequences 0..5 and require one exact peer ACK before deadline."""
     output = sys.stdout if output is None else output
     deadline = time.monotonic() + timeout
     received = {}
+    frames = {}
     print(f"expecting run={config.run_id} guest={config.guest_ip}:{GUEST_PORT} "
           f"peer={config.peer_ip}:{PEER_PORT}", file=output, flush=True)
     while len(received) < len(EXPECTED_EVENTS):
@@ -396,6 +399,7 @@ def verify_trial(sock, config, timeout=20, output=None):
         if previous is not None and previous != event:
             raise ProbeError(f"conflicting duplicate MANT sequence {sequence}")
         received[sequence] = event
+        frames[sequence] = frame
         print(f"event run={run_id} sequence={sequence} kind={kind} "
               f"elapsed_ms={elapsed_ms} payload={payload!r}",
               file=output, flush=True)
@@ -413,6 +417,26 @@ def verify_trial(sock, config, timeout=20, output=None):
         if _ack_from_frame(frame, config, token):
             print(f"verified run={config.run_id} sequences=0,1,2,3,4,5 "
                   "ack=exact-peer-token", file=output, flush=True)
+            if evidence is not None:
+                evidence.update({
+                    "status": "pass",
+                    "run_id": config.run_id,
+                    "event_count": len(received),
+                    "event_sha256": [hashlib.sha256(frames[sequence]).hexdigest()
+                                     for sequence in range(len(received))],
+                    "event_frames_hex": [frames[sequence].hex()
+                                         for sequence in range(len(received))],
+                    "challenge_sha256": hashlib.sha256(challenge).hexdigest(),
+                    "challenge_frame_hex": challenge.hex(),
+                    "ack_sha256": hashlib.sha256(frame).hexdigest(),
+                    "ack_frame_hex": frame.hex(),
+                    "peer_ip": config.peer_ip,
+                    "peer_mac": config.peer_mac.hex(":"),
+                    "guest_ip": config.guest_ip,
+                    "guest_mac": config.guest_mac.hex(":"),
+                    "token_sha256": hashlib.sha256(token).hexdigest(),
+                    "ack": "exact-peer-token",
+                })
             return [received[sequence] for sequence in range(6)]
 
 
@@ -439,10 +463,17 @@ def _qemu_output(process):
     return (stdout or b"").decode(errors="replace"), (stderr or b"").decode(errors="replace")
 
 
-def run_qemu(qemu, disk, config, timeout, output=None, error=None):
+def run_qemu(qemu, disk, config, timeout, output=None, error=None, evidence=None):
     """Launch QEMU, connect its loopback netdev, and verify one bounded trial."""
     output = sys.stdout if output is None else output
     error = sys.stderr if error is None else error
+    if evidence is not None:
+        evidence.update({
+            "status": "fail", "run_id": config.run_id,
+            "guest_ip": config.guest_ip, "peer_ip": config.peer_ip,
+            "guest_mac": config.guest_mac.hex(":"),
+            "peer_mac": config.peer_mac.hex(":"),
+        })
     disk = Path(disk).resolve()
     if not disk.is_file():
         raise ProbeError(f"QEMU disk is not a regular file: {disk}")
@@ -455,6 +486,9 @@ def run_qemu(qemu, disk, config, timeout, output=None, error=None):
         listener.settimeout(min(5, timeout))
         port = listener.getsockname()[1]
         arguments = [qemu] + qemu_arguments(disk, port, config)
+        if evidence is not None:
+            evidence["command"] = arguments
+            evidence["loopback_port"] = port
         print("qemu " + shlex.join(arguments), file=output, flush=True)
         process = subprocess.Popen(
             arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -466,9 +500,15 @@ def run_qemu(qemu, disk, config, timeout, output=None, error=None):
             raise ProbeError("timeout waiting for QEMU loopback connection") from None
         with connection:
             connection.settimeout(timeout)
-            verify_trial(connection, config, timeout, output)
+            verify_trial(connection, config, timeout, output, evidence)
         return 0
+    except ProbeError as exc:
+        if evidence is not None and "error" not in evidence:
+            evidence["error"] = str(exc)
+        raise
     except (OSError, subprocess.SubprocessError) as exc:
+        if evidence is not None and "error" not in evidence:
+            evidence["error"] = f"QEMU probe failed: {exc}"
         raise ProbeError(f"QEMU probe failed: {exc}") from None
     finally:
         listener.close()

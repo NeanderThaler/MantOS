@@ -1,6 +1,7 @@
 #![no_std]
 
-use core::arch::asm;
+#[cfg(not(target_arch = "x86_64"))]
+compile_error!("the MantOS SDK syscall runtime currently supports only x86-64 int 0x80");
 
 const SYS_EXIT: u64 = 0;
 const SYS_WRITE_CHAR: u64 = 1;
@@ -48,61 +49,26 @@ const FILE_READ_CAPACITY: usize = 65536;
 const LIST_DIRECTORY_CAPACITY: usize = 4096;
 
 mod abi;
+mod target;
 pub use abi::*;
 
-#[inline]
-fn syscall2(number: u64, arg1: u64, arg2: u64) -> u64 {
-    let result: u64;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("rax") number => result,
-            in("rdi") arg1,
-            in("rsi") arg2
-        );
-    }
-    result
-}
-
-#[inline]
-fn syscall3(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
-    let result: u64;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("rax") number => result,
-            in("rdi") arg1,
-            in("rsi") arg2,
-            in("rdx") arg3
-        );
-    }
-    result
-}
-
-#[inline]
-fn syscall1(number: u64, arg1: u64) -> u64 {
-    let result: u64;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("rax") number => result,
-            in("rdi") arg1
-        );
-    }
-    result
-}
+use target::{
+    from_bool, from_i32, from_u16, from_u32, from_u8, from_usize, is_minus_one, length_result,
+    mut_pointer, pointer, result_equals, signed_result, u32_result, u8_result, ZERO,
+};
+use target::{syscall1, syscall2, syscall3};
 
 pub fn write_char(byte: u8) {
-    syscall1(SYS_WRITE_CHAR, byte as u64);
+    syscall1(SYS_WRITE_CHAR, from_u8(byte));
 }
 
 pub fn write_bytes(bytes: &[u8]) {
     let result = syscall2(
         SYS_WRITE_BYTES,
-        bytes.as_ptr() as u64,
-        bytes.len() as u64,
+        pointer(bytes.as_ptr()),
+        from_usize(bytes.len()),
     );
-    if result == u64::MAX {
+    if is_minus_one(result) {
         for byte in bytes {
             write_char(*byte);
         }
@@ -114,28 +80,31 @@ pub fn write_str(text: &str) {
 }
 
 pub fn read_char() -> u8 {
-    syscall1(2, 0) as u8
+    u8_result(syscall1(2, ZERO))
 }
 
 pub fn translate(scancode: u8, shift: bool) -> Option<char> {
-    let result = syscall2(6, scancode as u64, u64::from(shift));
-    if result == 0 || result > 0x10ffff {
+    let result = syscall2(6, from_u8(scancode), from_bool(shift));
+    if result == ZERO || result > 0x10ffff {
         None
     } else {
-        core::char::from_u32(result as u32)
+        core::char::from_u32(u32_result(result))
     }
 }
 
 pub fn processes(snapshot: &mut ProcessSnapshot) -> bool {
-    syscall2(
-        SYS_PS,
-        core::ptr::addr_of_mut!(*snapshot) as u64,
-        core::mem::size_of::<ProcessSnapshot>() as u64,
-    ) == 1
+    result_equals(
+        syscall2(
+            SYS_PS,
+            mut_pointer(core::ptr::addr_of_mut!(*snapshot)),
+            from_usize(core::mem::size_of::<ProcessSnapshot>()),
+        ),
+        1,
+    )
 }
 
 pub fn kill(pid: u32) -> i64 {
-    syscall1(SYS_KILL, pid as u64) as i64
+    signed_result(syscall1(SYS_KILL, from_u32(pid)))
 }
 
 pub fn run(path: &str) -> i64 {
@@ -145,7 +114,7 @@ pub fn run(path: &str) -> i64 {
         return -1;
     }
     buffer[..bytes.len()].copy_from_slice(bytes);
-    syscall1(14, buffer.as_ptr() as u64) as i64
+    signed_result(syscall1(14, pointer(buffer.as_ptr())))
 }
 
 pub fn run_with_args(path: &str, args: &[&str]) -> i64 {
@@ -157,137 +126,178 @@ pub fn run_with_args(path: &str, args: &[&str]) -> i64 {
         return -1;
     }
     let mut argument_buffers = [[0u8; PATH_CAPACITY]; MAX_PROCESS_ARGS];
-    let mut pointers = [0u64; MAX_PROCESS_ARGS];
+    let mut pointers = [ZERO; MAX_PROCESS_ARGS];
     for (index, argument) in args.iter().enumerate() {
         if !path_buffer(argument, &mut argument_buffers[index]) {
             return -1;
         }
-        pointers[index] = argument_buffers[index].as_ptr() as u64;
+        pointers[index] = pointer(argument_buffers[index].as_ptr());
     }
-    syscall3(
+    signed_result(syscall3(
         SYS_RUN_WITH_ARGS,
-        path_storage.as_ptr() as u64,
-        pointers.as_ptr() as u64,
-        args.len() as u64,
-    ) as i64
+        pointer(path_storage.as_ptr()),
+        pointer(pointers.as_ptr()),
+        from_usize(args.len()),
+    ))
 }
 
 pub fn argument_count() -> i64 {
-    syscall1(SYS_ARGUMENT_COUNT, 0) as i64
+    signed_result(syscall1(SYS_ARGUMENT_COUNT, ZERO))
 }
 
 pub fn argument(index: usize, output: &mut [u8]) -> Option<usize> {
     if index >= MAX_PROCESS_ARGS || output.len() > PATH_CAPACITY {
         return None;
     }
-    let result = syscall3(
+    let result = length_result(syscall3(
         SYS_ARGUMENT,
-        index as u64,
-        output.as_mut_ptr() as u64,
-        output.len() as u64,
-    ) as i64;
-    if result < 0 || result as usize >= output.len() {
-        None
-    } else {
-        Some(result as usize)
+        from_usize(index),
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    ));
+    match result {
+        Some(length) if length < output.len() => Some(length),
+        _ => None,
     }
 }
 
 pub fn terminal_create() -> i64 {
-    syscall1(SYS_TERMINAL_CREATE, 0) as i64
+    signed_result(syscall1(SYS_TERMINAL_CREATE, ZERO))
 }
 
 pub fn terminal_bind(id: u64) -> i64 {
-    syscall1(SYS_TERMINAL_BIND, id) as i64
+    let id = match target::from_u64(id) {
+        Some(id) => id,
+        None => return -1,
+    };
+    signed_result(syscall1(SYS_TERMINAL_BIND, id))
 }
 
 pub fn terminal_send(id: u64, scancode: u8) -> i64 {
-    syscall2(SYS_TERMINAL_SEND, id, u64::from(scancode)) as i64
+    let id = match target::from_u64(id) {
+        Some(id) => id,
+        None => return -1,
+    };
+    signed_result(syscall2(SYS_TERMINAL_SEND, id, from_u8(scancode)))
 }
 
 pub fn terminal_read(id: u64, output: &mut [u8]) -> i64 {
-    syscall3(
+    let id = match target::from_u64(id) {
+        Some(id) => id,
+        None => return -1,
+    };
+    signed_result(syscall3(
         SYS_TERMINAL_READ,
         id,
-        output.as_mut_ptr() as u64,
-        output.len() as u64,
-    ) as i64
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    ))
 }
 
 pub fn terminal_write(id: u64, bytes: &[u8]) -> i64 {
-    syscall3(
+    let id = match target::from_u64(id) {
+        Some(id) => id,
+        None => return -1,
+    };
+    signed_result(syscall3(
         SYS_TERMINAL_WRITE,
         id,
-        bytes.as_ptr() as u64,
-        bytes.len() as u64,
-    ) as i64
+        pointer(bytes.as_ptr()),
+        from_usize(bytes.len()),
+    ))
 }
 
 pub fn terminal_recv(id: u64, output: &mut [u8]) -> i64 {
-    syscall3(
+    let id = match target::from_u64(id) {
+        Some(id) => id,
+        None => return -1,
+    };
+    signed_result(syscall3(
         SYS_TERMINAL_RECV,
         id,
-        output.as_mut_ptr() as u64,
-        output.len() as u64,
-    ) as i64
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    ))
 }
 
 pub fn terminal_close(id: u64) -> i64 {
-    syscall1(SYS_TERMINAL_CLOSE, id) as i64
+    let id = match target::from_u64(id) {
+        Some(id) => id,
+        None => return -1,
+    };
+    signed_result(syscall1(SYS_TERMINAL_CLOSE, id))
 }
 
 pub fn wait(pid: u32) -> i64 {
-    syscall1(15, pid as u64) as i64
+    signed_result(syscall1(15, from_u32(pid)))
 }
 
 pub fn getpid() -> u32 {
-    syscall1(17, 0) as u32
+    u32_result(syscall1(17, ZERO))
 }
 
 pub fn yield_now() {
-    let _ = syscall1(16, 0);
+    let _ = syscall1(16, ZERO);
 }
 
 pub fn exit(status: u64) -> ! {
-    syscall1(SYS_EXIT, status);
+    if let Some(status) = target::from_u64(status) {
+        syscall1(SYS_EXIT, status);
+    }
     loop {
         core::hint::spin_loop();
     }
 }
 
 pub fn memory_map(length: usize) -> i64 {
-    syscall1(SYS_MEMORY_MAP, length as u64) as i64
+    signed_result(syscall1(SYS_MEMORY_MAP, from_usize(length)))
 }
 
 pub fn memory_unmap(address: usize, length: usize) -> i64 {
-    syscall2(SYS_MEMORY_UNMAP, address as u64, length as u64) as i64
+    signed_result(syscall2(
+        SYS_MEMORY_UNMAP,
+        from_usize(address),
+        from_usize(length),
+    ))
 }
 
 pub fn graphics_info(info: &mut GraphicsInfo) -> bool {
-    syscall1(SYS_GFX_INFO, core::ptr::addr_of_mut!(*info) as u64) == 1
+    result_equals(
+        syscall1(SYS_GFX_INFO, mut_pointer(core::ptr::addr_of_mut!(*info))),
+        1,
+    )
 }
 
 pub fn graphics_draw(commands: &[DrawCommand]) -> bool {
     if commands.len() > 256 {
         return false;
     }
-    syscall2(
-        SYS_GFX_DRAW,
-        commands.as_ptr() as u64,
-        commands.len() as u64,
-    ) == 1
+    result_equals(
+        syscall2(
+            SYS_GFX_DRAW,
+            pointer(commands.as_ptr()),
+            from_usize(commands.len()),
+        ),
+        1,
+    )
 }
 
 pub fn graphics_present() -> bool {
-    syscall1(SYS_GFX_PRESENT, 0) == 1
+    result_equals(syscall1(SYS_GFX_PRESENT, ZERO), 1)
 }
 
 pub fn graphics_cursor(x: i32, y: i32, color: u32) -> bool {
-    syscall3(SYS_GFX_CURSOR, x as u64, y as u64, color as u64) == 1
+    result_equals(
+        syscall3(SYS_GFX_CURSOR, from_i32(x), from_i32(y), from_u32(color)),
+        1,
+    )
 }
 
 pub fn mouse_event(event: &mut MouseEvent) -> bool {
-    syscall1(SYS_GFX_MOUSE, core::ptr::addr_of_mut!(*event) as u64) == 1
+    result_equals(
+        syscall1(SYS_GFX_MOUSE, mut_pointer(core::ptr::addr_of_mut!(*event))),
+        1,
+    )
 }
 
 fn path_buffer(path: &str, output: &mut [u8; PATH_CAPACITY]) -> bool {
@@ -305,7 +315,7 @@ pub fn file_exists(path: &str) -> bool {
     if !path_buffer(path, &mut buffer) {
         return false;
     }
-    syscall1(SYS_FS_EXISTS, buffer.as_ptr() as u64) == 1
+    result_equals(syscall1(SYS_FS_EXISTS, pointer(buffer.as_ptr())), 1)
 }
 
 pub fn list_directory(path: &str, output: &mut [u8]) -> Option<usize> {
@@ -316,15 +326,14 @@ pub fn list_directory(path: &str, output: &mut [u8]) -> Option<usize> {
     if !path_buffer(path, &mut buffer) {
         return None;
     }
-    let result = syscall2(
+    let result = length_result(syscall2(
         SYS_FS_LIST,
-        buffer.as_ptr() as u64,
-        output.as_mut_ptr() as u64,
-    );
-    if (result as i64) < 0 || result as usize > output.len() {
-        None
-    } else {
-        Some(result as usize)
+        pointer(buffer.as_ptr()),
+        mut_pointer(output.as_mut_ptr()),
+    ));
+    match result {
+        Some(length) if length <= output.len() => Some(length),
+        _ => None,
     }
 }
 
@@ -333,7 +342,7 @@ pub fn path_is_directory(path: &str) -> bool {
     if !path_buffer(path, &mut buffer) {
         return false;
     }
-    syscall1(SYS_FS_IS_DIR, buffer.as_ptr() as u64) == 1
+    result_equals(syscall1(SYS_FS_IS_DIR, pointer(buffer.as_ptr())), 1)
 }
 
 pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
@@ -344,15 +353,14 @@ pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
     if !path_buffer(path, &mut buffer) {
         return None;
     }
-    let result = syscall2(
+    let result = length_result(syscall2(
         SYS_FS_READ,
-        buffer.as_ptr() as u64,
-        output.as_mut_ptr() as u64,
-    );
-    if (result as i64) < 0 || result as usize > output.len() {
-        None
-    } else {
-        Some(result as usize)
+        pointer(buffer.as_ptr()),
+        mut_pointer(output.as_mut_ptr()),
+    ));
+    match result {
+        Some(length) if length <= output.len() => Some(length),
+        _ => None,
     }
 }
 
@@ -361,77 +369,134 @@ pub fn write_file(path: &str, data: &[u8]) -> bool {
     if !path_buffer(path, &mut buffer) {
         return false;
     }
-    syscall3(
-        SYS_FS_WRITE,
-        buffer.as_ptr() as u64,
-        data.as_ptr() as u64,
-        data.len() as u64,
-    ) == 0
+    result_equals(
+        syscall3(
+            SYS_FS_WRITE,
+            pointer(buffer.as_ptr()),
+            pointer(data.as_ptr()),
+            from_usize(data.len()),
+        ),
+        0,
+    )
 }
 
 pub fn socket() -> i64 {
-    syscall1(SYS_NET_SOCKET, 0) as i64
+    signed_result(syscall1(SYS_NET_SOCKET, ZERO))
 }
 
 pub fn bind(fd: u64, port: u16) -> i64 {
-    syscall2(SYS_NET_BIND, fd, u64::from(port)) as i64
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall2(SYS_NET_BIND, fd, from_u16(port)))
 }
 
 pub fn listen(fd: u64) -> i64 {
-    syscall1(SYS_NET_LISTEN, fd) as i64
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall1(SYS_NET_LISTEN, fd))
 }
 
 pub fn accept(fd: u64) -> i64 {
-    syscall1(SYS_NET_ACCEPT, fd) as i64
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall1(SYS_NET_ACCEPT, fd))
 }
 
 pub fn send(fd: u64, bytes: &[u8]) -> i64 {
-    syscall3(SYS_NET_SEND, fd, bytes.as_ptr() as u64, bytes.len() as u64) as i64
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall3(
+        SYS_NET_SEND,
+        fd,
+        pointer(bytes.as_ptr()),
+        from_usize(bytes.len()),
+    ))
 }
 
 pub fn recv(fd: u64, output: &mut [u8]) -> i64 {
-    syscall3(
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall3(
         SYS_NET_RECV,
         fd,
-        output.as_mut_ptr() as u64,
-        output.len() as u64,
-    ) as i64
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    ))
 }
 
 pub fn close(fd: u64) -> i64 {
-    syscall1(SYS_NET_CLOSE, fd) as i64
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall1(SYS_NET_CLOSE, fd))
 }
 
 pub fn udp_socket() -> i64 {
-    syscall1(SYS_UDP_SOCKET, 0) as i64
+    signed_result(syscall1(SYS_UDP_SOCKET, ZERO))
 }
 
 pub fn udp_bind(fd: u64, port: u16) -> i64 {
-    syscall2(SYS_UDP_BIND, fd, u64::from(port)) as i64
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall2(SYS_UDP_BIND, fd, from_u16(port)))
 }
 
 pub fn udp_connect(fd: u64, destination_ip: u32, destination_port: u16) -> i64 {
-    syscall3(
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall3(
         SYS_UDP_CONNECT,
         fd,
-        u64::from(destination_ip),
-        u64::from(destination_port),
-    ) as i64
+        from_u32(destination_ip),
+        from_u16(destination_port),
+    ))
 }
 
 pub fn udp_send(fd: u64, bytes: &[u8]) -> i64 {
-    syscall3(SYS_UDP_SEND, fd, bytes.as_ptr() as u64, bytes.len() as u64) as i64
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall3(
+        SYS_UDP_SEND,
+        fd,
+        pointer(bytes.as_ptr()),
+        from_usize(bytes.len()),
+    ))
 }
 
 pub fn udp_recv(fd: u64, output: &mut [u8]) -> i64 {
-    syscall3(
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall3(
         SYS_UDP_RECV,
         fd,
-        output.as_mut_ptr() as u64,
-        output.len() as u64,
-    ) as i64
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    ))
 }
 
 pub fn udp_close(fd: u64) -> i64 {
-    syscall1(SYS_UDP_CLOSE, fd) as i64
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall1(SYS_UDP_CLOSE, fd))
 }

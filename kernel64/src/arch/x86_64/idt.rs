@@ -93,7 +93,6 @@ pub fn init() {
     );
     set_gate(0x80, syscall_stub as *const () as usize as u64, 0xee);
     remap_pic();
-    configure_network_irq();
 
     let pointer = IdtPointer {
         limit: (size_of::<IdtEntry>() * 256 - 1) as u16,
@@ -125,7 +124,7 @@ fn network_irq_conflicts(line: u8) -> bool {
     matches!(line, 0 | 1 | 12)
 }
 
-fn configure_network_irq() {
+pub fn configure_network_irq() {
     let Some(line) = crate::drivers::e1000::irq_line() else {
         return;
     };

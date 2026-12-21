@@ -2,6 +2,10 @@
 
 MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel64/src/arch/x86_64/syscall.rs) implements the 51 calls numbered 0 through 50 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
 
+## Module ABI boundary
+
+Trusted ring-0 kernel modules use the separate C ABI described in the [Module ABI guide](module-abi.md), not the syscall table below. Its export slots are function addresses, not syscall numbers, and its current format is x86-64-only. The proposed ARMv6 user ABI does not implement or redefine that module ABI; isolated or user-space modules require a separate checked interface and target-specific design.
+
 ## Calling convention and table notation
 
 The current and proposed conventions are separate. Numbers and semantics are intended to stay stable; register layouts are target-specific.

@@ -305,22 +305,19 @@ mod firmware {
         result.map_err(|error| (stage, error))
     }
 
-    unsafe fn start(dtb: usize) -> Result<(), (u8, Error)> {
-        let config = include_bytes!(env!("MANTOS_ETH_CONFIG"));
-        let run_id = u32::from_be_bytes(config[14..18].try_into().unwrap());
-        // Single boot CPU, IRQ/FIQ masked, BSS cleared by the entry stub.
-        let mut trace = Trace::new(run_id);
-        let start = board::now();
-        checkpoint(&mut trace, start, 0, Ok(()), |_| dtb as u32)?;
-        checkpoint(&mut trace, start, 1, board::check_tree(dtb), |_| 0)?;
-        let mac = checkpoint(&mut trace, start, 2, board::power_and_mac(), |_| 0)?;
+    unsafe fn device_transfer(
+        trace: &mut Trace,
+        start: u32,
+        config: &[u8; 18],
+    ) -> Result<(), (u8, Error)> {
+        let mac = checkpoint(trace, start, 2, board::power_and_mac(), |_| 0)?;
         let trial = Trial::from_config(mac, config);
-        let mut host = checkpoint(&mut trace, start, 3, dwc::Dwc::init(), |_| 0)?;
-        let device = checkpoint(&mut trace, start, 4, enumerate::ethernet(&mut host), |d| {
+        let mut host = checkpoint(trace, start, 3, dwc::Dwc::init(), |_| 0)?;
+        let device = checkpoint(trace, start, 4, enumerate::ethernet(&mut host), |d| {
             u32::from_le_bytes([d.address, d.bulk_in, d.bulk_out, 0])
         })?;
         checkpoint(
-            &mut trace,
+            trace,
             start,
             5,
             smsc95xx::init(&mut host, device, mac),
@@ -329,7 +326,29 @@ mod firmware {
         let result = trial.run(&mut host, device, || {
             board::now().wrapping_sub(start) / 1000
         });
-        checkpoint(&mut trace, start, 6, result, |_| 6)
+        checkpoint(trace, start, 6, result, |_| 6)
+    }
+
+    unsafe fn start(dtb: usize) -> Result<(), (u8, Error)> {
+        let config = include_bytes!(env!("MANTOS_ETH_CONFIG"));
+        let run_id = u32::from_be_bytes(config[14..18].try_into().unwrap());
+        // Single boot CPU, IRQ/FIQ masked, BSS cleared by the entry stub.
+        let mut trace = Trace::new(run_id);
+        let start = board::now();
+        checkpoint(&mut trace, start, 0, Ok(()), |_| dtb as u32)?;
+        let initialization = checkpoint(&mut trace, start, 1, board::check_tree(dtb), |_| 0)?;
+        let result = initialization.run(|stage, _| match stage {
+            mantos_core::boot::InitStage::DeviceTransfer => {
+                device_transfer(&mut trace, start, config)
+            }
+            // The entry stub armed the watchdog and left IRQ/FIQ masked.
+            _ => Ok(()),
+        });
+        match result {
+            Ok(_) => Ok(()),
+            Err(mantos_core::boot::InitializationError::Stage { error, .. }) => Err(error),
+            Err(mantos_core::boot::InitializationError::Boot(_)) => Err((1, Error::Unsupported)),
+        }
     }
 
     #[no_mangle]

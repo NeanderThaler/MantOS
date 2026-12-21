@@ -96,11 +96,22 @@ class QemuNetworkProbeTest(unittest.TestCase):
         thread = threading.Thread(target=send_guest_events)
         thread.start()
         output = io.StringIO()
-        events = probe.verify_trial(guest, self.config, timeout=2, output=output)
+        evidence = {}
+        events = probe.verify_trial(guest, self.config, timeout=2, output=output,
+                                    evidence=evidence)
         thread.join(timeout=2)
         self.assertFalse(thread.is_alive())
         self.assertEqual(errors, [])
         self.assertEqual([event[1] for event in events], list(range(6)))
+        self.assertEqual(evidence["status"], "pass")
+        self.assertEqual(evidence["run_id"], self.config.run_id)
+        self.assertEqual(evidence["event_count"], 6)
+        self.assertEqual(len(evidence["event_sha256"]), 6)
+        self.assertEqual(len(evidence["event_frames_hex"]), 6)
+        self.assertTrue(evidence["challenge_frame_hex"])
+        self.assertTrue(evidence["ack_frame_hex"])
+        self.assertEqual(evidence["ack"], "exact-peer-token")
+        self.assertEqual(len(evidence["token_sha256"]), 64)
         self.assertIn("ack=exact-peer-token", output.getvalue())
 
     def test_stale_run_is_rejected_before_a_challenge(self):
@@ -130,6 +141,19 @@ class QemuNetworkProbeTest(unittest.TestCase):
         bad_checksum = bytearray(probe.make_event_frame(self.config, 0, 0))
         bad_checksum[40] ^= 1
         self.assertIsNone(probe.parse_udp_frame(bytes(bad_checksum)))
+
+    def test_parser_rejects_fragments_and_zero_ttl(self):
+        frame = bytearray(probe.make_event_frame(self.config, 0, 0))
+        for offset, value in ((20, 0x2000), (20, 0x8000), (22, 0)):
+            changed = bytearray(frame)
+            if offset == 20:
+                struct.pack_into("!H", changed, offset, value)
+            else:
+                changed[offset] = value
+            struct.pack_into("!H", changed, 24,
+                             probe.internet_checksum(bytes(changed[14:34])))
+            with self.subTest(offset=offset, value=value):
+                self.assertIsNone(probe.parse_udp_frame(bytes(changed)))
 
     def test_timeout_is_a_failure_not_a_pass(self):
         guest, peer = socket.socketpair()

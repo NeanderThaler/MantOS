@@ -5,7 +5,7 @@ pub const PROCESS_RUNNING: u64 = 2;
 pub const PROCESS_BLOCKED: u64 = 3;
 pub const PROCESS_EXITED: u64 = 4;
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct ProcessInfo {
     pub id: u64,
@@ -23,7 +23,7 @@ impl ProcessInfo {
     };
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct SystemInfo {
     pub process_count: u64,
@@ -43,7 +43,7 @@ impl SystemInfo {
     };
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct ProcessSnapshot {
     pub processes: [ProcessInfo; MAX_PROCESSES],
@@ -201,34 +201,114 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::mem::{offset_of, size_of};
+    use core::mem::{align_of, offset_of, size_of};
 
     #[test]
-    fn process_snapshot_abi_has_stable_layout() {
-        assert_eq!(size_of::<ProcessInfo>(), 32);
-        assert_eq!(offset_of!(ProcessInfo, cpu_ticks), 24);
-        assert_eq!(size_of::<SystemInfo>(), 40);
-        assert_eq!(size_of::<ProcessSnapshot>(), 296);
-        assert_eq!(offset_of!(ProcessSnapshot, system), 256);
+    fn fixed_width_process_fields_have_no_word_sized_layout_dependency() {
+        let mut offset = 0;
+        for field in [
+            offset_of!(ProcessInfo, id),
+            offset_of!(ProcessInfo, state),
+            offset_of!(ProcessInfo, memory_bytes),
+            offset_of!(ProcessInfo, cpu_ticks),
+        ] {
+            assert_eq!(field, offset);
+            offset += size_of::<u64>();
+        }
+        assert_eq!(size_of::<ProcessInfo>(), offset);
+        assert_eq!(align_of::<ProcessInfo>(), 8);
+        assert_eq!(align_of::<SystemInfo>(), 8);
+        assert_eq!(align_of::<ProcessSnapshot>(), 8);
+
+        offset = 0;
+        for field in [
+            offset_of!(SystemInfo, process_count),
+            offset_of!(SystemInfo, memory_used_bytes),
+            offset_of!(SystemInfo, memory_total_bytes),
+            offset_of!(SystemInfo, total_ticks),
+            offset_of!(SystemInfo, idle_ticks),
+        ] {
+            assert_eq!(field, offset);
+            offset += size_of::<u64>();
+        }
+        assert_eq!(size_of::<SystemInfo>(), offset);
+
+        assert_eq!(offset_of!(ProcessSnapshot, processes), 0);
+        assert_eq!(
+            offset_of!(ProcessSnapshot, system),
+            size_of::<[ProcessInfo; MAX_PROCESSES]>()
+        );
+        assert_eq!(
+            size_of::<ProcessSnapshot>(),
+            size_of::<[ProcessInfo; MAX_PROCESSES]>() + size_of::<SystemInfo>()
+        );
     }
 
     #[test]
-    fn graphics_abi_matches_kernel_layout() {
-        assert_eq!(size_of::<GraphicsInfo>(), 36);
-        assert_eq!(offset_of!(GraphicsInfo, red_mask), 12);
-        assert_eq!(offset_of!(GraphicsInfo, blue_shift), 32);
-        assert_eq!(size_of::<DrawCommand>(), 24);
-        assert_eq!(offset_of!(DrawCommand, color), 20);
-        assert_eq!(size_of::<MouseEvent>(), 8);
-        assert_eq!(offset_of!(MouseEvent, left), 4);
-        assert_eq!(offset_of!(MouseEvent, overflow), 7);
+    fn fixed_width_graphics_fields_retain_c_layout_relationships() {
+        let mut offset = 0;
+        for field in [
+            offset_of!(GraphicsInfo, width),
+            offset_of!(GraphicsInfo, height),
+            offset_of!(GraphicsInfo, pitch),
+            offset_of!(GraphicsInfo, red_mask),
+            offset_of!(GraphicsInfo, red_shift),
+            offset_of!(GraphicsInfo, green_mask),
+            offset_of!(GraphicsInfo, green_shift),
+            offset_of!(GraphicsInfo, blue_mask),
+            offset_of!(GraphicsInfo, blue_shift),
+        ] {
+            assert_eq!(field, offset);
+            offset += size_of::<u32>();
+        }
+        assert_eq!(size_of::<GraphicsInfo>(), offset);
+        assert_eq!(align_of::<GraphicsInfo>(), align_of::<u32>());
+
+        offset = 0;
+        for field in [
+            offset_of!(DrawCommand, kind),
+            offset_of!(DrawCommand, x),
+            offset_of!(DrawCommand, y),
+            offset_of!(DrawCommand, width),
+            offset_of!(DrawCommand, height),
+            offset_of!(DrawCommand, color),
+        ] {
+            assert_eq!(field, offset);
+            offset += size_of::<u32>();
+        }
+        assert_eq!(size_of::<DrawCommand>(), offset);
+        assert_eq!(align_of::<DrawCommand>(), align_of::<u32>());
+
+        assert_eq!(offset_of!(MouseEvent, dx), 0);
+        assert_eq!(offset_of!(MouseEvent, dy), size_of::<i16>());
+        assert_eq!(offset_of!(MouseEvent, left), 2 * size_of::<i16>());
+        assert_eq!(
+            offset_of!(MouseEvent, right),
+            2 * size_of::<i16>() + size_of::<u8>()
+        );
+        assert_eq!(
+            offset_of!(MouseEvent, middle),
+            2 * size_of::<i16>() + 2 * size_of::<u8>()
+        );
+        assert_eq!(
+            offset_of!(MouseEvent, overflow),
+            2 * size_of::<i16>() + 3 * size_of::<u8>()
+        );
+        assert_eq!(
+            size_of::<MouseEvent>(),
+            2 * size_of::<i16>() + 4 * size_of::<u8>()
+        );
+        assert_eq!(align_of::<MouseEvent>(), align_of::<i16>());
     }
 
     #[test]
     fn draw_commands_preserve_signed_coordinates_and_dimensions() {
         let rect = DrawCommand::rect(-10, 20, 300, 40, 0x00112233);
         assert_eq!(rect.kind, DrawCommand::RECT);
-        assert_eq!((rect.x, rect.y, rect.width, rect.height), (-10, 20, 300, 40));
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (-10, 20, 300, 40)
+        );
         assert_eq!(rect.color, 0x00112233);
 
         let pixel = DrawCommand::pixel(7, 9, 0x00445566);

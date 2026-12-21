@@ -522,6 +522,123 @@ class ConformanceTests(unittest.TestCase):
             self.assertNotEqual(result["results"]["udp"]["status"], "pass")
             self.assertTrue(any("timeout" in error for error in result["errors"]))
 
+    def test_qemu_udp_runner_uses_a_fresh_copy_and_reports_probe_failures(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            disk = root / "disk"
+            kernel = root / "kernel"
+            disk.write_bytes(bytes(range(256)) * 2048)
+            kernel.write_bytes(b"kernel")
+            artifacts = {key: conformance._artifact(path) for key, path in
+                         (("x86_disk", disk), ("x86_kernel", kernel))}
+            args = types.SimpleNamespace(qemu="qemu-test", qemu_timeout=1,
+                                         qemu_network_timeout=0.25)
+            with mock.patch.object(conformance.qemu_network_probe, "new_run_id",
+                                   return_value=0x01020304), \
+                    mock.patch.object(conformance.qemu_network_probe, "run_qemu",
+                                      side_effect=conformance.qemu_network_probe.ProbeError(
+                                          "timeout waiting for QEMU Ethernet traffic")) as run:
+                result = conformance._run_qemu_udp(args, artifacts, root)
+            self.assertEqual(result["run_id"], 0x01020304)
+            self.assertEqual(result["status"], "fail")
+            self.assertEqual(result["results"]["udp"]["status"], "timeout")
+            self.assertNotEqual(result["disk_copy"], str(disk))
+            self.assertTrue(result["disk_copy_sha256"])
+            self.assertEqual(run.call_args.args[2].run_id, 0x01020304)
+            self.assertEqual(run.call_args.args[3], 0.25)
+            self.assertIs(run.call_args.kwargs["evidence"], result["evidence"])
+
+    def test_qemu_udp_evidence_requires_fresh_run_exact_peer_and_token_ack(self):
+        artifacts = {
+            key: {"sha256": f"{key}-hash"}
+            for key in ("x86_disk", "x86_kernel")
+        }
+        evidence = {
+            "status": "pass", "run_id": 0x01020304, "event_count": 6,
+            "event_sha256": ["event"] * 6, "event_frames_hex": ["event"] * 6,
+            "challenge_sha256": "challenge", "challenge_frame_hex": "challenge",
+            "ack_sha256": "ack", "ack_frame_hex": "ack", "token_sha256": "token",
+            "guest_ip": "10.0.2.15", "peer_ip": "10.0.2.16",
+            "guest_mac": "02:00:00:00:00:01", "peer_mac": "02:00:00:00:00:02",
+            "ack": "exact-peer-token",
+        }
+        result = {"run_id": 0x01020304, "returncode": 0, "errors": [],
+                  "evidence": evidence}
+        udp = conformance._qemu_udp_evidence(result, artifacts)
+        self.assertEqual(udp["status"], "pass")
+        self.assertEqual(udp["evidence_type"], "qemu")
+        self.assertEqual(udp["image_sha256"], {
+            "x86_disk": "x86_disk-hash", "x86_kernel": "x86_kernel-hash"})
+        for field, value in (("run_id", 0x01020305), ("peer_ip", "10.0.2.17"),
+                             ("ack", "not-verified"), ("event_count", 5)):
+            changed = dict(result)
+            changed["evidence"] = dict(evidence)
+            changed["evidence"][field] = value
+            with self.subTest(field=field):
+                self.assertNotEqual(
+                    conformance._qemu_udp_evidence(changed, artifacts)["status"], "pass")
+        timed_out = dict(result)
+        timed_out.update({"returncode": None, "timeout": True,
+                          "evidence": {"status": "fail", "error": "timeout"}})
+        self.assertEqual(conformance._qemu_udp_evidence(timed_out, artifacts)["status"],
+                         "timeout")
+
+    def test_actual_qemu_udp_failure_overrides_fixture_and_does_not_change_other_results(self):
+        artifacts = {
+            key: {"sha256": f"{key}-hash"}
+            for key in ("x86_disk", "x86_kernel", "arm_image", "arm_elf",
+                        "arm_network", "arm_checker")
+        }
+        fixtures = {"results": {evidence_type: {
+            name: {"status": "pass", "checks": {"observed": True}}
+            for name in conformance.CAPABILITIES
+        } for evidence_type in conformance.OFFLINE_EVIDENCE_TYPES}}
+        failed_probe = {"results": {"udp": {
+            "status": "fail", "evidence_type": "qemu", "checks": {"probe_exit": False},
+            "errors": ["stale run"], "image_sha256": {
+                "x86_disk": "x86_disk-hash", "x86_kernel": "x86_kernel-hash"},
+        }}}
+        results = conformance._build_results({}, {}, fixtures, artifacts, failed_probe)
+        self.assertEqual(results["udp"]["qemu"]["status"], "fail")
+        self.assertEqual(results["udp"]["arm_simulation"]["status"], "pass")
+        self.assertEqual(results["startup"]["status"], "pass")
+        self.assertEqual(results["sdk_hello"]["status"], "pass")
+
+    def test_report_includes_independent_opt_in_qemu_udp_target(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            paths = {}
+            artifacts = {}
+            for key in ("x86_disk", "x86_kernel", "arm_image", "arm_elf",
+                        "arm_network", "arm_checker"):
+                path = root / key
+                path.write_bytes(key.encode())
+                paths[key] = path
+                artifacts[key] = conformance._artifact(path)
+            serial = {"target": "serial", "status": "pass", "checks": {}, "results": {}}
+            arm = {"target": "arm", "status": "pass", "checks": {}, "results": {}}
+            udp = {"status": "pass", "evidence_type": "qemu",
+                   "checks": {"probe_exit": True}, "errors": [],
+                   "image_sha256": {key: artifacts[key]["sha256"]
+                                    for key in ("x86_disk", "x86_kernel")}}
+            network = {"target": "udp", "status": "pass",
+                       "results": {"udp": udp}}
+            args = types.SimpleNamespace(
+                x86_disk=paths["x86_disk"], x86_kernel=paths["x86_kernel"],
+                arm_image=paths["arm_image"], arm_elf=paths["arm_elf"],
+                arm_network=paths["arm_network"], arm_checker=paths["arm_checker"],
+                work_dir=root, capability_fixtures=None, qemu_network_probe=True)
+            with mock.patch.object(conformance, "_run_x86", return_value=serial), \
+                    mock.patch.object(conformance, "_run_arm", return_value=arm), \
+                    mock.patch.object(conformance, "_run_qemu_udp", return_value=network):
+                report = conformance.run_conformance(args)
+            self.assertIs(report["qemu_udp"], network)
+            self.assertIn(network, report["targets"])
+            self.assertEqual(report["results"]["udp"]["qemu"]["status"], "pass")
+            self.assertEqual(report["results"]["udp"]["qemu"]["evidence_type"], "qemu")
+            self.assertNotEqual(report["results"]["startup"]["status"], "pass")
+            self.assertNotEqual(report["results"]["sdk_hello"]["status"], "pass")
+
     def test_missing_capability_evidence_never_passes(self):
         results = conformance._build_results({}, {})
         self.assertEqual(set(results), set(conformance.CAPABILITIES))

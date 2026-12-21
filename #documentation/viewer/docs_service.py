@@ -19,8 +19,10 @@ SECTIONS = {
     "System": {
         "architecture": "Architecture",
         "boot": "Boot process",
+        "pre-kernel": "Pre-kernel",
         "kernel": "Kernel",
         "syscalls": "Syscalls",
+        "module-abi": "Module ABI",
         "drivers": "Drivers",
         "implementation": "Features and limitations",
     },

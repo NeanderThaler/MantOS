@@ -5,13 +5,20 @@
 ```mermaid
 sequenceDiagram
     participant BIOS
-    participant S1 as Stage 1
-    participant S2 as Stage 2
-    participant K as Kernel
+    participant S1 as BIOS stage 1
+    participant S2 as BIOS stage 2
+    participant PM as Protected-mode stub
+    participant PK as kernelCPP pre-kernel
+    participant RK as 64-bit Rust kernel
     BIOS->>S1: Load MBR at 0x7C00
     S1->>S2: Load BOOT2.SYS at 0xA000
-    S2->>K: Load KERNEL.SYS at 0xB000
-    K->>K: Enter protected mode and call kernel_main()
+    S2->>PM: Load KERNEL.SYS at 0xB000
+    PM->>PM: Enter 32-bit protected mode
+    PM->>PK: Call C++ kernel_main() at 0xB200
+    PK->>PK: Read 256 sectors from LBA 1 to 0x100000
+    PK->>PK: Prepare paging and enter long mode
+    PK->>RK: Jump to Rust _start at 0x100000
+    RK->>RK: Set RSP and call Rust kernel_main()
 ```
 
 ## Disk image contract
@@ -41,12 +48,12 @@ The Makefile's `copystuff` target mounts the partition using a loop-device offse
 
 Stage 1 uses BIOS INT 13 CHS reads. Its partition LBA handling is limited to the low 16 bits, and the `BOOT2.SYS` read is a fixed 24-sector operation rather than a complete file-size/FAT-chain implementation.
 
-## Stage 2: memory map and kernel loader
+## Stage 2: memory map and boot-image loader
 
 [Stage 2](../boot/stage2/boot_stage2.asm) is loaded at `0xA000`.
 
 1. Prints a BIOS text-mode message.
-2. Calls BIOS INT 15 E820 to collect memory regions. The 16-bit count is stored at `0x9100`; entries begin at `0x9104` and use 24-byte records. Kernel readers must load the count as `u16`; the following two bytes are padding, not part of the count.
+2. Calls BIOS INT 15 E820 to collect memory regions. The 16-bit count is stored at `0x9100`; entries begin at `0x9104` and use 24-byte records. Pre-kernel and Rust kernel readers must load the count as `u16`; the following two bytes are padding, not part of the count.
 3. Reads the MBR and partition boot sector again to recover the partition layout.
 4. Searches the FAT32 root directory for `KERNEL.SYS`.
 5. Reads the file's cluster data into `0xB000`, with code intended to follow subsequent FAT clusters.
@@ -56,7 +63,7 @@ The FAT32 loading path is experimental. In particular, CHS geometry, 16-bit valu
 
 ## Protected-mode stub
 
-`KERNEL.SYS` is the concatenation of `boot/stage2/bootkernel.bin` and the flat `kernel.bin`. The stub starts at `0xB000` and the kernel code starts at `0xB200`.
+`KERNEL.SYS` is the concatenation of `boot/stage2/bootkernel.bin` and the flat `kernel.bin`. The stub starts at `0xB000` and the 32-bit pre-kernel code starts at `0xB200`. The raw 64-bit Rust kernel image is written separately to LBA 1.
 
 [bootkernel.asm](../boot/stage2/bootkernel.asm) and [switch_pm.asm](../boot/stage2/switch_pm.asm) perform the transition:
 
@@ -66,13 +73,13 @@ The FAT32 loading path is experimental. In particular, CHS geometry, 16-bit valu
 4. Far-jump to 32-bit code and load the data segment registers.
 5. Call the protected-mode entry point.
 
-The stub prints a protected-mode message through VGA memory and calls the kernel entry at `0xB200`.
+The stub prints a protected-mode message through VGA memory and calls the pre-kernel entry at `0xB200`.
 
-## Kernel entry
+## Pre-kernel entry and one-way handoff
 
-[kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function. If that function returns, the entry code remains in an infinite loop.
+[kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function in the [kernelCPP pre-kernel](pre-kernel.md). The current function reads the raw 64-bit Rust kernel from LBA 1, prepares identity mappings, enters long mode, and jumps to the Rust `_start` entry at `0x100000`. It is a one-way handoff: the pre-kernel is not the runtime kernel and does not resume after the jump.
 
-The kernel later installs its own five-entry GDT: null, kernel code, kernel data, user code, and user data descriptors. The presence of user descriptors does not mean that user mode or process isolation is implemented.
+The Rust kernel later initializes its own 64-bit IDT and user-mode support. The legacy C++ GDT, IDT, drivers, shell, and allocator details are documented in the [pre-kernel guide](pre-kernel.md).
 
 ## Failure behavior
 
@@ -82,5 +89,7 @@ The bootloader contains explicit error paths for a missing active partition, an 
 
 - [copyboot.py](../copyboot.py): writes stage 1 into the disk image.
 - [Makefile](../Makefile): assembles, links, copies, and runs the image.
+- [Pre-kernel and 32-bit intermediary](pre-kernel.md): C++ boot handoff, legacy drivers/libc, and allocator role.
+- [64-bit Rust kernel](kernel.md): runtime entry and initialization.
 - [Architecture](architecture.md): memory map and build pipeline.
 - [Implemented features](implementation.md): runtime services and known limitations.

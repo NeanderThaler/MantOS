@@ -1,3 +1,4 @@
+pub mod boot;
 pub mod fs_syscall;
 pub mod net_syscall;
 pub mod process_syscall;
