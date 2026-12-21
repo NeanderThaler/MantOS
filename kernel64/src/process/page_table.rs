@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn classifies_free_mapped_and_occupied_pages() {
         let mut tables = tables();
-        tables[2][0] = PT;
+        tables[2][0] = PT | PRESENT;
         let state = |address| {
             page_state(PML4, address, |table, index| Some(read_entry(&tables, table, index)))
         };
