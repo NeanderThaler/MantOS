@@ -14,6 +14,12 @@ The [Raspberry Pi Ethernet trial](raspberry-pi-plan.md) shares [Ethernet/ARP/IPv
 
 The native trial is separate: after six events it accepts only a peer `MTCH0001` challenge with a big-endian run ID and 20-byte token, then returns `MTACK001`; it has no command channel. The receiver is passive by default, and `--require-ack` opts into the strict port-5000 private-unicast `/24` or loopback check after six events. A local success is not physical ACK proof. Current simulator checks cover ACK plus ARP, HFIR 7499, GUSBCFG, NYET/PING, LAN8700 PHY `0x0007c0c3` power-down/reset, and replay with a sanitized live device tree via `--dtb`; they do not establish a root cause. WP02 and WP08 remain blocked without an independent physical observer. The historical `vcgencmd get_throttled=0x50000` undervoltage/throttling indication and normalized Linux voltage log do not prove the cause of the earlier failures.
 
+## Offline diagnostic records
+
+[shared/src/log.rs](../shared/src/log.rs) defines the separate `MLGR` version-1 record format for future serial or storage debugging. It is not the `MANT` UDP wire protocol. Each record has a 31-byte big-endian header: magic, version, payload length, nonzero run ID, 64-bit sequence, stage, 64-bit elapsed microseconds, and 32-bit error code. The UTF-8 payload is limited to 240 bytes and is followed by a two-byte CRC-16/CCITT-FALSE checksum. Encoding and decoding are allocation-free and reject truncation, trailing bytes, invalid metadata, and checksum failures. `LogSink` provides bounded writes and partial-write/error handling; it does not itself open a device or filesystem.
+
+The PC receiver’s optional `--jsonl PATH` writes UTC-stamped event and sequence-gap records as JSON Lines. It refuses to overwrite an existing path, and an export failure is reported without discarding an otherwise valid receiver result. This is PC-side evidence, not a MantOS storage log.
+
 ## Implemented QEMU milestone
 
 - Static guest configuration: `10.0.2.15/24`, gateway `10.0.2.2`.
