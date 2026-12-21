@@ -2,6 +2,7 @@
 
 pub mod block;
 pub mod elf32;
+pub mod filesystem;
 pub mod mmio;
 pub mod partition;
 pub mod sd;
