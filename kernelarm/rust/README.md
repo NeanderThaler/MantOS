@@ -1,0 +1,160 @@
+# ARMv6 Rust smoke object and early kernel
+
+The `no_std` library exports two C ABI functions for validating the toolchain. Only the separate [kernel binary](src/kernel.rs) is intended for a firmware trial. Both are local builds; neither command below stages or executes an image on the Pi.
+
+## Prerequisites
+
+- Linux or WSL with Python 3.10+, GNU Make, `rustup`, `cargo`, GNU `readelf`, `arm-linux-gnueabihf` binutils and a working host C linker. The cross-binutils prefix does not select the Rust ABI. If `cc` is not available, configure Cargo's host linker (for example `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` on x86-64). The host linker builds Cargo build scripts only.
+- For `arm-check`, use Python with Unicorn 2.1.4 and GNU `sha256sum`. Put user-local tools, shared libraries and Python packages on `PATH`, `LD_LIBRARY_PATH` and `PYTHONPATH` as needed. No machine-specific paths are built in.
+- The pinned toolchain and its Rust sources, installed without changing the default:
+
+  ```sh
+  rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
+  ```
+
+The pinned compiler is `rustc 1.102.0-nightly (75a3786af 2026-11-30)`. The target is `armv6-none-eabi`; the build explicitly selects `arm1176jzf-s`. `-Zbuild-std=core` builds `core` from the pinned `rust-src`, so no target standard-library package is needed. The crate uses the in-tree [`mantos-core`](../../shared) path dependency; no external crates are required.
+
+## Build and inspect
+
+From the repository root, with the pinned toolchain available through `rustup`:
+
+```sh
+make arm-build
+make arm-check
+```
+
+The [build driver](build.py) extracts `target/armv6-none-eabi/smoke.o` from the exact Cargo archive and links `smoke.elf` with the matching compiler builtins. The output root defaults to this crate's `target` directory; set `CARGO_TARGET_DIR` to choose another. The first build may need Cargo registry access to prepare `core`. With the dependencies cached, `CARGO_NET_OFFLINE=true make arm-check` runs without external downloads.
+
+`arm-check` verifies the independent assembly reference image and executes the two linked Rust functions under an ARM1176 emulator with arguments and results in `r0`. It also checks the raw Rust firmware and runs the host preflight, staging, launcher and receiver tests. The smoke ELF has no firmware entry, watchdog or startup stack; **never boot it**.
+
+## Firmware trial boundary
+
+The firmware candidate is `target/armv6-none-eabi/mantos-arm.bin`. The [build script](build.rs) assembles the Rust variant of [start.S](../start.S); the [kernel linker script](../kernel.ld) fixes the entry at `0x8000` and limits the early RAM footprint including BSS and a 16 KiB stack to 64 KiB. The assembly-only reference remains position-independent and separately tested.
+
+The watchdog is armed before BSS initialization. Rust records but does not dereference the firmware DT pointer. GPIO47 shows two long flashes (one second off, 2.5 seconds on, twice), then stays off. The kernel deliberately stalls until the 12-second watchdog expires. Panic, a frozen timer, or an unexpected return must never refresh it. No storage, USB or network device is initialized. See the [Raspberry Pi plan](../../%23documentation/raspberry-pi-plan.md) for the separate hardware gate.
+
+## ABI checks
+
+The ELF32 little-endian ARMv6 object identifies `arm1176jzf-s` and calls `__aeabi_fmul` and `__aeabi_fadd`. [Arm's ELF specification](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst) defines `EF_ARM_ABI_FLOAT_SOFT` for executables and shared objects, not relocatable objects. The object flag `0x05000000` is therefore not a failure. Check the GNU-linked ELF for `0x05000200` (EABI5, soft-float) and reject VFP register argument passing. The execution test verifies the base calling convention on this sample, not a complete kernel.
+
+## Separate Ethernet experiment
+
+Run `make arm-ethernet-check` from the repository root to exercise the USB and network code locally. The [Unicorn model](../check_ethernet.py) supplies a simulated B+ device tree, power mailbox, DWC controller, LAN9514 hub and Ethernet function. It inspects raw bulk transfers and delivers decoded UDP payloads only to a temporary loopback socket. It cannot establish real PHY timing, power, DMA coherency or packet delivery on the wire.
+
+The current WP06 slice covers MANT event encoding and SMSC adapter work alongside the shared E1000 path; it is not full platform initialization, a shared socket runtime, or a new physical pass. The [WP03 offline harness](../../%23documentation/immediate-next-steps.md#reproduce-the-offline-checks) records the exact command and evidence limits. WP02 remains blocked: there is no guaranteed RAM retention after reset and no safe physical checkpoint observation.
+
+`make arm-ethernet LOCAL_IP=192.0.2.1 PEER_IP=192.0.2.2 PEER_MAC=02:00:00:00:00:02 RUN_ID=16909060` is a build-only example with documentation addresses. For any later isolated-LAN trial, reserve an unused source address and supply the actual on-link receiver IPv4 address and unicast MAC, plus a new nonzero 32-bit run ID. The firmware gets its own MAC from the board. Destination UDP port is 5000, source 5001. The configured image is `target/ethernet/armv6-none-eabi/mantos-ethernet.bin`; tests use `target/ethernet-test/` instead.
+
+This is not the LED candidate. Never rename it to bypass the launcher's pinned hash. The two builds do not change the boot volume or initiate a reboot.
+
+### Linux-assisted wire fixture
+
+The [payload source](../../tools/pi_wire_payload.rs) and [test driver](../../tools/pi_wire_test.py) are a Linux-assisted fixture, not a firmware image. On 2026-12-21, run `1538106117` on the real B+ used a nonprivileged ARMv6 ELF from fresh `/dev/shm` tmpfs, linked to the same `mantos_core::net::diagnostics` codec. Six distinct MANT messages and the random `MWCH0001`/`MWACK001` exchange matched over `192.168.178.36:5001` (eth0 100/full) to PC `192.168.178.27:5000` and back. Linux supplied UDP/IP/Ethernet/USB and Python replies; this is not native MantOS USB, firmware boot or Ethernet proof. The payload uses only Linux EABI `write` and `exit`; it does not access MMIO. All seven baseline hashes stayed intact on the same Linux boot, with no reboot or deployment.
+
+From the repository root on ARM Linux, use a fresh target directory and build the shared libraries and payload from the same release artifacts. The commands below create no upload or deployment script:
+
+```sh
+set -eu
+export CARGO_TARGET_DIR="$PWD/kernelarm/rust/target/wire-fixture"
+test ! -e "$CARGO_TARGET_DIR"  # choose a new suffix when repeating
+make arm-ethernet-check
+release="$CARGO_TARGET_DIR/ethernet-test/armv6-none-eabi/release/build"
+core=$(find "$release/core" -path '*/out/libcore-*.rlib' -print -quit)
+builtins=$(find "$release/compiler_builtins" -path '*/out/libcompiler_builtins-*.rlib' -print -quit)
+mantos=$(find "$release/mantos-core" -path '*/out/libmantos_core-*.rlib' -print -quit)
+test -n "$core" && test -n "$builtins" && test -n "$mantos"
+out="$CARGO_TARGET_DIR/payload"
+mkdir -p "$out"
+export MANTOS_WIRE_RUN=20261221  # new local fixture ID; replace all three uses when repeating
+rustc +nightly-2026-12-01 --edition=2021 --target armv6-none-eabi \
+  -Ctarget-cpu=arm1176jzf-s -Cpanic=abort -Copt-level=1 --emit=obj \
+  --extern core="$core" --extern compiler_builtins="$builtins" \
+  --extern mantos_core="$mantos" \
+  -L "dependency=${core%/*}" -L "dependency=${builtins%/*}" \
+  -L "dependency=${mantos%/*}" \
+  -o "$out/pi_wire_payload.o" tools/pi_wire_payload.rs
+lld=$(find "$(rustc +nightly-2026-12-01 --print sysroot)/lib/rustlib" -path '*/bin/rust-lld' -print -quit)
+test -n "$lld"
+"$lld" -flavor gnu -e _start -o "$out/pi_wire_payload.elf" \
+  --image-base=0x10000 --gc-sections --no-relax "$out/pi_wire_payload.o" \
+  "$core" "$builtins" "$mantos"
+readelf -h -l "$out/pi_wire_payload.elf"
+```
+
+Do not mix libraries from different target directories or toolchains. The ELF must be a regular, executable, non-setuid file. For an isolated test, use two reserved addresses in the same private `/24`; the following loopback pair is an offline-only alternative. Start the receiver in one terminal, then run the sender in another. The sender executes the supplied ELF and checks all six records before exchanging one random `MWCH0001` challenge and one `MWACK001` reply:
+
+```sh
+# Receiver terminal (offline loopback example):
+python3 tools/pi_wire_test.py receive --local 127.0.0.1 --peer 127.0.0.2 \
+  --run-id 20261221 --timeout 60
+
+# Sender terminal on the same ARM Linux host:
+out="$PWD/kernelarm/rust/target/wire-fixture/payload"
+python3 tools/pi_wire_test.py send --local 127.0.0.2 --peer 127.0.0.1 \
+  --run-id 20261221 --payload "$out/pi_wire_payload.elf" --timeout 60
+```
+
+For a separately approved isolated-LAN run, replace both ends with the reserved local/peer addresses and use the same fresh run ID. To reproduce the tmpfs launch property, use a fresh temporary path in the sender terminal and remove it after the bounded test:
+
+```sh
+out="$PWD/kernelarm/rust/target/wire-fixture/payload"
+tmp_payload=/dev/shm/pi_wire_payload.elf
+install -m 0755 "$out/pi_wire_payload.elf" "$tmp_payload"
+python3 tools/pi_wire_test.py send --local 127.0.0.2 --peer 127.0.0.1 \
+  --run-id 20261221 --payload "$tmp_payload" --timeout 60
+status=$?
+rm -f "$tmp_payload"
+test "$status" -eq 0
+```
+
+No command in this fixture stages boot files, uploads firmware, or requests a reboot. A loopback pass is not physical wire or native MantOS evidence.
+
+### Replay the exact configured image offline
+
+From the repository root in WSL after `make arm-ethernet`, keep the ELF, raw image and 18-byte `network.bin` from the same build:
+
+```sh
+out="${CARGO_TARGET_DIR:-kernelarm/rust/target}/ethernet"
+python3 kernelarm/check_ethernet.py "$out/armv6-none-eabi/mantos-ethernet.bin" \
+    --kernel-elf "$out/armv6-none-eabi/release/mantos-ethernet" \
+    --network "$out/network.bin"
+```
+
+The fixture specifies local and peer IPv4 addresses, peer MAC and run ID. The simulator validates the generated frame headers against those values but uses loopback only for the six diagnostic events. Physical delivery and automatic recovery are separate tests.
+
+### Export and inspect Ethernet checkpoints
+
+After `make arm-ethernet-check`, run from the repository root using a new output directory:
+
+```sh
+out="${CARGO_TARGET_DIR:-kernelarm/rust/target}/ethernet-test"
+python3 kernelarm/check_ethernet.py "$out/armv6-none-eabi/mantos-ethernet.bin" \
+    --kernel-elf "$out/armv6-none-eabi/release/mantos-ethernet" \
+    --network "$out/network.bin" --trace-dir "$out/traces-1"
+python3 tools/pi_boot_trace.py "$out/traces-1/sim-16909060-link-up.bin" --expect-run 16909060 --all
+```
+
+The emulator reads the linked `MANTOS_TRACE` symbol, validates the ARM-generated checkpoints with the host decoder and exports one 512-byte snapshot per scenario. Use a fresh directory to avoid overwriting previous evidence. The `link-down` example reports a stage 5 link error and exits 1 as intended. No snapshot is written by the Pi to the SD card; the buffer has no guaranteed retention after reset.
+
+## WP02 observation
+
+**Result: blocked; no physical run was attempted and no capture tooling was added.** The existing decoder tests pass (`py tools\pi_boot_trace_test.py`: 8 tests). This is an offline decoder result only.
+
+### Evidence and blockers
+
+- `MANTOS_TRACE` is a 512-byte BSS buffer. It is readable by Unicorn during emulation, but ordinary RAM has no guaranteed retention after watchdog reset. There is no physical snapshot from either Ethernet trial, no SD access, and no confirmed persistent pstore/ramoops region. Reading it after Linux returns would not prove anything about the trial.
+- The only currently implemented independent signal is the B+ ACT LED on GPIO47. It is not a header pin, the operator cannot observe it reliably, and its stage pattern contains no run ID. A camera or logic analyzer would require new, unapproved hardware and a safe connection; even then it could establish only a stage pattern, not a run-specific checkpoint.
+- There is no serial console or UART capture path. Adding UART output would require a firmware change, which is outside WP02 and this task.
+- No JTAG probe, debug connection, host debugger, pinout, or validated non-intrusive ARM1176 memory-capture procedure is present in the repository or hardware record. Supplying one would require coordinator approval. Emulation, UDP silence, host timestamps, Linux boot IDs, reset status, and SSH recovery are not substitutes for physical checkpoint evidence.
+- Any physical trial still needs separate exact-image authorization, one-shot `tryboot`, power-cycle recovery, and all existing preflight checks. This section does not authorize a third blind reboot, boot changes, SD writes, RAM reservation, kexec, or device access.
+
+### Actionable acquisition protocol after new approval and hardware
+
+A possible future route is **non-intrusive external JTAG capture of `MANTOS_TRACE` while the exact trial image is running**, before USB enumeration and before watchdog reset. This is a conditional acquisition plan, not evidence that such a probe or connection is available. The coordinator must first provide and approve the probe, B+ debug wiring/pinout, host software, and a validated capture method that does not halt the CPU, write memory, alter the watchdog, or change boot media. If any of those cannot be established, stop here; do not improvise a connection or boot.
+
+1. From the exact reviewed ELF, record the `MANTOS_TRACE` address and verify that the ELF, raw image, and size match the separately approved trial. Choose a fresh nonzero 32-bit run ID. Do not infer an address from a different build.
+2. Before the separately approved one-shot reboot, start continuous JTAG capture and verify that it can read the complete 512-byte buffer without stopping the CPU. Capture must include the selected reset, BSS clearing, Rust entry, and the first checkpoint. A capture started only after reset or after USB success is not acceptable.
+3. Accept evidence only if the uninterrupted capture shows `MANTOS_TRACE` becoming all zero after the selected reset and then obtaining a valid checkpoint with the expected fresh run ID. Require at least two identical, complete reads of that snapshot, or an equivalent debugger-validated coherent read. Export the bytes as a regular local file; do not pass a JTAG or other device path to `pi_boot_trace.py`.
+4. Decode offline with the expected run ID, for example `python3 tools/pi_boot_trace.py capture.bin --expect-run RUN_ID --all`. Exit 2 means invalid/stale evidence. Exit 1 can mean a valid partial or failed prefix, so preserve the raw bytes and inspect the reported stage rather than treating every nonzero exit as corruption. Stage 0 is sufficient for Rust-entry evidence; later stages must not be inferred from an absent packet.
+5. Reject the capture if there is any gap between the zero transition and the new snapshot, the buffer was already nonzero without an observed reset/clear, reads differ or tear, CRC/format validation fails, run IDs are zero, stale, or mixed, stage/sequence order is invalid, or the expected run ID is absent. A repeated old run ID, a single unverified read, or a valid-looking record without the observed zero transition is ambiguous and must not be promoted.
+6. Stop hardware work on any missing probe/capture prerequisite, capture gap, ambiguous evidence, need to halt or modify the target, unexpected boot/storage change, or loss of approved power-cycle recovery. Make no retry. Follow the coordinator's approved recovery procedure; afterwards verify Linux and file hashes, but do not present recovery, timestamps, or boot IDs as checkpoint proof.

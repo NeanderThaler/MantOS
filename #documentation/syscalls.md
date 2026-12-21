@@ -1,0 +1,205 @@
+# Syscalls
+
+MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel64/src/arch/x86_64/syscall.rs) implements the 51 calls numbered 0 through 50 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
+
+## Calling convention and table notation
+
+The current and proposed conventions are separate. Numbers and semantics are intended to stay stable; register layouts are target-specific.
+
+| Item | Current x86-64 | Proposed ARMv6 (not implemented) |
+| --- | --- | --- |
+| Trap | `int 0x80` | `svc #0` |
+| Call number | `RAX`, 64-bit | `R7`, 32-bit |
+| Arguments 1–3 | `RDI`, `RSI`, `RDX`, 64-bit each | `R0`, `R1`, `R2`, 32-bit each |
+| Result | `RAX`, 64-bit | `R0`, 32-bit |
+| Pointer and word width | 64 bits | 32 bits |
+| Negative result | Interpret `RAX` as signed 64-bit | Interpret `R0` as signed 32-bit |
+
+An unknown number returns `-1`. Fixed-width inputs occupy the low bits of their register slot; callers must zero-extend unsigned values and sign-extend signed values where required by the current wrapper. The tables use these types:
+
+- `ptr` is a process pointer of the target word width. `in ptr` is readable input and `out ptr` is writable output; neither is a kernel address.
+- `word` is an unsigned target-word value (currently `u64`, proposed `u32`). `sword` is a signed target-word result. Byte counts, capacities, and lengths are in bytes unless stated otherwise.
+- `u8`, `u16`, `u32`, and `i32` have fixed widths on both targets. A result described as `sword` can be negative even when its successful value is an ID, scalar, length, or status.
+
+For example, this current x86-64 assembly writes a UTF-8 string to VGA and serial. The length excludes any terminator.
+
+```asm
+mov eax, 22                 ; SYS_WRITE_BYTES
+lea rdi, [rel message]
+mov esi, message_len
+int 0x80                    ; RAX = bytes written or -1
+
+section .rodata
+message: db "Hello, MantOS!", 10
+message_len equ $ - message
+```
+
+Rust programs can use `mantos_sdk::write_str("Hello, MantOS!\n")` instead. The [SDK wrappers](../programs/sdk/src/lib.rs) handle register placement and convert some raw results to booleans or options. See the [SDK guide](programs/sdk.md) for startup and linking.
+
+**Reading the contract:** every row gives its input types and result convention. Zero can mean success, no data, or failure depending on the call. Check negative results first where `sword` is specified. Output pointers must be writable for the bytes copied; filesystem list/read additionally validate their entire fixed output ranges. Zero-length input/output operations may skip pointer validation.
+
+## Console and keyboard
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 1 | `SYS_WRITE_CHAR` | `byte: u8` | Writes to VGA and serial; returns the zero-extended byte. |
+| 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if unavailable/input belongs to desktop. |
+| 6 | `SYS_TRANSLATE` | `scancode: u8`, `shift: word` | Unicode scalar, or `0` if unmapped; nonzero `shift` means pressed. |
+| 7 | `SYS_LAYOUT_RELOAD` | — | Reloads configuration; returns layout ID or `-1`. |
+| 8 | `SYS_WRITE_UNICODE` | `scalar: u32` | Writes to VGA/serial; returns scalar or `-1` for invalid Unicode. |
+| 9 | `SYS_CLEAR_SCREEN` | — | Clears VGA; returns `0`. |
+| 10 | `SYS_SET_CURSOR` | `row: word`, `column: word` | Sets VGA cursor; returns `0` or `-1` for invalid coordinates. |
+| 11 | `SYS_WRITE_VGA` | `in: ptr`, `length: word` | Writes UTF-8 to VGA only; returns byte count or `-1`. |
+| 22 | `SYS_WRITE_BYTES` | `in: ptr`, `length: word` | Writes UTF-8 to VGA and serial; returns byte count or `-1`. |
+
+Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero. For keyboard input, read a scancode first, track modifier state, then translate printable keys. See the [shell guide](programs/msh.md).
+
+## Filesystem
+
+The [filesystem handlers](../kernel64/src/arch/x86_64/fs_syscall.rs) take a pointer to a NUL-terminated UTF-8 path. **List and read have no capacity argument.** The kernel checks the entire fixed output range even for short results.
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 3 | `SYS_FS_LIST` | `path: ptr`, `out: ptr` | Bytes written into a fixed 4,096-byte output range. Entries end in newline; directories have trailing `/`. |
+| 4 | `SYS_FS_READ` | `path: ptr`, `out: ptr` | File bytes written into a fixed 65,536-byte output range. Use returned length, not NUL termination. |
+| 5 | `SYS_FS_IS_DIR` | `path: ptr` | `1` for directory, otherwise `0`. |
+| 12 | `SYS_FS_EXISTS` | `path: ptr` | `1` for existing file, otherwise `0`. |
+| 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
+
+Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` filesystem operation failed, `-4` directory output failed, `-5` filesystem not mounted.
+
+## Processes and arguments
+
+The [process handlers](../kernel64/src/arch/x86_64/process_syscall.rs) copy paths and argument strings from user memory. Supply NUL-terminated UTF-8 strings. The current copy loop checks the first 511 bytes for the terminator, so a string can contain at most 510 bytes before it.
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 0 | `SYS_EXIT` | `status: i32` (low 32 bits) | Ends process with signed 32-bit status; does not return. |
+| 14 | `SYS_RUN` | `path: ptr` | Starts executable; returns PID or negative error. |
+| 15 | `SYS_WAIT` | `pid: u32` | Blocks until exit; returns signed 32-bit exit status, `-4` not found, or `-5` busy. |
+| 16 | `SYS_YIELD` | — | Gives scheduler a chance to run another task; returns `0` on resumption. |
+| 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
+| 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Fills `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least its size. |
+| 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
+| 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. Current `argv` contains `count` 64-bit little-endian pointers (up to four); proposed ARMv6 must contain 32-bit pointers. |
+| 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
+| 34 | `SYS_ARGUMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies zero-based argument including NUL; returns length excluding NUL, `-2` invalid index/buffer, or `-4` absent. |
+
+Launch errors are `-1` for invalid input or other load failure, `-2` for a full process table, and `-4` for not found. For call 34, capacity must include the terminator and cannot exceed 512 bytes. See [processes and scheduling](process.md) and the [parent process example](programs/parent.md).
+
+## Graphics and mouse
+
+The [desktop](programs/desktop.md) acquires exclusive graphics ownership through call 18. The other graphics calls require that ownership. Use the [SDK ABI structures](../programs/sdk/src/abi.rs) for the exact field layouts. Graphics calls return `1` on success and `0` on failure.
+
+| ID | Call | Inputs (types) | Result: `1` success, `0` failure |
+| --- | --- | --- | --- |
+| 18 | `SYS_GFX_INFO` | `out: ptr` | Acquires graphics and writes 36-byte `GraphicsInfo`: dimensions, pitch and color format. |
+| 19 | `SYS_GFX_DRAW` | `in: ptr`, `count: word` | Draws up to 256 24-byte `DrawCommand` records; kind `0` rectangle, `1` pixel. |
+| 20 | `SYS_GFX_PRESENT` | — | Presents the back buffer. |
+| 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies an 8-byte `MouseEvent`; also returns `0` if no event is available. |
+| 42 | `SYS_GFX_CURSOR` | `x: i32`, `y: i32`, `color: u32` | Moves/colors graphical cursor overlay. Current dispatcher truncates `x` and `y` from register slots to `i32`; proposed callers must sign-extend to their word width. |
+
+## Terminals
+
+The [terminal service](../kernel64/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. The [terminal handlers](../kernel64/src/arch/x86_64/terminal_syscall.rs) transfer at most 2,048 bytes per call.
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 35 | `SYS_TERMINAL_CREATE` | — | Creates a terminal owned by caller; returns ID 1–4 or `-1` if full. |
+| 36 | `SYS_TERMINAL_BIND` | `id: word` | Binds calling shell to an unbound terminal; returns `0` on success. |
+| 37 | `SYS_TERMINAL_SEND` | `id: word`, `scancode: u8` | Owner queues one input byte; returns `0` success or `-3` if input queue full. |
+| 38 | `SYS_TERMINAL_READ` | `id: word`, `out: ptr`, `capacity: word` | Shell reads queued scancodes; returns byte count or `0` if empty. |
+| 39 | `SYS_TERMINAL_WRITE` | `id: word`, `in: ptr`, `length: word` | Shell appends output; returns bytes written. Ring drops oldest bytes when full. |
+| 40 | `SYS_TERMINAL_RECV` | `id: word`, `out: ptr`, `capacity: word` | Owner drains shell output; returns byte count or `0` if empty. |
+| 41 | `SYS_TERMINAL_CLOSE` | `id: word` | Owner releases terminal and detaches its shell; returns `0` on success. |
+
+Other negative results include `-1` for an invalid operation, role or length, and `-2` for an invalid ID or user buffer.
+
+## TCP sockets
+
+The [network interface](../kernel64/src/arch/x86_64/net_syscall.rs) is nonblocking. For TCP and UDP, `-2` means **would block**: yield and retry later. Other errors include `-1` for an operation or state error, `-3` for invalid parameters and `-4` for an invalid buffer. The syscall transfer limit is 2,048 bytes.
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 25 | `SYS_NET_SOCKET` | — | Returns nonnegative TCP descriptor (`fd`), or `-2` if none available. |
+| 26 | `SYS_NET_BIND` | `fd: word`, `port: u16` | Binds nonzero local port; returns `0` on success. |
+| 27 | `SYS_NET_LISTEN` | `fd: word` | Starts listening; returns `0` on success. |
+| 28 | `SYS_NET_ACCEPT` | `fd: word` | Returns `0` when connected. **Continue using same descriptor**; no new descriptor returned. |
+| 29 | `SYS_NET_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Bytes copied, or `0` when closed and drained. |
+| 30 | `SYS_NET_SEND` | `fd: word`, `in: ptr`, `length: word` | Bytes queued for transmission, not delivery confirmation. |
+| 31 | `SYS_NET_CLOSE` | `fd: word` | Initiates close; returns `0` on success. |
+
+See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) for examples of the listening sequence.
+
+## UDP sockets
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 43 | `SYS_UDP_SOCKET` | — | Returns UDP descriptor or `-2` if none available. |
+| 44 | `SYS_UDP_BIND` | `fd: word`, `port: u16` | Binds unused nonzero local port; returns `0` on success. |
+| 45 | `SYS_UDP_CONNECT` | `fd: word`, `ipv4: u32`, `port: u16` | Sets peer without TCP-style handshake; returns `0` on success. IPv4 uses numeric host-order value such as `0x0a000203`. |
+| 46 | `SYS_UDP_SEND` | `fd: word`, `in: ptr`, `length: word` | Sends one datagram to configured peer; returns payload bytes sent. Maximum payload 1,472 bytes. |
+| 47 | `SYS_UDP_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Returns datagram bytes copied, without sender address or port. |
+| 48 | `SYS_UDP_CLOSE` | `fd: word` | Releases UDP descriptor; returns `0` on success. |
+
+Bind before connecting. Sending can return `-2` while the [network stack](../kernel64/src/net/mod.rs) resolves the next hop.
+
+## Anonymous memory
+
+The [anonymous-memory implementation](../kernel64/src/process/anonymous.rs) and [address ranges](../kernel64/src/process/range.rs) use 4,096-byte pages. Both lengths are rounded up to whole pages. The automatic allocation range is `[1 << 39, 1 << 47)`, and mappings cannot overlap existing user mappings.
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 49 | `SYS_MEMORY_MAP` | `length: word` | Allocates zeroed, user-accessible pages and returns the mapped base address. |
+| 50 | `SYS_MEMORY_UNMAP` | `address: word`, `length: word` | Frees a completely mapped anonymous range and returns `0` on success. |
+
+Call 49 rejects zero or overflowing lengths with `-1`. If no free range can be found it returns `-3`; page or page-table allocation failure returns `-2` and rolls back any pages mapped by that call.
+
+Call 50 requires a nonzero length and a page-aligned address in the anonymous range; the complete rounded-up interval must also remain below `1 << 47`. Invalid lengths, addresses, alignment, or overflow return `-1`. Any address not backed by an anonymous data page in the caller's current page tables returns `-4`. The entire range is checked before unmapping begins, so an unmapped page does not cause a partial unmap. Both calls return `-5` if either the current user process or its page directory is unavailable. Process exit reclaims all remaining anonymous pages and page-table pages; there is no fixed allocation-size ceiling.
+
+The SDK wrappers are `memory_map(length)` and `memory_unmap(address, length)`. The [Memory Lab](programs/demo.md) demonstrates map/fill/verify/yield/unmap cycles and reallocating after a partial free.
+
+## Structures
+
+All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6. This layout stability does not implement the proposed ARM syscall boundary.
+
+| Structure | Layout on both x86-64 and proposed ARMv6 |
+| --- | --- |
+| `ProcessInfo` | Four `u64` fields: `id@0`, `state@8`, `memory_bytes@16`, `cpu_ticks@24`; size/alignment 32/8. |
+| `SystemInfo` | Five `u64` fields at offsets 0, 8, 16, 24, 32 in declaration order (`process_count`, `memory_used_bytes`, `memory_total_bytes`, `total_ticks`, `idle_ticks`); size/alignment 40/8. |
+| `ProcessSnapshot` | Eight `ProcessInfo` entries at offset 0 (256 bytes), then `system@256`; size/alignment 296/8. No pointer-sized fields or architecture-dependent padding. |
+| `GraphicsInfo` | Nine `u32` fields at offsets 0, 4, …, 32 in declaration order (`width`, `height`, `pitch`, `red_mask`, `red_shift`, `green_mask`, `green_shift`, `blue_mask`, `blue_shift`); size/alignment 36/4. |
+| `DrawCommand` | `kind:u32@0`, `x:i32@4`, `y:i32@8`, `width:i32@12`, `height:i32@16`, `color:u32@20`; size/alignment 24/4. |
+| `MouseEvent` | `dx:i16@0`, `dy:i16@2`, `left:u8@4`, `right:u8@5`, `middle:u8@6`, `overflow:u8@7`; size/alignment 8/2. |
+
+Shared compile-time assertions in `abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target, while the ARM user ABI remains not implemented.
+
+## Direct traps, entry stubs, and 64-bit assumptions
+
+This is an inventory of application-side dependencies, not a claim that any ARMv6 implementation exists.
+
+| Location | Current dependency and required WP10/WP11 follow-up |
+| --- | --- |
+| [SDK traps](../programs/sdk/src/lib.rs) | Three inline-asm wrappers use `RAX/RDI/RSI/RDX` and `u64`/`i64` raw values. All pointer casts and the four-element `argv` array are 64-bit-specific. |
+| [SDK entry](../programs/sdk/src/entry.asm) | NASM `[bits 64]`, fixed `RSP = 0x800000`, and `int 0x80` after `app_main`. Needs an ARMv6 stack/entry and `svc` exit adapter. |
+| [Shell traps and entry](../programs/msh/src/main.rs) | Direct `int 0x80` wrappers, 64-bit raw values, pointer casts and `[u64]` argument pointers. [Entry stub](../programs/msh/src/entry.asm) is also `[bits 64]` with fixed `RSP = 0x800000`. |
+| [Worker traps and entry](../programs/worker/src/main.rs) | Direct `int 0x80`, `u64` pointers/results and fixed-range tests. [Entry stub](../programs/worker/src/entry.asm) is `[bits 64]` with fixed `RSP = 0x800000`. |
+| [Parent traps](../programs/parent/src/main.rs) | Three direct `int 0x80` wrappers using `u64` registers and invalid-pointer constants. |
+| [`mrustc` generated code](../programs/mrustc/src/compiler.rs) | Emits ELF64/x86-64 headers, 64-bit addresses/lengths, `MOV r64, imm64`, and raw `CD 80` trap/exit bytes. This is generated application code, so it does not appear as an inline-asm site. |
+| [SDK ELF validator](../programs/sdk/validate_elf.py) | Accepts only ELF64, little-endian x86-64 (`EM_X86_64 = 62`) with 64-byte headers and 56-byte program headers. ARMv6 needs an ELF32/machine-40 path; this file is validation tooling, not a trap site. |
+| [Application linker scripts](../programs/sdk/linker.ld) | SDK, `msh`, and `worker` linker scripts place images at `0x400000`; the assembly stubs use `0x800000` stack tops. These numeric addresses fit ARMv6 but require target-specific layout/linker verification. |
+| [Process API return types](../programs/sdk/src/lib.rs) | Public wrappers and several applications use `u64`/`i64` for descriptors, PIDs, terminal IDs, and results. These are source-level 64-bit assumptions beyond the raw trap wrappers and must be narrowed or explicitly converted at the target boundary. |
+
+No other application `int 0x80` sites were found. Kernel entry/dispatch assembly is intentionally outside the application inventory; WP10/WP11 must add the ARM side rather than reuse these x86-64 stubs.
+
+## SDK coverage and verification
+
+The current SDK has wrappers for 46 of the 51 calls. Calls **7, 8, 9, 10, and 11** (`SYS_LAYOUT_RELOAD`, `SYS_WRITE_UNICODE`, `SYS_CLEAR_SCREEN`, `SYS_SET_CURSOR`, and `SYS_WRITE_VGA`) have no SDK wrapper; applications such as `msh` call them directly. Wrapper coverage does not establish ARM support.
+
+Run the host contract check from the repository root:
+
+```sh
+py tools/check_syscall_abi.py
+```
+
+It compares the complete contiguous syscall-number range and symbolic names and numbers in the dispatcher, SDK, and contract table, rejects duplicate or out-of-range numbers, and checks SDK wrapper coverage and the five documented gaps. It does not execute syscalls or validate ARM runtime behavior.

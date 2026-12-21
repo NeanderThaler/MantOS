@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Manual Model B+ trial controls. Run on the Pi; dry-run unless --apply is given."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pi_preflight as preflight
+import pi_trial
+
+
+FIRMWARE = Path("/boot/firmware")
+BUNDLE = Path(__file__).resolve().parent
+LINUX = {
+    "kernel.img": "018d3637cf9ee1650aa1353b558dbda519c97c4638ad01003b3178420f119c65",
+    "initramfs": "70c8f1c089fbc973c5b1f3a4c8ca58748e9a7156d8b1fd75a2ed31a90420fc64",
+    "config.txt": "b12db8ca4846197499b83377d1cc9bcd127f4c2b19c9fdf8b251a0bd7eecac6b",
+    "cmdline.txt": "96d9a79f7b99afcc0d50d4db3b46578a05a3cbdb868a6a45c1a42b7c330b2050",
+    "kernelpi.img": "018d3637cf9ee1650aa1353b558dbda519c97c4638ad01003b3178420f119c65",
+    "cmdprobe.txt": "6439fed64b4e96d5876122247821787660e062668b6f054b37a706664dab1be9",
+    "tryboot.txt": "664ae5050d676c2d35bf03bcbc254496331df934957ee2f76bae01b6ed96804e",
+}
+# Pin a reviewed image, never bless an arbitrary file by hashing it on the Pi.
+SIZE = 368
+DIGEST = "a8a5f742fc79cf705c517559c2798641f6dba2e2334f686cc6fef8d30054ad63"
+# Separately reviewed Ethernet trial. Stage/test expires with this Linux boot;
+# recovery must still recognize the staged files on the next boot.
+ETHERNET_BOOT = "9c196854-5fe0-403b-84c8-f513e40dd59c"
+ETHERNET_SIZE = 24472
+ETHERNET_DIGEST = "9a9b44ea79272e43082793198e0799196bb4308575b3fa52f9922fb24668ef15"
+
+
+def require(ok, message):
+    if not ok:
+        raise preflight.PreflightError(message)
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True, timeout=30).strip()
+
+
+def board_state():
+    for mount, source in ((FIRMWARE, "/dev/mmcblk0p1 vfat"), ("/", "/dev/mmcblk0p2 ext4")):
+        actual = command("/usr/bin/findmnt", "-nro", "SOURCE,FSTYPE", "-M", str(mount))
+        require(actual.split() == source.split(), f"unexpected mount: {mount}")
+    try:
+        pending = int(Path("/sys/kernel/kexec_loaded").read_text())
+    except FileNotFoundError:
+        config = Path("/boot/config-6.18.65+rpt-rpi-v6").read_text().splitlines()
+        require("# CONFIG_KEXEC is not set" in config, "cannot verify kexec state")
+        pending = "unavailable"
+    state = preflight.BoardState(
+        Path("/proc/device-tree/model").read_bytes(),
+        Path("/proc/device-tree/chosen/bootloader/tryboot").read_bytes(),
+        pending,
+    )
+    preflight.validate_board_state(state)
+    return state
+
+
+def check_linux():
+    require("1:6.18.65-1+rpt1" in Path("/proc/version").read_text(), "not the verified vendor kernel")
+    require("mantos.probe=" not in Path("/proc/cmdline").read_text(), "trial command line still active")
+    require(Path("/sys/module/ipv6/initstate").read_text().strip() == "live", "IPv6 not live")
+    require(command("/usr/bin/systemctl", "is-system-running") == "running", "Linux not healthy")
+    units = ["ssh", "nginx", "systemd-modules-load", "systemd-binfmt", "proc-sys-fs-binfmt_misc.mount"]
+    states = command("/usr/bin/systemctl", "is-active", *units).splitlines()
+    require(states == ["active"] * len(units), "required Linux services not active")
+
+
+def run(action, apply, expected_boot, ethernet=False):
+    state = board_state()
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if apply:
+        require(action != "status" and boot == expected_boot, "unexpected action or boot ID")
+    if ethernet:
+        if action in ("stage", "test"):
+            require(boot == ETHERNET_BOOT, "Ethernet trial boot expired")
+        size, digest, name = ETHERNET_SIZE, ETHERNET_DIGEST, "mantos-ethernet.bin"
+    else:
+        size, digest, name = SIZE, DIGEST, "mantos-arm.bin"
+    args = (FIRMWARE, LINUX, size, digest)
+    current = pi_trial.status(*args)
+    print(f"boot={boot} state={current} action={action} apply={apply} sha256={digest}", flush=True)
+    if action == "restore":
+        # Recovery must not depend on nginx or other optional services.
+        if apply:
+            pi_trial.restore(*args)
+            require(pi_trial.status(*args) == "baseline", "alternate not restored")
+            print("Verified Linux-only alternate restored")
+        return
+    check_linux()
+    if action == "stage":
+        require(current == "baseline", "not at Linux baseline")
+        inputs = (FIRMWARE, LINUX, BUNDLE / name, size, digest, state)
+        if apply:
+            pi_trial.stage(*inputs)
+            require(pi_trial.status(*args) == "staged", "staging readback failed")
+            print("Verified alternate staged; no reboot requested")
+        else:
+            preflight.validate_preflight(*inputs)
+    elif action == "test":
+        require(current == "staged", "no verified trial staged")
+        if apply:
+            os.sync()
+            subprocess.run(["/sbin/reboot", "0 tryboot"], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("status", "stage", "test", "restore"))
+    parser.add_argument("--ethernet", action="store_true", help="use the separately pinned Ethernet trial")
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--boot-id", help="required for any change; use the current Linux boot ID")
+    args = parser.parse_args()
+    if sys.platform != "linux" or os.geteuid() != 0:
+        parser.error("requires a root-owned bundle on the target Pi, run as root")
+    if args.apply and (not args.boot_id or args.action == "status"):
+        parser.error("--apply requires a mutating action and --boot-id")
+
+    import fcntl
+    try:
+        for path in (BUNDLE, Path(__file__), Path(pi_trial.__file__), Path(preflight.__file__)):
+            info = path.lstat()
+            require(path.resolve().parent == BUNDLE or path == BUNDLE, "unexpected launcher path")
+            require(not path.is_symlink() and info.st_uid == 0 and not info.st_mode & 0o022,
+                    f"unsafe launcher path: {path}")
+        fd = os.open(FIRMWARE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run(args.action, args.apply, args.boot_id, args.ethernet)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"Trial refused: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

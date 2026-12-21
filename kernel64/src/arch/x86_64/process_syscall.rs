@@ -71,9 +71,13 @@ fn make_snapshot(
         if process.state == crate::process::ProcessState::Empty {
             continue;
         }
+        let (anonymous_pages, anonymous_table_pages) =
+            crate::process::anonymous::memory_usage(process.slot);
         let memory_bytes = (u64::from(process.image_pages)
             + u64::from(process.stack_pages)
-            + u64::from(process.page_table_pages))
+            + u64::from(process.page_table_pages)
+            + anonymous_pages
+            + anonymous_table_pages)
             .saturating_mul(crate::process::memory::PAGE_SIZE);
         snapshot.processes[index] = ProcessInfo {
             id: u64::from(process.id),
@@ -89,7 +93,7 @@ fn make_snapshot(
     snapshot.system = SystemInfo {
         process_count: active,
         memory_used_bytes: memory_used,
-        memory_total_bytes: crate::process::memory::PROCESS_POOL_SIZE,
+        memory_total_bytes: crate::process::physical::usable_memory_bytes(),
         total_ticks,
         idle_ticks,
     };
@@ -284,7 +288,10 @@ mod tests {
         assert_eq!(snapshot.processes[0].cpu_ticks, 7);
         assert_eq!(snapshot.system.process_count, 1);
         assert_eq!(snapshot.system.memory_used_bytes, 33 * 4096);
-        assert_eq!(snapshot.system.memory_total_bytes, crate::process::memory::PROCESS_POOL_SIZE);
+        assert_eq!(
+            snapshot.system.memory_total_bytes,
+            crate::process::physical::usable_memory_bytes()
+        );
         assert_eq!(snapshot.system.total_ticks, 100);
         assert_eq!(snapshot.system.idle_ticks, 25);
     }

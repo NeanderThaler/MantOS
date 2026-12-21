@@ -2,7 +2,7 @@
 
 ## Entry point and lifetime
 
-The boot stub transfers control to [kernel_entry.asm](../boot/kernel_entry.asm), which sets the kernel stack to `0x00E00000` and calls the C++ `kernel_main()` function. The function is declared with `extern "C"` so the assembly entry does not need C++ name mangling.
+The boot stub transfers control to [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm), which sets the kernel stack to `0x00E00000` and calls the C++ `kernel_main()` function. The function is declared with `extern "C"` so the assembly entry does not need C++ name mangling.
 
 `kernel_main()` performs these high-level operations:
 
@@ -15,7 +15,7 @@ The `Kernel` constructor stores itself in the static `Kernel::instance` and call
 
 ## Initialization sequence
 
-[`Kernel::init()`](../kernel/Kernel.cpp) initializes the major subsystems in this order:
+[`Kernel::init()`](../boot/kernelCpp/Kernel.cpp) initializes the major subsystems in this order:
 
 | Step | Subsystem | Action |
 | --- | --- | --- |
@@ -74,7 +74,7 @@ This is a bump allocator, not a paging allocator or a general heap implementatio
 - Backspace removes a character without removing the prompt.
 - Printable characters are appended and the current line is redrawn.
 
-[`executeCommand()`](../kernel/KernelShell.cpp) supports:
+[`executeCommand()`](../boot/kernelCpp/KernelShell.cpp) supports:
 
 | Command | Result |
 | --- | --- |
@@ -92,10 +92,10 @@ This is a bump allocator, not a paging allocator or a general heap implementatio
 
 | File | Responsibility |
 | --- | --- |
-| [Kernel.cpp](../kernel/Kernel.cpp) | Entry function, singleton, initialization, and C++ allocation operators |
-| [Kernel.h](../kernel/Kernel.h) | Kernel members and public interface |
-| [KernelShell.cpp](../kernel/KernelShell.cpp) | Command processing and keyboard input handling |
-| [MemoryManager.cpp](../kernel/MemoryManager.cpp) | Bump allocation and E820 display |
-| [Timer.cpp](../kernel/Timer.cpp) | PIT setup, tick callback, and sleep |
+| [Kernel.cpp](../boot/kernelCpp/Kernel.cpp) | Entry function, singleton, initialization, and C++ allocation operators |
+| [Kernel.h](../boot/kernelCpp/Kernel.h) | Kernel members and public interface |
+| [KernelShell.cpp](../boot/kernelCpp/KernelShell.cpp) | Command processing and keyboard input handling |
+| [MemoryManager.cpp](../boot/kernelCpp/MemoryManager.cpp) | Bump allocation and E820 display |
+| [Timer.cpp](../boot/kernelCpp/Timer.cpp) | PIT setup, tick callback, and sleep |
 
 For driver-specific details, see [Drivers](drivers.md). For the complete boot sequence, see [Boot process and disk layout](boot.md).

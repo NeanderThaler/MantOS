@@ -1,5 +1,5 @@
-C_SOURCES = $(wildcard kernel/*.cpp drivers/*.cpp cpu/*.cpp libc/*.cpp)
-HEADERS = $(wildcard kernel/*.h drivers/*.h cpu/*.h libc/*.h)
+C_SOURCES = $(wildcard boot/kernelCpp/*.cpp boot/kernelCpp/drivers/*.cpp boot/kernelCpp/cpu/*.cpp boot/kernelCpp/libc/*.cpp)
+HEADERS = $(wildcard boot/kernelCpp/*.h boot/kernelCpp/drivers/*.h boot/kernelCpp/cpu/*.h boot/kernelCpp/libc/*.h)
 # Nice syntax for file extension replacement
 OBJ = ${C_SOURCES:.cpp=.o}
 
@@ -14,6 +14,8 @@ KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
 KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
+SHARED_RS_SOURCES = $(wildcard shared/src/*.rs shared/src/net/*.rs)
+SHARED_MANIFEST = shared/Cargo.toml shared/Cargo.lock
 
 MODULE_EXAMPLE = modules/example.mod
 MODULE_DRIVER = modules/driver.mod
@@ -48,6 +50,11 @@ TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
 TOP_ENTRY = $(TOP_DIR)/target/entry.o
 TOP_RS_SOURCES = $(wildcard $(TOP_DIR)/src/*.rs $(TOP_DIR)/../sdk/src/*.rs)
 
+DEMO_DIR = programs/demo
+DEMO_ELF = $(DEMO_DIR)/target/x86_64-unknown-none/release/demo
+DEMO_ENTRY = $(DEMO_DIR)/target/entry.o
+DEMO_RS_SOURCES = $(wildcard $(DEMO_DIR)/src/*.rs $(DEMO_DIR)/../sdk/src/*.rs)
+
 WEBSERVER_DIR = programs/webserver
 WEBSERVER_ELF = $(WEBSERVER_DIR)/target/x86_64-unknown-none/release/webserver
 WEBSERVER_ENTRY = $(WEBSERVER_DIR)/target/entry.o
@@ -67,22 +74,39 @@ MRUSTC_RS_SOURCES = $(wildcard $(MRUSTC_DIR)/src/*.rs $(MRUSTC_DIR)/../sdk/src/*
 CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
 
 # First rule is run by default
-boot_stage1: boot/boot_stage1.bin
+boot_stage1: boot/stage1/boot_stage1.bin
 	cat $^ > boot_stage1.bin
 
-boot_stage2: boot/boot_stage2.bin
+boot_stage2: boot/stage2/boot_stage2.bin
 		cat $^ > boot_stage2.sys
 
-bootkernel: boot/bootkernel.bin kernel.bin
+bootkernel: boot/stage2/bootkernel.bin kernel.bin
 		cat $^ > kernel.sys
 
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check
+arm-build:
+	python3 kernelarm/rust/build.py
+
+arm-check:
+	$(MAKE) -C kernelarm check-reference
+	python3 kernelarm/rust/build.py --check
+	python3 -m unittest discover -s tools -p 'pi_*_test.py'
+
+arm-ethernet:
+	python3 kernelarm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"
+
+arm-ethernet-check:
+	cargo test --manifest-path shared/Cargo.toml --locked
+	cargo +nightly-2026-12-01 test --manifest-path kernelarm/rust/Cargo.toml --locked --bin mantos-ethernet
+	python3 kernelarm/rust/build.py --ethernet --check
+
 $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 	nasm -f elf64 $< -o $@
 
-$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
+$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(KERNEL64_DIR) && cargo build --release
 
@@ -160,6 +184,16 @@ $(TOP_ENTRY): $(TOP_DIR)/../sdk/src/entry.asm
 $(TOP_ELF): $(TOP_RS_SOURCES) $(TOP_ENTRY) $(TOP_DIR)/../sdk/linker.ld $(TOP_DIR)/Cargo.toml $(TOP_DIR)/.cargo/config.toml
 	cd $(TOP_DIR) && cargo build --release
 
+.PHONY: demo_image
+demo_image: $(DEMO_ELF)
+
+$(DEMO_ENTRY): $(DEMO_DIR)/../sdk/src/entry.asm
+	mkdir -p $(DEMO_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(DEMO_ELF): $(DEMO_RS_SOURCES) $(DEMO_ENTRY) $(DEMO_DIR)/../sdk/linker.ld $(DEMO_DIR)/Cargo.toml $(DEMO_DIR)/.cargo/config.toml
+	cd $(DEMO_DIR) && cargo build --release
+
 .PHONY: webserver_image
 webserver_image: $(WEBSERVER_ELF)
 
@@ -190,7 +224,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image top_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image top_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -203,6 +237,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(PARENT_ELF) /mnt/mantosHD/bin/parent
 	sudo cp $(DESKTOP_ELF) /mnt/mantosHD/bin/desktop
 	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
+	sudo cp $(DEMO_ELF) /mnt/mantosHD/bin/demo
 	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver
 	sudo cp $(TELNETD_ELF) /mnt/mantosHD/bin/telnetd
 	sudo cp $(MRUSTC_ELF) /mnt/mantosHD/bin/mrustc
@@ -219,15 +254,15 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	python copyboot.py
 	dd if=$(KERNEL64_SYS) of=mantoshdd.img bs=512 seek=1 conv=notrunc status=none
 
-kernelhello.bin: boot/bootsect_hello.bin
+kernelhello.bin: boot/stage1/bootsect_hello.bin
 		cat $^ > kernelhello.bin
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernel_entry.o cpu/_Assembly.o boot/long_mode.o ${OBJ}
+kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200 --oformat binary
 
-kernel.elf: boot/kernel_entry.o cpu/_Assembly.o boot/long_mode.o ${OBJ}
+kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200
 
 
@@ -267,7 +302,7 @@ umountImage:
 
 clean:
 	rm -rf *.bin *.dis *.o os-image.bin *.elf
-	rm -rf kernel/*.o boot/*.bin drivers/*.o boot/*.o cpu/*.o libc/*.o
+	rm -rf boot/*.bin boot/*.o boot/stage1/*.bin boot/stage2/*.bin boot/kernelCpp/*.o boot/kernelCpp/drivers/*.o boot/kernelCpp/cpu/*.o boot/kernelCpp/libc/*.o boot/stage1/*.o boot/stage2/*.o
 	cd $(KERNEL64_DIR) && cargo clean
 	rm -f $(KERNEL64_BIN) $(KERNEL64_SYS) $(KERNEL64_ENTRY)
 	cd $(MSH_DIR) && cargo clean

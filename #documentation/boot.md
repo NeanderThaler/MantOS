@@ -29,7 +29,7 @@ The Makefile's `copystuff` target mounts the partition using a loop-device offse
 
 ## Stage 1: MBR loader
 
-[Stage 1](../boot/boot_stage1.asm) is assembled with `org 0x7c00`, the conventional BIOS entry address. It performs these steps:
+[Stage 1](../boot/stage1/boot_stage1.asm) is assembled with `org 0x7c00`, the conventional BIOS entry address. It performs these steps:
 
 1. Sets a stack at `0x9000` and saves the BIOS boot drive in `0x9002`.
 2. Reads sector 0 into the buffer at `0xA000`.
@@ -43,7 +43,7 @@ Stage 1 uses BIOS INT 13 CHS reads. Its partition LBA handling is limited to the
 
 ## Stage 2: memory map and kernel loader
 
-[Stage 2](../boot/boot_stage2.asm) is loaded at `0xA000`.
+[Stage 2](../boot/stage2/boot_stage2.asm) is loaded at `0xA000`.
 
 1. Prints a BIOS text-mode message.
 2. Calls BIOS INT 15 E820 to collect memory regions. The 16-bit count is stored at `0x9100`; entries begin at `0x9104` and use 24-byte records. Kernel readers must load the count as `u16`; the following two bytes are padding, not part of the count.
@@ -56,9 +56,9 @@ The FAT32 loading path is experimental. In particular, CHS geometry, 16-bit valu
 
 ## Protected-mode stub
 
-`KERNEL.SYS` is the concatenation of `boot/bootkernel.bin` and the flat `kernel.bin`. The stub starts at `0xB000` and the kernel code starts at `0xB200`.
+`KERNEL.SYS` is the concatenation of `boot/stage2/bootkernel.bin` and the flat `kernel.bin`. The stub starts at `0xB000` and the kernel code starts at `0xB200`.
 
-[bootkernel.asm](../boot/bootkernel.asm) and [switch_pm.asm](../boot/switch_pm.asm) perform the transition:
+[bootkernel.asm](../boot/stage2/bootkernel.asm) and [switch_pm.asm](../boot/stage2/switch_pm.asm) perform the transition:
 
 1. Disable interrupts with `cli`.
 2. Load the boot-time GDT.
@@ -70,7 +70,7 @@ The stub prints a protected-mode message through VGA memory and calls the kernel
 
 ## Kernel entry
 
-[kernel_entry.asm](../boot/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function. If that function returns, the entry code remains in an infinite loop.
+[kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function. If that function returns, the entry code remains in an infinite loop.
 
 The kernel later installs its own five-entry GDT: null, kernel code, kernel data, user code, and user data descriptors. The presence of user descriptors does not mean that user mode or process isolation is implemented.
 

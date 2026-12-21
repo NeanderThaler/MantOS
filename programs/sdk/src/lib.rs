@@ -30,6 +30,8 @@ const SYS_UDP_CONNECT: u64 = 45;
 const SYS_UDP_SEND: u64 = 46;
 const SYS_UDP_RECV: u64 = 47;
 const SYS_UDP_CLOSE: u64 = 48;
+const SYS_MEMORY_MAP: u64 = 49;
+const SYS_MEMORY_UNMAP: u64 = 50;
 const SYS_RUN_WITH_ARGS: u64 = 32;
 const SYS_ARGUMENT_COUNT: u64 = 33;
 const SYS_ARGUMENT: u64 = 34;
@@ -251,6 +253,14 @@ pub fn exit(status: u64) -> ! {
     loop {
         core::hint::spin_loop();
     }
+}
+
+pub fn memory_map(length: usize) -> i64 {
+    syscall1(SYS_MEMORY_MAP, length as u64) as i64
+}
+
+pub fn memory_unmap(address: usize, length: usize) -> i64 {
+    syscall2(SYS_MEMORY_UNMAP, address as u64, length as u64) as i64
 }
 
 pub fn graphics_info(info: &mut GraphicsInfo) -> bool {

@@ -19,14 +19,13 @@
 
 ## Documentation
 
-- The dynamic viewer is served by [docs_service.py](<../#documentation/docs_service.py>), using [viewer.html](<../#documentation/viewer.html>) and bundled Mermaid assets.
-- [generate_viewer.py](<../#documentation/generate_viewer.py>) is the static alternative. Do not overwrite the dynamic viewer unless intentionally changing modes.
-- Validate with `py "#documentation/validate_docs.py"`; it checks local links and supports both viewer modes.
-- Keep Markdown, service registration, and viewer documentation synchronized.
+- Start the dynamic-only [viewer](../%23documentation/viewer/) with `py ".\#documentation\viewer\docs_service.py" --port 8766`. It serves Markdown on demand and bundles Mermaid locally.
+- Validate links and the catalog with `py ".\#documentation\validate_docs.py"` and run `py ".\#documentation\viewer\docs_service_test.py"`.
+- Markdown subfolders are discovered automatically. Keep the overview, curated reading order and viewer documentation synchronized.
 
 ## Storage and validation
 
-- [Disk.cpp](../drivers/Disk.cpp) and [Disk.h](../drivers/Disk.h) now use `bool` returns and 64-bit LBAs; writes are whole-sector only.
+- [Disk.cpp](../boot/kernelCpp/drivers/Disk.cpp) and [Disk.h](../boot/kernelCpp/drivers/Disk.h) now use `bool` returns and 64-bit LBAs; writes are whole-sector only.
 - ATA/IDE still needs QEMU and physical-hardware validation.
 - Run the smallest relevant build or test command and report unrun runtime checks.
 - Do not fix unrelated pre-existing compiler warnings during scoped changes.

@@ -12,6 +12,7 @@ This section documents the source directories in [programs/](../../programs/). T
 | `parent` | Process creation, waiting, and error-handling test application | [Parent process test](parent.md) |
 | `worker` | Private-memory, filesystem, scheduling, and exit-status test process | [Worker process test](worker.md) |
 | `top` | Process list, termination, memory, and CPU monitor | [Process monitor](top.md) |
+| `demo` | Standalone visual dynamic-memory and multitasking benchmark | [Memory Lab](demo.md) |
 | `webserver` | Static HTTP server process for the QEMU e1000 network path | [Webserver](webserver.md) |
 | `telnetd` | Basic remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
 | `mrustc` | Self-hosted Rust-subset compiler and ELF64 generator | [mrustc](mrustc.md) |

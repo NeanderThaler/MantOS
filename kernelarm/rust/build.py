@@ -1,0 +1,174 @@
+"""Cross-build the ARMv6 smoke object and check its linked calling convention."""
+
+import argparse
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+NIGHTLY = "nightly-2026-12-01"
+TARGET = "armv6-none-eabi"
+PREFIX = "arm-linux-gnueabihf-"
+ROOT = Path(__file__).resolve().parent
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True)
+
+
+def build(directory, ethernet=False):
+    for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
+                    PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
+        if not shutil.which(command):
+            sys.exit(f"Missing prerequisite: {command}")
+    components = output("rustup", "component", "list", "--installed", "--toolchain", NIGHTLY)
+    if "rust-src" not in components.split():
+        sys.exit(f"Install rust-src with rustup component add rust-src --toolchain {NIGHTLY}")
+
+    cargo = [
+        "cargo", "+" + NIGHTLY, "rustc", "--manifest-path", ROOT / "Cargo.toml",
+        "--locked", "--release", "--target", TARGET, "--target-dir", directory,
+        "-Zbuild-std=core", "--message-format=json-render-diagnostics",
+    ]
+    cpu = ["--", "-C", "target-cpu=arm1176jzf-s"]
+    messages = output(*cargo, "--lib", *cpu)
+    # Use Cargo's artifact paths, never a stale rlib from a previous toolchain.
+    libraries = {}
+    for line in messages.splitlines():
+        message = json.loads(line)
+        if message["reason"] == "compiler-artifact":
+            for path in message["filenames"]:
+                if path.endswith(".rlib"):
+                    libraries[message["target"]["name"]] = path
+
+    archive = libraries["mantos_arm_smoke"]
+    members = [s for s in output(PREFIX + "ar", "t", archive).splitlines() if s.endswith(".o")]
+    if len(members) != 1:
+        sys.exit(f"Expected one smoke object, got {members}")
+    obj = directory / TARGET / "smoke.o"
+    obj.write_bytes(subprocess.check_output([PREFIX + "ar", "p", archive, members[0]]))
+    attributes = output("readelf", "-hArW", obj)
+    for pattern in (
+        r"Class:\s+ELF32", r"Data:.*little endian", r"Machine:\s+ARM\b",
+        r"Tag_CPU_name:\s+\"arm1176jzf-s\"", r"Tag_CPU_arch:\s+v6\b",
+        r"R_ARM_CALL.*__aeabi_fmul\b", r"R_ARM_CALL.*__aeabi_fadd\b",
+    ):
+        if not re.search(pattern, attributes):
+            sys.exit(f"Unexpected ARM object: missing {pattern}\n{attributes}")
+
+    # AAELF32 defines the float ABI flag on ET_EXEC/ET_DYN, not ET_REL.
+    elf = obj.with_suffix(".elf")
+    subprocess.run([
+        PREFIX + "ld", "--gc-sections", "-Ttext=0x8000", "-e", "mantos_arm_smoke",
+        "-u", "mantos_arm_smoke_f32", "-o", elf, obj, libraries["compiler_builtins"],
+    ], check=True)
+    header = output("readelf", "-hA", elf)
+    if "soft-float ABI" not in header or "hard-float ABI" in header or "VFP registers" in header:
+        sys.exit(f"Expected GNU ld to produce a soft-float ARM executable\n{header}")
+    print(f"Verified ARM1176 soft-float: {obj} and {elf} (not firmware)")
+    name = "mantos-ethernet" if ethernet else "mantos-arm"
+    messages = output(*cargo, "--bin", name, *cpu)
+    firmware, = [
+        Path(item["executable"]) for item in map(json.loads, messages.splitlines())
+        if item["reason"] == "compiler-artifact" and item["target"]["name"] == name
+        and item["executable"]
+    ]
+    info = output("readelf", "-hrW", firmware)
+    if (not re.search(r"Entry point address:\s+0x8000\b", info)
+            or "soft-float ABI" not in info or "There are no relocations" not in info):
+        sys.exit(f"Unexpected ARM firmware layout\n{info}")
+    image = obj.with_name(name + ".bin")
+    subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
+    data = image.read_bytes()
+    if not 0 < len(data) <= 65536:
+        sys.exit(f"Invalid firmware size: {len(data)}")
+    print(f"Trial image: {image} ({len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()})")
+    return elf, firmware, image
+
+
+def ethernet_config(args, parser):
+    if args.check:
+        # TEST-NET-1, never the Pi's Linux network or SSH address.
+        return bytes.fromhex("c0000201 c0000202 020000000002 01020304")
+    if not all((args.local_ip, args.peer_ip, args.peer_mac, args.run_id)):
+        parser.error("an Ethernet build needs --local-ip --peer-ip --peer-mac --run-id")
+    local = args.local_ip
+    peer = args.peer_ip
+    if peer == local or any(ip.is_loopback or ip.is_multicast or ip.is_unspecified
+                           or ip.is_reserved for ip in (local, peer)):
+        parser.error("choose distinct on-link unicast IPv4 addresses")
+    if not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", args.peer_mac):
+        parser.error("use a colon-separated six-byte MAC")
+    mac = bytes.fromhex(args.peer_mac.replace(":", ""))
+    if mac == bytes(6) or mac[0] & 1 or not 0 < args.run_id <= 0xffffffff:
+        parser.error("expected a unicast MAC and a nonzero 32-bit run ID")
+    return local.packed + peer.packed + mac + args.run_id.to_bytes(4, "big")
+
+
+def check_calls(elf):
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
+    from unicorn.arm_const import (
+        UC_CPU_ARM_1176, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP,
+    )
+
+    # Load the linked text and read-only data, but never create a boot image.
+    raw = subprocess.check_output([PREFIX + "objcopy", "-O", "binary", elf, "/dev/stdout"])
+    symbols = {}
+    for line in output(PREFIX + "nm", "--defined-only", elf).splitlines():
+        address, _, name = line.split(maxsplit=2)
+        symbols[name] = int(address, 16)
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.ctl_set_cpu_model(UC_CPU_ARM_1176)
+    cpu.mem_map(0x8000, (len(raw) + 4095) & ~4095)
+    cpu.mem_write(0x8000, raw)
+    cpu.mem_map(0x100000, 0x4000)
+    for name, argument, expected in (
+        ("mantos_arm_smoke", 0, 0xA5A55A5A),
+        ("mantos_arm_smoke_f32", 0x40800000, 0x40400000),  # 4.0 * 0.5 + 1.0
+    ):
+        cpu.reg_write(UC_ARM_REG_SP, 0x104000)
+        cpu.reg_write(UC_ARM_REG_LR, 0x4000)
+        cpu.reg_write(UC_ARM_REG_R0, argument)
+        cpu.emu_start(symbols[name], 0x4000, count=100000)
+        if cpu.reg_read(UC_ARM_REG_PC) != 0x4000 or cpu.reg_read(UC_ARM_REG_R0) != expected:
+            sys.exit(f"{name} failed the ARM1176 register call test")
+    print("ARM1176 integer and soft-float calls returned expected results in r0")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="also run the linked code in Unicorn")
+    parser.add_argument("--ethernet", action="store_true", help="build the separate wired diagnostic image")
+    parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
+    parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
+    parser.add_argument("--peer-mac")
+    parser.add_argument("--run-id", type=int)
+    args = parser.parse_args()
+    if any(x is not None for x in (args.local_ip, args.peer_ip, args.peer_mac, args.run_id)):
+        if not args.ethernet or args.check:
+            parser.error("network parameters are only accepted for explicit --ethernet builds without --check")
+    os.environ["LC_ALL"] = "C"
+    directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    if args.ethernet:
+        directory /= "ethernet-test" if args.check else "ethernet"
+        config = ethernet_config(args, parser)
+        directory.mkdir(parents=True, exist_ok=True)
+        config_path = directory / "network.bin"
+        if not config_path.exists() or config_path.read_bytes() != config:
+            config_path.write_bytes(config)
+        os.environ["MANTOS_ETH_CONFIG"] = str(config_path)
+    try:
+        linked, firmware, image = build(directory, args.ethernet)
+        if args.check:
+            check_calls(linked)
+            check = "check_ethernet.py" if args.ethernet else "check_probe.py"
+            subprocess.run([sys.executable, ROOT.parent / check, image,
+                            "--kernel-elf", firmware], check=True)
+    except subprocess.CalledProcessError as exc:
+        sys.exit(str(exc))

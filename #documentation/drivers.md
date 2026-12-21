@@ -2,7 +2,7 @@
 
 ## Driver model
 
-MantOS does not have a device-driver framework or a bus enumerator. The kernel directly constructs driver objects and initializes them during boot. Hardware access uses x86 port I/O through `inb`, `inw`, `outb`, and `outw` in [cpu/ports.cpp](../cpu/ports.cpp).
+MantOS does not have a device-driver framework or a bus enumerator. The kernel directly constructs driver objects and initializes them during boot. Hardware access uses x86 port I/O through `inb`, `inw`, `outb`, and `outw` in [cpu/ports.cpp](../boot/kernelCpp/cpu/ports.cpp).
 
 Interrupt-driven drivers register callbacks with `InterruptHandler::register_interrupt_handler()`. The keyboard and timer are the current interrupt-driven examples. The disk driver is synchronous and incomplete.
 
@@ -48,7 +48,7 @@ The `layout` command in either shell reloads `/keyboard.conf` and prints the act
 
 ## Screen driver
 
-[ drivers/Screen.cpp](../drivers/Screen.cpp) implements an 80×25 VGA text console.
+[drivers/Screen.cpp](../boot/kernelCpp/drivers/Screen.cpp) implements an 80×25 VGA text console.
 
 - Video memory is at `0xB8000`.
 - The internal buffer contains 2,000 character bytes.
@@ -63,7 +63,7 @@ The `layout` command in either shell reloads `/keyboard.conf` and prints the act
 
 ## Keyboard driver
 
-[Keyboard.cpp](../drivers/Keyboard.cpp) handles PS/2 keyboard IRQ1.
+[Keyboard.cpp](../boot/kernelCpp/drivers/Keyboard.cpp) handles PS/2 keyboard IRQ1.
 
 - The callback reads the scancode from port `0x60`.
 - Scancodes with the high bit set are treated as key releases.
@@ -77,7 +77,7 @@ The driver tracks key state in `key_pressed`. It does not implement a complete m
 
 ## Serial port driver
 
-[Serialport.cpp](../drivers/Serialport.cpp) implements COM1 at port `0x3F8`.
+[Serialport.cpp](../boot/kernelCpp/drivers/Serialport.cpp) implements COM1 at port `0x3F8`.
 
 Initialization configures:
 
@@ -92,7 +92,7 @@ QEMU's `runMant` target redirects COM1 to `serial.log`, making the serial output
 
 ## ATA/IDE disk driver
 
-[Disk.cpp](../drivers/Disk.cpp) implements ATA/IDE PIO transfers.
+[Disk.cpp](../boot/kernelCpp/drivers/Disk.cpp) implements ATA/IDE PIO transfers.
 
 - `DeviceInfo` stores drive type, channel, capabilities, 64-bit size, and model information.
 - `devno` selects drive and channel: drive is `devno % 2`, channel is `devno >> 1`.
@@ -104,7 +104,7 @@ QEMU's `runMant` target redirects COM1 to `serial.log`, making the serial output
 
 Reads copy all 256 words from each sector into the caller's buffer. The driver still requires QEMU and physical-hardware validation; it does not provide a kernel filesystem.
 
-The older `drivers/hdd.c`, `drivers/hdd.h`, and partition-related files are not part of the current Makefile source list.
+The older `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/drivers/hdd.h`, and partition-related files are not part of the current Makefile source list.
 
 ## Hardware port summary
 
@@ -121,9 +121,9 @@ The older `drivers/hdd.c`, `drivers/hdd.h`, and partition-related files are not 
 
 | File | Responsibility |
 | --- | --- |
-| [Screen.cpp](../drivers/Screen.cpp) | VGA text output, cursor, clearing, and scrolling |
-| [Keyboard.cpp](../drivers/Keyboard.cpp) | PS/2 scancode input and QWERTZ mapping |
-| [Serialport.cpp](../drivers/Serialport.cpp) | COM1 setup and diagnostic output |
-| [Disk.cpp](../drivers/Disk.cpp) | ATA identification and PIO read/write support |
+| [Screen.cpp](../boot/kernelCpp/drivers/Screen.cpp) | VGA text output, cursor, clearing, and scrolling |
+| [Keyboard.cpp](../boot/kernelCpp/drivers/Keyboard.cpp) | PS/2 scancode input and QWERTZ mapping |
+| [Serialport.cpp](../boot/kernelCpp/drivers/Serialport.cpp) | COM1 setup and diagnostic output |
+| [Disk.cpp](../boot/kernelCpp/drivers/Disk.cpp) | ATA identification and PIO read/write support |
 
 For kernel initialization and interrupt registration, see [Kernel](kernel.md). For the list of unimplemented functionality, see [Implemented features and limitations](implementation.md).

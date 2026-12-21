@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MantOS documentation</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none' stroke='%23bcfa73' stroke-width='3'%3E%3Cpath d='M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Z M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/viewer.css">
+  <script defer src="/assets/mermaid.min.js"></script>
+  <script defer src="/assets/viewer.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h18m-7-7 7 7-7 7"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2 6a2 2 0 0 1 2-2h6l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20"/></symbol>
+    <symbol id="home" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v10H3zM9 20v-7h6v7"/></symbol>
+    <symbol id="lens" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  </svg>
+  <a class="skip" href="#content">Skip to content</a>
+  <header>
+    <button id="menu" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">
+      <svg viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+    </button>
+    <a class="brand" href="#index" aria-label="MantOS documentation home">
+      <svg class="mark" viewBox="0 0 40 40">
+        <path d="M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Z" stroke-width="2.2"/>
+        <path d="M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z" fill="currentColor"/>
+        <path d="m17 27 3 3 3-3"/>
+      </svg>
+      MantOS <span>Docs</span>
+    </a>
+    <button id="find" aria-label="Search documentation" aria-haspopup="dialog">
+      <svg><use href="#lens"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd>
+    </button>
+    <span id="live" role="status">Connecting</span>
+    <button id="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24"><path d="M3 4v6h6M3.5 10a8.5 8.5 0 1 1 .6 6"/></svg></button>
+    <button id="theme" aria-label="Light theme" title="Light theme">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/></svg>
+    </button>
+    <button id="print" aria-label="Print" title="Print"><svg viewBox="0 0 24 24"><path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1"/></svg></button>
+  </header>
+  <div class="layout">
+    <button id="shade" aria-label="Dismiss navigation" tabindex="-1"></button>
+    <aside id="sidebar">
+      <div class="label">Library
+        <button id="fold" title="Collapse all folders" aria-label="Collapse all folders">
+          <svg viewBox="0 0 24 24"><path d="m6 4 6 6 6-6M6 20l6-6 6 6"/></svg>
+        </button>
+      </div>
+      <nav id="docs-nav" aria-label="Documentation"></nav>
+    </aside>
+    <main>
+      <div id="location">
+        <nav id="crumbs" aria-label="Breadcrumb"></nav>
+        <a id="source-link" title="Markdown source" aria-label="Markdown source" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18"/></svg><span>Source</span>
+        </a>
+        <select id="jump" aria-label="Jump to section" hidden></select>
+      </div>
+      <section id="welcome" hidden>
+        <div>
+          <p class="label">Documentation</p>
+          <h1>Mant<span>OS</span></h1>
+          <p>From boot sector to desktop.</p>
+          <a href="#index#quick-start">Quick start <svg><use href="#arrow"/></svg></a>
+        </div>
+        <div class="mantis" aria-hidden="true">
+<pre>
+          __..--------..__
+      .--'                `-._
+                              `-.
+    __..-----------..__          `.
+ .-'                   `--._       \
+'                           `-.     \
+                              `:=++=#-.
+                          .+%@@@@@@@@@@%+.
+                         +@@@%*++*%@@@%#%#
+                        :@@#  .@   %@@#*+#:
+                        +@@@.     .@@@@%*:
+                        :%@@@%%%%@@@%##=.
+                         *%@@@%##***+#@%+.
+                         :#%#=:.     *@@@%=
+                         .*=          #@@@%=
+                                      .%@@@%+
+              .:-.                   .+@@@@@%+
+             +@@@@*.    .+*:.      .+%@@##@@@%+
+            +@%#@@@@+  =####*.   .+%@@*##:=%@@%+
+           =@%: *@@@@*+#+ '=##*.+@@@*: ##: +%@@@+
+          :@#:  /+%@@@#=   '*%@@@@*:  +#-   *%@@@+
+          %@+    '/%@@@%:   :#@@*:   +#=     *%@@@+            .-+#%*.
+         *@*      '/%@@@%: .+%+:##+ =#=       +%@@@*        .-*@@%+: +%:
+        +@*       =#'+%@@@%+%#- '####+         +%@@@#    .-+%@@#=.    :%:
+       =@+       *#: '+%@@@@#-   '*#+           +%@@@%.-+%@@%+:        :#:
+      :%+       *#:  '*@@@#-       - .+%%#*=-.   +%@@@@@@#+:            :#:
+      #=       =#-    .%#:          +@%*-=+#%@@%##@@@@@@@@@@%%##**++==-:.:#:
+     *:       =*-      -           *@+      `-+%@@@@@@@@@@%@@@@@@@@@@%%%##**+=-..
+    +.       :*'                  +%+          .+%@@%#%@@%##%%%@@@@@@@@%%%%%##**+=-:..
+   /        .+                   +%-         .=*#*:  :#@@@%#+=--=+*##%%%%%%%####**++==-:.
+  '        .'                   +%-        :*#+:       `+%@@@%*#%%%#*+=--=+**#######**+=-._
+                               +%-       .+*-            `+##%@@%+#%@@%+*%%%#*+=--=+****+=-:._
+                              +%:       :#+                 `+##%#=*#%%+=#%%%++*##*++===--:..-'
+                             +#:        *=                     =#-  `-=+*=-=+**+=-===--::..-'
+                            +#:        :+                       *=             :#:
+                           +#:         *:                       :+              :#:
+                          =#-         :+                         *=              :#:
+                         =*-          +:                         :+               :#:
+                        =*-          :+                           *=               :*-
+                       =*-           +:                           :+.               .*=.
+                     .++'        _.-='                              `=--..            :*-
+                 _.-=+'       .--'                                                     `=+-._
+              .--'                                                                         `--:.
+</pre>
+        </div>
+      </section>
+      <article id="content" tabindex="-1">Loading documentation…</article>
+      <nav id="pager" aria-label="Previous and next pages"></nav>
+    </main>
+    <aside id="outline" hidden>
+      <div class="label">On this page</div>
+      <nav id="toc" aria-label="Page sections"></nav>
+      <a id="top" href="#index">Back to top ↑</a>
+    </aside>
+  </div>
+  <dialog id="search-dialog" aria-label="Search documentation">
+    <div class="search-row">
+      <svg><use href="#lens"/></svg>
+      <input type="search" id="search" placeholder="Search documentation" aria-label="Search documentation" autofocus>
+      <button data-close aria-label="Close search"><kbd>Esc</kbd></button>
+    </div>
+    <div id="search-results" aria-live="polite"></div>
+  </dialog>
+  <dialog id="diagram-modal" aria-label="Enlarged Mermaid diagram">
+    <div class="diagram-toolbar">
+      <button data-zoom="out" aria-label="Zoom out">−</button>
+      <button data-zoom="in" aria-label="Zoom in">+</button>
+      <button data-zoom="reset">Reset</button>
+      <span class="zoom-label">100%</span>
+      <button data-close>Close</button>
+    </div>
+    <div class="diagram-viewport"><div class="diagram-canvas"></div></div>
+  </dialog>
+</body>
+</html>

@@ -1,6 +1,8 @@
 pub mod allocator;
+pub mod anonymous;
 pub mod memory;
 pub mod page_table;
+pub mod physical;
 pub mod range;
 
 use crate::drivers::block::BlockDevice;
@@ -114,6 +116,21 @@ fn find_pid(pid: u32) -> Option<usize> {
     unsafe { find_pid_in(&*core::ptr::addr_of!(PROCESSES), pid) }
 }
 
+pub fn current_address_space() -> Option<(u64, usize)> {
+    let flags = crate::sched::interrupt_save();
+    let Some(index) = crate::sched::current_process() else {
+        crate::sched::interrupt_restore(flags);
+        return None;
+    };
+    let page_directory = unsafe { PROCESSES[index].page_directory };
+    crate::sched::interrupt_restore(flags);
+    if page_directory == 0 {
+        None
+    } else {
+        Some((page_directory, index))
+    }
+}
+
 pub fn create_from_elf<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Result<u32, i32> {
     create_from_elf_with_args(fs, path, &[])
 }
@@ -172,7 +189,7 @@ pub fn create_from_elf_with_args<B: BlockDevice>(
     )
     .is_err()
     {
-        memory::release_process(loaded.slot);
+        memory::release_process(loaded.slot, loaded.page_directory);
         unsafe {
             PROCESSES[index] = Process::EMPTY;
             PROCESS_ARGUMENTS[index] = [ProcessArgument::EMPTY; MAX_PROCESS_ARGS];
@@ -202,8 +219,9 @@ pub fn exit_active(status: i32) -> ! {
 fn reap(index: usize) -> i32 {
     let status = unsafe { PROCESSES[index].exit_status };
     let slot = unsafe { PROCESSES[index].slot };
+    let page_directory = unsafe { PROCESSES[index].page_directory };
     crate::sched::reap_user(index);
-    memory::release_process(slot);
+    memory::release_process(slot, page_directory);
     unsafe {
         PROCESSES[index] = Process::EMPTY;
         PROCESS_ARGUMENTS[index] = [ProcessArgument::EMPTY; MAX_PROCESS_ARGS];

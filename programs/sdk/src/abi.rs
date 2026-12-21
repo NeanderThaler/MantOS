@@ -151,6 +151,53 @@ impl MouseEvent {
     };
 }
 
+const _: () = {
+    assert!(core::mem::size_of::<ProcessInfo>() == 32);
+    assert!(core::mem::align_of::<ProcessInfo>() == 8);
+    assert!(core::mem::offset_of!(ProcessInfo, id) == 0);
+    assert!(core::mem::offset_of!(ProcessInfo, state) == 8);
+    assert!(core::mem::offset_of!(ProcessInfo, memory_bytes) == 16);
+    assert!(core::mem::offset_of!(ProcessInfo, cpu_ticks) == 24);
+    assert!(core::mem::size_of::<SystemInfo>() == 40);
+    assert!(core::mem::align_of::<SystemInfo>() == 8);
+    assert!(core::mem::offset_of!(SystemInfo, process_count) == 0);
+    assert!(core::mem::offset_of!(SystemInfo, memory_used_bytes) == 8);
+    assert!(core::mem::offset_of!(SystemInfo, memory_total_bytes) == 16);
+    assert!(core::mem::offset_of!(SystemInfo, total_ticks) == 24);
+    assert!(core::mem::offset_of!(SystemInfo, idle_ticks) == 32);
+    assert!(core::mem::size_of::<ProcessSnapshot>() == 296);
+    assert!(core::mem::align_of::<ProcessSnapshot>() == 8);
+    assert!(core::mem::offset_of!(ProcessSnapshot, processes) == 0);
+    assert!(core::mem::offset_of!(ProcessSnapshot, system) == 256);
+    assert!(core::mem::size_of::<GraphicsInfo>() == 36);
+    assert!(core::mem::align_of::<GraphicsInfo>() == 4);
+    assert!(core::mem::offset_of!(GraphicsInfo, width) == 0);
+    assert!(core::mem::offset_of!(GraphicsInfo, height) == 4);
+    assert!(core::mem::offset_of!(GraphicsInfo, pitch) == 8);
+    assert!(core::mem::offset_of!(GraphicsInfo, red_mask) == 12);
+    assert!(core::mem::offset_of!(GraphicsInfo, red_shift) == 16);
+    assert!(core::mem::offset_of!(GraphicsInfo, green_mask) == 20);
+    assert!(core::mem::offset_of!(GraphicsInfo, green_shift) == 24);
+    assert!(core::mem::offset_of!(GraphicsInfo, blue_mask) == 28);
+    assert!(core::mem::offset_of!(GraphicsInfo, blue_shift) == 32);
+    assert!(core::mem::size_of::<DrawCommand>() == 24);
+    assert!(core::mem::align_of::<DrawCommand>() == 4);
+    assert!(core::mem::offset_of!(DrawCommand, kind) == 0);
+    assert!(core::mem::offset_of!(DrawCommand, x) == 4);
+    assert!(core::mem::offset_of!(DrawCommand, y) == 8);
+    assert!(core::mem::offset_of!(DrawCommand, width) == 12);
+    assert!(core::mem::offset_of!(DrawCommand, height) == 16);
+    assert!(core::mem::offset_of!(DrawCommand, color) == 20);
+    assert!(core::mem::size_of::<MouseEvent>() == 8);
+    assert!(core::mem::align_of::<MouseEvent>() == 2);
+    assert!(core::mem::offset_of!(MouseEvent, dx) == 0);
+    assert!(core::mem::offset_of!(MouseEvent, dy) == 2);
+    assert!(core::mem::offset_of!(MouseEvent, left) == 4);
+    assert!(core::mem::offset_of!(MouseEvent, right) == 5);
+    assert!(core::mem::offset_of!(MouseEvent, middle) == 6);
+    assert!(core::mem::offset_of!(MouseEvent, overflow) == 7);
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

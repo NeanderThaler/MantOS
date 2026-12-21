@@ -1,6 +1,6 @@
 # MantOS
 
-MantOS is a hobby x86 operating system. Its current boot path uses a custom two-stage NASM bootloader and a 32-bit C++ loader to enter a minimal 64-bit Rust kernel. The original 32-bit kernel remains available as the loader stage.
+MantOS is a hobby operating system. Its current PC boot path uses a custom two-stage NASM bootloader and a 32-bit C++ loader to enter a 64-bit Rust kernel. The [shared platform roadmap](%23documentation/immediate-next-steps.md) targets one MantOS release for x86-64 and Raspberry Pi ARMv6. The Pi currently runs experimental probes, not the full OS.
 
 ## Features
 
@@ -83,20 +83,19 @@ The kernel currently has to fit below `0xFFFF`. See [#documentation/memorymap.tx
 ## Project Structure
 
 ```
-boot/      Bootloader stages, GDT, protected mode switch, kernel entry
-cpu/       GDT/IDT, ISR/IRQ stubs, interrupt dispatch, port I/O
-drivers/   Screen, keyboard, serial port, ATA disk
-kernel/    Kernel main, shell, memory manager, timer
+boot/      Bootloader stages and self-contained 32-bit C++ loader
+  stage1/  MBR loader and real-mode helpers
+  stage2/  FAT32 loader and protected-mode stub
+  kernelCpp/  C++ loader, entry, long-mode transition, CPU, drivers, and libc
 kernel64/  64-bit Rust kernel, module manager, and driver registry
 modules/   Loadable module sources and generated test images
 programs/  Disk-based user programs such as `msh` and the `top` process monitor
 tools/     Module generators and disk-image utilities
-libc/      Freestanding memory/string helpers, mini printf, C++ runtime support
 ```
 
-The [64-bit kernel plan](%23documentation/plan.md) proposes separating boot stages, `kernel32/`, `kernel64/`, loadable modules, and user programs. No folders have been moved yet. Individual [program guides](%23documentation/programs/index.md) document the desktop, shell, examples, process tests, and SDK.
+The current PC boot files are grouped under `boot/stage1`, `boot/stage2`, and `boot/kernelCpp`. The [64-bit kernel plan](%23documentation/plan.md) describes the longer-term separation of boot stages, `kernel32/`, `kernel64/`, loadable modules, and user programs. Individual [program guides](%23documentation/programs/index.md) document the desktop, shell, examples, process tests, and SDK.
 
-Files that are not part of the current build: `boot/bootsect.asm`, `boot/bootsect_hello.asm`, `cpu/interrupt.asm`, `kernel/kernelold.c`, and `drivers/hdd.c`.
+Files that are not part of the current build: `boot/stage1/bootsect.asm`, `boot/stage1/bootsect_hello.asm`, `boot/kernelCpp/cpu/interrupt.asm`, `boot/kernelCpp/kernelold.c`, and `boot/kernelCpp/drivers/hdd.c`.
 
 ## Requirements
 
@@ -128,6 +127,10 @@ Other targets:
 | Target           | Description                                         |
 |------------------|-----------------------------------------------------|
 | `runDebug`       | Build `kernel.elf` and attach GDB to QEMU           |
+| `arm-build`      | Build the [ARMv6 Rust smoke object and separate firmware candidate](kernelarm/rust/README.md) locally |
+| `arm-check`      | Check the reference probe, raw Rust entry, ABI and Raspberry Pi tools locally; no board access |
+| `arm-ethernet-check` | Test the B+ USB/Ethernet stack and diagnostic beacon locally using simulated peripherals and loopback |
+| `arm-ethernet` | Build a separate [configured Ethernet image](kernelarm/rust/README.md) without staging or booting it |
 | `mountImage`     | Mount the image partition at `/mnt/mantosHD`        |
 | `umountImage`    | Unmount the image                                   |
 | `emptyDiskImage` | Create an empty 135 MB raw disk image               |
@@ -142,23 +145,28 @@ bochs -f bochs.cfg
 ## Documentation
 
 - [Documentation overview](%23documentation/index.md)
+- [Immediate next steps](%23documentation/immediate-next-steps.md) — work packages, dependencies and parallel assignments for one MantOS platform
 - [Architecture](%23documentation/architecture.md)
 - [Kernel](%23documentation/kernel.md)
+- [Syscalls](%23documentation/syscalls.md) — x86-64 calling convention and syscall reference
 - [Drivers](%23documentation/drivers.md)
 - [Boot process and disk layout](%23documentation/boot.md)
+- [Raspberry Pi plan](%23documentation/raspberry-pi-plan.md) — Linux-first ARMv6 trials, watchdog recovery and network diagnostics
 - [Implemented features and limitations](%23documentation/implementation.md)
 - [64-bit kernel plan](%23documentation/plan.md) — planned architecture and repository layout
+- [Runtime module updates and rollback](%23documentation/runtime-module-updates.md) — proposed user-space module updates, AI-requested rollback, automatic crash recovery, and restart-gated fallback changes
+- [Native compiler and linker toolchain](%23documentation/toolchain-plan.md) — deferred PCC/linker porting and evaluation of a native Rust toolchain
 - [Processes and multithreading plan](%23documentation/process.md) — proposed process model, private address spaces, unified scheduler, syscall ABI, and implementation phases
 - [Executables and user-program ABI plan](%23documentation/executables.md) — proposed static ELF64 profile, memory layout, startup and syscall contracts, SDK, and implementation phases
 - [Networking plan](%23documentation/network.md) — proposed NIC, IPv4, ARP, UDP, and TCP architecture and phases
 - [Graphics and window manager plan](%23documentation/graphics.md) — proposed 1920×1080 framebuffer, renderer, compositor, and window manager
-- [HTML documentation viewer](http://127.0.0.1:8765/) — dynamic navigation, search, automatic Markdown refresh, and Mermaid diagrams.
+- [Documentation viewer](http://127.0.0.1:8766/) — live Markdown, nested folders, section search, and Mermaid diagrams.
 
-To start the documentation service from WSL:
+Start the [dynamic viewer](%23documentation/viewer/docs_service.py) from the repository root with `py ".\#documentation\viewer\docs_service.py" --port 8766` on Windows or from WSL:
 
 ```sh
-cd /mnt/c/Projects/MantOS/#documentation
-python3 docs_service.py --host 127.0.0.1 --port 8765
+cd /mnt/c/Projects/MantOS
+python3 ./#documentation/viewer/docs_service.py --port 8766
 ```
 
 ## Known Limitations

@@ -1,32 +1,84 @@
+pub const PRESENT: u64 = 1;
 pub const PRESENT_USER: u64 = 0x07;
-const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
-const LARGE_PAGE: u64 = 1 << 7;
+pub const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
+pub const LARGE_PAGE: u64 = 1 << 7;
 
-pub fn user_page_mapped<F>(pml4: u64, address: u64, mut read_entry: F) -> bool
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageState {
+    Free,
+    Mapped,
+    Occupied,
+}
+
+fn upper_entry_state(entry: u64) -> PageState {
+    if entry & PRESENT == 0
+        || (entry & PRESENT_USER == PRESENT_USER && entry & LARGE_PAGE == 0)
+    {
+        PageState::Free
+    } else {
+        PageState::Occupied
+    }
+}
+
+pub fn page_state<F>(pml4: u64, address: u64, mut read_entry: F) -> PageState
 where
-    F: FnMut(u64, usize) -> u64,
+    F: FnMut(u64, usize) -> Option<u64>,
 {
-    let pml4 = pml4 & ADDRESS_MASK;
-    let pml4_entry = read_entry(pml4, ((address >> 39) & 0x1ff) as usize);
-    if pml4_entry & PRESENT_USER != PRESENT_USER {
-        return false;
+    let Some(pml4_entry) = read_entry(pml4 & ADDRESS_MASK, ((address >> 39) & 0x1ff) as usize)
+    else {
+        return PageState::Occupied;
+    };
+    if pml4_entry & PRESENT == 0 {
+        return PageState::Free;
+    }
+    if pml4_entry & PRESENT_USER != PRESENT_USER || pml4_entry & LARGE_PAGE != 0 {
+        return PageState::Occupied;
     }
 
-    let pdpt = pml4_entry & ADDRESS_MASK;
-    let pdpt_entry = read_entry(pdpt, ((address >> 30) & 0x1ff) as usize);
-    if pdpt_entry & PRESENT_USER != PRESENT_USER || pdpt_entry & LARGE_PAGE != 0 {
-        return false;
+    let Some(pdpt_entry) = read_entry(
+        pml4_entry & ADDRESS_MASK,
+        ((address >> 30) & 0x1ff) as usize,
+    ) else {
+        return PageState::Occupied;
+    };
+    match upper_entry_state(pdpt_entry) {
+        PageState::Free if pdpt_entry & PRESENT == 0 => return PageState::Free,
+        PageState::Occupied => return PageState::Occupied,
+        _ => {}
     }
 
-    let pd = pdpt_entry & ADDRESS_MASK;
-    let pd_entry = read_entry(pd, ((address >> 21) & 0x1ff) as usize);
-    if pd_entry & PRESENT_USER != PRESENT_USER || pd_entry & LARGE_PAGE != 0 {
-        return false;
+    let Some(pd_entry) = read_entry(
+        pdpt_entry & ADDRESS_MASK,
+        ((address >> 21) & 0x1ff) as usize,
+    ) else {
+        return PageState::Occupied;
+    };
+    match upper_entry_state(pd_entry) {
+        PageState::Free if pd_entry & PRESENT == 0 => return PageState::Free,
+        PageState::Occupied => return PageState::Occupied,
+        _ => {}
     }
 
-    let pt = pd_entry & ADDRESS_MASK;
-    let pt_entry = read_entry(pt, ((address >> 12) & 0x1ff) as usize);
-    pt_entry & PRESENT_USER == PRESENT_USER
+    let Some(pt_entry) = read_entry(
+        pd_entry & ADDRESS_MASK,
+        ((address >> 12) & 0x1ff) as usize,
+    ) else {
+        return PageState::Occupied;
+    };
+    if pt_entry & PRESENT == 0 {
+        PageState::Free
+    } else if pt_entry & PRESENT_USER == PRESENT_USER {
+        PageState::Mapped
+    } else {
+        PageState::Occupied
+    }
+}
+
+pub fn user_page_mapped<F>(pml4: u64, address: u64, read_entry: F) -> bool
+where
+    F: FnMut(u64, usize) -> Option<u64>,
+{
+    page_state(pml4, address, read_entry) == PageState::Mapped
 }
 
 #[cfg(test)]
@@ -64,7 +116,7 @@ mod tests {
 
     fn mapped(tables: &[[u64; 512]; 4], address: u64) -> bool {
         user_page_mapped(PML4, address, |table, index| {
-            read_entry(tables, table, index)
+            Some(read_entry(tables, table, index))
         })
     }
 
@@ -109,5 +161,32 @@ mod tests {
         let mut tables = tables();
         tables[3][0] |= LARGE_PAGE;
         assert!(mapped(&tables, IMAGE));
+    }
+
+    #[test]
+    fn supervisor_and_large_upper_pages_are_not_walked() {
+        let mut supervisor_root = tables();
+        supervisor_root[0][0] &= !0x04;
+        assert!(!mapped(&supervisor_root, IMAGE));
+
+        let mut supervisor_pd = tables();
+        supervisor_pd[2][2] &= !0x04;
+        assert!(!mapped(&supervisor_pd, IMAGE));
+
+        let mut large_root = tables();
+        large_root[0][0] |= LARGE_PAGE;
+        assert!(!mapped(&large_root, IMAGE));
+    }
+
+    #[test]
+    fn classifies_free_mapped_and_occupied_pages() {
+        let mut tables = tables();
+        tables[2][0] = PT;
+        let state = |address| {
+            page_state(PML4, address, |table, index| Some(read_entry(&tables, table, index)))
+        };
+        assert_eq!(state(IMAGE), PageState::Mapped);
+        assert_eq!(state(IMAGE + 0x1000), PageState::Free);
+        assert_eq!(state(0), PageState::Occupied);
     }
 }

@@ -1,0 +1,28 @@
+[package]
+name = "mantos-arm-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "mantos-arm"
+path = "src/kernel.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "mantos-ethernet"
+path = "src/ethernet.rs"
+bench = false
+
+[dependencies]
+mantos-core = { path = "../../shared" }
+
+[profile.release]
+codegen-units = 1
+opt-level = 1
+debug = false
+panic = "abort"

@@ -1,0 +1,23 @@
+use std::{env, path::PathBuf, process::Command};
+
+fn main() {
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let entry = root.join("../start.S");
+    let script = root.join("../kernel.ld");
+    let object = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("entry.o");
+    println!("cargo:rerun-if-changed={}", entry.display());
+    println!("cargo:rerun-if-changed={}", script.display());
+    let status = Command::new("arm-linux-gnueabihf-as")
+        .args(["-march=armv6", "--defsym", "MANTOS_RUST=1", "-o"])
+        .arg(&object)
+        .arg(&entry)
+        .status()
+        .expect("ARM assembler required for the firmware entry");
+    assert!(status.success(), "ARM entry assembly failed: {status}");
+    if env::var("CARGO_CFG_TARGET_OS").unwrap() == "none" {
+        for bin in ["mantos-arm", "mantos-ethernet"] {
+            println!("cargo:rustc-link-arg-bin={bin}={}", object.display());
+            println!("cargo:rustc-link-arg-bin={bin}=-T{}", script.display());
+        }
+    }
+}
