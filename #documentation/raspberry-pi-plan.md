@@ -37,7 +37,7 @@ This means that adding a second firmware boot entry is not sufficient. The Raspb
 | Item | Evidence and constraints |
 | --- | --- |
 | CPU and memory | ARM1176JZF-S, 32-bit little endian. Firmware reported 448 MiB ARM RAM in Linux. Parse the actual handed-off device tree and reservations; do not assume all 512 MiB are usable. |
-| BCM2835 registers | CPU physical bases: timer `0x20003000` (1 MHz), power management `0x20100000`, GPIO `0x20200000`, USB `0x20980000`. ACT is active-high GPIO47, not a header pin. |
+| BCM2835 registers | CPU physical bases: timer `0x20003000` (1 MHz), power management `0x20100000`, GPIO `0x20200000`, USB `0x20980000`. The boot SD device is `20202000.mmc`, using the BCM2835 SD-host controller at `0x20202000` (SDIO/SD mode, not SPI). The register map was checked against the [Raspberry Pi Linux SD-host driver](https://github.com/raspberrypi/linux/blob/rpi-5.15.y/drivers/mmc/host/bcm2835.c); controller initialization still requires a separately reviewed implementation. ACT is active-high GPIO47, not a header pin. |
 | Wired Ethernet | BCM2835 USB OTG host -> LAN9514 hub `0424:9514` -> SMSC Ethernet `0424:ec00`. Confirm descriptors on the device. No PCI E1000. |
 | DMA | The archived B+ tree maps bus `0x80000000` to CPU RAM `0x00000000` over `0x20000000` bytes. Check actual `dma-ranges`, bounds, alignment, ownership and cache visibility before DMA. This window is not a free-memory map. |
 | Recovery | Linux uses `/dev/mmcblk0p1` (VFAT, `/boot/firmware`) and `/dev/mmcblk0p2` (ext4 root). The third partition contains nonzero data; preserve it. Power cycling is possible; SD-card access and serial are not. |

@@ -3,6 +3,7 @@
 pub mod block;
 pub mod elf32;
 pub mod sd;
+pub mod sdhost;
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_smoke(value: u32) -> u32 {
