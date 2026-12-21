@@ -303,6 +303,126 @@ impl<B: BlockDevice> Fat32<B> {
         true
     }
 
+    /// Appends bytes without loading the existing file into memory.
+    ///
+    /// A missing file is created like `write_file`. For an existing file, new
+    /// clusters are staged before free space in the old last cluster is used;
+    /// the directory entry is updated only after those writes succeed.
+    ///
+    /// Returns `false` on invalid paths, insufficient space, or device errors.
+    /// Existing file bytes remain readable when an append fails.
+    pub fn append_file(&mut self, path: &str, input: &[u8]) -> bool {
+        let (parent, component) = match split_parent(path) {
+            Some(parts) => parts,
+            None => return false,
+        };
+        let directory = match self.find_directory(parent) {
+            Some(directory) => directory,
+            None => return false,
+        };
+        let entry = match self.find_entry(directory, component) {
+            Some(entry) => entry,
+            None => return self.write_file(path, input),
+        };
+        if entry.attributes & ATTR_DIRECTORY != 0 {
+            return false;
+        }
+        if input.is_empty() {
+            return true;
+        }
+
+        if entry.file_size == 0 {
+            return self.write_file(path, input);
+        }
+        let old_size = entry.file_size as usize;
+        let new_size = match old_size.checked_add(input.len()) {
+            Some(size) => size,
+            None => return false,
+        };
+        if u32::try_from(new_size).is_err() {
+            return false;
+        }
+        let cluster_bytes = match self.sectors_per_cluster.checked_mul(SECTOR_SIZE as u64) {
+            Some(bytes) => match usize::try_from(bytes) {
+                Ok(bytes) => bytes,
+                Err(_) => return false,
+            },
+            None => return false,
+        };
+        if cluster_bytes == 0 {
+            return false;
+        }
+        let (last_cluster, first_sector, prefix_len, free_bytes) =
+            match self.append_position(entry.first_cluster, old_size, cluster_bytes) {
+                Some(position) => position,
+                None => return false,
+            };
+        let old_next = match self.next_cluster(last_cluster) {
+            Some(next) => next,
+            None => return false,
+        };
+        if old_next < FAT32_EOC {
+            return false;
+        }
+        let old_input_len = core::cmp::min(input.len(), free_bytes);
+        let overflow_len = input.len() - old_input_len;
+        let required = if overflow_len == 0 {
+            0
+        } else {
+            match overflow_len.checked_add(cluster_bytes - 1) {
+                Some(size) => size / cluster_bytes,
+                None => return false,
+            }
+        };
+        let new_first = if required == 0 {
+            0
+        } else {
+            match self.allocate_chain(required) {
+                Some(first) => first,
+                None => return false,
+            }
+        };
+        if new_first != 0
+            && self
+                .write_chain_data(new_first, &input[old_input_len..])
+                .is_none()
+        {
+            let _ = self.free_chain(new_first);
+            return false;
+        }
+        if self
+            .append_to_last_cluster(
+                last_cluster,
+                first_sector,
+                prefix_len,
+                &input[..old_input_len],
+            )
+            .is_none()
+        {
+            if new_first != 0 {
+                let _ = self.free_chain(new_first);
+            }
+            return false;
+        }
+        if new_first != 0 && self.set_cluster(last_cluster, new_first).is_none() {
+            if self.set_cluster(last_cluster, old_next).is_some() {
+                let _ = self.free_chain(new_first);
+            }
+            return false;
+        }
+        if self.update_directory_entry_for_append(&entry, entry.first_cluster, new_size as u32) {
+            if new_first != 0 && old_next != 0 && old_next < FAT32_EOC {
+                let _ = self.free_chain(old_next);
+            }
+            true
+        } else {
+            if new_first != 0 && self.set_cluster(last_cluster, old_next).is_some() {
+                let _ = self.free_chain(new_first);
+            }
+            false
+        }
+    }
+
     fn find_directory(&mut self, path: &str) -> Option<u32> {
         let path = path.strip_prefix('/').unwrap_or(path);
         if path.is_empty() {
@@ -434,6 +554,91 @@ impl<B: BlockDevice> Fat32<B> {
         self.device.write_sector(entry.directory_lba, &sector)
     }
 
+    fn append_position(
+        &mut self,
+        first: u32,
+        old_size: usize,
+        cluster_bytes: usize,
+    ) -> Option<(u32, u64, usize, usize)> {
+        self.validate_chain(first)?;
+        let last_index = (old_size - 1) / cluster_bytes;
+        let mut cluster = first;
+        let mut index = 0usize;
+        while index < last_index {
+            cluster = self.next_cluster(cluster)?;
+            if !self.is_valid_cluster(cluster) {
+                return None;
+            }
+            index += 1;
+        }
+        let offset = old_size - last_index * cluster_bytes;
+        let first_sector = (offset / SECTOR_SIZE) as u64;
+        let prefix_len = offset % SECTOR_SIZE;
+        let free_bytes = cluster_bytes - offset;
+        Some((cluster, first_sector, prefix_len, free_bytes))
+    }
+
+    fn append_to_last_cluster(
+        &mut self,
+        cluster: u32,
+        first_sector: u64,
+        prefix_len: usize,
+        input: &[u8],
+    ) -> Option<()> {
+        let mut sector_index = first_sector;
+        let mut written = 0usize;
+        while written < input.len() {
+            let lba = self.cluster_lba(cluster, sector_index)?;
+            let mut sector = [0u8; SECTOR_SIZE];
+            if !self.device.read_sector(lba, &mut sector) {
+                return None;
+            }
+            let count = if written == 0 {
+                core::cmp::min(SECTOR_SIZE - prefix_len, input.len())
+            } else {
+                core::cmp::min(SECTOR_SIZE, input.len() - written)
+            };
+            let start = if written == 0 { prefix_len } else { 0 };
+            sector[start..start + count].copy_from_slice(&input[written..written + count]);
+            if !self.device.write_sector(lba, &sector) {
+                return None;
+            }
+            written += count;
+            if written == input.len() {
+                return Some(());
+            }
+            sector_index += 1;
+            if sector_index == self.sectors_per_cluster {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    fn update_directory_entry_for_append(
+        &mut self,
+        entry: &DirectoryEntry,
+        first_cluster: u32,
+        size: u32,
+    ) -> bool {
+        let mut sector = [0u8; SECTOR_SIZE];
+        if !self.device.read_sector(entry.directory_lba, &mut sector) {
+            return false;
+        }
+        let original = sector;
+        let offset = entry.directory_offset;
+        sector[offset + 20..offset + 22]
+            .copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
+        sector[offset + 26..offset + 28]
+            .copy_from_slice(&(first_cluster as u16).to_le_bytes());
+        sector[offset + 28..offset + 32].copy_from_slice(&size.to_le_bytes());
+        if self.device.write_sector(entry.directory_lba, &sector) {
+            return true;
+        }
+        let _ = self.device.write_sector(entry.directory_lba, &original);
+        false
+    }
+
     fn write_new_data(&mut self, input: &[u8]) -> Option<(u32, u32)> {
         let size = u32::try_from(input.len()).ok()?;
         if input.is_empty() {
@@ -446,6 +651,7 @@ impl<B: BlockDevice> Fat32<B> {
             / cluster_bytes;
         let first = self.allocate_chain(required)?;
         if self.write_chain_data(first, input).is_none() {
+            let _ = self.free_chain(first);
             return None;
         }
         Some((first, size))
@@ -481,14 +687,20 @@ impl<B: BlockDevice> Fat32<B> {
         let start = self.next_free_cluster.max(2);
         for cluster in start..=max_cluster {
             if self.next_cluster(cluster)? == 0 {
-                self.set_cluster(cluster, FAT32_EOC)?;
+                if self.set_cluster(cluster, FAT32_EOC).is_none() {
+                    let _ = self.set_cluster(cluster, 0);
+                    return None;
+                }
                 self.next_free_cluster = cluster + 1;
                 return Some(cluster);
             }
         }
         for cluster in 2..start {
             if self.next_cluster(cluster)? == 0 {
-                self.set_cluster(cluster, FAT32_EOC)?;
+                if self.set_cluster(cluster, FAT32_EOC).is_none() {
+                    let _ = self.set_cluster(cluster, 0);
+                    return None;
+                }
                 self.next_free_cluster = cluster + 1;
                 return Some(cluster);
             }
@@ -610,9 +822,6 @@ impl<B: BlockDevice> Fat32<B> {
             }
             Some(())
         })();
-        if result.is_none() {
-            let _ = self.free_chain(first);
-        }
         result
     }
 
@@ -989,6 +1198,9 @@ mod tests {
         bytes: Vec<u8>,
         write_count: usize,
         fail_write_at: Option<usize>,
+        short_write_at: Option<usize>,
+        short_write_offset: usize,
+        short_write_length: usize,
     }
 
     impl MockDisk {
@@ -1027,6 +1239,9 @@ mod tests {
                 bytes,
                 write_count: 0,
                 fail_write_at: None,
+                short_write_at: None,
+                short_write_offset: 0,
+                short_write_length: 32,
             }
         }
 
@@ -1060,11 +1275,21 @@ mod tests {
                 return false;
             }
             let start = lba as usize * SECTOR_SIZE;
+            let short = self.short_write_at == Some(self.write_count);
             let end = match start.checked_add(SECTOR_SIZE) {
                 Some(end) => end,
                 None => return false,
             };
             if end > self.bytes.len() {
+                return false;
+            }
+            if short {
+                let offset = start + self.short_write_offset;
+                let end = offset + self.short_write_length;
+                self.bytes[offset..end].copy_from_slice(
+                    &buffer
+                        [self.short_write_offset..self.short_write_offset + self.short_write_length],
+                );
                 return false;
             }
             self.bytes[start..end].copy_from_slice(buffer);
@@ -1207,6 +1432,143 @@ mod tests {
         assert_eq!(read(&mut fat, "/HELLO.TXT"), b"abc");
         assert_eq!(fat.device.fat_entry(3), 0);
         assert_eq!(fat.device.fat_entry(4), FAT32_EOC);
+    }
+
+    #[test]
+    fn appends_to_existing_and_new_files() {
+        let mut fat = mounted();
+        assert!(fat.append_file("/HELLO.TXT", b" world"));
+        assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello world");
+
+        assert!(fat.append_file("/notes.txt", b"first"));
+        assert!(fat.append_file("/notes.txt", b" second"));
+        assert_eq!(read(&mut fat, "/notes.txt"), b"first second");
+        assert!(fat.append_file("/empty.txt", b""));
+        assert_eq!(read(&mut fat, "/empty.txt"), b"");
+        assert!(!fat.append_file("/missing/file.txt", b"no"));
+        assert!(!fat.append_file("/long-file-name.txt", b"no"));
+    }
+
+    #[test]
+    fn append_grows_across_existing_cluster_chains() {
+        let mut fat = mounted();
+        let old_input = std::vec![b'o'; 700];
+        assert!(fat.write_file("/HELLO.TXT", &old_input));
+        let appended = std::vec![b'a'; 1200];
+        let expected = old_input
+            .iter()
+            .chain(appended.iter())
+            .copied()
+            .collect::<Vec<u8>>();
+        assert!(fat.append_file("/HELLO.TXT", &appended));
+
+        assert_eq!(read(&mut fat, "/HELLO.TXT"), expected);
+        assert_eq!(fat.device.fat_entry(4), 5);
+        assert_eq!(fat.device.fat_entry(5), 6);
+        assert_eq!(fat.device.fat_entry(6), 7);
+        assert_eq!(fat.device.fat_entry(7), FAT32_EOC);
+        assert_eq!(fat.device.fat_entry(3), 0);
+    }
+
+    #[test]
+    fn append_handles_sector_and_cluster_boundaries() {
+        for old_len in [511, 512, 1024] {
+            let mut fat = mounted();
+            let old_input = std::vec![b'o'; old_len];
+            assert!(fat.write_file("/HELLO.TXT", &old_input));
+            assert!(fat.append_file("/HELLO.TXT", b"xy"));
+            let expected = old_input
+                .iter()
+                .chain(b"xy".iter())
+                .copied()
+                .collect::<Vec<u8>>();
+            assert_eq!(read(&mut fat, "/HELLO.TXT"), expected);
+        }
+
+    }
+
+    #[test]
+    fn append_preserves_old_data_after_failed_or_short_data_write() {
+        for short in [false, true] {
+            let mut fat = mounted();
+            if short {
+                fat.device.short_write_at = Some(1);
+            } else {
+                fat.device.fail_write_at = Some(1);
+            }
+            assert!(!fat.append_file("/HELLO.TXT", b" world"));
+            assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+            assert_eq!(fat.device.fat_entry(3), FAT32_EOC);
+            assert_eq!(fat.device.fat_entry(4), 0);
+        }
+    }
+
+    #[test]
+    fn append_preserves_old_data_when_directory_update_fails() {
+        for fail in [true, false] {
+            let mut fat = mounted();
+            if fail {
+                fat.device.fail_write_at = Some(2);
+            } else {
+                fat.device.short_write_at = Some(2);
+                fat.device.short_write_offset = 28;
+                fat.device.short_write_length = 4;
+            }
+            assert!(!fat.append_file("/HELLO.TXT", b" world"));
+            assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+            assert_eq!(fat.device.fat_entry(3), FAT32_EOC);
+            assert_eq!(fat.device.fat_entry(4), 0);
+        }
+    }
+
+    #[test]
+    fn failed_overflow_write_frees_allocated_chain() {
+        let mut fat = mounted();
+        let old_input = std::vec![b'o'; 512];
+        assert!(fat.write_file("/HELLO.TXT", &old_input));
+        fat.device.write_count = 0;
+        fat.device.fail_write_at = Some(8);
+        let input = std::vec![b'x'; 600];
+        assert!(!fat.append_file("/HELLO.TXT", &input));
+        assert_eq!(read(&mut fat, "/HELLO.TXT"), old_input);
+        assert_eq!(fat.device.fat_entry(4), FAT32_EOC);
+        for cluster in 5..=32 {
+            assert_eq!(fat.device.fat_entry(cluster), 0);
+            assert_eq!(fat.device.fat_entry_at(FAT2_LBA, cluster), 0);
+        }
+        let root = (DATA_LBA as usize) * SECTOR_SIZE;
+        assert_eq!(u32_at(&fat.device.bytes, root + 28), 512);
+    }
+
+    #[test]
+    fn append_write_failures_are_all_or_nothing() {
+        for short in [false, true] {
+            for fail_at in 1..=24 {
+                let mut fat = mounted();
+                let input = std::vec![b'x'; 600];
+                let mut expected = b"hello".to_vec();
+                expected.extend_from_slice(&input);
+                if short {
+                    fat.device.short_write_at = Some(fail_at);
+                } else {
+                    fat.device.fail_write_at = Some(fail_at);
+                }
+                let appended = fat.append_file("/HELLO.TXT", &input);
+                let actual = read(&mut fat, "/HELLO.TXT");
+                if appended {
+                    assert_eq!(actual, expected, "short={short}, write={fail_at}");
+                } else {
+                    assert_eq!(actual, b"hello", "short={short}, write={fail_at}");
+                    for cluster in 4..=32 {
+                        assert_eq!(
+                            fat.device.fat_entry(cluster),
+                            0,
+                            "leaked cluster {cluster}, short={short}, write={fail_at}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn put16(bytes: &mut [u8], offset: usize, value: u16) {
