@@ -1,5 +1,7 @@
 # MantOS 64-bit kernel plan
 
+> The assumptions below describe the current trusted ring-0 module phase. AI-controlled runtime updates, user-space isolation, and rollback are a separate later proposal: [Runtime kernel-module updates and rollback](runtime-module-updates.md).
+
 ## Assumptions
 
 - The existing C++ 32-bit kernel becomes a one-way loader for a 64-bit Rust kernel.

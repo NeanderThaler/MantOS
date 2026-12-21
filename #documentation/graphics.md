@@ -53,7 +53,7 @@ The exact filenames can change, but the responsibilities should remain separate:
 
 ```text
 boot/                         # firmware mode query/set, if done before long mode
-kernel/                       # 32-bit boot handoff and legacy fallback
+boot/kernelCpp/               # 32-bit boot handoff and legacy fallback
 kernel64/src/
 ├── drivers/
 │   ├── framebuffer.rs        # mapped framebuffer and pixel operations

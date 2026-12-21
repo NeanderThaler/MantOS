@@ -1,5 +1,7 @@
 # Architecture
 
+The [immediate next steps](immediate-next-steps.md) define the shared MantOS core and the required x86-64 and Raspberry Pi ARMv6 targets. The boot sequence below describes the existing PC implementation; see the [B+ hardware record](raspberry-pi-plan.md) for current board evidence.
+
 ## Design overview
 
 MantOS currently boots through a 32-bit C++ loader into a 64-bit Rust kernel. The 32-bit stage reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode. The 64-bit kernel provides serial, VGA, keyboard with selectable English/German QWERTZ layouts, timer, ATA/IDE driver foundations, kernel threads, eight concurrent user-process slots with private address spaces, FAT32 with case-sensitive long filenames, ASCII case-insensitive short-name lookup, and file writing, user-mode program execution, and dynamically loaded position-independent kernel modules with a reference-counted driver registry. It boots into the text `K>` shell; the shell's `desktop` command starts `/bin/desktop` as a separate user-mode window manager with checked framebuffer and mouse syscalls.
@@ -17,7 +19,7 @@ flowchart LR
 
 ## Planned 64-bit repository layout
 
-The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) proposes the following target organization; no folders have been moved yet.
+The current 32-bit loader is grouped under `boot/kernelCpp`. The [64-bit kernel plan](plan.md) proposes the following longer-term target organization.
 
 | Directory | Purpose |
 | --- | --- |
@@ -33,12 +35,12 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 
 | Component | Responsibility | Current status |
 | --- | --- | --- |
-| `boot/boot_stage1.asm` | MBR code, active-partition check, FAT32 BPB parsing, and `BOOT2.SYS` loading | Implemented with fixed-size/CHS limitations |
-| `boot/boot_stage2.asm` | E820 memory map and `KERNEL.SYS` loading | Implemented experimentally |
-| `boot/bootkernel.asm` | Protected-mode transition and transfer to the kernel | Implemented |
-| `boot/kernel_entry.asm` | Kernel stack setup and call to `kernel_main()` | Implemented |
-| `boot/long_mode.asm` | 64-bit GDT, paging enable, and long-mode transition | Implemented |
-| `kernel/Loader64.cpp` | Identity page tables for the first 64 MiB | Implemented |
+| `boot/stage1/boot_stage1.asm` | MBR code, active-partition check, FAT32 BPB parsing, and `BOOT2.SYS` loading | Implemented with fixed-size/CHS limitations |
+| `boot/stage2/boot_stage2.asm` | E820 memory map and `KERNEL.SYS` loading | Implemented experimentally |
+| `boot/stage2/bootkernel.asm` | Protected-mode transition and transfer to the kernel | Implemented |
+| `boot/kernelCpp/kernel_entry.asm` | Kernel stack setup and call to `kernel_main()` | Implemented |
+| `boot/kernelCpp/long_mode.asm` | 64-bit GDT, paging enable, and long-mode transition | Implemented |
+| `boot/kernelCpp/Loader64.cpp` | Identity page tables for the first 64 MiB | Implemented |
 | `kernel64/src/main.rs` | Minimal 64-bit Rust kernel and serial output | Implemented |
 | `kernel64/src/arch/x86_64/entry.asm` | 64-bit stack setup and kernel entry | Implemented |
 | `kernel64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
@@ -67,17 +69,17 @@ The current 32-bit layout is described below. The [64-bit kernel plan](plan.md) 
 | `kernel64/src/keyboard_config.rs` | `/keyboard.conf` loading and runtime layout reload | Implemented |
 | `kernel64/src/drivers/timer.rs` | PIT tick driver | Implemented |
 | `kernel64/src/drivers/ata.rs` | ATA/IDE PIO block driver | Implemented; hardware validation pending |
-| `kernel/Kernel.cpp` | Kernel singleton and initialization sequence | Implemented |
-| `kernel/KernelShell.cpp` | Interactive command line | Implemented |
-| `kernel/MemoryManager.cpp` | Bump allocator and E820 display | Implemented, not a general-purpose allocator |
-| `kernel/Timer.cpp` | PIT IRQ0 tick and sleep | Implemented |
-| `cpu/DescriptorTable.cpp` | Kernel/user GDT entries and 256-entry IDT | Implemented; user mode is not used |
-| `cpu/InterruptHandler.cpp` | Exception/IRQ dispatch and PIC acknowledgement | Implemented |
-| `drivers/Screen.cpp` | VGA text buffer, cursor, clearing, and scrolling | Implemented |
-| `drivers/Keyboard.cpp` | PS/2 scancode handling and QWERTZ mapping | Implemented |
-| `drivers/Serialport.cpp` | COM1 initialization and output helpers | Implemented |
-| `drivers/Disk.cpp` | ATA/IDE identification and PIO read/write path | Implemented; hardware validation pending |
-| `libc/` | Freestanding memory, string, formatting, and C++ helpers | Implemented |
+| `boot/kernelCpp/Kernel.cpp` | Kernel singleton and initialization sequence | Implemented |
+| `boot/kernelCpp/KernelShell.cpp` | Interactive command line | Implemented |
+| `boot/kernelCpp/MemoryManager.cpp` | Bump allocator and E820 display | Implemented, not a general-purpose allocator |
+| `boot/kernelCpp/Timer.cpp` | PIT IRQ0 tick and sleep | Implemented |
+| `boot/kernelCpp/cpu/DescriptorTable.cpp` | Kernel/user GDT entries and 256-entry IDT | Implemented; user mode is not used |
+| `boot/kernelCpp/cpu/InterruptHandler.cpp` | Exception/IRQ dispatch and PIC acknowledgement | Implemented |
+| `boot/kernelCpp/drivers/Screen.cpp` | VGA text buffer, cursor, clearing, and scrolling | Implemented |
+| `boot/kernelCpp/drivers/Keyboard.cpp` | PS/2 scancode handling and QWERTZ mapping | Implemented |
+| `boot/kernelCpp/drivers/Serialport.cpp` | COM1 initialization and output helpers | Implemented |
+| `boot/kernelCpp/drivers/Disk.cpp` | ATA/IDE identification and PIO read/write path | Implemented; hardware validation pending |
+| `boot/kernelCpp/libc/` | Freestanding memory, string, formatting, and C++ helpers | Implemented |
 
 Detailed component guides: [Kernel](kernel.md) and [Drivers](drivers.md).
 
@@ -140,7 +142,7 @@ The dispatcher keeps a 256-entry handler array. Drivers register callbacks with 
 
 ## Build and image pipeline
 
-The Makefile discovers C++ sources in `kernel/`, `drivers/`, `cpu/`, and `libc/`. NASM assembles the boot stages and interrupt stubs. The linker produces a flat binary at `0xB200` and an ELF variant for debugging.
+The Makefile discovers C++ sources in `boot/kernelCpp/` and its `drivers/`, `cpu/`, and `libc/` subfolders. NASM assembles the boot stages and interrupt stubs. The linker produces a flat binary at `0xB200` and an ELF variant for debugging.
 
 ```text
 NASM boot stages

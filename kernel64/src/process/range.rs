@@ -2,6 +2,8 @@ pub const IMAGE_START: u64 = 0x400000;
 pub const IMAGE_END: u64 = 0x500000;
 pub const STACK_START: u64 = 0x700000;
 pub const STACK_END: u64 = 0x800000;
+pub const ANON_START: u64 = 1 << 39;
+pub const USER_CANONICAL_END: u64 = 1 << 47;
 
 pub fn valid_interval(address: u64, length: usize) -> bool {
     if length == 0 {
@@ -11,7 +13,9 @@ pub fn valid_interval(address: u64, length: usize) -> bool {
         Some(end) => end,
         None => return false,
     };
-    (address >= IMAGE_START && end <= IMAGE_END) || (address >= STACK_START && end <= STACK_END)
+    (address >= IMAGE_START && end <= IMAGE_END)
+        || (address >= STACK_START && end <= STACK_END)
+        || (address >= ANON_START && end <= USER_CANONICAL_END)
 }
 
 pub fn mapped_range<F>(address: u64, length: usize, mut page_mapped: F) -> bool

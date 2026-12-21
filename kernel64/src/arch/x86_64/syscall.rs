@@ -51,6 +51,8 @@ pub const SYS_UDP_CONNECT: u64 = 45;
 pub const SYS_UDP_SEND: u64 = 46;
 pub const SYS_UDP_RECV: u64 = 47;
 pub const SYS_UDP_CLOSE: u64 = 48;
+pub const SYS_MEMORY_MAP: u64 = 49;
+pub const SYS_MEMORY_UNMAP: u64 = 50;
 
 #[repr(C)]
 pub struct GraphicsInfo {
@@ -324,6 +326,8 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_UDP_SEND => super::net_syscall::udp_send(arg1, arg2, arg3),
         SYS_UDP_RECV => super::net_syscall::udp_receive(arg1, arg2, arg3),
         SYS_UDP_CLOSE => super::net_syscall::udp_close(arg1),
+        SYS_MEMORY_MAP => crate::process::anonymous::map(arg1) as u64,
+        SYS_MEMORY_UNMAP => crate::process::anonymous::unmap(arg1, arg2) as u64,
         SYS_RUN_WITH_ARGS => process_syscall::run_with_args(arg1, arg2, arg3),
         SYS_ARGUMENT_COUNT => process_syscall::argument_count(),
         SYS_ARGUMENT => process_syscall::argument(arg1, arg2, arg3),

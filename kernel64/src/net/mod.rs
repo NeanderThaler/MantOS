@@ -1,11 +1,16 @@
-mod checksum;
+mod qemu_diagnostics;
 mod udp;
 
+pub(crate) use mantos_core::net::{checksum, frame};
+use mantos_core::Ethernet;
 use crate::drivers::{e1000, timer};
 
-const MY_IP: u32 = 0x0a00_020f; // 10.0.2.15
-const GATEWAY_IP: u32 = 0x0a00_0202; // 10.0.2.2
-const NETMASK: u32 = 0xffff_ff00;
+mod qemu {
+    pub const MY_IP: u32 = 0x0a00_020f; // 10.0.2.15
+    pub const GATEWAY_IP: u32 = 0x0a00_0202; // 10.0.2.2
+    pub const NETMASK: u32 = 0xffff_ff00;
+}
+use qemu::{GATEWAY_IP, MY_IP, NETMASK};
 const ETHERNET_HEADER: usize = 14;
 const IPV4_HEADER: usize = 20;
 const TCP_HEADER: usize = 20;
@@ -193,19 +198,16 @@ fn cached_mac(ip: u32) -> Option<[u8; 6]> {
 
 fn send_arp(operation: u16, target_ip: u32, target_mac: [u8; 6], destination: [u8; 6]) -> bool {
     let mut frame = [0u8; ETHERNET_HEADER + 28];
-    frame[..6].copy_from_slice(&destination);
-    frame[6..12].copy_from_slice(&e1000::mac_address());
-    put16(&mut frame, 12, 0x0806);
-    put16(&mut frame, 14, 1);
-    put16(&mut frame, 16, 0x0800);
-    frame[18] = 6;
-    frame[19] = 4;
-    put16(&mut frame, 20, operation);
-    frame[22..28].copy_from_slice(&e1000::mac_address());
-    put32(&mut frame, 28, MY_IP);
-    frame[32..38].copy_from_slice(&target_mac);
-    put32(&mut frame, 38, target_ip);
-    e1000::send_frame(&frame)
+    frame::encode_arp(
+        &mut frame,
+        e1000::mac_address(),
+        MY_IP,
+        destination,
+        target_mac,
+        target_ip,
+        operation,
+    );
+    e1000::adapter().transmit_frame(&frame).is_ok()
 }
 
 fn resolve_mac(destination_ip: u32) -> Option<[u8; 6]> {
@@ -270,7 +272,7 @@ fn send_tcp(flags: u8, sequence: u32, acknowledgment: u32, payload: &[u8]) -> bo
         &frame[tcp..tcp + TCP_HEADER + payload.len()],
     );
     put16(&mut frame, tcp + 16, tcp_checksum);
-    e1000::send_frame(&frame[..frame_length])
+    e1000::adapter().transmit_frame(&frame[..frame_length]).is_ok()
 }
 
 fn send_ack() {
@@ -695,49 +697,25 @@ fn send_udp(
     let Some(destination_mac) = resolve_mac(destination_ip) else {
         return false;
     };
-    let total_length = IPV4_HEADER + udp::HEADER_LEN + payload.len();
-    let frame_length = ETHERNET_HEADER + total_length;
-    let mut frame = [0u8; ETHERNET_HEADER + IPV4_HEADER + udp::HEADER_LEN + udp::MAX_PAYLOAD];
-    frame[..6].copy_from_slice(&destination_mac);
-    frame[6..12].copy_from_slice(&e1000::mac_address());
-    put16(&mut frame, 12, 0x0800);
-
-    let ip = ETHERNET_HEADER;
-    frame[ip] = 0x45;
-    put16(&mut frame, ip + 2, total_length as u16);
+    let mut frame = [0u8; frame::UDP_PREFIX + frame::MAX_UDP];
+    let source = frame::Endpoint {
+        mac: e1000::mac_address(),
+        ip: MY_IP,
+        port: source_port,
+    };
+    let destination = frame::Endpoint {
+        mac: destination_mac,
+        ip: destination_ip,
+        port: destination_port,
+    };
     let id = unsafe { IP_ID };
-    put16(&mut frame, ip + 4, id);
+    let Some(frame_length) = frame::encode_udp(&mut frame, source, destination, id, payload) else {
+        return false;
+    };
     unsafe { IP_ID = id.wrapping_add(1) };
-    put16(&mut frame, ip + 6, 0x4000);
-    frame[ip + 8] = 64;
-    frame[ip + 9] = 17;
-    put32(&mut frame, ip + 12, MY_IP);
-    put32(&mut frame, ip + 16, destination_ip);
-    let ip_checksum = checksum::ipv4(&frame[ip..ip + IPV4_HEADER]);
-    put16(&mut frame, ip + 10, ip_checksum);
-
-    let udp_header = ip + IPV4_HEADER;
-    put16(&mut frame, udp_header, source_port);
-    put16(&mut frame, udp_header + 2, destination_port);
-    put16(
-        &mut frame,
-        udp_header + 4,
-        (udp::HEADER_LEN + payload.len()) as u16,
-    );
-    put16(&mut frame, udp_header + 6, 0);
-    frame[udp_header + udp::HEADER_LEN..udp_header + udp::HEADER_LEN + payload.len()]
-        .copy_from_slice(payload);
-    let udp_checksum = checksum::udp(
-        MY_IP,
-        destination_ip,
-        &frame[udp_header..udp_header + udp::HEADER_LEN + payload.len()],
-    );
-    put16(
-        &mut frame,
-        udp_header + 6,
-        if udp_checksum == 0 { 0xffff } else { udp_checksum },
-    );
-    e1000::send_frame(&frame[..frame_length])
+    e1000::adapter()
+        .transmit_frame(&frame[..frame_length])
+        .is_ok()
 }
 
 fn handle_udp(source_ip: u32, destination_ip: u32, segment: &[u8]) {
@@ -804,7 +782,11 @@ pub fn receive_frame(frame: &[u8]) {
     let source_mac = [frame[6], frame[7], frame[8], frame[9], frame[10], frame[11]];
     match get16(frame, 12) {
         0x0806 => handle_arp(&frame[ETHERNET_HEADER..], source_mac),
-        0x0800 => handle_ipv4(&frame[ETHERNET_HEADER..], source_mac),
+        0x0800 => {
+            if !qemu_diagnostics::receive_frame(frame) {
+                handle_ipv4(&frame[ETHERNET_HEADER..], source_mac);
+            }
+        }
         _ => {}
     }
 }
@@ -813,6 +795,9 @@ pub fn init() -> bool {
     let flags = crate::sched::interrupt_save();
     let ready = e1000::init();
     unsafe { INITIALIZED = ready };
+    if ready {
+        qemu_diagnostics::init();
+    }
     crate::sched::interrupt_restore(flags);
     ready
 }
@@ -833,6 +818,7 @@ pub fn poll() {
     let flags = crate::sched::interrupt_save();
     if unsafe { INITIALIZED } {
         e1000::poll();
+        qemu_diagnostics::poll();
         for index in 0..MAX_SOCKETS {
             unsafe { ACTIVE_SOCKET = index };
             drive_socket();
@@ -1155,6 +1141,24 @@ pub fn udp_close(fd: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_udp_encoder_round_trips_through_the_kernel_parser() {
+        let a = frame::Endpoint { mac: [2, 0, 0, 0, 0, 1], ip: MY_IP, port: 5010 };
+        let b = frame::Endpoint { mac: [2, 0, 0, 0, 0, 2], ip: GATEWAY_IP, port: 5000 };
+        let mut buffer = [0xa5; 1514];
+        for payload in [&b"odd"[..], &[0x45; udp::MAX_PAYLOAD]] {
+            let len = frame::encode_udp(&mut buffer, a, b, 42, payload).unwrap();
+            assert_eq!(&buffer[..6], &b.mac);
+            assert_eq!(&buffer[6..12], &a.mac);
+            let datagram = mantos_core::net::ipv4::parse(&buffer[14..len]).unwrap();
+            assert_eq!((datagram.source_ip, datagram.destination_ip), (a.ip, b.ip));
+            assert_eq!((datagram.source_port, datagram.destination_port), (a.port, b.port));
+            assert_eq!(datagram.payload, payload);
+        }
+        assert!(frame::encode_udp(&mut buffer[..42], a, b, 0, b"x").is_none());
+        assert!(frame::encode_udp(&mut buffer, a, b, 0, &[0; 1473]).is_none());
+    }
 
     #[test]
     fn udp_descriptors_do_not_collide_with_tcp_descriptors() {

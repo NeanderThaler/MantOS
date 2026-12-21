@@ -67,7 +67,7 @@ From the `kernel64`, `programs/desktop`, or `programs/msh` directory in WSL, run
 - **Execution model:** the current `master` has reusable kernel-thread slots and eight user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, `ps`, and user-initiated `SYS_RUN`/`SYS_WAIT` are available. QEMU tests cover timer preemption, parent/child status propagation, invalid pointers, repeated lifecycle cleanup, and independent graphical shell windows. The desktop routes focused keyboard input through terminal queues; comprehensive console/driver locking and a general E820-aware page allocator remain unimplemented.
 - **Bootloader portability:** stage 1 uses CHS reads, limited partition-LBA bits, and a fixed 24-sector load. Stage 2's FAT32 cluster handling is experimental.
 - **Input/output:** keyboard handling supports English and German QWERTZ through `/keyboard.conf`, but not every modifier or international key; serial output is primarily diagnostic rather than a complete console.
-- **Legacy code:** several old source files are present but excluded from the current Makefile build, including `kernel/kernelold.c`, `drivers/hdd.c`, `cpu/interrupt.asm`, and the old `bootsect` variants.
+- **Legacy code:** several old source files are present but excluded from the current Makefile build, including `boot/kernelCpp/kernelold.c`, `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/cpu/interrupt.asm`, and the old `bootsect` variants.
 
 ## Current build artifacts
 

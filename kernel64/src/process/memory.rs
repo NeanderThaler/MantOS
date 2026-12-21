@@ -216,7 +216,7 @@ pub fn load_process_image<B: BlockDevice>(
     }
     crate::sched::interrupt_restore(flags);
 
-    let loaded = load_into_slot(fs, path, slot);
+    let loaded = load_with_kernel_address_space(|| load_into_slot(fs, path, slot));
     if loaded.is_err() {
         let flags = crate::sched::interrupt_save();
         unsafe {
@@ -228,10 +228,11 @@ pub fn load_process_image<B: BlockDevice>(
     loaded
 }
 
-pub fn release_process(slot: usize) {
+pub fn release_process(slot: usize, page_directory: u64) {
     if slot >= MAX_SLOTS {
         return;
     }
+    super::anonymous::release(page_directory, slot);
     let flags = crate::sched::interrupt_save();
     unsafe {
         SLOT_USED[slot] = false;
@@ -248,8 +249,27 @@ fn current_cr3() -> u64 {
     value
 }
 
-fn table_entry(table: u64, index: usize) -> u64 {
-    unsafe { core::ptr::read_volatile((table as *const u64).add(index)) }
+fn load_with_kernel_address_space<T>(load: impl FnOnce() -> T) -> T {
+    let flags = crate::sched::interrupt_save();
+    let user_active = crate::arch::x86_64::user::is_active();
+    let previous = current_cr3();
+    if user_active {
+        unsafe {
+            core::arch::asm!("mov cr3, rax", in("rax") 0x70000u64, options(nomem, nostack));
+        }
+    }
+    let result = load();
+    if user_active {
+        unsafe {
+            core::arch::asm!("mov cr3, rax", in("rax") previous, options(nomem, nostack));
+        }
+    }
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
+fn table_entry(table: u64, index: usize) -> Option<u64> {
+    super::physical::read_entry_checked(table, index)
 }
 
 fn user_page_mapped(address: u64) -> bool {

@@ -1,5 +1,4 @@
-use crate::drivers::block::BlockDevice;
-use crate::fs::Fat32;
+use mantos_core::files::ReadOnlyFileSystem;
 
 const PROGRAM_BUFFER_SIZE: usize = 262144;
 const USER_START: u64 = 0x400000;
@@ -7,14 +6,14 @@ const USER_END: u64 = 0x500000;
 
 static mut PROGRAM_BUFFER: [u8; PROGRAM_BUFFER_SIZE] = [0; PROGRAM_BUFFER_SIZE];
 
-pub fn load<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Option<u64> {
+pub fn load<F: ReadOnlyFileSystem>(fs: &mut F, path: &str) -> Option<u64> {
     let bytes = unsafe {
         core::slice::from_raw_parts_mut(
             core::ptr::addr_of_mut!(PROGRAM_BUFFER) as *mut u8,
             PROGRAM_BUFFER_SIZE,
         )
     };
-    let size = fs.read_file(path, bytes)?;
+    let size = fs.read(path, bytes).ok()?;
     let image = super::elf::parse_elf64(&bytes[..size])?;
 
     if image.entry < USER_START || image.entry >= USER_END {

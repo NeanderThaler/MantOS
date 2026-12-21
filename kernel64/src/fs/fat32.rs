@@ -1,6 +1,7 @@
 pub use super::lfn::DirectoryEntryInfo;
 use super::lfn::{entry_matches, short_name, DirectoryDecoder};
 use crate::drivers::block::BlockDevice;
+use mantos_core::files::{directory_path, file_path, FileError, ReadOnlyFileSystem};
 
 const SECTOR_SIZE: usize = 512;
 const MBR_PARTITION_TABLE: usize = 446;
@@ -98,45 +99,36 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     pub fn read_file(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
-        let path_bytes = path.as_bytes();
-        let mut position = 0;
-        if path_bytes.first() == Some(&b'/') {
-            position = 1;
-        }
-        if position == path_bytes.len() {
-            return None;
-        }
+        self.read_result(path, output).ok()
+    }
+
+    fn read_result(&mut self, path: &str, output: &mut [u8]) -> Result<usize, FileError> {
+        let path = file_path(path)?;
 
         let mut directory_cluster = self.root_cluster;
-        loop {
-            let component_start = position;
-            while position < path_bytes.len() && path_bytes[position] != b'/' {
-                position += 1;
-            }
-            if position == component_start {
-                return None;
-            }
-
-            let component = &path[component_start..position];
-            let is_last = position == path_bytes.len();
-            let entry = self.find_entry(directory_cluster, component)?;
+        let mut components = path.split('/').peekable();
+        while let Some(component) = components.next() {
+            let entry = self
+                .find_entry(directory_cluster, component)
+                .ok_or(FileError::NotFound)?;
+            let is_last = components.peek().is_none();
 
             if is_last {
                 if entry.attributes & ATTR_DIRECTORY != 0 {
-                    return None;
+                    return Err(FileError::IsDirectory);
                 }
-                return self.read_file_data(entry, output);
+                if entry.file_size as u64 > output.len() as u64 {
+                    return Err(FileError::BufferTooSmall);
+                }
+                return self.read_file_data(entry, output).ok_or(FileError::Io);
             }
 
             if entry.attributes & ATTR_DIRECTORY == 0 {
-                return None;
+                return Err(FileError::NotDirectory);
             }
             directory_cluster = entry.first_cluster;
-            position += 1;
-            if position == path_bytes.len() {
-                return None;
-            }
         }
+        Err(FileError::InvalidPath)
     }
 
     pub fn list_directory(
@@ -144,57 +136,56 @@ impl<B: BlockDevice> Fat32<B> {
         path: &str,
         output: &mut [DirectoryEntryInfo],
     ) -> Option<usize> {
-        let path_bytes = path.as_bytes();
-        let mut position = 0usize;
-        if path_bytes.first() == Some(&b'/') {
-            position = 1;
-        }
+        self.list_result(path, output).ok()
+    }
 
+    fn list_result(
+        &mut self,
+        path: &str,
+        output: &mut [DirectoryEntryInfo],
+    ) -> Result<usize, FileError> {
+        let path = directory_path(path)?;
         let mut directory_cluster = self.root_cluster;
-        while position < path_bytes.len() {
-            let component_start = position;
-            while position < path_bytes.len() && path_bytes[position] != b'/' {
-                position += 1;
-            }
-            if position == component_start {
-                return None;
-            }
-            let entry = self.find_entry(directory_cluster, &path[component_start..position])?;
-            if entry.attributes & ATTR_DIRECTORY == 0 {
-                return None;
-            }
-            directory_cluster = entry.first_cluster;
-            if position < path_bytes.len() {
-                position += 1;
+        if !path.is_empty() {
+            let mut components = path.split('/').peekable();
+            while let Some(component) = components.next() {
+                let entry = self
+                    .find_entry(directory_cluster, component)
+                    .ok_or(FileError::NotFound)?;
+                if entry.attributes & ATTR_DIRECTORY == 0 {
+                    return Err(FileError::NotDirectory);
+                }
+                directory_cluster = entry.first_cluster;
             }
         }
 
-        self.validate_chain(directory_cluster)?;
+        self.validate_chain(directory_cluster)
+            .ok_or(FileError::Corrupt)?;
         let mut decoder = DirectoryDecoder::new();
         let mut cluster = directory_cluster;
         let mut chain_length = 0u64;
         let mut count = 0usize;
         loop {
             if chain_length >= self.cluster_count {
-                return None;
+                return Err(FileError::Corrupt);
             }
             chain_length += 1;
-            self.validate_cluster(cluster)?;
+            self.validate_cluster(cluster).ok_or(FileError::Corrupt)?;
 
             for sector_index in 0..self.sectors_per_cluster {
-                let lba = self.cluster_lba(cluster, sector_index)?;
+                let lba = self.cluster_lba(cluster, sector_index).ok_or(FileError::Corrupt)?;
                 let mut sector = [0u8; SECTOR_SIZE];
                 if !self.device.read_sector(lba, &mut sector) {
-                    return None;
+                    return Err(FileError::Io);
                 }
 
                 for entry_bytes in sector.chunks_exact(32) {
                     if entry_bytes[0] == 0x00 {
-                        return Some(count);
+                        return Ok(count);
                     }
                     if let Some(info) = decoder.decode_entry(entry_bytes) {
                         if count >= output.len() {
-                            return None;
+                            return Err(FileError::OutputTooSmall);
                         }
                         output[count] = info;
                         count += 1;
@@ -202,12 +193,12 @@ impl<B: BlockDevice> Fat32<B> {
                 }
             }
 
-            let next = self.next_cluster(cluster)?;
+            let next = self.next_cluster(cluster).ok_or(FileError::Corrupt)?;
             if next >= FAT32_EOC {
-                return Some(count);
+                return Ok(count);
             }
             if !self.is_valid_cluster(next) {
-                return None;
+                return Err(FileError::Corrupt);
             }
             cluster = next;
         }
@@ -940,6 +931,18 @@ impl<B: BlockDevice> Fat32<B> {
     }
 }
 
+impl<B: BlockDevice> ReadOnlyFileSystem for Fat32<B> {
+    type Entry = DirectoryEntryInfo;
+
+    fn read(&mut self, path: &str, output: &mut [u8]) -> Result<usize, FileError> {
+        self.read_result(path, output)
+    }
+
+    fn list(&mut self, path: &str, output: &mut [Self::Entry]) -> Result<usize, FileError> {
+        self.list_result(path, output)
+    }
+}
+
 fn split_parent(path: &str) -> Option<(&str, &str)> {
     let path = path.strip_prefix('/').unwrap_or(path);
     if path.is_empty() {
@@ -1077,6 +1080,38 @@ mod tests {
         let mut output = [0u8; 2048];
         let length = fat.read_file(path, &mut output).unwrap();
         output[..length].to_vec()
+    }
+
+    #[test]
+    fn shared_read_only_adapter_reports_results_and_errors() {
+        let mut fat = mounted();
+        let mut output = [0u8; 16];
+        assert_eq!(ReadOnlyFileSystem::read(&mut fat, "/HELLO.TXT", &mut output), Ok(5));
+        assert_eq!(&output[..5], b"hello");
+        assert_eq!(
+            ReadOnlyFileSystem::read(&mut fat, "/MISSING.TXT", &mut output),
+            Err(FileError::NotFound)
+        );
+        assert_eq!(
+            ReadOnlyFileSystem::read(&mut fat, "/../HELLO.TXT", &mut output),
+            Err(FileError::InvalidPath)
+        );
+        assert_eq!(
+            ReadOnlyFileSystem::read(&mut fat, "/HELLO.TXT", &mut output[..4]),
+            Err(FileError::BufferTooSmall)
+        );
+
+        let mut entries = [DirectoryEntryInfo::EMPTY; 2];
+        assert_eq!(ReadOnlyFileSystem::list(&mut fat, "/", &mut entries), Ok(1));
+        assert_eq!(
+            ReadOnlyFileSystem::list(&mut fat, "//", &mut entries),
+            Err(FileError::InvalidPath)
+        );
+        assert_eq!(entries[0].name[..entries[0].name_len], *b"HELLO.TXT");
+        assert_eq!(
+            ReadOnlyFileSystem::list(&mut fat, "/", &mut entries[..0]),
+            Err(FileError::OutputTooSmall)
+        );
     }
 
     #[test]

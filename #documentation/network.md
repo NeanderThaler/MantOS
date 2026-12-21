@@ -8,6 +8,12 @@ The 32-bit C++ component remains the boot loader. The initial NIC driver is buil
 
 This document complements the [64-bit kernel plan](plan.md), which lists networking as a separate expansion. It does not replace that plan.
 
+The [Raspberry Pi Ethernet trial](raspberry-pi-plan.md) shares [Ethernet/ARP/IPv4/UDP encoding](../shared/src/net/frame.rs) and [checksums](../shared/src/net/checksum.rs) with this kernel. Its separate ARM image uses the B+ USB host and LAN9514, not PCI, QEMU addresses or x86 sockets. Simulator results are not evidence of physical Ethernet operation.
+
+**2026-12-21 Linux-assisted B+ evidence:** run `1538106117` used a nonprivileged ARMv6 ELF and the same `mantos_core::net::diagnostics` codec to send six distinct MANT messages from `192.168.178.36:5001` to the PC at `192.168.178.27:5000` (eth0, 100/full). The PC's random `MWCH0001` challenge and the returning `MWACK001` matched. The ARM encoder ran on the physical B+, while Linux provided UDP/IP/Ethernet/USB and Python replies. This is not proof of native MantOS USB, firmware boot or Ethernet. Seven baseline hashes remained intact on the same Linux boot; no reboot or deployment occurred.
+
+The native trial is separate: after six events it accepts only a peer `MTCH0001` challenge with a big-endian run ID and 20-byte token, then returns `MTACK001`; it has no command channel. The receiver is passive by default, and `--require-ack` opts into the strict port-5000 private-unicast `/24` or loopback check after six events. A local success is not physical ACK proof. Current simulator checks cover ACK plus ARP, HFIR 7499, GUSBCFG, NYET/PING, LAN8700 PHY `0x0007c0c3` power-down/reset, and replay with a sanitized live device tree via `--dtb`; they do not establish a root cause. WP02 and WP08 remain blocked without an independent physical observer. The historical `vcgencmd get_throttled=0x50000` undervoltage/throttling indication and normalized Linux voltage log do not prove the cause of the earlier failures.
+
 ## Implemented QEMU milestone
 
 - Static guest configuration: `10.0.2.15/24`, gateway `10.0.2.2`.

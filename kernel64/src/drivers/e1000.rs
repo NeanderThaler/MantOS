@@ -1,5 +1,6 @@
 use core::sync::atomic::{compiler_fence, Ordering};
 
+use mantos_core::{Ethernet, EthernetError};
 use crate::drivers::pci;
 
 const VENDOR_INTEL: u16 = 0x8086;
@@ -55,12 +56,19 @@ const IRQ_MASK: u32 = IMS_TXDW
 const RX_COUNT: usize = 16;
 const TX_COUNT: usize = 16;
 const BUFFER_SIZE: usize = 2048;
-const MMIO_VIRTUAL: u64 = 0x1800_0000;
-const MMIO_PAGE_TABLE: u64 = 0x328000;
-const MMIO_PAGES: usize = 32;
-const PAGE_SIZE: u64 = 4096;
-const PD_ADDRESS: *mut u64 = 0x72000 as *mut u64;
-const IDENTITY_MAP_END: u64 = 0x1000000;
+
+// QEMU's fixed PC memory map; the PCI BAR itself remains dynamically discovered.
+mod qemu {
+    pub const MMIO_VIRTUAL: u64 = 0x1800_0000;
+    pub const MMIO_PAGE_TABLE: u64 = 0x328000;
+    pub const MMIO_PAGES: usize = 32;
+    pub const PAGE_SIZE: u64 = 4096;
+    pub const PD_ADDRESS: *mut u64 = 0x72000 as *mut u64;
+    pub const IDENTITY_MAP_END: u64 = 0x1000000;
+}
+use qemu::{
+    IDENTITY_MAP_END, MMIO_PAGE_TABLE, MMIO_PAGES, MMIO_VIRTUAL, PD_ADDRESS, PAGE_SIZE,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -223,6 +231,54 @@ fn set_ring_state(state: RingState) {
     }
 }
 
+fn checked_dma_window(
+    regions: &[(u64, usize)],
+    identity_end: u64,
+) -> Option<(u64, u64)> {
+    let mut start = u64::MAX;
+    let mut end = 0;
+    for &(region_start, region_size) in regions {
+        let region_size = u64::try_from(region_size).ok()?;
+        if region_size == 0 {
+            return None;
+        }
+        let region_end = region_start.checked_add(region_size)?;
+        if region_end > identity_end {
+            return None;
+        }
+        start = start.min(region_start);
+        end = end.max(region_end);
+    }
+    Some((start, end.checked_sub(1)?))
+}
+
+fn dma_window() -> Option<(u64, u64)> {
+    let regions = [
+        (
+            core::ptr::addr_of!(RX_RING) as u64,
+            core::mem::size_of::<RxRing>(),
+        ),
+        (
+            core::ptr::addr_of!(TX_RING) as u64,
+            core::mem::size_of::<TxRing>(),
+        ),
+        (
+            core::ptr::addr_of!(RX_BUFFERS) as u64,
+            core::mem::size_of::<RxBuffers>(),
+        ),
+        (
+            core::ptr::addr_of!(TX_BUFFERS) as u64,
+            core::mem::size_of::<TxBuffers>(),
+        ),
+    ];
+    checked_dma_window(&regions, IDENTITY_MAP_END)
+}
+
+pub fn network_checkpoint() -> Result<mantos_core::boot::Checkpoint, mantos_core::boot::BootError> {
+    let (start, end) = dma_window().ok_or(mantos_core::boot::BootError::NoUsableWindow)?;
+    crate::process::allocator::network_checkpoint(start, end)
+}
+
 fn initialize_descriptors(rx_base: u64, tx_base: u64) {
     for index in 0..RX_COUNT {
         let descriptor = rx_descriptor(index);
@@ -270,8 +326,11 @@ pub fn init() -> bool {
         device.slot,
         device.function,
         PCI_COMMAND,
-        device.command | PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER,
+        (device.command & !PCI_COMMAND_BUS_MASTER) | PCI_COMMAND_MEMORY,
     );
+    if network_checkpoint().is_err() {
+        return false;
+    }
     write(IMS, 0);
     write(IMC, 0xffff_ffff);
     write(CTRL, read(CTRL) | CTRL_RST);
@@ -291,14 +350,6 @@ pub fn init() -> bool {
     unsafe {
         IRQ_LINE = pci::interrupt_line(device.bus, device.slot, device.function);
     }
-    pci::write16(
-        device.bus,
-        device.slot,
-        device.function,
-        PCI_COMMAND,
-        device.command | PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER,
-    );
-
     let ral = read(RAL0);
     let rah = read(RAH0);
     let mac = [
@@ -325,20 +376,17 @@ pub fn init() -> bool {
         u32::from(mac[4]) | (u32::from(mac[5]) << 8) | RAH_AV,
     );
 
-    // The BAR registers name descriptor rings; each descriptor names its packet buffer.
     let rx_ring_base = rx_descriptor(0) as u64;
     let tx_ring_base = tx_descriptor(0) as u64;
     let rx_buffer_base = rx_buffer(0) as u64;
     let tx_buffer_base = tx_buffer(0) as u64;
-    if rx_ring_base >= IDENTITY_MAP_END
-        || tx_ring_base >= IDENTITY_MAP_END
-        || rx_buffer_base >= IDENTITY_MAP_END
-        || tx_buffer_base >= IDENTITY_MAP_END
-        || rx_buffer_base + RX_COUNT as u64 * BUFFER_SIZE as u64 >= IDENTITY_MAP_END
-        || tx_buffer_base + TX_COUNT as u64 * BUFFER_SIZE as u64 >= IDENTITY_MAP_END
-    {
-        return false;
-    }
+    pci::write16(
+        device.bus,
+        device.slot,
+        device.function,
+        PCI_COMMAND,
+        device.command | PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER,
+    );
     initialize_descriptors(rx_buffer_base, tx_buffer_base);
     compiler_fence(Ordering::Release);
     write(RDBAL, rx_ring_base as u32);
@@ -358,6 +406,101 @@ pub fn init() -> bool {
     write(TDT, 0);
     unsafe { INITIALIZED = true };
     true
+}
+
+pub struct Adapter;
+
+pub fn adapter() -> Adapter {
+    Adapter
+}
+
+fn checked_rx_length(
+    length: usize,
+    errors: u8,
+    capacity: usize,
+) -> Result<usize, EthernetError<()>> {
+    if length == 0 || errors != 0 {
+        return Err(EthernetError::InvalidCount);
+    }
+    if length > BUFFER_SIZE || length > capacity {
+        return Err(EthernetError::BufferTooSmall);
+    }
+    Ok(length)
+}
+
+impl Ethernet for Adapter {
+    type Error = ();
+
+    fn receive(
+        &mut self,
+        buffer: &mut [u8],
+    ) -> Result<Option<usize>, EthernetError<Self::Error>> {
+        if !unsafe { INITIALIZED } {
+            return Err(EthernetError::Device(()));
+        }
+        if buffer.is_empty() {
+            return Err(EthernetError::BufferTooSmall);
+        }
+        complete_transmits();
+        let head = unsafe { RX_HEAD };
+        let device_head = read(RDH) as usize;
+        let descriptor = rx_descriptor(head);
+        let status = unsafe { core::ptr::read_volatile(&(*descriptor).status) };
+        if !rx_is_ready(head, device_head, status & DESCRIPTOR_DD != 0) {
+            return Ok(None);
+        }
+        let length = unsafe { (*descriptor).length } as usize;
+        let errors = unsafe { (*descriptor).errors };
+        match checked_rx_length(length, errors, buffer.len()) {
+            Ok(length) => length,
+            Err(error) => {
+                unsafe {
+                    (*descriptor).status = 0;
+                    (*descriptor).errors = 0;
+                }
+                write(RDT, head as u32);
+                unsafe { RX_HEAD = (head + 1) % RX_COUNT };
+                return Err(error);
+            }
+        };
+        unsafe {
+            core::ptr::copy_nonoverlapping(rx_buffer(head), buffer.as_mut_ptr(), length);
+            (*descriptor).status = 0;
+            (*descriptor).errors = 0;
+        }
+        write(RDT, head as u32);
+        unsafe { RX_HEAD = (head + 1) % RX_COUNT };
+        Ok(Some(length))
+    }
+
+    fn transmit_frame(&mut self, frame: &[u8]) -> Result<(), EthernetError<Self::Error>> {
+        if !unsafe { INITIALIZED } {
+            return Err(EthernetError::Device(()));
+        }
+        if frame.is_empty() || frame.len() > BUFFER_SIZE {
+            return Err(EthernetError::InvalidCount);
+        }
+        complete_transmits();
+        let next = (unsafe { TX_HEAD } + 1) % TX_COUNT;
+        if next == unsafe { TX_TAIL } {
+            return Err(EthernetError::Device(()));
+        }
+        let index = unsafe { TX_HEAD };
+        let descriptor = tx_descriptor(index);
+        unsafe {
+            core::ptr::copy_nonoverlapping(frame.as_ptr(), tx_buffer(index), frame.len());
+            (*descriptor).length = frame.len() as u16;
+            (*descriptor).cso = 0;
+            (*descriptor).command = TX_CMD;
+            (*descriptor).status = 0;
+            (*descriptor).css = 0;
+            (*descriptor).special = 0;
+            TX_HEAD = next;
+        }
+        compiler_fence(Ordering::Release);
+        write(TDT, next as u32);
+        Ok(())
+    }
 }
 
 pub fn mac_address() -> [u8; 6] {
@@ -388,32 +531,6 @@ pub fn on_irq() {
     poll();
 }
 
-pub fn send_frame(frame: &[u8]) -> bool {
-    if !unsafe { INITIALIZED } || frame.is_empty() || frame.len() > BUFFER_SIZE {
-        return false;
-    }
-    complete_transmits();
-    let next = (unsafe { TX_HEAD } + 1) % TX_COUNT;
-    if next == unsafe { TX_TAIL } {
-        return false;
-    }
-    let index = unsafe { TX_HEAD };
-    let descriptor = tx_descriptor(index);
-    unsafe {
-        core::ptr::copy_nonoverlapping(frame.as_ptr(), tx_buffer(index), frame.len());
-        (*descriptor).length = frame.len() as u16;
-        (*descriptor).cso = 0;
-        (*descriptor).command = TX_CMD;
-        (*descriptor).status = 0;
-        (*descriptor).css = 0;
-        (*descriptor).special = 0;
-        TX_HEAD = next;
-    }
-    compiler_fence(Ordering::Release);
-    write(TDT, next as u32);
-    true
-}
-
 fn complete_transmits() {
     let mut state = ring_state();
     loop {
@@ -434,43 +551,14 @@ pub fn poll() {
     if !unsafe { INITIALIZED } {
         return;
     }
-    complete_transmits();
-    loop {
-        let head = unsafe { RX_HEAD };
-        let device_head = read(RDH) as usize;
-        let descriptor = rx_descriptor(head);
-        let status = unsafe { core::ptr::read_volatile(&(*descriptor).status) };
-        if !rx_is_ready(head, device_head, status & DESCRIPTOR_DD != 0) {
-            break;
-        }
-        let length = unsafe { (*descriptor).length } as usize;
-        let errors = unsafe { (*descriptor).errors };
-        if length != 0 && length <= BUFFER_SIZE && errors == 0 {
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    rx_buffer(head),
-                    core::ptr::addr_of_mut!(RX_FRAME).cast::<u8>(),
-                    length,
-                );
-                (*descriptor).status = 0;
-                (*descriptor).errors = 0;
-            }
-            write(RDT, head as u32);
-            unsafe { RX_HEAD = (head + 1) % RX_COUNT };
-            let frame = unsafe {
-                core::slice::from_raw_parts(
-                    core::ptr::addr_of!(RX_FRAME).cast::<u8>(),
-                    length,
-                )
-            };
-            crate::net::receive_frame(frame);
-        } else {
-            unsafe {
-                (*descriptor).status = 0;
-                (*descriptor).errors = 0;
-            }
-            write(RDT, head as u32);
-            unsafe { RX_HEAD = (head + 1) % RX_COUNT };
+    let mut adapter = Adapter;
+    let buffer = unsafe { &mut *core::ptr::addr_of_mut!(RX_FRAME) };
+    for _ in 0..RX_COUNT {
+        match adapter.receive(buffer) {
+            Ok(Some(length)) => crate::net::receive_frame(&buffer[..length]),
+            Ok(None) => break,
+            Err(EthernetError::BufferTooSmall | EthernetError::InvalidCount) => {}
+            Err(_) => break,
         }
     }
 }
@@ -492,6 +580,41 @@ mod tests {
         assert_eq!(state.tx_tail, 0);
         state.tx_head = 0;
         assert!(!advance_tx_tail(&mut state, true));
+    }
+
+    #[test]
+    fn receive_length_validation_is_bounded_and_classifies_errors() {
+        assert_eq!(checked_rx_length(60, 0, 64), Ok(60));
+        assert_eq!(checked_rx_length(0, 0, 64), Err(EthernetError::InvalidCount));
+        assert_eq!(checked_rx_length(60, 1, 64), Err(EthernetError::InvalidCount));
+        assert_eq!(checked_rx_length(65, 0, 64), Err(EthernetError::BufferTooSmall));
+        assert_eq!(
+            checked_rx_length(u16::MAX as usize, 0, BUFFER_SIZE),
+            Err(EthernetError::BufferTooSmall)
+        );
+    }
+
+    #[test]
+    fn dma_window_covers_all_real_region_bounds() {
+        let regions = [(0x0010_0000, 256), (0x0020_0000, BUFFER_SIZE)];
+        assert_eq!(
+            checked_dma_window(&regions, IDENTITY_MAP_END),
+            Some((0x0010_0000, 0x0020_07ff))
+        );
+        assert_eq!(
+            checked_dma_window(&[(IDENTITY_MAP_END - 16, 16)], IDENTITY_MAP_END),
+            Some((IDENTITY_MAP_END - 16, IDENTITY_MAP_END - 1))
+        );
+    }
+
+    #[test]
+    fn dma_window_rejects_overflow_zero_sizes_and_identity_overrun() {
+        assert_eq!(checked_dma_window(&[(u64::MAX, 2)], IDENTITY_MAP_END), None);
+        assert_eq!(checked_dma_window(&[(0x1000, 0)], IDENTITY_MAP_END), None);
+        assert_eq!(
+            checked_dma_window(&[(IDENTITY_MAP_END - 16, 17)], IDENTITY_MAP_END),
+            None
+        );
     }
 
     #[test]

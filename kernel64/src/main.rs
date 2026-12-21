@@ -39,6 +39,23 @@ extern "C" fn shell_thread() {
     shell::run();
 }
 
+fn serial_hex(value: u64) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for shift in (0..16).rev() {
+        serial::write(HEX[((value >> (shift * 4)) & 0xf) as usize]);
+    }
+}
+
+fn log_boot_checkpoint(checkpoint: &mantos_core::boot::Checkpoint) {
+    serial::write_str("boot: memory checkpoint start=0x");
+    serial_hex(checkpoint.window.start());
+    serial::write_str(" end=0x");
+    serial_hex(checkpoint.window.end());
+    serial::write_str(" usable=0x");
+    serial_hex(checkpoint.usable_bytes);
+    serial::write_str("\n");
+}
+
 #[no_mangle]
 extern "C" fn kernel_main() -> ! {
     serial::init();
@@ -67,7 +84,21 @@ extern "C" fn kernel_main() -> ! {
     let _ = keyboard_config::reload();
     terminal::init();
     process::allocator::init();
-    let _network_ready = net::init();
+    process::physical::init();
+    let _network_ready = match drivers::e1000::network_checkpoint() {
+        Ok(checkpoint) => {
+            log_boot_checkpoint(&checkpoint);
+            let ready = net::init();
+            if !ready {
+                serial::write_str("boot: network DMA disabled\n");
+            }
+            ready
+        }
+        Err(_) => {
+            serial::write_str("boot: invalid memory checkpoint; network DMA skipped\n");
+            false
+        }
+    };
 
     let module_path = "/modules/example.mod";
     let module_load = modules::load(module_path);

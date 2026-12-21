@@ -1,100 +1,6 @@
-pub const HEADER_LEN: usize = 8;
-// Keep unfragmented IPv4 packets within the 1500-byte MTU used by the TCP path.
-pub const MAX_PAYLOAD: usize = 1500 - 20 - HEADER_LEN;
+pub use mantos_core::net::ipv4::{parse_ipv4, parse_udp, MAX_PAYLOAD};
 pub const MAX_SOCKETS: usize = 4;
 const QUEUE_SIZE: usize = 4;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Ipv4Packet<'a> {
-    pub source_ip: u32,
-    pub destination_ip: u32,
-    pub protocol: u8,
-    pub payload: &'a [u8],
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Datagram<'a> {
-    pub source_ip: u32,
-    pub destination_ip: u32,
-    pub source_port: u16,
-    pub destination_port: u16,
-    pub payload: &'a [u8],
-}
-
-fn read16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_be_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-fn read32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_be_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-
-pub fn parse_ipv4(packet: &[u8]) -> Option<Ipv4Packet<'_>> {
-    if packet.len() < 20 || packet[0] >> 4 != 4 {
-        return None;
-    }
-    let header_length = usize::from(packet[0] & 0x0f) * 4;
-    let total_length = usize::from(read16(packet, 2));
-    if header_length < 20
-        || header_length > packet.len()
-        || total_length < header_length
-        || total_length > packet.len()
-        || read16(packet, 6) & 0xbfff != 0
-        || packet[8] == 0
-        || crate::net::checksum::ipv4(&packet[..header_length]) != 0
-    {
-        return None;
-    }
-    Some(Ipv4Packet {
-        source_ip: read32(packet, 12),
-        destination_ip: read32(packet, 16),
-        protocol: packet[9],
-        payload: &packet[header_length..total_length],
-    })
-}
-
-pub fn parse_udp<'a>(
-    source_ip: u32,
-    destination_ip: u32,
-    segment: &'a [u8],
-) -> Option<Datagram<'a>> {
-    if segment.len() < HEADER_LEN {
-        return None;
-    }
-    let length = usize::from(read16(segment, 4));
-    if length < HEADER_LEN
-        || length != segment.len()
-        || length > MAX_PAYLOAD + HEADER_LEN
-        || read16(segment, 2) == 0
-    {
-        return None;
-    }
-    let segment = &segment[..length];
-    let checksum = read16(segment, 6);
-    if checksum != 0 && crate::net::checksum::udp(source_ip, destination_ip, segment) != 0 {
-        return None;
-    }
-    Some(Datagram {
-        source_ip,
-        destination_ip,
-        source_port: read16(segment, 0),
-        destination_port: read16(segment, 2),
-        payload: &segment[HEADER_LEN..],
-    })
-}
-
-pub fn parse(packet: &[u8]) -> Option<Datagram<'_>> {
-    let ip = parse_ipv4(packet)?;
-    if ip.protocol != 17 {
-        return None;
-    }
-    parse_udp(ip.source_ip, ip.destination_ip, ip.payload)
-}
 
 #[derive(Clone, Copy)]
 struct Slot {
@@ -174,6 +80,7 @@ impl Socket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mantos_core::net::ipv4::{parse, HEADER_LEN};
 
     const SOURCE: u32 = 0x0a00_0202;
     const DESTINATION: u32 = 0x0a00_020f;
@@ -254,6 +161,47 @@ mod tests {
         let ip_checksum = crate::net::checksum::ipv4(&packet[..20]);
         packet[10..12].copy_from_slice(&ip_checksum.to_be_bytes());
         assert!(parse(&packet[..31]).is_none());
+    }
+
+    #[test]
+    fn encoded_datagram_decodes_and_enters_the_socket_queue() {
+        let source = mantos_core::net::frame::Endpoint {
+            mac: [2, 0, 0, 0, 0, 1],
+            ip: SOURCE,
+            port: 1234,
+        };
+        let destination = mantos_core::net::frame::Endpoint {
+            mac: [2, 0, 0, 0, 0, 2],
+            ip: DESTINATION,
+            port: 53,
+        };
+        let mut buffer = [0u8; mantos_core::net::frame::UDP_PREFIX + MAX_PAYLOAD];
+        let length = mantos_core::net::frame::encode_udp(
+            &mut buffer,
+            source,
+            destination,
+            0x1234,
+            b"abc",
+        )
+        .unwrap();
+
+        let datagram = parse(&buffer[14..length]).unwrap();
+        assert_eq!(datagram.source_ip, SOURCE);
+        assert_eq!(datagram.destination_ip, DESTINATION);
+        assert_eq!(datagram.source_port, 1234);
+        assert_eq!(datagram.destination_port, 53);
+        assert_eq!(datagram.payload, b"abc");
+
+        let mut socket = Socket::EMPTY;
+        socket.in_use = true;
+        assert!(socket.enqueue(
+            datagram.source_ip,
+            datagram.source_port,
+            datagram.payload
+        ));
+        let mut output = [0u8; 3];
+        assert_eq!(socket.receive(&mut output), Some((3, SOURCE, 1234)));
+        assert_eq!(&output, b"abc");
     }
 
     #[test]
