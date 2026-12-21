@@ -4,17 +4,20 @@
 Usage (all artifact paths are explicit):
   python3 tools/conformance.py --x86-disk DISK --x86-kernel KERNEL \
     --arm-image IMAGE --arm-elf ELF --arm-network NETWORK \
-    --arm-checker kernelarm/check_ethernet.py --work-dir RUN_PARENT
+    --arm-checker kernelarm/check_ethernet.py --work-dir RUN_PARENT \
+    [--qemu-network-probe]
 
 The JSON report is written to stdout.  Exit status is zero only when the
 fresh offline x86 and ARM target gates pass.  The independent capability
-status is fail-closed; physical hardware and non-loopback UDP remain
-explicitly blocked/unverified and are not implied by either status.
+status is fail-closed; the optional QEMU E1000 UDP probe has its own target
+and run ID. Physical hardware and non-loopback UDP remain explicitly
+blocked/unverified and are not implied by either status.
 """
 
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import math
 import os
@@ -32,6 +35,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pi_boot_trace
 import pi_diagnostics
+import qemu_network_probe
 
 
 KERNEL_OFFSET = 512
@@ -476,7 +480,7 @@ def _fixture_sections(fixtures):
     return sections
 
 
-def _build_results(x86, arm, fixtures=None, artifacts=None):
+def _build_results(x86, arm, fixtures=None, artifacts=None, qemu_udp=None):
     x86 = x86 if isinstance(x86, dict) else {}
     arm = arm if isinstance(arm, dict) else {}
     artifacts = artifacts if isinstance(artifacts, dict) else {}
@@ -501,6 +505,20 @@ def _build_results(x86, arm, fixtures=None, artifacts=None):
         evidence = {}
         for evidence_type in OFFLINE_EVIDENCE_TYPES:
             target = x86 if evidence_type == "qemu" else arm
+            if (name == "udp" and evidence_type == "qemu"
+                    and isinstance(qemu_udp, dict)):
+                target_results = qemu_udp.get("results", {})
+                actual = target_results.get(name) if isinstance(target_results, dict) else None
+                if actual is None:
+                    evidence[evidence_type] = _evidence(
+                        "fail", "qemu", errors="QEMU UDP producer returned no result",
+                        image_sha256=hashes[evidence_type])
+                else:
+                    evidence[evidence_type] = _fixture_evidence(
+                        actual, evidence_type, hashes[evidence_type])
+                    if isinstance(actual, dict) and isinstance(actual.get("probe"), dict):
+                        evidence[evidence_type]["probe"] = dict(actual["probe"])
+                continue
             target_results = target.get("results", target)
             actual = target_results.get(name) if isinstance(target_results, dict) else None
             if isinstance(actual, str):
@@ -543,6 +561,53 @@ def _build_results(x86, arm, fixtures=None, artifacts=None):
             **evidence,
         }
     return results
+
+
+def _qemu_udp_evidence(result, artifacts):
+    """Convert the independent E1000 trial into fail-closed capability evidence."""
+    result = result if isinstance(result, dict) else {}
+    artifacts = artifacts if isinstance(artifacts, dict) else {}
+    hashes = _image_hashes(artifacts, ("x86_disk", "x86_kernel"))
+    evidence = result.get("evidence") if isinstance(result.get("evidence"), dict) else {}
+    raw_errors = result.get("errors") or []
+    errors = [raw_errors] if isinstance(raw_errors, str) else list(raw_errors)
+    if result.get("timeout"):
+        errors.append("QEMU E1000 UDP probe timeout")
+    if evidence.get("status") != "pass":
+        errors.append(evidence.get("error") or "QEMU E1000 UDP probe did not pass")
+    checks = {
+        "probe_exit": type(result.get("returncode")) is int and result["returncode"] == 0,
+        "six_events": evidence.get("status") == "pass"
+            and evidence.get("event_count") == len(qemu_network_probe.EXPECTED_EVENTS)
+            and len(evidence.get("event_sha256") or []) == len(qemu_network_probe.EXPECTED_EVENTS),
+        "fresh_run": (evidence.get("status") == "pass"
+                      and evidence.get("run_id") == result.get("run_id")
+                      and isinstance(evidence.get("run_id"), int)
+                      and evidence["run_id"] != 0),
+        "exact_peer": evidence.get("status") == "pass"
+            and evidence.get("guest_ip") == qemu_network_probe.GUEST_IP
+            and evidence.get("peer_ip") == qemu_network_probe.PEER_IP
+            and evidence.get("guest_mac") == qemu_network_probe.GUEST_MAC.hex(":")
+            and evidence.get("peer_mac") == qemu_network_probe.PEER_MAC.hex(":"),
+        "exact_token_ack": evidence.get("status") == "pass"
+            and evidence.get("ack") == "exact-peer-token"
+            and bool(evidence.get("token_sha256"))
+            and bool(evidence.get("challenge_sha256"))
+            and bool(evidence.get("ack_sha256")),
+    }
+    status = _failure_status(checks, errors)
+    result_evidence = _evidence(
+        status, "qemu", checks=checks, errors=errors, image_sha256=hashes,
+        reason=None if status == "pass" else
+        "QEMU E1000 loopback UDP evidence is unavailable or invalid")
+    result_evidence["probe"] = {
+        key: evidence[key] for key in (
+            "run_id", "event_count", "event_sha256", "event_frames_hex",
+            "challenge_sha256", "challenge_frame_hex", "ack_sha256", "ack_frame_hex",
+            "token_sha256", "ack", "guest_ip", "peer_ip", "guest_mac", "peer_mac",
+        ) if key in evidence
+    }
+    return result_evidence
 
 
 def _x86_capability_results(result, artifacts):
@@ -614,6 +679,49 @@ def _arm_capability_results(result, artifacts):
         "file_access": _not_run(
             "arm_simulation", "ARM file-access producer is not connected.", hashes),
     }
+
+
+def _run_qemu_udp(args, artifacts, run_dir):
+    """Run the opt-in E1000 probe without reusing serial/HMP evidence."""
+    result = _target("x86_64 E1000 loopback UDP",
+                     "fresh isolated QEMU E1000 socket-netdev evidence")
+    config = qemu_network_probe.make_config(
+        run_id=qemu_network_probe.new_run_id(),
+        guest_timeout_ms=max(1_000, min(60_000,
+            int(getattr(args, "qemu_timeout", 60.0) * 1000))),
+    )
+    result["run_id"] = config.run_id
+    result["evidence"] = {}
+    output, error = io.StringIO(), io.StringIO()
+    process_copy = None
+    try:
+        udp_dir = run_dir / "qemu-udp"
+        udp_dir.mkdir()
+        process_copy = _prepare_x86_disk(
+            artifacts["x86_disk"]["path"], artifacts["x86_kernel"]["path"], udp_dir)
+        result["disk_copy"] = str(process_copy)
+        result["disk_copy_sha256"] = _artifact(process_copy)["sha256"]
+        result["returncode"] = qemu_network_probe.run_qemu(
+            args.qemu, process_copy, config,
+            getattr(args, "qemu_network_timeout", 20.0),
+            output=output, error=error, evidence=result["evidence"],
+        )
+    except qemu_network_probe.ProbeError as exc:
+        result["errors"].append(f"QEMU E1000 UDP probe: {exc}")
+        if "timeout" in str(exc).lower() or "timed out" in str(exc).lower():
+            result["timeout"] = True
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        result["errors"].append(f"QEMU E1000 UDP probe: {type(exc).__name__}: {exc}")
+    finally:
+        result["stdout"] = output.getvalue()
+        result["stderr"] = error.getvalue()
+        if process_copy is not None:
+            _check_unchanged(artifacts, ("x86_disk", "x86_kernel"), result["errors"])
+        udp_evidence = _qemu_udp_evidence(result, artifacts)
+        result["results"] = {"udp": udp_evidence}
+        result["status"] = ("pass" if udp_evidence["status"] == "pass"
+                            and not result["errors"] else "fail")
+    return result
 
 
 def _run_x86(args, artifacts, run_dir, run_id):
@@ -972,9 +1080,10 @@ def _limitations():
         "unverified": {
             "udp": {
                 "status": "unverified",
-                "reason": "The ARM check proves deterministic-model loopback UDP and an emulated peer challenge/ACK only; physical peer exchange and QEMU user-network UDP are unproven.",
+                "reason": "The ARM check proves deterministic-model loopback UDP and an emulated peer challenge/ACK; the optional QEMU probe proves only its explicit loopback exchange. Physical peer exchange and non-loopback UDP remain unproven.",
                 "physical_peer_exchange": "unverified",
                 "qemu_user_network_udp": "unverified",
+                "qemu_socket_netdev_udp": "verified only when --qemu-network-probe passes",
             },
         },
     }
@@ -998,6 +1107,8 @@ def run_conformance(args):
         run_dir = Path(temporary)
         x86 = _run_x86(args, artifacts, run_dir, run_id)
         arm = _run_arm(args, artifacts, run_dir)
+        qemu_udp = (_run_qemu_udp(args, artifacts, run_dir)
+                    if getattr(args, "qemu_network_probe", False) else None)
     x86["images"] = {"boot_disk": artifacts["x86_disk"], "kernel": artifacts["x86_kernel"]}
     x86["tests"] = [{"name": name, "status": "pass" if passed else "fail"}
                     for name, passed in x86["checks"].items()]
@@ -1013,15 +1124,17 @@ def run_conformance(args):
         {"name": "native-exchange:fresh-udp-challenge-ack",
          "status": arm.get("native_exchange", {}).get("status", "fail")},
     ]
-    results = _build_results(x86, arm, fixtures, artifacts)
+    results = _build_results(x86, arm, fixtures, artifacts, qemu_udp)
     capability_status = _results_status(results)
+    targets = [x86, arm] + ([qemu_udp] if qemu_udp is not None else [])
     report = {
         "schema": "mantos-wp03-conformance-v2",
         "run_id": run_id,
         "started_at": started,
         "scope": "Offline QEMU and deterministic ARM1176 simulation; not physical hardware proof.",
         "artifacts": artifacts,
-        "targets": [x86, arm],
+        "targets": targets,
+        "qemu_udp": qemu_udp,
         "results": results,
         "capabilities": list(CAPABILITIES),
         "capability_statuses": {name: results[name]["status"] for name in CAPABILITIES},
@@ -1039,7 +1152,8 @@ def run_conformance(args):
             "QEMU, ARM simulation, Linux-assisted and physical evidence are separate; no physical Pi success is claimed.",
         ],
     }
-    failed = [target["target"] for target in report["targets"] if target["status"] != "pass"]
+    failed = [target["target"] for target in report["targets"]
+              if target["status"] != "pass"]
     unmet_capabilities = [name for name, item in results.items()
                           if item.get("status") != "pass"]
     offline_failed = bool(failed)
@@ -1070,11 +1184,16 @@ def main(argv=None):
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--qemu-timeout", type=float, default=60.0)
+    parser.add_argument("--qemu-network-probe", "--qemu-network", dest="qemu_network_probe",
+                        action="store_true",
+                        help="run the independent loopback-only QEMU E1000 UDP probe")
+    parser.add_argument("--qemu-network-timeout", type=float, default=20.0)
     parser.add_argument("--arm-timeout", type=float, default=180.0)
     parser.add_argument("--capability-fixtures", type=Path,
                         help="optional JSON results for not-yet-connected capability producers")
     args = parser.parse_args(argv)
     if (not math.isfinite(args.qemu_timeout) or args.qemu_timeout <= 0
+            or not math.isfinite(args.qemu_network_timeout) or args.qemu_network_timeout <= 0
             or not math.isfinite(args.arm_timeout) or args.arm_timeout <= 0):
         parser.error("timeouts must be finite positive numbers")
     try:

@@ -4,11 +4,11 @@
 
 ## Assumptions
 
-- The existing C++ 32-bit kernel becomes a one-way loader for a 64-bit Rust kernel.
+- The existing 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) is a one-way loader for the 64-bit Rust kernel; it is not the runtime kernel.
 - Modules are trusted x86-64 kernel code loaded after boot.
 - The first version supports read-only module storage and does not sandbox modules or support user-mode module loading.
 - The module interface is language-neutral and uses a C ABI.
-- The 32-bit C++ disk work is complete. The 64-bit Rust drivers will use a block-device interface.
+- The 32-bit C++ pre-kernel disk work is complete. The 64-bit Rust drivers will use a block-device interface.
 - `msh` is a user-mode program; the kernel shell remains in kernel mode for recovery and administration.
 - All code in this repository is user-owned and may be used or modified.
 
@@ -16,7 +16,7 @@
 
 ```mermaid
 flowchart LR
-    A[32-bit C++ loader] --> B[64-bit Rust kernel]
+    A[32-bit C++ pre-kernel] --> B[64-bit Rust kernel]
     B --> C[Kernel scheduler]
     B --> D[FAT32 filesystem]
     B --> E[Module manager]
@@ -31,7 +31,7 @@ flowchart LR
     P --> Q[msh user process]
 ```
 
-The 32-bit loader enters long mode and does not return. The 64-bit kernel owns memory management, program and module loading, scheduling, and driver registration after the handoff.
+The 32-bit pre-kernel enters long mode and does not return. The 64-bit Rust kernel owns memory management, program and module loading, scheduling, and driver registration after the handoff.
 
 ## Repository organization
 
@@ -68,9 +68,9 @@ MantOS/
 └── Makefile
 ```
 
-- `boot/`: BIOS bootloader stages only.
-- `kernel32/`: the existing C++ kernel, later reduced to the 32-bit loader.
-- `kernel64/`: the Rust kernel and its module manager.
+- `boot/`: BIOS bootloader stages in the proposed layout; current pre-kernel sources remain `boot/kernelCpp`.
+- `kernel32/`: proposed location for the 32-bit pre-kernel/intermediary; current sources remain `boot/kernelCpp`.
+- `kernel64/`: the 64-bit Rust runtime kernel and its module manager.
 - `modules/`: loadable driver-module sources.
 - `programs/`: disk-based user programs such as `msh`.
 - `build/`: generated binaries and objects.
@@ -80,10 +80,10 @@ The root [Makefile](../Makefile) remains the build orchestrator. Moves should us
 
 ## 64-bit boot protocol
 
-- The 32-bit kernel reads 256 sectors (128 KiB) from LBA 1 into physical address `0x100000`.
-- The raw 64-bit kernel is linked at `0x100000`, with `_start` as its entry point.
-- The loader identity-maps the first 16 MiB using 2 MiB pages, installs a 64-bit GDT, and enters long mode.
-- The 64-bit kernel uses a stack at `0x200000` and writes a serial marker.
+- The 32-bit pre-kernel reads 256 sectors (128 KiB) from LBA 1 into physical address `0x100000`.
+- The raw 64-bit Rust kernel is linked at `0x100000`, with `_start` as its entry point.
+- The pre-kernel identity-maps low memory, installs a 64-bit GDT, and enters long mode.
+- The 64-bit Rust kernel uses a stack at `0x200000` and writes a serial marker.
 - Phase 1 is implemented and verified in QEMU; serial output contains `0xDDD0` followed by `K6\n`.
 
 ## Phases
@@ -104,7 +104,7 @@ Exit criterion: a written ABI and module-format specification with an example mo
 - Complete the 32-bit-to-64-bit transition with paging and a 64-bit GDT.
 - Add a physical-page allocator, kernel heap, and basic virtual-memory mapping.
 - Provide minimal 64-bit serial output and a panic/halt path.
-- Pass a simple boot-information structure from the loader to the Rust kernel.
+- Pass a simple boot-information structure from the pre-kernel to the Rust kernel.
 
 Exit criterion: the 64-bit Rust kernel boots in QEMU and prints its serial marker.
 

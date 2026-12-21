@@ -25,7 +25,7 @@ mod terminal;
 #[cfg(any(test, not(target_os = "none")))]
 mod host_stubs;
 
-use drivers::{ata::AtaDrive, framebuffer, keyboard, mouse, serial, timer, vga};
+use drivers::{ata::AtaDrive, serial, timer, vga};
 
 #[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
@@ -64,6 +64,36 @@ extern "C" fn kernel_main() -> ! {
     vga::clear();
     vga::write_str("MantOS 64");
 
+    process::allocator::init();
+    let initialization = match drivers::e1000::network_checkpoint()
+        .and_then(arch::x86_64::boot::validate)
+    {
+        Ok(initialization) => initialization,
+        Err(error) => {
+            serial::write_str("boot: invalid memory checkpoint; startup stopped\n");
+            let _ = error;
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+    };
+    log_boot_checkpoint(&initialization.checkpoint());
+    let _network_ready = match arch::x86_64::boot::initialize(initialization) {
+        Ok(ready) => {
+            if !ready {
+                serial::write_str("boot: network DMA disabled\n");
+            }
+            ready
+        }
+        Err(error) => {
+            serial::write_str("boot: initialization stage failed; startup stopped\n");
+            let _ = error;
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+    };
+
     let mut ata = AtaDrive::new();
     ata.init();
     let mut sector = [0u8; 512];
@@ -83,22 +113,6 @@ extern "C" fn kernel_main() -> ! {
     serial::write(b'\n');
     let _ = keyboard_config::reload();
     terminal::init();
-    process::allocator::init();
-    process::physical::init();
-    let _network_ready = match drivers::e1000::network_checkpoint() {
-        Ok(checkpoint) => {
-            log_boot_checkpoint(&checkpoint);
-            let ready = net::init();
-            if !ready {
-                serial::write_str("boot: network DMA disabled\n");
-            }
-            ready
-        }
-        Err(_) => {
-            serial::write_str("boot: invalid memory checkpoint; network DMA skipped\n");
-            false
-        }
-    };
 
     let module_path = "/modules/example.mod";
     let module_load = modules::load(module_path);
@@ -112,13 +126,6 @@ extern "C" fn kernel_main() -> ! {
 
     serial::write(b'\n');
 
-    arch::x86_64::idt::init();
-    timer::init();
-    keyboard::init();
-    let mouse_ready = mouse::init();
-    arch::x86_64::idt::set_mouse_irq_enabled(mouse_ready);
-    framebuffer::prepare();
-    arch::x86_64::user::init();
     arch::x86_64::idt::enable_interrupts();
 
     let start = timer::ticks();

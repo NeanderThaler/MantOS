@@ -28,7 +28,7 @@ The first useful debugging milestone is **one identifiable UDP packet from MantO
 
 ## Hardware reference
 
-The inspected device is a Raspberry Pi Model B Plus Rev 1.2 with a BCM2835 ARMv6 CPU, 32-bit Raspberry Pi OS, and approximately 512 MB of RAM. The current MantOS source instead describes a hobby x86 operating system with a BIOS bootloader, a 32-bit C++ loader, and a 64-bit Rust kernel. See [README.md](../README.md), [Makefile](../Makefile), and [boot.md](boot.md).
+The inspected device is a Raspberry Pi Model B Plus Rev 1.2 with a BCM2835 ARMv6 CPU, 32-bit Raspberry Pi OS, and approximately 512 MB of RAM. The current MantOS source instead describes a hobby x86 operating system with BIOS bootloader stages, a 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`), and a 64-bit Rust kernel. See [README.md](../README.md), [Makefile](../Makefile), and [boot.md](boot.md).
 
 This means that adding a second firmware boot entry is not sufficient. The Raspberry Pi firmware cannot directly boot the current x86 MantOS image, and the Pi CPU cannot execute x86 or x86-64 machine code natively.
 
@@ -277,7 +277,7 @@ The first approved firmware test on 2026-12-21 used a 4,312-byte probe (SHA-256 
 
 The revised [entry and payload](../kernelarm/start.S) arm a twelve-second full reset before touching the LED. The intended signal is three slow green ACT flashes (1.5 seconds off, 1.5 seconds on, repeated three times), then about three seconds dark until reset. The code deliberately stops making progress and never feeds the watchdog. There is no storage, network or serial dependency.
 
-The 4,312-byte slow-pulse build (SHA-256 `ae927dd68137c63f63c83ec0666112b828cb834e6a75568071fa57261c47dd8f`) passed offline emulation. Only the two timing values changed. At 11:32:41 CET the approved firmware `tryboot` selected `mt3b.img` from the alternate configuration with `arm_64bit=0` and `auto_initramfs=0`. The observer confirmed the three slow flashes and **no manual reset or power cycle**. The payload deliberately spins after the pattern. This verifies bare-metal entry and automatic recovery, not a full MantOS kernel or an exact measurement of watchdog duration.
+The 4,312-byte slow-pulse build (SHA-256 `ae927dd68137c63f63c83ec0666112b828cb834e6a75568071fa57261c47dd8f`) passed offline emulation. Only the two timing values changed. At 11:32:41 CET the approved firmware `tryboot` selected `mt3b.img` from the alternate configuration with `arm_64bit=0` and `auto_initramfs=0`. The observer confirmed the three slow flashes and **no manual reset or power cycle**. The payload deliberately spins after the pattern. This verifies bare-metal entry and automatic recovery, not a full MantOS ARM Rust kernel or an exact measurement of watchdog duration.
 
 SSH was reachable at 11:35:57 CET (about 3 minutes 16 seconds including shutdown and Linux startup). The boot ID changed from `3768cdee` to `c0aee960`, flag 0, no trial marker. Reset status was again `0x20`; the distinctive LED pattern and unattended return, not this status alone, establish the result. IPv6 was live, nginx and SSH active, systemd running with zero failed units. The saved Linux-only `tryboot.txt` was restored (SHA-256 `664ae5050d676c2d35bf03bcbc254496331df934957ee2f76bae01b6ed96804e`), the temporary probe and staging files removed, and all seven Linux default and alternate hashes rechecked.
 
@@ -309,7 +309,7 @@ On 2026-12-21 at 12:58:54 CET, the identical 368-byte image was requested once v
 
 On 2026-12-21, all 21 Rust host tests passed. The configured example and simulator produced identical 23,932-byte images (`20359f3d68e57891b25a901dce104ca29a91301a34117c8676a70fdba6eb818e`), linked at `0x8000` with no relocations. The link-up simulation verified six MANT events and one ARP reply. Nine negative simulations sent no frames: absent RAM, reserved memory overlap, wrong DMA mapping, missing mailbox response, stuck reset, missing hub, stuck channel, wrong NIC and no link. All reached the expected result within the simulated watchdog window without refreshing it. The archived board DTB was also rejected with its original zero RAM range and accepted with the previously observed RAM size applied in memory.
 
-The reference probe and LED kernel hashes remained unchanged. All 44 host tooling tests and 15 x86 network tests passed; the x86 release kernel remained within its 128 KiB loader limit. No Pi changes or hardware reboots were part of this offline milestone.
+The reference probe and LED kernel hashes remained unchanged. All 44 host tooling tests and 15 x86 network tests passed; the x86 64-bit Rust kernel remained within its 128 KiB pre-kernel loader limit. No Pi changes or hardware reboots were part of this offline milestone.
 
 ### Receiver and wired path validation (2026-12-21)
 
@@ -348,7 +348,8 @@ The instrumented test image (27,348 bytes, SHA-256 `4d862901c8c42a1f989c0e559a77
 ## Related documentation
 
 - [Current boot process and disk layout](boot.md)
-- [Current 64-bit kernel plan](plan.md)
+- [32-bit pre-kernel/intermediary](pre-kernel.md)
+- [Current 64-bit Rust kernel plan](plan.md)
 - [Repository README](../README.md)
 - [kexec manual](https://manpages.debian.org/trixie/kexec-tools/kexec.8.en.html)
 - [Raspberry Pi one-shot boot semantics and model coverage](https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/bootflow-eeprom.adoc#fail-safe-os-updates-tryboot)

@@ -4,24 +4,24 @@
 
 The current display support includes an 80×25 VGA text console and a QEMU DISPI 1920×1080 32-bit framebuffer path. MantOS boots into the text-mode `K>` shell without activating DISPI. Entering `desktop` starts `/bin/desktop` as a separate user process; the shell remains responsive and can inspect it with `ps`. The user-mode compositor provides up to four independent terminal windows with focus/z-order, title-bar dragging, bottom-right resizing, close buttons, a Shell/Hello taskbar, and a smooth kernel cursor overlay. Each window runs its own terminal-bound `msh` process with independent input, output, and working directory. The kernel owns the framebuffer/back-buffer mappings and exposes checked syscalls for graphics information, batched drawing, dirty-region presentation, mouse events, terminals, and cursor movement. Graphics ownership is exclusive to the desktop PID and released on process exit; repeated `desktop` commands are rejected while that process is running. Draw batches are validated in full before any command is applied, and mouse events are consumed only after the destination buffer is validated. The compositor uses four bounded window command buffers and falls back to direct rendering if a buffer overflows. VBE mode setup, generic GPU drivers, general per-window backing buffers, and production window IPC remain later work.
 
-This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ component should remain the boot loader and provide a text-mode fallback. The initial graphical target is a single 1920×1080 display with 32-bit pixels and a kernel-mode window manager. This document does not replace the [64-bit kernel plan](plan.md) or the [networking plan](network.md).
+This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) should remain the one-way boot loader and provide legacy text-mode support. The initial graphical target is a single 1920×1080 display with 32-bit pixels and a kernel-mode window manager. This document does not replace the [64-bit kernel plan](plan.md) or the [networking plan](network.md).
 
 ## Reference target and constraints
 
 - Use a VESA BIOS Extensions (VBE) linear framebuffer when the firmware provides a suitable mode. This keeps the renderer independent of a specific GPU where VBE supports the requested resolution.
 - For QEMU's standard VGA adapter, use the PCI DISPI interface for 1920×1080; SeaBIOS VBE does not expose that resolution. The current implementation targets this QEMU path, while VBE and other GPU drivers remain later work. PCI and DMA work can share the prerequisites described in the [networking plan](network.md), but graphics does not require a network card.
-- Query and set the display mode while firmware services are available, in real mode or through the VBE protected-mode interface. Do not call legacy BIOS services after entering long mode. Pass the resulting mode information to the 64-bit kernel in a fixed-width boot-information structure.
+- Query and set the display mode while firmware services are available, in real mode or through the VBE protected-mode interface. Do not call legacy BIOS services after entering long mode. Pass the resulting mode information through the pre-kernel handoff to the 64-bit Rust kernel in a fixed-width boot-information structure.
 - A 1920×1080 32-bit frame is about 8 MiB. Double buffering needs about 16 MiB before window buffers and page tables. Use the mode's pitch, not just its width, when calculating buffer sizes and row addresses.
-- The current transition identity-maps the first 64 MiB. A linear framebuffer is often at a high physical address, so its mapping must be added explicitly; do not assume that the existing mapping covers it.
-- The current kernel image is padded to 128 KiB and the loader reads 256 sectors. If the graphics code grows the image, update the image padding/truncation and loader read length together and add a size check.
-- Frame and window buffers need a kernel allocator or fixed pools with checked sizes and explicit lifetimes. The existing non-reclaiming bump-allocation approach is not sufficient for a long-lived window manager.
+- The current pre-kernel transition identity-maps the first 64 MiB. A linear framebuffer is often at a high physical address, so its mapping must be added explicitly; do not assume that the existing mapping covers it.
+- The current Rust kernel image is padded to 128 KiB and the pre-kernel reads 256 sectors. If the graphics code grows the image, update the image padding/truncation and pre-kernel read length together and add a size check.
+- Frame and window buffers need a Rust kernel allocator or fixed pools with checked sizes and explicit lifetimes. The legacy pre-kernel's non-reclaiming bump-allocation approach is not sufficient for a long-lived window manager.
 - Keep VGA text output available for early diagnostics and fallback. Once graphical mode is active, use the framebuffer API rather than mixing text-memory writes with graphical output.
 
 ## Current implementation status
 
 The current `master` implements the QEMU DISPI milestone:
 
-- The 32-bit loader discovers the QEMU VGA PCI device, enables its memory BAR, and records a validated graphics-information structure at `0x8000`.
+- The 32-bit pre-kernel discovers the QEMU VGA PCI device, enables its memory BAR, and records a validated graphics-information structure at `0x8000`.
 - The Rust kernel maps the linear framebuffer at virtual address `0x20000000` and activates DISPI.
 - A full-size back buffer is selected from a usable E820 RAM range, explicitly mapped at virtual address `0x30000000`, and used by the clipped canvas renderer. The current fixed candidate is physical `0x1000000`; initialization fails safely if that range is not usable.
 - The `/bin/desktop` process consumes PS/2 mouse events through `SYS_GFX_MOUSE`, moves a cursor with button colors, and redraws changed regions through checked syscalls. The kernel retains ownership of the framebuffer and back buffer. Relative QMP input events are used for testing; overflow packets are rejected. Use small relative QMP events for deterministic tests.
@@ -53,7 +53,7 @@ The exact filenames can change, but the responsibilities should remain separate:
 
 ```text
 boot/                         # firmware mode query/set, if done before long mode
-boot/kernelCpp/               # 32-bit boot handoff and legacy fallback
+boot/kernelCpp/               # 32-bit pre-kernel/intermediary and legacy support
 kernel64/src/
 ├── drivers/
 │   ├── framebuffer.rs        # mapped framebuffer and pixel operations
@@ -116,7 +116,7 @@ Each window needs an identifier, bounds, visibility, z-order, focus state, optio
 - Use double buffering or another explicit synchronization strategy to avoid exposing partially drawn frames.
 - Define timer and vertical-synchronization behavior. Do not block or allocate in an interrupt handler while waiting for a frame.
 
-The current kernel interface provides `SYS_GFX_INFO`, `SYS_GFX_DRAW`, `SYS_GFX_PRESENT`, `SYS_GFX_MOUSE`, terminal syscalls 35–41, and `SYS_GFX_CURSOR` (42). Drawing is batched into at most 256 commands per call, and all user pointers are checked against the active process's mappings. Terminal records provide bounded input/output queues and owner/shell binding; the desktop reaps exited shells and releases their terminals. Additional general window applications require a later window-management IPC/shared-memory design.
+The current Rust kernel interface provides `SYS_GFX_INFO`, `SYS_GFX_DRAW`, `SYS_GFX_PRESENT`, `SYS_GFX_MOUSE`, terminal syscalls 35–41, and `SYS_GFX_CURSOR` (42). Drawing is batched into at most 256 commands per call, and all user pointers are checked against the active process's mappings. Terminal records provide bounded input/output queues and owner/shell binding; the desktop reaps exited shells and releases their terminals. Additional general window applications require a later window-management IPC/shared-memory design.
 
 ## Implementation phases
 
@@ -132,10 +132,10 @@ Exit criterion: the mode handoff and graphics interfaces are specified, and a te
 ### 1. Establish graphical mode and memory mapping
 
 - Query and set the display mode before entering long mode, or implement the PCI fallback.
-- Pass mode information to the 64-bit kernel and map the framebuffer and back buffer explicitly.
+- Pass mode information to the 64-bit Rust kernel and map the framebuffer and back buffer explicitly.
 - Implement bounded pixel writes and rectangle fills, with serial diagnostics for mode and mapping failures.
 
-Exit criterion: the kernel can draw test pixels at the corners and center of a 1920×1080 framebuffer without a page fault or out-of-bounds access.
+Exit criterion: the Rust kernel can draw test pixels at the corners and center of a 1920×1080 framebuffer without a page fault or out-of-bounds access.
 
 ### 2. Add the software renderer
 

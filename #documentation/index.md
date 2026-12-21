@@ -1,14 +1,16 @@
 # MantOS documentation
 
-MantOS is a hobby operating system. The current PC boot path uses a 32-bit C++ loader to enter a 64-bit Rust kernel. The [immediate next steps](immediate-next-steps.md) bring x86-64 and Raspberry Pi ARMv6 into one shared kernel and release process. The Pi currently runs experimental probes, not the full OS.
+MantOS is a hobby operating system. The current PC boot path uses a 32-bit C++ kernelCPP [pre-kernel/intermediary](pre-kernel.md) and one-way loader to enter a 64-bit Rust kernel. The [immediate next steps](immediate-next-steps.md) bring x86-64 and Raspberry Pi ARMv6 into one shared kernel and release process. The Pi currently runs experimental probes, not the full OS.
 
 ## System
 
-- [Architecture](architecture.md): component responsibilities, memory layout, initialization order, and the build pipeline.
-- [Boot process and disk layout](boot.md): the MBR, FAT32 loading stages, protected-mode transition, and kernel entry.
-- [Kernel](kernel.md): kernel entry, initialization, object model, memory manager, shell, and timer.
+- [Architecture](architecture.md): component responsibilities, memory layout, Rust kernel initialization order, pre-kernel handoff, and the build pipeline.
+- [Boot process and disk layout](boot.md): the MBR, FAT32 loading stages, protected-mode transition, and transfer to the kernelCPP pre-kernel.
+- [Pre-kernel and 32-bit intermediary](pre-kernel.md): the 32-bit C++ `boot/kernelCpp` one-way loader, boot handoff, legacy drivers/libc, and allocator role; it is not the runtime kernel.
+- [64-bit Rust kernel](kernel.md): runtime kernel entry, initialization, memory management, shell, and timer after the pre-kernel handoff.
 - [Syscalls](syscalls.md): the x86-64 calling convention, syscall numbers, arguments, return values, and limits.
-- [Drivers](drivers.md): VGA screen, PS/2 keyboard, serial port, ATA/IDE disk support, and hardware ports.
+- [Module ABI](module-abi.md): the current trusted ring-0 x86-64 module format v1, context and export layouts, entry points, capabilities, and isolation limits.
+- [Drivers](drivers.md): separate 64-bit Rust kernel drivers and legacy kernelCPP pre-kernel drivers, plus hardware ports.
 - [Implemented features and limitations](implementation.md): a feature inventory, shell commands, debugging information, and known gaps.
 
 ## Programs
@@ -39,14 +41,14 @@ Start with [Immediate next steps](immediate-next-steps.md) for the overall work 
 
 | Area | Current implementation |
 | --- | --- |
-| CPU | 32-bit protected mode, GDT, IDT, exceptions 0–31, IRQs 32–47 |
-| Storage | BIOS CHS bootloader reads, ATA/IDE PIO support, case-sensitive FAT32 long filenames with case-insensitive short-name fallback, and file writing |
-| Display | 80×25 VGA text mode; double-buffered QEMU DISPI 1920×1080 framebuffer with a separate desktop process |
-| Input | PS/2 keyboard with selectable English/German QWERTZ layouts and a mouse event queue |
-| Memory | BIOS E820 map and a simple bump allocator |
-| Time | PIT timer at approximately 10 kHz with busy-wait sleep |
-| Diagnostics | COM1 serial port at 38400 baud, 8N1 |
-| Shell | `K>` kernel shell and `msh>` user shell with filesystem, editor, process, layout, and desktop commands |
+| CPU | 64-bit Rust kernel GDT/IDT and IRQ support; separate legacy 32-bit pre-kernel GDT/IDT and exception/IRQ support |
+| Storage | BIOS CHS bootloader reads, Rust ATA/IDE PIO and FAT32 support, long filenames, and file writing; legacy pre-kernel ATA support for loading |
+| Display | Rust VGA text and double-buffered QEMU DISPI 1920×1080 framebuffer with a separate desktop process |
+| Input | Rust PS/2 keyboard with selectable English/German QWERTZ layouts and a mouse event queue |
+| Memory | BIOS E820 map, Rust process allocators, and a separate legacy pre-kernel bump allocator |
+| Time | Rust 100 Hz PIT timer; separate legacy pre-kernel approximately 10 kHz busy-wait timer |
+| Diagnostics | Rust and legacy pre-kernel COM1 serial port at 38400 baud, 8N1 |
+| Shell | Rust `K>` kernel shell and `msh>` user shell with filesystem, editor, process, layout, and desktop commands |
 
 ## Quick start
 
@@ -63,13 +65,13 @@ bash run.sh
 
 | Path | Purpose |
 | --- | --- |
-| [boot/](../boot/) | BIOS bootloader stages and the 32-bit C++ loader |
+| [boot/](../boot/) | BIOS bootloader stages and the 32-bit C++ kernelCPP pre-kernel/intermediary |
 | [boot/stage1/](../boot/stage1/) | MBR loader and real-mode helpers |
 | [boot/stage2/](../boot/stage2/) | FAT32 loader, GDT, and protected-mode switch |
-| [boot/kernelCpp/](../boot/kernelCpp/) | Self-contained C++ loader, kernel, CPU, drivers, libc, and entry assembly |
-| [boot/kernelCpp/cpu/](../boot/kernelCpp/cpu/) | GDT/IDT, interrupt stubs and dispatch, and port I/O |
-| [boot/kernelCpp/drivers/](../boot/kernelCpp/drivers/) | VGA screen, PS/2 keyboard, serial port, and ATA/IDE disk support |
-| [boot/kernelCpp/libc/](../boot/kernelCpp/libc/) | Freestanding memory, string, formatting, and C++ runtime helpers |
+| [boot/kernelCpp/](../boot/kernelCpp/) | 32-bit C++ pre-kernel/intermediary and one-way loader, with legacy CPU, drivers, libc, and entry assembly; not the runtime kernel |
+| [boot/kernelCpp/cpu/](../boot/kernelCpp/cpu/) | Legacy pre-kernel GDT/IDT, interrupt stubs and dispatch, and port I/O |
+| [boot/kernelCpp/drivers/](../boot/kernelCpp/drivers/) | Legacy pre-kernel VGA screen, PS/2 keyboard, serial port, and ATA/IDE disk support |
+| [boot/kernelCpp/libc/](../boot/kernelCpp/libc/) | Legacy pre-kernel freestanding memory, string, formatting, and C++ helpers |
 | [programs/](../programs/) | User-mode desktop, shell, examples, process tests, `top` monitor, and SDK; see [program guides](programs/index.md) |
 
 Files such as `boot/stage1/bootsect.asm`, `boot/stage1/bootsect_hello.asm`, `boot/kernelCpp/cpu/interrupt.asm`, `boot/kernelCpp/kernelold.c`, and `boot/kernelCpp/drivers/hdd.c` are legacy or unused by the current Makefile build.

@@ -37,7 +37,7 @@ fn push_range(
     Some(())
 }
 
-fn tree_matches(tree: &[u8]) -> Option<()> {
+fn tree_matches(tree: &[u8]) -> Option<mantos_core::boot::Initialization> {
     if word(tree, 0)? != 0xd00dfeed || word(tree, 4)? as usize != tree.len() {
         return None;
     }
@@ -159,8 +159,7 @@ fn tree_matches(tree: &[u8]) -> Option<()> {
                 // only the fixed window as usable; reservations remain checked.
                 let usable = [window];
                 let info = BootInfo::new(&usable, &reservation_ranges[..reservation_count]).ok()?;
-                mantos_core::boot::checkpoint(&info, window).ok()?;
-                return Some(());
+                return mantos_core::boot::Initialization::new(&info, window).ok();
             }
             _ => return None,
         }
@@ -169,7 +168,7 @@ fn tree_matches(tree: &[u8]) -> Option<()> {
 
 /// Requires a firmware-provided pointer to readable ARM RAM. Never enable DMA
 /// with a raw, unpatched board DTB, an overlapping tree or an unknown mapping.
-pub unsafe fn check_tree(address: usize) -> Result<(), Error> {
+pub unsafe fn check_tree(address: usize) -> Result<mantos_core::boot::Initialization, Error> {
     // The low-RAM DMA alias assumes identity mapping and no dirty D-cache lines.
     let control: u32;
     core::arch::asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) control, options(nostack, preserves_flags));

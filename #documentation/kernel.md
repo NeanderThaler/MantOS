@@ -1,101 +1,49 @@
 # Kernel
 
-## Entry point and lifetime
+**Terminology:** `kernel` in this guide means the **64-bit Rust kernel** in `kernel64/`, which is the runtime kernel after the boot handoff. The 32-bit C++ `boot/kernelCpp` component is the [pre-kernel/intermediary](pre-kernel.md), not the runtime kernel.
 
-The boot stub transfers control to [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm), which sets the kernel stack to `0x00E00000` and calls the C++ `kernel_main()` function. The function is declared with `extern "C"` so the assembly entry does not need C++ name mangling.
+## Entry and handoff
 
-`kernel_main()` performs these high-level operations:
+The BIOS stages and protected-mode stub load the pre-kernel. The pre-kernel's C++ `kernel_main()` reads the raw Rust image from LBA 1, prepares paging, enters long mode, and jumps to the Rust `_start` entry. It does not return.
 
-1. Writes the serial diagnostic word `0xDDD0`.
-2. Constructs and initializes `MemoryManager`.
-3. Allocates a `Kernel` object with `operator new`.
-4. Enters the kernel's idle loop after initialization.
+The Rust [entry.asm](../kernel64/src/arch/x86_64/entry.asm) sets the stack pointer to `0x200000` and calls the Rust `kernel_main()` in [main.rs](../kernel64/src/main.rs). The Rust kernel then owns runtime initialization, scheduling, drivers, filesystem access, modules, and user processes.
 
-The `Kernel` constructor stores itself in the static `Kernel::instance` and calls `init()`. The current initialization ends in an infinite loop rather than returning to the bootloader.
+## Rust initialization sequence
 
-## Initialization sequence
+The Rust `kernel_main()` performs these high-level operations:
 
-[`Kernel::init()`](../boot/kernelCpp/Kernel.cpp) initializes the major subsystems in this order:
+1. Initializes serial output and VGA text output and writes the `K6` boot marker.
+2. Initializes ATA and checks the boot sector and FAT32 filesystem; reloads keyboard configuration.
+3. Initializes terminal state and the Rust process allocators.
+4. Performs network and module/driver initialization and diagnostics.
+5. Initializes the 64-bit IDT, timer, keyboard, mouse, framebuffer, and user-mode support, then enables interrupts.
+6. Spawns the kernel shell thread and starts the unified scheduler.
 
-| Step | Subsystem | Action |
-| --- | --- | --- |
-| 1 | Screen | Registers the `Screen` instance |
-| 2 | Serial port | Initializes COM1 |
-| 3 | Descriptor table | Stores the screen pointer |
-| 4 | GDT | Installs null, kernel, and user descriptors |
-| 5 | IDT | Creates exception/IRQ gates, remaps the PIC, and loads the IDT |
-| 6 | Interrupt handler | Registers the singleton and executes `sti` |
-| 7 | Interrupt policy | Clears the handler ignore flag |
-| 8 | Timer | Registers IRQ0 and programs the PIT |
-| 9 | Keyboard | Registers the IRQ1 callback |
-| 10 | Logo and diagnostics | Prints the logo and reinitializes the serial port |
-| 11 | Boot device | Checks the saved BIOS drive and exercises the disk read path |
-| 12 | Exceptions | Executes `int 3` and `int 4` as explicit diagnostic instructions |
-| 13 | Shell | Creates the shell, connects it to the keyboard, and runs `meminfo` |
-| 14 | Idle | Enters `while (true);` |
+See [Processes and multithreading](process.md) for scheduler and address-space details and [Drivers](drivers.md) for the Rust driver inventory.
 
-The interrupt handler starts with `ignoreInterrupts` set to true. The kernel clears that flag after installing the IDT and dispatcher.
-
-## Object model
-
-`Kernel` owns the following member objects:
-
-- `Keyboard`
-- `Screen`
-- `InterruptHandler`
-- `DescriptorTable`
-- `SerialPort`
-- `Timer`
-- `Disk`
-
-Several subsystems also provide static instance accessors so assembly interrupt callbacks can reach the active object. This is a singleton-style design, not a general device or object framework.
-
-The freestanding C++ runtime maps `operator new` and `operator new[]` to `calloc()`. `operator delete` and `operator delete[]` call `free()`, which is currently a no-op. Exceptions and RTTI are disabled by the compiler flags.
-
-## Memory manager
-
-`MemoryManager` maintains a `freeaddress` counter initially set to `0x200000`.
-
-- `reserveMemoryAddress(size)` rounds the requested size up to 4 KiB units and advances the counter.
-- `malloc()` obtains memory through this counter.
-- `calloc()` zeroes the requested bytes.
-- `free()` does not reclaim memory.
-- `printMemoryInfo()` reads the E820 records saved by the bootloader and prints them through `Screen`.
-
-This is a bump allocator, not a paging allocator or a general heap implementation. See [Implemented features and limitations](implementation.md) for the current constraints.
-
-## Kernel shell
-
-`KernelShell` implements `IKeyHandler`, allowing the keyboard driver to deliver characters directly to the shell.
-
-- The command buffer is 65 bytes.
-- The prompt is `K>`.
-- Enter executes the command after the prompt.
-- Backspace removes a character without removing the prompt.
-- Printable characters are appended and the current line is redrawn.
-
-[`executeCommand()`](../boot/kernelCpp/KernelShell.cpp) supports:
-
-| Command | Result |
-| --- | --- |
-| `cls` | Clears the screen |
-| `meminfo` | Prints the captured E820 memory map |
-| Other input | Prints an unknown-command message |
-
-## Timer
-
-`Timer` registers a callback for IRQ0. Its configured frequency is 10,000 ticks per second, and the PIT divisor is calculated from the 1,193,180 Hz hardware clock. Each callback increments a tick counter.
-
-`Timer::sleep(ms)` busy-waits for approximately `ms * 10` ticks. It does not yield the CPU or put the kernel to sleep.
-
-## Kernel source map
+## Rust source map
 
 | File | Responsibility |
 | --- | --- |
-| [Kernel.cpp](../boot/kernelCpp/Kernel.cpp) | Entry function, singleton, initialization, and C++ allocation operators |
-| [Kernel.h](../boot/kernelCpp/Kernel.h) | Kernel members and public interface |
-| [KernelShell.cpp](../boot/kernelCpp/KernelShell.cpp) | Command processing and keyboard input handling |
-| [MemoryManager.cpp](../boot/kernelCpp/MemoryManager.cpp) | Bump allocation and E820 display |
-| [Timer.cpp](../boot/kernelCpp/Timer.cpp) | PIT setup, tick callback, and sleep |
+| [main.rs](../kernel64/src/main.rs) | Rust entry function and high-level initialization |
+| [entry.asm](../kernel64/src/arch/x86_64/entry.asm) | 64-bit stack setup, `_start`, and interrupt/context assembly |
+| [arch/x86_64/idt.rs](../kernel64/src/arch/x86_64/idt.rs) | 64-bit IDT, PIC remapping, and IRQ dispatch |
+| [drivers/](../kernel64/src/drivers/) | Rust hardware drivers and driver registry |
+| [fs/](../kernel64/src/fs/) | FAT32 and long-filename support |
+| [process/](../kernel64/src/process/) | Process memory, allocation, and page mapping |
+| [sched/mod.rs](../kernel64/src/sched/mod.rs) | Unified kernel-thread and user-process scheduler |
+| [modules/](../kernel64/src/modules/) | Module validation, loading, and lifecycle |
+| [program/](../kernel64/src/program/) | ELF64 executable loading |
+| [shell.rs](../kernel64/src/shell.rs) | Rust kernel shell and `K>` prompt |
 
-For driver-specific details, see [Drivers](drivers.md). For the complete boot sequence, see [Boot process and disk layout](boot.md).
+## Memory and allocation
+
+The Rust process allocator reads the E820 records saved by stage 2 and allocates reusable process slots while excluding reserved ranges. The Rust physical-memory code provides checked page mapping for those slots. A general-purpose physical-page allocator and complete permission audit remain later work.
+
+The legacy C++ `MemoryManager` described in the [pre-kernel guide](pre-kernel.md#memory-and-allocator-role) is separate and is not the Rust kernel's allocator.
+
+## Shell and timer
+
+The Rust [shell.rs](../kernel64/src/shell.rs) implements the `K>` kernel shell and its process, desktop, filesystem, and module commands. The Rust [timer.rs](../kernel64/src/drivers/timer.rs) configures a 100 Hz PIT tick counter. The older C++ shell and approximately 10 kHz busy-wait timer belong to the [pre-kernel](pre-kernel.md), not this runtime kernel.
+
+For the complete boot sequence, see [Boot process and disk layout](boot.md). For the planned Rust kernel architecture, see the [64-bit kernel plan](plan.md).
