@@ -2,6 +2,7 @@
 
 pub mod block;
 pub mod elf32;
+pub mod mmio;
 pub mod sd;
 pub mod sdhost;
 
