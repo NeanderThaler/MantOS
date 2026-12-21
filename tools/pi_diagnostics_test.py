@@ -1,5 +1,7 @@
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
 import io
+import json
 from pathlib import Path
 import socket
 import struct
@@ -183,6 +185,128 @@ class ReceiverTests(unittest.TestCase):
             parser.parse_args(["--port", "65536"])
 
 
+class JsonlTests(unittest.TestCase):
+    @staticmethod
+    def socket_with_datagrams(datagrams):
+        class FakeSocket:
+            def __init__(self):
+                self.datagrams = iter(datagrams)
+
+            def recvfrom(self, size):
+                if size > diagnostics.MAX_DATAGRAM_SIZE + 1:
+                    raise AssertionError("receiver read beyond its datagram limit")
+                return next(self.datagrams)
+
+        return FakeSocket()
+
+    def test_writes_events_and_gaps_as_utc_json_lines(self):
+        address = ("127.0.0.1", 1234)
+        sock = self.socket_with_datagrams([
+            (make_packet(sequence=0), address),
+            (make_packet(sequence=2), address),
+        ])
+        with tempfile.TemporaryDirectory(dir=".") as directory:
+            path = Path(directory) / "events.jsonl"
+            stderr = io.StringIO()
+            stdout = io.StringIO()
+            with diagnostics.JsonlExporter.open(path, stderr) as exporter:
+                tracker = diagnostics.SequenceTracker()
+                self.assertIsNotNone(diagnostics.receive_once(
+                    sock, tracker, stdout, stderr, exporter
+                ))
+                self.assertIsNotNone(diagnostics.receive_once(
+                    sock, tracker, stdout, stderr, exporter
+                ))
+            lines = path.read_text(encoding="utf-8").splitlines()
+
+        self.assertEqual(len(lines), 3)
+        records = [json.loads(line) for line in lines]
+        self.assertEqual([record["type"] for record in records],
+                         ["event", "gap", "event"])
+        for record in records:
+            timestamp = datetime.fromisoformat(record["timestamp"])
+            self.assertIsNotNone(timestamp.tzinfo)
+            self.assertEqual(timestamp.utcoffset().total_seconds(), 0)
+        self.assertEqual(records[0]["sender"], "127.0.0.1")
+        self.assertEqual(records[0]["run_id"], 7)
+        self.assertEqual(records[0]["sequence"], 0)
+        self.assertEqual(records[0]["elapsed_ms"], 123)
+        self.assertEqual(records[0]["kind"], 2)
+        self.assertEqual(records[0]["kind_name"], "log")
+        self.assertEqual(records[0]["payload"], "ready")
+        self.assertEqual({key: records[1][key] for key in
+                          ("sender", "run_id", "first", "last", "count")},
+                         {"sender": "127.0.0.1", "run_id": 7,
+                          "first": 1, "last": 1, "count": 1})
+        self.assertEqual(records[2]["sequence"], 2)
+        self.assertIn("gap sender=", stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_malformed_packets_are_not_exported_and_payload_is_json_safe(self):
+        address = ("127.0.0.1", 1234)
+        payload = "héllo\r\n\x00\u2028"
+        sock = self.socket_with_datagrams([
+            (b"bad", address),
+            (make_packet(payload.encode("utf-8")), address),
+        ])
+        with tempfile.TemporaryDirectory(dir=".") as directory:
+            path = Path(directory) / "events.jsonl"
+            stderr = io.StringIO()
+            with diagnostics.JsonlExporter.open(path, stderr) as exporter:
+                tracker = diagnostics.SequenceTracker()
+                self.assertIsNone(diagnostics.receive_once(
+                    sock, tracker, io.StringIO(), stderr, exporter
+                ))
+                self.assertIsNotNone(diagnostics.receive_once(
+                    sock, tracker, io.StringIO(), stderr, exporter
+                ))
+            lines = path.read_text(encoding="utf-8").splitlines()
+
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["payload"], payload)
+        self.assertNotIn("\r", lines[0])
+        self.assertNotIn("\x00", lines[0])
+        self.assertNotIn("\u2028", lines[0])
+        self.assertIn("malformed", stderr.getvalue())
+
+    def test_cli_rejects_existing_and_invalid_jsonl_paths(self):
+        with tempfile.TemporaryDirectory(dir=".") as directory:
+            path = Path(directory) / "events.jsonl"
+            path.write_text("keep me", encoding="utf-8")
+            for output in (path, Path(directory), ""):
+                with self.subTest(output=output), \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(diagnostics.main(["--port", "0", "--jsonl", str(output)]), 1)
+                self.assertEqual(path.read_text(encoding="utf-8"), "keep me")
+
+    def test_write_failure_preserves_receiver_result(self):
+        address = ("127.0.0.1", 1234)
+
+        class BrokenStream:
+            def write(self, text):
+                raise OSError("disk full")
+
+            def close(self):
+                pass
+
+        sock = self.socket_with_datagrams([
+            (make_packet(), address),
+            (make_packet(sequence=1), address),
+        ])
+        stderr = io.StringIO()
+        stdout = io.StringIO()
+        exporter = diagnostics.JsonlExporter(BrokenStream(), stderr)
+        tracker = diagnostics.SequenceTracker()
+        first = diagnostics.receive_once(sock, tracker, stdout, stderr, exporter)
+        second = diagnostics.receive_once(sock, tracker, stdout, stderr, exporter)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertEqual(stdout.getvalue().count("event sender="), 2)
+        self.assertIn("jsonl error=", stderr.getvalue())
+        self.assertTrue(exporter.failed)
+        exporter.close()
+
+
 class TrialTests(unittest.TestCase):
     def setUp(self):
         self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -251,6 +375,27 @@ class TrialTests(unittest.TestCase):
                      ["--expect-sender", "127.0.0.1", "--expect-run", "0"]):
             with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 diagnostics.main(args)
+
+    def test_trial_jsonl_exports_missing_gap_ranges(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "trial.jsonl"
+            with diagnostics.JsonlExporter.open(path) as exporter:
+                for sequence in (0, 3, 4):
+                    self.send(sequence)
+                with self.assertRaisesRegex(diagnostics.PacketError, r"missing sequences \[1, 2, 5\]"):
+                    diagnostics.verify_trial(
+                        self.rx, self.tx.getsockname(), 7, 0.15,
+                        self.output, io.StringIO(), exporter
+                    )
+            records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+        gaps = [record for record in records if record["type"] == "gap"]
+        self.assertEqual(
+            [(record["first"], record["last"], record["count"]) for record in gaps],
+            [(1, 2, 2), (5, 5, 1)],
+        )
+        self.assertEqual(len([record for record in records if record["type"] == "event"]), 3)
+        self.assertNotIn("gap sender=", self.output.getvalue())
 
     def test_log_records_missing_packets_and_never_overwrites_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
