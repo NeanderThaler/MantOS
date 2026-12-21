@@ -3,9 +3,14 @@
 //! This is a protocol model, not a BCM2835 hardware driver. It never
 //! dereferences an MMIO address. The caller supplies register access and a
 //! register-read budget; no wall-clock delay or actual MMIO is involved.
+//!
+//! Controller initialization does not discover or select a card. Card discovery
+//! needs settling delays and CSD/RCA geometry handling that this bounded model
+//! deliberately does not invent; callers must provide an already configured
+//! card and its addressing mode and capacity.
 
-use crate::block::{sector_byte_range, BlockDevice, BlockError, Sector};
 pub use crate::block::SECTOR_SIZE;
+use crate::block::{sector_byte_range, BlockDevice, BlockError, Sector};
 
 pub const CONTROLLER_BASE: u32 = 0x2020_2000;
 
@@ -41,17 +46,24 @@ pub const SDHSTS_CRC7_ERROR: u32 = 0x10;
 pub const SDHSTS_FIFO_ERROR: u32 = 0x08;
 pub const SDHSTS_DATA_FLAG: u32 = 0x01;
 pub const SDHSTS_TIMEOUT_MASK: u32 = SDHSTS_REW_TIME_OUT | SDHSTS_CMD_TIME_OUT;
-pub const SDHSTS_TRANSFER_ERROR_MASK: u32 = SDHSTS_CRC7_ERROR
-    | SDHSTS_CRC16_ERROR
-    | SDHSTS_REW_TIME_OUT
-    | SDHSTS_FIFO_ERROR;
+pub const SDHSTS_TRANSFER_ERROR_MASK: u32 =
+    SDHSTS_CRC7_ERROR | SDHSTS_CRC16_ERROR | SDHSTS_REW_TIME_OUT | SDHSTS_FIFO_ERROR;
 pub const SDHSTS_ERROR_MASK: u32 = SDHSTS_CMD_TIME_OUT | SDHSTS_TRANSFER_ERROR_MASK;
 
 pub const SDHCFG_WIDE_INT_BUS: u32 = 1 << 1;
 pub const SDHCFG_SLOW_CARD: u32 = 1 << 3;
+pub const SDHCFG_DATA_IRPT_EN: u32 = 1 << 4;
+pub const SDHCFG_BUSY_IRPT_EN: u32 = 1 << 10;
 pub const SDEDM_THRESHOLD_MASK: u32 = 0x1f;
 pub const SDEDM_WRITE_THRESHOLD_SHIFT: u32 = 9;
 pub const SDEDM_READ_THRESHOLD_SHIFT: u32 = 14;
+pub const SDEDM_FSM_MASK: u32 = 0xf;
+pub const SDEDM_FSM_IDENTMODE: u32 = 0x0;
+pub const SDEDM_FSM_DATAMODE: u32 = 0x1;
+pub const SDEDM_FSM_READDATA: u32 = 0x2;
+pub const SDEDM_FSM_READWAIT: u32 = 0x4;
+pub const SDEDM_FSM_READCRC: u32 = 0x5;
+pub const SDEDM_FORCE_DATA_MODE: u32 = 1 << 19;
 
 pub const CMD17: u32 = 17;
 pub const CMD17_LAUNCH: u32 = SDCMD_NEW_FLAG | SDCMD_READ_CMD | CMD17;
@@ -60,6 +72,7 @@ pub const R1_ERROR_MASK: u32 = 0xfff9_a000;
 const DEFAULT_SDTOUT: u32 = 0x00f0_0000;
 const RESET_STATUS_CLEAR: u32 = 0x7f8;
 const FIFO_THRESHOLD: u32 = 4;
+const SDDATA_FIFO_PIO_BURST: usize = 8;
 const INITIAL_SDHCFG: u32 = SDHCFG_WIDE_INT_BUS | SDHCFG_SLOW_CARD;
 
 /// Converts a controller offset to the boot controller's physical address.
@@ -91,6 +104,7 @@ pub enum SdHostError {
     CommandFailed(u32),
     StatusFailed(u32),
     ResponseFailed(u32),
+    ControllerBusy(u32),
     WriteUnsupported,
 }
 
@@ -165,8 +179,13 @@ impl<T: RegisterIo> SdHost<T> {
         Ok(())
     }
 
-    /// Reads one 512-byte sector with CMD17, returning only after the block
-    /// completion status. The output is staged and is unchanged on every error.
+    /// Reads one 512-byte sector with CMD17, returning only after the controller
+    /// transfer completes. The output is staged and is unchanged on every error.
+    ///
+    /// The model uses the controller's PIO FIFO semantics. A data flag alone
+    /// does not prove that a word is available: the EDM FIFO count is checked,
+    /// and the FSM is validated on the short-FIFO path. No card discovery or
+    /// write command is issued.
     pub fn read_sector(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), SdHostError> {
         let argument = self.validate_sector(lba, buffer.len())?;
         if !self.initialized {
@@ -174,20 +193,31 @@ impl<T: RegisterIo> SdHost<T> {
         }
 
         let mut poll = Poll::new(&mut self.io, self.max_polls);
+        poll.check_idle_state()?;
         poll.wait_command_idle()?;
         let status = poll.read(SDHSTS)?;
         if status & SDHSTS_ERROR_MASK != 0 {
-            return Err(status_error(0, status));
+            // bcm2835_send_command clears stale errors by writing the status
+            // value back; normal interrupt bits are not cleared here.
+            poll.write(SDHSTS, status)?;
         }
-
-        poll.write(SDARG, argument)?;
+        poll.write(
+            SDHCFG,
+            INITIAL_SDHCFG | SDHCFG_DATA_IRPT_EN | SDHCFG_BUSY_IRPT_EN,
+        )?;
         poll.write(SDHBCT, SECTOR_SIZE as u32)?;
         poll.write(SDHBLC, 1)?;
+        poll.write(SDARG, argument)?;
         poll.write(SDCMD, CMD17_LAUNCH)?;
 
         let command = poll.wait_command()?;
         let status = poll.read(SDHSTS)?;
-        if command & SDCMD_FAIL_FLAG != 0 || status & SDHSTS_ERROR_MASK != 0 {
+        if command & SDCMD_FAIL_FLAG != 0 {
+            // bcm2835_finish_command clears only the error bits on failure.
+            poll.write(SDHSTS, SDHSTS_ERROR_MASK)?;
+            return Err(status_error(command, status));
+        }
+        if status & SDHSTS_ERROR_MASK != 0 {
             return Err(status_error(command, status));
         }
         let response = poll.read(SDRSP0)?;
@@ -196,12 +226,15 @@ impl<T: RegisterIo> SdHost<T> {
         }
 
         let mut staged = [0u8; SECTOR_SIZE];
-        for word in staged.chunks_exact_mut(4) {
-            poll.wait_status(SDHSTS_DATA_FLAG)?;
-            let value = poll.read(SDDATA)?;
-            word.copy_from_slice(&value.to_le_bytes());
+        poll.read_data_block(&mut staged)?;
+        let status = poll.read(SDHSTS)?;
+        if status & SDHSTS_ERROR_MASK != 0 {
+            return Err(status_error(0, status));
         }
-        poll.wait_status(SDHSTS_BLOCK_IRPT)?;
+        // bcm2835_finish_data disables the transfer interrupts before the
+        // final EDM wait.
+        poll.write(SDHCFG, INITIAL_SDHCFG)?;
+        poll.wait_transfer_complete()?;
 
         buffer.copy_from_slice(&staged);
         Ok(())
@@ -218,7 +251,11 @@ impl<T: RegisterIo> SdHost<T> {
             return Err(SdHostError::InvalidBufferLength);
         }
         let range = sector_byte_range(lba, self.sector_count).map_err(map_block_error)?;
-        let address = if self.block_addressing { lba } else { range.start };
+        let address = if self.block_addressing {
+            lba
+        } else {
+            range.start
+        };
         u32::try_from(address).map_err(|_| SdHostError::AddressTooLarge)
     }
 }
@@ -233,7 +270,8 @@ impl<T: RegisterIo> BlockDevice for SdHost<T> {
     }
 
     fn write_sector_data(&mut self, lba: u64, _buffer: &Sector) -> Result<(), BlockError> {
-        self.validate_sector(lba, SECTOR_SIZE).map_err(map_host_error)?;
+        self.validate_sector(lba, SECTOR_SIZE)
+            .map_err(map_host_error)?;
         Err(BlockError::WriteUnsupported)
     }
 }
@@ -285,7 +323,10 @@ struct Poll<'a, T> {
 
 impl<'a, T: RegisterIo> Poll<'a, T> {
     fn new(io: &'a mut T, max_polls: usize) -> Self {
-        Self { io, remaining: max_polls }
+        Self {
+            io,
+            remaining: max_polls,
+        }
     }
 
     fn read(&mut self, offset: u32) -> Result<u32, SdHostError> {
@@ -304,6 +345,14 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
         self.wait_command().map(|_| ())
     }
 
+    fn check_idle_state(&mut self) -> Result<(), SdHostError> {
+        let edm = self.read(SDEDM)?;
+        match edm & SDEDM_FSM_MASK {
+            SDEDM_FSM_IDENTMODE | SDEDM_FSM_DATAMODE => Ok(()),
+            state => Err(SdHostError::ControllerBusy(state)),
+        }
+    }
+
     fn wait_command(&mut self) -> Result<u32, SdHostError> {
         loop {
             let command = self.read(SDCMD)?;
@@ -313,13 +362,47 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
         }
     }
 
-    fn wait_status(&mut self, flag: u32) -> Result<(), SdHostError> {
-        loop {
-            let status = self.read(SDHSTS)?;
-            if status & SDHSTS_ERROR_MASK != 0 {
-                return Err(status_error(0, status));
+    fn read_data_block(&mut self, mut output: &mut [u8]) -> Result<(), SdHostError> {
+        let mut remaining = output.len() / 4;
+        while remaining != 0 {
+            let burst_words = remaining.min(SDDATA_FIFO_PIO_BURST);
+            let edm = self.read(SDEDM)?;
+            let available = ((edm >> 4) & SDEDM_THRESHOLD_MASK) as usize;
+            if available < burst_words {
+                let fsm = edm & SDEDM_FSM_MASK;
+                if fsm != SDEDM_FSM_READDATA
+                    && fsm != SDEDM_FSM_READWAIT
+                    && fsm != SDEDM_FSM_READCRC
+                {
+                    let status = self.read(SDHSTS)?;
+                    if status & SDHSTS_ERROR_MASK != 0 {
+                        return Err(status_error(0, status));
+                    }
+                }
+                continue;
             }
-            if status & flag != 0 {
+            let words = available.min(remaining);
+            for word in output[..words * 4].chunks_exact_mut(4) {
+                let value = self.read(SDDATA)?;
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+            output = &mut output[words * 4..];
+            remaining -= words;
+        }
+        Ok(())
+    }
+
+    fn wait_transfer_complete(&mut self) -> Result<(), SdHostError> {
+        loop {
+            let edm = self.read(SDEDM)?;
+            let fsm = edm & SDEDM_FSM_MASK;
+            let complete = if fsm == SDEDM_FSM_READWAIT {
+                self.write(SDEDM, edm | SDEDM_FORCE_DATA_MODE)?;
+                true
+            } else {
+                fsm == SDEDM_FSM_IDENTMODE || fsm == SDEDM_FSM_DATAMODE
+            };
+            if complete {
                 return Ok(());
             }
         }
