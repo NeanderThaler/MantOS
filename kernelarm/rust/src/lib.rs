@@ -1,5 +1,7 @@
 #![no_std]
 
+pub mod elf32;
+
 #[no_mangle]
 pub extern "C" fn mantos_arm_smoke(value: u32) -> u32 {
     value.wrapping_mul(0x9e37_79b9).rotate_left(7) ^ 0xa5a5_5a5a

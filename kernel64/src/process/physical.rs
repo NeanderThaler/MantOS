@@ -281,7 +281,11 @@ mod tests {
             usable(base, 0x3000),
             MemoryRegion::new(base + 0x1000, 0x1000, 2),
         ];
-        assert_eq!(find_free_page(&reserved, 0), Some(base + 0x2000));
+        assert_eq!(find_free_page(&reserved, 0), Some(base));
+        assert_eq!(
+            find_free_page(&reserved, base + PAGE_SIZE),
+            Some(base + 0x2000)
+        );
     }
 
     #[test]
@@ -292,7 +296,11 @@ mod tests {
             MemoryRegion::new(base + 0x1000, 0x1000, 2),
             usable(base + 0x10000, 0x3000),
         ];
-        assert_eq!(find_free_page_in_region(&entries, 0, 0), Some(base + 0x2000));
+        assert_eq!(find_free_page_in_region(&entries, 0, 0), Some(base));
+        assert_eq!(
+            find_free_page_in_region(&entries, 0, base + PAGE_SIZE),
+            Some(base + 0x2000)
+        );
         assert_eq!(find_free_page_in_region(&entries, 2, 0), Some(base + 0x10000));
     }
 
