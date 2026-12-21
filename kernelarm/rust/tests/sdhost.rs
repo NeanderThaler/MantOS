@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, VecDeque};
 
 use mantos_arm_smoke::block::{BlockDevice, BlockError};
 use mantos_arm_smoke::card::{
-    CardDiscovery, CardError, CardTransport, Response, SettleState, TransportError, CMD0, CMD2,
-    CMD3, CMD41, CMD55, CMD7, CMD8, CMD9, OCR_CCS, OCR_POWER_UP_COMPLETE, OCR_VOLTAGE_33,
-    R1_APP_CMD,
+    CardDiscovery, CardError, CardTransport, Csd, CsdV1, CsdV2, DiscoveredCard, Response,
+    SettleState, TransportError, CMD0, CMD2, CMD3, CMD41, CMD55, CMD7, CMD8, CMD9, OCR_CCS,
+    OCR_POWER_UP_COMPLETE, OCR_VOLTAGE_33, R1_APP_CMD,
 };
 use mantos_arm_smoke::sdhost::{
     register_address, CommandClass, RegisterError, RegisterIo, SdHost, SdHostCardTransport,
@@ -143,6 +143,37 @@ fn initialized(
     host
 }
 
+fn discovered_with_csd(csd: Csd) -> DiscoveredCard {
+    let ocr =
+        OCR_POWER_UP_COMPLETE | OCR_VOLTAGE_33 | if csd.block_addressing() { OCR_CCS } else { 0 };
+    DiscoveredCard {
+        cid: [0x11, 0x22, 0x33, 0x44],
+        rca: 0x1234,
+        ocr,
+        csd,
+    }
+}
+
+fn standard_card(c_size: u16) -> DiscoveredCard {
+    let capacity_bytes = (u64::from(c_size) + 1) * 4 * SECTOR_SIZE as u64;
+    discovered_with_csd(Csd::V1(CsdV1 {
+        read_block_length: 9,
+        c_size,
+        c_size_mult: 0,
+        capacity_bytes,
+        sector_count: capacity_bytes / SECTOR_SIZE as u64,
+    }))
+}
+
+fn high_capacity_card(c_size: u32) -> DiscoveredCard {
+    let sector_count = (u64::from(c_size) + 1) << 10;
+    discovered_with_csd(Csd::V2(CsdV2 {
+        c_size,
+        capacity_bytes: sector_count * SECTOR_SIZE as u64,
+        sector_count,
+    }))
+}
+
 #[test]
 fn initializes_only_controller_registers() {
     let mut host = SdHost::new(MockIo::new(), 1, true, 100);
@@ -160,6 +191,108 @@ fn initializes_only_controller_registers() {
     assert!(!writes
         .iter()
         .any(|&(address, value)| address == reg(SDCMD) && value & SDCMD_NEW_FLAG != 0));
+}
+
+#[test]
+fn configures_geometry_from_discovered_card_without_sector_io() {
+    let card = standard_card(7);
+    let mut host = SdHost::new(MockIo::new(), 1, true, 1024);
+
+    assert_eq!(host.configure_from_card(&card), Ok(()));
+    assert_eq!(host.sector_count(), 32);
+    assert!(!host.block_addressing());
+    assert_eq!(host.io().read_calls, 0);
+    assert!(host.io().writes.is_empty());
+
+    host.initialize().unwrap();
+    host.io_mut().writes.clear();
+    let mut output = [0xa5; SECTOR_SIZE];
+    assert_eq!(host.read_sector(2, &mut output), Ok(()));
+    assert!(host.io().writes.contains(&(reg(SDARG), 2 * 512)));
+}
+
+#[test]
+fn byte_addressed_standard_capacity_reads_use_discovered_geometry() {
+    let card = standard_card(7);
+    let mut host = initialized(MockIo::new(), 1, true, 1024);
+    assert_eq!(host.configure_from_card(&card), Ok(()));
+    let mut output = [0xa5; SECTOR_SIZE];
+
+    assert_eq!(BlockDevice::read_sector(&mut host, 2, &mut output), Ok(()));
+    assert!(host.io().writes.contains(&(reg(SDARG), 1024)));
+    assert_eq!(
+        host.read_sector(card.sector_count(), &mut output),
+        Err(SdHostError::OutOfBounds)
+    );
+}
+
+#[test]
+fn block_addressed_high_capacity_reads_use_discovered_geometry() {
+    let card = high_capacity_card(3);
+    let mut host = initialized(MockIo::new(), 1, false, 1024);
+    assert_eq!(host.configure_from_card(&card), Ok(()));
+    assert_eq!(host.sector_count(), 4096);
+    let mut output = [0xa5; SECTOR_SIZE];
+
+    assert_eq!(BlockDevice::read_sector(&mut host, 17, &mut output), Ok(()));
+    assert!(host.io().writes.contains(&(reg(SDARG), 17)));
+    assert_eq!(BlockDevice::sector_count(&host), 4096);
+    assert_eq!(
+        BlockDevice::read_sector(&mut host, 4096, &mut output),
+        Err(BlockError::OutOfBounds)
+    );
+}
+
+#[test]
+fn geometry_update_changes_bounds_and_preserves_state_on_invalid_input() {
+    let mut host = initialized(MockIo::new(), 4, true, 1024);
+    let larger = high_capacity_card(0);
+    assert_eq!(host.configure_from_card(&larger), Ok(()));
+    let mut output = [0xa5; SECTOR_SIZE];
+    assert_eq!(host.read_sector(1023, &mut output), Ok(()));
+    assert_eq!(
+        host.read_sector(1024, &mut output),
+        Err(SdHostError::OutOfBounds)
+    );
+
+    let smaller = standard_card(0);
+    assert_eq!(host.configure_from_card(&smaller), Ok(()));
+    assert_eq!(host.sector_count(), 4);
+    assert_eq!(
+        host.read_sector(4, &mut output),
+        Err(SdHostError::OutOfBounds)
+    );
+
+    let mut invalid = standard_card(1);
+    if let Csd::V1(ref mut csd) = invalid.csd {
+        csd.capacity_bytes += SECTOR_SIZE as u64;
+    }
+    assert_eq!(
+        host.configure_from_card(&invalid),
+        Err(SdHostError::InvalidGeometry)
+    );
+    assert_eq!(host.sector_count(), 4);
+    assert!(!host.block_addressing());
+}
+
+#[test]
+fn invalid_geometry_is_rejected_without_changing_existing_settings() {
+    let mut host = SdHost::new(MockIo::new(), 4, true, 100);
+    for (sectors, block_addressing) in [
+        (0, true),
+        (u64::MAX, false),
+        (u32::MAX as u64 + 2, true),
+        (u32::MAX as u64 / SECTOR_SIZE as u64 + 2, false),
+    ] {
+        assert_eq!(
+            host.configure_geometry(sectors, block_addressing),
+            Err(SdHostError::InvalidGeometry)
+        );
+        assert_eq!(host.sector_count(), 4);
+        assert!(host.block_addressing());
+    }
+    assert_eq!(host.io().read_calls, 0);
+    assert!(host.io().writes.is_empty());
 }
 
 #[test]
@@ -802,6 +935,31 @@ fn adapter_drives_discovery_with_mocked_register_commands() {
     );
     assert!(!discovery
         .transport()
+        .io()
+        .writes
+        .iter()
+        .any(|(address, _)| *address == reg(SDDATA)));
+}
+
+#[test]
+fn discovered_card_configures_host_without_sector_io() {
+    let transport = SdHostCardTransport::with_settle_callback(
+        CommandMockIo::new(discovery_steps()),
+        32,
+        settle_mock,
+    );
+    let mut discovery = CardDiscovery::new(transport, 64);
+    let card = discovery.discover().unwrap();
+    discovery.transport().io().assert_done();
+    let mock = discovery.into_transport().into_io();
+    let writes_before_configuration = mock.writes.len();
+    let mut host = SdHost::new(mock, 1, false, 100);
+
+    assert_eq!(host.configure_from_card(&card), Ok(()));
+    assert_eq!(host.sector_count(), 0x1_0000_0000);
+    assert!(host.block_addressing());
+    assert_eq!(host.io().writes.len(), writes_before_configuration);
+    assert!(!host
         .io()
         .writes
         .iter()
