@@ -113,19 +113,11 @@ def _check_idle_clients(web_port, telnet_port):
         output = _read_until(other, b"\r\nmsh> ")
         if b"error" in output:
             raise RuntimeError(f"the memory check failed: {output!r}")
-        # Together with the servers and two shells, these are more than eight.
-        for _ in range(8):
-            other.sendall(b"spawn load 1 4\r\n")
-            output = _read_until(other, b"\r\nmsh> ")
-            if b"pid=" not in output:
-                raise RuntimeError(f"could not start one more program: {output!r}")
-        other.sendall(b"ps\r\n")
-        running = _read_until(other, b"\r\nmsh> ").count(b" load\r\n")
-        if running != 8:
-            raise RuntimeError(f"only {running} of 8 programs are listed")
         other.sendall(b"exit\r\n")
         while other.recv(4096):
             pass
+    _check_many_programs(telnet_port)
+    _check_memory_files(telnet_port)
     # Closing a connection ends its shell.
     with _telnet(telnet_port, 10) as client:
         client.sendall(b"ps\r\n")
@@ -133,6 +125,50 @@ def _check_idle_clients(web_port, telnet_port):
         if shells != 1:
             raise RuntimeError(f"{shells} shells are running for one client")
 
+
+def _check_memory_files(telnet_port):
+    with _telnet(telnet_port, 10) as shell:
+        shell.sendall(b"cp /bin/hello /tmp/hello\r\n")
+        _read_until(shell, b"msh> ")
+        shell.sendall(b"/tmp/hello\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"Hello from MantOS!" not in output:
+            raise RuntimeError(f"could not run a file from /tmp: {output!r}")
+        shell.sendall(b"rm /tmp/hello\r\n")
+        _read_until(shell, b"msh> ")
+        shell.sendall(b"/tmp/hello\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"Executable not found" not in output:
+            raise RuntimeError(f"deleted /tmp file still runs: {output!r}")
+
+
+def _check_many_programs(telnet_port, count=300):
+    """Run far more programs than the kernel has memory reserved for, twice.
+    All of them end with their connection, and all memory comes back."""
+    used = []
+    for _ in range(2):
+        with _telnet(telnet_port, 60) as shell:
+            for _ in range(count):
+                shell.sendall(b"spawn load 1 600\r\n")
+                output = _read_until(shell, b"\r\nmsh> ")
+                if b"pid=" not in output:
+                    raise RuntimeError(f"could not start one more program: {output!r}")
+            shell.sendall(b"ps\r\n")
+            running = _read_until(shell, b"\r\nmsh> ").count(b" load\r\n")
+            if running != count:
+                raise RuntimeError(f"only {running} of {count} programs are listed")
+        time.sleep(2)
+        with _telnet(telnet_port, 20) as shell:
+            shell.sendall(b"ps\r\n")
+            if b" load\r\n" in _read_until(shell, b"\r\nmsh> "):
+                raise RuntimeError("programs outlived their terminal")
+            shell.sendall(b"top\r\n")
+            output = _read_until(shell, b"top> ")
+            used.append(int(re.search(rb"Mem pool: (\d+)", output)[1]))
+            shell.sendall(b"quit\r\n")
+            _read_until(shell, b"msh> ")
+    if used[0] != used[1]:
+        raise RuntimeError(f"memory was not freed: {used} KiB in use after each round")
 
 def run(disk, kernel, qemu, timeout, run_dir):
     port = _free_port()
@@ -154,6 +190,18 @@ def run(disk, kernel, qemu, timeout, run_dir):
 
     try:
         wait(0, prompt, "the first prompt")
+        lease = wait(0, b"DHCP: lease acquired", "the DHCP lease")
+        address = re.search(
+            rb"DHCP: lease acquired\nDHCP: address ([0-9.]+)\n", lease
+        )
+        if not address or len(address[1].split(b".")) != 4:
+            raise RuntimeError(f"DHCP lease address was not reported: {lease!r}")
+        try:
+            octets = [int(part) for part in address[1].split(b".")]
+            if any(part > 255 for part in octets):
+                raise ValueError
+        except ValueError as error:
+            raise RuntimeError(f"invalid DHCP lease address: {address[1]!r}") from error
         time.sleep(1)
         start = serial.stat().st_size
         _type(process, "run /bin/parent\n")
@@ -195,7 +243,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
                 raise RuntimeError(f"could not restart the web server: {output!r}")
             pid = int(started[1], 16)
         _check_web_server(port, f"web server PID {pid}")
-        print("PASS: killed web servers release their port, sockets and process slots")
+        print("PASS: killed web servers release their port, sockets and processes")
 
         start = serial.stat().st_size
         _monitor(process, "system_reset")

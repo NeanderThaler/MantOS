@@ -99,6 +99,10 @@ pub fn write<T: Target>(path: u64, input: u64, length: u64) -> u64 {
     })
 }
 
+pub fn delete<T: Target>(path: u64) -> u64 {
+    with_path::<T>(path, |files, path| Some(files.delete(path).into()))
+}
+
 pub fn exists<T: Target>(path: u64) -> u64 {
     with_path::<T>(path, |files, path| Some(files.is_file(path).into()))
 }
@@ -184,5 +188,7 @@ mod tests {
         assert_eq!(write::<Machine>(0, OUTPUT, 4), ERROR_FILESYSTEM);
         assert_eq!(write::<Machine>(0, OUTPUT, 5), ERROR_INVALID_OUTPUT);
         assert!(!reload_layout::<Machine>(), "it has no configuration file");
+        set_path("/hello.txt", (0, 0), 4);
+        assert_eq!(delete::<Machine>(0), 0);
     }
 }

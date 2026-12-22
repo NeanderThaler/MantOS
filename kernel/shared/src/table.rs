@@ -45,10 +45,6 @@ impl<T, const CHUNK: usize, const CHUNKS: usize> Table<T, CHUNK, CHUNKS> {
     pub fn get(&self, index: usize) -> Option<&T> {
         self.chunks.get(index / CHUNK)?.as_ref()?.get(index % CHUNK)
     }
-
-    pub fn iter(&self) -> impl Iterator<Item = &T> {
-        self.chunks[..self.count].iter().flatten().flat_map(|chunk| chunk.iter())
-    }
 }
 
 impl<T, const CHUNK: usize, const CHUNKS: usize> Index<usize> for Table<T, CHUNK, CHUNKS> {
@@ -95,7 +91,8 @@ mod tests {
         assert!(table.grow(Box::leak(Box::new([1; 4]))).is_ok());
         table[4] = 8;
         assert_eq!(place, &raw const table[3]);
-        assert_eq!(table.iter().copied().collect::<Vec<_>>(), [0, 0, 0, 7, 8, 1, 1, 1]);
+        let entries: Vec<_> = (0..table.len()).map(|index| table[index]).collect();
+        assert_eq!(entries, [0, 0, 0, 7, 8, 1, 1, 1]);
         assert_eq!((table.len(), table.get(8)), (8, None));
 
         let refused = table.grow(Box::leak(Box::new([2; 4])));

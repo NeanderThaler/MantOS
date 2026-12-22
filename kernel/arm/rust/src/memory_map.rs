@@ -227,7 +227,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use mantos_core::pages::find_free_page;
+    use mantos_core::blocks::usable_ranges;
     use std::vec;
     use std::vec::Vec;
 
@@ -379,13 +379,13 @@ mod tests {
     }
 
     #[test]
-    fn page_allocator_skips_a_reserved_range() {
+    fn reserved_ranges_are_not_handed_out() {
         let tree = valid_tree();
         let map = MemoryMap::read(&tree, TREE_ADDRESS).unwrap();
-        assert_eq!(
-            find_free_page(map.regions(), 0x0010_0000, &[]),
-            Some(0x0010_2000)
-        );
+        let mut ranges = Vec::new();
+        usable_ranges(map.regions(), &[], &mut |start, end| ranges.push((start, end)));
+        assert!(ranges.iter().any(|&(start, _)| start == 0x0010_2000));
+        assert!(ranges.iter().all(|&(start, end)| end <= 0x0010_0000 || start >= 0x0010_2000));
     }
 
     #[test]

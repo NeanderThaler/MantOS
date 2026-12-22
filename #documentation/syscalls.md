@@ -1,9 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 60 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 67 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), but only the separate test image `mantos-hid` fills them so far. In MantOS itself, call 2 returns keys only in a terminal, such as one of [telnetd](programs/telnetd.md). Files are part of the kernel image, so call 13 fails. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
+- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), but only the separate test image `mantos-hid` fills them so far. In MantOS itself, call 2 returns keys only in a terminal, such as one of [telnetd](programs/telnetd.md). Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Module ABI boundary
 
@@ -85,9 +85,12 @@ The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to 
 | 5 | `SYS_FS_IS_DIR` | `path: ptr` | `1` for directory, otherwise `0`. |
 | 12 | `SYS_FS_EXISTS` | `path: ptr` | `1` for existing file, otherwise `0`. |
 | 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
+| 66 | `SYS_FS_DELETE` | `path: ptr` | `1` if a file was deleted, `0` if it could not be deleted. Directories and read-only files are not deleted. |
 | 55 | `SYS_FS_READ_RANGE` | `path: ptr`, `range: ptr`, `out: ptr` | Reads the part described by a 16-byte `FileRange`; returns the byte count, `0` past the end. |
 
 Use call 55 for files that may be larger than 64 KiB. It reads at most 65,536 bytes at once, and fewer only at the end of the file.
+
+`/tmp` is a flat, writable, case-insensitive memory filesystem on both machines. Names keep their spelling, contain at most 255 bytes, and cannot contain slashes, backslashes, control characters, `.` or `..`. Its contents and metadata use order-0 pages, are limited to one quarter of total machine memory, and are lost at a restart. Nothing in `/tmp` is written to the SD card or FAT disk. On the PC, `/tmp` also works when no disk is mounted; other paths still need the disk. Programs can be loaded from `/tmp`, and call 66 deletes files. Calls 64 and 65 are intentionally undocumented and reserved.
 
 Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` filesystem operation failed, `-4` directory output failed, `-5` filesystem not mounted.
 
@@ -103,11 +106,15 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 16 | `SYS_YIELD` | — | Gives scheduler a chance to run another task; returns `0` on resumption. |
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
-| 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Fills `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least its size. |
+| 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Kept for older programs: fills the legacy 16-entry `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least 552 bytes. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
 | 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains `count` little-endian pointers (up to four), 64-bit on x86-64 and 32-bit on ARMv6. |
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
 | 34 | `SYS_ARGUMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies zero-based argument including NUL; returns length excluding NUL, `-2` invalid index/buffer, or `-4` absent. |
+| 60 | `SYS_TICKS` | `out: ptr` | Copies timer ticks since startup as one `u64`; returns `0`, or `-2` for bad output. |
+| 61 | `SYS_SYSTEM_INFO` | `out: ptr` | Copies the five `u64` fields of `SystemInfo`; returns `0`, or `-2` for bad output. |
+| 62 | `SYS_PROCESS_LIST` | `after: u32`, `out: ptr`, `capacity: word` | Copies up to `capacity` and at most 32 `ProcessInfo` entries with IDs greater than `after`, in ascending ID order; returns their number, `0` if none remain, or `-2` for bad output. |
+| 63 | `SYS_DNS_SERVER` | — | Returns the IPv4 address of the configured DNS server as a number, or `0` if none is known. |
 
 A process that the kernel stops after a CPU fault has exit status `139`, exposed as `EXIT_FAULT` in the SDK. Programs can also return this value themselves, so the console report is the authoritative record.
 
@@ -183,7 +190,7 @@ A TCP or UDP descriptor belongs to the process that opened it; any other process
 
 The kernel has 12 TCP sockets in total, including listeners. Each listener holds up to four connections that are unfinished or waiting for `SYS_NET_ACCEPT`; further ones are ignored until the client retries. A connection is reset when its peer leaves data or a handshake step unacknowledged for about 10 seconds. An idle connection never times out in the kernel, so servers need their own deadlines.
 
-See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) for examples of the listening sequence.
+See the [webserver](programs/webserver.md), [fileserver](programs/fileserver.md), and [telnetd](programs/telnetd.md) for examples of the listening sequence.
 
 ## UDP sockets
 
@@ -203,6 +210,15 @@ See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) fo
 | 59 | `SYS_NET_INFO` | `out: ptr` | Copies a 32-byte `NetworkInfo` with the address of this machine, the state of the adapter and the frames since the start. Returns `0`, or `-4` for bad output. |
 
 Bind before connecting. Sending can return `-2` while the [network stack](../kernel/shared/src/net/stack.rs) resolves the next hop.
+
+## ICMP echo
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 64 | `SYS_PING_SEND` | `ipv4: u32`, `sequence: u16` | Sends one request with a fixed 32-byte payload; returns `0` when queued, `-2` while ARP, the frame queue, or DHCP address resolution is pending, or `-1` for an unavailable network, route, or full table. Pinging the machine's own address is answered locally without ARP or a NIC. |
+| 65 | `SYS_PING_RECEIVE` | — | Returns the next answered sequence belonging to the calling process, or `-2` if none is ready. |
+
+Each process has one fixed table entry with a unique identifier and a small ring of requests. A reply must have a valid checksum, type 0/code 0, the expected identifier, source address, sequence, and payload; duplicates are ignored. Sending to a new address clears that process's old requests. The entry is released when the process ends. Destination-unreachable messages are not used by this interface.
 
 ## Anonymous memory
 
@@ -227,7 +243,7 @@ All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offse
 | --- | --- |
 | `ProcessInfo` | Four `u64` fields: `id@0`, `state@8`, `memory_bytes@16`, `cpu_ticks@24`; size/alignment 32/8. |
 | `SystemInfo` | Five `u64` fields at offsets 0, 8, 16, 24, 32 in declaration order (`process_count`, `memory_used_bytes`, `memory_total_bytes`, `total_ticks`, `idle_ticks`); size/alignment 40/8. |
-| `ProcessSnapshot` | Sixteen `ProcessInfo` entries at offset 0 (512 bytes), then `system@512`; size/alignment 552/8. No pointer-sized fields or architecture-dependent padding. |
+| `ProcessSnapshot` | Legacy call 23 only: sixteen `ProcessInfo` entries at offset 0 (512 bytes), then the five system fields at offset 512; size/alignment 552/8. |
 | `NetworkInfo` | `u32` fields `ip`, `netmask`, `gateway`, `link` at offsets 0–12 (`link`: 0 no adapter, 1 no cable, 2 connected), then `u64` `received@16` and `sent@24`; size/alignment 32/8. |
 | `GraphicsInfo` | Nine `u32` fields at offsets 0, 4, …, 32 in declaration order (`width`, `height`, `pitch`, `red_mask`, `red_shift`, `green_mask`, `green_shift`, `blue_mask`, `blue_shift`); size/alignment 36/4. |
 | `DrawCommand` | `kind:u32@0`, `x:i32@4`, `y:i32@8`, `width:i32@12`, `height:i32@16`, `color:u32@20`; size/alignment 24/4. |
@@ -254,7 +270,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 60 calls, also for those that the Pi does not answer yet.
+The SDK has wrappers for all 66 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

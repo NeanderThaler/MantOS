@@ -1,7 +1,7 @@
 use core::arch::asm;
 
-use crate::drivers::block::BlockDevice;
 use crate::drivers::port::{inb, outb};
+use mantos_core::block::{BlockDevice, BlockError, Sector};
 
 const DATA: u16 = 0x1f0;
 const SECTOR_COUNT: u16 = 0x1f2;
@@ -20,20 +20,26 @@ const STATUS_BSY: u8 = 0x80;
 const READ_SECTORS: u8 = 0x20;
 const WRITE_SECTORS: u8 = 0x30;
 const CACHE_FLUSH: u8 = 0xe7;
+const IDENTIFY: u8 = 0xec;
 
 const MAX_LBA_28BIT: u64 = 0x0fff_ffff;
 const POLL_LIMIT: usize = 1_000_000;
 
-pub struct AtaDrive;
+pub struct AtaDrive {
+    sector_count: u64,
+}
 
 impl AtaDrive {
     pub fn new() -> Self {
-        Self
+        Self {
+            sector_count: u64::MAX,
+        }
     }
 
     pub fn init(&mut self) {
         // Polling is used, so disable device interrupts.
         outb(CONTROL, 0x02);
+        self.sector_count = self.read_capacity().unwrap_or(u64::MAX);
     }
 
     pub fn read_sector(&mut self, lba: u64, buffer: &mut [u8; 512]) -> bool {
@@ -59,14 +65,46 @@ impl AtaDrive {
             outw(DATA, u16::from_le_bytes([bytes[0], bytes[1]]));
         }
 
-        if !self.wait_not_busy() || inb(STATUS) & STATUS_ERR != 0 {
+        self.wait_not_busy() && inb(STATUS) & STATUS_ERR == 0
+    }
+
+    fn flush_cache(&mut self) -> bool {
+        if !self.wait_not_busy() {
             return false;
         }
-
         outb(COMMAND, CACHE_FLUSH);
         self.delay_400ns();
-
         self.wait_not_busy() && inb(STATUS) & STATUS_ERR == 0
+    }
+
+    fn read_capacity(&mut self) -> Option<u64> {
+        if !self.wait_not_busy() {
+            return None;
+        }
+        outb(DRIVE_HEAD, 0xa0);
+        self.delay_400ns();
+        outb(COMMAND, IDENTIFY);
+        self.delay_400ns();
+        if !self.wait_for_drq() {
+            return None;
+        }
+
+        let mut data = [0u8; 512];
+        for bytes in data.chunks_exact_mut(2) {
+            let word = inw(DATA);
+            bytes[0] = word as u8;
+            bytes[1] = (word >> 8) as u8;
+        }
+        let word = |index: usize| {
+            u16::from_le_bytes([data[index * 2], data[index * 2 + 1]]) as u64
+        };
+        // Bit 10 of word 83 tells whether the drive knows 48-bit addresses.
+        let has_48 = word(83) & 0xc400 == 0x4400;
+        let words = if has_48 { 100..104 } else { 60..62 };
+        let count = words
+            .rev()
+            .fold(0u64, |count, index| count << 16 | word(index));
+        (count != 0).then_some(count)
     }
 
     fn begin_transfer(&mut self, lba: u64, command: u8) -> bool {
@@ -137,11 +175,31 @@ fn outw(port: u16, value: u16) {
 }
 
 impl BlockDevice for AtaDrive {
-    fn read_sector(&mut self, lba: u64, buffer: &mut [u8; 512]) -> bool {
-        AtaDrive::read_sector(self, lba, buffer)
+    fn sector_count(&self) -> u64 {
+        self.sector_count
     }
 
-    fn write_sector(&mut self, lba: u64, buffer: &[u8; 512]) -> bool {
-        AtaDrive::write_sector(self, lba, buffer)
+    fn flush(&mut self) -> Result<(), BlockError> {
+        if self.flush_cache() {
+            Ok(())
+        } else {
+            Err(BlockError::WriteFailed)
+        }
+    }
+
+    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        if AtaDrive::read_sector(self, lba, buffer) {
+            Ok(())
+        } else {
+            Err(BlockError::ReadFailed)
+        }
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        if AtaDrive::write_sector(self, lba, buffer) {
+            Ok(())
+        } else {
+            Err(BlockError::WriteFailed)
+        }
     }
 }

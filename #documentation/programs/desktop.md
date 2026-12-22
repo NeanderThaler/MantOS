@@ -43,7 +43,7 @@ While selecting, turn the wheel or move the pointer above or below the window to
 
 To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/DESKTOP.CFG`.
 
-The System panel lists processes with their CPU time and updates once a second. The kernel does not report program names, so only the desktop and its own shells have one.
+The System panel shows the process count as `Processes  N`, lists active processes by PID with their CPU time, and updates once a second. It retains 16 entries and uses the last visible row for the number more when necessary. The taskbar shows `N processes` without a process maximum. The kernel does not report program names, so only the desktop and its own shells have one.
 
 Programs started from a shell, such as `top` and `hello`, read and write in its window. Closing a window ends its shell and every program started there. A window also closes when its shell ends.
 
@@ -59,7 +59,7 @@ A host test paints many changes this way and compares each result with a complet
 
 Apart from the wallpaper, everything is made of filled rectangles and 8×16 bitmap characters. There is no transparency or smoothing. The kernel draws the characters, so one costs a single command. The [draw commands](../syscalls.md#graphics-and-mouse) are part of the syscall reference.
 
-The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text at the width of its window, up to 320 columns and 96 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again.
+The [terminal model](../../programs/sdk/src/terminal_screen.rs) wraps text at the width of its window, up to 320 columns and 96 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again.
 
 Each terminal keeps 512 lines, of which up to 416 are scrollback. While you are scrolled back, a small bar at the right shows the position, and new output does not move the text.
 
@@ -118,11 +118,27 @@ The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus
 | [logo.rs](../../programs/desktop/src/logo.rs) | Logo and the arrangement of the welcome screen |
 | [settings.rs](../../programs/desktop/src/settings.rs) | The saved screen size |
 | [canvas.rs](../../programs/desktop/src/canvas.rs) | Colors, text, and draw-command batches |
-| [terminal_screen.rs](../../programs/desktop/src/terminal_screen.rs) | Terminal text, wrapping, scrolling, editing, and selecting |
+| [terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) | Shared terminal text, wrapping, scrolling, editing, and selecting |
 | [clipboard.rs](../../programs/desktop/src/clipboard.rs) | Copied text and pasting it as keys |
 | [geometry.rs](../../programs/desktop/src/geometry.rs) | Re-export of the shared GUI rectangle type |
 
-See the [window manager plan](../window-manager-plan.md) and [graphics plan](../graphics.md) for the architecture and remaining work.
+See [Graphics](../graphics.md) for the way from here to the screen.
+
+## When changing something
+
+- Kernel code that produces work for a program must wake the waiting programs (`sched::notify`). A program must look for all its work before it waits.
+- The codes `0x60` to `0x67` stand for characters that need AltGr. The keyboard driver creates them, and the desktop pastes with them.
+- Assets end in `.dat`, because `.gitignore` excludes `*.bin`. The `.gitattributes` files beside them keep Git from changing their bytes.
+- After changing the design, run `python3 tools/make_wallpapers.py` or `python3 tools/make_desktop_assets.py` and commit the output.
+- The Spleen font requires [its license text](../../kernel/shared/assets/SPLEEN-LICENSE.txt) to be distributed with MantOS images.
+
+## Known limits
+
+- Ctrl+C does not stop programs that were started with `spawn`, nor programs in the text console. Such a program also competes with the shell for keys.
+- The editor redraws its whole window after every key, and the mouse wheel does not scroll its file.
+- AltGr does not type `€`, `²`, `³` or `µ`.
+- Resizing does not wrap old text again.
+- Only tested with the display adapter and mouse of QEMU, not on a real PC.
 
 ## Build, test and install
 

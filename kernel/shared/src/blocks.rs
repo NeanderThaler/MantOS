@@ -4,6 +4,16 @@ use crate::pages::{MemoryRegion, PAGE_SIZE};
 
 pub const ORDERS: usize = 3;
 
+/// The smallest block that holds this many bytes.
+pub const fn order_for(bytes: usize) -> usize {
+    let mut order = 0;
+    while (PAGE_SIZE as usize) << order < bytes {
+        order += 1;
+    }
+    assert!(order < ORDERS, "no block is that large");
+    order
+}
+
 const PAGE_MASK: u64 = PAGE_SIZE - 1;
 const WORD_BITS: u64 = 64;
 
@@ -146,6 +156,40 @@ impl BlockAllocator {
         self.total_pages = 0;
         self.bitmap.write(Some(bitmap));
         self.bitmap_ready = 1;
+    }
+
+    /// Starts with all usable memory. The bitmap gets the first part with enough
+    /// space. Returns `false` if there is none.
+    ///
+    /// # Safety
+    /// Nothing else may use this memory. `pointer` tells where the kernel can
+    /// access a physical address of it.
+    pub unsafe fn take_over(
+        &mut self,
+        regions: &[MemoryRegion],
+        reserved: &[(u64, u64)],
+        access: &mut impl BlockAccess,
+        pointer: impl Fn(u64) -> *mut u64,
+    ) -> bool {
+        let mut end = 0;
+        usable_ranges(regions, reserved, &mut |_, stop| end = end.max(stop));
+        let words = Self::bitmap_words(end);
+        let size = align_up_saturating(words as u64 * 8);
+        let mut place = None;
+        usable_ranges(regions, reserved, &mut |start, stop| {
+            if place.is_none() && start != 0 && stop - start >= size {
+                place = Some(start);
+            }
+        });
+        let Some(place) = place else {
+            return false;
+        };
+        self.initialize(core::slice::from_raw_parts_mut(pointer(place), words), end);
+        usable_ranges(regions, reserved, &mut |start, stop| {
+            self.add(start, stop.min(place), access);
+            self.add(start.max(place + size), stop, access);
+        });
+        true
     }
 
     fn ready(&self) -> bool {
@@ -754,6 +798,50 @@ mod tests {
         assert_eq!(memory.allocate(&mut allocator, 0), Some(PAGE_SIZE));
         assert_eq!(memory.allocate(&mut allocator, 0), Some(2 * PAGE_SIZE));
         assert_eq!(memory.allocate(&mut allocator, 0), None);
+    }
+
+    #[test]
+    fn taking_over_all_memory_keeps_the_bitmap_and_reserved_parts() {
+        const PAGE: usize = PAGE_SIZE as usize;
+        // The first usable part is too small for the bitmap.
+        let end = 0x1000_0000;
+        let regions = [
+            MemoryRegion::new(0, 0x3000, 1),
+            MemoryRegion::new(0x10_0000, end - 0x10_0000, 1),
+            MemoryRegion::new(0x20_0000, 0x1000, 2),
+        ];
+        let reserved = [(0, 0x1000), (0x30_0000, 0x30_1000)];
+        let words = BlockAllocator::bitmap_words(end);
+        let bitmap_pages = (words * 8).div_ceil(PAGE) as u64;
+        assert!(bitmap_pages > 2);
+
+        let storage = std::vec![u64::MAX; words].leak().as_mut_ptr() as usize;
+        let places = std::cell::RefCell::new(Vec::new());
+        let mut allocator = BlockAllocator::new();
+        let mut memory = FakeMemory::new();
+        memory.mark_added(0, end, end);
+        assert!(unsafe {
+            allocator.take_over(&regions, &reserved, &mut memory, |place| {
+                places.borrow_mut().push(place);
+                storage as *mut u64
+            })
+        });
+        assert_eq!(*places.borrow(), [0x10_0000]);
+        assert_eq!(
+            allocator.total_pages(),
+            2 + (end - 0x10_0000) / PAGE_SIZE - 2 - bitmap_pages
+        );
+        while let Some(page) = allocator.allocate(0, &mut memory) {
+            assert!(page >= 0x1000 && page != 0x20_0000 && page != 0x30_0000);
+            assert!(!(0x10_0000..0x10_0000 + bitmap_pages * PAGE_SIZE).contains(&page));
+        }
+        assert_eq!(allocator.free_pages(), 0);
+
+        let mut nothing = BlockAllocator::new();
+        assert!(!unsafe {
+            nothing.take_over(&regions, &[(0, end)], &mut memory, |_| unreachable!())
+        });
+        assert_eq!(nothing.allocate(0, &mut memory), None);
     }
 
     #[test]

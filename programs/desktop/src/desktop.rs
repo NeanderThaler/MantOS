@@ -6,10 +6,12 @@ use crate::canvas::{Canvas, Kernel, INK};
 use crate::clipboard::{Keys, Memory, Paste, CAPACITY};
 use crate::geometry::Rect;
 use crate::gui_screen::GuiScreen;
-use crate::scene::{gui_content, Command, Menu, Scene, Summary, Target, SIZES};
+use crate::scene::{
+    gui_content, Command, Menu, Scene, Summary, Target, PROCESS_LIST_CAPACITY, SIZES,
+};
 use crate::session_manager::{Press, Window, WindowKind, MAX_WINDOWS, TITLE_HEIGHT};
 use crate::settings;
-use crate::terminal_screen::{Text, LINES, MAX_COLUMNS};
+use mantos_sdk::terminal_screen::{Text, LINES, MAX_COLUMNS};
 use crate::wallpaper::Wallpaper;
 use mantos_gui::{encode_input, Input, INPUT_PACKET_SIZE};
 
@@ -665,7 +667,8 @@ impl Desktop {
 
     /// Reads new output and removes windows whose processes have ended.
     fn update_shells(&mut self) {
-        let known = sdk::processes(&mut self.scene.processes);
+        let page = unsafe { &mut *core::ptr::addr_of_mut!(PROCESS_PAGE) };
+        self.scene.refresh_processes(page);
         for id in 1..=MAX_WINDOWS as u64 {
             let Some(window) = self.scene.windows.window(id).copied() else {
                 continue;
@@ -675,14 +678,13 @@ impl Desktop {
                 WindowKind::Terminal => self.read_terminal(id),
                 WindowKind::Calculator | WindowKind::Notepad => self.read_gui(id),
             }
-            let running = self.scene.processes.processes.iter().any(|process| {
-                process.id == u64::from(pid)
-                    && matches!(
-                        process.state,
-                        sdk::PROCESS_READY | sdk::PROCESS_RUNNING | sdk::PROCESS_BLOCKED
-                    )
+            let running = sdk::find_process(u64::from(pid)).is_some_and(|process| {
+                matches!(
+                    process.state,
+                    sdk::PROCESS_READY | sdk::PROCESS_RUNNING | sdk::PROCESS_BLOCKED
+                )
             });
-            if known && !running {
+            if !running {
                 self.scene.windows.close(id);
                 if window.kind.is_gui() {
                     self.release_large_gui(id);
@@ -695,6 +697,8 @@ impl Desktop {
 }
 
 // Too large for the stack. All zero, so it takes no space in the program file.
+static mut PROCESS_PAGE: [sdk::ProcessInfo; PROCESS_LIST_CAPACITY] =
+    [sdk::ProcessInfo::EMPTY; PROCESS_LIST_CAPACITY];
 static mut TEXTS: [Text; MAX_WINDOWS] = [[[0; MAX_COLUMNS]; LINES]; MAX_WINDOWS];
 static mut GUI_SCREENS: [GuiScreen; MAX_WINDOWS] = [
     GuiScreen::new(),

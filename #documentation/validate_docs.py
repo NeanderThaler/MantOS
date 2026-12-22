@@ -16,8 +16,10 @@ for name in names:
     for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", text):
         if target.startswith(("http://", "https://", "#")):
             continue
+        # The ignored disk image is intentionally not part of a clean checkout.
+        known_missing_image = name == "executables.md" and target == "../mantoshdd.img"
         target = target.split("#", 1)[0]
-        if target and not (path.parent / target).resolve().exists():
+        if target and not known_missing_image and not (path.parent / target).resolve().exists():
             errors.append(f"{name}: missing {target}")
 
 class ViewerParser(HTMLParser):

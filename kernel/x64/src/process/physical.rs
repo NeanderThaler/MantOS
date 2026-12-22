@@ -1,4 +1,5 @@
-use mantos_core::pages::{MemoryRegion, PageAccess, PageAllocator, PAGE_SIZE};
+use mantos_core::blocks::{BlockAccess, BlockAllocator};
+use mantos_core::pages::{MemoryRegion, PAGE_SIZE};
 
 pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;
 const DIRECT_MAP_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
@@ -24,8 +25,7 @@ const RESERVED_RANGES: &[(u64, u64)] = &[
     (DIRECT_MAP_LIMIT, u64::MAX),
 ];
 
-static mut PAGE_ALLOCATOR: PageAllocator<{ super::allocator::MAX_MEMORY_MAP_ENTRIES }> =
-    PageAllocator::new();
+static mut ALLOCATOR: BlockAllocator = BlockAllocator::new();
 static mut INITIALIZED: bool = false;
 
 fn block_is_mapped(entries: &[MemoryRegion], block: u64, limit: u64) -> bool {
@@ -44,23 +44,6 @@ fn block_is_mapped(entries: &[MemoryRegion], block: u64, limit: u64) -> bool {
             return false;
         };
         entry.base < block_end && block < end
-    })
-}
-
-fn usable_bytes_below_limit(entries: &[MemoryRegion], limit: u64) -> u64 {
-    entries.iter().fold(0u64, |total, entry| {
-        if entry.kind != 1 || entry.base >= limit {
-            return total;
-        }
-        let Some(end) = entry.end() else {
-            return total;
-        };
-        let end = end.min(limit);
-        if end > entry.base {
-            total.saturating_add(end - entry.base)
-        } else {
-            total
-        }
     })
 }
 
@@ -96,13 +79,12 @@ fn build_direct_map(entries: &[MemoryRegion]) -> bool {
 
 pub fn init() {
     let flags = crate::sched::interrupt_save();
-    unsafe {
-        PAGE_ALLOCATOR.reset();
-        INITIALIZED = false;
-    }
     if let Some(entries) = super::allocator::memory_map() {
-        if build_direct_map(entries) {
-            unsafe { INITIALIZED = true };
+        unsafe {
+            INITIALIZED = build_direct_map(entries)
+                && allocator().take_over(entries, RESERVED_RANGES, &mut DirectMap, |place| {
+                    (DIRECT_MAP + place) as *mut u64
+                });
         }
     }
     crate::sched::interrupt_restore(flags);
@@ -165,50 +147,59 @@ pub fn zero_page(page: u64) -> bool {
     result
 }
 
+struct DirectMap;
+
+impl BlockAccess for DirectMap {
+    fn read(&mut self, page: u64, word: usize) -> u64 {
+        unsafe { ((DIRECT_MAP + page) as *const u64).add(word).read() }
+    }
+
+    fn write(&mut self, page: u64, word: usize, value: u64) {
+        unsafe { ((DIRECT_MAP + page) as *mut u64).add(word).write(value) };
+    }
+}
+
+/// Used with interrupts disabled.
+fn allocator() -> &'static mut BlockAllocator {
+    unsafe { &mut *core::ptr::addr_of_mut!(ALLOCATOR) }
+}
+
 pub fn allocate_page() -> Option<u64> {
     let flags = crate::sched::interrupt_save();
-    let result = allocate_page_inner();
+    let page = allocator().allocate(0, &mut DirectMap);
     crate::sched::interrupt_restore(flags);
-    result
-}
-
-struct PhysicalPageAccess;
-
-impl PageAccess for PhysicalPageAccess {
-    fn read_link(&mut self, page: u64) -> Option<u64> {
-        read_entry_checked(page, 0)
-    }
-
-    fn write_link(&mut self, page: u64, next: u64) -> bool {
-        write_entry_checked(page, 0, next)
-    }
-}
-
-fn allocate_page_inner() -> Option<u64> {
-    if !unsafe { INITIALIZED } {
-        return None;
-    }
-    let entries = super::allocator::memory_map().unwrap_or(&[]);
-    let mut access = PhysicalPageAccess;
-    let allocator = unsafe { &mut *core::ptr::addr_of_mut!(PAGE_ALLOCATOR) };
-    allocator.allocate(entries, RESERVED_RANGES, &mut access)
+    page
 }
 
 pub fn free_page(page: u64) {
-    if page == 0 || page & (PAGE_SIZE - 1) != 0 {
-        return;
-    }
     let flags = crate::sched::interrupt_save();
-    let mut access = PhysicalPageAccess;
-    let allocator = unsafe { &mut *core::ptr::addr_of_mut!(PAGE_ALLOCATOR) };
-    let _ = allocator.free(page, &mut access);
+    let freed = allocator().free(page, 0, &mut DirectMap);
     crate::sched::interrupt_restore(flags);
+    assert!(freed, "page {page:#x} was not in use");
 }
 
+/// Memory for the kernel itself, which can access it in every address space.
+pub fn allocate_block(order: usize) -> Option<*mut u8> {
+    let flags = crate::sched::interrupt_save();
+    let block = allocator().allocate(order, &mut DirectMap);
+    crate::sched::interrupt_restore(flags);
+    block.map(|block| (DIRECT_MAP + block) as *mut u8)
+}
+
+pub fn free_block(block: *mut u8, order: usize) {
+    let flags = crate::sched::interrupt_save();
+    let freed = allocator().free(block as u64 - DIRECT_MAP, order, &mut DirectMap);
+    crate::sched::interrupt_restore(flags);
+    assert!(freed, "block {block:p} was not in use");
+}
+
+/// Bytes that programs can share.
 pub fn usable_memory_bytes() -> u64 {
-    super::allocator::memory_map()
-        .map(|entries| usable_bytes_below_limit(entries, DIRECT_MAP_LIMIT))
-        .unwrap_or(0)
+    allocator().total_pages() * PAGE_SIZE
+}
+
+pub fn used_memory_bytes() -> u64 {
+    (allocator().total_pages() - allocator().free_pages()) * PAGE_SIZE
 }
 
 #[cfg(test)]
@@ -240,7 +231,6 @@ mod tests {
         let entries = [region(DIRECT_MAP_LIMIT - 0x1000, 0x3000, 1)];
         assert!(block_is_mapped(&entries, DIRECT_MAP_LIMIT - DIRECT_MAP_BLOCK_SIZE, DIRECT_MAP_LIMIT));
         assert!(!block_is_mapped(&entries, DIRECT_MAP_LIMIT, DIRECT_MAP_LIMIT));
-        assert_eq!(usable_bytes_below_limit(&entries, DIRECT_MAP_LIMIT), 0x1000);
     }
 
     #[test]

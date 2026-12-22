@@ -13,3 +13,5 @@ mantos-core = { path = "../shared" }
 [profile.release]
 panic = "abort"
 opt-level = "z"
+codegen-units = 1
+lto = true
