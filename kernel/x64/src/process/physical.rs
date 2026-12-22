@@ -1,6 +1,5 @@
 use mantos_core::pages::{total_usable_bytes, PageAccess, PageAllocator, PAGE_SIZE};
 
-pub const LOW_IDENTITY_END: u64 = 0x400_0000;
 pub const TEMP_PAGE_TABLE: u64 = 0x348000;
 pub const TEMP_VIRTUAL: u64 = 0x3800_0000;
 pub const TEMP_ALIAS: u64 = 0x3fe0_1000;
@@ -10,8 +9,12 @@ const TEMP_PT_INDEX: usize = 0;
 const ALIAS_PT_INDEX: usize = 1;
 const PAGE_TABLE_ENTRIES: usize = 512;
 const PRESENT_WRITE: u64 = 0x03;
-// Keep boot data and kernel page tables out of physical allocations.
-const RESERVED_RANGES: &[(u64, u64)] = &[(0, LOW_IDENTITY_END)];
+const RESERVED_RANGES: &[(u64, u64)] = &[
+    // Boot data, the kernel with its page tables and stacks, and module slots.
+    (0, 0x80_0000),
+    // The graphics back buffer.
+    (0x100_0000, 0x200_0000),
+];
 
 static mut PAGE_ALLOCATOR: PageAllocator<{ super::allocator::MAX_MEMORY_MAP_ENTRIES }> =
     PageAllocator::new();

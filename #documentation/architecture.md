@@ -4,7 +4,7 @@ The [immediate next steps](immediate-next-steps.md) define the shared MantOS cor
 
 ## Design overview
 
-MantOS currently boots through a 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) into a 64-bit Rust kernel. The pre-kernel reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode; it is not the runtime kernel. The 64-bit Rust kernel provides serial, VGA, keyboard with selectable English/German QWERTZ layouts, timer, ATA/IDE driver foundations, kernel threads, eight concurrent user-process slots with private address spaces, FAT32 with case-sensitive long filenames, ASCII case-insensitive short-name lookup, and file writing, user-mode program execution, and dynamically loaded position-independent kernel modules with a reference-counted driver registry. It boots into the text `K>` shell; the shell's `desktop` command starts `/bin/desktop` as a separate user-mode window manager with checked framebuffer and mouse syscalls.
+MantOS currently boots through a 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) into a 64-bit Rust kernel. The pre-kernel reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode; it is not the runtime kernel. The 64-bit Rust kernel provides serial, VGA, keyboard with selectable English/German QWERTZ layouts, timer, ATA/IDE driver foundations, kernel threads, sixteen concurrent user-process slots with private address spaces, FAT32 with case-sensitive long filenames, ASCII case-insensitive short-name lookup, and file writing, user-mode program execution, and dynamically loaded position-independent kernel modules with a reference-counted driver registry. It boots into the text `K>` shell; the shell's `desktop` command starts `/bin/desktop` as a separate user-mode window manager with checked framebuffer and mouse syscalls.
 
 ```mermaid
 flowchart LR
@@ -51,14 +51,14 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `kernel/shared/src/process.rs` | Process table: IDs, waiting, ending, orphans, arguments and foreground programs | Shared; runs on the PC, compiles for ARMv6 |
 | `kernel/shared/src/terminal.rs`, `terminal_calls.rs` | Terminals between the desktop or `telnetd`, a shell and its programs | Shared; runs on the PC and the Pi |
 | `kernel/shared/src/console.rs`, `file_calls.rs` | Text output, keys and files of programs, and the keyboard layout from `/keyboard.conf` | Shared; runs on the PC and the Pi |
-| `kernel/shared/src/pages.rs` | Hands out pages of physical memory | Shared; used by the PC so far |
+| `kernel/shared/src/pages.rs`, `extra_memory.rs` | Hands out pages of physical memory, and extra memory to programs | Shared; runs on the PC and the Pi |
 | `kernel/x64/src/sched/mod.rs` | Kernel stacks, page-table activation, interrupt blocking and context switching for the shared scheduler | Implemented for fixed capacities |
 | `kernel/x64/src/fs/fat32.rs` | FAT32 mounting, file reads/writes, and directory listing | Implemented |
 | `kernel/shared/src/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
 | `kernel/shared/src/elf.rs` | Checks ELF32 and ELF64 programs and loads ELF32 ones | Shared; runs on the PC and the Pi |
 | `kernel/x64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
-| `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | Eight-process implementation |
-| `kernel/x64/src/process/mod.rs` | Loads programs, frees their memory and blocks threads for the shared process table | Eight-process implementation |
+| `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | Sixteen-process implementation |
+| `kernel/x64/src/process/mod.rs` | Loads programs, frees their memory and blocks threads for the shared process table | Sixteen-process implementation |
 | `kernel/x64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
 | `kernel/x64/src/arch/x86_64/syscall.rs` | Graphics, mouse and memory syscalls; all others are in `kernel/shared/src/syscall.rs` | Implemented |
 | `kernel/x64/src/drivers/framebuffer.rs` | Framebuffer/back-buffer mapping and presentation | Implemented for QEMU DISPI |
@@ -119,10 +119,10 @@ The bootloader and 32-bit pre-kernel use fixed low-memory addresses. The pre-ker
 | `0x400000`–`0x500000` | Per-process virtual ELF image region |
 | `0x600000`–`0x640000` | Four 64 KiB Rust kernel-module slots |
 | `0x700000`–`0x800000` | Per-process virtual user stack region |
-| `0x400000`–`0x4000000` | E820-checked first-fit pool for eight reusable process slots; reserved ranges are excluded |
+| `0x800000`–`0x1000000`, from `0x2000000` | Pages for programs, checked against the E820 map |
 | `0x1000000` | Graphics back buffer (about 8 MiB) |
 
-The legacy pre-kernel `MemoryManager::printMemoryInfo()` can read and display the E820 count and entries. Its bump allocator advances in 4 KiB units and does not use E820, and the current loader does not initialize it. The 64-bit Rust kernel's process allocator separately consumes the E820 map for an E820-checked first-fit slot allocator, excluding boot, kernel, graphics, and other reserved ranges; reaped slots can be reused.
+The legacy pre-kernel `MemoryManager::printMemoryInfo()` can read and display the E820 count and entries. Its bump allocator advances in 4 KiB units and does not use E820, and the current loader does not initialize it. The 64-bit Rust kernel hands out single pages of the memory that the E820 map declares usable, except boot, kernel and graphics ranges, and takes them back when a program ends.
 
 ## Rust kernel initialization sequence
 

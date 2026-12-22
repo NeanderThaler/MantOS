@@ -7,7 +7,7 @@
 
 /// Kernel threads come first, then one thread for each process, then idle.
 pub const KERNEL_THREADS: usize = 2;
-pub const MAX_PROCESSES: usize = 8;
+pub const MAX_PROCESSES: usize = 16;
 pub const FIRST_PROCESS_THREAD: usize = KERNEL_THREADS;
 pub const IDLE_THREAD: usize = KERNEL_THREADS + MAX_PROCESSES;
 pub const MAX_THREADS: usize = IDLE_THREAD + 1;

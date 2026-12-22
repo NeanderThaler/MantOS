@@ -1,4 +1,3 @@
-use super::allocator::PAGE_SIZE;
 use super::page_table::{self, PageState, ADDRESS_MASK, PRESENT, PRESENT_USER};
 use super::{physical, range};
 use mantos_core::extra_memory::{self, Area, PageTables, NOT_USER};
@@ -330,6 +329,7 @@ pub fn release(page_directory: u64, slot: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::allocator::PAGE_SIZE;
 
     #[test]
     fn anonymous_range_is_canonical_and_page_aligned() {
