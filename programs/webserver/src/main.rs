@@ -267,13 +267,17 @@ fn open_listener() -> Option<u64> {
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
-    sdk::write_str("webserver: listening on 10.0.2.15:80\n");
+    let mut announced = false;
     let connections = unsafe { &mut *core::ptr::addr_of_mut!(CONNECTIONS) };
     loop {
         let Some(listener) = open_listener() else {
-            sdk::wait_event(100);
-            continue;
+            sdk::write_str("webserver: cannot listen on port 80; it may already be in use\n");
+            return 1;
         };
+        if !announced {
+            sdk::write_str("webserver: listening on 10.0.2.15:80\n");
+            announced = true;
+        }
         loop {
             let now = sdk::ticks();
             let mut busy = false;

@@ -651,13 +651,17 @@ fn open_listener() -> Option<u64> {
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
-    sdk::write_str("telnetd: listening on 10.0.2.15:23\n");
+    let mut announced = false;
     let mut sessions: [Option<Session>; MAX_SESSIONS] = [const { None }; MAX_SESSIONS];
     loop {
         let Some(listener) = open_listener() else {
-            sdk::wait_event(100);
-            continue;
+            sdk::write_str("telnetd: cannot listen on port 23; it may already be in use\n");
+            return 1;
         };
+        if !announced {
+            sdk::write_str("telnetd: listening on 10.0.2.15:23\n");
+            announced = true;
+        }
         loop {
             let now = sdk::ticks();
             let mut busy = false;
