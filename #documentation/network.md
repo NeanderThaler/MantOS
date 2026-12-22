@@ -54,6 +54,9 @@ retransmission. It retransmits after 50 ticks (0.5 seconds at 100 ticks per
 second), up to 20 unanswered retransmissions. A closed descriptor can linger for
 1,000 ticks (10 seconds).
 
+Programs accept connections, or open them with system call 67. A new connection
+tells whether it is refused, gets no answer within 10 seconds, or has no route.
+
 The receive window advertises free space in the 16 KiB TCP receive buffer. A
 window update is sent when free space has grown by at least half the buffer
 compared with what the peer knows. UDP keeps the source address and port with
