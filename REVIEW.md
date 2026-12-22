@@ -161,8 +161,8 @@ Connecting to port 23 immediately returns a shell prompt that can read files and
 
 **16. File API and FAT32 limits**
 - [`SYS_FS_READ`](kernel/shared/src/file_calls.rs#L61) takes no buffer size and assumes 64 KiB. The [`worker`](programs/worker/src/main.rs) test passed a 64-byte buffer (since fixed), which was safe only because `hello.txt` is 24 bytes. Files over 64 KiB cannot be read at all. Add `open`/`read`/`seek`/`close` with explicit lengths.
-- Disk I/O runs with interrupts off and without a FAT cache. [`validate_chain`](kernel/x64/src/fs/fat32.rs#L1038) rereads FAT sectors up to three times per cluster. Even one cached FAT sector would help considerably.
-- New files get [lowercase short names](kernel/shared/src/lfn.rs#L251), which FAT does not allow, and a unit test locks that in. Free-space information (FSInfo) is never updated. Full directories [cannot grow](kernel/x64/src/fs/fat32.rs#L445). There is no delete, rename or mkdir.
+- Disk I/O runs with interrupts off. [`validate_chain`](kernel/shared/src/fat32.rs) rereads FAT sectors while validating whole chains; range reads cache one FAT sector while walking a file.
+- New files get [lowercase short names](kernel/shared/src/lfn.rs#L251), which FAT does not allow, and a unit test locks that in. Free-space information (FSInfo) is never updated. Full directories [cannot grow](kernel/shared/src/fat32.rs). There is no delete, rename or mkdir.
 - The [ATA driver](kernel/x64/src/drivers/ata.rs#L89) does not check the device-fault bit, so some failed writes can look successful.
 
 **17. Memory protection is incomplete.** User pages are all writable and executable, ELF segment permissions are ignored, and the [16 KiB kernel stacks](kernel/x64/src/sched/mod.rs#L12) sit next to each other without guard pages. Once fault handling exists, add guard pages first, then NX and read-only code.
@@ -180,7 +180,7 @@ This is the most careful code in the repository: bounded polling everywhere, str
 
 - **SD clock.** [`SdHost::initialize`](kernel/arm/rust/src/sdhost.rs#L204) ends with the divider at 0, the fastest setting, but card identification needs 400 kHz or less. There is no API to set it, so the caller must reprogram the clock after initialisation. The uncommitted SD work adds `set_clock_divider`.
 - **No read/write recovery.** After a failed transfer the controller can stay busy until it is fully reinitialised. Define that recovery path.
-- **Append cost.** [`append_result`](kernel/arm/rust/src/fat32.rs#L265) copies the whole file on every append. That is good for rollback, but logging one record at a time costs quadratic writes and card wear. The new preallocated log avoids this; use it for diagnostics.
+- **Append cost.** [`append_result`](kernel/shared/src/fat32.rs#L265) copies the whole file on every append. That is good for rollback, but logging one record at a time costs quadratic writes and card wear. The new preallocated log avoids this; use it for diagnostics.
 - **Diverging copies.** All ten user programs now build on the SDK and type-check for ARMv6, but the kernels still differ. The PC and ARM FAT32 drivers are separate implementations with different append behaviour, while `lfn.rs` is shared since 2026-12-22. Moving one FAT32 version into `kernel/shared` as well fits the "one MantOS" goal, and is cheaper before writes are enabled on the Pi.
 
 **Strategy:** native Pi Ethernet is blocked on an observation method, and WP09–WP11 will inherit any weakness of the PC kernel. With findings 1–4 fixed, finding 5 is the last one I would close before adding new ARM features.

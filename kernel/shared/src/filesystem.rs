@@ -1,4 +1,4 @@
-use mantos_core::Diagnostic;
+use crate::Diagnostic;
 
 /// A writable filesystem with atomic append semantics.
 ///
