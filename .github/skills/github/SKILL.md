@@ -12,6 +12,7 @@ Use the [PowerShell helper](./github.ps1) for issues and pull requests of `Neand
 - **The repository is public, and so is every issue, pull request and comment.** Leave out passwords, personal details and private paths. The helper refuses text with a value from `.env`, but it cannot recognize everything.
 - Never print, log, commit or paste the token. Do not read it yourself; call the helper.
 - Open issues for larger tasks, not for every small fix. Search the open ones first.
+- Large goals are epics: issues with the label `epic` whose parts are sub-issues. Put new larger tasks into a fitting epic, and mark an issue that must wait for another one as blocked.
 - Open a pull request only for a branch that is pushed and tested, and say what was tested and what was not.
 - Merging, deleting branches, and closing issues or pull requests of other people is up to the user, unless they ask for it.
 - Link related work: `Part of #12` in a pull request, or `Closes #12` if merging it finishes the task.
@@ -27,6 +28,10 @@ $github = '.\.github\skills\github\github.ps1'
 & $github CreateIssue -Title 'Share one FAT32 driver' -BodyFile $file -Labels enhancement
 & $github Comment -Number 12 -BodyFile $file
 & $github UpdateIssue -Number 12 -State closed
+
+& $github CreateIssue -Title 'Networking' -BodyFile $file -Labels epic
+& $github AddSubIssue -Number 9 -Other 3   # 3 becomes part of 9
+& $github BlockedBy -Number 5 -Other 4     # 5 waits for 4
 
 & $github ListPulls -State all
 & $github CreatePull -Title 'Run any number of programs' -Head feature/name -Base master -BodyFile $file -Draft
