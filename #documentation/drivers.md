@@ -16,7 +16,7 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output.
 - [vga.rs](../kernel/x64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
 - [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
-- [keyboard_layout.rs](../kernel/x64/src/drivers/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
+- [keyboard_layout.rs](../kernel/shared/src/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
 - [mouse.rs](../kernel/x64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
 - [framebuffer.rs](../kernel/x64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped rectangles and characters, and dirty-region presentation.
 - [font.rs](../kernel/x64/src/drivers/font.rs): 8×16 bitmap font for the graphical desktop.

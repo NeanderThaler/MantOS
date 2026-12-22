@@ -51,7 +51,7 @@ Two rules keep this correct. New kernel code that produces work for a program mu
 
 Programs read key codes, not characters, so the desktop types the copied text. The [desktop guide](./%23documentation/programs/desktop.md#copying-and-pasting) describes it. Keep in mind when changing keyboard code:
 
-- The codes `0x60` to `0x67` in [keyboard_layout.rs](./kernel/x64/src/drivers/keyboard_layout.rs) stand for the characters `@ [ \ ] { | } ~`. The [keyboard driver](./kernel/x64/src/drivers/keyboard.rs) creates them for AltGr keys, and the desktop pastes with them. Programs only call `translate` and need to know nothing about AltGr.
+- The codes `0x60` to `0x67` in [keyboard_layout.rs](./kernel/shared/src/keyboard_layout.rs) stand for the characters `@ [ \ ] { | } ~`. The [keyboard driver](./kernel/x64/src/drivers/keyboard.rs) creates them for AltGr keys, and the desktop pastes with them. Programs only call `translate` and need to know nothing about AltGr.
 - The kernel wakes the desktop when a terminal that refused a key has been read empty.
 - The editor now draws only after handling all waiting keys. Otherwise it would redraw its window for every pasted character.
 

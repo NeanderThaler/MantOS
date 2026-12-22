@@ -33,7 +33,7 @@ See [Processes and multithreading](process.md) for scheduler and address-space d
 | [drivers/](../kernel/x64/src/drivers/) | Rust hardware drivers and driver registry |
 | [fs/](../kernel/x64/src/fs/) | FAT32 and long-filename support |
 | [process/](../kernel/x64/src/process/) | Process memory, allocation, and page mapping |
-| [sched/mod.rs](../kernel/x64/src/sched/mod.rs) | Unified kernel-thread and user-process scheduler |
+| [sched.rs](../kernel/shared/src/sched.rs) | Shared scheduler for kernel threads and processes; [sched/mod.rs](../kernel/x64/src/sched/mod.rs) performs its switches on the PC |
 | [modules/](../kernel/x64/src/modules/) | Module validation, loading, and lifecycle |
 | [program/](../kernel/x64/src/program/) | ELF64 executable loading |
 | [shell.rs](../kernel/x64/src/shell.rs) | Rust kernel shell and `K>` prompt |

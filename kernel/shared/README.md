@@ -29,6 +29,14 @@ network checksum and frame codecs are implemented in `mantos_core::net`.
   `Timeout` when the deadline or poll budget is exhausted. A zero budget performs no device
   access.
 
+- **`sched::Scheduler`, `process::ProcessTable`, `terminal::Terminals`**: these decide
+  but never touch hardware. The target calls them with interrupts disabled and performs
+  what they return: a switch, a wait, a wake-up or the freeing of memory. They use no
+  64-bit atomics, which ARMv6 lacks, and must stay valid when all bytes are zero where
+  noted, so that they need no space in the kernel image.
+- **`keyboard_layout`**: translates set-1 scancodes. Reading a keyboard is up to the
+  target.
+
 All errors are values, not panics. Unsafe platform implementations remain responsible for
 DMA/cache correctness, buffer capacity, and hardware behavior.
 

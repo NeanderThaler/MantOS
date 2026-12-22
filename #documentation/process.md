@@ -21,7 +21,7 @@ The current source provides a fixed-capacity process implementation with the fol
 
 | Area | Current behavior | Consequence for this feature |
 | --- | --- | --- |
-| Scheduler | [sched/mod.rs](../kernel/x64/src/sched/mod.rs) has two kernel slots, eight user slots, an idle slot, reusable states, and timer-driven round-robin scheduling. | The fixed-capacity scheduler is implemented; general thread creation and dynamic run queues remain later work. |
+| Scheduler | The [shared scheduler](../kernel/shared/src/sched.rs), with its [PC part](../kernel/x64/src/sched/mod.rs), has two kernel slots, eight user slots, an idle slot, reusable states, and timer-driven round-robin scheduling. | The fixed-capacity scheduler is implemented; general thread creation and dynamic run queues remain later work. |
 | Rust kernel startup | [main.rs](../kernel/x64/src/main.rs) spawns the kernel shell thread and starts the unified scheduler. | The normal boot path enters the scheduler with an idle fallback. |
 | User entry | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) keeps per-process user entry/stack data and updates the TSS ring-0 stack on each user-slot activation. | Sequential and concurrent user entry are implemented for the fixed eight-process layout. |
 | Program loading | [memory.rs](../kernel/x64/src/process/memory.rs) loads ELF images into process-owned physical pages at fixed virtual addresses. | Eight private address spaces and cleanup are implemented; malformed loads are rejected without leaking slots. |

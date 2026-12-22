@@ -2,7 +2,7 @@
 
 How to get the [Nightfall desktop](programs/desktop.md) running on the Raspberry Pi 1 Model B+, starting with work that needs no monitor and no board.
 
-- **Status:** proposed on 2026-12-22. Step 1 is done; nothing else is implemented.
+- **Status:** proposed on 2026-12-22. Steps 0 and 1 are done, and step 3 is well under way.
 - **Place in the roadmap:** this details WP09, WP10, WP11 and WP14 of the [immediate next steps](immediate-next-steps.md) for the Pi. The [Raspberry Pi plan](raspberry-pi-plan.md) stays the authority on recovery and board trials.
 - **Goal:** the same desktop, shell and programs as on the PC, on an HDMI monitor with a USB keyboard and mouse.
 
@@ -10,10 +10,10 @@ How to get the [Nightfall desktop](programs/desktop.md) running on the Raspberry
 
 | Step | Result | Needs | Size |
 | --- | --- | --- | --- |
-| [0](#step-0--one-branch) | One branch with the desktop and the current Pi code | — | Small |
+| [0](#step-0--one-branch) | **Done:** one branch with the desktop and the current Pi code | — | Small |
 | [1](#step-1--a-desktop-that-fits-1280720) | **Done:** the desktop fits 1280×720 and ten other sizes | — | Small |
 | [2](#step-2--a-picture-over-hdmi) | An ARM image draws the welcome screen in QEMU | 0, better after 1 | Medium |
-| [3](#step-3--separate-the-kernel-from-the-pc-hardware) | Processes, terminals and system calls no longer depend on the PC | 0 | Large |
+| [3](#step-3--separate-the-kernel-from-the-pc-hardware) | **Mostly done:** processes, terminals and system calls no longer depend on the PC | 0 | Large |
 | [4](#step-4--run-programs-on-arm) | `hello` and `msh` run on the emulated Pi | 2, 3 | **Largest** |
 | [5](#step-5--files-without-touching-the-sd-card) | Programs and files come from the boot image | 4 | Small |
 | [6](#step-6--usb-keyboard-and-mouse) | Keyboard and mouse work | 4 for use, 0 to start | Large |
@@ -97,15 +97,15 @@ A separate ARM image, `mantos-hdmi`, draws the welcome screen and some text. It 
 
 Move code in small pieces. After each, all PC tests and the QEMU regression test must pass, so that the PC never stops working.
 
-| Piece | What stays behind for each processor |
-| --- | --- |
-| [Terminals](../kernel/x64/src/terminal.rs) | Nothing |
-| [Scheduler](../kernel/x64/src/sched/mod.rs) | Switching threads, blocking interrupts, waiting for an interrupt |
-| [Processes](../kernel/x64/src/process/mod.rs) | Page tables, address ranges, entering a program |
-| [System calls](syscalls.md) | Reading and writing registers |
-| [Keyboard layout](../kernel/x64/src/drivers/keyboard_layout.rs), AltGr, input queues | Reading the device |
+| Piece | What stays behind for each processor | Status |
+| --- | --- | --- |
+| [Terminals](../kernel/shared/src/terminal.rs) | [Locking and waiting](../kernel/x64/src/terminal.rs) | **Shared** |
+| [Scheduler](../kernel/shared/src/sched.rs) | [Switching threads, blocking interrupts, waiting for an interrupt](../kernel/x64/src/sched/mod.rs) | **Shared** |
+| [Processes](../kernel/shared/src/process.rs) | [Page tables, address ranges, entering a program](../kernel/x64/src/process/mod.rs) | **Shared** |
+| [Keyboard layout](../kernel/shared/src/keyboard_layout.rs) and AltGr codes | Reading the device; the input queue is still in the [PC driver](../kernel/x64/src/drivers/keyboard.rs) | **Shared**, except the queue |
+| [System calls](syscalls.md) | Reading and writing registers | Open |
 
-ARMv6 has no 64-bit atomic counters. The two in the scheduler must change, for example to a value read with interrupts blocked.
+ARMv6 has no 64-bit atomic counters. The shared scheduler uses plain counters, read with interrupts blocked.
 
 **Done when** the shared parts also compile for ARMv6, their tests run once on the host, and nothing has changed on the PC.
 
