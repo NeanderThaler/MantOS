@@ -25,7 +25,7 @@ The PC receiver’s optional `--jsonl PATH` writes UTC-stamped event and sequenc
 - Static guest configuration: `10.0.2.15/24`, gateway `10.0.2.2`.
 - PCI `8086:100e` detection, memory BAR mapping, bus mastering, and low-RAM RX/TX descriptor rings.
 - Polling and IRQ-driven packet I/O with checksum validation, bounded buffers, and TX completion handling.
-- Four TCP socket descriptors with handshake, ordered delivery, retransmission, close handling, and demultiplexing by local port and peer address.
+- Twelve TCP sockets with separate listeners and accepted connections, handshake, ordered delivery, retransmission with a limit of about 10 seconds, close handling, and demultiplexing by local port and peer address.
 - Four UDP socket descriptors with bind/connect/send/receive/close operations, source metadata in the Rust kernel API, bounded datagram queues, and connected-socket filtering.
 - Syscalls 25–31 for TCP socket creation, bind, listen, accept, send, receive, and close; syscalls 43–48 for UDP socket, bind, connect, send, receive, and close.
 - Automatic `webserver` startup with static content from `/www`, plus automatic `telnetd` startup with a remote shell on guest port 23.

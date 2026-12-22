@@ -16,12 +16,16 @@ const IPV4_HEADER: usize = 20;
 const TCP_HEADER: usize = 20;
 const MAX_TCP_PAYLOAD: usize = 1460;
 const MAX_FRAME: usize = ETHERNET_HEADER + IPV4_HEADER + TCP_HEADER + MAX_TCP_PAYLOAD;
-const SEND_CAPACITY: usize = 16 * 1024;
+const SEND_CAPACITY: usize = 8 * 1024;
 const RECEIVE_CAPACITY: usize = 4096;
 const ARP_CACHE_SIZE: usize = 4;
-const MAX_SOCKETS: usize = 4;
+const MAX_SOCKETS: usize = 12;
+/// Connections per listener that may be waiting for `accept`.
+const MAX_PENDING: usize = 4;
 pub const UDP_FD_BASE: u64 = MAX_SOCKETS as u64;
 const RETRANSMIT_TICKS: u64 = 50;
+/// Unanswered retransmissions before the peer is considered gone (10 seconds).
+const MAX_RETRANSMITS: u8 = 20;
 /// How long a closed descriptor's connection may take to finish (10 seconds).
 const LINGER_TICKS: u64 = 1000;
 
@@ -58,6 +62,8 @@ struct Socket {
     /// Process holding the descriptor. `None` with an open state means that the
     /// descriptor was closed but the connection is still shutting down.
     owner: Option<u32>,
+    /// Listener whose `accept` has not returned this connection yet.
+    pending: Option<usize>,
     closed_tick: u64,
     state: TcpState,
     local_port: u16,
@@ -79,11 +85,13 @@ struct Socket {
     peer_closed: bool,
     last_packet: LastPacket,
     last_tick: u64,
+    retransmits: u8,
 }
 
 impl Socket {
     const EMPTY: Self = Self {
         owner: None,
+        pending: None,
         closed_tick: 0,
         state: TcpState::Closed,
         local_port: 0,
@@ -105,7 +113,14 @@ impl Socket {
         peer_closed: false,
         last_packet: LastPacket::None,
         last_tick: 0,
+        retransmits: 0,
     };
+
+    /// Whether the slot can be reused. A connection that ends before `accept`
+    /// has no descriptor that anyone could close.
+    fn is_free(&self) -> bool {
+        self.state == TcpState::Closed && (self.owner.is_none() || self.pending.is_some())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -169,11 +184,42 @@ fn socket_at(fd: u64) -> Option<&'static mut Socket> {
 }
 
 fn claim_socket(table: &mut [Socket], pid: u32) -> Option<usize> {
-    let index = table
+    let index = table.iter().position(Socket::is_free)?;
+    // The buffers are large, and their contents beyond the lengths are unused.
+    let socket = &mut table[index];
+    clear_connection(socket);
+    socket.owner = Some(pid);
+    socket.pending = None;
+    socket.closed_tick = 0;
+    socket.local_port = 0;
+    Some(index)
+}
+
+/// Reserves a socket for a new connection to whichever process listens on `port`.
+fn claim_for_listener(table: &mut [Socket], port: u16) -> Option<usize> {
+    let listener = table
         .iter()
-        .position(|socket| socket.owner.is_none() && socket.state == TcpState::Closed)?;
-    table[index] = Socket::EMPTY;
-    table[index].owner = Some(pid);
+        .position(|socket| socket.state == TcpState::Listening && socket.local_port == port)?;
+    let waiting = table
+        .iter()
+        .filter(|socket| socket.pending == Some(listener) && socket.state != TcpState::Closed)
+        .count();
+    if waiting >= MAX_PENDING {
+        return None;
+    }
+    let owner = table[listener].owner?;
+    let index = claim_socket(table, owner)?;
+    table[index].pending = Some(listener);
+    table[index].local_port = port;
+    Some(index)
+}
+
+fn take_pending(table: &mut [Socket], listener: usize) -> Option<usize> {
+    let index = table.iter().position(|socket| {
+        socket.pending == Some(listener)
+            && matches!(socket.state, TcpState::Established | TcpState::LastAck)
+    })?;
+    table[index].pending = None;
     Some(index)
 }
 
@@ -322,6 +368,7 @@ fn clear_connection(socket: &mut Socket) {
     socket.peer_closed = false;
     socket.last_packet = LastPacket::None;
     socket.last_tick = 0;
+    socket.retransmits = 0;
 }
 
 /// Drops the active connection immediately and tells the peer.
@@ -358,6 +405,7 @@ fn handle_acknowledgment(acknowledgment: u32) {
     }
     let acknowledged = acknowledgment - socket.send_unacked;
     socket.send_unacked = acknowledgment;
+    socket.retransmits = 0;
     if socket.last_packet == LastPacket::Data {
         if acknowledged >= socket.last_len as u32 {
             socket.unacked_start = socket.unsent_start;
@@ -391,6 +439,7 @@ fn send_fin() -> bool {
     };
     socket.last_packet = LastPacket::Fin;
     socket.last_tick = timer::ticks();
+    socket.retransmits = 0;
     true
 }
 
@@ -426,6 +475,7 @@ fn send_next_data() {
         socket.last_len = length;
         socket.last_packet = LastPacket::Data;
         socket.last_tick = timer::ticks();
+        socket.retransmits = 0;
     }
 }
 
@@ -436,6 +486,11 @@ fn retransmit() {
     {
         return;
     }
+    if socket.retransmits >= MAX_RETRANSMITS {
+        abort_connection();
+        return;
+    }
+    socket.retransmits += 1;
     match socket.last_packet {
         LastPacket::None => {}
         LastPacket::SynAck => {
@@ -554,6 +609,35 @@ fn handle_fin(sequence: u32, payload_length: usize) {
     maybe_send_fin();
 }
 
+/// Starts the handshake for a new client on its own socket, so that the listener
+/// stays available. The normal retransmission timer resends a lost reply.
+fn open_connection(
+    source_ip: u32,
+    source_mac: [u8; 6],
+    source_port: u16,
+    destination_port: u16,
+    sequence: u32,
+) {
+    let table = socket_table();
+    let Some(index) = claim_for_listener(table, destination_port) else {
+        return;
+    };
+    let socket = &mut table[index];
+    socket.peer_ip = source_ip;
+    socket.peer_mac = source_mac;
+    socket.peer_port = source_port;
+    socket.initial_sequence = 0x1357_9bdf;
+    socket.send_unacked = socket.initial_sequence;
+    socket.send_next = socket.initial_sequence.wrapping_add(1);
+    socket.receive_next = sequence.wrapping_add(1);
+    socket.state = TcpState::SynReceived;
+    socket.last_packet = LastPacket::SynAck;
+    socket.last_tick = timer::ticks();
+    let (initial_sequence, receive_next) = (socket.initial_sequence, socket.receive_next);
+    unsafe { ACTIVE_SOCKET = index };
+    let _ = send_tcp(TCP_SYN | TCP_ACK, initial_sequence, receive_next, &[]);
+}
+
 fn handle_tcp(source_ip: u32, destination_ip: u32, segment: &[u8], source_mac: [u8; 6]) {
     if segment.len() < TCP_HEADER || destination_ip != MY_IP {
         return;
@@ -572,69 +656,19 @@ fn handle_tcp(source_ip: u32, destination_ip: u32, segment: &[u8], source_mac: [
     let flags = segment[13];
     let payload = &segment[header_length..];
 
-    let index = {
-        let table = socket_table();
-        if flags & TCP_SYN != 0 {
-            table
-                .iter()
-                .position(|socket| {
-                    socket.state == TcpState::Listening && socket.local_port == destination_port
-                })
-                .or_else(|| {
-                    table.iter().position(|socket| {
-                        socket.state != TcpState::Closed
-                            && socket.local_port == destination_port
-                            && socket.peer_ip == source_ip
-                            && socket.peer_port == source_port
-                    })
-                })
-        } else {
-            table.iter().position(|socket| {
-                socket.state != TcpState::Closed
-                    && socket.local_port == destination_port
-                    && socket.peer_ip == source_ip
-                    && socket.peer_port == source_port
-            })
+    let connection = socket_table().iter().position(|socket| {
+        !matches!(socket.state, TcpState::Closed | TcpState::Listening)
+            && socket.local_port == destination_port
+            && socket.peer_ip == source_ip
+            && socket.peer_port == source_port
+    });
+    let Some(index) = connection else {
+        if flags & (TCP_SYN | TCP_ACK | TCP_RST) == TCP_SYN {
+            open_connection(source_ip, source_mac, source_port, destination_port, sequence);
         }
+        return;
     };
-    let Some(index) = index else { return };
     unsafe { ACTIVE_SOCKET = index };
-
-    {
-        let socket = socket();
-        if socket.state == TcpState::Listening
-            && flags & TCP_SYN != 0
-            && destination_port == socket.local_port
-        {
-            socket.peer_ip = source_ip;
-            socket.peer_mac = source_mac;
-            socket.peer_port = source_port;
-            socket.initial_sequence = 0x1357_9bdf;
-            socket.send_unacked = socket.initial_sequence;
-            socket.send_next = socket.initial_sequence.wrapping_add(1);
-            socket.receive_next = sequence.wrapping_add(1);
-            socket.send_len = 0;
-            socket.unsent_start = 0;
-            socket.unacked_start = 0;
-            socket.receive_len = 0;
-            socket.close_pending = false;
-            socket.peer_closed = false;
-            if send_tcp(TCP_SYN | TCP_ACK, socket.initial_sequence, socket.receive_next, &[]) {
-                socket.state = TcpState::SynReceived;
-                socket.last_packet = LastPacket::SynAck;
-                socket.last_tick = timer::ticks();
-            }
-            return;
-        }
-        if socket.state == TcpState::Closed
-            || socket.state == TcpState::Listening
-            || source_ip != socket.peer_ip
-            || source_port != socket.peer_port
-            || destination_port != socket.local_port
-        {
-            return;
-        }
-    }
 
     if flags & TCP_RST != 0 {
         let socket = socket();
@@ -653,6 +687,7 @@ fn handle_tcp(source_ip: u32, destination_ip: u32, segment: &[u8], source_mac: [
                 socket.send_unacked = acknowledgment;
                 socket.state = TcpState::Established;
                 socket.last_packet = LastPacket::None;
+                socket.retransmits = 0;
                 if !payload.is_empty() {
                     handle_payload(sequence, payload);
                 }
@@ -916,16 +951,16 @@ pub fn listen(fd: u64) -> i64 {
     result
 }
 
+/// Returns the descriptor of the next established connection. The listener
+/// stays open.
 pub fn accept(fd: u64) -> i64 {
     let flags = crate::sched::interrupt_save();
-    let Some(socket) = socket_at(fd) else {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    };
-    let result = match socket.state {
-        TcpState::Established => 0,
-        TcpState::Closed => ERROR,
-        _ => WOULD_BLOCK,
+    let result = match socket_at(fd).map(|socket| socket.state) {
+        None => INVALID,
+        Some(TcpState::Listening) => {
+            take_pending(socket_table(), fd as usize).map_or(WOULD_BLOCK, |index| index as i64)
+        }
+        Some(_) => ERROR,
     };
     crate::sched::interrupt_restore(flags);
     result
@@ -1013,7 +1048,16 @@ pub fn close(fd: u64) -> i64 {
             socket.close_pending = true;
             maybe_send_fin();
         }
-        TcpState::Closed | TcpState::Listening | TcpState::SynReceived => abort_connection(),
+        TcpState::Listening => {
+            abort_connection();
+            for index in 0..MAX_SOCKETS {
+                if socket_table()[index].pending == Some(fd as usize) {
+                    unsafe { ACTIVE_SOCKET = index };
+                    abort_connection();
+                }
+            }
+        }
+        TcpState::Closed | TcpState::SynReceived => abort_connection(),
         TcpState::FinWait1 | TcpState::LastAck => {}
     }
     crate::sched::interrupt_restore(flags);
@@ -1230,6 +1274,69 @@ mod tests {
         assert_eq!(claim_socket(&mut table, 1), Some(0));
         assert_eq!(claim_socket(&mut table, 2), Some(1));
         assert_eq!(claim_socket(&mut table, 3), None);
+    }
+
+    fn segment(source_port: u16, sequence: u32, acknowledgment: u32, flags: u8) -> [u8; 20] {
+        let mut segment = [0u8; TCP_HEADER];
+        put16(&mut segment, 0, source_port);
+        put16(&mut segment, 2, 80);
+        put32(&mut segment, 4, sequence);
+        put32(&mut segment, 8, acknowledgment);
+        segment[12] = 5 << 4;
+        segment[13] = flags;
+        let checksum = checksum::tcp(GATEWAY_IP, MY_IP, &segment);
+        put16(&mut segment, 16, checksum);
+        segment
+    }
+
+    // The only test that uses the global TCP table, because tests run in parallel.
+    #[test]
+    fn a_listener_accepts_several_clients_and_ignores_unfinished_handshakes() {
+        let deliver = |port, sequence, acknowledgment, flags| {
+            let segment = segment(port, sequence, acknowledgment, flags);
+            handle_tcp(GATEWAY_IP, MY_IP, &segment, [2, 0, 0, 0, 0, 1]);
+        };
+        let listener = socket_open() as u64;
+        assert_eq!((bind(listener, 80), listen(listener)), (0, 0));
+
+        for port in [1001, 1002, 1003] {
+            deliver(port, 500, 0, TCP_SYN);
+        }
+        deliver(1002, 500, 0, TCP_SYN);
+        assert_eq!(accept(listener), WOULD_BLOCK);
+
+        deliver(1002, 501, 0x1357_9be0, TCP_ACK);
+        deliver(1003, 501, 0x1357_9be0, TCP_ACK);
+        let first = accept(listener);
+        let second = accept(listener);
+        assert!(first > 0 && second > 0 && first != second);
+        assert_eq!(accept(listener), WOULD_BLOCK);
+        assert_eq!(accept(first as u64), ERROR);
+
+        assert_eq!(close(first as u64), 0);
+        assert_eq!(receive(first as u64, &mut [0; 1]), INVALID);
+        assert_eq!(close(listener), 0);
+        let half_open = socket_table().iter().find(|socket| socket.pending == Some(listener as usize));
+        assert!(half_open.is_some_and(Socket::is_free));
+        assert_eq!(receive(second as u64, &mut [0; 1]), WOULD_BLOCK);
+        release_process(crate::sched::current_id());
+    }
+
+    #[test]
+    fn waiting_connections_are_limited_per_listener() {
+        let mut table = [Socket::EMPTY; MAX_PENDING + 3];
+        table[0].owner = Some(1);
+        table[0].local_port = 80;
+        table[0].state = TcpState::Listening;
+        assert!(claim_for_listener(&mut table, 23).is_none());
+        for _ in 0..MAX_PENDING {
+            let index = claim_for_listener(&mut table, 80).unwrap();
+            assert_eq!(table[index].owner, Some(1));
+            table[index].state = TcpState::SynReceived;
+        }
+        assert!(claim_for_listener(&mut table, 80).is_none());
+        table[1].state = TcpState::Closed;
+        assert_eq!(claim_for_listener(&mut table, 80), Some(1));
     }
 
     #[test]

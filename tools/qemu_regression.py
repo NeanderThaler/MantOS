@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Check in QEMU that MantOS survives faulting and killed programs and a warm reset.
+"""Check in QEMU that MantOS survives faulting and killed programs, idle
+network clients, and a warm reset.
 
 Usage: python3 tools/qemu_regression.py --disk mantoshdd.img --kernel kernel64/kernel64.bin
 
-The disk needs current /bin/parent, /bin/worker, /bin/top and /bin/webserver
-programs. It is copied first
+The disk needs current programs. It is copied first
 and never modified.
 """
 
@@ -61,15 +61,53 @@ def _check_web_server(port, description):
             raise RuntimeError(f"{description}: request {number} got {reply!r}")
 
 
+def _telnet(port, timeout):
+    client = socket.create_connection(("127.0.0.1", port), 5)
+    client.settimeout(timeout)
+    _read_until(client, b"mantos> ")
+    return client
+
+
+def _read_until(client, needle):
+    data = b""
+    while needle not in data:
+        received = client.recv(4096)
+        if not received:
+            raise RuntimeError(f"connection closed before {needle!r}: {data!r}")
+        data += received
+    return data
+
+
+def _check_idle_clients(web_port, telnet_port):
+    """Hold connections open and require that other clients are still served."""
+    idle = [socket.create_connection(("127.0.0.1", web_port), 5) for _ in range(3)]
+    try:
+        _check_web_server(web_port, "with three idle clients")
+        idle[0].settimeout(20)
+        if idle[0].recv(1):
+            raise RuntimeError("an idle web client received data")
+    finally:
+        for client in idle:
+            client.close()
+    # The first session waits for a process that does not end.
+    with _telnet(telnet_port, 10) as waiting, _telnet(telnet_port, 10) as other:
+        waiting.sendall(b"wait 1\r\n")
+        time.sleep(0.5)
+        other.sendall(b"pwd\r\n")
+        _read_until(other, b"/\r\nmantos> ")
+
+
 def run(disk, kernel, qemu, timeout, run_dir):
     port = _free_port()
+    telnet_port = _free_port()
     prompt = PROMPT.encode()
     serial = run_dir / "serial.log"
     copy = _prepare_x86_disk(disk, kernel, run_dir)
     process = subprocess.Popen(
         [qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown",
          "-serial", f"file:{serial}", "-drive", f"file={copy},format=raw",
-         "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:80", "-device", "e1000,netdev=net0"],
+         "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:80,"
+         f"hostfwd=tcp:127.0.0.1:{telnet_port}-:23", "-device", "e1000,netdev=net0"],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
     def wait(start, needle, description):
@@ -87,8 +125,11 @@ def run(disk, kernel, qemu, timeout, run_dir):
             raise RuntimeError(f"fault isolation failed:\n{output.decode('utf-8', 'replace')}")
         print("PASS: a faulting process ends without stopping its parent or the kernel")
 
+        _check_idle_clients(port, telnet_port)
+        print("PASS: idle web and telnet clients do not block others")
+
         # Kill the server while it listens and, in odd rounds, while a client is
-        # connected. There are four TCP sockets, so any leak ends the loop early.
+        # connected. A listener that outlives its process swallows a request.
         pid = 1
         for round_number in range(5):
             _check_web_server(port, f"web server PID {pid}")

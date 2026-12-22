@@ -132,12 +132,14 @@ The [network interface](../kernel64/src/arch/x86_64/net_syscall.rs) is nonblocki
 | 25 | `SYS_NET_SOCKET` | — | Returns nonnegative TCP descriptor (`fd`), or `-2` if none available. |
 | 26 | `SYS_NET_BIND` | `fd: word`, `port: u16` | Binds nonzero local port; returns `0` on success, or `-1` if another process holds the port. |
 | 27 | `SYS_NET_LISTEN` | `fd: word` | Starts listening; returns `0` on success. |
-| 28 | `SYS_NET_ACCEPT` | `fd: word` | Returns `0` when connected. **Continue using same descriptor**; no new descriptor returned. |
+| 28 | `SYS_NET_ACCEPT` | `fd: word` | Returns a **new** descriptor for the oldest waiting connection, `-2` if none is waiting, or `-1` if `fd` is not listening. `fd` keeps listening; close both when done. |
 | 29 | `SYS_NET_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Bytes copied, or `0` when closed and drained. |
 | 30 | `SYS_NET_SEND` | `fd: word`, `in: ptr`, `length: word` | Bytes queued for transmission, not delivery confirmation. |
 | 31 | `SYS_NET_CLOSE` | `fd: word` | Releases the descriptor; returns `0`. The connection finishes in the background and is reset after 10 seconds if the peer does not respond. |
 
-A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.
+A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. Closing a listener resets connections that nobody accepted yet. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.
+
+The kernel has 12 TCP sockets in total, including listeners. Each listener holds up to four connections that are unfinished or waiting for `SYS_NET_ACCEPT`; further ones are ignored until the client retries. A connection is reset when its peer leaves data or a handshake step unacknowledged for about 10 seconds. An idle connection never times out in the kernel, so servers need their own deadlines.
 
 See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) for examples of the listening sequence.
 

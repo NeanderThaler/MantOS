@@ -59,7 +59,7 @@ Exit, fault, and kill all release the same resources: graphics ownership, socket
 
 RAM keeps its contents across a warm reset and the loader fills only the raw 128 KiB image, so `_start` must clear BSS before any Rust code runs. The [linker script](../kernel64/linker.ld) fails the build if BSS leaves less than 128 KiB for the boot stack.
 
-`make qemu-regression` checks fault containment, cleanup after killing the web server, and the warm reset in headless QEMU, using a copy of `mantoshdd.img`. Set `QEMU_DISK` to use another image. The image must contain current programs.
+`make qemu-regression` checks fault containment, that idle web and telnet clients do not block others, cleanup after killing the web server, and the warm reset in headless QEMU, using a copy of `mantoshdd.img`. Set `QEMU_DISK` to use another image. The image must contain current programs.
 
 ## Memory and allocation
 

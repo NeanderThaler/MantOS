@@ -14,4 +14,6 @@ qemu-system-x86_64 -hda mantoshdd.img \
 
 Then open <http://127.0.0.1:8080/>. The guest address remains `http://10.0.2.15/` inside the QEMU network.
 
-The SDK exposes nonblocking `socket`, `bind`, `listen`, `accept`, `send`, `recv`, and `close` wrappers. A would-block result is `-2`; callers should yield and retry. The kernel socket table supports four descriptors and demultiplexes connections by port and peer, allowing `webserver` and [telnetd](telnetd.md) to run concurrently. Each listener handles one connection at a time; this is not a general-purpose TCP workload.
+The SDK exposes nonblocking `socket`, `bind`, `listen`, `accept`, `send`, `recv`, and `close` wrappers. A would-block result is `-2`; callers should yield and retry. `accept` returns a new descriptor for each client while the listener stays open.
+
+The server handles up to four clients at once in one loop, so a slow or idle client does not hold up the others. It drops a client that makes no progress for 10 seconds. Further clients wait in the kernel's [accept queue](../syscalls.md#tcp-sockets).

@@ -10,10 +10,14 @@ mod path;
 
 const TELNET_PORT: u16 = 23;
 const LINE_CAPACITY: usize = 512;
+const INPUT_CAPACITY: usize = 512;
 const LIST_CAPACITY: usize = 4096;
 const FILE_CAPACITY: usize = 65536;
 const DEFAULT_SEARCH_PATH: &[u8] = b"/bin";
 const WOULD_BLOCK: i64 = -2;
+const MAX_SESSIONS: usize = 3;
+/// Sessions without input are closed after 10 minutes.
+const IDLE_TICKS: u64 = 60_000;
 
 const IAC: u8 = 255;
 const SB: u8 = 250;
@@ -281,16 +285,28 @@ fn start_executable(session: &Session, command: &[u8]) -> Option<u32> {
     Some(pid as u32)
 }
 
-fn run_executable(session: &Session, command: &[u8]) {
-    let Some(pid) = start_executable(session, command) else {
-        return;
-    };
-    let status = sdk::wait(pid);
-    if status < 0 {
-        let _ = send_all(session.fd, b"Could not wait for executable\r\n");
-    } else if status != 0 {
-        let _ = send_all(session.fd, b"Executable exited with an error\r\n");
-    }
+/// A process that a session is waiting for while others continue.
+#[derive(Clone, Copy)]
+struct Child {
+    pid: u32,
+    /// Started by this session rather than named in a `wait` command.
+    foreground: bool,
+}
+
+fn has_ended(pid: u32) -> bool {
+    let mut snapshot = sdk::ProcessSnapshot::EMPTY;
+    !sdk::processes(&mut snapshot)
+        || !snapshot
+            .processes
+            .iter()
+            .any(|process| process.id == u64::from(pid) && process.state != sdk::PROCESS_EXITED)
+}
+
+fn run_executable(session: &mut Session, command: &[u8]) {
+    session.child = start_executable(session, command).map(|pid| Child {
+        pid,
+        foreground: true,
+    });
 }
 
 fn spawn_executable(session: &Session, command: &[u8]) {
@@ -317,19 +333,19 @@ fn parse_pid(argument: &[u8]) -> Option<u32> {
     if pid == 0 { None } else { Some(pid) }
 }
 
-fn wait_executable(session: &Session, argument: &[u8]) {
+fn wait_executable(session: &mut Session, argument: &[u8]) {
     let Some(pid) = parse_pid(argument) else {
         let _ = send_all(session.fd, b"Usage: wait <pid>\r\n");
         return;
     };
-    let status = sdk::wait(pid);
-    if status < 0 {
+    if pid == sdk::getpid() {
         let _ = send_all(session.fd, b"Could not wait for process\r\n");
-    } else {
-        let _ = send_all(session.fd, b"exit status=");
-        let _ = send_decimal(session.fd, status as u64);
-        let _ = send_all(session.fd, b"\r\n");
+        return;
     }
+    session.child = Some(Child {
+        pid,
+        foreground: false,
+    });
 }
 
 fn handle_command(session: &mut Session, command: &[u8]) -> bool {
@@ -400,10 +416,15 @@ struct Session {
     search_path_length: usize,
     telnet_state: u8,
     skip_lf: bool,
+    input: [u8; INPUT_CAPACITY],
+    input_start: usize,
+    input_end: usize,
+    last_input: u64,
+    child: Option<Child>,
 }
 
 impl Session {
-    fn new(fd: u64) -> Self {
+    fn new(fd: u64, now: u64) -> Self {
         let mut cwd = [0u8; path::PATH_CAPACITY];
         cwd[0] = b'/';
         let mut search_path = [0u8; path::PATH_CAPACITY];
@@ -418,6 +439,11 @@ impl Session {
             search_path_length: DEFAULT_SEARCH_PATH.len(),
             telnet_state: 0,
             skip_lf: false,
+            input: [0; INPUT_CAPACITY],
+            input_start: 0,
+            input_end: 0,
+            last_input: now,
+            child: None,
         }
     }
 
@@ -436,79 +462,137 @@ impl Session {
         if handle_command(self, &command[..length]) {
             return false;
         }
-        self.prompt()
+        self.child.is_some() || self.prompt()
     }
 
-    fn consume(&mut self, bytes: &[u8]) -> bool {
-        for &byte in bytes {
-            if self.skip_lf {
-                self.skip_lf = false;
-                if byte == b'\n' {
-                    continue;
-                }
+    fn consume(&mut self, byte: u8) -> bool {
+        if self.skip_lf {
+            self.skip_lf = false;
+            if byte == b'\n' {
+                return true;
             }
-            match self.telnet_state {
-                1 => {
-                    if byte == IAC {
-                        self.telnet_state = 0;
-                    } else if byte == SB {
-                        self.telnet_state = 3;
-                    } else if byte == WILL || byte == WONT || byte == DO || byte == DONT {
-                        self.telnet_state = 2;
-                    } else {
-                        self.telnet_state = 0;
-                    }
-                    continue;
-                }
-                2 => {
+        }
+        match self.telnet_state {
+            1 => {
+                if byte == IAC {
                     self.telnet_state = 0;
-                    continue;
+                } else if byte == SB {
+                    self.telnet_state = 3;
+                } else if byte == WILL || byte == WONT || byte == DO || byte == DONT {
+                    self.telnet_state = 2;
+                } else {
+                    self.telnet_state = 0;
                 }
-                3 => {
-                    if byte == IAC {
-                        self.telnet_state = 4;
-                    }
-                    continue;
-                }
-                4 => {
-                    self.telnet_state = if byte == SE { 0 } else { 3 };
-                    continue;
-                }
-                _ => {}
+                return true;
             }
-            if byte == IAC {
-                self.telnet_state = 1;
-                continue;
+            2 => {
+                self.telnet_state = 0;
+                return true;
             }
-            match byte {
-                b'\r' => {
-                    self.skip_lf = true;
-                    if !self.finish_line() {
-                        return false;
-                    }
+            3 => {
+                if byte == IAC {
+                    self.telnet_state = 4;
                 }
-                b'\n' => {
-                    if !self.finish_line() {
-                        return false;
-                    }
+                return true;
+            }
+            4 => {
+                self.telnet_state = if byte == SE { 0 } else { 3 };
+                return true;
+            }
+            _ => {}
+        }
+        if byte == IAC {
+            self.telnet_state = 1;
+            return true;
+        }
+        match byte {
+            b'\r' => {
+                self.skip_lf = true;
+                if !self.finish_line() {
+                    return false;
                 }
-                8 | 127 => {
-                    if self.line_length > 0 {
-                        self.line_length -= 1;
-                        let _ = send_all(self.fd, b"\x08 \x08");
-                    }
+            }
+            b'\n' => {
+                if !self.finish_line() {
+                    return false;
                 }
-                32..=126 => {
-                    if self.line_length < LINE_CAPACITY {
-                        self.line[self.line_length] = byte;
-                        self.line_length += 1;
-                        let _ = send_all(self.fd, &[byte]);
-                    }
+            }
+            8 | 127 => {
+                if self.line_length > 0 {
+                    self.line_length -= 1;
+                    let _ = send_all(self.fd, b"\x08 \x08");
                 }
-                _ => {}
+            }
+            32..=126 => {
+                if self.line_length < LINE_CAPACITY {
+                    self.line[self.line_length] = byte;
+                    self.line_length += 1;
+                    let _ = send_all(self.fd, &[byte]);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn report(&self, child: Child) {
+        let status = sdk::wait(child.pid);
+        if status < 0 {
+            let _ = send_all(self.fd, b"Could not wait for process\r\n");
+        } else if !child.foreground {
+            let _ = send_all(self.fd, b"exit status=");
+            let _ = send_decimal(self.fd, status as u64);
+            let _ = send_all(self.fd, b"\r\n");
+        } else if status != 0 {
+            let _ = send_all(self.fd, b"Executable exited with an error\r\n");
+        }
+    }
+
+    /// Does whatever is possible without waiting for input or for a child.
+    /// Returns `false` when the session is over.
+    fn poll(&mut self, now: u64) -> bool {
+        if let Some(child) = self.child {
+            if !has_ended(child.pid) {
+                // An empty read reports whether the client is still connected.
+                return sdk::recv(self.fd, &mut []) == WOULD_BLOCK;
+            }
+            self.child = None;
+            self.report(child);
+            self.last_input = now;
+            if !self.prompt() {
+                return false;
+            }
+        }
+        if self.input_start == self.input_end {
+            match sdk::recv(self.fd, &mut self.input) {
+                received if received > 0 => {
+                    self.input_start = 0;
+                    self.input_end = received as usize;
+                    self.last_input = now;
+                }
+                WOULD_BLOCK => return now.wrapping_sub(self.last_input) < IDLE_TICKS,
+                _ => return false,
+            }
+        }
+        // Input after a command that is still running stays queued.
+        while self.child.is_none() && self.input_start < self.input_end {
+            let byte = self.input[self.input_start];
+            self.input_start += 1;
+            if !self.consume(byte) {
+                return false;
             }
         }
         true
+    }
+
+    fn end(self) {
+        let _ = sdk::close(self.fd);
+        if let Some(Child { pid, foreground: true }) = self.child {
+            // A process that has already ended still needs to be reaped.
+            if sdk::kill(pid) != 0 {
+                let _ = sdk::wait(pid);
+            }
+        }
     }
 }
 
@@ -529,26 +613,16 @@ fn negotiate(fd: u64) {
     );
 }
 
-fn handle_connection(fd: u64) {
-    let mut session = Session::new(fd);
-    negotiate(fd);
-    if !session.prompt() {
+fn admit(sessions: &mut [Option<Session>], fd: u64, now: u64) {
+    let Some(free) = sessions.iter_mut().find(|session| session.is_none()) else {
+        let _ = send_all(fd, b"Too many sessions\r\n");
+        let _ = sdk::close(fd);
         return;
-    }
-    let mut chunk = [0u8; 512];
-    loop {
-        match sdk::recv(fd, &mut chunk) {
-            received if received > 0 => {
-                let received = received as usize;
-                if received > chunk.len() || !session.consume(&chunk[..received]) {
-                    return;
-                }
-            }
-            0 => return,
-            WOULD_BLOCK => sdk::yield_now(),
-            _ => return,
-        }
-    }
+    };
+    let session = Session::new(fd, now);
+    negotiate(fd);
+    session.prompt();
+    *free = Some(session);
 }
 
 fn open_listener() -> Option<u64> {
@@ -568,28 +642,32 @@ fn open_listener() -> Option<u64> {
     }
 }
 
-fn wait_for_connection(fd: u64) -> bool {
-    loop {
-        match sdk::accept(fd) {
-            0 => return true,
-            WOULD_BLOCK => sdk::yield_now(),
-            _ => return false,
-        }
-    }
-}
-
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
     sdk::write_str("telnetd: listening on 10.0.2.15:23\n");
+    let mut sessions: [Option<Session>; MAX_SESSIONS] = [const { None }; MAX_SESSIONS];
     loop {
-        let Some(fd) = open_listener() else {
+        let Some(listener) = open_listener() else {
             sdk::yield_now();
             continue;
         };
-        if wait_for_connection(fd) {
-            handle_connection(fd);
+        loop {
+            let now = sdk::ticks();
+            match sdk::accept(listener) {
+                fd if fd >= 0 => admit(&mut sessions, fd as u64, now),
+                WOULD_BLOCK => {}
+                _ => break,
+            }
+            for slot in sessions.iter_mut() {
+                if slot.as_mut().is_some_and(|session| !session.poll(now)) {
+                    if let Some(session) = slot.take() {
+                        session.end();
+                    }
+                }
+            }
+            sdk::yield_now();
         }
-        let _ = sdk::close(fd);
+        let _ = sdk::close(listener);
     }
 }
 

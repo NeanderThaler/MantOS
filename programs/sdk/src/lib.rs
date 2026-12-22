@@ -141,6 +141,13 @@ pub fn processes(snapshot: &mut ProcessSnapshot) -> bool {
     )
 }
 
+/// Timer ticks since the scheduler started, at 100 per second.
+pub fn ticks() -> u64 {
+    let mut snapshot = ProcessSnapshot::EMPTY;
+    processes(&mut snapshot);
+    snapshot.system.total_ticks
+}
+
 pub fn kill(pid: u32) -> i64 {
     signed_result(syscall1(SYS_KILL, from_u32(pid)))
 }
@@ -438,6 +445,7 @@ pub fn listen(fd: u64) -> i64 {
     signed_result(syscall1(SYS_NET_LISTEN, fd))
 }
 
+/// Returns a new descriptor for the next client; the listener stays open.
 pub fn accept(fd: u64) -> i64 {
     let fd = match target::from_u64(fd) {
         Some(fd) => fd,

@@ -10,10 +10,14 @@ const HTTP_PORT: u16 = 80;
 const REQUEST_CAPACITY: usize = 2048;
 const FILE_CAPACITY: usize = 65536;
 const PATH_CAPACITY: usize = 512;
+const HEADER_CAPACITY: usize = 256;
+const MAX_CONNECTIONS: usize = 4;
+/// Time allowed for a complete request, and for each step of a response.
+const TIMEOUT_TICKS: u64 = 1000;
 const WOULD_BLOCK: i64 = -2;
 
-static mut REQUEST_BUFFER: [u8; REQUEST_CAPACITY] = [0; REQUEST_CAPACITY];
-static mut FILE_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
+static mut CONNECTIONS: [Connection; MAX_CONNECTIONS] =
+    [const { Connection::new() }; MAX_CONNECTIONS];
 
 #[cfg(not(test))]
 #[panic_handler]
@@ -22,39 +26,8 @@ fn panic(_: &PanicInfo) -> ! {
     sdk::exit(1)
 }
 
-fn request_buffer() -> &'static mut [u8; REQUEST_CAPACITY] {
-    unsafe { &mut *core::ptr::addr_of_mut!(REQUEST_BUFFER) }
-}
-
-fn file_buffer() -> &'static mut [u8; FILE_CAPACITY] {
-    unsafe { &mut *core::ptr::addr_of_mut!(FILE_BUFFER) }
-}
-
 fn request_complete(bytes: &[u8]) -> bool {
     bytes.windows(4).any(|window| window == b"\r\n\r\n")
-}
-
-fn read_request(fd: u64, length: &mut usize) -> bool {
-    loop {
-        if request_complete(&request_buffer()[..*length]) || *length == REQUEST_CAPACITY {
-            return true;
-        }
-        let mut chunk = [0u8; 512];
-        match sdk::recv(fd, &mut chunk) {
-            received if received > 0 => {
-                let received = received as usize;
-                if received > chunk.len() || *length + received > REQUEST_CAPACITY {
-                    return false;
-                }
-                request_buffer()[*length..*length + received]
-                    .copy_from_slice(&chunk[..received]);
-                *length += received;
-            }
-            0 => return false,
-            WOULD_BLOCK => sdk::yield_now(),
-            _ => return false,
-        }
-    }
 }
 
 fn append_bytes(output: &mut [u8], length: &mut usize, bytes: &[u8]) -> bool {
@@ -98,35 +71,6 @@ fn make_header(
         return None;
     }
     Some(length)
-}
-
-fn send_all(fd: u64, mut bytes: &[u8]) -> bool {
-    while !bytes.is_empty() {
-        let length = bytes.len().min(2048);
-        match sdk::send(fd, &bytes[..length]) {
-            sent if sent > 0 => {
-                let sent = sent as usize;
-                if sent > length {
-                    return false;
-                }
-                bytes = &bytes[sent..];
-            }
-            WOULD_BLOCK => sdk::yield_now(),
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn send_response(fd: u64, status: &str, content_type: &str, body: &[u8], head: bool) {
-    let mut header = [0u8; 256];
-    let Some(header_length) = make_header(&mut header, status, content_type, body.len()) else {
-        return;
-    };
-    if !send_all(fd, &header[..header_length]) || head {
-        return;
-    }
-    let _ = send_all(fd, body);
 }
 
 fn resolve_path<'a>(request: &[u8], output: &'a mut [u8; PATH_CAPACITY]) -> Option<(&'a str, bool)> {
@@ -183,28 +127,125 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-fn handle_connection(fd: u64) {
-    let mut request_length = 0;
-    if !read_request(fd, &mut request_length) {
-        return;
+struct Connection {
+    fd: Option<u64>,
+    since: u64,
+    request: [u8; REQUEST_CAPACITY],
+    request_length: usize,
+    header: [u8; HEADER_CAPACITY],
+    header_length: usize,
+    body: [u8; FILE_CAPACITY],
+    body_length: usize,
+    sent: usize,
+}
+
+impl Connection {
+    const fn new() -> Self {
+        Self {
+            fd: None,
+            since: 0,
+            request: [0; REQUEST_CAPACITY],
+            request_length: 0,
+            header: [0; HEADER_CAPACITY],
+            header_length: 0,
+            body: [0; FILE_CAPACITY],
+            body_length: 0,
+            sent: 0,
+        }
     }
-    let mut path_buffer = [0u8; PATH_CAPACITY];
-    let Some((path, head)) = resolve_path(&request_buffer()[..request_length], &mut path_buffer) else {
-        send_response(fd, "400 Bad Request", "text/plain; charset=utf-8", b"Bad request\n", false);
-        return;
-    };
-    let Some(file_length) = sdk::read_file(path, file_buffer()) else {
-        send_response(fd, "404 Not Found", "text/plain; charset=utf-8", b"Not found\n", head);
-        return;
-    };
-    let file_length = file_length.min(FILE_CAPACITY);
-    send_response(
-        fd,
-        "200 OK",
-        content_type(path),
-        &file_buffer()[..file_length],
-        head,
-    );
+
+    fn open(&mut self, fd: u64, now: u64) {
+        self.fd = Some(fd);
+        self.since = now;
+        self.request_length = 0;
+        self.header_length = 0;
+        self.body_length = 0;
+        self.sent = 0;
+    }
+
+    fn request_ready(&self) -> bool {
+        self.request_length == REQUEST_CAPACITY
+            || request_complete(&self.request[..self.request_length])
+    }
+
+    fn timed_out(&self, now: u64) -> bool {
+        now.wrapping_sub(self.since) >= TIMEOUT_TICKS
+    }
+
+    /// Does whatever is possible without waiting. Returns `false` once the
+    /// connection is finished or has failed.
+    fn poll(&mut self, fd: u64, now: u64) -> bool {
+        while self.header_length == 0 {
+            if self.request_ready() {
+                self.since = now;
+                if !self.respond() {
+                    return false;
+                }
+                break;
+            }
+            match sdk::recv(fd, &mut self.request[self.request_length..]) {
+                received if received > 0 => self.request_length += received as usize,
+                WOULD_BLOCK => return !self.timed_out(now),
+                _ => return false,
+            }
+        }
+        loop {
+            let unsent = self.unsent();
+            if unsent.is_empty() {
+                return false;
+            }
+            match sdk::send(fd, &unsent[..unsent.len().min(2048)]) {
+                sent if sent > 0 => {
+                    self.sent += sent as usize;
+                    self.since = now;
+                }
+                WOULD_BLOCK => return !self.timed_out(now),
+                _ => return false,
+            }
+        }
+    }
+
+    fn unsent(&self) -> &[u8] {
+        match self.sent.checked_sub(self.header_length) {
+            Some(sent) => &self.body[sent..self.body_length],
+            None => &self.header[self.sent..self.header_length],
+        }
+    }
+
+    fn respond(&mut self) -> bool {
+        let mut path_buffer = [0u8; PATH_CAPACITY];
+        let Some((path, head)) =
+            resolve_path(&self.request[..self.request_length], &mut path_buffer)
+        else {
+            return self.respond_with_text("400 Bad Request", b"Bad request\n", false);
+        };
+        let Some(length) = sdk::read_file(path, &mut self.body) else {
+            return self.respond_with_text("404 Not Found", b"Not found\n", head);
+        };
+        self.finish_response("200 OK", content_type(path), length, head)
+    }
+
+    fn respond_with_text(&mut self, status: &str, text: &[u8], head: bool) -> bool {
+        self.body[..text.len()].copy_from_slice(text);
+        self.finish_response(status, "text/plain; charset=utf-8", text.len(), head)
+    }
+
+    fn finish_response(
+        &mut self,
+        status: &str,
+        content_type: &str,
+        length: usize,
+        head: bool,
+    ) -> bool {
+        self.body_length = if head { 0 } else { length };
+        match make_header(&mut self.header, status, content_type, length) {
+            Some(header_length) => {
+                self.header_length = header_length;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 fn open_listener() -> Option<u64> {
@@ -224,28 +265,35 @@ fn open_listener() -> Option<u64> {
     }
 }
 
-fn wait_for_connection(fd: u64) -> bool {
-    loop {
-        match sdk::accept(fd) {
-            0 => return true,
-            WOULD_BLOCK => sdk::yield_now(),
-            _ => return false,
-        }
-    }
-}
-
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
     sdk::write_str("webserver: listening on 10.0.2.15:80\n");
+    let connections = unsafe { &mut *core::ptr::addr_of_mut!(CONNECTIONS) };
     loop {
-        let Some(fd) = open_listener() else {
+        let Some(listener) = open_listener() else {
             sdk::yield_now();
             continue;
         };
-        if wait_for_connection(fd) {
-            handle_connection(fd);
+        loop {
+            let now = sdk::ticks();
+            if let Some(free) = connections.iter_mut().find(|connection| connection.fd.is_none()) {
+                match sdk::accept(listener) {
+                    fd if fd >= 0 => free.open(fd as u64, now),
+                    WOULD_BLOCK => {}
+                    _ => break,
+                }
+            }
+            for connection in connections.iter_mut() {
+                if let Some(fd) = connection.fd {
+                    if !connection.poll(fd, now) {
+                        connection.fd = None;
+                        let _ = sdk::close(fd);
+                    }
+                }
+            }
+            sdk::yield_now();
         }
-        let _ = sdk::close(fd);
+        let _ = sdk::close(listener);
     }
 }
 
@@ -260,6 +308,28 @@ mod tests {
         assert_eq!(path, "/www/index.html");
         assert!(!head);
         assert!(resolve_path(b"GET /../secret HTTP/1.1\r\n\r\n", &mut output).is_none());
+    }
+
+    #[test]
+    fn unsent_data_continues_from_the_header_into_the_body() {
+        let mut connection = Connection::new();
+        assert!(connection.respond_with_text("404 Not Found", b"Not found\n", false));
+        let header_length = connection.header_length;
+        assert_eq!(connection.unsent().len(), header_length);
+        connection.sent = header_length - 2;
+        assert_eq!(connection.unsent(), b"\r\n");
+        connection.sent = header_length + 4;
+        assert_eq!(connection.unsent(), b"found\n");
+        connection.sent = header_length + 10;
+        assert!(connection.unsent().is_empty());
+    }
+
+    #[test]
+    fn head_responses_have_no_body() {
+        let mut connection = Connection::new();
+        assert!(connection.respond_with_text("404 Not Found", b"Not found\n", true));
+        assert_eq!(connection.body_length, 0);
+        assert!(connection.header.windows(18).any(|window| window == b"Content-Length: 10"));
     }
 
     #[test]
