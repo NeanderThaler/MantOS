@@ -8,6 +8,7 @@ pub mod page_table;
 pub mod physical;
 pub mod range;
 
+use mantos_core::net::stack::Stack;
 use mantos_core::process::ProcessTable;
 use mantos_core::runtime::{self, Target};
 
@@ -115,7 +116,7 @@ impl Target for Pc {
 
     fn release_resources(id: u32) {
         crate::drivers::framebuffer::release_graphics(id);
-        crate::net::release_process(id);
+        crate::net::with_stack(|stack| stack.release_process(id));
         crate::terminal::release_process(id);
     }
 
@@ -130,6 +131,14 @@ impl Target for Pc {
 
     fn cpu_stats() -> (u64, u64) {
         crate::sched::cpu_stats()
+    }
+
+    fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
+        crate::net::with_stack(operation)
+    }
+
+    fn writable(address: u64, length: usize) -> bool {
+        memory::valid_user_range(address, length)
     }
 
     fn copy_from_user(address: u64, output: &mut [u8]) -> bool {

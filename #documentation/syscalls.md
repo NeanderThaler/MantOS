@@ -167,7 +167,7 @@ When a process ends for any reason, the kernel closes the terminals it owns, whi
 
 ## TCP sockets
 
-The [network interface](../kernel/x64/src/arch/x86_64/net_syscall.rs) is nonblocking. For TCP and UDP, `-2` means **would block**: yield and retry later. Other errors include `-1` for an operation or state error, `-3` for invalid parameters and `-4` for an invalid buffer. The syscall transfer limit is 2,048 bytes.
+The [network interface](../kernel/shared/src/net/calls.rs) is nonblocking. For TCP and UDP, `-2` means **would block**: yield and retry later. Other errors include `-1` for an operation or state error, `-3` for invalid parameters and `-4` for an invalid buffer. The syscall transfer limit is 2,048 bytes.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -196,7 +196,7 @@ See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) fo
 | 47 | `SYS_UDP_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Returns datagram bytes copied, without sender address or port. |
 | 48 | `SYS_UDP_CLOSE` | `fd: word` | Releases UDP descriptor; returns `0` on success. |
 
-Bind before connecting. Sending can return `-2` while the [network stack](../kernel/x64/src/net/mod.rs) resolves the next hop.
+Bind before connecting. Sending can return `-2` while the [network stack](../kernel/shared/src/net/stack.rs) resolves the next hop.
 
 ## Anonymous memory
 
