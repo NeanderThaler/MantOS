@@ -178,6 +178,13 @@ impl ProcessTable {
         self.used().find(|&index| self.processes[index].id == id)
     }
 
+    /// The table place of the next process ID after `after`.
+    pub fn next_after(&self, after: u32) -> Option<usize> {
+        self.used()
+            .filter(|&index| self.processes[index].id > after)
+            .min_by_key(|&index| self.processes[index].id)
+    }
+
     pub fn free_index(&self) -> Option<usize> {
         self.processes
             .iter()
@@ -366,6 +373,17 @@ impl ProcessTable {
             }
         }
         processes
+    }
+
+    /// The first records, with the current state of each thread.
+    pub fn snapshot_first<const N: usize>(&self, state: impl Fn(usize) -> State) -> [Process; N] {
+        core::array::from_fn(|index| {
+            let mut process = self.processes[index];
+            if process.state != State::Empty {
+                process.state = state(index);
+            }
+            process
+        })
     }
 }
 

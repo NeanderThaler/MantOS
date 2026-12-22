@@ -26,7 +26,10 @@ const DEFAULT_SEARCH_PATH: &[u8] = b"/bin";
 const LIST_CAPACITY: usize = 4096;
 const FILE_CAPACITY: usize = 65536;
 const SAVE_CAPACITY: usize = FILE_CAPACITY * 2;
+const PROCESS_PAGE: usize = 16;
 
+static mut PROCESS_BUFFER: [sdk::ProcessInfo; PROCESS_PAGE] =
+    [sdk::ProcessInfo::EMPTY; PROCESS_PAGE];
 static mut LIST_BUFFER: [u8; LIST_CAPACITY] = [0; LIST_CAPACITY];
 static mut FILE_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
 static mut SAVE_BUFFER: [u8; SAVE_CAPACITY] = [0; SAVE_CAPACITY];
@@ -372,32 +375,39 @@ fn wait_executable(argument: &[u8]) {
 }
 
 fn list_processes() {
-    let mut snapshot = sdk::ProcessSnapshot::EMPTY;
-    if !sdk::processes(&mut snapshot) {
-        sys_write_str("Could not list processes\n");
-        return;
-    }
-    for process in &snapshot.processes {
-        let state = match process.state {
-            sdk::PROCESS_READY => "ready",
-            sdk::PROCESS_RUNNING => "running",
-            sdk::PROCESS_BLOCKED => "waiting",
-            sdk::PROCESS_EXITED => "ended",
-            _ => continue,
-        };
-        let mut name = [0u8; sdk::PROCESS_NAME_CAPACITY];
-        let length = sdk::process_name(process.id, &mut name).unwrap_or(0);
-        let mut digits = [0u8; 10];
-        let Some(count) = format_decimal(process.id as u32, &mut digits) else {
-            continue;
-        };
-        sys_write_bytes(&b"      "[count.min(6)..]);
-        sys_write_bytes(&digits[..count]);
-        sys_write_str("  ");
-        sys_write_str(state);
-        sys_write_bytes(&b"          "[state.len()..]);
-        sys_write_bytes(&name[..length]);
-        sys_write_char(b'\n');
+    let processes = unsafe { &mut *core::ptr::addr_of_mut!(PROCESS_BUFFER) };
+    let mut after = 0;
+    loop {
+        let count = sdk::processes_after(after, processes);
+        if count == 0 {
+            break;
+        }
+        for process in &processes[..count] {
+            let state = match process.state {
+                sdk::PROCESS_READY => "ready",
+                sdk::PROCESS_RUNNING => "running",
+                sdk::PROCESS_BLOCKED => "waiting",
+                sdk::PROCESS_EXITED => "ended",
+                _ => continue,
+            };
+            let mut name = [0u8; sdk::PROCESS_NAME_CAPACITY];
+            let length = sdk::process_name(process.id, &mut name).unwrap_or(0);
+            let mut digits = [0u8; 10];
+            let Some(count) = format_decimal(process.id as u32, &mut digits) else {
+                continue;
+            };
+            sys_write_bytes(&b"      "[count.min(6)..]);
+            sys_write_bytes(&digits[..count]);
+            sys_write_str("  ");
+            sys_write_str(state);
+            sys_write_bytes(&b"          "[state.len()..]);
+            sys_write_bytes(&name[..length]);
+            sys_write_char(b'\n');
+        }
+        after = processes[count - 1].id;
+        if count < PROCESS_PAGE {
+            break;
+        }
     }
 }
 
