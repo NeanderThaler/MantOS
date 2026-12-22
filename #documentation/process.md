@@ -249,7 +249,7 @@ Arguments are stored per process, with at most four arguments and 511 bytes per 
 
 `SYS_PS` returns eight fixed `ProcessInfo` records followed by `SystemInfo`; every field is a `u64`. Each process record contains `id`, `state`, `memory_bytes`, and `cpu_ticks`. The system record contains the active process count, allocated memory, reserved process-pool capacity, total scheduler ticks, and idle ticks. Memory usage includes image, stack, and page-table pages; it is not a measurement of total physical RAM. CPU percentages use these ticks since scheduler startup and are approximate.
 
-`SYS_KILL` marks another process exited with status `-1`, releases its graphics ownership, and wakes its waiter. A killed process with no waiter is reaped immediately. Outgoing wait relationships are cleared when a blocked process is killed. The caller must still use `wait` or `waitall` for processes that have waiters.
+`SYS_KILL` marks another process exited with status `-1`, releases its graphics ownership, sockets, and terminals, and wakes its waiter. A killed process with no waiter is reaped immediately. Outgoing wait relationships are cleared when a blocked process is killed. The caller must still use `wait` or `waitall` for processes that have waiters.
 
 Use signed, documented error values for new calls. Do not use a valid large `u64` result as an error sentinel without an explicit ABI rule.
 

@@ -22,6 +22,7 @@ impl Slot {
 #[derive(Clone, Copy)]
 pub struct Socket {
     pub(super) in_use: bool,
+    pub(super) owner: u32,
     pub(super) local_port: u16,
     pub(super) peer_ip: u32,
     pub(super) peer_port: u16,
@@ -33,6 +34,7 @@ pub struct Socket {
 impl Socket {
     pub(super) const EMPTY: Self = Self {
         in_use: false,
+        owner: 0,
         local_port: 0,
         peer_ip: 0,
         peer_port: 0,

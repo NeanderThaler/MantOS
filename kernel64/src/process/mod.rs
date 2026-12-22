@@ -118,6 +118,39 @@ fn find_pid(pid: u32) -> Option<usize> {
     unsafe { find_pid_in(&*core::ptr::addr_of!(PROCESSES), pid) }
 }
 
+/// An exited process whose parent is gone, so that nothing will wait for it.
+/// Processes started by the kernel shell have parent 0 and are kept for `waitall`.
+fn is_orphan(processes: &[Process], index: usize) -> bool {
+    let process = &processes[index];
+    process.state == ProcessState::Exited
+        && process.parent_id != 0
+        && !processes.iter().any(|parent| {
+            parent.id == process.parent_id
+                && !matches!(parent.state, ProcessState::Empty | ProcessState::Exited)
+        })
+}
+
+/// Frees the slots of orphans. A process cannot free its own stack and page
+/// tables while exiting, so this runs when the next process is created.
+fn reap_orphans() {
+    let flags = crate::sched::interrupt_save();
+    for index in 0..MAX_PROCESSES {
+        let orphan = unsafe { is_orphan(&*core::ptr::addr_of!(PROCESSES), index) };
+        if orphan && unsafe { WAITERS[index] } == usize::MAX {
+            reap(index);
+        }
+    }
+    crate::sched::interrupt_restore(flags);
+}
+
+/// Releases everything except memory, which `reap` frees once the process has
+/// stopped running. Every way of ending a process must call this.
+fn release_resources(pid: u32) {
+    crate::drivers::framebuffer::release_graphics(pid);
+    crate::net::release_process(pid);
+    crate::terminal::release_process(pid);
+}
+
 pub fn current_address_space() -> Option<(u64, usize)> {
     let flags = crate::sched::interrupt_save();
     let Some(index) = crate::sched::current_process() else {
@@ -153,6 +186,7 @@ pub fn create_from_elf_with_args<B: BlockDevice>(
         process_args[index].bytes[..bytes.len()].copy_from_slice(bytes);
         process_args[index].len = bytes.len();
     }
+    reap_orphans();
     let index = find_free().ok_or(ERROR_FULL)?;
     let loaded = memory::load_process_image(fs, path, index).map_err(|error| match error {
         memory::LoadError::NotFound => ERROR_NOT_FOUND,
@@ -160,6 +194,9 @@ pub fn create_from_elf_with_args<B: BlockDevice>(
         memory::LoadError::Invalid => ERROR_INVALID,
     })?;
     let id = allocate_pid();
+    // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
+    let parent_id = crate::sched::current_process()
+        .map_or(0, |parent| unsafe { PROCESSES[parent].id });
     let process = Process {
         id,
         state: ProcessState::Ready,
@@ -167,7 +204,7 @@ pub fn create_from_elf_with_args<B: BlockDevice>(
         stack_pointer: memory::USER_STACK_TOP,
         kernel_stack_top: memory::kernel_stack_top(loaded.slot),
         page_directory: loaded.page_directory,
-        parent_id: crate::sched::current_id(),
+        parent_id,
         exit_status: 0,
         cpu_ticks: 0,
         image_pages: loaded.image_pages,
@@ -204,7 +241,7 @@ pub fn create_from_elf_with_args<B: BlockDevice>(
 
 pub fn exit_active(status: i32) -> ! {
     if let Some(index) = crate::sched::current_process() {
-        crate::drivers::framebuffer::release_graphics(crate::sched::current_id());
+        release_resources(crate::sched::current_id());
         unsafe {
             PROCESSES[index].state = ProcessState::Exited;
             PROCESSES[index].exit_status = status;
@@ -324,7 +361,7 @@ pub fn kill(pid: u32) -> Result<(), i32> {
             unsafe { WAITERS[other] = usize::MAX; }
         }
     }
-    crate::drivers::framebuffer::release_graphics(pid);
+    release_resources(pid);
     crate::sched::kill_user(index);
     unsafe {
         PROCESSES[index].state = ProcessState::Exited;
@@ -412,6 +449,29 @@ mod tests {
     #[test]
     fn missing_process_wait_returns_not_found() {
         assert_eq!(wait(0xffffffff), Err(ERROR_NOT_FOUND));
+    }
+
+    #[test]
+    fn exited_processes_are_orphans_only_without_a_running_parent() {
+        let process = |id, parent_id, state| Process {
+            id,
+            parent_id,
+            state,
+            ..Process::EMPTY
+        };
+        let mut processes = [
+            process(1, 0, ProcessState::Blocked),
+            process(2, 1, ProcessState::Exited),
+            process(3, 0, ProcessState::Exited),
+        ];
+        assert!(!is_orphan(&processes, 1));
+        assert!(!is_orphan(&processes, 2));
+        processes[0].state = ProcessState::Exited;
+        assert!(is_orphan(&processes, 1));
+        processes[0] = Process::EMPTY;
+        assert!(is_orphan(&processes, 1));
+        processes[1].state = ProcessState::Ready;
+        assert!(!is_orphan(&processes, 1));
     }
 
     #[test]

@@ -55,11 +55,11 @@ For example, a user program that reads address zero prints:
 Process 3 stopped: page fault (vector 14, error 0x5) at 0x400100, address 0x0
 ```
 
-A fault releases the same resources as a normal exit. Sockets and terminals owned by the process are not yet closed in either case.
+Exit, fault, and kill all release the same resources: graphics ownership, sockets, and terminals immediately, and memory once the process is reaped. A process that nobody waited for is reaped automatically after its parent has ended, when the next process starts. Processes started from the kernel shell are kept until `waitall`.
 
 RAM keeps its contents across a warm reset and the loader fills only the raw 128 KiB image, so `_start` must clear BSS before any Rust code runs. The [linker script](../kernel64/linker.ld) fails the build if BSS leaves less than 128 KiB for the boot stack.
 
-`make qemu-regression` checks both behaviors in headless QEMU, using a copy of `mantoshdd.img`. Set `QEMU_DISK` to use another image. The image must contain current `/bin/parent` and `/bin/worker` programs.
+`make qemu-regression` checks fault containment, cleanup after killing the web server, and the warm reset in headless QEMU, using a copy of `mantoshdd.img`. Set `QEMU_DISK` to use another image. The image must contain current programs.
 
 ## Memory and allocation
 

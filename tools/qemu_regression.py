@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Check in QEMU that MantOS survives a faulting program and a warm reset.
+"""Check in QEMU that MantOS survives faulting and killed programs and a warm reset.
 
 Usage: python3 tools/qemu_regression.py --disk mantoshdd.img --kernel kernel64/kernel64.bin
 
-The disk needs current /bin/parent and /bin/worker programs. It is copied first
+The disk needs current /bin/parent, /bin/worker, /bin/top and /bin/webserver
+programs. It is copied first
 and never modified.
 """
 
 import argparse
 from pathlib import Path
+import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -33,14 +36,40 @@ def _type(process, text):
         time.sleep(0.1)
 
 
+def _free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _check_web_server(port, description):
+    """Require every request to succeed at the first attempt.
+
+    A listener left behind by a killed server swallows one request and then
+    recovers, so retrying would hide the leak.
+    """
+    for number in range(1, 4):
+        time.sleep(0.5)
+        try:
+            with socket.create_connection(("127.0.0.1", port), 5) as client:
+                client.settimeout(5)
+                client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                reply = client.recv(15)
+        except OSError as error:
+            reply = type(error).__name__
+        if reply != b"HTTP/1.1 200 OK":
+            raise RuntimeError(f"{description}: request {number} got {reply!r}")
+
+
 def run(disk, kernel, qemu, timeout, run_dir):
+    port = _free_port()
     prompt = PROMPT.encode()
     serial = run_dir / "serial.log"
     copy = _prepare_x86_disk(disk, kernel, run_dir)
     process = subprocess.Popen(
         [qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown",
          "-serial", f"file:{serial}", "-drive", f"file={copy},format=raw",
-         "-netdev", "user,id=net0,restrict=on", "-device", "e1000,netdev=net0"],
+         "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:80", "-device", "e1000,netdev=net0"],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
     def wait(start, needle, description):
@@ -57,6 +86,34 @@ def run(disk, kernel, qemu, timeout, run_dir):
         if b"parent wait ok" not in output or b"stopped: page fault" not in output:
             raise RuntimeError(f"fault isolation failed:\n{output.decode('utf-8', 'replace')}")
         print("PASS: a faulting process ends without stopping its parent or the kernel")
+
+        # Kill the server while it listens and, in odd rounds, while a client is
+        # connected. There are four TCP sockets, so any leak ends the loop early.
+        pid = 1
+        for round_number in range(5):
+            _check_web_server(port, f"web server PID {pid}")
+            time.sleep(1)
+            client = socket.create_connection(("127.0.0.1", port), 5) if round_number % 2 else None
+            try:
+                start = serial.stat().st_size
+                _type(process, "run /bin/top\n")
+                wait(start, b"top> ", "the top prompt")
+                _type(process, f"kill {pid}\n")
+                wait(start, f"Killed PID {pid}\n".encode(), "the web server to be killed")
+                _type(process, "quit\n")
+                wait(start, b"process exited\n" + prompt, "the prompt after /bin/top")
+            finally:
+                if client:
+                    client.close()
+            start = serial.stat().st_size
+            _type(process, "spawn /bin/webserver\n")
+            output = wait(start, prompt, "the web server to restart")
+            started = re.search(rb"pid=([0-9a-f]{8})", output)
+            if not started:
+                raise RuntimeError(f"could not restart the web server: {output!r}")
+            pid = int(started[1], 16)
+        _check_web_server(port, f"web server PID {pid}")
+        print("PASS: killed web servers release their port, sockets and process slots")
 
         start = serial.stat().st_size
         _monitor(process, "system_reset")

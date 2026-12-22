@@ -121,6 +121,8 @@ The [terminal service](../kernel64/src/terminal.rs) connects an owner, normally 
 
 Other negative results include `-1` for an invalid operation, role or length, and `-2` for an invalid ID or user buffer.
 
+When a process ends for any reason, the kernel closes the terminals it owns and detaches it from the one it is bound to. A shell whose terminal has closed gets `-1` from call 38 and should exit, as `msh` does.
+
 ## TCP sockets
 
 The [network interface](../kernel64/src/arch/x86_64/net_syscall.rs) is nonblocking. For TCP and UDP, `-2` means **would block**: yield and retry later. Other errors include `-1` for an operation or state error, `-3` for invalid parameters and `-4` for an invalid buffer. The syscall transfer limit is 2,048 bytes.
@@ -128,12 +130,14 @@ The [network interface](../kernel64/src/arch/x86_64/net_syscall.rs) is nonblocki
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
 | 25 | `SYS_NET_SOCKET` | — | Returns nonnegative TCP descriptor (`fd`), or `-2` if none available. |
-| 26 | `SYS_NET_BIND` | `fd: word`, `port: u16` | Binds nonzero local port; returns `0` on success. |
+| 26 | `SYS_NET_BIND` | `fd: word`, `port: u16` | Binds nonzero local port; returns `0` on success, or `-1` if another process holds the port. |
 | 27 | `SYS_NET_LISTEN` | `fd: word` | Starts listening; returns `0` on success. |
 | 28 | `SYS_NET_ACCEPT` | `fd: word` | Returns `0` when connected. **Continue using same descriptor**; no new descriptor returned. |
 | 29 | `SYS_NET_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Bytes copied, or `0` when closed and drained. |
 | 30 | `SYS_NET_SEND` | `fd: word`, `in: ptr`, `length: word` | Bytes queued for transmission, not delivery confirmation. |
-| 31 | `SYS_NET_CLOSE` | `fd: word` | Initiates close; returns `0` on success. |
+| 31 | `SYS_NET_CLOSE` | `fd: word` | Releases the descriptor; returns `0`. The connection finishes in the background and is reset after 10 seconds if the peer does not respond. |
+
+A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.
 
 See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) for examples of the listening sequence.
 
