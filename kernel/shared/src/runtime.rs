@@ -3,11 +3,14 @@
 //! A [`Target`] switches threads and manages memory. The functions here combine
 //! that with the rules of the [`ProcessTable`], in the order in which it is safe.
 
+use crate::blocks::order_for;
 use crate::console::Console;
 use crate::files::FileSystem;
 use crate::net::stack::Stack;
-use crate::process::{Arguments, Error, Process, ProcessTable, Wait, EXIT_INTERRUPT};
-use crate::sched::{State, MAX_PROCESSES};
+use crate::process::{
+    Arguments, Error, Process, ProcessTable, Processes, Wait, EXIT_INTERRUPT,
+};
+use crate::sched::State;
 use crate::terminal::Terminals;
 
 // Results of the system calls that start, wait for and stop processes.
@@ -39,7 +42,8 @@ pub trait Target: Sized {
     fn notify();
     /// Keeps an event for the next wait of the running thread.
     fn return_event();
-    /// Makes the thread of a loaded process ready to run.
+    /// Makes the thread of a loaded process ready to run. Returns `false` if there
+    /// is no memory for it.
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool;
     /// Stops the thread of another process.
     fn stop_thread(process: usize);
@@ -51,14 +55,18 @@ pub trait Target: Sized {
     fn table() -> *mut ProcessTable;
     /// Loads a program. Returns the record of its memory and its first address,
     /// or one of the error codes above.
-    fn load(path: &str, process: usize) -> Result<(Process, u64), i32>;
+    fn load(path: &str) -> Result<(Process, u64), i32>;
     fn free_memory(process: &Process);
     /// Releases everything a process holds except its memory.
     fn release_resources(id: u32);
 
-    /// All memory that a process uses, and all that processes can share.
-    fn memory_bytes(process: &Process) -> u64;
+    /// Memory for the kernel: `4096 << order` bytes, aligned to their size.
+    fn allocate_block(order: usize) -> Option<*mut u8>;
+    fn free_block(block: *mut u8, order: usize);
+
+    /// All memory for processes and their records, and how much of it is in use.
     fn total_memory() -> u64;
+    fn used_memory() -> u64;
     /// All timer ticks and those spent idle.
     fn cpu_stats() -> (u64, u64);
 
@@ -118,11 +126,50 @@ fn stopped<T: Target>(process: usize) -> bool {
 /// Frees an ended process and returns its exit status.
 fn reap<T: Target>(index: usize) -> i32 {
     let saved = T::interrupt_save();
-    let process = locked::<T, _>(|table| table.remove(index));
+    let (process, arguments) = locked::<T, _>(|table| table.remove(index));
     T::release_thread(index);
     T::free_memory(&process);
+    free_arguments::<T>(arguments);
     T::interrupt_restore(saved);
     process.exit_status
+}
+
+const ARGUMENTS_ORDER: usize = order_for(size_of::<Arguments>());
+
+fn free_arguments<T: Target>(arguments: Option<&'static mut Arguments>) {
+    if let Some(arguments) = arguments {
+        T::free_block((arguments as *mut Arguments).cast(), ARGUMENTS_ORDER);
+    }
+}
+
+/// Copies arguments to memory of their own. Most programs have none.
+fn store_arguments<T: Target>(arguments: &[&str]) -> Result<Option<&'static mut Arguments>, i32> {
+    if arguments.is_empty() {
+        return Ok(None);
+    }
+    let block = T::allocate_block(ARGUMENTS_ORDER).ok_or(ERROR_NO_MEMORY)?.cast::<Arguments>();
+    // SAFETY: The block is large enough, and zero is valid for every field.
+    let stored = unsafe {
+        block.write_bytes(0, 1);
+        &mut *block
+    };
+    stored.set(arguments);
+    Ok(Some(stored))
+}
+
+/// Makes sure that the table has a free place.
+fn make_place<T: Target>() -> Result<(), i32> {
+    if locked::<T, _>(|table| table.free_index()).is_some() {
+        return Ok(());
+    }
+    let order = order_for(size_of::<Processes>());
+    let block = T::allocate_block(order).ok_or(ERROR_NO_MEMORY)?;
+    if locked::<T, _>(|table| table.grow(unsafe { &mut *block.cast() })) {
+        Ok(())
+    } else {
+        T::free_block(block, order);
+        Err(ERROR_FULL)
+    }
 }
 
 /// Loads a program and starts it. Returns its process ID.
@@ -144,15 +191,17 @@ fn start_with_interrupts_disabled<T: Target>(
     while let Some(orphan) = locked::<T, _>(|table| table.orphan()) {
         reap::<T>(orphan);
     }
-    let index = locked::<T, _>(|table| table.free_index()).ok_or(ERROR_FULL)?;
-    let (memory, entry) = T::load(path, index)?;
+    make_place::<T>()?;
+    let (memory, entry) = T::load(path)?;
+    let arguments = store_arguments::<T>(arguments).inspect_err(|_| T::free_memory(&memory))?;
     // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
     let parent = T::current_process();
-    let id = locked::<T, _>(|table| table.add(index, memory, path, arguments, parent));
+    let (index, id) = locked::<T, _>(|table| table.add(memory, path, arguments, parent));
     if !T::start_thread(index, id, &memory, entry) {
-        locked::<T, _>(|table| table.remove(index));
+        let (_, arguments) = locked::<T, _>(|table| table.remove(index));
         T::free_memory(&memory);
-        return Err(ERROR_FULL);
+        free_arguments::<T>(arguments);
+        return Err(ERROR_NO_MEMORY);
     }
     Ok(id)
 }
@@ -239,10 +288,14 @@ pub fn current_terminal<T: Target>() -> u64 {
 pub fn end_terminal<T: Target>(terminal: u64) {
     let saved = T::interrupt_save();
     let current = T::current_process();
-    for index in 0..MAX_PROCESSES {
-        if let Some(id) = locked::<T, _>(|table| table.detach(index, terminal, current)) {
+    let mut last = 0;
+    while let Some((id, ends)) =
+        locked::<T, _>(|table| table.detach_next(last, terminal, current))
+    {
+        if ends {
             let _ = kill::<T>(id);
         }
+        last = id;
     }
     T::interrupt_restore(saved);
 }
@@ -251,10 +304,15 @@ pub fn end_terminal<T: Target>(terminal: u64) {
 /// any that this one waits for in turn. Returns `false` if there is none.
 pub fn interrupt_foreground<T: Target>(shell: u32) -> bool {
     let saved = T::interrupt_save();
-    let (programs, count) = locked::<T, _>(|table| table.foreground(shell));
     let mut interrupted = false;
-    for &id in &programs[..count] {
-        interrupted |= kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok();
+    let mut spared = None;
+    while let Some(id) = locked::<T, _>(|table| table.foreground(shell, spared)) {
+        if kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok() {
+            interrupted = true;
+        } else if spared.replace(id).is_some() {
+            // Only the caller itself cannot be ended, so this does not happen.
+            break;
+        }
     }
     T::interrupt_restore(saved);
     interrupted
@@ -288,10 +346,13 @@ pub(crate) mod tests {
     /// A target without real threads: each test plays them itself.
     pub(crate) struct Machine {
         table: ProcessTable,
-        states: [State; MAX_PROCESSES],
+        states: Vec<State>,
         current: Option<usize>,
         startable: bool,
-        freed: Vec<usize>,
+        /// Blocks in use, and how many more there are.
+        blocks: usize,
+        available: usize,
+        freed: Vec<u64>,
         woken: Vec<usize>,
         /// Memory of the running process, from address zero.
         memory: Vec<u8>,
@@ -301,9 +362,11 @@ pub(crate) mod tests {
     std::thread_local! {
         static MACHINE: RefCell<Machine> = const { RefCell::new(Machine {
             table: ProcessTable::new(),
-            states: [State::Empty; MAX_PROCESSES],
+            states: Vec::new(),
             current: None,
             startable: true,
+            blocks: 0,
+            available: usize::MAX,
             freed: Vec::new(),
             woken: Vec::new(),
             memory: Vec::new(),
@@ -353,6 +416,10 @@ pub(crate) mod tests {
         }
     }
 
+    fn block_layout(order: usize) -> std::alloc::Layout {
+        std::alloc::Layout::from_size_align(4096 << order, 4096 << order).unwrap()
+    }
+
     impl Target for Machine {
         type Files = RamFileSystem<'static>;
         type Console = Self;
@@ -371,7 +438,7 @@ pub(crate) mod tests {
             7
         }
         fn process_state(process: usize) -> State {
-            machine(|machine| machine.states[process])
+            machine(|machine| machine.states.get(process).copied().unwrap_or(State::Empty))
         }
         fn yield_now() {}
         /// The other threads run, and process 0 ends meanwhile.
@@ -393,6 +460,8 @@ pub(crate) mod tests {
         fn start_thread(process: usize, _: u32, _: &Process, _: u64) -> bool {
             machine(|machine| {
                 if machine.startable {
+                    let length = machine.states.len().max(process + 1);
+                    machine.states.resize(length, State::Empty);
                     machine.states[process] = State::Ready;
                 }
                 machine.startable
@@ -413,22 +482,35 @@ pub(crate) mod tests {
         fn table() -> *mut ProcessTable {
             machine(|machine| &mut machine.table as *mut ProcessTable)
         }
-        fn load(path: &str, process: usize) -> Result<(Process, u64), i32> {
+        fn load(path: &str) -> Result<(Process, u64), i32> {
             if path != "/bin/good" {
                 return Err(ERROR_NOT_FOUND);
             }
             let pages = Process { image_pages: 3, stack_pages: 2, ..Process::EMPTY };
-            Ok((Process { slot: process, ..pages }, 0x400000))
+            Ok((Process { page_directory: 0x7000, ..pages }, 0x400000))
         }
         fn free_memory(process: &Process) {
-            machine(|machine| machine.freed.push(process.slot));
+            machine(|machine| machine.freed.push(process.page_directory));
         }
         fn release_resources(_: u32) {}
-        fn memory_bytes(process: &Process) -> u64 {
-            process.pages() * 4096
+        fn allocate_block(order: usize) -> Option<*mut u8> {
+            machine(|machine| {
+                machine.available = machine.available.checked_sub(1)?;
+                machine.blocks += 1;
+                Some(unsafe { std::alloc::alloc(block_layout(order)) })
+            })
+        }
+        fn free_block(block: *mut u8, order: usize) {
+            machine(|machine| machine.blocks -= 1);
+            unsafe { std::alloc::dealloc(block, block_layout(order)) };
         }
         fn total_memory() -> u64 {
             1 << 24
+        }
+        fn used_memory() -> u64 {
+            locked::<Self, _>(|table| {
+                table.used().map(|index| table.get(index).memory_bytes()).sum()
+            })
         }
         fn cpu_stats() -> (u64, u64) {
             (100, 25)
@@ -472,11 +554,32 @@ pub(crate) mod tests {
         assert_eq!(start::<Machine>("/bin/bad", &[]), Err(ERROR_NOT_FOUND));
         assert_eq!(start::<Machine>("/bin/good", &["a"; 5]), Err(ERROR_INVALID));
         machine(|machine| machine.startable = false);
-        assert_eq!(start::<Machine>("/bin/good", &[]), Err(ERROR_FULL));
+        assert_eq!(start::<Machine>("/bin/good", &["a"]), Err(ERROR_NO_MEMORY));
         machine(|machine| {
-            assert_eq!(machine.freed, [0]);
-            assert_eq!(machine.table.count(), 0);
+            assert_eq!((&machine.freed[..], machine.table.count()), (&[0x7000][..], 0));
+            assert_eq!(machine.blocks, 1, "only the table keeps its memory");
+            (machine.startable, machine.available) = (true, 0);
         });
+        assert_eq!(start::<Machine>("/bin/good", &["a"]), Err(ERROR_NO_MEMORY));
+        machine(|machine| assert_eq!(machine.freed.len(), 2));
+        assert!(start::<Machine>("/bin/good", &[]).is_ok());
+    }
+
+    #[test]
+    fn hundreds_of_programs_run_at_once_and_free_everything() {
+        let ids: Vec<_> = (0..500).map(|_| start::<Machine>("/bin/good", &["x"]).unwrap()).collect();
+        assert!(ids.iter().all(|&id| is_running::<Machine>(id)));
+        locked::<Machine, _>(|table| assert_eq!((table.count(), table.running()), (500, 500)));
+        for id in ids {
+            assert_eq!(kill::<Machine>(id), Ok(()));
+        }
+        machine(|machine| {
+            assert_eq!((machine.table.count(), machine.freed.len()), (0, 500));
+            assert_eq!(machine.blocks, 500usize.div_ceil(64), "only the table keeps its memory");
+        });
+        machine(|machine| machine.available = 0);
+        assert_eq!(start::<Machine>("/bin/good", &["x"]), Err(ERROR_NO_MEMORY));
+        assert!(start::<Machine>("/bin/good", &[]).is_ok(), "a free place needs no memory");
     }
 
     #[test]
@@ -486,7 +589,7 @@ pub(crate) mod tests {
         assert_eq!(wait::<Machine>(id), Ok(42));
         assert_eq!(wait::<Machine>(id), Err(ERROR_NOT_FOUND));
         machine(|machine| {
-            assert_eq!((&machine.woken[..], &machine.freed[..]), (&[0][..], &[0][..]));
+            assert_eq!((&machine.woken[..], &machine.freed[..]), (&[0][..], &[0x7000][..]));
         });
     }
 
@@ -495,13 +598,13 @@ pub(crate) mod tests {
         let id = start::<Machine>("/bin/good", &[]).unwrap();
         assert_eq!(kill::<Machine>(id), Ok(()));
         assert_eq!(kill::<Machine>(id), Err(ERROR_NOT_FOUND));
-        machine(|machine| assert_eq!(machine.freed, [0]));
+        machine(|machine| assert_eq!(machine.freed, [0x7000]));
 
         let id = start::<Machine>("/bin/good", &[]).unwrap();
         locked::<Machine, _>(|table| table.wait(id, 1, None, |_| false)).unwrap();
         assert_eq!(kill::<Machine>(id), Ok(()));
         machine(|machine| {
-            assert_eq!(machine.freed, [0], "the waiter frees it");
+            assert_eq!(machine.freed, [0x7000], "the waiter frees it");
             assert_eq!(machine.woken, [1]);
         });
     }

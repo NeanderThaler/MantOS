@@ -1,6 +1,6 @@
 //! Draws the display: up to 28 columns of text in 240x240 pixels.
 
-use mantos_sdk::{self as sdk, DrawCommand, GraphicsInfo, ProcessSnapshot};
+use mantos_sdk::{self as sdk, DrawCommand, GraphicsInfo, ProcessInfo, SystemInfo};
 
 use crate::usage::{percent, Usage, HISTORY};
 
@@ -219,8 +219,7 @@ impl View {
         }
     }
 
-    pub fn draw(&mut self, usage: &Usage, snapshot: &ProcessSnapshot) {
-        let system = &snapshot.system;
+    pub fn draw(&mut self, usage: &Usage, system: &SystemInfo, processes: &[ProcessInfo]) {
         self.rect(0, 0, SIZE, SIZE, BACKGROUND);
         self.rect(0, 0, SIZE, TITLE_HEIGHT, TITLE);
         self.text(MARGIN, 3, b"MantOS", TEXT);
@@ -242,10 +241,10 @@ impl View {
         self.text(MARGIN + STATE_COLUMN * GLYPH, HEADER_Y, b"STATE", FAINT);
         self.text_before(SIZE - MARGIN, HEADER_Y, b"CPU", FAINT);
         let mut y = LIST_Y;
-        let used = |(_, process): &(usize, &sdk::ProcessInfo)| process.state != sdk::PROCESS_EMPTY;
-        let list = snapshot.processes.iter().enumerate().filter(used);
-        for (index, process) in list.take(LIST_LENGTH) {
-            if self.process(y, process, usage.process(index)) {
+        let used = |process: &&ProcessInfo| process.state != sdk::PROCESS_EMPTY;
+        let list = processes.iter().filter(used);
+        for process in list.take(LIST_LENGTH) {
+            if self.process(y, process, usage.process(process.id)) {
                 y += LINE;
             }
         }

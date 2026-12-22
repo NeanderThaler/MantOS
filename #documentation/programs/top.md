@@ -9,13 +9,13 @@
 - `quit` exits `top`.
 - `help` prints the command summary.
 
-The program cannot kill itself. Killing a missing or already-exited PID is reported as an error. Killed processes receive exit status `-1`; waiting processes are awakened, and slots without a waiter are reclaimed immediately.
+The program cannot kill itself. Killing a missing or already-exited PID is reported as an error. Killed processes receive exit status `-1`; waiting processes are awakened, and unused process entries are reclaimed immediately.
 
 ## Statistics
 
-CPU percentages are calculated from PIT timer ticks since scheduler startup. They are approximate utilization figures, not a precise sampling interval. Memory figures describe the fixed user-process pool: image, stack, and page-table pages for each process, compared with the reserved two-slot pool. They do not represent total physical RAM or a general heap allocator.
+CPU percentages are calculated from PIT timer ticks since scheduler startup. They are approximate utilization figures, not a precise sampling interval. Memory figures describe image, stack, and page-table pages for each process, compared with the memory total reported by the kernel. They do not represent total physical RAM or a general heap allocator.
 
-The kernel exposes this data through syscall 23 (`SYS_PS`) and termination through syscall 24 (`SYS_KILL`). See [the process plan](../process.md) for the snapshot layout and error values.
+The kernel exposes this data through syscalls 60–62 (`SYS_TICKS`, `SYS_SYSTEM_INFO`, and paged `SYS_PROCESS_LIST`) and termination through syscall 24 (`SYS_KILL`). The program uses a 16-entry buffer and requests subsequent pages by PID; see [the process plan](../process.md) for the layouts and error values.
 
 ## Source and build
 

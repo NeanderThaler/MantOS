@@ -1,0 +1,630 @@
+//! Writable files in memory, backed by order-0 physical pages.
+
+use core::ptr;
+
+use crate::files::FileSystem;
+use crate::pages::PAGE_SIZE;
+
+const PAGE: usize = PAGE_SIZE as usize;
+const MAX_NAME: usize = 255;
+
+/// The page allocator used by [`MemoryFiles`].
+pub trait PageAllocator {
+    fn allocate_page(&mut self) -> Option<*mut u8>;
+    fn free_page(&mut self, page: *mut u8);
+    fn total_memory(&self) -> u64;
+}
+
+#[repr(C)]
+struct DataPage {
+    next: *mut DataPage,
+    length: usize,
+}
+
+const DATA_CAPACITY: usize = PAGE - size_of::<DataPage>();
+
+#[repr(C)]
+struct FileRecord {
+    next: *mut FileRecord,
+    first_data: *mut DataPage,
+    last_data: *mut DataPage,
+    length: usize,
+    name_length: usize,
+    name: [u8; MAX_NAME + 1],
+}
+
+const _: () = assert!(size_of::<FileRecord>() <= PAGE);
+
+/// A flat, case-insensitive set of files in `/tmp`.
+///
+/// Every record and data page is allocated separately. No page is cleared
+/// wholesale: only headers are initialized, and input overwrites data bytes.
+pub struct MemoryFiles<A: PageAllocator> {
+    allocator: A,
+    first: *mut FileRecord,
+    used: u64,
+}
+
+impl<A: PageAllocator> MemoryFiles<A> {
+    pub const fn new(allocator: A) -> Self {
+        Self {
+            allocator,
+            first: ptr::null_mut(),
+            used: 0,
+        }
+    }
+
+    pub fn allocator(&self) -> &A {
+        &self.allocator
+    }
+
+    pub fn allocator_mut(&mut self) -> &mut A {
+        &mut self.allocator
+    }
+
+    pub fn used_memory(&self) -> u64 {
+        self.used
+    }
+
+    fn limit(&self) -> u64 {
+        self.allocator.total_memory() / 4
+    }
+
+    fn reserve(&self, replacement_pages: u64) -> bool {
+        // The old file remains alive during a replacement. Its pages are the
+        // allowance; after the swap, the committed files stay within the limit.
+        let ceiling = self.limit().saturating_add(replacement_pages);
+        self.used.saturating_add(PAGE as u64) <= ceiling
+    }
+
+    fn allocate_page(&mut self, replacement_pages: u64) -> Option<*mut u8> {
+        if !self.reserve(replacement_pages) {
+            return None;
+        }
+        let page = self.allocator.allocate_page()?;
+        self.used += PAGE as u64;
+        Some(page)
+    }
+
+    fn record_pages(record: *mut FileRecord) -> u64 {
+        let mut pages = 1u64;
+        let mut data = unsafe { (*record).first_data };
+        while !data.is_null() {
+            pages += 1;
+            data = unsafe { (*data).next };
+        }
+        pages
+    }
+
+    fn free_record(&mut self, record: *mut FileRecord) {
+        let pages = Self::record_pages(record);
+        let mut data = unsafe { (*record).first_data };
+        while !data.is_null() {
+            let next = unsafe { (*data).next };
+            self.allocator.free_page(data.cast());
+            data = next;
+        }
+        self.allocator.free_page(record.cast());
+        self.used -= pages * PAGE as u64;
+    }
+
+    fn find_link(&mut self, name: &str) -> Option<*mut *mut FileRecord> {
+        let mut link = &mut self.first as *mut *mut FileRecord;
+        while !unsafe { (*link).is_null() } {
+            let record = unsafe { *link };
+            let stored = unsafe { &(&(*record).name)[..(*record).name_length] };
+            if stored.eq_ignore_ascii_case(name.as_bytes()) {
+                return Some(link);
+            }
+            link = unsafe { &mut (*record).next };
+        }
+        None
+    }
+
+    fn find(&mut self, path: &str) -> Option<*mut FileRecord> {
+        let name = valid_name(path)?;
+        let link = self.find_link(name)?;
+        Some(unsafe { *link })
+    }
+
+    fn make_record(
+        &mut self,
+        name: &str,
+        input: &[u8],
+        replacement_pages: u64,
+    ) -> Option<*mut FileRecord> {
+        let page = self.allocate_page(replacement_pages)?;
+        let record = page.cast::<FileRecord>();
+        let mut stored_name = [0; MAX_NAME + 1];
+        stored_name[..name.len()].copy_from_slice(name.as_bytes());
+        unsafe {
+            record.write(FileRecord {
+                next: ptr::null_mut(),
+                first_data: ptr::null_mut(),
+                last_data: ptr::null_mut(),
+                length: input.len(),
+                name_length: name.len(),
+                name: stored_name,
+            });
+        }
+
+        let mut offset = 0usize;
+        while offset < input.len() {
+            let Some(page) = self.allocate_page(replacement_pages) else {
+                self.free_record(record);
+                return None;
+            };
+            let data = page.cast::<DataPage>();
+            let count = (input.len() - offset).min(DATA_CAPACITY);
+            unsafe {
+                data.write(DataPage {
+                    next: ptr::null_mut(),
+                    length: count,
+                });
+                ptr::copy_nonoverlapping(
+                    input.as_ptr().add(offset),
+                    page.add(size_of::<DataPage>()),
+                    count,
+                );
+                if (*record).last_data.is_null() {
+                    (*record).first_data = data;
+                } else {
+                    (*(*record).last_data).next = data;
+                }
+                (*record).last_data = data;
+            }
+            offset += count;
+        }
+        Some(record)
+    }
+}
+
+fn valid_name(path: &str) -> Option<&str> {
+    let name = path.strip_prefix('/').unwrap_or(path);
+    let bytes = name.as_bytes();
+    if name.is_empty()
+        || bytes.len() > MAX_NAME
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.chars().any(|character| character.is_control())
+    {
+        return None;
+    }
+    Some(name)
+}
+
+impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
+    fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        if !path.is_empty() {
+            return false;
+        }
+        let mut record = self.first;
+        while !record.is_null() {
+            let item = unsafe { &*record };
+            entry(&item.name[..item.name_length], false);
+            record = item.next;
+        }
+        true
+    }
+
+    fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
+        let record = self.find(path)?;
+        let item = unsafe { &*record };
+        if item.length > output.len() {
+            return None;
+        }
+        let mut written = 0usize;
+        let mut data = item.first_data;
+        while written < item.length {
+            let page = unsafe { &*data };
+            let count = (item.length - written).min(page.length);
+            output[written..written + count].copy_from_slice(unsafe {
+                core::slice::from_raw_parts(
+                    data.cast::<u8>().add(size_of::<DataPage>()),
+                    count,
+                )
+            });
+            written += count;
+            data = page.next;
+        }
+        Some(written)
+    }
+
+    fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+        let record = self.find(path)?;
+        let item = unsafe { &*record };
+        if offset >= item.length as u64 || output.is_empty() {
+            return Some(0);
+        }
+        let mut skip = offset;
+        let mut written = 0usize;
+        let mut data = item.first_data;
+        while written < output.len() && !data.is_null() {
+            let page = unsafe { &*data };
+            if skip >= page.length as u64 {
+                skip -= page.length as u64;
+                data = page.next;
+                continue;
+            }
+            let start = skip as usize;
+            let count = (page.length - start).min(output.len() - written);
+            output[written..written + count].copy_from_slice(unsafe {
+                core::slice::from_raw_parts(
+                    data.cast::<u8>().add(size_of::<DataPage>()) .add(start),
+                    count,
+                )
+            });
+            written += count;
+            skip = 0;
+            data = page.next;
+        }
+        Some(written)
+    }
+
+    fn write(&mut self, path: &str, input: &[u8]) -> bool {
+        let Some(name) = valid_name(path) else {
+            return false;
+        };
+        let old = self.find_link(name).map(|link| unsafe { *link });
+        let replacement_pages = old.map_or(0, Self::record_pages);
+        let Some(new) = self.make_record(name, input, replacement_pages) else {
+            return false;
+        };
+        if let Some(link) = self.find_link(name) {
+            let old = unsafe { *link };
+            unsafe {
+                (*new).next = (*old).next;
+                *link = new;
+            }
+            self.free_record(old);
+        } else {
+            unsafe {
+                (*new).next = self.first;
+                self.first = new;
+            }
+        }
+        true
+    }
+
+    fn is_file(&mut self, path: &str) -> bool {
+        self.find(path).is_some()
+    }
+
+    fn is_directory(&mut self, path: &str) -> bool {
+        matches!(path.strip_prefix('/').unwrap_or(path), "")
+    }
+
+    fn delete(&mut self, path: &str) -> bool {
+        let Some(name) = valid_name(path) else {
+            return false;
+        };
+        let Some(link) = self.find_link(name) else {
+            return false;
+        };
+        let record = unsafe { *link };
+        unsafe { *link = (*record).next };
+        self.free_record(record);
+        true
+    }
+}
+
+/// Routes the flat memory filesystem at `tmp` and delegates all other paths.
+pub struct WithMemoryFiles<F, A: PageAllocator> {
+    inner: F,
+    memory: MemoryFiles<A>,
+}
+
+impl<F, A: PageAllocator> WithMemoryFiles<F, A> {
+    pub const fn new(inner: F, allocator: A) -> Self {
+        Self {
+            inner,
+            memory: MemoryFiles::new(allocator),
+        }
+    }
+
+    pub fn inner(&self) -> &F {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut F {
+        &mut self.inner
+    }
+
+    pub fn memory(&self) -> &MemoryFiles<A> {
+        &self.memory
+    }
+
+    pub fn memory_mut(&mut self) -> &mut MemoryFiles<A> {
+        &mut self.memory
+    }
+}
+
+fn memory_path(path: &str) -> Option<Option<&str>> {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let (first, rest) = match path.split_once('/') {
+        Some(parts) => parts,
+        None => (path, ""),
+    };
+    if !first.eq_ignore_ascii_case("tmp") {
+        return None;
+    }
+    if rest.is_empty() || rest == "/" {
+        return Some(Some(""));
+    }
+    if rest.starts_with('/') {
+        return Some(None);
+    }
+    Some(Some(rest))
+}
+
+fn root_path(path: &str) -> bool {
+    matches!(path, "" | "/")
+}
+
+impl<F: FileSystem> FileSystem for Option<F> {
+    fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
+        match self {
+            Some(files) => files.list(path, entry),
+            None => {
+                let _ = (path, entry);
+                root_path(path)
+            }
+        }
+    }
+    fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
+        self.as_mut()?.read(path, output)
+    }
+    fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+        self.as_mut()?.read_range(path, offset, output)
+    }
+    fn write(&mut self, path: &str, input: &[u8]) -> bool {
+        self.as_mut().is_some_and(|files| files.write(path, input))
+    }
+    fn is_file(&mut self, path: &str) -> bool {
+        self.as_mut().is_some_and(|files| files.is_file(path))
+    }
+    fn is_directory(&mut self, path: &str) -> bool {
+        self.as_mut().is_some_and(|files| files.is_directory(path))
+    }
+    fn delete(&mut self, path: &str) -> bool {
+        self.as_mut().is_some_and(|files| files.delete(path))
+    }
+}
+
+impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
+    fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
+        if let Some(relative) = memory_path(path) {
+            let Some(relative) = relative else {
+                return false;
+            };
+            if relative.is_empty() {
+                return self.memory.list("", entry);
+            }
+            return self.memory.list(relative, entry);
+        }
+        if root_path(path) {
+            let result = self.inner.list(path, &mut |name, is_directory| {
+                if !name.eq_ignore_ascii_case(b"tmp") {
+                    entry(name, is_directory);
+                }
+            });
+            entry(b"tmp", true);
+            return result;
+        }
+        self.inner.list(path, entry)
+    }
+
+    fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.read(relative, output),
+            Some(None) => None,
+            None => self.inner.read(path, output),
+        }
+    }
+
+    fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.read_range(relative, offset, output),
+            Some(None) => None,
+            None => self.inner.read_range(path, offset, output),
+        }
+    }
+
+    fn write(&mut self, path: &str, input: &[u8]) -> bool {
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.write(relative, input),
+            Some(None) => false,
+            None => self.inner.write(path, input),
+        }
+    }
+
+    fn is_file(&mut self, path: &str) -> bool {
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.is_file(relative),
+            Some(None) => false,
+            None => self.inner.is_file(path),
+        }
+    }
+
+    fn is_directory(&mut self, path: &str) -> bool {
+        if root_path(path) {
+            return true;
+        }
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.is_directory(relative),
+            Some(None) => false,
+            None => self.inner.is_directory(path),
+        }
+    }
+
+    fn delete(&mut self, path: &str) -> bool {
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.delete(relative),
+            Some(None) => false,
+            None => self.inner.delete(path),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::alloc::{alloc, dealloc, Layout};
+    use std::vec;
+    use std::vec::Vec;
+
+    struct FakeAllocator {
+        pages: Vec<*mut u8>,
+        total: u64,
+        fail_at: Option<usize>,
+        allocations: usize,
+    }
+
+    impl FakeAllocator {
+        fn new(total_pages: usize) -> Self {
+            Self {
+                pages: Vec::new(),
+                total: (total_pages * PAGE) as u64,
+                fail_at: None,
+                allocations: 0,
+            }
+        }
+    }
+
+    impl PageAllocator for FakeAllocator {
+        fn allocate_page(&mut self) -> Option<*mut u8> {
+            self.allocations += 1;
+            if self.fail_at == Some(self.allocations) {
+                return None;
+            }
+            let layout = Layout::from_size_align(PAGE, PAGE).unwrap();
+            let page = unsafe { alloc(layout) };
+            if page.is_null() {
+                return None;
+            }
+            self.pages.push(page);
+            Some(page)
+        }
+
+        fn free_page(&mut self, page: *mut u8) {
+            let index = self.pages.iter().position(|candidate| *candidate == page).unwrap();
+            self.pages.remove(index);
+            unsafe { dealloc(page, Layout::from_size_align(PAGE, PAGE).unwrap()) };
+        }
+
+        fn total_memory(&self) -> u64 {
+            self.total
+        }
+    }
+
+    fn files(total_pages: usize) -> MemoryFiles<FakeAllocator> {
+        MemoryFiles::new(FakeAllocator::new(total_pages))
+    }
+
+    #[test]
+    fn files_span_pages_and_replace_atomically() {
+        let mut files = files(32);
+        let input = vec![0x5a; DATA_CAPACITY * 2 + 17];
+        assert!(files.write("/TeSt.bin", &input));
+        let mut output = vec![0; input.len()];
+        assert_eq!(files.read("test.BIN", &mut output), Some(input.len()));
+        assert_eq!(output, input);
+        assert_eq!(files.read_range("TEST.BIN", input.len() as u64 - 3, &mut output[..3]), Some(3));
+        assert_eq!(files.read_range("TEST.BIN", DATA_CAPACITY as u64 - 2, &mut output[..6]), Some(6));
+        assert_eq!(&output[..6], &input[DATA_CAPACITY - 2..DATA_CAPACITY + 4]);
+        assert_eq!(files.read_range("TEST.BIN", u64::MAX, &mut output), Some(0));
+        assert!(files.write("test.bin", b"new"));
+        assert_eq!(files.read("TEST.BIN", &mut output), Some(3));
+        assert_eq!(&output[..3], b"new");
+        assert!(files.delete("/TEST.BIN"));
+        assert_eq!(files.allocator.pages.len(), 0);
+        assert_eq!(files.used_memory(), 0);
+    }
+
+    #[test]
+    fn failed_replacement_keeps_the_old_file() {
+        let mut files = files(16);
+        assert!(files.write("old", b"old contents"));
+        let before = files.used_memory();
+        files.allocator_mut().fail_at = Some(files.allocator.allocations + 2);
+        assert!(!files.write("OLD", &vec![0x33; DATA_CAPACITY * 2]));
+        let mut output = [0; 32];
+        assert_eq!(files.read("old", &mut output), Some(12));
+        assert_eq!(&output[..12], b"old contents");
+        assert_eq!(files.used_memory(), before);
+        assert_eq!(files.allocator.pages.len(), 2);
+    }
+
+    #[test]
+    fn the_quarter_memory_limit_includes_metadata() {
+        let mut files = files(8);
+        assert!(files.write("one", &vec![1; DATA_CAPACITY]));
+        assert!(!files.write("two", &vec![2; DATA_CAPACITY]));
+        assert!(files.is_file("one"));
+        assert!(!files.is_file("two"));
+        assert!(files.delete("one"));
+        assert!(files.write("two", b"two"));
+    }
+
+    #[test]
+    fn names_are_validated_and_case_is_ignored() {
+        let mut files = files(16);
+        for path in ["", ".", "..", "a/b", "a\\b", "a\n", "a\0"] {
+            assert!(!files.write(path, b"x"), "{path}");
+        }
+        assert!(files.write("MiXeD", b"x"));
+        assert!(files.is_file("mixed"));
+        assert!(!files.is_directory("mixed"));
+        assert!(files.is_directory("/"));
+    }
+
+    struct Inner;
+
+    impl FileSystem for Inner {
+        fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
+            if matches!(path, "" | "/") {
+                entry(b"tmp", true);
+                entry(b"other", false);
+            }
+            true
+        }
+        fn read(&mut self, _: &str, _: &mut [u8]) -> Option<usize> { None }
+        fn read_range(&mut self, _: &str, _: u64, _: &mut [u8]) -> Option<usize> { None }
+        fn write(&mut self, _: &str, _: &[u8]) -> bool { false }
+        fn is_file(&mut self, _: &str) -> bool { false }
+        fn is_directory(&mut self, path: &str) -> bool { matches!(path, "" | "/") }
+        fn delete(&mut self, _: &str) -> bool { false }
+    }
+
+    #[test]
+    fn wrapper_routes_tmp_and_lists_it_once() {
+        let mut files = WithMemoryFiles::new(Inner, FakeAllocator::new(16));
+        assert!(files.write("/TMP/Name", b"memory"));
+        assert!(files.is_file("tmp/name"));
+        let mut names = Vec::new();
+        assert!(files.list("/", &mut |name, is_dir| names.push((name.to_vec(), is_dir))));
+        assert_eq!(names.iter().filter(|(name, _)| name.eq_ignore_ascii_case(b"tmp")).count(), 1);
+        assert!(names.contains(&(b"other".to_vec(), false)));
+        assert!(files.delete("/tmp/NAME"));
+        assert!(!files.is_file("/tmp/name"));
+        assert!(!files.write("/tmp//bad", b"x"));
+        assert!(!files.is_file("/tmp//bad"));
+        assert!(!files.list("/tmp//bad", &mut |_, _| {}));
+        assert!(files.is_directory("/"));
+
+        let mut no_disk = WithMemoryFiles::new(None::<Inner>, FakeAllocator::new(16));
+        assert!(no_disk.write("/tmp/file", b"x"));
+        assert_eq!(no_disk.read("/tmp/file", &mut [0; 1]), Some(1));
+        assert!(no_disk.is_directory("/"));
+        assert!(!no_disk.is_directory("/other"));
+        assert_eq!(no_disk.read("/other", &mut [0; 1]), None);
+        let mut names = Vec::new();
+        assert!(no_disk.list("/", &mut |name, _| names.push(name.to_vec())));
+        assert_eq!(names, [b"tmp".to_vec()]);
+    }
+}

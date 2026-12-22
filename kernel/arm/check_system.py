@@ -188,9 +188,11 @@ class Neighbor:
         # The size of the window, 100 columns and 30 rows.
         telnet.send(b"\xff\xfb\x1f\xff\xfa\x1f\0\x64\0\x1e\xff\xf0")
         for command, answer in {
-                "ls": b"bin/\r\nwww/\r\nhello.txt\r\n", "cat /HELLO.txt": b"Hello\r\n",
+                "ls": b"bin/\r\nwww/\r\nhello.txt\r\ntmp/\r\n", "cat /HELLO.txt": b"Hello\r\n",
                 "hello": b"Hello from MantOS!\r\n", "cd www": b"", "pwd": b"/www\r\n",
                 "nothing": b"Executable not found\r\n",
+                "cp /bin/hello /tmp/copy": b"", "/tmp/copy": b"Hello from MantOS!\r\n",
+                "rm /tmp/copy": b"", "ls /tmp": b"",
                 "demo worker 1 1 40000": b""}.items():
             telnet.send(command.encode() + b"\r\n")
             output = telnet.wait_for(b"msh> ")
@@ -393,6 +395,8 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-arm")
     parser.add_argument("--dtb", type=Path, help="device tree captured from the board")
     parser.add_argument("--pictures", type=Path, help="save a picture every 30 seconds here")
+    parser.add_argument("--address", default="192.168.178.36/24",
+                        help="address or 'dhcp' in the image for the board; the emulated network keeps its own")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
@@ -400,7 +404,7 @@ def main():
             old.unlink()
     tree = args.dtb.read_bytes() if args.dtb else device_tree()
     networked = build("--serial-network")
-    image = build()
+    image = build("--address", args.address)
     symbols = read_symbols(image.with_suffix(".elf"))
     present, spi = symbols["screen_present"], symbols["screen_initialize"]
     fail = struct.pack("<2I", 0xE3A00000, 0xE12FFF1E)  # return 0

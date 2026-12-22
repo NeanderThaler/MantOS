@@ -9,7 +9,7 @@
 | `MEM` | Memory used by programs, and all that they can share |
 | `NET` | Address of this machine and frames sent and received in the last second, or what is missing: `no cable` or `no adapter` |
 | Graph | Processor use of the last 112 seconds |
-| List | Number, name, state and processor use of the first seven programs |
+| List | Number, name, state and processor use of the first seven programs, using a fixed 32-entry usage buffer |
 
 Values are green up to 59%, yellow up to 84% and red above. A program that is starting or has just ended appears at once.
 
@@ -24,4 +24,4 @@ For a list that you can control, use [top](top.md).
 
 ## Source and build
 
-[usage.rs](../../programs/status/src/usage.rs) calculates the shares, [view.rs](../../programs/status/src/view.rs) draws, and [main.rs](../../programs/status/src/main.rs) decides when. The numbers come from system calls 23, 58 and 59, and the picture from calls 18 to 20; see [Syscalls](../syscalls.md). Build with `make status_image load_image`. `make copystuff` installs both programs.
+[usage.rs](../../programs/status/src/usage.rs) calculates the shares, [view.rs](../../programs/status/src/view.rs) draws, and [main.rs](../../programs/status/src/main.rs) decides when. The numbers come from system calls 60, 61, 62, 58 and 59, and the picture from calls 18 to 20; see [Syscalls](../syscalls.md). Build with `make status_image load_image`. `make copystuff` installs both programs.

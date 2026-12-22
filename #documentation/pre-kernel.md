@@ -16,9 +16,9 @@ flowchart LR
 1. Stage 1 loads stage 2. Stage 2 collects the BIOS E820 memory map and loads `KERNEL.SYS` at `0xB000`. That file contains the protected-mode stub and the flat 32-bit pre-kernel; the raw Rust kernel image is stored separately at LBA 1.
 2. The protected-mode stub enters 32-bit protected mode and transfers control to the pre-kernel entry at `0xB200`.
 3. [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function.
-4. The current C++ `kernel_main()` writes the serial diagnostic word `0xDDD0`, uses the legacy `Disk` driver to read 256 sectors (128 KiB) from LBA 1 into physical address `0x100000`, probes QEMU graphics, and calls `prepare_long_mode()` and `enter_long_mode()`. A disk read failure writes `0xDDD1` and enters an infinite loop.
+4. The current C++ `kernel_main()` writes the serial diagnostic word `0xDDD0`, uses the legacy `Disk` driver to read 1,024 sectors (512 KiB) from LBA 1 into physical address `0x100000`, probes QEMU graphics, and calls `prepare_long_mode()` and `enter_long_mode()`. A disk read failure writes `0xDDD1` and enters an infinite loop.
 5. [Loader64.cpp](../boot/kernelCpp/Loader64.cpp) builds identity mappings for the first 64 MiB using page tables beginning at `0x70000`. [long_mode.asm](../boot/kernelCpp/long_mode.asm) installs a 64-bit GDT, enables PAE and paging, and jumps to the Rust `_start` entry at `0x100000`.
-6. The Rust [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) sets `RSP` to `0x200000` and calls the Rust `kernel_main()` in [main.rs](../kernel/x64/src/main.rs). The pre-kernel does not resume.
+6. The Rust [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) sets `RSP` to `0x300000` and calls the Rust `kernel_main()` in [main.rs](../kernel/x64/src/main.rs). The pre-kernel does not resume.
 
 ## Legacy C++ components
 
@@ -74,4 +74,4 @@ The current loader does not initialize this legacy allocator. The Rust kernel ha
 - [64-bit Rust kernel](kernel.md)
 - [Drivers](drivers.md)
 - [Architecture](architecture.md)
-- [64-bit kernel plan](plan.md)
+- [Architecture](architecture.md)

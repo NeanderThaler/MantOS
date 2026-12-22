@@ -214,6 +214,7 @@ mod tests {
     /// the owner as well as the shell.
     #[test]
     fn a_shell_reads_and_writes_through_its_terminal() {
+        crate::runtime::start::<Machine>("/bin/good", &[]).unwrap();
         set_running(Some(0), b"text............");
         assert_eq!(create::<Machine>(), 1);
         assert_eq!(bind::<Machine>(1), 0);

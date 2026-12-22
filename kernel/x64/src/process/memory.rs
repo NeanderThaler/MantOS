@@ -1,8 +1,8 @@
 pub use super::allocator::PAGE_SIZE;
 use super::page_table::{ADDRESS_MASK, PRESENT_USER};
 use super::{page_table, physical, range};
-use crate::drivers::block::BlockDevice;
-use crate::fs::Fat32;
+use mantos_core::files::FileSystem;
+use mantos_core::process::Process;
 
 pub use range::{IMAGE_END as USER_END, IMAGE_START as USER_START, STACK_END as USER_STACK_TOP};
 
@@ -16,27 +16,12 @@ const KERNEL_PAGE_TABLES: *const u64 = 0x73000 as *const u64;
 const PROGRAM_BUFFER_SIZE: usize = 262144;
 
 static mut PROGRAM_BUFFER: [u8; PROGRAM_BUFFER_SIZE] = [0; PROGRAM_BUFFER_SIZE];
-static mut GROWN_STACK_PAGES: [u32; crate::process::MAX_PROCESSES] =
-    [0; crate::process::MAX_PROCESSES];
-
-pub struct LoadedImage {
-    pub slot: usize,
-    pub entry: u64,
-    pub page_directory: u64,
-    pub image_pages: u32,
-    pub stack_pages: u32,
-    pub page_table_pages: u32,
-}
 
 #[derive(Clone, Copy)]
 pub enum LoadError {
     NotFound,
     NoMemory,
     Invalid,
-}
-
-pub fn kernel_stack_top(slot: usize) -> u64 {
-    crate::sched::kernel_stack_top(crate::sched::USER_SLOT_BASE + slot)
 }
 
 struct Tables {
@@ -193,18 +178,14 @@ fn release_allocated(tables: &Tables) {
     }
 }
 
-fn load_into_slot<B: BlockDevice>(
-    fs: &mut Fat32<B>,
-    path: &str,
-    slot: usize,
-) -> Result<LoadedImage, LoadError> {
+fn load<F: FileSystem>(fs: &mut F, path: &str) -> Result<(Process, u64), LoadError> {
     let bytes = unsafe {
         core::slice::from_raw_parts_mut(
             core::ptr::addr_of_mut!(PROGRAM_BUFFER) as *mut u8,
             PROGRAM_BUFFER_SIZE,
         )
     };
-    let size = fs.read_file(path, bytes).ok_or(LoadError::NotFound)?;
+    let size = fs.read(path, bytes).ok_or(LoadError::NotFound)?;
     let image = crate::program::elf::parse_elf64(&bytes[..size]).ok_or(LoadError::Invalid)?;
     if image.entry < USER_START || image.entry >= USER_END {
         return Err(LoadError::Invalid);
@@ -214,14 +195,6 @@ fn load_into_slot<B: BlockDevice>(
         return Err(LoadError::Invalid);
     }
 
-    let kernel_stack_base = kernel_stack_top(slot) - crate::sched::STACK_SIZE;
-    unsafe {
-        core::ptr::write_bytes(kernel_stack_base as *mut u8, 0, crate::sched::STACK_SIZE as usize);
-    }
-
-    if slot < crate::process::MAX_PROCESSES {
-        unsafe { GROWN_STACK_PAGES[slot] = 0 };
-    }
     let Some(tables) = allocate_tables() else {
         return Err(LoadError::NoMemory);
     };
@@ -233,25 +206,23 @@ fn load_into_slot<B: BlockDevice>(
         Err(_) => return Err(fail_load(&tables)),
     };
 
-    Ok(LoadedImage {
-        slot,
-        entry: image.entry,
+    let process = Process {
         page_directory: tables.pml4,
         image_pages,
         stack_pages,
         page_table_pages: PAGE_TABLE_PAGES,
-    })
+        extra_next: range::ANON_START,
+        ..Process::EMPTY
+    };
+    Ok((process, image.entry))
 }
 
-pub fn load_process_image<B: BlockDevice>(
-    fs: &mut Fat32<B>,
+/// Loads a program. Returns the record of its memory and its first address.
+pub fn load_process_image<F: FileSystem>(
+    fs: &mut F,
     path: &str,
-    slot: usize,
-) -> Result<LoadedImage, LoadError> {
-    if slot >= crate::process::MAX_PROCESSES {
-        return Err(LoadError::Invalid);
-    }
-    load_with_kernel_address_space(|| load_into_slot(fs, path, slot))
+) -> Result<(Process, u64), LoadError> {
+    load_with_kernel_address_space(|| load(fs, path))
 }
 
 fn release_user_tables(page_directory: u64) {
@@ -285,8 +256,8 @@ fn release_user_tables(page_directory: u64) {
     }
 }
 
-pub fn release_process(slot: usize, page_directory: u64) {
-    if slot >= crate::process::MAX_PROCESSES || page_directory == 0 {
+pub fn release_process(page_directory: u64) {
+    if page_directory == 0 {
         return;
     }
     let flags = crate::sched::interrupt_save();
@@ -295,7 +266,7 @@ pub fn release_process(slot: usize, page_directory: u64) {
             core::arch::asm!("mov cr3, rax", in("rax") KERNEL_PAGE_DIRECTORY, options(nomem, nostack));
         }
     }
-    super::anonymous::release(page_directory, slot);
+    super::anonymous::release(page_directory);
     release_user_tables(page_directory);
     crate::sched::interrupt_restore(flags);
 }
@@ -333,12 +304,10 @@ pub fn grow_stack(address: u64) -> bool {
     }
     let flags = crate::sched::interrupt_save();
     let result = (|| {
-        let Some((page_directory, slot)) = crate::process::current_address_space() else {
+        let Some(process) = crate::process::current_record() else {
             return false;
         };
-        if slot >= crate::process::MAX_PROCESSES {
-            return false;
-        }
+        let page_directory = unsafe { (*process).page_directory };
         let Some(pml4_entry) = physical::read_entry_checked(page_directory, 0) else {
             return false;
         };
@@ -383,20 +352,12 @@ pub fn grow_stack(address: u64) -> bool {
                 in(reg) address,
                 options(nostack, preserves_flags)
             );
-            GROWN_STACK_PAGES[slot] = GROWN_STACK_PAGES[slot].saturating_add(1);
+            (*process).extra_pages += 1;
         }
         true
     })();
     crate::sched::interrupt_restore(flags);
     result
-}
-
-pub fn grown_stack_pages(slot: usize) -> u32 {
-    if slot < crate::process::MAX_PROCESSES {
-        unsafe { GROWN_STACK_PAGES[slot] }
-    } else {
-        0
-    }
 }
 
 fn table_entry(table: u64, index: usize) -> Option<u64> {
@@ -443,26 +404,6 @@ pub fn copy_to_user(address: u64, input: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn kernel_stacks_have_disjoint_layouts() {
-        for slot in 0..crate::process::MAX_PROCESSES {
-            let kernel_stack_limit = kernel_stack_top(slot);
-            let kernel_stack_base = kernel_stack_limit - crate::sched::STACK_SIZE;
-            assert_eq!(
-                kernel_stack_base,
-                crate::sched::KERNEL_STACK_BASE
-                    + (crate::sched::USER_SLOT_BASE + slot) as u64 * crate::sched::STACK_SIZE
-            );
-            assert!(kernel_stack_limit
-                <= crate::sched::KERNEL_STACK_BASE
-                    + crate::sched::MAX_THREADS as u64 * crate::sched::STACK_SIZE);
-            if slot + 1 < crate::process::MAX_PROCESSES {
-                let next_kernel_stack_base = kernel_stack_top(slot + 1) - crate::sched::STACK_SIZE;
-                assert!(kernel_stack_limit <= next_kernel_stack_base);
-            }
-        }
-    }
 
     #[test]
     fn user_ranges_match_page_table_indices() {

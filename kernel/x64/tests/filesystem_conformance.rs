@@ -1,30 +1,13 @@
-#![allow(dead_code)]
-
-mod drivers {
-    pub mod block {
-        pub trait BlockDevice {
-            fn read_sector(&mut self, lba: u64, buffer: &mut [u8; 512]) -> bool;
-            fn write_sector(&mut self, lba: u64, buffer: &[u8; 512]) -> bool;
-        }
-    }
-}
-
-mod fs {
-    pub mod fat32 {
-        include!("../src/fs/fat32.rs");
-    }
-}
-
 use std::vec::Vec;
 
-use fs::fat32::Fat32;
-use mantos_core::lfn::DirectoryEntryInfo;
+use mantos_core::block::{sector_byte_range, BlockDevice, BlockError, Sector, SECTOR_SIZE};
+use mantos_core::fat32::Fat32;
 use mantos_core::files::{
     example_image, DirectoryEntry, FileError, RamFileSystem, ReadOnlyFileSystem, EXAMPLE_HELLO,
     EXAMPLE_README,
 };
+use mantos_core::lfn::DirectoryEntryInfo;
 
-const SECTOR_SIZE: usize = 512;
 const SECTOR_COUNT: usize = 4096;
 const PARTITION_LBA: u64 = 2048;
 const PARTITION_SECTORS: u32 = 2048;
@@ -110,21 +93,22 @@ impl MockDisk {
     }
 }
 
-impl drivers::block::BlockDevice for MockDisk {
-    fn read_sector(&mut self, lba: u64, buffer: &mut [u8; SECTOR_SIZE]) -> bool {
-        let start = lba as usize * SECTOR_SIZE;
-        let Some(end) = start.checked_add(SECTOR_SIZE) else {
-            return false;
-        };
-        if end > self.bytes.len() {
-            return false;
-        }
-        buffer.copy_from_slice(&self.bytes[start..end]);
-        true
+impl BlockDevice for MockDisk {
+    fn sector_count(&self) -> u64 {
+        (self.bytes.len() / SECTOR_SIZE) as u64
     }
 
-    fn write_sector(&mut self, _lba: u64, _buffer: &[u8; SECTOR_SIZE]) -> bool {
-        false
+    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        let range = sector_byte_range(lba, self.sector_count())?;
+        let start = usize::try_from(range.start).map_err(|_| BlockError::OffsetOverflow)?;
+        let end = usize::try_from(range.end).map_err(|_| BlockError::OffsetOverflow)?;
+        let source = self.bytes.get(start..end).ok_or(BlockError::OutOfBounds)?;
+        buffer.copy_from_slice(source);
+        Ok(())
+    }
+
+    fn write_sector_data(&mut self, _lba: u64, _buffer: &Sector) -> Result<(), BlockError> {
+        Err(BlockError::WriteUnsupported)
     }
 }
 
@@ -238,20 +222,20 @@ struct FatContract(Fat32<MockDisk>);
 
 impl FatContract {
     fn new() -> Self {
-        Self(Fat32::mount(MockDisk::new()).unwrap())
+        Self(Fat32::mount_first_valid(MockDisk::new()).unwrap())
     }
 }
 
 impl Contract for FatContract {
     fn read(&mut self, path: &str, capacity: usize) -> ReadOutcome {
         let mut output = vec![0xa5; capacity];
-        let result = ReadOnlyFileSystem::read(&mut self.0, path, &mut output);
+        let result = self.0.read_file(path, &mut output);
         ReadOutcome { result, output }
     }
 
     fn list(&mut self, path: &str, capacity: usize) -> Result<Vec<Entry>, FileError> {
         let mut output = vec![DirectoryEntryInfo::EMPTY; capacity];
-        let count = ReadOnlyFileSystem::list(&mut self.0, path, &mut output)?;
+        let count = self.0.list_directory(path, &mut output)?;
         Ok(output[..count]
             .iter()
             .map(|entry| Entry {
@@ -333,11 +317,7 @@ fn observe<C: Contract>(file_system: &mut C) -> Vec<Observation> {
             64,
             file_system.read("docs/readme.txt", 64),
         ),
-        Observation::Read(
-            "/missing.txt",
-            64,
-            file_system.read("/missing.txt", 64),
-        ),
+        Observation::Read("/missing.txt", 64, file_system.read("/missing.txt", 64)),
         Observation::Read(
             "/docs/missing.txt",
             64,

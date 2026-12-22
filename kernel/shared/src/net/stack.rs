@@ -6,6 +6,7 @@
 
 use core::ops::Range;
 
+use super::dhcp::{self, DhcpClient};
 use super::frame::{self, Endpoint};
 use super::ipv4::{parse_ipv4, parse_udp};
 use super::{checksum, udp};
@@ -30,24 +31,112 @@ impl Config {
     fn is_neighbor(&self, ip: u32) -> bool {
         ip & self.netmask == self.ip & self.netmask
     }
+}
+
+/// Fixed or automatic network settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NetworkConfig {
+    /// Without an address if that comes from DHCP.
+    pub config: Config,
+    pub automatic: bool,
+    /// Used while no DHCP server has answered.
+    pub fallback: Option<Config>,
+    /// The DNS server for a fixed or fallback address, or zero.
+    pub dns: u32,
+}
+
+impl NetworkConfig {
+    pub const fn fixed(config: Config) -> Self {
+        Self { config, automatic: false, fallback: None, dns: 0 }
+    }
+
+    /// Asks DHCP servers for an address.
+    pub const fn automatic(mac: [u8; 6], fallback: Option<Config>) -> Self {
+        Self {
+            config: Config { mac, ..Config::EMPTY },
+            automatic: true,
+            fallback,
+            dns: 0,
+        }
+    }
+
+    pub const fn with_dns(mut self, dns: u32) -> Self {
+        self.dns = dns;
+        self
+    }
 
     /// Reads `address 192.168.1.5/24` and `gateway 192.168.1.1`, each on a line.
+    /// `address dhcp` can have `fallback 192.168.1.5/24` with a gateway.
     pub fn parse(text: &str, mac: [u8; 6]) -> Option<Self> {
-        let mut config = Self { mac, ..Self::EMPTY };
+        let (mut address, mut fallback, mut gateway, mut dns) = (None, None, None, None);
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            match line.trim().split_once(' ')? {
-                ("address", value) => {
-                    let (address, bits) = value.trim().split_once('/')?;
-                    let bits = bits.parse::<u32>().ok().filter(|bits| (1..=30).contains(bits))?;
-                    config.ip = parse_address(address)?;
-                    config.netmask = u32::MAX << (32 - bits);
+            let (key, value) = line.trim().split_once(' ')?;
+            let value = value.trim();
+            let repeated = match (key, value) {
+                ("address", "dhcp") => address.replace(None).is_some(),
+                ("address", _) => address.replace(Some(parse_network(value)?)).is_some(),
+                ("fallback", _) => fallback.replace(parse_network(value)?).is_some(),
+                ("gateway", _) => gateway.replace(parse_address(value)?).is_some(),
+                ("dns", _) => {
+                    let server = parse_address(value)?;
+                    if server == 0
+                        || server == u32::MAX
+                        || server >> 24 == 127
+                        || server >> 24 >= 224
+                    {
+                        return None;
+                    }
+                    dns.replace(server).is_some()
                 }
-                ("gateway", value) => config.gateway = parse_address(value.trim())?,
                 _ => return None,
+            };
+            if repeated {
+                return None;
             }
         }
-        (config.ip != 0).then_some(config)
+        let address = address?;
+        if address.is_some() && fallback.is_some()
+            || address.is_none() && dns.is_some() && fallback.is_none()
+        {
+            return None;
+        }
+        let known = match (address.or(fallback), gateway) {
+            (None, None) => None,
+            (None, Some(_)) => return None,
+            (Some((ip, netmask)), gateway) => {
+                let config = Config { mac, ip, netmask, gateway: gateway.unwrap_or(0) };
+                let usable = valid_fixed_address(config.gateway, netmask)
+                    && config.is_neighbor(config.gateway);
+                if config.gateway != 0 && !usable {
+                    return None;
+                }
+                Some(config)
+            }
+        };
+        let settings = match address {
+            Some(_) => Self::fixed(known?),
+            None => Self::automatic(mac, known),
+        };
+        Some(settings.with_dns(dns.unwrap_or(0)))
     }
+}
+
+/// Reads an address and the length of its network part.
+fn parse_network(text: &str) -> Option<(u32, u32)> {
+    let (address, bits) = text.split_once('/')?;
+    let bits = bits.parse::<u32>().ok().filter(|bits| (1..=30).contains(bits))?;
+    let (ip, netmask) = (parse_address(address)?, u32::MAX << (32 - bits));
+    valid_fixed_address(ip, netmask).then_some((ip, netmask))
+}
+
+fn valid_fixed_address(ip: u32, netmask: u32) -> bool {
+    ip != 0
+        && ip != u32::MAX
+        && ip >> 24 != 0
+        && ip >> 24 != 127
+        && ip >> 24 < 224
+        && ip & netmask != ip
+        && ip & !netmask != !netmask
 }
 
 fn parse_address(text: &str) -> Option<u32> {
@@ -90,9 +179,18 @@ const MAX_TCP_PAYLOAD: usize = 1460;
 /// The longest frame without its checksum.
 pub const MAX_FRAME: usize = 1514;
 const SEND_CAPACITY: usize = 8 * 1024;
-const RECEIVE_CAPACITY: usize = 4096;
+const RECEIVE_CAPACITY: usize = 16 * 1024;
 const NEIGHBORS: usize = 8;
 const MAX_SOCKETS: usize = 12;
+/// Programs that may have ping requests outstanding.
+pub const MAX_PING: usize = 8;
+/// Requests and answers retained for one program.
+const PING_REQUESTS: usize = 16;
+/// Bytes after the ICMP header in every request made by this interface.
+pub const PING_PAYLOAD: usize = 32;
+const PING_FREE: u8 = 0;
+const PING_WAITING: u8 = 1;
+const PING_ANSWERED: u8 = 2;
 /// Connections per listener that may be waiting for `accept`.
 const MAX_PENDING: usize = 4;
 /// UDP descriptors follow those of TCP.
@@ -158,6 +256,8 @@ struct Socket {
     send_unacked: u32,
     send_next: u32,
     receive_next: u32,
+    /// The end of the data that the peer may send, as it was last told.
+    window_end: u32,
     send_buffer: [u8; SEND_CAPACITY],
     send_len: usize,
     unsent_start: usize,
@@ -167,6 +267,7 @@ struct Socket {
     receive_len: usize,
     close_pending: bool,
     peer_closed: bool,
+    address_lost: bool,
     last_packet: LastPacket,
     last_tick: u64,
     retransmits: u8,
@@ -185,6 +286,7 @@ impl Socket {
         send_unacked: 0,
         send_next: 0,
         receive_next: 0,
+        window_end: 0,
         send_buffer: [0; SEND_CAPACITY],
         send_len: 0,
         unsent_start: 0,
@@ -194,6 +296,7 @@ impl Socket {
         receive_len: 0,
         close_pending: false,
         peer_closed: false,
+        address_lost: false,
         last_packet: LastPacket::None,
         last_tick: 0,
         retransmits: 0,
@@ -214,6 +317,7 @@ impl Socket {
         self.send_unacked = 0;
         self.send_next = 0;
         self.receive_next = 0;
+        self.window_end = 0;
         self.send_len = 0;
         self.unsent_start = 0;
         self.unacked_start = 0;
@@ -221,6 +325,7 @@ impl Socket {
         self.receive_len = 0;
         self.close_pending = false;
         self.peer_closed = false;
+        self.address_lost = false;
         self.last_packet = LastPacket::None;
         self.last_tick = 0;
         self.retransmits = 0;
@@ -250,6 +355,19 @@ impl Socket {
         if acknowledgment == self.send_next {
             self.last_packet = LastPacket::None;
         }
+    }
+
+    fn window(&self) -> usize {
+        RECEIVE_CAPACITY - self.receive_len
+    }
+
+    /// Whether much more space is free than the peer knows. Telling it about
+    /// every small part would only cause small segments.
+    fn has_new_space(&self) -> bool {
+        let known = self.window_end.wrapping_sub(self.receive_next) as usize;
+        self.state == TcpState::Established
+            && !self.peer_closed
+            && self.window() >= known + RECEIVE_CAPACITY / 2
     }
 
     /// Stores new data. Data that does not fit is ignored and sent again later.
@@ -349,6 +467,11 @@ impl Queue {
         self.count += 1;
         true
     }
+
+    fn clear(&mut self) {
+        self.first = 0;
+        self.count = 0;
+    }
 }
 
 fn get16(bytes: &[u8], offset: usize) -> u16 {
@@ -371,11 +494,136 @@ fn mac_at(bytes: &[u8], offset: usize) -> [u8; 6] {
     core::array::from_fn(|index| bytes[offset + index])
 }
 
+#[derive(Clone, Copy)]
+struct PingRequest {
+    sequence: u16,
+    state: u8,
+}
+
+impl PingRequest {
+    const EMPTY: Self = Self { sequence: 0, state: PING_FREE };
+}
+
+#[derive(Clone, Copy)]
+struct PingEntry {
+    in_use: bool,
+    owner: u32,
+    identifier: u16,
+    address: u32,
+    requests: [PingRequest; PING_REQUESTS],
+    next_request: usize,
+    answers: [u16; PING_REQUESTS],
+    answer_head: usize,
+    answer_count: usize,
+}
+
+impl PingEntry {
+    const EMPTY: Self = Self {
+        in_use: false,
+        owner: 0,
+        identifier: 0,
+        address: 0,
+        requests: [PingRequest::EMPTY; PING_REQUESTS],
+        next_request: 0,
+        answers: [0; PING_REQUESTS],
+        answer_head: 0,
+        answer_count: 0,
+    };
+
+    fn start(&mut self, owner: u32, address: u32, identifier: u16) {
+        *self = Self::EMPTY;
+        self.in_use = true;
+        self.owner = owner;
+        self.address = address;
+        self.identifier = identifier;
+    }
+
+    /// Keeps retries of one sequence in the same slot. If the ring is full,
+    /// a waiting request is forgotten; answered requests stay queued.
+    fn request(&mut self, sequence: u16) -> Option<usize> {
+        if let Some(index) = self
+            .requests
+            .iter()
+            .position(|request| request.state != PING_FREE && request.sequence == sequence)
+        {
+            return Some(index);
+        }
+        let free = self.requests.iter().position(|request| request.state == PING_FREE);
+        let index = free.or_else(|| {
+            (0..PING_REQUESTS)
+                .map(|offset| (self.next_request + offset) % PING_REQUESTS)
+                .find(|&index| self.requests[index].state == PING_WAITING)
+        })?;
+        self.requests[index] = PingRequest { sequence, state: PING_WAITING };
+        self.next_request = (index + 1) % PING_REQUESTS;
+        Some(index)
+    }
+
+    fn answer(&mut self, sequence: u16, payload: &[u8]) -> bool {
+        let expected = ping_payload(self.identifier, sequence);
+        if payload != expected.as_slice() || self.answer_count == PING_REQUESTS {
+            return false;
+        }
+        let Some(index) = self
+            .requests
+            .iter()
+            .position(|request| request.state == PING_WAITING && request.sequence == sequence)
+        else {
+            return false;
+        };
+        self.requests[index].state = PING_ANSWERED;
+        let tail = (self.answer_head + self.answer_count) % PING_REQUESTS;
+        self.answers[tail] = sequence;
+        self.answer_count += 1;
+        true
+    }
+
+    fn take_answer(&mut self) -> Option<u16> {
+        if self.answer_count == 0 {
+            return None;
+        }
+        let sequence = self.answers[self.answer_head];
+        self.answer_head = (self.answer_head + 1) % PING_REQUESTS;
+        self.answer_count -= 1;
+        if let Some(request) = self
+            .requests
+            .iter_mut()
+            .find(|request| request.state == PING_ANSWERED && request.sequence == sequence)
+        {
+            request.state = PING_FREE;
+        }
+        Some(sequence)
+    }
+}
+
+fn ping_payload(identifier: u16, sequence: u16) -> [u8; PING_PAYLOAD] {
+    let mut payload = [0; PING_PAYLOAD];
+    for (index, byte) in payload.iter_mut().enumerate() {
+        *byte = (identifier as u8)
+            .wrapping_add((sequence as u8).wrapping_mul(17))
+            .wrapping_add(index as u8);
+    }
+    payload
+}
+
+fn ping_message(identifier: u16, sequence: u16, reply: bool) -> [u8; 8 + PING_PAYLOAD] {
+    let mut message = [0; 8 + PING_PAYLOAD];
+    message[0] = if reply { 0 } else { 8 };
+    put16(&mut message, 4, identifier);
+    put16(&mut message, 6, sequence);
+    message[8..].copy_from_slice(&ping_payload(identifier, sequence));
+    let sum = checksum::ipv4(&message);
+    put16(&mut message, 2, sum);
+    message
+}
+
 /// All zero at the start, so that it needs no space in the kernel image.
 pub struct Stack {
     config: Config,
     sockets: [Socket; MAX_SOCKETS],
     udp_sockets: [udp::Socket; udp::MAX_SOCKETS],
+    pings: [PingEntry; MAX_PING],
+    ping_identifier: u16,
     neighbors: [Neighbor; NEIGHBORS],
     /// The place that the next unknown neighbor takes.
     next_neighbor: usize,
@@ -386,6 +634,12 @@ pub struct Stack {
     received: u64,
     sent: u64,
     queue: Queue,
+    dhcp: DhcpClient,
+    automatic: bool,
+    fallback: Option<Config>,
+    dns: u32,
+    fallback_start: u64,
+    dhcp_bound: bool,
 }
 
 impl Stack {
@@ -394,6 +648,8 @@ impl Stack {
             config: Config::EMPTY,
             sockets: [Socket::EMPTY; MAX_SOCKETS],
             udp_sockets: [udp::Socket::EMPTY; udp::MAX_SOCKETS],
+            pings: [PingEntry::EMPTY; MAX_PING],
+            ping_identifier: 0,
             neighbors: [Neighbor { ip: 0, mac: [0; 6] }; NEIGHBORS],
             next_neighbor: 0,
             packet_id: 0,
@@ -403,20 +659,175 @@ impl Stack {
             received: 0,
             sent: 0,
             queue: Queue::EMPTY,
+            dhcp: DhcpClient::new([0; 6]),
+            automatic: false,
+            fallback: None,
+            dns: 0,
+            fallback_start: 0,
+            dhcp_bound: false,
+        }
+    }
+
+    fn lose_address(&mut self) {
+        if self.config.ip != 0 {
+            self.drop_connections();
+            self.neighbors.fill(Neighbor { ip: 0, mac: [0; 6] });
+        }
+        self.config.ip = 0;
+        self.config.netmask = 0;
+        self.config.gateway = 0;
+        self.queue.clear();
+        self.fallback_start = self.now;
+        self.dhcp_bound = false;
+    }
+
+    fn drop_connections(&mut self) {
+        for socket in &mut self.sockets {
+            if !matches!(socket.state, TcpState::Closed | TcpState::Listening) {
+                let pending = socket.pending.is_some();
+                socket.state = TcpState::Closed;
+                socket.clear();
+                socket.pending = None;
+                socket.local_port = 0;
+                socket.closed_tick = self.now;
+                socket.address_lost = true;
+                if pending {
+                    socket.owner = None;
+                }
+                self.event = true;
+            }
+        }
+    }
+
+    fn sync_dhcp(&mut self) {
+        let leased = self.dhcp.config();
+        if leased.is_some() != self.dhcp_bound {
+            if leased.is_none() {
+                self.lose_address();
+            } else {
+                self.neighbors.fill(Neighbor { ip: 0, mac: [0; 6] });
+            }
+            self.dhcp_bound = leased.is_some();
+        }
+        if let Some(lease) = leased {
+            let next = Config {
+                mac: self.config.mac,
+                ip: lease.ip,
+                netmask: lease.netmask,
+                gateway: lease.gateway,
+            };
+            if next.ip != self.config.ip
+                || next.netmask != self.config.netmask
+                || next.gateway != self.config.gateway
+            {
+                self.drop_connections();
+                self.neighbors.fill(Neighbor { ip: 0, mac: [0; 6] });
+                self.queue.clear();
+            }
+            self.config = next;
+            return;
+        }
+        if let Some(fallback) = self.fallback {
+            if self.link == Link::Up
+                && self.config.ip == 0
+                && self.now.wrapping_sub(self.fallback_start) >= 10 * dhcp::TICK_RATE
+            {
+                self.config = fallback;
+            }
+        } else if self.config.ip != 0 {
+            self.lose_address();
+        }
+    }
+
+    fn send_dhcp(&mut self) {
+        if !self.automatic || self.link != Link::Up {
+            return;
+        }
+        let Some(message) = self.dhcp.outbound() else {
+            return;
+        };
+        let (source_ip, destination_ip, payload) = (
+            message.source_ip,
+            message.destination_ip,
+            message.payload,
+        );
+        let mut bytes = [0; 300];
+        if payload.len() > bytes.len() {
+            return;
+        }
+        bytes[..payload.len()].copy_from_slice(payload);
+        let payload = &bytes[..payload.len()];
+        let destination_mac = if destination_ip == dhcp::BROADCAST_IP {
+            [0xff; 6]
+        } else {
+            let Some(mac) = self.resolve(destination_ip) else {
+                // This has asked for the address. The next attempt will know it.
+                self.dhcp.sent();
+                return;
+            };
+            mac
+        };
+        let source = Endpoint { mac: self.config.mac, ip: source_ip, port: dhcp::CLIENT_PORT };
+        let destination = Endpoint { mac: destination_mac, ip: destination_ip, port: dhcp::SERVER_PORT };
+        let id = self.next_packet_id();
+        let queued = self.queue.push(|frame| frame::encode_udp(frame, source, destination, id, payload));
+        if queued {
+            self.dhcp.sent();
         }
     }
 
     pub fn configure(&mut self, config: Config) {
-        self.config = config;
+        self.configure_network(NetworkConfig::fixed(config));
+    }
+
+    pub fn configure_network(&mut self, settings: NetworkConfig) {
+        let config = settings.config;
+        self.automatic = settings.automatic;
+        self.fallback = settings.fallback;
+        self.dns = settings.dns;
+        self.dhcp = DhcpClient::new(config.mac);
+        self.dhcp_bound = false;
+        self.fallback_start = self.now;
+        self.queue.clear();
+        if settings.automatic {
+            self.config = Config { mac: config.mac, ..Config::EMPTY };
+            self.neighbors.fill(Neighbor { ip: 0, mac: [0; 6] });
+            self.dhcp.set_link(self.link == Link::Up, self.now);
+        } else {
+            self.config = config;
+        }
     }
 
     pub fn config(&self) -> Config {
         self.config
     }
 
+    pub fn has_dhcp_lease(&self) -> bool {
+        self.dhcp_bound
+    }
+
+    /// The address of the DNS server, or zero if none is known.
+    pub fn dns_server(&self) -> u32 {
+        match self.dhcp.config() {
+            Some(lease) => lease.dns,
+            None if self.config.ip == 0 => 0,
+            None => self.dns,
+        }
+    }
+
     pub fn set_link(&mut self, link: Link) {
         self.event |= link != self.link;
         self.link = link;
+        if self.automatic {
+            let up = link == Link::Up;
+            let was_up = self.dhcp.is_link_up();
+            self.dhcp.set_link(up, self.now);
+            if !up && was_up {
+                self.lose_address();
+            }
+            self.sync_dhcp();
+            self.send_dhcp();
+        }
     }
 
     pub fn info(&self) -> Info {
@@ -433,6 +844,17 @@ impl Stack {
     /// Sets the time in ticks, before any other operation.
     pub fn set_time(&mut self, now: u64) {
         self.now = now;
+        if self.automatic {
+            self.advance_dhcp();
+        }
+    }
+
+    /// Every call of a program comes through here, so this must exist only once.
+    #[inline(never)]
+    fn advance_dhcp(&mut self) {
+        self.dhcp.tick(self.now);
+        self.sync_dhcp();
+        self.send_dhcp();
     }
 
     /// Whether programs should look at their connections again.
@@ -475,6 +897,9 @@ impl Stack {
     }
 
     fn send_arp(&mut self, operation: u16, ip: u32, mac: [u8; 6], destination: [u8; 6]) {
+        if self.automatic && self.config.ip == 0 {
+            return;
+        }
         let config = self.config;
         self.queue.push(|buffer| {
             let mut frame = [0; ETHERNET_HEADER + 28];
@@ -521,10 +946,16 @@ impl Stack {
 
     pub fn receive_frame(&mut self, frame: &[u8]) {
         self.received += 1;
-        if frame.len() < ETHERNET_HEADER {
+        if frame.len() < ETHERNET_HEADER || frame[..6] != [0xff; 6] && frame[..6] != self.config.mac {
             return;
         }
         let (source_mac, packet) = (mac_at(frame, 6), &frame[ETHERNET_HEADER..]);
+        if self.automatic && self.config.ip == 0 {
+            if get16(frame, 12) == 0x0800 {
+                self.handle_dhcp_frame(packet, source_mac);
+            }
+            return;
+        }
         match get16(frame, 12) {
             0x0806 => self.handle_arp(packet, source_mac),
             0x0800 => self.handle_ipv4(packet, source_mac),
@@ -533,10 +964,49 @@ impl Stack {
         self.event = true;
     }
 
+    fn handle_dhcp_frame(&mut self, packet: &[u8], source_mac: [u8; 6]) {
+        let Some(ip) = parse_ipv4(packet) else {
+            return;
+        };
+        let addressed = self.config.ip == 0
+            || ip.destination_ip == self.config.ip
+            || ip.destination_ip == dhcp::BROADCAST_IP;
+        if ip.protocol != PROTOCOL_UDP || !addressed {
+            return;
+        }
+        let Some(datagram) = parse_udp(ip.source_ip, ip.destination_ip, ip.payload) else {
+            return;
+        };
+        if datagram.destination_port != dhcp::CLIENT_PORT {
+            return;
+        }
+        self.dhcp.receive(
+            datagram.source_ip,
+            datagram.source_port,
+            datagram.destination_port,
+            datagram.payload,
+            self.now,
+        );
+        self.sync_dhcp();
+        if self.dhcp.server() == Some(ip.source_ip) {
+            self.learn(ip.source_ip, source_mac);
+        }
+        self.send_dhcp();
+        self.event = true;
+    }
+
     fn handle_ipv4(&mut self, packet: &[u8], source_mac: [u8; 6]) {
         let Some(ip) = parse_ipv4(packet) else {
             return;
         };
+        if self.automatic && ip.protocol == PROTOCOL_UDP {
+            if let Some(datagram) = parse_udp(ip.source_ip, ip.destination_ip, ip.payload) {
+                if datagram.destination_port == dhcp::CLIENT_PORT {
+                    self.handle_dhcp_frame(packet, source_mac);
+                    return;
+                }
+            }
+        }
         if ip.destination_ip != self.config.ip {
             return;
         }
@@ -554,11 +1024,31 @@ impl Stack {
         self.packet_id
     }
 
+    fn next_ping_identifier(&mut self) -> u16 {
+        loop {
+            self.ping_identifier = self.ping_identifier.wrapping_add(1);
+            if self
+                .pings
+                .iter()
+                .all(|entry| !entry.in_use || entry.identifier != self.ping_identifier)
+            {
+                return self.ping_identifier;
+            }
+        }
+    }
+
     fn handle_ping(&mut self, source_ip: u32, message: &[u8], source_mac: [u8; 6]) {
-        const REQUEST: [u8; 2] = [8, 0];
-        if message.len() < 8 || message[..2] != REQUEST || checksum::ipv4(message) != 0 {
+        if message.len() < 8 || checksum::ipv4(message) != 0 {
             return;
         }
+        match (message[0], message[1]) {
+            (8, 0) => self.answer_ping_request(source_ip, message, source_mac),
+            (0, 0) => self.handle_ping_reply(source_ip, message),
+            _ => {}
+        }
+    }
+
+    fn answer_ping_request(&mut self, source_ip: u32, message: &[u8], source_mac: [u8; 6]) {
         let (config, id) = (self.config, self.next_packet_id());
         self.queue.push(|frame| {
             let start = write_headers(frame, &config, source_mac, source_ip, PROTOCOL_ICMP, id, message.len())?;
@@ -572,17 +1062,37 @@ impl Stack {
         });
     }
 
+    fn handle_ping_reply(&mut self, source_ip: u32, message: &[u8]) {
+        if message.len() != 8 + PING_PAYLOAD {
+            return;
+        }
+        let identifier = get16(message, 4);
+        let sequence = get16(message, 6);
+        let Some(entry) = self.pings.iter_mut().find(|entry| {
+            entry.in_use && entry.address == source_ip && entry.identifier == identifier
+        }) else {
+            return;
+        };
+        if entry.answer(sequence, &message[8..]) {
+            self.event = true;
+        }
+    }
+
     // --- TCP ------------------------------------------------------------
 
     /// Queues a segment with a part of the send buffer.
     fn send_segment(&mut self, index: usize, flags: u8, sequence: u32, data: Range<usize>) -> bool {
+        if self.automatic && self.config.ip == 0 {
+            return false;
+        }
         let (config, id) = (self.config, self.next_packet_id());
         let socket = &self.sockets[index];
         if socket.peer_ip == 0 || data.len() > MAX_TCP_PAYLOAD {
             return false;
         }
         let payload = &socket.send_buffer[data];
-        self.queue.push(|frame| {
+        let window = socket.window();
+        let queued = self.queue.push(|frame| {
             let length = TCP_HEADER + payload.len();
             let start = write_headers(frame, &config, socket.peer_mac, socket.peer_ip, PROTOCOL_TCP, id, length)?;
             let segment = &mut frame[start..start + length];
@@ -593,12 +1103,17 @@ impl Stack {
             put32(segment, 8, socket.receive_next);
             segment[12] = 5 << 4;
             segment[13] = flags;
-            put16(segment, 14, 0x4000);
+            put16(segment, 14, window as u16);
             segment[TCP_HEADER..].copy_from_slice(payload);
             let sum = checksum::tcp(config.ip, socket.peer_ip, segment);
             put16(segment, 16, sum);
             Some(start + length)
-        })
+        });
+        if queued {
+            let socket = &mut self.sockets[index];
+            socket.window_end = socket.receive_next.wrapping_add(window as u32);
+        }
+        queued
     }
 
     fn send_flags(&mut self, index: usize, flags: u8, sequence: u32) -> bool {
@@ -681,6 +1196,12 @@ impl Stack {
 
     /// Continues all connections. Call this for every tick.
     pub fn poll(&mut self) {
+        if self.automatic {
+            self.advance_dhcp();
+        }
+        if self.automatic && self.config.ip == 0 {
+            return;
+        }
         for index in 0..MAX_SOCKETS {
             let socket = &self.sockets[index];
             if socket.owner.is_none()
@@ -692,6 +1213,14 @@ impl Stack {
             }
             self.send_next(index);
             self.retransmit(index);
+            self.announce_space(index);
+        }
+    }
+
+    /// Lets a peer continue that stopped because the receive buffer was full.
+    fn announce_space(&mut self, index: usize) {
+        if self.sockets[index].has_new_space() {
+            self.send_ack(index);
         }
     }
 
@@ -775,7 +1304,9 @@ impl Stack {
             }
             TcpState::Closed | TcpState::Listening => return,
         }
-        if !payload.is_empty() {
+        // A peer that waits for space asks with an old number and no data.
+        let asks = flags & (TCP_SYN | TCP_FIN) == 0 && sequence != self.sockets[index].receive_next;
+        if !payload.is_empty() || asks {
             self.sockets[index].store(sequence, payload);
             self.send_ack(index);
         }
@@ -870,7 +1401,7 @@ impl Stack {
 
     /// Returns zero when the peer has closed the connection.
     pub fn receive(&mut self, pid: u32, fd: u64, output: &mut [u8]) -> i64 {
-        let Some((_, socket)) = self.socket(pid, fd).filter(|_| output.len() <= MAX_IO) else {
+        let Some((index, socket)) = self.socket(pid, fd).filter(|_| output.len() <= MAX_IO) else {
             return INVALID;
         };
         let length = output.len().min(socket.receive_len);
@@ -878,7 +1409,10 @@ impl Stack {
             output[..length].copy_from_slice(&socket.receive_buffer[..length]);
             socket.receive_buffer.copy_within(length..socket.receive_len, 0);
             socket.receive_len -= length;
+            self.announce_space(index);
             length as i64
+        } else if socket.address_lost {
+            ERROR
         } else if socket.peer_closed || socket.state == TcpState::Closed {
             0
         } else {
@@ -928,6 +1462,92 @@ impl Stack {
                 *socket = udp::Socket::EMPTY;
             }
         }
+        for entry in &mut self.pings {
+            if entry.in_use && entry.owner == pid {
+                *entry = PingEntry::EMPTY;
+            }
+        }
+    }
+
+    // --- Ping -----------------------------------------------------------
+
+    fn ping_entry(&mut self, pid: u32, address: u32) -> Option<usize> {
+        if let Some(index) = self.pings.iter().position(|entry| entry.in_use && entry.owner == pid) {
+            if self.pings[index].address != address {
+                let identifier = self.next_ping_identifier();
+                self.pings[index].start(pid, address, identifier);
+            }
+            return Some(index);
+        }
+        let index = self.pings.iter().position(|entry| !entry.in_use)?;
+        let identifier = self.next_ping_identifier();
+        self.pings[index].start(pid, address, identifier);
+        Some(index)
+    }
+
+    fn queue_ping_request(&mut self, mac: [u8; 6], address: u32, identifier: u16, sequence: u16) -> bool {
+        let config = self.config;
+        let id = self.next_packet_id();
+        self.queue.push(|frame| {
+            let message = ping_message(identifier, sequence, false);
+            let start = write_headers(
+                frame,
+                &config,
+                mac,
+                address,
+                PROTOCOL_ICMP,
+                id,
+                message.len(),
+            )?;
+            frame[start..start + message.len()].copy_from_slice(&message);
+            Some(start + message.len())
+        })
+    }
+
+    /// Sends one fixed-size ICMP request. A repeated sequence retries the same
+    /// request while its hardware address is being resolved.
+    pub fn ping_send(&mut self, pid: u32, address: u32, sequence: u16) -> i64 {
+        if address == 0 || !self.automatic && self.config.ip == 0 {
+            return ERROR;
+        }
+        if self.automatic && self.config.ip == 0 {
+            return WOULD_BLOCK;
+        }
+        if address != self.config.ip {
+            if self.link != Link::Up
+                || !self.config.is_neighbor(address) && self.config.gateway == 0
+            {
+                return ERROR;
+            }
+        }
+        let Some(index) = self.ping_entry(pid, address) else {
+            return ERROR;
+        };
+        let (identifier, requested) = {
+            let entry = &mut self.pings[index];
+            (entry.identifier, entry.request(sequence).is_some())
+        };
+        if !requested {
+            return ERROR;
+        }
+        if address == self.config.ip {
+            let reply = ping_message(identifier, sequence, true);
+            self.handle_ping_reply(address, &reply);
+            return 0;
+        }
+        let Some(mac) = self.resolve(address) else {
+            return WOULD_BLOCK;
+        };
+        if self.queue_ping_request(mac, address, identifier, sequence) { 0 } else { WOULD_BLOCK }
+    }
+
+    /// Takes the next answered sequence belonging to this process.
+    pub fn ping_receive(&mut self, pid: u32) -> i64 {
+        let Some(entry) = self.pings.iter_mut().find(|entry| entry.in_use && entry.owner == pid)
+        else {
+            return WOULD_BLOCK;
+        };
+        entry.take_answer().map_or(WOULD_BLOCK, |sequence| i64::from(sequence))
     }
 
     // --- UDP ------------------------------------------------------------
@@ -969,6 +1589,9 @@ impl Stack {
     }
 
     pub fn udp_bind(&mut self, pid: u32, fd: u64, port: u16) -> i64 {
+        if self.automatic && port == dhcp::CLIENT_PORT {
+            return ERROR;
+        }
         let taken = self
             .udp_sockets
             .iter()
@@ -1009,6 +1632,9 @@ impl Stack {
         let (local_port, ip, port) = (socket.local_port, socket.peer_ip, socket.peer_port);
         if local_port == 0 || ip == 0 || port == 0 {
             return ERROR;
+        }
+        if self.automatic && self.config.ip == 0 {
+            return WOULD_BLOCK;
         }
         let Some(mac) = self.resolve(ip) else {
             return WOULD_BLOCK;
@@ -1145,6 +1771,16 @@ mod tests {
         frame[..start + content.len()].to_vec()
     }
 
+    fn ping_reply(request: &[u8]) -> Vec<u8> {
+        let mut reply = request.to_vec();
+        reply[0] = 0;
+        reply[1] = 0;
+        put16(&mut reply, 2, 0);
+        let sum = checksum::ipv4(&reply);
+        put16(&mut reply, 2, sum);
+        reply
+    }
+
     fn deliver(stack: &mut Stack, port: u16, sequence: u32, acknowledgment: u32, flags: u8, data: &[u8]) {
         let mut segment = std::vec![0; TCP_HEADER];
         put16(&mut segment, 0, port);
@@ -1179,12 +1815,12 @@ mod tests {
     #[test]
     fn settings_are_read_from_text() {
         let text = "address 192.168.178.36/24\r\n\n gateway 192.168.178.1 \n";
-        let config = Config::parse(text, ME.mac).unwrap();
+        let config = NetworkConfig::parse(text, ME.mac).map(|settings| settings.config).unwrap();
         assert_eq!((config.ip, config.gateway), (0xc0a8_b224, 0xc0a8_b201));
         assert_eq!((config.netmask, config.mac), (0xffff_ff00, ME.mac));
         for text in ["", "address 1.2.3.4", "address 1.2.3/24", "address 1.2.3.4.5/24",
             "address 1.2.3.256/24", "address 1.2.3.4/31", "adress 1.2.3.4/24"] {
-            assert_eq!(Config::parse(text, ME.mac), None, "{text}");
+            assert_eq!(NetworkConfig::parse(text, ME.mac).map(|settings| settings.config), None, "{text}");
         }
     }
 
@@ -1204,7 +1840,7 @@ mod tests {
 
     #[test]
     fn a_new_stack_is_all_zero() {
-        // Otherwise 200 KiB of buffers would be part of the kernel image.
+        // Otherwise 350 KiB of buffers would be part of the kernel image.
         static mut STACK: Stack = Stack::new();
         let bytes = unsafe {
             core::slice::from_raw_parts((&raw const STACK).cast::<u8>(), size_of::<Stack>())
@@ -1299,10 +1935,43 @@ mod tests {
         assert_eq!(&buffer[..5], b"abcde");
 
         // Too much data is not confirmed, so the peer sends it again.
-        for part in 0..3u32 {
+        for part in 0..12u32 {
             deliver(&mut stack, 1000, 506 + part * 1460, NEXT, TCP_ACK, &[1; 1460]);
+            let _ = segments(&mut stack);
         }
-        assert_eq!(segments(&mut stack).last().unwrap().2, 506 + 2 * 1460);
+        assert_eq!(stack.sockets[fd as usize].receive_next, 506 + 11 * 1460);
+    }
+
+    #[test]
+    fn a_waiting_peer_learns_about_free_space() {
+        fn window(stack: &mut Stack) -> Option<u16> {
+            let mut window = None;
+            while let Some(frame) = stack.frame_to_send() {
+                window = Some(u16::from_be_bytes([frame[48], frame[49]]));
+                stack.frame_sent();
+            }
+            window
+        }
+        let mut stack = stack();
+        let fd = connect(&mut stack);
+        let mut sequence = 501;
+        for _ in 0..RECEIVE_CAPACITY / 1024 {
+            deliver(&mut stack, 1000, sequence, NEXT, TCP_ACK, &[1; 1024]);
+            sequence += 1024;
+        }
+        assert_eq!(window(&mut stack), Some(0));
+        deliver(&mut stack, 1000, sequence - 1, NEXT, TCP_ACK, b"");
+        assert_eq!(window(&mut stack), Some(0), "the peer asks again");
+
+        let mut buffer = [0; MAX_IO];
+        for _ in 0..3 {
+            assert_eq!(stack.receive(PID, fd, &mut buffer), MAX_IO as i64);
+            assert_eq!(window(&mut stack), None, "too little to mention");
+        }
+        assert_eq!(stack.receive(PID, fd, &mut buffer), MAX_IO as i64);
+        assert_eq!(window(&mut stack), Some(4 * MAX_IO as u16));
+        deliver(&mut stack, 1000, sequence, NEXT, TCP_ACK, b"more");
+        assert_eq!(window(&mut stack), Some(4 * MAX_IO as u16 - 4));
     }
 
     #[test]
@@ -1434,8 +2103,8 @@ mod tests {
         let me = Endpoint { mac: ME.mac, ip: ME.ip, port: 5000 };
         let far = Endpoint { mac: PEER_MAC, ip: FAR, port: 53 };
         let mut answer = [0; 64];
-        for port in [53, 54] {
-            let from = Endpoint { port, ..far };
+        for (ip, port) in [(FAR, 54), (FAR + 1, 53), (FAR, 53)] {
+            let from = Endpoint { ip, port, ..far };
             let length = frame::encode_udp(&mut answer, from, me, 1, b"answer").unwrap();
             stack.receive_frame(&answer[..length]);
         }
@@ -1479,6 +2148,108 @@ mod tests {
     }
 
     #[test]
+    fn ping_requests_have_valid_headers_and_answers_match_once() {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        assert_eq!(stack.ping_send(PID, PEER, 0), WOULD_BLOCK);
+        let arp_request = &sent(&mut stack)[0];
+        assert_eq!(get16(arp_request, 20), 1);
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        assert_eq!(stack.ping_send(PID, PEER, 0), 0);
+        let frames = sent(&mut stack);
+        let request = &frames[0];
+        let ip = parse_ipv4(&request[14..]).unwrap();
+        assert_eq!((ip.source_ip, ip.destination_ip, ip.protocol), (ME.ip, PEER, PROTOCOL_ICMP));
+        assert_eq!(checksum::ipv4(&request[14..34]), 0);
+        assert_eq!(ip.payload.len(), 8 + PING_PAYLOAD);
+        assert_eq!((ip.payload[0], ip.payload[1]), (8, 0));
+        assert_eq!(checksum::ipv4(ip.payload), 0);
+        assert_eq!(
+            &ip.payload[8..],
+            &ping_payload(get16(ip.payload, 4), get16(ip.payload, 6))
+        );
+
+        let mut reply = ping_reply(ip.payload);
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &reply));
+        assert_eq!(stack.ping_receive(PID), 0);
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK);
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &reply));
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK, "duplicates are ignored");
+
+        reply[8] ^= 1;
+        put16(&mut reply, 2, 0);
+        let sum = checksum::ipv4(&reply);
+        put16(&mut reply, 2, sum);
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &reply));
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK, "payload must match");
+    }
+
+    #[test]
+    fn ping_replies_reject_every_mismatch_and_process_cleanup() {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        assert_eq!(stack.ping_send(PID, PEER, 9), 0);
+        let frames = sent(&mut stack);
+        let ip = parse_ipv4(&frames[0][14..]).unwrap();
+        let identifier = get16(ip.payload, 4);
+        let reply = ping_reply(ip.payload);
+        for (at, value) in [(4, identifier ^ 1), (6, 10)] {
+            let mut wrong = reply.clone();
+            put16(&mut wrong, at, value);
+            put16(&mut wrong, 2, 0);
+            let sum = checksum::ipv4(&wrong);
+            put16(&mut wrong, 2, sum);
+            stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &wrong));
+        }
+        let mut wrong_source = reply.clone();
+        stack.receive_frame(&ip_frame(FAR, PROTOCOL_ICMP, &wrong_source));
+        wrong_source[2] ^= 1;
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &wrong_source));
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK);
+
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &reply));
+        assert_eq!(stack.ping_receive(PID + 1), WOULD_BLOCK);
+        assert_eq!(stack.ping_receive(PID), 9);
+        stack.release_process(PID);
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK);
+        assert!(stack.pings.iter().all(|entry| !entry.in_use));
+    }
+
+    #[test]
+    fn ping_table_is_bounded_and_new_addresses_start_empty() {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        for pid in 1..=MAX_PING as u32 {
+            assert_eq!(stack.ping_send(pid, PEER, pid as u16), 0);
+        }
+        assert_eq!(stack.ping_send(MAX_PING as u32 + 1, PEER, 1), ERROR);
+        assert_eq!(stack.ping_send(1, FAR, 2), WOULD_BLOCK);
+        assert_eq!(stack.pings[0].address, FAR);
+        assert!(stack.pings[0].requests.iter().all(|request| request.state == PING_FREE || request.sequence == 2));
+        stack.release_process(1);
+        assert_eq!(stack.ping_send(MAX_PING as u32 + 1, PEER, 1), 0);
+    }
+
+    #[test]
+    fn ping_send_rejects_missing_network_and_supports_loopback() {
+        let mut stack = std::boxed::Box::new(Stack::new());
+        assert_eq!(stack.ping_send(PID, PEER, 1), ERROR);
+        stack.configure(ME);
+        assert_eq!(stack.ping_send(PID, ME.ip, 1), 0, "local reply needs no NIC");
+        assert_eq!(stack.ping_receive(PID), 1);
+        assert_eq!(stack.ping_send(PID, PEER, 1), ERROR, "no adapter");
+        stack.set_link(Link::Up);
+        assert_eq!(stack.ping_send(PID, 0, 1), ERROR);
+        stack.configure(Config { gateway: 0, ..ME });
+        assert_eq!(stack.ping_send(PID, FAR, 1), ERROR, "no route");
+        let mut automatic = std::boxed::Box::new(Stack::new());
+        automatic.configure_network(NetworkConfig::automatic(ME.mac, None));
+        assert_eq!(automatic.ping_send(PID, PEER, 1), WOULD_BLOCK, "DHCP pending");
+    }
+
+    #[test]
     fn a_full_queue_only_delays_data() {
         let mut stack = stack();
         let fd = connect(&mut stack);
@@ -1507,5 +2278,387 @@ mod tests {
         stack.receive_frame(&other);
         assert!(sent(&mut stack).is_empty());
         assert!(stack.sockets[1..].iter().all(|socket| socket.state == TcpState::Closed));
+    }
+
+    const DHCP_SERVER: u32 = 0x0a00_0202;
+    const DHCP_SERVER_MAC: [u8; 6] = [2, 0, 0, 0, 0, 2];
+    const LEASE_IP: u32 = 0x0a00_022a;
+
+    fn automatic_stack(fallback: bool) -> std::boxed::Box<Stack> {
+        let text = if fallback {
+            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2"
+        } else {
+            "address dhcp"
+        };
+        let settings = NetworkConfig::parse(text, ME.mac).unwrap();
+        let mut stack = std::boxed::Box::new(Stack::new());
+        stack.configure_network(settings);
+        stack.set_link(Link::Up);
+        stack
+    }
+
+    fn dhcp_option(packet: &mut [u8; 512], at: &mut usize, code: u8, value: &[u8]) {
+        assert!(*at + value.len() + 2 < packet.len());
+        packet[*at] = code;
+        packet[*at + 1] = value.len() as u8;
+        packet[*at + 2..*at + 2 + value.len()].copy_from_slice(value);
+        *at += value.len() + 2;
+    }
+
+    /// A server reply to one emitted DHCP transaction.
+    fn dhcp_reply(xid: u32, kind: u8, ip: u32) -> Vec<u8> {
+        let mut packet = [0; 512];
+        packet[0] = 2;
+        packet[1] = 1;
+        packet[2] = 6;
+        packet[4..8].copy_from_slice(&xid.to_be_bytes());
+        packet[16..20].copy_from_slice(&ip.to_be_bytes());
+        packet[28..34].copy_from_slice(&ME.mac);
+        packet[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        let mut at = 240;
+        dhcp_option(&mut packet, &mut at, 53, &[kind]);
+        dhcp_option(&mut packet, &mut at, 54, &DHCP_SERVER.to_be_bytes());
+        if ip != 0 {
+            dhcp_option(&mut packet, &mut at, 50, &ip.to_be_bytes());
+        }
+        dhcp_option(&mut packet, &mut at, 1, &0xffff_ff00u32.to_be_bytes());
+        dhcp_option(&mut packet, &mut at, 3, &DHCP_SERVER.to_be_bytes());
+        dhcp_option(&mut packet, &mut at, 6, &0x0a00_0204u32.to_be_bytes());
+        dhcp_option(&mut packet, &mut at, 51, &100u32.to_be_bytes());
+        dhcp_option(&mut packet, &mut at, 58, &50u32.to_be_bytes());
+        dhcp_option(&mut packet, &mut at, 59, &80u32.to_be_bytes());
+        packet[at] = 255;
+        at += 1;
+        let source = Endpoint { mac: DHCP_SERVER_MAC, ip: DHCP_SERVER, port: dhcp::SERVER_PORT };
+        let destination = Endpoint {
+            mac: [0xff; 6],
+            ip: dhcp::BROADCAST_IP,
+            port: dhcp::CLIENT_PORT,
+        };
+        let mut frame = [0; MAX_FRAME];
+        let length = frame::encode_udp(&mut frame, source, destination, 1, &packet[..at]).unwrap();
+        frame[..length].to_vec()
+    }
+
+    fn dhcp_type(frame: &[u8]) -> u8 {
+        let ip = parse_ipv4(&frame[14..]).unwrap();
+        let datagram = parse_udp(ip.source_ip, ip.destination_ip, ip.payload).unwrap();
+        assert_eq!(&datagram.payload[240..242], &[53, 1]);
+        datagram.payload[242]
+    }
+
+    fn dhcp_xid(frame: &[u8]) -> u32 {
+        let ip = parse_ipv4(&frame[14..]).unwrap();
+        let datagram = parse_udp(ip.source_ip, ip.destination_ip, ip.payload).unwrap();
+        u32::from_be_bytes(datagram.payload[4..8].try_into().unwrap())
+    }
+
+    /// Completes a lease, triggering a retransmission if necessary.
+    fn lease(stack: &mut Stack) {
+        let mut discovery = sent(stack);
+        if discovery.is_empty() {
+            let now = stack.now + 20 * dhcp::TICK_RATE;
+            stack.set_time(now);
+            stack.poll();
+            discovery = sent(stack);
+        }
+        assert_eq!(discovery.len(), 1);
+        let offer = dhcp_reply(dhcp_xid(&discovery[0]), 2, LEASE_IP);
+        stack.receive_frame(&offer);
+        let request = sent(stack);
+        assert_eq!(request.len(), 1);
+        assert_eq!(dhcp_type(&request[0]), 3);
+        let ack = dhcp_reply(dhcp_xid(&request[0]), 5, LEASE_IP);
+        stack.receive_frame(&ack);
+        assert!(stack.has_dhcp_lease());
+        assert_eq!(stack.config().ip, LEASE_IP);
+        assert!(sent(stack).is_empty());
+    }
+
+    fn ip_frame_to(
+        source_ip: u32,
+        source_mac: [u8; 6],
+        destination_ip: u32,
+        protocol: u8,
+        content: &[u8],
+    ) -> Vec<u8> {
+        let from = Config { mac: source_mac, ip: source_ip, ..ME };
+        let mut frame = [0; MAX_FRAME];
+        let start = write_headers(
+            &mut frame,
+            &from,
+            ME.mac,
+            destination_ip,
+            protocol,
+            1,
+            content.len(),
+        )
+        .unwrap();
+        frame[start..start + content.len()].copy_from_slice(content);
+        frame[..start + content.len()].to_vec()
+    }
+
+    fn deliver_tcp_at(
+        stack: &mut Stack,
+        source_ip: u32,
+        source_mac: [u8; 6],
+        destination_ip: u32,
+        port: u16,
+        sequence: u32,
+        acknowledgment: u32,
+        flags: u8,
+    ) {
+        let mut segment = std::vec![0; TCP_HEADER];
+        put16(&mut segment, 0, 1000);
+        put16(&mut segment, 2, port);
+        put32(&mut segment, 4, sequence);
+        put32(&mut segment, 8, acknowledgment);
+        segment[12] = 5 << 4;
+        segment[13] = flags;
+        let sum = checksum::tcp(source_ip, destination_ip, &segment);
+        put16(&mut segment, 16, sum);
+        let frame = ip_frame_to(source_ip, source_mac, destination_ip, PROTOCOL_TCP, &segment);
+        stack.receive_frame(&frame);
+    }
+
+    fn listen_on(stack: &mut Stack, port: u16) -> u64 {
+        let listener = stack.open(PID) as u64;
+        assert_eq!((stack.bind(PID, listener, port), stack.listen(PID, listener)), (0, 0));
+        listener
+    }
+
+    fn connect_at(stack: &mut Stack, ip: u32) -> u64 {
+        let listener = listen_on(stack, 80);
+        deliver_tcp_at(stack, PEER, PEER_MAC, ip, 80, 500, 0, TCP_SYN);
+        sent(stack);
+        deliver_tcp_at(stack, PEER, PEER_MAC, ip, 80, 501, NEXT, TCP_ACK);
+        let connection = stack.accept(PID, listener);
+        assert!(connection > 0);
+        connection as u64
+    }
+
+    fn assert_address_loss(stack: &mut Stack, connection: u64, listener: u64, udp: u64) {
+        assert_eq!(stack.config().ip, 0);
+        assert_eq!(stack.sockets[connection as usize].state, TcpState::Closed);
+        assert_eq!(stack.receive(PID, connection, &mut [0; 1]), ERROR);
+        assert_eq!(stack.sockets[listener as usize].state, TcpState::Listening);
+        assert_eq!(stack.udp_receive(PID, udp, &mut [0; 1]), WOULD_BLOCK);
+        assert_eq!(stack.udp_sockets[(udp - UDP_FD_BASE) as usize].local_port, 5000);
+    }
+
+    #[test]
+    fn automatic_settings_and_bad_fallback_text() {
+        let settings = NetworkConfig::parse(
+            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2",
+            ME.mac,
+        )
+        .unwrap();
+        assert!(settings.automatic);
+        assert_eq!(settings.config.ip, 0);
+        assert_eq!(settings.fallback, Some(ME));
+        let without = NetworkConfig::parse("address dhcp", ME.mac);
+        assert_eq!(without, Some(NetworkConfig::automatic(ME.mac, None)));
+        for text in [
+            "address dhcp\nfallback 10.0.2.15",
+            "address dhcp\nfallback 10.0.2.256/24",
+            "address dhcp\nfallback 10.0.2.15/31",
+            "address dhcp\nfallback 10.0.2.0/24",
+            "address dhcp\nfallback 10.0.2.255/24",
+            "address dhcp\nfallback 10.0.2.15/24 extra",
+            "address dhcp\naddress 10.0.2.15/24",
+            "address dhcp\ngateway 10.0.2.2",
+            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.3.2",
+            "address 10.0.2.15/24\nfallback 10.0.2.16/24",
+            "address dhcp\ndns 10.0.2.3",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 0.0.0.0",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 255.255.255.255",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 224.0.0.1",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 127.0.0.1",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 10.0.2.3\ndns 10.0.2.4",
+        ] {
+            assert_eq!(NetworkConfig::parse(text, ME.mac), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn dhcp_discovery_is_broadcast_and_arp_stays_silent() {
+        let mut stack = automatic_stack(false);
+        let fd = stack.udp_open(PID) as u64;
+        assert_eq!(stack.udp_bind(PID, fd, 5000), 0);
+        assert_eq!(stack.udp_connect(PID, fd, PEER, 53), 0);
+        assert_eq!(stack.udp_send(PID, fd, b"x"), WOULD_BLOCK);
+        let frames = sent(&mut stack);
+        assert_eq!(frames.len(), 1);
+        let frame = &frames[0];
+        assert_eq!(&frame[..6], &[0xff; 6]);
+        assert_eq!(&frame[6..12], &ME.mac);
+        assert_eq!(get16(frame, 12), 0x0800);
+        let ip = parse_ipv4(&frame[14..]).unwrap();
+        assert_eq!((ip.source_ip, ip.destination_ip, ip.protocol), (0, dhcp::BROADCAST_IP, 17));
+        let datagram = parse_udp(ip.source_ip, ip.destination_ip, ip.payload).unwrap();
+        assert_eq!((datagram.source_port, datagram.destination_port), (68, 67));
+        assert_eq!(get16(datagram.payload, 10), 0x8000);
+        assert_eq!(dhcp_type(frame), 1);
+    }
+
+    #[test]
+    fn dns_server_comes_from_fixed_fallback_or_lease_settings() {
+        let mut empty = std::boxed::Box::new(Stack::new());
+        assert_eq!(empty.dns_server(), 0);
+        empty.configure_network(NetworkConfig::automatic(ME.mac, None));
+        assert_eq!(empty.dns_server(), 0);
+
+        let fixed = NetworkConfig::parse("address 192.168.178.36/24\ndns 8.8.4.4", ME.mac)
+            .unwrap();
+        let mut stack = std::boxed::Box::new(Stack::new());
+        stack.configure_network(fixed);
+        assert_eq!(stack.dns_server(), 0x0808_0404);
+
+        let automatic = NetworkConfig::parse(
+            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2\ndns 10.0.2.3",
+            ME.mac,
+        )
+        .unwrap();
+        let mut stack = std::boxed::Box::new(Stack::new());
+        stack.configure_network(automatic);
+        stack.set_link(Link::Up);
+        assert_eq!(stack.dns_server(), 0);
+        stack.set_time(1000);
+        stack.poll();
+        assert_eq!(stack.dns_server(), 0x0a00_0203);
+        sent(&mut stack);
+        lease(&mut stack);
+        assert_eq!(stack.dns_server(), 0x0a00_0204);
+    }
+
+    #[test]
+    fn complete_dhcp_exchange_through_stack() {
+        let mut stack = automatic_stack(false);
+        let discovery = sent(&mut stack);
+        assert_eq!(discovery.len(), 1);
+        assert_eq!(dhcp_type(&discovery[0]), 1);
+        let offer = dhcp_reply(dhcp_xid(&discovery[0]), 2, LEASE_IP);
+        stack.receive_frame(&offer);
+        let request = sent(&mut stack);
+        assert_eq!(request.len(), 1);
+        assert_eq!(dhcp_type(&request[0]), 3);
+        let request_ip = parse_ipv4(&request[0][14..]).unwrap();
+        assert_eq!((request_ip.source_ip, request_ip.destination_ip), (0, dhcp::BROADCAST_IP));
+        let ack = dhcp_reply(dhcp_xid(&request[0]), 5, LEASE_IP);
+        stack.receive_frame(&ack);
+        assert!(stack.has_dhcp_lease());
+        assert_eq!(stack.dns_server(), 0x0a00_0204);
+        assert_eq!(
+            stack.config(),
+            Config { mac: ME.mac, ip: LEASE_IP, netmask: 0xffff_ff00, gateway: DHCP_SERVER }
+        );
+        assert!(sent(&mut stack).is_empty());
+    }
+
+    #[test]
+    fn fallback_arrives_after_ten_seconds_and_upgrades() {
+        let mut stack = automatic_stack(true);
+        stack.set_time(999);
+        stack.poll();
+        sent(&mut stack);
+        assert_eq!(stack.config().ip, 0);
+        assert_eq!(stack.dns_server(), 0);
+        stack.set_time(1000);
+        stack.poll();
+        sent(&mut stack);
+        assert_eq!(
+            stack.config(),
+            Config { mac: ME.mac, ip: ME.ip, netmask: ME.netmask, gateway: ME.gateway }
+        );
+        assert!(!stack.has_dhcp_lease());
+        assert_eq!(stack.dns_server(), 0);
+        lease(&mut stack);
+        assert_eq!(stack.dns_server(), 0x0a00_0204);
+    }
+
+    #[test]
+    fn listener_survives_address_arrival() {
+        let mut stack = automatic_stack(false);
+        let listener = listen_on(&mut stack, 80);
+        lease(&mut stack);
+        assert_eq!(stack.sockets[listener as usize].state, TcpState::Listening);
+        deliver_tcp_at(&mut stack, PEER, PEER_MAC, LEASE_IP, 80, 500, 0, TCP_SYN);
+        sent(&mut stack);
+        deliver_tcp_at(&mut stack, PEER, PEER_MAC, LEASE_IP, 80, 501, NEXT, TCP_ACK);
+        assert!(stack.accept(PID, listener) > 0);
+    }
+
+    #[test]
+    fn dhcp_port_is_reserved_but_other_udp_ports_work() {
+        let mut stack = automatic_stack(false);
+        let fd = stack.udp_open(PID) as u64;
+        assert_eq!(stack.udp_bind(PID, fd, dhcp::CLIENT_PORT), ERROR);
+        assert_eq!(stack.udp_bind(PID, fd, 5000), 0);
+        let mut fixed = std::boxed::Box::new(Stack::new());
+        fixed.configure(ME);
+        let fixed_fd = fixed.udp_open(PID) as u64;
+        assert_eq!(fixed.udp_bind(PID, fixed_fd, dhcp::CLIENT_PORT), 0);
+    }
+
+    #[test]
+    fn link_down_ends_connections_but_preserves_listeners_and_udp() {
+        let mut stack = automatic_stack(false);
+        lease(&mut stack);
+        let connection = connect_at(&mut stack, LEASE_IP);
+        let listener = listen_on(&mut stack, 81);
+        let udp = stack.udp_open(PID) as u64;
+        assert_eq!(stack.udp_bind(PID, udp, 5000), 0);
+        stack.set_link(Link::Down);
+        assert_address_loss(&mut stack, connection, listener, udp);
+    }
+
+    #[test]
+    fn lease_expiry_ends_connections_but_preserves_listeners_and_udp() {
+        let mut stack = automatic_stack(false);
+        lease(&mut stack);
+        let connection = connect_at(&mut stack, LEASE_IP);
+        let listener = listen_on(&mut stack, 81);
+        let udp = stack.udp_open(PID) as u64;
+        assert_eq!(stack.udp_bind(PID, udp, 5000), 0);
+        stack.set_time(10_000);
+        stack.poll();
+        assert_address_loss(&mut stack, connection, listener, udp);
+    }
+
+    #[test]
+    fn address_change_clears_arp_cache() {
+        let mut stack = automatic_stack(true);
+        stack.set_time(1000);
+        stack.poll();
+        sent(&mut stack);
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 1));
+        sent(&mut stack);
+        assert_eq!(stack.known_mac(PEER), Some(PEER_MAC));
+        lease(&mut stack);
+        assert_eq!(stack.known_mac(PEER), None);
+    }
+
+    #[test]
+    fn renewing_asks_once_per_attempt_for_an_unknown_server() {
+        let mut stack = automatic_stack(false);
+        lease(&mut stack);
+        stack.neighbors.fill(Neighbor { ip: 0, mac: [0; 6] });
+        let renewal = stack.now + 51 * dhcp::TICK_RATE;
+        // Programs use the stack several times in each tick.
+        for call in 0..900 {
+            stack.set_time(renewal + call / 3);
+        }
+        let frames = sent(&mut stack);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(get16(&frames[0], 12), 0x0806);
+
+        stack.receive_frame(&arp(DHCP_SERVER, DHCP_SERVER_MAC, LEASE_IP, 2));
+        stack.set_time(renewal + 5 * dhcp::TICK_RATE);
+        let frames = sent(&mut stack);
+        assert_eq!(frames.len(), 1);
+        assert_eq!((dhcp_type(&frames[0]), &frames[0][..6]), (3, &DHCP_SERVER_MAC[..]));
+        stack.receive_frame(&dhcp_reply(dhcp_xid(&frames[0]), 5, LEASE_IP));
+        stack.set_time(renewal + 40 * dhcp::TICK_RATE);
+        assert!(sent(&mut stack).is_empty() && stack.has_dhcp_lease());
     }
 }

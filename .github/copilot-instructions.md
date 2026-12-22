@@ -3,11 +3,17 @@
 ## Session handoff
 
 - Start with `git status --short --branch`, `git log`, and `git diff`; preserve commits and untracked work from other agents.
-- [plan.md](<../#documentation/plan.md>) is an existing 64-bit kernel plan. Do not delete or rewrite it during unrelated 32-bit tasks.
+- The [roadmap](<../#documentation/roadmap.md>) gives the goal, the milestones and the rules for the board; open tasks are issues on GitHub. Do not write handoff or status files into the repository; keep the guides and issues current instead.
+- The Pi's SD card cannot be replaced and also starts Linux. Read the [rules for the board](<../#documentation/raspberry-pi.md#recovery-rules-for-every-phase>) before anything that touches it.
 - Delegate only independent, bounded work. Give each subagent explicit file ownership, validation expectations, and a no-commit/no-push default.
 - Review the actual diff and status after delegation; subagents may make unrelated edits or commits.
 - Avoid destructive reset and clean operations. Use `git show` and `git diff` for non-destructive inspection and recovery.
 - Commit and push only when explicitly requested.
+
+## Issues and pull requests
+
+- Use the [github skill](skills/github/SKILL.md) to track larger tasks as issues and to open pull requests. Its helper reads `GITHUB_MANTOS_PAT` from `.env`; never print or commit the token.
+- The repository is public, and so is everything posted there. One pull request into `master` groups a milestone; the coordinating agent may merge it once everything in it is tested.
 
 ## Windows and WSL
 

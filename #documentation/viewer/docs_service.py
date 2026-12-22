@@ -18,18 +18,29 @@ SECTIONS = {
     "": {"index": "Overview"},
     "System": {
         "architecture": "Architecture",
+        "process": "Processes and threads",
+        "executables": "Executables",
+        "network": "Network",
+        "graphics": "Graphics",
+        "syscalls": "System calls",
+        "implementation": "Features and limitations",
+    },
+    "PC": {
         "boot": "Boot process",
         "pre-kernel": "Pre-kernel",
-        "kernel": "Kernel",
-        "syscalls": "Syscalls",
-        "module-abi": "Module ABI",
+        "kernel": "64-bit kernel",
         "drivers": "Drivers",
-        "implementation": "Features and limitations",
+        "module-abi": "Module ABI",
+    },
+    "Raspberry Pi": {
+        "raspberry-pi": "Hardware and board runs",
+        "st7789-display": "Small display",
     },
     "Programs": {
         "programs/index": "Program guides",
         "programs/desktop": "Desktop",
         "programs/msh": "MantOS Shell",
+        "programs/console": "Console",
         "programs/top": "Process monitor",
         "programs/status": "Status display",
     },
@@ -41,29 +52,22 @@ SECTIONS = {
     "Programs/Network services": {
         "programs/webserver": "Webserver",
         "programs/telnetd": "Telnetd",
+        "programs/fileserver": "File server",
+        "programs/nslookup": "nslookup",
+        "programs/ping": "ping",
     },
     "Programs/Development tools": {
         "programs/mrustc": "Rust-subset compiler",
         "programs/sdk": "User-program SDK",
     },
-    "Development plans": {
-        "immediate-next-steps": "Immediate next steps",
-        "plan": "64-bit kernel",
-        "process": "Processes and threads",
-        "executables": "Executables and ABI",
-        "network": "Networking",
-        "graphics": "Graphics",
-        "window-manager-plan": "Window manager",
-        "msh-mcp-plan": "msh MCP wrapper",
-        "raspberry-pi-plan": "Raspberry Pi",
-        "mantos-display-driver-plan": "Pi GPIO and ST7789",
-        "raspberry-pi-desktop-plan": "Raspberry Pi desktop",
-        "runtime-module-updates": "Runtime module updates",
-        "toolchain-plan": "Native toolchain",
+    "Plans": {
+        "roadmap": "Roadmap",
+        "runtime-module-updates": "Kernel modules",
+        "msh-mcp-plan": "msh over MCP",
+        "rust-plan": "Rust on MantOS",
     },
 }
 CURATED = {key + ".md": (section, title) for section, pages in SECTIONS.items() for key, title in pages.items()}
-ALIASES = {"raspberry-pi-plan": "raspberry-pi", "window-manager-plan": "window-manager"}
 SAFE_SUFFIXES = {".md", ".txt", ".asm", ".cpp", ".h", ".c", ".py", ".rs", ".sh", ".cfg", ".json", ".toml", ".yaml", ".yml"}
 SAFE_FILENAMES = {"Makefile", "bochs.cfg"}
 
@@ -85,7 +89,7 @@ def slug(text):
 def document_id(filename):
     stem = filename[:-3]
     if filename in CURATED:
-        return ALIASES.get(stem, stem.replace("/", "-"))
+        return stem.replace("/", "-")
     # Distinguish paths such as a/b-c.md and a-b/c.md, even after adding new pages.
     return slug(stem) + "-" + hashlib.sha256(filename.encode()).hexdigest()[:8]
 

@@ -3,19 +3,19 @@
 
 use core::arch::asm;
 
-use mantos_core::sched::{Scheduler, Switch, Wait};
+use mantos_core::blocks::order_for;
+use mantos_core::sched::{Scheduler, Switch, Threads, Wait};
 
 use crate::arch::x86_64::user::{self, UserStart};
-use crate::process::ProcessState;
+use crate::process::{physical, ProcessState};
 
-pub use mantos_core::sched::{
-    FIRST_PROCESS_THREAD as USER_SLOT_BASE, IDLE_THREAD as IDLE_INDEX, MAX_THREADS,
-};
-use mantos_core::sched::MAX_PROCESSES as USER_SLOT_COUNT;
+use mantos_core::sched::{FIRST_PROCESS_THREAD, IDLE_THREAD};
 
-pub const SPAWN_ERROR: usize = MAX_THREADS;
+pub const SPAWN_ERROR: usize = usize::MAX;
 pub const STACK_SIZE: u64 = 16384;
-pub const KERNEL_STACK_BASE: u64 = 0x500000;
+const STACK_ORDER: usize = order_for(STACK_SIZE as usize);
+/// The lowest word of each stack. A thread that overwrites it used too much.
+const STACK_GUARD: u64 = 0x5afe_57ac_5afe_57ac;
 const KERNEL_PAGE_DIRECTORY: u64 = 0x70000;
 
 pub type ThreadEntry = extern "C" fn();
@@ -26,7 +26,8 @@ struct Context {
     rsp: u64,
     entry: ThreadEntry,
     page_directory: u64,
-    kernel_stack_top: u64,
+    /// The lowest address of its kernel stack, or 0 if it has none.
+    stack: u64,
     start: UserStart,
 }
 
@@ -37,12 +38,12 @@ impl Context {
         rsp: 0,
         entry: empty_entry,
         page_directory: 0,
-        kernel_stack_top: 0,
+        stack: 0,
         start: UserStart::empty(),
     };
 }
 
-static mut SCHEDULER: Scheduler<Context> = Scheduler::new(Context::EMPTY);
+static mut SCHEDULER: Scheduler<Context> = Scheduler::new();
 
 extern "C" {
     fn switch_context(old_rsp: *mut u64, new_rsp: u64);
@@ -89,32 +90,60 @@ pub fn interrupt_restore(flags: u64) {
 #[cfg(test)]
 pub fn interrupt_restore(_flags: u64) {}
 
-fn is_user_slot(index: usize) -> bool {
-    (USER_SLOT_BASE..USER_SLOT_BASE + USER_SLOT_COUNT).contains(&index)
+/// Lets waiting interrupts happen in the middle of a long operation. Another
+/// thread may run meanwhile, or stop this one.
+pub fn handle_pending() {
+    let flags = interrupt_save();
+    #[cfg(not(test))]
+    unsafe {
+        asm!("sti", "nop", "cli", options(nostack))
+    };
+    interrupt_restore(flags);
 }
 
-pub fn kernel_stack_top(index: usize) -> u64 {
-    (KERNEL_STACK_BASE + index as u64 * STACK_SIZE + STACK_SIZE) & !0xf
+/// Makes sure that the scheduler has a place for a thread.
+fn make_place(thread: usize) -> bool {
+    let order = order_for(size_of::<Threads<Context>>());
+    while !scheduler().has(thread) {
+        let Some(block) = physical::allocate_block(order) else {
+            return false;
+        };
+        if !scheduler().grow(unsafe { &mut *block.cast() }, Context::EMPTY) {
+            physical::free_block(block, order);
+            return false;
+        }
+    }
+    true
 }
 
 /// Clears a stack and prepares it so that the first switch to it returns to
 /// `trampoline`. `argument` lies on top. Returns the stack pointer to load.
-unsafe fn prepare_stack(stack_top: u64, trampoline: unsafe extern "C" fn(), argument: u64) -> u64 {
-    core::ptr::write_bytes((stack_top - STACK_SIZE) as *mut u8, 0, STACK_SIZE as usize);
-    let entry_rsp = stack_top - 8;
+unsafe fn prepare_stack(stack: u64, trampoline: unsafe extern "C" fn(), argument: u64) -> u64 {
+    core::ptr::write_bytes(stack as *mut u8, 0, STACK_SIZE as usize);
+    (stack as *mut u64).write(STACK_GUARD);
+    let entry_rsp = stack + STACK_SIZE - 8;
     (entry_rsp as *mut u64).write(argument);
     ((entry_rsp - 8) as *mut u64).write(trampoline as *const () as usize as u64);
     entry_rsp - 56
 }
 
-unsafe fn initialize_kernel_slot(index: usize, entry: ThreadEntry, id: u32) {
-    let rsp = prepare_stack(kernel_stack_top(index), thread_trampoline, 0);
-    *scheduler().context(index) = Context {
-        rsp,
-        entry,
-        ..Context::EMPTY
-    };
-    scheduler().make_ready(index, id);
+/// Returns `false` if there is no memory. A kernel thread keeps its stack for the
+/// next one in its place.
+unsafe fn initialize_kernel_thread(thread: usize, entry: ThreadEntry, id: u32) -> bool {
+    if !make_place(thread) {
+        return false;
+    }
+    let mut stack = scheduler().context(thread).stack;
+    if stack == 0 {
+        let Some(block) = physical::allocate_block(STACK_ORDER) else {
+            return false;
+        };
+        stack = block as u64;
+    }
+    let rsp = prepare_stack(stack, thread_trampoline, 0);
+    *scheduler().context(thread) = Context { rsp, entry, stack, ..Context::EMPTY };
+    scheduler().make_ready(thread, id);
+    true
 }
 
 extern "C" fn idle_entry() {
@@ -127,67 +156,55 @@ extern "C" fn idle_entry() {
     }
 }
 
+/// Returns the thread, or `SPAWN_ERROR` if there is no place or memory for it.
 pub fn spawn(entry: ThreadEntry) -> usize {
     let flags = interrupt_save();
-    let slot = scheduler().free_kernel_thread();
-    if let Some(index) = slot {
+    let spawned = scheduler().free_kernel_thread().filter(|&thread| {
         let id = scheduler().allocate_id();
-        unsafe { initialize_kernel_slot(index, entry, id) };
-    }
+        unsafe { initialize_kernel_thread(thread, entry, id) }
+    });
     interrupt_restore(flags);
-    slot.unwrap_or(SPAWN_ERROR)
+    spawned.unwrap_or(SPAWN_ERROR)
 }
 
-pub fn spawn_user(
-    process_index: usize,
-    pid: u32,
-    entry: u64,
-    stack: u64,
-    page_directory: u64,
-    kernel_stack_top: u64,
-) -> Result<usize, usize> {
-    if process_index >= USER_SLOT_COUNT {
-        return Err(SPAWN_ERROR);
-    }
-    let slot = USER_SLOT_BASE + process_index;
+/// Makes the thread of a process ready to enter its program. Returns `false` if
+/// there is no memory for it.
+pub fn spawn_user(process: usize, id: u32, start: UserStart, page_directory: u64) -> bool {
+    let thread = FIRST_PROCESS_THREAD + process;
     let flags = interrupt_save();
-    if scheduler().state(slot) != ProcessState::Empty {
-        interrupt_restore(flags);
-        return Err(slot);
+    let stack = make_place(thread).then(|| physical::allocate_block(STACK_ORDER)).flatten();
+    if let Some(stack) = stack {
+        assert_eq!(scheduler().state(thread), ProcessState::Empty);
+        let stack = stack as u64;
+        let context = scheduler().context(thread);
+        *context = Context { page_directory, stack, start, ..Context::EMPTY };
+        let start = core::ptr::addr_of!(context.start) as u64;
+        context.rsp = unsafe { prepare_stack(stack, user_mode_trampoline, start) };
+        scheduler().make_ready(thread, id);
+        scheduler().notify();
     }
-    let context = scheduler().context(slot);
-    *context = Context {
-        rsp: 0,
-        entry: empty_entry,
-        page_directory,
-        kernel_stack_top,
-        start: UserStart { entry, stack },
-    };
-    let start = core::ptr::addr_of!(context.start) as u64;
-    context.rsp = unsafe { prepare_stack(kernel_stack_top, user_mode_trampoline, start) };
-    scheduler().make_ready(slot, pid);
-    scheduler().notify();
     interrupt_restore(flags);
-    Ok(slot)
+    stack.is_some()
 }
 
-pub fn process_state(process_index: usize) -> ProcessState {
-    if process_index >= USER_SLOT_COUNT {
-        return ProcessState::Empty;
-    }
-    locked(|scheduler| scheduler.state(USER_SLOT_BASE + process_index))
+pub fn process_state(process: usize) -> ProcessState {
+    locked(|scheduler| scheduler.state(FIRST_PROCESS_THREAD + process))
 }
 
-pub fn reap_user(process_index: usize) {
-    if process_index < USER_SLOT_COUNT {
-        locked(|scheduler| scheduler.release(USER_SLOT_BASE + process_index, Context::EMPTY));
-    }
+/// Frees the thread of an ended process and its stack.
+pub fn reap_user(process: usize) {
+    let thread = FIRST_PROCESS_THREAD + process;
+    locked(|scheduler| {
+        if scheduler.state(thread) == ProcessState::Exited {
+            let stack = scheduler.context(thread).stack;
+            scheduler.release(thread, Context::EMPTY);
+            physical::free_block(stack as *mut u8, STACK_ORDER);
+        }
+    });
 }
 
-pub fn kill_user(process_index: usize) {
-    if process_index < USER_SLOT_COUNT {
-        locked(|scheduler| scheduler.end(USER_SLOT_BASE + process_index));
-    }
+pub fn kill_user(process: usize) {
+    locked(|scheduler| scheduler.end(FIRST_PROCESS_THREAD + process));
 }
 
 pub fn current_process() -> Option<usize> {
@@ -208,10 +225,10 @@ pub fn cpu_stats() -> (u64, u64) {
 }
 
 unsafe fn activate_slot(index: usize) {
-    let user_slot = is_user_slot(index);
+    let user_slot = index >= FIRST_PROCESS_THREAD;
     let context = scheduler().context(index);
     let page_directory = if user_slot {
-        user::set_kernel_stack_top(context.kernel_stack_top);
+        user::set_kernel_stack_top(context.stack + STACK_SIZE);
         context.page_directory
     } else {
         KERNEL_PAGE_DIRECTORY
@@ -226,6 +243,8 @@ fn schedule() {
         return;
     };
     unsafe {
+        // What lies below the stack may be damaged already, so nothing can go on.
+        assert_eq!((scheduler().context(from).stack as *const u64).read(), STACK_GUARD);
         activate_slot(to);
         let old_rsp = core::ptr::addr_of_mut!(scheduler().context(from).rsp);
         let new_rsp = scheduler().context(to).rsp;
@@ -286,7 +305,7 @@ pub fn on_timer_tick() {
 pub fn start() -> ! {
     let _ = interrupt_save();
     unsafe {
-        initialize_kernel_slot(IDLE_INDEX, idle_entry, 0);
+        assert!(initialize_kernel_thread(IDLE_THREAD, idle_entry, 0));
         let first = scheduler().start();
         activate_slot(first);
         start_thread(scheduler().context(first).rsp);

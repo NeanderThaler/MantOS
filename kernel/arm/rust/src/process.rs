@@ -2,10 +2,11 @@
 //! and the system calls that need a driver of this target.
 
 use core::fmt::Write;
-use core::ptr::{addr_of, addr_of_mut};
+use core::ptr::addr_of_mut;
 
-use mantos_core::files::RamFileSystem;
+use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::graphics;
+use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
 use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
@@ -21,7 +22,28 @@ use crate::{memory, network, sched, screen};
 
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
-static mut FILES: RamFileSystem = RamFileSystem::new(&[]);
+
+/// Pages for the files in `/tmp`.
+pub struct PiPages;
+
+impl PageAllocator for PiPages {
+    fn allocate_page(&mut self) -> Option<*mut u8> {
+        memory::allocate_block(0)
+    }
+
+    fn free_page(&mut self, page: *mut u8) {
+        memory::free_block(page, 0);
+    }
+
+    fn total_memory(&self) -> u64 {
+        memory::total()
+    }
+}
+
+pub type PiFiles = WithMemoryFiles<RamFileSystem<'static>, PiPages>;
+static mut FILES: PiFiles = WithMemoryFiles::new(RamFileSystem::new(&[]), PiPages);
+/// Holds a program from `/tmp` while it is loaded.
+static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 
 /// The Raspberry Pi, as the shared process rules see it.
 pub enum Pi {}
@@ -31,15 +53,11 @@ pub enum Pi {}
 /// # Safety
 /// Call once, before the first program starts.
 pub unsafe fn mount(files: RamFileSystem<'static>) {
-    FILES = files;
-}
-
-fn open(path: &str) -> Option<&'static [u8]> {
-    unsafe { (*addr_of!(FILES)).open(path).ok() }
+    *(*addr_of_mut!(FILES)).inner_mut() = files;
 }
 
 impl Target for Pi {
-    type Files = RamFileSystem<'static>;
+    type Files = PiFiles;
     type Console = Console;
 
     fn interrupt_save() -> usize {
@@ -116,27 +134,27 @@ impl Target for Pi {
         addr_of_mut!(TABLE)
     }
 
-    fn load(path: &str, process: usize) -> Result<(Process, u64), i32> {
-        let file = open(path).ok_or(ERROR_NOT_FOUND)?;
-        // SAFETY: The shared rules load only into unused places of the table,
-        // with interrupts disabled.
-        let loaded = unsafe { memory::load(file, process) }.map_err(|error| match error {
-            memory::LoadError::Invalid => ERROR_INVALID,
-            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-        })?;
-        let process = Process {
-            slot: process,
-            page_directory: loaded.space as u64,
-            image_pages: loaded.image_pages,
-            stack_pages: memory::STACK_PAGES,
-            page_table_pages: 1,
-            ..Process::EMPTY
-        };
-        Ok((process, loaded.entry.into()))
+    fn load(path: &str) -> Result<(Process, u64), i32> {
+        Self::files(|files| {
+            // The programs of the image are in memory already.
+            let program = match files.inner().open(path) {
+                Ok(program) => program,
+                Err(_) => {
+                    let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
+                    let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
+                    &buffer[..length]
+                }
+            };
+            memory::load(program).map_err(|error| match error {
+                memory::LoadError::Invalid => ERROR_INVALID,
+                memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+            })
+        })
+        .unwrap_or(Err(ERROR_NOT_FOUND))
     }
 
     fn free_memory(process: &Process) {
-        memory::release(process.slot);
+        memory::release(process);
     }
 
     fn release_resources(id: u32) {
@@ -145,12 +163,20 @@ impl Target for Pi {
         terminal_calls::release_process::<Self>(id);
     }
 
-    fn memory_bytes(process: &Process) -> u64 {
-        (process.pages() + memory::added_pages(process.slot)) * memory::PAGE as u64
+    fn allocate_block(order: usize) -> Option<*mut u8> {
+        memory::allocate_block(order)
+    }
+
+    fn free_block(block: *mut u8, order: usize) {
+        memory::free_block(block, order);
     }
 
     fn total_memory() -> u64 {
         memory::total()
+    }
+
+    fn used_memory() -> u64 {
+        memory::used_pages() * memory::PAGE as u64
     }
 
     fn cpu_stats() -> (u64, u64) {
@@ -176,15 +202,20 @@ impl Target for Pi {
         if length == 0 {
             return Some(&mut []);
         }
-        let process = sched::current_process()?;
-        memory::allows(process, address, length, write)
+        memory::allows(current_record()?, address, length, write)
             .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
     }
 }
 
+/// The record of the running process, which stays at its place.
+fn current_record() -> Option<*mut Process> {
+    let index = sched::current_process()?;
+    Some(runtime::locked::<Pi, _>(|table| table.record(index)))
+}
+
 /// Gives the running program one more page of stack, if the address is there.
 pub(crate) fn grow_stack(address: u32) -> bool {
-    sched::current_process().is_some_and(|process| memory::grow_stack(process, address))
+    current_record().is_some_and(|process| memory::grow_stack(process, address))
 }
 
 pub fn account_tick(process: usize) {
@@ -226,9 +257,9 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
     let (first, second, third) = (first.into(), second.into(), third.into());
     let result = match number.into() {
         SYS_MEMORY_MAP => {
-            sched::current_process().map_or(NOT_USER, |process| memory::map(process, first)) as u64
+            current_record().map_or(NOT_USER, |process| memory::map(process, first)) as u64
         }
-        SYS_MEMORY_UNMAP => sched::current_process()
+        SYS_MEMORY_UNMAP => current_record()
             .map_or(NOT_USER, |process| memory::unmap(process, first, second)) as u64,
         SYS_GFX_INFO => graphics_info(first),
         SYS_GFX_DRAW => graphics_draw(first, second),
