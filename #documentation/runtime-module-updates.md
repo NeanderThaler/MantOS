@@ -18,14 +18,38 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 | --- | --- | --- |
 | A crash | ends the module; its fallback starts | stops the system |
 | Load, unload, replace | while MantOS runs | with a new kernel and a restart |
-| Fallback | a version that is part of the kernel image | the previous kernel, started at boot |
+| Fallback | its version in `/kernel/fallback`, in memory since boot | the kernel in `/kernel/fallback`, started at boot |
 | Speed | each request passes between programs | a function call |
 
 - **Same interface in both places.** The logic of a module is a library without system calls or hardware access of its own. A thin layer connects it either to messages or directly to the kernel. The shared [network stack](../kernel/shared/src/net/stack.rs) already has this shape. A module can so move without a rewrite.
 - **Never a module:** scheduler, memory, processes, messages, the module manager, and the timer and watchdog that detect a hanging module.
 - **Program format:** modules are ordinary ELF programs with additional rights, built from one source for each machine. The present x86-64-only module format and its loader go away when the first real module works.
-- **Fallbacks are part of the kernel image.** A disk driver cannot be loaded from its own disk.
+- **Fallbacks are in memory from boot on.** A crashed disk driver cannot be loaded again from its own disk.
 - **Devices that write to memory by themselves** (DMA), such as USB and network adapters, can damage the kernel even from a separate program. The Pi has no hardware against that, and the PC would need its IOMMU. For these the kernel checks and sets the memory addresses itself, and they become modules last.
+
+## Files on the disk
+
+```text
+/kernel
+    /current     kernel and modules that normally run
+    /fallback    the last set that is known to work
+    /next        a new set that has not started successfully yet; usually absent
+```
+
+- Each folder is a **complete set**: one kernel, its modules, and a list with version, size and checksum of each file. A module from one set never runs with the kernel of another one by accident, because the list names the version of the interface.
+- **Boot:** the loader reads the kernel and all modules of the chosen set into memory, and the modules of `fallback` too. The kernel can so start any module before the disk works, and again after the disk driver has crashed.
+- **A single module crashes:** its version from `fallback` starts. The files on the disk stay as they are.
+- **The kernel crashes or hangs at the start:** the next boot uses `fallback`.
+- **Update:** a new set goes to `next` and is checked. The next restart tries it once. If it reports success, `current` becomes `fallback` and `next` becomes `current`. If not, `next` is ignored and `current` starts again. Nothing ever writes to the files of the running set.
+- The names change in one step: the entries of the three folders fit into one sector of `/kernel`, and writing one sector either happens or does not. The FAT32 driver needs a function for this.
+
+| | PC | Raspberry Pi |
+| --- | --- | --- |
+| Who loads the set | the 32-bit pre-kernel, which reads fixed sectors today and must learn to read files | the firmware, from the first partition; it can take the kernel from a folder and load one more file with the modules |
+| Trying a set once | a note on the disk, written before the start and removed after success | the one-time boot of the firmware (`tryboot`) |
+| A hanging kernel | needs a watchdog; without one, a person restarts the PC | the watchdog resets the board |
+
+Loading from files also removes the limit of 128 KiB for the PC kernel. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
 
 ## Goals
 
@@ -157,7 +181,7 @@ Updates that an AI agent requests, signatures and the journal come last. Until t
 ### Phase 2 — Module manager and fallback
 
 - Start, stop and replace a module; list modules with their state and version.
-- Detect crashes, failed starts and hanging modules. Then start the fallback from the kernel image.
+- Detect crashes, failed starts and hanging modules. Then start its version from `/kernel/fallback`, which is in memory.
 - After repeated failures the module stays off, so that nothing restarts forever.
 - A replacement gets the service only after it has started successfully.
 - Remove the old module format, its loader and the driver registry.
@@ -186,7 +210,11 @@ Updates that an AI agent requests, signatures and the journal come last. Until t
 
 ### Phase 6 — A fallback for the kernel itself
 
-- Keep the previous kernel. If a new one does not report success in time, the watchdog restarts the machine with the previous one. On the Pi the firmware's one-time boot already works like this.
+This does not depend on the other phases. Loading from `/kernel/current` can come first.
+
+- Load the kernel and its modules from `/kernel/current` instead of fixed sectors, and from `/kernel/fallback` after a failed start.
+- Try a new set once from `/kernel/next`, then change the names.
+- Test every interruption: a missing, damaged or incomplete set, and a power loss at each step of an update.
 
 **Exit criterion:** a kernel that hangs or crashes on purpose ends in the previous one, without help.
 
