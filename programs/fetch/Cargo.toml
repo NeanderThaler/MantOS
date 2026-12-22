@@ -7,6 +7,10 @@ edition = "2021"
 name = "fetch"
 path = "src/main.rs"
 
+[features]
+default = ["alloc"]
+alloc = ["mantos-sdk/alloc"]
+
 [dependencies]
 mantos-sdk = { path = "../sdk" }
 

@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 extern crate std;
-#[cfg(feature = "alloc")]
+#[cfg(any(test, feature = "alloc"))]
 extern crate alloc;
 
 pub mod terminal_screen;
@@ -87,6 +87,7 @@ const LIST_DIRECTORY_CAPACITY: usize = 4096;
 
 mod abi;
 pub mod dns;
+#[cfg(any(test, feature = "alloc"))]
 pub mod http;
 pub mod tcp;
 pub mod raw;
