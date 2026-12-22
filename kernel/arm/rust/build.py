@@ -138,7 +138,9 @@ def build_programs(directory, address, gateway):
         ], check=True, env=environment)
         update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
-    update(programs / "network.conf", f"address {address}\ngateway {gateway}\n".encode())
+    address_text = "dhcp" if str(address) == "dhcp" else str(address)
+    gateway_text = "" if address_text == "dhcp" else f"gateway {gateway}\n"
+    update(programs / "network.conf", f"address {address_text}\n{gateway_text}".encode())
     os.environ["MANTOS_PROGRAMS"] = str(programs)
 
 
@@ -223,8 +225,8 @@ if __name__ == "__main__":
                         help="build MantOS with the status program on the ST7789 display")
     parser.add_argument("--serial-network", action="store_true",
                         help="with --system: use the second serial port as network, for QEMU")
-    parser.add_argument("--address", type=ipaddress.IPv4Interface, default="192.168.178.36/24",
-                        help="with --system: address of the Pi and length of the network part")
+    parser.add_argument("--address", default="192.168.178.36/24",
+                        help="with --system: 'dhcp' or address of the Pi and network length")
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--seconds", type=int, default=60,
                         help="with --system: time until the watchdog returns to Linux")
@@ -241,6 +243,11 @@ if __name__ == "__main__":
     if args.hid and args.check:
         parser.error("the HID diagnostic needs a USB model before --check is supported")
     kernel = "mantos-selftest" if args.selftest else "mantos-system" if args.system else None
+    if args.address != "dhcp":
+        try:
+            args.address = ipaddress.IPv4Interface(args.address)
+        except ValueError:
+            parser.error("--address must be 'dhcp' or an IPv4 address with a prefix")
     if kernel and args.check:
         parser.error("use kernel/arm/check_selftest.py or check_system.py")
     if not 10 <= args.seconds <= 86400:

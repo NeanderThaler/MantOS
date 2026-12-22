@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**ARP, ping, TCP, UDP and the network calls of programs are in the [shared part](../kernel/shared/src/net/stack.rs) since 2026-12-22.** It takes received frames, keeps the connections, and queues frames to send; it never touches hardware. Each target adds its adapter and passes on the time.
+**ARP, ping, TCP, UDP, DHCP and the network calls of programs are in the [shared part](../kernel/shared/src/net/stack.rs) since 2026-12-22.** It takes received frames, keeps the connections, and queues frames to send; it never touches hardware. Each target adds its adapter and passes on the time. The allocation-free [DHCP client](../kernel/shared/src/net/dhcp.rs) implements discovery, request, lease renewal/rebinding, retransmission and hostile-input validation.
 
 - **PC:** [net/mod.rs](../kernel/x64/src/net/mod.rs) moves the frames in the interrupt of the `e1000`.
 - **Raspberry Pi:** the network chip hangs on the USB bus, which is slow. A [thread](../kernel/arm/rust/src/network.rs) therefore moves the frames 100 times a second. It also checks the cable every second and starts the adapter again after a failure. The `webserver` of the PC [runs on the board](raspberry-pi-plan.md#web-server-on-the-board-2026-12-22-passed) since 2026-12-22.
@@ -27,7 +27,7 @@ The PC receiver’s optional `--jsonl PATH` writes UTC-stamped event and sequenc
 
 ## Implemented QEMU milestone
 
-- Static guest configuration: `10.0.2.15/24`, gateway `10.0.2.2`.
+- PC guest configuration uses DHCP from QEMU's user-network server. The fixed `10.0.2.15/24`, gateway `10.0.2.2` is a fallback after 10 seconds; the serial `DHCP: lease acquired` and `DHCP: address ...` messages identify the source of the address.
 - PCI `8086:100e` detection, memory BAR mapping, bus mastering, and low-RAM RX/TX descriptor rings.
 - Polling and IRQ-driven packet I/O with checksum validation, bounded buffers, and TX completion handling.
 - Twelve TCP sockets with separate listeners and accepted connections, handshake, ordered delivery, retransmission with a limit of about 10 seconds, close handling, and demultiplexing by local port and peer address.
@@ -41,7 +41,7 @@ The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet conne
 
 - Use a QEMU `e1000` PCI NIC as the first hardware target (Intel 82540EM-compatible, commonly PCI ID `8086:100e`). Add other NIC models as separate drivers later.
 - Extend the implemented Ethernet II, IPv4, ARP, and UDP path with a general packet-buffer API and additional socket options.
-- Retain the static QEMU address configuration for this milestone; evaluate DHCP separately if a different test setup requires it.
+- Use DHCP for the QEMU guest where available, with the documented fixed-address fallback for isolated tests.
 - Extend the nonblocking user socket API with blocking waits and safer scheduler integration before general-purpose TCP workloads.
 - Validate in QEMU first. Physical-NIC support is a later validation milestone, not something inferred from a successful QEMU test.
 
@@ -190,5 +190,5 @@ Do not claim physical-hardware support until the selected NIC has been tested on
 
 - IPv6, VLANs, jumbo frames, wireless, NAT, and general-purpose routing.
 - Checksum offload, advanced TCP options, and production-grade congestion control.
-- Automatic DHCP/DNS configuration unless required by the chosen QEMU test setup.
+- DHCP configuration is implemented; DNS servers are stored but no DNS client uses them yet.
 - Multiple simultaneous NICs, hot-unloading a NIC with active DMA/IRQ users, or general blocking socket semantics.
