@@ -4,7 +4,7 @@
 
 Run native MantOS diagnostics on the Raspberry Pi 1 Model B+ (BCM2835, ARMv6), save MLGR records to `/MANTOS.LOG` on the existing FAT32 `p3` partition, then read them from Linux.
 
-**Achieved on 2026-12-22:** native MantOS appended one record on the Pi, and Linux read it back. This is one successful write, not a tested logging service. Physical MantOS Ethernet is separate and still unproven.
+**Achieved on 2026-12-22:** native MantOS appended one record on the Pi, and Linux read it back. The same log then showed why Ethernet failed. After the fix, **the PC received all six native UDP events and a verified reply.** Each result rests on one successful run.
 
 ## Constraint: the SD card cannot be replaced
 
@@ -33,19 +33,23 @@ Build commands, LED codes and test instructions are in the [ARM README](./kernel
 
 The write image (52,001 bytes, SHA-256 `55693848aa57f7aa45dd1fdd00fe967f93f3f4fb2d5dba56e7b9878ec5fada5c`) ran once. Slot 1 of the log now holds run ID 1932657331, stage 10, payload `native-log append`, 0.96 seconds after the trial started. Only card sector 13258897 changed in the first 8 MiB of p3. Boot files and partition table were unchanged. The launcher no longer accepts this image for a new trial.
 
+## Ethernet result
+
+The first logged trial stopped at the USB power request. That request takes 0.528 seconds and the limit was 0.5. With separate requests and a three-second limit, the second trial passed every stage. The [trial record](./%23documentation/raspberry-pi-plan.md#native-ethernet-trial-2026-12-22-passed) has the log and hashes. Slots 0 to 11 of 64 are used.
+
 ## Next steps
 
-1. **Commit the updated launcher pin and trial record** when the operator asks. The SD log is in `733e8da` and the Ethernet log in `54fb061`.
-2. **Fix the USB power request.** The logged Ethernet image ran once on 2026-12-22 and stopped at stage 2: the firmware mailbox gave no accepted reply within 500 ms. USB and the network chip were never reached. Send the requests separately as Linux does, record the raw reply and mailbox status in the log, then run a new trial. See the [trial record](./%23documentation/raspberry-pi-plan.md#logged-ethernet-trial-2026-12-22-stopped-at-the-power-request).
-3. **Then make the log part of the normal ARM kernel.** Keep the location, marker and write-range checks.
+1. **Test failure behavior on the board:** an unplugged cable, then a second normal run.
+2. **Make the log and network part of the normal ARM kernel** instead of separate trial images. Keep the location, marker and write-range checks. This needs a watchdog policy for longer runs.
+3. **Continue with WP09 to WP11** in the [roadmap](./%23documentation/immediate-next-steps.md): memory, scheduling and user programs on ARM.
 
-Every Pi write, boot change or reboot still needs operator approval. Only power-cycle if Linux has not returned after about 10 minutes.
+The operator allows further trials on this Pi without asking each time, within the same limits: writes only to the log, the exact pinned image, and boot files restored and checked afterwards. Only power-cycle if Linux has not returned after about 10 minutes.
 
 ## Unproven risks
 
-- Repeated writes, a write interrupted on the real card, and a full log on the real card.
+- A write interrupted on the real card, and a full log on the real card.
 - Older cards that reject CMD8.
 - Linux has reported low voltage during some startups. The write trial ran after a startup without it.
 - A card can fail internally during any write. Software checks cannot remove that risk.
 
-Keep physical Ethernet WP02/WP08 blocked. This handoff does not authorize commits, pushes or Pi access. The workspace contains unrelated concurrent changes; review the actual diff before any commit.
+This handoff does not authorize pushes. The workspace contains unrelated concurrent changes; review the actual diff before any commit.

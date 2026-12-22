@@ -2,7 +2,7 @@
 
 **One MantOS, two required targets.** The goal is a single kernel core, SDK, application source tree and release process for x86-64 PCs and the Raspberry Pi 1 Model B+ (BCM2835, ARMv6). A feature is not finished for MantOS just because it works in QEMU. The Pi is a required target, not a second OS or an optional port.
 
-**Current milestone: shared debugging and the user-mode runtime.** Startup adapters, offline network/filesystem producers, PC unit tests, and the ARM ELF32 parser are integrated. Native ARM firmware execution and physical MantOS Ethernet remain unverified.
+**Current milestone: shared debugging and the user-mode runtime.** Startup adapters, offline network/filesystem producers, PC unit tests, and the ARM ELF32 parser are integrated. Native ARM firmware, SD logging and two-way UDP passed on the Pi on 2026-12-22.
 
 ## Next dispatch — 2026-12-21
 
@@ -17,7 +17,7 @@ Start independent offline assignments in parallel. Agents own only their listed 
 | **Implemented offline · L4 preparation** | Added phase-aware CMD24 errors with explicit possibly-modified/unknown outcomes, plus synthetic SD DTB validation for compatible/status, `0x7e202000 → 0x20202000` translation, register bounds, and interrupt/clock/pinctrl references. | **6 board and 7 MMIO tests passed; current ARMv6 library metadata compilation passed.** No mapping, pin/clock/power configuration, FAT32 connection, or hardware claim. |
 | **Implemented offline · Preallocated log** | Added [preallocated_log.rs](../kernelarm/rust/src/preallocated_log.rs) with checked geometry, recovery, readback validation, and `NeedsRecovery` latching. Added [mlgr_slot_decode.py](../tools/mlgr_slot_decode.py) for the same 512-byte slot format. LBA 0 is rejected to protect the MBR. The FAT32 integration test preallocates `/MANTOS.LOG`, appends through absolute data LBAs, remounts/reads the file, and decodes extracted bytes. | **13 Rust writer tests, 1 FAT32 integration test, and 24 combined Python tests passed; ARMv6 metadata compilation passed.** No initial real-media file creation, real SD write, or native execution claim. |
 | **Passed on the Pi · Native log probe and append** | [native_log_entry.rs](../kernelarm/rust/src/native_log_entry.rs) builds a read-only probe by default and a separate image that appends one record. [native_log.rs](../kernelarm/rust/src/native_log.rs) requires the log at the sector Linux recorded, with a Linux-written marker in slot 0. [sdhost.rs](../kernelarm/rust/src/sdhost.rs) refuses every write outside one permitted sector. The first version (SHA-256 `50c4f0b8…`) selected the wrong GPIO registers and timed out during discovery; do not use it. | **On 2026-12-22 the probe passed on the board, then the write image appended one record that Linux decoded.** This covers Rust entry, the device tree, card discovery and one native SD write. All QEMU scenarios in [check_native_log.py](../kernelarm/check_native_log.py) pass on copies of the real card layout. |
-| **Ran on the Pi · Ethernet trial with an SD log** | The [Ethernet image](../kernelarm/rust/src/ethernet.rs) can save a record after each stage, with USB, chip and PHY registers. This gives WP02 and WP08 the run-specific evidence they lack. | **14/14 scenarios passed in [check_ethernet_log.py](../kernelarm/check_ethernet_log.py)**, covering success, each simulated network fault and card failures. **On the Pi it stopped at stage 2:** the USB power request got no accepted mailbox reply. No packet was sent. |
+| **Passed on the Pi · Ethernet trial with an SD log** | The [Ethernet image](../kernelarm/rust/src/ethernet.rs) can save a record after each stage, with USB, chip and PHY registers. This gives WP02 and WP08 the run-specific evidence they lack. | **14/14 scenarios passed in [check_ethernet_log.py](../kernelarm/check_ethernet_log.py)**, covering success, each simulated network fault and card failures. **On the Pi the PC received all six events and a verified challenge reply.** An earlier run the same day showed that USB power needs 0.528 seconds, longer than the old limit. |
 | **Implemented offline · ARM ELF32 loading** | Added checked segment copying and BSS zero-fill for a caller-supplied load buffer, with two-pass validation and failure atomicity. | **18/18 focused tests passed**; direct ARMv6 metadata compilation also passed. No execution or hardware claim is made. |
 | **Implemented offline · ARMv6 SDK boundary** | Added ARM `svc` syscall wrappers, checked syscall-number narrowing, and relaxed the obsolete x86-only SDK guard while preserving x86-64 behavior. | **6/6 boundary tests and 4/4 SDK library tests passed**; full SDK ARMv6 metadata compilation passed. User-mode execution remains unimplemented. |
 | **Coordinator gate · Pi storage evidence** | Read-only inspection confirmed p3 is FAT32 `MANTOS`, 1 GiB, starts at sector 13254656, and is currently unmounted. Linux binds `0x20202000` to `sdhost-bcm2835`. | No mount, storage write, reboot, or boot change was made. Real MMIO mapping ownership, pin mux, power/clock setup, cache constraints, and settling still require separate approval. |
@@ -37,7 +37,7 @@ Start independent offline assignments in parallel. Agents own only their listed 
 
 **Integration order:** L1 and L2 can proceed independently, then L3 can be integrated against the reviewed record/stream contract. L4 and L5 remain hardware gates. Only one integration agent edits the [PC entry](../kernel64/src/main.rs), [ARM entry](../kernelarm/rust/src/ethernet.rs), or [build rules](../Makefile) at a time. Physical validation remains a separate coordinator gate; offline success never implies native Pi storage or Ethernet support.
 
-**Blocked · WP02 → WP08:** two physical MantOS Ethernet trials delivered zero matching MantOS packets. The later Linux-assisted run 1538106117 is not a third native trial. There is still no independently verified way to capture a run-specific pre-USB checkpoint on this board. Do not schedule another reboot. WP02 and WP08 block physical promotion, not offline work on WP09–WP11.
+**Passed · WP02 → WP08 (2026-12-22):** the SD log gives a run-specific checkpoint before USB, and native MantOS exchanged UDP with the PC in both directions. This unblocks physical promotion of later packages, which still need WP09–WP11 and a watchdog policy for longer runs.
 
 ## Baseline and evidence
 
@@ -108,11 +108,11 @@ flowchart TD
     M --> N["16 One release decision"]
 ```
 
-## WP08 — Physical proof (blocked)
+## WP08 — Physical proof (passed)
 
-Requires WP02, WP05 and WP06. The coordinator must first establish an independent capture method that identifies the approved run before USB starts. Then verify all six diagnostic events and a two-way exchange on the real B+. Keep the QEMU result separate. A return to Linux proves recovery, not delivery.
+Required WP02, WP05 and WP06. On 2026-12-22 the SD log identified the run before USB started, and the PC verified all six diagnostic events and a two-way exchange. See the [trial record](raspberry-pi-plan.md#native-ethernet-trial-2026-12-22-passed). It is one run; test an unplugged cable and longer runs before relying on it.
 
-**Hardware stop rule:** no third blind Pi reboot. If WP02 cannot identify a safe observation path, stop hardware work and state what is needed. Ordinary RAM is not a retained log. No kexec, default boot changes, MantOS writes to the boot card, or reuse of the unidentified third partition. Each trial requires separate approval, exact image and boot-ID checks, an armed watchdog, one-shot `tryboot`, and recovery by power cycle alone. Verify vendor Linux, services and all seven protected hashes afterwards. No subagent touches the board.
+**Hardware rules:** no blind Pi reboot. Use the SD log as evidence; ordinary RAM is not retained. No kexec or default boot changes. MantOS may write only to free slots of its verified log. Each trial requires operator approval, exact image and boot-ID checks, an armed watchdog, one-shot `tryboot`, and recovery by power cycle alone. Verify vendor Linux, services and all seven protected hashes afterwards. No subagent touches the board.
 
 ## Wave 3 — The same user programs
 
