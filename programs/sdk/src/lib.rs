@@ -5,6 +5,12 @@ compile_error!("the MantOS SDK syscall runtime supports only x86-64 int 0x80 and
 
 const SYS_EXIT: u64 = 0;
 const SYS_WRITE_CHAR: u64 = 1;
+const SYS_LAYOUT_RELOAD: u64 = 7;
+const SYS_WRITE_UNICODE: u64 = 8;
+const SYS_CLEAR_SCREEN: u64 = 9;
+const SYS_SET_CURSOR: u64 = 10;
+const SYS_WRITE_VGA: u64 = 11;
+const SYS_RUN: u64 = 14;
 const SYS_WRITE_BYTES: u64 = 22;
 const SYS_PS: u64 = 23;
 const SYS_KILL: u64 = 24;
@@ -49,6 +55,7 @@ const FILE_READ_CAPACITY: usize = 65536;
 const LIST_DIRECTORY_CAPACITY: usize = 4096;
 
 mod abi;
+pub mod raw;
 mod target;
 pub use abi::*;
 
@@ -77,6 +84,37 @@ pub fn write_bytes(bytes: &[u8]) {
 
 pub fn write_str(text: &str) {
     write_bytes(text.as_bytes());
+}
+
+/// Writes one character to the VGA console and serial port.
+pub fn write_unicode(character: char) {
+    syscall1(SYS_WRITE_UNICODE, from_u32(character as u32));
+}
+
+/// Writes UTF-8 to the VGA console only. The kernel accepts at most 4,096 bytes.
+pub fn write_vga(bytes: &[u8]) -> bool {
+    !is_minus_one(syscall2(
+        SYS_WRITE_VGA,
+        pointer(bytes.as_ptr()),
+        from_usize(bytes.len()),
+    ))
+}
+
+pub fn clear_screen() {
+    syscall1(SYS_CLEAR_SCREEN, ZERO);
+}
+
+/// Returns `false` if the position is outside the text console.
+pub fn set_cursor(row: usize, column: usize) -> bool {
+    result_equals(
+        syscall2(SYS_SET_CURSOR, from_usize(row), from_usize(column)),
+        0,
+    )
+}
+
+/// Reloads `/keyboard.conf` and returns the active layout ID.
+pub fn reload_layout() -> Option<usize> {
+    length_result(syscall1(SYS_LAYOUT_RELOAD, ZERO))
 }
 
 pub fn read_char() -> u8 {
@@ -114,7 +152,7 @@ pub fn run(path: &str) -> i64 {
         return -1;
     }
     buffer[..bytes.len()].copy_from_slice(bytes);
-    signed_result(syscall1(14, pointer(buffer.as_ptr())))
+    signed_result(syscall1(SYS_RUN, pointer(buffer.as_ptr())))
 }
 
 pub fn run_with_args(path: &str, args: &[&str]) -> i64 {

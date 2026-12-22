@@ -14,7 +14,7 @@ The entry point in [main.rs](../../programs/parent/src/main.rs) performs these c
 6. Verify that running a missing executable returns `-4`.
 7. Verify that attempting to run `/hello.txt` as an ELF returns `-1`.
 
-Each failed check prints a specific diagnostic and returns status `1`. The successful path prints `parent wait ok` and returns `0`. Process creation and waiting use syscalls 14 and 15 through the [SDK](sdk.md); the write checks exercise syscall 22 directly.
+Each failed check prints a specific diagnostic and returns status `1`. The successful path prints `parent wait ok` and returns `0`. Process creation and waiting use syscalls 14 and 15 through the [SDK](sdk.md); the invalid-pointer and write checks use its `raw` module.
 
 This is a focused integration fixture, not a general process-management API. It depends on the worker executable being installed and on available process slots.
 

@@ -184,21 +184,18 @@ This is an inventory of application-side dependencies, not a claim that any ARMv
 
 | Location | Current dependency and required WP10/WP11 follow-up |
 | --- | --- |
-| [SDK traps](../programs/sdk/src/lib.rs) | Three inline-asm wrappers use `RAX/RDI/RSI/RDX` and `u64`/`i64` raw values. All pointer casts and the four-element `argv` array are 64-bit-specific. |
+| [SDK traps](../programs/sdk/src/target.rs) | The only application trap site. Inline assembly is selected per architecture: `int 0x80` on [x86-64](../programs/sdk/src/target_x86_64.rs) and `svc #0` on [ARM](../programs/sdk/src/target_arm.rs). Raw values use the target word width. The ARM side has only been type-checked; no ARM kernel handles it yet. |
 | [SDK entry](../programs/sdk/src/entry.asm) | NASM `[bits 64]`, fixed `RSP = 0x800000`, and `int 0x80` after `app_main`. Needs an ARMv6 stack/entry and `svc` exit adapter. |
-| [Shell traps and entry](../programs/msh/src/main.rs) | Direct `int 0x80` wrappers, 64-bit raw values, pointer casts and `[u64]` argument pointers. [Entry stub](../programs/msh/src/entry.asm) is also `[bits 64]` with fixed `RSP = 0x800000`. |
-| [Worker traps and entry](../programs/worker/src/main.rs) | Direct `int 0x80`, `u64` pointers/results and fixed-range tests. [Entry stub](../programs/worker/src/entry.asm) is `[bits 64]` with fixed `RSP = 0x800000`. |
-| [Parent traps](../programs/parent/src/main.rs) | Three direct `int 0x80` wrappers using `u64` registers and invalid-pointer constants. |
 | [`mrustc` generated code](../programs/mrustc/src/compiler.rs) | Emits ELF64/x86-64 headers, 64-bit addresses/lengths, `MOV r64, imm64`, and raw `CD 80` trap/exit bytes. This is generated application code, so it does not appear as an inline-asm site. |
 | [SDK ELF validator](../programs/sdk/validate_elf.py) | Accepts only ELF64, little-endian x86-64 (`EM_X86_64 = 62`) with 64-byte headers and 56-byte program headers. ARMv6 needs an ELF32/machine-40 path; this file is validation tooling, not a trap site. |
-| [Application linker scripts](../programs/sdk/linker.ld) | SDK, `msh`, and `worker` linker scripts place images at `0x400000`; the assembly stubs use `0x800000` stack tops. These numeric addresses fit ARMv6 but require target-specific layout/linker verification. |
+| [Application linker script](../programs/sdk/linker.ld) | One SDK script places every image at `0x400000`; the SDK entry stub uses a `0x800000` stack top. These numeric addresses fit ARMv6 but require target-specific layout/linker verification. |
 | [Process API return types](../programs/sdk/src/lib.rs) | Public wrappers and several applications use `u64`/`i64` for descriptors, PIDs, terminal IDs, and results. These are source-level 64-bit assumptions beyond the raw trap wrappers and must be narrowed or explicitly converted at the target boundary. |
 
-No other application `int 0x80` sites were found. Kernel entry/dispatch assembly is intentionally outside the application inventory; WP10/WP11 must add the ARM side rather than reuse these x86-64 stubs.
+Every program uses the SDK's traps, entry stub and linker script; `check_syscall_abi.py` fails if a program adds its own inline assembly. [`sdk::raw`](../programs/sdk/src/raw.rs) passes caller-supplied addresses unchanged so that [parent](programs/parent.md) and [worker](programs/worker.md) can test pointer rejection. Kernel entry/dispatch assembly is intentionally outside the application inventory; WP10/WP11 must add the ARM side rather than reuse these x86-64 stubs.
 
 ## SDK coverage and verification
 
-The current SDK has wrappers for 46 of the 51 calls. Calls **7, 8, 9, 10, and 11** (`SYS_LAYOUT_RELOAD`, `SYS_WRITE_UNICODE`, `SYS_CLEAR_SCREEN`, `SYS_SET_CURSOR`, and `SYS_WRITE_VGA`) have no SDK wrapper; applications such as `msh` call them directly. Wrapper coverage does not establish ARM support.
+The SDK has wrappers for all 51 calls. Wrapper coverage does not establish ARM support.
 
 Run the host contract check from the repository root:
 
@@ -206,4 +203,4 @@ Run the host contract check from the repository root:
 py tools/check_syscall_abi.py
 ```
 
-It compares the complete contiguous syscall-number range and symbolic names and numbers in the dispatcher, SDK, and contract table, rejects duplicate or out-of-range numbers, and checks SDK wrapper coverage and the five documented gaps. It does not execute syscalls or validate ARM runtime behavior.
+It compares the complete contiguous syscall-number range and symbolic names and numbers in the dispatcher, SDK, and contract table, rejects duplicate or out-of-range numbers, and requires an SDK wrapper for every call and no inline assembly in programs. It does not execute syscalls or validate ARM runtime behavior.
