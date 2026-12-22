@@ -14,13 +14,14 @@ impl Platform {
     }
 
     fn interrupts(&mut self) {
+        // The IDT's double-fault gate uses a stack from the TSS.
+        crate::arch::x86_64::user::init();
         crate::arch::x86_64::idt::init();
         timer::init();
         keyboard::init();
         let mouse_ready = mouse::init();
         crate::arch::x86_64::idt::set_mouse_irq_enabled(mouse_ready);
         framebuffer::prepare();
-        crate::arch::x86_64::user::init();
     }
 
     fn device_transfer(&mut self) {

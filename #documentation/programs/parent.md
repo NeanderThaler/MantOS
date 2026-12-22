@@ -10,9 +10,10 @@ The entry point in [main.rs](../../programs/parent/src/main.rs) performs these c
 2. Wait for the child and require exit status `42`.
 3. Verify that an invalid run pointer is rejected with `-1`.
 4. Verify that an invalid console-write buffer is rejected with `-1` and an empty write returns `0` through syscall 22.
-5. Verify that waiting for an already-reaped PID returns `-4`.
-6. Verify that running a missing executable returns `-4`.
-7. Verify that attempting to run `/hello.txt` as an ELF returns `-1`.
+5. Start `/bin/worker fault`, which reads kernel memory, and require exit status `139`.
+6. Verify that waiting for an already-reaped PID returns `-4`.
+7. Verify that running a missing executable returns `-4`.
+8. Verify that attempting to run `/hello.txt` as an ELF returns `-1`.
 
 Each failed check prints a specific diagnostic and returns status `1`. The successful path prints `parent wait ok` and returns `0`. Process creation and waiting use syscalls 14 and 15 through the [SDK](sdk.md); the invalid-pointer and write checks use its `raw` module.
 

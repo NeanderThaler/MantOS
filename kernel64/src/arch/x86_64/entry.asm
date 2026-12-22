@@ -5,6 +5,11 @@ global start_thread
 global thread_trampoline
 global user_mode_trampoline
 global syscall_stub
+global exception_stubs
+global spurious_master_stub
+global spurious_slave_stub
+extern __bss_start
+extern __bss_end
 extern kernel_main
 extern irq0_handler
 extern irq1_handler
@@ -13,11 +18,19 @@ extern irq_network_handler
 extern thread_main
 extern scheduler_exit
 extern syscall_handler
+extern exception_handler
 
 section .text.start
 _start:
     cld
     mov rsp, 0x200000
+    ; The loader fills only the raw image, and RAM keeps its contents across a
+    ; warm reset, so BSS must be cleared before any Rust code runs.
+    mov rdi, __bss_start
+    mov rcx, __bss_end
+    sub rcx, rdi
+    xor eax, eax
+    rep stosb
     call kernel_main
 .hang:
     cli
@@ -104,6 +117,52 @@ irq_network_stub:
     pop rbx
     pop rax
     iretq
+
+; A masked 8259 line can still raise its lowest-priority vector. The PIC does
+; not mark it in service, so only a spurious slave IRQ needs a master EOI.
+spurious_master_stub:
+    iretq
+
+spurious_slave_stub:
+    push rax
+    mov al, 0x20
+    out 0x20, al
+    pop rax
+    iretq
+
+; One stub per CPU exception. Vectors without a hardware error code push zero
+; so that every frame matches ExceptionFrame in exception.rs.
+%assign vector 0
+%rep 32
+exception_%+vector:
+%if !(vector = 8 || (vector >= 10 && vector <= 14) || vector = 17 || vector = 21 || vector = 29 || vector = 30)
+    push qword 0
+%endif
+    push qword vector
+    jmp exception_common
+%assign vector vector + 1
+%endrep
+
+exception_common:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    cld
+    mov rdi, rsp
+    call exception_handler
+    ud2
 
 switch_context:
     push rbp
@@ -200,3 +259,12 @@ syscall_stub:
     pop rbx
     pop rax
     iretq
+
+section .rodata
+align 8
+exception_stubs:
+%assign vector 0
+%rep 32
+    dq exception_%+vector
+%assign vector vector + 1
+%endrep

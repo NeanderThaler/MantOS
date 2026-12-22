@@ -89,6 +89,8 @@ The [process handlers](../kernel64/src/arch/x86_64/process_syscall.rs) copy path
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
 | 34 | `SYS_ARGUMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies zero-based argument including NUL; returns length excluding NUL, `-2` invalid index/buffer, or `-4` absent. |
 
+A process that the kernel stops after a CPU fault has exit status `139`, exposed as `EXIT_FAULT` in the SDK. Programs can also return this value themselves, so the console report is the authoritative record.
+
 Launch errors are `-1` for invalid input or other load failure, `-2` for a full process table, and `-4` for not found. For call 34, capacity must include the terminator and cannot exceed 512 bytes. See [processes and scheduling](process.md) and the [parent process example](programs/parent.md).
 
 ## Graphics and mouse

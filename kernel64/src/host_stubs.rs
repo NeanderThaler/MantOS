@@ -24,4 +24,14 @@ extern "C" fn irq1_stub() {}
 extern "C" fn irq12_stub() {}
 
 #[no_mangle]
+extern "C" fn spurious_master_stub() {}
+
+#[no_mangle]
+extern "C" fn spurious_slave_stub() {}
+
+#[no_mangle]
+#[allow(non_upper_case_globals)]
+static exception_stubs: [u64; 32] = [0; 32];
+
+#[no_mangle]
 extern "C" fn syscall_stub() {}

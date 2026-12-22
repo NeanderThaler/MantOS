@@ -47,6 +47,15 @@ fn write_worker_status(pid: u32, status: &str) {
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
+    let mut argument = [0u8; 16];
+    if let Some(length) = sdk::argument(0, &mut argument) {
+        if &argument[..length] == b"fault" {
+            unsafe { core::ptr::read_volatile(KERNEL_ADDRESS as *const u8) };
+            sdk::write_str("worker fault was ignored\n");
+            return 1;
+        }
+    }
+
     let pid = sdk::getpid();
     let marker = unsafe { &mut *core::ptr::addr_of_mut!(MARKER) };
     marker[0] = pid as u8;

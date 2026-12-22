@@ -9,7 +9,7 @@ MantOS is a hobby operating system. Its current PC boot path uses a custom two-s
   - Stage 2 reads the BIOS E820 memory map and loads `KERNEL.SYS` from the FAT32 root directory, following its FAT cluster chain.
   - A small stub at the start of `KERNEL.SYS` loads a GDT, switches to 32-bit protected mode, and jumps to the 32-bit C++ pre-kernel.
   - The [pre-kernel/intermediary](%23documentation/pre-kernel.md) reads a raw 64-bit Rust kernel from LBA 1, enables long mode, and jumps to it; it is not the runtime kernel.
-- **CPU setup (64-bit Rust kernel)**: kernel/user GDT and TSS support, a 256-entry IDT, timer/keyboard/mouse/network IRQ handlers, and 8259 PIC remapping. The legacy 32-bit pre-kernel separately contains its GDT/IDT, CPU exception handlers (0–31), and IRQ handlers (32–47).
+- **CPU setup (64-bit Rust kernel)**: kernel/user GDT and TSS support, a 256-entry IDT, CPU exception handlers that end a faulting process without stopping the kernel, timer/keyboard/mouse/network IRQ handlers, and 8259 PIC remapping. The legacy 32-bit pre-kernel separately contains its GDT/IDT, CPU exception handlers (0–31), and IRQ handlers (32–47).
 - **Drivers (64-bit Rust kernel)**
   - VGA text mode (80×25) with hardware cursor and scrolling
   - PS/2 keyboard (scancode set 1, selectable English/German QWERTZ layouts)
@@ -133,6 +133,7 @@ Other targets:
 | `arm-check`      | Check the reference probe, raw Rust entry, ABI and Raspberry Pi tools locally; no board access |
 | `arm-ethernet-check` | Test the B+ USB/Ethernet stack and diagnostic beacon locally using simulated peripherals and loopback |
 | `arm-ethernet` | Build a separate [configured Ethernet image](kernelarm/rust/README.md) without staging or booting it |
+| `qemu-regression` | Boot a copy of the disk image in headless QEMU; check that a faulting program and a warm reset do not stop MantOS |
 | `mountImage`     | Mount the image partition at `/mnt/mantosHD`        |
 | `umountImage`    | Unmount the image                                   |
 | `emptyDiskImage` | Create an empty 135 MB raw disk image               |

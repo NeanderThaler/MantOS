@@ -14,6 +14,8 @@ pub const ERROR_FULL: i32 = -2;
 pub const ERROR_NO_MEMORY: i32 = -3;
 pub const ERROR_NOT_FOUND: i32 = -4;
 pub const ERROR_BUSY: i32 = -5;
+/// Exit status of a process stopped by a CPU fault, on every architecture.
+pub const EXIT_FAULT: i32 = 139;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

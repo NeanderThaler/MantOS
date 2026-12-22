@@ -7,11 +7,9 @@ extern crate std;
 #[cfg(all(not(test), not(target_os = "none")))]
 fn main() {}
 
-#[cfg(all(not(test), target_os = "none"))]
-use core::panic::PanicInfo;
-
 mod arch;
 mod drivers;
+mod fault;
 mod fs;
 mod keyboard_config;
 mod modules;
@@ -26,14 +24,6 @@ mod terminal;
 mod host_stubs;
 
 use drivers::{ata::AtaDrive, serial, timer, vga};
-
-#[cfg(all(not(test), target_os = "none"))]
-#[panic_handler]
-fn panic(_: &PanicInfo) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
-}
 
 extern "C" fn shell_thread() {
     shell::run();
