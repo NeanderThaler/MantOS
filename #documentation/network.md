@@ -41,7 +41,7 @@ queue holds 16 frames, and the ARP cache holds eight neighbors.
 | --- | --- |
 | TCP descriptors | 12 slots for listeners and connections |
 | Pending accepts | 4 per listener |
-| TCP send buffer | 8 KiB per connection |
+| TCP send buffer | 16 KiB per connection |
 | TCP receive buffer | 16 KiB per connection |
 | TCP payload | 1,460 bytes per segment |
 | UDP sockets | 4 sockets |
@@ -53,6 +53,11 @@ TCP uses sequence numbers, acknowledgments, ordered delivery, and
 retransmission. It retransmits after 50 ticks (0.5 seconds at 100 ticks per
 second), up to 20 unanswered retransmissions. A closed descriptor can linger for
 1,000 ticks (10 seconds).
+
+Several segments are on their way at once, as many as the peer has space for. The
+stack starts with four and sends more while confirmations arrive. After three equal
+confirmations or half a second without one, it repeats what is missing and slows
+down. A peer without space is asked again every half second.
 
 Programs accept connections, or open them with system call 67. A new connection
 tells whether it is refused, gets no answer within 10 seconds, or has no route.
@@ -72,16 +77,14 @@ seconds. Request retransmissions back off at 4, 8, 16, 32, and then 64 seconds,
 with jitter. A request phase makes four attempts before discovery starts again.
 The client renews and rebinds using the lease timers.
 
-The PC starts automatic DHCP. If no lease arrives after 10 seconds, it uses
-`10.0.2.15/24`, gateway `10.0.2.2`, and DNS server `10.0.2.3`. A lease can
-replace these settings.
+Both machines read [`network.yml`](settings.md#network). Without it, the PC uses
+DHCP, and after 10 seconds without a lease `10.0.2.15/24`, gateway `10.0.2.2`,
+and DNS server `10.0.2.3`. A later lease replaces these settings.
 
-The Pi reads a text configuration through
-[NetworkConfig::parse](../kernel/shared/src/net/stack.rs). The `address`,
-`fallback`, `gateway`, and `dns` lines select fixed or automatic settings. The
-[system build](../kernel/arm/rust/build.py) writes this file from `--address`,
-`--gateway`, and `--dns`. Its fixed defaults are `192.168.178.36/24`, gateway
-`192.168.178.1`, and DNS `192.168.178.1`.
+On the Pi the file is part of the image. The
+[system build](../kernel/arm/rust/build.py) writes it from `--address`,
+`--gateway`, and `--dns`, by default `192.168.178.36/24` with gateway and DNS
+server `192.168.178.1`.
 
 ## DNS
 
@@ -112,8 +115,7 @@ are described in [raspberry-pi.md](raspberry-pi.md#results-on-the-board).
 
 - IPv4 fragmentation and reassembly are not implemented. IPv6, VLANs, and
   jumbo frames are not supported.
-- Socket calls are nonblocking. There is no general congestion-control or
-  blocking-socket implementation.
+- Socket calls are nonblocking. There are no blocking ones.
 - Only the e1000 PC driver and the Pi USB/serial adapters are present.
 - Board and physical-NIC results are recorded in
   [raspberry-pi.md](raspberry-pi.md), not inferred from QEMU tests.

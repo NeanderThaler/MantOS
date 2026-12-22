@@ -23,7 +23,7 @@ pub fn layout_name() -> &'static str {
     }
 }
 
-fn set_layout(layout: Layout) {
+pub fn set_layout(layout: Layout) {
     LAYOUT.store(layout as usize, Ordering::Relaxed);
 }
 
@@ -227,15 +227,6 @@ pub fn parse_layout_config(config: &str) -> Option<Layout> {
         return None;
     }
     None
-}
-
-pub fn set_layout_from_config(config: &str) -> bool {
-    if let Some(layout) = parse_layout_config(config) {
-        set_layout(layout);
-        true
-    } else {
-        false
-    }
 }
 
 #[cfg(test)]

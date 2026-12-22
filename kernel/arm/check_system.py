@@ -188,15 +188,19 @@ class Neighbor:
         # The size of the window, 100 columns and 30 rows.
         telnet.send(b"\xff\xfb\x1f\xff\xfa\x1f\0\x64\0\x1e\xff\xf0")
         for command, answer in {
-                "ls": b"bin/\r\nwww/\r\nhello.txt\r\ntmp/\r\n", "cat /HELLO.txt": b"Hello\r\n",
+                "ls": b"bin/\r\nwww/\r\nhello.txt\r\nMantOS/\r\ntmp/\r\n", "cat /HELLO.txt": b"Hello\r\n",
                 "hello": b"Hello from MantOS!\r\n", "cd www": b"", "pwd": b"/www\r\n",
                 "nothing": b"Executable not found\r\n",
                 "cp /bin/hello /tmp/copy": b"", "/tmp/copy": b"Hello from MantOS!\r\n",
                 "rm /tmp/copy": b"", "ls /tmp": b"",
-                "demo worker 1 1 40000": b""}.items():
+                "demo worker 1 1 40000": b"",
+                "worker heap 7 100": b""}.items():
             telnet.send(command.encode() + b"\r\n")
             output = telnet.wait_for(b"msh> ")
-            assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+            if command.startswith("worker heap"):
+                assert b"heap ok bytes=" in output, (command, output)
+            else:
+                assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
         telnet.send(b"load 1 100\r\n")
         telnet.wait_for(b"load 1 100\r\n")
         telnet.send(b"\x03")

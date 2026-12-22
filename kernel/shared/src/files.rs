@@ -65,6 +65,12 @@ pub trait FileSystem {
         let _ = path;
         false
     }
+    /// Creates one directory below an existing parent. Read-only and flat
+    /// file systems return `false`.
+    fn create_directory(&mut self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
 }
 
 /// The contents of one entry in a [`RamFileSystem`].
@@ -310,6 +316,13 @@ mod tests {
         assert_eq!(ReadOnlyFileSystem::list(&mut image, "docs", &mut docs), Ok(1));
         assert_eq!(docs[0].name, "readme.txt");
         assert_eq!(image.open("/docs/readme.txt"), Ok(EXAMPLE_README));
+    }
+
+    #[test]
+    fn ram_file_system_does_not_create_directories() {
+        let mut image = example_image();
+        assert!(!image.create_directory("/new"));
+        assert!(!image.create_directory("/docs/new"));
     }
 
     #[test]
