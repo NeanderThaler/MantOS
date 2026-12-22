@@ -2,6 +2,7 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::drivers::port::{inw, outw};
+use crate::drivers::{font, text_mode};
 
 const GRAPHICS_INFO_ADDRESS: usize = 0x8000;
 const GRAPHICS_INFO_MAGIC: u32 = 0x4D474658;
@@ -99,6 +100,26 @@ impl GraphicsInfo {
     }
 }
 
+/// An arrow: the black outline and the colored inside of each row.
+const CURSOR_SHAPE: [(u16, u16); 16] = [
+    (0x8000, 0x0000),
+    (0xc000, 0x0000),
+    (0xa000, 0x4000),
+    (0x9000, 0x6000),
+    (0x8800, 0x7000),
+    (0x8400, 0x7800),
+    (0x8200, 0x7c00),
+    (0x8100, 0x7e00),
+    (0x8080, 0x7f00),
+    (0x83c0, 0x7c00),
+    (0x9200, 0x6c00),
+    (0xa900, 0x4600),
+    (0xc900, 0x0600),
+    (0x8480, 0x0300),
+    (0x0480, 0x0300),
+    (0x0300, 0x0000),
+];
+
 fn clip_rect(
     x: i32,
     y: i32,
@@ -173,8 +194,21 @@ impl DirtyRegion {
         )
     }
 
+    pub fn intersect(self, other: Self) -> Self {
+        Self::new(
+            self.x0.max(other.x0),
+            self.y0.max(other.y0),
+            self.x1.min(other.x1),
+            self.y1.min(other.y1),
+        )
+    }
+
     pub fn is_empty(self) -> bool {
         self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    fn contains(self, x: i64, y: i64) -> bool {
+        x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
     }
 
     fn as_tuple(self) -> (i32, i32, i32, i32) {
@@ -298,17 +332,54 @@ impl Canvas {
         })
     }
 
-    pub fn fill_rect(&self, x: i32, y: i32, width: i32, height: i32, color: u32) {
-        let Some((x0, y0, x1, y1)) = clip_rect(x, y, width, height, self.width(), self.height())
-        else {
+    /// Returns the part of a rectangle that lies on this canvas.
+    pub fn region(&self, x: i32, y: i32, width: i32, height: i32) -> DirtyRegion {
+        DirtyRegion::clipped(x, y, width, height, self.width(), self.height())
+    }
+
+    pub fn bounds(&self) -> DirtyRegion {
+        DirtyRegion::full(self.width(), self.height())
+    }
+
+    /// Fills a region returned by `region` or `bounds`, or a part of one.
+    pub fn fill(&self, region: DirtyRegion, color: u32) {
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        let width = (region.x1 - region.x0) as usize;
+        for row in region.y0..region.y1 {
+            let offset = row as usize * self.info.pitch as usize + region.x0 as usize * 4;
+            unsafe {
+                core::slice::from_raw_parts_mut((self.base as *mut u8).add(offset) as *mut u32, width)
+                    .fill(color);
+            }
+        }
+    }
+
+    /// Draws one character without a background. Unknown characters are skipped.
+    pub fn draw_glyph(&self, clip: DirtyRegion, x: i32, y: i32, character: u32, color: u32) {
+        let region = self.region(x, y, font::WIDTH, font::HEIGHT).intersect(clip);
+        let Some(rows) = font::glyph(character) else {
             return;
         };
-        self.mark_dirty(DirtyRegion::new(x0, y0, x1, y1));
-
-        for row in y0..y1 {
-            for column in x0..x1 {
-                self.write_pixel(column as u32, row as u32, color);
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        for row in region.y0..region.y1 {
+            let bits = rows[(row - i64::from(y)) as usize];
+            for column in region.x0..region.x1 {
+                if bits & (0x80 >> (column - i64::from(x))) != 0 {
+                    self.write_pixel(column as u32, row as u32, color);
+                }
             }
+        }
+    }
+
+    pub fn set_pixel_clipped(&self, clip: DirtyRegion, x: i32, y: i32, color: u32) {
+        if clip.contains(i64::from(x), i64::from(y)) {
+            self.set_pixel(x as u32, y as u32, color);
         }
     }
 }
@@ -425,20 +496,17 @@ impl Framebuffer {
     }
 
     fn draw_cursor(&self, x: i32, y: i32, color: u32) {
-        for offset in 0..16 {
-            self.canvas.set_pixel((x + offset) as u32, y as u32, color);
-            self.canvas.set_pixel(x as u32, (y + offset) as u32, color);
-            self.canvas.set_pixel(
-                (x + offset) as u32,
-                (y + 15 - offset) as u32,
-                color,
-            );
-            self.canvas.set_pixel(
-                (x + 15 - offset) as u32,
-                (y + offset) as u32,
-                color,
-            );
-            self.canvas.set_pixel((x + offset) as u32, (y + offset) as u32, color);
+        for (row, (outline, fill)) in CURSOR_SHAPE.iter().enumerate() {
+            for column in 0..16 {
+                let bit = 0x8000u16 >> column;
+                let color = match (outline & bit != 0, fill & bit != 0) {
+                    (true, _) => 0,
+                    (_, true) => color,
+                    _ => continue,
+                };
+                self.canvas
+                    .write_pixel((x + column) as u32, (y + row as i32) as u32, color);
+            }
         }
     }
 
@@ -542,8 +610,10 @@ fn read_back_buffer(info: &GraphicsInfo) -> Option<(u64, u64)> {
         let address = MEMORY_MAP_ENTRIES_ADDRESS + index * MEMORY_MAP_ENTRY_SIZE;
         *entry = unsafe { core::ptr::read_unaligned(address as *const MemoryMapEntry) };
     }
-    let physical = select_back_buffer(&entries[..count], frame_size)?;
-    Some((physical, frame_size))
+    // The text screen is stored behind the frame while graphics are active.
+    let size = frame_size.checked_add(text_mode::MEMORY_SIZE as u64)?;
+    let physical = select_back_buffer(&entries[..count], size)?;
+    Some((physical, size))
 }
 
 static mut FRAMEBUFFER: Framebuffer = Framebuffer::EMPTY;
@@ -551,6 +621,11 @@ static mut CURSOR_POSITION: (i32, i32, u32) = (0, 0, 0);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static GRAPHICS_OWNER: AtomicU32 = AtomicU32::new(0);
+
+fn text_storage(framebuffer: &Framebuffer) -> u64 {
+    let info = &framebuffer.back_buffer.info;
+    framebuffer.back_buffer.base + u64::from(info.pitch) * u64::from(info.height)
+}
 
 fn dispi_read(index: u16) -> u16 {
     outw(DISPI_INDEX, index);
@@ -687,6 +762,7 @@ pub fn ensure_initialized() -> bool {
     let Some(framebuffer) = get() else {
         return false;
     };
+    unsafe { text_mode::save(framebuffer.canvas.base, text_storage(framebuffer)) };
     if !activate_dispi(&framebuffer.canvas.info) {
         return false;
     }
@@ -752,13 +828,18 @@ pub fn graphics_owner() -> u32 {
     GRAPHICS_OWNER.load(Ordering::Acquire)
 }
 
+/// Gives up graphics and returns to the text screen if `pid` was using them.
 pub fn release_graphics(pid: u32) {
-    let _ = GRAPHICS_OWNER.compare_exchange(
-        pid,
-        0,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    if !owns_graphics(pid) {
+        return;
+    }
+    if DISPLAY_ACTIVE.swap(false, Ordering::AcqRel) {
+        if let Some(framebuffer) = get() {
+            dispi_write(DISPI_ENABLE, 0);
+            unsafe { text_mode::restore(framebuffer.canvas.base, text_storage(framebuffer)) };
+        }
+    }
+    GRAPHICS_OWNER.store(0, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -838,12 +919,46 @@ mod tests {
         canvas.clear_dirty();
         assert!(!canvas.set_pixel(4, 0, 1));
         assert!(canvas.dirty_region().is_empty());
-        canvas.fill_rect(-1, -1, 3, 3, 0x1234);
+        canvas.fill(canvas.region(-1, -1, 3, 3), 0x1234);
         assert_eq!(canvas.dirty_region(), DirtyRegion::new(0, 0, 2, 2));
         canvas.clear_dirty();
         canvas.set_pixel(3, 3, 0x5678);
         assert_eq!(canvas.dirty_region(), DirtyRegion::new(3, 3, 4, 4));
         assert_eq!(canvas.pixel(1, 1), Some(0x1234));
+    }
+
+    #[test]
+    fn clips_fills_and_glyphs_to_a_region() {
+        let mut info = test_info();
+        info.width = 12;
+        info.height = 20;
+        info.pitch = 48;
+        let mut pixels = [0u32; 240];
+        let canvas = Canvas::new(info, pixels.as_mut_ptr() as u64);
+        let clip = canvas.region(2, 4, 4, 6);
+        canvas.clear_dirty();
+
+        canvas.draw_glyph(clip, 0, 0, b'H'.into(), 7);
+        let rows = font::glyph(b'H'.into()).unwrap();
+        for y in 0..20u32 {
+            for x in 0..12u32 {
+                let inside = (2..6).contains(&x) && (4..10).contains(&y);
+                let lit = inside && rows[y as usize] & (0x80 >> x) != 0;
+                assert_eq!(canvas.pixel(x, y), Some(if lit { 7 } else { 0 }), "{x},{y}");
+            }
+        }
+        assert_eq!(canvas.dirty_region().as_tuple(), (2, 4, 4, 6));
+
+        canvas.fill(canvas.region(-5, 8, 100, 100).intersect(clip), 9);
+        assert_eq!(canvas.pixel(2, 8), Some(9));
+        assert_eq!(canvas.pixel(5, 9), Some(9));
+        assert_eq!(canvas.pixel(6, 8), Some(0));
+        assert_eq!(canvas.pixel(2, 10), Some(0));
+
+        // Off-screen and unknown characters must not touch memory.
+        canvas.draw_glyph(canvas.bounds(), -100, i32::MAX, b'H'.into(), 1);
+        canvas.draw_glyph(canvas.bounds(), 0, 0, u32::MAX, 1);
+        assert_eq!(canvas.pixel(0, 0), Some(0));
     }
 
     #[test]
@@ -860,12 +975,12 @@ mod tests {
         };
         framebuffer.canvas.clear_dirty();
         framebuffer.back_buffer.clear_dirty();
-        framebuffer.back_buffer.fill_rect(1, 1, 2, 2, 0x1234);
+        framebuffer.back_buffer.fill(framebuffer.back_buffer.region(1, 1, 2, 2), 0x1234);
         assert!(framebuffer.present());
         assert_eq!(framebuffer.canvas.pixel(1, 1), Some(0x1234));
         assert_eq!(framebuffer.canvas.pixel(0, 0), Some(0));
         assert!(framebuffer.back_buffer.dirty_region().is_empty());
-        framebuffer.back_buffer.fill_rect(3, 3, 1, 1, 0x5678);
+        framebuffer.back_buffer.fill(framebuffer.back_buffer.region(3, 3, 1, 1), 0x5678);
         assert!(framebuffer.present());
         assert_eq!(framebuffer.canvas.pixel(3, 3), Some(0x5678));
         assert!(framebuffer.back_buffer.dirty_region().is_empty());

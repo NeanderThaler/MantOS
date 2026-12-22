@@ -18,13 +18,15 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [keyboard.rs](../kernel64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
 - [keyboard_layout.rs](../kernel64/src/drivers/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
 - [mouse.rs](../kernel64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
-- [framebuffer.rs](../kernel64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped canvas operations, and full-frame presentation.
+- [framebuffer.rs](../kernel64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped rectangles and characters, and dirty-region presentation.
+- [font.rs](../kernel64/src/drivers/font.rs): 8×16 bitmap font for the graphical desktop.
+- [text_mode.rs](../kernel64/src/drivers/text_mode.rs): saves and restores the VGA text console around graphics mode.
 - [timer.rs](../kernel64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
 - [block.rs](../kernel64/src/drivers/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
-The separate user-mode desktop window manager is implemented in [window_manager.rs](../programs/desktop/src/window_manager.rs); it is a user process, not a kernel driver.
+The separate user-mode desktop window manager is described in the [desktop guide](programs/desktop.md); it is a user process, not a kernel driver.
 
 These Rust kernel drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending.
 

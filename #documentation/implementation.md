@@ -17,7 +17,7 @@
 | Memory map | BIOS E820 collection | Displayed by `meminfo` |
 | Allocation | Bump allocator starting counter at `0x200000` | 4 KiB granularity; no free list |
 | Shell | Keyboard-driven command line | `cls`, `meminfo`, process and desktop commands |
-| Graphics | QEMU DISPI framebuffer and separate user-mode desktop | 1920×1080 batched drawing, dirty-region presentation, bounded compositor buffers, and mouse input |
+| Graphics | QEMU DISPI framebuffer and separate user-mode desktop | 1920×1080 batched drawing, clipped bitmap text, dirty-region presentation, mouse input, and return to the text console |
 | Networking | PCI/e1000, ARP/IPv4, TCP, and UDP | Polling and legacy-PIC IRQ completion; UDP syscalls 43–48; QEMU DNS exchange validated |
 | Process memory | E820-checked reusable 64-bit process slots | Eight slots with checked reuse; general page allocation remains future work |
 | C++ support | `new`/`delete`, pure-virtual stub | Allocation uses the bump allocator |

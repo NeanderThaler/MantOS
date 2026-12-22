@@ -107,6 +107,10 @@ pub struct DrawCommand {
 impl DrawCommand {
     pub const RECT: u32 = 0;
     pub const PIXEL: u32 = 1;
+    /// One 8x16 character; `width` holds its Latin-1 code.
+    pub const GLYPH: u32 = 2;
+    /// Limits the following commands of the same batch to a rectangle.
+    pub const CLIP: u32 = 3;
 
     pub const fn rect(x: i32, y: i32, width: i32, height: i32, color: u32) -> Self {
         Self {
@@ -127,6 +131,28 @@ impl DrawCommand {
             width: 0,
             height: 0,
             color,
+        }
+    }
+
+    pub const fn glyph(x: i32, y: i32, character: u8, color: u32) -> Self {
+        Self {
+            kind: Self::GLYPH,
+            x,
+            y,
+            width: character as i32,
+            height: 0,
+            color,
+        }
+    }
+
+    pub const fn clip(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            kind: Self::CLIP,
+            x,
+            y,
+            width,
+            height,
+            color: 0,
         }
     }
 }
