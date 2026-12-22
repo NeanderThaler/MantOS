@@ -19,6 +19,8 @@ struct Desktop {
     cursor_y: i32,
     left_pressed: bool,
     extended_key: bool,
+    /// The columns and rows last reported to each terminal.
+    sizes: [(usize, usize); MAX_WINDOWS],
 }
 
 /// Returns the command of a function key, given its scancode without the
@@ -50,10 +52,12 @@ impl Desktop {
             cursor_y: screen.height / 2,
             left_pressed: false,
             extended_key: false,
+            sizes: [(0, 0); MAX_WINDOWS],
         }
     }
 
-    fn open_shell(&mut self) {
+    /// Opens a window with a shell, which runs `command` first if there is one.
+    fn open_shell(&mut self, command: Option<&str>) {
         if !self.scene.can_open() {
             return;
         }
@@ -66,12 +70,15 @@ impl Desktop {
             _ => return,
         };
         let id = terminal as u64;
-        let pid = sdk::run_with_args("/bin/msh", &[name]);
+        let arguments = [name, command.unwrap_or("")];
+        let count = 1 + usize::from(command.is_some());
+        let pid = sdk::run_with_args("/bin/msh", &arguments[..count]);
         if pid <= 0 {
             let _ = sdk::terminal_close(id);
             return;
         }
         self.scene.terminals[id as usize - 1].clear();
+        self.sizes[id as usize - 1] = (0, 0);
         if !self.scene.windows.open(id, pid as u32) {
             end_shell(id, pid as u32);
         }
@@ -81,7 +88,8 @@ impl Desktop {
         let windows = &mut self.scene.windows;
         let focused = windows.focused().map(|window| window.id);
         match command {
-            Command::NewShell => self.open_shell(),
+            Command::NewShell => self.open_shell(None),
+            Command::Program(command) => self.open_shell(Some(command)),
             Command::NextWindow => windows.focus_next(),
             Command::NextLayout => windows.arrange_next(),
             Command::Arrange(layout) => windows.arrange(layout),
@@ -171,6 +179,17 @@ impl Desktop {
         }
     }
 
+    fn report_sizes(&mut self) {
+        for window in self.scene.windows.windows() {
+            let size = (window.columns(), window.rows());
+            let reported = &mut self.sizes[window.id as usize - 1];
+            if *reported != size {
+                *reported = size;
+                let _ = sdk::terminal_resize(window.id, size.0, size.1);
+            }
+        }
+    }
+
     fn read_terminal(&mut self, id: u64) {
         let mut buffer = [0u8; 1024];
         loop {
@@ -235,6 +254,7 @@ pub fn run(info: sdk::GraphicsInfo) -> ! {
         }
 
         desktop.scene.fit_terminals();
+        desktop.report_sizes();
         let summary = desktop.scene.summary();
         let damage = desktop
             .scene

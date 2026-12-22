@@ -2,6 +2,16 @@
 pub const MAX_COLUMNS: usize = 240;
 pub const MAX_ROWS: usize = 64;
 const TAB: usize = 8;
+const ESCAPE: u8 = 0x1b;
+
+/// Progress through an ANSI escape sequence.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Sequence {
+    None,
+    Started,
+    /// Holds two numbers and the place of the current one.
+    Control([usize; 2], usize),
+}
 
 /// Text of one terminal. Cells hold Latin-1 characters.
 #[derive(Clone, Copy)]
@@ -12,6 +22,7 @@ pub struct TerminalScreen {
     row: usize,
     column: usize,
     utf8_lead: u8,
+    sequence: Sequence,
     damage: Option<(usize, usize)>,
 }
 
@@ -24,6 +35,7 @@ impl TerminalScreen {
             row: 0,
             column: 0,
             utf8_lead: 0,
+            sequence: Sequence::None,
             damage: None,
         }
     }
@@ -83,9 +95,57 @@ impl TerminalScreen {
         }
     }
 
+    /// Handles the bytes of an escape sequence. Supported are moving the cursor
+    /// (`H`), and clearing the screen (`2J`) or the rest of a line (`K`).
+    fn escape(&mut self, byte: u8) -> bool {
+        self.sequence = match (self.sequence, byte) {
+            (_, ESCAPE) => Sequence::Started,
+            (Sequence::None, _) => return false,
+            (Sequence::Started, b'[') => Sequence::Control([0; 2], 0),
+            (Sequence::Control(mut numbers, place), b'0'..=b'9') => {
+                if let Some(number) = numbers.get_mut(place) {
+                    *number = (*number * 10 + usize::from(byte - b'0')).min(9999);
+                }
+                Sequence::Control(numbers, place)
+            }
+            (Sequence::Control(numbers, place), b';') => Sequence::Control(numbers, place + 1),
+            (Sequence::Control(numbers, _), b'@'..=b'~') => {
+                self.control(byte, numbers);
+                Sequence::None
+            }
+            (sequence @ Sequence::Control(..), b' '..=b'?') => sequence,
+            // An unfinished sequence ends at the first byte that cannot be in it.
+            (Sequence::Control(..), _) => {
+                self.sequence = Sequence::None;
+                return false;
+            }
+            (Sequence::Started, _) => Sequence::None,
+        };
+        true
+    }
+
+    fn control(&mut self, command: u8, numbers: [usize; 2]) {
+        match (command, numbers[0]) {
+            (b'H', _) => {
+                self.row = numbers[0].max(1).min(self.rows) - 1;
+                self.column = numbers[1].max(1).min(self.columns) - 1;
+            }
+            (b'J', 2) => {
+                self.cells = [[b' '; MAX_COLUMNS]; MAX_ROWS];
+                self.damage = Some((0, self.rows - 1));
+            }
+            (b'K', 0) => self.cells[self.row][self.column..].fill(b' '),
+            _ => {}
+        }
+    }
+
     pub fn write(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             self.mark(self.row);
+            if self.escape(byte) {
+                self.mark(self.row);
+                continue;
+            }
             let lead = core::mem::replace(&mut self.utf8_lead, 0);
             match byte {
                 b'\n' => self.next_line(),
@@ -172,6 +232,26 @@ mod tests {
         screen.write(&text[..2]);
         screen.write(&text[2..]);
         assert_eq!(&screen.row(0)[..5], &[b'a', 0xe4, 0xdf, b'x', b' ']);
+    }
+
+    #[test]
+    fn escape_sequences_move_the_cursor_and_clear() {
+        let mut screen = screen(10, 4);
+        screen.write(b"one\ntwo\x1b[1;2Hx\x1b[K");
+        assert_eq!((&screen.row(0)[..4], screen.cursor()), (&b"ox  "[..], (0, 2)));
+        // Sequences may arrive in pieces and positions may be out of range.
+        screen.write(b"\x1b");
+        screen.write(b"[9");
+        screen.write(b"9;99H");
+        assert_eq!(screen.cursor(), (3, 9));
+        screen.write(b"\x1b[1;31m\x1b[?25l\x1b[H");
+        assert_eq!(screen.cursor(), (0, 0));
+        screen.take_damage();
+        screen.write(b"\x1b[2J");
+        assert_eq!(screen.take_damage(), Some((0, 3)));
+        assert_eq!(screen.row(1), &[b' '; 10]);
+        screen.write(b"\x1b[1\na");
+        assert_eq!((screen.row(1)[0], screen.cursor()), (b'a', (1, 1)));
     }
 
     #[test]

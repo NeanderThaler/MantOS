@@ -1,4 +1,5 @@
 pub mod boot;
+pub mod console_syscall;
 mod exception;
 pub mod fs_syscall;
 pub mod net_syscall;

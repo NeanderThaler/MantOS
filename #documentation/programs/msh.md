@@ -22,6 +22,12 @@
 
 The default search path is `/bin`. A bare command is searched in each colon-separated directory; a name containing `/` is resolved directly. An empty search-path entry denotes the current directory. Paths may be absolute or relative, and `.` and `..` components are normalized by [path.rs](../../programs/msh/src/path.rs).
 
+## In a desktop window
+
+The [desktop](desktop.md) starts `msh` with the number of a terminal as its first argument. The shell binds itself to it, and programs it runs then share the window. An optional second argument is a command to run first; the shell stays open afterwards.
+
+A program started with `spawn` shares the window too. If it reads keys, it competes with the shell for them, so start interactive programs such as `top` without `spawn`.
+
 ## Proposed MCP wrapper
 
 The [msh MCP wrapper plan](../msh-mcp-plan.md) describes a separate MCP-only mode for executing shell commands, sending keyboard input to foreground applications, and retrieving their output. It is a design document, not an implemented feature, and does not change ordinary interactive `msh` startup.
@@ -30,7 +36,7 @@ Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_W
 
 ## Console editor
 
-The editor in [editor.rs](../../programs/msh/src/editor.rs) provides an 80×25 UTF-8 console interface with a 64 KiB document buffer. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are tracked independently when saving.
+The editor in [editor.rs](../../programs/msh/src/editor.rs) provides a UTF-8 console interface with a 64 KiB document buffer. It uses the whole console, up to 240 columns, and follows a desktop window when its size changes. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are tracked independently when saving.
 
 - **Ctrl+O** saves. An untitled buffer is promoted to a named file when possible.
 - **Ctrl+X** exits. If changes are unsaved, a second **Ctrl+X** confirms the exit.
@@ -40,7 +46,7 @@ The editor in [editor.rs](../../programs/msh/src/editor.rs) provides an 80×25 U
 
 | File | Responsibility |
 | --- | --- |
-| [main.rs](../../programs/msh/src/main.rs) | Console and terminal routing, command dispatch, process execution, and shell input loop |
+| [main.rs](../../programs/msh/src/main.rs) | Console wrappers, command dispatch, process execution, and shell input loop |
 | [editor.rs](../../programs/msh/src/editor.rs) | UTF-8 document editing, rendering, navigation, and saving |
 | [path.rs](../../programs/msh/src/path.rs) | Path normalization and executable search-path resolution |
 | [SDK entry.asm](../../programs/sdk/src/entry.asm), [linker.ld](../../programs/sdk/linker.ld) | Shared startup stub and static ELF layout |

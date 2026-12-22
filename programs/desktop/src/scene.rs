@@ -48,6 +48,8 @@ static MARK: &[u8] = include_bytes!("../assets/mark.dat");
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command {
     NewShell,
+    /// Opens a shell that starts with this command.
+    Program(&'static str),
     NextWindow,
     Zoom,
     Close,
@@ -58,8 +60,10 @@ pub enum Command {
     Leave,
 }
 
-const MENU: [(&str, &str, Command); 4] = [
+const MENU: [(&str, &str, Command); 6] = [
     ("New shell", "F2", Command::NewShell),
+    ("Text editor", "", Command::Program("edit")),
+    ("Process list", "", Command::Program("top")),
     ("Change layout", "F6", Command::NextLayout),
     ("System", "F1", Command::System),
     ("Leave desktop", "F10", Command::Leave),
@@ -414,6 +418,7 @@ impl Scene {
         let y = top + row as i32 * LINE_HEIGHT;
         if focused {
             canvas.rect(x, y, CHARACTER_WIDTH, 14, LIME);
+            canvas.character(x, y, terminal.row(row)[column], PAPER);
         } else {
             canvas.outline(Rect::new(x, y, CHARACTER_WIDTH, 14), 1, NOTE_IDLE);
         }
@@ -491,9 +496,11 @@ impl Scene {
         let Rect { x, y, width, height } = self.menu_rect();
         canvas.rect(x, y, width, height, EDGE);
         canvas.rect(x, y + 1, width - 1, height - 1, HEAD_IDLE);
-        for (index, (name, key, _)) in MENU.iter().enumerate() {
+        for (index, (name, key, command)) in MENU.iter().enumerate() {
             let item = self.menu_item(index);
-            canvas.label(item.x + 20, item.y, item.height, name, INK);
+            let opens = matches!(command, Command::NewShell | Command::Program(_));
+            let color = if opens && !self.can_open() { DISABLED } else { INK };
+            canvas.label(item.x + 20, item.y, item.height, name, color);
             canvas.right_label(item.right() - 20, item.y, item.height, key, NOTE);
         }
     }
@@ -759,7 +766,8 @@ mod tests {
         assert_eq!(scene.target(50, 1000), Target::Windows);
         scene.menu = true;
         assert_eq!(scene.target(50, 1000), Target::Command(Command::Leave));
-        assert_eq!(scene.target(50, 850), new_shell);
+        assert_eq!(scene.target(50, 760), new_shell);
+        assert_eq!(scene.target(50, 850), Target::Command(Command::Program("top")));
         assert_eq!(scene.target(1870, 660), Target::Windows);
         scene.panel = true;
         assert_eq!(scene.target(1870, 660), Target::Command(Command::System));

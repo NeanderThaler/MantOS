@@ -1,6 +1,6 @@
-use crate::drivers::{keyboard, serial, vga};
+use crate::drivers::keyboard;
 
-use super::{fs_syscall, process_syscall};
+use super::{console_syscall, fs_syscall, process_syscall};
 
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE_CHAR: u64 = 1;
@@ -53,6 +53,8 @@ pub const SYS_UDP_RECV: u64 = 47;
 pub const SYS_UDP_CLOSE: u64 = 48;
 pub const SYS_MEMORY_MAP: u64 = 49;
 pub const SYS_MEMORY_UNMAP: u64 = 50;
+pub const SYS_TERMINAL_RESIZE: u64 = 51;
+pub const SYS_CONSOLE_SIZE: u64 = 52;
 
 #[repr(C)]
 pub struct GraphicsInfo {
@@ -228,37 +230,13 @@ fn gfx_mouse(pointer: u64) -> u64 {
     }
 }
 
-fn write_bytes(pointer: u64, length: u64) -> u64 {
-    if length == 0 {
-        return 0;
-    }
-    if length > 4096 || !fs_syscall::valid_user_range(pointer, length as usize) {
-        return u64::MAX;
-    }
-    let bytes = unsafe { core::slice::from_raw_parts(pointer as *const u8, length as usize) };
-    let text = match core::str::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(_) => return u64::MAX,
-    };
-    vga::write_str(text);
-    serial::write_str(text);
-    length
-}
-
 #[no_mangle]
 pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
     match number {
         SYS_EXIT => crate::process::exit_active(arg1 as i32),
-        SYS_WRITE_CHAR => {
-            let byte = arg1 as u8;
-            vga::write_char(byte);
-            serial::write(byte);
-            byte as u64
-        }
-        SYS_WRITE_BYTES => write_bytes(arg1, arg2),
-        SYS_READ_CHAR => crate::shell::read_keyboard()
-            .map(|value| value as u64)
-            .unwrap_or(0),
+        SYS_WRITE_CHAR => console_syscall::write_char(arg1 as u8),
+        SYS_WRITE_BYTES => console_syscall::write_bytes(arg1, arg2),
+        SYS_READ_CHAR => console_syscall::read_char(),
         SYS_FS_LIST => fs_syscall::list(arg1, arg2),
         SYS_FS_READ => fs_syscall::read(arg1, arg2),
         SYS_FS_IS_DIR => fs_syscall::is_directory(arg1),
@@ -272,48 +250,10 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
                 u64::MAX
             }
         }
-        SYS_WRITE_UNICODE => {
-            if arg1 > 0x10ffff {
-                u64::MAX
-            } else if let Some(character) = core::char::from_u32(arg1 as u32) {
-                vga::write_unicode(character);
-                serial::write_unicode(character);
-                character as u32 as u64
-            } else {
-                u64::MAX
-            }
-        }
-        SYS_CLEAR_SCREEN => {
-            vga::clear();
-            0
-        }
-        SYS_SET_CURSOR => {
-            if vga::set_cursor_position(arg1 as usize, arg2 as usize) {
-                0
-            } else {
-                u64::MAX
-            }
-        }
-        SYS_WRITE_VGA => {
-            if arg2 == 0 {
-                0
-            } else if arg2 > 4096 || !fs_syscall::valid_user_range(arg1, arg2 as usize) {
-                u64::MAX
-            } else {
-                let bytes = unsafe {
-                    core::slice::from_raw_parts(arg1 as *const u8, arg2 as usize)
-                };
-                match core::str::from_utf8(bytes) {
-                    Ok(text) => {
-                        for character in text.chars() {
-                            vga::write_unicode(character);
-                        }
-                        arg2
-                    }
-                    Err(_) => u64::MAX,
-                }
-            }
-        }
+        SYS_WRITE_UNICODE => console_syscall::write_unicode(arg1),
+        SYS_CLEAR_SCREEN => console_syscall::clear(),
+        SYS_SET_CURSOR => console_syscall::set_cursor(arg1, arg2),
+        SYS_WRITE_VGA => console_syscall::write_screen(arg1, arg2),
         SYS_FS_EXISTS => fs_syscall::exists(arg1),
         SYS_FS_WRITE => fs_syscall::write(arg1, arg2, arg3),
         SYS_RUN => process_syscall::run(arg1),
@@ -345,6 +285,8 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_TERMINAL_WRITE => super::terminal_syscall::write(arg1, arg2, arg3),
         SYS_TERMINAL_RECV => super::terminal_syscall::recv(arg1, arg2, arg3),
         SYS_TERMINAL_CLOSE => super::terminal_syscall::close(arg1),
+        SYS_TERMINAL_RESIZE => super::terminal_syscall::resize(arg1, arg2, arg3),
+        SYS_CONSOLE_SIZE => console_syscall::size(),
         SYS_YIELD => {
             crate::sched::yield_now();
             0

@@ -16,6 +16,8 @@ pub const ERROR_NOT_FOUND: i32 = -4;
 pub const ERROR_BUSY: i32 = -5;
 /// Exit status of a process stopped by a CPU fault, on every architecture.
 pub const EXIT_FAULT: i32 = 139;
+/// The terminal of a process that outlived it by closing it itself.
+pub const TERMINAL_CLOSED: u64 = u64::MAX;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,6 +62,8 @@ pub struct Process {
     pub stack_pages: u32,
     pub page_table_pages: u32,
     pub slot: usize,
+    /// The terminal used as console, or 0 for the text console.
+    pub terminal: u64,
 }
 
 impl Process {
@@ -77,6 +81,7 @@ impl Process {
         stack_pages: 0,
         page_table_pages: 0,
         slot: MAX_PROCESSES,
+        terminal: 0,
     };
 }
 
@@ -197,6 +202,7 @@ pub fn create_from_elf_with_args<B: BlockDevice>(
     // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
     let parent_id = crate::sched::current_process()
         .map_or(0, |parent| unsafe { PROCESSES[parent].id });
+    let terminal = current_terminal();
     let process = Process {
         id,
         state: ProcessState::Ready,
@@ -211,6 +217,7 @@ pub fn create_from_elf_with_args<B: BlockDevice>(
         stack_pages: loaded.stack_pages,
         page_table_pages: loaded.page_table_pages,
         slot: loaded.slot,
+        terminal,
     };
     unsafe {
         PROCESSES[index] = process;
@@ -375,6 +382,35 @@ pub fn kill(pid: u32) -> Result<(), i32> {
     }
     crate::sched::interrupt_restore(flags);
     Ok(())
+}
+
+/// Returns the terminal of the running process, or 0 if it uses the text console.
+pub fn current_terminal() -> u64 {
+    crate::sched::current_process().map_or(0, |index| unsafe { PROCESSES[index].terminal })
+}
+
+pub fn attach_current(terminal: u64) {
+    if let Some(index) = crate::sched::current_process() {
+        unsafe { PROCESSES[index].terminal = terminal };
+    }
+}
+
+/// Ends the processes that use a closed terminal. They could no longer be seen
+/// or reached. The caller cannot end itself here; it is marked instead, and
+/// the kill syscall ends it.
+pub fn end_terminal(terminal: u64) {
+    let flags = crate::sched::interrupt_save();
+    for index in 0..MAX_PROCESSES {
+        let process = unsafe { PROCESSES[index] };
+        if process.state != ProcessState::Empty && process.terminal == terminal {
+            let caller = crate::sched::current_process() == Some(index);
+            unsafe { PROCESSES[index].terminal = if caller { TERMINAL_CLOSED } else { 0 } };
+            if !caller {
+                let _ = kill(process.id);
+            }
+        }
+    }
+    crate::sched::interrupt_restore(flags);
 }
 
 pub fn account_tick(index: usize) {
