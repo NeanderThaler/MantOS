@@ -71,6 +71,7 @@ static FILES: [RamEntry; 4] = [
         &[
             program!("console"),
             program!("demo"),
+            program!("fetch"),
             program!("fileserver"),
             program!("hello"),
             program!("load"),

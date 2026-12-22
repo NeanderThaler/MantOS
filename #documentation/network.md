@@ -61,6 +61,7 @@ down. A peer without space is asked again every half second.
 
 Programs accept connections, or open them with system call 67. A new connection
 tells whether it is refused, gets no answer within 10 seconds, or has no route.
+The SDK `http` module and `fetch` program provide HTTP/1.0 and HTTP/1.1 downloads.
 
 The receive window advertises free space in the 16 KiB TCP receive buffer. A
 window update is sent when free space has grown by at least half the buffer

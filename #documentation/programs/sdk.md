@@ -12,6 +12,7 @@ The SDK is a shared `no_std` Rust library and a small set of build-time files fo
 | [raw.rs](../../programs/sdk/src/raw.rs) | `unsafe` calls with caller-supplied addresses, for testing kernel pointer checks |
 | [abi.rs](../../programs/sdk/src/abi.rs) | C-compatible process, graphics, and mouse structures, constructors, and layout tests |
 | [dns.rs](../../programs/sdk/src/dns.rs) | Allocation-free DNS query construction, answer parsing, and UDP resolution |
+| [http.rs](../../programs/sdk/src/http.rs) | URL parsing and streaming HTTP/1.0 and HTTP/1.1 responses (with `alloc`) |
 | [terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) | Shared terminal text model: wrapping, cursor, UTF-8, scrolling, editing, selection, and damage tracking |
 | [entry.asm](../../programs/sdk/src/entry.asm) | Startup stub that calls `app_main()` and exits with its return value |
 | [target_arm.rs](../../programs/sdk/src/target_arm.rs) | System calls and startup code for the Raspberry Pi |
@@ -40,6 +41,8 @@ is not implemented. DNS identifiers are mixed from ticks, PID, a counter, and a
 stack address, not from a cryptographic random source.
 
 The nonblocking TCP socket wrappers are `socket`, `bind`, `listen`, `accept`, `connect`, `send`, `recv`, and `close` (syscalls 25–31 and 67). `accept` returns a new descriptor for each client and leaves the listener open. `connect(fd, ip, port)` returns `-2` while connecting, `0` when connected, and named constants `CONNECT_REFUSED`, `CONNECT_TIMEOUT`, and `CONNECT_NO_ROUTE` for the failures. The `tcp::open(host, port)` helper resolves DNS names or addresses, waits with `wait_event`, and closes the descriptor on failure. The kernel does not time out idle connections; use `ticks` (100 per second since boot) for deadlines. The UDP wrappers are `udp_socket`, `udp_bind`, `udp_connect`, `udp_send`, `udp_recv`, and `udp_close` (syscalls 43–48). Bind a UDP socket before connecting it. UDP destinations use the same numeric IPv4 representation as the kernel, for example `0x0a00_0203` for `10.0.2.3`; `udp_send` uses the connected peer. UDP payloads are limited to 1472 bytes. A would-block result is `-2`; callers should yield and retry, including while ARP resolution is pending. `udp_recv` currently discards source address metadata. The [webserver](webserver.md) and [telnetd](telnetd.md) demonstrate TCP; a temporary SDK client validated a UDP DNS exchange in QEMU.
+
+`http::get(url, limit, progress)` loads an HTTP page, follows up to five redirects, and returns the response (status, reason, length) and the decoded body as a `Vec<u8>`. `limit` is the largest body in bytes. `progress` gets the bytes so far, and the length if the server told it. It needs the feature `alloc`.
 
 `ping_send(ip, sequence)` sends one ICMP request with a fixed 32-byte payload;
 `ping_receive()` returns the next answered sequence for the calling process, or

@@ -56,6 +56,7 @@ SECTIONS = {
         "programs/fileserver": "File server",
         "programs/nslookup": "nslookup",
         "programs/ping": "ping",
+        "programs/fetch": "fetch",
     },
     "Programs/Development tools": {
         "programs/mrustc": "Rust-subset compiler",

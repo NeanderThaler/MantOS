@@ -243,6 +243,46 @@ fn overflow_stack() -> bool {
     result
 }
 
+fn verify_mode() -> u64 {
+    let mut path_buffer = [0u8; 512];
+    let mut count_buffer = [0u8; 32];
+    let mut checksum_buffer = [0u8; 16];
+    let (Some(path), Some(count), Some(checksum)) = (
+        argument_text(1, &mut path_buffer),
+        argument_text(2, &mut count_buffer),
+        argument_text(3, &mut checksum_buffer),
+    ) else {
+        return 1;
+    };
+    let (Ok(count), Ok(expected)) = (count.parse::<usize>(), checksum.parse::<u32>()) else {
+        return 1;
+    };
+    let base = sdk::memory_map(count.max(65536));
+    if base <= 0 {
+        return 1;
+    }
+    let data = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, count.max(65536)) };
+    let mut offset = 0usize;
+    let mut sum = 0x811c_9dc5u32;
+    while offset < count {
+        let amount = (count - offset).min(2048);
+        let Some(read) = sdk::read_file_range(path, offset as u64, &mut data[..amount]) else {
+            break;
+        };
+        if read == 0 || read > amount {
+            break;
+        }
+        for byte in &data[..read] {
+            sum = (sum ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+        }
+        offset += read;
+    }
+    let _ = sdk::memory_unmap(base as usize, count.max(65536));
+    let ok = offset == count && sum == expected;
+    sdk::write_str(if ok { "verify-ok\n" } else { "verify-failed\n" });
+    u64::from(!ok)
+}
+
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
     #[cfg(feature = "alloc")]
@@ -270,6 +310,9 @@ pub extern "C" fn app_main() -> u64 {
         if &argument[..length] == b"overflow" {
             let _ = overflow_stack();
             return 1;
+        }
+        if &argument[..length] == b"verify" {
+            return verify_mode();
         }
     }
     if !check_stack_depth(75) {
