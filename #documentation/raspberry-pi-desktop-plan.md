@@ -14,7 +14,7 @@ How to get the [Nightfall desktop](programs/desktop.md) running on the Raspberry
 | [1](#step-1--a-desktop-that-fits-1280720) | **Done:** the desktop fits 1280×720 and ten other sizes | — | Small |
 | [2](#step-2--a-picture-over-hdmi) | An ARM image draws the welcome screen in QEMU | 0, better after 1 | Medium |
 | [3](#step-3--separate-the-kernel-from-the-pc-hardware) | **Mostly done:** processes, terminals and system calls no longer depend on the PC | 0 | Large |
-| [4](#step-4--run-programs-on-arm) | `hello` and `msh` run on the emulated Pi | 2, 3 | **Largest** |
+| [4](#step-4--run-programs-on-arm) | **Partly done:** `hello`, `parent` and `worker` run on the emulated Pi; `msh` is open | 2, 3 | **Largest** |
 | [5](#step-5--files-without-touching-the-sd-card) | Programs and files come from the boot image | 4 | Small |
 | [6](#step-6--usb-keyboard-and-mouse) | Keyboard and mouse work | 4 for use, 0 to start | Large |
 | [7](#step-7--the-desktop-on-the-pi) | The desktop with shell windows runs in QEMU | 1, 5, 6 | Medium |
@@ -103,7 +103,8 @@ Move code in small pieces. After each, all PC tests and the QEMU regression test
 | [Scheduler](../kernel/shared/src/sched.rs) | Switching threads, blocking interrupts, waiting for an interrupt: [PC](../kernel/x64/src/sched/mod.rs), [Pi](../kernel/arm/rust/src/sched.rs) | **Shared** |
 | [Processes](../kernel/shared/src/process.rs) | [Page tables, address ranges, entering a program](../kernel/x64/src/process/mod.rs) | **Shared** |
 | [Keyboard layout](../kernel/shared/src/keyboard_layout.rs) and AltGr codes | Reading the device; the input queue is still in the [PC driver](../kernel/x64/src/drivers/keyboard.rs) | **Shared**, except the queue |
-| [System calls](syscalls.md) | Reading and writing registers | Open |
+| [Starting and ending programs](../kernel/shared/src/runtime.rs) | Loading, and what a [target provides](../kernel/arm/rust/src/process.rs) | **Shared** |
+| [System calls](syscalls.md) | Reading and writing registers | **Shared** for processes; console, files, terminals, network and graphics are open |
 
 ARMv6 has no 64-bit atomic counters. The shared scheduler uses plain counters, read with interrupts blocked.
 
@@ -113,10 +114,12 @@ ARMv6 has no 64-bit atomic counters. The shared scheduler uses plain counters, r
 
 Each part gets its own small test image in QEMU before the next begins.
 
-1. **Exceptions, partly done:** [handlers](../kernel/arm/rust/src/interrupts.rs) for interrupts and faults exist. System calls, and showing a fault on the screen, are open.
-2. **Memory protection and caches:** the kernel in 1 MiB sections, programs in 4 KiB pages. Device registers must never be cached, and the screen memory only be write-combined. After a program is loaded, the instruction cache must be emptied.
-3. **Timer, done in QEMU:** 100 interrupts per second from the system timer.
-4. **Switching, done in QEMU:** two threads take turns, one sleeps and wakes, both end. `make arm-threads-check` [tests this](../kernel/arm/rust/README.md#threads-on-the-shared-scheduler).
+**Done in QEMU on 2026-12-22 for `hello`, `parent` and `worker`;** `make arm-selftest-check` [tests all five parts](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). Open are the board and `msh`, which needs files, a console and input.
+
+1. **Exceptions:** [handlers](../kernel/arm/rust/src/interrupts.rs) for system calls, interrupts and faults. Showing a fault on the screen is open.
+2. **Memory protection and caches:** [the kernel in 1 MiB sections, programs in 4 KiB pages](../kernel/arm/rust/src/memory.rs). Device registers must never be cached, and the screen memory only be write-combined. After a program is loaded, the instruction cache must be emptied.
+3. **Timer:** 100 interrupts per second from the system timer.
+4. **Switching:** two threads take turns, one sleeps and wakes, both end.
 5. **Programs:** start code and linker script for ARM in the [SDK](programs/sdk.md), then the existing checked [ELF32 loader](../kernel/arm/rust/src/elf32.rs).
 
 **Done when** `hello`, `parent`, `worker` and `msh` run in QEMU with output on the screen, a faulting program ends without affecting others, and repeated starts and stops lose no memory.

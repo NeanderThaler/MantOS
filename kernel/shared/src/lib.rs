@@ -6,7 +6,9 @@ pub mod keyboard_layout;
 pub mod log;
 pub mod net;
 pub mod process;
+pub mod runtime;
 pub mod sched;
+pub mod syscall;
 pub mod terminal;
 
 /// A physical-memory range whose start and end addresses are inclusive.

@@ -1,41 +1,21 @@
+use mantos_core::syscall::{
+    copy_path, ERROR_FILESYSTEM, ERROR_INVALID_OUTPUT, ERROR_INVALID_PATH, PATH_CAPACITY,
+    READ_CAPACITY,
+};
+
 use crate::fs::{self, DirectoryEntryInfo};
 use crate::process::memory::{copy_from_user, copy_to_user};
 pub(crate) use crate::process::memory::valid_user_range;
+use crate::process::Pc;
 
-const PATH_CAPACITY: usize = 512;
 const LIST_CAPACITY: usize = 4096;
-const READ_CAPACITY: usize = 65536;
 const MAX_DIRECTORY_ENTRIES: usize = 256;
 
-const ERROR_INVALID_PATH: u64 = u64::MAX;
-const ERROR_INVALID_OUTPUT: u64 = u64::MAX - 1;
-const ERROR_FILESYSTEM: u64 = u64::MAX - 2;
 const ERROR_OUTPUT: u64 = u64::MAX - 3;
 const ERROR_NOT_MOUNTED: u64 = u64::MAX - 4;
 
 static mut DIRECTORY_ENTRIES: [DirectoryEntryInfo; MAX_DIRECTORY_ENTRIES] =
     [DirectoryEntryInfo::EMPTY; MAX_DIRECTORY_ENTRIES];
-
-fn copy_path(pointer: u64, output: &mut [u8; PATH_CAPACITY]) -> Option<usize> {
-    let mut length = 0usize;
-    while length < PATH_CAPACITY - 1 {
-        let address = pointer.checked_add(length as u64)?;
-        if !valid_user_range(address, 1) {
-            return None;
-        }
-        let byte = unsafe { core::ptr::read(address as *const u8) };
-        if byte == 0 {
-            return Some(length);
-        }
-        output[length] = byte;
-        length += 1;
-    }
-    None
-}
-
-fn path_str(path: &[u8], length: usize) -> Option<&str> {
-    core::str::from_utf8(&path[..length]).ok()
-}
 
 struct UserOutput {
     next: u64,
@@ -93,13 +73,8 @@ fn format_entry(entry: &DirectoryEntryInfo, output: &mut UserOutput) -> bool {
 
 pub fn list(path_pointer: u64, output_pointer: u64) -> u64 {
     let mut path = [0u8; PATH_CAPACITY];
-    let path_length = match copy_path(path_pointer, &mut path) {
-        Some(length) => length,
-        None => return ERROR_INVALID_PATH,
-    };
-    let path = match path_str(&path, path_length) {
-        Some(path) => path,
-        None => return ERROR_INVALID_PATH,
+    let Some(path) = copy_path::<Pc>(path_pointer, &mut path) else {
+        return ERROR_INVALID_PATH;
     };
     let mut output = match UserOutput::new(output_pointer, LIST_CAPACITY) {
         Some(output) => output,
@@ -124,13 +99,8 @@ pub fn list(path_pointer: u64, output_pointer: u64) -> u64 {
 
 pub fn read(path_pointer: u64, output_pointer: u64) -> u64 {
     let mut path = [0u8; PATH_CAPACITY];
-    let path_length = match copy_path(path_pointer, &mut path) {
-        Some(length) => length,
-        None => return ERROR_INVALID_PATH,
-    };
-    let path = match path_str(&path, path_length) {
-        Some(path) => path,
-        None => return ERROR_INVALID_PATH,
+    let Some(path) = copy_path::<Pc>(path_pointer, &mut path) else {
+        return ERROR_INVALID_PATH;
     };
     if !valid_user_range(output_pointer, READ_CAPACITY) {
         return ERROR_INVALID_OUTPUT;
@@ -150,10 +120,7 @@ pub fn read(path_pointer: u64, output_pointer: u64) -> u64 {
 /// `range_pointer` points to the offset and the length, two `u64` numbers.
 pub fn read_range(path_pointer: u64, range_pointer: u64, output_pointer: u64) -> u64 {
     let mut path = [0u8; PATH_CAPACITY];
-    let Some(path_length) = copy_path(path_pointer, &mut path) else {
-        return ERROR_INVALID_PATH;
-    };
-    let Some(path) = path_str(&path, path_length) else {
+    let Some(path) = copy_path::<Pc>(path_pointer, &mut path) else {
         return ERROR_INVALID_PATH;
     };
     let mut range = [0u8; 16];
@@ -179,13 +146,8 @@ pub fn read_range(path_pointer: u64, range_pointer: u64, output_pointer: u64) ->
 
 pub fn exists(path_pointer: u64) -> u64 {
     let mut path = [0u8; PATH_CAPACITY];
-    let path_length = match copy_path(path_pointer, &mut path) {
-        Some(length) => length,
-        None => return ERROR_INVALID_PATH,
-    };
-    let path = match path_str(&path, path_length) {
-        Some(path) => path,
-        None => return ERROR_INVALID_PATH,
+    let Some(path) = copy_path::<Pc>(path_pointer, &mut path) else {
+        return ERROR_INVALID_PATH;
     };
     let mut file_system = match fs::file_system() {
         Some(file_system) => file_system,
@@ -200,13 +162,8 @@ pub fn exists(path_pointer: u64) -> u64 {
 
 pub fn write(path_pointer: u64, input_pointer: u64, length: u64) -> u64 {
     let mut path = [0u8; PATH_CAPACITY];
-    let path_length = match copy_path(path_pointer, &mut path) {
-        Some(length) => length,
-        None => return ERROR_INVALID_PATH,
-    };
-    let path = match path_str(&path, path_length) {
-        Some(path) => path,
-        None => return ERROR_INVALID_PATH,
+    let Some(path) = copy_path::<Pc>(path_pointer, &mut path) else {
+        return ERROR_INVALID_PATH;
     };
     let length = match usize::try_from(length) {
         Ok(length) => length,
@@ -233,13 +190,8 @@ pub fn write(path_pointer: u64, input_pointer: u64, length: u64) -> u64 {
 
 pub fn is_directory(path_pointer: u64) -> u64 {
     let mut path = [0u8; PATH_CAPACITY];
-    let path_length = match copy_path(path_pointer, &mut path) {
-        Some(length) => length,
-        None => return ERROR_INVALID_PATH,
-    };
-    let path = match path_str(&path, path_length) {
-        Some(path) => path,
-        None => return ERROR_INVALID_PATH,
+    let Some(path) = copy_path::<Pc>(path_pointer, &mut path) else {
+        return ERROR_INVALID_PATH;
     };
     let mut file_system = match fs::file_system() {
         Some(file_system) => file_system,

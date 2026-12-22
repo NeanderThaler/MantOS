@@ -1,4 +1,5 @@
-@ Exception entry and thread switching. All kernel threads run in supervisor mode.
+@ Exception entry and thread switching. The kernel runs in supervisor mode, on a
+@ stack for each thread. While a program runs in user mode, that stack is empty.
 
 .section .text.exception_vectors, "ax"
 .align 5
@@ -12,20 +13,43 @@ exception_vectors:
     b interrupt_entry
     b fast_interrupt
 
-@ Faults never return, so their stack is simply reset. lr is the address of the
-@ faulting instruction plus an offset that depends on the exception.
+@ A fault in a program ends it, on the stack of its thread. One in the kernel stops
+@ everything, on a stack of its own because the other may be broken. lr is the
+@ address of the faulting instruction plus an offset that depends on the exception.
 .macro fault_entry name, kind, offset
 \name:
     ldr sp, =fault_stack_top
     mov r0, #\kind
     sub r1, lr, #\offset
-    b kernel_fault
+    mrs r2, spsr
+    tst r2, #0xf                    @ zero only in user mode
+    bne kernel_fault
+    cps #0x13
+    b process_fault
 .endm
     fault_entry undefined_instruction, 1, 4
-    fault_entry supervisor_call, 2, 4
     fault_entry prefetch_abort, 3, 4
     fault_entry data_abort, 4, 8
     fault_entry fast_interrupt, 5, 4
+
+@ r7 is the number, r0 to r2 are the arguments and r0 is the result. The compiler
+@ preserves the other registers, except those saved here.
+supervisor_call:
+    srsdb sp!, #0x13
+    push {r1-r3, r12}
+    mrs r12, spsr
+    tst r12, #0xf
+    movne r0, #2                    @ the kernel must not call itself this way
+    subne r1, lr, #4
+    bne kernel_fault
+    mov r3, r2
+    mov r2, r1
+    mov r1, r0
+    mov r0, r7
+    bl kernel_syscall
+    clrex
+    pop {r1-r3, r12}
+    rfeia sp!
 
 @ Saves everything on the stack of the interrupted thread, because the handler
 @ may switch to another one and return here much later.
@@ -49,13 +73,22 @@ interrupt_entry:
 .global switch_context
 switch_context:
     push {r4-r12, lr}
+    cps #0x1f                       @ shares sp and lr with user mode
+    mov r2, sp
+    mov r3, lr
+    cps #0x13
+    push {r2, r3}
     str sp, [r0]
-    mov sp, r1
-    pop {r4-r12, pc}
+    mov r0, r1
 
 .global start_thread
 start_thread:
     mov sp, r0
+    pop {r2, r3}
+    cps #0x1f
+    mov sp, r2
+    mov lr, r3
+    cps #0x13
     pop {r4-r12, pc}
 
 .global thread_trampoline
@@ -63,6 +96,16 @@ thread_trampoline:
     cpsie i
     bl thread_main
     b scheduler_exit
+
+@ Enters a program at the address in r4, and shows it no values of the kernel.
+.global program_trampoline
+program_trampoline:
+    mov r5, #0x150                  @ user mode; only interrupts enabled
+    push {r4, r5}
+.irp register, r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12
+    mov \register, #0
+.endr
+    rfeia sp!
 
 .section .bss.fault_stack, "aw", %nobits
 .align 3

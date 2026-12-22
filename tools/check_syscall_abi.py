@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "#documentation" / "syscalls.md"
-DISPATCHER = ROOT / "kernel" / "x64" / "src" / "arch" / "x86_64" / "syscall.rs"
+DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
 SYSCALL_COUNT = 58
@@ -80,7 +80,7 @@ def direct_traps():
 
 def main():
     documentation = DOC.read_text(encoding="utf-8")
-    dispatcher = read("kernel/x64/src/arch/x86_64/syscall.rs")
+    dispatcher = DISPATCHER.read_text(encoding="utf-8")
     sdk_source = read("programs/sdk/src/lib.rs")
 
     problems = []

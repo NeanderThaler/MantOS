@@ -58,7 +58,7 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | Eight-process implementation |
 | `kernel/x64/src/process/mod.rs` | Loads programs, frees their memory and blocks threads for the shared process table | Eight-process implementation |
 | `kernel/x64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
-| `kernel/x64/src/arch/x86_64/syscall.rs` | Console, filesystem, process, graphics, and mouse syscalls | Implemented |
+| `kernel/x64/src/arch/x86_64/syscall.rs` | Console, filesystem, graphics, and mouse syscalls; those about processes are in `kernel/shared/src/syscall.rs` | Implemented |
 | `kernel/x64/src/drivers/framebuffer.rs` | Framebuffer/back-buffer mapping and presentation | Implemented for QEMU DISPI |
 | `kernel/x64/src/shell.rs` | Rust kernel shell, `spawn`, `waitall`, `run`, `msh`, `desktop`, `ps`, and module commands | Implemented |
 | `programs/desktop/src/main.rs` | Separate user-mode desktop/window-manager process | Implemented |

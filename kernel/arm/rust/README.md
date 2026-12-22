@@ -113,17 +113,25 @@ make arm-native-log-check DTB=board.dtb        # use a device tree captured from
 
 [check_native_log.py](../check_native_log.py) runs both images on QEMU's `raspi1ap` machine with an 8 GiB card laid out like the real one, and compares the whole card after each boot. It also checks both LEDs and the reset time. QEMU does not model card busy time, torn writes or the watchdog delay. The [pipeline tests](tests/native_log_pipeline.rs) cover the first two with a mock. See [the Raspberry Pi plan](../../../%23documentation/raspberry-pi-plan.md) before any board trial.
 
-## Threads on the shared scheduler
+## Kernel self-test: threads and programs
 
-[sched.rs](src/sched.rs) and [interrupts.rs](src/interrupts.rs) are the processor side of the [scheduler shared with the PC](../../shared/src/sched.rs). They offer the same functions as the [PC side](../../x64/src/sched/mod.rs). **They have run in QEMU only, not on the board.**
+`mantos-selftest` holds the parts of the kernel that run programs on the Pi. The rules come from [kernel/shared](../../shared/README.md) and are the same as on the PC. **It has run in QEMU only, not on the board.**
 
-- **Interrupts:** channel 3 of the system timer interrupts 100 times per second. All other interrupt sources are off.
-- **Switching:** an interrupted thread keeps its registers on its own 16 KiB stack. The kernel runs in supervisor mode with the MMU and caches off.
-- **Faults:** the handler saves the kind, address and thread in `KERNEL_FAULT`, then stops. The watchdog resets the board.
+| File | What it does |
+| --- | --- |
+| [interrupts.rs](src/interrupts.rs), [interrupts.S](src/interrupts.S) | Timer tick, faults, system calls and switching between threads |
+| [sched.rs](src/sched.rs) | Threads for the [shared scheduler](../../shared/src/sched.rs) |
+| [memory.rs](src/memory.rs) | Address spaces and caches |
+| [process.rs](src/process.rs) | Programs and their system calls |
+| [console.rs](src/console.rs) | Text output on the serial port |
 
-There are no processes or system calls yet, and nothing stops a thread from overrunning its stack.
+- **Threads:** channel 3 of the system timer interrupts 100 times per second. All other interrupt sources are off. Each thread has a 16 KiB kernel stack. If one was overrun, the kernel stops at the next switch.
+- **Memory:** a program sees itself at `0x400000` and its 1 MiB stack below `0x800000`, like on the PC. Unlike there, its code is read-only and its data cannot be executed. The kernel and device registers are closed to it.
+- **Limits:** the kernel uses the first 32 MiB: 1 MiB for itself, and from 16 MiB a fixed 2 MiB for each of the eight processes.
+- **Faults:** a fault in a program ends only that program, with status 139. One in the kernel is saved in `KERNEL_FAULT`, and the watchdog resets the board.
+- **System calls:** starting, waiting for and stopping programs, arguments, writing text, reading a file, sleeping and yielding. All others return `-1`. See [Syscalls](../../../%23documentation/syscalls.md).
 
-`make arm-threads` builds `mantos-threads.bin`, which checks this by itself. It uses no storage, USB or network. The lights and reset time work as for the SD images:
+`make arm-selftest` builds the image. It cross-builds `hello`, `parent` and `worker` from the same sources as for the PC and puts them into the image as files. It uses no storage, USB or network. The lights and reset time work as for the SD images:
 
 | Groups of flashes | Reset after | Failed check |
 | --- | --- | --- |
@@ -134,12 +142,15 @@ There are no processes or system calls yet, and nothing stops a thread from over
 | 4 | 180 s | A thread sleeps for the requested time |
 | 5 | 210 s | Events and wake-ups reach the right thread |
 | 6 | 240 s | Threads end, and 100 others take their place |
+| 7 | 270 s | The firmware leaves the needed memory free, and the processor protects it |
+| 8 | 300 s | `hello`, `parent` and three `worker` at once run, one of them is stopped |
 
 ```sh
-make arm-threads-check      # needs qemu-system-arm
+make arm-selftest-check                          # needs qemu-system-arm
+python3 kernel/arm/check_selftest.py --show      # also print what the programs wrote
 ```
 
-[check_threads.py](../check_threads.py) runs the image in QEMU. It also checks that a dead timer is reported and that a processor fault is recorded.
+[check_selftest.py](../check_selftest.py) runs the image in QEMU. It also checks that a dead timer is reported and that a fault in the kernel is recorded. **QEMU does not model caches,** so a missing cache operation would show only on the board.
 
 ## ABI checks
 

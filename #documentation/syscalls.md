@@ -1,16 +1,19 @@
 # Syscalls
 
-MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) implements the 58 calls numbered 0 through 57 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 58 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and the calls about processes are [shared](../kernel/shared/src/syscall.rs).
+
+- **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **Raspberry Pi:** calls 0, 1, 4, 8, 14–17, 22, 24, 32–34 and 53 [work](../kernel/arm/rust/src/process.rs), so far [in QEMU only](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). All others return `-1`.
 
 ## Module ABI boundary
 
-Trusted ring-0 kernel modules use the separate C ABI described in the [Module ABI guide](module-abi.md), not the syscall table below. Its export slots are function addresses, not syscall numbers, and its current format is x86-64-only. The proposed ARMv6 user ABI does not implement or redefine that module ABI; isolated or user-space modules require a separate checked interface and target-specific design.
+Trusted ring-0 kernel modules use the separate C ABI described in the [Module ABI guide](module-abi.md), not the syscall table below. Its export slots are function addresses, not syscall numbers, and its current format is x86-64-only. The ARMv6 system calls do not implement or redefine that module ABI; isolated or user-space modules require a separate checked interface and target-specific design.
 
 ## Calling convention and table notation
 
-The current and proposed conventions are separate. Numbers and semantics are intended to stay stable; register layouts are target-specific.
+Numbers and meaning are the same on both targets; only the registers differ.
 
-| Item | Current x86-64 | Proposed ARMv6 (not implemented) |
+| Item | x86-64 | ARMv6 |
 | --- | --- | --- |
 | Trap | `int 0x80` | `svc #0` |
 | Call number | `RAX`, 64-bit | `R7`, 32-bit |
@@ -22,10 +25,10 @@ The current and proposed conventions are separate. Numbers and semantics are int
 An unknown number returns `-1`. Fixed-width inputs occupy the low bits of their register slot; callers must zero-extend unsigned values and sign-extend signed values where required by the current wrapper. The tables use these types:
 
 - `ptr` is a process pointer of the target word width. `in ptr` is readable input and `out ptr` is writable output; neither is a kernel address.
-- `word` is an unsigned target-word value (currently `u64`, proposed `u32`). `sword` is a signed target-word result. Byte counts, capacities, and lengths are in bytes unless stated otherwise.
+- `word` is an unsigned target-word value (`u64` on x86-64, `u32` on ARMv6). `sword` is a signed target-word result. Byte counts, capacities, and lengths are in bytes unless stated otherwise.
 - `u8`, `u16`, `u32`, and `i32` have fixed widths on both targets. A result described as `sword` can be negative even when its successful value is an ID, scalar, length, or status.
 
-For example, this current x86-64 assembly writes a UTF-8 string to the console. The length excludes any terminator.
+For example, this x86-64 assembly writes a UTF-8 string to the console. The length excludes any terminator.
 
 ```asm
 mov eax, 22                 ; SYS_WRITE_BYTES
@@ -90,7 +93,7 @@ Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` f
 
 ## Processes and arguments
 
-The [process handlers](../kernel/x64/src/arch/x86_64/process_syscall.rs) copy paths and argument strings from user memory. Supply NUL-terminated UTF-8 strings. The current copy loop checks the first 511 bytes for the terminator, so a string can contain at most 510 bytes before it.
+The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument strings from user memory. Supply NUL-terminated UTF-8 strings. The current copy loop checks the first 511 bytes for the terminator, so a string can contain at most 510 bytes before it.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -102,7 +105,7 @@ The [process handlers](../kernel/x64/src/arch/x86_64/process_syscall.rs) copy pa
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Fills `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least its size. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
-| 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. Current `argv` contains `count` 64-bit little-endian pointers (up to four); proposed ARMv6 must contain 32-bit pointers. |
+| 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains `count` little-endian pointers (up to four), 64-bit on x86-64 and 32-bit on ARMv6. |
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
 | 34 | `SYS_ARGUMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies zero-based argument including NUL; returns length excluding NUL, `-2` invalid index/buffer, or `-4` absent. |
 
@@ -211,9 +214,9 @@ The SDK wrappers are `memory_map(length)` and `memory_unmap(address, length)`. T
 
 ## Structures
 
-All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6. This layout stability does not implement the proposed ARM syscall boundary.
+All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
 
-| Structure | Layout on both x86-64 and proposed ARMv6 |
+| Structure | Layout on both x86-64 and ARMv6 |
 | --- | --- |
 | `ProcessInfo` | Four `u64` fields: `id@0`, `state@8`, `memory_bytes@16`, `cpu_ticks@24`; size/alignment 32/8. |
 | `SystemInfo` | Five `u64` fields at offsets 0, 8, 16, 24, 32 in declaration order (`process_count`, `memory_used_bytes`, `memory_total_bytes`, `total_ticks`, `idle_ticks`); size/alignment 40/8. |
@@ -224,26 +227,26 @@ All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offse
 | `FileRange` | `offset:u64@0`, `length:u64@8`; size/alignment 16/8. |
 | `MouseEvent` | `dx:i16@0`, `dy:i16@2`, `left:u8@4`, `right:u8@5`, `middle:u8@6`, `overflow:u8@7`, `wheel:i16@8`; size/alignment 10/2. `wheel` counts steps, positive away from the user; `dy` is positive upwards. |
 
-Shared compile-time assertions in `abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target, while the ARM user ABI remains not implemented.
+Shared compile-time assertions in `abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target.
 
 ## Direct traps, entry stubs, and 64-bit assumptions
 
-This is an inventory of application-side dependencies, not a claim that any ARMv6 implementation exists.
+This is an inventory of what programs depend on for each processor.
 
-| Location | Current dependency and required WP10/WP11 follow-up |
+| Location | Dependency and open work |
 | --- | --- |
-| [SDK traps](../programs/sdk/src/target.rs) | The only application trap site. Inline assembly is selected per architecture: `int 0x80` on [x86-64](../programs/sdk/src/target_x86_64.rs) and `svc #0` on [ARM](../programs/sdk/src/target_arm.rs). Raw values use the target word width. The ARM side has only been type-checked; no ARM kernel handles it yet. |
-| [SDK entry](../programs/sdk/src/entry.asm) | NASM `[bits 64]`, fixed `RSP = 0x800000`, and `int 0x80` after `app_main`. Needs an ARMv6 stack/entry and `svc` exit adapter. |
+| [SDK traps](../programs/sdk/src/target.rs) | The only application trap site. Inline assembly is selected per architecture: `int 0x80` on [x86-64](../programs/sdk/src/target_x86_64.rs) and `svc #0` on [ARM](../programs/sdk/src/target_arm.rs). Raw values use the target word width. |
+| [SDK entry](../programs/sdk/src/entry.asm) | NASM `[bits 64]`, fixed `RSP = 0x800000`, and `int 0x80` after `app_main`. On ARM the start code is in [target_arm.rs](../programs/sdk/src/target_arm.rs), and the kernel sets the stack. |
 | [`mrustc` generated code](../programs/mrustc/src/compiler.rs) | Emits ELF64/x86-64 headers, 64-bit addresses/lengths, `MOV r64, imm64`, and raw `CD 80` trap/exit bytes. This is generated application code, so it does not appear as an inline-asm site. |
-| [SDK ELF validator](../programs/sdk/validate_elf.py) | Accepts only ELF64, little-endian x86-64 (`EM_X86_64 = 62`) with 64-byte headers and 56-byte program headers. ARMv6 needs an ELF32/machine-40 path; this file is validation tooling, not a trap site. |
-| [Application linker script](../programs/sdk/linker.ld) | One SDK script places every image at `0x400000`; the SDK entry stub uses a `0x800000` stack top. These numeric addresses fit ARMv6 but require target-specific layout/linker verification. |
-| [Process API return types](../programs/sdk/src/lib.rs) | Public wrappers and several applications use `u64`/`i64` for descriptors, PIDs, terminal IDs, and results. These are source-level 64-bit assumptions beyond the raw trap wrappers and must be narrowed or explicitly converted at the target boundary. |
+| [SDK ELF validator](../programs/sdk/validate_elf.py) | Accepts only ELF64, little-endian x86-64 (`EM_X86_64 = 62`) with 64-byte headers and 56-byte program headers. Programs for ARM are checked only by the [kernel's loader](../kernel/arm/rust/src/elf32.rs). |
+| [Application linker script](../programs/sdk/linker.ld) | Every image starts at `0x400000`, with the stack top at `0x800000`. [ARM has its own script](../programs/sdk/linker_arm.ld), which puts code and data on separate pages. |
+| [Process API return types](../programs/sdk/src/lib.rs) | Public wrappers and several applications use `u64`/`i64` for descriptors, PIDs, terminal IDs, and results. The SDK converts them at the target boundary. |
 
-Every program uses the SDK's traps, entry stub and linker script; `check_syscall_abi.py` fails if a program adds its own inline assembly. [`sdk::raw`](../programs/sdk/src/raw.rs) passes caller-supplied addresses unchanged so that [parent](programs/parent.md) and [worker](programs/worker.md) can test pointer rejection. Kernel entry/dispatch assembly is intentionally outside the application inventory; WP10/WP11 must add the ARM side rather than reuse these x86-64 stubs.
+Every program uses the SDK's traps, entry stub and linker script; `check_syscall_abi.py` fails if a program adds its own inline assembly. [`sdk::raw`](../programs/sdk/src/raw.rs) passes caller-supplied addresses unchanged so that [parent](programs/parent.md) and [worker](programs/worker.md) can test pointer rejection. Kernel entry and dispatch assembly is intentionally outside this inventory.
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 58 calls. Wrapper coverage does not establish ARM support.
+The SDK has wrappers for all 58 calls, also for those that the Pi does not answer yet.
 
 Run the host contract check from the repository root:
 
@@ -251,4 +254,4 @@ Run the host contract check from the repository root:
 py tools/check_syscall_abi.py
 ```
 
-It compares the complete contiguous syscall-number range and symbolic names and numbers in the dispatcher, SDK, and contract table, rejects duplicate or out-of-range numbers, and requires an SDK wrapper for every call and no inline assembly in programs. It does not execute syscalls or validate ARM runtime behavior.
+It compares the complete contiguous syscall-number range and symbolic names and numbers in the kernel, SDK, and contract table, rejects duplicate or out-of-range numbers, and requires an SDK wrapper for every call and no inline assembly in programs. It does not execute syscalls.

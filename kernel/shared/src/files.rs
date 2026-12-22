@@ -79,7 +79,8 @@ impl<'a> RamEntry<'a> {
 
 /// A read-only filesystem whose files and directory entries are borrowed.
 ///
-/// Names are case-sensitive and paths use `/` as their separator. An empty path
+/// Case does not matter in names, as on the FAT disks of the PC, and paths use `/`
+/// as their separator. An empty path
 /// or `/` denotes the root directory. Directory paths may have one trailing `/`.
 /// `.` and `..` components, empty components, and backslashes are rejected.
 pub struct RamFileSystem<'a> {
@@ -172,7 +173,7 @@ impl<'a> ReadOnlyFileSystem for RamFileSystem<'a> {
 fn find_entry<'a>(entries: &'a [RamEntry<'a>], name: &str) -> Result<&'a RamEntry<'a>, FileError> {
     entries
         .iter()
-        .find(|entry| entry.name == name)
+        .find(|entry| entry.name.eq_ignore_ascii_case(name))
         .ok_or(FileError::NotFound)
 }
 

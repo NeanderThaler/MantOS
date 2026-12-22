@@ -22,4 +22,4 @@ SECTIONS
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }
 }
 ASSERT(_start == 0x8000, "Firmware must enter at the first instruction")
-ASSERT(__stack_top <= 0x40000, "Native logger exceeds the 256 KiB trial window")
+ASSERT(__stack_top <= IMAGE_LIMIT, "The image exceeds the window set in build.rs")

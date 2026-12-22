@@ -1,15 +1,16 @@
 //! Console calls. A process started from a terminal uses that terminal as its
 //! console; all others use the VGA text screen and the keyboard.
 
+use mantos_core::syscall::WRITE_CAPACITY;
+
 use super::fs_syscall;
 use crate::drivers::{serial, vga};
 use crate::terminal;
 
 const INVALID: u64 = u64::MAX;
-const MAX_WRITE: u64 = 4096;
 
 fn user_bytes(pointer: u64, length: u64) -> Option<&'static [u8]> {
-    if length > MAX_WRITE || !fs_syscall::valid_user_range(pointer, length as usize) {
+    if length > WRITE_CAPACITY || !fs_syscall::valid_user_range(pointer, length as usize) {
         return None;
     }
     Some(unsafe { core::slice::from_raw_parts(pointer as *const u8, length as usize) })

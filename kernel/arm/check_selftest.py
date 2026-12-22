@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the thread test image on QEMU's BCM2835 (raspi1ap).
+"""Run the kernel self-test on QEMU's BCM2835 (raspi1ap).
 
 The image checks itself; this adds a dead timer and a processor fault. See
 check_native_log.py for how QEMU enters the image. Passing is not hardware evidence.
@@ -24,7 +24,7 @@ UNDEFINED_FAULT = 1
 
 
 def build():
-    output = subprocess.run([sys.executable, ROOT / "kernel/arm/rust/build.py", "--threads"],
+    output = subprocess.run([sys.executable, ROOT / "kernel/arm/rust/build.py", "--selftest"],
                             check=True, stdout=subprocess.PIPE, text=True).stdout
     print(output.splitlines()[-1])
     return Path(re.search(r"^Trial image: (.*?) \(", output, re.M)[1])
@@ -40,19 +40,24 @@ def patched(image, directory, address, instruction):
     return copy
 
 
-def check_result(qemu, image, directory, expected):
+def check_result(qemu, image, directory, expected, show=False):
+    serial = directory / "serial.txt"
     result, light, reset_at, _ = Machine(
-        qemu, image, device_tree(), None, directory, result="THREADS_RESULT").finish()
+        qemu, image, device_tree(), None, directory, result="SELFTEST_RESULT",
+        serial=f"file:{serial}").finish(60)
+    if show:
+        print(serial.read_text())
     assert result == expected, f"result {result:#x}, expected {expected:#x}"
     if result == PASSED:
         assert light == {(True, True)}, light
+        assert "parent wait ok" in serial.read_text(), "no program text on the serial port"
     target = 60 if result == PASSED else 60 + 30 * result
     assert target - 1.5 <= reset_at <= target, f"resets after {reset_at:.1f} s, not {target}"
 
 
 def check_fault(qemu, image, directory, address, fault):
     """The fault is recorded, and nothing refreshes the watchdog afterwards."""
-    machine = Machine(qemu, image, device_tree(), None, directory, result="THREADS_RESULT")
+    machine = Machine(qemu, image, device_tree(), None, directory, result="SELFTEST_RESULT")
     try:
         deadline = time.monotonic() + 20
         while not (kind := machine.word(fault)):
@@ -68,13 +73,14 @@ def check_fault(qemu, image, directory, address, fault):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--qemu", default="qemu-system-arm")
+    parser.add_argument("--show", action="store_true", help="print what the programs wrote")
     args = parser.parse_args()
     image = build()
     symbols = read_symbols(image.with_suffix(".elf"))
     timer, thread = symbols["start_timer"], symbols["thread_main"]
     cases = {
-        "threads take turns, sleep, wake, end and are replaced":
-            lambda path: check_result(args.qemu, image, path, PASSED),
+        "threads, protected memory and the PC's programs":
+            lambda path: check_result(args.qemu, image, path, PASSED, args.show),
         "a dead timer is reported":
             lambda path: check_result(args.qemu, patched(image, path, timer, RETURN), path,
                                       TIMER_STAGE),
@@ -84,7 +90,7 @@ def main():
     }
     failures = 0
     for name, check in cases.items():
-        with tempfile.TemporaryDirectory(prefix="mantos-threads-") as directory:
+        with tempfile.TemporaryDirectory(prefix="mantos-selftest-") as directory:
             try:
                 check(Path(directory))
                 print(f"ok    {name}")
