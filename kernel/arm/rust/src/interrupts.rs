@@ -149,6 +149,24 @@ pub fn fault_address() -> u32 {
     address
 }
 
+/// Whether the last forbidden access found nothing at its address.
+fn nothing_there() -> bool {
+    const TRANSLATION_OF_PAGE: u32 = 0b0111;
+    let status: u32;
+    unsafe { asm!("mrc p15, 0, {}, c5, c0, 0", out(reg) status, options(nostack)) };
+    // Bit 10 belongs to the kind of fault as well.
+    status & 0x40f == TRANSLATION_OF_PAGE
+}
+
+/// Returns if the program can repeat the instruction. Otherwise it ends.
+#[no_mangle]
+extern "C" fn program_data_abort(instruction: u32) {
+    const DATA_ACCESS: u32 = 4;
+    if !nothing_there() || !crate::process::grow_stack(fault_address()) {
+        crate::process::process_fault(DATA_ACCESS, instruction);
+    }
+}
+
 /// Records the fault and stops. The watchdog then resets the board.
 #[no_mangle]
 unsafe extern "C" fn kernel_fault(kind: u32, instruction: u32) -> ! {

@@ -10,6 +10,9 @@ use mantos_core::extra_memory::PageTables;
 pub const IMAGE_START: u32 = 0x40_0000;
 pub const STACK_START: u32 = 0x70_0000;
 pub const STACK_END: u32 = STACK_START + SECTION as u32;
+/// Pages of stack that a program starts with. It gets others once it uses them,
+/// except the lowest one: a program that needs even more must not go on.
+pub const STACK_PAGES: u32 = 4;
 /// Extra memory ends at 2 GiB, so that its addresses are positive numbers.
 const EXTRA_START: u64 = 0x4000_0000;
 const EXTRA_END: u64 = 0x8000_0000;
@@ -103,6 +106,11 @@ pub struct AddressSpace<'a, P> {
     pages: P,
 }
 
+/// Whether a program may get stack at this address.
+fn is_stack(address: u32) -> bool {
+    (STACK_START + PAGE as u32..STACK_END).contains(&address)
+}
+
 fn entry_index(address: u32) -> usize {
     address as usize / PAGE % ENTRIES
 }
@@ -164,6 +172,23 @@ impl<P: Pages> AddressSpace<'_, P> {
         self.pages.forget();
         self.pages.free(entry & ADDRESS);
         true
+    }
+
+    /// Adds the page of stack at this address. Returns `false` if there is one
+    /// already, if none may be there, or if there is no memory.
+    fn grow_stack(&mut self, address: u32) -> bool {
+        is_stack(address)
+            && self.entry(address) == 0
+            && self.map_page(address, true, false).is_some()
+    }
+
+    /// Adds the pages of stack that a program names but has not used yet. Returns
+    /// their number.
+    fn prepare_stack(&mut self, address: u64, length: usize) -> u64 {
+        let start = address.max(STACK_START.into()) & !(PAGE as u64 - 1);
+        let end = address.saturating_add(length as u64).min(STACK_END.into());
+        let pages = (start..end).step_by(PAGE);
+        pages.filter(|&page| self.grow_stack(page as u32)).count() as u64
     }
 
     /// Frees all memory of the program. It must not run any more.
@@ -260,7 +285,8 @@ mod hardware {
     static mut TOTAL: u64 = 0;
     static mut USED_PAGES: u64 = 0;
 
-    /// Extra memory of each process: where to look next, and its pages.
+    /// What each process got after its start: where to look for the next extra
+    /// memory, and the pages of that and of its stack.
     #[derive(Clone, Copy)]
     struct Extra {
         next: u64,
@@ -491,7 +517,7 @@ mod hardware {
                 write_back(page, PAGE);
                 image_pages += 1;
             }
-            for address in (STACK_START..STACK_END).step_by(PAGE) {
+            for address in (STACK_END - STACK_PAGES * PAGE as u32..STACK_END).step_by(PAGE) {
                 space.map_page(address, true, false)?;
             }
             Some(())
@@ -549,8 +575,17 @@ mod hardware {
         result
     }
 
-    /// Pages of extra memory of a process, without their tables.
-    pub fn extra_pages(process: usize) -> u64 {
+    /// Gives a program more stack. Returns `false` if it cannot continue.
+    pub fn grow_stack(process: usize, address: u32) -> bool {
+        let status = interrupt_save();
+        let grown = space(process).grow_stack(address);
+        unsafe { EXTRA[process].pages += u64::from(grown) };
+        interrupt_restore(status);
+        grown
+    }
+
+    /// Pages that a process got after its start, without their tables.
+    pub fn added_pages(process: usize) -> u64 {
         let status = interrupt_save();
         let pages = unsafe { EXTRA[process].pages };
         interrupt_restore(status);
@@ -572,7 +607,13 @@ mod hardware {
 
     /// Whether a process may access this memory.
     pub fn allows(process: usize, address: u64, length: usize, write: bool) -> bool {
-        space(process).allows(address, length, write)
+        let status = interrupt_save();
+        let mut space = space(process);
+        let grown = space.prepare_stack(address, length);
+        unsafe { EXTRA[process].pages += grown };
+        let allowed = space.allows(address, length, write);
+        interrupt_restore(status);
+        allowed
     }
 
     /// Asks the processor whether a program could access an address in the
@@ -682,6 +723,28 @@ mod tests {
             assert!(!space.allows(outside, 1, false), "{outside:#x}");
             assert!(space.allows(outside.min(1 << 32), 0, true));
         }
+    }
+
+    #[test]
+    fn a_stack_grows_down_to_its_guard_page() {
+        let mut space = space(9);
+        space.map_page(STACK_END - 0x1000, true, false).unwrap();
+        assert!(!space.grow_stack(STACK_END - 1), "it is there already");
+        assert!(space.grow_stack(STACK_END - 0x3001));
+        assert!(space.entry(STACK_END - 0x4000) != 0);
+        // The program names memory from inside one page to inside another.
+        assert_eq!(space.prepare_stack(0x7f_cfff, 0x3000), 2);
+        assert!(space.allows(0x7f_cfff, 0x3000, true));
+        for outside in [STACK_START, STACK_START + 0xfff, STACK_END, STACK_START - 1, 0] {
+            assert!(!space.grow_stack(outside), "{outside:#x}");
+        }
+        assert_eq!(space.prepare_stack(0, 0x40_0000), 0);
+        assert_eq!(space.prepare_stack(STACK_END.into(), usize::MAX), 0);
+        assert!(space.grow_stack(STACK_START + 0x1000));
+        // No memory: four pages of stack, one for their table, and four others.
+        while space.pages.allocate().is_some() {}
+        assert!(!space.grow_stack(STACK_START + 0x2000));
+        assert_eq!(space.entry(STACK_START + 0x2000), 0);
     }
 
     #[test]
