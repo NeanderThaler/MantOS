@@ -20,9 +20,10 @@ use crate::wallpaper::{self, Wallpaper};
 
 const BAR_HEIGHT: i32 = 56;
 const PANEL_WIDTH: i32 = 460;
-const PANEL_HEIGHT: i32 = 366;
 const PANEL_MARGIN: i32 = 20;
 const PANEL_ROW: i32 = 26;
+const PANEL_LIST_Y: i32 = 126;
+const PANEL_BOTTOM: i32 = 20;
 const MENU_WIDTH: i32 = 320;
 const MENU_ROW: i32 = 44;
 const SIZE_ROW: i32 = 36;
@@ -245,11 +246,51 @@ impl Scene {
     }
 
     fn panel_rect(&self) -> Rect {
+        let required = PANEL_LIST_Y
+            + (sdk::MAX_PROCESSES as i32 - 1) * PANEL_ROW
+            + LINE_HEIGHT
+            + PANEL_BOTTOM;
+        let available = self.bar().y - 2 * PANEL_MARGIN;
+        let height = required.min(available);
         Rect::new(
             self.screen.width - PANEL_WIDTH - PANEL_MARGIN,
-            self.bar().y - PANEL_HEIGHT - PANEL_MARGIN,
+            self.bar().y - height - PANEL_MARGIN,
             PANEL_WIDTH,
-            PANEL_HEIGHT,
+            height,
+        )
+    }
+
+    fn panel_row(&self) -> i32 {
+        let available = self.panel_rect().height - PANEL_LIST_Y - LINE_HEIGHT - PANEL_BOTTOM;
+        (available / (sdk::MAX_PROCESSES as i32 - 1)).min(PANEL_ROW).max(LINE_HEIGHT)
+    }
+
+    fn panel_row_count(&self) -> i32 {
+        ((self.panel_rect().height - PANEL_LIST_Y) / self.panel_row())
+            .min(sdk::MAX_PROCESSES as i32)
+    }
+
+    fn panel_slot_rect(&self, slot: i32) -> Rect {
+        let panel = self.panel_rect();
+        // Reserve space for the full-capacity count label.
+        let capacity = Label::new(format_args!("{0} of {0}", sdk::MAX_PROCESSES));
+        let bars_right = panel.right() - PANEL_MARGIN - text_width(capacity.as_str()) - 8;
+        let distance = (bars_right - (panel.x + 104)) / sdk::MAX_PROCESSES as i32;
+        Rect::new(
+            panel.x + 104 + slot * distance,
+            panel.y + 56,
+            distance - 6,
+            14,
+        )
+    }
+
+    fn panel_process_rect(&self, row: i32) -> Rect {
+        let panel = self.panel_rect();
+        Rect::new(
+            panel.x + 20,
+            panel.y + PANEL_LIST_Y + row * self.panel_row(),
+            panel.width - 40,
+            LINE_HEIGHT,
         )
     }
 
@@ -719,11 +760,12 @@ impl Scene {
 
         let count = self.processes.system.process_count;
         canvas.label(x + 20, y + 56, 14, "Slots", INK);
+        let slots = Label::new(format_args!("{count} of {}", sdk::MAX_PROCESSES));
         for slot in 0..sdk::MAX_PROCESSES as i32 {
             let color = if (slot as u64) < count { LIME } else { HEAD };
-            canvas.rect(x + 104 + slot * 28, y + 56, 22, 14, color);
+            let bar = self.panel_slot_rect(slot);
+            canvas.rect(bar.x, bar.y, bar.width, bar.height, color);
         }
-        let slots = Label::new(format_args!("{count} of {}", sdk::MAX_PROCESSES));
         canvas.right_label(x + width - 20, y + 56, 14, slots.as_str(), QUIET);
 
         const COLUMNS: [i32; 4] = [20, 92, 224, 344];
@@ -733,7 +775,7 @@ impl Scene {
         canvas.rect(x + 20, y + 114, width - 40, 1, RULE);
 
         let mut previous = 0;
-        for row in 0..sdk::MAX_PROCESSES as i32 {
+        for row in 0..self.panel_row_count() {
             // Slots are reused, so list the processes by PID instead.
             let next = self
                 .processes
@@ -743,7 +785,7 @@ impl Scene {
                 .min_by_key(|process| process.id);
             let Some(process) = next else { break };
             previous = process.id;
-            let top = y + 126 + row * PANEL_ROW;
+            let top = self.panel_process_rect(row).y;
             let pid = Label::new(format_args!("{}", process.id));
             let name = if process.id == u64::from(self.desktop_pid) {
                 Label::new(format_args!("desktop"))
@@ -1054,7 +1096,8 @@ mod tests {
         assert_eq!(scene.target(50, 610), Target::Windows);
         assert_eq!(scene.target(1870, 660), Target::Windows);
         scene.panel = true;
-        assert_eq!(scene.target(1870, 660), Target::Command(Command::System));
+        let panel = scene.panel_rect();
+        assert_eq!(scene.target(panel.right() - 30, panel.y + 10), Target::Command(Command::System));
         assert_eq!(scene.target(1800, 800), Target::Nothing);
     }
 
@@ -1127,6 +1170,23 @@ mod tests {
         assert!(has_ink(0, 0));
         assert!(has_ink(1, 0));
         assert!(has_ink(0, 1));
+    }
+
+    #[test]
+    fn panel_fits_all_processes_on_the_smallest_screen() {
+        let mut scene = scene();
+        scene.set_screen(Rect::new(0, 0, 800, 600));
+        scene.processes.system.process_count = sdk::MAX_PROCESSES as u64;
+        let panel = scene.panel_rect();
+        assert!(scene.area().encloses(panel));
+        assert!(panel.bottom() <= scene.bar().y);
+        assert_eq!(scene.panel_row_count(), sdk::MAX_PROCESSES as i32);
+        for slot in 0..sdk::MAX_PROCESSES as i32 {
+            assert!(panel.encloses(scene.panel_slot_rect(slot)));
+        }
+        for row in 0..scene.panel_row_count() {
+            assert!(panel.encloses(scene.panel_process_rect(row)));
+        }
     }
 
     #[test]
