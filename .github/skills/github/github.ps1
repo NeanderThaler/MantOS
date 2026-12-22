@@ -6,10 +6,13 @@ The token comes from GITHUB_MANTOS_PAT in .env and is never printed.
 param(
     [Parameter(Mandatory = $true, Position = 0)]
     [ValidateSet('ListIssues', 'GetIssue', 'CreateIssue', 'UpdateIssue', 'Comment',
+        'AddSubIssue', 'BlockedBy', 'CreateLabel',
         'ListPulls', 'GetPull', 'CreatePull', 'UpdatePull')]
     [string]$Action,
 
     [int]$Number,
+    # The sub-issue, or the issue that blocks -Number.
+    [int]$Other,
     [string]$Title,
     # A UTF-8 file with Markdown text, so that no quoting is needed.
     [string]$BodyFile,
@@ -128,6 +131,14 @@ function Get-TextFields {
     return $fields
 }
 
+# GitHub links issues by an internal ID instead of their number.
+function Get-OtherId {
+    if ($Other -le 0) {
+        throw "$Action needs -Other."
+    }
+    return (Invoke-GitHub GET "/issues/$Other").id
+}
+
 function Show-Entry {
     param([Parameter(ValueFromPipeline = $true)]$Entry, [switch]$Full)
 
@@ -165,6 +176,10 @@ switch ($Action) {
     'GetIssue' {
         $id = Get-Number
         Invoke-GitHub GET "/issues/$id" | Show-Entry -Full
+        foreach ($list in 'sub_issues', 'dependencies/blocked_by') {
+            Invoke-GitHub GET "/issues/$id/${list}?per_page=100" | ForEach-Object { $_ } |
+                Where-Object { $_ } | ForEach-Object { "${list}: #$($_.number) $($_.state) $($_.title)" }
+        }
         Invoke-GitHub GET "/issues/$id/comments?per_page=100" | ForEach-Object { $_ } |
             Where-Object { $_ } | ForEach-Object { "--- $($_.user.login) $($_.created_at)"; $_.body }
     }
@@ -186,6 +201,20 @@ switch ($Action) {
         $id = Get-Number
         if (-not $BodyFile) { throw 'Comment needs -BodyFile.' }
         (Invoke-GitHub POST "/issues/$id/comments" (Get-TextFields)).html_url
+    }
+    'AddSubIssue' {
+        $id = Get-Number
+        Invoke-GitHub POST "/issues/$id/sub_issues" @{ sub_issue_id = (Get-OtherId) } | Out-Null
+        "#$Other is now part of #$id"
+    }
+    'BlockedBy' {
+        $id = Get-Number
+        Invoke-GitHub POST "/issues/$id/dependencies/blocked_by" @{ issue_id = (Get-OtherId) } | Out-Null
+        "#$id is now blocked by #$Other"
+    }
+    'CreateLabel' {
+        if (-not $Title) { throw 'CreateLabel needs -Title.' }
+        (Invoke-GitHub POST '/labels' @{ name = $Title; color = '5319e7' }).name
     }
     'ListPulls' {
         Invoke-GitHub GET "/pulls?state=$filter&per_page=100" | ForEach-Object { $_ } |
