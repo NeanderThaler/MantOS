@@ -6,9 +6,10 @@ use core::fmt::Write;
 
 pub(crate) use mantos_core::net::{checksum, frame};
 use mantos_core::net::stack::{Config, Link, NetworkConfig, Stack};
-use mantos_core::Ethernet;
+use mantos_core::{settings, Ethernet};
 
 use crate::drivers::{e1000, timer};
+use crate::process::Pc;
 
 // QEMU's DHCP server uses these addresses; the fixed values are only a fallback.
 const MY_IP: u32 = 0x0a00_020f; // 10.0.2.15 fallback
@@ -59,7 +60,7 @@ fn report_address(stack: &Stack) {
     let _ = write!(Serial, "DHCP: {source}\nDHCP: address {a}.{b}.{c}.{d}\n");
 }
 
-struct Serial;
+pub struct Serial;
 
 impl Write for Serial {
     fn write_str(&mut self, text: &str) -> core::fmt::Result {
@@ -93,6 +94,24 @@ pub fn init() -> bool {
     }
     crate::sched::interrupt_restore(flags);
     ready
+}
+
+/// Uses the settings on the disk instead of the ones above, if there are any.
+///
+/// # Safety
+/// Call once, before programs run.
+pub unsafe fn configure_from_disk() {
+    if !initialized() {
+        return;
+    }
+    let mac = e1000::mac_address();
+    let read = |text| NetworkConfig::parse(text, mac);
+    if let Some(config) = settings::load::<Pc, _>(settings::NETWORK, &mut Serial, read) {
+        with_stack(|stack| {
+            stack.configure_network(config);
+            stack.set_link(Link::Up);
+        });
+    }
 }
 
 pub fn initialized() -> bool {

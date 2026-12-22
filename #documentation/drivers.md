@@ -40,23 +40,23 @@ The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as
 
 ## Keyboard layouts
 
-The 64-bit Rust kernel and `msh` share the same layout translator. The built-in default is German QWERTZ; `/keyboard.conf` on the FAT32 disk can override it with either:
+The 64-bit Rust kernel and `msh` share the same layout translator. The built-in default is German QWERTZ. `/MantOS/conf/keyboard.yml` overrides it with either:
 
-```text
-layout=de
+```yaml
+layout: de
 ```
 
 or:
 
-```text
-layout=en
+```yaml
+layout: en
 ```
 
-The values `german` and `english` are accepted as well, and blank lines and `#` or `;` comments are ignored. German covers the Y/Z swap, umlauts, `ß`, and the German shifted punctuation. Input is stored as UTF-8; the VGA text console renders the available CP437 glyphs and uses an ASCII fallback for accents without a CP437 glyph.
+See [Settings](settings.md) for all files. German covers the Y/Z swap, umlauts, `ß`, and the German shifted punctuation. Input is stored as UTF-8; the VGA text console renders the available CP437 glyphs and uses an ASCII fallback for accents without a CP437 glyph.
 
 With the German layout, AltGr types `{`, `[`, `]`, `}`, `\`, `@`, `~`, and `|` with `7`, `8`, `9`, `0`, `ß`, `Q`, `+`, and `<`. The driver converts these keys to private codes `0x60`–`0x67`, so programs do not need AltGr handling. The characters `€`, `²`, `³`, and `µ` are not supported.
 
-The `layout` command in the Rust kernel shell or `msh` reloads `/keyboard.conf` and prints the active layout. After changing the file externally, run `layout` or reboot to apply it. A missing or invalid file leaves the current layout unchanged.
+The `layout` command in the Rust kernel shell or `msh` reloads `/MantOS/conf/keyboard.yml` and prints the active layout. After changing the file externally, run `layout` or reboot to apply it. A missing or invalid file leaves the current layout unchanged.
 
 ## Legacy pre-kernel Screen driver
 

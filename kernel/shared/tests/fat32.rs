@@ -127,6 +127,10 @@ fn get_u32(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
+fn get_u16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
 fn set_partition(sector: &mut [u8], index: usize, partition_type: u8, start: u32, count: u32) {
     let offset = 446 + index * 16;
     sector[offset] = 0x80;
@@ -408,6 +412,162 @@ fn creates_and_appends_missing_and_existing_files() {
 }
 
 #[test]
+fn creates_a_zeroed_directory_with_dot_entries_and_mirrored_fat() {
+    let mut device = valid_device();
+    device.sectors[(DATA_LBA + 2) as usize].fill(0xa5);
+    let mut fat = Fat32::mount(device).unwrap();
+
+    fat.create_directory("Projects").unwrap();
+
+    assert_eq!(fat_entry(fat.device(), FAT1_LBA, 4), FAT32_EOC);
+    assert_eq!(fat_entry(fat.device(), FAT2_LBA, 4), FAT32_EOC);
+    let root = &fat.device().sectors[ROOT_LBA as usize];
+    assert_eq!(&root[32..43], b"Projects   ");
+    assert_eq!(root[32 + 11], 0x10);
+    assert_eq!(get_u16(root, 32 + 26), 4);
+    assert_eq!(get_u32(root, 32 + 28), 0);
+    assert_eq!(root[64], 0);
+
+    let directory = &fat.device().sectors[(DATA_LBA + 2) as usize];
+    assert_eq!(&directory[..11], b".          ");
+    assert_eq!(&directory[32..43], b"..         ");
+    for offset in [0, 32] {
+        assert_eq!(directory[offset + 11], 0x10);
+        assert_eq!(get_u16(directory, offset + 20), 0);
+        assert_eq!(
+            get_u16(directory, offset + 26),
+            if offset == 0 { 4 } else { 0 }
+        );
+        assert_eq!(get_u32(directory, offset + 28), 0);
+    }
+    assert!(directory[64..].iter().all(|byte| *byte == 0));
+    assert!(fat.directory_exists("/projects"));
+}
+
+#[test]
+fn creates_one_directory_below_an_existing_parent() {
+    let mut device = valid_device();
+    add_directory(&mut device);
+    let mut fat = Fat32::mount(device).unwrap();
+
+    fat.create_directory("/docs/NewDir").unwrap();
+
+    assert!(fat.directory_exists("/DOCS/NEWDIR"));
+    assert_eq!(read(&mut fat, "/docs/inner.txt"), b"nested");
+    let root = &fat.device().sectors[ROOT_LBA as usize];
+    assert_eq!(root[32 + 11], 0x10);
+    let parent = &fat.device().sectors[(DATA_LBA + 2) as usize];
+    assert_eq!(&parent[32..43], b"NewDir     ");
+    assert_eq!(parent[32 + 11], 0x10);
+    assert_eq!(get_u16(parent, 32 + 26), 6);
+    let new_directory = &fat.device().sectors[(DATA_LBA + 4) as usize];
+    assert_eq!(get_u16(new_directory, 26), 6);
+    assert_eq!(get_u16(new_directory, 32 + 26), 4);
+}
+
+#[test]
+fn rejects_invalid_directory_creation_without_writing() {
+    let mut fat = mounted();
+    let before = fat.device().sectors.clone();
+    for path in [
+        "",
+        "/",
+        ".",
+        "..",
+        "docs/child",
+        "/HELLO.TXT/child",
+        "/HELLO.TXT",
+        "/too-long-name",
+        "/bad/name/",
+        "/a\\b",
+    ] {
+        assert!(fat.create_directory(path).is_err(), "{path}");
+    }
+    assert_eq!(fat.device().sectors, before);
+}
+
+#[test]
+fn failed_directory_creation_never_exposes_a_partial_directory() {
+    // Two mirrored FAT writes, one new-cluster write, and the parent commit.
+    for fail_at in 1..=4 {
+        let mut device = valid_device();
+        device.sectors[(DATA_LBA + 2) as usize].fill(0xa5);
+        let root_before = device.sectors[ROOT_LBA as usize];
+        let mut fat = Fat32::mount(device).unwrap();
+        let fat_before = fat_snapshot(&fat);
+        fat.device_mut().fail_write_at = Some(fail_at);
+
+        assert!(fat.create_directory("/Projects").is_err(), "{fail_at}");
+        assert!(!fat.directory_exists("/Projects"), "{fail_at}");
+        assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello", "{fail_at}");
+        assert_eq!(
+            fat.device().sectors[ROOT_LBA as usize],
+            root_before,
+            "{fail_at}"
+        );
+        assert_eq!(fat_snapshot(&fat), fat_before, "{fail_at}");
+    }
+}
+
+/// The root directory with place for one more entry, and no cluster after it.
+fn almost_full_root() -> FakeDevice {
+    let mut device = valid_device();
+    fill_root_through_end_slot(&mut device);
+    for fat_lba in [FAT1_LBA, FAT2_LBA] {
+        set_fat(&mut device, fat_lba, 2, FAT32_EOC);
+        set_fat(&mut device, fat_lba, 4, 0);
+    }
+    device.sectors[ROOT_LBA as usize][15 * 32..].copy_from_slice(&[0; 32]);
+    device
+}
+
+#[test]
+fn a_full_directory_grows() {
+    let mut fat = mounted();
+    fat.create_directory("/FOLDER").unwrap();
+    for index in 0..40 {
+        for folder in ["", "/FOLDER"] {
+            let path = std::format!("{folder}/NEW{index}.TXT");
+            fat.write_file(&path, path.as_bytes()).unwrap();
+        }
+    }
+    let mut fat = Fat32::mount(fat.into_inner()).unwrap();
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+    for index in 0..40 {
+        for folder in ["", "/FOLDER"] {
+            let path = std::format!("{folder}/NEW{index}.TXT");
+            assert_eq!(read(&mut fat, &path), path.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn a_failed_write_while_a_directory_grows_loses_nothing() {
+    let mut fat = Fat32::mount(almost_full_root()).unwrap();
+    fat.write_file("/LAST.TXT", b"last").unwrap();
+    let device = fat.into_inner();
+    let mut fail_at = 0;
+    loop {
+        fail_at += 1;
+        let mut copy = FakeDevice::new(device.sectors.len() as u64);
+        copy.sectors = device.sectors.clone();
+        copy.fail_write_at = Some(fail_at);
+        let mut fat = Fat32::mount(copy).unwrap();
+        let result = fat.write_file("/NEW.TXT", b"new");
+        let finished = fat.device().fail_write_at.is_some();
+        assert_eq!(result.is_ok(), finished, "{fail_at}");
+        assert_eq!(fat.file_exists("/NEW.TXT"), finished, "{fail_at}");
+        assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello", "{fail_at}");
+        assert_eq!(read(&mut fat, "/LAST.TXT"), b"last", "{fail_at}");
+        if finished {
+            break;
+        }
+    }
+    // Two FATs for the cluster and the link each, the empty cluster, and the file.
+    assert!(fail_at > 6);
+}
+
+#[test]
 fn grows_files_across_clusters_without_losing_old_bytes() {
     let mut fat = mounted();
     let old = vec![b'o'; 700];
@@ -598,6 +758,34 @@ fn a_power_loss_leaves_the_old_or_the_new_file() {
         |fat| {
             assert_eq!(content(fat, "/HELLO.TXT").as_ref(), Some(&old));
             assert!(!fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new));
+        },
+    );
+    let full = || {
+        let mut fat = Fat32::mount(almost_full_root()).unwrap();
+        fat.write_file("/LAST.TXT", &old).unwrap();
+        let mut device = FakeDevice::new(DEVICE_SECTORS);
+        device.sectors = fat.into_inner().sectors;
+        device
+    };
+    lose_power(
+        full(),
+        |fat| fat.write_file("/OTHER.TXT", &new).unwrap(),
+        |fat| {
+            assert_eq!(content(fat, "/LAST.TXT").as_ref(), Some(&old));
+            assert!(!fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new));
+            fat.write_file("/AFTER.TXT", &new).unwrap();
+            assert_eq!(content(fat, "/AFTER.TXT").as_ref(), Some(&new));
+        },
+    );
+    lose_power(
+        start(),
+        |fat| fat.create_directory("/FOLDER").unwrap(),
+        |fat| {
+            assert_eq!(content(fat, "/HELLO.TXT").as_ref(), Some(&old));
+            if fat.directory_exists("/FOLDER") {
+                fat.write_file("/FOLDER/NEW.TXT", &new).unwrap();
+                assert_eq!(content(fat, "/FOLDER/NEW.TXT").as_ref(), Some(&new));
+            }
         },
     );
     // Freed clusters are used again at once.

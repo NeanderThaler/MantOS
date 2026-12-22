@@ -10,7 +10,7 @@
 use core::ptr::{addr_of_mut, write_volatile};
 
 use mantos_core::files::{RamEntry, RamFileSystem};
-use mantos_core::runtime;
+use mantos_core::{runtime, settings};
 
 use mantos_arm_smoke::{
     board, console,
@@ -56,7 +56,16 @@ macro_rules! program {
     };
 }
 
-static FILES: [RamEntry; 3] = [
+macro_rules! setting {
+    ($name:literal) => {
+        RamEntry::file(
+            $name,
+            include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/", $name)),
+        )
+    };
+}
+
+static FILES: [RamEntry; 4] = [
     RamEntry::directory(
         "bin",
         &[
@@ -84,8 +93,16 @@ static FILES: [RamEntry; 3] = [
         )],
     ),
     RamEntry::file("hello.txt", b"Hello\n"),
+    RamEntry::directory(
+        "MantOS",
+        &[RamEntry::directory(
+            "conf",
+            &[setting!("keyboard.yml"), setting!("network.yml"), setting!("startup.yml")],
+        )],
+    ),
 ];
-const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.conf"));
+const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.yml"));
+const STARTUP: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/startup.yml"));
 
 /// Programs to look at: when they start, in seconds, and how. Then it repeats.
 /// They leave places for a shell and what it starts.
@@ -156,10 +173,15 @@ fn ticks() -> u64 {
 /// Starts `status` and watches it until the time is over.
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
-    let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
-    // The system goes on without them.
-    let _ = runtime::start::<Pi>("/bin/webserver", &[]);
-    let _ = runtime::start::<Pi>("/bin/telnetd", &[]);
+    let mut status = None;
+    // SAFETY: Only this thread reads settings.
+    unsafe {
+        settings::start_programs::<Pi>(STARTUP, &mut console::Console, &mut |command, process| {
+            if command == "/bin/status" {
+                status = Some(process);
+            }
+        });
+    }
     let mut visitors = Visitors::new();
     let mut pictures = screen::pictures();
     let mut answered = ticks();
@@ -170,8 +192,10 @@ fn run() -> Result<(), Stage> {
             pictures = screen::pictures();
             answered = now;
         }
-        if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
-            return Err(Stage::Status);
+        if let Some(status) = status {
+            if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
+                return Err(Stage::Status);
+            }
         }
         if now >= RUN_TICKS {
             return Ok(());
