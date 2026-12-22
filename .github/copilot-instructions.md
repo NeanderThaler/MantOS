@@ -9,6 +9,11 @@
 - Avoid destructive reset and clean operations. Use `git show` and `git diff` for non-destructive inspection and recovery.
 - Commit and push only when explicitly requested.
 
+## Issues and pull requests
+
+- Use the [github skill](skills/github/SKILL.md) to track larger tasks as issues and to open pull requests. Its helper reads `GITHUB_MANTOS_PAT` from `.env`; never print or commit the token.
+- The repository is public, and so is everything posted there. Merging is up to the user.
+
 ## Windows and WSL
 
 - PowerShell 5.1 does not support `&&`, `||`, or `??`; use `;` and `if ($?) { ... }` for dependent commands.
