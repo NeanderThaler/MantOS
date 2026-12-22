@@ -363,17 +363,19 @@ mod tests {
     fn processes_are_listed_with_their_names() {
         set_running(None, b"/bin/good\0");
         assert_eq!(call(SYS_RUN, 0, 0, 0), 1);
-        set_running(None, &[0xff; 296]);
-        assert_eq!(call(SYS_PS, 0, 295, 0), 0);
-        assert_eq!(call(SYS_PS, 0, 296, 0), 1);
+        let snapshot_size = size_of::<ProcessSnapshot>();
+        set_running(None, &std::vec![0xff; snapshot_size]);
+        assert_eq!(call(SYS_PS, 0, snapshot_size - 1, 0), 0);
+        assert_eq!(call(SYS_PS, 0, snapshot_size, 0), 1);
         let words: Vec<_> = user_memory()
-            .chunks(8)
+            .chunks(size_of::<u64>())
             .map(|word| u64::from_ne_bytes(word.try_into().unwrap()))
             .collect();
         // One ready process of five pages, then places without one.
+        let system_word = MAX_PROCESSES * size_of::<ProcessInfo>() / size_of::<u64>();
         assert_eq!(words[..4], [1, State::Ready as u64, 5 * 4096, 0]);
-        assert_eq!(words[4..32], [0; 28]);
-        assert_eq!(words[32..], [1, 5 * 4096, 1 << 24, 100, 25]);
+        assert!(words[4..system_word].iter().all(|&word| word == 0));
+        assert_eq!(words[system_word..], [1, 5 * 4096, 1 << 24, 100, 25]);
 
         assert_eq!(call(SYS_PROCESS_NAME, 1, 0, 4), 4);
         assert_eq!(user_memory()[..4], *b"good");
