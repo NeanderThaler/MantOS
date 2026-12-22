@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**ARP, ping, TCP, UDP, DHCP and the network calls of programs are in the [shared part](../kernel/shared/src/net/stack.rs) since 2026-12-22.** It takes received frames, keeps the connections, and queues frames to send; it never touches hardware. Each target adds its adapter and passes on the time. The allocation-free [DHCP client](../kernel/shared/src/net/dhcp.rs) implements discovery, request, lease renewal/rebinding, retransmission and hostile-input validation.
+**ARP, ping, TCP, UDP, DHCP, DNS configuration and the network calls of programs are in the [shared part](../kernel/shared/src/net/stack.rs) since 2026-12-22.** It takes received frames, keeps the connections, and queues frames to send; it never touches hardware. Each target adds its adapter and passes on the time. The allocation-free [DHCP client](../kernel/shared/src/net/dhcp.rs) implements discovery, request, lease renewal/rebinding, retransmission and hostile-input validation.
 
 - **PC:** [net/mod.rs](../kernel/x64/src/net/mod.rs) moves the frames in the interrupt of the `e1000`.
 - **Raspberry Pi:** the network chip hangs on the USB bus, which is slow. A [thread](../kernel/arm/rust/src/network.rs) therefore moves the frames 100 times a second. It also checks the cable every second and starts the adapter again after a failure. The `webserver` of the PC [runs on the board](raspberry-pi-plan.md#web-server-on-the-board-2026-12-22-passed) since 2026-12-22.
@@ -32,7 +32,8 @@ The PC receiver’s optional `--jsonl PATH` writes UTC-stamped event and sequenc
 - Polling and IRQ-driven packet I/O with checksum validation, bounded buffers, and TX completion handling.
 - Twelve TCP sockets with separate listeners and accepted connections, handshake, ordered delivery, retransmission with a limit of about 10 seconds, close handling, and demultiplexing by local port and peer address.
 - Four UDP socket descriptors with bind/connect/send/receive/close operations, source metadata in the Rust kernel API, bounded datagram queues, and connected-socket filtering.
-- Syscalls 25–31 for TCP socket creation, bind, listen, accept, send, receive, and close; syscalls 43–48 for UDP socket, bind, connect, send, receive, and close.
+- Syscalls 25–31 for TCP socket creation, bind, listen, accept, send, receive, and close; syscalls 43–48 for UDP socket, bind, connect, send, receive, and close; syscall 63 returns the configured DNS server or zero.
+- The SDK DNS resolver sends recursive A queries over connected UDP sockets, follows bounded CNAME chains, and validates compression pointers and answer counts. The PC fallback DNS server is `10.0.2.3`; a DHCP lease's DNS option takes precedence. Fixed and fallback configurations accept a `dns A.B.C.D` line. The Pi `--dns` option writes that line for fixed addresses.
 - Automatic `webserver` startup with static content from `/www`, plus automatic `telnetd` startup with `msh` on guest port 23.
 
 The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet connection to `127.0.0.1:2323` when QEMU forwards host ports 8080 and 2323 to guest ports 80 and 23. A temporary SDK UDP client also completed a DNS query/response exchange with QEMU's `10.0.2.3:53` service. The SDK's `udp_recv` currently discards source address metadata; the Rust kernel API retains it for future `recvfrom`-style extensions. See the [webserver guide](programs/webserver.md) and [telnetd guide](programs/telnetd.md) for process and SDK details.
@@ -190,5 +191,5 @@ Do not claim physical-hardware support until the selected NIC has been tested on
 
 - IPv6, VLANs, jumbo frames, wireless, NAT, and general-purpose routing.
 - Checksum offload, advanced TCP options, and production-grade congestion control.
-- DHCP configuration is implemented; DNS servers are stored but no DNS client uses them yet.
+- DHCP configuration and the SDK DNS client are implemented; physical-hardware DNS validation remains separate from QEMU testing.
 - Multiple simultaneous NICs, hot-unloading a NIC with active DMA/IRQ users, or general blocking socket semantics.

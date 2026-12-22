@@ -121,7 +121,7 @@ def update(path, content):
         path.write_bytes(content)
 
 
-def build_programs(directory, address, gateway):
+def build_programs(directory, address, gateway, dns):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
@@ -130,7 +130,7 @@ def build_programs(directory, address, gateway):
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("demo", "hello", "load", "msh", "parent", "status", "telnetd", "webserver", "worker"):
+    for name in ("demo", "hello", "load", "msh", "nslookup", "parent", "status", "telnetd", "webserver", "worker"):
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
@@ -140,7 +140,8 @@ def build_programs(directory, address, gateway):
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
     address_text = "dhcp" if str(address) == "dhcp" else str(address)
     gateway_text = "" if address_text == "dhcp" else f"gateway {gateway}\n"
-    update(programs / "network.conf", f"address {address_text}\n{gateway_text}".encode())
+    dns_text = "" if address_text == "dhcp" else f"dns {dns}\n"
+    update(programs / "network.conf", f"address {address_text}\n{gateway_text}{dns_text}".encode())
     os.environ["MANTOS_PROGRAMS"] = str(programs)
 
 
@@ -228,6 +229,7 @@ if __name__ == "__main__":
     parser.add_argument("--address", default="192.168.178.36/24",
                         help="with --system: 'dhcp' or address of the Pi and network length")
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
+    parser.add_argument("--dns", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--seconds", type=int, default=60,
                         help="with --system: time until the watchdog returns to Linux")
     parser.add_argument("--hid", action="store_true", help="build the isolated USB HID diagnostic image")
@@ -272,7 +274,7 @@ if __name__ == "__main__":
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     if kernel:
         directory /= "kernel"
-        build_programs(directory, args.address, args.gateway)
+        build_programs(directory, args.address, args.gateway, args.dns)
         os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)
     if args.hid:
         directory /= "hid"
