@@ -121,6 +121,17 @@ def update(path, content):
         path.write_bytes(content)
 
 
+def settings_files(address, gateway, dns):
+    network = f"address: {address}\n"
+    if str(address) != "dhcp":
+        network += f"gateway: {gateway}\ndns: {dns}\n"
+    return {
+        "keyboard.yml": "layout: de\n",
+        "network.yml": network,
+        "startup.yml": "programs:\n  - /bin/status\n  - /bin/webserver\n  - /bin/telnetd\n",
+    }
+
+
 def build_programs(directory, address, gateway, dns):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
@@ -131,17 +142,17 @@ def build_programs(directory, address, gateway, dns):
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
     for name in ("console", "demo", "fetch", "fileserver", "hello", "load", "msh", "nslookup", "parent", "ping", "status", "telnetd", "top", "webserver", "worker"):
+        features = ["--features", "alloc"] if name in ("fetch", "worker") else []
+        build_std = "core,alloc" if name in ("fetch", "worker") else "core"
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
-            "--target-dir", directory / "program-build", "-Zbuild-std=core",
+            "--target-dir", directory / "program-build", "-Zbuild-std=" + build_std, *features,
         ], check=True, env=environment)
         update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
-    address_text = "dhcp" if str(address) == "dhcp" else str(address)
-    gateway_text = "" if address_text == "dhcp" else f"gateway {gateway}\n"
-    dns_text = "" if address_text == "dhcp" else f"dns {dns}\n"
-    update(programs / "network.conf", f"address {address_text}\n{gateway_text}{dns_text}".encode())
+    for name, content in settings_files(address, gateway, dns).items():
+        update(programs / name, content.encode())
     os.environ["MANTOS_PROGRAMS"] = str(programs)
 
 

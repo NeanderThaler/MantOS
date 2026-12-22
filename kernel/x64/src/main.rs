@@ -101,6 +101,7 @@ extern "C" fn kernel_main() -> ! {
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
     let _ = mantos_core::file_calls::reload_layout::<process::Pc>();
+    unsafe { crate::net::configure_from_disk() };
 
     let module_path = "/modules/example.mod";
     let module_load = modules::load(module_path);

@@ -64,7 +64,7 @@ The console of a process is either the VGA text screen with the keyboard, or a [
 | 1 | `SYS_WRITE_CHAR` | `byte: u8` | Writes to the console; returns the zero-extended byte. |
 | 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if none is waiting. Without a terminal, also `0` while the desktop runs. |
 | 6 | `SYS_TRANSLATE` | `scancode: u8`, `shift: word` | Unicode scalar, or `0` if unmapped; nonzero `shift` means pressed. Codes `0x60` to `0x67` are not real keys: the driver sends them for [AltGr](drivers.md#keyboard-layouts), and the desktop [pastes](programs/desktop.md#copying-and-pasting) with them. |
-| 7 | `SYS_LAYOUT_RELOAD` | — | Reloads configuration; returns layout ID or `-1`. |
+| 7 | `SYS_LAYOUT_RELOAD` | — | Reloads `/MantOS/conf/keyboard.yml`; returns layout ID or `-1`. |
 | 8 | `SYS_WRITE_UNICODE` | `scalar: u32` | Writes to the console; returns scalar or `-1` for invalid Unicode. |
 | 9 | `SYS_CLEAR_SCREEN` | — | Clears the console and moves its cursor to the top left; returns `0`. |
 | 10 | `SYS_SET_CURSOR` | `row: word`, `column: word` | Moves the cursor, counting from zero; returns `0`, or `-1` outside the console. |
@@ -186,6 +186,7 @@ The [network interface](../kernel/shared/src/net/calls.rs) is nonblocking. For T
 | 30 | `SYS_NET_SEND` | `fd: word`, `in: ptr`, `length: word` | Bytes queued for transmission, not delivery confirmation. |
 | 31 | `SYS_NET_CLOSE` | `fd: word` | Releases the descriptor; returns `0`. The connection finishes in the background and is reset after 10 seconds if the peer does not respond. |
 | 67 | `SYS_NET_CONNECT` | `fd: word`, `ipv4: u32`, `port: u16` | Starts a TCP connection from a socket descriptor, or reports its state. Returns `-2` while connecting, `0` when connected, `-4` refused, `-5` timeout, or `-6` for no route, cable, or address; invalid descriptors return `-3`. |
+| 68 | `SYS_FS_MAKE_DIR` | `path: ptr` | `1` if a directory was created, `0` otherwise. |
 
 A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. Closing a listener resets connections that nobody accepted yet. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.
 

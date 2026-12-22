@@ -1,0 +1,4 @@
+# Programs started in the background after boot
+programs:
+  - /bin/webserver
+  - /bin/telnetd

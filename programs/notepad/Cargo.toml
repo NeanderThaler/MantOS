@@ -8,7 +8,7 @@ name = "notepad"
 path = "src/main.rs"
 
 [dependencies]
-mantos-sdk = { path = "../sdk" }
+mantos-sdk = { path = "../sdk", features = ["alloc"] }
 mantos-gui = { path = "../gui" }
 
 [profile.release]

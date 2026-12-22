@@ -113,6 +113,10 @@ def _check_idle_clients(web_port, telnet_port):
         output = _read_until(other, b"\r\nmsh> ")
         if b"error" in output:
             raise RuntimeError(f"the memory check failed: {output!r}")
+        other.sendall(b"worker heap 7 100\r\n")
+        output = _read_until(other, b"\r\nmsh> ")
+        if b"heap ok bytes=" not in output:
+            raise RuntimeError(f"the heap check failed: {output!r}")
         other.sendall(b"exit\r\n")
         while other.recv(4096):
             pass
@@ -170,18 +174,44 @@ def _check_many_programs(telnet_port, count=300):
     if used[0] != used[1]:
         raise RuntimeError(f"memory was not freed: {used} KiB in use after each round")
 
+def _check_folders(telnet_port):
+    """Create the folder for settings, and use it."""
+    with _telnet(telnet_port, 20) as client:
+        for command in ("mkdir /MantOS", "mkdir /MantOS/conf", "cp /bin/hello /MantOS/conf/hello"):
+            client.sendall(command.encode() + b"\r\n")
+            _read_until(client, b"\r\nmsh> ")
+        client.sendall(b"/MantOS/conf/hello\r\n")
+        _read_until(client, b"Hello from MantOS!\r\nmsh> ")
+
+
+def _write_startup_list(disk, run_dir):
+    """Another implementation of FAT32 must accept the folders made by MantOS."""
+    startup = run_dir / "startup.yml"
+    startup.write_text("programs:\n  - /bin/telnetd\n")
+    mcopy = Path.home() / ".cache/mantos-qa/root/usr/bin/mcopy"
+    subprocess.run([mcopy if mcopy.exists() else "mcopy", "-o", "-i", f"{disk}@@1048576",
+                    startup, "::/MantOS/conf/startup.yml"], check=True)
+
+
+def _qemu_command(qemu, serial, disk, port, telnet_port):
+    return [
+        qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown",
+        "-serial", f"file:{serial}", "-drive", f"file={disk},format=raw",
+        "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:80,"
+        f"hostfwd=tcp:127.0.0.1:{telnet_port}-:23", "-device", "e1000,netdev=net0",
+    ]
+
+
 def run(disk, kernel, qemu, timeout, run_dir):
     port = _free_port()
     telnet_port = _free_port()
+    while telnet_port == port:
+        telnet_port = _free_port()
     prompt = PROMPT.encode()
     serial = run_dir / "serial.log"
     copy = _prepare_x86_disk(disk, kernel, run_dir)
-    process = subprocess.Popen(
-        [qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown",
-         "-serial", f"file:{serial}", "-drive", f"file={copy},format=raw",
-         "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:80,"
-         f"hostfwd=tcp:127.0.0.1:{telnet_port}-:23", "-device", "e1000,netdev=net0"],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    command = _qemu_command(qemu, serial, copy, port, telnet_port)
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
     def wait(start, needle, description):
         data = _wait_serial(serial, process, time.monotonic() + timeout,
@@ -216,6 +246,8 @@ def run(disk, kernel, qemu, timeout, run_dir):
 
         _check_idle_clients(port, telnet_port)
         print("PASS: idle web and telnet clients do not block others")
+        _check_folders(telnet_port)
+        print("PASS: folders can be created and used")
 
         # Kill the server while it listens and, in odd rounds, while a client is
         # connected. A listener that outlives its process swallows a request.
@@ -251,6 +283,20 @@ def run(disk, kernel, qemu, timeout, run_dir):
         if output.count(b"boot: memory checkpoint") != 1:
             raise RuntimeError("the kernel restarted more than once after a warm reset")
         print("PASS: the kernel boots again after a warm reset")
+        _monitor(process, "quit")
+        process.wait(timeout=5)
+        process.stdin.close()
+        _write_startup_list(copy, run_dir)
+        serial = run_dir / "serial-startup-list.log"
+        command = _qemu_command(qemu, serial, copy, port, telnet_port)
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        output = wait(0, b"telnetd: listening", "telnet from the startup list")
+        with _telnet(telnet_port, 10) as client:
+            client.sendall(b"ps\r\n")
+            programs = _read_until(client, b"\r\nmsh> ")
+        if b"webserver" in output + programs or b"telnetd" not in programs:
+            raise RuntimeError(f"the startup list was not used: {programs!r}")
+        print("PASS: only the programs of the startup list start")
         _monitor(process, "quit")
         process.wait(timeout=5)
     finally:

@@ -228,7 +228,7 @@ $(WORKER_ENTRY): $(WORKER_DIR)/../sdk/src/entry.asm
 
 $(WORKER_ELF): $(WORKER_RS_SOURCES) $(WORKER_ENTRY) $(WORKER_DIR)/../sdk/linker.ld $(WORKER_DIR)/Cargo.toml $(WORKER_DIR)/.cargo/config.toml
 	rm -f $@
-	cd $(WORKER_DIR) && cargo build --release --locked
+	cd $(WORKER_DIR) && cargo build --release --locked --features alloc
 
 .PHONY: hello_image
 hello_image: $(HELLO_ELF)
@@ -399,7 +399,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fetch_image fileserver_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fetch_image fileserver_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs config/keyboard.yml config/desktop.yml config/network.yml config/startup.yml
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -435,6 +435,8 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo mkdir -p /mnt/mantosHD/modules
 	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod
 	sudo cp $(MODULE_DRIVER) /mnt/mantosHD/modules/driver.mod
+	sudo mkdir -p /mnt/mantosHD/MantOS/conf
+	for file in keyboard desktop network startup; do if [ ! -e /mnt/mantosHD/MantOS/conf/$$file.yml ]; then sudo cp config/$$file.yml /mnt/mantosHD/MantOS/conf/$$file.yml; fi; done
 	sudo umount /dev/loop40
 	sudo losetup -d /dev/loop40
 	python copyboot.py
