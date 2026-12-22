@@ -142,6 +142,12 @@ Other targets:
 | `emptyDiskImage` | Create an empty 135 MB raw disk image               |
 | `clean`          | Remove build artifacts                              |
 
+### Host tests and CI
+
+From the repository root, run `tools/run_tests.sh` for all host tests and build checks, or pass `unit`, `pc-build`, `pi-build`, and/or `docs` to select parts. The script needs stable Rust with the `x86_64-unknown-linux-gnu` and `x86_64-unknown-none` targets, `nightly-2026-12-01` with `rust-src`, a host C linker, and `make`, `nasm`, `binutils`, and `binutils-arm-linux-gnueabihf` for the respective builds. It continues after failures and does not run QEMU or require hardware.
+
+The [GitHub tests workflow](.github/workflows/tests.yml) runs those same script parts in parallel unit, PC-build, Pi-build, and documentation jobs for every pull request and every change of `master`. It can also be started by hand.
+
 To run with Bochs instead, use [bochs.cfg](bochs.cfg):
 
 ```sh

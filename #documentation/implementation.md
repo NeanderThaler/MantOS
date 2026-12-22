@@ -58,6 +58,8 @@ The `runDebug` target builds `kernel.elf`, starts QEMU paused with a GDB server 
 
 From the `kernel/x64`, `programs/desktop`, or `programs/msh` directory in WSL, run `cargo test --target x86_64-unknown-linux-gnu` with a host C toolchain installed. The hosted entry shims allow Cargo to build both unit and integration tests; they are not used by the `x86_64-unknown-none` freestanding release build.
 
+Use `tools/run_tests.sh` from the repository root for the complete host-side suite, or pass `unit`, `pc-build`, `pi-build`, and/or `docs` to select parts. It runs the shared, x64, ARM, and test-bearing program crates, PC and Pi image builds, syscall and documentation checks, and hardware-independent Python tests. The ARM host tests use an isolated copy without firmware binaries; preallocated-log tests use in-memory devices and the Python decoder, so they need neither `mtools` nor `dosfstools`. QEMU tests are intentionally separate. The [GitHub tests workflow](../.github/workflows/tests.yml) runs the same script in four parallel jobs.
+
 ## Known limitations
 
 - **Storage:** ATA/IDE PIO reads and whole-sector writes are implemented, but still need QEMU and physical-hardware validation.
