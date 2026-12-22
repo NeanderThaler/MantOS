@@ -121,18 +121,18 @@ def update(path, content):
         path.write_bytes(content)
 
 
-def settings_files(address, gateway, dns):
+def settings_files(address, gateway, dns, startup):
     network = f"address: {address}\n"
     if str(address) != "dhcp":
         network += f"gateway: {gateway}\ndns: {dns}\n"
     return {
         "keyboard.yml": "layout: de\n",
         "network.yml": network,
-        "startup.yml": "programs:\n  - /bin/status\n  - /bin/webserver\n  - /bin/telnetd\n",
+        "startup.yml": "programs:\n" + "".join(f"  - {command}\n" for command in startup),
     }
 
 
-def build_programs(directory, address, gateway, dns):
+def build_programs(directory, address, gateway, dns, startup):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
@@ -151,7 +151,7 @@ def build_programs(directory, address, gateway, dns):
         ], check=True, env=environment)
         update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
-    for name, content in settings_files(address, gateway, dns).items():
+    for name, content in settings_files(address, gateway, dns, startup).items():
         update(programs / name, content.encode())
     os.environ["MANTOS_PROGRAMS"] = str(programs)
 
@@ -237,6 +237,9 @@ if __name__ == "__main__":
                         help="build MantOS with the status program on the ST7789 display")
     parser.add_argument("--serial-network", action="store_true",
                         help="with --system: use the second serial port as network, for QEMU")
+    parser.add_argument("--startup", nargs="+", metavar="COMMAND",
+                        default=["/bin/status", "/bin/webserver", "/bin/telnetd"],
+                        help="with --system: programs that start after boot")
     parser.add_argument("--address", default="192.168.178.36/24",
                         help="with --system: 'dhcp' or address of the Pi and network length")
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
@@ -285,7 +288,7 @@ if __name__ == "__main__":
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     if kernel:
         directory /= "kernel"
-        build_programs(directory, args.address, args.gateway, args.dns)
+        build_programs(directory, args.address, args.gateway, args.dns, args.startup)
         os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)
     if args.hid:
         directory /= "hid"
