@@ -463,3 +463,19 @@ The kernel with the status display now also drives the USB network chip and runs
 | Last picture in the panel | Clock at 0:10:11, address and 16 frames per second, processor 2% |
 
 Boot files, partition table and the first 8 MiB of p3 were unchanged. Not tested yet: pulling the cable while the system runs.
+
+### Shell over telnet on the board (2026-12-22; passed)
+
+The PC's [msh](programs/msh.md) and [telnetd](programs/telnetd.md) ran on the Pi for ten minutes, next to the web server and the status display. The image has 297,108 bytes and SHA-256 `4032c37389015efdc645b54d5d59e1e60f1fdf9a07c7c7ef4b6653d1fa19f5a7`. It contains no SD card code.
+
+| | Result |
+| --- | --- |
+| First session after Linux went offline (17:43:27 CET) | 19 s |
+| `ls`, `cat`, `cd`, `pwd`, `ps` and an unknown command | Correct, about 20 ms each; starting `hello` took 70 ms |
+| Ctrl+C while a program used the whole processor | Ended it after 20 ms |
+| Two sessions at once, and a third | Both worked; the third got `Too many sessions` |
+| A connection closed without `exit` | Its shell ended |
+| 182 further sessions with all commands, each followed by a page load | All correct |
+| Extra time over a normal reboot | 619 s; 618 were expected |
+
+The last picture in the panel had its clock at 0:10:12. Boot files, partition table and the first 8 MiB of p3 were unchanged.
