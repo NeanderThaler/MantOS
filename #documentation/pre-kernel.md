@@ -74,4 +74,4 @@ The current loader does not initialize this legacy allocator. The Rust kernel ha
 - [64-bit Rust kernel](kernel.md)
 - [Drivers](drivers.md)
 - [Architecture](architecture.md)
-- [64-bit kernel plan](plan.md)
+- [Architecture](architecture.md)

@@ -1,6 +1,6 @@
 # Architecture
 
-The [immediate next steps](immediate-next-steps.md) define the shared MantOS core and the required x86-64 and Raspberry Pi ARMv6 targets. The boot sequence below describes the existing PC implementation; see the [B+ hardware record](raspberry-pi-plan.md) for current board evidence.
+The [roadmap](roadmap.md) defines the shared MantOS core and the required x86-64 and Raspberry Pi ARMv6 targets. The boot sequence below describes the existing PC implementation; see the [B+ hardware record](raspberry-pi.md) for current board evidence.
 
 ## Design overview
 
@@ -19,7 +19,7 @@ flowchart LR
 
 ## Planned 64-bit repository layout
 
-The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `boot/kernelCpp`. The [64-bit kernel plan](plan.md) proposes the following longer-term target organization.
+The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `boot/kernelCpp`. Some folders below are proposals.
 
 | Directory | Purpose |
 | --- | --- |

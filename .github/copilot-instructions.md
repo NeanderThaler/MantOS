@@ -3,7 +3,8 @@
 ## Session handoff
 
 - Start with `git status --short --branch`, `git log`, and `git diff`; preserve commits and untracked work from other agents.
-- [plan.md](<../#documentation/plan.md>) is an existing 64-bit kernel plan. Do not delete or rewrite it during unrelated 32-bit tasks.
+- The [roadmap](<../#documentation/roadmap.md>) gives the goal, the milestones and the rules for the board; open tasks are issues on GitHub. Do not write handoff or status files into the repository; keep the guides and issues current instead.
+- The Pi's SD card cannot be replaced and also starts Linux. Read the [rules for the board](<../#documentation/raspberry-pi.md#recovery-rules-for-every-phase>) before anything that touches it.
 - Delegate only independent, bounded work. Give each subagent explicit file ownership, validation expectations, and a no-commit/no-push default.
 - Review the actual diff and status after delegation; subagents may make unrelated edits or commits.
 - Avoid destructive reset and clean operations. Use `git show` and `git diff` for non-destructive inspection and recovery.

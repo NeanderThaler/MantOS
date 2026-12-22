@@ -122,7 +122,23 @@ The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus
 | [clipboard.rs](../../programs/desktop/src/clipboard.rs) | Copied text and pasting it as keys |
 | [geometry.rs](../../programs/desktop/src/geometry.rs) | Re-export of the shared GUI rectangle type |
 
-See the [window manager plan](../window-manager-plan.md) and [graphics plan](../graphics.md) for the architecture and remaining work.
+See [Graphics](../graphics.md) for the way from here to the screen.
+
+## When changing something
+
+- Kernel code that produces work for a program must wake the waiting programs (`sched::notify`). A program must look for all its work before it waits.
+- The codes `0x60` to `0x67` stand for characters that need AltGr. The keyboard driver creates them, and the desktop pastes with them.
+- Assets end in `.dat`, because `.gitignore` excludes `*.bin`. The `.gitattributes` files beside them keep Git from changing their bytes.
+- After changing the design, run `python3 tools/make_wallpapers.py` or `python3 tools/make_desktop_assets.py` and commit the output.
+- The Spleen font requires [its license text](../../kernel/shared/assets/SPLEEN-LICENSE.txt) to be distributed with MantOS images.
+
+## Known limits
+
+- Ctrl+C does not stop programs that were started with `spawn`, nor programs in the text console. Such a program also competes with the shell for keys.
+- The editor redraws its whole window after every key, and the mouse wheel does not scroll its file.
+- AltGr does not type `€`, `²`, `³` or `µ`.
+- Resizing does not wrap old text again.
+- Only tested with the display adapter and mouse of QEMU, not on a real PC.
 
 ## Build, test and install
 

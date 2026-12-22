@@ -69,4 +69,4 @@ The ARM command checks the core-only target; it does not imply target runtime te
 - **WP06:** `net::diagnostics` encodes MANT events, while `net::frame` and `net::checksum` provide shared codecs for E1000 and SMSC adapter work. This is not a shared socket runtime or physical-delivery proof.
 - **WP07:** `files::RamFileSystem` is the portable read-only RAM reader; `fat32`, `block`, `partition`, and `filesystem` provide the shared block-backed FAT32 implementation. No mounted Pi filesystem is claimed.
 
-The next gates are consumer wiring and identical offline fixtures. Native common initialization, physical Ethernet delivery, and a mounted Pi filesystem remain separate integration work. See the [immediate plan](../../%23documentation/immediate-next-steps.md) for WP00–WP07 status and the WP03 offline command.
+Both kernels are built on this library. See the [roadmap](../../%23documentation/roadmap.md) for what comes next.

@@ -46,7 +46,7 @@ class DocumentVersionTests(unittest.TestCase):
 
 
 class CuratedDocumentTests(unittest.TestCase):
-    def test_module_abi_is_in_system_after_syscalls(self):
+    def test_module_abi_follows_syscalls_in_its_own_section(self):
         with temporary_directory() as directory, patch.multiple(
             docs_service,
             BASE_DIR=Path(directory).resolve(),
@@ -60,9 +60,9 @@ class CuratedDocumentTests(unittest.TestCase):
             self.assertEqual(list(pages), ["syscalls", "module-abi"])
             self.assertEqual(pages["module-abi"]["file"], "module-abi.md")
             self.assertEqual(pages["module-abi"]["title"], "Module ABI")
-            self.assertEqual(pages["module-abi"]["folders"], ["System"])
+            self.assertEqual(pages["module-abi"]["folders"], ["PC"])
 
-    def test_pre_kernel_is_in_system_between_boot_and_kernel(self):
+    def test_pre_kernel_is_between_boot_and_kernel(self):
         with temporary_directory() as directory, patch.multiple(
             docs_service,
             BASE_DIR=Path(directory).resolve(),
@@ -77,7 +77,7 @@ class CuratedDocumentTests(unittest.TestCase):
             self.assertEqual(list(pages), ["boot", "pre-kernel", "kernel"])
             self.assertEqual(pages["pre-kernel"]["file"], "pre-kernel.md")
             self.assertEqual(pages["pre-kernel"]["title"], "Pre-kernel")
-            self.assertEqual(pages["pre-kernel"]["folders"], ["System"])
+            self.assertEqual(pages["pre-kernel"]["folders"], ["PC"])
 
 
 class NestedDocumentTests(unittest.TestCase):

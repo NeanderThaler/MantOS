@@ -1,6 +1,6 @@
 # Raspberry Pi plan
 
-This is the board-specific bring-up and recovery record for the [unified MantOS work packages](immediate-next-steps.md). Its phase numbers describe hardware readiness, not a separate kernel roadmap. Shared services are implemented once for both required targets. Offline development can proceed before a physical gate passes; board promotion cannot.
+This is the board-specific bring-up and recovery record for the [unified MantOS work packages](roadmap.md). Its phase numbers describe hardware readiness, not a separate kernel roadmap. Shared services are implemented once for both required targets. Offline development can proceed before a physical gate passes; board promotion cannot.
 
 ## Current status and objective
 
@@ -105,7 +105,7 @@ Each package has a single owner. The coordinator owns this plan, shared build en
 | F1: ARM checkpoints | Encoder agent, [boot trace](../kernel/arm/rust/src/boot_trace.rs) | Implemented a bounded RAM log before network readiness. No disk writes. |
 | F2: Snapshot reader | Reader agent, [decoder](../tools/pi_boot_trace.py) and [tests](../tools/pi_boot_trace_test.py) | Validates local snapshots, rejects corruption and stale runs, identifies the last recorded stage. |
 | F3: Trace integration | Coordinator, [firmware](../kernel/arm/rust/src/ethernet.rs) and [emulator](../kernel/arm/check_ethernet.py) | Decoded all 11 simulated runs. No physical trace was recovered from the earlier builds. |
-| G: Shared OS (11-14) | [WP07 and WP09–WP16](immediate-next-steps.md) | Integrate the same filesystem, runtime, SDK, programs and desktop as x86-64. Promote on hardware only after F passes. No changes to Linux media. |
+| G: Shared OS (11-14) | [WP07 and WP09–WP16](roadmap.md) | Integrate the same filesystem, runtime, SDK, programs and desktop as x86-64. Promote on hardware only after F passes. No changes to Linux media. |
 
 ### Phase 4: reproducible build
 
@@ -351,7 +351,7 @@ The instrumented test image (27,348 bytes, SHA-256 `4d862901c8c42a1f989c0e559a77
 
 - [Current boot process and disk layout](boot.md)
 - [32-bit pre-kernel/intermediary](pre-kernel.md)
-- [Current 64-bit Rust kernel plan](plan.md)
+- [Architecture](architecture.md)
 - [Repository README](../README.md)
 - [kexec manual](https://manpages.debian.org/trixie/kexec-tools/kexec.8.en.html)
 - [Raspberry Pi one-shot boot semantics and model coverage](https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/bootflow-eeprom.adoc#fail-safe-os-updates-tryboot)

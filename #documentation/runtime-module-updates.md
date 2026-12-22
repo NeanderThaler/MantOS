@@ -254,4 +254,4 @@ Each target needs its own evidence. Host tests do not prove native Pi behavior, 
 - A staged fallback becomes active only after a restart and valid journal/image checks.
 - User-space module faults are contained, and no direct ring-0 callbacks remain in the AI module path.
 - The validation matrix has explicit results for QEMU and the native Raspberry Pi, with stable Ethernet regression checks.
-- [Immediate next steps](immediate-next-steps.md), the [documentation index](index.md), and the documentation viewer catalog are synchronized.
+- The [roadmap](roadmap.md) and the guides are current.

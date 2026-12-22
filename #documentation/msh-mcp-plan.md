@@ -99,18 +99,11 @@ Additional details:
 
 The server advertises only these tools. It does not expose raw filesystem, process-kill, or arbitrary syscall operations.
 
-## Terminal and process changes required
+## What exists already
 
-The current terminal API is shell-centric: `msh` binds a terminal, reads scancodes, and writes output, while the desktop owns terminal creation and draining. That is insufficient for a wrapper controlling a foreground child process. The plan therefore includes these changes:
+The desktop and `telnetd` made most of the necessary changes. Programs inherit the terminal of the program that starts them, their input and output go through it, and closing a terminal ends all its programs. Only the owner of a terminal can send keys to it and read its output. The number of programs is no longer limited.
 
-1. **Terminal ownership and exclusivity.** The wrapper creates and owns the terminal. The desktop's existing owner checks must continue to prevent it from draining or injecting into that terminal. MCP mode must not also attach a desktop window to the same terminal.
-2. **Process terminal association.** When `msh` binds a terminal, associate that terminal with the shell process. New child processes inherit the association. Clear it when a process exits or is reaped.
-3. **Foreground input routing.** Track the foreground process for the shell session. `SYS_READ_CHAR` for an associated foreground child must read the terminal input queue instead of the physical keyboard. The shell at its prompt continues to use `terminal_read`.
-4. **Output routing.** Route output syscalls from associated shell children to the terminal capture queue. Audit `write_char`, `write_bytes`, `write_unicode`, and any direct console paths so output is captured once and not duplicated.
-5. **Lifecycle cleanup.** On shell exit, client disconnect, wrapper shutdown, or process failure, clear foreground/terminal associations and close or reap owned processes as appropriate.
-6. **Resource limits.** MantOS currently supports eight processes. Account for the wrapper, shell child, foreground application, desktop, and existing network daemons. Fail cleanly when no slot is available; do not panic or silently leak a process.
-
-These changes must preserve the existing owner checks for `terminal_send`, `terminal_read`, `terminal_write`, and `terminal_recv`. The wrapper, not an untrusted MCP message, remains the only process allowed to inject into its owned terminal.
+Four terminals exist for the desktop, `telnetd` and this wrapper together. The wrapper must fail with a clear message when none is free.
 
 ## MCP server event loop
 
