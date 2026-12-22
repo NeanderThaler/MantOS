@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 67 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 68 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), but only the separate test image `mantos-hid` fills them so far. In MantOS itself, call 2 returns keys only in a terminal, such as one of [telnetd](programs/telnetd.md). Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -185,6 +185,7 @@ The [network interface](../kernel/shared/src/net/calls.rs) is nonblocking. For T
 | 29 | `SYS_NET_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Bytes copied, or `0` when closed and drained. |
 | 30 | `SYS_NET_SEND` | `fd: word`, `in: ptr`, `length: word` | Bytes queued for transmission, not delivery confirmation. |
 | 31 | `SYS_NET_CLOSE` | `fd: word` | Releases the descriptor; returns `0`. The connection finishes in the background and is reset after 10 seconds if the peer does not respond. |
+| 67 | `SYS_NET_CONNECT` | `fd: word`, `ipv4: u32`, `port: u16` | Starts a TCP connection from a socket descriptor, or reports its state. Returns `-2` while connecting, `0` when connected, `-4` refused, `-5` timeout, or `-6` for no route, cable, or address; invalid descriptors return `-3`. |
 
 A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. Closing a listener resets connections that nobody accepted yet. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.
 
@@ -270,7 +271,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 66 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 68 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

@@ -24,6 +24,165 @@ fn rejects_output(address: usize) -> bool {
     unsafe { sdk::raw::read_file(path.as_ptr(), address as *mut u8) == -2 }
 }
 
+fn connect_error(error: sdk::tcp::ConnectError) -> u64 {
+    sdk::write_str("connect: ");
+    sdk::write_str(error.message());
+    sdk::write_str("\n");
+    1
+}
+
+fn argument_text(index: usize, output: &mut [u8]) -> Option<&str> {
+    let length = sdk::argument(index, output)?;
+    if length == output.len() {
+        return None;
+    }
+    core::str::from_utf8(&output[..length]).ok()
+}
+
+fn connect_mode() -> u64 {
+    let count = sdk::argument_count();
+    if !(3..=4).contains(&count) {
+        sdk::write_str("usage: worker connect HOST PORT [COUNT]\n");
+        return 1;
+    }
+    let mut host_buffer = [0u8; 256];
+    let mut port_buffer = [0u8; 8];
+    let (Some(host), Some(port_text)) = (
+        argument_text(1, &mut host_buffer),
+        argument_text(2, &mut port_buffer),
+    ) else {
+        return 1;
+    };
+    let Ok(port) = port_text.parse::<u16>() else {
+        return 1;
+    };
+    let fd = match sdk::tcp::open(host, port) {
+        Ok(fd) => fd,
+        Err(error) => return connect_error(error),
+    };
+    let amount = if count == 4 {
+        let mut buffer = [0u8; 16];
+        let Some(text) = argument_text(3, &mut buffer) else {
+            sdk::close(fd);
+            return 1;
+        };
+        let Ok(amount) = text.parse::<usize>() else {
+            sdk::close(fd);
+            return 1;
+        };
+        amount
+    } else {
+        0
+    };
+    if amount == 0 {
+        let line = b"hello from worker\n";
+        loop {
+            let sent = sdk::send(fd, line);
+            if sent == line.len() as i64 {
+                break;
+            }
+            if sent < 0 && sent != sdk::CONNECT_WOULD_BLOCK {
+                sdk::close(fd);
+                return 1;
+            }
+            sdk::wait_event(10);
+        }
+        let mut buffer = [0u8; 2048];
+        loop {
+            match sdk::recv(fd, &mut buffer) {
+                0 => break,
+                length if length > 0 => sdk::write_bytes(&buffer[..length as usize]),
+                sdk::CONNECT_WOULD_BLOCK => {
+                    sdk::wait_event(10);
+                }
+                _ => {
+                    sdk::close(fd);
+                    return 1;
+                }
+            }
+        }
+        sdk::close(fd);
+        return 0;
+    }
+
+    let mut sent = 0usize;
+    let mut received = 0usize;
+    let mut send_sum = 0x811c_9dc5u32;
+    let mut receive_sum = send_sum;
+    let mut send_buffer = [0u8; 2048];
+    let mut receive_buffer = [0u8; 2048];
+    while received < amount {
+        if sent < amount {
+            let length = (amount - sent).min(send_buffer.len());
+            for (index, byte) in send_buffer[..length].iter_mut().enumerate() {
+                *byte = ((sent + index) as u8).wrapping_mul(37).wrapping_add(11);
+            }
+            match sdk::send(fd, &send_buffer[..length]) {
+                result if result > 0 => {
+                    let result = result as usize;
+                    for byte in &send_buffer[..result] {
+                        send_sum = (send_sum ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+                    }
+                    sent += result;
+                }
+                sdk::CONNECT_WOULD_BLOCK => {}
+                _ => {
+                    sdk::close(fd);
+                    return 1;
+                }
+            }
+        }
+        match sdk::recv(fd, &mut receive_buffer) {
+            result if result > 0 => {
+                let result = result as usize;
+                for byte in &receive_buffer[..result] {
+                    receive_sum = (receive_sum ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+                }
+                received += result;
+            }
+            0 => break,
+            sdk::CONNECT_WOULD_BLOCK => {}
+            _ => {
+                sdk::close(fd);
+                return 1;
+            }
+        }
+        sdk::wait_event(1);
+    }
+    sdk::write_str("sent=");
+    // Counts are small enough for the fixed test; print them in decimal.
+    fn decimal(mut value: usize, output: &mut [u8; 24]) -> usize {
+        let mut at = output.len();
+        loop {
+            at -= 1;
+            output[at] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                return at;
+            }
+        }
+    }
+    let mut numbers = [0u8; 24];
+    let at = decimal(sent, &mut numbers);
+    sdk::write_bytes(&numbers[at..]);
+    sdk::write_str(" received=");
+    let at = decimal(received, &mut numbers);
+    sdk::write_bytes(&numbers[at..]);
+    sdk::write_str(" send-checksum=");
+    let at = decimal(send_sum as usize, &mut numbers);
+    sdk::write_bytes(&numbers[at..]);
+    sdk::write_str(" receive-checksum=");
+    let at = decimal(receive_sum as usize, &mut numbers);
+    sdk::write_bytes(&numbers[at..]);
+    sdk::write_str(if sent == amount && received == amount && send_sum == receive_sum {
+        " match=yes\n"
+    } else {
+        " match=no\n"
+    });
+    sdk::close(fd);
+    u64::from(sent != amount || received != amount || send_sum != receive_sum)
+}
+
 fn write_worker_status(pid: u32, status: &str) {
     let mut output = [0u8; 64];
     output[..7].copy_from_slice(b"worker ");
@@ -80,6 +239,9 @@ fn overflow_stack() -> bool {
 pub extern "C" fn app_main() -> u64 {
     let mut argument = [0u8; 16];
     if let Some(length) = sdk::argument(0, &mut argument) {
+        if &argument[..length] == b"connect" {
+            return connect_mode();
+        }
         if &argument[..length] == b"fault" {
             unsafe { core::ptr::read_volatile(KERNEL_ADDRESS as *const u8) };
             sdk::write_str("worker fault was ignored\n");
