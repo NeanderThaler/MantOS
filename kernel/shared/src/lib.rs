@@ -1,5 +1,6 @@
 #![no_std]
 
+pub mod blocks;
 pub mod boot;
 pub mod console;
 pub mod elf;
