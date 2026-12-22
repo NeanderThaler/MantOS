@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
 use mantos_core::files::{RamEntry, RamFileSystem};
 use mantos_core::runtime::{self, Target};
+use mantos_core::sched::MAX_PROCESSES;
 
 use mantos_arm_smoke::{
     board, console,
@@ -49,7 +50,7 @@ macro_rules! program {
 static FILES: [RamEntry; 2] = [
     RamEntry::directory(
         "bin",
-        &[program!("hello"), program!("parent"), program!("worker")],
+        &[program!("demo"), program!("hello"), program!("parent"), program!("worker")],
     ),
     RamEntry::file("hello.txt", b"Hello\n"),
 ];
@@ -308,7 +309,14 @@ fn check_programs() -> Result<(), Stage> {
     check(runtime::kill::<Pi>(workers[1]) == Ok(()))?;
     check(runtime::wait::<Pi>(workers[0]) == Ok(42) && runtime::wait::<Pi>(workers[2]) == Ok(42))?;
     check(runtime::locked::<Pi, _>(|table| table.count()) == 0)?;
-    check((0..8).all(|process| Pi::process_state(process) == State::Empty))
+    check((0..MAX_PROCESSES).all(|process| Pi::process_state(process) == State::Empty))?;
+
+    // Requests, fills, verifies and returns memory, twice at the same time.
+    let users = ["1", "2"].map(|seed| {
+        runtime::start::<Pi>("/bin/demo", &["worker", seed, "2", "50000"]).unwrap_or(0)
+    });
+    require(users.iter().all(|&id| runtime::wait::<Pi>(id) == Ok(0)), Stage::Memory)?;
+    require(memory::used_pages() == 0, Stage::Memory)
 }
 
 fn finish(result: Result<(), Stage>) -> ! {
@@ -357,12 +365,14 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
     unsafe {
         *addr_of_mut!(REPORT) = Some(Report::start());
         // The firmware must leave the memory of the kernel and programs alone.
-        if board::check_tree_with_image_end(dtb, memory::MEMORY_END as u64).is_err() {
+        if board::check_tree_with_image_end(dtb, memory::MEMORY_START as u64).is_err() {
             finish(Err(Stage::Memory));
         }
         console::initialize();
         process::mount(RamFileSystem::new(&FILES));
-        memory::initialize();
+        if !memory::initialize(dtb) {
+            finish(Err(Stage::Memory));
+        }
         interrupts::initialize();
         sched::spawn(first);
         sched::start()

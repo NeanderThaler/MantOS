@@ -8,7 +8,8 @@ use mantos_core::files::RamFileSystem;
 use mantos_core::graphics;
 use mantos_core::net::stack::Stack;
 use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
-use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND};
+use mantos_core::extra_memory::NOT_USER;
+use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
 use mantos_core::sched::State;
 use mantos_core::syscall::*;
 use mantos_core::terminal::Terminals;
@@ -119,7 +120,10 @@ impl Target for Pi {
         let file = open(path).ok_or(ERROR_NOT_FOUND)?;
         // SAFETY: The shared rules load only into unused places of the table,
         // with interrupts disabled.
-        let loaded = unsafe { memory::load(file, process) }.ok_or(ERROR_INVALID)?;
+        let loaded = unsafe { memory::load(file, process) }.map_err(|error| match error {
+            memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+        })?;
         let process = Process {
             slot: process,
             page_directory: loaded.space as u64,
@@ -131,8 +135,9 @@ impl Target for Pi {
         Ok((process, loaded.entry.into()))
     }
 
-    /// Each place in the process table has its own fixed memory.
-    fn free_memory(_: &Process) {}
+    fn free_memory(process: &Process) {
+        memory::release(process.slot);
+    }
 
     fn release_resources(id: u32) {
         screen::release(id);
@@ -141,11 +146,11 @@ impl Target for Pi {
     }
 
     fn memory_bytes(process: &Process) -> u64 {
-        process.pages() * memory::PAGE as u64
+        (process.pages() + memory::extra_pages(process.slot)) * memory::PAGE as u64
     }
 
     fn total_memory() -> u64 {
-        memory::POOL_SIZE as u64
+        memory::total()
     }
 
     fn cpu_stats() -> (u64, u64) {
@@ -195,6 +200,11 @@ fn graphics_draw(address: u64, count: u64) -> u64 {
 extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -> u32 {
     let (first, second, third) = (first.into(), second.into(), third.into());
     let result = match number.into() {
+        SYS_MEMORY_MAP => {
+            sched::current_process().map_or(NOT_USER, |process| memory::map(process, first)) as u64
+        }
+        SYS_MEMORY_UNMAP => sched::current_process()
+            .map_or(NOT_USER, |process| memory::unmap(process, first, second)) as u64,
         SYS_GFX_INFO => graphics_info(first),
         SYS_GFX_DRAW => graphics_draw(first, second),
         SYS_GFX_PRESENT => {

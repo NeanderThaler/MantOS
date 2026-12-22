@@ -190,7 +190,8 @@ class Neighbor:
         for command, answer in {
                 "ls": b"bin/\r\nwww/\r\nhello.txt\r\n", "cat /HELLO.txt": b"Hello\r\n",
                 "hello": b"Hello from MantOS!\r\n", "cd www": b"", "pwd": b"/www\r\n",
-                "nothing": b"Executable not found\r\n"}.items():
+                "nothing": b"Executable not found\r\n",
+                "demo worker 1 1 40000": b""}.items():
             telnet.send(command.encode() + b"\r\n")
             output = telnet.wait_for(b"msh> ")
             assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)

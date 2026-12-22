@@ -181,7 +181,7 @@ impl View {
     /// A name, a bar and a value in one line.
     fn meter(&mut self, y: i32, name: &[u8], percent: u8, value: &Text) {
         const LEFT: i32 = MARGIN + 4 * GLYPH;
-        const WIDTH: i32 = INNER - 11 * GLYPH;
+        const WIDTH: i32 = INNER - 13 * GLYPH;
         self.text(MARGIN, y, name, FAINT);
         self.rect(LEFT, y + 3, WIDTH, 10, TRACK);
         let filled = (WIDTH * i32::from(percent) + 50) / 100;

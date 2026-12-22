@@ -56,6 +56,7 @@ static FILES: [RamEntry; 3] = [
     RamEntry::directory(
         "bin",
         &[
+            program!("demo"),
             program!("hello"),
             program!("load"),
             program!("msh"),
@@ -200,7 +201,7 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
     unsafe {
         *addr_of_mut!(REPORT) = Some(Report::start());
         // The firmware must leave the memory of the kernel and programs alone.
-        if board::check_tree_with_image_end(dtb, memory::MEMORY_END as u64).is_err() {
+        if board::check_tree_with_image_end(dtb, memory::MEMORY_START as u64).is_err() {
             fail(Stage::Board);
         }
         console::initialize();
@@ -211,7 +212,9 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         #[cfg(feature = "serial-network")]
         let mac = Some([2, 0, 0, 0, 0, 1]);
         network::configure(NETWORK, mac);
-        memory::initialize();
+        if !memory::initialize(dtb) {
+            fail(Stage::Board);
+        }
         interrupts::initialize();
         sched::spawn(first);
         sched::spawn(network::thread);
