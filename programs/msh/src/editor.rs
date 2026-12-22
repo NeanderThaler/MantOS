@@ -534,7 +534,7 @@ fn wait_key(document: &mut Document) -> u8 {
             document.ensure_visible();
             return 0;
         }
-        mantos_sdk::yield_now();
+        mantos_sdk::wait_event(u32::MAX);
     }
 }
 

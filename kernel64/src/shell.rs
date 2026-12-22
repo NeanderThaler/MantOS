@@ -284,7 +284,7 @@ pub fn run() -> ! {
                 }
             }
         } else {
-            core::hint::spin_loop();
+            crate::sched::wait_event(u32::MAX);
         }
     }
 }

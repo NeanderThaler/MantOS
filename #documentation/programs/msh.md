@@ -26,7 +26,9 @@ The default search path is `/bin`. A bare command is searched in each colon-sepa
 
 The [desktop](desktop.md) starts `msh` with the number of a terminal as its first argument. The shell binds itself to it, and programs it runs then share the window. An optional second argument is a command to run first; the shell stays open afterwards.
 
-A program started with `spawn` shares the window too. If it reads keys, it competes with the shell for them, so start interactive programs such as `top` without `spawn`.
+Press Ctrl+C in a window to stop the program that the shell waits for. At the prompt, Ctrl+C discards the line. In the text console it only discards the line.
+
+A program started with `spawn` shares the window too, but Ctrl+C does not stop it. If it reads keys, it competes with the shell for them, so start interactive programs such as `top` without `spawn`.
 
 ## Proposed MCP wrapper
 

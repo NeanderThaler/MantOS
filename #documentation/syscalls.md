@@ -1,6 +1,6 @@
 # Syscalls
 
-MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel64/src/arch/x86_64/syscall.rs) implements the 53 calls numbered 0 through 52 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
+MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel64/src/arch/x86_64/syscall.rs) implements the 55 calls numbered 0 through 54 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
 
 ## Module ABI boundary
 
@@ -41,6 +41,16 @@ message_len equ $ - message
 Rust programs can use `mantos_sdk::write_str("Hello, MantOS!\n")` instead. The [SDK wrappers](../programs/sdk/src/lib.rs) handle register placement and convert some raw results to booleans or options. See the [SDK guide](programs/sdk.md) for startup and linking.
 
 **Reading the contract:** every row gives its input types and result convention. Zero can mean success, no data, or failure depending on the call. Check negative results first where `sword` is specified. Output pointers must be writable for the bytes copied; filesystem list/read additionally validate their entire fixed output ranges. Zero-length input/output operations may skip pointer validation.
+
+## Waiting for work
+
+A program that polls for input should not call `SYS_YIELD` in a loop, because that keeps the CPU busy. Use `SYS_WAIT_EVENT` instead:
+
+1. Look for all work: keys, mouse events, terminal output, sockets.
+2. If there was none, call `SYS_WAIT_EVENT`.
+3. Start again.
+
+Events are keys, mouse movement, terminal input, output and size changes, received network packets, broken connections, and the start or end of a process. Every waiting program wakes up for every event and looks for itself. The kernel remembers an event that arrives between steps 1 and 2, and then step 2 returns at once. Repeat step 1 until it finds nothing, because several events are remembered as one. Pass a limit if the program also has timeouts.
 
 ## Console and keyboard
 
@@ -86,6 +96,7 @@ The [process handlers](../kernel64/src/arch/x86_64/process_syscall.rs) copy path
 | 15 | `SYS_WAIT` | `pid: u32` | Blocks until exit; returns signed 32-bit exit status, `-4` not found, or `-5` busy. |
 | 16 | `SYS_YIELD` | — | Gives scheduler a chance to run another task; returns `0` on resumption. |
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
+| 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Fills `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least its size. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
 | 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. Current `argv` contains `count` 64-bit little-endian pointers (up to four); proposed ARMv6 must contain 32-bit pointers. |
@@ -133,6 +144,9 @@ The [terminal service](../kernel64/src/terminal.rs) connects an owner, normally 
 | 40 | `SYS_TERMINAL_RECV` | `id: word`, `out: ptr`, `capacity: word` | Owner drains shell output; returns byte count or `0` if empty. |
 | 41 | `SYS_TERMINAL_CLOSE` | `id: word` | Owner releases the terminal and ends every process that still uses it; returns `0` on success. |
 | 51 | `SYS_TERMINAL_RESIZE` | `id: word`, `columns: word`, `rows: word` | Owner reports the visible size, 1 to 65,535 each; returns `0` on success. |
+| 54 | `SYS_TERMINAL_INTERRUPT` | `id: word` | Owner ends the foreground program, as Ctrl+C should; returns `0`, or `-1` if there is none. |
+
+The foreground program is the one the bound shell waits for with call 15, together with any program that this one waits for. After call 54 their exit status is 130. The shell itself keeps running.
 
 Calls 9 and 10 reach the owner as ANSI sequences: `ESC[2J` followed by `ESC[H`, and `ESC[row;columnH` counting from one. Owners must interpret both.
 
@@ -220,7 +234,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 53 calls. Wrapper coverage does not establish ARM support.
+The SDK has wrappers for all 55 calls. Wrapper coverage does not establish ARM support.
 
 Run the host contract check from the repository root:
 

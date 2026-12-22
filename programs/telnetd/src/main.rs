@@ -58,7 +58,9 @@ fn send_all(fd: u64, mut bytes: &[u8]) -> bool {
                 }
                 bytes = &bytes[sent..];
             }
-            WOULD_BLOCK => sdk::yield_now(),
+            WOULD_BLOCK => {
+                sdk::wait_event(10);
+            }
             _ => return false,
         }
     }
@@ -421,6 +423,8 @@ struct Session {
     input_end: usize,
     last_input: u64,
     child: Option<Child>,
+    /// Made progress since the main loop last looked.
+    busy: bool,
 }
 
 impl Session {
@@ -444,6 +448,7 @@ impl Session {
             input_end: 0,
             last_input: now,
             child: None,
+            busy: false,
         }
     }
 
@@ -557,6 +562,7 @@ impl Session {
                 return sdk::recv(self.fd, &mut []) == WOULD_BLOCK;
             }
             self.child = None;
+            self.busy = true;
             self.report(child);
             self.last_input = now;
             if !self.prompt() {
@@ -568,6 +574,7 @@ impl Session {
                 received if received > 0 => {
                     self.input_start = 0;
                     self.input_end = received as usize;
+                    self.busy = true;
                     self.last_input = now;
                 }
                 WOULD_BLOCK => return now.wrapping_sub(self.last_input) < IDLE_TICKS,
@@ -638,7 +645,7 @@ fn open_listener() -> Option<u64> {
         if fd != WOULD_BLOCK {
             return None;
         }
-        sdk::yield_now();
+        sdk::wait_event(10);
     }
 }
 
@@ -648,13 +655,17 @@ pub extern "C" fn app_main() -> u64 {
     let mut sessions: [Option<Session>; MAX_SESSIONS] = [const { None }; MAX_SESSIONS];
     loop {
         let Some(listener) = open_listener() else {
-            sdk::yield_now();
+            sdk::wait_event(100);
             continue;
         };
         loop {
             let now = sdk::ticks();
+            let mut busy = false;
             match sdk::accept(listener) {
-                fd if fd >= 0 => admit(&mut sessions, fd as u64, now),
+                fd if fd >= 0 => {
+                    admit(&mut sessions, fd as u64, now);
+                    busy = true;
+                }
                 WOULD_BLOCK => {}
                 _ => break,
             }
@@ -665,7 +676,14 @@ pub extern "C" fn app_main() -> u64 {
                     }
                 }
             }
-            sdk::yield_now();
+            for session in sessions.iter_mut().flatten() {
+                busy |= core::mem::take(&mut session.busy);
+            }
+            // More input may be waiting after progress. Otherwise only timeouts
+            // need attention without an event.
+            if !busy {
+                sdk::wait_event(100);
+            }
         }
         let _ = sdk::close(listener);
     }

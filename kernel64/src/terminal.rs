@@ -121,6 +121,7 @@ pub fn send(id: u64, scancode: u8) -> i64 {
         terminal.input[terminal.input_head] = scancode;
         terminal.input_head = (terminal.input_head + 1) % INPUT_CAPACITY;
         terminal.input_len += 1;
+        crate::sched::notify();
         0
     };
     crate::sched::interrupt_restore(flags);
@@ -164,6 +165,7 @@ pub fn read_key(id: u64) -> Option<u8> {
 pub fn write(id: u64, bytes: &[u8]) -> bool {
     let Some(index) = index(id) else { return false };
     let mut rest = bytes;
+    let mut event = false;
     loop {
         let flags = crate::sched::interrupt_save();
         let terminal = &mut terminals()[index];
@@ -173,12 +175,18 @@ pub fn write(id: u64, bytes: &[u8]) -> bool {
         if active {
             let count = terminal.push_output(rest);
             rest = &rest[count..];
+            if count != 0 {
+                crate::sched::notify();
+            }
         }
         crate::sched::interrupt_restore(flags);
         if !active || rest.is_empty() || owned {
+            if event {
+                crate::sched::return_event();
+            }
             return active;
         }
-        crate::sched::yield_now();
+        event |= crate::sched::wait_event(u32::MAX);
     }
 }
 
@@ -203,9 +211,25 @@ pub fn resize(id: u64, columns: u16, rows: u16) -> i64 {
     if allowed {
         terminal.columns = columns;
         terminal.rows = rows;
+        crate::sched::notify();
     }
     crate::sched::interrupt_restore(flags);
     if allowed { 0 } else { ERROR }
+}
+
+/// Ends the program in the foreground of a terminal, as Ctrl+C should.
+pub fn interrupt(id: u64) -> i64 {
+    let Some(index) = index(id) else { return NOT_FOUND };
+    let terminal = &terminals()[index];
+    if terminal.active
+        && terminal.owner == crate::sched::current_id()
+        && terminal.shell != 0
+        && crate::process::interrupt_foreground(terminal.shell)
+    {
+        0
+    } else {
+        ERROR
+    }
 }
 
 /// Returns the columns and rows of a terminal.
@@ -225,6 +249,10 @@ pub fn recv_output(id: u64, output: &mut [u8]) -> i64 {
         return ERROR;
     }
     let length = output.len().min(terminal.output_len);
+    if terminal.output_len == OUTPUT_CAPACITY {
+        // Writers may be waiting for space.
+        crate::sched::notify();
+    }
     for target in &mut output[..length] {
         *target = terminal.output[terminal.output_tail];
         terminal.output_tail = (terminal.output_tail + 1) % OUTPUT_CAPACITY;

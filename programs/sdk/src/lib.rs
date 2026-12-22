@@ -51,6 +51,8 @@ const SYS_TERMINAL_RECV: u64 = 40;
 const SYS_TERMINAL_CLOSE: u64 = 41;
 const SYS_TERMINAL_RESIZE: u64 = 51;
 const SYS_CONSOLE_SIZE: u64 = 52;
+const SYS_WAIT_EVENT: u64 = 53;
+const SYS_TERMINAL_INTERRUPT: u64 = 54;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -301,6 +303,15 @@ pub fn terminal_resize(id: u64, columns: usize, rows: usize) -> i64 {
     ))
 }
 
+/// Ends the program that the shell of a terminal waits for. Returns `0`, or a
+/// negative error if there is none.
+pub fn terminal_interrupt(id: u64) -> i64 {
+    match target::from_u64(id) {
+        Some(id) => signed_result(syscall1(SYS_TERMINAL_INTERRUPT, id)),
+        None => -1,
+    }
+}
+
 /// Returns the columns and rows of the console.
 pub fn console_size() -> (usize, usize) {
     let size = u32_result(syscall1(SYS_CONSOLE_SIZE, ZERO));
@@ -322,6 +333,17 @@ pub fn wait(pid: u32) -> i64 {
 
 pub fn getpid() -> u32 {
     u32_result(syscall1(17, ZERO))
+}
+
+/// Sleeps until something happens that this program may be interested in, or
+/// for at most `ticks` hundredths of a second. `u32::MAX` waits for over a year.
+///
+/// Events are keys, mouse movement, terminal output, network traffic, and the
+/// start or end of a process, for any program. So look for work first, and call
+/// this only if there was none. An event that arrives in between is remembered.
+/// Returns `false` if the time ran out.
+pub fn wait_event(ticks: u32) -> bool {
+    result_equals(syscall1(SYS_WAIT_EVENT, from_u32(ticks)), 1)
 }
 
 pub fn yield_now() {

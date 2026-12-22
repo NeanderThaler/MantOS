@@ -55,6 +55,8 @@ pub const SYS_MEMORY_MAP: u64 = 49;
 pub const SYS_MEMORY_UNMAP: u64 = 50;
 pub const SYS_TERMINAL_RESIZE: u64 = 51;
 pub const SYS_CONSOLE_SIZE: u64 = 52;
+pub const SYS_WAIT_EVENT: u64 = 53;
+pub const SYS_TERMINAL_INTERRUPT: u64 = 54;
 
 #[repr(C)]
 pub struct GraphicsInfo {
@@ -286,6 +288,11 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_TERMINAL_RECV => super::terminal_syscall::recv(arg1, arg2, arg3),
         SYS_TERMINAL_CLOSE => super::terminal_syscall::close(arg1),
         SYS_TERMINAL_RESIZE => super::terminal_syscall::resize(arg1, arg2, arg3),
+        SYS_TERMINAL_INTERRUPT => super::terminal_syscall::interrupt(arg1),
+        SYS_WAIT_EVENT => {
+            let ticks = u32::try_from(arg1).unwrap_or(u32::MAX);
+            u64::from(crate::sched::wait_event(ticks))
+        }
         SYS_CONSOLE_SIZE => console_syscall::size(),
         SYS_YIELD => {
             crate::sched::yield_now();

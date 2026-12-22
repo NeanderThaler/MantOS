@@ -148,7 +148,7 @@ pub(crate) fn sys_write_file(path: &[u8], data: &[u8]) -> bool {
     path_text(path).is_some_and(|path| sdk::write_file(path, data))
 }
 
-/// Returns 0 if no key is waiting. Callers should yield before trying again.
+/// Returns 0 if no key is waiting. Callers should wait for an event then.
 pub(crate) fn sys_read_char() -> u8 {
     sdk::read_char()
 }
@@ -306,6 +306,8 @@ fn run_executable(
     let status = sdk::wait(pid);
     if status < 0 {
         sys_write_str("Could not wait for executable\n");
+    } else if status == sdk::EXIT_INTERRUPT {
+        sys_write_str("^C\n");
     } else if status != 0 {
         sys_write_str("Executable exited with an error\n");
     }
@@ -515,6 +517,7 @@ pub extern "C" fn app_main() -> u64 {
     search_path[..DEFAULT_SEARCH_PATH.len()].copy_from_slice(DEFAULT_SEARCH_PATH);
     let mut search_path_length = DEFAULT_SEARCH_PATH.len();
     let mut shift = false;
+    let mut control = false;
     sys_write_str("msh> ");
     if let Some(first) = sdk::argument(1, &mut line) {
         sys_write_bytes(&line[..first]);
@@ -534,13 +537,20 @@ pub extern "C" fn app_main() -> u64 {
     loop {
         let scancode = sys_read_char();
         if scancode == 0 {
-            sdk::yield_now();
+            sdk::wait_event(u32::MAX);
             continue;
         }
 
         match scancode {
             0x2a | 0x36 => shift = true,
             0xaa | 0xb6 => shift = false,
+            0x1d => control = true,
+            0x9d => control = false,
+            0x2e if control => {
+                sys_write_str("^C\nmsh> ");
+                length = 0;
+            }
+            _ if control => {}
             0x1c => {
                 sys_write_char(b'\n');
                 if handle_command(

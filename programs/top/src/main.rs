@@ -192,7 +192,7 @@ pub extern "C" fn app_main() -> u64 {
     loop {
         let scancode = sdk::read_char();
         if scancode == 0 {
-            sdk::yield_now();
+            sdk::wait_event(u32::MAX);
             continue;
         }
         match scancode {
