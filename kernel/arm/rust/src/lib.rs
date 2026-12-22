@@ -16,7 +16,6 @@ pub mod filesystem;
 pub mod gpio;
 #[cfg(target_arch = "arm")]
 pub mod interrupts;
-pub mod lfn;
 pub mod memory;
 pub mod mmio;
 #[cfg(target_arch = "arm")]
