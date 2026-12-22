@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory = $true, Position = 0)]
     [ValidateSet('ListIssues', 'GetIssue', 'CreateIssue', 'UpdateIssue', 'Comment',
         'AddSubIssue', 'BlockedBy', 'CreateLabel',
+        'ListMilestones', 'CreateMilestone', 'SetMilestone',
         'ListPulls', 'GetPull', 'CreatePull', 'UpdatePull', 'MergePull')]
     [string]$Action,
 
@@ -19,6 +20,8 @@ param(
     [string[]]$Labels,
     [ValidateSet('open', 'closed', 'all')]
     [string]$State,
+    # The number of a milestone, not of an issue.
+    [int]$Milestone,
 
     # Branches of a pull request. Both must exist on GitHub.
     [string]$Head,
@@ -217,6 +220,20 @@ switch ($Action) {
     'CreateLabel' {
         if (-not $Title) { throw 'CreateLabel needs -Title.' }
         (Invoke-GitHub POST '/labels' @{ name = $Title; color = '5319e7' }).name
+    }
+    'ListMilestones' {
+        Invoke-GitHub GET "/milestones?state=$filter&per_page=100" | ForEach-Object { $_ } |
+            Where-Object { $_ } | Select-Object number, state, title, open_issues, closed_issues
+    }
+    'CreateMilestone' {
+        if (-not $Title) { throw 'CreateMilestone needs -Title.' }
+        (Invoke-GitHub POST '/milestones' @{ title = $Title }).number
+    }
+    'SetMilestone' {
+        $id = Get-Number
+        if ($Milestone -le 0) { throw 'SetMilestone needs -Milestone.' }
+        Invoke-GitHub PATCH "/issues/$id" @{ milestone = $Milestone } | Out-Null
+        "#$id is in milestone $Milestone"
     }
     'ListPulls' {
         Invoke-GitHub GET "/pulls?state=$filter&per_page=100" | ForEach-Object { $_ } |
