@@ -395,6 +395,8 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-arm")
     parser.add_argument("--dtb", type=Path, help="device tree captured from the board")
     parser.add_argument("--pictures", type=Path, help="save a picture every 30 seconds here")
+    parser.add_argument("--address", default="192.168.178.36/24",
+                        help="address or 'dhcp' in the image for the board; the emulated network keeps its own")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
@@ -402,7 +404,7 @@ def main():
             old.unlink()
     tree = args.dtb.read_bytes() if args.dtb else device_tree()
     networked = build("--serial-network")
-    image = build()
+    image = build("--address", args.address)
     symbols = read_symbols(image.with_suffix(".elf"))
     present, spi = symbols["screen_present"], symbols["screen_initialize"]
     fail = struct.pack("<2I", 0xE3A00000, 0xE12FFF1E)  # return 0

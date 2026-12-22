@@ -7,9 +7,9 @@ MantOS is a hobby operating system for two machines: the PC (x86-64) and the Ras
 | | PC | Raspberry Pi 1 B+ |
 | --- | --- | --- |
 | Programs in private memory, as many as fit | yes | yes, 1,000 at once on the board |
-| Web server, shell over telnet, DNS | yes | yes, DNS not yet tested on the board |
-| Network address from DHCP | yes | optional, not yet tested on the board |
-| Files | FAT32 disk, read and write | part of the kernel image, read only |
+| Web server, shell over telnet, files with `curl`, DNS, `ping` | yes | yes |
+| Network address from DHCP | yes | optional |
+| Files | FAT32 disk, and `/tmp` in memory | part of the kernel image, and `/tmp` in memory |
 | Screen | text console, and a desktop with windows | status on a small 240×240 display |
 | Input | PS/2 keyboard and mouse | USB is in progress |
 | Tested | in QEMU | on the real board |

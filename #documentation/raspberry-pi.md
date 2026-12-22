@@ -149,6 +149,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-22 | Status display and telnet shell | Passed | 182 further sessions plus page loads |
 | 2026-12-22 | Memory allocation | Passed twice | 439 MiB filled and checked |
 | 2026-12-22 | Dynamic process tables | Passed twice | 1,000 programs in 23.4 s |
+| 2026-12-22 | DHCP, DNS, `ping`, `/tmp` and files over the network | Passed twice | Up 733 KB/s, down 27 KB/s |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)
@@ -190,6 +191,12 @@ Two one-minute runs used pages from about 440 MiB. The second run also used grow
 ### A thousand programs at once on the board (2026-12-22; passed)
 
 Two runs started 300 and then 1,000 sleeping programs. The second took 23.4 seconds. Their stacks and page tables used 55 MiB. The web page and shell stayed responsive, and all programs ended after the shell closed.
+
+### Network services on the board (2026-12-22; passed)
+
+Two runs of one minute with the image `87156e81836f…` (520,308 bytes). The router gave the address, gateway and DNS server. `nslookup` and `ping` reached `example.com` on the internet in 20 to 40 ms. The PC sent a program to `/tmp` with `curl`, and it ran. 300 KB came back unchanged; a wrong password was refused. 200 more programs ran beside this. Extra offline time was 79.7 seconds in the first run. Boot files, partition table and p3 were unchanged.
+
+Sending from the board is slow, because MantOS waits for the confirmation of each segment.
 
 ## Lessons
 
