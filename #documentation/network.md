@@ -9,6 +9,8 @@
 
 A QEMU networking path is implemented in the 64-bit Rust kernel. It includes PCI enumeration, an `e1000` DMA driver with polling and IRQ completion, Ethernet II, IPv4, ARP, UDP datagram sockets, a small TCP connection state machine, nonblocking user socket syscalls, and the `webserver` and `telnetd` processes. UDP parsing validates lengths, fragmentation, TTL, and checksums; received datagrams use bounded per-socket queues. UDP payloads are limited to 1472 bytes so unfragmented IPv4 packets stay within the 1500-byte MTU. Port-zero datagrams and receives on unbound sockets are rejected.
 
+TCP programs can now initiate connections with syscall 67, including retransmission, ARP resolution, MSS negotiation, and distinct refusal, timeout, and route errors.
+
 The 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) remains the one-way boot loader. The initial NIC driver is built into the 64-bit Rust kernel and does not depend on the experimental module loader.
 
 The [Raspberry Pi Ethernet trial](raspberry-pi.md) shares [Ethernet/ARP/IPv4/UDP encoding](../kernel/shared/src/net/frame.rs) and [checksums](../kernel/shared/src/net/checksum.rs) with the 64-bit Rust kernel. Its separate ARM image uses the B+ USB host and LAN9514, not PCI, QEMU addresses or x86 sockets. Simulator results are not evidence of physical Ethernet operation.
