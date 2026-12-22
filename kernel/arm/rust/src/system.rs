@@ -60,6 +60,7 @@ static FILES: [RamEntry; 3] = [
     RamEntry::directory(
         "bin",
         &[
+            program!("console"),
             program!("demo"),
             program!("hello"),
             program!("load"),

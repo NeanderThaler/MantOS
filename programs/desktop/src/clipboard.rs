@@ -1,6 +1,6 @@
 //! Copied text, and pasting it into a terminal as if it were typed.
 
-use crate::terminal_screen::{LINES, MAX_COLUMNS};
+use mantos_sdk::terminal_screen::{LINES, MAX_COLUMNS};
 
 /// Fits everything one terminal keeps, with a line end after each line.
 pub const CAPACITY: usize = (MAX_COLUMNS + 1) * LINES;
