@@ -53,7 +53,7 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `kernel/shared/src/console.rs`, `file_calls.rs` | Text output, keys and files of programs, and the keyboard layout from `/keyboard.conf` | Shared; runs on the PC and the Pi |
 | `kernel/shared/src/pages.rs`, `extra_memory.rs` | Hands out pages of physical memory, and extra memory to programs | Shared; runs on the PC and the Pi |
 | `kernel/x64/src/sched/mod.rs` | Kernel stacks, page-table activation, interrupt blocking and context switching for the shared scheduler | Implemented for fixed capacities |
-| `kernel/x64/src/fs/fat32.rs` | FAT32 mounting, file reads/writes, and directory listing | Implemented |
+| `kernel/shared/src/fat32.rs` | FAT32 mounting, file reads/writes, and directory listing | Implemented |
 | `kernel/shared/src/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
 | `kernel/shared/src/elf.rs` | Checks ELF32 and ELF64 programs and loads ELF32 ones | Shared; runs on the PC and the Pi |
 | `kernel/x64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |

@@ -1,5 +1,6 @@
 #![no_std]
 
+pub mod block;
 pub mod blocks;
 pub mod boot;
 pub mod console;
@@ -7,6 +8,8 @@ pub mod elf;
 pub mod extra_memory;
 pub mod file_calls;
 pub mod files;
+pub mod fat32;
+pub mod filesystem;
 pub mod font;
 pub mod graphics;
 pub mod hid;
@@ -15,6 +18,7 @@ pub mod lfn;
 pub mod log;
 pub mod net;
 pub mod pages;
+pub mod partition;
 pub mod process;
 pub mod runtime;
 pub mod sched;
