@@ -116,7 +116,7 @@ Required WP02, WP05 and WP06. On 2026-12-22 the SD log identified the run before
 
 ## Wave 3 — The same user programs
 
-WP09 and WP10 can proceed in parallel offline once their individual prerequisites pass. The PC already has [physical allocation](../kernel/x64/src/process/physical.rs) and [anonymous mappings](../kernel/x64/src/process/anonymous.rs) in development. Reuse their behavior and tests, not their x86 page-table format or virtual addresses.
+WP09 and WP10 can proceed in parallel offline once their individual prerequisites pass. The PC already has [physical allocation](../kernel/shared/src/pages.rs) and [anonymous mappings](../kernel/x64/src/process/anonymous.rs) in development. Reuse their behavior and tests, not their x86 page-table format or virtual addresses.
 
 | Package | Requires | Assignment and acceptance test |
 | --- | --- | --- |
