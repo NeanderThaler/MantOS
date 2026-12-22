@@ -11,7 +11,8 @@ The SDK is a shared `no_std` Rust library and a small set of build-time files fo
 | [raw.rs](../../programs/sdk/src/raw.rs) | `unsafe` calls with caller-supplied addresses, for testing kernel pointer checks |
 | [abi.rs](../../programs/sdk/src/abi.rs) | C-compatible process, graphics, and mouse structures, constructors, and layout tests |
 | [entry.asm](../../programs/sdk/src/entry.asm) | Startup stub that calls `app_main()` and exits with its return value |
-| [linker.ld](../../programs/sdk/linker.ld) | Static image layout beginning at `0x400000` |
+| [target_arm.rs](../../programs/sdk/src/target_arm.rs) | System calls and startup code for the Raspberry Pi |
+| [linker.ld](../../programs/sdk/linker.ld), [linker_arm.ld](../../programs/sdk/linker_arm.ld) | Static image layout beginning at `0x400000`, for the PC and the Pi |
 | [validate_elf.py](../../programs/sdk/validate_elf.py) | Host-side MantOS ELF64 profile validator |
 | [tests/test_validate_elf.py](../../programs/sdk/tests/test_validate_elf.py) | Validator unit tests |
 
@@ -43,3 +44,5 @@ Run its unit tests from the SDK directory with `python3 -m unittest discover -s 
 ## Build usage
 
 Applications declare `mantos-sdk = { path = "../sdk" }` in their Cargo manifests. The root Makefile provides `msh_image`, `worker_image`, `hello_image`, `parent_image`, `desktop_image`, `webserver_image`, `telnetd_image`, and `mrustc_image` targets and installs the resulting programs into `/bin`. See the [executables and user-program ABI plan](../executables.md) for the complete format and startup contract.
+
+**Raspberry Pi:** `make arm-selftest` builds `hello`, `parent` and `worker` from the same sources for ARMv6. [build.py](../../kernel/arm/rust/build.py) passes the target, linker script and compiler options. The [ARM README](../../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs) lists what works there.

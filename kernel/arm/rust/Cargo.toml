@@ -31,8 +31,8 @@ test = false
 bench = false
 
 [[bin]]
-name = "mantos-threads"
-path = "src/threads.rs"
+name = "mantos-selftest"
+path = "src/selftest.rs"
 test = false
 bench = false
 

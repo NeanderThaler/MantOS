@@ -1,5 +1,5 @@
-//! Checks threads on the shared scheduler: preemption, saved registers, sleeping,
-//! waking, ending and reuse. Uses no storage, USB or network.
+//! Checks the kernel on the Pi: threads on the shared scheduler, protected memory,
+//! and the same programs as on the PC. Uses no storage, USB or network.
 //!
 //! The result is shown like that of the SD log images: steady light and a reset
 //! after 60 seconds, or flashes that count the failed [`Stage`].
@@ -9,10 +9,15 @@
 use core::ptr::{addr_of_mut, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
+use mantos_core::files::{RamEntry, RamFileSystem};
+use mantos_core::runtime::{self, Target};
+
 use mantos_arm_smoke::{
-    board,
-    interrupts::{self, interrupt_save, TICKS_PER_SECOND},
-    native_card::Report,
+    board, console,
+    interrupts::{self, interrupt_restore, interrupt_save, TICKS_PER_SECOND},
+    memory,
+    native_card::{native_log_feed_watchdog, Report},
+    process::{self, Pi},
     sched::{self, State, SPAWN_ERROR},
 };
 
@@ -28,11 +33,30 @@ enum Stage {
     Sleep = 4,
     Wake = 5,
     Reuse = 6,
+    Memory = 7,
+    Programs = 8,
 }
+
+macro_rules! program {
+    ($name:literal) => {
+        RamEntry::file(
+            $name,
+            include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/", $name)),
+        )
+    };
+}
+
+static FILES: [RamEntry; 2] = [
+    RamEntry::directory(
+        "bin",
+        &[program!("hello"), program!("parent"), program!("worker")],
+    ),
+    RamEntry::file("hello.txt", b"Hello\n"),
+];
 
 /// Zero while running, `RESULT_PASSED`, or the failed [`Stage`].
 #[no_mangle]
-pub static mut THREADS_RESULT: u32 = 0;
+pub static mut SELFTEST_RESULT: u32 = 0;
 static mut REPORT: Option<Report> = None;
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -228,6 +252,62 @@ fn check_reuse() -> Result<(), Stage> {
     Ok(())
 }
 
+/// Programs reach their own memory, and nothing else.
+fn check_memory() -> Result<(), Stage> {
+    const CASES: [(u32, bool, bool); 8] = [
+        (memory::IMAGE_START, false, true),
+        (memory::IMAGE_START, true, false),
+        (memory::STACK_START, true, true),
+        (memory::STACK_END - 4, true, true),
+        (0x1000, false, false),
+        (0x60_0000, false, false),
+        (0x100_0000, false, false),
+        (0x2020_0000, false, false),
+    ];
+    console::forget();
+    // The program must not run before its memory is checked.
+    let status = interrupt_save();
+    let id = runtime::start::<Pi>("/bin/hello", &[]).unwrap_or(0);
+    let space = runtime::locked::<Pi, _>(|table| {
+        table.find(id).map(|index| table.get(index).page_directory as usize)
+    });
+    let protected = space.is_some_and(|space| unsafe {
+        memory::activate(space);
+        let protected = CASES
+            .iter()
+            .all(|&(address, write, allowed)| memory::user_access(address, write) == allowed);
+        memory::activate(memory::kernel_space());
+        protected
+    });
+    interrupt_restore(status);
+    require(protected, Stage::Memory)?;
+    let greeted = runtime::wait::<Pi>(id) == Ok(0) && console::text() == b"Hello from MantOS!\n";
+    require(greeted, Stage::Programs)
+}
+
+/// Runs the PC's own test of processes, then several at the same addresses.
+fn check_programs() -> Result<(), Stage> {
+    let check = |ok| require(ok, Stage::Programs);
+    let start = |path| runtime::start::<Pi>(path, &[]).map_err(|_| Stage::Programs);
+    let printed = |text: &str| {
+        console::text().windows(text.len()).any(|part| part == text.as_bytes())
+    };
+    for _ in 0..3 {
+        console::forget();
+        let parent = start("/bin/parent")?;
+        check(runtime::wait::<Pi>(parent) == Ok(0))?;
+        for text in ["private-io-ok\n", "preempt-ok\n", "worker done\n", "parent wait ok\n"] {
+            check(printed(text))?;
+        }
+    }
+    let workers = [start("/bin/worker")?, start("/bin/worker")?, start("/bin/worker")?];
+    sched::wait_event(0);
+    check(runtime::kill::<Pi>(workers[1]) == Ok(()))?;
+    check(runtime::wait::<Pi>(workers[0]) == Ok(42) && runtime::wait::<Pi>(workers[2]) == Ok(42))?;
+    check(runtime::locked::<Pi, _>(|table| table.count()) == 0)?;
+    check((0..8).all(|process| Pi::process_state(process) == State::Empty))
+}
+
 fn finish(result: Result<(), Stage>) -> ! {
     let failed = result.err().map_or(0, |stage| stage as u32);
     if failed != 0 {
@@ -236,7 +316,7 @@ fn finish(result: Result<(), Stage>) -> ! {
     }
     unsafe {
         let result = if failed == 0 { RESULT_PASSED } else { failed };
-        write_volatile(addr_of_mut!(THREADS_RESULT), result);
+        write_volatile(addr_of_mut!(SELFTEST_RESULT), result);
         board::drain();
         (*addr_of_mut!(REPORT)).take().unwrap().finish(failed)
     }
@@ -254,17 +334,31 @@ extern "C" fn first() {
     }
 }
 
-/// Reports from the other thread, after the first one has ended as well. The
+/// Continues in the other thread, after the first one has ended as well. The
 /// timer keeps running, so a later fault would shorten the time to the reset.
 extern "C" fn last() {
     let ended = within(SECOND, || sched::state(0) == State::Exited);
-    finish(require(ended && sched::current_slot() == 1, Stage::Reuse))
+    // Programs take a while. Each group must finish within one watchdog period.
+    let next = || unsafe { native_log_feed_watchdog() };
+    finish(
+        require(ended && sched::current_slot() == 1, Stage::Reuse)
+            .map(|()| next())
+            .and_then(|()| check_memory())
+            .and_then(|()| check_programs()),
+    )
 }
 
 #[no_mangle]
-pub extern "C" fn mantos_arm_entry(_dtb: usize) -> ! {
+pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
     unsafe {
         *addr_of_mut!(REPORT) = Some(Report::start());
+        // The firmware must leave the memory of the kernel and programs alone.
+        if board::check_tree_with_image_end(dtb, memory::MEMORY_END as u64).is_err() {
+            finish(Err(Stage::Memory));
+        }
+        console::initialize();
+        process::mount(RamFileSystem::new(&FILES));
+        memory::initialize();
         interrupts::initialize();
         sched::spawn(first);
         sched::start()

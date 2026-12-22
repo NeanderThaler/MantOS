@@ -75,21 +75,22 @@ impl Arguments {
         count: 0,
     };
 
-    /// Copies arguments, or returns `None` if there are too many or too long ones.
-    pub fn new(arguments: &[&str]) -> Option<Self> {
-        if arguments.len() > MAX_ARGUMENTS {
-            return None;
-        }
-        let mut copy = Self::EMPTY;
+    /// Whether there are not too many and none is too long.
+    pub fn fit(arguments: &[&str]) -> bool {
+        arguments.len() <= MAX_ARGUMENTS
+            && arguments
+                .iter()
+                .all(|argument| argument.len() < ARGUMENT_CAPACITY)
+    }
+
+    /// Copies arguments that fit. This changes the record in place, because it is
+    /// too large to pass around on a kernel stack.
+    fn set(&mut self, arguments: &[&str]) {
         for (index, argument) in arguments.iter().enumerate() {
-            if argument.len() >= ARGUMENT_CAPACITY {
-                return None;
-            }
-            copy.bytes[index][..argument.len()].copy_from_slice(argument.as_bytes());
-            copy.lengths[index] = argument.len();
+            self.bytes[index][..argument.len()].copy_from_slice(argument.as_bytes());
+            self.lengths[index] = argument.len();
         }
-        copy.count = arguments.len();
-        Some(copy)
+        self.count = arguments.len();
     }
 
     pub fn count(&self) -> usize {
@@ -158,12 +159,12 @@ impl ProcessTable {
     }
 
     /// Records a loaded program and returns its new ID. It uses the terminal of
-    /// the process that started it.
+    /// the process that started it. The arguments must [fit](Arguments::fit).
     pub fn add(
         &mut self,
         index: usize,
         memory: Process,
-        arguments: Arguments,
+        arguments: &[&str],
         parent: Option<usize>,
     ) -> u32 {
         let id = self.last_id.checked_add(1).unwrap_or(1);
@@ -178,14 +179,14 @@ impl ProcessTable {
             cpu_ticks: 0,
             ..memory
         };
-        self.arguments[index] = arguments;
+        self.arguments[index].set(arguments);
         self.waiters[index] = None;
         id
     }
 
     /// Forgets a process and returns its record, so that its memory can be freed.
     pub fn remove(&mut self, index: usize) -> Process {
-        self.arguments[index] = Arguments::EMPTY;
+        self.arguments[index].count = 0;
         self.waiters[index] = None;
         core::mem::replace(&mut self.processes[index], Process::EMPTY)
     }
@@ -359,7 +360,7 @@ mod tests {
     /// Adds a process and returns its index and ID.
     fn add(table: &mut ProcessTable, parent: Option<usize>) -> (usize, u32) {
         let index = table.free_index().unwrap();
-        (index, table.add(index, Process::EMPTY, Arguments::EMPTY, parent))
+        (index, table.add(index, Process::EMPTY, &[], parent))
     }
 
     #[test]
@@ -482,14 +483,17 @@ mod tests {
     fn arguments_have_limits() {
         let longest = [b'a'; ARGUMENT_CAPACITY - 1];
         let longest = core::str::from_utf8(&longest).unwrap();
-        let arguments = Arguments::new(&["one", "", longest]).unwrap();
+        let texts = ["one", "", longest];
+        assert!(Arguments::fit(&texts));
+        let mut arguments = Arguments::EMPTY;
+        arguments.set(&texts);
         assert_eq!(arguments.count(), 3);
         assert_eq!(arguments.get(0), Some(&b"one"[..]));
         assert_eq!(arguments.get(1), Some(&b""[..]));
         assert_eq!(arguments.get(2), Some(longest.as_bytes()));
         assert_eq!(arguments.get(3), None);
-        assert!(Arguments::new(&["a"; MAX_ARGUMENTS + 1]).is_none());
+        assert!(!Arguments::fit(&["a"; MAX_ARGUMENTS + 1]));
         let too_long = [b'a'; ARGUMENT_CAPACITY];
-        assert!(Arguments::new(&[core::str::from_utf8(&too_long).unwrap()]).is_none());
+        assert!(!Arguments::fit(&[core::str::from_utf8(&too_long).unwrap()]));
     }
 }

@@ -26,7 +26,7 @@ const INTERRUPTS_DISABLED: u32 = 1 << 7;
 const HIGH_VECTORS: u32 = 1 << 13;
 
 /// Why and where the kernel stopped. `kind` is zero until then; 1 to 5 are an
-/// undefined instruction, a system call, a failed instruction fetch, a failed
+/// undefined instruction, a system call by the kernel, a failed instruction fetch, a failed
 /// data access and a fast interrupt.
 #[repr(C)]
 pub struct Fault {
@@ -134,22 +134,25 @@ unsafe extern "C" fn kernel_interrupt() {
     }
 }
 
+/// The memory address that the last forbidden access used.
+pub fn fault_address() -> u32 {
+    let address: u32;
+    unsafe { asm!("mrc p15, 0, {}, c6, c0, 0", out(reg) address, options(nostack)) };
+    address
+}
+
 /// Records the fault and stops. The watchdog then resets the board.
 #[no_mangle]
 unsafe extern "C" fn kernel_fault(kind: u32, instruction: u32) -> ! {
-    let (status, address): (u32, u32);
-    asm!(
-        "mrc p15, 0, {}, c5, c0, 0",
-        "mrc p15, 0, {}, c6, c0, 0",
-        out(reg) status, out(reg) address, options(nostack),
-    );
+    let status: u32;
+    asm!("mrc p15, 0, {}, c5, c0, 0", out(reg) status, options(nostack));
     write_volatile(
         addr_of_mut!(KERNEL_FAULT),
         Fault {
             kind,
             instruction,
             status,
-            address,
+            address: fault_address(),
             thread: sched::current_slot() as u32,
         },
     );

@@ -34,6 +34,10 @@ network checksum and frame codecs are implemented in `mantos_core::net`.
   what they return: a switch, a wait, a wake-up or the freeing of memory. They use no
   64-bit atomics, which ARMv6 lacks, and must stay valid when all bytes are zero where
   noted, so that they need no space in the kernel image.
+- **`runtime::Target`**: what a target provides for processes: threads, memory and
+  blocking interrupts. The functions in `runtime` start, wait for, end and stop
+  programs with it, in the order in which that is safe.
+- **`syscall`**: the numbers of all system calls, and the calls about processes.
 - **`keyboard_layout`**: translates set-1 scancodes. Reading a keyboard is up to the
   target.
 

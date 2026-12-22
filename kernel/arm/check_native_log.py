@@ -184,7 +184,7 @@ class Machine:
     """One QEMU run, controlled over QMP."""
 
     def __init__(self, qemu, image, tree, card, directory, feed=False,
-                 result="NATIVE_LOG_RESULT", extra=()):
+                 result="NATIVE_LOG_RESULT", serial="null", extra=()):
         raw = image.read_bytes()
         symbols = subprocess.check_output(
             ["readelf", "-sW", image.with_suffix(".elf")], text=True)
@@ -205,7 +205,7 @@ class Machine:
         stub.write_bytes(struct.pack("<4I", 0xE59F2000, 0xE59FF000, DTB, entry))
         dtb.write_bytes(tree)
         self.trace = directory / "trace.log"
-        command = [qemu, "-M", "raspi1ap", "-display", "none", "-serial", "null",
+        command = [qemu, "-M", "raspi1ap", "-display", "none", "-serial", serial,
                    "-monitor", "none", "-qmp", "stdio",
                    # Keep registers readable after a reset request, and run the
                    # virtual clock faster than real time.
