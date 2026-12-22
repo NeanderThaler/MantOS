@@ -1,7 +1,7 @@
 pub use super::allocator::PAGE_SIZE;
 use super::page_table::{ADDRESS_MASK, PRESENT_USER};
 use super::{page_table, physical, range};
-use crate::drivers::block::BlockDevice;
+use mantos_core::block::BlockDevice;
 use crate::fs::Fat32;
 
 pub use range::{IMAGE_END as USER_END, IMAGE_START as USER_START, STACK_END as USER_STACK_TOP};
