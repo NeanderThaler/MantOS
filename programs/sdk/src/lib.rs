@@ -79,6 +79,7 @@ const LIST_DIRECTORY_CAPACITY: usize = 4096;
 
 mod abi;
 pub mod dns;
+pub mod http;
 pub mod tcp;
 pub mod raw;
 mod target;
