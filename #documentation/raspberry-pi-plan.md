@@ -479,3 +479,19 @@ The PC's [msh](programs/msh.md) and [telnetd](programs/telnetd.md) ran on the Pi
 | Extra time over a normal reboot | 619 s; 618 were expected |
 
 The last picture in the panel had its clock at 0:10:12. Boot files, partition table and the first 8 MiB of p3 were unchanged.
+
+### All memory on the board (2026-12-22; passed)
+
+Two runs of one minute each. Programs got single pages from all memory that the device tree leaves to the kernel, about 440 MiB, and in the second run stacks that grow on demand. The images have SHA-256 `78eec300f4166b639ccfa661ee73d91b02a814047a631ed98bfedf2da100d637` and `fd9296a36fc1cf98d6968f2e6b3ecf0c162f24cca1e786fe7f8d275df9ac2fa9`. They contain no SD card code. A PC used the shell over telnet.
+
+| | Result |
+| --- | --- |
+| Sixteen programs at once (run 1) | All ran; three more were refused with `Too many programs are running` |
+| A request for 2 GB | Refused at once |
+| `demo worker 1 1 50000000`: up to 100 MB at once, filled and checked (run 2) | No wrong byte, 6.6 s |
+| `demo worker 1 1 230000000`: 439 MiB at once, almost all there is (run 2) | No wrong byte, 27.9 s |
+| Extra time over a normal reboot | 78.3 s and 81.6 s; 78 were expected |
+
+**Known problem:** the kernel clears the memory of one request without letting interrupts happen. During the largest one its clock stood still for about three seconds, so run 2 took longer.
+
+A request that fails because the memory is used up was tested only in the emulator. Boot files, partition table and the first 8 MiB of p3 were unchanged after both runs.
