@@ -188,7 +188,7 @@ pub fn run() -> ! {
                         }
                     } else if command_equals(&command[..length], b"layout") {
                         handled = true;
-                        if crate::keyboard_config::reload() {
+                        if mantos_core::file_calls::reload_layout::<crate::process::Pc>() {
                             write_layout_status();
                         } else {
                             serial::write_str("Could not reload keyboard layout\n");

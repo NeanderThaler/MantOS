@@ -106,7 +106,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     image = obj.with_name(name + ".bin")
     subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
     data = image.read_bytes()
-    maximum_size = 262144 if native_log or sd_log or kernel else 65536
+    maximum_size = 1 << 20 if kernel else 262144 if native_log or sd_log else 65536
     if not 0 < len(data) <= maximum_size:
         sys.exit(f"Invalid firmware size: {len(data)} (maximum {maximum_size})")
     print(f"Trial image: {image} ({len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()})")
@@ -128,7 +128,7 @@ def build_programs(directory, address, gateway):
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("hello", "load", "parent", "status", "webserver", "worker"):
+    for name in ("hello", "load", "msh", "parent", "status", "telnetd", "webserver", "worker"):
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",

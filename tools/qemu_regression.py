@@ -64,7 +64,7 @@ def _check_web_server(port, description):
 def _telnet(port, timeout):
     client = socket.create_connection(("127.0.0.1", port), 5)
     client.settimeout(timeout)
-    _read_until(client, b"mantos> ")
+    _read_until(client, b"msh> ")
     return client
 
 
@@ -94,7 +94,24 @@ def _check_idle_clients(web_port, telnet_port):
         waiting.sendall(b"wait 1\r\n")
         time.sleep(0.5)
         other.sendall(b"pwd\r\n")
-        _read_until(other, b"/\r\nmantos> ")
+        _read_until(other, b"\r\n/\r\nmsh> ")
+        # The output of a program arrives here, and Ctrl+C ends one.
+        other.sendall(b"/bin/hello\r\n")
+        _read_until(other, b"Hello from MantOS!")
+        _read_until(other, b"msh> ")
+        other.sendall(b"load 1 60\r\n")
+        time.sleep(1)
+        other.sendall(b"\x03")
+        _read_until(other, b"^C\r\nmsh> ")
+        other.sendall(b"exit\r\n")
+        while other.recv(4096):
+            pass
+    # Closing a connection ends its shell.
+    with _telnet(telnet_port, 10) as client:
+        client.sendall(b"ps\r\n")
+        shells = _read_until(client, b"msh> ").count(b" msh\r\n")
+        if shells != 1:
+            raise RuntimeError(f"{shells} shells are running for one client")
 
 
 def run(disk, kernel, qemu, timeout, run_dir):

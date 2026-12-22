@@ -1,0 +1,188 @@
+//! The system calls with which programs use files.
+
+use crate::files::FileSystem;
+use crate::keyboard_layout;
+use crate::runtime::Target;
+use crate::syscall::{
+    copy_path, ERROR_FILESYSTEM, ERROR_INVALID_OUTPUT, ERROR_INVALID_PATH, PATH_CAPACITY,
+    READ_CAPACITY,
+};
+
+const LIST_CAPACITY: usize = 4096;
+/// The longest name on a FAT disk, and the characters after it.
+const LINE_CAPACITY: usize = 258;
+const LAYOUT_PATH: &str = "/keyboard.conf";
+const LAYOUT_CAPACITY: usize = 256;
+
+const ERROR_OUTPUT: u64 = u64::MAX - 3;
+const ERROR_NOT_MOUNTED: u64 = u64::MAX - 4;
+
+/// Copies the path from the program and lets an operation use it with the files.
+fn with_path<T: Target>(
+    address: u64,
+    operation: impl FnOnce(&mut T::Files, &str) -> Option<u64>,
+) -> u64 {
+    let mut buffer = [0; PATH_CAPACITY];
+    let Some(path) = copy_path::<T>(address, &mut buffer) else {
+        return ERROR_INVALID_PATH;
+    };
+    match T::files(|files| operation(files, path)) {
+        Some(result) => result.unwrap_or(ERROR_FILESYSTEM),
+        None => ERROR_NOT_MOUNTED,
+    }
+}
+
+/// Writes one name per line, with a `/` after the name of a directory.
+pub fn list<T: Target>(path: u64, output: u64) -> u64 {
+    with_path::<T>(path, |files, path| {
+        if !T::writable(output, LIST_CAPACITY) {
+            return Some(ERROR_INVALID_OUTPUT);
+        }
+        let mut written = 0;
+        let mut fits = true;
+        let listed = files.list(path, &mut |name, is_directory| {
+            let mut line = [0; LINE_CAPACITY];
+            let end: &[u8] = if is_directory { b"/\n" } else { b"\n" };
+            let length = name.len() + end.len();
+            if name.is_empty() || length > LINE_CAPACITY || written + length > LIST_CAPACITY {
+                fits = false;
+            }
+            if fits {
+                line[..name.len()].copy_from_slice(name);
+                line[name.len()..length].copy_from_slice(end);
+                fits = T::copy_to_user(output + written as u64, &line[..length]);
+                written += length;
+            }
+        });
+        listed.then_some(if fits { written as u64 } else { ERROR_OUTPUT })
+    })
+}
+
+pub fn read<T: Target>(path: u64, output: u64) -> u64 {
+    with_path::<T>(path, |files, path| {
+        let Some(output) = T::user_memory(output, READ_CAPACITY, true) else {
+            return Some(ERROR_INVALID_OUTPUT);
+        };
+        files.read(path, unsafe { &mut *output }).map(|length| length as u64)
+    })
+}
+
+/// `range` points to the offset and the length, two `u64` numbers.
+pub fn read_range<T: Target>(path: u64, range: u64, output: u64) -> u64 {
+    with_path::<T>(path, |files, path| {
+        let mut bytes = [0; 16];
+        if !T::copy_from_user(range, &mut bytes) {
+            return Some(ERROR_INVALID_OUTPUT);
+        }
+        let range = u128::from_le_bytes(bytes);
+        let (offset, length) = (range as u64, (range >> 64) as u64);
+        let output = (length <= READ_CAPACITY as u64)
+            .then(|| T::user_memory(output, length as usize, true))
+            .flatten();
+        let Some(output) = output else {
+            return Some(ERROR_INVALID_OUTPUT);
+        };
+        files.read_range(path, offset, unsafe { &mut *output }).map(|length| length as u64)
+    })
+}
+
+/// Creates a file or replaces its content.
+pub fn write<T: Target>(path: u64, input: u64, length: u64) -> u64 {
+    with_path::<T>(path, |files, path| {
+        let input = usize::try_from(length)
+            .ok()
+            .and_then(|length| T::user_memory(input, length, false));
+        let Some(input) = input else {
+            return Some(ERROR_INVALID_OUTPUT);
+        };
+        files.write(path, unsafe { &*input }).then_some(0)
+    })
+}
+
+pub fn exists<T: Target>(path: u64) -> u64 {
+    with_path::<T>(path, |files, path| Some(files.is_file(path).into()))
+}
+
+pub fn is_directory<T: Target>(path: u64) -> u64 {
+    with_path::<T>(path, |files, path| Some(files.is_directory(path).into()))
+}
+
+/// Reads the keyboard layout from its configuration file.
+#[inline(never)]
+pub fn reload_layout<T: Target>() -> bool {
+    let mut bytes = [0; LAYOUT_CAPACITY];
+    T::files(|files| files.read(LAYOUT_PATH, &mut bytes))
+        .flatten()
+        .and_then(|length| core::str::from_utf8(&bytes[..length]).ok())
+        .is_some_and(keyboard_layout::set_layout_from_config)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::files::EXAMPLE_HELLO;
+    use crate::runtime::tests::{set_running, user_memory, Machine};
+    use std::vec::Vec;
+
+    const OUTPUT: u64 = 32;
+
+    /// A path at zero, a range at 16 and space for the output.
+    fn set_path(path: &str, range: (u64, u64), space: usize) {
+        let mut memory: Vec<u8> = path.bytes().collect();
+        memory.resize(16, 0);
+        memory.extend(range.0.to_le_bytes());
+        memory.extend(range.1.to_le_bytes());
+        memory.resize(OUTPUT as usize + space, 0);
+        set_running(Some(0), &memory);
+    }
+
+    fn output(length: u64) -> Vec<u8> {
+        user_memory()[OUTPUT as usize..][..length as usize].to_vec()
+    }
+
+    #[test]
+    fn directories_are_listed_line_by_line() {
+        set_path("/", (0, 0), LIST_CAPACITY);
+        let length = list::<Machine>(0, OUTPUT);
+        assert_eq!(output(length), b"hello.txt\ndocs/\n");
+        assert_eq!(is_directory::<Machine>(0), 1);
+        assert_eq!(exists::<Machine>(0), 0);
+
+        set_path("/hello.txt", (0, 0), LIST_CAPACITY - 1);
+        assert_eq!(list::<Machine>(0, OUTPUT), ERROR_INVALID_OUTPUT);
+        set_path("/hello.txt", (0, 0), LIST_CAPACITY);
+        assert_eq!(list::<Machine>(0, OUTPUT), ERROR_FILESYSTEM);
+        assert_eq!(is_directory::<Machine>(0), 0);
+        assert_eq!(exists::<Machine>(0), 1);
+    }
+
+    #[test]
+    fn files_are_read_whole_or_in_parts() {
+        set_path("/hello.txt", (6, 4), READ_CAPACITY);
+        assert_eq!(read::<Machine>(0, OUTPUT), EXAMPLE_HELLO.len() as u64);
+        assert_eq!(output(EXAMPLE_HELLO.len() as u64), EXAMPLE_HELLO);
+        assert_eq!(read_range::<Machine>(0, 16, OUTPUT), 4);
+        assert_eq!(output(4), EXAMPLE_HELLO[6..10]);
+
+        set_path("/hello.txt", (17, 100), 100);
+        assert_eq!(read_range::<Machine>(0, 16, OUTPUT), 2, "the file ends");
+        assert_eq!(read::<Machine>(0, OUTPUT), ERROR_INVALID_OUTPUT, "too little space");
+        set_path("/hello.txt", (u64::MAX, 100), 100);
+        assert_eq!(read_range::<Machine>(0, 16, OUTPUT), 0);
+        set_path("/hello.txt", (0, u64::MAX), 100);
+        assert_eq!(read_range::<Machine>(0, 16, OUTPUT), ERROR_INVALID_OUTPUT);
+        set_path("/missing", (0, 4), READ_CAPACITY);
+        assert_eq!(read::<Machine>(0, OUTPUT), ERROR_FILESYSTEM);
+        assert_eq!(read::<Machine>(1 << 40, OUTPUT), ERROR_INVALID_PATH);
+    }
+
+    #[test]
+    fn a_read_only_file_system_refuses_to_write() {
+        set_path("/new.txt", (0, 0), 4);
+        assert_eq!(write::<Machine>(0, OUTPUT, 4), ERROR_FILESYSTEM);
+        assert_eq!(write::<Machine>(0, OUTPUT, 5), ERROR_INVALID_OUTPUT);
+        assert!(!reload_layout::<Machine>(), "it has no configuration file");
+    }
+}

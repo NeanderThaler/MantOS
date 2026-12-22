@@ -203,6 +203,11 @@ pub fn notify() {
     locked(|scheduler| scheduler.notify());
 }
 
+/// Keeps an event for the next wait of the running thread.
+pub fn return_event() {
+    locked(|scheduler| scheduler.return_event());
+}
+
 /// Sleeps until an event or for a number of ticks. Returns at once if there
 /// was an event since the last call. Returns `false` if the time ran out.
 pub fn wait_event(ticks: u32) -> bool {

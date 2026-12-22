@@ -3,9 +3,12 @@
 //! A [`Target`] switches threads and manages memory. The functions here combine
 //! that with the rules of the [`ProcessTable`], in the order in which it is safe.
 
+use crate::console::Console;
+use crate::files::FileSystem;
 use crate::net::stack::Stack;
 use crate::process::{Arguments, Error, Process, ProcessTable, Wait, EXIT_INTERRUPT};
 use crate::sched::{State, MAX_PROCESSES};
+use crate::terminal::Terminals;
 
 // Results of the system calls that start, wait for and stop processes.
 pub const ERROR_INVALID: i32 = -1;
@@ -16,6 +19,9 @@ pub const ERROR_BUSY: i32 = -5;
 
 /// What processes need from the processor and the drivers of a target.
 pub trait Target: Sized {
+    type Files: FileSystem;
+    type Console: Console;
+
     /// Disables interrupts and returns the previous state.
     fn interrupt_save() -> usize;
     fn interrupt_restore(saved: usize);
@@ -29,6 +35,10 @@ pub trait Target: Sized {
     fn block_current();
     fn wake(thread: usize);
     fn wait_event(ticks: u32) -> bool;
+    /// Tells every thread that something may have changed.
+    fn notify();
+    /// Keeps an event for the next wait of the running thread.
+    fn return_event();
     /// Makes the thread of a loaded process ready to run.
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool;
     /// Stops the thread of another process.
@@ -56,12 +66,33 @@ pub trait Target: Sized {
     /// target sends the queued frames and passes on events.
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R;
 
+    /// Used with interrupts disabled, and not kept across a switch.
+    fn terminals() -> *mut Terminals;
+
+    /// Lets an operation use the files, with interrupts disabled. Returns `None`
+    /// if there are none.
+    fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
+
+    /// Memory of the running process, if it may read it, or also write it. Memory
+    /// of length zero is always allowed. Valid until the process changes it.
+    fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]>;
+
     /// Whether the running process may write all of this memory.
-    fn writable(address: u64, length: usize) -> bool;
+    fn writable(address: u64, length: usize) -> bool {
+        Self::user_memory(address, length, true).is_some()
+    }
+
     /// Copies from the running process, or returns `false` if it may not read it.
-    fn copy_from_user(address: u64, output: &mut [u8]) -> bool;
+    fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
+        let input = Self::user_memory(address, output.len(), false);
+        input.map(|input| output.copy_from_slice(unsafe { &*input })).is_some()
+    }
+
     /// Copies to the running process, or returns `false` if it may not write it.
-    fn copy_to_user(address: u64, input: &[u8]) -> bool;
+    fn copy_to_user(address: u64, input: &[u8]) -> bool {
+        let output = Self::user_memory(address, input.len(), true);
+        output.map(|output| unsafe { (*output).copy_from_slice(input) }).is_some()
+    }
 }
 
 /// Runs one operation on the table with interrupts disabled.
@@ -229,6 +260,16 @@ pub fn interrupt_foreground<T: Target>(shell: u32) -> bool {
     interrupted
 }
 
+/// Ends a program and those it waits for, as Ctrl+C should. Returns `false` if
+/// it has already ended.
+pub fn interrupt<T: Target>(id: u32) -> bool {
+    let saved = T::interrupt_save();
+    interrupt_foreground::<T>(id);
+    let interrupted = kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok();
+    T::interrupt_restore(saved);
+    interrupted
+}
+
 pub fn is_running<T: Target>(id: u32) -> bool {
     locked::<T, _>(|table| table.find(id).is_some_and(|index| !stopped::<T>(index)))
 }
@@ -238,7 +279,10 @@ pub(crate) mod tests {
     extern crate std;
 
     use super::*;
+    use crate::files::{example_image, RamFileSystem};
+    use std::boxed::Box;
     use std::cell::RefCell;
+    use std::string::String;
     use std::vec::Vec;
 
     /// A target without real threads: each test plays them itself.
@@ -251,6 +295,7 @@ pub(crate) mod tests {
         woken: Vec<usize>,
         /// Memory of the running process, from address zero.
         memory: Vec<u8>,
+        printed: String,
     }
 
     std::thread_local! {
@@ -262,6 +307,7 @@ pub(crate) mod tests {
             freed: Vec::new(),
             woken: Vec::new(),
             memory: Vec::new(),
+            printed: String::new(),
         }) };
     }
 
@@ -280,7 +326,37 @@ pub(crate) mod tests {
         machine(|machine| machine.memory.clone())
     }
 
+    /// Takes the text on the screen.
+    pub(crate) fn printed() -> String {
+        machine(|machine| core::mem::take(&mut machine.printed))
+    }
+
+    impl Console for Machine {
+        fn write_byte(byte: u8) {
+            Self::write_character(byte.into());
+        }
+        fn write_text(text: &str) {
+            machine(|machine| machine.printed.push_str(text));
+        }
+        fn write_character(character: char) {
+            machine(|machine| machine.printed.push(character));
+        }
+        fn write_screen(text: &str) {
+            Self::write_text(text);
+        }
+        fn read_key() -> Option<u8> {
+            None
+        }
+        fn clear() {}
+        fn set_cursor(_: usize, _: usize) -> bool {
+            true
+        }
+    }
+
     impl Target for Machine {
+        type Files = RamFileSystem<'static>;
+        type Console = Self;
+
         fn interrupt_save() -> usize {
             0
         }
@@ -312,6 +388,8 @@ pub(crate) mod tests {
         fn wait_event(ticks: u32) -> bool {
             ticks == 1
         }
+        fn notify() {}
+        fn return_event() {}
         fn start_thread(process: usize, _: u32, _: &Process, _: u64) -> bool {
             machine(|machine| {
                 if machine.startable {
@@ -358,8 +436,8 @@ pub(crate) mod tests {
         /// The only machine on its network: it receives what it sends.
         fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
             std::thread_local! {
-                static STACK: RefCell<std::boxed::Box<Stack>> =
-                    RefCell::new(std::boxed::Box::new(Stack::new()));
+                static STACK: RefCell<Box<Stack>> =
+                    RefCell::new(Box::new(Stack::new()));
             }
             STACK.with(|stack| {
                 let stack = &mut *stack.borrow_mut();
@@ -371,21 +449,20 @@ pub(crate) mod tests {
                 result
             })
         }
-        fn writable(address: u64, length: usize) -> bool {
-            machine(|machine| address as usize + length <= machine.memory.len())
+        fn terminals() -> *mut Terminals {
+            std::thread_local! {
+                static TERMINALS: *mut Terminals = Box::into_raw(Box::new(Terminals::new()));
+            }
+            TERMINALS.with(|terminals| *terminals)
         }
-        fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
-            machine(|machine| {
-                let start = address as usize;
-                let bytes = machine.memory.get(start..start.saturating_add(output.len()));
-                bytes.map(|bytes| output.copy_from_slice(bytes)).is_some()
-            })
+        fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+            Some(operation(&mut example_image()))
         }
-        fn copy_to_user(address: u64, input: &[u8]) -> bool {
+        fn user_memory(address: u64, length: usize, _: bool) -> Option<*mut [u8]> {
             machine(|machine| {
-                let start = address as usize;
-                let bytes = machine.memory.get_mut(start..start.saturating_add(input.len()));
-                bytes.map(|bytes| bytes.copy_from_slice(input)).is_some()
+                let start = usize::try_from(address).ok()?;
+                let memory = machine.memory.get_mut(start..start.checked_add(length)?);
+                memory.map(|memory| memory as *mut [u8])
             })
         }
     }

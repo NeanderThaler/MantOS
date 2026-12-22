@@ -3,8 +3,8 @@
 //! Each target reads the number and arguments from its registers, answers the
 //! calls that need its own drivers, and passes the others to [`dispatch`].
 
-use crate::net;
-use crate::process::{Process, MAX_ARGUMENTS, TERMINAL_CLOSED};
+use crate::{console, file_calls, keyboard_layout, net, terminal_calls};
+use crate::process::{Process, EXIT_INTERRUPT, MAX_ARGUMENTS, TERMINAL_CLOSED};
 use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
 use crate::sched::{State, MAX_PROCESSES};
 
@@ -85,8 +85,7 @@ fn negative(error: i32) -> u64 {
     i64::from(error) as u64
 }
 
-/// Answers a call about processes or the network, or returns -1 for an unknown
-/// number.
+/// Answers a call, or returns -1 for an unknown number.
 pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
     match number {
         SYS_EXIT => runtime::exit::<T>(first as i32),
@@ -104,6 +103,33 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_ARGUMENT => argument::<T>(first, second, third),
         SYS_PS => processes::<T>(first, second),
         SYS_PROCESS_NAME => process_name::<T>(first, second, third),
+        SYS_WRITE_CHAR => console::write_char::<T>(first as u8),
+        SYS_WRITE_BYTES => console::write_bytes::<T>(first, second),
+        SYS_WRITE_VGA => console::write_screen::<T>(first, second),
+        SYS_WRITE_UNICODE => console::write_unicode::<T>(first),
+        SYS_READ_CHAR => console::read_char::<T>(),
+        SYS_CLEAR_SCREEN => console::clear::<T>(),
+        SYS_SET_CURSOR => console::set_cursor::<T>(first, second),
+        SYS_CONSOLE_SIZE => console::size::<T>(),
+        SYS_TRANSLATE => keyboard_layout::translate(first as u8, second != 0)
+            .map_or(0, |character| character as u64),
+        SYS_LAYOUT_RELOAD if file_calls::reload_layout::<T>() => keyboard_layout::layout() as u64,
+        SYS_LAYOUT_RELOAD => u64::MAX,
+        SYS_FS_LIST => file_calls::list::<T>(first, second),
+        SYS_FS_READ => file_calls::read::<T>(first, second),
+        SYS_FS_READ_RANGE => file_calls::read_range::<T>(first, second, third),
+        SYS_FS_WRITE => file_calls::write::<T>(first, second, third),
+        SYS_FS_EXISTS => file_calls::exists::<T>(first),
+        SYS_FS_IS_DIR => file_calls::is_directory::<T>(first),
+        SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
+        SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,
+        SYS_TERMINAL_SEND => terminal_calls::send::<T>(first, second) as u64,
+        SYS_TERMINAL_READ => terminal_calls::read::<T>(first, second, third) as u64,
+        SYS_TERMINAL_WRITE => terminal_calls::write_output::<T>(first, second, third) as u64,
+        SYS_TERMINAL_RECV => terminal_calls::receive_output::<T>(first, second, third) as u64,
+        SYS_TERMINAL_RESIZE => terminal_calls::resize::<T>(first, second, third) as u64,
+        SYS_TERMINAL_INTERRUPT => terminal_calls::interrupt::<T>(first) as u64,
+        SYS_TERMINAL_CLOSE => terminal_calls::close::<T>(first) as u64,
         _ => net::calls::dispatch::<T>(number, first, second, third),
     }
 }
@@ -157,6 +183,10 @@ fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
 fn wait<T: Target>(id: u64) -> u64 {
     if id > i32::MAX as u64 {
         return negative(ERROR_NOT_FOUND);
+    }
+    // A Ctrl+C right after the start of a program came before anyone waited for it.
+    if terminal_calls::take_interrupt::<T>() && runtime::interrupt::<T>(id as u32) {
+        return negative(EXIT_INTERRUPT);
     }
     match runtime::wait::<T>(id as u32) {
         Ok(status) => negative(status),

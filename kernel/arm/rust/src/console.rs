@@ -73,6 +73,35 @@ pub fn forget() {
 
 pub struct Console;
 
+impl mantos_core::console::Console for Console {
+    fn write_byte(byte: u8) {
+        write(&[byte]);
+    }
+
+    fn write_text(text: &str) {
+        write(text.as_bytes());
+    }
+
+    fn write_character(character: char) {
+        write(character.encode_utf8(&mut [0; 4]).as_bytes());
+    }
+
+    fn write_screen(text: &str) {
+        Self::write_text(text);
+    }
+
+    /// There is no keyboard yet.
+    fn read_key() -> Option<u8> {
+        None
+    }
+
+    fn clear() {}
+
+    fn set_cursor(_: usize, _: usize) -> bool {
+        false
+    }
+}
+
 impl fmt::Write for Console {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         write(text.as_bytes());

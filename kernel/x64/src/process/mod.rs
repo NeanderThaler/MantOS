@@ -11,17 +11,26 @@ pub mod range;
 use mantos_core::net::stack::Stack;
 use mantos_core::process::ProcessTable;
 use mantos_core::runtime::{self, Target};
+use mantos_core::terminal::Terminals;
+use mantos_core::terminal_calls;
+
+use crate::drivers::ata::AtaDrive;
+use crate::fs::Fat32;
 
 pub use mantos_core::process::{Process, EXIT_FAULT};
 pub use mantos_core::runtime::{ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
 pub use mantos_core::sched::{State as ProcessState, MAX_PROCESSES};
 
 static mut TABLE: ProcessTable = ProcessTable::new();
+static mut TERMINALS: Terminals = Terminals::new();
 
 /// The PC, as the shared process rules see it.
 pub enum Pc {}
 
 impl Target for Pc {
+    type Files = Fat32<AtaDrive>;
+    type Console = crate::console::Console;
+
     fn interrupt_save() -> usize {
         crate::sched::interrupt_save() as usize
     }
@@ -60,6 +69,14 @@ impl Target for Pc {
 
     fn wait_event(ticks: u32) -> bool {
         crate::sched::wait_event(ticks)
+    }
+
+    fn notify() {
+        crate::sched::notify();
+    }
+
+    fn return_event() {
+        crate::sched::return_event();
     }
 
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
@@ -117,7 +134,7 @@ impl Target for Pc {
     fn release_resources(id: u32) {
         crate::drivers::framebuffer::release_graphics(id);
         crate::net::with_stack(|stack| stack.release_process(id));
-        crate::terminal::release_process(id);
+        terminal_calls::release_process::<Self>(id);
     }
 
     fn memory_bytes(process: &Process) -> u64 {
@@ -137,16 +154,21 @@ impl Target for Pc {
         crate::net::with_stack(operation)
     }
 
-    fn writable(address: u64, length: usize) -> bool {
+    fn terminals() -> *mut Terminals {
+        core::ptr::addr_of_mut!(TERMINALS)
+    }
+
+    fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+        crate::fs::file_system().map(|mut files| operation(&mut files))
+    }
+
+    /// Programs can write everything that they can read.
+    fn user_memory(address: u64, length: usize, _: bool) -> Option<*mut [u8]> {
+        if length == 0 {
+            return Some(&mut []);
+        }
         memory::valid_user_range(address, length)
-    }
-
-    fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
-        memory::copy_from_user(address, output)
-    }
-
-    fn copy_to_user(address: u64, input: &[u8]) -> bool {
-        memory::copy_to_user(address, input)
+            .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
     }
 }
 
@@ -176,24 +198,6 @@ pub fn wait(pid: u32) -> Result<i32, i32> {
 
 pub fn waitall() -> Result<(), i32> {
     runtime::wait_all::<Pc>()
-}
-
-pub fn current_terminal() -> u64 {
-    runtime::current_terminal::<Pc>()
-}
-
-pub fn attach_current(terminal: u64) {
-    if let Some(index) = crate::sched::current_process() {
-        locked(|table| table.attach(index, terminal));
-    }
-}
-
-pub fn end_terminal(terminal: u64) {
-    runtime::end_terminal::<Pc>(terminal);
-}
-
-pub fn interrupt_foreground(shell: u32) -> bool {
-    runtime::interrupt_foreground::<Pc>(shell)
 }
 
 pub fn account_tick(index: usize) {
