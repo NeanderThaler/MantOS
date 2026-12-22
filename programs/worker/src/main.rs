@@ -1,15 +1,23 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(not(feature = "alloc"))]
 use core::panic::PanicInfo;
 
 use mantos_sdk as sdk;
+
+#[cfg(feature = "alloc")]
+mod heap;
 
 const FILE_CAPACITY: usize = 65536;
 // Supervisor-only memory and the unmapped gap between the image and the stack.
 const KERNEL_ADDRESS: usize = 0x1000;
 const GAP_ADDRESS: usize = 0x600000;
 
+#[cfg(not(feature = "alloc"))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     sdk::write_str("worker panic\n");
@@ -237,6 +245,18 @@ fn overflow_stack() -> bool {
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
+    #[cfg(feature = "alloc")]
+    {
+        let mut command = [0u8; 16];
+        if let Some(length) = sdk::argument(0, &mut command) {
+            if &command[..length] == b"heap" {
+                return heap::run();
+            }
+            if &command[..length] == b"heapbench" {
+                return heap::benchmark();
+            }
+        }
+    }
     let mut argument = [0u8; 16];
     if let Some(length) = sdk::argument(0, &mut argument) {
         if &argument[..length] == b"connect" {
