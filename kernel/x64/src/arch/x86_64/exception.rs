@@ -27,6 +27,14 @@ fn is_process_fault(vector: u64, cs: u64) -> bool {
     cs & 3 == 3 && !matches!(vector, NMI | DOUBLE_FAULT | MACHINE_CHECK)
 }
 
+fn can_grow_stack(vector: u64, error: u64, cs: u64) -> bool {
+    vector == PAGE_FAULT
+        && cs & 3 == 3
+        && error & 0x01 == 0
+        && error & 0x08 == 0
+        && error & 0x10 == 0
+}
+
 fn name(vector: u64) -> &'static str {
     match vector {
         0 => "divide error",
@@ -50,7 +58,12 @@ fn fault_address() -> u64 {
 }
 
 #[no_mangle]
-extern "C" fn exception_handler(frame: &ExceptionFrame) -> ! {
+extern "C" fn exception_handler(frame: &ExceptionFrame) {
+    if can_grow_stack(frame.vector, frame.error, frame.cs)
+        && crate::process::memory::grow_stack(fault_address())
+    {
+        return;
+    }
     let process_fault = is_process_fault(frame.vector, frame.cs);
     let _ = if process_fault {
         write!(Console, "\nProcess {} stopped: ", crate::sched::current_id())
@@ -95,6 +108,23 @@ mod tests {
     fn machine_level_events_are_never_blamed_on_the_process() {
         for vector in [NMI, DOUBLE_FAULT, MACHINE_CHECK] {
             assert!(!is_process_fault(vector, USER_CODE));
+        }
+    }
+
+    #[test]
+    fn only_present_data_faults_from_user_mode_can_grow_the_stack() {
+        assert!(can_grow_stack(PAGE_FAULT, 0, USER_CODE));
+        assert!(can_grow_stack(PAGE_FAULT, 0x04, USER_CODE));
+        assert!(can_grow_stack(PAGE_FAULT, 0x06, USER_CODE));
+        for vector in [0, 6, 13, NMI, DOUBLE_FAULT, MACHINE_CHECK] {
+            assert!(!can_grow_stack(vector, 0, USER_CODE));
+        }
+        for error in [0x01, 0x08, 0x10, 0x09, 0x11, 0x18, 0x1f] {
+            assert!(!can_grow_stack(PAGE_FAULT, error, USER_CODE));
+        }
+        assert!(can_grow_stack(PAGE_FAULT, 0x02 | 0x04 | 0x20, USER_CODE));
+        for cs in [KERNEL_CODE, 0x22, 0x03] {
+            assert_eq!(can_grow_stack(PAGE_FAULT, 0, cs), cs & 3 == 3);
         }
     }
 }

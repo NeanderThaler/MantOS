@@ -45,6 +45,37 @@ fn write_worker_status(pid: u32, status: &str) {
     sdk::write_bytes(&output[..length]);
 }
 
+#[inline(never)]
+fn check_stack_depth(depth: usize) -> bool {
+    if depth == 0 {
+        return true;
+    }
+    let mut bytes = [0u8; 8192];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        unsafe {
+            core::ptr::write_volatile(byte, (depth as u8).wrapping_add(index as u8));
+        }
+    }
+    if !check_stack_depth(depth - 1) {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        if unsafe { core::ptr::read_volatile(byte) } != (depth as u8).wrapping_add(index as u8) {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn overflow_stack() -> bool {
+    let mut byte = 0u8;
+    unsafe { core::ptr::write_volatile(&mut byte, 1) };
+    let result = overflow_stack();
+    unsafe { core::ptr::read_volatile(&byte) };
+    result
+}
+
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
     let mut argument = [0u8; 16];
@@ -54,7 +85,16 @@ pub extern "C" fn app_main() -> u64 {
             sdk::write_str("worker fault was ignored\n");
             return 1;
         }
+        if &argument[..length] == b"overflow" {
+            let _ = overflow_stack();
+            return 1;
+        }
     }
+    if !check_stack_depth(75) {
+        sdk::write_str("stack-failed\n");
+        return 1;
+    }
+    sdk::write_str("stack-ok\n");
 
     let pid = sdk::getpid();
     let marker = unsafe { &mut *core::ptr::addr_of_mut!(MARKER) };

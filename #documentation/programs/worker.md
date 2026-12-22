@@ -6,16 +6,17 @@
 
 The entry point in [main.rs](../../programs/worker/src/main.rs):
 
-1. Reads its PID and writes marker bytes into a static buffer.
-2. Reads `/hello.txt` into a process-owned buffer and probes invalid destination addresses.
-3. Prints `private-io-ok` only when the valid read succeeds and the invalid reads are rejected.
-4. Performs a deterministic busy-work loop, then yields the CPU 1,024 times.
-5. Checks that its marker survived preemption and prints `preempt-ok` or `preempt-failed`.
-6. Prints `worker done` and returns status `42`.
+1. Uses 75 recursive 8 KiB stack frames, verifies their volatile writes and reads, and prints `stack-ok` on success.
+2. Reads its PID and writes marker bytes into a static buffer.
+3. Reads `/hello.txt` into a process-owned buffer and probes invalid destination addresses.
+4. Prints `private-io-ok` only when the valid read succeeds and the invalid reads are rejected.
+5. Performs a deterministic busy-work loop, then yields the CPU 1,024 times.
+6. Checks that its marker survived preemption and prints `preempt-ok` or `preempt-failed`.
+7. Prints `worker done` and returns status `42`.
 
 The program is launched by [parent](parent.md), which waits for the status `42`.
 
-With the argument `fault`, it instead reads supervisor-only memory immediately. The kernel must stop it with status `139`; `parent` uses this to check that one crashing process does not affect another.
+With the argument `fault`, it instead reads supervisor-only memory immediately. The kernel must stop it with status `139`; `parent` uses this to check that one crashing process does not affect another. With the argument `overflow`, it recurses until the demand-grown stack reaches its guard page, and the kernel stops it with status `139`.
 
 ## Build and install
 
