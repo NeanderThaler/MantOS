@@ -86,7 +86,7 @@ bootkernel: boot/stage2/bootkernel.bin kernel.bin
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
-.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-threads arm-threads-check
 arm-build:
 	python3 kernel/arm/rust/build.py
 
@@ -112,6 +112,12 @@ arm-display:
 
 arm-display-check:
 	python3 kernel/arm/rust/build.py --display --check
+
+arm-threads:
+	python3 kernel/arm/rust/build.py --threads
+
+arm-threads-check:
+	python3 kernel/arm/check_threads.py --qemu "$(QEMU_ARM)"
 
 arm-ethernet:
 	python3 kernel/arm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"

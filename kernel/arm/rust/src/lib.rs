@@ -8,6 +8,8 @@ pub mod elf32;
 pub mod fat32;
 pub mod filesystem;
 pub mod gpio;
+#[cfg(target_arch = "arm")]
+pub mod interrupts;
 pub mod lfn;
 pub mod mmio;
 #[cfg(target_arch = "arm")]
@@ -15,6 +17,8 @@ pub mod native_card;
 pub mod native_log;
 pub mod partition;
 pub mod preallocated_log;
+#[cfg(target_arch = "arm")]
+pub mod sched;
 pub mod sd;
 pub mod sdhost;
 pub mod spi;
