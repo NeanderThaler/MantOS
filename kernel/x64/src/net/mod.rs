@@ -3,7 +3,7 @@
 mod qemu_diagnostics;
 
 pub(crate) use mantos_core::net::{checksum, frame};
-use mantos_core::net::stack::{Config, Stack};
+use mantos_core::net::stack::{Config, Link, Stack};
 use mantos_core::Ethernet;
 
 use crate::drivers::{e1000, timer};
@@ -57,6 +57,7 @@ pub fn init() -> bool {
                 netmask: NETMASK,
                 gateway: GATEWAY_IP,
             });
+            stack.set_link(Link::Up);
         });
         qemu_diagnostics::init();
     }

@@ -6,6 +6,7 @@ use core::ptr::{addr_of, addr_of_mut};
 
 use mantos_core::files::RamFileSystem;
 use mantos_core::graphics;
+use mantos_core::net::stack::Stack;
 use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND};
 use mantos_core::sched::State;
@@ -13,7 +14,7 @@ use mantos_core::syscall::*;
 
 use crate::console::{self, Console};
 use crate::interrupts::{interrupt_restore, interrupt_save};
-use crate::{memory, sched, screen};
+use crate::{memory, network, sched, screen};
 
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut FILES: RamFileSystem = RamFileSystem::new(&[]);
@@ -119,9 +120,10 @@ impl Target for Pi {
     /// Each place in the process table has its own fixed memory.
     fn free_memory(_: &Process) {}
 
-    /// Programs cannot hold network connections or terminals yet.
+    /// Programs cannot hold terminals yet.
     fn release_resources(id: u32) {
         screen::release(id);
+        network::with_stack(|stack| stack.release_process(id));
     }
 
     fn memory_bytes(process: &Process) -> u64 {
@@ -134,6 +136,14 @@ impl Target for Pi {
 
     fn cpu_stats() -> (u64, u64) {
         sched::cpu_stats()
+    }
+
+    fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
+        network::with_stack(operation)
+    }
+
+    fn writable(address: u64, length: usize) -> bool {
+        user_memory(address, length, true).is_some()
     }
 
     fn copy_from_user(address: u64, output: &mut [u8]) -> bool {

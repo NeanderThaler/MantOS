@@ -1,5 +1,5 @@
-//! MantOS on the Raspberry Pi: the `status` program on the ST7789 display, while
-//! other programs come and go. Uses no storage, USB or network.
+//! MantOS on the Raspberry Pi: the `status` program on the ST7789 display and a web
+//! server on the network, while other programs come and go. Uses no storage.
 //!
 //! It runs for a limited time, because there is no keyboard to end it. Then the
 //! watchdog resets the board and Linux starts. The same happens within 12 seconds
@@ -15,7 +15,7 @@ use mantos_core::runtime;
 use mantos_arm_smoke::{
     board, console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
-    memory,
+    memory, network,
     native_card::{native_log_feed_watchdog, Report},
     process::{self, Pi},
     sched, screen,
@@ -23,7 +23,7 @@ use mantos_arm_smoke::{
 
 const RESULT_PASSED: u32 = 0x600d_0000;
 const SECOND: u64 = TICKS_PER_SECOND as u64;
-const RUN_TICKS: u64 = 300 * SECOND;
+const RUN_TICKS: u64 = 600 * SECOND;
 /// The display must get a new picture at least this often.
 const ANSWER_TICKS: u64 = 5 * SECOND;
 /// An ended program stays in the list for a moment.
@@ -52,7 +52,7 @@ macro_rules! program {
     };
 }
 
-static FILES: [RamEntry; 2] = [
+static FILES: [RamEntry; 3] = [
     RamEntry::directory(
         "bin",
         &[
@@ -60,11 +60,20 @@ static FILES: [RamEntry; 2] = [
             program!("load"),
             program!("parent"),
             program!("status"),
+            program!("webserver"),
             program!("worker"),
         ],
     ),
+    RamEntry::directory(
+        "www",
+        &[RamEntry::file(
+            "index.html",
+            include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/index.html")),
+        )],
+    ),
     RamEntry::file("hello.txt", b"Hello\n"),
 ];
+const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.conf"));
 
 /// Programs to look at: when they start, in seconds, and how. Then it repeats.
 const SCHEDULE: [(u64, &str, &[&str]); 7] = [
@@ -137,6 +146,8 @@ fn ticks() -> u64 {
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
+    // The system goes on without it.
+    let _ = runtime::start::<Pi>("/bin/webserver", &[]);
     let mut visitors = Visitors::new();
     let mut pictures = screen::pictures();
     let mut answered = ticks();
@@ -192,9 +203,16 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         }
         console::initialize();
         process::mount(RamFileSystem::new(&FILES));
+        // The firmware answers through memory, so ask before the caches are on.
+        #[cfg(not(feature = "serial-network"))]
+        let mac = board::power_and_mac(|_, _, _| {}).ok();
+        #[cfg(feature = "serial-network")]
+        let mac = Some([2, 0, 0, 0, 0, 1]);
+        network::configure(NETWORK, mac);
         memory::initialize();
         interrupts::initialize();
         sched::spawn(first);
+        sched::spawn(network::thread);
         sched::start()
     }
 }

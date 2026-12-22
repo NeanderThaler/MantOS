@@ -23,7 +23,7 @@ def output(*args):
 
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
-          kernel=None):
+          kernel=None, serial_network=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -79,7 +79,8 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         name = kernel
     else:
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
-    feature = "native-log-write" if write else "ethernet-log" if sd_log else None
+    feature = ("native-log-write" if write else "ethernet-log" if sd_log
+               else "serial-network" if serial_network else None)
     features = ["--features", feature] if feature else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
@@ -98,7 +99,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         if ("write_sector" in output(PREFIX + "nm", firmware)) != write:
             sys.exit(f"{name}: SD write code must be present only in the write image")
     if sd_log or kernel:
-        name = kernel or "mantos-ethernet-log"
+        name = f"{kernel}-serial" if serial_network else kernel or "mantos-ethernet-log"
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
     if kernel and re.search("sdhost|write_sector", output(PREFIX + "nm", firmware)):
         sys.exit(f"{name} must not contain SD card code")
@@ -112,7 +113,13 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     return elf, firmware, image
 
 
-def build_programs(directory):
+def update(path, content):
+    """Write a file only if it changed, so that Cargo does not build again."""
+    if not path.exists() or path.read_bytes() != content:
+        path.write_bytes(content)
+
+
+def build_programs(directory, address, gateway):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
@@ -121,16 +128,15 @@ def build_programs(directory):
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("hello", "load", "parent", "status", "worker"):
+    for name in ("hello", "load", "parent", "status", "webserver", "worker"):
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
             "--target-dir", directory / "program-build", "-Zbuild-std=core",
         ], check=True, env=environment)
-        built = (directory / "program-build" / TARGET / "release" / name).read_bytes()
-        copy = programs / name
-        if not copy.exists() or copy.read_bytes() != built:
-            copy.write_bytes(built)
+        update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
+    update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
+    update(programs / "network.conf", f"address {address}\ngateway {gateway}\n".encode())
     os.environ["MANTOS_PROGRAMS"] = str(programs)
 
 
@@ -213,6 +219,11 @@ if __name__ == "__main__":
                         help="build the kernel self-test with threads and programs")
     parser.add_argument("--system", action="store_true",
                         help="build MantOS with the status program on the ST7789 display")
+    parser.add_argument("--serial-network", action="store_true",
+                        help="with --system: use the second serial port as network, for QEMU")
+    parser.add_argument("--address", type=ipaddress.IPv4Interface, default="192.168.178.36/24",
+                        help="with --system: address of the Pi and length of the network part")
+    parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-mac")
@@ -225,6 +236,8 @@ if __name__ == "__main__":
     kernel = "mantos-selftest" if args.selftest else "mantos-system" if args.system else None
     if kernel and args.check:
         parser.error("use kernel/arm/check_selftest.py or check_system.py")
+    if args.serial_network and not args.system:
+        parser.error("--serial-network requires --system")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
     if args.write and not args.native_log or args.sd_log and not args.ethernet:
         parser.error("--write requires --native-log, and --sd-log requires --ethernet")
@@ -243,7 +256,7 @@ if __name__ == "__main__":
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     if kernel:
         directory /= "kernel"
-        build_programs(directory)
+        build_programs(directory, args.address, args.gateway)
     if args.display:
         directory /= "display-test" if args.check else "display"
     if args.ethernet:
@@ -265,7 +278,7 @@ if __name__ == "__main__":
         os.environ["MANTOS_LOG_CONFIG"] = str(config_path)
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
-                                        args.sd_log, args.display, kernel)
+                                        args.sd_log, args.display, kernel, args.serial_network)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,

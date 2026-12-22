@@ -172,6 +172,18 @@ pub fn init(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(), Er
     regs.write(MAC_CR, mode | MAC_TX | MAC_RX)
 }
 
+/// Whether the cable is connected at this moment.
+#[allow(dead_code)]
+pub fn link(host: &mut impl Host, device: Device) -> Result<bool, Error> {
+    let mut regs = Registers {
+        host,
+        address: device.address,
+    };
+    // Link down is latched; the second read gives the current state.
+    regs.phy_read(PHY_STATUS)?;
+    Ok(regs.phy_read(PHY_STATUS)? & LINK_UP != 0)
+}
+
 /// Device registers, then PHY registers, for diagnostics. Changes no settings.
 #[cfg(any(test, feature = "ethernet-log"))]
 pub fn snapshot(

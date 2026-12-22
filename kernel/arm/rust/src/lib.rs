@@ -6,7 +6,11 @@ pub mod card;
 #[cfg(target_arch = "arm")]
 pub mod console;
 pub mod driver;
+#[cfg(target_arch = "arm")]
+mod dwc;
 pub mod elf32;
+#[cfg(target_arch = "arm")]
+mod enumerate;
 pub mod fat32;
 pub mod filesystem;
 pub mod gpio;
@@ -18,6 +22,8 @@ pub mod mmio;
 #[cfg(target_arch = "arm")]
 pub mod native_card;
 pub mod native_log;
+#[cfg(target_arch = "arm")]
+pub mod network;
 pub mod partition;
 pub mod preallocated_log;
 #[cfg(target_arch = "arm")]
@@ -28,6 +34,8 @@ pub mod sched;
 pub mod screen;
 pub mod sd;
 pub mod sdhost;
+#[cfg(target_arch = "arm")]
+mod smsc95xx;
 pub mod spi;
 pub mod st7789;
 
@@ -36,7 +44,7 @@ mod driver_contracts;
 
 #[cfg(target_arch = "arm")]
 #[allow(dead_code)]
-mod usb;
+pub mod usb;
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_smoke(value: u32) -> u32 {

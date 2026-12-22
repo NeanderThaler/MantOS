@@ -18,7 +18,7 @@ fn main() {
             .expect("ARM assembler required for the firmware entry");
         assert!(status.success(), "ARM entry assembly failed: {status}");
         for bin in ["mantos-arm", "mantos-ethernet", "mantos-native-log", "mantos-display", "mantos-selftest", "mantos-system"] {
-            // These hold the whole kernel, which owns the first MiB.
+            // These hold the whole kernel, which owns the first two MiB.
             let whole = matches!(bin, "mantos-selftest" | "mantos-system");
             let script = if bin == "mantos-native-log" || whole
                 || (bin == "mantos-ethernet" && env::var_os("CARGO_FEATURE_ETHERNET_LOG").is_some())
@@ -28,7 +28,7 @@ fn main() {
                 &script
             };
             println!("cargo:rustc-link-arg-bin={bin}={}", object.display());
-            let limit = if whole { "0x100000" } else { "0x40000" };
+            let limit = if whole { "0x200000" } else { "0x40000" };
             println!("cargo:rustc-link-arg-bin={bin}=--defsym=IMAGE_LIMIT={limit}");
             println!("cargo:rustc-link-arg-bin={bin}=-T{}", script.display());
         }

@@ -57,6 +57,7 @@ const SYS_FS_READ_RANGE: u64 = 55;
 const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
 const SYS_PROCESS_NAME: u64 = 58;
+const SYS_NET_INFO: u64 = 59;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -243,6 +244,13 @@ pub fn argument(index: usize, output: &mut [u8]) -> Option<usize> {
         Some(length) if length < output.len() => Some(length),
         _ => None,
     }
+}
+
+/// The address of this machine, whether it is connected, and its traffic.
+pub fn network_info() -> NetworkInfo {
+    let mut info = NetworkInfo::EMPTY;
+    syscall1(SYS_NET_INFO, mut_pointer(core::ptr::addr_of_mut!(info)));
+    info
 }
 
 pub fn terminal_create() -> i64 {

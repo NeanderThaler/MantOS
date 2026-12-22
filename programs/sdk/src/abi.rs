@@ -172,6 +172,70 @@ pub struct Image {
     pub stride: u32,
 }
 
+/// There is no working network adapter.
+pub const LINK_MISSING: u32 = 0;
+/// The network cable is not connected.
+pub const LINK_DOWN: u32 = 1;
+pub const LINK_UP: u32 = 2;
+
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct NetworkInfo {
+    pub ip: u32,
+    pub netmask: u32,
+    pub gateway: u32,
+    pub link: u32,
+    /// Frames since the start.
+    pub received: u64,
+    pub sent: u64,
+}
+
+impl NetworkInfo {
+    pub const EMPTY: Self = Self {
+        ip: 0,
+        netmask: 0,
+        gateway: 0,
+        link: LINK_MISSING,
+        received: 0,
+        sent: 0,
+    };
+}
+
+/// Text such as `192.168.1.5`.
+pub struct AddressText {
+    bytes: [u8; 15],
+    length: usize,
+}
+
+impl AddressText {
+    pub fn new(ip: u32) -> Self {
+        let mut text = Self {
+            bytes: [0; 15],
+            length: 0,
+        };
+        for (index, part) in ip.to_be_bytes().into_iter().enumerate() {
+            if index != 0 {
+                text.push(b'.');
+            }
+            for divisor in [100, 10, 1] {
+                if part >= divisor || divisor == 1 {
+                    text.push(b'0' + part / divisor % 10);
+                }
+            }
+        }
+        text
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.bytes[self.length] = byte;
+        self.length += 1;
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
+}
+
 /// A part of a file.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
@@ -206,6 +270,8 @@ impl MouseEvent {
 }
 
 const _: () = {
+    assert!(core::mem::size_of::<NetworkInfo>() == 32);
+    assert!(core::mem::offset_of!(NetworkInfo, received) == 16);
     assert!(core::mem::size_of::<ProcessInfo>() == 32);
     assert!(core::mem::align_of::<ProcessInfo>() == 8);
     assert!(core::mem::offset_of!(ProcessInfo, id) == 0);

@@ -1,7 +1,7 @@
 //! BCM2835 DWC OTG: one polled buffer-DMA channel, high-speed traffic only.
 
 use crate::usb::{Device, Error, Host, Setup};
-use core::ptr::{addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
+use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
 
 const BASE: usize = 0x2098_0000;
 #[cfg(target_arch = "arm")]
@@ -48,21 +48,25 @@ const DATA1: u32 = 2 << 29;
 const SETUP: u32 = 3 << 29;
 const PING: u32 = 1 << 31;
 const ONE_PACKET: u32 = 1 << 19;
+/// Time for everything between two calls of [`Dwc::renew`].
 const LIFETIME_US: u32 = 9_000_000;
-const PACKET_US: u32 = 100_000;
+/// Time for one packet. Other threads may run in between.
+const PACKET_US: u32 = 400_000;
 const BULK_MPS: usize = 512;
-/// End of the low-RAM window reserved by the linker script and the board check.
-const DMA_END: usize = if cfg!(feature = "ethernet-log") { 0x40000 } else { 0x18000 };
 const GUSBCFG_TIMING_MASK: u32 = 0x7 | (0xf << 10);
 const GUSBCFG_HOST_TIMING: u32 = 0x7 | (9 << 10);
 const HS_FRAME_INTERVAL: u32 = 125 * 60 - 1;
 
+/// Memory for one packet, shared with the controller.
 #[repr(align(64))]
-struct Bounce([u8; BULK_MPS]);
-static mut DMA: Bounce = Bounce([0; BULK_MPS]);
+#[allow(dead_code)] // Used through a pointer.
+pub struct Bounce([u8; BULK_MPS]);
 
-fn buffer() -> *mut u8 {
-    unsafe { addr_of_mut!(DMA.0).cast() }
+#[allow(dead_code)] // The kernel uses reserved memory instead.
+impl Bounce {
+    pub const fn new() -> Self {
+        Self([0; BULK_MPS])
+    }
 }
 
 fn host_phy_config(current: u32) -> u32 {
@@ -103,11 +107,15 @@ fn poll(
     loop {
         let time = now();
         let elapsed = time.wrapping_sub(start);
-        if time.wrapping_sub(started) >= LIFETIME_US || elapsed >= limit || frozen >= 8192 {
+        if time.wrapping_sub(started) >= LIFETIME_US || frozen >= 8192 {
             return Err(Error::Timeout);
         }
+        // Look before giving up: another thread may have used all the time.
         if ready(elapsed) {
             return Ok(());
+        }
+        if elapsed >= limit {
+            return Err(Error::Timeout);
         }
         frozen = if time == last { frozen + 1 } else { 0 };
         last = time;
@@ -165,6 +173,8 @@ pub fn registers() -> [(&'static str, u32); 8] {
 
 pub struct Dwc {
     pub activity: Activity,
+    buffer: *mut u8,
+    pause: Option<fn(u32)>,
     started: u32,
     poisoned: bool,
     // Per address, OUT in bits 0..15, IN in bits 16..31.
@@ -175,19 +185,20 @@ pub struct Dwc {
 impl Dwc {
     /// # Safety
     /// Call once with exclusive ownership of the powered BCM2835 USB block,
-    /// identity-mapped low RAM, the system timer running and caches disabled.
-    pub unsafe fn init() -> Result<Self, Error> {
+    /// identity-mapped low RAM and the system timer running. Nothing else may use
+    /// the buffer, and the processor must not cache it.
+    ///
+    /// `pause` can let others work during longer waits, given in microseconds.
+    pub unsafe fn init(buffer: *mut Bounce, pause: Option<fn(u32)>) -> Result<Self, Error> {
         let mut host = Self {
             activity: Activity::default(),
+            buffer: buffer.cast(),
+            pause,
             started: clock(),
             poisoned: false,
             data1: [0; 128],
             ping: [0; 128],
         };
-        // The linker and board DT checks reserve this low-RAM window.
-        if !(0x8000..=DMA_END - BULK_MPS).contains(&(buffer() as usize)) {
-            return Err(Error::Buffer);
-        }
         let hw = read(GHWCFG2);
         if read(GSNPSID) >> 12 != 0x4f542
             || (hw >> 3) & 3 != 2
@@ -247,6 +258,12 @@ impl Dwc {
         Ok(host)
     }
 
+    /// Starts the time for the next operations.
+    #[allow(dead_code)]
+    pub fn renew(&mut self) {
+        self.started = clock();
+    }
+
     fn wait_reg(&self, reg: usize, mask: u32, value: u32) -> Result<(), Error> {
         poll(self.started, PACKET_US, clock, |_| {
             read(reg) & mask == value
@@ -298,7 +315,7 @@ impl Dwc {
             write(HCCHAR, channel);
             write(HCINT, 0x7ff);
             write(HCTSIZ, size | ONE_PACKET | if *ping { PING } else { 0 });
-            write(HCDMA, buffer() as u32 | 0x8000_0000);
+            write(HCDMA, self.buffer as u32 | 0x8000_0000);
             barrier();
             write(HCCHAR, channel | CHENA);
             let result = poll(self.started, remaining, clock, |_| {
@@ -369,7 +386,7 @@ impl Dwc {
         loop {
             let count = (len - offset).min(mps);
             if let Data::Out(src) = &data {
-                unsafe { copy_nonoverlapping(src.as_ptr().add(offset), buffer(), count) };
+                unsafe { copy_nonoverlapping(src.as_ptr().add(offset), self.buffer, count) };
             }
             let size = if input { mps } else { count };
             let mut ping = !input && pid != SETUP && self.ping[addr] & (1 << ep) != 0;
@@ -391,7 +408,7 @@ impl Dwc {
                 return Err(Error::Buffer);
             }
             if let Data::In(dst) = &mut data {
-                unsafe { copy_nonoverlapping(buffer(), dst.as_mut_ptr().add(offset), actual) };
+                unsafe { copy_nonoverlapping(self.buffer, dst.as_mut_ptr().add(offset), actual) };
             }
             offset += actual;
             if offset == len || actual < mps {
@@ -471,7 +488,11 @@ impl Host for Dwc {
     }
 
     fn delay_us(&mut self, us: u32) -> Result<(), Error> {
-        poll(self.started, u32::MAX, clock, |elapsed| elapsed >= us)
+        let start = clock();
+        if let Some(pause) = self.pause.filter(|_| us >= 10_000) {
+            pause(us);
+        }
+        poll(self.started, u32::MAX, clock, |_| clock().wrapping_sub(start) >= us)
     }
 }
 
@@ -537,6 +558,8 @@ mod tests {
     #[test]
     fn clearing_halt_only_resets_the_selected_endpoint_and_direction() {
         let mut host = Dwc {
+            buffer: core::ptr::null_mut(),
+            pause: None,
             activity: Activity::default(),
             started: 0,
             poisoned: false,
@@ -560,6 +583,8 @@ mod tests {
     #[test]
     fn reject_invalid_channels_and_oversize_before_dma() {
         let mut host = Dwc {
+            buffer: core::ptr::null_mut(),
+            pause: None,
             activity: Activity::default(),
             started: 0,
             poisoned: false,

@@ -30,6 +30,57 @@ impl Config {
     fn is_neighbor(&self, ip: u32) -> bool {
         ip & self.netmask == self.ip & self.netmask
     }
+
+    /// Reads `address 192.168.1.5/24` and `gateway 192.168.1.1`, each on a line.
+    pub fn parse(text: &str, mac: [u8; 6]) -> Option<Self> {
+        let mut config = Self { mac, ..Self::EMPTY };
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            match line.trim().split_once(' ')? {
+                ("address", value) => {
+                    let (address, bits) = value.trim().split_once('/')?;
+                    let bits = bits.parse::<u32>().ok().filter(|bits| (1..=30).contains(bits))?;
+                    config.ip = parse_address(address)?;
+                    config.netmask = u32::MAX << (32 - bits);
+                }
+                ("gateway", value) => config.gateway = parse_address(value.trim())?,
+                _ => return None,
+            }
+        }
+        (config.ip != 0).then_some(config)
+    }
+}
+
+fn parse_address(text: &str) -> Option<u32> {
+    let mut parts = text.split('.');
+    let mut address = 0;
+    for _ in 0..4 {
+        address = address << 8 | u32::from(parts.next()?.parse::<u8>().ok()?);
+    }
+    parts.next().is_none().then_some(address)
+}
+
+/// Whether the machine can reach others.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Link {
+    /// There is no working adapter.
+    Missing = 0,
+    /// The cable is not connected.
+    Down = 1,
+    Up = 2,
+}
+
+/// The same bytes on every target.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Info {
+    pub ip: u32,
+    pub netmask: u32,
+    pub gateway: u32,
+    pub link: u32,
+    /// Frames since the start.
+    pub received: u64,
+    pub sent: u64,
 }
 
 const ETHERNET_HEADER: usize = 14;
@@ -331,6 +382,9 @@ pub struct Stack {
     packet_id: u16,
     now: u64,
     event: bool,
+    link: Link,
+    received: u64,
+    sent: u64,
     queue: Queue,
 }
 
@@ -345,6 +399,9 @@ impl Stack {
             packet_id: 0,
             now: 0,
             event: false,
+            link: Link::Missing,
+            received: 0,
+            sent: 0,
             queue: Queue::EMPTY,
         }
     }
@@ -355,6 +412,22 @@ impl Stack {
 
     pub fn config(&self) -> Config {
         self.config
+    }
+
+    pub fn set_link(&mut self, link: Link) {
+        self.event |= link != self.link;
+        self.link = link;
+    }
+
+    pub fn info(&self) -> Info {
+        Info {
+            ip: self.config.ip,
+            netmask: self.config.netmask,
+            gateway: self.config.gateway,
+            link: self.link as u32,
+            received: self.received,
+            sent: self.sent,
+        }
     }
 
     /// Sets the time in ticks, before any other operation.
@@ -377,6 +450,7 @@ impl Stack {
         if self.queue.count != 0 {
             self.queue.first = (self.queue.first + 1) % QUEUE_LENGTH;
             self.queue.count -= 1;
+            self.sent += 1;
         }
     }
 
@@ -446,6 +520,7 @@ impl Stack {
     // --- Received frames ------------------------------------------------
 
     pub fn receive_frame(&mut self, frame: &[u8]) {
+        self.received += 1;
         if frame.len() < ETHERNET_HEADER {
             return;
         }
@@ -1102,11 +1177,37 @@ mod tests {
     }
 
     #[test]
+    fn settings_are_read_from_text() {
+        let text = "address 192.168.178.36/24\r\n\n gateway 192.168.178.1 \n";
+        let config = Config::parse(text, ME.mac).unwrap();
+        assert_eq!((config.ip, config.gateway), (0xc0a8_b224, 0xc0a8_b201));
+        assert_eq!((config.netmask, config.mac), (0xffff_ff00, ME.mac));
+        for text in ["", "address 1.2.3.4", "address 1.2.3/24", "address 1.2.3.4.5/24",
+            "address 1.2.3.256/24", "address 1.2.3.4/31", "adress 1.2.3.4/24"] {
+            assert_eq!(Config::parse(text, ME.mac), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn programs_can_ask_about_the_link_and_traffic() {
+        let mut stack = stack();
+        assert_eq!(stack.info().link, Link::Missing as u32);
+        stack.set_link(Link::Up);
+        assert!(stack.take_event());
+        stack.set_link(Link::Up);
+        assert!(!stack.take_event(), "nothing new");
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 1));
+        assert_eq!((stack.info().received, stack.info().sent), (1, 0));
+        sent(&mut stack);
+        assert_eq!((stack.info().sent, stack.info().ip), (1, ME.ip));
+    }
+
+    #[test]
     fn a_new_stack_is_all_zero() {
         // Otherwise 200 KiB of buffers would be part of the kernel image.
-        let stack = std::boxed::Box::new(Stack::new());
+        static mut STACK: Stack = Stack::new();
         let bytes = unsafe {
-            core::slice::from_raw_parts((&raw const *stack).cast::<u8>(), size_of::<Stack>())
+            core::slice::from_raw_parts((&raw const STACK).cast::<u8>(), size_of::<Stack>())
         };
         assert!(bytes.iter().all(|byte| *byte == 0));
     }

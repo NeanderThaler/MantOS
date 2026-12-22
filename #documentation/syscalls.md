@@ -1,9 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 59 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and the calls about processes are [shared](../kernel/shared/src/syscall.rs).
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 60 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and the calls about processes are [shared](../kernel/shared/src/syscall.rs).
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** calls 0–2, 4, 8, 14–20, 22–24, 32–34, 53 and 58 [work](../kernel/arm/rust/src/process.rs), in QEMU and [on the board](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). Call 2 always returns `0`, because there is no keyboard yet. All others return `-1`.
+- **Raspberry Pi:** calls 0–2, 4, 8, 14–20, 22–34, 43–48, 53, 58 and 59 [work](../kernel/arm/rust/src/process.rs), in QEMU and [on the board](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). Call 2 always returns `0`, because there is no keyboard yet. All others return `-1`.
 
 ## Module ABI boundary
 
@@ -196,6 +196,12 @@ See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) fo
 | 47 | `SYS_UDP_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Returns datagram bytes copied, without sender address or port. |
 | 48 | `SYS_UDP_CLOSE` | `fd: word` | Releases UDP descriptor; returns `0` on success. |
 
+## Network state
+
+| No. | Name | Arguments | Result and notes |
+| ---: | --- | --- | --- |
+| 59 | `SYS_NET_INFO` | `out: ptr` | Copies a 32-byte `NetworkInfo` with the address of this machine, the state of the adapter and the frames since the start. Returns `0`, or `-4` for bad output. |
+
 Bind before connecting. Sending can return `-2` while the [network stack](../kernel/shared/src/net/stack.rs) resolves the next hop.
 
 ## Anonymous memory
@@ -222,6 +228,7 @@ All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offse
 | `ProcessInfo` | Four `u64` fields: `id@0`, `state@8`, `memory_bytes@16`, `cpu_ticks@24`; size/alignment 32/8. |
 | `SystemInfo` | Five `u64` fields at offsets 0, 8, 16, 24, 32 in declaration order (`process_count`, `memory_used_bytes`, `memory_total_bytes`, `total_ticks`, `idle_ticks`); size/alignment 40/8. |
 | `ProcessSnapshot` | Eight `ProcessInfo` entries at offset 0 (256 bytes), then `system@256`; size/alignment 296/8. No pointer-sized fields or architecture-dependent padding. |
+| `NetworkInfo` | `u32` fields `ip`, `netmask`, `gateway`, `link` at offsets 0–12 (`link`: 0 no adapter, 1 no cable, 2 connected), then `u64` `received@16` and `sent@24`; size/alignment 32/8. |
 | `GraphicsInfo` | Nine `u32` fields at offsets 0, 4, …, 32 in declaration order (`width`, `height`, `pitch`, `red_mask`, `red_shift`, `green_mask`, `green_shift`, `blue_mask`, `blue_shift`); size/alignment 36/4. |
 | `DrawCommand` | `kind:u32@0`, `x:i32@4`, `y:i32@8`, `width:i32@12`, `height:i32@16`, `color:u32@20`; size/alignment 24/4. |
 | `Image` | `x:i32@0`, `y:i32@4`, `width:i32@8`, `height:i32@12`, `stride:u32@16`; size/alignment 20/4. |
@@ -247,7 +254,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 59 calls, also for those that the Pi does not answer yet.
+The SDK has wrappers for all 60 calls, also for those that the Pi does not answer yet.
 
 Run the host contract check from the repository root:
 

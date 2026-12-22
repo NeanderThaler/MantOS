@@ -186,19 +186,20 @@ python3 kernel/arm/check_selftest.py --show      # also print what the programs 
 
 ## MantOS with the status display
 
-`mantos-system` is the first image that keeps running: the kernel starts [status](../../../%23documentation/programs/status.md) on the ST7789 display, while other programs come and go. It uses no storage, USB or network. **It passed on the board on 2026-12-22;** see the [trial record](../../../%23documentation/raspberry-pi-plan.md#status-display-on-the-board-2026-12-22-passed).
+`mantos-system` is the first image that keeps running: the kernel starts [status](../../../%23documentation/programs/status.md) on the ST7789 display, and [webserver](../../../%23documentation/programs/webserver.md) on the network, while other programs come and go. It uses no storage. **It passed on the board on 2026-12-22;** see the trial records for the [display](../../../%23documentation/raspberry-pi-plan.md#status-display-on-the-board-2026-12-22-passed) and the [web server](../../../%23documentation/raspberry-pi-plan.md#web-server-on-the-board-2026-12-22-passed).
 
 - **Display:** [screen.rs](src/screen.rs) keeps the picture in memory and sends only pixels that changed, because a full picture takes a quarter of a second. Interrupts can happen after each row. One program at a time has the screen.
-- **Time limit:** there is no keyboard to end it, so it stops after 300 seconds. The watchdog then resets the board 12 seconds later, and Linux starts.
+- **Network:** [network.rs](src/network.rs) connects USB, the hub and the network chip to the [shared network](../../shared/src/net/stack.rs). The address is fixed when the image is built; change it with `build.py --system --address 192.168.178.36/24 --gateway 192.168.178.1`. Without a cable or a chip everything else goes on.
+- **Time limit:** there is no keyboard to end it, so it stops after 600 seconds. The watchdog then resets the board 12 seconds later, and Linux starts.
 - **Watchdog:** it is renewed only while threads run and `status` brings a new picture at least every 5 seconds. A failure before the end shows in the lights and the reset time: 1 flash and 90 s for the memory map, 2 and 120 s for the display. If `status` stops, the lights flash 3 times, and the reset comes at 150 s or within 12 seconds after that.
 
 ```sh
 make arm-system
 make arm-system-check                                      # needs qemu-system-arm
-python3 kernel/arm/check_system.py --pictures pictures     # also save a picture every ten seconds
+python3 kernel/arm/check_system.py --pictures pictures     # also save a picture every 30 seconds
 ```
 
-[check_system.py](../check_system.py) watches all five minutes in QEMU and reads the text on the display with the same font. It also checks a display that does not start and one that stops working. QEMU has no ST7789, so it checks what the kernel sends, not the connection.
+[check_system.py](../check_system.py) watches all ten minutes in QEMU and reads the text on the display with the same font. QEMU does not have the network chip either. A second image (`--serial-network`) therefore sends its frames over a serial port, where the check pings it and opens the web page again and again. The normal image must keep working without the chip. It also checks a display that does not start and one that stops working. QEMU has no ST7789, so it checks what the kernel sends, not the connection.
 
 ## ABI checks
 
