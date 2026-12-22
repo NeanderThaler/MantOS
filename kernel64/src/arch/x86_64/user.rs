@@ -153,6 +153,14 @@ struct GdtPointer {
     base: u64,
 }
 
+/// Interrupt-stack-table slot reserved for double faults.
+pub const FAULT_IST: u8 = 1;
+const FAULT_STACK_SIZE: usize = 8192;
+
+#[repr(align(16))]
+struct FaultStack { _bytes: [u8; FAULT_STACK_SIZE] }
+
+static mut FAULT_STACK: FaultStack = FaultStack { _bytes: [0; FAULT_STACK_SIZE] };
 static mut TSS: Tss = Tss::empty();
 static mut GDT: Gdt64 = Gdt64::empty();
 
@@ -190,6 +198,9 @@ pub fn init() {
     unsafe {
         core::ptr::addr_of_mut!(TSS.rsp0)
             .write_unaligned(crate::sched::kernel_stack_top(crate::sched::IDLE_INDEX));
+        core::ptr::addr_of_mut!(TSS.ist1).write_unaligned(
+            core::ptr::addr_of!(FAULT_STACK) as u64 + FAULT_STACK_SIZE as u64,
+        );
         core::ptr::addr_of_mut!(TSS.io_map_base).write_unaligned(size_of::<Tss>() as u16);
         GDT = Gdt64::new(core::ptr::addr_of!(TSS) as u64);
         let pointer = GdtPointer {

@@ -103,6 +103,12 @@ arm-ethernet-check:
 	cargo +nightly-2026-12-01 test --manifest-path kernelarm/rust/Cargo.toml --locked --bin mantos-ethernet
 	python3 kernelarm/rust/build.py --ethernet --check
 
+# The disk is copied first; it must contain current /bin/parent and /bin/worker.
+QEMU_DISK ?= mantoshdd.img
+.PHONY: qemu-regression
+qemu-regression: kernel64_image
+	python3 tools/qemu_regression.py --disk "$(QEMU_DISK)" --kernel $(KERNEL64_BIN)
+
 $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 	nasm -f elf64 $< -o $@
 

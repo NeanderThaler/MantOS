@@ -6,7 +6,7 @@
 
 The BIOS stages and protected-mode stub load the pre-kernel. The pre-kernel's C++ `kernel_main()` reads the raw Rust image from LBA 1, prepares paging, enters long mode, and jumps to the Rust `_start` entry. It does not return.
 
-The Rust [entry.asm](../kernel64/src/arch/x86_64/entry.asm) sets the stack pointer to `0x200000` and calls the Rust `kernel_main()` in [main.rs](../kernel64/src/main.rs). The Rust kernel then owns runtime initialization, scheduling, drivers, filesystem access, modules, and user processes.
+The Rust [entry.asm](../kernel64/src/arch/x86_64/entry.asm) sets the stack pointer to `0x200000`, clears BSS, and calls the Rust `kernel_main()` in [main.rs](../kernel64/src/main.rs). The Rust kernel then owns runtime initialization, scheduling, drivers, filesystem access, modules, and user processes.
 
 ## Rust initialization sequence
 
@@ -27,6 +27,8 @@ See [Processes and multithreading](process.md) for scheduler and address-space d
 | --- | --- |
 | [main.rs](../kernel64/src/main.rs) | Rust entry function and high-level initialization |
 | [entry.asm](../kernel64/src/arch/x86_64/entry.asm) | 64-bit stack setup, `_start`, and interrupt/context assembly |
+| [arch/x86_64/exception.rs](../kernel64/src/arch/x86_64/exception.rs) | CPU exception reporting and process containment |
+| [fault.rs](../kernel64/src/fault.rs) | Panic handler, fatal-error console, and halt |
 | [arch/x86_64/idt.rs](../kernel64/src/arch/x86_64/idt.rs) | 64-bit IDT, PIC remapping, and IRQ dispatch |
 | [drivers/](../kernel64/src/drivers/) | Rust hardware drivers and driver registry |
 | [fs/](../kernel64/src/fs/) | FAT32 and long-filename support |
@@ -35,6 +37,29 @@ See [Processes and multithreading](process.md) for scheduler and address-space d
 | [modules/](../kernel64/src/modules/) | Module validation, loading, and lifecycle |
 | [program/](../kernel64/src/program/) | ELF64 executable loading |
 | [shell.rs](../kernel64/src/shell.rs) | Rust kernel shell and `K>` prompt |
+
+## Faults and panics
+
+Every report goes to the serial port and the VGA console, and includes the exception name, vector, error code, instruction address, and, for page faults, the accessed address.
+
+| Event | Result |
+| --- | --- |
+| CPU exception in user mode | The process ends with exit status `139` (`EXIT_FAULT`). The kernel and other processes continue. |
+| CPU exception in kernel mode | The kernel reports it and halts. |
+| Double fault, NMI, or machine check | The kernel reports it and halts, whatever was running. Double faults use a separate stack so that a bad stack pointer can still be reported. |
+| Rust panic in the kernel | The message and source location are printed, then the kernel halts. |
+
+For example, a user program that reads address zero prints:
+
+```text
+Process 3 stopped: page fault (vector 14, error 0x5) at 0x400100, address 0x0
+```
+
+A fault releases the same resources as a normal exit. Sockets and terminals owned by the process are not yet closed in either case.
+
+RAM keeps its contents across a warm reset and the loader fills only the raw 128 KiB image, so `_start` must clear BSS before any Rust code runs. The [linker script](../kernel64/linker.ld) fails the build if BSS leaves less than 128 KiB for the boot stack.
+
+`make qemu-regression` checks both behaviors in headless QEMU, using a copy of `mantoshdd.img`. Set `QEMU_DISK` to use another image. The image must contain current `/bin/parent` and `/bin/worker` programs.
 
 ## Memory and allocation
 

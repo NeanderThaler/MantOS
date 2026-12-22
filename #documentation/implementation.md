@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | Protected mode | GDT, `CR0.PE`, far jump, 32-bit segments | No paging or user-mode transition |
 | GDT | Five entries: null, kernel code/data, user code/data | Kernel descriptors are used in the current kernel |
-| IDT | 256 entries with exception stubs 0–31 and IRQ stubs 32–47 | PIC remapped to `0x20`/`0x28` |
+| IDT | 256 entries with exception stubs 0–31, IRQ stubs, spurious-IRQ stubs 39 and 47, and `int 0x80` | PIC remapped to `0x20`/`0x28` |
+| Fault handling | A CPU fault in user mode ends that process with status 139; kernel faults and panics report and halt | See [Kernel](kernel.md#faults-and-panics) |
 | Interrupt dispatch | Register save/restore, C++ handler table, PIC EOI | Drivers register callbacks |
 | ATA/IDE PIO | 28/48-bit LBA reads, multi-sector reads, and whole-sector writes | Hardware validation pending |
 | VGA text output | 80×25 buffer at `0xB8000` | Light-green on black, cursor control, scrolling |

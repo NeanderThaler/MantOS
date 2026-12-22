@@ -15,6 +15,8 @@ The entry point in [main.rs](../../programs/worker/src/main.rs):
 
 The program is launched by [parent](parent.md), which waits for the status `42`.
 
+With the argument `fault`, it instead reads supervisor-only memory immediately. The kernel must stop it with status `139`; `parent` uses this to check that one crashing process does not affect another.
+
 ## Build and install
 
 Run `make worker_image` from the repository root. The normal `copystuff` target installs it as `/bin/worker` in `mantoshdd.img`. See the [process plan](../process.md) for the process and scheduler contracts.

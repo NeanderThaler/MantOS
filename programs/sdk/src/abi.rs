@@ -1,4 +1,6 @@
 pub const MAX_PROCESSES: usize = 8;
+/// Exit status of a process that the kernel stopped after a CPU fault.
+pub const EXIT_FAULT: i64 = 139;
 pub const PROCESS_EMPTY: u64 = 0;
 pub const PROCESS_READY: u64 = 1;
 pub const PROCESS_RUNNING: u64 = 2;

@@ -30,6 +30,9 @@ impl IdtEntry {
     }
 }
 
+const EXCEPTION_COUNT: usize = 32;
+const DOUBLE_FAULT: usize = 8;
+
 #[repr(C, packed)]
 struct IdtPointer {
     limit: u16,
@@ -40,7 +43,11 @@ extern "C" {
     fn irq0_stub();
     fn irq1_stub();
     fn irq12_stub();
+    fn spurious_master_stub();
+    fn spurious_slave_stub();
     fn syscall_stub();
+    #[allow(non_upper_case_globals)]
+    static exception_stubs: [u64; EXCEPTION_COUNT];
 }
 
 #[cfg(any(test, not(target_os = "none")))]
@@ -84,6 +91,15 @@ pub fn init() {
         }
     }
 
+    let exceptions = unsafe { &*core::ptr::addr_of!(exception_stubs) };
+    for (vector, stub) in exceptions.iter().enumerate() {
+        set_gate(vector, *stub, 0x8e);
+    }
+    // A fault caused by a bad stack needs a known-good one to report it.
+    unsafe { (*core::ptr::addr_of_mut!(IDT[DOUBLE_FAULT])).ist = super::user::FAULT_IST };
+
+    set_gate(39, spurious_master_stub as *const () as usize as u64, 0x8e);
+    set_gate(47, spurious_slave_stub as *const () as usize as u64, 0x8e);
     set_gate(32, irq0_stub as *const () as usize as u64, 0x8e);
     set_gate(33, irq1_stub as *const () as usize as u64, 0x8e);
     set_gate(

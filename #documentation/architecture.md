@@ -43,6 +43,7 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `boot/kernelCpp/Loader64.cpp` | Pre-kernel identity page tables for the first 64 MiB | Implemented |
 | `kernel64/src/main.rs` | 64-bit Rust runtime kernel entry and initialization | Implemented |
 | `kernel64/src/arch/x86_64/entry.asm` | Rust kernel `_start`, 64-bit stack setup, and entry | Implemented |
+| `kernel64/src/arch/x86_64/exception.rs` | CPU exception reporting; ends a faulting user process | Implemented |
 | `kernel64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
 | `kernel64/src/sched/mod.rs` | Unified kernel/user slots, ring-0 stacks, run queues, and context switching | Implemented for fixed capacities |
 | `kernel64/src/fs/fat32.rs` | FAT32 mounting, file reads/writes, and directory listing | Implemented |
