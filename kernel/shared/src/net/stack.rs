@@ -179,7 +179,7 @@ const MAX_TCP_PAYLOAD: usize = 1460;
 /// The longest frame without its checksum.
 pub const MAX_FRAME: usize = 1514;
 const SEND_CAPACITY: usize = 8 * 1024;
-const RECEIVE_CAPACITY: usize = 4096;
+const RECEIVE_CAPACITY: usize = 16 * 1024;
 const NEIGHBORS: usize = 8;
 const MAX_SOCKETS: usize = 12;
 /// Connections per listener that may be waiting for `accept`.
@@ -247,6 +247,8 @@ struct Socket {
     send_unacked: u32,
     send_next: u32,
     receive_next: u32,
+    /// The end of the data that the peer may send, as it was last told.
+    window_end: u32,
     send_buffer: [u8; SEND_CAPACITY],
     send_len: usize,
     unsent_start: usize,
@@ -275,6 +277,7 @@ impl Socket {
         send_unacked: 0,
         send_next: 0,
         receive_next: 0,
+        window_end: 0,
         send_buffer: [0; SEND_CAPACITY],
         send_len: 0,
         unsent_start: 0,
@@ -305,6 +308,7 @@ impl Socket {
         self.send_unacked = 0;
         self.send_next = 0;
         self.receive_next = 0;
+        self.window_end = 0;
         self.send_len = 0;
         self.unsent_start = 0;
         self.unacked_start = 0;
@@ -342,6 +346,19 @@ impl Socket {
         if acknowledgment == self.send_next {
             self.last_packet = LastPacket::None;
         }
+    }
+
+    fn window(&self) -> usize {
+        RECEIVE_CAPACITY - self.receive_len
+    }
+
+    /// Whether much more space is free than the peer knows. Telling it about
+    /// every small part would only cause small segments.
+    fn has_new_space(&self) -> bool {
+        let known = self.window_end.wrapping_sub(self.receive_next) as usize;
+        self.state == TcpState::Established
+            && !self.peer_closed
+            && self.window() >= known + RECEIVE_CAPACITY / 2
     }
 
     /// Stores new data. Data that does not fit is ignored and sent again later.
@@ -902,7 +919,8 @@ impl Stack {
             return false;
         }
         let payload = &socket.send_buffer[data];
-        self.queue.push(|frame| {
+        let window = socket.window();
+        let queued = self.queue.push(|frame| {
             let length = TCP_HEADER + payload.len();
             let start = write_headers(frame, &config, socket.peer_mac, socket.peer_ip, PROTOCOL_TCP, id, length)?;
             let segment = &mut frame[start..start + length];
@@ -913,12 +931,17 @@ impl Stack {
             put32(segment, 8, socket.receive_next);
             segment[12] = 5 << 4;
             segment[13] = flags;
-            put16(segment, 14, 0x4000);
+            put16(segment, 14, window as u16);
             segment[TCP_HEADER..].copy_from_slice(payload);
             let sum = checksum::tcp(config.ip, socket.peer_ip, segment);
             put16(segment, 16, sum);
             Some(start + length)
-        })
+        });
+        if queued {
+            let socket = &mut self.sockets[index];
+            socket.window_end = socket.receive_next.wrapping_add(window as u32);
+        }
+        queued
     }
 
     fn send_flags(&mut self, index: usize, flags: u8, sequence: u32) -> bool {
@@ -1018,6 +1041,14 @@ impl Stack {
             }
             self.send_next(index);
             self.retransmit(index);
+            self.announce_space(index);
+        }
+    }
+
+    /// Lets a peer continue that stopped because the receive buffer was full.
+    fn announce_space(&mut self, index: usize) {
+        if self.sockets[index].has_new_space() {
+            self.send_ack(index);
         }
     }
 
@@ -1101,7 +1132,9 @@ impl Stack {
             }
             TcpState::Closed | TcpState::Listening => return,
         }
-        if !payload.is_empty() {
+        // A peer that waits for space asks with an old number and no data.
+        let asks = flags & (TCP_SYN | TCP_FIN) == 0 && sequence != self.sockets[index].receive_next;
+        if !payload.is_empty() || asks {
             self.sockets[index].store(sequence, payload);
             self.send_ack(index);
         }
@@ -1196,7 +1229,7 @@ impl Stack {
 
     /// Returns zero when the peer has closed the connection.
     pub fn receive(&mut self, pid: u32, fd: u64, output: &mut [u8]) -> i64 {
-        let Some((_, socket)) = self.socket(pid, fd).filter(|_| output.len() <= MAX_IO) else {
+        let Some((index, socket)) = self.socket(pid, fd).filter(|_| output.len() <= MAX_IO) else {
             return INVALID;
         };
         let length = output.len().min(socket.receive_len);
@@ -1204,6 +1237,7 @@ impl Stack {
             output[..length].copy_from_slice(&socket.receive_buffer[..length]);
             socket.receive_buffer.copy_within(length..socket.receive_len, 0);
             socket.receive_len -= length;
+            self.announce_space(index);
             length as i64
         } else if socket.address_lost {
             ERROR
@@ -1538,7 +1572,7 @@ mod tests {
 
     #[test]
     fn a_new_stack_is_all_zero() {
-        // Otherwise 200 KiB of buffers would be part of the kernel image.
+        // Otherwise 350 KiB of buffers would be part of the kernel image.
         static mut STACK: Stack = Stack::new();
         let bytes = unsafe {
             core::slice::from_raw_parts((&raw const STACK).cast::<u8>(), size_of::<Stack>())
@@ -1633,10 +1667,43 @@ mod tests {
         assert_eq!(&buffer[..5], b"abcde");
 
         // Too much data is not confirmed, so the peer sends it again.
-        for part in 0..3u32 {
+        for part in 0..12u32 {
             deliver(&mut stack, 1000, 506 + part * 1460, NEXT, TCP_ACK, &[1; 1460]);
+            let _ = segments(&mut stack);
         }
-        assert_eq!(segments(&mut stack).last().unwrap().2, 506 + 2 * 1460);
+        assert_eq!(stack.sockets[fd as usize].receive_next, 506 + 11 * 1460);
+    }
+
+    #[test]
+    fn a_waiting_peer_learns_about_free_space() {
+        fn window(stack: &mut Stack) -> Option<u16> {
+            let mut window = None;
+            while let Some(frame) = stack.frame_to_send() {
+                window = Some(u16::from_be_bytes([frame[48], frame[49]]));
+                stack.frame_sent();
+            }
+            window
+        }
+        let mut stack = stack();
+        let fd = connect(&mut stack);
+        let mut sequence = 501;
+        for _ in 0..RECEIVE_CAPACITY / 1024 {
+            deliver(&mut stack, 1000, sequence, NEXT, TCP_ACK, &[1; 1024]);
+            sequence += 1024;
+        }
+        assert_eq!(window(&mut stack), Some(0));
+        deliver(&mut stack, 1000, sequence - 1, NEXT, TCP_ACK, b"");
+        assert_eq!(window(&mut stack), Some(0), "the peer asks again");
+
+        let mut buffer = [0; MAX_IO];
+        for _ in 0..3 {
+            assert_eq!(stack.receive(PID, fd, &mut buffer), MAX_IO as i64);
+            assert_eq!(window(&mut stack), None, "too little to mention");
+        }
+        assert_eq!(stack.receive(PID, fd, &mut buffer), MAX_IO as i64);
+        assert_eq!(window(&mut stack), Some(4 * MAX_IO as u16));
+        deliver(&mut stack, 1000, sequence, NEXT, TCP_ACK, b"more");
+        assert_eq!(window(&mut stack), Some(4 * MAX_IO as u16 - 4));
     }
 
     #[test]
