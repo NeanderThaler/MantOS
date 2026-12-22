@@ -18,7 +18,13 @@ pub trait PageTables {
     fn map(&mut self, address: u64) -> bool;
     /// Removes a mapped page and frees its memory.
     fn unmap(&mut self, address: u64) -> bool;
+    /// Lets waiting interrupts happen. Called between two pages of a long
+    /// operation, where the program can also be stopped for good.
+    fn pause(&mut self) {}
 }
+
+/// Pages to handle without a pause.
+const BURST: u64 = 64;
 
 /// Addresses for extra memory, where the next search starts, and the bytes that
 /// all programs share. A larger request fails without a search, which could take
@@ -106,8 +112,14 @@ pub fn map(tables: &mut impl PageTables, area: &mut Area, length: u64) -> i64 {
         if !tables.map(start + offset * PAGE_SIZE) {
             for mapped in (0..offset).rev() {
                 let _ = tables.unmap(start + mapped * PAGE_SIZE);
+                if mapped % BURST == 0 {
+                    tables.pause();
+                }
             }
             return NO_MEMORY;
+        }
+        if offset % BURST == BURST - 1 {
+            tables.pause();
         }
     }
     area.next = start + size;
@@ -140,6 +152,9 @@ pub fn unmap(tables: &mut impl PageTables, area: &Area, address: u64, length: u6
     for offset in (0..pages).rev() {
         if !tables.unmap(address + offset * PAGE_SIZE) {
             return NOT_MAPPED;
+        }
+        if offset % BURST == 0 {
+            tables.pause();
         }
     }
     0

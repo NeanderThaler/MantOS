@@ -99,6 +99,8 @@ pub trait Pages {
     fn publish(&self, sections: &[u32]);
     /// Makes the processor forget entries that were removed.
     fn forget(&self);
+    /// Lets waiting interrupts happen.
+    fn pause(&self) {}
 }
 
 pub struct AddressSpace<'a, P> {
@@ -244,6 +246,10 @@ impl<P: Pages> PageTables for AddressSpace<'_, P> {
     fn unmap(&mut self, address: u64) -> bool {
         self.unmap_page(address as u32)
     }
+
+    fn pause(&mut self) {
+        self.pages.pause();
+    }
 }
 
 #[cfg(target_arch = "arm")]
@@ -254,15 +260,16 @@ mod hardware {
     use core::arch::asm;
     use core::ptr::{addr_of, addr_of_mut};
 
+    use mantos_core::blocks::{BlockAccess, BlockAllocator};
     use mantos_core::extra_memory::{self, Area};
-    use mantos_core::pages::{total_usable_bytes, MemoryRegion, PageAccess, PageAllocator};
+    use mantos_core::pages::MemoryRegion;
     use mantos_core::sched::MAX_PROCESSES;
 
     use super::*;
     use crate::board::{device_tree, drain};
     use crate::elf32::parse_elf32;
-    use crate::interrupts::{interrupt_restore, interrupt_save};
-    use crate::memory_map::{MemoryMap, MAX_REGIONS};
+    use crate::interrupts::{handle_pending, interrupt_restore, interrupt_save};
+    use crate::memory_map::MemoryMap;
 
     const DEVICES: usize = 0x2000_0000;
     const DEVICE_SECTIONS: usize = 16;
@@ -281,9 +288,7 @@ mod hardware {
     static mut ACTIVE: usize = 0;
 
     static mut MAP: Option<MemoryMap> = None;
-    static mut ALLOCATOR: PageAllocator<MAX_REGIONS> = PageAllocator::new();
-    static mut TOTAL: u64 = 0;
-    static mut USED_PAGES: u64 = 0;
+    static mut ALLOCATOR: BlockAllocator = BlockAllocator::new();
 
     /// What each process got after its start: where to look for the next extra
     /// memory, and the pages of that and of its stack.
@@ -298,15 +303,19 @@ mod hardware {
     /// All memory of the board, at its physical address.
     struct Ram;
 
-    impl PageAccess for Ram {
-        fn read_link(&mut self, page: u64) -> Option<u64> {
-            Some(unsafe { (page as usize as *const u64).read() })
+    impl BlockAccess for Ram {
+        fn read(&mut self, page: u64, word: usize) -> u64 {
+            unsafe { (page as usize as *const u64).add(word).read() }
         }
 
-        fn write_link(&mut self, page: u64, next: u64) -> bool {
-            unsafe { (page as usize as *mut u64).write(next) };
-            true
+        fn write(&mut self, page: u64, word: usize, value: u64) {
+            unsafe { (page as usize as *mut u64).add(word).write(value) };
         }
+    }
+
+    /// Used with interrupts disabled.
+    fn allocator() -> &'static mut BlockAllocator {
+        unsafe { &mut *addr_of_mut!(ALLOCATOR) }
     }
 
     fn regions() -> &'static [MemoryRegion] {
@@ -316,23 +325,15 @@ mod hardware {
     /// Used with interrupts disabled.
     impl Pages for Ram {
         fn allocate(&mut self) -> Option<u32> {
-            let allocator = unsafe { &mut *addr_of_mut!(ALLOCATOR) };
-            let page = allocator.allocate(regions(), &RESERVED, self)? as usize;
-            unsafe {
-                USED_PAGES += 1;
-                core::ptr::write_bytes(page as *mut u8, 0, PAGE);
-            }
+            let page = allocator().allocate(0, self)? as usize;
+            unsafe { core::ptr::write_bytes(page as *mut u8, 0, PAGE) };
             // It may become a table, which the processor reads past the cache.
             write_back(page, PAGE);
             Some(page as u32)
         }
 
         fn free(&mut self, page: u32) {
-            unsafe {
-                if (*addr_of_mut!(ALLOCATOR)).free(page.into(), self) {
-                    USED_PAGES -= 1;
-                }
-            }
+            assert!(allocator().free(page.into(), 0, self));
         }
 
         fn read(&self, table: u32, index: usize) -> u32 {
@@ -352,6 +353,10 @@ mod hardware {
         fn forget(&self) {
             unsafe { asm!("mcr p15, 0, {}, c8, c7, 0", in(reg) 0u32, options(nostack)) };
             drain();
+        }
+
+        fn pause(&self) {
+            handle_pending();
         }
     }
 
@@ -378,9 +383,6 @@ mod hardware {
         if ram <= MEMORY_START || ram > DEVICES {
             return false;
         }
-        let taken: u64 = regions()[1..].iter().map(|region| region.length).sum();
-        TOTAL = total_usable_bytes(regions()).saturating_sub(MEMORY_START as u64 + taken);
-
         let kernel = &mut (*addr_of_mut!(KERNEL)).0;
         for (number, section) in kernel[..ram / SECTION].iter_mut().enumerate() {
             *section = kernel_section(number);
@@ -417,7 +419,7 @@ mod hardware {
             options(nostack),
         );
         forget_instructions();
-        true
+        allocator().take_over(regions(), &RESERVED, &mut Ram, |place| place as usize as *mut u64)
     }
 
     /// Empties the instruction cache and the branch predictor. The ARM1176 may
@@ -595,14 +597,14 @@ mod hardware {
     /// All pages that programs and their tables use.
     pub fn used_pages() -> u64 {
         let status = interrupt_save();
-        let pages = unsafe { USED_PAGES };
+        let pages = allocator().total_pages() - allocator().free_pages();
         interrupt_restore(status);
         pages
     }
 
     /// Bytes that programs can share.
     pub fn total() -> u64 {
-        unsafe { TOTAL }
+        allocator().total_pages() * PAGE as u64
     }
 
     /// Whether a process may access this memory.

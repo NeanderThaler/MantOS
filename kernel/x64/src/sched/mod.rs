@@ -89,6 +89,17 @@ pub fn interrupt_restore(flags: u64) {
 #[cfg(test)]
 pub fn interrupt_restore(_flags: u64) {}
 
+/// Lets waiting interrupts happen in the middle of a long operation. Another
+/// thread may run meanwhile, or stop this one.
+pub fn handle_pending() {
+    let flags = interrupt_save();
+    #[cfg(not(test))]
+    unsafe {
+        asm!("sti", "nop", "cli", options(nostack))
+    };
+    interrupt_restore(flags);
+}
+
 fn is_user_slot(index: usize) -> bool {
     (USER_SLOT_BASE..USER_SLOT_BASE + USER_SLOT_COUNT).contains(&index)
 }
