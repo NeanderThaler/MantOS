@@ -492,6 +492,21 @@ Two runs of one minute each. Programs got single pages from all memory that the 
 | `demo worker 1 1 230000000`: 439 MiB at once, almost all there is (run 2) | No wrong byte, 27.9 s |
 | Extra time over a normal reboot | 78.3 s and 81.6 s; 78 were expected |
 
-**Known problem:** the kernel clears the memory of one request without letting interrupts happen. During the largest one its clock stood still for about three seconds, so run 2 took longer.
+The kernel cleared the memory of one request without letting interrupts happen. During the largest one its clock stood still for about three seconds, so run 2 took longer. This is fixed; see the next section.
 
 A request that fails because the memory is used up was tested only in the emulator. Boot files, partition table and the first 8 MiB of p3 were unchanged after both runs.
+
+### A thousand programs at once on the board (2026-12-22; passed)
+
+Two runs of one minute each with the same image, SHA-256 `a64a1986a0a6632b331c880da9c59524eb83c82ff61ff93e69b71aec0e3a51ba`, without SD card code. The kernel no longer reserves places for a fixed number of programs. A PC started them one by one with `spawn load 1 600` over telnet; most of the time they sleep.
+
+| | Result |
+| --- | --- |
+| Run 1: 300 programs at once | All started in 6.8 s, together with a request for 230 MB before |
+| Run 2: 1,000 programs at once | All started in 23.4 s, always about 23 ms each |
+| Memory of 1,000 programs with their stacks and page tables | 55 MiB of 440 MiB |
+| `hello` while they exist | 0.09 s, and 0.07 s without them |
+| After closing the shell | All ended within 2 s. 1.2 MiB stayed in use, 0.2 MiB of it for larger tables |
+| Extra time over a normal reboot | 79.2 s in both runs; 78 were expected |
+
+The web page and the shell answered all the time. Boot files, partition table and the first 8 MiB of p3 were unchanged after both runs.
