@@ -35,7 +35,7 @@ The [program guides](programs/index.md) cover all programs and the [SDK](program
 - [Roadmap](roadmap.md): milestones and rules.
 - [Kernel modules](runtime-module-updates.md): drivers and services as programs that can crash and be replaced.
 - [msh over MCP](msh-mcp-plan.md): a shell for AI clients; a proposal.
-- [Compiler inside MantOS](toolchain-plan.md): a long-term idea.
+- [Rust on MantOS](rust-plan.md): from `alloc` over the standard library to `rustc`.
 
 ## Quick start
 

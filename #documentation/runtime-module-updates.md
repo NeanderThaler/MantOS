@@ -18,7 +18,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 | --- | --- | --- |
 | A crash | ends the module; its fallback starts | stops the system |
 | Load, unload, replace | while MantOS runs | with a new kernel and a restart |
-| Fallback | its version in `/kernel/fallback`, in memory since boot | the kernel in `/kernel/fallback`, started at boot |
+| Fallback | its version in `/MantOS/kernel/fallback`, in memory since boot | the kernel in `/MantOS/kernel/fallback`, started at boot |
 | Speed | each request passes between programs | a function call |
 
 - **Same interface in both places.** The logic of a module is a library without system calls or hardware access of its own. A thin layer connects it either to messages or directly to the kernel. The shared [network stack](../kernel/shared/src/net/stack.rs) already has this shape. A module can so move without a rewrite.
@@ -30,7 +30,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 ## Files on the disk
 
 ```text
-/kernel
+/MantOS/kernel
     /current     kernel and modules that normally run
     /fallback    the last set that is known to work
     /next        a new set that has not started successfully yet; usually absent
@@ -41,7 +41,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 - **A single module crashes:** its version from `fallback` starts. The files on the disk stay as they are.
 - **The kernel crashes or hangs at the start:** the next boot uses `fallback`.
 - **Update:** a new set goes to `next` and is checked. The next restart tries it once. If it reports success, `current` becomes `fallback` and `next` becomes `current`. If not, `next` is ignored and `current` starts again. Nothing ever writes to the files of the running set.
-- The names change in one step: the entries of the three folders fit into one sector of `/kernel`, and writing one sector either happens or does not. The FAT32 driver needs a function for this.
+- The names change in one step: the entries of the three folders fit into one sector of `/MantOS/kernel`, and writing one sector either happens or does not. The FAT32 driver needs a function for this.
 
 | | PC | Raspberry Pi |
 | --- | --- | --- |
@@ -181,7 +181,7 @@ Updates that an AI agent requests, signatures and the journal come last. Until t
 ### Phase 2 — Module manager and fallback
 
 - Start, stop and replace a module; list modules with their state and version.
-- Detect crashes, failed starts and hanging modules. Then start its version from `/kernel/fallback`, which is in memory.
+- Detect crashes, failed starts and hanging modules. Then start its version from `/MantOS/kernel/fallback`, which is in memory.
 - After repeated failures the module stays off, so that nothing restarts forever.
 - A replacement gets the service only after it has started successfully.
 - Remove the old module format, its loader and the driver registry.
@@ -210,10 +210,10 @@ Updates that an AI agent requests, signatures and the journal come last. Until t
 
 ### Phase 6 — A fallback for the kernel itself
 
-This does not depend on the other phases. Loading from `/kernel/current` can come first.
+This does not depend on the other phases. Loading from `/MantOS/kernel/current` can come first.
 
-- Load the kernel and its modules from `/kernel/current` instead of fixed sectors, and from `/kernel/fallback` after a failed start.
-- Try a new set once from `/kernel/next`, then change the names.
+- Load the kernel and its modules from `/MantOS/kernel/current` instead of fixed sectors, and from `/MantOS/kernel/fallback` after a failed start.
+- Try a new set once from `/MantOS/kernel/next`, then change the names.
 - Test every interruption: a missing, damaged or incomplete set, and a power loss at each step of an update.
 
 **Exit criterion:** a kernel that hangs or crashes on purpose ends in the previous one, without help.
