@@ -143,7 +143,7 @@ After WP08 and WP11, assign these packages in parallel. Freeze common APIs befor
 
 ## Proposed follow-up — runtime module updates
 
-The [runtime module update plan](runtime-module-updates.md) is scheduled after stable native Raspberry Pi Ethernet (WP08), with the user-mode runtime prerequisites from WP09–WP11. It covers AI-requested rollback, automatic kernel-manager recovery after module crashes, and fallback replacement that takes effect only after restart. It is a follow-up plan, not a prerequisite for the Ethernet work above.
+The [runtime module update plan](runtime-module-updates.md) is decided, and its prerequisites are met. Modules become separate programs with a fallback; only those that measurements show to be too slow are built into the kernel. Updates requested by an AI agent come last.
 
 The [native compiler and linker plan](toolchain-plan.md) is a deferred long-term item. PCC and a native linker are candidates for a later in-OS toolchain; host Rust cross-compilation remains the near-term path, and a full native `rustc` port is a separate, larger milestone.
 
