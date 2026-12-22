@@ -1,4 +1,4 @@
-pub mod elf;
+pub use mantos_core::elf;
 pub mod loader;
 
 pub fn spawn(path: &str) -> Result<u32, ()> {

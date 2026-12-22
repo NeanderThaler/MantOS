@@ -1,0 +1,615 @@
+//! Checks program files in the ELF format, for 32-bit and 64-bit processors.
+
+const ELF64_HEADER_SIZE: usize = 64;
+const ELF32_HEADER_SIZE: usize = 52;
+const ELF64_PROGRAM_HEADER_SIZE: u16 = 56;
+const ELF32_PROGRAM_HEADER_SIZE: u16 = 32;
+
+pub const MAX_LOAD_SEGMENTS: usize = 8;
+
+const ELF_CLASS_32: u8 = 1;
+const ELF_CLASS_64: u8 = 2;
+const ELF_DATA_LITTLE_ENDIAN: u8 = 1;
+const EV_CURRENT: u32 = 1;
+const ET_EXEC: u16 = 2;
+const EM_X86_64: u16 = 62;
+const EM_ARM: u16 = 40;
+const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
+const PT_INTERP: u32 = 3;
+const PF_X: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProgramSegment {
+    pub vaddr: u64,
+    pub mem_size: u64,
+    pub file_offset: u64,
+    pub file_size: u64,
+    pub flags: u32,
+}
+
+impl ProgramSegment {
+    pub const EMPTY: Self = Self {
+        vaddr: 0,
+        mem_size: 0,
+        file_offset: 0,
+        file_size: 0,
+        flags: 0,
+    };
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ElfImage {
+    pub entry: u64,
+    pub segments: [ProgramSegment; MAX_LOAD_SEGMENTS],
+    pub segment_count: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ElfLayout {
+    class: u8,
+    machine: u16,
+    header_size: usize,
+    header_size_offset: usize,
+    program_header_size: u16,
+    entry_offset: usize,
+    program_offset: usize,
+    program_entry_size_offset: usize,
+    program_count_offset: usize,
+    file_offset: usize,
+    vaddr_offset: usize,
+    file_size_offset: usize,
+    mem_size_offset: usize,
+    flags_offset: usize,
+}
+
+const ELF64_LAYOUT: ElfLayout = ElfLayout {
+    class: ELF_CLASS_64,
+    machine: EM_X86_64,
+    header_size: ELF64_HEADER_SIZE,
+    header_size_offset: 52,
+    program_header_size: ELF64_PROGRAM_HEADER_SIZE,
+    entry_offset: 24,
+    program_offset: 32,
+    program_entry_size_offset: 54,
+    program_count_offset: 56,
+    file_offset: 8,
+    vaddr_offset: 16,
+    file_size_offset: 32,
+    mem_size_offset: 40,
+    flags_offset: 4,
+};
+
+const ELF32_LAYOUT: ElfLayout = ElfLayout {
+    class: ELF_CLASS_32,
+    machine: EM_ARM,
+    header_size: ELF32_HEADER_SIZE,
+    header_size_offset: 40,
+    program_header_size: ELF32_PROGRAM_HEADER_SIZE,
+    entry_offset: 24,
+    program_offset: 28,
+    program_entry_size_offset: 42,
+    program_count_offset: 44,
+    file_offset: 4,
+    vaddr_offset: 8,
+    file_size_offset: 16,
+    mem_size_offset: 20,
+    flags_offset: 24,
+};
+
+pub fn parse_elf64(bytes: &[u8]) -> Option<ElfImage> {
+    parse(bytes, &ELF64_LAYOUT)
+}
+
+pub fn parse_elf32(bytes: &[u8]) -> Option<ElfImage> {
+    parse(bytes, &ELF32_LAYOUT)
+}
+
+fn parse(bytes: &[u8], layout: &ElfLayout) -> Option<ElfImage> {
+    if bytes.len() < layout.header_size || bytes.get(0..4)? != b"\x7fELF" {
+        return None;
+    }
+    if bytes[4] != layout.class
+        || bytes[5] != ELF_DATA_LITTLE_ENDIAN
+        || bytes[6] != 1
+        || u16_at(bytes, 16)? != ET_EXEC
+        || u16_at(bytes, 18)? != layout.machine
+        || u32_at(bytes, 20)? != EV_CURRENT
+    {
+        return None;
+    }
+    if layout.class == ELF_CLASS_32
+        && u16_at(bytes, layout.header_size_offset)?
+            != u16::try_from(layout.header_size).ok()?
+    {
+        return None;
+    }
+
+    let entry = read_word(bytes, layout.entry_offset, layout.class)?;
+    let program_offset = read_word(bytes, layout.program_offset, layout.class)?;
+    let program_entry_size = u16_at(bytes, layout.program_entry_size_offset)?;
+    let program_count = u16_at(bytes, layout.program_count_offset)?;
+    if program_entry_size < layout.program_header_size {
+        return None;
+    }
+
+    let table_size = u64::from(program_entry_size)
+        .checked_mul(u64::from(program_count))?;
+    let table_end = checked_add(program_offset, table_size, layout.class)?;
+    if table_end > u64::try_from(bytes.len()).ok()? {
+        return None;
+    }
+    let table_start = usize::try_from(program_offset).ok()?;
+    let entry_size = usize::from(program_entry_size);
+
+    let mut segments = [ProgramSegment::EMPTY; MAX_LOAD_SEGMENTS];
+    let mut segment_count = 0;
+    for index in 0..usize::from(program_count) {
+        let relative_offset = index.checked_mul(entry_size)?;
+        let header_offset = table_start.checked_add(relative_offset)?;
+        let header_end = header_offset.checked_add(usize::from(layout.program_header_size))?;
+        let header = bytes.get(header_offset..header_end)?;
+
+        let segment_type = u32_at(header, 0)?;
+        if segment_type == PT_DYNAMIC || segment_type == PT_INTERP {
+            return None;
+        }
+        if segment_type != PT_LOAD {
+            continue;
+        }
+        if segment_count == MAX_LOAD_SEGMENTS {
+            return None;
+        }
+
+        let file_offset = read_word(header, layout.file_offset, layout.class)?;
+        let vaddr = read_word(header, layout.vaddr_offset, layout.class)?;
+        let file_size = read_word(header, layout.file_size_offset, layout.class)?;
+        let mem_size = read_word(header, layout.mem_size_offset, layout.class)?;
+        let file_end = checked_add(file_offset, file_size, layout.class)?;
+        if file_end > u64::try_from(bytes.len()).ok()? || mem_size < file_size {
+            return None;
+        }
+        let segment_end = checked_add(vaddr, mem_size, layout.class)?;
+        for previous in &segments[..segment_count] {
+            if previous.mem_size == 0 || mem_size == 0 {
+                continue;
+            }
+            let previous_end = checked_add(
+                previous.vaddr,
+                previous.mem_size,
+                layout.class,
+            )?;
+            if vaddr < previous_end && previous.vaddr < segment_end {
+                return None;
+            }
+        }
+
+        segments[segment_count] = ProgramSegment {
+            vaddr,
+            mem_size,
+            file_offset,
+            file_size,
+            flags: u32_at(header, layout.flags_offset)?,
+        };
+        segment_count += 1;
+    }
+
+    let entry_is_executable = segments[..segment_count].iter().any(|segment| {
+        segment.flags & PF_X != 0
+            && entry >= segment.vaddr
+            && entry - segment.vaddr < segment.mem_size
+    });
+    if !entry_is_executable {
+        return None;
+    }
+
+    Some(ElfImage {
+        entry,
+        segments,
+        segment_count,
+    })
+}
+
+fn checked_add(left: u64, right: u64, class: u8) -> Option<u64> {
+    let sum = left.checked_add(right)?;
+    if class == ELF_CLASS_32 && sum > u64::from(u32::MAX) {
+        None
+    } else {
+        Some(sum)
+    }
+}
+
+fn read_word(bytes: &[u8], offset: usize, class: u8) -> Option<u64> {
+    if class == ELF_CLASS_32 {
+        u32_at(bytes, offset).map(u64::from)
+    } else {
+        u64_at(bytes, offset)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LoadPlan {
+    source_start: usize,
+    source_end: usize,
+    destination_start: usize,
+    destination_end: usize,
+    file_size: usize,
+}
+
+impl LoadPlan {
+    const EMPTY: Self = Self {
+        source_start: 0,
+        source_end: 0,
+        destination_start: 0,
+        destination_end: 0,
+        file_size: 0,
+    };
+}
+
+/// Loads an ELF32 image into a caller-provided buffer without executing it.
+///
+/// `load_buffer[0]` corresponds to virtual address `load_base`. The complete
+/// image is validated before any bytes are written to `load_buffer`.
+pub fn load_elf32(bytes: &[u8], load_buffer: &mut [u8], load_base: u64) -> Option<ElfImage> {
+    let image = parse_elf32(bytes)?;
+    load_segments(&image, bytes, load_buffer, load_base)?;
+    Some(image)
+}
+
+/// Validates and loads the active segments of an already parsed ELF32 image.
+///
+/// The destination is unchanged if any segment is invalid, overlaps another
+/// segment, overflows an address calculation, or does not fit in the buffer.
+pub fn load_segments(
+    image: &ElfImage,
+    bytes: &[u8],
+    load_buffer: &mut [u8],
+    load_base: u64,
+) -> Option<()> {
+    if image.segment_count > MAX_LOAD_SEGMENTS {
+        return None;
+    }
+
+    let buffer_len = u64::try_from(load_buffer.len()).ok()?;
+    let load_end = load_base.checked_add(buffer_len)?;
+    if load_end > u64::from(u32::MAX) + 1 {
+        return None;
+    }
+
+    let mut plans = [LoadPlan::EMPTY; MAX_LOAD_SEGMENTS];
+    for index in 0..image.segment_count {
+        let segment = image.segments[index];
+        if segment.mem_size < segment.file_size {
+            return None;
+        }
+
+        let source_end = segment.file_offset.checked_add(segment.file_size)?;
+        let file_offset = usize::try_from(segment.file_offset).ok()?;
+        let file_size = usize::try_from(segment.file_size).ok()?;
+        let source_end = usize::try_from(source_end).ok()?;
+        if source_end > bytes.len() {
+            return None;
+        }
+
+        let segment_end = checked_add(segment.vaddr, segment.mem_size, ELF_CLASS_32)?;
+        for previous in &image.segments[..index] {
+            if previous.mem_size == 0 || segment.mem_size == 0 {
+                continue;
+            }
+            let previous_end = checked_add(
+                previous.vaddr,
+                previous.mem_size,
+                ELF_CLASS_32,
+            )?;
+            if segment.vaddr < previous_end && previous.vaddr < segment_end {
+                return None;
+            }
+        }
+
+        let (destination_start, destination_end) = if segment.mem_size == 0 {
+            (0, 0)
+        } else {
+            if segment.vaddr < load_base {
+                return None;
+            }
+            let destination_start = usize::try_from(segment.vaddr - load_base).ok()?;
+            let memory_size = usize::try_from(segment.mem_size).ok()?;
+            let destination_end = destination_start.checked_add(memory_size)?;
+            if destination_end > load_buffer.len() {
+                return None;
+            }
+            (destination_start, destination_end)
+        };
+
+        plans[index] = LoadPlan {
+            source_start: file_offset,
+            source_end,
+            destination_start,
+            destination_end,
+            file_size,
+        };
+    }
+
+    for plan in &plans[..image.segment_count] {
+        let source = &bytes[plan.source_start..plan.source_end];
+        let destination = &mut load_buffer[plan.destination_start..plan.destination_end];
+        destination[..plan.file_size].copy_from_slice(source);
+        destination[plan.file_size..].fill(0);
+    }
+
+    Some(())
+}
+
+fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
+    let end = offset.checked_add(N)?;
+    let mut result = [0; N];
+    result.copy_from_slice(bytes.get(offset..end)?);
+    Some(result)
+}
+
+fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(read_array(bytes, offset)?))
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(read_array(bytes, offset)?))
+}
+
+fn u64_at(bytes: &[u8], offset: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(read_array(bytes, offset)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IMAGE_SIZE: usize = 1024;
+    const PROGRAM_OFFSET: usize = ELF64_HEADER_SIZE;
+    const ELF_HEADER_SIZE: usize = ELF64_HEADER_SIZE;
+    const PROGRAM_HEADER_SIZE: u16 = ELF64_PROGRAM_HEADER_SIZE;
+
+    fn image(program_count: usize) -> [u8; IMAGE_SIZE] {
+        let mut bytes = [0; IMAGE_SIZE];
+        bytes[0..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = ELF_CLASS_64;
+        bytes[5] = ELF_DATA_LITTLE_ENDIAN;
+        bytes[6] = 1;
+        put_u16(&mut bytes, 16, ET_EXEC);
+        put_u16(&mut bytes, 18, EM_X86_64);
+        put_u32(&mut bytes, 20, EV_CURRENT);
+        put_u64(&mut bytes, 24, 0x0040_0000);
+        put_u64(&mut bytes, 32, PROGRAM_OFFSET as u64);
+        put_u16(&mut bytes, 52, ELF_HEADER_SIZE as u16);
+        put_u16(&mut bytes, 54, PROGRAM_HEADER_SIZE);
+        put_u16(&mut bytes, 56, program_count as u16);
+
+        for index in 0..program_count {
+            let header = PROGRAM_OFFSET + index * usize::from(PROGRAM_HEADER_SIZE);
+            put_u32(&mut bytes, header, PT_LOAD);
+            put_u32(&mut bytes, header + 4, if index == 0 { 5 } else { 4 });
+            put_u64(&mut bytes, header + 8, (256 + index * 16) as u64);
+            put_u64(
+                &mut bytes,
+                header + 16,
+                0x0040_0000 + (index * 0x1000) as u64,
+            );
+            put_u64(&mut bytes, header + 32, 4);
+            put_u64(&mut bytes, header + 40, 8);
+            put_u64(&mut bytes, header + 48, 0x1000);
+        }
+        bytes
+    }
+
+    #[test]
+    fn parses_load_segments() {
+        let bytes = image(2);
+        let parsed = parse_elf64(&bytes).unwrap();
+
+        assert_eq!(parsed.entry, 0x0040_0000);
+        assert_eq!(parsed.segment_count, 2);
+        assert_eq!(
+            parsed.segments[0],
+            ProgramSegment {
+                vaddr: 0x0040_0000,
+                mem_size: 8,
+                file_offset: 256,
+                file_size: 4,
+                flags: 5,
+            }
+        );
+        assert_eq!(parsed.segments[1].vaddr, 0x0040_1000);
+        assert_eq!(parsed.segments[1].flags, 4);
+    }
+
+    #[test]
+    fn rejects_invalid_elf_headers() {
+        let mut bytes = image(1);
+        bytes[0] = 0;
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        bytes[4] = 1;
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        bytes[5] = 2;
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        bytes[6] = 0;
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        put_u16(&mut bytes, 16, 3);
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        put_u16(&mut bytes, 18, 40);
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        put_u32(&mut bytes, 20, 0);
+        assert!(parse_elf64(&bytes).is_none());
+    }
+
+    #[test]
+    fn rejects_out_of_bounds_program_headers() {
+        let mut bytes = image(1);
+        put_u64(&mut bytes, 32, u64::MAX);
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        put_u64(&mut bytes, 32, IMAGE_SIZE as u64);
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        put_u16(&mut bytes, 54, PROGRAM_HEADER_SIZE - 1);
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        put_u16(&mut bytes, 56, 100);
+        assert!(parse_elf64(&bytes).is_none());
+    }
+
+    #[test]
+    fn accepts_extended_program_header_entries() {
+        let mut bytes = image(1);
+        put_u16(&mut bytes, 54, PROGRAM_HEADER_SIZE + 8);
+        assert!(parse_elf64(&bytes).is_some());
+    }
+
+    #[test]
+    fn rejects_invalid_load_segments() {
+        let mut bytes = image(1);
+        put_u64(&mut bytes, PROGRAM_OFFSET + 8, u64::MAX);
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        put_u64(&mut bytes, PROGRAM_OFFSET + 8, IMAGE_SIZE as u64 - 3);
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(1);
+        put_u64(&mut bytes, PROGRAM_OFFSET + 40, 3);
+        assert!(parse_elf64(&bytes).is_none());
+    }
+
+    #[test]
+    fn rejects_entry_outside_executable_segments() {
+        let mut bytes = image(2);
+        put_u64(&mut bytes, 24, 0x0040_2000);
+        assert!(parse_elf64(&bytes).is_none());
+
+        let mut bytes = image(2);
+        put_u64(&mut bytes, 24, 0x0040_1000);
+        assert!(parse_elf64(&bytes).is_none());
+    }
+
+    #[test]
+    fn rejects_dynamic_and_interpreter_segments() {
+        for segment_type in [PT_DYNAMIC, PT_INTERP] {
+            let mut bytes = image(1);
+            put_u32(&mut bytes, PROGRAM_OFFSET, segment_type);
+            assert!(parse_elf64(&bytes).is_none());
+        }
+    }
+
+    #[test]
+    fn rejects_overlapping_load_segments() {
+        let mut bytes = image(2);
+        put_u64(&mut bytes, PROGRAM_OFFSET + 56 + 16, 0x0040_0004);
+        assert!(parse_elf64(&bytes).is_none());
+    }
+
+    #[test]
+    fn enforces_load_segment_capacity() {
+        let bytes = image(MAX_LOAD_SEGMENTS);
+        assert_eq!(
+            parse_elf64(&bytes).unwrap().segment_count,
+            MAX_LOAD_SEGMENTS
+        );
+
+        let bytes = image(MAX_LOAD_SEGMENTS + 1);
+        assert!(parse_elf64(&bytes).is_none());
+    }
+
+    #[test]
+    fn ignores_non_load_segments() {
+        let mut bytes = image(MAX_LOAD_SEGMENTS + 1);
+        let last = PROGRAM_OFFSET + MAX_LOAD_SEGMENTS * usize::from(PROGRAM_HEADER_SIZE);
+        put_u32(&mut bytes, last, 4);
+        put_u64(&mut bytes, last + 8, u64::MAX);
+        put_u64(&mut bytes, last + 32, u64::MAX);
+        put_u64(&mut bytes, last + 40, 0);
+
+        let parsed = parse_elf64(&bytes).unwrap();
+        assert_eq!(parsed.segment_count, MAX_LOAD_SEGMENTS);
+    }
+
+    fn elf32_image(program_count: usize) -> [u8; IMAGE_SIZE] {
+        let mut bytes = [0; IMAGE_SIZE];
+        bytes[0..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = ELF_CLASS_32;
+        bytes[5] = ELF_DATA_LITTLE_ENDIAN;
+        bytes[6] = 1;
+        put_u16(&mut bytes, 16, ET_EXEC);
+        put_u16(&mut bytes, 18, EM_ARM);
+        put_u32(&mut bytes, 20, EV_CURRENT);
+        put_u32(&mut bytes, 24, 0x0040_0000);
+        put_u32(&mut bytes, 28, ELF32_HEADER_SIZE as u32);
+        put_u16(&mut bytes, 40, ELF32_HEADER_SIZE as u16);
+        put_u16(&mut bytes, 42, ELF32_PROGRAM_HEADER_SIZE);
+        put_u16(&mut bytes, 44, program_count as u16);
+
+        for index in 0..program_count {
+            let header = ELF32_HEADER_SIZE + index * usize::from(ELF32_PROGRAM_HEADER_SIZE);
+            put_u32(&mut bytes, header, PT_LOAD);
+            put_u32(&mut bytes, header + 4, (256 + index * 16) as u32);
+            put_u32(&mut bytes, header + 8, 0x0040_0000 + (index * 0x1000) as u32);
+            put_u32(&mut bytes, header + 12, 0x0040_0000 + (index * 0x1000) as u32);
+            put_u32(&mut bytes, header + 16, 4);
+            put_u32(&mut bytes, header + 20, 8);
+            put_u32(&mut bytes, header + 24, if index == 0 { 5 } else { 4 });
+            put_u32(&mut bytes, header + 28, 0x1000);
+        }
+        bytes
+    }
+
+    #[test]
+    fn rejects_files_from_the_other_elf_class() {
+        let bytes64 = image(1);
+        let bytes32 = elf32_image(1);
+        assert!(parse_elf32(&bytes64).is_none());
+        assert!(parse_elf64(&bytes32).is_none());
+        assert!(parse_elf64(&bytes64).is_some());
+        assert!(parse_elf32(&bytes32).is_some());
+    }
+
+    #[test]
+    fn rejects_elf32_sums_above_u32_max() {
+        let mut bytes = elf32_image(1);
+        put_u32(&mut bytes, ELF32_HEADER_SIZE + 4, u32::MAX);
+        put_u32(&mut bytes, ELF32_HEADER_SIZE + 16, 1);
+        assert!(parse_elf32(&bytes).is_none());
+
+        let mut bytes = elf32_image(1);
+        put_u32(&mut bytes, ELF32_HEADER_SIZE + 8, u32::MAX);
+        put_u32(&mut bytes, ELF32_HEADER_SIZE + 20, 2);
+        assert!(parse_elf32(&bytes).is_none());
+
+        let mut bytes = elf32_image(2);
+        put_u32(&mut bytes, 28, u32::MAX - 31);
+        assert!(parse_elf32(&bytes).is_none());
+    }
+
+    fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+}
