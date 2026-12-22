@@ -97,8 +97,7 @@ def _check_idle_clients(web_port, telnet_port):
         _read_until(other, b"\r\n/\r\nmsh> ")
         # The output of a program arrives here, and Ctrl+C ends one.
         other.sendall(b"/bin/hello\r\n")
-        _read_until(other, b"Hello from MantOS!")
-        _read_until(other, b"msh> ")
+        _read_until(other, b"Hello from MantOS!\r\nmsh> ")
         other.sendall(b"load 1 60\r\n")
         time.sleep(1)
         other.sendall(b"\x03")

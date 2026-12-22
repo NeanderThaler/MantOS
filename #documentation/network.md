@@ -33,7 +33,7 @@ The PC receiver’s optional `--jsonl PATH` writes UTC-stamped event and sequenc
 - Twelve TCP sockets with separate listeners and accepted connections, handshake, ordered delivery, retransmission with a limit of about 10 seconds, close handling, and demultiplexing by local port and peer address.
 - Four UDP socket descriptors with bind/connect/send/receive/close operations, source metadata in the Rust kernel API, bounded datagram queues, and connected-socket filtering.
 - Syscalls 25–31 for TCP socket creation, bind, listen, accept, send, receive, and close; syscalls 43–48 for UDP socket, bind, connect, send, receive, and close.
-- Automatic `webserver` startup with static content from `/www`, plus automatic `telnetd` startup with a remote shell on guest port 23.
+- Automatic `webserver` startup with static content from `/www`, plus automatic `telnetd` startup with `msh` on guest port 23.
 
 The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet connection to `127.0.0.1:2323` when QEMU forwards host ports 8080 and 2323 to guest ports 80 and 23. A temporary SDK UDP client also completed a DNS query/response exchange with QEMU's `10.0.2.3:53` service. The SDK's `udp_recv` currently discards source address metadata; the Rust kernel API retains it for future `recvfrom`-style extensions. See the [webserver guide](programs/webserver.md) and [telnetd guide](programs/telnetd.md) for process and SDK details.
 

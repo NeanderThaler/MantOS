@@ -101,7 +101,7 @@ Also add a linker `ASSERT` that BSS ends well below the boot stack at `0x200000`
 - **Allocation race.** [`socket_open`](kernel/x64/src/net/mod.rs#L909) returns the first `Closed` slot but does not reserve it. If the timer preempts `webserver` between `socket()` and `listen()`, `telnetd` can receive the same descriptor. Both start together at boot. UDP sockets already avoid this with `in_use`.
 - **No ownership check.** Any process can read, write or close any descriptor.
 - **No cleanup.** [`exit_active`](kernel/x64/src/process/mod.rs#L242) and [`kill`](kernel/x64/src/process/mod.rs#L339) release only graphics. A killed web server leaves its port listening on a dead socket. Testing later showed that this swallows one request per dead listener rather than blocking the port for good, as first written here. TCP `bind` does not reject duplicates.
-- **Desktop shells.** Killing the desktop leaks its terminals ([four in total](kernel/x64/src/terminal.rs#L1)) and leaves its shells running. After that, new desktop shells cannot open.
+- **Desktop shells.** Killing the desktop leaks its terminals ([four in total](kernel/shared/src/terminal.rs#L7)) and leaves its shells running. After that, new desktop shells cannot open.
 
 **Fix:** store the owner PID in every socket and terminal, check it on each call, and add one `release_process_resources(pid)` used by exit, kill and the new fault handler.
 
@@ -136,7 +136,7 @@ Related build problems:
 
 ### 8. Telnet gives an unauthenticated shell
 
-Connecting to port 23 immediately returns a `mantos>` prompt that can read files and run programs. This is documented, and the Makefile forwards it only from `127.0.0.1`, so today's risk is low. It becomes serious on a bridged network or the Raspberry Pi.
+Connecting to port 23 immediately returns a shell prompt that can read files and run programs. This is documented, and the Makefile forwards it only from `127.0.0.1`, so today's risk is low. It becomes serious on a bridged network or the Raspberry Pi.
 
 **Fix:** do not start `telnetd` [automatically](kernel/x64/src/shell.rs#L89); make it opt-in through a config file. Require a password before any use outside QEMU. The [msh MCP plan](%23documentation/msh-mcp-plan.md) already treats authentication as a gate, and the same rule should apply here.
 
@@ -148,7 +148,7 @@ Connecting to port 23 immediately returns a `mantos>` prompt that can read files
 
 **11. The mouse is vertically inverted.** PS/2 reports upward movement as positive, but the desktop [adds `dy`](programs/desktop/src/desktop.rs#L295) to a downward screen axis. **Reproduced:** moving down 100 moved the cursor up 100 pixels. Negate it. **Status: fixed.**
 
-**12. Large output disappears in desktop shells.** [Terminal writes](kernel/x64/src/arch/x86_64/terminal_syscall.rs#L43) over 2,048 bytes are rejected, and [`msh`](programs/msh/src/main.rs#L71) ignores the error. `cat` of a larger file prints nothing. Split writes into chunks. The editor also cannot work there, because [clear-screen and cursor calls](programs/msh/src/main.rs#L153) do nothing in a terminal; either support escape sequences or refuse to start. **Status: fixed.** Full terminals also make writers wait now, where they used to drop old output.
+**12. Large output disappears in desktop shells.** [Terminal writes](kernel/shared/src/terminal_calls.rs#L101) over 2,048 bytes are rejected, and [`msh`](programs/msh/src/main.rs#L71) ignores the error. `cat` of a larger file prints nothing. Split writes into chunks. The editor also cannot work there, because [clear-screen and cursor calls](programs/msh/src/main.rs#L153) do nothing in a terminal; either support escape sequences or refuse to start. **Status: fixed.** Full terminals also make writers wait now, where they used to drop old output.
 
 **13. TCP details**
 - It advertises a [16 KiB window](kernel/x64/src/net/mod.rs#L336) but has a [4 KiB buffer](kernel/x64/src/net/mod.rs#L20). Excess data is dropped and must be resent. Advertise the free space.
@@ -160,7 +160,7 @@ Connecting to port 23 immediately returns a `mantos>` prompt that can read files
 **15. Everything busy-waits.** There is no sleep or blocking-read syscall. Programs can read a 100 Hz tick count only through the process snapshot. The kernel shell spins, and the servers and desktop loop on `yield`, so the CPU never idles and the idle figure in `top` means little. Add a sleep call first, then blocking `accept`, `recv` and keyboard reads using the existing `block_current`/`wake`. **Status: fixed** with one call, `SYS_WAIT_EVENT`, that sleeps until any event or a time limit. An idle system now uses 2–5% of a host core in QEMU instead of 100%.
 
 **16. File API and FAT32 limits**
-- [`SYS_FS_READ`](kernel/x64/src/arch/x86_64/fs_syscall.rs#L125) takes no buffer size and assumes 64 KiB. The [`worker`](programs/worker/src/main.rs) test passed a 64-byte buffer (since fixed), which was safe only because `hello.txt` is 24 bytes. Files over 64 KiB cannot be read at all. Add `open`/`read`/`seek`/`close` with explicit lengths.
+- [`SYS_FS_READ`](kernel/shared/src/file_calls.rs#L61) takes no buffer size and assumes 64 KiB. The [`worker`](programs/worker/src/main.rs) test passed a 64-byte buffer (since fixed), which was safe only because `hello.txt` is 24 bytes. Files over 64 KiB cannot be read at all. Add `open`/`read`/`seek`/`close` with explicit lengths.
 - Disk I/O runs with interrupts off and without a FAT cache. [`validate_chain`](kernel/x64/src/fs/fat32.rs#L1038) rereads FAT sectors up to three times per cluster. Even one cached FAT sector would help considerably.
 - New files get [lowercase short names](kernel/shared/src/lfn.rs#L251), which FAT does not allow, and a unit test locks that in. Free-space information (FSInfo) is never updated. Full directories [cannot grow](kernel/x64/src/fs/fat32.rs#L445). There is no delete, rename or mkdir.
 - The [ATA driver](kernel/x64/src/drivers/ata.rs#L89) does not check the device-fault bit, so some failed writes can look successful.

@@ -19,6 +19,8 @@
 | `<executable> [args...]` | Resolve and run a program with optional whitespace-separated arguments, then wait for it |
 | `spawn <executable>` | Start a background process and print its PID |
 | `wait <pid>` | Wait for a process and print its exit status |
+| `ps` | List the running programs with their numbers |
+| `kill <pid>` | End a program |
 
 The default search path is `/bin`. A bare command is searched in each colon-separated directory; a name containing `/` is resolved directly. An empty search-path entry denotes the current directory. Paths may be absolute or relative, and `.` and `..` components are normalized by [path.rs](../../programs/msh/src/path.rs).
 

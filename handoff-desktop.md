@@ -35,7 +35,7 @@ The memory gauge in V1 is unrealistic. The kernel reports the same image size fo
 
 ## How programs reach a window
 
-Every process has a console: a terminal number, or 0 for the VGA screen. A new process inherits it, and `terminal_bind` sets it for a shell. [console_syscall.rs](./kernel/x64/src/arch/x86_64/console_syscall.rs) sends the ordinary console calls to the right place, so programs need no changes.
+Every process has a console: a terminal number, or 0 for the VGA screen. A new process inherits it, and `terminal_bind` sets it for a shell. [console.rs](./kernel/shared/src/console.rs) sends the ordinary console calls to the right place, so programs need no changes.
 
 - A writer waits while its terminal is full. The desktop empties it in every round.
 - Clearing the screen and moving the cursor travel through the terminal as ANSI sequences.

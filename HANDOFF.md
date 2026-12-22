@@ -41,7 +41,7 @@ The first logged trial stopped at the USB power request. That request takes 0.52
 
 The goal is one MantOS for the PC and the Pi, not two kernels. Code lives in `kernel/shared`, `kernel/x64` and `kernel/arm`; these were `shared`, `kernel64` and `kernelarm`. New logic that does not touch hardware belongs in `kernel/shared`.
 
-The scheduler, processes with their system calls, drawing, terminals and keyboard layouts are shared since 2026-12-22. The PC runs on them. The desktop is merged; see [its handoff](./handoff-desktop.md).
+The scheduler, processes, drawing, the network, terminals, the console, file calls, keyboard layouts and the check of program files are shared since 2026-12-22. Both kernels run on them. The PC also uses the shared [allocator for memory pages](./kernel/shared/src/pages.rs); the Pi does not yet. The desktop is merged; see [its handoff](./handoff-desktop.md).
 
 **Threads and the PC's `hello`, `parent` and `worker` run in protected memory on the board since 2026-12-22.** See the [trial record](./%23documentation/raspberry-pi-plan.md#kernel-self-test-2026-12-22-passed).
 
@@ -49,12 +49,14 @@ The scheduler, processes with their system calls, drawing, terminals and keyboar
 
 **The Pi serves a web page from its own kernel since 2026-12-22,** with the PC's `webserver` and the network code that both share. See the [trial record](./%23documentation/raspberry-pi-plan.md#web-server-on-the-board-2026-12-22-passed).
 
+**`msh` runs on the Pi over telnet since 2026-12-22,** without a password. See the [trial record](./%23documentation/raspberry-pi-plan.md#shell-over-telnet-on-the-board-2026-12-22-passed).
+
 **The ST7789 display works.** Every visible pixel was read back correctly. Linux can show and read the last picture with [pi_panel.py](./tools/pi_panel.py). GPIO18 of this board is defective and no longer used. See the [display plan](./%23documentation/mantos-display-driver-plan.md#native-display-trials-2026-12-22).
 
 ## Next steps
 
-1. **Run `msh` and `telnetd` on both machines.** They need the calls for files, terminals and input, which are still tied to the PC. The [Pi desktop plan](./%23documentation/raspberry-pi-desktop-plan.md) lists the steps.
-2. **Use all memory of the Pi.** The kernel offers programs 16 of 448 MiB, in fixed places of 2 MiB. Share the PC's rules for [handing out memory](./kernel/x64/src/process/physical.rs), then add the calls with which programs ask for more.
+1. **Use all memory of the Pi.** The kernel offers programs 16 of 448 MiB, in fixed places of 2 MiB. Use the shared [page allocator](./kernel/shared/src/pages.rs), then add the calls with which programs ask for more. More than eight programs should fit as well.
+2. **One FAT32 driver** in `kernel/shared`. The PC and the Pi still have their own.
 3. **Bring the SD log into the kernel that keeps running,** as a thread. Keep the location, marker and write-range checks. Kernel messages and faults should also appear on the display.
 4. **Test failure behavior on the board:** unplug the cable while the system runs, then plug it in again.
 5. **Ask the router for an address (DHCP),** on both machines.
