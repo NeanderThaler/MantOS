@@ -49,8 +49,14 @@ fn validate_sector(lba: u64, sector_count: u64, buffer_len: usize) -> Result<(),
 /// Implementations provide the fixed-sector data hooks. The default hooks
 /// reject operations as unsupported. Implementations must leave the output
 /// buffer unchanged on a read error and storage unchanged on a write error.
+/// Written sectors may stay in a cache of the device until [`flush`](Self::flush).
 pub trait BlockDevice {
     fn sector_count(&self) -> u64;
+
+    /// Waits until everything written before is safe from a power loss.
+    fn flush(&mut self) -> Result<(), BlockError> {
+        Ok(())
+    }
 
     /// Reads exactly one sector, or returns a validation/device error.
     fn read_sector(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {

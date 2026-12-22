@@ -65,13 +65,15 @@ impl AtaDrive {
             outw(DATA, u16::from_le_bytes([bytes[0], bytes[1]]));
         }
 
-        if !self.wait_not_busy() || inb(STATUS) & STATUS_ERR != 0 {
+        self.wait_not_busy() && inb(STATUS) & STATUS_ERR == 0
+    }
+
+    fn flush_cache(&mut self) -> bool {
+        if !self.wait_not_busy() {
             return false;
         }
-
         outb(COMMAND, CACHE_FLUSH);
         self.delay_400ns();
-
         self.wait_not_busy() && inb(STATUS) & STATUS_ERR == 0
     }
 
@@ -175,6 +177,14 @@ fn outw(port: u16, value: u16) {
 impl BlockDevice for AtaDrive {
     fn sector_count(&self) -> u64 {
         self.sector_count
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        if self.flush_cache() {
+            Ok(())
+        } else {
+            Err(BlockError::WriteFailed)
+        }
     }
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
