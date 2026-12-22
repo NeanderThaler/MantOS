@@ -23,7 +23,11 @@ use mantos_arm_smoke::{
 
 const RESULT_PASSED: u32 = 0x600d_0000;
 const SECOND: u64 = TICKS_PER_SECOND as u64;
-const RUN_TICKS: u64 = 600 * SECOND;
+/// Set with `build.py --system --seconds`.
+const RUN_TICKS: u64 = match u64::from_str_radix(env!("MANTOS_RUN_SECONDS"), 10) {
+    Ok(seconds) => seconds * SECOND,
+    Err(_) => panic!("MANTOS_RUN_SECONDS is not a number"),
+};
 /// The display must get a new picture at least this often.
 const ANSWER_TICKS: u64 = 5 * SECOND;
 /// An ended program stays in the list for a moment.
