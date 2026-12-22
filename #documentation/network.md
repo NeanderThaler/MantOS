@@ -31,6 +31,7 @@ The PC receiver’s optional `--jsonl PATH` writes UTC-stamped event and sequenc
 - PCI `8086:100e` detection, memory BAR mapping, bus mastering, and low-RAM RX/TX descriptor rings.
 - Polling and IRQ-driven packet I/O with checksum validation, bounded buffers, and TX completion handling.
 - Twelve TCP sockets with separate listeners and accepted connections, handshake, ordered delivery, retransmission with a limit of about 10 seconds, close handling, and demultiplexing by local port and peer address.
+- Flow control for received TCP data: each connection has a buffer of 16 KiB, every segment tells the peer how much is free, and a peer that had to stop is told when half of it is free again.
 - Four UDP socket descriptors with bind/connect/send/receive/close operations, source metadata in the Rust kernel API, bounded datagram queues, and connected-socket filtering.
 - Syscalls 25–31 for TCP socket creation, bind, listen, accept, send, receive, and close; syscalls 43–48 for UDP socket, bind, connect, send, receive, and close; syscall 63 returns the configured DNS server or zero.
 - The SDK DNS resolver sends recursive A queries over connected UDP sockets, follows bounded CNAME chains, and validates compression pointers and answer counts. The PC fallback DNS server is `10.0.2.3`; a DHCP lease's DNS option takes precedence. Fixed and fallback configurations accept a `dns A.B.C.D` line. The Pi `--dns` option writes that line for fixed addresses.
