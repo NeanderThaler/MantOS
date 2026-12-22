@@ -64,6 +64,7 @@ static FILES: [RamEntry; 3] = [
             program!("hello"),
             program!("load"),
             program!("msh"),
+            program!("nslookup"),
             program!("parent"),
             program!("status"),
             program!("telnetd"),

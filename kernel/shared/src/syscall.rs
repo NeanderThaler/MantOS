@@ -74,6 +74,7 @@ pub const SYS_NET_INFO: u64 = 59;
 pub const SYS_TICKS: u64 = 60;
 pub const SYS_SYSTEM_INFO: u64 = 61;
 pub const SYS_PROCESS_LIST: u64 = 62;
+pub const SYS_DNS_SERVER: u64 = 63;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -112,6 +113,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_SYSTEM_INFO => system_info_call::<T>(first),
         SYS_PROCESS_LIST => process_list::<T>(first, second, third),
         SYS_PROCESS_NAME => process_name::<T>(first, second, third),
+        SYS_DNS_SERVER => T::network(|stack| u64::from(stack.dns_server())),
         SYS_WRITE_CHAR => console::write_char::<T>(first as u8),
         SYS_WRITE_BYTES => console::write_bytes::<T>(first, second),
         SYS_WRITE_VGA => console::write_screen::<T>(first, second),
