@@ -190,7 +190,7 @@ A TCP or UDP descriptor belongs to the process that opened it; any other process
 
 The kernel has 12 TCP sockets in total, including listeners. Each listener holds up to four connections that are unfinished or waiting for `SYS_NET_ACCEPT`; further ones are ignored until the client retries. A connection is reset when its peer leaves data or a handshake step unacknowledged for about 10 seconds. An idle connection never times out in the kernel, so servers need their own deadlines.
 
-See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) for examples of the listening sequence.
+See the [webserver](programs/webserver.md), [fileserver](programs/fileserver.md), and [telnetd](programs/telnetd.md) for examples of the listening sequence.
 
 ## UDP sockets
 

@@ -52,6 +52,7 @@ SECTIONS = {
     "Programs/Network services": {
         "programs/webserver": "Webserver",
         "programs/telnetd": "Telnetd",
+        "programs/fileserver": "File server",
         "programs/nslookup": "nslookup",
         "programs/ping": "ping",
     },
