@@ -182,6 +182,15 @@ const SEND_CAPACITY: usize = 8 * 1024;
 const RECEIVE_CAPACITY: usize = 4096;
 const NEIGHBORS: usize = 8;
 const MAX_SOCKETS: usize = 12;
+/// Programs that may have ping requests outstanding.
+pub const MAX_PING: usize = 8;
+/// Requests and answers retained for one program.
+const PING_REQUESTS: usize = 16;
+/// Bytes after the ICMP header in every request made by this interface.
+pub const PING_PAYLOAD: usize = 32;
+const PING_FREE: u8 = 0;
+const PING_WAITING: u8 = 1;
+const PING_ANSWERED: u8 = 2;
 /// Connections per listener that may be waiting for `accept`.
 const MAX_PENDING: usize = 4;
 /// UDP descriptors follow those of TCP.
@@ -468,11 +477,136 @@ fn mac_at(bytes: &[u8], offset: usize) -> [u8; 6] {
     core::array::from_fn(|index| bytes[offset + index])
 }
 
+#[derive(Clone, Copy)]
+struct PingRequest {
+    sequence: u16,
+    state: u8,
+}
+
+impl PingRequest {
+    const EMPTY: Self = Self { sequence: 0, state: PING_FREE };
+}
+
+#[derive(Clone, Copy)]
+struct PingEntry {
+    in_use: bool,
+    owner: u32,
+    identifier: u16,
+    address: u32,
+    requests: [PingRequest; PING_REQUESTS],
+    next_request: usize,
+    answers: [u16; PING_REQUESTS],
+    answer_head: usize,
+    answer_count: usize,
+}
+
+impl PingEntry {
+    const EMPTY: Self = Self {
+        in_use: false,
+        owner: 0,
+        identifier: 0,
+        address: 0,
+        requests: [PingRequest::EMPTY; PING_REQUESTS],
+        next_request: 0,
+        answers: [0; PING_REQUESTS],
+        answer_head: 0,
+        answer_count: 0,
+    };
+
+    fn start(&mut self, owner: u32, address: u32, identifier: u16) {
+        *self = Self::EMPTY;
+        self.in_use = true;
+        self.owner = owner;
+        self.address = address;
+        self.identifier = identifier;
+    }
+
+    /// Keeps retries of one sequence in the same slot. If the ring is full,
+    /// a waiting request is forgotten; answered requests stay queued.
+    fn request(&mut self, sequence: u16) -> Option<usize> {
+        if let Some(index) = self
+            .requests
+            .iter()
+            .position(|request| request.state != PING_FREE && request.sequence == sequence)
+        {
+            return Some(index);
+        }
+        let free = self.requests.iter().position(|request| request.state == PING_FREE);
+        let index = free.or_else(|| {
+            (0..PING_REQUESTS)
+                .map(|offset| (self.next_request + offset) % PING_REQUESTS)
+                .find(|&index| self.requests[index].state == PING_WAITING)
+        })?;
+        self.requests[index] = PingRequest { sequence, state: PING_WAITING };
+        self.next_request = (index + 1) % PING_REQUESTS;
+        Some(index)
+    }
+
+    fn answer(&mut self, sequence: u16, payload: &[u8]) -> bool {
+        let expected = ping_payload(self.identifier, sequence);
+        if payload != expected.as_slice() || self.answer_count == PING_REQUESTS {
+            return false;
+        }
+        let Some(index) = self
+            .requests
+            .iter()
+            .position(|request| request.state == PING_WAITING && request.sequence == sequence)
+        else {
+            return false;
+        };
+        self.requests[index].state = PING_ANSWERED;
+        let tail = (self.answer_head + self.answer_count) % PING_REQUESTS;
+        self.answers[tail] = sequence;
+        self.answer_count += 1;
+        true
+    }
+
+    fn take_answer(&mut self) -> Option<u16> {
+        if self.answer_count == 0 {
+            return None;
+        }
+        let sequence = self.answers[self.answer_head];
+        self.answer_head = (self.answer_head + 1) % PING_REQUESTS;
+        self.answer_count -= 1;
+        if let Some(request) = self
+            .requests
+            .iter_mut()
+            .find(|request| request.state == PING_ANSWERED && request.sequence == sequence)
+        {
+            request.state = PING_FREE;
+        }
+        Some(sequence)
+    }
+}
+
+fn ping_payload(identifier: u16, sequence: u16) -> [u8; PING_PAYLOAD] {
+    let mut payload = [0; PING_PAYLOAD];
+    for (index, byte) in payload.iter_mut().enumerate() {
+        *byte = (identifier as u8)
+            .wrapping_add((sequence as u8).wrapping_mul(17))
+            .wrapping_add(index as u8);
+    }
+    payload
+}
+
+fn ping_message(identifier: u16, sequence: u16, reply: bool) -> [u8; 8 + PING_PAYLOAD] {
+    let mut message = [0; 8 + PING_PAYLOAD];
+    message[0] = if reply { 0 } else { 8 };
+    put16(&mut message, 4, identifier);
+    put16(&mut message, 6, sequence);
+    message[8..].copy_from_slice(&ping_payload(identifier, sequence));
+    let sum = checksum::ipv4(&message);
+    put16(&mut message, 2, sum);
+    message
+}
+
 /// All zero at the start, so that it needs no space in the kernel image.
 pub struct Stack {
     config: Config,
     sockets: [Socket; MAX_SOCKETS],
     udp_sockets: [udp::Socket; udp::MAX_SOCKETS],
+    pings: [PingEntry; MAX_PING],
+    ping_identifier: u16,
     neighbors: [Neighbor; NEIGHBORS],
     /// The place that the next unknown neighbor takes.
     next_neighbor: usize,
@@ -497,6 +631,8 @@ impl Stack {
             config: Config::EMPTY,
             sockets: [Socket::EMPTY; MAX_SOCKETS],
             udp_sockets: [udp::Socket::EMPTY; udp::MAX_SOCKETS],
+            pings: [PingEntry::EMPTY; MAX_PING],
+            ping_identifier: 0,
             neighbors: [Neighbor { ip: 0, mac: [0; 6] }; NEIGHBORS],
             next_neighbor: 0,
             packet_id: 0,
@@ -871,11 +1007,31 @@ impl Stack {
         self.packet_id
     }
 
+    fn next_ping_identifier(&mut self) -> u16 {
+        loop {
+            self.ping_identifier = self.ping_identifier.wrapping_add(1);
+            if self
+                .pings
+                .iter()
+                .all(|entry| !entry.in_use || entry.identifier != self.ping_identifier)
+            {
+                return self.ping_identifier;
+            }
+        }
+    }
+
     fn handle_ping(&mut self, source_ip: u32, message: &[u8], source_mac: [u8; 6]) {
-        const REQUEST: [u8; 2] = [8, 0];
-        if message.len() < 8 || message[..2] != REQUEST || checksum::ipv4(message) != 0 {
+        if message.len() < 8 || checksum::ipv4(message) != 0 {
             return;
         }
+        match (message[0], message[1]) {
+            (8, 0) => self.answer_ping_request(source_ip, message, source_mac),
+            (0, 0) => self.handle_ping_reply(source_ip, message),
+            _ => {}
+        }
+    }
+
+    fn answer_ping_request(&mut self, source_ip: u32, message: &[u8], source_mac: [u8; 6]) {
         let (config, id) = (self.config, self.next_packet_id());
         self.queue.push(|frame| {
             let start = write_headers(frame, &config, source_mac, source_ip, PROTOCOL_ICMP, id, message.len())?;
@@ -887,6 +1043,22 @@ impl Stack {
             put16(reply, 2, sum);
             Some(start + message.len())
         });
+    }
+
+    fn handle_ping_reply(&mut self, source_ip: u32, message: &[u8]) {
+        if message.len() != 8 + PING_PAYLOAD {
+            return;
+        }
+        let identifier = get16(message, 4);
+        let sequence = get16(message, 6);
+        let Some(entry) = self.pings.iter_mut().find(|entry| {
+            entry.in_use && entry.address == source_ip && entry.identifier == identifier
+        }) else {
+            return;
+        };
+        if entry.answer(sequence, &message[8..]) {
+            self.event = true;
+        }
     }
 
     // --- TCP ------------------------------------------------------------
@@ -1256,6 +1428,92 @@ impl Stack {
                 *socket = udp::Socket::EMPTY;
             }
         }
+        for entry in &mut self.pings {
+            if entry.in_use && entry.owner == pid {
+                *entry = PingEntry::EMPTY;
+            }
+        }
+    }
+
+    // --- Ping -----------------------------------------------------------
+
+    fn ping_entry(&mut self, pid: u32, address: u32) -> Option<usize> {
+        if let Some(index) = self.pings.iter().position(|entry| entry.in_use && entry.owner == pid) {
+            if self.pings[index].address != address {
+                let identifier = self.next_ping_identifier();
+                self.pings[index].start(pid, address, identifier);
+            }
+            return Some(index);
+        }
+        let index = self.pings.iter().position(|entry| !entry.in_use)?;
+        let identifier = self.next_ping_identifier();
+        self.pings[index].start(pid, address, identifier);
+        Some(index)
+    }
+
+    fn queue_ping_request(&mut self, mac: [u8; 6], address: u32, identifier: u16, sequence: u16) -> bool {
+        let config = self.config;
+        let id = self.next_packet_id();
+        self.queue.push(|frame| {
+            let message = ping_message(identifier, sequence, false);
+            let start = write_headers(
+                frame,
+                &config,
+                mac,
+                address,
+                PROTOCOL_ICMP,
+                id,
+                message.len(),
+            )?;
+            frame[start..start + message.len()].copy_from_slice(&message);
+            Some(start + message.len())
+        })
+    }
+
+    /// Sends one fixed-size ICMP request. A repeated sequence retries the same
+    /// request while its hardware address is being resolved.
+    pub fn ping_send(&mut self, pid: u32, address: u32, sequence: u16) -> i64 {
+        if address == 0 || !self.automatic && self.config.ip == 0 {
+            return ERROR;
+        }
+        if self.automatic && self.config.ip == 0 {
+            return WOULD_BLOCK;
+        }
+        if address != self.config.ip {
+            if self.link != Link::Up
+                || !self.config.is_neighbor(address) && self.config.gateway == 0
+            {
+                return ERROR;
+            }
+        }
+        let Some(index) = self.ping_entry(pid, address) else {
+            return ERROR;
+        };
+        let (identifier, requested) = {
+            let entry = &mut self.pings[index];
+            (entry.identifier, entry.request(sequence).is_some())
+        };
+        if !requested {
+            return ERROR;
+        }
+        if address == self.config.ip {
+            let reply = ping_message(identifier, sequence, true);
+            self.handle_ping_reply(address, &reply);
+            return 0;
+        }
+        let Some(mac) = self.resolve(address) else {
+            return WOULD_BLOCK;
+        };
+        if self.queue_ping_request(mac, address, identifier, sequence) { 0 } else { WOULD_BLOCK }
+    }
+
+    /// Takes the next answered sequence belonging to this process.
+    pub fn ping_receive(&mut self, pid: u32) -> i64 {
+        let Some(entry) = self.pings.iter_mut().find(|entry| entry.in_use && entry.owner == pid)
+        else {
+            return WOULD_BLOCK;
+        };
+        entry.take_answer().map_or(WOULD_BLOCK, |sequence| i64::from(sequence))
     }
 
     // --- UDP ------------------------------------------------------------
@@ -1477,6 +1735,16 @@ mod tests {
         let start = write_headers(&mut frame, &from, ME.mac, ME.ip, protocol, 1, content.len()).unwrap();
         frame[start..start + content.len()].copy_from_slice(content);
         frame[..start + content.len()].to_vec()
+    }
+
+    fn ping_reply(request: &[u8]) -> Vec<u8> {
+        let mut reply = request.to_vec();
+        reply[0] = 0;
+        reply[1] = 0;
+        put16(&mut reply, 2, 0);
+        let sum = checksum::ipv4(&reply);
+        put16(&mut reply, 2, sum);
+        reply
     }
 
     fn deliver(stack: &mut Stack, port: u16, sequence: u32, acknowledgment: u32, flags: u8, data: &[u8]) {
@@ -1810,6 +2078,108 @@ mod tests {
         request[9] ^= 1;
         stack.receive_frame(&ip_frame(FAR, PROTOCOL_ICMP, &request));
         assert!(sent(&mut stack).is_empty(), "damaged");
+    }
+
+    #[test]
+    fn ping_requests_have_valid_headers_and_answers_match_once() {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        assert_eq!(stack.ping_send(PID, PEER, 0), WOULD_BLOCK);
+        let arp_request = &sent(&mut stack)[0];
+        assert_eq!(get16(arp_request, 20), 1);
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        assert_eq!(stack.ping_send(PID, PEER, 0), 0);
+        let frames = sent(&mut stack);
+        let request = &frames[0];
+        let ip = parse_ipv4(&request[14..]).unwrap();
+        assert_eq!((ip.source_ip, ip.destination_ip, ip.protocol), (ME.ip, PEER, PROTOCOL_ICMP));
+        assert_eq!(checksum::ipv4(&request[14..34]), 0);
+        assert_eq!(ip.payload.len(), 8 + PING_PAYLOAD);
+        assert_eq!((ip.payload[0], ip.payload[1]), (8, 0));
+        assert_eq!(checksum::ipv4(ip.payload), 0);
+        assert_eq!(
+            &ip.payload[8..],
+            &ping_payload(get16(ip.payload, 4), get16(ip.payload, 6))
+        );
+
+        let mut reply = ping_reply(ip.payload);
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &reply));
+        assert_eq!(stack.ping_receive(PID), 0);
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK);
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &reply));
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK, "duplicates are ignored");
+
+        reply[8] ^= 1;
+        put16(&mut reply, 2, 0);
+        let sum = checksum::ipv4(&reply);
+        put16(&mut reply, 2, sum);
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &reply));
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK, "payload must match");
+    }
+
+    #[test]
+    fn ping_replies_reject_every_mismatch_and_process_cleanup() {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        assert_eq!(stack.ping_send(PID, PEER, 9), 0);
+        let frames = sent(&mut stack);
+        let ip = parse_ipv4(&frames[0][14..]).unwrap();
+        let identifier = get16(ip.payload, 4);
+        let reply = ping_reply(ip.payload);
+        for (at, value) in [(4, identifier ^ 1), (6, 10)] {
+            let mut wrong = reply.clone();
+            put16(&mut wrong, at, value);
+            put16(&mut wrong, 2, 0);
+            let sum = checksum::ipv4(&wrong);
+            put16(&mut wrong, 2, sum);
+            stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &wrong));
+        }
+        let mut wrong_source = reply.clone();
+        stack.receive_frame(&ip_frame(FAR, PROTOCOL_ICMP, &wrong_source));
+        wrong_source[2] ^= 1;
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &wrong_source));
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK);
+
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_ICMP, &reply));
+        assert_eq!(stack.ping_receive(PID + 1), WOULD_BLOCK);
+        assert_eq!(stack.ping_receive(PID), 9);
+        stack.release_process(PID);
+        assert_eq!(stack.ping_receive(PID), WOULD_BLOCK);
+        assert!(stack.pings.iter().all(|entry| !entry.in_use));
+    }
+
+    #[test]
+    fn ping_table_is_bounded_and_new_addresses_start_empty() {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        for pid in 1..=MAX_PING as u32 {
+            assert_eq!(stack.ping_send(pid, PEER, pid as u16), 0);
+        }
+        assert_eq!(stack.ping_send(MAX_PING as u32 + 1, PEER, 1), ERROR);
+        assert_eq!(stack.ping_send(1, FAR, 2), WOULD_BLOCK);
+        assert_eq!(stack.pings[0].address, FAR);
+        assert!(stack.pings[0].requests.iter().all(|request| request.state == PING_FREE || request.sequence == 2));
+        stack.release_process(1);
+        assert_eq!(stack.ping_send(MAX_PING as u32 + 1, PEER, 1), 0);
+    }
+
+    #[test]
+    fn ping_send_rejects_missing_network_and_supports_loopback() {
+        let mut stack = std::boxed::Box::new(Stack::new());
+        assert_eq!(stack.ping_send(PID, PEER, 1), ERROR);
+        stack.configure(ME);
+        assert_eq!(stack.ping_send(PID, ME.ip, 1), 0, "local reply needs no NIC");
+        assert_eq!(stack.ping_receive(PID), 1);
+        assert_eq!(stack.ping_send(PID, PEER, 1), ERROR, "no adapter");
+        stack.set_link(Link::Up);
+        assert_eq!(stack.ping_send(PID, 0, 1), ERROR);
+        stack.configure(Config { gateway: 0, ..ME });
+        assert_eq!(stack.ping_send(PID, FAR, 1), ERROR, "no route");
+        let mut automatic = std::boxed::Box::new(Stack::new());
+        automatic.configure_network(NetworkConfig::automatic(ME.mac, None));
+        assert_eq!(automatic.ping_send(PID, PEER, 1), WOULD_BLOCK, "DHCP pending");
     }
 
     #[test]
