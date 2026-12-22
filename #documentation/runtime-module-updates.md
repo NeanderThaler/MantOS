@@ -1,12 +1,31 @@
 # Runtime kernel-module updates and rollback
 
-**Status:** proposed, not implemented.
+**Status:** design decided on 2026-12-22, not implemented.
 
 ## Purpose and schedule
 
 This plan describes runtime updates to MantOS kernel modules, AI-requested rollback, automatic recovery after a module crash, and restart-gated fallback replacement.
 
-The project roadmap schedules this work **after stable native Raspberry Pi Ethernet** (WP08 in [Immediate next steps](immediate-next-steps.md)). The user-mode runtime work from WP09–WP11 is also a technical prerequisite. This document does not make stable Ethernet a dependency of the earlier networking milestones, and it does not authorize changing the current module ABI before the isolation work is complete.
+The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines run the same programs in private memory. The work starts once the kernels no longer limit the number of programs, because every module needs a process.
+
+## Where modules run
+
+**A module is a separate program by default.** If it crashes, the kernel ends it, frees everything it had and starts its fallback. The rest of the system goes on.
+
+**A module moves into the kernel only if measurements show that it is too slow outside.** Drawing on the screen is the first candidate to measure.
+
+| | Separate program | Inside the kernel |
+| --- | --- | --- |
+| A crash | ends the module; its fallback starts | stops the system |
+| Load, unload, replace | while MantOS runs | with a new kernel and a restart |
+| Fallback | a version that is part of the kernel image | the previous kernel, started at boot |
+| Speed | each request passes between programs | a function call |
+
+- **Same interface in both places.** The logic of a module is a library without system calls or hardware access of its own. A thin layer connects it either to messages or directly to the kernel. The shared [network stack](../kernel/shared/src/net/stack.rs) already has this shape. A module can so move without a rewrite.
+- **Never a module:** scheduler, memory, processes, messages, the module manager, and the timer and watchdog that detect a hanging module.
+- **Program format:** modules are ordinary ELF programs with additional rights, built from one source for each machine. The present x86-64-only module format and its loader go away when the first real module works.
+- **Fallbacks are part of the kernel image.** A disk driver cannot be loaded from its own disk.
+- **Devices that write to memory by themselves** (DMA), such as USB and network adapters, can damage the kernel even from a separate program. The Pi has no hardware against that, and the PC would need its IOMMU. For these the kernel checks and sets the memory addresses itself, and they become modules last.
 
 ## Goals
 
@@ -125,56 +144,58 @@ The AI agent itself should run as an untrusted user-space service. Its rollback 
 
 ## Implementation phases
 
-### Phase 0 — Prerequisites and initial scope
+Updates that an AI agent requests, signatures and the journal come last. Until then a person or a program on the machine starts, stops and replaces modules, and nothing about modules survives a restart.
 
-- Confirm stable native Raspberry Pi Ethernet and the WP11 user-mode runtime before scheduling the feature.
-- Reuse shared startup, filesystem, process, and syscall work rather than creating a second kernel.
-- Start with one module, one active generation, one fallback generation, and one pending fallback generation.
-- Keep the existing ring-0 modules available only as a migration baseline; do not expose them to the AI update agent.
+### Phase 1 — Messages and shared memory
 
-**Exit criterion:** the prerequisites and initial scope are recorded, and the existing WP08/WP11 evidence remains valid.
+- Programs send requests to a named service and wait for the answer. The kernel tells a service who is asking.
+- Two programs can share pages, so that frames, pictures and file contents need no copy through the kernel.
+- When either side ends, the other one gets an error instead of waiting forever.
 
-### Phase 1 — User-space module ABI
+**Exit criterion:** tests on both machines, and measured times for a request and for moving 1 MB, on QEMU and on the board.
 
-- Replace raw exports and direct driver callbacks with checked service requests and kernel brokers.
-- Run module code in isolated user processes on the supported targets.
-- Add fault handling, watchdog termination, and cleanup.
-- Update the module format and ABI documentation, including [MODULE_FORMAT.md](../kernel/x64/MODULE_FORMAT.md).
+### Phase 2 — Module manager and fallback
 
-**Exit criterion:** a deliberately crashing or hanging user-space module is terminated without affecting the kernel, other modules, or user programs. Raw port-I/O and direct callback tests are rejected.
+- Start, stop and replace a module; list modules with their state and version.
+- Detect crashes, failed starts and hanging modules. Then start the fallback from the kernel image.
+- After repeated failures the module stays off, so that nothing restarts forever.
+- A replacement gets the service only after it has started successfully.
+- Remove the old module format, its loader and the driver registry.
 
-### Phase 2 — Generation and transaction manager
+**Exit criterion:** a test module that crashes, hangs or fails to start is replaced by its fallback, while other programs keep running, on both machines.
 
-- Add immutable generation records for active, candidate, fallback, pending fallback, and failed states.
-- Implement validation, journaling, activation, termination, and audit operations.
-- Make the kernel manager the only component allowed to mutate module state.
+### Phase 3 — The network as first real module
 
-**Exit criterion:** host-side tests cover every state transition, stale requests, invalid artifacts, interrupted journals, and cleanup after partial initialization.
+- The network stack runs as a module; the adapter stays in the kernel and passes frames through shared memory.
+- Compare speed and processor use with today. Decide by the numbers where it stays.
 
-### Phase 3 — Requested and automatic rollback
+**Exit criterion:** web server, `telnetd` and UDP work as before. After a forced crash the network comes back by itself, and new connections work.
 
-- Add the AI rollback request with module ID, expected generation, request ID, and capability check.
-- Connect CPU-fault and watchdog detection to the same kernel rollback routine.
-- Keep the fallback generation fixed throughout runtime operations.
+### Phase 4 — Access to devices, then display, keyboard and FAT32
 
-**Exit criterion:** tests prove both AI-requested rollback and automatic rollback without an AI request, including stale-request rejection and fallback-failure recovery mode.
+- A module can get the registers and interrupts of one device, and nothing else.
+- Move the display, keyboard and FAT32, one at a time, each with a fallback and a measurement.
 
-### Phase 4 — Restart-gated fallback replacement
+**Exit criterion:** each one can be replaced while MantOS runs. A crash of FAT32 never damages the disk; its writes already keep the old data until they are complete.
 
-- Add privileged staging of a pending fallback and boot-time promotion.
-- Implement journal recovery and invalid-pending-image handling.
-- Test restart behavior separately from runtime rollback.
+### Phase 5 — USB and network adapters
 
-**Exit criterion:** a staged fallback is not used before restart, is promoted after a valid restart, and does not replace the fallback when the pending transaction is incomplete or corrupt.
+- The kernel owns the memory that these devices write to, and checks every address.
 
-### Phase 5 — AI integration and rollout
+**Exit criterion:** a crash of the driver ends in a restarted device, with the same checks on the board as before.
 
-- Connect the AI update agent to candidate submission, activation requests, and rollback requests only.
-- Build and test generated code in a sandbox before submission.
-- Add audit records, rate limits, and a recovery console for operator intervention.
-- Roll out one module at a time; do not enable unrestricted multi-module updates.
+### Phase 6 — A fallback for the kernel itself
 
-**Exit criterion:** end-to-end tests pass on QEMU and, for the shared-target claim, on the native Raspberry Pi with stable Ethernet. QEMU results and physical-board results are reported separately.
+- Keep the previous kernel. If a new one does not report success in time, the watchdog restarts the machine with the previous one. On the Pi the firmware's one-time boot already works like this.
+
+**Exit criterion:** a kernel that hangs or crashes on purpose ends in the previous one, without help.
+
+### Phase 7 — Updates requested by an AI agent
+
+- Generations, journal, signatures, rights and audit records as described above.
+- Replace a fallback only with a restart.
+
+**Exit criterion:** the validation matrix below passes on QEMU and on the board, reported separately.
 
 ## Validation matrix
 
