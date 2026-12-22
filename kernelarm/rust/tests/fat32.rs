@@ -26,6 +26,7 @@ const MAX_CLUSTER: u32 = 248;
 struct FakeDevice {
     sectors: Vec<Sector>,
     fail_read_lba: Option<u64>,
+    fail_read_after_write: Option<(usize, u64)>,
     fail_write_lba: Option<u64>,
     fail_write_at: Option<usize>,
     fail_write_at_lba: Vec<(usize, u64)>,
@@ -37,6 +38,7 @@ impl FakeDevice {
         Self {
             sectors: vec![[0; SECTOR_SIZE]; sector_count as usize],
             fail_read_lba: None,
+            fail_read_after_write: None,
             fail_write_lba: None,
             fail_write_at: None,
             fail_write_at_lba: Vec::new(),
@@ -57,6 +59,12 @@ impl BlockDevice for FakeDevice {
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
         if self.fail_read_lba == Some(lba) {
             return Err(BlockError::ReadFailed);
+        }
+        if let Some((call, failed_lba)) = self.fail_read_after_write {
+            if call == self.write_calls && failed_lba == lba {
+                self.fail_read_after_write = None;
+                return Err(BlockError::ReadFailed);
+            }
         }
         let source = self
             .sectors
@@ -519,10 +527,11 @@ fn failed_directory_write_and_chain_rollback_preserve_absence() {
     let root_before = device.sectors[ROOT_LBA as usize];
     let mut fat = Fat32::mount(device).unwrap();
     // Allocation uses two FAT writes and staging uses one. The marker write
-    // succeeds, then the directory commit and first rollback write fail.
+    // succeeds, the directory commit fails, and its restoration succeeds. The
+    // first rollback write then fails.
     fat.device_mut()
         .fail_write_at_lba
-        .extend([(5, ROOT_LBA), (6, FAT1_LBA)]);
+        .extend([(5, ROOT_LBA), (7, FAT1_LBA)]);
 
     assert_eq!(
         append(&mut fat, "/NEWFILE.TXT", b"new"),
@@ -684,4 +693,86 @@ fn failed_marker_write_preserves_original_directory() {
         Err(FileError::NotFound)
     );
     assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+}
+
+#[test]
+fn failed_cross_sector_commit_restores_end_marker() {
+    let mut device = valid_device();
+    fill_root_through_end_slot(&mut device);
+    let root_before = device.sectors[ROOT_LBA as usize];
+    let next_before = device.sectors[(DATA_LBA + 2) as usize];
+    let mut fat = Fat32::mount(device).unwrap();
+    let fat_before = fat_snapshot(&fat);
+    // The marker write succeeds, then the directory commit fails without
+    // modifying the commit sector. This is error rollback, not a torn-write or
+    // power-loss simulation.
+    fat.device_mut().fail_write_lba = Some(ROOT_LBA);
+
+    assert_eq!(
+        append(&mut fat, "/NEWFILE.TXT", b"new"),
+        Err(Fat32Error::Device(BlockError::WriteFailed))
+    );
+    assert_eq!(fat.device().sectors[ROOT_LBA as usize], root_before);
+    assert_eq!(fat.device().sectors[(DATA_LBA + 2) as usize], next_before);
+    assert_eq!(
+        fat.read_file("/NEWFILE.TXT", &mut [0u8; 16]),
+        Err(FileError::NotFound)
+    );
+    assert_eq!(fat_snapshot(&fat), fat_before);
+}
+
+#[test]
+fn failed_end_marker_restoration_reports_rollback_failure() {
+    let mut device = valid_device();
+    fill_root_through_end_slot(&mut device);
+    let root_before = device.sectors[ROOT_LBA as usize];
+    let next_before = device.sectors[(DATA_LBA + 2) as usize];
+    let mut fat = Fat32::mount(device).unwrap();
+    let fat_before = fat_snapshot(&fat);
+    // Commit and marker restoration both fail. Chain rollback still succeeds,
+    // but the prepared next-sector marker cannot be restored.
+    fat.device_mut()
+        .fail_write_at_lba
+        .extend([(5, ROOT_LBA), (6, DATA_LBA + 2)]);
+
+    assert_eq!(
+        append(&mut fat, "/NEWFILE.TXT", b"new"),
+        Err(Fat32Error::RollbackFailed)
+    );
+    assert_eq!(fat.device().sectors[ROOT_LBA as usize], root_before);
+    assert_ne!(fat.device().sectors[(DATA_LBA + 2) as usize], next_before);
+    assert!(fat.device().sectors[(DATA_LBA + 2) as usize][..32]
+        .iter()
+        .all(|byte| *byte == 0));
+    assert_eq!(
+        fat.read_file("/NEWFILE.TXT", &mut [0u8; 16]),
+        Err(FileError::NotFound)
+    );
+    assert_eq!(fat_snapshot(&fat), fat_before);
+    assert_eq!(fat.take_cleanup_error(), None);
+}
+
+#[test]
+fn post_commit_cleanup_errors_are_not_overwritten() {
+    let mut fat = mounted();
+    let mut expected = b"hello".to_vec();
+    expected.extend_from_slice(&vec![b'x'; 700]);
+    // The first old-chain cleanup read fails after the directory commit.
+    fat.device_mut().fail_read_after_write = Some((7, FAT1_LBA));
+    assert_eq!(append(&mut fat, "/HELLO.TXT", &vec![b'x'; 700]), Ok(()));
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), expected);
+
+    // The second append commits at write seven of its own sequence and fails
+    // its first old-chain cleanup write at absolute write fifteen.
+    fat.device_mut()
+        .fail_write_at_lba
+        .extend([(15, FAT1_LBA)]);
+    assert_eq!(append(&mut fat, "/HELLO.TXT", b"z"), Ok(()));
+    expected.push(b'z');
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), expected);
+    assert_eq!(
+        fat.take_cleanup_error(),
+        Some(Fat32Error::Device(BlockError::ReadFailed))
+    );
+    assert_eq!(fat.take_cleanup_error(), None);
 }

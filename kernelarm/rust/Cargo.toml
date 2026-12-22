@@ -18,6 +18,16 @@ name = "mantos-ethernet"
 path = "src/ethernet.rs"
 bench = false
 
+[[bin]]
+name = "mantos-native-log"
+path = "src/native_log_entry.rs"
+test = false
+bench = false
+
+[features]
+# Compiles the one-record append into mantos-native-log. Off: the image only reads.
+native-log-write = []
+
 [dependencies]
 mantos-core = { path = "../../shared" }
 

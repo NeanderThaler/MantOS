@@ -33,6 +33,60 @@ The firmware candidate is `target/armv6-none-eabi/mantos-arm.bin`. The [build sc
 
 The watchdog is armed before BSS initialization. Rust records but does not dereference the firmware DT pointer. GPIO47 shows two long flashes (one second off, 2.5 seconds on, twice), then stays off. The kernel deliberately stalls until the 12-second watchdog expires. Panic, a frozen timer, or an unexpected return must never refresh it. No storage, USB or network device is initialized. See the [Raspberry Pi plan](../../%23documentation/raspberry-pi-plan.md) for the separate hardware gate.
 
+## Separate native SD logging images
+
+`mantos-native-log` is separate from the LED and Ethernet firmware. **Both passed on the board on 2026-12-22, once each with their final images.** The Pi's card cannot be replaced, so the trial has two images:
+
+| Image | What it does |
+| --- | --- |
+| `mantos-log-probe.bin` (default) | Starts the card, finds `/MANTOS.LOG` and checks its marker. Contains no SD write code; the build fails if it does. |
+| `mantos-log-write.bin` (`WRITE=1`) | Does the same, then appends one record. |
+
+### Prepare and build
+
+[mlgr_log_prepare.py](../../tools/mlgr_log_prepare.py) creates the file from Linux and reports where it is on the card. Both steps on the Pi need separate operator approval.
+
+```sh
+python3 tools/mlgr_log_prepare.py create /mnt/mantos-p3/MANTOS.LOG --marker-run-id 1297830449
+# unmount p3 first
+sudo python3 tools/mlgr_log_prepare.py locate /dev/mmcblk0
+make arm-native-log RUN_ID=1 LOG_LBA=<first_lba> LOG_SLOTS=<slots> MARKER_RUN_ID=<marker_run_id>
+```
+
+The location, slot count and marker are built into the image. **It stops before writing unless all of these match the card:**
+
+- The file is in MBR partition 3, contiguous, 2 to 64 slots long, and at the recorded sector.
+- Slot 0 holds the marker that Linux wrote.
+- The write goes to the next free slot. The SD driver refuses every other sector.
+
+After the write, the image polls CMD13 until the card has finished programming, then reads the slot back. It never creates files, changes FAT or directory data, or uses DMA.
+
+### Read the result
+
+The green ACT LED and an optional LED on GPIO13 (physical pin 33, with a series resistor) show the same signal. Every run starts with one long flash (1.5 seconds), which means Rust is running. The time from entry to the reset carries the same result, so it can also be measured from the network by comparing with an ordinary reboot.
+
+| Light after the long flash | Reset after | Meaning |
+| --- | --- | --- |
+| Steady | 60 s | Passed |
+| Groups of 1 flash | 90 s | Device tree not accepted |
+| Groups of 2 | 120 s | SD controller setup failed |
+| Groups of 3 | 150 s | Card not detected or not supported |
+| Groups of 4 | 180 s | Log missing, moved, fragmented or full |
+| Groups of 5 | 210 s | Marker missing or different |
+| Groups of 6 | 240 s | Write or readback failed |
+| Dark | 12 s | Crashed or stuck |
+
+The image refreshes the watchdog only while it shows a result, and stops 12 seconds before the listed time.
+
+### Check in QEMU
+
+```sh
+make arm-native-log-check                      # needs qemu-system-arm and dosfstools
+make arm-native-log-check DTB=board.dtb        # use a device tree captured from the board
+```
+
+[check_native_log.py](../check_native_log.py) runs both images on QEMU's `raspi1ap` machine with an 8 GiB card laid out like the real one, and compares the whole card after each boot. It also checks both LEDs and the reset time. QEMU does not model card busy time, torn writes or the watchdog delay. The [pipeline tests](tests/native_log_pipeline.rs) cover the first two with a mock. See [the Raspberry Pi plan](../../%23documentation/raspberry-pi-plan.md) before any board trial.
+
 ## ABI checks
 
 The ELF32 little-endian ARMv6 object identifies `arm1176jzf-s` and calls `__aeabi_fmul` and `__aeabi_fadd`. [Arm's ELF specification](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst) defines `EF_ARM_ABI_FLOAT_SOFT` for executables and shared objects, not relocatable objects. The object flag `0x05000000` is therefore not a failure. Check the GNU-linked ELF for `0x05000200` (EABI5, soft-float) and reject VFP register argument passing. The execution test verifies the base calling convention on this sample, not a complete kernel.

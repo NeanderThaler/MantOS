@@ -1,5 +1,6 @@
 #![no_std]
 
+pub mod board;
 pub mod block;
 pub mod card;
 pub mod elf32;
@@ -7,9 +8,15 @@ pub mod fat32;
 pub mod filesystem;
 pub mod lfn;
 pub mod mmio;
+pub mod native_log;
 pub mod partition;
+pub mod preallocated_log;
 pub mod sd;
 pub mod sdhost;
+
+#[cfg(target_arch = "arm")]
+#[allow(dead_code)]
+mod usb;
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_smoke(value: u32) -> u32 {

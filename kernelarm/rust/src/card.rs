@@ -4,16 +4,17 @@
 //! MMIO access, sector transfer, allocation, sleeping, or wall-clock timing.
 //! The caller supplies a nonblocking command transport and a settling callback.
 //! A transport returns `Ok(None)` while a command or settling operation is
-//! pending; repeating the same operation polls it. Every such operation draws
-//! from one caller-provided poll budget for the whole discovery.
+//! pending; repeating the same operation polls it. The whole discovery is bounded
+//! by [`DISCOVERY_TIMEOUT_US`] when the transport has a clock, and by one
+//! caller-provided poll budget otherwise.
 //!
 //! Long responses use Linux/Bcm2835 `resp[0..3]` order: `resp[0]` contains
 //! CSD/CID bits 127:96 and `resp[3]` contains bits 31:0. A BCM2835 adapter must
 //! reverse SDRSP0..SDRSP3 when filling this array. Wire CRC, start/end-bit, and
 //! busy-line handling belong to the transport; this module validates response
-//! kinds, R1/R3 status payloads, OCR, RCA, and CSD geometry. The existing
-//! `sdhost::RegisterIo` is register-only and cannot express these command
-//! response classes without a separate adapter; no such adapter is invented here.
+//! kinds, R1/R3 status payloads, OCR, RCA, and CSD geometry. The register-level
+//! `sdhost::SdHostCardTransport` adapter supplies these command response classes;
+//! pin mux, clock/power setup, and settling remain caller-provided.
 
 pub const SECTOR_SIZE: u64 = 512;
 
@@ -39,13 +40,17 @@ pub const DEFAULT_ACMD41_OCR: u32 = OCR_CCS | OCR_VOLTAGE_33;
 
 const CMD8_ARGUMENT: u32 = 0x0000_01aa;
 // Bits 29 (UHS-II), 28 (XPC), and 24 (S18A) are known OCR fields. The
-// discovery policy rejects unsupported 29/24 below; all other reserved bits
-// outside the voltage window are malformed.
-const OCR_RESERVED_MASK: u32 = 0x0e00_7fff;
+// discovery policy rejects unsupported 29/24 below. Bits 7--14 are low-voltage
+// ranges that a card may advertise and this host never selects. Everything else
+// outside the voltage window is malformed.
+const OCR_RESERVED_MASK: u32 = 0x0e00_007f;
 const OCR_VOLTAGE_MASK: u32 = 0x00ff_8000;
 const R1_RESERVED_MASK: u32 = 0x0000_001f;
 const MAX_STANDARD_CAPACITY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_BLOCK_ADDRESSABLE_SECTORS: u64 = u32::MAX as u64 + 1;
+
+/// Limit for one clocked discovery. Cards may need a full second for ACMD41.
+pub const DISCOVERY_TIMEOUT_US: u32 = 2_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransportError {
@@ -80,6 +85,11 @@ pub trait CardTransport {
     ) -> Result<Option<Response>, TransportError>;
 
     fn try_settle(&mut self, state: SettleState) -> Result<bool, TransportError>;
+
+    /// A wrapping microsecond clock; when present it replaces the poll budget.
+    fn micros(&mut self) -> Option<u32> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -579,22 +589,34 @@ fn expect_r6(response: Response) -> Result<Rca, CardError> {
 struct Poll<'a, T> {
     transport: &'a mut T,
     remaining: usize,
+    started: Option<u32>,
 }
 
 impl<'a, T: CardTransport> Poll<'a, T> {
     fn new(transport: &'a mut T, max_polls: usize) -> Self {
+        let started = transport.micros();
         Self {
             transport,
             remaining: max_polls,
+            started,
         }
+    }
+
+    fn charge(&mut self) -> Result<(), CardError> {
+        if let (Some(started), Some(now)) = (self.started, self.transport.micros()) {
+            return if now.wrapping_sub(started) < DISCOVERY_TIMEOUT_US {
+                Ok(())
+            } else {
+                Err(CardError::Timeout)
+            };
+        }
+        self.remaining = self.remaining.checked_sub(1).ok_or(CardError::Timeout)?;
+        Ok(())
     }
 
     fn command(&mut self, command: u8, argument: u32) -> Result<Response, CardError> {
         loop {
-            if self.remaining == 0 {
-                return Err(CardError::Timeout);
-            }
-            self.remaining -= 1;
+            self.charge()?;
             match self.transport.try_command(command, argument) {
                 Ok(Some(response)) => return Ok(response),
                 Ok(None) => continue,
@@ -605,10 +627,7 @@ impl<'a, T: CardTransport> Poll<'a, T> {
 
     fn settle(&mut self, state: SettleState) -> Result<(), CardError> {
         loop {
-            if self.remaining == 0 {
-                return Err(CardError::Timeout);
-            }
-            self.remaining -= 1;
+            self.charge()?;
             match self.transport.try_settle(state) {
                 Ok(true) => return Ok(()),
                 Ok(false) => continue,

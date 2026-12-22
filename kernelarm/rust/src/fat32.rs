@@ -14,6 +14,15 @@
 //! entry. After a successful commit, failure to free the old chain is retained in
 //! [`Fat32::take_cleanup_error`]; returning an error at that point would violate
 //! the append trait's previous-contents guarantee.
+//!
+//! These are error-rollback guarantees for a `BlockDevice` that honors its
+//! unchanged-on-error contract. A device that partially modifies a sector and
+//! then returns an error violates that contract and is outside these guarantees.
+//! They are not power-loss or torn-sector atomicity: a reset can interrupt FAT,
+//! data, or directory writes and leave stale metadata or leaked clusters. The
+//! directory write is only a commit point after a
+//! successful return; this implementation has no journal, cache-flush protocol,
+//! or recovery pass, and makes no real-media atomicity claim.
 
 use crate::block::{BlockDevice, BlockError, SECTOR_SIZE};
 use crate::filesystem::WritableFileSystem;
@@ -310,7 +319,12 @@ impl<B: BlockDevice> Fat32<B> {
             self.note_allocation(allocation.last);
             if entry.first_cluster != 0 {
                 if let Err(error) = self.free_existing_chain(entry.first_cluster) {
-                    self.cleanup_error = Some(error);
+                    // Keep the first pending diagnostic until the caller takes
+                    // it; a later append must not erase an earlier cleanup
+                    // failure after its own directory commit succeeded.
+                    if self.cleanup_error.is_none() {
+                        self.cleanup_error = Some(error);
+                    }
                 }
             }
             return Ok(());
@@ -531,18 +545,33 @@ impl<B: BlockDevice> Fat32<B> {
         self.device
             .read_sector(next_lba, &mut next_sector)
             .map_err(Fat32Error::Device)?;
+        let original_next_sector = next_sector;
+        let mut marker_written = false;
         if next_sector[0] != 0 {
             next_sector[..32].fill(0);
             self.device
                 .write_sector(next_lba, &next_sector)
                 .map_err(Fat32Error::Device)?;
+            marker_written = true;
         }
 
         // This is the commit write. Under the BlockDevice contract, an error
-        // leaves the original end marker intact and exposes no new file.
-        self.device
-            .write_sector(slot.lba, &sector)
-            .map_err(Fat32Error::Device)
+        // leaves the original end marker intact and exposes no new file. The
+        // next sector was prepared earlier, however, so put its original bytes
+        // back before rolling back the new chain. If that restoration fails,
+        // report the incomplete rollback explicitly.
+        if let Err(error) = self.device.write_sector(slot.lba, &sector) {
+            if marker_written
+                && self
+                    .device
+                    .write_sector(next_lba, &original_next_sector)
+                    .is_err()
+            {
+                return Err(Fat32Error::RollbackFailed);
+            }
+            return Err(Fat32Error::Device(error));
+        }
+        Ok(())
     }
 
     fn update_directory_entry(

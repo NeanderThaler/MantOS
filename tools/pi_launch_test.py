@@ -71,6 +71,26 @@ class LauncherTests(unittest.TestCase):
         )
         self.reboot.assert_not_called()
 
+    def test_probe_uses_its_own_pinned_image(self):
+        self.trial.status.side_effect = ["baseline", "staged"]
+        launch.run("stage", True, "current", probe=True)
+        self.assertEqual(self.trial.stage.call_args.args[2:5], (
+            launch.BUNDLE / "mantos-log-probe.bin", launch.PROBE_SIZE, launch.PROBE_DIGEST
+        ))
+        self.reboot.assert_not_called()
+
+    def test_write_image_expires_after_reboot_but_can_be_restored(self):
+        self.trial.status.side_effect = ["staged", "baseline"]
+        for action in ("stage", "test"):
+            with self.assertRaisesRegex(pf.PreflightError, "expired"):
+                launch.run(action, True, "current", write=True)
+        launch.run("restore", True, "current", write=True)
+        self.trial.restore.assert_called_once_with(
+            launch.FIRMWARE, launch.LINUX, launch.WRITE_SIZE, launch.WRITE_DIGEST
+        )
+        self.trial.stage.assert_not_called()
+        self.reboot.assert_not_called()
+
     def test_restore_independent_of_service_health_but_requires_readback(self):
         self.health.side_effect = pf.PreflightError("service failure")
         self.trial.status.side_effect = ["staged", "partial"]

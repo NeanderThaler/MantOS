@@ -10,8 +10,9 @@ use mantos_arm_smoke::card::{
 use mantos_arm_smoke::fat32::{DirectoryEntryInfo, Fat32};
 use mantos_arm_smoke::sdhost::{
     register_address, RegisterError, RegisterIo, SdHost, SdHostCardTransport, CMD17, SDARG, SDCMD,
-    SDCMD_CMD_MASK, SDCMD_FAIL_FLAG, SDCMD_NEW_FLAG, SDCMD_WRITE_CMD, SDDATA, SDEDM,
-    SDEDM_FSM_DATAMODE, SDEDM_FSM_READDATA, SDHSTS, SDHSTS_CMD_TIME_OUT, SDRSP0,
+    SDCMD_BUSYWAIT, SDCMD_CMD_MASK, SDCMD_FAIL_FLAG, SDCMD_NEW_FLAG, SDCMD_WRITE_CMD, SDDATA,
+    SDEDM, SDEDM_FSM_DATAMODE, SDEDM_FSM_READDATA, SDHSTS, SDHSTS_BUSY_IRPT, SDHSTS_CMD_TIME_OUT,
+    SDRSP0,
 };
 use mantos_core::files::FileError;
 
@@ -101,7 +102,7 @@ impl FakeIo {
         }
     }
 
-    fn launch_discovery(&mut self, command: u8) {
+    fn launch_discovery(&mut self, command: u8, launch: u32) {
         let step = self
             .steps
             .pop_front()
@@ -119,6 +120,10 @@ impl FakeIo {
                     "wrong argument for CMD{command}"
                 );
                 self.set_response(response);
+                if command == CMD7 {
+                    assert_ne!(launch & SDCMD_BUSYWAIT, 0);
+                    self.registers.insert(reg(SDHSTS), SDHSTS_BUSY_IRPT);
+                }
                 self.registers.insert(reg(SDCMD), 0);
             }
             other => panic!("unexpected settling step during command: {other:?}"),
@@ -200,7 +205,7 @@ impl RegisterIo for FakeIo {
             if command == CMD17 as u8 {
                 self.launch_read();
             } else {
-                self.launch_discovery(command);
+                self.launch_discovery(command, value);
             }
             return Ok(());
         }

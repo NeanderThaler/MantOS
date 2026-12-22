@@ -164,4 +164,23 @@ impl RegisterIo for Mmio {
         unsafe { core::ptr::write_volatile(pointer, value) };
         Ok(())
     }
+
+    fn micros(&mut self) -> Option<u32> {
+        Some(crate::board::now())
+    }
+}
+
+#[cfg(target_arch = "arm")]
+impl RegisterIo for &mut Mmio {
+    fn read(&mut self, address: u32) -> Result<u32, RegisterError> {
+        RegisterIo::read(&mut **self, address)
+    }
+
+    fn write(&mut self, address: u32, value: u32) -> Result<(), RegisterError> {
+        RegisterIo::write(&mut **self, address, value)
+    }
+
+    fn micros(&mut self) -> Option<u32> {
+        RegisterIo::micros(&mut **self)
+    }
 }

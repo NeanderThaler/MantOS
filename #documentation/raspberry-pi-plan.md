@@ -358,3 +358,24 @@ The instrumented test image (27,348 bytes, SHA-256 `4d862901c8c42a1f989c0e559a77
 - [Raspberry Pi Linux reboot notifier](https://github.com/raspberrypi/linux/blob/16ae2649dcfadf9d81445b1177a3191efa3cb82e/drivers/firmware/raspberrypi.c#L189)
 - [BCM2835 watchdog and reset registers](https://github.com/raspberrypi/linux/blob/16ae2649dcfadf9d81445b1177a3191efa3cb82e/drivers/watchdog/bcm2835_wdt.c#L102)
 - [ARM kexec-tools 2.0.29 DTB handling](https://github.com/horms/kexec-tools/blob/v2.0.29/kexec/arch/arm/kexec-zImage-arm.c#L804)
+
+### Read-only SD log probe (2026-12-22; passed)
+
+The operator approved each step. Linux created `/MANTOS.LOG` on p3 with a marker record; no other p3 file changed. The first probe (46,465 bytes, SHA-256 `127278ab2a674965403b5ad67be19735b88db9741bed00b9004bfb49f8ff415a`) returned to Linux, but nobody watched the LED, so its result is unknown.
+
+The second probe (46,785 bytes, SHA-256 `1e9880f4bb0290e403ee03e39915ffabfae63b4da6093257c0b1031f53515795`) also reports its result through the time until the reset. Times run from the first failed SSH connection to the start of the Linux kernel, taken from `/proc/uptime`:
+
+| Boot | Time offline |
+| --- | --- |
+| Ordinary reboot, 11:06 | 13.6 s |
+| Probe, 11:10 | 77.3 s |
+
+The extra 63.7 seconds match a pass (60 seconds plus a second firmware load). A crash would add about 12 seconds plus the firmware load, and the nearest failure 90. **This is the first evidence that MantOS Rust code starts on this board, accepts its device tree and reads its SD card.** It rests on one measurement of each kind; no LED observation was reported.
+
+Boot ID `2083c5a9` changed to `257604d4` without intervention. The launcher restored the Linux-only alternate. All seven boot-file hashes, the partition table and the first 8 MiB of p3 were unchanged. The `config.txt` baseline is now `4483662f…`, which includes the ST7789 display settings added on 2026-12-21.
+
+### One-record SD log write (2026-12-22; passed)
+
+After the probe passed, the operator accepted the risk to the irreplaceable card and approved one write. The image (52,001 bytes, SHA-256 `55693848aa57f7aa45dd1fdd00fe967f93f3f4fb2d5dba56e7b9878ec5fada5c`, run ID 1932657331) first passed all 12 QEMU scenarios on copies of the real card layout. Linux had logged no low voltage since startup.
+
+The board was offline for 77.1 seconds, again matching a pass. Linux then decoded the new record from `/MANTOS.LOG` slot 1: run ID 1932657331, sequence 0, stage 10, 958,784 microseconds, payload `native-log append`. **This is the first proven native MantOS SD write.** In the first 8 MiB of p3, only card sector 13258897 changed. All seven boot-file hashes and the partition table were unchanged, and Linux logged no card or filesystem errors. Boot ID `257604d4` changed to `57720c40` without intervention.
