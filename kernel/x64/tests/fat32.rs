@@ -10,10 +10,6 @@ mod drivers {
 }
 
 mod fs {
-    pub mod lfn {
-        include!("../src/fs/lfn.rs");
-    }
-
     pub mod fat32 {
         include!("../src/fs/fat32.rs");
     }

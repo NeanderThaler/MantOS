@@ -7,6 +7,7 @@ pub mod files;
 pub mod font;
 pub mod graphics;
 pub mod keyboard_layout;
+pub mod lfn;
 pub mod log;
 pub mod net;
 pub mod process;
