@@ -43,12 +43,14 @@ The goal is one MantOS for the PC and the Pi, not two kernels. Code lives in `ke
 
 The scheduler, processes with their system calls, terminals and keyboard layouts are shared since 2026-12-22. The PC runs on them. The desktop is merged; see [its handoff](./handoff-desktop.md).
 
-The GPIO, SPI and ST7789 display drivers are merged too, with a separate display image. It passes simulated checks and has not run on the board. See the [ARM README](./kernel/arm/rust/README.md#display-firmware-wp-d5).
+**Threads and the PC's `hello`, `parent` and `worker` run in protected memory on the board since 2026-12-22.** See the [trial record](./%23documentation/raspberry-pi-plan.md#kernel-self-test-2026-12-22-passed).
+
+**The ST7789 display works on the board since 2026-12-22,** drawn by a separate native image. Every visible pixel was read back correctly, and the operator saw the picture. GPIO18 of this board is defective and no longer used. See the [display plan](./%23documentation/mantos-display-driver-plan.md#native-display-trials-2026-12-22).
 
 ## Next steps
 
 1. **Test failure behavior on the board:** an unplugged cable, then a second normal run.
-2. **Run the [kernel self-test](./kernel/arm/rust/README.md#kernel-self-test-threads-and-programs) on the board.** In QEMU, threads and the PC's `hello`, `parent` and `worker` run in protected memory. QEMU has no caches, so only the board can prove those. The image needs its own pinned entry in [pi_launch.py](./tools/pi_launch.py).
+2. **Show text on the ST7789 display from the kernel.** It would then show program output and faults, which so far appear only as LED flashes and in the reset time. Linux can read the picture back with [pi_panel.py](./tools/pi_panel.py).
 3. **Build one ARM kernel that keeps running,** with the log and network as threads. Keep the location, marker and write-range checks. This needs a watchdog policy for longer runs.
 4. **Run `msh` on both machines.** It needs the calls for files, terminals and input, which are still tied to the PC. The [Pi desktop plan](./%23documentation/raspberry-pi-desktop-plan.md) lists the steps.
 

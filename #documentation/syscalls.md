@@ -3,7 +3,7 @@
 Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 58 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and the calls about processes are [shared](../kernel/shared/src/syscall.rs).
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** calls 0, 1, 4, 8, 14–17, 22, 24, 32–34 and 53 [work](../kernel/arm/rust/src/process.rs), so far [in QEMU only](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). All others return `-1`.
+- **Raspberry Pi:** calls 0, 1, 4, 8, 14–17, 22, 24, 32–34 and 53 [work](../kernel/arm/rust/src/process.rs), in QEMU and [on the board](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). All others return `-1`.
 
 ## Module ABI boundary
 

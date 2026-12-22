@@ -100,6 +100,8 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     if sd_log or selftest:
         name = "mantos-selftest" if selftest else "mantos-ethernet-log"
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
+    if selftest and re.search("sdhost|write_sector", output(PREFIX + "nm", firmware)):
+        sys.exit("The self-test must not contain SD card code")
     image = obj.with_name(name + ".bin")
     subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
     data = image.read_bytes()

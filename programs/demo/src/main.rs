@@ -550,7 +550,9 @@ fn controller() -> u64 {
         frame = frame.wrapping_add(1);
 
         match sdk::read_char() {
-            0 => sdk::yield_now(),
+            0 => {
+                sdk::wait_event(1);
+            }
             1 => running = false,
             0x39 => effect = (effect + 1) % 3,
             0x02 => effect = 0,

@@ -58,6 +58,9 @@ static FILES: [RamEntry; 2] = [
 #[no_mangle]
 pub static mut SELFTEST_RESULT: u32 = 0;
 static mut REPORT: Option<Report> = None;
+/// How long the programs took. The watchdog waits 12 seconds for them.
+#[no_mangle]
+pub static mut SELFTEST_PROGRAM_MICROS: u32 = 0;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static CORRUPTED: AtomicBool = AtomicBool::new(false);
@@ -338,14 +341,15 @@ extern "C" fn first() {
 /// timer keeps running, so a later fault would shorten the time to the reset.
 extern "C" fn last() {
     let ended = within(SECOND, || sched::state(0) == State::Exited);
-    // Programs take a while. Each group must finish within one watchdog period.
-    let next = || unsafe { native_log_feed_watchdog() };
-    finish(
-        require(ended && sched::current_slot() == 1, Stage::Reuse)
-            .map(|()| next())
-            .and_then(|()| check_memory())
-            .and_then(|()| check_programs()),
-    )
+    if !ended || sched::current_slot() != 1 {
+        finish(Err(Stage::Reuse));
+    }
+    unsafe { native_log_feed_watchdog() };
+    let start = board::now();
+    let result = check_memory().and_then(|()| check_programs());
+    let elapsed = board::now().wrapping_sub(start);
+    unsafe { write_volatile(addr_of_mut!(SELFTEST_PROGRAM_MICROS), elapsed) };
+    finish(result)
 }
 
 #[no_mangle]

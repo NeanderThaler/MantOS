@@ -417,3 +417,18 @@ The image (99,118 bytes, SHA-256 `1586dddfcb6f4493a86af5831842dafff13572774613d0
 **Cause of the first logged failure:** USB power takes 0.528 seconds, and the old limit was 0.5. The reply used the same address form, so the old address check was not the problem. The 2026-12-21 trials used the same limit, so they probably failed here as well, but they left no record.
 
 Only card sectors 13258900 to 13258907 changed in the first 8 MiB of p3. All seven boot-file hashes and the partition table were unchanged, and Linux logged no card, filesystem or voltage errors. Boot ID `4c42f2ba` changed to `2e3e85c6` without intervention. This is one successful run. An unplugged cable, longer runs and repeated trials are untested.
+
+### Kernel self-test (2026-12-22; passed)
+
+The [self-test](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs) runs threads and the PC's `hello`, `parent` and `worker` in protected memory, with the caches on. It contains no SD card, USB or network code.
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Image size | 77,416 bytes | 77,456 bytes |
+| SHA-256 | `d2cf281422c4d50ac21b0de8c2d34eedd1606b4a65b8a19ecaf9fb6b8e83cd65` | `fbc106f26b0df8334d1038f66964ae1e7b6566bc6315f0bfa6a8355759bc8c59` |
+| Extra time over a normal reboot | 19.7 s | **63.3 s** |
+| Meaning | Watchdog reset while the programs ran | Passed: 60 s plus the second firmware load |
+
+**Why run 1 failed:** the programs were too slow, not wrong. When no other thread was ready, the scheduler gave the processor to the idle thread, which slept until the next tick. Each of the worker's 1,024 yields therefore cost up to 10 ms. The PC had the same rule, so a program that computed alone got only about half the processor there. The [shared scheduler](../kernel/shared/src/sched.rs) now idles only if nothing else can run. The QEMU check had missed it because QEMU does not run the watchdog; it now measures the time.
+
+After both runs the boot files, the partition table and the first 8 MiB of p3 were unchanged. The result rests on one successful run and on its timing; the programs' text was not seen on the board.
