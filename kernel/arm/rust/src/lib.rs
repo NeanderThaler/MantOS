@@ -8,7 +8,7 @@ pub mod console;
 pub mod driver;
 #[cfg(target_arch = "arm")]
 mod dwc;
-pub mod elf32;
+pub use mantos_core::elf as elf32;
 #[cfg(target_arch = "arm")]
 mod enumerate;
 pub mod fat32;

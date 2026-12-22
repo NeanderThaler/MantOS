@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod boot;
+pub mod elf;
 pub mod files;
 pub mod font;
 pub mod graphics;
