@@ -70,6 +70,11 @@ NSLOOKUP_ELF = $(NSLOOKUP_DIR)/target/x86_64-unknown-none/release/nslookup
 NSLOOKUP_ENTRY = $(NSLOOKUP_DIR)/target/entry.o
 NSLOOKUP_RS_SOURCES = $(wildcard $(NSLOOKUP_DIR)/src/*.rs $(NSLOOKUP_DIR)/../sdk/src/*.rs)
 
+PING_DIR = programs/ping
+PING_ELF = $(PING_DIR)/target/x86_64-unknown-none/release/ping
+PING_ENTRY = $(PING_DIR)/target/entry.o
+PING_RS_SOURCES = $(wildcard $(PING_DIR)/src/*.rs $(PING_DIR)/../sdk/src/*.rs)
+
 LOAD_DIR = programs/load
 LOAD_ELF = $(LOAD_DIR)/target/x86_64-unknown-none/release/load
 LOAD_ENTRY = $(LOAD_DIR)/target/entry.o
@@ -291,6 +296,16 @@ $(NSLOOKUP_ENTRY): $(NSLOOKUP_DIR)/../sdk/src/entry.asm
 $(NSLOOKUP_ELF): $(NSLOOKUP_RS_SOURCES) $(NSLOOKUP_ENTRY) $(NSLOOKUP_DIR)/../sdk/linker.ld $(NSLOOKUP_DIR)/Cargo.toml $(NSLOOKUP_DIR)/.cargo/config.toml
 	cd $(NSLOOKUP_DIR) && cargo build --release --locked
 
+.PHONY: ping_image
+ping_image: $(PING_ELF)
+
+$(PING_ENTRY): $(PING_DIR)/../sdk/src/entry.asm
+	mkdir -p $(PING_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(PING_ELF): $(PING_RS_SOURCES) $(PING_ENTRY) $(PING_DIR)/../sdk/linker.ld $(PING_DIR)/Cargo.toml $(PING_DIR)/.cargo/config.toml
+	cd $(PING_DIR) && cargo build --release --locked
+
 .PHONY: load_image
 load_image: $(LOAD_ELF)
 
@@ -341,7 +356,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image ping_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -358,6 +373,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
 	sudo cp $(STATUS_ELF) /mnt/mantosHD/bin/status
 	sudo cp $(NSLOOKUP_ELF) /mnt/mantosHD/bin/nslookup
+	sudo cp $(PING_ELF) /mnt/mantosHD/bin/ping
 	sudo cp $(LOAD_ELF) /mnt/mantosHD/bin/load
 	sudo cp $(DEMO_ELF) /mnt/mantosHD/bin/demo
 	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver
@@ -439,6 +455,8 @@ clean:
 	rm -f $(TOP_ENTRY)
 	cd $(STATUS_DIR) && cargo clean
 	rm -f $(STATUS_ENTRY)
+	cd $(PING_DIR) && cargo clean
+	rm -f $(PING_ENTRY)
 	cd $(LOAD_DIR) && cargo clean
 	rm -f $(LOAD_ENTRY)
 	cd $(WEBSERVER_DIR) && cargo clean

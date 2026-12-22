@@ -11,7 +11,7 @@ DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
-SYSCALL_COUNT = 64
+SYSCALL_COUNT = 66
 SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT))
 
 

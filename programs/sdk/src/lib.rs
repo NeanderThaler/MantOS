@@ -62,6 +62,8 @@ const SYS_TICKS: u64 = 60;
 const SYS_SYSTEM_INFO: u64 = 61;
 const SYS_PROCESS_LIST: u64 = 62;
 const SYS_DNS_SERVER: u64 = 63;
+const SYS_PING_SEND: u64 = 64;
+const SYS_PING_RECEIVE: u64 = 65;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -295,6 +297,16 @@ pub fn network_info() -> NetworkInfo {
 /// The configured DNS server in network byte order, or zero if none is known.
 pub fn dns_server() -> u32 {
     u32_result(syscall1(SYS_DNS_SERVER, ZERO))
+}
+
+/// Sends one ICMP request with a fixed 32-byte payload.
+pub fn ping_send(ip: u32, sequence: u16) -> i64 {
+    signed_result(syscall2(SYS_PING_SEND, from_u32(ip), from_u16(sequence)))
+}
+
+/// Returns the next answered sequence for this process, or -2 if none is ready.
+pub fn ping_receive() -> i64 {
+    signed_result(syscall1(SYS_PING_RECEIVE, ZERO))
 }
 
 pub fn terminal_create() -> i64 {

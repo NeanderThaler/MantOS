@@ -23,6 +23,21 @@ pub enum DnsError {
     BadAnswer,
 }
 
+impl DnsError {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::InvalidName => "invalid name",
+            Self::NoServer => "no DNS server is configured",
+            Self::NoNetwork => "no network address or connection",
+            Self::NotFound => "name does not exist",
+            Self::NoAddress => "name has no IPv4 address",
+            Self::Refused => "DNS server refused the query",
+            Self::Timeout => "DNS server did not answer",
+            Self::BadAnswer => "DNS server returned a bad answer",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Name {
     bytes: [u8; 255],
