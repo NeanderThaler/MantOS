@@ -2,6 +2,32 @@
 
 The `no_std` library exports two C ABI functions for validating the toolchain. Only the separate [kernel binary](src/kernel.rs) is intended for a firmware trial. Both are local builds; neither command below stages or executes an image on the Pi.
 
+## Driver contracts (WP-D1)
+
+The `driver`, `gpio`, `spi`, and `st7789` modules define hardware-independent contracts and configuration validation for the planned Raspberry Pi display work. Host mocks in `src/driver_contracts.rs` and the SPI tests verify the contracts with `cargo test --lib`; device initialization and protocol implementations remain separate work packages.
+
+## GPIO driver (WP-D2)
+
+`gpio::GpioDriver` implements validated pin mode, input, and output operations over a mockable register transport. The ARM adapter is available as `mmio::Mmio::gpio()` and uses checked, identity-mapped volatile register access. Tests cover neighboring-bit preservation, alternate-function mapping, output/level banks, invalid pins, and I/O errors.
+
+## SPI0 driver (WP-D3)
+
+`spi::SpiDriver` implements mode/clock configuration, GPIO chip select, bounded 64-byte-FIFO polling transfers, write-only draining, and full-duplex transfers over a mockable register transport. `configure_spi0_pins` selects ALT0 for GPIO9/10/11 (MISO/MOSI/SCLK) and configures GPIO8 as a software chip-select output. The ARM adapter is available as `mmio::Mmio::spi()`; no DMA, native-chip-select, or physical SPI0 test is implied. Transfers larger than the 16-bit DLEN field are rejected and must be chunked by the display layer.
+
+## ST7789 protocol (WP-D4)
+
+`st7789::St7789Driver` implements reset and initialization sequencing, D/C command/data switching, configurable rotation/offsets/inversion/BGR (90°/270° restricted to square panels), RGB565 big-endian conversion, address windows, clipping, and chunked streaming pixel writes. It uses the `SpiBus`, `Gpio`, and `TimeSource` contracts and keeps a fixed 4 KiB pixel block rather than allocating a full frame buffer. Host tests cover initialization, reset/backlight polarity, address windows, RGB565 output, chunk boundaries, clipping, and I/O failure cleanup. No physical display test or firmware entry point is included yet.
+
+## Display firmware (WP-D5)
+
+From the repository root, `make arm-display` builds the isolated ST7789 image, and `make arm-display-check` also runs it under ARM1176 Unicorn with a GPIO/SPI/timer model. Outputs are under `target/display/` and `target/display-test/`; the existing ARM and Ethernet output directories are unchanged. The image initializes a 240×240 display, streams a white screen and then six vertical color bars using a fixed 4 KiB buffer, records `DISPLAY_RESULT`, and enters a final self-branch without refreshing the watchdog. The checker validates initialization, all address windows and pixel bytes, SPI byte accounting, and the final loop. It does not stage boot files, upload an image, reboot the Pi, or prove physical display operation.
+
+Current offline display candidate: `target/display/armv6-none-eabi/mantos-display.bin`, **13,652 bytes**, SHA-256 `eec64adfbe765e20c521b83af1056710052a4352055e1194c448e80bd5890009`. This identifies the tested offline image only; it is not authorization for deployment or a physical trial.
+
+## Offline failure injection (WP-D6)
+
+`make arm-display-check` runs the normal display model plus two failure scenarios against the same image. A stuck timer must produce `DISPLAY_RESULT = 0x103` without starting an SPI transfer; a controller that never reports FIFO readiness must also return `0x103` within the 100,000-poll bound. The normal model additionally checks GPIO pin modes, mode-0 clock/divider settings, chip-select transitions, every address window, all RGB565 bytes, and the final self-branch. Host tests cover invalid configurations, reset/backlight polarity, short/chunked transfers, and injected I/O errors. These are offline checks only; physical recovery and display validation still require separate approval.
+
 ## Prerequisites
 
 - Linux or WSL with Python 3.10+, GNU Make, `rustup`, `cargo`, GNU `readelf`, `arm-linux-gnueabihf` binutils and a working host C linker. The cross-binutils prefix does not select the Rust ABI. If `cc` is not available, configure Cargo's host linker (for example `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` on x86-64). The host linker builds Cargo build scripts only.

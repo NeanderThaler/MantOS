@@ -103,7 +103,7 @@ impl RegisterWindow {
     }
 }
 
-/// A caller-mapped physical register window implementing the SD model's I/O trait.
+/// A caller-mapped physical register window implementing register I/O traits.
 pub struct Mmio {
     window: RegisterWindow,
 }
@@ -134,6 +134,26 @@ impl Mmio {
         Self::from_identity_mapped(SD_HOST_BASE, SD_HOST_WINDOW_SIZE)
     }
 
+    /// Creates an adapter for the BCM2835 GPIO register window.
+    ///
+    /// # Safety
+    ///
+    /// The caller must provide an identity-mapped, exclusively owned GPIO
+    /// window valid for the adapter's entire lifetime.
+    pub unsafe fn gpio() -> Result<Self, MmioError> {
+        Self::from_identity_mapped(crate::gpio::GPIO_BASE, crate::gpio::GPIO_WINDOW_SIZE)
+    }
+
+    /// Creates an adapter for the BCM2835 SPI0 register window.
+    ///
+    /// # Safety
+    ///
+    /// The caller must provide an identity-mapped, exclusively owned SPI0
+    /// window valid for the adapter's entire lifetime.
+    pub unsafe fn spi() -> Result<Self, MmioError> {
+        Self::from_identity_mapped(crate::spi::SPI_BASE, crate::spi::SPI_WINDOW_SIZE)
+    }
+
     pub fn window(&self) -> &RegisterWindow {
         &self.window
     }
@@ -161,6 +181,50 @@ impl RegisterIo for Mmio {
         let pointer = self.pointer(address).map_err(|_| RegisterError::Failed)?;
         // SAFETY: The unsafe constructor requires a valid exclusive mapping,
         // and `pointer` validates alignment and the complete register bounds.
+        unsafe { core::ptr::write_volatile(pointer, value) };
+        Ok(())
+    }
+}
+
+#[cfg(target_arch = "arm")]
+impl crate::gpio::RegisterIo for Mmio {
+    fn read(&mut self, address: u32) -> Result<u32, crate::driver::DriverError> {
+        let pointer = self
+            .pointer(address)
+            .map_err(|_| crate::driver::DriverError::Io)?;
+        // SAFETY: The constructor requires an exclusive valid mapping, and
+        // `pointer` checks alignment and the complete register bounds.
+        Ok(unsafe { core::ptr::read_volatile(pointer) })
+    }
+
+    fn write(&mut self, address: u32, value: u32) -> Result<(), crate::driver::DriverError> {
+        let pointer = self
+            .pointer(address)
+            .map_err(|_| crate::driver::DriverError::Io)?;
+        // SAFETY: The constructor requires an exclusive valid mapping, and
+        // `pointer` checks alignment and the complete register bounds.
+        unsafe { core::ptr::write_volatile(pointer, value) };
+        Ok(())
+    }
+}
+
+#[cfg(target_arch = "arm")]
+impl crate::spi::RegisterIo for Mmio {
+    fn read(&mut self, address: u32) -> Result<u32, crate::driver::DriverError> {
+        let pointer = self
+            .pointer(address)
+            .map_err(|_| crate::driver::DriverError::Io)?;
+        // SAFETY: The constructor requires an exclusive valid mapping, and
+        // `pointer` checks alignment and the complete register bounds.
+        Ok(unsafe { core::ptr::read_volatile(pointer) })
+    }
+
+    fn write(&mut self, address: u32, value: u32) -> Result<(), crate::driver::DriverError> {
+        let pointer = self
+            .pointer(address)
+            .map_err(|_| crate::driver::DriverError::Io)?;
+        // SAFETY: The constructor requires an exclusive valid mapping, and
+        // `pointer` checks alignment and the complete register bounds.
         unsafe { core::ptr::write_volatile(pointer, value) };
         Ok(())
     }

@@ -22,7 +22,7 @@ def output(*args):
     return subprocess.check_output(args, text=True)
 
 
-def build(directory, ethernet=False):
+def build(directory, ethernet=False, display=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -72,7 +72,7 @@ def build(directory, ethernet=False):
     if "soft-float ABI" not in header or "hard-float ABI" in header or "VFP registers" in header:
         sys.exit(f"Expected GNU ld to produce a soft-float ARM executable\n{header}")
     print(f"Verified ARM1176 soft-float: {obj} and {elf} (not firmware)")
-    name = "mantos-ethernet" if ethernet else "mantos-arm"
+    name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
     messages = output(*cargo, "--bin", name, *cpu)
     firmware, = [
         Path(item["executable"]) for item in map(json.loads, messages.splitlines())
@@ -145,16 +145,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="also run the linked code in Unicorn")
     parser.add_argument("--ethernet", action="store_true", help="build the separate wired diagnostic image")
+    parser.add_argument("--display", action="store_true", help="build the isolated ST7789 bring-up image")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-mac")
     parser.add_argument("--run-id", type=int)
     args = parser.parse_args()
+    if args.ethernet and args.display:
+        parser.error("--ethernet and --display are mutually exclusive")
     if any(x is not None for x in (args.local_ip, args.peer_ip, args.peer_mac, args.run_id)):
         if not args.ethernet or args.check:
             parser.error("network parameters are only accepted for explicit --ethernet builds without --check")
     os.environ["LC_ALL"] = "C"
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    if args.display:
+        directory /= "display-test" if args.check else "display"
     if args.ethernet:
         directory /= "ethernet-test" if args.check else "ethernet"
         config = ethernet_config(args, parser)
@@ -164,11 +169,18 @@ if __name__ == "__main__":
             config_path.write_bytes(config)
         os.environ["MANTOS_ETH_CONFIG"] = str(config_path)
     try:
-        linked, firmware, image = build(directory, args.ethernet)
+        linked, firmware, image = build(directory, args.ethernet, args.display)
         if args.check:
-            check_calls(linked)
-            check = "check_ethernet.py" if args.ethernet else "check_probe.py"
-            subprocess.run([sys.executable, ROOT.parent / check, image,
-                            "--kernel-elf", firmware], check=True)
+            if args.display:
+                subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
+                                "--kernel-elf", firmware], check=True)
+                for fault in ("timer-stuck", "spi-stuck"):
+                    subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
+                                    "--kernel-elf", firmware, "--fault", fault], check=True)
+            else:
+                check_calls(linked)
+                check = "check_ethernet.py" if args.ethernet else "check_probe.py"
+                subprocess.run([sys.executable, ROOT.parent / check, image,
+                                "--kernel-elf", firmware], check=True)
     except subprocess.CalledProcessError as exc:
         sys.exit(str(exc))
