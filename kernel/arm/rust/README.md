@@ -147,7 +147,7 @@ make arm-native-log-check DTB=board.dtb        # use a device tree captured from
 
 ## Kernel self-test: threads and programs
 
-`mantos-selftest` holds the parts of the kernel that run programs on the Pi. The rules come from [kernel/shared](../../shared/README.md) and are the same as on the PC. **It has run in QEMU only, not on the board.**
+`mantos-selftest` holds the parts of the kernel that run programs on the Pi. The rules come from [kernel/shared](../../shared/README.md) and are the same as on the PC. **It passed on the board on 2026-12-22;** see the [trial record](../../../%23documentation/raspberry-pi-plan.md#kernel-self-test-2026-12-22-passed).
 
 | File | What it does |
 | --- | --- |
@@ -182,7 +182,7 @@ make arm-selftest-check                          # needs qemu-system-arm
 python3 kernel/arm/check_selftest.py --show      # also print what the programs wrote
 ```
 
-[check_selftest.py](../check_selftest.py) runs the image in QEMU. It also checks that a dead timer is reported and that a fault in the kernel is recorded. **QEMU does not model caches,** so a missing cache operation would show only on the board.
+[check_selftest.py](../check_selftest.py) runs the image in QEMU. It also checks that a dead timer is reported, that a fault in the kernel is recorded, and that the programs finish before the watchdog would reset the board. **QEMU does not model caches,** so a missing cache operation would show only on the board.
 
 ## ABI checks
 

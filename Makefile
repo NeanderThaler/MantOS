@@ -117,7 +117,7 @@ arm-selftest:
 	python3 kernel/arm/rust/build.py --selftest
 
 arm-selftest-check:
-	python3 kernel/arm/check_selftest.py --qemu "$(QEMU_ARM)"
+	python3 kernel/arm/check_selftest.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
 arm-ethernet:
 	python3 kernel/arm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"

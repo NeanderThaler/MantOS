@@ -154,16 +154,18 @@ impl<C: Copy> Scheduler<C> {
     }
 
     /// Chooses the next thread in turn and marks it as running. The idle thread
-    /// runs only if no other can. Returns `None` if the current one goes on.
+    /// runs only if no other can, because it sleeps until the next interrupt.
+    /// Returns `None` if the current one goes on.
     pub fn switch(&mut self) -> Option<Switch> {
         if !self.started {
             return None;
         }
         let from = self.current;
+        let can_go_on = from == IDLE_THREAD || self.state(from) == State::Running;
         let to = (1..=IDLE_THREAD)
             .map(|offset| (from + offset) % IDLE_THREAD)
             .find(|&thread| thread != from && self.state(thread) == State::Ready)
-            .or((from != IDLE_THREAD).then_some(IDLE_THREAD))?;
+            .or((!can_go_on).then_some(IDLE_THREAD))?;
         if self.state(from) == State::Running {
             self.threads[from].state = State::Ready;
         }
@@ -292,9 +294,9 @@ mod tests {
     #[test]
     fn idle_runs_only_when_nothing_else_can() {
         let mut scheduler = running(&[(1, State::Blocked), (2, State::Exited)]);
-        // The running thread also gives way: idle returns to it at once.
-        assert_eq!(scheduler.switch(), Some(Switch { from: 0, to: IDLE_THREAD }));
-        assert_eq!(scheduler.switch(), Some(Switch { from: IDLE_THREAD, to: 0 }));
+        // Idle would sleep until the next tick although this thread has work.
+        assert_eq!(scheduler.switch(), None);
+        assert_eq!(scheduler.state(0), State::Running);
         scheduler.block_current();
         assert_eq!(scheduler.switch().unwrap().to, IDLE_THREAD);
         assert_eq!(scheduler.state(0), State::Blocked);

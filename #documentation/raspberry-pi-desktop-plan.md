@@ -14,7 +14,7 @@ How to get the [Nightfall desktop](programs/desktop.md) running on the Raspberry
 | [1](#step-1--a-desktop-that-fits-1280720) | **Done:** the desktop fits 1280×720 and ten other sizes | — | Small |
 | [2](#step-2--a-picture-over-hdmi) | An ARM image draws the welcome screen in QEMU | 0, better after 1 | Medium |
 | [3](#step-3--separate-the-kernel-from-the-pc-hardware) | **Mostly done:** processes, terminals and system calls no longer depend on the PC | 0 | Large |
-| [4](#step-4--run-programs-on-arm) | **Partly done:** `hello`, `parent` and `worker` run on the emulated Pi; `msh` is open | 2, 3 | **Largest** |
+| [4](#step-4--run-programs-on-arm) | **Partly done:** `hello`, `parent` and `worker` run on the emulated and the real Pi; `msh` is open | 2, 3 | **Largest** |
 | [5](#step-5--files-without-touching-the-sd-card) | Programs and files come from the boot image | 4 | Small |
 | [6](#step-6--usb-keyboard-and-mouse) | Keyboard and mouse work | 4 for use, 0 to start | Large |
 | [7](#step-7--the-desktop-on-the-pi) | The desktop with shell windows runs in QEMU | 1, 5, 6 | Medium |
@@ -114,7 +114,7 @@ ARMv6 has no 64-bit atomic counters. The shared scheduler uses plain counters, r
 
 Each part gets its own small test image in QEMU before the next begins.
 
-**Done in QEMU on 2026-12-22 for `hello`, `parent` and `worker`;** `make arm-selftest-check` [tests all five parts](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). Open are the board and `msh`, which needs files, a console and input.
+**Done on 2026-12-22 for `hello`, `parent` and `worker`,** in QEMU and [on the board](raspberry-pi-plan.md#kernel-self-test-2026-12-22-passed). `make arm-selftest-check` [tests all five parts](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). Open is `msh`, which needs files, a console and input.
 
 1. **Exceptions:** [handlers](../kernel/arm/rust/src/interrupts.rs) for system calls, interrupts and faults. Showing a fault on the screen is open.
 2. **Memory protection and caches:** [the kernel in 1 MiB sections, programs in 4 KiB pages](../kernel/arm/rust/src/memory.rs). Device registers must never be cached, and the screen memory only be write-combined. After a program is loaded, the instruction cache must be emptied.

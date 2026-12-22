@@ -193,6 +193,7 @@ class Machine:
             return int(re.search(rf"^\s*\d+: (\w+) .* {name}$", symbols, re.M)[1], 16)
 
         self.result = symbol(result)
+        self.symbol = symbol
         self.last_feed = symbol("NATIVE_LOG_LAST_FEED")
         if not feed:
             at = symbol("native_log_feed_watchdog") - 0x8000
