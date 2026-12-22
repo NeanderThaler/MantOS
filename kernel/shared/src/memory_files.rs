@@ -392,6 +392,10 @@ impl<F: FileSystem> FileSystem for Option<F> {
     fn delete(&mut self, path: &str) -> bool {
         self.as_mut().is_some_and(|files| files.delete(path))
     }
+    fn create_directory(&mut self, path: &str) -> bool {
+        self.as_mut()
+            .is_some_and(|files| files.create_directory(path))
+    }
 }
 
 impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
@@ -465,6 +469,13 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
             Some(Some(relative)) => self.memory.delete(relative),
             Some(None) => false,
             None => self.inner.delete(path),
+        }
+    }
+
+    fn create_directory(&mut self, path: &str) -> bool {
+        match memory_path(path) {
+            Some(_) => false,
+            None => self.inner.create_directory(path),
         }
     }
 }
@@ -574,6 +585,8 @@ mod tests {
     #[test]
     fn names_are_validated_and_case_is_ignored() {
         let mut files = files(16);
+        assert!(!files.create_directory("new"));
+        assert!(!files.create_directory("/"));
         for path in ["", ".", "..", "a/b", "a\\b", "a\n", "a\0"] {
             assert!(!files.write(path, b"x"), "{path}");
         }
@@ -599,11 +612,17 @@ mod tests {
         fn is_file(&mut self, _: &str) -> bool { false }
         fn is_directory(&mut self, path: &str) -> bool { matches!(path, "" | "/") }
         fn delete(&mut self, _: &str) -> bool { false }
+        fn create_directory(&mut self, path: &str) -> bool { path == "/allowed" }
     }
 
     #[test]
     fn wrapper_routes_tmp_and_lists_it_once() {
         let mut files = WithMemoryFiles::new(Inner, FakeAllocator::new(16));
+        assert!(!files.create_directory("/tmp/new"));
+        assert!(!files.create_directory("/TMP"));
+        assert!(!files.create_directory("/tmp//bad"));
+        assert!(files.create_directory("/allowed"));
+        assert!(!files.create_directory("/other"));
         assert!(files.write("/TMP/Name", b"memory"));
         assert!(files.is_file("tmp/name"));
         let mut names = Vec::new();
@@ -618,6 +637,8 @@ mod tests {
         assert!(files.is_directory("/"));
 
         let mut no_disk = WithMemoryFiles::new(None::<Inner>, FakeAllocator::new(16));
+        assert!(!no_disk.create_directory("/tmp/new"));
+        assert!(!no_disk.create_directory("/allowed"));
         assert!(no_disk.write("/tmp/file", b"x"));
         assert_eq!(no_disk.read("/tmp/file", &mut [0; 1]), Some(1));
         assert!(no_disk.is_directory("/"));

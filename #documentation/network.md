@@ -76,16 +76,14 @@ seconds. Request retransmissions back off at 4, 8, 16, 32, and then 64 seconds,
 with jitter. A request phase makes four attempts before discovery starts again.
 The client renews and rebinds using the lease timers.
 
-The PC starts automatic DHCP. If no lease arrives after 10 seconds, it uses
-`10.0.2.15/24`, gateway `10.0.2.2`, and DNS server `10.0.2.3`. A lease can
-replace these settings.
+Both machines read [`network.yml`](settings.md#network). Without it, the PC uses
+DHCP, and after 10 seconds without a lease `10.0.2.15/24`, gateway `10.0.2.2`,
+and DNS server `10.0.2.3`. A later lease replaces these settings.
 
-The Pi reads a text configuration through
-[NetworkConfig::parse](../kernel/shared/src/net/stack.rs). The `address`,
-`fallback`, `gateway`, and `dns` lines select fixed or automatic settings. The
-[system build](../kernel/arm/rust/build.py) writes this file from `--address`,
-`--gateway`, and `--dns`. Its fixed defaults are `192.168.178.36/24`, gateway
-`192.168.178.1`, and DNS `192.168.178.1`.
+On the Pi the file is part of the image. The
+[system build](../kernel/arm/rust/build.py) writes it from `--address`,
+`--gateway`, and `--dns`, by default `192.168.178.36/24` with gateway and DNS
+server `192.168.178.1`.
 
 ## DNS
 

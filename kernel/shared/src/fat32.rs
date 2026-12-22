@@ -23,7 +23,8 @@
 //! and FAT are flushed before the directory entry is written, and the entry
 //! before old clusters are freed. This needs a device that writes a sector
 //! completely or not at all, and that keeps what it has flushed. There is no
-//! journal and no recovery pass.
+//! journal and no recovery pass. The copies of the FAT may differ afterwards, so only
+//! the active one is read, and changes are written to all.
 
 use crate::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use crate::filesystem::WritableFileSystem;
@@ -277,6 +278,47 @@ impl<B: BlockDevice> Fat32<B> {
     /// Creates a file or replaces its contents using copy-on-write.
     pub fn write_file(&mut self, path: &str, input: &[u8]) -> Result<(), Fat32Error> {
         self.write_result(path, input, true)
+    }
+
+    /// Creates a directory with an 8.3 name in one that exists. It is complete on
+    /// the disk before its entry is written.
+    pub fn create_directory(&mut self, path: &str) -> Result<(), Fat32Error> {
+        let (parent, component) = split_parent(path)?;
+        let directory = self.find_directory(parent)?;
+        match self.find_entry(directory, component) {
+            Ok(entry) if entry.attributes & ATTR_DIRECTORY != 0 => {
+                return Err(Fat32Error::File(FileError::IsDirectory));
+            }
+            Ok(_) => return Err(Fat32Error::File(FileError::InvalidPath)),
+            Err(Fat32Error::File(FileError::NotFound)) => {}
+            Err(error) => return Err(error),
+        }
+
+        let name = short_name(component).ok_or(Fat32Error::InvalidName)?;
+        let slot = self.find_free_directory_slot(directory)?;
+        let allocation = self.allocate_chain(1)?;
+        let first = allocation.first;
+        // FAT32 marks the root directory as parent with zero.
+        let parent = if directory == self.geometry.root_cluster() { 0 } else { directory };
+        let mut sector = [0u8; SECTOR_SIZE];
+        for (offset, name, cluster) in [
+            (0, *b".          ", first),
+            (32, *b"..         ", parent),
+        ] {
+            sector[offset..offset + 11].copy_from_slice(&name);
+            sector[offset + 11] = ATTR_DIRECTORY;
+            sector[offset + 20..offset + 22]
+                .copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
+            sector[offset + 26..offset + 28].copy_from_slice(&(cluster as u16).to_le_bytes());
+        }
+
+        let written = self
+            .write_directory_cluster(first, &sector)
+            .and_then(|()| self.write_new_entry(&slot, name, first, 0, ATTR_DIRECTORY));
+        if let Err(error) = written {
+            return self.rollback_append(first, error);
+        }
+        self.flush()
     }
 
     /// Deletes a file, invalidating its directory entries before freeing clusters.
@@ -563,9 +605,7 @@ impl<B: BlockDevice> Fat32<B> {
         }
 
         let name = short_name(component).ok_or(Fat32Error::InvalidName)?;
-        let slot = self
-            .find_free_directory_slot(directory)?
-            .ok_or(Fat32Error::NoSpace)?;
+        let slot = self.find_free_directory_slot(directory)?;
         if input.is_empty() {
             self.write_new_directory_entry(&slot, name, 0, 0)?;
             return self.flush();
@@ -690,10 +730,48 @@ impl<B: BlockDevice> Fat32<B> {
         }
     }
 
-    fn find_free_directory_slot(
-        &mut self,
-        directory: u32,
-    ) -> Result<Option<DirectorySlot>, Fat32Error> {
+    /// Fills a new cluster of a directory: the given sector, then empty ones.
+    fn write_directory_cluster(&mut self, cluster: u32, first: &Sector) -> Result<(), Fat32Error> {
+        for index in 0..self.geometry.sectors_per_cluster() {
+            let lba = self.cluster_lba(cluster, index)?;
+            let sector = if index == 0 { first } else { &[0; SECTOR_SIZE] };
+            self.device
+                .write_sector(lba, sector)
+                .map_err(Fat32Error::Device)?;
+        }
+        self.flush()
+    }
+
+    /// Adds an empty cluster after the last one of a full directory. It stays there
+    /// if the entry for which it was needed cannot be written.
+    fn grow_directory(&mut self, last: u32) -> Result<DirectorySlot, Fat32Error> {
+        let end = self.next_cluster(last)?;
+        let first = self.allocate_chain(1)?.first;
+        if let Err(error) = self.write_directory_cluster(first, &[0; SECTOR_SIZE]) {
+            return match self.free_new_chain(first) {
+                Ok(()) => Err(error),
+                Err(_) => Err(Fat32Error::RollbackFailed),
+            };
+        }
+        if let Err(failure) = self.set_fat_entry(last, end, first) {
+            // The directory may use the cluster already, so it must not be freed then.
+            if failure.may_have_written || self.free_new_chain(first).is_err() {
+                return Err(Fat32Error::RollbackFailed);
+            }
+            return Err(failure.error);
+        }
+        self.flush()?;
+        let lba = self.cluster_lba(first, 0)?;
+        Ok(DirectorySlot {
+            lba,
+            offset: 0,
+            end_of_directory: true,
+            next_lba: Some(lba),
+        })
+    }
+
+    /// Finds a place for a new entry. A full directory gets another cluster.
+    fn find_free_directory_slot(&mut self, directory: u32) -> Result<DirectorySlot, Fat32Error> {
         self.validate_chain(directory)?;
         let mut cluster = directory;
         let mut chain_length = 0u64;
@@ -711,12 +789,12 @@ impl<B: BlockDevice> Fat32<B> {
                     .map_err(Fat32Error::Device)?;
                 for (entry_index, entry) in sector.chunks_exact(32).enumerate() {
                     if entry[0] == 0xe5 {
-                        return Ok(Some(DirectorySlot {
+                        return Ok(DirectorySlot {
                             lba,
                             offset: entry_index * 32,
                             end_of_directory: false,
                             next_lba: None,
-                        }));
+                        });
                     }
                     if entry[0] == 0x00 {
                         let next_lba = if entry_index + 1 < SECTOR_SIZE / 32 {
@@ -734,18 +812,18 @@ impl<B: BlockDevice> Fat32<B> {
                                 Some(self.cluster_lba(next, 0)?)
                             }
                         };
-                        return Ok(Some(DirectorySlot {
+                        return Ok(DirectorySlot {
                             lba,
                             offset: entry_index * 32,
                             end_of_directory: true,
                             next_lba,
-                        }));
+                        });
                     }
                 }
             }
             let next = self.next_cluster(cluster)?;
             if next >= FAT32_EOC {
-                return Ok(None);
+                return self.grow_directory(cluster);
             }
             if !self.is_valid_cluster(next) {
                 return Err(Fat32Error::Corrupt);
@@ -761,13 +839,24 @@ impl<B: BlockDevice> Fat32<B> {
         first_cluster: u32,
         size: u32,
     ) -> Result<(), Fat32Error> {
+        self.write_new_entry(slot, name, first_cluster, size, 0x20)
+    }
+
+    fn write_new_entry(
+        &mut self,
+        slot: &DirectorySlot,
+        name: [u8; 11],
+        first_cluster: u32,
+        size: u32,
+        attributes: u8,
+    ) -> Result<(), Fat32Error> {
         let mut sector = [0u8; SECTOR_SIZE];
         self.device
             .read_sector(slot.lba, &mut sector)
             .map_err(Fat32Error::Device)?;
         let mut entry = [0u8; 32];
         entry[..11].copy_from_slice(&name);
-        entry[11] = 0x20;
+        entry[11] = attributes;
         entry[20..22].copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
         entry[26..28].copy_from_slice(&(first_cluster as u16).to_le_bytes());
         entry[28..32].copy_from_slice(&size.to_le_bytes());
@@ -1057,19 +1146,8 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     fn cluster_is_free(&mut self, cluster: u32) -> Result<bool, Fat32Error> {
-        self.validate_cluster(cluster)?;
-        let active = self.geometry.active_fat();
-        if self.read_fat_entry(active, cluster)? & FAT32_ENTRY_MASK != 0 {
-            return Ok(false);
-        }
-        if self.geometry.fat_mirror() {
-            for fat in 0..self.geometry.fat_count() {
-                if fat != active && self.read_fat_entry(fat, cluster)? & FAT32_ENTRY_MASK != 0 {
-                    return Err(Fat32Error::Corrupt);
-                }
-            }
-        }
-        Ok(true)
+        let entry = self.read_fat_entry(self.geometry.active_fat(), cluster)?;
+        Ok(entry & FAT32_ENTRY_MASK == 0)
     }
 
     fn note_allocation(&mut self, last: u32) {
@@ -1102,13 +1180,12 @@ impl<B: BlockDevice> Fat32<B> {
         }
         let (first_fat, end_fat) = self.fat_write_range().map_err(FatWriteError::before)?;
 
-        for fat in first_fat..end_fat {
-            let raw = self
-                .read_fat_entry(fat, cluster)
-                .map_err(FatWriteError::before)?;
-            if raw & FAT32_ENTRY_MASK != expected {
-                return Err(FatWriteError::before(Fat32Error::Corrupt));
-            }
+        // After a power loss the other copies may differ. They are only written.
+        let raw = self
+            .read_fat_entry(self.geometry.active_fat(), cluster)
+            .map_err(FatWriteError::before)?;
+        if raw & FAT32_ENTRY_MASK != expected {
+            return Err(FatWriteError::before(Fat32Error::Corrupt));
         }
 
         for fat in first_fat..end_fat {

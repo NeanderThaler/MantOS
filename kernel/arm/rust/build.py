@@ -121,6 +121,17 @@ def update(path, content):
         path.write_bytes(content)
 
 
+def settings_files(address, gateway, dns):
+    network = f"address: {address}\n"
+    if str(address) != "dhcp":
+        network += f"gateway: {gateway}\ndns: {dns}\n"
+    return {
+        "keyboard.yml": "layout: de\n",
+        "network.yml": network,
+        "startup.yml": "programs:\n  - /bin/status\n  - /bin/webserver\n  - /bin/telnetd\n",
+    }
+
+
 def build_programs(directory, address, gateway, dns):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
@@ -140,10 +151,8 @@ def build_programs(directory, address, gateway, dns):
         ], check=True, env=environment)
         update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
-    address_text = "dhcp" if str(address) == "dhcp" else str(address)
-    gateway_text = "" if address_text == "dhcp" else f"gateway {gateway}\n"
-    dns_text = "" if address_text == "dhcp" else f"dns {dns}\n"
-    update(programs / "network.conf", f"address {address_text}\n{gateway_text}{dns_text}".encode())
+    for name, content in settings_files(address, gateway, dns).items():
+        update(programs / name, content.encode())
     os.environ["MANTOS_PROGRAMS"] = str(programs)
 
 

@@ -12,10 +12,11 @@
 | `cat <path>` | Write a file's contents to the console |
 | `cp FROM TO` | Copy a whole file, up to the shell's 64 KiB read buffer and the write call's limit |
 | `rm FILE...` | Delete each file and report failures |
+| `mkdir FOLDER` | Create a folder with a short name in one that exists |
 | `cd [path]` | Change directory; no argument selects `/` |
 | `pwd` | Print the current directory |
 | `edit [file]`, `nano [file]` | Open the full-screen console editor |
-| `layout` | Reload `/keyboard.conf` and report the active layout |
+| `layout` | Reload `/MantOS/conf/keyboard.yml` and report the active layout |
 | `path` or `PATH` | Display the executable search path |
 | `path <dirs>`, `PATH=<dirs>` | Replace the colon-separated executable search path |
 | `<executable> [args...]` | Resolve and run a program with optional whitespace-separated arguments, then wait for it |

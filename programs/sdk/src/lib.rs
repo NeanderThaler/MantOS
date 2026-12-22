@@ -9,6 +9,9 @@ pub mod terminal_screen;
 #[cfg(any(test, all(feature = "alloc", target_os = "none")))]
 mod heap;
 
+#[path = "../../../kernel/shared/src/yaml.rs"]
+pub mod yaml;
+
 #[cfg(not(any(target_arch = "x86_64", target_arch = "arm")))]
 compile_error!("the MantOS SDK syscall runtime supports only x86-64 int 0x80 and ARM svc");
 
@@ -75,6 +78,7 @@ const SYS_PING_SEND: u64 = 64;
 const SYS_PING_RECEIVE: u64 = 65;
 const SYS_FS_DELETE: u64 = 66;
 const SYS_NET_CONNECT: u64 = 67;
+const SYS_FS_MAKE_DIR: u64 = 68;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -165,7 +169,7 @@ pub fn set_cursor(row: usize, column: usize) -> bool {
     )
 }
 
-/// Reloads `/keyboard.conf` and returns the active layout ID.
+/// Reloads `/MantOS/conf/keyboard.yml` and returns the active layout ID.
 pub fn reload_layout() -> Option<usize> {
     length_result(syscall1(SYS_LAYOUT_RELOAD, ZERO))
 }
@@ -635,6 +639,14 @@ pub fn delete_file(path: &str) -> bool {
         return false;
     }
     result_equals(syscall1(SYS_FS_DELETE, pointer(buffer.as_ptr())), 1)
+}
+
+pub fn make_directory(path: &str) -> bool {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return false;
+    }
+    result_equals(syscall1(SYS_FS_MAKE_DIR, pointer(buffer.as_ptr())), 1)
 }
 
 pub fn socket() -> i64 {

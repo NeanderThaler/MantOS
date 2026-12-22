@@ -59,6 +59,10 @@ impl<B: BlockDevice> Fat32<B> {
     pub fn delete_file(&mut self, path: &str) -> bool {
         self.0.delete_file(path).is_ok()
     }
+
+    pub fn create_directory(&mut self, path: &str) -> bool {
+        self.0.create_directory(path).is_ok()
+    }
 }
 
 const MAX_DIRECTORY_ENTRIES: usize = 256;
@@ -121,6 +125,10 @@ impl FileSystem for Fat32<AtaDrive> {
     fn delete(&mut self, path: &str) -> bool {
         self.delete_file(path)
     }
+
+    fn create_directory(&mut self, path: &str) -> bool {
+        Fat32::create_directory(self, path)
+    }
 }
 
 /// Disables preemption for the lifetime of the single mutable filesystem guard.
@@ -169,6 +177,10 @@ impl FileSystemGuard {
 
     pub fn directory_exists(&mut self, path: &str) -> bool {
         self.file_system.is_directory(path)
+    }
+
+    pub fn create_directory(&mut self, path: &str) -> bool {
+        self.file_system.create_directory(path)
     }
 }
 

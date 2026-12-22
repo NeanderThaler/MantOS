@@ -41,7 +41,7 @@ With the mouse:
 
 While selecting, turn the wheel or move the pointer above or below the window to reach more text. Copying joins lines that were only broken to fit the window, and leaves out empty space at line ends. The selection stays on its text while the window scrolls, and disappears when that text changes. Pasted line ends act like Enter, so **every complete pasted line runs as a command** in a shell.
 
-To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/DESKTOP.CFG`.
+To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/MantOS/conf/desktop.yml`, see [Settings](../settings.md).
 
 The System panel shows the process count as `Processes  N`, lists active processes by PID with their CPU time, and updates once a second. It retains 16 entries and uses the last visible row for the number more when necessary. The taskbar shows `N processes` without a process maximum. The kernel does not report program names, so only the desktop and its own shells have one.
 
@@ -85,7 +85,15 @@ Calculator-sized frames use the original 128-command payload. Applications can o
 
 The menu offers 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200 and 2560×1440. Without a saved choice, the desktop uses 1920×1080. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
 
-`/DESKTOP.CFG` contains one line, such as `resolution=1280x720`. You can edit it, also with other sizes from 800×600 to 2560×1600. Those have no wallpaper unless you add one.
+`/MantOS/conf/desktop.yml` contains the size of the screen:
+
+```yaml
+screen:
+  width: 1280
+  height: 720
+```
+
+You can edit it, also with other sizes from 800×600 to 2560×1600. Those have no wallpaper unless you add one.
 
 When the size changes, windows that fill the screen or half of it do so again, an arrangement is repeated, and all other windows are moved so that they stay visible. Below a width of 1200, the taskbar uses shorter texts.
 

@@ -1,0 +1,5 @@
+# Network settings; use dhcp or an address with a prefix
+address: dhcp
+fallback: 10.0.2.15/24
+gateway: 10.0.2.2
+dns: 10.0.2.3

@@ -45,7 +45,7 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
 /// Call once, before threads run.
 pub unsafe fn configure(settings: &str, mac: Option<[u8; 6]>) {
     MAC = mac;
-    let config = mac.and_then(|mac| NetworkConfig::parse(settings, mac));
+    let config = mac.and_then(|mac| NetworkConfig::parse(settings, mac).ok());
     match config {
         Some(config) => with_stack(|stack| stack.configure_network(config)),
         None => MAC = None,

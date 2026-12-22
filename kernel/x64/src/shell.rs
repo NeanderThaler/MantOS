@@ -1,6 +1,14 @@
+use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use mantos_core::settings;
+
 use crate::drivers::{keyboard, serial, vga};
+use crate::net::Serial;
+use crate::process::Pc;
+
+/// Used without `/MantOS/conf/startup.yml`.
+const DEFAULT_PROGRAMS: &str = "programs:\n  - /bin/webserver\n  - /bin/telnetd\n";
 
 static DESKTOP_PID: AtomicU32 = AtomicU32::new(0);
 
@@ -87,15 +95,11 @@ pub fn read_keyboard() -> Option<u8> {
 }
 
 pub fn run() -> ! {
-    if crate::net::initialized() {
-        match crate::program::spawn("/bin/webserver") {
-            Ok(_) => serial::write_str("WEBSERVER STARTED\n"),
-            Err(()) => serial::write_str("WEBSERVER SPAWN FAILED\n"),
-        }
-        match crate::program::spawn("/bin/telnetd") {
-            Ok(_) => serial::write_str("TELNETD STARTED\n"),
-            Err(()) => serial::write_str("TELNETD SPAWN FAILED\n"),
-        }
+    // SAFETY: Only this thread reads settings, and the network is ready by now.
+    unsafe {
+        settings::start_programs::<Pc>(DEFAULT_PROGRAMS, &mut Serial, &mut |command, process| {
+            let _ = writeln!(Serial, "started {command}, process {process}");
+        });
     }
     let mut command = [0u8; 256];
     let mut length = 0usize;
