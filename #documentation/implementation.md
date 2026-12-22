@@ -19,7 +19,7 @@
 | Shell | Keyboard-driven command line | `cls`, `meminfo`, process and desktop commands |
 | Graphics | QEMU DISPI framebuffer and separate user-mode desktop | Screen sizes up to 2560×1440, batched drawing, wallpapers from disk, clipped bitmap text, dirty-region presentation, mouse input, and return to the text console |
 | Networking | PCI/e1000, ARP/IPv4, TCP, and UDP | Polling and legacy-PIC IRQ completion; UDP syscalls 43–48; QEMU DNS exchange validated |
-| Process memory | Single pages, checked against the E820 map | Up to sixteen programs; each gets only the pages it needs, and more on request |
+| Process memory | Single pages, checked against the E820 map | As many programs as memory allows, at most 65,536; each gets only the pages it needs, and more on request |
 | C++ support | `new`/`delete`, pure-virtual stub | Allocation uses the bump allocator |
 | Formatting | Minimal `snprintf`/`vsnprintf` | `%d`, `%u`, `%x`, `%X`, `%c`, `%s`, simple zero padding |
 | Rust-subset compiler | `mrustc` user process and x86-64 ELF64 generator | Default or explicit input/output paths; not full `rustc` |
@@ -34,7 +34,7 @@ The shell prompt is `K>`. It accepts printable characters, backspace, and Enter.
 | `meminfo` | Prints the E820 entries captured during boot |
 | Anything else | Prints `Unknown Command: <command>` |
 
-The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `desktop` to start `/bin/desktop` without blocking the shell and reject duplicate instances, `ps` for PID/state reporting, and the existing module commands. Sixteen user-process slots are available; a seventeenth spawn while all are occupied returns an error.
+The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `desktop` to start `/bin/desktop` without blocking the shell and reject duplicate instances, `ps` for PID/state reporting, and the existing module commands. The number of programs is limited only by memory; `spawn` returns an error if there is not enough.
 
 ## MantOS Shell
 
@@ -65,7 +65,7 @@ From the `kernel/x64`, `programs/desktop`, or `programs/msh` directory in WSL, r
 - **Memory:** the legacy 32-bit `free()` is a no-op and its bump allocator ignores E820. The 64-bit kernel gives programs single pages from the E820 map and takes them back when they end.
 - **CPU state:** A20 is not explicitly enabled and paging is not used.
 - **Compiler:** `mrustc` supports only `fn main()` and `print("...");` statements with basic string escapes. Full Rust, the standard library, and self-compiling the kernel remain future work.
-- **Execution model:** the current `master` has reusable kernel-thread slots and sixteen user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, `ps`, and user-initiated `SYS_RUN`/`SYS_WAIT` are available. QEMU tests cover timer preemption, parent/child status propagation, invalid pointers, repeated lifecycle cleanup, and independent graphical shell windows. The desktop routes focused keyboard input through terminal queues; comprehensive console/driver locking remains unimplemented.
+- **Execution model:** the current `master` has reusable kernel-thread slots and any number of user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, `ps`, and user-initiated `SYS_RUN`/`SYS_WAIT` are available. QEMU tests cover timer preemption, parent/child status propagation, invalid pointers, repeated lifecycle cleanup, and independent graphical shell windows. The desktop routes focused keyboard input through terminal queues; comprehensive console/driver locking remains unimplemented.
 - **Bootloader portability:** stage 1 uses CHS reads, limited partition-LBA bits, and a fixed 24-sector load. Stage 2's FAT32 cluster handling is experimental.
 - **Input/output:** keyboard handling supports English and German QWERTZ through `/keyboard.conf`, but not every modifier or international key; serial output is primarily diagnostic rather than a complete console.
 - **Legacy code:** several old source files are present but excluded from the current Makefile build, including `boot/kernelCpp/kernelold.c`, `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/cpu/interrupt.asm`, and the old `bootsect` variants.

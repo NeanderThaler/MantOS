@@ -63,7 +63,7 @@ RAM keeps its contents across a warm reset and the loader fills only the raw 512
 
 ## Memory and allocation
 
-The Rust process allocator reads the E820 records saved by stage 2 and allocates reusable process slots while excluding reserved ranges. The Rust physical-memory code provides checked page mapping for those slots. A general-purpose physical-page allocator and complete permission audit remain later work.
+At boot, the kernel gives all usable memory from the E820 records of stage 2 to the shared [block allocator](../kernel/shared/src/blocks.rs), without reserved ranges. Programs, page tables, kernel stacks and the tables of processes and threads come from there, in blocks of one, two or four pages, and go back when they are no longer needed. A complete permission audit remains later work.
 
 The legacy C++ `MemoryManager` described in the [pre-kernel guide](pre-kernel.md#memory-and-allocator-role) is separate and is not the Rust kernel's allocator.
 

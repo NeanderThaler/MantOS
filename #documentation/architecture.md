@@ -57,8 +57,8 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `kernel/shared/src/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
 | `kernel/shared/src/elf.rs` | Checks ELF32 and ELF64 programs and loads ELF32 ones | Shared; runs on the PC and the Pi |
 | `kernel/x64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
-| `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | Sixteen-process implementation |
-| `kernel/x64/src/process/mod.rs` | Loads programs, frees their memory and blocks threads for the shared process table | Sixteen-process implementation |
+| `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | As many processes as memory allows |
+| `kernel/x64/src/process/mod.rs` | Loads programs, frees their memory and blocks threads for the shared process table | As many processes as memory allows |
 | `kernel/x64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
 | `kernel/x64/src/arch/x86_64/syscall.rs` | Graphics, mouse and memory syscalls; all others are in `kernel/shared/src/syscall.rs` | Implemented |
 | `kernel/x64/src/drivers/framebuffer.rs` | Framebuffer/back-buffer mapping and presentation | Implemented for QEMU DISPI |
@@ -114,7 +114,7 @@ The bootloader and 32-bit pre-kernel use fixed low-memory addresses. The pre-ker
 | `0x73000`–`0x93000` | Thirty-two identity-mapping page tables |
 | `0x100000` | 64-bit Rust kernel load address |
 | `0x200000` | 64-bit Rust kernel stack top |
-| `0x500000`–`0x52C000` | Eleven fixed 16 KiB Rust kernel ring-0 scheduler stacks |
+| `0x500000`–`0x600000` | Unused; kernel stacks come from the [block allocator](../kernel/shared/src/blocks.rs) |
 | `0x320000`–`0x328000` | Graphics framebuffer/back-buffer page tables |
 | `0x400000`–`0x500000` | Per-process virtual ELF image region |
 | `0x600000`–`0x640000` | Four 64 KiB Rust kernel-module slots |

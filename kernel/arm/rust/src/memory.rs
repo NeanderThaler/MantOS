@@ -260,10 +260,10 @@ mod hardware {
     use core::arch::asm;
     use core::ptr::{addr_of, addr_of_mut};
 
-    use mantos_core::blocks::{BlockAccess, BlockAllocator};
+    use mantos_core::blocks::{order_for, BlockAccess, BlockAllocator};
     use mantos_core::extra_memory::{self, Area};
     use mantos_core::pages::MemoryRegion;
-    use mantos_core::sched::MAX_PROCESSES;
+    use mantos_core::process::Process;
 
     use super::*;
     use crate::board::{device_tree, drain};
@@ -283,22 +283,10 @@ mod hardware {
 
     static mut NOTHING: Nothing = Nothing([0; 4096]);
     static mut KERNEL: Sections = Sections([0; SECTIONS]);
-    static mut SPACES: [Sections; MAX_PROCESSES] =
-        [const { Sections([0; SECTIONS]) }; MAX_PROCESSES];
     static mut ACTIVE: usize = 0;
 
     static mut MAP: Option<MemoryMap> = None;
     static mut ALLOCATOR: BlockAllocator = BlockAllocator::new();
-
-    /// What each process got after its start: where to look for the next extra
-    /// memory, and the pages of that and of its stack.
-    #[derive(Clone, Copy)]
-    struct Extra {
-        next: u64,
-        pages: u64,
-    }
-
-    static mut EXTRA: [Extra; MAX_PROCESSES] = [Extra { next: 0, pages: 0 }; MAX_PROCESSES];
 
     /// All memory of the board, at its physical address.
     struct Ram;
@@ -360,11 +348,28 @@ mod hardware {
         }
     }
 
-    fn space(process: usize) -> AddressSpace<'static, Ram> {
-        AddressSpace {
-            sections: unsafe { &mut *addr_of_mut!(SPACES[process]) },
-            pages: Ram,
-        }
+    const SPACE_ORDER: usize = order_for(size_of::<Sections>());
+
+    fn space(directory: usize) -> AddressSpace<'static, Ram> {
+        AddressSpace { sections: unsafe { &mut *(directory as *mut Sections) }, pages: Ram }
+    }
+
+    fn space_of(process: *mut Process) -> AddressSpace<'static, Ram> {
+        space(unsafe { (*process).page_directory } as usize)
+    }
+
+    /// Memory for the kernel: `4096 << order` bytes, aligned to their size.
+    pub fn allocate_block(order: usize) -> Option<*mut u8> {
+        let status = interrupt_save();
+        let block = allocator().allocate(order, &mut Ram);
+        interrupt_restore(status);
+        block.map(|block| block as usize as *mut u8)
+    }
+
+    pub fn free_block(block: *mut u8, order: usize) {
+        let status = interrupt_save();
+        assert!(allocator().free(block as u64, order, &mut Ram));
+        interrupt_restore(status);
     }
 
     /// Takes over all memory that the firmware leaves to the kernel, and turns on
@@ -479,34 +484,25 @@ mod hardware {
         );
     }
 
-    pub struct Loaded {
-        pub entry: u32,
-        pub space: usize,
-        pub image_pages: u32,
-    }
-
     #[derive(Clone, Copy)]
     pub enum LoadError {
         Invalid,
         NoMemory,
     }
 
-    /// Builds the address space of a process from an executable.
-    ///
-    /// # Safety
-    /// The process must not exist, and interrupts must be disabled.
-    pub unsafe fn load(file: &[u8], process: usize) -> Result<Loaded, LoadError> {
+    /// Builds the address space of a process from an executable. Returns the record
+    /// of its memory and its first address. Interrupts must be disabled.
+    pub fn load(file: &[u8]) -> Result<(Process, u64), LoadError> {
         const IMAGE_END: u64 = IMAGE_START as u64 + SECTION as u64;
         let program = parse_elf32(file)
             .filter(|program| {
                 program.entry % 4 == 0 && program.lies_within(IMAGE_START.into(), IMAGE_END)
             })
             .ok_or(LoadError::Invalid)?;
-        let entry = u32::try_from(program.entry).map_err(|_| LoadError::Invalid)?;
 
-        EXTRA[process] = Extra { next: EXTRA_START, pages: 0 };
-        let mut space = space(process);
-        space.sections.0.copy_from_slice(&(*addr_of!(KERNEL)).0);
+        let directory = allocate_block(SPACE_ORDER).ok_or(LoadError::NoMemory)?;
+        let mut space = space(directory as usize);
+        space.sections.0.copy_from_slice(unsafe { &(*addr_of!(KERNEL)).0 });
         space.connect(IMAGE_START, None);
         space.pages.publish(&space.sections.0);
         let mut image_pages = 0;
@@ -514,7 +510,7 @@ mod hardware {
             for address in (IMAGE_START..IMAGE_END as u32).step_by(PAGE) {
                 let Some(flags) = program.page_flags(address.into()) else { continue };
                 let page = space.map_page(address, flags & PF_W != 0, flags & PF_X != 0)? as usize;
-                let bytes = core::slice::from_raw_parts_mut(page as *mut u8, PAGE);
+                let bytes = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE) };
                 program.fill_page(file, address.into(), bytes);
                 write_back(page, PAGE);
                 image_pages += 1;
@@ -526,75 +522,74 @@ mod hardware {
         };
         if fill().is_none() {
             space.release();
+            free_block(directory, SPACE_ORDER);
             return Err(LoadError::NoMemory);
         }
         forget_instructions();
-        Ok(Loaded {
-            entry,
-            space: space.sections.0.as_ptr() as usize,
+        let process = Process {
+            page_directory: directory as u64,
             image_pages,
-        })
+            stack_pages: STACK_PAGES,
+            // The first table, and one page with the others.
+            page_table_pages: (1 << SPACE_ORDER) + 1,
+            extra_next: EXTRA_START,
+            ..Process::EMPTY
+        };
+        Ok((process, program.entry))
     }
 
     /// Frees the memory of an ended process. Interrupts must be disabled.
-    pub fn release(process: usize) {
-        let mut space = space(process);
+    pub fn release(process: &Process) {
+        let directory = process.page_directory as usize;
         // Its last switch has already activated another space.
         let active = unsafe { ACTIVE };
-        assert_ne!(active, space.sections.0.as_ptr() as usize);
-        space.release();
-        unsafe { EXTRA[process].pages = 0 };
+        assert_ne!(active, directory);
+        space(directory).release();
+        free_block(directory as *mut u8, SPACE_ORDER);
     }
 
-    fn area(extra: &Extra) -> Area {
-        Area { start: EXTRA_START, end: EXTRA_END, next: extra.next, memory: total() }
+    fn area(process: *mut Process) -> Area {
+        let next = unsafe { (*process).extra_next };
+        Area { start: EXTRA_START, end: EXTRA_END, next, memory: total() }
     }
 
     /// Lets the running process have more memory. See [`extra_memory::map`].
-    pub fn map(process: usize, length: u64) -> i64 {
+    pub fn map(process: *mut Process, length: u64) -> i64 {
         let status = interrupt_save();
-        let extra = unsafe { &mut *addr_of_mut!(EXTRA[process]) };
-        let mut area = area(extra);
-        let address = extra_memory::map(&mut space(process), &mut area, length);
+        let mut area = area(process);
+        let address = extra_memory::map(&mut space_of(process), &mut area, length);
         if address > 0 {
-            extra.next = area.next;
-            extra.pages += length.div_ceil(PAGE as u64);
+            unsafe {
+                (*process).extra_next = area.next;
+                (*process).extra_pages += length.div_ceil(PAGE as u64);
+            }
         }
         interrupt_restore(status);
         address
     }
 
     /// Takes extra memory back. See [`extra_memory::unmap`].
-    pub fn unmap(process: usize, address: u64, length: u64) -> i64 {
+    pub fn unmap(process: *mut Process, address: u64, length: u64) -> i64 {
         let status = interrupt_save();
-        let extra = unsafe { &mut *addr_of_mut!(EXTRA[process]) };
-        let area = area(extra);
-        let result = extra_memory::unmap(&mut space(process), &area, address, length);
+        let area = area(process);
+        let result = extra_memory::unmap(&mut space_of(process), &area, address, length);
         if result == 0 {
-            extra.pages -= length.div_ceil(PAGE as u64);
+            unsafe { (*process).extra_pages -= length.div_ceil(PAGE as u64) };
         }
         interrupt_restore(status);
         result
     }
 
     /// Gives a program more stack. Returns `false` if it cannot continue.
-    pub fn grow_stack(process: usize, address: u32) -> bool {
+    pub fn grow_stack(process: *mut Process, address: u32) -> bool {
         let status = interrupt_save();
-        let grown = space(process).grow_stack(address);
-        unsafe { EXTRA[process].pages += u64::from(grown) };
+        let grown = space_of(process).grow_stack(address);
+        unsafe { (*process).extra_pages += u64::from(grown) };
         interrupt_restore(status);
         grown
     }
 
-    /// Pages that a process got after its start, without their tables.
-    pub fn added_pages(process: usize) -> u64 {
-        let status = interrupt_save();
-        let pages = unsafe { EXTRA[process].pages };
-        interrupt_restore(status);
-        pages
-    }
-
-    /// All pages that programs and their tables use.
+    /// All pages of programs, and of the kernel for them.
     pub fn used_pages() -> u64 {
         let status = interrupt_save();
         let pages = allocator().total_pages() - allocator().free_pages();
@@ -608,11 +603,11 @@ mod hardware {
     }
 
     /// Whether a process may access this memory.
-    pub fn allows(process: usize, address: u64, length: usize, write: bool) -> bool {
+    pub fn allows(process: *mut Process, address: u64, length: usize, write: bool) -> bool {
         let status = interrupt_save();
-        let mut space = space(process);
+        let mut space = space_of(process);
         let grown = space.prepare_stack(address, length);
-        unsafe { EXTRA[process].pages += grown };
+        unsafe { (*process).extra_pages += grown };
         let allowed = space.allows(address, length, write);
         interrupt_restore(status);
         allowed

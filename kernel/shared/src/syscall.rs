@@ -4,9 +4,8 @@
 //! calls that need its own drivers, and passes the others to [`dispatch`].
 
 use crate::{console, file_calls, keyboard_layout, net, terminal_calls};
-use crate::process::{Process, EXIT_INTERRUPT, MAX_ARGUMENTS, TERMINAL_CLOSED};
+use crate::process::{ProcessTable, EXIT_INTERRUPT, MAX_ARGUMENTS, TERMINAL_CLOSED};
 use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
-use crate::sched::{State, MAX_PROCESSES};
 
 /// Entries in the snapshot retained for older programs.
 pub const SNAPSHOT_PROCESSES: usize = 16;
@@ -220,7 +219,8 @@ fn kill<T: Target>(id: u64) -> u64 {
 
 fn argument_count<T: Target>() -> u64 {
     locked::<T, _>(|table| {
-        T::current_process().map_or(0, |index| table.arguments(index).count() as u64)
+        let arguments = T::current_process().and_then(|index| table.arguments(index));
+        arguments.map_or(0, |arguments| arguments.count() as u64)
     })
 }
 
@@ -230,7 +230,7 @@ fn argument<T: Target>(index: u64, address: u64, capacity: u64) -> u64 {
     }
     let mut bytes = [0; PATH_CAPACITY];
     let length = locked::<T, _>(|table| {
-        let argument = table.arguments(T::current_process()?).get(index as usize)?;
+        let argument = table.arguments(T::current_process()?)?.get(index as usize)?;
         bytes[..argument.len()].copy_from_slice(argument);
         Some(argument.len())
     });
@@ -253,6 +253,10 @@ struct ProcessInfo {
     cpu_ticks: u64,
 }
 
+impl ProcessInfo {
+    const EMPTY: Self = Self { id: 0, state: 0, memory_bytes: 0, cpu_ticks: 0 };
+}
+
 #[repr(C)]
 struct SystemInfo {
     process_count: u64,
@@ -266,72 +270,39 @@ struct SystemInfo {
 #[repr(C)]
 struct ProcessSnapshot {
     processes: [ProcessInfo; SNAPSHOT_PROCESSES],
-    process_count: u64,
-    memory_used_bytes: u64,
-    memory_total_bytes: u64,
-    total_ticks: u64,
-    idle_ticks: u64,
+    system: SystemInfo,
 }
 
-fn process_info<T: Target>(process: &Process) -> ProcessInfo {
+/// The record of a process, with the current state of its thread.
+fn process_info<T: Target>(table: &ProcessTable, index: usize) -> ProcessInfo {
+    let process = table.get(index);
     ProcessInfo {
         id: process.id.into(),
-        state: process.state as u64,
-        memory_bytes: if process.state != State::Empty {
-            T::memory_bytes(process)
-        } else {
-            0
-        },
+        state: T::process_state(index) as u64,
+        memory_bytes: process.memory_bytes(),
         cpu_ticks: process.cpu_ticks,
     }
 }
 
 fn system_info<T: Target>() -> SystemInfo {
     let (total_ticks, idle_ticks) = T::cpu_stats();
-    locked::<T, _>(|table| {
-        let mut process_count = 0;
-        let mut memory_used_bytes = 0;
-        for index in 0..MAX_PROCESSES {
-            let process = table.get(index);
-            if process.state == State::Empty {
-                continue;
-            }
-            let state = T::process_state(index);
-            if state == State::Empty {
-                continue;
-            }
-            memory_used_bytes += T::memory_bytes(process);
-            if state != State::Exited {
-                process_count += 1;
-            }
-        }
-        SystemInfo {
-            process_count,
-            memory_used_bytes,
-            memory_total_bytes: T::total_memory(),
-            total_ticks,
-            idle_ticks,
-        }
-    })
-}
-
-fn snapshot<T: Target>() -> ProcessSnapshot {
-    let records: [Process; SNAPSHOT_PROCESSES] =
-        locked::<T, _>(|table| table.snapshot_first(T::process_state));
-    let used = |process: &&Process| process.state != State::Empty;
-    let (total_ticks, idle_ticks) = T::cpu_stats();
-    ProcessSnapshot {
-        processes: core::array::from_fn(|index| process_info::<T>(&records[index])),
-        process_count: records
-            .iter()
-            .filter(used)
-            .filter(|process| process.state != State::Exited)
-            .count() as u64,
-        memory_used_bytes: records.iter().filter(used).map(T::memory_bytes).sum(),
+    SystemInfo {
+        process_count: locked::<T, _>(|table| table.running()) as u64,
+        memory_used_bytes: T::used_memory(),
         memory_total_bytes: T::total_memory(),
         total_ticks,
         idle_ticks,
     }
+}
+
+fn snapshot<T: Target>() -> ProcessSnapshot {
+    let processes = locked::<T, _>(|table| {
+        let mut used = table.used();
+        core::array::from_fn(|_| {
+            used.next().map_or(ProcessInfo::EMPTY, |index| process_info::<T>(table, index))
+        })
+    });
+    ProcessSnapshot { processes, system: system_info::<T>() }
 }
 
 fn processes<T: Target>(address: u64, capacity: u64) -> u64 {
@@ -387,20 +358,15 @@ fn process_list<T: Target>(after: u64, address: u64, capacity: u64) -> u64 {
     let mut previous = after;
     let mut count = 0;
     while count < capacity {
-        let process = locked::<T, _>(|table| {
+        let next = locked::<T, _>(|table| {
             let index = table.next_after(previous)?;
-            let mut process = *table.get(index);
-            if process.state != State::Empty {
-                process.state = T::process_state(index);
-            }
-            Some(process)
+            Some((table.get(index).id, process_info::<T>(table, index)))
         });
-        let Some(process) = process else { break };
-        previous = process.id;
+        let Some((id, info)) = next else { break };
+        previous = id;
         let Some(output) = address.checked_add((count * size_of::<ProcessInfo>()) as u64) else {
             return ERROR_INVALID_OUTPUT;
         };
-        let info = process_info::<T>(&process);
         let bytes = unsafe {
             core::slice::from_raw_parts(
                 core::ptr::addr_of!(info).cast::<u8>(),
@@ -436,6 +402,7 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::sched::State;
     use crate::runtime::tests::{set_running, user_memory, Machine};
     use std::vec::Vec;
 
