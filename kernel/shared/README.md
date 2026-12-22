@@ -37,8 +37,8 @@ DMA/cache correctness, buffer capacity, and hardware behavior.
 From the repository root:
 
 ```sh
-cargo test --manifest-path shared/Cargo.toml --locked
-cargo +nightly-2026-12-01 check --manifest-path shared/Cargo.toml --locked \
+cargo test --manifest-path kernel/shared/Cargo.toml --locked
+cargo +nightly-2026-12-01 check --manifest-path kernel/shared/Cargo.toml --locked \
   --target armv6-none-eabi -Zbuild-std=core
 ```
 
@@ -50,4 +50,4 @@ The ARM command checks the core-only target; it does not imply target runtime te
 - **WP06:** `net::diagnostics` encodes MANT events, while `net::frame` and `net::checksum` provide shared codecs for E1000 and SMSC adapter work. This is not a shared socket runtime or physical-delivery proof.
 - **WP07:** `files::RamFileSystem` is the portable read-only RAM reader; the Fat32 adapter is separate. No mounted Pi filesystem is claimed.
 
-The next gates are consumer wiring and identical offline fixtures. Native common initialization, physical Ethernet delivery, and a mounted Pi filesystem remain separate integration work. See the [immediate plan](../%23documentation/immediate-next-steps.md) for WP00–WP07 status and the WP03 offline command.
+The next gates are consumer wiring and identical offline fixtures. Native common initialization, physical Ethernet delivery, and a mounted Pi filesystem remain separate integration work. See the [immediate plan](../../%23documentation/immediate-next-steps.md) for WP00–WP07 status and the WP03 offline command.

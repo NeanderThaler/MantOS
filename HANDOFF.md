@@ -12,7 +12,7 @@ The operator can power-cycle the Pi but cannot remove or repair its SD card. Tha
 
 ## Current state
 
-Two images build from [native_log_entry.rs](./kernelarm/rust/src/native_log_entry.rs):
+Two images build from [native_log_entry.rs](./kernel/arm/rust/src/native_log_entry.rs):
 
 - **Probe (default):** finds the log and checks its marker. It contains no SD write code.
 - **Write (`WRITE=1`):** does the same, then appends one record. The SD driver refuses every sector except the next free log slot.
@@ -27,7 +27,7 @@ On 2026-12-22 `/MANTOS.LOG` was created on p3 from Linux: 64 slots at card secto
 
 **Do not use the earlier image `50c4f0b8…`.** It selected SD pins through a register that does not exist, and timed out during card discovery.
 
-Build commands, LED codes and test instructions are in the [ARM README](./kernelarm/rust/README.md#separate-native-sd-logging-images). See also the [roadmap](./%23documentation/immediate-next-steps.md) and the [Pi recovery record](./%23documentation/raspberry-pi-plan.md).
+Build commands, LED codes and test instructions are in the [ARM README](./kernel/arm/rust/README.md#separate-native-sd-logging-images). See also the [roadmap](./%23documentation/immediate-next-steps.md) and the [Pi recovery record](./%23documentation/raspberry-pi-plan.md).
 
 ## Write trial result
 
@@ -36,6 +36,16 @@ The write image (52,001 bytes, SHA-256 `55693848aa57f7aa45dd1fdd00fe967f93f3f4fb
 ## Ethernet result
 
 The first logged trial stopped at the USB power request. That request takes 0.528 seconds and the limit was 0.5. With separate requests and a three-second limit, the second trial passed every stage. The [trial record](./%23documentation/raspberry-pi-plan.md#native-ethernet-trial-2026-12-22-passed) has the log and hashes. Slots 0 to 11 of 64 are used.
+
+## One kernel, new folders
+
+The goal is one MantOS for the PC and the Pi, not two kernels. Code lives in `kernel/shared`, `kernel/x64` and `kernel/arm`; these were `shared`, `kernel64` and `kernelarm`. New logic that does not touch hardware belongs in `kernel/shared`.
+
+To merge a branch from before the move, let Git put its new files in the new folders:
+
+```sh
+git -c merge.directoryRenames=true merge <branch>
+```
 
 ## Next steps
 

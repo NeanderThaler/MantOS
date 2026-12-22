@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import mlgr_decode as mlgr
 import mlgr_log_prepare as prepare
@@ -170,7 +170,7 @@ def build_images(location, run_id):
     images = []
     for mode in ([], ["--write"]):
         output = subprocess.run(
-            [sys.executable, ROOT / "kernelarm/rust/build.py", "--native-log", *mode,
+            [sys.executable, ROOT / "kernel/arm/rust/build.py", "--native-log", *mode,
              "--run-id", str(run_id), "--log-lba", str(location["first_lba"]),
              "--log-slots", str(location["slots"]),
              "--marker-run-id", str(location["marker_run_id"])],

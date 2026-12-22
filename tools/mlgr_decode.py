@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decode bounded MLGR v1 diagnostic streams on Linux or another Python host.
 
-The byte format is implemented in shared/src/log.rs.  This tool is read-only:
+The byte format is implemented in kernel/shared/src/log.rs.  This tool is read-only:
 it never writes a log, disk image, or other storage.  Input is read in full only
 up to --max-bytes (plus one byte to detect overflow), then decoded as events.
 Malformed input is reported rather than silently discarded.  The command exits

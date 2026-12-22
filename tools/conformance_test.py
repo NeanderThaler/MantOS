@@ -48,7 +48,7 @@ def load_ethernet_checker():
     probe.ACT = probe.GPIO = probe.PM = probe.TIMER = 0
     probe.read_symbols = lambda path: {}
     modules = {"unicorn": unicorn, "unicorn.arm_const": arm_const, "check_probe": probe}
-    path = Path(__file__).resolve().parents[1] / "kernelarm" / "check_ethernet.py"
+    path = Path(__file__).resolve().parents[1] / "kernel" / "arm" / "check_ethernet.py"
     spec = importlib.util.spec_from_file_location("check_ethernet_under_test", path)
     module = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, modules):

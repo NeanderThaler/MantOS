@@ -75,7 +75,7 @@ flowchart LR
 
 ## Development environment and validation
 
-Build on the development PC in WSL. Keep ARM outputs separate from the [x86 build](../Makefile) and keep [the original reset probe](../kernelarm/Makefile) independently buildable. Pin the Rust nightly and `rust-src` together, use `armv6-none-eabi` with ARM1176 soft-float code, and build `core` from source. The initial stable Rust 1.100.1 recognized the target but a `no_std` compile failed with E0463 (missing `core`). Recognizing a target is not proof of a working build.
+Build on the development PC in WSL. Keep ARM outputs separate from the [x86 build](../Makefile) and keep [the original reset probe](../kernel/arm/Makefile) independently buildable. Pin the Rust nightly and `rust-src` together, use `armv6-none-eabi` with ARM1176 soft-float code, and build `core` from source. The initial stable Rust 1.100.1 recognized the target but a `no_std` compile failed with E0463 (missing `core`). Recognizing a target is not proof of a working build.
 
 | Layer | Tests | Cannot prove |
 | --- | --- | --- |
@@ -92,24 +92,24 @@ Each package has a single owner. The coordinator owns this plan, shared build en
 
 | Package | Owner and boundary | Input, output and completion test |
 | --- | --- | --- |
-| A: ARM build (4) | Toolchain agent, [Rust smoke crate](../kernelarm/rust/README.md) | Integrated. Pinned `no_std` crate produces a soft-float ARMv6 object, not a bootable image. |
+| A: ARM build (4) | Toolchain agent, [Rust smoke crate](../kernel/arm/rust/README.md) | Integrated. Pinned `no_std` crate produces a soft-float ARMv6 object, not a bootable image. |
 | B: Trial preflight (5) | Deployment agent, [preflight](../tools/pi_preflight.py) and [tests](../tools/pi_preflight_test.py) | Integrated. Read-only fixture validation passed, including a reconstructed local snapshot of the seven recorded files with the Phase 3B probe. No SSH, writes or reboot. |
 | C: Diagnostic receiver (10, host half) | Diagnostics agent, [receiver](../tools/pi_diagnostics.py) and [tests](../tools/pi_diagnostics_test.py) | Integrated. Loopback tests passed on Windows and WSL. Native MTCH0001/MTACK001 handling is implemented and simulated; physical delivery remains unverified. |
 | D1: Trial transaction (5) | Deployment agent, [staging](../tools/pi_trial.py) and [tests](../tools/pi_trial_test.py) | Verified interrupted operations and drift refusal offline; alternate-only staging and recovery verified on the Pi. |
-| D2: Rust entry (6A) | Kernel agent, [Rust entry](../kernelarm/rust/src/kernel.rs) | Kernel saves the firmware pointer and emits a two-pulse ACT signal without refreshing the watchdog. |
+| D2: Rust entry (6A) | Kernel agent, [Rust entry](../kernel/arm/rust/src/kernel.rs) | Kernel saves the firmware pointer and emits a two-pulse ACT signal without refreshing the watchdog. |
 | D3: Integration (5-6) | Coordinator, [launcher](../tools/pi_launch.py), [gates](../tools/pi_launch_test.py), build, startup and emulation | Integrated both packages; verified image reproducibility, emulated Rust behavior and Linux snapshot hashes. One approved trial consumed; obtain distinct physical evidence before promoting 6A. |
-| E1: USB host (7) | Controller agent, [DWC host](../kernelarm/rust/src/dwc.rs) | Polled BCM2835 transfers through the [USB contract](../kernelarm/rust/src/usb.rs); watchdog independent of channel state. |
-| E2: Hub (7) | Enumeration agent, [enumerator](../kernelarm/rust/src/enumerate.rs) | Configure only the high-speed hub and its internal port. Reject other devices and malformed descriptors. |
-| E3: Ethernet function (8) | NIC agent, [SMSC95xx driver](../kernelarm/rust/src/smsc95xx.rs) | Bounded PHY setup, MAC programming, bulk framing and receive validation. |
-| F: Packet path (9-10) | Coordinator, [Ethernet trial](../kernelarm/rust/src/ethernet.rs) and [shared frames](../shared/src/net/frame.rs) | Connect E and C. Require x86 regressions, simulated USB traffic and a separately confirmed Pi beacon. |
-| F1: ARM checkpoints | Encoder agent, [boot trace](../kernelarm/rust/src/boot_trace.rs) | Implemented a bounded RAM log before network readiness. No disk writes. |
+| E1: USB host (7) | Controller agent, [DWC host](../kernel/arm/rust/src/dwc.rs) | Polled BCM2835 transfers through the [USB contract](../kernel/arm/rust/src/usb.rs); watchdog independent of channel state. |
+| E2: Hub (7) | Enumeration agent, [enumerator](../kernel/arm/rust/src/enumerate.rs) | Configure only the high-speed hub and its internal port. Reject other devices and malformed descriptors. |
+| E3: Ethernet function (8) | NIC agent, [SMSC95xx driver](../kernel/arm/rust/src/smsc95xx.rs) | Bounded PHY setup, MAC programming, bulk framing and receive validation. |
+| F: Packet path (9-10) | Coordinator, [Ethernet trial](../kernel/arm/rust/src/ethernet.rs) and [shared frames](../kernel/shared/src/net/frame.rs) | Connect E and C. Require x86 regressions, simulated USB traffic and a separately confirmed Pi beacon. |
+| F1: ARM checkpoints | Encoder agent, [boot trace](../kernel/arm/rust/src/boot_trace.rs) | Implemented a bounded RAM log before network readiness. No disk writes. |
 | F2: Snapshot reader | Reader agent, [decoder](../tools/pi_boot_trace.py) and [tests](../tools/pi_boot_trace_test.py) | Validates local snapshots, rejects corruption and stale runs, identifies the last recorded stage. |
-| F3: Trace integration | Coordinator, [firmware](../kernelarm/rust/src/ethernet.rs) and [emulator](../kernelarm/check_ethernet.py) | Decoded all 11 simulated runs. No physical trace was recovered from the earlier builds. |
+| F3: Trace integration | Coordinator, [firmware](../kernel/arm/rust/src/ethernet.rs) and [emulator](../kernel/arm/check_ethernet.py) | Decoded all 11 simulated runs. No physical trace was recovered from the earlier builds. |
 | G: Shared OS (11-14) | [WP07 and WP09–WP16](immediate-next-steps.md) | Integrate the same filesystem, runtime, SDK, programs and desktop as x86-64. Promote on hardware only after F passes. No changes to Linux media. |
 
 ### Phase 4: reproducible build
 
-Follow the [WSL prerequisites](../kernelarm/rust/README.md) and run `make arm-build` or `make arm-check` at the repository root. The [driver](../kernelarm/rust/build.py) uses `nightly-2026-12-01` with `rust-src`, checks ELF32 little-endian ARM1176 attributes and software arithmetic calls, then verifies the soft-float ABI on a linked test ELF. The relocatable object need not carry the executable's float ABI flag. Neither output is a firmware image.
+Follow the [WSL prerequisites](../kernel/arm/rust/README.md) and run `make arm-build` or `make arm-check` at the repository root. The [driver](../kernel/arm/rust/build.py) uses `nightly-2026-12-01` with `rust-src`, checks ELF32 little-endian ARM1176 attributes and software arithmetic calls, then verifies the soft-float ABI on a linked test ELF. The relocatable object need not carry the executable's float ABI flag. Neither output is a firmware image.
 
 The integrated check compares the reference probe to the hardware-tested SHA-256, exercises two Rust C ABI functions in Unicorn and runs the host preflight and receiver suites. These tests do not touch the board. Keep the Phase 3B reference separate: never update its expected hash just to pass a test.
 
@@ -142,7 +142,7 @@ The [transaction](../tools/pi_trial.py) exclusively creates `mt3b.bak`, `mt3b.im
 
 ### Phase 6: Rust entry and minimum hardware support
 
-**6A offline evidence:** two builds produced the same 368-byte raw `mantos-arm.bin` (SHA-256 `a8a5f742fc79cf705c517559c2798641f6dba2e2334f686cc6fef8d30054ad63`). The [startup](../kernelarm/start.S) arms the reference watchdog sequence first. The [Rust linker script](../kernelarm/kernel.ld) fixes entry at `0x8000`, with no remaining relocations, zeroed BSS and a 16 KiB aligned stack. Rust saves the DT pointer without reading it. Two ACT flashes (1 second off, 2.5 seconds on, twice) precede a deliberate stall; the watchdog is never fed. No disk, DMA, USB or network access is required.
+**6A offline evidence:** two builds produced the same 368-byte raw `mantos-arm.bin` (SHA-256 `a8a5f742fc79cf705c517559c2798641f6dba2e2334f686cc6fef8d30054ad63`). The [startup](../kernel/arm/start.S) arms the reference watchdog sequence first. The [Rust linker script](../kernel/arm/kernel.ld) fixes entry at `0x8000`, with no remaining relocations, zeroed BSS and a 16 KiB aligned stack. Rust saves the DT pointer without reading it. Two ACT flashes (1 second off, 2.5 seconds on, twice) precede a deliberate stall; the watchdog is never fed. No disk, DMA, USB or network access is required.
 
 `make arm-check` passed in WSL, including the unchanged reference hash, Rust calls and firmware emulation, plus 44 host tests. Windows passed 41 with three symlink cases skipped. Deliberate mutations of the timeout, BSS clear and flash timing failed the emulator checks. Staging and restoring the new binary against a reconstructed Linux snapshot preserved all seven hashes. These checks do not establish physical execution.
 
@@ -152,7 +152,7 @@ The LED-only trial has no machine-readable indicator after reset. Do not repeat 
 
 ### Phases 7-8: polled USB and Ethernet
 
-The Ethernet build is separate from the 368-byte LED image and cannot pass its launcher pin. The launcher's explicit `--ethernet` profile requires the independently reviewed `mantos-ethernet.bin` size and hash and restricts staging and execution to the approved Linux boot ID. Status and restoration remain available after that ID changes. Never rename an image to bypass the profile. The [board layer](../kernelarm/rust/src/board.rs) checks that the MMU and data cache are off, checks the firmware-patched B+ memory and peripheral mappings before USB, requests USB power and the board MAC via a property mailbox, and has no storage path. The Ethernet image retains the same assembly watchdog; no device operation extends the trial. Do not use a USB device or filesystem as a recovery dependency.
+The Ethernet build is separate from the 368-byte LED image and cannot pass its launcher pin. The launcher's explicit `--ethernet` profile requires the independently reviewed `mantos-ethernet.bin` size and hash and restricts staging and execution to the approved Linux boot ID. Status and restoration remain available after that ID changes. Never rename an image to bypass the profile. The [board layer](../kernel/arm/rust/src/board.rs) checks that the MMU and data cache are off, checks the firmware-patched B+ memory and peripheral mappings before USB, requests USB power and the board MAC via a property mailbox, and has no storage path. The Ethernet image retains the same assembly watchdog; no device operation extends the trial. Do not use a USB device or filesystem as a recovery dependency.
 
 The Ethernet ACT signal shows the failure stage: 1 = device tree or CPU state, 2 = mailbox power/MAC, 3 = controller or root port, 4 = hub/NIC enumeration, 5 = NIC or PHY setup, 6 = frame I/O. Count the 250 ms flashes between long pauses. The pattern repeats until watchdog expiry. Steady green means the driver completed locally, **not** proof of reception. Only the receiver's independent run evidence establishes delivery.
 
@@ -166,7 +166,7 @@ flowchart LR
     F --> G[PC diagnostic receiver]
 ```
 
-The current [controller](../kernelarm/rust/src/dwc.rs) uses one 512-byte DMA bounce buffer, one packet per channel enable and high-speed transfers only. It has a 100 ms packet deadline, frozen-clock detection and a nine-second controller lifetime. The [hub code](../kernelarm/rust/src/enumerate.rs) validates VID/PID and discovers endpoints rather than assuming endpoint numbers. The [NIC driver](../kernelarm/rust/src/smsc95xx.rs) waits for link negotiation, supplies the TX command words and checks RX lengths and status before stripping FCS. It does not write the EEPROM. No external devices, low/full-speed splits or interrupt-driven USB classes are supported.
+The current [controller](../kernel/arm/rust/src/dwc.rs) uses one 512-byte DMA bounce buffer, one packet per channel enable and high-speed transfers only. It has a 100 ms packet deadline, frozen-clock detection and a nine-second controller lifetime. The [hub code](../kernel/arm/rust/src/enumerate.rs) validates VID/PID and discovers endpoints rather than assuming endpoint numbers. The [NIC driver](../kernel/arm/rust/src/smsc95xx.rs) waits for link negotiation, supplies the TX command words and checks RX lengths and status before stripping FCS. It does not write the EEPROM. No external devices, low/full-speed splits or interrupt-driven USB classes are supported.
 
 1. Verify host power, controller identity, reset and port status with deadlines. Isolate CPU/MMIO/bus address conversion. Test buffer ownership, alignment, cache maintenance and barriers before any DMA.
 2. Implement endpoint-zero control transfers, descriptor length checks, addressing and configuration. Enumerate the LAN9514 hub, power/reset the correct downstream port and identify `0424:ec00`. Bound retries for NAK, stall, disconnect and missing devices. No unrelated USB classes.
@@ -174,7 +174,7 @@ The current [controller](../kernelarm/rust/src/dwc.rs) uses one 512-byte DMA bou
 
 ### Phases 9-10: first packet and remote visibility
 
-The [shared wire format](../shared/src/net/frame.rs) writes Ethernet II, IPv4, UDP and ARP into caller-owned buffers, using the existing [checksums](../shared/src/net/checksum.rs). The [x86 transmit path](../kernel64/src/net/mod.rs) retains E1000, socket state, neighbor resolution and QEMU addresses. The Pi trial uses USB Ethernet and a configured peer instead. Its receive path is deliberately limited to ARP, not UDP commands. The [x86 UDP parser](../kernel64/src/net/udp.rs) provides an independent round-trip test of the shared encoder.
+The [shared wire format](../kernel/shared/src/net/frame.rs) writes Ethernet II, IPv4, UDP and ARP into caller-owned buffers, using the existing [checksums](../kernel/shared/src/net/checksum.rs). The [x86 transmit path](../kernel/x64/src/net/mod.rs) retains E1000, socket state, neighbor resolution and QEMU addresses. The Pi trial uses USB Ethernet and a configured peer instead. Its receive path is deliberately limited to ARP, not UDP commands. The [x86 UDP parser](../kernel/x64/src/net/udp.rs) provides an independent round-trip test of the shared encoder.
 
 Use an isolated test LAN, a reserved non-conflicting source IPv4 and a configured PC destination. Do not blindly reuse the Linux SSH address. Start with a known peer MAC for transmit-only testing if necessary, then ARP and a checked receive path. DHCP, routing beyond the local subnet and TCP come later.
 
@@ -206,20 +206,20 @@ The two PC receiver logs from 2026-12-21 were copied to `/home/pi/mantos-logs.Hp
 
 ### ARM trace snapshots (RAM only)
 
-The [Ethernet entry](../kernelarm/rust/src/ethernet.rs) records a checkpoint at Rust entry and after each attempted stage: device tree, power/MAC mailbox, USB host, hub/NIC enumeration, NIC/PHY, and frame exchange. The first returned error terminates the trace. A stall can leave a valid prefix; the last completed stage is not proof of the next stage's failure. A completed exchange only means the local driver returned successfully, not that the PC received a packet.
+The [Ethernet entry](../kernel/arm/rust/src/ethernet.rs) records a checkpoint at Rust entry and after each attempted stage: device tree, power/MAC mailbox, USB host, hub/NIC enumeration, NIC/PHY, and frame exchange. The first returned error terminates the trace. A stall can leave a valid prefix; the last completed stage is not proof of the next stage's failure. A completed exchange only means the local driver returned successfully, not that the PC received a packet.
 
-The [encoder](../kernelarm/rust/src/boot_trace.rs) appends at most seven 32-byte records to a 512-byte zeroed BSS buffer. Each little-endian record (`<4sBBBBIIIIII`) contains `MTLG`, version 1, stage, outcome (1 OK, 2 failed), USB error (255 on success), run ID, sequence, elapsed microseconds, detail, zero reserved word and CRC32 over the preceding 28 bytes. The writer publishes the magic last. Detail holds the DT pointer at entry, USB address/IN/OUT endpoint numbers in the low three bytes at enumeration, or six locally submitted events on frame success. No trace operation feeds the watchdog.
+The [encoder](../kernel/arm/rust/src/boot_trace.rs) appends at most seven 32-byte records to a 512-byte zeroed BSS buffer. Each little-endian record (`<4sBBBBIIIIII`) contains `MTLG`, version 1, stage, outcome (1 OK, 2 failed), USB error (255 on success), run ID, sequence, elapsed microseconds, detail, zero reserved word and CRC32 over the preceding 28 bytes. The writer publishes the magic last. Detail holds the DT pointer at entry, USB address/IN/OUT endpoint numbers in the low three bytes at enumeration, or six locally submitted events on frame success. No trace operation feeds the watchdog.
 
-Run `make arm-ethernet-check` first. Follow the [snapshot export example](../kernelarm/rust/README.md) to save the actual emulated RAM bytes. The [Linux/Windows reader](../tools/pi_boot_trace.py) accepts a regular snapshot file, not a device. Exit 0 means complete, 1 means failed or incomplete and 2 means invalid data, including a stale run ID. Do not use an emulator snapshot as physical boot evidence.
+Run `make arm-ethernet-check` first. Follow the [snapshot export example](../kernel/arm/rust/README.md) to save the actual emulated RAM bytes. The [Linux/Windows reader](../tools/pi_boot_trace.py) accepts a regular snapshot file, not a device. Exit 0 means complete, 1 means failed or incomplete and 2 means invalid data, including a stale run ID. Do not use an emulator snapshot as physical boot evidence.
 
 ### Repeating the Ethernet checks without a Pi
 
-1. With the [build prerequisites](../kernelarm/rust/README.md) available in WSL, run `make arm-ethernet-check`. This does not require SSH, a cable, an external listener or a free port 5000. `make arm-check` remains the independent LED and Linux safeguards regression suite.
-2. The [peripheral model](../kernelarm/check_ethernet.py) runs the actual raw ARM image under Unicorn. It supplies a synthetic device tree, mailbox, DWC register and DMA responses, the observed B+ hub and NIC configuration descriptors, PHY state, a peer ARP request and empty polls. The model does not supply the outgoing frames.
+1. With the [build prerequisites](../kernel/arm/rust/README.md) available in WSL, run `make arm-ethernet-check`. This does not require SSH, a cable, an external listener or a free port 5000. `make arm-check` remains the independent LED and Linux safeguards regression suite.
+2. The [peripheral model](../kernel/arm/check_ethernet.py) runs the actual raw ARM image under Unicorn. It supplies a synthetic device tree, mailbox, DWC register and DMA responses, the observed B+ hub and NIC configuration descriptors, PHY state, a peer ARP request and empty polls. The model does not supply the outgoing frames.
 3. The harness checks the captured USB TX headers, Ethernet addresses, IPv4 and UDP checksums, source port 5001 and destination port 5000. It relays only the extracted payloads through temporary IPv4 loopback sockets into the [real receiver](../tools/pi_diagnostics.py). Expect run ID `0x01020304`, sequences 0-5: one `MantOS ARMv6 ethernet-v1` boot, one link log and four heartbeats, plus one matching ARP reply. The simulator also checks the bounded challenge/ACK exchange; this remains loopback model evidence, not physical two-way delivery.
 4. Build-only example with documentation addresses: `make arm-ethernet LOCAL_IP=192.0.2.1 PEER_IP=192.0.2.2 PEER_MAC=02:00:00:00:00:02 RUN_ID=16909060`. The output is separate from the simulation and the LED build. Do not deploy this example.
 
-5. For a configured image, follow the [exact-image replay instructions](../kernelarm/rust/README.md). Pass its own `network.bin` and matching ELF. This runs the same positive and negative simulations without sending traffic to the configured LAN addresses.
+5. For a configured image, follow the [exact-image replay instructions](../kernel/arm/rust/README.md). Pass its own `network.bin` and matching ELF. This runs the same positive and negative simulations without sending traffic to the configured LAN addresses.
 
 **Before a physical Ethernet trial:** arrange a distinct entry signal and have physical recovery available. Reserve an isolated same-link IPv4 pair, the receiver's actual unicast MAC, a fresh run ID and a capture on the correct PC interface. Review DMA and timing assumptions, image size/hash, alternate configuration, power-cycle access and the exact new launch authorization together. Do not substitute the network binary for the pinned LED image. Require a real packet capture, matching receiver log and automatic return to healthy unmarked Linux. Verify an unplugged-cable run separately. Missing packets or a boot ID change alone do not prove board execution.
 
@@ -277,7 +277,7 @@ The separate `tryboot.txt` mirrored Linux settings with `kernel=kernelpi.img`, `
 
 The first approved firmware test on 2026-12-21 used a 4,312-byte probe (SHA-256 `1a989b28df45f921eea7d4ad02395750f8f73b76b23b00f7cb2d498d0ad2fded`), four-second watchdog and three 250 ms flashes. The observer saw activity but could not distinguish the pattern from ordinary SD traffic. No manual intervention occurred. SSH returned in about 3 minutes 9 seconds (boot ID prefix `4a7682ae` to `3768cdee`), flag 0, vendor Linux healthy. Reset status `0x20` was unchanged and is not proof of probe entry. The original Linux-only `tryboot.txt` hash was restored and the temporary probe removed. A physical power cycle is available but SD-card access is not.
 
-The revised [entry and payload](../kernelarm/start.S) arm a twelve-second full reset before touching the LED. The intended signal is three slow green ACT flashes (1.5 seconds off, 1.5 seconds on, repeated three times), then about three seconds dark until reset. The code deliberately stops making progress and never feeds the watchdog. There is no storage, network or serial dependency.
+The revised [entry and payload](../kernel/arm/start.S) arm a twelve-second full reset before touching the LED. The intended signal is three slow green ACT flashes (1.5 seconds off, 1.5 seconds on, repeated three times), then about three seconds dark until reset. The code deliberately stops making progress and never feeds the watchdog. There is no storage, network or serial dependency.
 
 The 4,312-byte slow-pulse build (SHA-256 `ae927dd68137c63f63c83ec0666112b828cb834e6a75568071fa57261c47dd8f`) passed offline emulation. Only the two timing values changed. At 11:32:41 CET the approved firmware `tryboot` selected `mt3b.img` from the alternate configuration with `arm_64bit=0` and `auto_initramfs=0`. The observer confirmed the three slow flashes and **no manual reset or power cycle**. The payload deliberately spins after the pattern. This verifies bare-metal entry and automatic recovery, not a full MantOS ARM Rust kernel or an exact measurement of watchdog duration.
 
@@ -286,12 +286,12 @@ SSH was reachable at 11:35:57 CET (about 3 minutes 16 seconds including shutdown
 Build and check from the repository root with GNU `arm-linux-gnueabihf` binutils and Python 3 with Unicorn 2.1.4:
 
 ```sh
-make -C kernelarm check-reference
+make -C kernel/arm check-reference
 ```
 
-The [offline test](../kernelarm/check_probe.py) runs the raw instructions on an emulated ARM1176 at two load addresses, traces watchdog and GPIO writes, checks handoff registers and stack, and simulates timer wrap and a frozen counter. This checks what the CPU writes, not whether the board resets.
+The [offline test](../kernel/arm/check_probe.py) runs the raw instructions on an emulated ARM1176 at two load addresses, traces watchdog and GPIO writes, checks handoff registers and stack, and simulates timer wrap and a frozen counter. This checks what the CPU writes, not whether the board resets.
 
-The [probe linker script](../kernelarm/linker.ld) keeps the raw probe position-independent. Keep it separate from the Rust link contract. The physical result covers a stall after the protected watchdog writes, not hangs before them or future USB paths.
+The [probe linker script](../kernel/arm/linker.ld) keeps the raw probe position-independent. Keep it separate from the Rust link contract. The physical result covers a stall after the protected watchdog writes, not hangs before them or future USB paths.
 
 The independent `reboot -f` test on 2026-12-21 returned to Linux and SSH. It did not test watchdog expiry. `systemd` held `/dev/watchdog0` and the independent timeout test failed to open it; no timeout was changed. Leave the system watchdog owner alone.
 
@@ -327,7 +327,7 @@ All seven baseline hashes remained intact on the same Linux boot; there was no r
 
 The native trial remains bounded and peer-only: after six events it accepts a `MTCH0001` challenge containing a big-endian run ID and 20-byte token, then returns `MTACK001`; it has no commands. The receiver defaults to passive operation. `--require-ack` opts into the strict private-unicast `/24` or loopback check on port 5000 after six events. Local success is not physical ACK proof. Current simulator checks cover ACK plus ARP, HFIR 7499, GUSBCFG, NYET/PING, LAN8700 PHY `0x0007c0c3` power-down and reset, and replay with a sanitized live device tree through `--dtb`; they do not establish a root cause.
 
-Repeat the Linux-assisted fixture using the [build and local test instructions](../kernelarm/rust/README.md#linux-assisted-wire-fixture). Use a new local fixture run ID and matching release artifacts; do not upload an image or replay a boot trial.
+Repeat the Linux-assisted fixture using the [build and local test instructions](../kernel/arm/rust/README.md#linux-assisted-wire-fixture). Use a new local fixture run ID and matching release artifacts; do not upload an image or replay a boot trial.
 
 ### Physical Ethernet trial 1328167070 (inconclusive entry; no delivery)
 
@@ -391,7 +391,7 @@ The receiver got none of the six sequences. **The SD log shows why.** Linux deco
 | 2 | 1, device tree | 0.004 s | Accepted, device tree at `0x1bfe8400` |
 | 3 | 2, USB power and MAC address | 0.542 s | `0x100`, timeout |
 
-[`power_and_mac`](../kernelarm/rust/src/board.rs) waited its full 500 ms without accepting a mailbox reply. USB, the hub and the network chip were never touched. The board stayed offline 123.4 seconds longer than an ordinary reboot, which matches the code for stage 2. The earlier trials used the same request, so this may also explain them, but they left no record.
+[`power_and_mac`](../kernel/arm/rust/src/board.rs) waited its full 500 ms without accepting a mailbox reply. USB, the hub and the network chip were never touched. The board stayed offline 123.4 seconds longer than an ordinary reboot, which matches the code for stage 2. The earlier trials used the same request, so this may also explain them, but they left no record.
 
 Linux on the same firmware reports a 1 microsecond USB power delay. Its driver differs from ours: it sends each request separately, does not set the wait bit in the power state, accepts any reply on the property channel instead of requiring the same address, and allows three seconds. Which difference matters is not known.
 

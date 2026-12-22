@@ -4,7 +4,7 @@
 
 MantOS has two distinct driver layers:
 
-- The **64-bit Rust kernel** is the runtime kernel. Its Rust driver modules use the port-I/O helpers in [port.rs](../kernel64/src/drivers/port.rs), and its driver registry manages module lifecycle.
+- The **64-bit Rust kernel** is the runtime kernel. Its Rust driver modules use the port-I/O helpers in [port.rs](../kernel/x64/src/drivers/port.rs), and its driver registry manages module lifecycle.
 - The **32-bit C++ pre-kernel/intermediary** contains legacy drivers used during boot and the one-way handoff. These are not the runtime kernel's drivers. See the [pre-kernel guide](pre-kernel.md) for their role.
 
 The legacy C++ pre-kernel code directly constructs driver objects and uses x86 port I/O through `inb`, `inw`, `outb`, and `outw` in [cpu/ports.cpp](../boot/kernelCpp/cpu/ports.cpp). Its interrupt-driven drivers register callbacks with `InterruptHandler::register_interrupt_handler()`; its disk driver is synchronous and incomplete.
@@ -13,16 +13,16 @@ The legacy C++ pre-kernel code directly constructs driver objects and uses x86 p
 
 The 64-bit Rust kernel has independent Rust driver modules:
 
-- [serial.rs](../kernel64/src/drivers/serial.rs): COM1 initialization and output.
-- [vga.rs](../kernel64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
-- [keyboard.rs](../kernel64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
-- [keyboard_layout.rs](../kernel64/src/drivers/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
-- [mouse.rs](../kernel64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
-- [framebuffer.rs](../kernel64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped canvas operations, and full-frame presentation.
-- [timer.rs](../kernel64/src/drivers/timer.rs): 100 Hz PIT tick counter.
-- [ata.rs](../kernel64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
-- [block.rs](../kernel64/src/drivers/block.rs): block-device interface used by the filesystem.
-- [idt.rs](../kernel64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
+- [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output.
+- [vga.rs](../kernel/x64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
+- [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
+- [keyboard_layout.rs](../kernel/x64/src/drivers/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
+- [mouse.rs](../kernel/x64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
+- [framebuffer.rs](../kernel/x64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped canvas operations, and full-frame presentation.
+- [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
+- [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
+- [block.rs](../kernel/x64/src/drivers/block.rs): block-device interface used by the filesystem.
+- [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
 The separate user-mode desktop window manager is implemented in [window_manager.rs](../programs/desktop/src/window_manager.rs); it is a user process, not a kernel driver.
 
@@ -127,12 +127,12 @@ The older `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/drivers/hdd.h`, and pa
 
 | File | Responsibility |
 | --- | --- |
-| [serial.rs](../kernel64/src/drivers/serial.rs) | COM1 setup and output |
-| [vga.rs](../kernel64/src/drivers/vga.rs) | VGA text output, cursor, clearing, and scrolling |
-| [keyboard.rs](../kernel64/src/drivers/keyboard.rs) | PS/2 scancode input and layout interface |
-| [timer.rs](../kernel64/src/drivers/timer.rs) | 100 Hz PIT tick counter |
-| [ata.rs](../kernel64/src/drivers/ata.rs) and [block.rs](../kernel64/src/drivers/block.rs) | ATA/IDE PIO transfers and block-device interface |
-| [registry.rs](../kernel64/src/drivers/registry.rs) | Driver operations, ownership, and interrupt-safe lifecycle |
+| [serial.rs](../kernel/x64/src/drivers/serial.rs) | COM1 setup and output |
+| [vga.rs](../kernel/x64/src/drivers/vga.rs) | VGA text output, cursor, clearing, and scrolling |
+| [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs) | PS/2 scancode input and layout interface |
+| [timer.rs](../kernel/x64/src/drivers/timer.rs) | 100 Hz PIT tick counter |
+| [ata.rs](../kernel/x64/src/drivers/ata.rs) and [block.rs](../kernel/x64/src/drivers/block.rs) | ATA/IDE PIO transfers and block-device interface |
+| [registry.rs](../kernel/x64/src/drivers/registry.rs) | Driver operations, ownership, and interrupt-safe lifecycle |
 
 ### Legacy pre-kernel (32-bit C++)
 

@@ -27,7 +27,7 @@ The project roadmap schedules this work **after stable native Raspberry Pi Ether
 
 ## Current starting point
 
-The current [Module ABI v1 guide](module-abi.md) documents trusted, position-independent x86-64 modules with a C ABI. The current [module loader](../kernel64/src/modules/loader.rs) copies images into fixed kernel slots and directly calls module entry points. The [module ABI](../kernel64/include/mantos/module_abi.h) exposes raw port I/O, placeholder allocation and memory-mapping functions, serial output, and driver registration, while the driver registry retains direct operation pointers.
+The current [Module ABI v1 guide](module-abi.md) documents trusted, position-independent x86-64 modules with a C ABI. The current [module loader](../kernel/x64/src/modules/loader.rs) copies images into fixed kernel slots and directly calls module entry points. The [module ABI](../kernel/x64/include/mantos/module_abi.h) exposes raw port I/O, placeholder allocation and memory-mapping functions, serial output, and driver registration, while the driver registry retains direct operation pointers.
 
 Those mechanisms are not sufficient for AI-controlled runtime updates. The existing process, address-space, user-transition, and syscall work in [Processes and multithreading](process.md) and [Syscalls](syscalls.md) provides reusable foundations, but the module ABI and driver callback model must be replaced before user-space modules can be safe.
 
@@ -139,7 +139,7 @@ The AI agent itself should run as an untrusted user-space service. Its rollback 
 - Replace raw exports and direct driver callbacks with checked service requests and kernel brokers.
 - Run module code in isolated user processes on the supported targets.
 - Add fault handling, watchdog termination, and cleanup.
-- Update the module format and ABI documentation, including [MODULE_FORMAT.md](../kernel64/MODULE_FORMAT.md).
+- Update the module format and ABI documentation, including [MODULE_FORMAT.md](../kernel/x64/MODULE_FORMAT.md).
 
 **Exit criterion:** a deliberately crashing or hanging user-space module is terminated without affecting the kernel, other modules, or user programs. Raw port-I/O and direct callback tests are rejected.
 

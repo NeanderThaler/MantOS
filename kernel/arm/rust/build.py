@@ -189,14 +189,14 @@ if __name__ == "__main__":
     if args.ethernet and args.native_log:
         parser.error("--ethernet and --native-log are mutually exclusive")
     if args.native_log and args.check:
-        parser.error("test the native SD logger with kernelarm/check_native_log.py")
+        parser.error("test the native SD logger with kernel/arm/check_native_log.py")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
     if args.write and not args.native_log or args.sd_log and not args.ethernet:
         parser.error("--write requires --native-log, and --sd-log requires --ethernet")
     if log_options and not (args.native_log or args.sd_log):
         parser.error("log options require --native-log or --ethernet --sd-log")
     if args.sd_log and args.check:
-        parser.error("test the logged Ethernet image with kernelarm/check_ethernet_log.py")
+        parser.error("test the logged Ethernet image with kernel/arm/check_ethernet_log.py")
     network_options = any(x is not None for x in (args.local_ip, args.peer_ip, args.peer_mac))
     if network_options and (not args.ethernet or args.native_log or args.check):
         parser.error("network parameters are only accepted for explicit --ethernet builds without --check")

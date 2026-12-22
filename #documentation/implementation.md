@@ -56,7 +56,7 @@ The `runDebug` target builds `kernel.elf`, starts QEMU paused with a GDB server 
 
 ## Host-side Rust tests
 
-From the `kernel64`, `programs/desktop`, or `programs/msh` directory in WSL, run `cargo test --target x86_64-unknown-linux-gnu` with a host C toolchain installed. The hosted entry shims allow Cargo to build both unit and integration tests; they are not used by the `x86_64-unknown-none` freestanding release build.
+From the `kernel/x64`, `programs/desktop`, or `programs/msh` directory in WSL, run `cargo test --target x86_64-unknown-linux-gnu` with a host C toolchain installed. The hosted entry shims allow Cargo to build both unit and integration tests; they are not used by the `x86_64-unknown-none` freestanding release build.
 
 ## Known limitations
 

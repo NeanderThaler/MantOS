@@ -2,7 +2,7 @@
 """Check in QEMU that MantOS survives faulting and killed programs, idle
 network clients, and a warm reset.
 
-Usage: python3 tools/qemu_regression.py --disk mantoshdd.img --kernel kernel64/kernel64.bin
+Usage: python3 tools/qemu_regression.py --disk mantoshdd.img --kernel kernel/x64/kernel64.bin
 
 The disk needs current programs. It is copied first
 and never modified.

@@ -21,12 +21,12 @@ The current source provides a fixed-capacity process implementation with the fol
 
 | Area | Current behavior | Consequence for this feature |
 | --- | --- | --- |
-| Scheduler | [sched/mod.rs](../kernel64/src/sched/mod.rs) has two kernel slots, eight user slots, an idle slot, reusable states, and timer-driven round-robin scheduling. | The fixed-capacity scheduler is implemented; general thread creation and dynamic run queues remain later work. |
-| Rust kernel startup | [main.rs](../kernel64/src/main.rs) spawns the kernel shell thread and starts the unified scheduler. | The normal boot path enters the scheduler with an idle fallback. |
-| User entry | [user.rs](../kernel64/src/arch/x86_64/user.rs) keeps per-process user entry/stack data and updates the TSS ring-0 stack on each user-slot activation. | Sequential and concurrent user entry are implemented for the fixed eight-process layout. |
-| Program loading | [memory.rs](../kernel64/src/process/memory.rs) loads ELF images into process-owned physical pages at fixed virtual addresses. | Eight private address spaces and cleanup are implemented; malformed loads are rejected without leaking slots. |
-| Memory mapping | The [pre-kernel Loader64.cpp](../boot/kernelCpp/Loader64.cpp) identity-maps low memory, while [memory.rs](../kernel64/src/process/memory.rs) builds private process page-table trees. | E820-checked reusable slot allocation is implemented; a general page allocator and complete permission audit remain later work. |
-| TSS | [user.rs](../kernel64/src/arch/x86_64/user.rs) selects a per-process ring-0 stack when a user slot is activated. | Each of the eight user slots has a 16 KiB ring-0 stack. |
+| Scheduler | [sched/mod.rs](../kernel/x64/src/sched/mod.rs) has two kernel slots, eight user slots, an idle slot, reusable states, and timer-driven round-robin scheduling. | The fixed-capacity scheduler is implemented; general thread creation and dynamic run queues remain later work. |
+| Rust kernel startup | [main.rs](../kernel/x64/src/main.rs) spawns the kernel shell thread and starts the unified scheduler. | The normal boot path enters the scheduler with an idle fallback. |
+| User entry | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) keeps per-process user entry/stack data and updates the TSS ring-0 stack on each user-slot activation. | Sequential and concurrent user entry are implemented for the fixed eight-process layout. |
+| Program loading | [memory.rs](../kernel/x64/src/process/memory.rs) loads ELF images into process-owned physical pages at fixed virtual addresses. | Eight private address spaces and cleanup are implemented; malformed loads are rejected without leaking slots. |
+| Memory mapping | The [pre-kernel Loader64.cpp](../boot/kernelCpp/Loader64.cpp) identity-maps low memory, while [memory.rs](../kernel/x64/src/process/memory.rs) builds private process page-table trees. | E820-checked reusable slot allocation is implemented; a general page allocator and complete permission audit remain later work. |
+| TSS | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) selects a per-process ring-0 stack when a user slot is activated. | Each of the eight user slots has a 16 KiB ring-0 stack. |
 | Shared services | Filesystem access uses interrupt-safe guards; keyboard, console, and driver registry state still need complete ownership rules. | Filesystem serialization is implemented, but foreground-input routing and broader locking remain open. |
 | Build/image | The Makefile discovers selected Rust directories and pads the Rust kernel image to 128 KiB. The Rust kernel uses `opt-level = "z"` to stay within that limit. | Rust kernel, worker, SDK hello, and parent/child test programs are built; image growth remains a checked constraint. |
 
@@ -74,7 +74,7 @@ A process control block (PCB) owns the process state; the scheduler owns only ru
 ### Proposed source layout
 
 ```text
-kernel64/src/
+kernel/x64/src/
 ├── process/
 │   ├── mod.rs          # Process table, lifecycle, and public operations
 │   ├── types.rs        # PID, PCB, states, and fixed limits

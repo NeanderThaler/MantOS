@@ -89,13 +89,16 @@ boot/      BIOS stages and the 32-bit C++ pre-kernel/intermediary
   stage1/  MBR loader and real-mode helpers
   stage2/  FAT32 loader and protected-mode stub
   kernelCpp/  Pre-kernel entry, long-mode transition, legacy CPU, drivers, and libc
-kernel64/  64-bit Rust kernel, module manager, and driver registry
+kernel/    One MantOS kernel for two machines
+  shared/  Code both use: startup checks, file interfaces, network formats, log records
+  x64/     PC: 64-bit Rust kernel, module manager, and driver registry
+  arm/     Raspberry Pi 1 B+: ARMv6 startup, drivers, and trial images
 modules/   Loadable module sources and generated test images
 programs/  Disk-based user programs such as `msh` and the `top` process monitor
 tools/     Module generators and disk-image utilities
 ```
 
-The current PC boot files are grouped under `boot/stage1`, `boot/stage2`, and `boot/kernelCpp`; see the [32-bit pre-kernel/intermediary](%23documentation/pre-kernel.md). The [64-bit kernel plan](%23documentation/plan.md) describes the longer-term separation of boot stages, the proposed `kernel32/` pre-kernel location, `kernel64/` Rust kernel, loadable modules, and user programs. Individual [program guides](%23documentation/programs/index.md) document the desktop, shell, examples, process tests, and SDK.
+The current PC boot files are grouped under `boot/stage1`, `boot/stage2`, and `boot/kernelCpp`; see the [32-bit pre-kernel/intermediary](%23documentation/pre-kernel.md). The [64-bit kernel plan](%23documentation/plan.md) describes the longer-term separation of boot stages, the proposed `kernel32/` pre-kernel location, `kernel/x64/` Rust kernel, loadable modules, and user programs. Individual [program guides](%23documentation/programs/index.md) document the desktop, shell, examples, process tests, and SDK.
 
 Files that are not part of the current build: `boot/stage1/bootsect.asm`, `boot/stage1/bootsect_hello.asm`, `boot/kernelCpp/cpu/interrupt.asm`, `boot/kernelCpp/kernelold.c`, and `boot/kernelCpp/drivers/hdd.c`.
 
@@ -129,10 +132,10 @@ Other targets:
 | Target           | Description                                         |
 |------------------|-----------------------------------------------------|
 | `runDebug`       | Build pre-kernel `kernel.elf` and attach GDB to QEMU |
-| `arm-build`      | Build the [ARMv6 Rust smoke object and separate firmware candidate](kernelarm/rust/README.md) locally |
+| `arm-build`      | Build the [ARMv6 Rust smoke object and separate firmware candidate](kernel/arm/rust/README.md) locally |
 | `arm-check`      | Check the reference probe, raw Rust entry, ABI and Raspberry Pi tools locally; no board access |
 | `arm-ethernet-check` | Test the B+ USB/Ethernet stack and diagnostic beacon locally using simulated peripherals and loopback |
-| `arm-ethernet` | Build a separate [configured Ethernet image](kernelarm/rust/README.md) without staging or booting it |
+| `arm-ethernet` | Build a separate [configured Ethernet image](kernel/arm/rust/README.md) without staging or booting it |
 | `qemu-regression` | Boot a copy of the disk image in headless QEMU; check recovery from a faulting program, idle network clients, a killed service, and a warm reset |
 | `mountImage`     | Mount the image partition at `/mnt/mantosHD`        |
 | `umountImage`    | Unmount the image                                   |

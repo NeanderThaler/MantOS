@@ -48,7 +48,7 @@ MantOS/
 │   ├── cpu/
 │   ├── drivers/
 │   └── libc/
-├── kernel64/
+├── kernel/x64/
 │   ├── src/
 │   │   ├── arch/x86_64/
 │   │   ├── drivers/
@@ -70,7 +70,7 @@ MantOS/
 
 - `boot/`: BIOS bootloader stages in the proposed layout; current pre-kernel sources remain `boot/kernelCpp`.
 - `kernel32/`: proposed location for the 32-bit pre-kernel/intermediary; current sources remain `boot/kernelCpp`.
-- `kernel64/`: the 64-bit Rust runtime kernel and its module manager.
+- `kernel/x64/`: the 64-bit Rust runtime kernel and its module manager.
 - `modules/`: loadable driver-module sources.
 - `programs/`: disk-based user programs such as `msh`.
 - `build/`: generated binaries and objects.
@@ -95,7 +95,7 @@ The root [Makefile](../Makefile) remains the build orchestrator. Moves should us
 - Use fixed-width types and C-compatible layouts at every language boundary.
 - Prefer position-independent modules to reduce relocation complexity. If absolute relocations are used, restrict and validate them.
 - Do not use a hosted Rust `cdylib` workflow; build freestanding modules without `std` or hosted runtime dependencies.
-- The initial specification is [MODULE_FORMAT.md](../kernel64/MODULE_FORMAT.md), with a C ABI header and a Rust example module.
+- The initial specification is [MODULE_FORMAT.md](../kernel/x64/MODULE_FORMAT.md), with a C ABI header and a Rust example module.
 
 Exit criterion: a written ABI and module-format specification with an example module.
 

@@ -41,24 +41,24 @@ The four most serious runtime problems are now fixed:
 
 **Status: fixed.** See [Faults and panics](%23documentation/kernel.md#faults-and-panics).
 
-[`idt::init`](kernel64/src/arch/x86_64/idt.rs#L87) installs gates only for the timer, keyboard, mouse, network IRQ and `int 0x80`. Vectors 0–31 are empty, so a page fault, invalid opcode or divide error escalates to a triple fault.
+[`idt::init`](kernel/x64/src/arch/x86_64/idt.rs#L87) installs gates only for the timer, keyboard, mouse, network IRQ and `int 0x80`. Vectors 0–31 are empty, so a page fault, invalid opcode or divide error escalates to a triple fault.
 
 **Reproduced:** I replaced `/bin/hello` with a program that reads address 0 and ran it over telnet. QEMU logged `Triple fault` and exited. Every process and service was lost.
 
 This also undermines the process isolation the rest of the kernel provides, and blocks the "a fault in one process does not terminate another" acceptance test in WP11.
 
 **Fix**
-- Add stubs for vectors 0–31, including those that push an error code. Give double fault its own IST stack; the [TSS](kernel64/src/arch/x86_64/user.rs) already has the fields.
+- Add stubs for vectors 0–31, including those that push an error code. Give double fault its own IST stack; the [TSS](kernel/x64/src/arch/x86_64/user.rs) already has the fields.
 - If the saved `CS` is ring 3, print the vector, `RIP`, `CR2` and PID to serial, then end that process with a distinct status.
 - If it is ring 0, print the same and halt.
 - Handle spurious IRQ 7 and 15 (vectors 39 and 47). They can occur even when masked, and currently hit empty gates.
-- Make the [kernel panic handler](kernel64/src/fault.rs) print its message and location. It currently spins silently.
+- Make the [kernel panic handler](kernel/x64/src/fault.rs) print its message and location. It currently spins silently.
 
 ### 2. The kernel does not survive a warm reset
 
 **Status: fixed.** `_start` clears BSS and the linker script checks the remaining stack space.
 
-[`_start`](kernel64/src/arch/x86_64/entry.asm#L24) sets the stack and calls Rust without clearing BSS. The pre-kernel [loads exactly 128 KiB](boot/kernelCpp/Kernel.cpp#L27), up to `0x120000`, but BSS currently extends to `0x1b3834`. About 600 KiB of kernel state keeps whatever was in RAM. QEMU starts with zeroed RAM, which hides the bug on a cold boot.
+[`_start`](kernel/x64/src/arch/x86_64/entry.asm#L24) sets the stack and calls Rust without clearing BSS. The pre-kernel [loads exactly 128 KiB](boot/kernelCpp/Kernel.cpp#L27), up to `0x120000`, but BSS currently extends to `0x1b3834`. About 600 KiB of kernel state keeps whatever was in RAM. QEMU starts with zeroed RAM, which hides the bug on a cold boot.
 
 **Reproduced:** after `system_reset` the kernel printed its memory checkpoint and triple-faulted, 142 times in about 40 seconds. It never reached the prompt.
 
@@ -83,10 +83,10 @@ Also add a linker `ASSERT` that BSS ends well below the boot stack at `0x200000`
 
 ### 3. One client can block a network service permanently
 
-**Status: fixed.** Listeners stay open and [`accept`](kernel64/src/net/mod.rs#L956) returns a new descriptor per client. Unacknowledged connections are reset after about 10 seconds, and both servers handle several clients at once with their own deadlines.
+**Status: fixed.** Listeners stay open and [`accept`](kernel/x64/src/net/mod.rs#L956) returns a new descriptor per client. Unacknowledged connections are reset after about 10 seconds, and both servers handle several clients at once with their own deadlines.
 
 - **No backlog.** A SYN turns the *listening* socket itself into the connection. Until the server reopens a listener, other clients are ignored.
-- **No timeouts.** [`retransmit`](kernel64/src/net/mod.rs#L482) retries forever. A client that sends a SYN and disappears leaves the socket in `SynReceived`, `accept` keeps returning "would block", and `close` refuses that state (since fixed).
+- **No timeouts.** [`retransmit`](kernel/x64/src/net/mod.rs#L482) retries forever. A client that sends a SYN and disappears leaves the socket in `SynReceived`, `accept` keeps returning "would block", and `close` refuses that state (since fixed).
 - **Slots run out.** Clients that vanish during close leave sockets in `FinWait1` or `LastAck` indefinitely. (Now limited to 10 seconds by the fix for finding 4.) All services share four TCP slots.
 - **Servers handle one client at a time** and wait without a deadline: `read_request` in the [web server](programs/webserver/src/main.rs) and the session loop in [telnetd](programs/telnetd/src/main.rs).
 
@@ -98,16 +98,16 @@ Also add a linker `ASSERT` that BSS ends well below the boot stack at `0x200000`
 
 **Status: fixed.** The kernel also reaps processes whose parent has ended, which the original finding missed.
 
-- **Allocation race.** [`socket_open`](kernel64/src/net/mod.rs#L909) returns the first `Closed` slot but does not reserve it. If the timer preempts `webserver` between `socket()` and `listen()`, `telnetd` can receive the same descriptor. Both start together at boot. UDP sockets already avoid this with `in_use`.
+- **Allocation race.** [`socket_open`](kernel/x64/src/net/mod.rs#L909) returns the first `Closed` slot but does not reserve it. If the timer preempts `webserver` between `socket()` and `listen()`, `telnetd` can receive the same descriptor. Both start together at boot. UDP sockets already avoid this with `in_use`.
 - **No ownership check.** Any process can read, write or close any descriptor.
-- **No cleanup.** [`exit_active`](kernel64/src/process/mod.rs#L242) and [`kill`](kernel64/src/process/mod.rs#L339) release only graphics. A killed web server leaves its port listening on a dead socket. Testing later showed that this swallows one request per dead listener rather than blocking the port for good, as first written here. TCP `bind` does not reject duplicates.
-- **Desktop shells.** Killing the desktop leaks its terminals ([four in total](kernel64/src/terminal.rs#L1)) and leaves its shells running. After that, new desktop shells cannot open.
+- **No cleanup.** [`exit_active`](kernel/x64/src/process/mod.rs#L242) and [`kill`](kernel/x64/src/process/mod.rs#L339) release only graphics. A killed web server leaves its port listening on a dead socket. Testing later showed that this swallows one request per dead listener rather than blocking the port for good, as first written here. TCP `bind` does not reject duplicates.
+- **Desktop shells.** Killing the desktop leaks its terminals ([four in total](kernel/x64/src/terminal.rs#L1)) and leaves its shells running. After that, new desktop shells cannot open.
 
 **Fix:** store the owner PID in every socket and terminal, check it on each call, and add one `release_process_resources(pid)` used by exit, kill and the new fault handler.
 
 ### 5. A single syscall can freeze the system
 
-[`anonymous::map`](kernel64/src/process/anonymous.rs#L296) accepts any length up to the 47-bit address space. [`range_is_free`](kernel64/src/process/anonymous.rs#L167) then checks it page by page with interrupts disabled. A 1 TiB request means about 268 million page-table walks before any memory is allocated. There is also no per-process limit, so one process can take all physical memory.
+[`anonymous::map`](kernel/x64/src/process/anonymous.rs#L296) accepts any length up to the 47-bit address space. [`range_is_free`](kernel/x64/src/process/anonymous.rs#L167) then checks it page by page with interrupts disabled. A 1 TiB request means about 268 million page-table walks before any memory is allocated. There is also no per-process limit, so one process can take all physical memory.
 
 **Fix:** reject requests larger than the free page count before searching, skip whole empty table levels, and add a per-process quota.
 
@@ -123,7 +123,7 @@ Also add a linker `ASSERT` that BSS ends well below the boot stack at `0x200000`
 
 ### 7. `make` can ship a stale kernel
 
-[`KERNEL64_RS_SOURCES`](Makefile#L16) omits `kernel64/src/program/*.rs`. After editing only the ELF loader, `make runMant` does not rebuild the kernel.
+[`KERNEL64_RS_SOURCES`](Makefile#L16) omits `kernel/x64/src/program/*.rs`. After editing only the ELF loader, `make runMant` does not rebuild the kernel.
 
 Related build problems:
 - [`%.bin: %.asm`](Makefile#L308) ignores `%include` files, so changes to `disk.asm`, `gdt.asm` or `print.asm` do not rebuild the boot stages.
@@ -138,39 +138,39 @@ Related build problems:
 
 Connecting to port 23 immediately returns a `mantos>` prompt that can read files and run programs. This is documented, and the Makefile forwards it only from `127.0.0.1`, so today's risk is low. It becomes serious on a bridged network or the Raspberry Pi.
 
-**Fix:** do not start `telnetd` [automatically](kernel64/src/shell.rs#L89); make it opt-in through a config file. Require a password before any use outside QEMU. The [msh MCP plan](%23documentation/msh-mcp-plan.md) already treats authentication as a gate, and the same rule should apply here.
+**Fix:** do not start `telnetd` [automatically](kernel/x64/src/shell.rs#L89); make it opt-in through a config file. Require a password before any use outside QEMU. The [msh MCP plan](%23documentation/msh-mcp-plan.md) already treats authentication as a gate, and the same rule should apply here.
 
 ## Medium priority
 
-**9. Critical sections are not compiler barriers.** [`interrupt_save`](kernel64/src/sched/mod.rs#L66), its [IDT twin](kernel64/src/arch/x86_64/idt.rs#L174) and the `mov cr3` blocks use `options(nomem)`. That tells the compiler it may move memory accesses across `cli`, `sti` and page-table switches. The code relies on these to protect `static mut` data. Remove `nomem` from them, and keep a single implementation.
+**9. Critical sections are not compiler barriers.** [`interrupt_save`](kernel/x64/src/sched/mod.rs#L66), its [IDT twin](kernel/x64/src/arch/x86_64/idt.rs#L174) and the `mov cr3` blocks use `options(nomem)`. That tells the compiler it may move memory accesses across `cli`, `sti` and page-table switches. The code relies on these to protect `static mut` data. Remove `nomem` from them, and keep a single implementation.
 
-**10. `waitall` hangs the kernel shell.** [`waitall`](kernel64/src/process/mod.rs#L304) waits for every process, including the auto-started servers, which never exit. **Reproduced:** no prompt after 15 seconds. Wait only for the caller's children.
+**10. `waitall` hangs the kernel shell.** [`waitall`](kernel/x64/src/process/mod.rs#L304) waits for every process, including the auto-started servers, which never exit. **Reproduced:** no prompt after 15 seconds. Wait only for the caller's children.
 
 **11. The mouse is vertically inverted.** PS/2 reports upward movement as positive, but the desktop [adds `dy`](programs/desktop/src/desktop.rs#L295) to a downward screen axis. **Reproduced:** moving down 100 moved the cursor up 100 pixels. Negate it.
 
-**12. Large output disappears in desktop shells.** [Terminal writes](kernel64/src/arch/x86_64/terminal_syscall.rs#L43) over 2,048 bytes are rejected, and [`msh`](programs/msh/src/main.rs#L71) ignores the error. `cat` of a larger file prints nothing. Split writes into chunks. The editor also cannot work there, because [clear-screen and cursor calls](programs/msh/src/main.rs#L153) do nothing in a terminal; either support escape sequences or refuse to start.
+**12. Large output disappears in desktop shells.** [Terminal writes](kernel/x64/src/arch/x86_64/terminal_syscall.rs#L43) over 2,048 bytes are rejected, and [`msh`](programs/msh/src/main.rs#L71) ignores the error. `cat` of a larger file prints nothing. Split writes into chunks. The editor also cannot work there, because [clear-screen and cursor calls](programs/msh/src/main.rs#L153) do nothing in a terminal; either support escape sequences or refuse to start.
 
 **13. TCP details**
-- It advertises a [16 KiB window](kernel64/src/net/mod.rs#L336) but has a [4 KiB buffer](kernel64/src/net/mod.rs#L20). Excess data is dropped and must be resent. Advertise the free space.
-- The [initial sequence number](kernel64/src/net/mod.rs#L629) is constant, which makes connections easier to spoof. Randomising it also requires fixing the [non-wrapping ACK comparison](kernel64/src/net/mod.rs#L403).
-- The four-entry [ARP cache](kernel64/src/net/mod.rs#L251) never evicts and [learns from every IP packet](kernel64/src/net/mod.rs#L843). Four other hosts can fill it before the gateway is learned.
+- It advertises a [16 KiB window](kernel/x64/src/net/mod.rs#L336) but has a [4 KiB buffer](kernel/x64/src/net/mod.rs#L20). Excess data is dropped and must be resent. Advertise the free space.
+- The [initial sequence number](kernel/x64/src/net/mod.rs#L629) is constant, which makes connections easier to spoof. Randomising it also requires fixing the [non-wrapping ACK comparison](kernel/x64/src/net/mod.rs#L403).
+- The four-entry [ARP cache](kernel/x64/src/net/mod.rs#L251) never evicts and [learns from every IP packet](kernel/x64/src/net/mod.rs#L843). Four other hosts can fill it before the gateway is learned.
 
-**14. The E1000 driver writes a device-owned register.** [`complete_transmits`](kernel64/src/drivers/e1000.rs#L547) writes the transmit head on every poll. The hardware owns that register while transmission is enabled. QEMU tolerates it; real hardware may drop or resend frames. Delete the write.
+**14. The E1000 driver writes a device-owned register.** [`complete_transmits`](kernel/x64/src/drivers/e1000.rs#L547) writes the transmit head on every poll. The hardware owns that register while transmission is enabled. QEMU tolerates it; real hardware may drop or resend frames. Delete the write.
 
 **15. Everything busy-waits.** There is no sleep or blocking-read syscall. Programs can read a 100 Hz tick count only through the process snapshot. The kernel shell spins, and the servers and desktop loop on `yield`, so the CPU never idles and the idle figure in `top` means little. Add a sleep call first, then blocking `accept`, `recv` and keyboard reads using the existing `block_current`/`wake`.
 
 **16. File API and FAT32 limits**
-- [`SYS_FS_READ`](kernel64/src/arch/x86_64/fs_syscall.rs#L125) takes no buffer size and assumes 64 KiB. The [`worker`](programs/worker/src/main.rs) test passed a 64-byte buffer (since fixed), which was safe only because `hello.txt` is 24 bytes. Files over 64 KiB cannot be read at all. Add `open`/`read`/`seek`/`close` with explicit lengths.
-- Disk I/O runs with interrupts off and without a FAT cache. [`validate_chain`](kernel64/src/fs/fat32.rs#L1038) rereads FAT sectors up to three times per cluster. Even one cached FAT sector would help considerably.
-- New files get [lowercase short names](kernel64/src/fs/lfn.rs#L249), which FAT does not allow, and a unit test locks that in. Free-space information (FSInfo) is never updated. Full directories [cannot grow](kernel64/src/fs/fat32.rs#L445). There is no delete, rename or mkdir.
-- The [ATA driver](kernel64/src/drivers/ata.rs#L89) does not check the device-fault bit, so some failed writes can look successful.
+- [`SYS_FS_READ`](kernel/x64/src/arch/x86_64/fs_syscall.rs#L125) takes no buffer size and assumes 64 KiB. The [`worker`](programs/worker/src/main.rs) test passed a 64-byte buffer (since fixed), which was safe only because `hello.txt` is 24 bytes. Files over 64 KiB cannot be read at all. Add `open`/`read`/`seek`/`close` with explicit lengths.
+- Disk I/O runs with interrupts off and without a FAT cache. [`validate_chain`](kernel/x64/src/fs/fat32.rs#L1038) rereads FAT sectors up to three times per cluster. Even one cached FAT sector would help considerably.
+- New files get [lowercase short names](kernel/x64/src/fs/lfn.rs#L249), which FAT does not allow, and a unit test locks that in. Free-space information (FSInfo) is never updated. Full directories [cannot grow](kernel/x64/src/fs/fat32.rs#L445). There is no delete, rename or mkdir.
+- The [ATA driver](kernel/x64/src/drivers/ata.rs#L89) does not check the device-fault bit, so some failed writes can look successful.
 
-**17. Memory protection is incomplete.** User pages are all writable and executable, ELF segment permissions are ignored, and the [16 KiB kernel stacks](kernel64/src/sched/mod.rs#L12) sit next to each other without guard pages. Once fault handling exists, add guard pages first, then NX and read-only code.
+**17. Memory protection is incomplete.** User pages are all writable and executable, ELF segment permissions are ignored, and the [16 KiB kernel stacks](kernel/x64/src/sched/mod.rs#L12) sit next to each other without guard pages. Once fault handling exists, add guard pages first, then NX and read-only code.
 
-**18. Leaving the desktop does not restore text mode.** [`release_graphics`](kernel64/src/drivers/framebuffer.rs#L755) clears the owner but never disables the graphics mode, so the `K>` shell stays invisible. Work on this has started but is not committed.
+**18. Leaving the desktop does not restore text mode.** [`release_graphics`](kernel/x64/src/drivers/framebuffer.rs#L755) clears the owner but never disables the graphics mode, so the `K>` shell stays invisible. Work on this has started but is not committed.
 
 **Smaller items**
-- [Serial output](kernel64/src/drivers/serial.rs#L14) never waits for the transmitter, so real hardware will lose log bytes.
+- [Serial output](kernel/x64/src/drivers/serial.rs#L14) never waits for the transmitter, so real hardware will lose log bytes.
 - `wait` returns exit status and error codes in the same number: `exit(-4)` looks like "process not found".
 - The [documentation viewer](%23documentation/viewer/docs_service.py#L447) serves `.rs`, `.json`, `.toml` and `.yaml` as downloads rather than text.
 
@@ -178,9 +178,9 @@ Connecting to port 23 immediately returns a `mantos>` prompt that can read files
 
 This is the most careful code in the repository: bounded polling everywhere, strict USB and device-tree validation, explicit "storage may have changed" write errors, and documentation that separates simulation from hardware evidence. I found no confirmed defect in the driver files I read. Points to settle before real hardware:
 
-- **SD clock.** [`SdHost::initialize`](kernelarm/rust/src/sdhost.rs#L204) ends with the divider at 0, the fastest setting, but card identification needs 400 kHz or less. There is no API to set it, so the caller must reprogram the clock after initialisation. The uncommitted SD work adds `set_clock_divider`.
+- **SD clock.** [`SdHost::initialize`](kernel/arm/rust/src/sdhost.rs#L204) ends with the divider at 0, the fastest setting, but card identification needs 400 kHz or less. There is no API to set it, so the caller must reprogram the clock after initialisation. The uncommitted SD work adds `set_clock_divider`.
 - **No read/write recovery.** After a failed transfer the controller can stay busy until it is fully reinitialised. Define that recovery path.
-- **Append cost.** [`append_result`](kernelarm/rust/src/fat32.rs#L265) copies the whole file on every append. That is good for rollback, but logging one record at a time costs quadratic writes and card wear. The new preallocated log avoids this; use it for diagnostics.
+- **Append cost.** [`append_result`](kernel/arm/rust/src/fat32.rs#L265) copies the whole file on every append. That is good for rollback, but logging one record at a time costs quadratic writes and card wear. The new preallocated log avoids this; use it for diagnostics.
 - **Diverging copies.** All ten user programs now build on the SDK and type-check for ARMv6, but the kernels still differ. The PC and ARM FAT32 drivers are separate implementations with different append behaviour, and `lfn.rs` is duplicated apart from its tests. Moving one version into `shared/` fits the "one MantOS" goal, and is cheaper before writes are enabled on the Pi.
 
 **Strategy:** native Pi Ethernet is blocked on an observation method, and WP09–WP11 will inherit any weakness of the PC kernel. With findings 1–4 fixed, finding 5 is the last one I would close before adding new ARM features.
@@ -206,7 +206,7 @@ The gap was integration testing. The regression tool now covers a faulting proce
 - **Add `.gitattributes`** with `*.sh text eol=lf`. With `core.autocrlf=true`, a fresh Windows clone gives `run.sh` CRLF endings, which breaks it in WSL.
 - **Pin the PC toolchain** with `rust-toolchain.toml`, as the ARM build already does.
 - **Add a licence.** Without one, others cannot legally reuse the code.
-- **Remove dead code:** `kernel64/src/program/loader.rs`, `programs/desktop/src/window_manager.rs`, the old boot and C files listed in the README, and the duplicate `path.rs` in `telnetd`. This would also clear many of the kernel's 26 build warnings, which currently hide new ones.
+- **Remove dead code:** `kernel/x64/src/program/loader.rs`, `programs/desktop/src/window_manager.rs`, the old boot and C files listed in the README, and the duplicate `path.rs` in `telnetd`. This would also clear many of the kernel's 26 build warnings, which currently hide new ones.
 
 **Secrets:** `.env` is ignored and does not appear in Git history. The Pi helper refuses unknown host keys and deletes its temporary password file. An SSH key would remove the need for a stored password.
 
@@ -248,7 +248,7 @@ Done: findings 1 to 4, the printing panic handler, and the fault, reset and idle
 
 **Read closely:** boot stages, the pre-kernel loader path, kernel architecture, scheduler, process, program and module code, most kernel drivers, FAT32 and networking, the SDK library, `webserver`, `telnetd`, `msh`, the editor, the compiler, the main desktop files, the ARM USB, Ethernet, SD-host, board and FAT32 code, the Makefile, the docs viewer and the Pi SSH helper.
 
-**Only skimmed or not read:** `top`, `demo`, the desktop compositor, keyboard layouts, parts of `shared/`, the ARM card and partition parsers, most Python tools and their tests, and the longer planning documents. Treat these as unreviewed.
+**Only skimmed or not read:** `top`, `demo`, the desktop compositor, keyboard layouts, parts of `kernel/shared/`, the ARM card and partition parsers, most Python tools and their tests, and the longer planning documents. Treat these as unreviewed.
 
 **Not tested:** real PC hardware, the Raspberry Pi (never contacted), GDB, and the ARM firmware build and simulator. ARM host tests ran in a copy whose manifest was changed to skip the firmware build script. The runtime tests used QEMU without KVM, with the current kernel and the program binaries already on `mantos-demo-test.img`.
 

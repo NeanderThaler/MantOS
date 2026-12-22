@@ -244,7 +244,7 @@ def main():
         with base.open("rb") as stream:
             location = sd.prepare.locate(stream)
         output = subprocess.run(
-            [sys.executable, sd.ROOT / "kernelarm/rust/build.py", "--ethernet", "--sd-log",
+            [sys.executable, sd.ROOT / "kernel/arm/rust/build.py", "--ethernet", "--sd-log",
              "--local-ip", args.network[0], "--peer-ip", args.network[1],
              "--peer-mac", args.network[2], "--run-id", str(args.run_id),
              "--log-lba", str(location["first_lba"]), "--log-slots", str(location["slots"]),
