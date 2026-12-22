@@ -312,7 +312,7 @@ def check_status(qemu, image, tree, directory, pictures):
     seen, busiest, last, clock, complete = set(), 0, -1, None, 0
     connected = busy_network = 0
     try:
-        deadline = time.monotonic() + 480
+        deadline = time.monotonic() + 180
         while not (result := machine.word(machine.result)):
             assert time.monotonic() < deadline, f"stuck at {clock}"
             assert not neighbor.error, f"{neighbor.error} at {clock}"
@@ -346,9 +346,9 @@ def check_status(qemu, image, tree, directory, pictures):
     print(f"      {neighbor.pings} pings, {neighbor.pages} pages, "
           f"{neighbor.sessions} shells, {complete} pictures")
     assert connected >= complete - 3, f"connected in {connected} of {complete} pictures"
-    assert min(neighbor.pages, neighbor.sessions, busy_network) >= 20, "the network was too quiet"
-    assert last >= 598, f"the last picture is from {clock}"
-    assert complete >= 100, f"only {complete} complete pictures"
+    assert min(neighbor.pages, neighbor.sessions, busy_network) >= 4, "the network was too quiet"
+    assert last >= 58, f"the last picture is from {clock}"
+    assert complete >= 30, f"only {complete} complete pictures"
     for name in ("status", "webserver", "telnetd", "msh", "load", "worker", "parent", "hello"):
         assert name in {program for program, _ in seen}, f"{name} was never shown: {seen}"
     assert {("load", "running"), ("worker", "ended")} <= seen, seen

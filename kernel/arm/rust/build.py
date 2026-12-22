@@ -224,6 +224,8 @@ if __name__ == "__main__":
     parser.add_argument("--address", type=ipaddress.IPv4Interface, default="192.168.178.36/24",
                         help="with --system: address of the Pi and length of the network part")
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
+    parser.add_argument("--seconds", type=int, default=60,
+                        help="with --system: time until the watchdog returns to Linux")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-mac")
@@ -236,6 +238,8 @@ if __name__ == "__main__":
     kernel = "mantos-selftest" if args.selftest else "mantos-system" if args.system else None
     if kernel and args.check:
         parser.error("use kernel/arm/check_selftest.py or check_system.py")
+    if not 10 <= args.seconds <= 86400:
+        parser.error("--seconds must be from 10 to 86400")
     if args.serial_network and not args.system:
         parser.error("--serial-network requires --system")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
@@ -257,6 +261,7 @@ if __name__ == "__main__":
     if kernel:
         directory /= "kernel"
         build_programs(directory, args.address, args.gateway)
+        os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)
     if args.display:
         directory /= "display-test" if args.check else "display"
     if args.ethernet:
