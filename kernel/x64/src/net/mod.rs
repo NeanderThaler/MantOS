@@ -13,6 +13,7 @@ use crate::drivers::{e1000, timer};
 // QEMU's DHCP server uses these addresses; the fixed values are only a fallback.
 const MY_IP: u32 = 0x0a00_020f; // 10.0.2.15 fallback
 const GATEWAY_IP: u32 = 0x0a00_0202; // 10.0.2.2
+const DNS_IP: u32 = 0x0a00_0203; // 10.0.2.3
 const NETMASK: u32 = 0xffff_ff00;
 
 static mut STACK: Stack = Stack::new();
@@ -84,7 +85,8 @@ pub fn init() -> bool {
         with_stack(|stack| {
             let mac = e1000::mac_address();
             let fallback = Config { mac, ip: MY_IP, netmask: NETMASK, gateway: GATEWAY_IP };
-            stack.configure_network(NetworkConfig::automatic(mac, Some(fallback)));
+            let settings = NetworkConfig::automatic(mac, Some(fallback)).with_dns(DNS_IP);
+            stack.configure_network(settings);
             stack.set_link(Link::Up);
         });
         qemu_diagnostics::init();

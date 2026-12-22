@@ -65,6 +65,11 @@ STATUS_ELF = $(STATUS_DIR)/target/x86_64-unknown-none/release/status
 STATUS_ENTRY = $(STATUS_DIR)/target/entry.o
 STATUS_RS_SOURCES = $(wildcard $(STATUS_DIR)/src/*.rs $(STATUS_DIR)/../sdk/src/*.rs)
 
+NSLOOKUP_DIR = programs/nslookup
+NSLOOKUP_ELF = $(NSLOOKUP_DIR)/target/x86_64-unknown-none/release/nslookup
+NSLOOKUP_ENTRY = $(NSLOOKUP_DIR)/target/entry.o
+NSLOOKUP_RS_SOURCES = $(wildcard $(NSLOOKUP_DIR)/src/*.rs $(NSLOOKUP_DIR)/../sdk/src/*.rs)
+
 LOAD_DIR = programs/load
 LOAD_ELF = $(LOAD_DIR)/target/x86_64-unknown-none/release/load
 LOAD_ENTRY = $(LOAD_DIR)/target/entry.o
@@ -276,6 +281,16 @@ $(STATUS_ENTRY): $(STATUS_DIR)/../sdk/src/entry.asm
 $(STATUS_ELF): $(STATUS_RS_SOURCES) $(STATUS_ENTRY) $(STATUS_DIR)/../sdk/linker.ld $(STATUS_DIR)/Cargo.toml $(STATUS_DIR)/.cargo/config.toml
 	cd $(STATUS_DIR) && cargo build --release --locked
 
+.PHONY: nslookup_image
+nslookup_image: $(NSLOOKUP_ELF)
+
+$(NSLOOKUP_ENTRY): $(NSLOOKUP_DIR)/../sdk/src/entry.asm
+	mkdir -p $(NSLOOKUP_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(NSLOOKUP_ELF): $(NSLOOKUP_RS_SOURCES) $(NSLOOKUP_ENTRY) $(NSLOOKUP_DIR)/../sdk/linker.ld $(NSLOOKUP_DIR)/Cargo.toml $(NSLOOKUP_DIR)/.cargo/config.toml
+	cd $(NSLOOKUP_DIR) && cargo build --release --locked
+
 .PHONY: load_image
 load_image: $(LOAD_ELF)
 
@@ -326,7 +341,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -342,6 +357,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(NOTEPAD_ELF) /mnt/mantosHD/bin/notepad
 	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
 	sudo cp $(STATUS_ELF) /mnt/mantosHD/bin/status
+	sudo cp $(NSLOOKUP_ELF) /mnt/mantosHD/bin/nslookup
 	sudo cp $(LOAD_ELF) /mnt/mantosHD/bin/load
 	sudo cp $(DEMO_ELF) /mnt/mantosHD/bin/demo
 	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver

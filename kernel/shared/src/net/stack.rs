@@ -41,22 +41,34 @@ pub struct NetworkConfig {
     pub automatic: bool,
     /// Used while no DHCP server has answered.
     pub fallback: Option<Config>,
+    /// The DNS server for a fixed or fallback address, or zero.
+    pub dns: u32,
 }
 
 impl NetworkConfig {
     pub const fn fixed(config: Config) -> Self {
-        Self { config, automatic: false, fallback: None }
+        Self { config, automatic: false, fallback: None, dns: 0 }
     }
 
     /// Asks DHCP servers for an address.
     pub const fn automatic(mac: [u8; 6], fallback: Option<Config>) -> Self {
-        Self { config: Config { mac, ..Config::EMPTY }, automatic: true, fallback }
+        Self {
+            config: Config { mac, ..Config::EMPTY },
+            automatic: true,
+            fallback,
+            dns: 0,
+        }
+    }
+
+    pub const fn with_dns(mut self, dns: u32) -> Self {
+        self.dns = dns;
+        self
     }
 
     /// Reads `address 192.168.1.5/24` and `gateway 192.168.1.1`, each on a line.
     /// `address dhcp` can have `fallback 192.168.1.5/24` with a gateway.
     pub fn parse(text: &str, mac: [u8; 6]) -> Option<Self> {
-        let (mut address, mut fallback, mut gateway) = (None, None, None);
+        let (mut address, mut fallback, mut gateway, mut dns) = (None, None, None, None);
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             let (key, value) = line.trim().split_once(' ')?;
             let value = value.trim();
@@ -65,6 +77,17 @@ impl NetworkConfig {
                 ("address", _) => address.replace(Some(parse_network(value)?)).is_some(),
                 ("fallback", _) => fallback.replace(parse_network(value)?).is_some(),
                 ("gateway", _) => gateway.replace(parse_address(value)?).is_some(),
+                ("dns", _) => {
+                    let server = parse_address(value)?;
+                    if server == 0
+                        || server == u32::MAX
+                        || server >> 24 == 127
+                        || server >> 24 >= 224
+                    {
+                        return None;
+                    }
+                    dns.replace(server).is_some()
+                }
                 _ => return None,
             };
             if repeated {
@@ -72,7 +95,9 @@ impl NetworkConfig {
             }
         }
         let address = address?;
-        if address.is_some() && fallback.is_some() {
+        if address.is_some() && fallback.is_some()
+            || address.is_none() && dns.is_some() && fallback.is_none()
+        {
             return None;
         }
         let known = match (address.or(fallback), gateway) {
@@ -88,10 +113,11 @@ impl NetworkConfig {
                 Some(config)
             }
         };
-        Some(match address {
+        let settings = match address {
             Some(_) => Self::fixed(known?),
             None => Self::automatic(mac, known),
-        })
+        };
+        Some(settings.with_dns(dns.unwrap_or(0)))
     }
 }
 
@@ -460,6 +486,7 @@ pub struct Stack {
     dhcp: DhcpClient,
     automatic: bool,
     fallback: Option<Config>,
+    dns: u32,
     fallback_start: u64,
     dhcp_bound: bool,
 }
@@ -482,6 +509,7 @@ impl Stack {
             dhcp: DhcpClient::new([0; 6]),
             automatic: false,
             fallback: None,
+            dns: 0,
             fallback_start: 0,
             dhcp_bound: false,
         }
@@ -603,6 +631,7 @@ impl Stack {
         let config = settings.config;
         self.automatic = settings.automatic;
         self.fallback = settings.fallback;
+        self.dns = settings.dns;
         self.dhcp = DhcpClient::new(config.mac);
         self.dhcp_bound = false;
         self.fallback_start = self.now;
@@ -622,6 +651,15 @@ impl Stack {
 
     pub fn has_dhcp_lease(&self) -> bool {
         self.dhcp_bound
+    }
+
+    /// The address of the DNS server, or zero if none is known.
+    pub fn dns_server(&self) -> u32 {
+        match self.dhcp.config() {
+            Some(lease) => lease.dns,
+            None if self.config.ip == 0 => 0,
+            None => self.dns,
+        }
     }
 
     pub fn set_link(&mut self, link: Link) {
@@ -1730,8 +1768,8 @@ mod tests {
         let me = Endpoint { mac: ME.mac, ip: ME.ip, port: 5000 };
         let far = Endpoint { mac: PEER_MAC, ip: FAR, port: 53 };
         let mut answer = [0; 64];
-        for port in [53, 54] {
-            let from = Endpoint { port, ..far };
+        for (ip, port) in [(FAR, 54), (FAR + 1, 53), (FAR, 53)] {
+            let from = Endpoint { ip, port, ..far };
             let length = frame::encode_udp(&mut answer, from, me, 1, b"answer").unwrap();
             stack.receive_frame(&answer[..length]);
         }
@@ -1848,6 +1886,7 @@ mod tests {
         }
         dhcp_option(&mut packet, &mut at, 1, &0xffff_ff00u32.to_be_bytes());
         dhcp_option(&mut packet, &mut at, 3, &DHCP_SERVER.to_be_bytes());
+        dhcp_option(&mut packet, &mut at, 6, &0x0a00_0204u32.to_be_bytes());
         dhcp_option(&mut packet, &mut at, 51, &100u32.to_be_bytes());
         dhcp_option(&mut packet, &mut at, 58, &50u32.to_be_bytes());
         dhcp_option(&mut packet, &mut at, 59, &80u32.to_be_bytes());
@@ -1993,6 +2032,12 @@ mod tests {
             "address dhcp\ngateway 10.0.2.2",
             "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.3.2",
             "address 10.0.2.15/24\nfallback 10.0.2.16/24",
+            "address dhcp\ndns 10.0.2.3",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 0.0.0.0",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 255.255.255.255",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 224.0.0.1",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 127.0.0.1",
+            "address dhcp\nfallback 10.0.2.15/24\ndns 10.0.2.3\ndns 10.0.2.4",
         ] {
             assert_eq!(NetworkConfig::parse(text, ME.mac), None, "{text}");
         }
@@ -2020,6 +2065,36 @@ mod tests {
     }
 
     #[test]
+    fn dns_server_comes_from_fixed_fallback_or_lease_settings() {
+        let mut empty = std::boxed::Box::new(Stack::new());
+        assert_eq!(empty.dns_server(), 0);
+        empty.configure_network(NetworkConfig::automatic(ME.mac, None));
+        assert_eq!(empty.dns_server(), 0);
+
+        let fixed = NetworkConfig::parse("address 192.168.178.36/24\ndns 8.8.4.4", ME.mac)
+            .unwrap();
+        let mut stack = std::boxed::Box::new(Stack::new());
+        stack.configure_network(fixed);
+        assert_eq!(stack.dns_server(), 0x0808_0404);
+
+        let automatic = NetworkConfig::parse(
+            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2\ndns 10.0.2.3",
+            ME.mac,
+        )
+        .unwrap();
+        let mut stack = std::boxed::Box::new(Stack::new());
+        stack.configure_network(automatic);
+        stack.set_link(Link::Up);
+        assert_eq!(stack.dns_server(), 0);
+        stack.set_time(1000);
+        stack.poll();
+        assert_eq!(stack.dns_server(), 0x0a00_0203);
+        sent(&mut stack);
+        lease(&mut stack);
+        assert_eq!(stack.dns_server(), 0x0a00_0204);
+    }
+
+    #[test]
     fn complete_dhcp_exchange_through_stack() {
         let mut stack = automatic_stack(false);
         let discovery = sent(&mut stack);
@@ -2035,6 +2110,7 @@ mod tests {
         let ack = dhcp_reply(dhcp_xid(&request[0]), 5, LEASE_IP);
         stack.receive_frame(&ack);
         assert!(stack.has_dhcp_lease());
+        assert_eq!(stack.dns_server(), 0x0a00_0204);
         assert_eq!(
             stack.config(),
             Config { mac: ME.mac, ip: LEASE_IP, netmask: 0xffff_ff00, gateway: DHCP_SERVER }
@@ -2049,6 +2125,7 @@ mod tests {
         stack.poll();
         sent(&mut stack);
         assert_eq!(stack.config().ip, 0);
+        assert_eq!(stack.dns_server(), 0);
         stack.set_time(1000);
         stack.poll();
         sent(&mut stack);
@@ -2057,7 +2134,9 @@ mod tests {
             Config { mac: ME.mac, ip: ME.ip, netmask: ME.netmask, gateway: ME.gateway }
         );
         assert!(!stack.has_dhcp_lease());
+        assert_eq!(stack.dns_server(), 0);
         lease(&mut stack);
+        assert_eq!(stack.dns_server(), 0x0a00_0204);
     }
 
     #[test]
