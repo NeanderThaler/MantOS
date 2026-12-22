@@ -35,6 +35,14 @@ mod tests {
     }
 
     #[test]
+    fn arm_syscall_numbers_are_narrowed_without_silent_truncation() {
+        assert_eq!(encode_syscall_number(0), Some(0));
+        assert_eq!(encode_syscall_number(u64::from(u32::MAX)), Some(u32::MAX));
+        assert_eq!(encode_syscall_number(1u64 << 32), None);
+        assert_eq!(encode_syscall_number(u64::MAX), None);
+    }
+
+    #[test]
     fn native_u64_conversion_checks_the_actual_word_width() {
         if usize::BITS == 32 {
             assert_eq!(from_u64(u64::from(u32::MAX)), Some(u32::MAX as usize));
