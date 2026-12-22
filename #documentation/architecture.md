@@ -1,177 +1,127 @@
 # Architecture
 
-The [roadmap](roadmap.md) defines the shared MantOS core and the required x86-64 and Raspberry Pi ARMv6 targets. The boot sequence below describes the existing PC implementation; see the [B+ hardware record](raspberry-pi.md) for current board evidence.
+MantOS has two targets: the PC with an x86-64 Rust kernel and the Raspberry Pi
+1 B+ with an ARMv6 Rust kernel. Hardware-independent rules are in
+[kernel/shared](../kernel/shared/). The 32-bit C++ component in
+[boot/kernelCpp](../boot/kernelCpp/) is a one-way [pre-kernel](pre-kernel.md),
+not the runtime kernel.
 
-## Design overview
+## Overview
 
-MantOS currently boots through a 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) into a 64-bit Rust kernel. The pre-kernel reads a raw 64-bit image from LBA 1, prepares identity-mapped paging, and enters long mode; it is not the runtime kernel. The 64-bit Rust kernel provides serial, VGA, keyboard with selectable English/German QWERTZ layouts, timer, ATA/IDE driver foundations, kernel threads, sixteen concurrent user-process slots with private address spaces, FAT32 with case-sensitive long filenames, ASCII case-insensitive short-name lookup, and file writing, user-mode program execution, and dynamically loaded position-independent kernel modules with a reference-counted driver registry. It boots into the text `K>` shell; the shell's `desktop` command starts `/bin/desktop` as a separate user-mode window manager with checked framebuffer and mouse syscalls.
+| Part | Responsibility |
+| --- | --- |
+| [boot/](../boot/) | BIOS stages and the 32-bit pre-kernel |
+| [kernel/shared/](../kernel/shared/) | Scheduler, processes, files, network, drawing, and other shared rules |
+| [kernel/x64/](../kernel/x64/) | PC entry, page tables, drivers, modules, and runtime kernel |
+| [kernel/arm/rust/](../kernel/arm/rust/) | Pi entry, memory, scheduler, drivers, and firmware images |
+| [programs/](../programs/) | User programs and their shared SDK |
+| [modules/](../modules/) | Example loadable PC kernel module |
+| [tools/](../tools/) | Build, test, disk, and diagnostic utilities |
 
 ```mermaid
 flowchart LR
-    BIOS["BIOS"] --> S1["MBR stage 1<br/>0x7C00"]
-    S1 -->|"Loads BOOT2.SYS"| S2["Stage 2<br/>0xA000"]
-    S2 -->|"Loads KERNEL.SYS"| PM["Protected-mode stub<br/>0xB000"]
-    PM -->|"Enters 32-bit mode"| KE["Pre-kernel entry<br/>0xB200"]
-    KE --> K["kernelCPP pre-kernel<br/>32-bit C++"]
-    K -->|"Reads 1,024 sectors from LBA 1"| L["64-bit Rust kernel image<br/>0x100000"]
-    L -->|"Paging + long mode"| R["Rust kernel entry<br/>_start"]
+    A[BIOS] --> B[Stage 1 at 0x7C00]
+    B --> C[Stage 2 at 0xA000]
+    C --> D[Protected-mode stub at 0xB000]
+    D --> E[32-bit pre-kernel at 0xB200]
+    E --> F[Read Rust image at 0x100000]
+    F --> G[Paging and long mode]
+    G --> H[Rust _start]
 ```
 
-## Planned 64-bit repository layout
+## PC boot and memory
 
-The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `boot/kernelCpp`. Some folders below are proposals.
+The boot sequence is:
 
-| Directory | Purpose |
+1. [stage1](../boot/stage1/) loads stage 2. [stage2](../boot/stage2/) collects
+   the E820 memory map and loads the protected-mode kernel image at `0xB000`.
+2. The protected-mode stub enters 32-bit protected mode and calls the
+   pre-kernel at `0xB200`.
+3. [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets the pre-kernel
+   stack top to `0xE00000` and calls `kernel_main()` in
+   [Kernel.cpp](../boot/kernelCpp/Kernel.cpp).
+4. The current `kernel_main()` reads 1,024 sectors (512 KiB) from LBA 1 into
+   `0x100000`, probes graphics, calls `prepare_long_mode()`, and enters long
+   mode. It does not call the legacy `Kernel::init()` object path.
+5. [Loader64.cpp](../boot/kernelCpp/Loader64.cpp) builds the initial identity
+   mappings. Its PML4, PDPT, and page directory are at `0x70000`, `0x71000`,
+   and `0x72000`; 32 initial page tables start at `0x73000`. The mappings
+   cover the first 64 MiB.
+6. [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) sets the Rust boot
+   stack top to `0x300000`, clears BSS, and calls `kernel_main()` in
+   [main.rs](../kernel/x64/src/main.rs).
+
+The [PC linker script](../kernel/x64/linker.ld) places the Rust image at
+`0x100000`. It requires BSS to end at or below `0x2e0000`, leaving room below
+the boot stack at `0x300000`. The [Makefile](../Makefile) pads the raw image to
+512 KiB and rejects a larger image. The pre-kernel reads that same 512 KiB.
+
+| Address | Current use |
 | --- | --- |
-| `boot/` | BIOS bootloader stages; current pre-kernel sources remain under `boot/kernelCpp` |
-| `kernel32/` | Proposed location for the 32-bit pre-kernel/intermediary; current sources remain `boot/kernelCpp` |
-| `kernel/shared/` | Rust code used by both kernels. New logic that does not touch hardware belongs here |
-| `kernel/x64/` | PC-specific Rust kernel: 64-bit startup, page tables, context switching, and drivers |
-| `kernel/arm/` | Raspberry Pi-specific Rust code: ARMv6 startup, drivers, and trial images |
-| `modules/` | Loadable driver-module sources |
-| `programs/` | Disk-based user programs such as `msh` |
-| `build/` | Generated artifacts |
-| `tools/` | Build and disk-image utilities |
+| `0x7C00` | Stage 1 entry |
+| `0x9100`, `0x9104` | E820 count and entries |
+| `0xA000` | Stage 2 code |
+| `0xB000` | Protected-mode stub |
+| `0xB200` | 32-bit pre-kernel link address |
+| `0x70000`–`0x73000` | Initial PML4, PDPT, and page directory |
+| `0x100000` | Rust kernel image |
+| `0x2E0000` | Maximum BSS end from the linker assertion |
+| `0x300000` | Rust boot stack top |
+| `0x800000`–`0x841000` | Rust direct-map page tables |
+| `0x1000000`–`0x2000000` | Graphics back-buffer reservation |
 
-## Component responsibilities
+The Rust physical allocator in [physical.rs](../kernel/x64/src/process/physical.rs)
+uses a supervisor direct map at `0xffff800000000000` for usable memory below
+64 GiB. Process image and stack virtual ranges are `0x400000`–`0x500000` and
+`0x700000`–`0x800000`; see [process.md](process.md#memory-on-the-pc).
 
-| Component | Responsibility | Current status |
-| --- | --- | --- |
-| `boot/stage1/boot_stage1.asm` | MBR code, active-partition check, FAT32 BPB parsing, and `BOOT2.SYS` loading | Implemented with fixed-size/CHS limitations |
-| `boot/stage2/boot_stage2.asm` | E820 memory map and `KERNEL.SYS` loading | Implemented experimentally |
-| `boot/stage2/bootkernel.asm` | Protected-mode transition and transfer to the pre-kernel | Implemented |
-| `boot/kernelCpp/kernel_entry.asm` | Pre-kernel stack setup and call to C++ `kernel_main()` | Implemented |
-| `boot/kernelCpp/long_mode.asm` | 64-bit GDT, paging enable, and long-mode transition | Implemented |
-| `boot/kernelCpp/Loader64.cpp` | Pre-kernel identity page tables for the first 64 MiB | Implemented |
-| `kernel/x64/src/main.rs` | 64-bit Rust runtime kernel entry and initialization | Implemented |
-| `kernel/x64/src/arch/x86_64/entry.asm` | Rust kernel `_start`, 64-bit stack setup, and entry | Implemented |
-| `kernel/x64/src/arch/x86_64/exception.rs` | CPU exception reporting; ends a faulting user process | Implemented |
-| `kernel/x64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
-| `kernel/shared/src/sched.rs` | Thread states, turns, waiting, events, time limits and tick counts | Shared; runs on the PC, compiles for ARMv6 |
-| `kernel/shared/src/process.rs` | Process table: IDs, waiting, ending, orphans, arguments and foreground programs | Shared; runs on the PC, compiles for ARMv6 |
-| `kernel/shared/src/terminal.rs`, `terminal_calls.rs` | Terminals between the desktop or `telnetd`, a shell and its programs | Shared; runs on the PC and the Pi |
-| `kernel/shared/src/console.rs`, `file_calls.rs` | Text output, keys and files of programs, and the keyboard layout from `/keyboard.conf` | Shared; runs on the PC and the Pi |
-| `kernel/shared/src/pages.rs`, `extra_memory.rs` | Hands out pages of physical memory, and extra memory to programs | Shared; runs on the PC and the Pi |
-| `kernel/x64/src/sched/mod.rs` | Kernel stacks, page-table activation, interrupt blocking and context switching for the shared scheduler | Implemented for fixed capacities |
-| `kernel/shared/src/fat32.rs` | FAT32 mounting, file reads/writes/deletion, and directory listing | Implemented |
-| `kernel/shared/src/memory_files.rs` | `/tmp` memory files and the wrapper shared by both kernels | Implemented; contents vanish at restart |
-| `kernel/shared/src/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
-| `kernel/shared/src/elf.rs` | Checks ELF32 and ELF64 programs and loads ELF32 ones | Shared; runs on the PC and the Pi |
-| `kernel/x64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
-| `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | As many processes as memory allows |
-| `kernel/x64/src/process/mod.rs` | Loads programs, frees their memory and blocks threads for the shared process table | As many processes as memory allows |
-| `kernel/x64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
-| `kernel/x64/src/arch/x86_64/syscall.rs` | Graphics, mouse and memory syscalls; all others are in `kernel/shared/src/syscall.rs` | Implemented |
-| `kernel/x64/src/drivers/framebuffer.rs` | Framebuffer/back-buffer mapping and presentation | Implemented for QEMU DISPI |
-| `kernel/x64/src/shell.rs` | Rust kernel shell, `spawn`, `waitall`, `run`, `msh`, `desktop`, `ps`, and module commands | Implemented |
-| `programs/desktop/src/main.rs` | Separate user-mode desktop/window-manager process | Implemented |
-| `kernel/x64/src/modules/format.rs` | Module header validation and malformed-input tests | Implemented |
-| `kernel/x64/src/modules/loader.rs` | FAT32 module loading, exports, and slot cleanup | Implemented |
-| `kernel/x64/src/modules/registry.rs` | Module discovery, reference counts, and load/unload/reload | Implemented |
-| `kernel/x64/src/drivers/registry.rs` | Driver operations, ownership, and interrupt-safe lifecycle | Implemented |
-| `programs/msh/src/main.rs` | User-mode MantOS Shell and console editor commands | Implemented |
-| `programs/msh/src/editor.rs` | Full-screen UTF-8 console text editor | Implemented |
-| `kernel/x64/src/drivers/serial.rs` | COM1 serial driver | Implemented |
-| `kernel/x64/src/drivers/vga.rs` | VGA text driver | Implemented |
-| `kernel/x64/src/drivers/keyboard.rs` | PS/2 scancode queue and shared layout interface | Implemented |
-| `kernel/shared/src/keyboard_layout.rs` | English/German QWERTZ translation and configuration parsing | Implemented |
-| `kernel/x64/src/drivers/timer.rs` | PIT tick driver | Implemented |
-| `kernel/x64/src/drivers/ata.rs` | ATA/IDE PIO block driver | Implemented; hardware validation pending |
-| `boot/kernelCpp/Kernel.cpp` | Legacy pre-kernel `Kernel` object; not the runtime kernel | Legacy support code |
-| `boot/kernelCpp/KernelShell.cpp` | Legacy pre-kernel interactive command line | Legacy support code |
-| `boot/kernelCpp/MemoryManager.cpp` | Legacy pre-kernel bump allocator and E820 display | Implemented, not a general-purpose allocator |
-| `boot/kernelCpp/Timer.cpp` | Legacy pre-kernel PIT IRQ0 tick and sleep | Legacy support code |
-| `boot/kernelCpp/cpu/DescriptorTable.cpp` | Legacy pre-kernel GDT/IDT entries | Legacy support code |
-| `boot/kernelCpp/cpu/InterruptHandler.cpp` | Legacy pre-kernel exception/IRQ dispatch | Legacy support code |
-| `boot/kernelCpp/drivers/Screen.cpp` | Legacy pre-kernel VGA text buffer, cursor, clearing, and scrolling | Legacy support code |
-| `boot/kernelCpp/drivers/Keyboard.cpp` | Legacy pre-kernel PS/2 scancode handling and QWERTZ mapping | Legacy support code |
-| `boot/kernelCpp/drivers/Serialport.cpp` | Legacy pre-kernel COM1 initialization and output helpers | Implemented |
-| `boot/kernelCpp/drivers/Disk.cpp` | Legacy pre-kernel ATA/IDE identification and PIO read/write path | Implemented; hardware validation pending |
-| `boot/kernelCpp/libc/` | Legacy pre-kernel freestanding memory, string, formatting, and C++ helpers | Implemented |
+## Raspberry Pi layout
 
-Detailed component guides: [Pre-kernel](pre-kernel.md), [Rust kernel](kernel.md), and [Drivers](drivers.md).
+The Pi firmware starts at `0x8000`. [start.S](../kernel/arm/start.S) sets the
+stack from `__stack_top`, clears BSS, and calls `mantos_arm_entry()` with the
+firmware device-tree pointer. The [Pi kernel linker script](../kernel/arm/kernel.ld)
+places a 16 KiB stack after BSS and checks the early image limit at `0x18000`.
 
-## Memory map
+The [system and self-test images](../kernel/arm/rust/build.rs) use
+[native-log.ld](../kernel/arm/native-log.ld). It has the same entry and stack,
+but [build.rs](../kernel/arm/rust/build.rs) gives these images a larger
+`IMAGE_LIMIT`. The build script
+[build.py](../kernel/arm/rust/build.py) selects the target `armv6-none-eabi`
+and CPU `arm1176jzf-s`.
 
-The bootloader and 32-bit pre-kernel use fixed low-memory addresses. The pre-kernel is linked at `0xB200`, immediately after its protected-mode stub; the 64-bit Rust kernel is linked separately at `0x100000`.
+The [Pi memory code](../kernel/arm/rust/src/memory.rs) reserves the first 8 MiB
+for the kernel. Programs use `0x400000`–`0x500000` for images and
+`0x700000`–`0x800000` for stacks. Additional pages use 1 GiB to 2 GiB. The ARM
+MMU and cache operations are target-specific. The current [system image](../kernel/arm/rust/src/system.rs)
+uses a RAM filesystem and no storage device; board details are in
+[raspberry-pi.md](raspberry-pi.md).
 
-| Address | Use |
+## Build and disk image
+
+| Command | Action |
 | --- | --- |
-| `0x7C00` | Stage 1 MBR bootloader entry |
-| `0x9000` | Stage 2 stack area |
-| `0x9002` | BIOS boot drive number saved by stage 1 |
-| `0x9100` | 16-bit E820 entry count; following two bytes are padding |
-| `0x9104` | E820 entries, 24 bytes each |
-| `0xA000` | Stage 2 code and boot-time scratch buffer |
-| `0xB000` | Protected-mode stub and boot-time scratch buffer |
-| `0xB200` | 32-bit pre-kernel code link address |
-| `0xB8000` | VGA text memory |
-| `0x200000` | Starting point of the legacy pre-kernel bump-allocator counter |
-| `0x90000` | Temporary stack used during the protected-mode transition |
-| `0xE00000` | Pre-kernel stack top set by `kernel_entry.asm` |
-| `0x70000` | PML4 page table for the 64-bit transition |
-| `0x71000` | Page-directory-pointer table |
-| `0x72000` | Page directory with 2 MiB mappings |
-| `0x73000`–`0x93000` | Thirty-two identity-mapping page tables |
-| `0x100000` | 64-bit Rust kernel load address |
-| `0x200000` | 64-bit Rust kernel stack top |
-| `0x500000`–`0x600000` | Unused; kernel stacks come from the [block allocator](../kernel/shared/src/blocks.rs) |
-| `0x320000`–`0x328000` | Graphics framebuffer/back-buffer page tables |
-| `0x400000`–`0x500000` | Per-process virtual ELF image region |
-| `0x600000`–`0x640000` | Four 64 KiB Rust kernel-module slots |
-| `0x700000`–`0x800000` | Per-process virtual user stack region |
-| `0x800000`–`0x1000000`, from `0x2000000` | Pages for programs, checked against the E820 map |
-| `0x1000000` | Graphics back buffer (about 8 MiB) |
+| `make kernel64_image` | Build the PC Rust kernel and produce the padded kernel image |
+| `make runMant` | Build the PC disk contents and start QEMU with an e1000 NIC |
+| `make copystuff` | Copy boot files, programs, static content, and modules into the image |
+| `make arm-build` | Build the basic Pi firmware candidate |
+| `make arm-system` | Build the Pi status, network, and RAM-program system image |
+| `make arm-selftest` | Build the Pi scheduler and process self-test image |
+| `make runDebug` | Start QEMU paused with a GDB server and load the pre-kernel symbols |
+| `make qemu-regression` | Run the PC regression script with `QEMU_DISK` |
 
-The legacy pre-kernel `MemoryManager::printMemoryInfo()` can read and display the E820 count and entries. Its bump allocator advances in 4 KiB units and does not use E820, and the current loader does not initialize it. The 64-bit Rust kernel hands out single pages of the memory that the E820 map declares usable, except boot, kernel and graphics ranges, and takes them back when a program ends.
+The PC build uses Cargo for `x86_64-unknown-none`, then `objcopy` and the
+[Makefile](../Makefile). `copystuff` mounts the partition at offset 1,048,576
+bytes, copies the files, writes the Rust image at LBA 1, and runs
+[copyboot.py](../copyboot.py) for the MBR. The Pi build uses the pinned nightly
+toolchain and [build.py](../kernel/arm/rust/build.py). Host tests are described
+in [implementation.md](implementation.md#host-side-rust-tests).
 
-## Rust kernel initialization sequence
+## Known limits
 
-After the pre-kernel's one-way handoff, the Rust `_start` entry sets the stack and calls `kernel_main()` in [main.rs](../kernel/x64/src/main.rs). The Rust kernel initializes serial/VGA output, ATA and FAT32 checks, keyboard configuration, process memory, network and module services, the 64-bit IDT, timer, keyboard, mouse, framebuffer, and user-mode support. It then starts the shell thread and unified scheduler. See [Rust kernel](kernel.md) for the source map.
-
-The older C++ `Kernel::init()` sequence is legacy pre-kernel support code, not the runtime kernel's initialization path; see the [pre-kernel guide](pre-kernel.md).
-
-## Interrupt architecture
-
-The 64-bit Rust kernel implements its IDT, PIC remapping, and IRQ dispatch in [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm). The 32-bit pre-kernel also contains a legacy 256-entry C++ IDT and dispatcher; those are separate pre-kernel support code, not the runtime kernel's interrupt architecture. See [Drivers](drivers.md) and the [pre-kernel guide](pre-kernel.md).
-
-## Build and image pipeline
-
-The Makefile discovers 32-bit C++ pre-kernel sources in `boot/kernelCpp/` and its `drivers/`, `cpu/`, and `libc/` subfolders. NASM assembles the boot stages and interrupt stubs. The linker produces a flat pre-kernel binary at `0xB200` and an ELF variant for debugging.
-
-```text
-NASM boot stages
-  -> boot_stage1.bin
-  -> boot_stage2.sys
-
-32-bit pre-kernel C/C++ objects + assembly objects
-  -> i386-elf-ld -Ttext 0xB200 --oformat binary
-  -> kernel.bin (pre-kernel payload)
-
-bootkernel.bin + kernel.bin (pre-kernel payload)
-  -> kernel.sys
-
-boot_stage2.sys + kernel.sys
-  -> FAT32 files BOOT2.SYS and KERNEL.SYS
-
-boot_stage1.bin
-  -> first bytes of mantoshdd.img sector 0
-```
-
-The 64-bit Rust kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 512 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit pre-kernel reads that image with its legacy ATA driver before entering long mode. The `msh`, `desktop`, process-test `worker` and `parent`, SDK `hello`, `webserver`, `telnetd`, and `mrustc` programs are built as ELF64 and copied into `/bin`. The self-hosted compiler sample is installed as `/compiler/hello.rs`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
-
-`copystuff` uses a loop device with a 1,048,576-byte offset (sector 2048), mounts it at `/mnt/mantosHD`, copies the boot files, programs, static content, and compiler sample, unmounts it, and runs `copyboot.py`. `copyboot.py` writes the stage 1 bytes to the beginning of the image while preserving the partition table.
-
-The expected cross-tools are `/usr/local/i386elfgcc/bin/i386-elf-g++`, `i386-elf-ld`, and `i386-elf-gdb`. Adjust `CC`, `LD`, and `GDB` in the [Makefile](../Makefile) if the toolchain is installed elsewhere. The current flags include `-ffreestanding`, `-m32`, `-fno-exceptions`, `-fno-rtti`, `-fno-pic`, and `-fno-pie`.
-
-## Run targets
-
-| Target | Action |
-| --- | --- |
-| `runMant` | Build, copy files into the image, and start QEMU |
-| `runDebug` | Build the pre-kernel ELF image, start QEMU paused with a GDB server on port 1234, load `kernel.elf` pre-kernel symbols, and attach GDB to `localhost:1234` |
-| `mountImage` / `umountImage` | Mount or unmount the image partition |
-| `emptyDiskImage` | Create a raw `hd0.bin`; partitioning and FAT32 formatting are separate steps |
-| `clean` | Remove generated objects and binaries |
-
-The older `run` target refers to `os-image.bin` and `hdd0_fat32.img`; it is not the current `mantoshdd.img` workflow.
+- Stage 1 uses CHS reads and a fixed load size. Stage 2 FAT32 cluster handling
+  is experimental.
+- ATA/IDE PIO support still needs QEMU and physical-hardware validation.
+- The Pi system image has a watchdog time limit and a read-only RAM filesystem.
+- Physical PC and Pi results are separate records in
+  [raspberry-pi.md](raspberry-pi.md), not assumptions from QEMU.
+- For work after this state, see [roadmap.md](roadmap.md).
