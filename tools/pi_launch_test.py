@@ -91,6 +91,22 @@ class LauncherTests(unittest.TestCase):
         self.trial.stage.assert_not_called()
         self.reboot.assert_not_called()
 
+    def test_display_image_is_pinned_and_expires_after_reboot(self):
+        self.trial.status.side_effect = ["baseline", "staged", "staged", "baseline"]
+        with patch.object(launch, "DISPLAY_BOOT", "current"):
+            launch.run("stage", True, "current", display=True)
+        self.assertEqual(self.trial.stage.call_args.args[2:5], (
+            launch.BUNDLE / "mantos-display.bin", launch.DISPLAY_SIZE, launch.DISPLAY_DIGEST
+        ))
+        for action in ("stage", "test"):
+            with self.assertRaisesRegex(pf.PreflightError, "expired"):
+                launch.run(action, True, "current", display=True)
+        launch.run("restore", True, "current", display=True)
+        self.trial.restore.assert_called_once_with(
+            launch.FIRMWARE, launch.LINUX, launch.DISPLAY_SIZE, launch.DISPLAY_DIGEST
+        )
+        self.reboot.assert_not_called()
+
     def test_restore_independent_of_service_health_but_requires_readback(self):
         self.health.side_effect = pf.PreflightError("service failure")
         self.trial.status.side_effect = ["staged", "partial"]
