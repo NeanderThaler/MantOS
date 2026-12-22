@@ -9,7 +9,7 @@ Tasks and their state are [issues on GitHub](https://github.com/NeanderThaler/Ma
 | Milestone | Content |
 | --- | --- |
 | [1](https://github.com/NeanderThaler/MantOS/pull/15): any number of programs, FAT32 and network | Programs are only limited by memory; one FAT32 driver; addresses from DHCP, names from DNS; files over the network; tests on GitHub |
-| [2](https://github.com/NeanderThaler/MantOS/issues/26): the Pi on its own, and first kernel modules | USB keyboard and a shell on the small display; files in memory; `ping` and an HTTP client; messages, shared memory and a module manager |
+| [2](https://github.com/NeanderThaler/MantOS/issues/26): the Pi on its own, and first kernel modules | USB keyboard and a shell on the small display; files in memory; `ping` and an HTTP client; settings, startup programs and a password in `/MantOS/conf`; messages, shared memory and a module manager |
 | [3](https://github.com/NeanderThaler/MantOS/issues/39): drivers and services as modules | Network, display, keyboard, disk and adapters as [modules](runtime-module-updates.md) that can crash and be replaced; a fallback for the kernel itself |
 | Later | Desktop on the Pi over HDMI, files on a USB stick, HTTPS, updates of modules by an AI agent, a [compiler](toolchain-plan.md) inside MantOS |
 

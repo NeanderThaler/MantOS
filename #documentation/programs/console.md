@@ -2,7 +2,7 @@
 
 `console` shows `/bin/msh` in a full-screen text terminal. It is designed for the Raspberry Pi's 240×240 ST7789 display and also works on larger PC displays. At 240×240 the 8×16 font gives 30 columns and 15 rows.
 
-- Start it from the kernel shell with `console` or `/bin/console`.
+- Start it with `run /bin/console` in the kernel shell. It needs the screen for itself, so it does not start while the desktop runs.
 - Type commands as usual. The raw keyboard scancodes are sent to the terminal in order.
 - Page Up and Page Down scroll through 416 lines of history. Any other key returns to the end.
 - Ctrl+C is sent to the program in the terminal; it does not end `console`.
