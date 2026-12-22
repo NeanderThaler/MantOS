@@ -18,7 +18,7 @@ flowchart LR
 3. [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function.
 4. The current C++ `kernel_main()` writes the serial diagnostic word `0xDDD0`, uses the legacy `Disk` driver to read 1,024 sectors (512 KiB) from LBA 1 into physical address `0x100000`, probes QEMU graphics, and calls `prepare_long_mode()` and `enter_long_mode()`. A disk read failure writes `0xDDD1` and enters an infinite loop.
 5. [Loader64.cpp](../boot/kernelCpp/Loader64.cpp) builds identity mappings for the first 64 MiB using page tables beginning at `0x70000`. [long_mode.asm](../boot/kernelCpp/long_mode.asm) installs a 64-bit GDT, enables PAE and paging, and jumps to the Rust `_start` entry at `0x100000`.
-6. The Rust [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) sets `RSP` to `0x200000` and calls the Rust `kernel_main()` in [main.rs](../kernel/x64/src/main.rs). The pre-kernel does not resume.
+6. The Rust [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) sets `RSP` to `0x300000` and calls the Rust `kernel_main()` in [main.rs](../kernel/x64/src/main.rs). The pre-kernel does not resume.
 
 ## Legacy C++ components
 

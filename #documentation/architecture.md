@@ -93,7 +93,7 @@ The [Pi memory code](../kernel/arm/rust/src/memory.rs) reserves the first 8 MiB
 for the kernel. Programs use `0x400000`–`0x500000` for images and
 `0x700000`–`0x800000` for stacks. Additional pages use 1 GiB to 2 GiB. The ARM
 MMU and cache operations are target-specific. The current [system image](../kernel/arm/rust/src/system.rs)
-uses a RAM filesystem and no storage device; board details are in
+has its files in memory and uses no storage device; board details are in
 [raspberry-pi.md](raspberry-pi.md).
 
 ## Build and disk image
@@ -120,8 +120,8 @@ in [implementation.md](implementation.md#host-side-rust-tests).
 
 - Stage 1 uses CHS reads and a fixed load size. Stage 2 FAT32 cluster handling
   is experimental.
-- ATA/IDE PIO support still needs QEMU and physical-hardware validation.
-- The Pi system image has a watchdog time limit and a read-only RAM filesystem.
+- The ATA/IDE driver is only tested in QEMU, not on a real PC.
+- The Pi system image has a watchdog time limit. Only `/tmp` in memory is writable.
 - Physical PC and Pi results are separate records in
   [raspberry-pi.md](raspberry-pi.md), not assumptions from QEMU.
 - For work after this state, see [roadmap.md](roadmap.md).

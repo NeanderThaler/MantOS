@@ -90,12 +90,19 @@ Name resolution is in the SDK, not in the kernel protocol stack. The resolver in
 CNAME steps, and limits compression-pointer jumps to 16. Its packet buffer is
 512 bytes. The [nslookup program](../programs/nslookup/) uses this resolver.
 
+## Ping
+
+The stack answers pings, and programs can send them with system calls 64 and 65.
+Eight programs can do so at once, each with up to 16 open requests. A reply only
+counts if its address, numbers, content and checksum are right. See the
+[ping guide](programs/ping.md).
+
 ## Diagnostics
 
 The shared [diagnostics codec](../kernel/shared/src/net/diagnostics.rs) encodes
 MANT events in packets of at most 512 bytes. The PC has an optional QEMU UDP
 diagnostic path on ports 5001 to 5000. The Pi trial records and their receivers
-are described in [raspberry-pi.md](raspberry-pi.md#hardware-validation-history).
+are described in [raspberry-pi.md](raspberry-pi.md#results-on-the-board).
 
 ## Known limits
 

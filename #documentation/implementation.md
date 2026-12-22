@@ -10,7 +10,8 @@ This page describes the features and commands in the current source. The
 | --- | --- | --- |
 | Boot | 64-bit Rust kernel after the 32-bit pre-kernel | ARMv6 Rust firmware |
 | Processes | Shared scheduler and private page tables | Shared scheduler, ARM MMU, and RAM programs |
-| Files | FAT32 reads and writes | Read-only RAM filesystem in the system image |
+| Files | FAT32 reads and writes | Files of the kernel image, read only |
+| Files in memory | `/tmp`, empty after a restart | `/tmp`, empty after a restart |
 | Network | e1000, ARP, IPv4, TCP, UDP, DHCP, and DNS settings | USB Ethernet or serial link with the same shared stack |
 | Graphics | DISPI framebuffer and user-mode desktop | ST7789 status display |
 | Input | PS/2 keyboard and mouse | HID decoder and bounded input queues in diagnostic and self-test images |
@@ -63,7 +64,7 @@ commands.
 
 Pi emulation checks use the `arm-*-check` targets in the
 [Makefile](../Makefile). Board recovery, image staging, and diagnostic records
-are described in [raspberry-pi.md](raspberry-pi.md#development-environment-and-validation).
+are described in [raspberry-pi.md](raspberry-pi.md#how-to-do-a-run).
 
 ## Host-side Rust tests
 
@@ -92,8 +93,7 @@ runs the same script.
 
 ## Known limits
 
-- **Storage:** ATA/IDE PIO reads and whole-sector writes need QEMU and
-  physical-hardware validation. FAT32 writes support existing files and new
+- **Storage:** the ATA/IDE driver is only tested in QEMU, not on a real PC. FAT32 writes support existing files and new
   8.3 files in existing directories. The Pi system image has no mounted disk.
 - **Memory:** the legacy 32-bit `free()` is a no-op. The Rust allocators use
   E820 or the device-tree memory map and reserve kernel and device ranges.
@@ -106,8 +106,8 @@ runs the same script.
   the ARM target does.
 - **Pi input:** the HID decoder and queues are present, but the system image
   does not provide an end-to-end local USB keyboard service.
-- **Pi lifetime:** the system image uses a watchdog time limit and a read-only
-  RAM filesystem. Board trials have separate recovery rules.
+- **Pi lifetime:** the system image uses a watchdog time limit, and
+  its files are lost at a restart. Board trials have separate recovery rules.
 - **Bootloader portability:** stage 1 uses CHS reads and a fixed load size.
   Stage 2 FAT32 cluster handling is experimental.
 - **Legacy files:** some old sources are excluded from the current build. See

@@ -2,10 +2,10 @@
 
 ## What runs on the board today
 
-The board is a Raspberry Pi 1 Model B+ with 32-bit Linux. Linux is still the normal system.
+The board is a Raspberry Pi 1 Model B+. Linux is its normal system, and MantOS runs for a limited time.
 Native MantOS has run the ST7789 status display, a web server and a telnet shell. Programs can use about 440 MiB of memory. The PC received six native UDP events and a verified reply. All these results are from 2026-12-22. See [Results on the board](#results-on-the-board).
 
-The image in [system.rs](../kernel/arm/rust/src/system.rs) starts these programs in a read-only RAM file system. It has no SD card code. It stops after a time limit and lets the watchdog return to Linux. The [ARM README](../kernel/arm/rust/README.md) lists all images and build commands.
+The image in [system.rs](../kernel/arm/rust/src/system.rs) starts these programs from files in its own image; only `/tmp` in memory is writable. It has no SD card code. It stops after a time limit and lets the watchdog return to Linux. The [ARM README](../kernel/arm/rust/README.md) lists all images and build commands.
 
 There is no serial console. Tests use the ACT LED, packets and the SD log. Build and emulate first. A board run needs the rules and the manual procedure below.
 
@@ -18,8 +18,8 @@ There is no serial console. Tests use the ACT LED, packets and the SD log. Build
 - Start MantOS once through `tryboot` with an exactly pinned image. A new image, log layout or boot ID needs a new review.
 - The watchdog returns to Linux. Never use kexec or force a Linux reboot.
 - After return, compare boot files, the partition table and card content. For log trials, compare the expected sectors too.
-- Runs of the system image normally take about one minute. The board trials used longer limits.
-- The operator approved these runs in general, within these limits. Ask before anything else, including card creation, formatting or a different image.
+- Runs of the system image take about one minute. Longer runs need a reason.
+- The operator has approved such runs in general, also with new images, as long as all rules here are kept. Ask before anything else, such as other writes to the card, formatting, or changes to Linux.
 - Power-cycle only if Linux has not returned after about 10 minutes. A power cycle is recovery, not a test pass.
 
 Never feed the watchdog from an unconditional loop, an interrupt, a packet or an idle tick. Arm it in [start.S](../kernel/arm/start.S) before optional setup. Refresh only after verified progress and never past an overall deadline. Stop refreshing on a fault or expired deadline. The timer counter can wrap.

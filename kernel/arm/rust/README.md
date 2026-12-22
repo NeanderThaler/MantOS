@@ -168,7 +168,7 @@ The check covers timer speed, preemption, registers, sleep, wake-ups, thread reu
 
 ## MantOS with the status display
 
-`mantos-system` starts [status](../../../%23documentation/programs/status.md) on the ST7789, [webserver](../../../%23documentation/programs/webserver.md) and [telnetd](../../../%23documentation/programs/telnetd.md), plus scheduled demonstration programs. Files and the web page are in a read-only RAM file system. The image has no SD card code.
+`mantos-system` starts [status](../../../%23documentation/programs/status.md) on the ST7789, [webserver](../../../%23documentation/programs/webserver.md) and [telnetd](../../../%23documentation/programs/telnetd.md), plus scheduled demonstration programs. Files and the web page are part of the image; only `/tmp` in memory is writable. The image has no SD card code.
 
 ```sh
 make arm-system

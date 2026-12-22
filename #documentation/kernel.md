@@ -87,13 +87,20 @@ in [implementation.md](implementation.md#kernel-shell). The
 The older C++ shell and approximately 10 kHz busy-wait timer belong to the
 [pre-kernel](pre-kernel.md).
 
+## Files
+
+Programs and the kernel use one file system: the FAT32 disk, and
+[memory_files.rs](../kernel/shared/src/memory_files.rs) for `/tmp`. Files in
+`/tmp` take single pages from the allocator, at most a quarter of all memory, and
+are lost at a restart. A new version of a file is complete before it replaces the
+old one. `/tmp` also works without a disk.
+
 For the boot sequence and disk layout, see [Boot process and disk layout](boot.md).
 For the whole system, see [Architecture](architecture.md).
 
 ## Known limits
 
-- ATA/IDE PIO reads and whole-sector writes still need QEMU and physical-hardware
-  validation.
+- The ATA/IDE driver is only tested in QEMU, not on a real PC.
 - x86-64 syscall pointer checks do not enforce ELF segment permissions. See
   [process.md](process.md#known-limits).
 - Console and driver ownership is not a complete locking system. See
