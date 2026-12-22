@@ -43,11 +43,7 @@ The goal is one MantOS for the PC and the Pi, not two kernels. Code lives in `ke
 
 The scheduler, process table, terminals and keyboard layouts are shared since 2026-12-22. The PC runs on them. The desktop is merged; see [its handoff](./handoff-desktop.md).
 
-`feature/pi-gpio-st7789` holds display drivers that are not merged. It starts from before the move. Let Git put its new files in the new folders:
-
-```sh
-git -c merge.directoryRenames=true merge feature/pi-gpio-st7789
-```
+The GPIO, SPI and ST7789 display drivers are merged too, with a separate display image. It passes simulated checks and has not run on the board. See the [ARM README](./kernel/arm/rust/README.md#display-firmware-wp-d5).
 
 ## Next steps
 

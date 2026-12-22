@@ -61,9 +61,9 @@ These are the assumptions of this plan. Each can still be changed.
 
 ## Step 0 — One branch
 
-- Create `feature/pi-desktop` from `feature/nightfall-desktop` in its own worktree, and merge `feature/msh-mcp-server` into it.
-- Leave `feature/pi-gpio-st7789` out.
-- The Ethernet work goes on separately and uses the same USB driver, [dwc.rs](../kernel/arm/rust/src/dwc.rs). Agree on who edits that file before step 6.
+**Done on 2026-12-22,** in `feature/msh-mcp-server` instead of a new branch. The desktop, the SD log, Ethernet and the ST7789 drivers are together.
+
+- The Ethernet work uses the same USB driver, [dwc.rs](../kernel/arm/rust/src/dwc.rs). Agree on who edits that file before step 6.
 
 **Done when** the PC tests, the QEMU regression test and `make arm-check` pass on the merged branch.
 

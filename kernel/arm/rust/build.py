@@ -22,7 +22,7 @@ def output(*args):
     return subprocess.check_output(args, text=True)
 
 
-def build(directory, ethernet=False, native_log=False, write=False, sd_log=False):
+def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -75,7 +75,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     if native_log:
         name = "mantos-native-log"
     else:
-        name = "mantos-ethernet" if ethernet else "mantos-arm"
+        name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
     feature = "native-log-write" if write else "ethernet-log" if sd_log else None
     features = ["--features", feature] if feature else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
@@ -181,13 +181,14 @@ if __name__ == "__main__":
     parser.add_argument("--log-lba", type=int, help="first card sector of MANTOS.LOG")
     parser.add_argument("--log-slots", type=int)
     parser.add_argument("--marker-run-id", type=int)
+    parser.add_argument("--display", action="store_true", help="build the isolated ST7789 bring-up image")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-mac")
     parser.add_argument("--run-id", type=int)
     args = parser.parse_args()
-    if args.ethernet and args.native_log:
-        parser.error("--ethernet and --native-log are mutually exclusive")
+    if args.ethernet + args.native_log + args.display > 1:
+        parser.error("choose only one of --ethernet, --native-log and --display")
     if args.native_log and args.check:
         parser.error("test the native SD logger with kernel/arm/check_native_log.py")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
@@ -206,6 +207,8 @@ if __name__ == "__main__":
         parser.error("--run-id requires a non-check --ethernet or --native-log build")
     os.environ["LC_ALL"] = "C"
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    if args.display:
+        directory /= "display-test" if args.check else "display"
     if args.ethernet:
         directory /= "ethernet-test" if args.check else "ethernet-log" if args.sd_log else "ethernet"
         config = ethernet_config(args, parser)
@@ -224,11 +227,19 @@ if __name__ == "__main__":
             config_path.write_bytes(config)
         os.environ["MANTOS_LOG_CONFIG"] = str(config_path)
     try:
-        linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write, args.sd_log)
+        linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
+                                        args.sd_log, args.display)
         if args.check:
-            check_calls(linked)
-            check = "check_ethernet.py" if args.ethernet else "check_probe.py"
-            subprocess.run([sys.executable, ROOT.parent / check, image,
-                            "--kernel-elf", firmware], check=True)
+            if args.display:
+                subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
+                                "--kernel-elf", firmware], check=True)
+                for fault in ("timer-stuck", "spi-stuck"):
+                    subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
+                                    "--kernel-elf", firmware, "--fault", fault], check=True)
+            else:
+                check_calls(linked)
+                check = "check_ethernet.py" if args.ethernet else "check_probe.py"
+                subprocess.run([sys.executable, ROOT.parent / check, image,
+                                "--kernel-elf", firmware], check=True)
     except subprocess.CalledProcessError as exc:
         sys.exit(str(exc))
