@@ -178,9 +178,28 @@ pub fn free_page(page: u64) {
     assert!(freed, "page {page:#x} was not in use");
 }
 
+/// Memory for the kernel itself, which can access it in every address space.
+pub fn allocate_block(order: usize) -> Option<*mut u8> {
+    let flags = crate::sched::interrupt_save();
+    let block = allocator().allocate(order, &mut DirectMap);
+    crate::sched::interrupt_restore(flags);
+    block.map(|block| (DIRECT_MAP + block) as *mut u8)
+}
+
+pub fn free_block(block: *mut u8, order: usize) {
+    let flags = crate::sched::interrupt_save();
+    let freed = allocator().free(block as u64 - DIRECT_MAP, order, &mut DirectMap);
+    crate::sched::interrupt_restore(flags);
+    assert!(freed, "block {block:p} was not in use");
+}
+
 /// Bytes that programs can share.
 pub fn usable_memory_bytes() -> u64 {
     allocator().total_pages() * PAGE_SIZE
+}
+
+pub fn used_memory_bytes() -> u64 {
+    (allocator().total_pages() - allocator().free_pages()) * PAGE_SIZE
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ MantOS is a hobby operating system. Its current PC boot path uses a custom two-s
 - **Legacy pre-kernel support**: C++ VGA/keyboard/serial/ATA drivers, a roughly 10 kHz busy-wait timer, and the [pre-kernel/intermediary](%23documentation/pre-kernel.md)'s legacy driver and CPU code.
 - **Legacy pre-kernel memory**: simple bump allocator starting at `0x200000` (`free` is a no-op); the Rust kernel uses separate process allocators.
 - **Legacy pre-kernel mini libc**: memory and string helpers, plus `snprintf` / `vsnprintf` (`%d %u %x %X %c %s`, simple zero padding).
-- **Rust kernel shell** with a `K>` prompt, sixteen concurrent user-process slots with private memory, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
+- **Rust kernel shell** with a `K>` prompt, as many concurrent programs with private memory as fit, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
 - **Network services**: an automatically started `webserver` for static HTTP content and `telnetd` for a basic remote shell, with concurrent QEMU host forwarding.
 - **Self-hosted compiler**: `mrustc` compiles a small Rust subset inside MantOS into a runnable ELF64 program.
 - **Separate desktop process**: the text shell starts at boot; `desktop` launches `/bin/desktop`, a user-mode window manager for common screen sizes using Rust kernel framebuffer/input syscalls.
@@ -33,7 +33,7 @@ MantOS is a hobby operating system. Its current PC boot path uses a custom two-s
 | `meminfo` | Show the BIOS E820 memory map                |
 | `msh`     | Start the user-mode MantOS Shell             |
 | `desktop` | Start `/bin/desktop` without blocking; reject duplicate instances |
-| `spawn <path>` | Start a background process (sixteen slots) |
+| `spawn <path>` | Start a background process |
 | `waitall` | Wait for and reap all background processes |
 | `run <path>` | Run a process and wait for it             |
 | `ps`      | List process IDs and states                  |
@@ -76,11 +76,11 @@ flowchart LR
 | `0x70000`–`0x72000` | 64-bit transition page tables       |
 | `0x100000` | 64-bit Rust kernel load address            |
 | `0x200000` | 64-bit Rust kernel stack top               |
-| `0x500000`–`0x54C000` | Nineteen Rust kernel ring-0 scheduler stacks |
+| `0x500000`–`0x600000` | Unused |
 | `0x600000`–`0x640000` | Rust kernel-module slots         |
 | `0x800000`–`0x1000000`, from `0x2000000` | Pages for programs, checked against the E820 map |
 
-The legacy pre-kernel layout retains its low-memory `0xFFFF` limit; see [#documentation/memorymap.txt](%23documentation/memorymap.txt). The 64-bit Rust kernel image is separately padded to 128 KiB and loaded at `0x100000`.
+The legacy pre-kernel layout retains its low-memory `0xFFFF` limit; see [#documentation/memorymap.txt](%23documentation/memorymap.txt). The 64-bit Rust kernel image is separately padded to 512 KiB and loaded at `0x100000`.
 
 ## Project Structure
 
@@ -141,6 +141,12 @@ Other targets:
 | `umountImage`    | Unmount the image                                   |
 | `emptyDiskImage` | Create an empty 135 MB raw disk image               |
 | `clean`          | Remove build artifacts                              |
+
+### Host tests and CI
+
+From the repository root, run `tools/run_tests.sh` for all host tests and build checks, or pass `unit`, `pc-build`, `pi-build`, and/or `docs` to select parts. The script needs stable Rust with the `x86_64-unknown-linux-gnu` and `x86_64-unknown-none` targets, `nightly-2026-12-01` with `rust-src`, a host C linker, and `make`, `nasm`, `binutils`, and `binutils-arm-linux-gnueabihf` for the respective builds. It continues after failures and does not run QEMU or require hardware.
+
+The [GitHub tests workflow](.github/workflows/tests.yml) runs those same script parts in parallel unit, PC-build, Pi-build, and documentation jobs for every pull request and every change of `master`. It can also be started by hand.
 
 To run with Bochs instead, use [bochs.cfg](bochs.cfg):
 

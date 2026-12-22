@@ -10,6 +10,7 @@ The SDK is a shared `no_std` Rust library and a small set of build-time files fo
 | [target.rs](../../programs/sdk/src/target.rs) | Per-architecture traps and word conversion for x86-64 and ARMv6 |
 | [raw.rs](../../programs/sdk/src/raw.rs) | `unsafe` calls with caller-supplied addresses, for testing kernel pointer checks |
 | [abi.rs](../../programs/sdk/src/abi.rs) | C-compatible process, graphics, and mouse structures, constructors, and layout tests |
+| [dns.rs](../../programs/sdk/src/dns.rs) | Allocation-free DNS query construction, answer parsing, and UDP resolution |
 | [entry.asm](../../programs/sdk/src/entry.asm) | Startup stub that calls `app_main()` and exits with its return value |
 | [target_arm.rs](../../programs/sdk/src/target_arm.rs) | System calls and startup code for the Raspberry Pi |
 | [linker.ld](../../programs/sdk/linker.ld), [linker_arm.ld](../../programs/sdk/linker_arm.ld) | Static image layout beginning at `0x400000`, for the PC and the Pi |
@@ -23,6 +24,16 @@ The startup stub clears the direction flag, sets the stack pointer to `0x800000`
 See [Syscalls](../syscalls.md) for the complete kernel interface, including register order, return values and buffer limits. The SDK wraps every call and converts some results to Rust types.
 
 The library exposes console input/output, filesystem reads, writes, directory listing, existence and directory checks, `run`, `run_with_args`, `argument_count`, `argument`, `wait`, `kill`, `processes_after`, `find_process`, `system_info`, `getpid`, `ticks`, `yield_now`, `memory_map`, `memory_unmap`, and `exit`. `write_bytes` and `write_str` use syscall 22 for atomic string output, falling back to individual `write_char` calls when the kernel returns `u64::MAX`. `processes_after` pages through `ProcessInfo` entries through syscall 62, `find_process` looks up one PID, and `system_info` uses syscall 61; `ticks` uses syscall 60. The raw `processes` wrapper retains syscall 23 for older programs. `kill` terminates a PID through syscall 24. `write_unicode`, `write_vga`, `clear_screen`, `set_cursor`, and `reload_layout` cover the text console and keyboard layout (syscalls 7–11). Graphics wrappers provide `graphics_info`, `graphics_draw`, `graphics_present`, `graphics_cursor`, and `mouse_event`. Drawing accepts at most 256 commands per call. Terminal wrappers provide `terminal_create`, `terminal_bind`, `terminal_send`, `terminal_read`, `terminal_write`, `terminal_recv`, and `terminal_close` (syscalls 35–41); cursor movement uses syscall 42.
+
+`dns_server()` returns the configured DNS server as a numeric IPv4 address, or
+zero. The `dns` module provides `resolve`, `resolve_all`, and explicit-server
+variants. `resolve_all_with_server` returns up to eight addresses through a
+caller-provided array. Its pure `build_query` and `parse_answer` functions can
+be tested on the host. Errors distinguish invalid names, missing server or
+network, NXDOMAIN, no A record, refusal, timeout, and malformed answers.
+Numeric addresses do not need a query; `localhost` is rejected because loopback
+is not implemented. DNS identifiers are mixed from ticks, PID, a counter, and a
+stack address, not from a cryptographic random source.
 
 The nonblocking TCP socket wrappers are `socket`, `bind`, `listen`, `accept`, `send`, `recv`, and `close` (syscalls 25–31). `accept` returns a new descriptor for each client and leaves the listener open. The kernel does not time out idle connections; use `ticks` (100 per second since boot) for deadlines. The UDP wrappers are `udp_socket`, `udp_bind`, `udp_connect`, `udp_send`, `udp_recv`, and `udp_close` (syscalls 43–48). Bind a UDP socket before connecting it. UDP destinations use the same numeric IPv4 representation as the kernel, for example `0x0a00_0203` for `10.0.2.3`; `udp_send` uses the connected peer. UDP payloads are limited to 1472 bytes. A would-block result is `-2`; callers should yield and retry, including while ARP resolution is pending. `udp_recv` currently discards source address metadata. The [webserver](webserver.md) and [telnetd](telnetd.md) demonstrate TCP; a temporary SDK client validated a UDP DNS exchange in QEMU.
 

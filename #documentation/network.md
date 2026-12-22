@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**ARP, ping, TCP, UDP and the network calls of programs are in the [shared part](../kernel/shared/src/net/stack.rs) since 2026-12-22.** It takes received frames, keeps the connections, and queues frames to send; it never touches hardware. Each target adds its adapter and passes on the time.
+**ARP, ping, TCP, UDP, DHCP, DNS configuration and the network calls of programs are in the [shared part](../kernel/shared/src/net/stack.rs) since 2026-12-22.** It takes received frames, keeps the connections, and queues frames to send; it never touches hardware. Each target adds its adapter and passes on the time. The allocation-free [DHCP client](../kernel/shared/src/net/dhcp.rs) implements discovery, request, lease renewal/rebinding, retransmission and hostile-input validation.
 
 - **PC:** [net/mod.rs](../kernel/x64/src/net/mod.rs) moves the frames in the interrupt of the `e1000`.
 - **Raspberry Pi:** the network chip hangs on the USB bus, which is slow. A [thread](../kernel/arm/rust/src/network.rs) therefore moves the frames 100 times a second. It also checks the cable every second and starts the adapter again after a failure. The `webserver` of the PC [runs on the board](raspberry-pi-plan.md#web-server-on-the-board-2026-12-22-passed) since 2026-12-22.
@@ -27,12 +27,14 @@ The PC receiver’s optional `--jsonl PATH` writes UTC-stamped event and sequenc
 
 ## Implemented QEMU milestone
 
-- Static guest configuration: `10.0.2.15/24`, gateway `10.0.2.2`.
+- PC guest configuration uses DHCP from QEMU's user-network server. The fixed `10.0.2.15/24`, gateway `10.0.2.2` is a fallback after 10 seconds; the serial `DHCP: lease acquired` and `DHCP: address ...` messages identify the source of the address.
 - PCI `8086:100e` detection, memory BAR mapping, bus mastering, and low-RAM RX/TX descriptor rings.
 - Polling and IRQ-driven packet I/O with checksum validation, bounded buffers, and TX completion handling.
 - Twelve TCP sockets with separate listeners and accepted connections, handshake, ordered delivery, retransmission with a limit of about 10 seconds, close handling, and demultiplexing by local port and peer address.
+- Flow control for received TCP data: each connection has a buffer of 16 KiB, every segment tells the peer how much is free, and a peer that had to stop is told when half of it is free again.
 - Four UDP socket descriptors with bind/connect/send/receive/close operations, source metadata in the Rust kernel API, bounded datagram queues, and connected-socket filtering.
-- Syscalls 25–31 for TCP socket creation, bind, listen, accept, send, receive, and close; syscalls 43–48 for UDP socket, bind, connect, send, receive, and close.
+- Syscalls 25–31 for TCP socket creation, bind, listen, accept, send, receive, and close; syscalls 43–48 for UDP socket, bind, connect, send, receive, and close; syscall 63 returns the configured DNS server or zero.
+- The SDK DNS resolver sends recursive A queries over connected UDP sockets, follows bounded CNAME chains, and validates compression pointers and answer counts. The PC fallback DNS server is `10.0.2.3`; a DHCP lease's DNS option takes precedence. Fixed and fallback configurations accept a `dns A.B.C.D` line. The Pi `--dns` option writes that line for fixed addresses.
 - Automatic `webserver` startup with static content from `/www`, plus automatic `telnetd` startup with `msh` on guest port 23.
 
 The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet connection to `127.0.0.1:2323` when QEMU forwards host ports 8080 and 2323 to guest ports 80 and 23. A temporary SDK UDP client also completed a DNS query/response exchange with QEMU's `10.0.2.3:53` service. The SDK's `udp_recv` currently discards source address metadata; the Rust kernel API retains it for future `recvfrom`-style extensions. See the [webserver guide](programs/webserver.md), [fileserver guide](programs/fileserver.md), and [telnetd guide](programs/telnetd.md) for process and SDK details.
@@ -41,7 +43,7 @@ The host-facing acceptance tests are `http://127.0.0.1:8080/` and a telnet conne
 
 - Use a QEMU `e1000` PCI NIC as the first hardware target (Intel 82540EM-compatible, commonly PCI ID `8086:100e`). Add other NIC models as separate drivers later.
 - Extend the implemented Ethernet II, IPv4, ARP, and UDP path with a general packet-buffer API and additional socket options.
-- Retain the static QEMU address configuration for this milestone; evaluate DHCP separately if a different test setup requires it.
+- Use DHCP for the QEMU guest where available, with the documented fixed-address fallback for isolated tests.
 - Extend the nonblocking user socket API with blocking waits and safer scheduler integration before general-purpose TCP workloads.
 - Validate in QEMU first. Physical-NIC support is a later validation milestone, not something inferred from a successful QEMU test.
 
@@ -87,7 +89,7 @@ The [Makefile](../Makefile) includes `kernel/x64/src/net/*.rs` in Rust kernel so
 | Wide I/O and MMIO | Extend [port.rs](../kernel/x64/src/drivers/port.rs) with the required wide port operations and add volatile MMIO accessors where the NIC needs them. | Device registers are not all byte-wide or port-mapped. |
 | DMA memory | Provide a general physical-page allocator with explicit physical addresses, stable lifetimes, and mapping rules. | The e1000 currently uses fixed low-RAM RX/TX rings and packet buffers; a general DMA allocator remains future work. |
 | Interrupts | Add MSI/APIC routing and more general IRQ registration if required by other hardware. | The legacy PIC path now has a NIC IRQ stub, dispatch, PIC unmasking, and slave/master EOI handling in [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm). |
-| Build and image size | Add new sources to the build and check the Rust kernel image size. | The current pre-kernel reads a fixed 256 sectors (128 KiB). If the network stack exceeds that size, update the image padding/truncation and pre-kernel read length together and add a size check. |
+| Build and image size | Add new sources to the build and check the Rust kernel image size. | The current pre-kernel reads a fixed 1,024 sectors (512 KiB). If the network stack exceeds that size, update the image padding/truncation and pre-kernel read length together and add a size check. |
 | Concurrency | Extend packet-pool ownership and timer-based timeouts for more general workloads. | Socket state and packet queues are protected by interrupt-safe guards; the current IRQ path performs bounded protocol processing without allocation or blocking waits. |
 
 PCI MMIO BARs and DMA memory must be mapped explicitly where required. Do not assume that every BAR or DMA buffer is covered by the existing identity mapping.
@@ -190,5 +192,5 @@ Do not claim physical-hardware support until the selected NIC has been tested on
 
 - IPv6, VLANs, jumbo frames, wireless, NAT, and general-purpose routing.
 - Checksum offload, advanced TCP options, and production-grade congestion control.
-- Automatic DHCP/DNS configuration unless required by the chosen QEMU test setup.
+- DHCP configuration and the SDK DNS client are implemented; physical-hardware DNS validation remains separate from QEMU testing.
 - Multiple simultaneous NICs, hot-unloading a NIC with active DMA/IRQ users, or general blocking socket semantics.

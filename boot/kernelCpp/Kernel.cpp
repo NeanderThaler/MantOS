@@ -24,7 +24,8 @@ extern "C" void kernel_main() {
     SerialPort().write_word(0xDDD0);
 
     constexpr uint32_t KERNEL64_ADDRESS = 0x100000;
-    constexpr uint32_t KERNEL64_SECTORS = 256;
+    // The Makefile uses the same size. The first partition starts at sector 2048.
+    constexpr uint32_t KERNEL64_SECTORS = 1024;
 
     Disk disk;
     disk.init(0);

@@ -57,13 +57,13 @@ Process 3 stopped: page fault (vector 14, error 0x5) at 0x400100, address 0x0
 
 Exit, fault, and kill all release the same resources: graphics ownership, sockets, and terminals immediately, and memory once the process is reaped. A process that nobody waited for is reaped automatically after its parent has ended, when the next process starts. Processes started from the kernel shell are kept until `waitall`.
 
-RAM keeps its contents across a warm reset and the loader fills only the raw 128 KiB image, so `_start` must clear BSS before any Rust code runs. The [linker script](../kernel/x64/linker.ld) fails the build if BSS leaves less than 128 KiB for the boot stack.
+RAM keeps its contents across a warm reset and the loader fills only the raw 512 KiB image, so `_start` must clear BSS before any Rust code runs. The [linker script](../kernel/x64/linker.ld) fails the build if BSS leaves less than 128 KiB for the boot stack.
 
 `make qemu-regression` checks fault containment, that idle web and telnet clients do not block others, cleanup after killing the web server, and the warm reset in headless QEMU, using a copy of `mantoshdd.img`. Set `QEMU_DISK` to use another image. The image must contain current programs.
 
 ## Memory and allocation
 
-The Rust process allocator reads the E820 records saved by stage 2 and allocates reusable process slots while excluding reserved ranges. The Rust physical-memory code provides checked page mapping for those slots. A general-purpose physical-page allocator and complete permission audit remain later work.
+At boot, the kernel gives all usable memory from the E820 records of stage 2 to the shared [block allocator](../kernel/shared/src/blocks.rs), without reserved ranges. Programs, page tables, kernel stacks and the tables of processes and threads come from there, in blocks of one, two or four pages, and go back when they are no longer needed. A complete permission audit remains later work.
 
 The legacy C++ `MemoryManager` described in the [pre-kernel guide](pre-kernel.md#memory-and-allocator-role) is separate and is not the Rust kernel's allocator.
 

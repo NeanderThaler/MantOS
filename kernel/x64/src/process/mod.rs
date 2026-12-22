@@ -14,12 +14,13 @@ use mantos_core::runtime::{self, Target};
 use mantos_core::terminal::Terminals;
 use mantos_core::terminal_calls;
 
+use crate::arch::x86_64::user::UserStart;
 use crate::drivers::ata::AtaDrive;
 use crate::fs::Fat32;
 
 pub use mantos_core::process::{Process, EXIT_FAULT};
 pub use mantos_core::runtime::{ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
-pub use mantos_core::sched::{State as ProcessState, MAX_PROCESSES};
+pub use mantos_core::sched::State as ProcessState;
 
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
@@ -80,15 +81,8 @@ impl Target for Pc {
     }
 
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
-        crate::sched::spawn_user(
-            process,
-            id,
-            entry,
-            memory::USER_STACK_TOP,
-            memory.page_directory,
-            memory::kernel_stack_top(memory.slot),
-        )
-        .is_ok()
+        let start = UserStart { entry, stack: memory::USER_STACK_TOP };
+        crate::sched::spawn_user(process, id, start, memory.page_directory)
     }
 
     fn stop_thread(process: usize) {
@@ -107,28 +101,17 @@ impl Target for Pc {
         core::ptr::addr_of_mut!(TABLE)
     }
 
-    fn load(path: &str, process: usize) -> Result<(Process, u64), i32> {
+    fn load(path: &str) -> Result<(Process, u64), i32> {
         let mut file_system = crate::fs::file_system().ok_or(ERROR_NOT_FOUND)?;
-        let loaded = memory::load_process_image(&mut file_system, path, process).map_err(
-            |error| match error {
-                memory::LoadError::NotFound => ERROR_NOT_FOUND,
-                memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-                memory::LoadError::Invalid => ERROR_INVALID,
-            },
-        )?;
-        let process = Process {
-            slot: loaded.slot,
-            page_directory: loaded.page_directory,
-            image_pages: loaded.image_pages,
-            stack_pages: loaded.stack_pages,
-            page_table_pages: loaded.page_table_pages,
-            ..Process::EMPTY
-        };
-        Ok((process, loaded.entry))
+        memory::load_process_image(&mut file_system, path).map_err(|error| match error {
+            memory::LoadError::NotFound => ERROR_NOT_FOUND,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+            memory::LoadError::Invalid => ERROR_INVALID,
+        })
     }
 
     fn free_memory(process: &Process) {
-        memory::release_process(process.slot, process.page_directory);
+        memory::release_process(process.page_directory);
     }
 
     fn release_resources(id: u32) {
@@ -137,14 +120,20 @@ impl Target for Pc {
         terminal_calls::release_process::<Self>(id);
     }
 
-    fn memory_bytes(process: &Process) -> u64 {
-        let (pages, tables) = anonymous::memory_usage(process.slot);
-        let grown_stack = u64::from(memory::grown_stack_pages(process.slot));
-        (process.pages() + pages + tables + grown_stack) * memory::PAGE_SIZE
+    fn allocate_block(order: usize) -> Option<*mut u8> {
+        physical::allocate_block(order)
+    }
+
+    fn free_block(block: *mut u8, order: usize) {
+        physical::free_block(block, order);
     }
 
     fn total_memory() -> u64 {
         physical::usable_memory_bytes()
+    }
+
+    fn used_memory() -> u64 {
+        physical::used_memory_bytes()
     }
 
     fn cpu_stats() -> (u64, u64) {
@@ -177,12 +166,10 @@ fn locked<T>(operation: impl FnOnce(&mut ProcessTable) -> T) -> T {
     runtime::locked::<Pc, _>(operation)
 }
 
-pub fn current_address_space() -> Option<(u64, usize)> {
-    locked(|table| {
-        let index = crate::sched::current_process()?;
-        let page_directory = table.get(index).page_directory;
-        (page_directory != 0).then_some((page_directory, index))
-    })
+/// The record of the running process, which stays at its place.
+pub fn current_record() -> Option<*mut Process> {
+    let index = crate::sched::current_process()?;
+    Some(locked(|table| table.record(index)))
 }
 
 pub fn start(path: &str) -> Result<u32, i32> {
@@ -209,8 +196,12 @@ pub fn is_running(pid: u32) -> bool {
     runtime::is_running::<Pc>(pid)
 }
 
-pub fn snapshot() -> [Process; MAX_PROCESSES] {
-    locked(|table| table.snapshot(crate::sched::process_state))
+/// The next process after an ID, and its state.
+pub fn next_after(id: u32) -> Option<(u32, ProcessState)> {
+    locked(|table| {
+        let index = table.next_after(id)?;
+        Some((table.get(index).id, crate::sched::process_state(index)))
+    })
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ flowchart LR
     S2 -->|"Loads KERNEL.SYS"| PM["Protected-mode stub<br/>0xB000"]
     PM -->|"Enters 32-bit mode"| KE["Pre-kernel entry<br/>0xB200"]
     KE --> K["kernelCPP pre-kernel<br/>32-bit C++"]
-    K -->|"Reads 256 sectors from LBA 1"| L["64-bit Rust kernel image<br/>0x100000"]
+    K -->|"Reads 1,024 sectors from LBA 1"| L["64-bit Rust kernel image<br/>0x100000"]
     L -->|"Paging + long mode"| R["Rust kernel entry<br/>_start"]
 ```
 
@@ -57,8 +57,8 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `kernel/shared/src/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
 | `kernel/shared/src/elf.rs` | Checks ELF32 and ELF64 programs and loads ELF32 ones | Shared; runs on the PC and the Pi |
 | `kernel/x64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
-| `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | Sixteen-process implementation |
-| `kernel/x64/src/process/mod.rs` | Loads programs, frees their memory and blocks threads for the shared process table | Sixteen-process implementation |
+| `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | As many processes as memory allows |
+| `kernel/x64/src/process/mod.rs` | Loads programs, frees their memory and blocks threads for the shared process table | As many processes as memory allows |
 | `kernel/x64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
 | `kernel/x64/src/arch/x86_64/syscall.rs` | Graphics, mouse and memory syscalls; all others are in `kernel/shared/src/syscall.rs` | Implemented |
 | `kernel/x64/src/drivers/framebuffer.rs` | Framebuffer/back-buffer mapping and presentation | Implemented for QEMU DISPI |
@@ -114,7 +114,7 @@ The bootloader and 32-bit pre-kernel use fixed low-memory addresses. The pre-ker
 | `0x73000`–`0x93000` | Thirty-two identity-mapping page tables |
 | `0x100000` | 64-bit Rust kernel load address |
 | `0x200000` | 64-bit Rust kernel stack top |
-| `0x500000`–`0x52C000` | Eleven fixed 16 KiB Rust kernel ring-0 scheduler stacks |
+| `0x500000`–`0x600000` | Unused; kernel stacks come from the [block allocator](../kernel/shared/src/blocks.rs) |
 | `0x320000`–`0x328000` | Graphics framebuffer/back-buffer page tables |
 | `0x400000`–`0x500000` | Per-process virtual ELF image region |
 | `0x600000`–`0x640000` | Four 64 KiB Rust kernel-module slots |
@@ -157,7 +157,7 @@ boot_stage1.bin
   -> first bytes of mantoshdd.img sector 0
 ```
 
-The 64-bit Rust kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 128 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit pre-kernel reads that image with its legacy ATA driver before entering long mode. The `msh`, `desktop`, process-test `worker` and `parent`, SDK `hello`, `webserver`, `telnetd`, and `mrustc` programs are built as ELF64 and copied into `/bin`. The self-hosted compiler sample is installed as `/compiler/hello.rs`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
+The 64-bit Rust kernel is built with Cargo for `x86_64-unknown-none` and linked at `0x100000`. Its raw image is padded to 512 KiB and written to LBA 1 of `mantoshdd.img`. The 32-bit pre-kernel reads that image with its legacy ATA driver before entering long mode. The `msh`, `desktop`, process-test `worker` and `parent`, SDK `hello`, `webserver`, `telnetd`, and `mrustc` programs are built as ELF64 and copied into `/bin`. The self-hosted compiler sample is installed as `/compiler/hello.rs`. The Python tools in `tools/` generate position-independent test modules, which are copied to `/modules/example.mod` and `/modules/driver.mod`. QEMU is invoked as `qemu-system-x86_64`.
 
 `copystuff` uses a loop device with a 1,048,576-byte offset (sector 2048), mounts it at `/mnt/mantosHD`, copies the boot files, programs, static content, and compiler sample, unmounts it, and runs `copyboot.py`. `copyboot.py` writes the stage 1 bytes to the beginning of the image while preserving the partition table.
 

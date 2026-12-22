@@ -41,6 +41,7 @@ SECTIONS = {
     "Programs/Network services": {
         "programs/webserver": "Webserver",
         "programs/telnetd": "Telnetd",
+        "programs/nslookup": "nslookup",
     },
     "Programs/Development tools": {
         "programs/mrustc": "Rust-subset compiler",

@@ -7,7 +7,12 @@
 //! memory may be freed only after that, so methods that lead to freeing ask the
 //! target with `stopped` whether the thread of a process has ended.
 
+use core::cell::Cell;
+use core::mem::MaybeUninit;
+
+use crate::pages::PAGE_SIZE;
 use crate::sched::{State, FIRST_PROCESS_THREAD, MAX_PROCESSES};
+use crate::table::Table;
 
 pub const MAX_ARGUMENTS: usize = 4;
 /// Longest argument, including one spare byte.
@@ -40,12 +45,14 @@ pub struct Process {
     pub cpu_ticks: u64,
     /// The terminal used as console, or 0 for the text console.
     pub terminal: u64,
-    /// Memory that belongs to the process, as the target describes it.
-    pub slot: usize,
+    /// Its page tables, as the target describes them.
     pub page_directory: u64,
     pub image_pages: u32,
     pub stack_pages: u32,
     pub page_table_pages: u32,
+    /// Pages that it got after its start, and where to look for the next ones.
+    pub extra_pages: u64,
+    pub extra_next: u64,
     /// See [`Process::name`]. Unused bytes at the end are zero.
     pub name: [u8; NAME_CAPACITY],
 }
@@ -58,11 +65,12 @@ impl Process {
         exit_status: 0,
         cpu_ticks: 0,
         terminal: 0,
-        slot: 0,
         page_directory: 0,
         image_pages: 0,
         stack_pages: 0,
         page_table_pages: 0,
+        extra_pages: 0,
+        extra_next: 0,
         name: [0; NAME_CAPACITY],
     };
 
@@ -72,9 +80,10 @@ impl Process {
         &self.name[..length.unwrap_or(NAME_CAPACITY)]
     }
 
-    /// Pages of the program, its stack and its page tables.
-    pub fn pages(&self) -> u64 {
-        u64::from(self.image_pages) + u64::from(self.stack_pages) + u64::from(self.page_table_pages)
+    /// Memory of the program, its stack and its page tables.
+    pub fn memory_bytes(&self) -> u64 {
+        let start = self.image_pages + self.stack_pages + self.page_table_pages;
+        (u64::from(start) + self.extra_pages) * PAGE_SIZE
     }
 }
 
@@ -111,7 +120,7 @@ impl Arguments {
 
     /// Copies arguments that fit. This changes the record in place, because it is
     /// too large to pass around on a kernel stack.
-    fn set(&mut self, arguments: &[&str]) {
+    pub fn set(&mut self, arguments: &[&str]) {
         for (index, argument) in arguments.iter().enumerate() {
             self.bytes[index][..argument.len()].copy_from_slice(argument.as_bytes());
             self.lengths[index] = argument.len();
@@ -139,125 +148,296 @@ pub enum Wait {
     Nothing,
 }
 
+const CHUNK: usize = 64;
+
+/// Memory for more processes. See [`ProcessTable::grow`].
+pub type Processes = [Entry; CHUNK];
+
+/// An entry of the table, or zero for none.
+type Link = u32;
+
+fn link(index: usize) -> Link {
+    index as Link + 1
+}
+
+pub struct Entry {
+    process: Process,
+    arguments: Option<&'static mut Arguments>,
+    /// The thread that waits for the end of this process.
+    waiter: Option<usize>,
+    /// The process for whose end this one waits.
+    waits_for: Link,
+    /// Neighbors in the list of processes. Free entries use only `next`.
+    next: Link,
+    previous: Link,
+}
+
 /// All zero at the start, so that the table needs no space in the kernel image.
 pub struct ProcessTable {
-    processes: [Process; MAX_PROCESSES],
-    arguments: [Arguments; MAX_PROCESSES],
-    /// The thread that waits for the end of each process.
-    waiters: [Option<usize>; MAX_PROCESSES],
+    entries: Table<Entry, CHUNK, { MAX_PROCESSES / CHUNK }>,
+    /// All processes, sorted by ID.
+    first: Link,
+    last: Link,
+    first_free: Link,
+    /// Where the last search ended. The next one is often for a neighbor.
+    cursor: Cell<Link>,
+    count: usize,
+    ended: usize,
     last_id: u32,
+    /// Whether a process has ended since there were no orphans.
+    check_orphans: bool,
 }
 
 impl ProcessTable {
     pub const fn new() -> Self {
         Self {
-            processes: [Process::EMPTY; MAX_PROCESSES],
-            arguments: [Arguments::EMPTY; MAX_PROCESSES],
-            waiters: [None; MAX_PROCESSES],
+            entries: Table::new(),
+            first: 0,
+            last: 0,
+            first_free: 0,
+            cursor: Cell::new(0),
+            count: 0,
+            ended: 0,
             last_id: 0,
+            check_orphans: false,
         }
     }
 
+    /// Adds free entries. Returns `false` if there can be no more.
+    pub fn grow(&mut self, memory: &'static mut MaybeUninit<Processes>) -> bool {
+        let start = self.entries.len();
+        let places = memory.as_mut_ptr().cast::<Entry>();
+        for index in 0..CHUNK {
+            let next = if index + 1 < CHUNK { link(start + index + 1) } else { self.first_free };
+            let entry = Entry {
+                process: Process::EMPTY,
+                arguments: None,
+                waiter: None,
+                waits_for: 0,
+                next,
+                previous: 0,
+            };
+            unsafe { places.add(index).write(entry) };
+        }
+        let grown = self.entries.grow(unsafe { memory.assume_init_mut() }).is_ok();
+        if grown {
+            self.first_free = link(start);
+        }
+        grown
+    }
+
     pub fn get(&self, index: usize) -> &Process {
-        &self.processes[index]
+        &self.entries[index].process
     }
 
-    pub fn arguments(&self, index: usize) -> &Arguments {
-        &self.arguments[index]
+    /// The record of a process. It stays at its place until the process is removed.
+    pub fn record(&mut self, index: usize) -> *mut Process {
+        &mut self.entries[index].process
     }
 
+    pub fn arguments(&self, index: usize) -> Option<&Arguments> {
+        self.entries[index].arguments.as_deref()
+    }
+
+    /// All processes, also those that have ended but were not removed yet.
     pub fn count(&self) -> usize {
-        self.used().count()
+        self.count
     }
 
-    fn used(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..MAX_PROCESSES).filter(|&index| self.processes[index].state != State::Empty)
+    /// The processes that have not ended.
+    pub fn running(&self) -> usize {
+        self.count - self.ended
+    }
+
+    /// The table places of all processes, sorted by ID.
+    pub fn used(&self) -> impl Iterator<Item = usize> + '_ {
+        let place = |link: Link| (link != 0).then(|| link as usize - 1);
+        core::iter::successors(place(self.first), move |&index| place(self.entries[index].next))
+    }
+
+    fn entry(&mut self, link: Link) -> &mut Entry {
+        &mut self.entries[link as usize - 1]
+    }
+
+    fn id(&self, link: Link) -> u32 {
+        self.entries[link as usize - 1].process.id
+    }
+
+    fn behind(&self, link: Link) -> Link {
+        match link {
+            0 => self.first,
+            link => self.entries[link as usize - 1].next,
+        }
+    }
+
+    /// The last process with an ID up to this one.
+    fn seek(&self, id: u32) -> Link {
+        let mut place = match self.cursor.get() {
+            0 => self.last,
+            cursor => cursor,
+        };
+        while place != 0 && self.id(place) > id {
+            place = self.entries[place as usize - 1].previous;
+        }
+        loop {
+            let next = self.behind(place);
+            if next == 0 || self.id(next) > id {
+                break;
+            }
+            place = next;
+        }
+        self.cursor.set(place);
+        place
     }
 
     pub fn find(&self, id: u32) -> Option<usize> {
-        self.used().find(|&index| self.processes[index].id == id)
+        let place = self.seek(id);
+        (place != 0 && self.id(place) == id).then(|| place as usize - 1)
     }
 
     /// The table place of the next process ID after `after`.
     pub fn next_after(&self, after: u32) -> Option<usize> {
-        self.used()
-            .filter(|&index| self.processes[index].id > after)
-            .min_by_key(|&index| self.processes[index].id)
+        let next = self.behind(self.seek(after));
+        (next != 0).then(|| next as usize - 1)
     }
 
     pub fn free_index(&self) -> Option<usize> {
-        self.processes
-            .iter()
-            .position(|process| process.state == State::Empty)
+        (self.first_free != 0).then(|| self.first_free as usize - 1)
     }
 
-    /// Records a loaded program and returns its new ID. It uses the terminal of
-    /// the process that started it. The arguments must [fit](Arguments::fit).
+    fn connect(&mut self, previous: Link, next: Link) {
+        match previous {
+            0 => self.first = next,
+            previous => self.entry(previous).next = next,
+        }
+        match next {
+            0 => self.last = previous,
+            next => self.entry(next).previous = previous,
+        }
+    }
+
+    /// Records a loaded program in the [free place](Self::free_index) and returns
+    /// its new ID. It uses the terminal of the process that started it.
     pub fn add(
         &mut self,
-        index: usize,
         memory: Process,
         path: &str,
-        arguments: &[&str],
+        arguments: Option<&'static mut Arguments>,
         parent: Option<usize>,
-    ) -> u32 {
-        let id = self.last_id.checked_add(1).unwrap_or(1);
+    ) -> (usize, u32) {
+        let index = self.free_index().expect("a free place");
+        let mut id = self.last_id;
+        loop {
+            id = id.checked_add(1).unwrap_or(1);
+            // Only after four billion processes, a number may still be in use.
+            if self.find(id).is_none() {
+                break;
+            }
+        }
         self.last_id = id;
-        let parent = parent.map_or(Process::EMPTY, |parent| self.processes[parent]);
-        self.processes[index] = Process {
-            id,
-            state: State::Ready,
-            parent_id: parent.id,
-            terminal: parent.terminal,
-            exit_status: 0,
-            cpu_ticks: 0,
-            name: name_of(path),
-            ..memory
+        let parent = parent.map_or(Process::EMPTY, |parent| *self.get(parent));
+        let previous = self.seek(id);
+        let (this, next) = (link(index), self.behind(previous));
+        let entry = &mut self.entries[index];
+        let next_free = entry.next;
+        *entry = Entry {
+            process: Process {
+                id,
+                state: State::Ready,
+                parent_id: parent.id,
+                terminal: parent.terminal,
+                exit_status: 0,
+                cpu_ticks: 0,
+                name: name_of(path),
+                ..memory
+            },
+            arguments,
+            waiter: None,
+            waits_for: 0,
+            next,
+            previous,
         };
-        self.arguments[index].set(arguments);
-        self.waiters[index] = None;
-        id
+        self.first_free = next_free;
+        self.connect(previous, this);
+        self.connect(this, next);
+        self.count += 1;
+        (index, id)
     }
 
-    /// Forgets a process and returns its record, so that its memory can be freed.
-    pub fn remove(&mut self, index: usize) -> Process {
-        self.arguments[index].count = 0;
-        self.waiters[index] = None;
-        core::mem::replace(&mut self.processes[index], Process::EMPTY)
+    /// Forgets a process. Returns its record and arguments, so that their memory
+    /// can be freed.
+    pub fn remove(&mut self, index: usize) -> (Process, Option<&'static mut Arguments>) {
+        self.stop_waiting(index);
+        let first_free = self.first_free;
+        let entry = &mut self.entries[index];
+        let (previous, next) = (entry.previous, entry.next);
+        let process = core::mem::replace(&mut entry.process, Process::EMPTY);
+        let arguments = entry.arguments.take();
+        (entry.waiter, entry.next, entry.previous) = (None, first_free, 0);
+        self.first_free = link(index);
+        self.connect(previous, next);
+        if self.cursor.get() == link(index) {
+            self.cursor.set(previous);
+        }
+        self.count -= 1;
+        self.ended -= usize::from(process.state == State::Exited);
+        (process, arguments)
     }
 
     /// A process that has ended and that nothing will wait for, because its
     /// parent is gone. A process cannot free its own stack while it ends, so the
     /// target frees orphans when it starts the next one. Processes started by
     /// the kernel shell are kept for it.
-    pub fn orphan(&self) -> Option<usize> {
-        self.used().find(|&index| {
-            let process = &self.processes[index];
-            process.state == State::Exited
-                && process.parent_id != 0
-                && self.waiters[index].is_none()
-                && !self.used().any(|parent| {
-                    self.processes[parent].id == process.parent_id
-                        && self.processes[parent].state != State::Exited
-                })
-        })
+    pub fn orphan(&mut self) -> Option<usize> {
+        if !self.check_orphans {
+            return None;
+        }
+        let orphan = self.used().find(|&index| {
+            let entry = &self.entries[index];
+            entry.process.state == State::Exited
+                && entry.process.parent_id != 0
+                && entry.waiter.is_none()
+                && self
+                    .find(entry.process.parent_id)
+                    .is_none_or(|parent| self.get(parent).state == State::Exited)
+        });
+        self.check_orphans = orphan.is_some();
+        orphan
     }
 
     /// Records the end of a process. Returns the thread to wake up, if one waits.
     /// Stop the thread of the process before any other can run: a waiter that
     /// finds it still running blocks again, and nothing would wake it.
     pub fn end(&mut self, index: usize, status: i32) -> Option<usize> {
-        self.processes[index].state = State::Exited;
-        self.processes[index].exit_status = status;
-        self.waiters[index].take()
+        let entry = &mut self.entries[index];
+        self.ended += usize::from(entry.process.state != State::Exited);
+        self.check_orphans = true;
+        entry.process.state = State::Exited;
+        entry.process.exit_status = status;
+        let waiter = entry.waiter.take();
+        if let Some(waiting) = waiter.and_then(process_of) {
+            self.entries[waiting].waits_for = 0;
+        }
+        waiter
     }
 
     fn block_on(&mut self, index: usize, thread: usize) -> Result<Wait, Error> {
-        if self.waiters[index].is_some() {
+        if self.entries[index].waiter.is_some() {
             return Err(Error::Busy);
         }
-        self.waiters[index] = Some(thread);
+        self.entries[index].waiter = Some(thread);
+        if let Some(waiting) = process_of(thread) {
+            self.entries[waiting].waits_for = link(index);
+        }
         Ok(Wait::Block)
+    }
+
+    fn stop_waiting(&mut self, index: usize) {
+        let waits_for = core::mem::take(&mut self.entries[index].waits_for);
+        if waits_for != 0 {
+            self.entry(waits_for).waiter = None;
+            self.check_orphans = true;
+        }
     }
 
     /// Lets a thread wait for one process. `current` is the process it runs.
@@ -307,84 +487,62 @@ impl ProcessTable {
         if stopped(index) {
             return Err(Error::NotFound);
         }
-        for waiter in &mut self.waiters {
-            if *waiter == Some(FIRST_PROCESS_THREAD + index) {
-                *waiter = None;
-            }
-        }
+        self.stop_waiting(index);
         Ok(index)
     }
 
-    /// The programs in the foreground of a shell: the one it waits for, the one
-    /// that this waits for, and so on. Returns their IDs, the innermost first.
-    pub fn foreground(&self, shell: u32) -> ([u32; MAX_PROCESSES], usize) {
-        let mut ids = [0; MAX_PROCESSES];
-        let mut count = 0;
-        if let Some(shell) = self.find(shell) {
-            let mut waiter = shell;
-            while let Some(next) = self
-                .waiters
-                .iter()
-                .position(|thread| *thread == Some(FIRST_PROCESS_THREAD + waiter))
-            {
-                // Processes may wait for each other.
-                if count == MAX_PROCESSES || next == shell {
-                    break;
-                }
-                ids[count] = self.processes[next].id;
-                count += 1;
-                waiter = next;
+    /// The ID of the innermost program in the foreground of a shell: the shell
+    /// waits for one, this perhaps for another, and so on. With `before`, only
+    /// programs outside of that one count.
+    pub fn foreground(&self, shell: u32, before: Option<u32>) -> Option<u32> {
+        let shell = self.find(shell)?;
+        let mut innermost = None;
+        let mut place = self.entries[shell].waits_for;
+        // Processes may wait for each other, so this must end at some point.
+        for _ in 0..self.count {
+            if place == 0 || place == link(shell) || Some(self.id(place)) == before {
+                break;
             }
+            innermost = Some(self.id(place));
+            place = self.entries[place as usize - 1].waits_for;
         }
-        ids[..count].reverse();
-        (ids, count)
+        innermost
     }
 
     pub fn attach(&mut self, index: usize, terminal: u64) {
-        self.processes[index].terminal = terminal;
+        self.entries[index].process.terminal = terminal;
     }
 
-    /// Detaches a process from a closed terminal. Returns its ID if it must end
-    /// now. The running process cannot be ended here; it is marked instead.
-    pub fn detach(&mut self, index: usize, terminal: u64, current: Option<usize>) -> Option<u32> {
-        let process = &mut self.processes[index];
-        if process.state == State::Empty || process.terminal != terminal {
-            return None;
+    /// Detaches the next process after `after` from a closed terminal. Returns its
+    /// ID, and whether it must end now. The running process cannot be ended here;
+    /// it is marked instead.
+    pub fn detach_next(
+        &mut self,
+        after: u32,
+        terminal: u64,
+        current: Option<usize>,
+    ) -> Option<(u32, bool)> {
+        let mut place = self.behind(self.seek(after));
+        while place != 0 {
+            let process = &mut self.entry(place).process;
+            if process.terminal == terminal {
+                let ends = current != Some(place as usize - 1);
+                process.terminal = if ends { 0 } else { TERMINAL_CLOSED };
+                return Some((process.id, ends));
+            }
+            place = self.behind(place);
         }
-        if current == Some(index) {
-            process.terminal = TERMINAL_CLOSED;
-            return None;
-        }
-        process.terminal = 0;
-        Some(process.id)
+        None
     }
 
     pub fn account_tick(&mut self, index: usize) {
-        let ticks = &mut self.processes[index].cpu_ticks;
+        let ticks = &mut self.entries[index].process.cpu_ticks;
         *ticks = ticks.saturating_add(1);
     }
+}
 
-    /// All records, with the current state of each thread.
-    pub fn snapshot(&self, state: impl Fn(usize) -> State) -> [Process; MAX_PROCESSES] {
-        let mut processes = self.processes;
-        for (index, process) in processes.iter_mut().enumerate() {
-            if process.state != State::Empty {
-                process.state = state(index);
-            }
-        }
-        processes
-    }
-
-    /// The first records, with the current state of each thread.
-    pub fn snapshot_first<const N: usize>(&self, state: impl Fn(usize) -> State) -> [Process; N] {
-        core::array::from_fn(|index| {
-            let mut process = self.processes[index];
-            if process.state != State::Empty {
-                process.state = state(index);
-            }
-            process
-        })
-    }
+fn process_of(thread: usize) -> Option<usize> {
+    thread.checked_sub(FIRST_PROCESS_THREAD)
 }
 
 impl Default for ProcessTable {
@@ -395,9 +553,19 @@ impl Default for ProcessTable {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use std::boxed::Box;
+    use std::vec::Vec;
 
     const KERNEL_THREAD: usize = 0;
+
+    fn grown() -> ProcessTable {
+        let mut table = ProcessTable::new();
+        assert!(table.grow(Box::leak(Box::new(MaybeUninit::uninit()))));
+        table
+    }
 
     fn thread(index: usize) -> usize {
         FIRST_PROCESS_THREAD + index
@@ -405,13 +573,12 @@ mod tests {
 
     /// Adds a process and returns its index and ID.
     fn add(table: &mut ProcessTable, parent: Option<usize>) -> (usize, u32) {
-        let index = table.free_index().unwrap();
-        (index, table.add(index, Process::EMPTY, "/bin/Test", &[], parent))
+        table.add(Process::EMPTY, "/bin/Test", None, parent)
     }
 
     #[test]
     fn processes_get_new_ids_and_inherit_the_terminal() {
-        let mut table = ProcessTable::new();
+        let mut table = grown();
         assert_eq!(table.count(), 0);
         let (shell, shell_id) = add(&mut table, None);
         table.attach(shell, 3);
@@ -431,7 +598,7 @@ mod tests {
 
     #[test]
     fn a_wait_ends_only_after_the_thread_has_stopped() {
-        let mut table = ProcessTable::new();
+        let mut table = grown();
         let (index, id) = add(&mut table, None);
         let running = |_| false;
         assert_eq!(table.wait(id, KERNEL_THREAD, None, running), Ok(Wait::Block));
@@ -443,13 +610,13 @@ mod tests {
         // Its thread still runs on the stack that would be freed.
         assert_eq!(table.wait(id, KERNEL_THREAD, None, running), Ok(Wait::Block));
         assert_eq!(table.wait(id, KERNEL_THREAD, None, |_| true), Ok(Wait::Ended(index)));
-        assert_eq!(table.remove(index).exit_status, 7);
+        assert_eq!(table.remove(index).0.exit_status, 7);
         assert_eq!(table.wait(id, KERNEL_THREAD, None, |_| true), Err(Error::NotFound));
     }
 
     #[test]
     fn waiting_for_all_visits_every_process() {
-        let mut table = ProcessTable::new();
+        let mut table = grown();
         let (first, _) = add(&mut table, None);
         let (second, _) = add(&mut table, None);
         let first_stopped = |index| index == first;
@@ -465,7 +632,7 @@ mod tests {
 
     #[test]
     fn a_stopped_waiter_does_not_block_others() {
-        let mut table = ProcessTable::new();
+        let mut table = grown();
         let (parent, parent_id) = add(&mut table, None);
         let (child, child_id) = add(&mut table, Some(parent));
         let running = |_| false;
@@ -479,23 +646,29 @@ mod tests {
 
     #[test]
     fn follows_the_foreground_from_a_shell() {
-        let mut table = ProcessTable::new();
+        let mut table = grown();
         let ids: [u32; 4] = core::array::from_fn(|_| add(&mut table, None).1);
-        assert_eq!(table.foreground(ids[2]).1, 0);
+        let shell = ids[2];
+        let running = |_| false;
+        assert_eq!(table.foreground(shell, None), None);
         // The shell in 2 waits for 3, which waits for 0. A kernel thread waits for 1.
-        table.waiters[3] = Some(thread(2));
-        table.waiters[0] = Some(thread(3));
-        table.waiters[1] = Some(KERNEL_THREAD);
-        let (foreground, count) = table.foreground(ids[2]);
-        assert_eq!(&foreground[..count], &[ids[0], ids[3]]);
+        for (waiting, waits_for) in [(2, 3), (3, 0)] {
+            table.wait(ids[waits_for], thread(waiting), Some(waiting), running).unwrap();
+        }
+        table.wait(ids[1], KERNEL_THREAD, None, running).unwrap();
+        assert_eq!(table.foreground(shell, None), Some(ids[0]));
+        assert_eq!(table.foreground(shell, Some(ids[0])), Some(ids[3]));
+        assert_eq!(table.foreground(shell, Some(ids[3])), None);
         // Processes that wait for each other must not cause an endless loop.
-        table.waiters[2] = Some(thread(0));
-        assert_eq!(table.foreground(ids[2]).1, 2);
+        table.wait(shell, thread(0), Some(0), running).unwrap();
+        assert_eq!(table.foreground(shell, None), Some(ids[0]));
+        assert_eq!(table.end(0, 0), Some(thread(3)));
+        assert_eq!(table.foreground(shell, None), Some(ids[3]));
     }
 
     #[test]
     fn exited_processes_are_orphans_only_without_a_running_parent() {
-        let mut table = ProcessTable::new();
+        let mut table = grown();
         let (parent, _) = add(&mut table, None);
         let (child, child_id) = add(&mut table, Some(parent));
         let (other, _) = add(&mut table, None);
@@ -512,18 +685,65 @@ mod tests {
 
     #[test]
     fn closing_a_terminal_ends_its_programs_but_marks_the_caller() {
-        let mut table = ProcessTable::new();
-        let (caller, _) = add(&mut table, None);
+        let mut table = grown();
+        let (caller, caller_id) = add(&mut table, None);
         let (program, program_id) = add(&mut table, None);
         let (other, _) = add(&mut table, None);
         for (index, terminal) in [(caller, 1), (program, 1), (other, 2)] {
             table.attach(index, terminal);
         }
-        assert_eq!(table.detach(caller, 1, Some(caller)), None);
-        assert_eq!(table.detach(program, 1, Some(caller)), Some(program_id));
-        assert_eq!(table.detach(other, 1, Some(caller)), None);
+        assert_eq!(table.detach_next(0, 1, Some(caller)), Some((caller_id, false)));
+        assert_eq!(table.detach_next(caller_id, 1, Some(caller)), Some((program_id, true)));
+        assert_eq!(table.detach_next(program_id, 1, Some(caller)), None);
         let terminals = [caller, program, other].map(|index| table.get(index).terminal);
         assert_eq!(terminals, [TERMINAL_CLOSED, 0, 2]);
+    }
+
+    #[test]
+    fn processes_stay_sorted_while_the_table_grows_and_places_are_reused() {
+        let mut table = ProcessTable::new();
+        assert_eq!((table.free_index(), table.find(1), table.next_after(0)), (None, None, None));
+        let mut expected = Vec::new();
+        let mut most = 0;
+        let mut random = 77u32;
+        for _ in 0..4 * CHUNK {
+            if table.free_index().is_none() {
+                assert!(table.grow(Box::leak(Box::new(MaybeUninit::uninit()))));
+            }
+            expected.push(add(&mut table, None).1);
+            most = most.max(expected.len());
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            if random >> 16 & 3 == 0 {
+                let id = expected.remove((random >> 18) as usize % expected.len());
+                table.remove(table.find(id).unwrap());
+                assert_eq!(table.find(id), None);
+            }
+            let ids: Vec<_> = table.used().map(|index| table.get(index).id).collect();
+            assert_eq!((&ids, ids.len()), (&expected, table.count()));
+        }
+        let next = |after| table.next_after(after).map(|index| table.get(index).id);
+        for after in (0..=*expected.last().unwrap()).rev() {
+            assert_eq!(next(after), expected.iter().copied().find(|&id| id > after));
+        }
+        assert_eq!(table.entries.len(), most.next_multiple_of(CHUNK), "free places are used first");
+        // The numbers start again, but not with one that is in use.
+        table.last_id = u32::MAX;
+        let id = add(&mut table, None).1;
+        assert!(!expected.contains(&id) && expected.iter().all(|&other| other > id || other < id));
+        assert_eq!(table.used().filter(|&index| table.get(index).id == id).count(), 1);
+        assert!(table.used().map(|index| table.get(index).id).is_sorted());
+    }
+
+    #[test]
+    fn a_new_table_is_all_zero_and_can_hold_every_process() {
+        let mut table = Box::new(ProcessTable::new());
+        let size = size_of_val(&*table);
+        let bytes = unsafe { core::slice::from_raw_parts((&raw const *table).cast::<u8>(), size) };
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        for _ in 0..MAX_PROCESSES / CHUNK {
+            assert!(table.grow(Box::leak(Box::new(MaybeUninit::uninit()))));
+        }
+        assert!(!table.grow(Box::leak(Box::new(MaybeUninit::uninit()))));
     }
 
     #[test]

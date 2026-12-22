@@ -14,7 +14,10 @@ Use the [PowerShell helper](./github.ps1) for issues and pull requests of `Neand
 - Open issues for larger tasks, not for every small fix. Search the open ones first.
 - Large goals are epics: issues with the label `epic` whose parts are sub-issues. Put new larger tasks into a fitting epic, and mark an issue that must wait for another one as blocked.
 - Open a pull request only for a branch that is pushed and tested, and say what was tested and what was not.
-- Merging, deleting branches, and closing issues or pull requests of other people is up to the user, unless they ask for it.
+- An issue belongs to one epic, but a milestone can group issues of several epics. Set it with `SetMilestone`; pull requests count as issues here.
+- One pull request into `master` groups the features of a milestone. Keep adding to the open one instead of opening several.
+- The agent that coordinates the work may merge it when the milestone is complete, all checks have passed for exactly that commit, a trial on the board has passed if the Pi is affected, and there are no conflicts. Other agents do not merge.
+- Deleting branches, and closing issues or pull requests of other people, is up to the user.
 - Link related work: `Part of #12` in a pull request, or `Closes #12` if merging it finishes the task.
 
 ## Use
@@ -33,10 +36,14 @@ $github = '.\.github\skills\github\github.ps1'
 & $github AddSubIssue -Number 9 -Other 3   # 3 becomes part of 9
 & $github BlockedBy -Number 5 -Other 4     # 5 waits for 4
 
+& $github ListMilestones
+& $github SetMilestone -Number 4 -Milestone 2
+
 & $github ListPulls -State all
 & $github CreatePull -Title 'Run any number of programs' -Head feature/name -Base master -BodyFile $file -Draft
 & $github GetPull -Number 13
 & $github UpdatePull -Number 13 -BodyFile $file
+& $github MergePull -Number 13 -Commit (git rev-parse origin/feature/name)
 ```
 
 `UpdateIssue` and `UpdatePull` replace the whole text. `GetPull` also shows whether the branch can be merged without conflicts; right after a change GitHub may not know yet.

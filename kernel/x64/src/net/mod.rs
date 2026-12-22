@@ -2,15 +2,18 @@
 
 mod qemu_diagnostics;
 
+use core::fmt::Write;
+
 pub(crate) use mantos_core::net::{checksum, frame};
-use mantos_core::net::stack::{Config, Link, Stack};
+use mantos_core::net::stack::{Config, Link, NetworkConfig, Stack};
 use mantos_core::Ethernet;
 
 use crate::drivers::{e1000, timer};
 
-// The network that QEMU offers to its guests.
-const MY_IP: u32 = 0x0a00_020f; // 10.0.2.15
+// QEMU's DHCP server uses these addresses; the fixed values are only a fallback.
+const MY_IP: u32 = 0x0a00_020f; // 10.0.2.15 fallback
 const GATEWAY_IP: u32 = 0x0a00_0202; // 10.0.2.2
+const DNS_IP: u32 = 0x0a00_0203; // 10.0.2.3
 const NETMASK: u32 = 0xffff_ff00;
 
 static mut STACK: Stack = Stack::new();
@@ -22,6 +25,15 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let stack = unsafe { &mut *core::ptr::addr_of_mut!(STACK) };
     stack.set_time(timer::ticks());
     let result = operation(stack);
+    finish(stack);
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
+/// The part of [`with_stack`] that is the same for all operations.
+#[inline(never)]
+fn finish(stack: &mut Stack) {
+    report_address(stack);
     // What the adapter cannot take now follows at the next tick.
     while stack
         .frame_to_send()
@@ -32,13 +44,33 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     if stack.take_event() {
         crate::sched::notify();
     }
-    crate::sched::interrupt_restore(flags);
-    result
 }
 
+/// Writes a new address and where it comes from to the serial port.
+fn report_address(stack: &Stack) {
+    static mut REPORTED: (u32, bool) = (0, false);
+    let current = (stack.config().ip, stack.has_dhcp_lease());
+    if current.0 == 0 || current == unsafe { REPORTED } {
+        return;
+    }
+    unsafe { REPORTED = current };
+    let source = if current.1 { "lease acquired" } else { "fallback address" };
+    let [a, b, c, d] = current.0.to_be_bytes();
+    let _ = write!(Serial, "DHCP: {source}\nDHCP: address {a}.{b}.{c}.{d}\n");
+}
+
+struct Serial;
+
+impl Write for Serial {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        crate::drivers::serial::write_str(text);
+        Ok(())
+    }
+}
 /// Called by the driver for every frame.
 pub fn receive_frame(frame: &[u8]) {
-    if qemu_diagnostics::receive_frame(frame) {
+    let diagnostic_address = with_stack(|stack| stack.config().ip == MY_IP);
+    if diagnostic_address && qemu_diagnostics::receive_frame(frame) {
         crate::sched::notify();
     } else {
         with_stack(|stack| stack.receive_frame(frame));
@@ -51,12 +83,10 @@ pub fn init() -> bool {
     unsafe { INITIALIZED = ready };
     if ready {
         with_stack(|stack| {
-            stack.configure(Config {
-                mac: e1000::mac_address(),
-                ip: MY_IP,
-                netmask: NETMASK,
-                gateway: GATEWAY_IP,
-            });
+            let mac = e1000::mac_address();
+            let fallback = Config { mac, ip: MY_IP, netmask: NETMASK, gateway: GATEWAY_IP };
+            let settings = NetworkConfig::automatic(mac, Some(fallback)).with_dns(DNS_IP);
+            stack.configure_network(settings);
             stack.set_link(Link::Up);
         });
         qemu_diagnostics::init();
@@ -82,8 +112,12 @@ pub fn poll() {
     let flags = crate::sched::interrupt_save();
     if unsafe { INITIALIZED } {
         e1000::poll();
-        qemu_diagnostics::poll();
-        with_stack(Stack::poll);
+        with_stack(|stack| {
+            stack.poll();
+            if stack.config().ip == MY_IP {
+                qemu_diagnostics::poll();
+            }
+        });
     }
     crate::sched::interrupt_restore(flags);
 }
