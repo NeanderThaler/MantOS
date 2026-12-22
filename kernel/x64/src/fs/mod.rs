@@ -1,13 +1,60 @@
-pub mod fat32;
-
 use core::ops::{Deref, DerefMut};
 
+use mantos_core::block::BlockDevice;
 use mantos_core::files::FileSystem;
 
 use crate::arch::x86_64::idt::{irq_restore, irq_save};
 use crate::drivers::ata::AtaDrive;
 
-pub use fat32::{DirectoryEntryInfo, Fat32};
+pub use mantos_core::fat32::DirectoryEntryInfo;
+
+/// PC compatibility API over the shared FAT32 implementation.
+pub struct Fat32<B: BlockDevice>(mantos_core::fat32::Fat32<B>);
+
+impl<B: BlockDevice> Fat32<B> {
+    pub fn mount(device: B) -> Option<Self> {
+        mantos_core::fat32::Fat32::mount_first_valid(device)
+            .ok()
+            .map(Self)
+    }
+
+    pub fn read_file(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
+        self.0.read_file(path, output).ok()
+    }
+
+    pub fn read_file_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Option<usize> {
+        self.0.read_file_range(path, offset, output).ok()
+    }
+
+    pub fn list_directory(
+        &mut self,
+        path: &str,
+        output: &mut [DirectoryEntryInfo],
+    ) -> Option<usize> {
+        self.0.list_directory(path, output).ok()
+    }
+
+    pub fn write_file(&mut self, path: &str, input: &[u8]) -> bool {
+        self.0.write_file(path, input).is_ok()
+    }
+
+    pub fn append_file(&mut self, path: &str, input: &[u8]) -> bool {
+        self.0.append_file(path, input).is_ok()
+    }
+
+    pub fn file_exists(&mut self, path: &str) -> bool {
+        self.0.file_exists(path)
+    }
+
+    pub fn directory_exists(&mut self, path: &str) -> bool {
+        self.0.directory_exists(path)
+    }
+}
 
 const MAX_DIRECTORY_ENTRIES: usize = 256;
 

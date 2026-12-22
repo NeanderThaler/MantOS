@@ -23,7 +23,7 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [text_mode.rs](../kernel/x64/src/drivers/text_mode.rs): saves and restores the VGA text console around graphics mode.
 - [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
-- [block.rs](../kernel/x64/src/drivers/block.rs): block-device interface used by the filesystem.
+- [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
 The separate user-mode desktop window manager is described in the [desktop guide](programs/desktop.md); it is a user process, not a kernel driver.
@@ -139,7 +139,7 @@ The older `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/drivers/hdd.h`, and pa
 | [vga.rs](../kernel/x64/src/drivers/vga.rs) | VGA text output, cursor, clearing, and scrolling |
 | [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs) | PS/2 scancode input and layout interface |
 | [timer.rs](../kernel/x64/src/drivers/timer.rs) | 100 Hz PIT tick counter |
-| [ata.rs](../kernel/x64/src/drivers/ata.rs) and [block.rs](../kernel/x64/src/drivers/block.rs) | ATA/IDE PIO transfers and block-device interface |
+| [ata.rs](../kernel/x64/src/drivers/ata.rs) and [block.rs](../kernel/shared/src/block.rs) | ATA/IDE PIO transfers and block-device interface |
 | [registry.rs](../kernel/x64/src/drivers/registry.rs) | Driver operations, ownership, and interrupt-safe lifecycle |
 
 ### Legacy pre-kernel (32-bit C++)

@@ -1,7 +1,7 @@
 #![no_std]
 
 pub mod board;
-pub mod block;
+pub use mantos_core::{block, fat32, filesystem, partition};
 pub mod card;
 #[cfg(target_arch = "arm")]
 pub mod console;
@@ -12,8 +12,6 @@ pub mod dwc;
 pub use mantos_core::elf as elf32;
 #[cfg(target_arch = "arm")]
 mod enumerate;
-pub mod fat32;
-pub mod filesystem;
 pub mod gpio;
 #[cfg(target_arch = "arm")]
 pub mod interrupts;
@@ -25,7 +23,6 @@ pub mod native_card;
 pub mod native_log;
 #[cfg(target_arch = "arm")]
 pub mod network;
-pub mod partition;
 pub mod preallocated_log;
 #[cfg(target_arch = "arm")]
 pub mod process;
