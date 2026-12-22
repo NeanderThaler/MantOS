@@ -5,11 +5,13 @@ use mantos_sdk as sdk;
 use crate::canvas::{Canvas, Kernel, INK};
 use crate::clipboard::{Keys, Memory, Paste, CAPACITY};
 use crate::geometry::Rect;
-use crate::scene::{Command, Menu, Scene, Summary, Target, SIZES};
-use crate::session_manager::{Press, Window, MAX_WINDOWS, TITLE_HEIGHT};
+use crate::gui_screen::GuiScreen;
+use crate::scene::{gui_content, Command, Menu, Scene, Summary, Target, SIZES};
+use crate::session_manager::{Press, Window, WindowKind, MAX_WINDOWS, TITLE_HEIGHT};
 use crate::settings;
 use crate::terminal_screen::{Text, LINES, MAX_COLUMNS};
 use crate::wallpaper::Wallpaper;
+use mantos_gui::{encode_input, Input, INPUT_PACKET_SIZE};
 
 const KEY_RELEASED: u8 = 0x80;
 const KEY_EXTENDED: u8 = 0xe0;
@@ -45,10 +47,14 @@ struct Desktop {
     extended_key: bool,
     shift: bool,
     control: bool,
-    /// The columns and rows last reported to each terminal.
+    /// The columns and rows last reported to each terminal or GUI content area.
     sizes: [(usize, usize); MAX_WINDOWS],
+    /// The GUI window that received the current left-button press.
+    gui_press: Option<u64>,
+    last_focused: Option<u64>,
     /// A screen size chosen in the menu.
     new_size: Option<(u32, u32)>,
+    large_gui: [usize; MAX_WINDOWS],
 }
 
 /// Returns the command of a function key, given its scancode without the
@@ -60,6 +66,8 @@ fn function_key(code: u8) -> Option<Command> {
         0x3d => Some(Command::NextWindow),
         0x3e => Some(Command::Zoom),
         0x40 => Some(Command::NextLayout),
+        0x41 => Some(Command::Notepad),
+        0x42 => Some(Command::Calculator),
         0x43 => Some(Command::Close),
         0x44 => Some(Command::Leave),
         _ => None,
@@ -77,10 +85,11 @@ impl Desktop {
         screen: Rect,
         pid: u32,
         texts: [&'static mut Text; MAX_WINDOWS],
+        guis: &'static mut [GuiScreen; MAX_WINDOWS],
         clipboard: &'static mut Memory,
     ) -> Self {
         Self {
-            scene: Scene::new(screen, pid, texts),
+            scene: Scene::new(screen, pid, texts, guis),
             cursor_x: screen.width / 2,
             cursor_y: screen.height / 2,
             left_pressed: false,
@@ -94,7 +103,10 @@ impl Desktop {
             shift: false,
             control: false,
             sizes: [(0, 0); MAX_WINDOWS],
+            gui_press: None,
+            last_focused: None,
             new_size: None,
+            large_gui: [0; MAX_WINDOWS],
         }
     }
 
@@ -127,11 +139,94 @@ impl Desktop {
         }
     }
 
+    fn ensure_large_gui_storage(&mut self, id: u64) -> bool {
+        let index = id as usize - 1;
+        if self.large_gui[index] != 0 {
+            return true;
+        }
+        let length = mantos_gui::LARGE_FRAME_PAYLOAD * 2;
+        let address = sdk::memory_map(length);
+        if address <= 0 {
+            return false;
+        }
+        let storage = unsafe {
+            core::slice::from_raw_parts_mut(address as *mut u8, length)
+        };
+        let (decoder, frame) = storage.split_at_mut(mantos_gui::LARGE_FRAME_PAYLOAD);
+        self.scene.gui[index].set_large_storage(decoder, frame);
+        self.large_gui[index] = address as usize;
+        true
+    }
+
+    fn release_large_gui(&mut self, id: u64) {
+        let index = id as usize - 1;
+        self.scene.gui[index].clear_large_storage();
+        let address = core::mem::take(&mut self.large_gui[index]);
+        if address != 0 {
+            let _ = sdk::memory_unmap(address, mantos_gui::LARGE_FRAME_PAYLOAD * 2);
+        }
+    }
+
+    fn end_window(&mut self, window: Window) {
+        end_shell(window.id, window.pid);
+        if window.kind.is_gui() {
+            self.release_large_gui(window.id);
+        }
+    }
+
+    /// Opens a graphical application without putting a shell in its window.
+    fn open_gui_application(&mut self, path: &str, kind: WindowKind) {
+        if !self.scene.can_open() {
+            return;
+        }
+        let terminal = sdk::terminal_create();
+        let name = match terminal {
+            1 => "1",
+            2 => "2",
+            3 => "3",
+            4 => "4",
+            _ => return,
+        };
+        let id = terminal as u64;
+        if kind == WindowKind::Notepad && !self.ensure_large_gui_storage(id) {
+            let _ = sdk::terminal_close(id);
+            return;
+        }
+        let arguments = [name];
+        let pid = sdk::run_with_args(path, &arguments);
+        if pid <= 0 {
+            let _ = sdk::terminal_close(id);
+            if kind == WindowKind::Notepad {
+                self.release_large_gui(id);
+            }
+            return;
+        }
+        self.scene.gui[id as usize - 1].reset();
+        self.sizes[id as usize - 1] = (0, 0);
+        self.gui_press = None;
+        if !self.scene.windows.open_gui_kind(id, pid as u32, kind) {
+            end_shell(id, pid as u32);
+            if kind.is_gui() {
+                self.release_large_gui(id);
+            }
+        }
+    }
+
+    fn open_calculator(&mut self) {
+        self.open_gui_application("/bin/calc", WindowKind::Calculator);
+    }
+
+    fn open_notepad(&mut self) {
+        self.open_gui_application("/bin/notepad", WindowKind::Notepad);
+    }
+
     fn run(&mut self, command: Command) {
         let windows = &mut self.scene.windows;
         let focused = windows.focused().map(|window| window.id);
         match command {
             Command::NewShell => self.open_shell(None),
+            Command::Calculator => self.open_calculator(),
+            Command::Notepad => self.open_notepad(),
             Command::Program(command) => self.open_shell(Some(command)),
             Command::NextWindow => windows.focus_next(),
             Command::NextLayout => windows.arrange_next(),
@@ -157,8 +252,8 @@ impl Desktop {
                 }
             }
             Command::Close => {
-                if let Some(Window { id, pid, .. }) = focused.and_then(|id| windows.close(id)) {
-                    end_shell(id, pid);
+                if let Some(window) = focused.and_then(|id| windows.close(id)) {
+                    self.end_window(window);
                 }
             }
         }
@@ -166,8 +261,10 @@ impl Desktop {
     }
 
     fn leave(&mut self) -> ! {
-        for window in self.scene.windows.windows() {
-            end_shell(window.id, window.pid);
+        for index in 0..MAX_WINDOWS {
+            if let Some(window) = self.scene.windows.window(index as u64 + 1).copied() {
+                self.end_window(window);
+            }
         }
         sdk::exit(0)
     }
@@ -181,6 +278,7 @@ impl Desktop {
         }
         self.scene.menu = Menu::Closed;
         let windows = &mut self.scene.windows;
+        let mut closed = None;
         match target {
             // Clicking the button of the active shell hides it.
             Target::Shell(id) if windows.focused().is_some_and(|window| window.id == id) => {
@@ -188,11 +286,22 @@ impl Desktop {
             }
             Target::Shell(id) => windows.focus(id),
             Target::Windows => match windows.press(x, y) {
-                Press::Close(window) => end_shell(window.id, window.pid),
-                Press::Text(id) => self.start_selecting(id),
+                Press::Close(window) => closed = Some(window),
+                Press::Text(id) => {
+                    if self.scene.windows.window(id).is_some_and(|window| {
+                        window.kind.is_gui()
+                    }) {
+                        self.gui_press = Some(id);
+                    } else {
+                        self.start_selecting(id);
+                    }
+                }
                 Press::Inside | Press::Outside => {}
             },
             _ => {}
+        }
+        if let Some(window) = closed {
+            self.end_window(window);
         }
     }
 
@@ -229,10 +338,10 @@ impl Desktop {
             return;
         }
         self.scene.menu = Menu::Closed;
-        let Some(Window { id, rect, .. }) = self.scene.windows.window_at(x, y).copied() else {
+        let Some(Window { id, rect, kind, .. }) = self.scene.windows.window_at(x, y).copied() else {
             return;
         };
-        if y < rect.y + TITLE_HEIGHT {
+        if kind != WindowKind::Terminal || y < rect.y + TITLE_HEIGHT {
             return;
         }
         self.scene.windows.focus(id);
@@ -283,6 +392,54 @@ impl Desktop {
         }
     }
 
+    fn send_input(id: u64, input: Input) {
+        let mut packet = [0; INPUT_PACKET_SIZE];
+        encode_input(input, &mut packet);
+        for &byte in &packet {
+            loop {
+                let result = sdk::terminal_send(id, byte);
+                if result == 0 {
+                    break;
+                }
+                if result != -3 {
+                    return;
+                }
+                sdk::wait_event(1);
+            }
+        }
+    }
+
+    fn focused_gui(&self) -> Option<u64> {
+        self.scene
+            .windows
+            .focused()
+            .filter(|window| window.kind.is_gui())
+            .map(|window| window.id)
+    }
+
+    fn route_gui_mouse(&self, left: bool, right: bool, wheel: Option<i8>) {
+        let id = self.gui_press.or_else(|| {
+            self.scene.windows.window_at(self.cursor_x, self.cursor_y).and_then(|window| {
+                (window.kind.is_gui()).then_some(window.id)
+            })
+        });
+        let Some(id) = id else {
+            return;
+        };
+        let Some(window) = self.scene.windows.window(id) else {
+            return;
+        };
+        if let Some(steps) = wheel {
+            Self::send_input(id, Input::Wheel(steps));
+            return;
+        }
+        let content = gui_content(window.rect);
+        let x = (self.cursor_x - content.x).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let y = (self.cursor_y - content.y).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let buttons = u8::from(left) | (u8::from(right) << 1);
+        Self::send_input(id, Input::Mouse { x, y, buttons });
+    }
+
     fn mouse(&mut self, event: &sdk::MouseEvent, screen: Rect) {
         if event.overflow != 0 {
             return;
@@ -291,6 +448,7 @@ impl Desktop {
         // The mouse reports upward movement as positive.
         self.cursor_y = (self.cursor_y - i32::from(event.dy)).clamp(0, screen.height - 1);
         let pressed = event.left != 0;
+        let right = event.right != 0;
         if self.left_pressed {
             self.scene.windows.drag_to(self.cursor_x, self.cursor_y);
             self.select();
@@ -299,16 +457,24 @@ impl Desktop {
                 self.selecting = None;
             }
         } else if pressed {
+            self.gui_press = None;
             self.press();
-        } else if event.right != 0 && !self.right_pressed {
+        } else if right && !self.right_pressed {
             self.right_press();
         }
-        self.left_pressed = pressed;
-        self.right_pressed = event.right != 0;
         if event.wheel != 0 {
             self.wheel(isize::from(event.wheel));
             self.select();
         }
+        let wheel = (event.wheel != 0).then(|| event.wheel.clamp(-128, 127) as i8);
+        if wheel.is_some() || self.gui_press.is_some() || !pressed || !self.left_pressed {
+            self.route_gui_mouse(pressed, right, wheel);
+        }
+        if !pressed {
+            self.gui_press = None;
+        }
+        self.left_pressed = pressed;
+        self.right_pressed = right;
     }
 
     /// Scrolls the window under the pointer, which need not be the active one.
@@ -317,8 +483,10 @@ impl Desktop {
         if self.scene.target(x, y) != Target::Windows {
             return;
         }
-        if let Some(id) = self.scene.windows.window_at(x, y).map(|window| window.id) {
-            self.scene.terminals[id as usize - 1].scroll(steps * WHEEL_LINES);
+        if let Some(window) = self.scene.windows.window_at(x, y) {
+            if window.kind == WindowKind::Terminal {
+                self.scene.terminals[window.id as usize - 1].scroll(steps * WHEEL_LINES);
+            }
         }
     }
 
@@ -326,6 +494,9 @@ impl Desktop {
         if scancode == KEY_EXTENDED {
             // Held back until the next byte tells which key it is.
             self.extended_key = true;
+            if let Some(id) = self.focused_gui() {
+                Self::send_input(id, Input::Key(scancode));
+            }
             return;
         }
         let extended = core::mem::replace(&mut self.extended_key, false);
@@ -346,6 +517,12 @@ impl Desktop {
             }
             if scancode == KEY_ESCAPE && self.scene.menu != Menu::Closed {
                 self.scene.menu = Menu::Closed;
+                return;
+            }
+        }
+        if let Some(window) = self.scene.windows.focused() {
+            if window.kind.is_gui() {
+                Self::send_input(window.id, Input::Key(scancode));
                 return;
             }
         }
@@ -418,12 +595,44 @@ impl Desktop {
     }
 
     fn report_sizes(&mut self) {
-        for window in self.scene.windows.windows() {
-            let size = (window.columns(), window.rows());
+        let focused = self.scene.windows.focused().map(|window| window.id);
+        if focused != self.last_focused {
+            for index in 0..self.scene.windows.windows().len() {
+                let window = self.scene.windows.windows()[index];
+                if window.kind.is_gui() {
+                    Self::send_input(window.id, Input::Focus(Some(window.id) == focused));
+                }
+            }
+            self.last_focused = focused;
+        }
+        for index in 0..self.scene.windows.windows().len() {
+            let window = self.scene.windows.windows()[index];
             let reported = &mut self.sizes[window.id as usize - 1];
-            if *reported != size {
-                *reported = size;
-                let _ = sdk::terminal_resize(window.id, size.0, size.1);
+            match window.kind {
+                WindowKind::Terminal => {
+                    let size = (window.columns(), window.rows());
+                    if *reported != size {
+                        *reported = size;
+                        let _ = sdk::terminal_resize(window.id, size.0, size.1);
+                    }
+                }
+                WindowKind::Calculator | WindowKind::Notepad => {
+                    let content = gui_content(window.rect);
+                    let size = (
+                        content.width.max(1) as usize,
+                        content.height.max(1) as usize,
+                    );
+                    if *reported != size {
+                        *reported = size;
+                        Self::send_input(
+                            window.id,
+                            Input::Resize {
+                                width: u16::try_from(size.0).unwrap_or(u16::MAX),
+                                height: u16::try_from(size.1).unwrap_or(u16::MAX),
+                            },
+                        );
+                    }
+                }
             }
         }
     }
@@ -440,14 +649,32 @@ impl Desktop {
         }
     }
 
-    /// Reads new text and removes the windows of shells that have ended.
+    fn read_gui(&mut self, id: u64) {
+        let mut buffer = [0u8; 1024];
+        loop {
+            let length = sdk::terminal_recv(id, &mut buffer);
+            if length <= 0 {
+                break;
+            }
+            let length = (length as usize).min(buffer.len());
+            for &byte in &buffer[..length] {
+                self.scene.gui[id as usize - 1].push(byte);
+            }
+        }
+    }
+
+    /// Reads new output and removes windows whose processes have ended.
     fn update_shells(&mut self) {
         let known = sdk::processes(&mut self.scene.processes);
         for id in 1..=MAX_WINDOWS as u64 {
-            let Some(pid) = self.scene.windows.window(id).map(|window| window.pid) else {
+            let Some(window) = self.scene.windows.window(id).copied() else {
                 continue;
             };
-            self.read_terminal(id);
+            let pid = window.pid;
+            match window.kind {
+                WindowKind::Terminal => self.read_terminal(id),
+                WindowKind::Calculator | WindowKind::Notepad => self.read_gui(id),
+            }
             let running = self.scene.processes.processes.iter().any(|process| {
                 process.id == u64::from(pid)
                     && matches!(
@@ -457,6 +684,9 @@ impl Desktop {
             });
             if known && !running {
                 self.scene.windows.close(id);
+                if window.kind.is_gui() {
+                    self.release_large_gui(id);
+                }
                 let _ = sdk::wait(pid);
                 let _ = sdk::terminal_close(id);
             }
@@ -466,14 +696,21 @@ impl Desktop {
 
 // Too large for the stack. All zero, so it takes no space in the program file.
 static mut TEXTS: [Text; MAX_WINDOWS] = [[[0; MAX_COLUMNS]; LINES]; MAX_WINDOWS];
+static mut GUI_SCREENS: [GuiScreen; MAX_WINDOWS] = [
+    GuiScreen::new(),
+    GuiScreen::new(),
+    GuiScreen::new(),
+    GuiScreen::new(),
+];
 static mut CLIPBOARD: Memory = [0; CAPACITY];
 
 pub fn run(mut info: sdk::GraphicsInfo) -> ! {
     let screen = Rect::new(0, 0, info.width as i32, info.height as i32);
     let color = info.rgb(INK[0], INK[1], INK[2]);
     let texts = unsafe { &mut *core::ptr::addr_of_mut!(TEXTS) };
+    let guis = unsafe { &mut *core::ptr::addr_of_mut!(GUI_SCREENS) };
     let clipboard = unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) };
-    let mut desktop = Desktop::new(screen, sdk::getpid(), texts.each_mut(), clipboard);
+    let mut desktop = Desktop::new(screen, sdk::getpid(), texts.each_mut(), guis, clipboard);
     let saved = settings::load().is_some_and(|size| desktop.change_size(size, &mut info));
     if !saved {
         desktop.scene.wallpaper = Wallpaper::load(&info);
@@ -512,7 +749,8 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
         let damage = desktop
             .scene
             .damage(painted.as_ref(), &summary)
-            .union(desktop.scene.take_text_damage());
+            .union(desktop.scene.take_text_damage())
+            .union(desktop.scene.take_gui_damage());
         painted = Some(summary);
         if !damage.is_empty() {
             canvas.begin(damage);
@@ -520,6 +758,7 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
             if !canvas.finish() {
                 sdk::exit(1);
             }
+            desktop.scene.gui_painted(damage);
         }
         // Moving the cursor also shows what was painted.
         let moved = cursor != (desktop.cursor_x, desktop.cursor_y);

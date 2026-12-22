@@ -43,7 +43,17 @@ PARENT_RS_SOURCES = $(wildcard $(PARENT_DIR)/src/*.rs $(PARENT_DIR)/../sdk/src/*
 DESKTOP_DIR = programs/desktop
 DESKTOP_ELF = $(DESKTOP_DIR)/target/x86_64-unknown-none/release/desktop
 DESKTOP_ENTRY = $(DESKTOP_DIR)/target/entry.o
-DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs $(DESKTOP_DIR)/../sdk/src/*.rs)
+DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs $(DESKTOP_DIR)/../sdk/src/*.rs $(DESKTOP_DIR)/../gui/src/*.rs)
+
+CALCULATOR_DIR = programs/calculator
+CALCULATOR_ELF = $(CALCULATOR_DIR)/target/x86_64-unknown-none/release/calculator
+CALCULATOR_ENTRY = $(CALCULATOR_DIR)/target/entry.o
+CALCULATOR_RS_SOURCES = $(wildcard $(CALCULATOR_DIR)/src/*.rs $(CALCULATOR_DIR)/../sdk/src/*.rs $(CALCULATOR_DIR)/../gui/src/*.rs)
+
+NOTEPAD_DIR = programs/notepad
+NOTEPAD_ELF = $(NOTEPAD_DIR)/target/x86_64-unknown-none/release/notepad
+NOTEPAD_ENTRY = $(NOTEPAD_DIR)/target/entry.o
+NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs)
 
 TOP_DIR = programs/top
 TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
@@ -223,6 +233,26 @@ $(DESKTOP_ENTRY): $(DESKTOP_DIR)/../sdk/src/entry.asm
 $(DESKTOP_ELF): $(DESKTOP_RS_SOURCES) $(wildcard $(DESKTOP_DIR)/assets/*) $(DESKTOP_ENTRY) $(DESKTOP_DIR)/../sdk/linker.ld $(DESKTOP_DIR)/Cargo.toml $(DESKTOP_DIR)/.cargo/config.toml
 	cd $(DESKTOP_DIR) && cargo build --release
 
+.PHONY: calculator_image
+calculator_image: $(CALCULATOR_ELF)
+
+$(CALCULATOR_ENTRY): $(CALCULATOR_DIR)/../sdk/src/entry.asm
+	mkdir -p $(CALCULATOR_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(CALCULATOR_ELF): $(CALCULATOR_RS_SOURCES) $(CALCULATOR_ENTRY) $(CALCULATOR_DIR)/../sdk/linker.ld $(CALCULATOR_DIR)/Cargo.toml $(CALCULATOR_DIR)/.cargo/config.toml
+	cd $(CALCULATOR_DIR) && cargo build --release
+
+.PHONY: notepad_image
+notepad_image: $(NOTEPAD_ELF)
+
+$(NOTEPAD_ENTRY): $(NOTEPAD_DIR)/../sdk/src/entry.asm
+	mkdir -p $(NOTEPAD_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/.cargo/config.toml
+	cd $(NOTEPAD_DIR) && cargo build --release
+
 .PHONY: top_image
 top_image: $(TOP_ELF)
 
@@ -293,7 +323,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image top_image status_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -305,6 +335,8 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(HELLO_ELF) /mnt/mantosHD/bin/hello
 	sudo cp $(PARENT_ELF) /mnt/mantosHD/bin/parent
 	sudo cp $(DESKTOP_ELF) /mnt/mantosHD/bin/desktop
+	sudo cp $(CALCULATOR_ELF) /mnt/mantosHD/bin/calc
+	sudo cp $(NOTEPAD_ELF) /mnt/mantosHD/bin/notepad
 	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
 	sudo cp $(STATUS_ELF) /mnt/mantosHD/bin/status
 	sudo cp $(LOAD_ELF) /mnt/mantosHD/bin/load

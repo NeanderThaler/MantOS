@@ -17,6 +17,7 @@ mod canvas;
 mod clipboard;
 mod desktop;
 mod geometry;
+mod gui_screen;
 mod label;
 mod logo;
 mod scene;

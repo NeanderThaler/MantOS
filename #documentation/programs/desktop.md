@@ -2,7 +2,7 @@
 
 `desktop` is a separate user-mode graphical process. It uses the [MantOS SDK](sdk.md) to query the framebuffer, draw through kernel syscalls, and consume keyboard and mouse events. The kernel shell starts `/bin/desktop`; the process is not part of the text-mode `msh` shell.
 
-It opens with a welcome screen. Click **New shell** or press F2 to open a terminal window with its own `msh`. The menu can also open one that starts the text editor or the process list. Up to four windows can be open at once, because the kernel has four terminals.
+It opens with a welcome screen. Click **New shell** or press F2 to open a terminal window with its own `msh`. The menu can also open the graphical **Calculator**, **Notepad**, the text editor, or the process list. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
 
 ## Controls
 
@@ -13,6 +13,8 @@ It opens with a welcome screen. Click **New shell** or press F2 to open a termin
 | F3 | Go to the next window |
 | F4 | Fill the screen with the active window, or put it back |
 | F6 | Change the layout: grid, one large window beside the rest, cascade |
+| F7 | Open the graphical notepad |
+| F8 | Open the graphical calculator |
 | F9 | Close the active window |
 | F10 | End all shells and return to the text console |
 | Esc | Close the menu |
@@ -31,7 +33,9 @@ With the mouse:
 - drag over text to select it, and click to remove the selection;
 - right-click a window to copy its selection, or to paste if nothing is selected;
 - turn the wheel to scroll through earlier output of the window under the pointer, active or not;
-- click a shell in the taskbar to show it, or the active one to hide it;
+- click a window in the taskbar to show it, or the active one to hide it;
+- click calculator or notepad buttons with the mouse, or use their keyboard controls;
+- use Notepad's **Plain** and **Preview** buttons or F5 to switch between editing and read-only Markdown view;
 - use the three taskbar icons to arrange all visible windows;
 - click the process count to open the System panel.
 
@@ -69,7 +73,13 @@ A terminal holds 128 keys. When it is full, the desktop continues once the progr
 
 ## Window sizes
 
-The desktop reports each window's columns and rows to the kernel, so that programs such as the editor can use the whole window.
+The desktop reports each terminal window's columns and rows to the kernel, so that programs such as the editor can use the whole window. Graphical windows instead receive their content dimensions through the GUI protocol.
+
+## Graphical applications
+
+The **Calculator** menu starts `/bin/calc` directly, without a shell. **Notepad** starts `/bin/notepad` the same way. The desktop paints their frames and routes mouse and keyboard events through the existing terminal byte channels. The shared `mantos-gui` toolkit defines the drawing and framing format; see the [calculator guide](calculator.md#gui-toolkit-and-ipc) and [notepad guide](notepad.md). The desktop remains the exclusive framebuffer owner, and closing the window ends the application.
+
+Calculator-sized frames use the original 128-command payload. Applications can opt into larger frames with dynamically mapped desktop storage and GUI text-run commands. The desktop expands UTF-8 text runs into clipped glyph commands, so the notepad can render a full text window without a second framebuffer owner or a new kernel ABI.
 
 ## Screen sizes
 
@@ -102,20 +112,21 @@ The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus
 | [main.rs](../../programs/desktop/src/main.rs) | Process entry, graphics query, and panic handling |
 | [desktop.rs](../../programs/desktop/src/desktop.rs) | Main loop, keys, mouse, and shell processes |
 | [scene.rs](../../programs/desktop/src/scene.rs) | Appearance, clickable areas, and repaint areas |
-| [session_manager.rs](../../programs/desktop/src/session_manager.rs) | Window order, movement, resizing, snapping, hiding, and layouts |
+| [session_manager.rs](../../programs/desktop/src/session_manager.rs) | Terminal and GUI window order, movement, resizing, snapping, hiding, and layouts |
+| [gui_screen.rs](../../programs/desktop/src/gui_screen.rs) | Incremental GUI frame decoding and latest-frame storage |
 | [wallpaper.rs](../../programs/desktop/src/wallpaper.rs), [bmp.rs](../../programs/desktop/src/bmp.rs) | Loading and painting the wallpaper |
 | [logo.rs](../../programs/desktop/src/logo.rs) | Logo and the arrangement of the welcome screen |
 | [settings.rs](../../programs/desktop/src/settings.rs) | The saved screen size |
 | [canvas.rs](../../programs/desktop/src/canvas.rs) | Colors, text, and draw-command batches |
 | [terminal_screen.rs](../../programs/desktop/src/terminal_screen.rs) | Terminal text, wrapping, scrolling, editing, and selecting |
 | [clipboard.rs](../../programs/desktop/src/clipboard.rs) | Copied text and pasting it as keys |
-| [geometry.rs](../../programs/desktop/src/geometry.rs) | Rectangles |
+| [geometry.rs](../../programs/desktop/src/geometry.rs) | Re-export of the shared GUI rectangle type |
 
 See the [window manager plan](../window-manager-plan.md) and [graphics plan](../graphics.md) for the architecture and remaining work.
 
 ## Build, test and install
 
-Run `make desktop_image` from the repository root to build the executable. The normal `copystuff` target installs it as `/bin/desktop` in `mantoshdd.img`, and the wallpapers in `/wallpapers`. The desktop and the kernel must be updated together, because older kernels refuse the character and clip commands.
+Run `make desktop_image`, `make calculator_image`, and `make notepad_image` from the repository root to build the executables. The normal `copystuff` target installs them as `/bin/desktop`, `/bin/calc`, and `/bin/notepad` in `mantoshdd.img`, and the wallpapers in `/wallpapers`. The desktop and the kernel must be updated together, because older kernels refuse the character and clip commands.
 
 Run the tests on the host in `programs/desktop`. This target needs no C compiler:
 
