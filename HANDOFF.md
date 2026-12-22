@@ -48,7 +48,7 @@ The GPIO, SPI and ST7789 display drivers are merged too, with a separate display
 ## Next steps
 
 1. **Test failure behavior on the board:** an unplugged cable, then a second normal run.
-2. **Give ARM the processor part of the shared scheduler:** exceptions, a timer interrupt, context switching and interrupt blocking. Prove two threads in QEMU first. Compare with the [PC part](./kernel/x64/src/sched/mod.rs).
+2. **Run the [thread test image](./kernel/arm/rust/README.md#threads-on-the-shared-scheduler) on the board.** Threads work on the shared scheduler in QEMU. The image needs its own pinned entry in [pi_launch.py](./tools/pi_launch.py).
 3. **Build one ARM kernel that keeps running,** with the log and network as threads. Keep the location, marker and write-range checks. This needs a watchdog policy for longer runs.
 4. **Run the same `hello` program on both machines.** The [Pi desktop plan](./%23documentation/raspberry-pi-desktop-plan.md) lists the steps, including the system calls that are still tied to the PC.
 

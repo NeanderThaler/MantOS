@@ -22,7 +22,8 @@ def output(*args):
     return subprocess.check_output(args, text=True)
 
 
-def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False):
+def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
+          threads=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -74,6 +75,8 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     print(f"Verified ARM1176 soft-float: {obj} and {elf} (not firmware)")
     if native_log:
         name = "mantos-native-log"
+    elif threads:
+        name = "mantos-threads"
     else:
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
     feature = "native-log-write" if write else "ethernet-log" if sd_log else None
@@ -94,8 +97,8 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
         if ("write_sector" in output(PREFIX + "nm", firmware)) != write:
             sys.exit(f"{name}: SD write code must be present only in the write image")
-    if sd_log:
-        name = "mantos-ethernet-log"
+    if sd_log or threads:
+        name = "mantos-threads" if threads else "mantos-ethernet-log"
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
     image = obj.with_name(name + ".bin")
     subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
@@ -182,15 +185,18 @@ if __name__ == "__main__":
     parser.add_argument("--log-slots", type=int)
     parser.add_argument("--marker-run-id", type=int)
     parser.add_argument("--display", action="store_true", help="build the isolated ST7789 bring-up image")
+    parser.add_argument("--threads", action="store_true", help="build the thread test image")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-mac")
     parser.add_argument("--run-id", type=int)
     args = parser.parse_args()
-    if args.ethernet + args.native_log + args.display > 1:
-        parser.error("choose only one of --ethernet, --native-log and --display")
+    if args.ethernet + args.native_log + args.display + args.threads > 1:
+        parser.error("choose only one of --ethernet, --native-log, --display and --threads")
     if args.native_log and args.check:
         parser.error("test the native SD logger with kernel/arm/check_native_log.py")
+    if args.threads and args.check:
+        parser.error("test the thread image with kernel/arm/check_threads.py")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
     if args.write and not args.native_log or args.sd_log and not args.ethernet:
         parser.error("--write requires --native-log, and --sd-log requires --ethernet")
@@ -228,7 +234,7 @@ if __name__ == "__main__":
         os.environ["MANTOS_LOG_CONFIG"] = str(config_path)
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
-                                        args.sd_log, args.display)
+                                        args.sd_log, args.display, args.threads)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,

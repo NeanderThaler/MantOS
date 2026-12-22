@@ -100,7 +100,7 @@ Move code in small pieces. After each, all PC tests and the QEMU regression test
 | Piece | What stays behind for each processor | Status |
 | --- | --- | --- |
 | [Terminals](../kernel/shared/src/terminal.rs) | [Locking and waiting](../kernel/x64/src/terminal.rs) | **Shared** |
-| [Scheduler](../kernel/shared/src/sched.rs) | [Switching threads, blocking interrupts, waiting for an interrupt](../kernel/x64/src/sched/mod.rs) | **Shared** |
+| [Scheduler](../kernel/shared/src/sched.rs) | Switching threads, blocking interrupts, waiting for an interrupt: [PC](../kernel/x64/src/sched/mod.rs), [Pi](../kernel/arm/rust/src/sched.rs) | **Shared** |
 | [Processes](../kernel/shared/src/process.rs) | [Page tables, address ranges, entering a program](../kernel/x64/src/process/mod.rs) | **Shared** |
 | [Keyboard layout](../kernel/shared/src/keyboard_layout.rs) and AltGr codes | Reading the device; the input queue is still in the [PC driver](../kernel/x64/src/drivers/keyboard.rs) | **Shared**, except the queue |
 | [System calls](syscalls.md) | Reading and writing registers | Open |
@@ -113,10 +113,10 @@ ARMv6 has no 64-bit atomic counters. The shared scheduler uses plain counters, r
 
 Each part gets its own small test image in QEMU before the next begins.
 
-1. **Exceptions:** handlers for system calls, interrupts and memory faults, with separate stacks. A fault in the kernel shows its address on the screen.
+1. **Exceptions, partly done:** [handlers](../kernel/arm/rust/src/interrupts.rs) for interrupts and faults exist. System calls, and showing a fault on the screen, are open.
 2. **Memory protection and caches:** the kernel in 1 MiB sections, programs in 4 KiB pages. Device registers must never be cached, and the screen memory only be write-combined. After a program is loaded, the instruction cache must be emptied.
-3. **Timer:** 100 interrupts per second from the system timer.
-4. **Switching:** two threads take turns, one sleeps and wakes, both end.
+3. **Timer, done in QEMU:** 100 interrupts per second from the system timer.
+4. **Switching, done in QEMU:** two threads take turns, one sleeps and wakes, both end. `make arm-threads-check` [tests this](../kernel/arm/rust/README.md#threads-on-the-shared-scheduler).
 5. **Programs:** start code and linker script for ARM in the [SDK](programs/sdk.md), then the existing checked [ELF32 loader](../kernel/arm/rust/src/elf32.rs).
 
 **Done when** `hello`, `parent`, `worker` and `msh` run in QEMU with output on the screen, a faulting program ends without affecting others, and repeated starts and stops lose no memory.

@@ -113,6 +113,34 @@ make arm-native-log-check DTB=board.dtb        # use a device tree captured from
 
 [check_native_log.py](../check_native_log.py) runs both images on QEMU's `raspi1ap` machine with an 8 GiB card laid out like the real one, and compares the whole card after each boot. It also checks both LEDs and the reset time. QEMU does not model card busy time, torn writes or the watchdog delay. The [pipeline tests](tests/native_log_pipeline.rs) cover the first two with a mock. See [the Raspberry Pi plan](../../../%23documentation/raspberry-pi-plan.md) before any board trial.
 
+## Threads on the shared scheduler
+
+[sched.rs](src/sched.rs) and [interrupts.rs](src/interrupts.rs) are the processor side of the [scheduler shared with the PC](../../shared/src/sched.rs). They offer the same functions as the [PC side](../../x64/src/sched/mod.rs). **They have run in QEMU only, not on the board.**
+
+- **Interrupts:** channel 3 of the system timer interrupts 100 times per second. All other interrupt sources are off.
+- **Switching:** an interrupted thread keeps its registers on its own 16 KiB stack. The kernel runs in supervisor mode with the MMU and caches off.
+- **Faults:** the handler saves the kind, address and thread in `KERNEL_FAULT`, then stops. The watchdog resets the board.
+
+There are no processes or system calls yet, and nothing stops a thread from overrunning its stack.
+
+`make arm-threads` builds `mantos-threads.bin`, which checks this by itself. It uses no storage, USB or network. The lights and reset time work as for the SD images:
+
+| Groups of flashes | Reset after | Failed check |
+| --- | --- | --- |
+| None, steady light | 60 s | None |
+| 1 | 90 s | The timer has the right speed |
+| 2 | 120 s | Two threads that never give way take turns |
+| 3 | 150 s | They keep their registers and flags |
+| 4 | 180 s | A thread sleeps for the requested time |
+| 5 | 210 s | Events and wake-ups reach the right thread |
+| 6 | 240 s | Threads end, and 100 others take their place |
+
+```sh
+make arm-threads-check      # needs qemu-system-arm
+```
+
+[check_threads.py](../check_threads.py) runs the image in QEMU. It also checks that a dead timer is reported and that a processor fault is recorded.
+
 ## ABI checks
 
 The ELF32 little-endian ARMv6 object identifies `arm1176jzf-s` and calls `__aeabi_fmul` and `__aeabi_fadd`. [Arm's ELF specification](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst) defines `EF_ARM_ABI_FLOAT_SOFT` for executables and shared objects, not relocatable objects. The object flag `0x05000000` is therefore not a failure. Check the GNU-linked ELF for `0x05000200` (EABI5, soft-float) and reject VFP register argument passing. The execution test verifies the base calling convention on this sample, not a complete kernel.

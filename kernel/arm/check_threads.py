@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Run the thread test image on QEMU's BCM2835 (raspi1ap).
+
+The image checks itself; this adds a dead timer and a processor fault. See
+check_native_log.py for how QEMU enters the image. Passing is not hardware evidence.
+"""
+
+import argparse
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+from check_native_log import PASSED, RETURN, ROOT, Machine, device_tree
+from check_probe import read_symbols
+
+TIMER_STAGE = 1
+UNDEFINED = struct.pack("<I", 0xE7F000F0)  # udf #0
+UNDEFINED_FAULT = 1
+
+
+def build():
+    output = subprocess.run([sys.executable, ROOT / "kernel/arm/rust/build.py", "--threads"],
+                            check=True, stdout=subprocess.PIPE, text=True).stdout
+    print(output.splitlines()[-1])
+    return Path(re.search(r"^Trial image: (.*?) \(", output, re.M)[1])
+
+
+def patched(image, directory, address, instruction):
+    """A copy that starts one function with another instruction."""
+    raw = bytearray(image.read_bytes())
+    raw[address - 0x8000:address - 0x8000 + 4] = instruction
+    copy = directory / "patched.bin"
+    copy.write_bytes(raw)
+    shutil.copy(image.with_suffix(".elf"), copy.with_suffix(".elf"))
+    return copy
+
+
+def check_result(qemu, image, directory, expected):
+    result, light, reset_at, _ = Machine(
+        qemu, image, device_tree(), None, directory, result="THREADS_RESULT").finish()
+    assert result == expected, f"result {result:#x}, expected {expected:#x}"
+    if result == PASSED:
+        assert light == {(True, True)}, light
+    target = 60 if result == PASSED else 60 + 30 * result
+    assert target - 1.5 <= reset_at <= target, f"resets after {reset_at:.1f} s, not {target}"
+
+
+def check_fault(qemu, image, directory, address, fault):
+    """The fault is recorded, and nothing refreshes the watchdog afterwards."""
+    machine = Machine(qemu, image, device_tree(), None, directory, result="THREADS_RESULT")
+    try:
+        deadline = time.monotonic() + 20
+        while not (kind := machine.word(fault)):
+            assert time.monotonic() < deadline, "no fault recorded"
+            time.sleep(0.05)
+        assert (kind, machine.word(fault + 4)) == (UNDEFINED_FAULT, address)
+        time.sleep(1)
+        assert machine.word(machine.result) == machine.word(machine.last_feed) == 0
+    finally:
+        machine.process.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--qemu", default="qemu-system-arm")
+    args = parser.parse_args()
+    image = build()
+    symbols = read_symbols(image.with_suffix(".elf"))
+    timer, thread = symbols["start_timer"], symbols["thread_main"]
+    cases = {
+        "threads take turns, sleep, wake, end and are replaced":
+            lambda path: check_result(args.qemu, image, path, PASSED),
+        "a dead timer is reported":
+            lambda path: check_result(args.qemu, patched(image, path, timer, RETURN), path,
+                                      TIMER_STAGE),
+        "a fault is recorded and stops the board":
+            lambda path: check_fault(args.qemu, patched(image, path, thread, UNDEFINED), path,
+                                     thread, symbols["KERNEL_FAULT"]),
+    }
+    failures = 0
+    for name, check in cases.items():
+        with tempfile.TemporaryDirectory(prefix="mantos-threads-") as directory:
+            try:
+                check(Path(directory))
+                print(f"ok    {name}")
+            except Exception as exc:
+                failures += 1
+                print(f"FAIL  {name}: {type(exc).__name__}: {exc}")
+    print(f"{len(cases) - failures}/{len(cases)} emulated scenarios passed; not hardware evidence")
+    return bool(failures)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
