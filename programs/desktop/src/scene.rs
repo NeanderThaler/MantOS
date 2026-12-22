@@ -545,9 +545,12 @@ impl Scene {
             WindowKind::Calculator => Label::new(format_args!("Calculator")),
             WindowKind::Notepad => Label::new(format_args!("Notepad")),
         };
-        canvas.label(x + 16, head, 36, name.as_str(), icon);
         let pid = Label::new(format_args!("pid {}", window.pid));
-        canvas.label(x + 80, head, 36, pid.as_str(), note);
+        let (title, pid) = title_bar_layout(width, name.as_str(), pid.as_str());
+        canvas.label(x + 16, head, 36, title, icon);
+        if let Some(pid) = pid {
+            canvas.label(x + 16 + text_width(title) + 8, head, 36, pid, note);
+        }
         canvas.rect(x + width - 112, y + 25, 13, 1, icon);
         canvas.outline(Rect::new(x + width - 71, y + 14, 13, 12), 1, icon);
         paint_cross(canvas, x + width - 29, y + 14, icon);
@@ -888,6 +891,17 @@ fn paint_cross<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, color: Color)
     }
 }
 
+/// Fits the title and pid before the title-bar buttons. Titles and pids are ASCII.
+fn title_bar_layout<'a>(width: i32, title: &'a str, pid: &'a str) -> (&'a str, Option<&'a str>) {
+    let available = (width.saturating_sub(112 + 16) / CHARACTER_WIDTH).max(0) as usize;
+    if title.len() + 1 + pid.len() <= available {
+        (title, Some(pid))
+    } else {
+        let end = title.len().min(available);
+        (title.get(..end).unwrap_or(""), None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1224,6 +1238,80 @@ mod tests {
             assert!(scene.windows.open(id, id as u32));
         }
         assert!(!scene.can_open());
+    }
+
+    #[derive(Default)]
+    struct TitleGlyphs(Vec<(i32, i32, u32, u32)>);
+
+    impl Surface for &mut TitleGlyphs {
+        fn submit(&mut self, commands: &[sdk::DrawCommand]) -> bool {
+            self.0.extend(commands.iter().filter(|command| {
+                command.kind == sdk::DrawCommand::GLYPH && command.y < TITLE_HEIGHT
+            }).map(|command| (command.x, command.y, command.width as u32, command.color)));
+            true
+        }
+
+        fn image(&mut self, _: &sdk::Image, _: &[u8], _: &[u32; 256]) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn title_bar_text_never_overlaps() {
+        let mut scene = scene();
+        let rgb = |color: Color| {
+            (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
+        };
+        for width in crate::session_manager::GUI_MIN_WIDTH..=2560 {
+            for kind in [WindowKind::Terminal, WindowKind::Calculator, WindowKind::Notepad] {
+                for pid in [1, 99999, u32::MAX] {
+                    let window = Window {
+                        id: 1,
+                        pid,
+                        kind,
+                        rect: Rect::new(0, 0, width, TITLE_HEIGHT),
+                        restore: None,
+                        hidden: false,
+                    };
+                    let mut glyphs = TitleGlyphs::default();
+                    let info = sdk::GraphicsInfo {
+                        width: width as u32,
+                        height: TITLE_HEIGHT as u32,
+                        red_mask: 0xff0000,
+                        red_shift: 16,
+                        green_mask: 0xff00,
+                        green_shift: 8,
+                        blue_mask: 0xff,
+                        ..sdk::GraphicsInfo::EMPTY
+                    };
+                    let mut canvas = Canvas::new(info, &mut glyphs);
+                    canvas.begin(window.rect);
+                    scene.paint_window(&mut canvas, &window, true);
+                    assert!(canvas.finish());
+                    let title = glyphs.0.iter().filter(|glyph| glyph.3 == rgb(INK))
+                        .collect::<Vec<_>>();
+                    let pid_labels = glyphs.0.iter().filter(|glyph| glyph.3 == rgb(NOTE))
+                        .collect::<Vec<_>>();
+                    for title_glyph in &title {
+                        for pid_glyph in &pid_labels {
+                            assert!(title_glyph.0 != pid_glyph.0,
+                                "{kind:?} {width} {pid}: {title_glyph:?} {pid_glyph:?}");
+                        }
+                    }
+                    let buttons = Rect::new(width - 112, 0, 112, TITLE_HEIGHT);
+                    assert!(title.iter().chain(&pid_labels).all(|glyph| {
+                        !buttons.contains(glyph.0, glyph.1)
+                    }), "{kind:?} {width} {pid}");
+                }
+            }
+        }
+        assert_eq!(
+            title_bar_layout(384, "Calculator", "pid 4294967295").1,
+            Some("pid 4294967295")
+        );
+        let (title, pid) = title_bar_layout(200, "Calculator", "pid 4294967295");
+        assert_eq!(pid, None);
+        assert!(title.len() < "Calculator".len());
     }
 
     #[test]
