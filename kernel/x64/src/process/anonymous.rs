@@ -263,7 +263,9 @@ fn unmap_one(page_directory: u64, address: u64, slot: usize) -> bool {
 }
 
 fn unmap_range(page_directory: u64, start: u64, pages: u64, slot: usize) -> bool {
-    for offset in 0..pages {
+    // From the end, because looking for entries left in a table stops at the
+    // first one. From the start, large ranges would take seconds.
+    for offset in (0..pages).rev() {
         let Some(address) = start.checked_add(offset * PAGE_SIZE) else { return false };
         if !unmap_one(page_directory, address, slot) {
             return false;

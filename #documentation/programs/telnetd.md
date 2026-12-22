@@ -1,6 +1,6 @@
 # Telnetd process
 
-`telnetd` is a basic user-mode telnet server for the 64-bit kernel's QEMU `e1000` network path. The kernel shell starts it automatically alongside `webserver` when networking is available. It listens on `10.0.2.15:23` and provides a remote `mantos>` shell.
+`telnetd` is a basic user-mode telnet server for the 64-bit kernel's QEMU `e1000` network path. The kernel shell starts it automatically alongside `webserver` when networking is available. It listens on `10.0.2.15:23` and provides a remote `mantos>` shell. If the port is already in use, for example because the copy started at boot is still running, the program ends with a message.
 
 The server supports basic telnet negotiation, line editing with backspace, CRLF input, and up to three independent sessions. Its shell commands are `help`, `exit`, `ls [path]`, `cat <path>`, `cd [path]`, `pwd`, `ps`, `spawn <executable>`, `wait <pid>`, and direct executable names with optional whitespace-separated arguments, such as `mrustc /compiler/hello.rs /bin/hello`. It is intentionally smaller than the console `msh` shell: it does not provide the editor, keyboard-layout commands, or a full terminal emulator.
 

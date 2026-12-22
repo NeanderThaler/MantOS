@@ -26,6 +26,10 @@ pub struct Thread {
     pub kernel_stack_top: u64,
     pub waiting_process: usize,
     pub start: crate::arch::x86_64::user::UserStart,
+    /// Something happened since the thread last waited for an event.
+    pub event: bool,
+    /// The tick at which a thread waiting for an event continues without one.
+    pub deadline: Option<u64>,
 }
 
 extern "C" fn empty_entry() {}
@@ -41,6 +45,8 @@ impl Thread {
             kernel_stack_top: 0,
             waiting_process: usize::MAX,
             start: crate::arch::x86_64::user::UserStart::empty(),
+            event: false,
+            deadline: None,
         }
     }
 }
@@ -63,7 +69,7 @@ extern "C" {
 pub fn interrupt_save() -> u64 {
     let flags: u64;
     unsafe {
-        asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem));
+        asm!("pushfq", "pop {}", "cli", out(reg) flags);
     }
     flags
 }
@@ -76,7 +82,7 @@ pub fn interrupt_save() -> u64 {
 #[cfg(not(test))]
 pub fn interrupt_restore(flags: u64) {
     if flags & (1 << 9) != 0 {
-        unsafe { asm!("sti", options(nomem, nostack)) };
+        unsafe { asm!("sti", options(nostack)) };
     }
 }
 
@@ -110,6 +116,8 @@ unsafe fn initialize_kernel_slot(index: usize, entry: ThreadEntry, id: u32) {
     THREADS[index].id = id;
     THREADS[index].kernel_stack_top = 0;
     THREADS[index].waiting_process = usize::MAX;
+    THREADS[index].event = false;
+    THREADS[index].deadline = None;
     THREADS[index].state = ThreadState::Ready;
 }
 
@@ -137,6 +145,8 @@ unsafe fn initialize_user_slot(
     (entry_rsp as *mut u64).write(core::ptr::addr_of!(THREADS[index].start) as u64);
     THREADS[index].id = pid;
     THREADS[index].page_directory = page_directory;
+    THREADS[index].event = false;
+    THREADS[index].deadline = None;
     THREADS[index].state = ThreadState::Ready;
 }
 
@@ -152,10 +162,11 @@ fn allocate_id() -> u32 {
 
 extern "C" fn idle_entry() {
     loop {
-        unsafe {
-            asm!("sti", options(nomem, nostack));
-            asm!("hlt", options(nomem, nostack));
-        }
+        // An interrupt may have made a thread ready. `sti` takes effect after
+        // `hlt`, so one that arrives after this check still ends the halt.
+        let _ = interrupt_save();
+        schedule();
+        unsafe { asm!("sti", "hlt", options(nostack)) };
     }
 }
 
@@ -197,6 +208,7 @@ pub fn spawn_user(
         }
         initialize_user_slot(slot, pid, entry, stack, page_directory, kernel_stack_top);
     }
+    notify();
     interrupt_restore(flags);
     Ok(slot)
 }
@@ -256,6 +268,7 @@ pub fn kill_user(process_index: usize) {
             THREADS[slot].state = ThreadState::Exited;
         }
     }
+    notify();
     interrupt_restore(flags);
 }
 
@@ -376,6 +389,69 @@ pub fn wake(index: usize) {
     interrupt_restore(flags);
 }
 
+/// Tells every thread that something may have changed: input, output, network
+/// traffic, or the start or end of a process. Threads look for themselves.
+pub fn notify() {
+    let flags = interrupt_save();
+    notify_in(application_threads());
+    interrupt_restore(flags);
+}
+
+/// All threads except the idle one. Call this with interrupts disabled.
+fn application_threads() -> &'static mut [Thread] {
+    let threads = unsafe { &mut *core::ptr::addr_of_mut!(THREADS) };
+    &mut threads[..IDLE_INDEX]
+}
+
+fn notify_in(threads: &mut [Thread]) {
+    for thread in threads {
+        thread.event = true;
+        end_wait(thread);
+    }
+}
+
+/// Continues a thread that waits for an event, but not one that waits for the
+/// end of a process.
+fn end_wait(thread: &mut Thread) {
+    if thread.deadline.take().is_some() && thread.state == ThreadState::Blocked {
+        thread.state = ThreadState::Ready;
+    }
+}
+
+fn expire_waits(threads: &mut [Thread], now: u64) {
+    for thread in threads {
+        if thread.deadline.is_some_and(|deadline| deadline <= now) {
+            end_wait(thread);
+        }
+    }
+}
+
+/// Sleeps until an event or for a number of ticks. Returns at once if there
+/// was an event since the last call, so that none is missed between looking
+/// for work and waiting. Returns `false` if the time ran out.
+pub fn wait_event(ticks: u32) -> bool {
+    let flags = interrupt_save();
+    let current = current();
+    if unsafe { !THREADS[current].event } {
+        if ticks == 0 {
+            schedule();
+        } else {
+            let deadline = TOTAL_TICKS.load(Ordering::Relaxed) + u64::from(ticks);
+            unsafe { THREADS[current].deadline = Some(deadline) };
+            block_current();
+        }
+    }
+    let happened = unsafe { core::mem::replace(&mut THREADS[current].event, false) };
+    interrupt_restore(flags);
+    happened
+}
+
+/// Hands an event back that a kernel function used up while waiting for
+/// something else on behalf of the current process.
+pub fn return_event() {
+    unsafe { THREADS[CURRENT].event = true };
+}
+
 pub fn current_id() -> u32 {
     unsafe { THREADS[CURRENT].id }
 }
@@ -389,7 +465,8 @@ pub fn cpu_stats() -> (u64, u64) {
 
 pub fn on_timer_tick() {
     if unsafe { INITIALIZED } {
-        TOTAL_TICKS.fetch_add(1, Ordering::Relaxed);
+        let now = TOTAL_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+        expire_waits(application_threads(), now);
         let current = unsafe { CURRENT };
         if current == IDLE_INDEX {
             IDLE_TICKS.fetch_add(1, Ordering::Relaxed);
@@ -429,6 +506,7 @@ pub fn exit_current() -> ! {
     unsafe {
         let current = CURRENT;
         THREADS[current].state = ThreadState::Exited;
+        notify();
         schedule();
     }
     loop {
@@ -483,6 +561,30 @@ mod tests {
         threads[1] = thread(ThreadState::Exited);
         threads[IDLE_INDEX] = thread(ThreadState::Ready);
         assert_eq!(select_next(&threads, 0), Some(IDLE_INDEX));
+    }
+
+    #[test]
+    fn events_and_deadlines_wake_only_threads_that_wait_for_them() {
+        let waiting = |deadline| Thread {
+            deadline,
+            ..thread(ThreadState::Blocked)
+        };
+        let mut threads = [waiting(Some(5)), waiting(Some(9)), waiting(None), waiting(Some(5))];
+        threads[3].state = ThreadState::Exited;
+
+        expire_waits(&mut threads, 4);
+        assert_eq!(threads[0].state, ThreadState::Blocked);
+        expire_waits(&mut threads, 5);
+        assert_eq!(threads[0].state, ThreadState::Ready);
+        assert_eq!(threads[1].state, ThreadState::Blocked);
+        assert!(!threads[0].event);
+
+        notify_in(&mut threads);
+        assert_eq!(threads[1].state, ThreadState::Ready);
+        // This one waits for a process, but still learns about the event later.
+        assert_eq!(threads[2].state, ThreadState::Blocked);
+        assert!(threads[2].event);
+        assert_eq!(threads[3].state, ThreadState::Exited);
     }
 
     #[test]

@@ -125,6 +125,10 @@ pub fn kill(pid: u64) -> u64 {
         return ERROR_PROCESS_NOT_FOUND;
     }
     match crate::process::kill(pid as u32) {
+        // The caller ended the owner of its own terminal, such as the desktop.
+        Ok(()) if crate::process::current_terminal() == crate::process::TERMINAL_CLOSED => {
+            crate::process::exit_active(-1)
+        }
         Ok(()) => 0,
         Err(crate::process::ERROR_BUSY) => ERROR_PROCESS_BUSY,
         Err(_) => ERROR_PROCESS_NOT_FOUND,

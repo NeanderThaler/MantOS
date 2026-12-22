@@ -142,13 +142,13 @@ Connecting to port 23 immediately returns a `mantos>` prompt that can read files
 
 ## Medium priority
 
-**9. Critical sections are not compiler barriers.** [`interrupt_save`](kernel/x64/src/sched/mod.rs#L66), its [IDT twin](kernel/x64/src/arch/x86_64/idt.rs#L174) and the `mov cr3` blocks use `options(nomem)`. That tells the compiler it may move memory accesses across `cli`, `sti` and page-table switches. The code relies on these to protect `static mut` data. Remove `nomem` from them, and keep a single implementation.
+**9. Critical sections are not compiler barriers.** [`interrupt_save`](kernel/x64/src/sched/mod.rs#L66), its [IDT twin](kernel/x64/src/arch/x86_64/idt.rs#L174) and the `mov cr3` blocks use `options(nomem)`. That tells the compiler it may move memory accesses across `cli`, `sti` and page-table switches. The code relies on these to protect `static mut` data. Remove `nomem` from them, and keep a single implementation. **Status: partly fixed.** The scheduler's pair no longer uses it; the IDT twin and the `mov cr3` blocks still do.
 
 **10. `waitall` hangs the kernel shell.** [`waitall`](kernel/x64/src/process/mod.rs#L304) waits for every process, including the auto-started servers, which never exit. **Reproduced:** no prompt after 15 seconds. Wait only for the caller's children.
 
-**11. The mouse is vertically inverted.** PS/2 reports upward movement as positive, but the desktop [adds `dy`](programs/desktop/src/desktop.rs#L295) to a downward screen axis. **Reproduced:** moving down 100 moved the cursor up 100 pixels. Negate it.
+**11. The mouse is vertically inverted.** PS/2 reports upward movement as positive, but the desktop [adds `dy`](programs/desktop/src/desktop.rs#L295) to a downward screen axis. **Reproduced:** moving down 100 moved the cursor up 100 pixels. Negate it. **Status: fixed.**
 
-**12. Large output disappears in desktop shells.** [Terminal writes](kernel/x64/src/arch/x86_64/terminal_syscall.rs#L43) over 2,048 bytes are rejected, and [`msh`](programs/msh/src/main.rs#L71) ignores the error. `cat` of a larger file prints nothing. Split writes into chunks. The editor also cannot work there, because [clear-screen and cursor calls](programs/msh/src/main.rs#L153) do nothing in a terminal; either support escape sequences or refuse to start.
+**12. Large output disappears in desktop shells.** [Terminal writes](kernel/x64/src/arch/x86_64/terminal_syscall.rs#L43) over 2,048 bytes are rejected, and [`msh`](programs/msh/src/main.rs#L71) ignores the error. `cat` of a larger file prints nothing. Split writes into chunks. The editor also cannot work there, because [clear-screen and cursor calls](programs/msh/src/main.rs#L153) do nothing in a terminal; either support escape sequences or refuse to start. **Status: fixed.** Full terminals also make writers wait now, where they used to drop old output.
 
 **13. TCP details**
 - It advertises a [16 KiB window](kernel/x64/src/net/mod.rs#L336) but has a [4 KiB buffer](kernel/x64/src/net/mod.rs#L20). Excess data is dropped and must be resent. Advertise the free space.
@@ -157,7 +157,7 @@ Connecting to port 23 immediately returns a `mantos>` prompt that can read files
 
 **14. The E1000 driver writes a device-owned register.** [`complete_transmits`](kernel/x64/src/drivers/e1000.rs#L547) writes the transmit head on every poll. The hardware owns that register while transmission is enabled. QEMU tolerates it; real hardware may drop or resend frames. Delete the write.
 
-**15. Everything busy-waits.** There is no sleep or blocking-read syscall. Programs can read a 100 Hz tick count only through the process snapshot. The kernel shell spins, and the servers and desktop loop on `yield`, so the CPU never idles and the idle figure in `top` means little. Add a sleep call first, then blocking `accept`, `recv` and keyboard reads using the existing `block_current`/`wake`.
+**15. Everything busy-waits.** There is no sleep or blocking-read syscall. Programs can read a 100 Hz tick count only through the process snapshot. The kernel shell spins, and the servers and desktop loop on `yield`, so the CPU never idles and the idle figure in `top` means little. Add a sleep call first, then blocking `accept`, `recv` and keyboard reads using the existing `block_current`/`wake`. **Status: fixed** with one call, `SYS_WAIT_EVENT`, that sleeps until any event or a time limit. An idle system now uses 2–5% of a host core in QEMU instead of 100%.
 
 **16. File API and FAT32 limits**
 - [`SYS_FS_READ`](kernel/x64/src/arch/x86_64/fs_syscall.rs#L125) takes no buffer size and assumes 64 KiB. The [`worker`](programs/worker/src/main.rs) test passed a 64-byte buffer (since fixed), which was safe only because `hello.txt` is 24 bytes. Files over 64 KiB cannot be read at all. Add `open`/`read`/`seek`/`close` with explicit lengths.
@@ -167,7 +167,7 @@ Connecting to port 23 immediately returns a `mantos>` prompt that can read files
 
 **17. Memory protection is incomplete.** User pages are all writable and executable, ELF segment permissions are ignored, and the [16 KiB kernel stacks](kernel/x64/src/sched/mod.rs#L12) sit next to each other without guard pages. Once fault handling exists, add guard pages first, then NX and read-only code.
 
-**18. Leaving the desktop does not restore text mode.** [`release_graphics`](kernel/x64/src/drivers/framebuffer.rs#L755) clears the owner but never disables the graphics mode, so the `K>` shell stays invisible. Work on this has started but is not committed.
+**18. Leaving the desktop does not restore text mode.** [`release_graphics`](kernel/x64/src/drivers/framebuffer.rs#L755) clears the owner but never disables the graphics mode, so the `K>` shell stays invisible. **Status: fixed**, tested with QEMU's display adapter only.
 
 **Smaller items**
 - [Serial output](kernel/x64/src/drivers/serial.rs#L14) never waits for the transmitter, so real hardware will lose log bytes.
@@ -206,7 +206,7 @@ The gap was integration testing. The regression tool now covers a faulting proce
 - **Add `.gitattributes`** with `*.sh text eol=lf`. With `core.autocrlf=true`, a fresh Windows clone gives `run.sh` CRLF endings, which breaks it in WSL.
 - **Pin the PC toolchain** with `rust-toolchain.toml`, as the ARM build already does.
 - **Add a licence.** Without one, others cannot legally reuse the code.
-- **Remove dead code:** `kernel/x64/src/program/loader.rs`, `programs/desktop/src/window_manager.rs`, the old boot and C files listed in the README, and the duplicate `path.rs` in `telnetd`. This would also clear many of the kernel's 26 build warnings, which currently hide new ones.
+- **Remove dead code:** `kernel/x64/src/program/loader.rs`, the old boot and C files listed in the README, and the duplicate `path.rs` in `telnetd`. This would also clear many of the kernel's 26 build warnings, which currently hide new ones.
 
 **Secrets:** `.env` is ignored and does not appear in Git history. The Pi helper refuses unknown host keys and deletes its temporary password file. An SSH key would remove the need for a stored password.
 

@@ -131,7 +131,7 @@ From the repository root on ARM Linux, use a fresh target directory and build th
 
 ```sh
 set -eu
-export CARGO_TARGET_DIR="$PWD/kernelarm/rust/target/wire-fixture"
+export CARGO_TARGET_DIR="$PWD/kernel/arm/rust/target/wire-fixture"
 test ! -e "$CARGO_TARGET_DIR"  # choose a new suffix when repeating
 make arm-ethernet-check
 release="$CARGO_TARGET_DIR/ethernet-test/armv6-none-eabi/release/build"
@@ -165,7 +165,7 @@ python3 tools/pi_wire_test.py receive --local 127.0.0.1 --peer 127.0.0.2 \
   --run-id 20261221 --timeout 60
 
 # Sender terminal on the same ARM Linux host:
-out="$PWD/kernelarm/rust/target/wire-fixture/payload"
+out="$PWD/kernel/arm/rust/target/wire-fixture/payload"
 python3 tools/pi_wire_test.py send --local 127.0.0.2 --peer 127.0.0.1 \
   --run-id 20261221 --payload "$out/pi_wire_payload.elf" --timeout 60
 ```
@@ -173,7 +173,7 @@ python3 tools/pi_wire_test.py send --local 127.0.0.2 --peer 127.0.0.1 \
 For a separately approved isolated-LAN run, replace both ends with the reserved local/peer addresses and use the same fresh run ID. To reproduce the tmpfs launch property, use a fresh temporary path in the sender terminal and remove it after the bounded test:
 
 ```sh
-out="$PWD/kernelarm/rust/target/wire-fixture/payload"
+out="$PWD/kernel/arm/rust/target/wire-fixture/payload"
 tmp_payload=/dev/shm/pi_wire_payload.elf
 install -m 0755 "$out/pi_wire_payload.elf" "$tmp_payload"
 python3 tools/pi_wire_test.py send --local 127.0.0.2 --peer 127.0.0.1 \

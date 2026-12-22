@@ -30,65 +30,33 @@ const SAVE_CAPACITY: usize = FILE_CAPACITY * 2;
 static mut LIST_BUFFER: [u8; LIST_CAPACITY] = [0; LIST_CAPACITY];
 static mut FILE_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
 static mut SAVE_BUFFER: [u8; SAVE_CAPACITY] = [0; SAVE_CAPACITY];
-static mut TERMINAL_ID: u64 = 0;
 
-fn terminal_id() -> u64 {
-    unsafe { TERMINAL_ID }
-}
-
+/// The desktop starts a shell with its terminal number and, optionally, a
+/// command to run first.
 fn initialize_terminal() -> bool {
     if sdk::argument_count() < 1 {
         return true;
     }
     let mut buffer = [0u8; 32];
-    let Some(length) = sdk::argument(0, &mut buffer) else {
-        return false;
-    };
-    let mut id = 0u64;
-    for byte in &buffer[..length] {
-        if !byte.is_ascii_digit() {
-            return false;
-        }
-        id = id * 10 + u64::from(byte - b'0');
-    }
-    if (1..=4).contains(&id) && sdk::terminal_bind(id) == 0 {
-        unsafe { *core::ptr::addr_of_mut!(TERMINAL_ID) = id };
-        true
-    } else {
-        false
+    match sdk::argument(0, &mut buffer).map(|length| &buffer[..length]) {
+        Some([digit @ b'1'..=b'4']) => sdk::terminal_bind(u64::from(digit - b'0')) == 0,
+        _ => false,
     }
 }
 
 fn sys_write_char(byte: u8) {
-    if terminal_id() != 0 {
-        let bytes = [byte];
-        let _ = sdk::terminal_write(terminal_id(), &bytes);
-        return;
-    }
     sdk::write_char(byte);
 }
 
 fn sys_write_bytes(bytes: &[u8]) {
-    if terminal_id() != 0 {
-        let _ = sdk::terminal_write(terminal_id(), bytes);
-        return;
-    }
     sdk::write_bytes(bytes);
 }
 
 pub(crate) fn sys_write_str(text: &str) {
-    sys_write_bytes(text.as_bytes());
+    sdk::write_str(text);
 }
 
 fn sys_write_unicode(character: char) {
-    if terminal_id() != 0 {
-        let mut encoded = [0u8; 4];
-        let _ = sdk::terminal_write(
-            terminal_id(),
-            character.encode_utf8(&mut encoded).as_bytes(),
-        );
-        return;
-    }
     sdk::write_unicode(character);
 }
 
@@ -151,24 +119,16 @@ fn path_text(path: &[u8]) -> Option<&str> {
 }
 
 pub(crate) fn sys_clear_screen() {
-    if terminal_id() == 0 {
-        sdk::clear_screen();
-    }
+    sdk::clear_screen();
 }
 
 pub(crate) fn sys_set_cursor(row: usize, column: usize) {
-    if terminal_id() == 0 {
-        sdk::set_cursor(row, column);
-    }
+    sdk::set_cursor(row, column);
 }
 
 pub(crate) fn sys_write_vga(bytes: &[u8]) {
     if !bytes.is_empty() {
-        if terminal_id() != 0 {
-            sys_write_bytes(bytes);
-        } else {
-            sdk::write_vga(bytes);
-        }
+        sdk::write_vga(bytes);
     }
 }
 
@@ -188,21 +148,8 @@ pub(crate) fn sys_write_file(path: &[u8], data: &[u8]) -> bool {
     path_text(path).is_some_and(|path| sdk::write_file(path, data))
 }
 
+/// Returns 0 if no key is waiting. Callers should wait for an event then.
 pub(crate) fn sys_read_char() -> u8 {
-    if terminal_id() != 0 {
-        let mut buffer = [0u8; 1];
-        loop {
-            let result = sdk::terminal_read(terminal_id(), &mut buffer);
-            if result > 0 {
-                return buffer[0];
-            }
-            // The terminal's owner has closed it or ended.
-            if result < 0 {
-                sdk::exit(0);
-            }
-            sdk::yield_now();
-        }
-    }
     sdk::read_char()
 }
 
@@ -359,6 +306,8 @@ fn run_executable(
     let status = sdk::wait(pid);
     if status < 0 {
         sys_write_str("Could not wait for executable\n");
+    } else if status == sdk::EXIT_INTERRUPT {
+        sys_write_str("^C\n");
     } else if status != 0 {
         sys_write_str("Executable exited with an error\n");
     }
@@ -568,18 +517,40 @@ pub extern "C" fn app_main() -> u64 {
     search_path[..DEFAULT_SEARCH_PATH.len()].copy_from_slice(DEFAULT_SEARCH_PATH);
     let mut search_path_length = DEFAULT_SEARCH_PATH.len();
     let mut shift = false;
+    let mut control = false;
     sys_write_str("msh> ");
+    if let Some(first) = sdk::argument(1, &mut line) {
+        sys_write_bytes(&line[..first]);
+        sys_write_char(b'\n');
+        if handle_command(
+            &line[..first],
+            &mut cwd,
+            &mut cwd_length,
+            &mut search_path,
+            &mut search_path_length,
+        ) {
+            return 0;
+        }
+        sys_write_str("msh> ");
+    }
 
     loop {
         let scancode = sys_read_char();
         if scancode == 0 {
-            core::hint::spin_loop();
+            sdk::wait_event(u32::MAX);
             continue;
         }
 
         match scancode {
             0x2a | 0x36 => shift = true,
             0xaa | 0xb6 => shift = false,
+            0x1d => control = true,
+            0x9d => control = false,
+            0x2e if control => {
+                sys_write_str("^C\nmsh> ");
+                length = 0;
+            }
+            _ if control => {}
             0x1c => {
                 sys_write_char(b'\n');
                 if handle_command(

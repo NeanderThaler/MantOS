@@ -34,6 +34,7 @@ Start with [Immediate next steps](immediate-next-steps.md) for the overall work 
 - [Multiple-shell window manager plan](window-manager-plan.md): the implemented terminal windows, taskbar, keyboard routing, resizing, cleanup, and cursor-overlay design.
 - [msh MCP wrapper plan](msh-mcp-plan.md): a proposed MCP-only `msh` wrapper for shell commands, application keyboard input, and captured output.
 - [Raspberry Pi plan](raspberry-pi-plan.md): tested Linux-first boot and watchdog recovery, ARMv6 work packages and the path to UDP diagnostics.
+- [Raspberry Pi desktop plan](raspberry-pi-desktop-plan.md): steps from an HDMI picture to the Nightfall desktop with USB keyboard and mouse, and the board trials.
 - [Runtime module updates and rollback](runtime-module-updates.md): proposed user-space module lifecycle, AI-requested rollback, automatic crash recovery, and restart-gated fallback replacement.
 - [Native compiler and linker toolchain](toolchain-plan.md): deferred PCC and linker porting, plus the separate long-term evaluation of a native Rust toolchain.
 
@@ -43,7 +44,7 @@ Start with [Immediate next steps](immediate-next-steps.md) for the overall work 
 | --- | --- |
 | CPU | 64-bit Rust kernel GDT/IDT and IRQ support; separate legacy 32-bit pre-kernel GDT/IDT and exception/IRQ support |
 | Storage | BIOS CHS bootloader reads, Rust ATA/IDE PIO and FAT32 support, long filenames, and file writing; legacy pre-kernel ATA support for loading |
-| Display | Rust VGA text and double-buffered QEMU DISPI 1920×1080 framebuffer with a separate desktop process |
+| Display | Rust VGA text and double-buffered QEMU DISPI framebuffer, 1920×1080 by default, with a separate desktop process |
 | Input | Rust PS/2 keyboard with selectable English/German QWERTZ layouts and a mouse event queue |
 | Memory | BIOS E820 map, Rust process allocators, and a separate legacy pre-kernel bump allocator |
 | Time | Rust 100 Hz PIT timer; separate legacy pre-kernel approximately 10 kHz busy-wait timer |

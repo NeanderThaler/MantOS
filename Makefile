@@ -124,7 +124,7 @@ qemu-regression: kernel64_image
 $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 	nasm -f elf64 $< -o $@
 
-$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
+$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(wildcard $(KERNEL64_DIR)/assets/*.dat) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(KERNEL64_DIR) && cargo build --release
 
@@ -191,7 +191,7 @@ $(DESKTOP_ENTRY): $(DESKTOP_DIR)/../sdk/src/entry.asm
 	mkdir -p $(DESKTOP_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(DESKTOP_ELF): $(DESKTOP_RS_SOURCES) $(DESKTOP_ENTRY) $(DESKTOP_DIR)/../sdk/linker.ld $(DESKTOP_DIR)/Cargo.toml $(DESKTOP_DIR)/.cargo/config.toml
+$(DESKTOP_ELF): $(DESKTOP_RS_SOURCES) $(wildcard $(DESKTOP_DIR)/assets/*) $(DESKTOP_ENTRY) $(DESKTOP_DIR)/../sdk/linker.ld $(DESKTOP_DIR)/Cargo.toml $(DESKTOP_DIR)/.cargo/config.toml
 	cd $(DESKTOP_DIR) && cargo build --release
 
 .PHONY: top_image
@@ -266,6 +266,8 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(MSH_DIR)/hello.txt /mnt/mantosHD/hello.txt
 	sudo mkdir -p /mnt/mantosHD/www
 	sudo cp www/index.html /mnt/mantosHD/www/index.html
+	sudo mkdir -p /mnt/mantosHD/wallpapers
+	sudo cp $(DESKTOP_DIR)/wallpapers/*.bmp /mnt/mantosHD/wallpapers/
 	sudo mkdir -p /mnt/mantosHD/modules
 	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod
 	sudo cp $(MODULE_DRIVER) /mnt/mantosHD/modules/driver.mod

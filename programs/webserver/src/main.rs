@@ -261,24 +261,32 @@ fn open_listener() -> Option<u64> {
         if fd != WOULD_BLOCK {
             return None;
         }
-        sdk::yield_now();
+        sdk::wait_event(10);
     }
 }
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
-    sdk::write_str("webserver: listening on 10.0.2.15:80\n");
+    let mut announced = false;
     let connections = unsafe { &mut *core::ptr::addr_of_mut!(CONNECTIONS) };
     loop {
         let Some(listener) = open_listener() else {
-            sdk::yield_now();
-            continue;
+            sdk::write_str("webserver: cannot listen on port 80; it may already be in use\n");
+            return 1;
         };
+        if !announced {
+            sdk::write_str("webserver: listening on 10.0.2.15:80\n");
+            announced = true;
+        }
         loop {
             let now = sdk::ticks();
+            let mut busy = false;
             if let Some(free) = connections.iter_mut().find(|connection| connection.fd.is_none()) {
                 match sdk::accept(listener) {
-                    fd if fd >= 0 => free.open(fd as u64, now),
+                    fd if fd >= 0 => {
+                        free.open(fd as u64, now);
+                        busy = true;
+                    }
                     WOULD_BLOCK => {}
                     _ => break,
                 }
@@ -288,10 +296,15 @@ pub extern "C" fn app_main() -> u64 {
                     if !connection.poll(fd, now) {
                         connection.fd = None;
                         let _ = sdk::close(fd);
+                        busy = true;
                     }
                 }
             }
-            sdk::yield_now();
+            // Another client may be waiting after progress. Otherwise only
+            // timeouts need attention without an event.
+            if !busy {
+                sdk::wait_event(100);
+            }
         }
         let _ = sdk::close(listener);
     }

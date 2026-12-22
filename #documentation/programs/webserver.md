@@ -1,6 +1,6 @@
 # Webserver process
 
-`webserver` is a small user-mode HTTP server for the 64-bit kernel's QEMU `e1000` network path. The kernel shell starts it automatically when networking is available. It listens on `10.0.2.15:80` and serves files from the FAT32 `/www` directory; `/` maps to `/www/index.html`.
+`webserver` is a small user-mode HTTP server for the 64-bit kernel's QEMU `e1000` network path. The kernel shell starts it automatically when networking is available. It listens on `10.0.2.15:80` and serves files from the FAT32 `/www` directory; `/` maps to `/www/index.html`. If the port is already in use, for example because the copy started at boot is still running, the program ends with a message.
 
 The repository's [static page](../../www/index.html) is installed as `/www/index.html` by the [Makefile](../../Makefile). The server supports `GET` and `HEAD`, returns `404` for missing files, and rejects paths containing `..` or backslashes.
 

@@ -56,6 +56,7 @@ New syscalls, leaving all existing numbers unchanged:
 | 40 | `terminal_recv` | Drain terminal output for the desktop renderer. |
 | 41 | `terminal_close` | Close a terminal and detach its shell. |
 | 42 | `graphics_cursor` | Move/color the kernel cursor overlay. |
+| 51 | `terminal_resize` | Report the visible columns and rows to programs. |
 
 All pointers and lengths are checked against the calling process's mappings. Terminal queues use fixed capacities and explicit full/empty results; no IRQ handler allocates or copies user memory.
 
@@ -67,9 +68,10 @@ Each window record contains geometry, visibility, z-order, focus, optional termi
 - Title-bar dragging with screen and taskbar clamping.
 - Bottom-right resize dragging with minimum dimensions and the same clamping.
 - Close handling that terminates the associated shell and releases the terminal; normal shell exit is reaped by the desktop as well.
-- A bottom taskbar with Shell and Hello buttons. Shell creates a terminal window; Hello launches the installed example program through the SDK. The interactive Top monitor is not a taskbar button because it would consume a long-lived process slot and global console input.
+- A bottom taskbar with a menu, a New shell button, one button per shell, and layout buttons. The menu also opens the text editor and the process list, each in a shell window.
+- Hiding, edge snapping, and grid, large-window and cascade layouts.
 
-The desktop keeps a fixed 40×15 character screen per terminal. It drains output rings into that screen, handles newline/carriage-return/backspace, scrolls at the bottom, and renders a small original 5×7 bitmap font. Resizing changes the visible character viewport without reallocating memory.
+The desktop keeps a character screen of up to 240×64 cells per terminal and uses the part its window shows. It drains output rings into that screen, handles newline/carriage-return/backspace, scrolls at the bottom, and renders the 8×16 Spleen bitmap font through a kernel draw command. Resizing changes the wrap width without reallocating memory.
 
 ### Smooth cursor
 
@@ -78,7 +80,7 @@ The cursor is a kernel overlay, not pixels baked into the desktop back buffer:
 - The back buffer always contains the clean desktop/windows/taskbar.
 - Full presentation copies the back buffer and then draws the current cursor overlay.
 - Cursor movement copies only the old and new 16×16 regions from the clean back buffer, updates the overlay, and presents those regions.
-- Window/output changes still perform a full back-buffer redraw and presentation; cursor-only events avoid that work.
+- Window and output changes repaint and present one rectangle around everything that changed.
 
 ## Implementation phases
 
