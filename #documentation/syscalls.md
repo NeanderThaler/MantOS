@@ -100,10 +100,21 @@ The [desktop](programs/desktop.md) acquires exclusive graphics ownership through
 | ID | Call | Inputs (types) | Result: `1` success, `0` failure |
 | --- | --- | --- | --- |
 | 18 | `SYS_GFX_INFO` | `out: ptr` | Acquires graphics and writes 36-byte `GraphicsInfo`: dimensions, pitch and color format. |
-| 19 | `SYS_GFX_DRAW` | `in: ptr`, `count: word` | Draws up to 256 24-byte `DrawCommand` records; kind `0` rectangle, `1` pixel. |
+| 19 | `SYS_GFX_DRAW` | `in: ptr`, `count: word` | Draws up to 256 24-byte `DrawCommand` records of the kinds listed below. |
 | 20 | `SYS_GFX_PRESENT` | — | Presents the back buffer. |
 | 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies an 8-byte `MouseEvent`; also returns `0` if no event is available. |
 | 42 | `SYS_GFX_CURSOR` | `x: i32`, `y: i32`, `color: u32` | Moves/colors graphical cursor overlay. Current dispatcher truncates `x` and `y` from register slots to `i32`; proposed callers must sign-extend to their word width. |
+
+A batch with an unknown command kind is refused as a whole.
+
+| Kind | Name | Fields |
+| --- | --- | --- |
+| 0 | `RECT` | Fills a rectangle. |
+| 1 | `PIXEL` | Sets one pixel; `width` and `height` are ignored. |
+| 2 | `GLYPH` | Draws one 8×16 character without a background. `width` is its Latin-1 code; `height` is ignored. Characters outside `0x20`–`0x7e` and `0xa0`–`0xff` draw nothing. |
+| 3 | `CLIP` | Limits the following commands of the same batch to a rectangle; `color` is ignored. |
+
+When the process that owns graphics ends, the kernel turns the graphics mode off and restores the text screen.
 
 ## Terminals
 

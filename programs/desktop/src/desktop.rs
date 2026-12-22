@@ -1,350 +1,259 @@
+//! The main loop: input, shell processes and painting.
+
+use core::mem::MaybeUninit;
+
 use mantos_sdk as sdk;
 
-#[path = "compositor.rs"]
-pub mod compositor;
+use crate::canvas::{Canvas, Kernel, INK};
+use crate::geometry::Rect;
+use crate::scene::{Command, Scene, Summary, Target};
+use crate::session_manager::{Press, Window, MAX_WINDOWS};
 
-use self::compositor::{Compositor, DirtyRegion, DrawTarget, Rect};
-use super::session_manager;
-use super::terminal_screen::TerminalScreen;
+const KEY_RELEASED: u8 = 0x80;
+const KEY_EXTENDED: u8 = 0xe0;
+const KEY_ESCAPE: u8 = 0x01;
 
-const CURSOR_SIZE: i32 = 16;
-const MAX_DRAW_COMMANDS: usize = 256;
-
-pub struct Canvas {
-    info: sdk::GraphicsInfo,
-    commands: [sdk::DrawCommand; MAX_DRAW_COMMANDS],
-    len: usize,
-    failed: bool,
-    clip: Option<Rect>,
-    dirty: DirtyRegion,
+struct Desktop {
+    scene: Scene,
+    cursor_x: i32,
+    cursor_y: i32,
+    left_pressed: bool,
+    extended_key: bool,
 }
 
-impl Canvas {
-    pub fn new(info: sdk::GraphicsInfo) -> Self {
+/// Returns the command of a function key, given its scancode without the
+/// released bit. These keys never reach a shell.
+fn function_key(code: u8) -> Option<Command> {
+    match code {
+        0x3b => Some(Command::System),
+        0x3c => Some(Command::NewShell),
+        0x3d => Some(Command::NextWindow),
+        0x3e => Some(Command::Zoom),
+        0x40 => Some(Command::NextLayout),
+        0x43 => Some(Command::Close),
+        0x44 => Some(Command::Leave),
+        _ => None,
+    }
+}
+
+fn end_shell(id: u64, pid: u32) {
+    let _ = sdk::kill(pid);
+    let _ = sdk::wait(pid);
+    let _ = sdk::terminal_close(id);
+}
+
+impl Desktop {
+    fn new(screen: Rect, pid: u32) -> Self {
         Self {
-            info,
-            commands: [sdk::DrawCommand::pixel(0, 0, 0); MAX_DRAW_COMMANDS],
-            len: 0,
-            failed: false,
-            clip: None,
-            dirty: DirtyRegion::EMPTY,
+            scene: Scene::new(screen, pid),
+            cursor_x: screen.width / 2,
+            cursor_y: screen.height / 2,
+            left_pressed: false,
+            extended_key: false,
         }
     }
 
-    pub fn width(&self) -> u32 {
-        self.info.width
-    }
-
-    pub fn height(&self) -> u32 {
-        self.info.height
-    }
-
-    pub fn rgb(&self, red: u8, green: u8, blue: u8) -> u32 {
-        self.info.rgb(red, green, blue)
-    }
-
-    fn clipped(&self, rect: Rect) -> Option<Rect> {
-        let rect = rect.intersect(Rect::full(self.info.width, self.info.height))?;
-        match self.clip {
-            Some(clip) => rect.intersect(clip),
-            None => Some(rect),
-        }
-    }
-
-    pub fn set_pixel(&mut self, x: u32, y: u32, color: u32) {
-        if x >= self.width()
-            || y >= self.height()
-            || self
-                .clip
-                .is_some_and(|clip| !clip.contains(i64::from(x), i64::from(y)))
-        {
+    fn open_shell(&mut self) {
+        if !self.scene.can_open() {
             return;
         }
-        self.push(sdk::DrawCommand::pixel(x as i32, y as i32, color));
-        self.dirty.mark(Rect::new(x as i32, y as i32, 1, 1));
-    }
-
-    pub fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: u32) {
-        let Some(rect) = self.clipped(Rect::new(x, y, width, height)) else {
-            return;
+        let terminal = sdk::terminal_create();
+        let name = match terminal {
+            1 => "1",
+            2 => "2",
+            3 => "3",
+            4 => "4",
+            _ => return,
         };
-        self.push(sdk::DrawCommand::rect(rect.x, rect.y, rect.width, rect.height, color));
-        self.dirty.mark(rect);
-    }
-
-    fn push(&mut self, command: sdk::DrawCommand) {
-        if self.failed {
+        let id = terminal as u64;
+        let pid = sdk::run_with_args("/bin/msh", &[name]);
+        if pid <= 0 {
+            let _ = sdk::terminal_close(id);
             return;
         }
-        if self.len == MAX_DRAW_COMMANDS && !self.flush() {
+        self.scene.terminals[id as usize - 1].clear();
+        if !self.scene.windows.open(id, pid as u32) {
+            end_shell(id, pid as u32);
+        }
+    }
+
+    fn run(&mut self, command: Command) {
+        let windows = &mut self.scene.windows;
+        let focused = windows.focused().map(|window| window.id);
+        match command {
+            Command::NewShell => self.open_shell(),
+            Command::NextWindow => windows.focus_next(),
+            Command::NextLayout => windows.arrange_next(),
+            Command::Arrange(layout) => windows.arrange(layout),
+            Command::System => self.scene.panel = !self.scene.panel,
+            Command::Menu => self.scene.menu = !self.scene.menu,
+            Command::Leave => self.leave(),
+            Command::Zoom => {
+                if let Some(id) = focused {
+                    windows.zoom(id);
+                }
+            }
+            Command::Close => {
+                if let Some(Window { id, pid, .. }) = focused.and_then(|id| windows.close(id)) {
+                    end_shell(id, pid);
+                }
+            }
+        }
+        self.scene.menu &= command == Command::Menu;
+    }
+
+    fn leave(&mut self) -> ! {
+        for window in self.scene.windows.windows() {
+            end_shell(window.id, window.pid);
+        }
+        sdk::exit(0)
+    }
+
+    fn press(&mut self) {
+        let (x, y) = (self.cursor_x, self.cursor_y);
+        let target = self.scene.target(x, y);
+        if let Target::Command(command) = target {
+            self.run(command);
             return;
         }
-        self.commands[self.len] = command;
-        self.len += 1;
-    }
-
-    fn flush(&mut self) -> bool {
-        if self.len != 0 {
-            self.failed |= !sdk::graphics_draw(&self.commands[..self.len]);
-            self.len = 0;
+        self.scene.menu = false;
+        let windows = &mut self.scene.windows;
+        match target {
+            // Clicking the button of the active shell hides it.
+            Target::Shell(id) if windows.focused().is_some_and(|window| window.id == id) => {
+                windows.hide(id);
+            }
+            Target::Shell(id) => windows.focus(id),
+            Target::Windows => {
+                if let Press::Close(window) = windows.press(x, y) {
+                    end_shell(window.id, window.pid);
+                }
+            }
+            _ => {}
         }
-        !self.failed
     }
 
-    fn present(&mut self) -> bool {
-        let presented = self.flush() && sdk::graphics_present();
-        if presented {
-            self.dirty.clear();
+    fn mouse(&mut self, event: &sdk::MouseEvent, screen: Rect) {
+        if event.overflow != 0 {
+            return;
         }
-        presented
-    }
-}
-
-impl DrawTarget for Canvas {
-    fn graphics_info(&self) -> sdk::GraphicsInfo {
-        self.info
-    }
-
-    fn width(&self) -> u32 {
-        Canvas::width(self)
-    }
-
-    fn height(&self) -> u32 {
-        Canvas::height(self)
-    }
-
-    fn set_clip(&mut self, clip: Option<Rect>) {
-        self.clip = clip;
-    }
-
-    fn rgb(&self, red: u8, green: u8, blue: u8) -> u32 {
-        self.info.rgb(red, green, blue)
-    }
-
-    fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: u32) {
-        Canvas::fill_rect(self, x, y, width, height, color);
-    }
-
-    fn set_pixel(&mut self, x: u32, y: u32, color: u32) {
-        Canvas::set_pixel(self, x, y, color);
-    }
-}
-
-fn cursor_color(canvas: &Canvas, buttons: u8) -> u32 {
-    match buttons {
-        1 => canvas.rgb(255, 0, 0),
-        2 => canvas.rgb(0, 255, 0),
-        4 => canvas.rgb(0, 0, 255),
-        _ => canvas.rgb(255, 255, 255),
-    }
-}
-
-static mut SCREENS: [TerminalScreen; session_manager::MAX_WINDOWS] =
-    [TerminalScreen::new(); session_manager::MAX_WINDOWS];
-static mut COMPOSITOR: Compositor = Compositor::new();
-
-fn screens() -> &'static mut [TerminalScreen; session_manager::MAX_WINDOWS] {
-    unsafe { &mut *core::ptr::addr_of_mut!(SCREENS) }
-}
-
-fn compositor() -> &'static mut Compositor {
-    unsafe { &mut *core::ptr::addr_of_mut!(COMPOSITOR) }
-}
-
-fn draw_desktop(canvas: &mut Canvas) {
-    let snapshot = session_manager::snapshot();
-    let Some(region) = compositor().dirty_region(&snapshot, canvas.width(), canvas.height()) else {
-        return;
-    };
-    compositor().render(canvas, snapshot, screens(), Some(region));
-}
-
-fn invalidate_all() {
-    compositor().invalidate_all();
-}
-
-fn create_shell() {
-    let terminal = sdk::terminal_create();
-    if terminal <= 0 || terminal > session_manager::MAX_WINDOWS as i64 {
-        return;
-    }
-    let id = match terminal {
-        1 => "1",
-        2 => "2",
-        3 => "3",
-        _ => "4",
-    };
-    let pid = sdk::run_with_args("/bin/msh", &[id]);
-    if pid <= 0 {
-        let _ = sdk::terminal_close(terminal as u64);
-        return;
-    }
-    let index = (terminal - 1) as usize;
-    screens()[index].clear();
-    let x = 60 + (index % 2) as i32 * 700;
-    let y = 60 + (index / 2) as i32 * 400;
-    if session_manager::create_window(x, y, 640, 360, terminal as u64, pid as u32).is_none() {
-        let _ = sdk::kill(pid as u32);
-        let _ = sdk::wait(pid as u32);
-        let _ = sdk::terminal_close(terminal as u64);
-    }
-}
-
-fn close_window(terminal: u64, shell: u32) {
-    let _ = sdk::kill(shell);
-    let _ = sdk::wait(shell);
-    let _ = sdk::terminal_close(terminal);
-    if terminal > 0 && terminal <= session_manager::MAX_WINDOWS as u64 {
-        screens()[(terminal - 1) as usize].clear();
-    }
-}
-
-fn launch_hello() {
-    let pid = sdk::run("/bin/hello");
-    if pid > 0 {
-        let _ = sdk::wait(pid as u32);
-    }
-}
-
-fn drain_terminal(id: u64) -> bool {
-    let mut changed = false;
-    let mut buffer = [0u8; 512];
-    loop {
-        let length = sdk::terminal_recv(id, &mut buffer);
-        if length <= 0 {
-            break;
+        self.cursor_x = (self.cursor_x + i32::from(event.dx)).clamp(0, screen.width - 1);
+        // The mouse reports upward movement as positive.
+        self.cursor_y = (self.cursor_y - i32::from(event.dy)).clamp(0, screen.height - 1);
+        let pressed = event.left != 0;
+        if self.left_pressed {
+            self.scene.windows.drag_to(self.cursor_x, self.cursor_y);
+            if !pressed {
+                self.scene.windows.release();
+            }
+        } else if pressed {
+            self.press();
         }
-        let length = (length as usize).min(buffer.len());
-        screens()[(id - 1) as usize].write(&buffer[..length]);
-        compositor().invalidate_terminal(id);
-        changed = true;
+        self.left_pressed = pressed;
     }
-    changed
-}
 
-fn drain_terminals() -> bool {
-    let mut changed = false;
-    for id in 1..=session_manager::MAX_WINDOWS as u64 {
-        changed |= drain_terminal(id);
+    fn key(&mut self, scancode: u8) {
+        let extended = core::mem::replace(&mut self.extended_key, scancode == KEY_EXTENDED);
+        if !extended {
+            if let Some(command) = function_key(scancode & !KEY_RELEASED) {
+                if scancode & KEY_RELEASED == 0 {
+                    self.run(command);
+                }
+                return;
+            }
+            if scancode == KEY_ESCAPE && self.scene.menu {
+                self.scene.menu = false;
+                return;
+            }
+        }
+        if let Some(window) = self.scene.windows.focused() {
+            let _ = sdk::terminal_send(window.id, scancode);
+        }
     }
-    changed
-}
 
-fn reap_exited_shells() -> bool {
-    let mut snapshot = sdk::ProcessSnapshot::EMPTY;
-    if !sdk::processes(&mut snapshot) {
-        return false;
+    fn read_terminal(&mut self, id: u64) {
+        let mut buffer = [0u8; 1024];
+        loop {
+            let length = sdk::terminal_recv(id, &mut buffer);
+            if length <= 0 {
+                break;
+            }
+            let length = (length as usize).min(buffer.len());
+            self.scene.terminals[id as usize - 1].write(&buffer[..length]);
+        }
     }
-    let mut shell_pids = [0u32; session_manager::MAX_WINDOWS];
-    let count = session_manager::shell_pids(&mut shell_pids);
-    let mut changed = false;
-    for &pid in &shell_pids[..count] {
-        let state = snapshot
-            .processes
-            .iter()
-            .find(|process| process.id == u64::from(pid))
-            .map(|process| process.state);
-        if state != Some(sdk::PROCESS_READY)
-            && state != Some(sdk::PROCESS_RUNNING)
-            && state != Some(sdk::PROCESS_BLOCKED)
-        {
-            if let Some(terminal) = session_manager::remove_shell(pid) {
-                drain_terminal(terminal);
+
+    /// Reads new text and removes the windows of shells that have ended.
+    fn update_shells(&mut self) {
+        let known = sdk::processes(&mut self.scene.processes);
+        for id in 1..=MAX_WINDOWS as u64 {
+            let Some(pid) = self.scene.windows.window(id).map(|window| window.pid) else {
+                continue;
+            };
+            self.read_terminal(id);
+            let running = self.scene.processes.processes.iter().any(|process| {
+                process.id == u64::from(pid)
+                    && matches!(
+                        process.state,
+                        sdk::PROCESS_READY | sdk::PROCESS_RUNNING | sdk::PROCESS_BLOCKED
+                    )
+            });
+            if known && !running {
+                self.scene.windows.close(id);
                 let _ = sdk::wait(pid);
-                let _ = sdk::terminal_close(terminal);
-                screens()[(terminal - 1) as usize].clear();
-                changed = true;
+                let _ = sdk::terminal_close(id);
             }
         }
     }
-    changed
 }
+
+// Too large for the stack, and left out of the program file.
+static mut DESKTOP: MaybeUninit<Desktop> = MaybeUninit::uninit();
 
 pub fn run(info: sdk::GraphicsInfo) -> ! {
-    let mut canvas = Canvas::new(info);
-    let mut cursor_x = (canvas.width() / 2) as i32;
-    let mut cursor_y = (canvas.height() / 2) as i32;
-    let mut previous_buttons = 0u8;
+    let mut canvas = Canvas::new(info, Kernel);
+    let screen = canvas.screen();
+    let color = info.rgb(INK[0], INK[1], INK[2]);
+    let storage = unsafe { &mut *core::ptr::addr_of_mut!(DESKTOP) };
+    let desktop = storage.write(Desktop::new(screen, sdk::getpid()));
+    let mut painted: Option<Summary> = None;
     let mut event = sdk::MouseEvent::EMPTY;
     while sdk::mouse_event(&mut event) {}
-    session_manager::init();
-    create_shell();
-    draw_desktop(&mut canvas);
-    if !canvas.present()
-        || !sdk::graphics_cursor(
-            cursor_x,
-            cursor_y,
-            cursor_color(&canvas, previous_buttons),
-        )
-    {
-        sdk::exit(1);
-    }
 
     loop {
-        let terminal_changed = drain_terminals();
-        let mut layout_changed = reap_exited_shells();
-        let mut mouse_changed = false;
+        desktop.update_shells();
+        let cursor = (desktop.cursor_x, desktop.cursor_y);
         while sdk::mouse_event(&mut event) {
-            if event.overflow != 0 {
-                continue;
-            }
-            let buttons = event.left | (event.right << 1) | (event.middle << 2);
-            let max_x = canvas.width() as i32 - CURSOR_SIZE;
-            let max_y = canvas.height() as i32 - CURSOR_SIZE;
-            cursor_x = (cursor_x + i32::from(event.dx)).clamp(0, max_x.max(0));
-            cursor_y = (cursor_y + i32::from(event.dy)).clamp(0, max_y.max(0));
-            let action = session_manager::handle_mouse(
-                cursor_x,
-                cursor_y,
-                previous_buttons,
-                buttons,
-                canvas.width() as i32,
-                canvas.height() as i32,
-            );
-            match action {
-                session_manager::Action::None => {}
-                session_manager::Action::Geometry => layout_changed = true,
-                session_manager::Action::Shell => {
-                    create_shell();
-                    layout_changed = true;
-                }
-                session_manager::Action::Hello => launch_hello(),
-                session_manager::Action::Close(terminal, shell) => {
-                    close_window(terminal, shell);
-                    layout_changed = true;
-                }
-            }
-            previous_buttons = buttons;
-            mouse_changed = true;
+            desktop.mouse(&event, screen);
         }
-
         loop {
             let scancode = sdk::read_char();
             if scancode == 0 {
                 break;
             }
-            if let Some(terminal) = session_manager::focused_terminal() {
-                let _ = sdk::terminal_send(terminal, scancode);
-            }
+            desktop.key(scancode);
         }
 
-        if layout_changed {
-            invalidate_all();
-        }
-        if layout_changed || terminal_changed {
-            draw_desktop(&mut canvas);
-            if !canvas.present() {
+        desktop.scene.fit_terminals();
+        let summary = desktop.scene.summary();
+        let damage = desktop
+            .scene
+            .damage(painted.as_ref(), &summary)
+            .union(desktop.scene.take_text_damage());
+        painted = Some(summary);
+        if !damage.is_empty() {
+            canvas.begin(damage);
+            desktop.scene.paint(&mut canvas);
+            if !canvas.finish() {
                 sdk::exit(1);
             }
         }
-        if layout_changed || terminal_changed || mouse_changed {
-            if !sdk::graphics_cursor(
-                cursor_x,
-                cursor_y,
-                cursor_color(&canvas, previous_buttons),
-            ) {
-                sdk::exit(1);
-            }
+        // Moving the cursor also shows what was painted.
+        let moved = cursor != (desktop.cursor_x, desktop.cursor_y);
+        if (moved || !damage.is_empty())
+            && !sdk::graphics_cursor(desktop.cursor_x, desktop.cursor_y, color)
+        {
+            sdk::exit(1);
         }
         sdk::yield_now();
     }

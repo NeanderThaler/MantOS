@@ -1,570 +1,384 @@
-use super::desktop::Canvas;
-use super::font;
-use super::terminal_screen::TerminalScreen;
+//! Position, order and visibility of the shell windows.
+
+use crate::geometry::Rect;
 
 pub const MAX_WINDOWS: usize = 4;
-pub const TASKBAR_HEIGHT: i32 = 48;
-const TITLE_HEIGHT: i32 = 32;
-const CLOSE_SIZE: i32 = 20;
-const RESIZE_SIZE: i32 = 20;
-const MIN_WIDTH: i32 = 240;
-const MIN_HEIGHT: i32 = 180;
+pub const TITLE_HEIGHT: i32 = 38;
+/// Space around the text of a terminal window.
+pub const TEXT_X: i32 = 14;
+pub const TEXT_Y: i32 = 48;
+const TEXT_RIGHT: i32 = 14;
+const TEXT_BOTTOM: i32 = 12;
+/// The shadow lies outside the window, on the right and below.
+pub const SHADOW: i32 = 8;
 
-#[derive(Clone, Copy)]
+const MIN_WIDTH: i32 = 384;
+const MIN_HEIGHT: i32 = 200;
+const DEFAULT_COLUMNS: i32 = 80;
+const DEFAULT_ROWS: i32 = 25;
+const LAYOUT_GAP: i32 = 12;
+const SNAP_DISTANCE: i32 = 4;
+const DRAG_THRESHOLD: i32 = 4;
+
+/// Returns the window size for a number of text columns and rows.
+pub const fn window_size(columns: i32, rows: i32) -> (i32, i32) {
+    (
+        columns * crate::canvas::CHARACTER_WIDTH + TEXT_X + TEXT_RIGHT,
+        rows * crate::canvas::LINE_HEIGHT + TEXT_Y + TEXT_BOTTOM,
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Window {
-    pub id: u32,
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub visible: bool,
-    pub terminal_id: u64,
-    pub shell_pid: u32,
+    /// The terminal number, 1 to 4. It is also the shell's name.
+    pub id: u64,
+    pub pid: u32,
+    pub rect: Rect,
+    /// Where the window returns to after filling the screen or a half of it.
+    pub restore: Option<Rect>,
+    pub hidden: bool,
 }
 
 impl Window {
     const EMPTY: Self = Self {
         id: 0,
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-        visible: false,
-        terminal_id: 0,
-        shell_pid: 0,
+        pid: 0,
+        rect: Rect::EMPTY,
+        restore: None,
+        hidden: false,
     };
 
-    fn contains(&self, x: i32, y: i32) -> bool {
-        self.visible
-            && x >= self.x
-            && y >= self.y
-            && x < self.x + self.width
-            && y < self.y + self.height
+    /// The window with its shadow.
+    pub fn outer(&self) -> Rect {
+        let Rect { x, y, width, height } = self.rect;
+        Rect::new(x, y, width + SHADOW, height + SHADOW)
     }
 
-    fn close_rect(&self) -> (i32, i32, i32, i32) {
-        (self.x + self.width - CLOSE_SIZE - 6, self.y + 6, CLOSE_SIZE, CLOSE_SIZE)
+    pub fn columns(&self) -> usize {
+        ((self.rect.width - TEXT_X - TEXT_RIGHT) / crate::canvas::CHARACTER_WIDTH).max(1) as usize
     }
 
-    fn resize_rect(&self) -> (i32, i32, i32, i32) {
-        (
-            self.x + self.width - RESIZE_SIZE,
-            self.y + self.height - RESIZE_SIZE,
-            RESIZE_SIZE,
-            RESIZE_SIZE,
-        )
+    pub fn rows(&self) -> usize {
+        ((self.rect.height - TEXT_Y - TEXT_BOTTOM) / crate::canvas::LINE_HEIGHT).max(1) as usize
     }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Region {
-    Title,
-    Body,
-    Close,
-    Resize,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Drag {
-    None,
-    Move(u32, i32, i32),
-    Resize(u32, i32, i32, i32, i32),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Action {
+pub enum Layout {
+    Cascade,
+    Grid,
+    Main,
+}
+
+pub const LAYOUTS: [Layout; 3] = [Layout::Cascade, Layout::Grid, Layout::Main];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Drag {
     None,
-    Geometry,
-    Shell,
-    Hello,
-    Close(u64, u32),
+    Move {
+        id: u64,
+        offset_x: i32,
+        offset_y: i32,
+        start: Option<(i32, i32)>,
+    },
+    Resize {
+        id: u64,
+        offset_x: i32,
+        offset_y: i32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Press {
+    Outside,
+    Inside,
+    /// The window was removed; its shell still has to be ended.
+    Close(Window),
 }
 
 pub struct WindowManager {
+    /// From back to front.
     windows: [Window; MAX_WINDOWS],
     len: usize,
-    focused_id: u32,
-    next_id: u32,
+    area: Rect,
     drag: Drag,
+    preview: Option<Rect>,
+    next_layout: usize,
 }
 
 impl WindowManager {
-    const EMPTY: Self = Self {
-        windows: [Window::EMPTY; MAX_WINDOWS],
-        len: 0,
-        focused_id: 0,
-        next_id: 1,
-        drag: Drag::None,
-    };
-
-    pub fn init(&mut self) {
-        *self = Self::EMPTY;
+    pub const fn new(area: Rect) -> Self {
+        Self {
+            windows: [Window::EMPTY; MAX_WINDOWS],
+            len: 0,
+            area,
+            drag: Drag::None,
+            preview: None,
+            next_layout: 1,
+        }
     }
 
-    pub fn create_window(
-        &mut self,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        terminal_id: u64,
-        shell_pid: u32,
-    ) -> Option<u32> {
-        if self.len == MAX_WINDOWS
-            || width < MIN_WIDTH
-            || height < MIN_HEIGHT
-            || x < 0
-            || y < 0
-            || x.checked_add(width).is_none()
-            || y.checked_add(height).is_none()
-        {
-            return None;
+    pub fn windows(&self) -> &[Window] {
+        &self.windows[..self.len]
+    }
+
+    pub fn window(&self, id: u64) -> Option<&Window> {
+        self.windows().iter().find(|window| window.id == id)
+    }
+
+    pub fn focused(&self) -> Option<&Window> {
+        self.windows().iter().rev().find(|window| !window.hidden)
+    }
+
+    /// The area a dragged window will fill when it is dropped.
+    pub fn preview(&self) -> Option<Rect> {
+        self.preview
+    }
+
+    fn position(&self, id: u64) -> Option<usize> {
+        self.windows().iter().position(|window| window.id == id)
+    }
+
+    pub fn open(&mut self, id: u64, pid: u32) -> bool {
+        if self.len == MAX_WINDOWS || id == 0 || self.position(id).is_some() {
+            return false;
         }
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        if self.next_id == 0 {
-            self.next_id = 1;
-        }
-        self.windows[self.len] = Window {
-            id,
-            x,
-            y,
+        let (width, height) = window_size(DEFAULT_COLUMNS, DEFAULT_ROWS);
+        let step = (id - 1) as i32;
+        let rect = self.fit(Rect::new(
+            self.area.x + 60 + step * 230,
+            self.area.y + 50 + step * 90,
             width,
             height,
-            visible: true,
-            terminal_id,
-            shell_pid,
-        };
+        ));
+        self.windows[self.len] = Window { id, pid, rect, ..Window::EMPTY };
         self.len += 1;
-        self.focused_id = id;
-        Some(id)
+        true
     }
 
-    fn position(&self, id: u32) -> Option<usize> {
-        (0..self.len).find(|&index| self.windows[index].id == id)
+    /// Moves a rectangle into the area and shrinks it if it is too large.
+    fn fit(&self, rect: Rect) -> Rect {
+        let width = rect.width.min(self.area.width);
+        let height = rect.height.min(self.area.height);
+        Rect::new(
+            rect.x.clamp(self.area.x, self.area.right() - width),
+            rect.y.clamp(self.area.y, self.area.bottom() - height),
+            width,
+            height,
+        )
     }
 
-    fn raise(&mut self, index: usize) {
-        if index + 1 == self.len {
-            return;
-        }
-        let window = self.windows[index];
-        for current in index..self.len - 1 {
-            self.windows[current] = self.windows[current + 1];
-        }
-        self.windows[self.len - 1] = window;
-    }
-
-    fn remove(&mut self, id: u32) -> Option<(u64, u32)> {
+    pub fn close(&mut self, id: u64) -> Option<Window> {
         let index = self.position(id)?;
-        let removed = self.windows[index];
-        for current in index..self.len - 1 {
-            self.windows[current] = self.windows[current + 1];
-        }
+        let window = self.windows[index];
+        self.windows[index..self.len].rotate_left(1);
         self.len -= 1;
         self.windows[self.len] = Window::EMPTY;
-        if self.len == 0 {
-            self.focused_id = 0;
-        } else if self.focused_id == id || self.position(self.focused_id).is_none() {
-            self.focused_id = self.windows[self.len - 1].id;
-        }
-        if matches!(self.drag, Drag::Move(current, _, _) | Drag::Resize(current, _, _, _, _) if current == id)
+        if matches!(self.drag, Drag::Move { id: dragged, .. } | Drag::Resize { id: dragged, .. } if dragged == id)
         {
             self.drag = Drag::None;
+            self.preview = None;
         }
-        Some((removed.terminal_id, removed.shell_pid))
+        Some(window)
     }
 
-    fn hit_test(&self, x: i32, y: i32) -> Option<(usize, Region)> {
-        for index in (0..self.len).rev() {
-            let window = &self.windows[index];
-            if !window.contains(x, y) {
-                continue;
-            }
-            let (close_x, close_y, close_width, close_height) = window.close_rect();
-            if x >= close_x
-                && y >= close_y
-                && x < close_x + close_width
-                && y < close_y + close_height
-            {
-                return Some((index, Region::Close));
-            }
-            let (resize_x, resize_y, resize_width, resize_height) = window.resize_rect();
-            if x >= resize_x
-                && y >= resize_y
-                && x < resize_x + resize_width
-                && y < resize_y + resize_height
-            {
-                return Some((index, Region::Resize));
-            }
-            if y < window.y + TITLE_HEIGHT {
-                return Some((index, Region::Title));
-            }
-            return Some((index, Region::Body));
-        }
-        None
-    }
-
-    fn taskbar_action(&self, x: i32, y: i32, screen_height: i32) -> Action {
-        let button_width = 160;
-        let button_y = screen_height - TASKBAR_HEIGHT + 6;
-        if x < 4 || x >= 2 * button_width - 4 || y < button_y || y >= button_y + 34 {
-            return Action::None;
-        }
-        match x / button_width {
-            0 => Action::Shell,
-            1 => Action::Hello,
-            _ => Action::None,
+    pub fn focus(&mut self, id: u64) {
+        if let Some(index) = self.position(id) {
+            self.windows[index].hidden = false;
+            self.windows[index..self.len].rotate_left(1);
         }
     }
 
-    pub fn handle_mouse(
-        &mut self,
-        x: i32,
-        y: i32,
-        previous_buttons: u8,
-        buttons: u8,
-        screen_width: i32,
-        screen_height: i32,
-    ) -> Action {
-        let was_left = previous_buttons & 1 != 0;
-        let is_left = buttons & 1 != 0;
-        if is_left && !was_left && y >= screen_height - TASKBAR_HEIGHT {
-            self.drag = Drag::None;
-            return self.taskbar_action(x, y, screen_height);
+    pub fn focus_next(&mut self) {
+        let next = self.windows().iter().find(|window| !window.hidden);
+        if let Some(id) = next.map(|window| window.id) {
+            self.focus(id);
         }
+    }
 
-        let mut action = Action::None;
-        if is_left && !was_left {
-            self.drag = Drag::None;
-            if let Some((index, region)) = self.hit_test(x, y) {
-                let id = self.windows[index].id;
-                self.focused_id = id;
-                self.raise(index);
-                action = Action::Geometry;
-                match region {
-                    Region::Close => {
-                        if let Some((terminal, shell)) = self.remove(id) {
-                            action = Action::Close(terminal, shell);
-                        }
-                    }
-                    Region::Title => {
-                        if let Some(index) = self.position(id) {
-                            self.drag = Drag::Move(
-                                id,
-                                x - self.windows[index].x,
-                                y - self.windows[index].y,
-                            );
-                        }
-                    }
-                    Region::Resize => {
-                        if let Some(index) = self.position(id) {
-                            let window = self.windows[index];
-                            self.drag = Drag::Resize(id, x, y, window.width, window.height);
-                        }
-                    }
-                    Region::Body => {}
-                }
+    pub fn hide(&mut self, id: u64) {
+        if let Some(index) = self.position(id) {
+            self.windows[index].hidden = true;
+        }
+    }
+
+    /// Fills the screen with a window, or puts it back.
+    pub fn zoom(&mut self, id: u64) {
+        let area = self.area;
+        if let Some(index) = self.position(id) {
+            match self.windows[index].restore.take() {
+                Some(rect) => self.windows[index].rect = rect,
+                None => self.snap(index, area),
             }
         }
+    }
 
-        if !is_left {
-            self.drag = Drag::None;
+    fn snap(&mut self, index: usize, rect: Rect) {
+        let window = &mut self.windows[index];
+        window.restore = window.restore.or(Some(window.rect));
+        window.rect = rect;
+    }
+
+    pub fn arrange_next(&mut self) {
+        self.arrange(LAYOUTS[self.next_layout]);
+        self.next_layout = (self.next_layout + 1) % LAYOUTS.len();
+    }
+
+    pub fn arrange(&mut self, layout: Layout) {
+        let focused = self.focused().map_or(0, |window| window.id);
+        let mut order = [0; MAX_WINDOWS];
+        let mut count = 0;
+        for id in 1..=MAX_WINDOWS as u64 {
+            if self.window(id).is_some_and(|window| !window.hidden) {
+                order[count] = id;
+                count += 1;
+            }
+        }
+        if layout == Layout::Main {
+            // The active window takes the large place; the others keep their order.
+            if let Some(index) = order[..count].iter().position(|id| *id == focused) {
+                order[..=index].rotate_right(1);
+            }
+        }
+        for (place, id) in order[..count].iter().enumerate() {
+            let rect = self.place(layout, place as i32, count as i32);
+            if let Some(index) = self.position(*id) {
+                self.windows[index].rect = rect;
+                self.windows[index].restore = None;
+            }
+        }
+    }
+
+    fn place(&self, layout: Layout, place: i32, count: i32) -> Rect {
+        let x = self.area.x + LAYOUT_GAP;
+        let y = self.area.y + LAYOUT_GAP;
+        let width = self.area.width - 2 * LAYOUT_GAP;
+        let height = self.area.height - 2 * LAYOUT_GAP;
+        if layout == Layout::Cascade {
+            let (width, height) = window_size(DEFAULT_COLUMNS, DEFAULT_ROWS);
+            return self.fit(Rect::new(x + 48 + place * 130, y + 30 + place * 76, width, height));
+        }
+        if count == 1 {
+            return Rect::new(x, y, width, height);
+        }
+        let side = if layout == Layout::Main {
+            width * 36 / 100
         } else {
-            match self.drag {
-                Drag::Move(id, offset_x, offset_y) => {
-                    if let Some(index) = self.position(id) {
-                        let window = &mut self.windows[index];
-                        let max_x = (screen_width - window.width).max(0);
-                        let max_y = (screen_height - TASKBAR_HEIGHT - window.height).max(0);
-                        window.x = (x - offset_x).clamp(0, max_x);
-                        window.y = (y - offset_y).clamp(0, max_y);
-                        action = Action::Geometry;
+            (width - LAYOUT_GAP) / 2
+        };
+        let right = x + width - side;
+        if layout == Layout::Grid && count == 4 {
+            let half = (height - LAYOUT_GAP) / 2;
+            let left = if place % 2 == 0 { x } else { right };
+            return Rect::new(left, y + place / 2 * (half + LAYOUT_GAP), side, half);
+        }
+        if place == 0 {
+            return Rect::new(x, y, width - side - LAYOUT_GAP, height);
+        }
+        let others = count - 1;
+        let each = (height - LAYOUT_GAP * (others - 1)) / others;
+        Rect::new(right, y + (place - 1) * (each + LAYOUT_GAP), side, each)
+    }
+
+    /// Handles the start of a click at a point.
+    pub fn press(&mut self, x: i32, y: i32) -> Press {
+        self.release();
+        let hit = self
+            .windows()
+            .iter()
+            .rev()
+            .find(|window| !window.hidden && window.rect.contains(x, y))
+            .copied();
+        let Some(Window { id, rect, .. }) = hit else {
+            return Press::Outside;
+        };
+        let from_right = rect.right() - x;
+        if y < rect.y + TITLE_HEIGHT && from_right <= 124 {
+            match from_right {
+                ..=44 => return self.close(id).map_or(Press::Inside, Press::Close),
+                45..=84 => {
+                    self.focus(id);
+                    self.zoom(id);
+                }
+                _ => self.hide(id),
+            }
+            return Press::Inside;
+        }
+        self.focus(id);
+        if y < rect.y + TITLE_HEIGHT {
+            self.drag = Drag::Move {
+                id,
+                offset_x: x - rect.x,
+                offset_y: y - rect.y,
+                start: Some((x, y)),
+            };
+        } else if from_right <= 24 && rect.bottom() - y <= 24 {
+            self.drag = Drag::Resize {
+                id,
+                offset_x: from_right,
+                offset_y: rect.bottom() - y,
+            };
+        }
+        Press::Inside
+    }
+
+    /// Follows the pointer while the button is held.
+    pub fn drag_to(&mut self, x: i32, y: i32) {
+        let area = self.area;
+        match self.drag {
+            Drag::None => {}
+            Drag::Move { id, mut offset_x, offset_y, start } => {
+                let Some(index) = self.position(id) else { return };
+                if let Some((start_x, start_y)) = start {
+                    // A click on the title bar must not move the window.
+                    if (x - start_x).abs() + (y - start_y).abs() < DRAG_THRESHOLD {
+                        return;
                     }
                 }
-                Drag::Resize(id, start_x, start_y, start_width, start_height) => {
-                    if let Some(index) = self.position(id) {
-                        let window = &mut self.windows[index];
-                        let max_width = (screen_width - window.x).max(MIN_WIDTH);
-                        let max_height = (screen_height - TASKBAR_HEIGHT - window.y).max(MIN_HEIGHT);
-                        window.width = (start_width + x - start_x).clamp(MIN_WIDTH, max_width);
-                        window.height = (start_height + y - start_y).clamp(MIN_HEIGHT, max_height);
-                        action = Action::Geometry;
-                    }
+                let window = &mut self.windows[index];
+                if let Some(restore) = window.restore.take() {
+                    offset_x = offset_x.min(restore.width - 140);
+                    window.rect = restore;
                 }
-                Drag::None => {}
+                window.rect.x = x - offset_x;
+                window.rect.y = y - offset_y;
+                let rect = self.fit(self.windows[index].rect);
+                self.windows[index].rect = rect;
+                self.drag = Drag::Move { id, offset_x, offset_y, start: None };
+
+                let half = area.width / 2;
+                self.preview = if x <= area.x + SNAP_DISTANCE {
+                    Some(Rect::new(area.x, area.y, half, area.height))
+                } else if x >= area.right() - 1 - SNAP_DISTANCE {
+                    Some(Rect::new(area.x + half, area.y, area.width - half, area.height))
+                } else if y <= area.y + SNAP_DISTANCE {
+                    Some(area)
+                } else {
+                    None
+                };
             }
-        }
-        action
-    }
-
-    pub fn focused_terminal(&self) -> Option<u64> {
-        self.position(self.focused_id)
-            .map(|index| self.windows[index].terminal_id)
-            .filter(|id| *id != 0)
-    }
-
-    pub fn shell_pids(&self, output: &mut [u32; MAX_WINDOWS]) -> usize {
-        let count = self.len.min(output.len());
-        for (target, window) in output.iter_mut().zip(&self.windows[..count]) {
-            *target = window.shell_pid;
-        }
-        count
-    }
-
-    pub fn remove_shell(&mut self, shell_pid: u32) -> Option<u64> {
-        let index = (0..self.len).find(|&index| self.windows[index].shell_pid == shell_pid)?;
-        let terminal = self.windows[index].terminal_id;
-        self.remove(self.windows[index].id);
-        Some(terminal)
-    }
-
-    pub fn render(&self, canvas: &mut Canvas, screens: &[TerminalScreen; MAX_WINDOWS]) {
-        draw_desktop(canvas);
-        for window in self.windows[..self.len].iter().filter(|window| window.visible) {
-            draw_window(
-                canvas,
-                window,
-                window.id == self.focused_id,
-                &screens[(window.terminal_id as usize).saturating_sub(1).min(MAX_WINDOWS - 1)],
-            );
-        }
-        draw_taskbar(canvas);
-    }
-}
-
-fn draw_desktop(canvas: &mut Canvas) {
-    let width = canvas.width() as i32;
-    let height = canvas.height() as i32;
-    canvas.fill_rect(0, 0, width, height, canvas.rgb(18, 28, 45));
-    for x in (0..width).step_by(120) {
-        canvas.fill_rect(x, 0, 1, height, canvas.rgb(30, 45, 65));
-    }
-    for y in (0..height).step_by(120) {
-        canvas.fill_rect(0, y, width, 1, canvas.rgb(30, 45, 65));
-    }
-}
-
-fn clip_rect(
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    clip_x: i32,
-    clip_y: i32,
-    clip_width: i32,
-    clip_height: i32,
-) -> Option<(i32, i32, i32, i32)> {
-    if width <= 0 || height <= 0 || clip_width <= 0 || clip_height <= 0 {
-        return None;
-    }
-    let x0 = i64::from(x).max(i64::from(clip_x));
-    let y0 = i64::from(y).max(i64::from(clip_y));
-    let x1 = (i64::from(x) + i64::from(width)).min(i64::from(clip_x) + i64::from(clip_width));
-    let y1 = (i64::from(y) + i64::from(height)).min(i64::from(clip_y) + i64::from(clip_height));
-    if x0 >= x1 || y0 >= y1 {
-        None
-    } else {
-        Some((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32))
-    }
-}
-
-fn fill_clipped(
-    canvas: &mut Canvas,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    clip_x: i32,
-    clip_y: i32,
-    clip_width: i32,
-    clip_height: i32,
-    color: u32,
-) {
-    if let Some((x, y, width, height)) = clip_rect(
-        x,
-        y,
-        width,
-        height,
-        clip_x,
-        clip_y,
-        clip_width,
-        clip_height,
-    ) {
-        canvas.fill_rect(x, y, width, height, color);
-    }
-}
-
-fn draw_text(canvas: &mut Canvas, x: i32, y: i32, text: &str, color: u32, scale: i32) {
-    for (index, byte) in text.bytes().enumerate() {
-        let glyph = font::glyph(byte);
-        let origin_x = x + index as i32 * 6 * scale;
-        for row in 0..7 {
-            for column in 0..5 {
-                if glyph[row] & (1 << (4 - column)) != 0 {
-                    canvas.fill_rect(
-                        origin_x + column as i32 * scale,
-                        y + row as i32 * scale,
-                        scale,
-                        scale,
-                        color,
-                    );
-                }
-            }
-        }
-    }
-}
-
-fn draw_window(
-    canvas: &mut Canvas,
-    window: &Window,
-    focused: bool,
-    screen: &TerminalScreen,
-) {
-    let title = if focused {
-        canvas.rgb(70, 130, 190)
-    } else {
-        canvas.rgb(45, 65, 90)
-    };
-    let border = if focused {
-        canvas.rgb(100, 180, 230)
-    } else {
-        canvas.rgb(35, 50, 70)
-    };
-    canvas.fill_rect(window.x, window.y, window.width, window.height, canvas.rgb(8, 12, 18));
-    canvas.fill_rect(window.x, window.y, window.width, TITLE_HEIGHT, title);
-    canvas.fill_rect(window.x, window.y, window.width, 2, border);
-    canvas.fill_rect(window.x, window.y + window.height - 2, window.width, 2, border);
-    canvas.fill_rect(window.x, window.y, 2, window.height, border);
-    canvas.fill_rect(window.x + window.width - 2, window.y, 2, window.height, border);
-    draw_text(canvas, window.x + 10, window.y + 9, "SHELL", canvas.rgb(255, 255, 255), 2);
-
-    let (close_x, close_y, close_width, close_height) = window.close_rect();
-    canvas.fill_rect(close_x, close_y, close_width, close_height, canvas.rgb(180, 65, 75));
-    draw_text(canvas, close_x + 5, close_y + 3, "X", canvas.rgb(255, 255, 255), 2);
-
-    let body_x = window.x + 8;
-    let body_y = window.y + TITLE_HEIGHT + 8;
-    let body_width = window.width - 16;
-    let body_height = window.height - TITLE_HEIGHT - 16;
-    for row in 0..super::terminal_screen::ROWS {
-        for column in 0..super::terminal_screen::COLUMNS {
-            let byte = screen.cells()[row * super::terminal_screen::COLUMNS + column];
-            if byte == b' ' {
-                continue;
-            }
-            let glyph = font::glyph(byte);
-            let origin_x = body_x + column as i32 * 12;
-            let origin_y = body_y + row as i32 * 14;
-            for glyph_row in 0..7 {
-                for glyph_column in 0..5 {
-                    if glyph[glyph_row] & (1 << (4 - glyph_column)) != 0 {
-                        fill_clipped(
-                            canvas,
-                            origin_x + glyph_column as i32 * 2,
-                            origin_y + glyph_row as i32 * 2,
-                            2,
-                            2,
-                            body_x,
-                            body_y,
-                            body_width,
-                            body_height,
-                            canvas.rgb(220, 230, 235),
-                        );
-                    }
+            Drag::Resize { id, offset_x, offset_y } => {
+                let Some(index) = self.position(id) else { return };
+                let window = &mut self.windows[index];
+                let rect = window.rect;
+                let width = (x + offset_x - rect.x).min(area.right() - rect.x).max(MIN_WIDTH);
+                let height = (y + offset_y - rect.y).min(area.bottom() - rect.y).max(MIN_HEIGHT);
+                if (width, height) != (rect.width, rect.height) {
+                    window.rect = Rect::new(rect.x, rect.y, width, height);
+                    window.restore = None;
                 }
             }
         }
     }
 
-    let (resize_x, resize_y, resize_width, resize_height) = window.resize_rect();
-    canvas.fill_rect(resize_x, resize_y, resize_width, resize_height, border);
-    for offset in 0..12 {
-        canvas.set_pixel((resize_x + offset) as u32, (resize_y + 19) as u32, canvas.rgb(220, 230, 235));
-        canvas.set_pixel((resize_x + 19) as u32, (resize_y + offset) as u32, canvas.rgb(220, 230, 235));
-    }
-}
-
-fn draw_taskbar(canvas: &mut Canvas) {
-    let width = canvas.width() as i32;
-    let height = canvas.height() as i32;
-    let y = height - TASKBAR_HEIGHT;
-    canvas.fill_rect(0, y, width, TASKBAR_HEIGHT, canvas.rgb(25, 35, 50));
-    canvas.fill_rect(0, y, width, 2, canvas.rgb(70, 100, 130));
-    for (index, label) in ["SHELL", "HELLO"].iter().enumerate() {
-        let x = index as i32 * 160;
-        canvas.fill_rect(x + 4, y + 6, 152, 34, canvas.rgb(45, 65, 90));
-        draw_text(canvas, x + 18, y + 15, label, canvas.rgb(240, 240, 240), 2);
-    }
-}
-
-static mut MANAGER: WindowManager = WindowManager::EMPTY;
-
-pub fn init() {
-    unsafe { (&mut *core::ptr::addr_of_mut!(MANAGER)).init() };
-}
-
-pub fn create_window(
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    terminal_id: u64,
-    shell_pid: u32,
-) -> Option<u32> {
-    unsafe {
-        (&mut *core::ptr::addr_of_mut!(MANAGER)).create_window(
-            x, y, width, height, terminal_id, shell_pid,
-        )
-    }
-}
-
-pub fn render(canvas: &mut Canvas, screens: &[TerminalScreen; MAX_WINDOWS]) {
-    unsafe { (&*core::ptr::addr_of!(MANAGER)).render(canvas, screens) };
-}
-
-pub fn handle_mouse(
-    x: i32,
-    y: i32,
-    previous_buttons: u8,
-    buttons: u8,
-    screen_width: i32,
-    screen_height: i32,
-) -> Action {
-    unsafe {
-        (&mut *core::ptr::addr_of_mut!(MANAGER)).handle_mouse(
-            x, y, previous_buttons, buttons, screen_width, screen_height,
-        )
-    }
-}
-
-pub fn focused_terminal() -> Option<u64> {
-    unsafe { (&*core::ptr::addr_of!(MANAGER)).focused_terminal() }
-}
-
-pub fn shell_pids(output: &mut [u32; MAX_WINDOWS]) -> usize {
-    unsafe { (&*core::ptr::addr_of!(MANAGER)).shell_pids(output) }
-}
-
-pub fn remove_shell(shell_pid: u32) -> Option<u64> {
-    unsafe { (&mut *core::ptr::addr_of_mut!(MANAGER)).remove_shell(shell_pid) }
-}
-
-#[derive(Clone, Copy)]
-pub struct WindowSnapshot {
-    pub windows: [Window; MAX_WINDOWS],
-    pub len: usize,
-    pub focused_id: u32,
-}
-
-pub fn snapshot() -> WindowSnapshot {
-    unsafe {
-        let manager = &*core::ptr::addr_of!(MANAGER);
-        WindowSnapshot {
-            windows: manager.windows,
-            len: manager.len,
-            focused_id: manager.focused_id,
+    /// Ends a drag and fills the previewed area, if any.
+    pub fn release(&mut self) {
+        if let (Drag::Move { id, .. }, Some(rect)) = (self.drag, self.preview.take()) {
+            if let Some(index) = self.position(id) {
+                self.snap(index, rect);
+            }
         }
+        self.drag = Drag::None;
     }
 }
 
@@ -572,63 +386,140 @@ pub fn snapshot() -> WindowSnapshot {
 mod tests {
     use super::*;
 
-    fn manager() -> WindowManager {
-        let mut manager = WindowManager::EMPTY;
-        manager.create_window(100, 100, 640, 360, 1, 10);
-        manager.create_window(800, 100, 640, 360, 2, 11);
+    const AREA: Rect = Rect::new(0, 0, 1920, 1024);
+
+    fn manager(count: u64) -> WindowManager {
+        let mut manager = WindowManager::new(AREA);
+        for id in 1..=count {
+            assert!(manager.open(id, 10 + id as u32));
+        }
         manager
     }
 
-    #[test]
-    fn focuses_and_moves_windows() {
-        let mut manager = manager();
-        let id = manager.windows[0].id;
-        manager.handle_mouse(110, 110, 0, 1, 1920, 1080);
-        manager.handle_mouse(150, 140, 1, 1, 1920, 1080);
-        let index = manager.position(id).unwrap();
-        assert_eq!((manager.windows[index].x, manager.windows[index].y), (140, 130));
-        assert_eq!(manager.focused_terminal(), Some(1));
+    fn rect(manager: &WindowManager, id: u64) -> Rect {
+        manager.window(id).unwrap().rect
     }
 
     #[test]
-    fn resizes_from_bottom_right_with_limits() {
-        let mut manager = manager();
-        let id = manager.windows[0].id;
-        manager.handle_mouse(730, 450, 0, 1, 1920, 1080);
-        manager.handle_mouse(800, 500, 1, 1, 1920, 1080);
-        let index = manager.position(id).unwrap();
-        assert_eq!((manager.windows[index].width, manager.windows[index].height), (710, 410));
-        manager.handle_mouse(-1000, -1000, 1, 1, 1920, 1080);
-        let index = manager.position(id).unwrap();
-        assert_eq!((manager.windows[index].width, manager.windows[index].height), (240, 180));
+    fn opens_eighty_by_twenty_five_and_limits_windows() {
+        let mut manager = manager(4);
+        let window = manager.window(1).unwrap();
+        assert_eq!((window.columns(), window.rows()), (80, 25));
+        assert!(manager.windows().iter().all(|window| AREA.encloses(window.rect)));
+        assert!(!manager.open(1, 9));
+        manager.close(2).unwrap();
+        assert!(!manager.open(3, 9));
+        assert!(manager.open(2, 9));
+        assert_eq!(manager.focused().unwrap().id, 2);
     }
 
     #[test]
-    fn taskbar_and_close_actions_are_reported() {
-        let mut manager = manager();
-        assert_eq!(manager.handle_mouse(20, 1060, 0, 1, 1920, 1080), Action::Shell);
-        assert_eq!(manager.handle_mouse(700, 1060, 0, 1, 1920, 1080), Action::None);
-        let id = manager.windows[0].id;
-        let (close_x, close_y, _, _) = manager.windows[0].close_rect();
-        let action = manager.handle_mouse(close_x + 2, close_y + 2, 0, 1, 1920, 1080);
-        assert!(matches!(action, Action::Close(1, 10)));
-        assert_eq!(manager.position(id), None);
+    fn moves_a_window_only_after_a_real_drag() {
+        let mut manager = manager(2);
+        let before = rect(&manager, 1);
+        assert_eq!(manager.press(before.x + 100, before.y + 10), Press::Inside);
+        assert_eq!(manager.focused().unwrap().id, 1);
+        manager.drag_to(before.x + 101, before.y + 11);
+        assert_eq!(rect(&manager, 1), before);
+        manager.drag_to(before.x + 140, before.y + 30);
+        assert_eq!((rect(&manager, 1).x, rect(&manager, 1).y), (before.x + 40, before.y + 20));
+        manager.drag_to(960, 5000);
+        assert_eq!(rect(&manager, 1).bottom(), AREA.bottom());
+        manager.release();
+        manager.drag_to(500, 500);
+        assert_eq!(rect(&manager, 1).bottom(), AREA.bottom());
     }
 
     #[test]
-    fn clips_terminal_glyphs_to_the_window_body() {
-        assert_eq!(clip_rect(10, 10, 20, 20, 15, 15, 10, 10), Some((15, 15, 10, 10)));
-        assert_eq!(clip_rect(0, 0, 10, 10, 20, 20, 10, 10), None);
-        assert_eq!(clip_rect(i32::MAX, 0, 20, 20, 0, 0, 100, 100), None);
+    fn snaps_to_edges_and_returns_to_the_old_size() {
+        let mut manager = manager(1);
+        let before = rect(&manager, 1);
+        for (point, expected) in [
+            ((0, 400), Rect::new(0, 0, 960, 1024)),
+            ((1919, 400), Rect::new(960, 0, 960, 1024)),
+            ((700, 0), AREA),
+        ] {
+            let start = rect(&manager, 1);
+            manager.press(start.x + 100, start.y + 10);
+            manager.drag_to(point.0, point.1);
+            assert_eq!(manager.preview(), Some(expected));
+            manager.release();
+            assert_eq!(rect(&manager, 1), expected);
+            assert_eq!(manager.preview(), None);
+        }
+        manager.press(900, 10);
+        manager.drag_to(900, 300);
+        let restored = rect(&manager, 1);
+        assert_eq!((restored.width, restored.height), (before.width, before.height));
+        assert!(restored.contains(900, 300));
     }
 
     #[test]
-    fn removes_exited_shell_windows_and_reports_their_terminals() {
-        let mut manager = manager();
-        let mut pids = [0; MAX_WINDOWS];
-        assert_eq!(manager.shell_pids(&mut pids), 2);
-        assert_eq!(manager.remove_shell(11), Some(2));
-        assert_eq!(manager.shell_pids(&mut pids), 1);
-        assert_eq!(manager.remove_shell(99), None);
+    fn resizes_from_the_corner_with_limits() {
+        let mut manager = manager(1);
+        let before = rect(&manager, 1);
+        manager.press(before.right() - 5, before.bottom() - 5);
+        manager.drag_to(before.right() + 45, before.bottom() + 15);
+        let after = rect(&manager, 1);
+        assert_eq!((after.width, after.height), (before.width + 50, before.height + 20));
+        manager.drag_to(-1000, -1000);
+        let after = rect(&manager, 1);
+        assert_eq!((after.width, after.height), (MIN_WIDTH, MIN_HEIGHT));
+        manager.drag_to(9000, 9000);
+        assert_eq!(rect(&manager, 1).right(), AREA.right());
+        assert_eq!(rect(&manager, 1).bottom(), AREA.bottom());
+    }
+
+    #[test]
+    fn title_buttons_close_zoom_and_hide() {
+        let mut manager = manager(3);
+        let third = rect(&manager, 3);
+        manager.press(third.right() - 100, third.y + 10);
+        assert!(manager.window(3).unwrap().hidden);
+        assert_eq!(manager.focused().unwrap().id, 2);
+        assert_eq!(manager.press(third.right() - 5, third.bottom() - 40), Press::Outside);
+        manager.focus(3);
+        assert_eq!(manager.focused().unwrap().id, 3);
+
+        manager.press(third.right() - 60, third.y + 10);
+        assert_eq!(rect(&manager, 3), AREA);
+        manager.press(AREA.right() - 60, 10);
+        assert_eq!(rect(&manager, 3), third);
+
+        let closed = manager.press(third.right() - 10, third.y + 10);
+        assert!(matches!(closed, Press::Close(Window { id: 3, pid: 13, .. })));
+        assert_eq!(manager.windows().len(), 2);
+        assert_eq!(manager.press(1900, 1000), Press::Outside);
+    }
+
+    #[test]
+    fn layouts_fill_the_area_without_overlap() {
+        for count in 1..=4 {
+            for layout in [Layout::Grid, Layout::Main] {
+                let mut manager = manager(count);
+                manager.focus(1);
+                manager.arrange(layout);
+                let windows = manager.windows();
+                for (index, window) in windows.iter().enumerate() {
+                    assert!(AREA.encloses(window.rect), "{layout:?} {count}");
+                    assert!(window.rect.width >= MIN_WIDTH && window.rect.height >= MIN_HEIGHT);
+                    assert!(windows[..index].iter().all(|other| !other.rect.intersects(window.rect)));
+                }
+                assert_eq!((rect(&manager, 1).x, rect(&manager, 1).y), (12, 12));
+            }
+        }
+    }
+
+    #[test]
+    fn the_main_layout_enlarges_the_active_window_and_skips_hidden_ones() {
+        let mut manager = manager(4);
+        manager.hide(2);
+        let hidden = rect(&manager, 2);
+        manager.focus(3);
+        manager.arrange(Layout::Main);
+        assert!(rect(&manager, 3).width > rect(&manager, 1).width);
+        assert_eq!(rect(&manager, 1).y, 12);
+        assert!(rect(&manager, 4).y > rect(&manager, 1).y);
+        assert_eq!(rect(&manager, 2), hidden);
     }
 }

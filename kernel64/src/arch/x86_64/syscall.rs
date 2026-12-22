@@ -69,6 +69,8 @@ pub struct GraphicsInfo {
 
 const DRAW_RECT: u32 = 0;
 const DRAW_PIXEL: u32 = 1;
+const DRAW_GLYPH: u32 = 2;
+const DRAW_CLIP: u32 = 3;
 const DRAW_COMMAND_SIZE: usize = 24;
 const DRAW_MAX_COMMANDS: usize = 256;
 
@@ -170,17 +172,22 @@ fn gfx_draw(pointer: u64, count: u64) -> u64 {
     }
     if commands[..count]
         .iter()
-        .any(|command| command.kind != DRAW_RECT && command.kind != DRAW_PIXEL)
+        .any(|command| command.kind > DRAW_CLIP)
     {
         return 0;
     }
 
     let canvas = framebuffer.back_buffer();
+    let mut clip = canvas.bounds();
     for command in &commands[..count] {
-        if command.kind == DRAW_RECT {
-            canvas.fill_rect(command.x, command.y, command.width, command.height, command.color);
-        } else {
-            canvas.set_pixel(command.x as u32, command.y as u32, command.color);
+        let region = || canvas.region(command.x, command.y, command.width, command.height);
+        match command.kind {
+            DRAW_RECT => canvas.fill(region().intersect(clip), command.color),
+            DRAW_PIXEL => canvas.set_pixel_clipped(clip, command.x, command.y, command.color),
+            DRAW_GLYPH => {
+                canvas.draw_glyph(clip, command.x, command.y, command.width as u32, command.color)
+            }
+            _ => clip = region(),
         }
     }
     1

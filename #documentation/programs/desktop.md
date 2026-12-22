@@ -1,39 +1,79 @@
 # Desktop
 
-`desktop` is a separate user-mode graphical process. It uses the [MantOS SDK](sdk.md) to query the framebuffer, draw through kernel syscalls, and consume mouse events. The kernel shell starts `/bin/desktop`; the process is not part of the text-mode `msh` shell.
+`desktop` is a separate user-mode graphical process. It uses the [MantOS SDK](sdk.md) to query the framebuffer, draw through kernel syscalls, and consume keyboard and mouse events. The kernel shell starts `/bin/desktop`; the process is not part of the text-mode `msh` shell.
 
-## Startup and rendering
+It opens with a welcome screen. Click **New shell** or press F2 to open a terminal window with its own `msh`. Up to four can be open at once, because the kernel has four terminals.
 
-The entry point in [main.rs](../../programs/desktop/src/main.rs) calls `app_main()`, which requests a `GraphicsInfo` structure and returns status `1` if graphics information is unavailable. On success it enters [desktop.rs](../../programs/desktop/src/desktop.rs).
+## Controls
 
-The desktop owns a canvas with room for 256 draw commands. Pixels and rectangles are queued and flushed through `graphics_draw`; `graphics_present` publishes the completed frame. A failed draw or presentation terminates the process with status `1`. The canvas uses the reported dimensions and color masks rather than assuming a pixel format.
+| Key | Action |
+| --- | --- |
+| F1 | Show or hide the System panel |
+| F2 | Open a shell |
+| F3 | Go to the next window |
+| F4 | Fill the screen with the active window, or put it back |
+| F6 | Change the layout: grid, one large window beside the rest, cascade |
+| F9 | Close the active window |
+| F10 | End all shells and return to the text console |
+| Esc | Close the menu |
 
-The main loop drains relative mouse events, moves a 16×16 cursor within the framebuffer, updates the window manager, and redraws after changes. Mouse overflow events are ignored, and the loop yields when no redraw is needed. The cursor is a kernel overlay: cursor-only movement restores and presents just the old and new 16×16 regions, while window/layout changes perform a full back-buffer redraw.
+These keys never reach a shell. All other keys go to the active window.
 
-## Terminal window manager
+With the mouse:
 
-[session_manager.rs](../../programs/desktop/src/session_manager.rs) implements a fixed-capacity window manager with at most four terminal windows. The desktop creates a terminal and starts `/bin/msh` with its ID; each shell has independent input, output, and working-directory state. The current features are:
+- drag a title bar to move a window, or to the left, right or top edge of the screen to fill that half or the whole screen;
+- drag the bottom-right corner to resize a window;
+- use the title-bar buttons to hide, fill the screen, or close;
+- click a shell in the taskbar to show it, or the active one to hide it;
+- use the three taskbar icons to arrange all visible windows;
+- click the process count to open the System panel.
 
-- focus and z-order changes when a window is clicked;
-- title-bar dragging with screen and taskbar clamping;
-- bottom-right resizing with minimum dimensions and screen clamping;
-- close buttons that terminate the shell and release its terminal;
-- automatic cleanup when a shell exits normally;
-- Shell and Hello taskbar buttons for starting programs;
-- terminal text rendering with wrapping, scrolling, backspace, and window-body clipping.
+The System panel lists processes with their CPU time and updates once a second. The kernel does not report program names, so only the desktop and its own shells have one.
 
-The desktop routes keyboard scancodes only to the focused terminal. While graphics are active, other processes cannot consume the global keyboard queue. See the [window manager plan](../window-manager-plan.md) and [graphics plan](../graphics.md) for the architecture and remaining work.
+Programs started from a desktop shell, such as `top` and `hello`, still print to the hidden text console. Only the output of `msh` itself appears in the window.
+
+## How it works
+
+[desktop.rs](../../programs/desktop/src/desktop.rs) runs the main loop. Each round reads terminal output and input events, changes the [scene](../../programs/desktop/src/scene.rs), and paints what changed:
+
+1. A summary of the scene is compared with the one painted last. The difference and the changed text rows give one rectangle to repaint.
+2. The scene is painted from back to front, limited to that rectangle. If one window covers all of it, everything below is skipped.
+3. The [canvas](../../programs/desktop/src/canvas.rs) drops commands outside the rectangle and sends the rest in batches of at most 256. Each batch starts with a clip command, so that text cannot spill over other windows.
+
+A host test paints many changes this way and compares each result with a complete repaint.
+
+Everything is made of filled rectangles and 8×16 bitmap characters. There is no transparency, smoothing or image loading. The kernel draws the characters, so one costs a single command. The [draw commands](../syscalls.md#graphics-and-mouse) are part of the syscall reference.
+
+The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text at the width of its window, up to 240 columns and 64 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Resizing does not wrap old text again, and there is no scrollback.
+
+## Artwork and font
+
+The wallpaper and logo are small tables in [assets](../../programs/desktop/assets/), generated by [make_desktop_assets.py](../../tools/make_desktop_assets.py). The mantis is plain text in [mantis.txt](../../programs/desktop/assets/mantis.txt). Run the script again after changing a design value and commit its output.
+
+The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus, converted with [make_font.py](../../tools/make_font.py). The line below the logo uses its 12×24 size. Spleen has a BSD 2-Clause license: distribute [SPLEEN-LICENSE.txt](../../kernel64/assets/SPLEEN-LICENSE.txt) with MantOS images.
 
 ## Source map
 
 | File | Responsibility |
 | --- | --- |
 | [main.rs](../../programs/desktop/src/main.rs) | Process entry, graphics query, and panic handling |
-| [desktop.rs](../../programs/desktop/src/desktop.rs) | Canvas batching, terminal/process lifecycle, cursor, mouse loop, and presentation |
-| [session_manager.rs](../../programs/desktop/src/session_manager.rs) | Terminal window state, focus, movement, resizing, taskbar, clipping, and tests |
-| [terminal_screen.rs](../../programs/desktop/src/terminal_screen.rs) | Fixed terminal text model, wrapping, scrolling, and editing |
-| [font.rs](../../programs/desktop/src/font.rs) | Original 5×7 bitmap font |
+| [desktop.rs](../../programs/desktop/src/desktop.rs) | Main loop, keys, mouse, and shell processes |
+| [scene.rs](../../programs/desktop/src/scene.rs) | Appearance, clickable areas, and repaint areas |
+| [session_manager.rs](../../programs/desktop/src/session_manager.rs) | Window order, movement, resizing, snapping, hiding, and layouts |
+| [wallpaper.rs](../../programs/desktop/src/wallpaper.rs) | Sky, stars, mantis, forest, and logo |
+| [canvas.rs](../../programs/desktop/src/canvas.rs) | Colors, text, and draw-command batches |
+| [terminal_screen.rs](../../programs/desktop/src/terminal_screen.rs) | Terminal text, wrapping, scrolling, and editing |
+| [geometry.rs](../../programs/desktop/src/geometry.rs) | Rectangles |
 
-## Build and install
+See the [window manager plan](../window-manager-plan.md) and [graphics plan](../graphics.md) for the architecture and remaining work.
 
-Run `make desktop_image` from the repository root to build the executable. The normal `copystuff` target installs it as `/bin/desktop` in `mantoshdd.img`. The [SDK](sdk.md) supplies the startup object, linker script, and graphics ABI.
+## Build, test and install
+
+Run `make desktop_image` from the repository root to build the executable. The normal `copystuff` target installs it as `/bin/desktop` in `mantoshdd.img`. The desktop and the kernel must be updated together, because older kernels refuse the character and clip commands.
+
+Run the tests on the host in `programs/desktop`. This target needs no C compiler:
+
+```sh
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+cargo test --target x86_64-unknown-linux-musl
+```

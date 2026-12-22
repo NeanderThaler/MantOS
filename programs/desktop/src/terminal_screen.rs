@@ -1,93 +1,137 @@
-pub const COLUMNS: usize = 40;
-pub const ROWS: usize = 15;
-pub const CELL_COUNT: usize = COLUMNS * ROWS;
+/// The grid fits a full-screen window at 1920x1080 with 8x16 characters.
+pub const MAX_COLUMNS: usize = 240;
+pub const MAX_ROWS: usize = 64;
+const TAB: usize = 8;
 
+/// Text of one terminal. Cells hold Latin-1 characters.
 #[derive(Clone, Copy)]
 pub struct TerminalScreen {
-    cells: [u8; CELL_COUNT],
+    cells: [[u8; MAX_COLUMNS]; MAX_ROWS],
+    columns: usize,
+    rows: usize,
     row: usize,
     column: usize,
+    utf8_lead: u8,
+    damage: Option<(usize, usize)>,
 }
 
 impl TerminalScreen {
     pub const fn new() -> Self {
         Self {
-            cells: [b' '; CELL_COUNT],
+            cells: [[b' '; MAX_COLUMNS]; MAX_ROWS],
+            columns: 80,
+            rows: 25,
             row: 0,
             column: 0,
+            utf8_lead: 0,
+            damage: None,
         }
     }
 
     pub fn clear(&mut self) {
-        self.cells = [b' '; CELL_COUNT];
-        self.row = 0;
-        self.column = 0;
+        *self = Self {
+            columns: self.columns,
+            rows: self.rows,
+            ..Self::new()
+        };
     }
 
-    fn index(&self) -> usize {
-        self.row * COLUMNS + self.column
-    }
-
-    fn scroll(&mut self) {
-        for row in 1..ROWS {
-            let source = row * COLUMNS;
-            let destination = (row - 1) * COLUMNS;
-            self.cells.copy_within(source..source + COLUMNS, destination);
+    /// Changes the visible size. Text is not wrapped again, but the line with
+    /// the cursor stays visible. Text hidden on the right returns when the
+    /// window grows.
+    pub fn resize(&mut self, columns: usize, rows: usize) {
+        let columns = columns.clamp(1, MAX_COLUMNS);
+        let rows = rows.clamp(1, MAX_ROWS);
+        if (columns, rows) == (self.columns, self.rows) {
+            return;
         }
-        let last = (ROWS - 1) * COLUMNS;
-        self.cells[last..last + COLUMNS].fill(b' ');
-        self.row = ROWS - 1;
-        self.column = 0;
+        if self.row >= rows {
+            let hidden = self.row + 1 - rows;
+            self.cells.copy_within(hidden.., 0);
+            self.cells[MAX_ROWS - hidden..].fill([b' '; MAX_COLUMNS]);
+            self.row = rows - 1;
+        }
+        self.columns = columns;
+        self.rows = rows;
+        self.column = self.column.min(columns - 1);
+        self.damage = Some((0, rows - 1));
     }
 
-    fn advance(&mut self) {
+    fn mark(&mut self, row: usize) {
+        self.damage = Some(match self.damage {
+            Some((first, last)) => (first.min(row), last.max(row)),
+            None => (row, row),
+        });
+    }
+
+    fn next_line(&mut self) {
+        self.column = 0;
+        if self.row + 1 < self.rows {
+            self.row += 1;
+            return;
+        }
+        self.cells.copy_within(1.., 0);
+        self.cells[MAX_ROWS - 1] = [b' '; MAX_COLUMNS];
+        self.damage = Some((0, self.rows - 1));
+    }
+
+    fn put(&mut self, character: u8) {
+        self.cells[self.row][self.column] = character;
         self.column += 1;
-        if self.column == COLUMNS {
-            self.column = 0;
-            if self.row + 1 == ROWS {
-                self.scroll();
-            } else {
-                self.row += 1;
-            }
+        if self.column == self.columns {
+            self.next_line();
         }
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
         for &byte in bytes {
+            self.mark(self.row);
+            let lead = core::mem::replace(&mut self.utf8_lead, 0);
             match byte {
-                b'\n' => {
-                    self.column = 0;
-                    if self.row + 1 == ROWS {
-                        self.scroll();
-                    } else {
-                        self.row += 1;
-                    }
-                }
+                b'\n' => self.next_line(),
                 b'\r' => self.column = 0,
+                b'\t' => {
+                    let stop = ((self.column / TAB + 1) * TAB).min(self.columns - 1);
+                    self.column = stop;
+                }
                 8 => {
                     if self.column > 0 {
                         self.column -= 1;
                     } else if self.row > 0 {
                         self.row -= 1;
-                        self.column = COLUMNS - 1;
+                        self.column = self.columns - 1;
                     }
-                    self.cells[self.index()] = b' ';
+                    self.cells[self.row][self.column] = b' ';
                 }
-                32..=126 => {
-                    self.cells[self.index()] = byte;
-                    self.advance();
+                32..=126 => self.put(byte),
+                0xc2 | 0xc3 => self.utf8_lead = byte,
+                0x80..=0xbf if lead != 0 => {
+                    let character = (lead & 0x03) << 6 | byte & 0x3f;
+                    if character >= 0xa0 {
+                        self.put(character);
+                    }
                 }
                 _ => {}
             }
+            self.mark(self.row);
         }
     }
 
-    pub fn cells(&self) -> &[u8; CELL_COUNT] {
-        &self.cells
+    pub fn visible_rows(&self) -> usize {
+        self.rows
+    }
+
+    pub fn row(&self, row: usize) -> &[u8] {
+        &self.cells[row][..self.columns]
     }
 
     pub fn cursor(&self) -> (usize, usize) {
         (self.row, self.column)
+    }
+
+    /// Returns the first and last row changed since the previous call.
+    pub fn take_damage(&mut self) -> Option<(usize, usize)> {
+        self.damage.take()
     }
 }
 
@@ -95,33 +139,65 @@ impl TerminalScreen {
 mod tests {
     use super::*;
 
-    #[test]
-    fn writes_lines_and_backspace() {
+    fn screen(columns: usize, rows: usize) -> TerminalScreen {
         let mut screen = TerminalScreen::new();
-        screen.write(b"abc\nxy");
-        assert_eq!(screen.cells()[0..3], *b"abc");
-        assert_eq!(screen.cells()[COLUMNS..COLUMNS + 2], *b"xy");
-        screen.write(b"\x08 ");
-        assert_eq!(screen.cells()[COLUMNS + 1], b' ');
+        screen.resize(columns, rows);
+        screen.take_damage();
+        screen
     }
 
     #[test]
-    fn wraps_and_scrolls_at_bottom() {
-        let mut screen = TerminalScreen::new();
-        for _ in 0..ROWS {
-            screen.write(b"line\n");
-        }
-        screen.write(b"last");
-        assert_eq!(screen.cursor(), (ROWS - 1, 4));
-        screen.write(b"\nmore");
-        let last_row = (ROWS - 1) * COLUMNS;
-        assert_eq!(&screen.cells()[last_row..last_row + 4], b"more");
-    }
-
-    #[test]
-    fn ignores_non_printable_bytes() {
-        let mut screen = TerminalScreen::new();
+    fn writes_lines_tabs_and_backspace() {
+        let mut screen = screen(20, 4);
+        screen.write(b"abc\nxy\x08z\ta");
+        assert_eq!(&screen.row(0)[..4], b"abc ");
+        assert_eq!(&screen.row(1)[..10], b"xz      a ");
+        assert_eq!(screen.cursor(), (1, 9));
         screen.write(&[0, 1, 127, 255]);
-        assert_eq!(screen.cursor(), (0, 0));
+        assert_eq!(screen.cursor(), (1, 9));
+    }
+
+    #[test]
+    fn wraps_at_the_window_width_and_scrolls() {
+        let mut screen = screen(4, 2);
+        screen.write(b"abcdef\ngh");
+        assert_eq!((screen.row(0), screen.row(1)), (&b"ef  "[..], &b"gh  "[..]));
+        assert_eq!(screen.cursor(), (1, 2));
+    }
+
+    #[test]
+    fn decodes_latin_characters_even_when_split() {
+        let mut screen = screen(10, 2);
+        let text = "aäß€x".as_bytes();
+        screen.write(&text[..2]);
+        screen.write(&text[2..]);
+        assert_eq!(&screen.row(0)[..5], &[b'a', 0xe4, 0xdf, b'x', b' ']);
+    }
+
+    #[test]
+    fn reports_changed_rows_once() {
+        let mut screen = screen(10, 5);
+        assert_eq!(screen.take_damage(), None);
+        screen.write(b"a\nb");
+        assert_eq!(screen.take_damage(), Some((0, 1)));
+        assert_eq!(screen.take_damage(), None);
+        screen.write(b"c");
+        assert_eq!(screen.take_damage(), Some((1, 1)));
+        screen.write(b"\n\n\n\n");
+        assert_eq!(screen.take_damage(), Some((0, 4)));
+    }
+
+    #[test]
+    fn keeps_the_cursor_line_when_shrinking() {
+        let mut screen = screen(10, 5);
+        screen.write(b"1\n2\n3\n4 wide\n5");
+        screen.resize(4, 2);
+        assert_eq!((screen.row(0), screen.row(1)), (&b"4 wi"[..], &b"5   "[..]));
+        assert_eq!(screen.cursor(), (1, 1));
+        screen.resize(10, 5);
+        assert_eq!(screen.row(0), b"4 wide    ");
+        assert_eq!(screen.row(2), b"          ");
+        screen.resize(usize::MAX, usize::MAX);
+        assert_eq!((screen.row(0).len(), screen.visible_rows()), (MAX_COLUMNS, MAX_ROWS));
     }
 }

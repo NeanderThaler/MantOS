@@ -12,11 +12,13 @@ use core::panic::PanicInfo;
 
 use mantos_sdk as sdk;
 
+mod canvas;
 mod desktop;
-mod font;
+mod geometry;
+mod scene;
 mod session_manager;
 mod terminal_screen;
-mod window_manager;
+mod wallpaper;
 
 #[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]

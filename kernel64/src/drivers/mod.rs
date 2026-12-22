@@ -1,6 +1,7 @@
 pub mod ata;
 pub mod block;
 pub mod e1000;
+pub mod font;
 pub mod framebuffer;
 pub mod keyboard;
 mod keyboard_layout;
@@ -9,5 +10,6 @@ pub mod pci;
 pub mod port;
 pub mod registry;
 pub mod serial;
+pub mod text_mode;
 pub mod timer;
 pub mod vga;
