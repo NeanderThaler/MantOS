@@ -1,5 +1,5 @@
-//! MantOS on the Raspberry Pi: the `status` program on the ST7789 display and a web
-//! server on the network, while other programs come and go. Uses no storage.
+//! MantOS on the Raspberry Pi: the `status` program on the ST7789 display, a web
+//! server and a shell on the network, while other programs come and go. Uses no storage.
 //!
 //! It runs for a limited time, because there is no keyboard to end it. Then the
 //! watchdog resets the board and Linux starts. The same happens within 12 seconds
@@ -58,8 +58,10 @@ static FILES: [RamEntry; 3] = [
         &[
             program!("hello"),
             program!("load"),
+            program!("msh"),
             program!("parent"),
             program!("status"),
+            program!("telnetd"),
             program!("webserver"),
             program!("worker"),
         ],
@@ -76,13 +78,12 @@ static FILES: [RamEntry; 3] = [
 const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.conf"));
 
 /// Programs to look at: when they start, in seconds, and how. Then it repeats.
-const SCHEDULE: [(u64, &str, &[&str]); 7] = [
+/// They leave places for a shell and what it starts.
+const SCHEDULE: [(u64, &str, &[&str]); 5] = [
     (6, "/bin/load", &["35", "20"]),
-    (14, "/bin/parent", &[]),
-    (16, "/bin/load", &["25", "18"]),
-    (28, "/bin/worker", &["fault"]),
-    (40, "/bin/load", &["100", "8"]),
-    (44, "/bin/load", &["100", "8"]),
+    (30, "/bin/parent", &[]),
+    (36, "/bin/worker", &["fault"]),
+    (42, "/bin/load", &["100", "8"]),
     (56, "/bin/hello", &[]),
 ];
 const SCHEDULE_SECONDS: u64 = 60;
@@ -146,8 +147,9 @@ fn ticks() -> u64 {
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
-    // The system goes on without it.
+    // The system goes on without them.
     let _ = runtime::start::<Pi>("/bin/webserver", &[]);
+    let _ = runtime::start::<Pi>("/bin/telnetd", &[]);
     let mut visitors = Visitors::new();
     let mut pictures = screen::pictures();
     let mut answered = ticks();

@@ -47,6 +47,21 @@ pub trait ReadOnlyFileSystem {
     fn list(&mut self, path: &str, output: &mut [Self::Entry]) -> Result<usize, FileError>;
 }
 
+/// The files that programs can use.
+pub trait FileSystem {
+    /// Reports the name of each entry and whether it is a directory. Returns
+    /// `false` if there is no such directory.
+    fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool;
+    /// Reads a whole file, or nothing if it does not fit.
+    fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize>;
+    /// Reads from an offset until the output is full or the file ends.
+    fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize>;
+    /// Creates a file or replaces its content.
+    fn write(&mut self, path: &str, input: &[u8]) -> bool;
+    fn is_file(&mut self, path: &str) -> bool;
+    fn is_directory(&mut self, path: &str) -> bool;
+}
+
 /// The contents of one entry in a [`RamFileSystem`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RamEntryKind<'a> {
@@ -167,6 +182,42 @@ impl<'a> ReadOnlyFileSystem for RamFileSystem<'a> {
             };
         }
         Ok(entries.len())
+    }
+}
+
+impl FileSystem for RamFileSystem<'_> {
+    fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
+        let Ok(entries) = self.list_entries(path) else {
+            return false;
+        };
+        for item in entries {
+            entry(item.name.as_bytes(), matches!(item.kind, RamEntryKind::Directory(_)));
+        }
+        true
+    }
+
+    fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
+        ReadOnlyFileSystem::read(self, path, output).ok()
+    }
+
+    fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+        let data = self.open(path).ok()?;
+        let start = usize::try_from(offset).map_or(data.len(), |offset| offset.min(data.len()));
+        let length = output.len().min(data.len() - start);
+        output[..length].copy_from_slice(&data[start..start + length]);
+        Some(length)
+    }
+
+    fn write(&mut self, _: &str, _: &[u8]) -> bool {
+        false
+    }
+
+    fn is_file(&mut self, path: &str) -> bool {
+        self.open(path).is_ok()
+    }
+
+    fn is_directory(&mut self, path: &str) -> bool {
+        self.list_entries(path).is_ok()
     }
 }
 

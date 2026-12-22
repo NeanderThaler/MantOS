@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::drivers::port::inb;
 use mantos_core::keyboard_layout::{alt_gr_code, Layout};
 
-pub use mantos_core::keyboard_layout::{layout, layout_name, set_layout_from_config, translate};
+pub use mantos_core::keyboard_layout::{layout, layout_name, translate};
 
 const QUEUE_CAPACITY: usize = 128;
 

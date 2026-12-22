@@ -2,7 +2,7 @@
 """Run MantOS for the Pi on QEMU's BCM2835 (raspi1ap) and read its display.
 
 A second image has its network on a serial port, where this check answers as a
-neighbor and opens the web page.
+neighbor, opens the web page and uses the shell.
 
 The kernel keeps a copy of what it sent to the ST7789, and this check reads the
 text in it with the same font. QEMU has no such display, so the connection itself
@@ -95,7 +95,7 @@ class Neighbor:
         self.server.bind(str(self.path))
         self.server.listen()
         self.ports = itertools.count(50000)
-        self.pings = self.pages = 0
+        self.pings = self.pages = self.sessions = 0
         self.received = b""
         self.error = None
         self.stopping = False
@@ -111,6 +111,8 @@ class Neighbor:
                 assert self.request("/") == (200, (ROOT / "www/index.html").read_bytes())
                 assert self.request("/missing")[0] == 404
                 self.pages += 1
+                if self.pages % 5 == 1:
+                    self.shell()
                 time.sleep(0.2)
         except Exception as error:
             if not self.stopping:
@@ -169,60 +171,115 @@ class Neighbor:
 
     def request(self, path):
         """A web request over a TCP connection of its own."""
-        port = next(self.ports)
-        sequence, expected = 1000, 0
+        connection = Connection(self, 80)
+        connection.send(f"GET {path} HTTP/1.1\r\nHost: mantos\r\n\r\n".encode())
+        while not connection.ended:
+            connection.receive()
+        connection.close()
+        head, _, body = connection.data.partition(b"\r\n\r\n")
+        length = int(re.search(rb"Content-Length: (\d+)", head)[1])
+        assert length == len(body), f"{path}: {len(body)} of {length} bytes"
+        return int(head.split()[1]), body
 
-        def pseudo(source, target, segment):
-            return source + target + struct.pack(">HH", 6, len(segment)) + segment
+    def shell(self):
+        """Use the shell over telnet as somebody at a keyboard would."""
+        telnet = Connection(self, 23)
+        telnet.wait_for(b"msh> ")
+        # The size of the window, 100 columns and 30 rows.
+        telnet.send(b"\xff\xfb\x1f\xff\xfa\x1f\0\x64\0\x1e\xff\xf0")
+        for command, answer in {
+                "ls": b"bin/\r\nwww/\r\nhello.txt\r\n", "cat /HELLO.txt": b"Hello\r\n",
+                "hello": b"Hello from MantOS!\r\n", "cd www": b"", "pwd": b"/www\r\n",
+                "nothing": b"Executable not found\r\n"}.items():
+            telnet.send(command.encode() + b"\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+        telnet.send(b"load 1 100\r\n")
+        telnet.wait_for(b"load 1 100\r\n")
+        telnet.send(b"\x03")
+        assert telnet.wait_for(b"msh> ").startswith(b"^C"), "Ctrl+C did not end the program"
+        telnet.send(b"ps\r\n")
+        processes = telnet.wait_for(b"msh> ")
+        assert processes.count(b" msh\r\n") == 1 and b" telnetd\r\n" in processes, processes
+        # Every second session ends without a goodbye.
+        if self.sessions % 2:
+            telnet.send(b"exit\r\n")
+            while not telnet.ended:
+                telnet.receive()
+        telnet.close()
+        self.sessions += 1
 
-        def send(flags, data=b""):
-            segment = struct.pack(">HHIIBBHHH", port, 80, sequence, expected, 0x50, flags,
-                                  8192, 0, 0) + data
-            value = checksum(pseudo(NEIGHBOR, PI, segment))
-            self.send_ip(6, segment[:16] + struct.pack(">H", value) + segment[18:])
 
-        def receive():
-            while True:
-                segment = self.receive_ip(6)
-                assert checksum(pseudo(PI, NEIGHBOR, segment)) == 0, "wrong TCP checksum"
-                source, target, number, _, offset, flags = struct.unpack(">HHIIBB", segment[:14])
-                if (source, target) == (80, port):
-                    assert flags & 4 == 0, f"{path}: the Pi closed the connection"
-                    return number, flags, segment[(offset >> 4) * 4:]
+class Connection:
+    """The neighbor's end of one TCP connection."""
 
-        # Ask again, as others do: the web server may not have started yet.
-        self.link.settimeout(0.5)
+    def __init__(self, neighbor, port):
+        self.neighbor, self.port, self.local = neighbor, port, next(neighbor.ports)
+        self.sequence, self.expected, self.confirmed = 1000, 0, 0
+        self.data, self.ended = b"", False
+        # Ask again, as others do: the server may not have started yet.
+        neighbor.link.settimeout(0.5)
         for _ in range(40):
-            send(SYN)
+            self.segment(SYN)
             try:
-                number, flags, _ = receive()
+                number, _, flags, _ = self.next_segment()
                 break
             except TimeoutError:
                 pass
         else:
-            raise AssertionError("nobody listens on port 80")
-        self.link.settimeout(30)
+            raise AssertionError(f"nobody listens on port {port}")
+        neighbor.link.settimeout(30)
         assert flags == SYN | ACK, flags
-        sequence, expected = sequence + 1, number + 1 & 0xFFFFFFFF
-        send(ACK)
-        question = f"GET {path} HTTP/1.1\r\nHost: mantos\r\n\r\n".encode()
-        send(PUSH | ACK, question)
-        sequence += len(question)
-        answer = b""
+        self.sequence += 1
+        self.expected = number + 1 & 0xFFFFFFFF
+        self.segment(ACK)
+
+    @staticmethod
+    def pseudo(source, target, segment):
+        return source + target + struct.pack(">HH", 6, len(segment)) + segment
+
+    def segment(self, flags, data=b""):
+        segment = struct.pack(">HHIIBBHHH", self.local, self.port, self.sequence, self.expected,
+                              0x50, flags, 8192, 0, 0) + data
+        value = checksum(self.pseudo(NEIGHBOR, PI, segment))
+        self.neighbor.send_ip(6, segment[:16] + struct.pack(">H", value) + segment[18:])
+
+    def next_segment(self):
         while True:
-            number, flags, data = receive()
-            if number == expected:
-                answer += data
-                expected += len(data) + (flags & FIN)
-            if data or flags & FIN:
-                send(ACK)
-            if number + len(data) + 1 == expected and flags & FIN:
-                break
-        send(FIN | ACK)
-        head, _, body = answer.partition(b"\r\n\r\n")
-        length = int(re.search(rb"Content-Length: (\d+)", head)[1])
-        assert length == len(body), f"{path}: {len(body)} of {length} bytes"
-        return int(head.split()[1]), body
+            segment = self.neighbor.receive_ip(6)
+            assert checksum(self.pseudo(PI, NEIGHBOR, segment)) == 0, "wrong TCP checksum"
+            source, target, number, confirmed, offset, flags = struct.unpack(">HHIIBB", segment[:14])
+            if (source, target) == (self.port, self.local):
+                assert flags & 4 == 0, f"port {self.port}: the Pi closed the connection"
+                return number, confirmed, flags, segment[(offset >> 4) * 4:]
+
+    def receive(self):
+        number, confirmed, flags, data = self.next_segment()
+        self.confirmed = max(self.confirmed, confirmed)
+        if number == self.expected:
+            self.data += data
+            self.expected = number + len(data) + (flags & FIN) & 0xFFFFFFFF
+            self.ended = bool(flags & FIN)
+        if data or flags & FIN:
+            self.segment(ACK)
+
+    def send(self, data):
+        self.segment(PUSH | ACK, data)
+        self.sequence += len(data)
+        while self.confirmed < self.sequence:
+            self.receive()
+
+    def wait_for(self, text):
+        """Take what arrives until some text, without the telnet commands."""
+        while text not in self.data:
+            assert not self.ended, f"the connection ended after {self.data!r}"
+            self.receive()
+        end = self.data.index(text) + len(text)
+        taken, self.data = self.data[:end], self.data[end:]
+        return re.sub(rb"\xff[\xfb-\xfe].", b"", taken, flags=re.S)
+
+    def close(self):
+        self.segment(FIN | ACK)
 
 
 class System(Machine):
@@ -285,12 +342,13 @@ def check_status(qemu, image, tree, directory, pictures):
     finally:
         neighbor.stopping = True
         machine.process.kill()
-    print(f"      {neighbor.pings} pings, {neighbor.pages} pages, {complete} pictures")
+    print(f"      {neighbor.pings} pings, {neighbor.pages} pages, "
+          f"{neighbor.sessions} shells, {complete} pictures")
     assert connected >= complete - 3, f"connected in {connected} of {complete} pictures"
-    assert min(neighbor.pages, busy_network) >= 20, (neighbor.pages, busy_network)
+    assert min(neighbor.pages, neighbor.sessions, busy_network) >= 20, "the network was too quiet"
     assert last >= 598, f"the last picture is from {clock}"
     assert complete >= 100, f"only {complete} complete pictures"
-    for name in ("status", "webserver", "load", "worker", "parent", "hello"):
+    for name in ("status", "webserver", "telnetd", "msh", "load", "worker", "parent", "hello"):
         assert name in {program for program, _ in seen}, f"{name} was never shown: {seen}"
     assert {("load", "running"), ("worker", "ended")} <= seen, seen
     assert busiest >= 95, f"two full loads showed only {busiest}%"

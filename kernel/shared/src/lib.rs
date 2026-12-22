@@ -1,6 +1,8 @@
 #![no_std]
 
 pub mod boot;
+pub mod console;
+pub mod file_calls;
 pub mod files;
 pub mod font;
 pub mod graphics;
@@ -12,6 +14,7 @@ pub mod runtime;
 pub mod sched;
 pub mod syscall;
 pub mod terminal;
+pub mod terminal_calls;
 
 /// A physical-memory range whose start and end addresses are inclusive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

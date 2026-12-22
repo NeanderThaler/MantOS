@@ -8,17 +8,16 @@ extern crate std;
 fn main() {}
 
 mod arch;
+mod console;
 mod drivers;
 mod fault;
 mod fs;
-mod keyboard_config;
 mod modules;
 mod net;
 mod process;
 mod program;
 mod sched;
 mod shell;
-mod terminal;
 
 #[cfg(any(test, not(target_os = "none")))]
 mod host_stubs;
@@ -101,8 +100,7 @@ extern "C" fn kernel_main() -> ! {
     };
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
-    let _ = keyboard_config::reload();
-    terminal::init();
+    let _ = mantos_core::file_calls::reload_layout::<process::Pc>();
 
     let module_path = "/modules/example.mod";
     let module_load = modules::load(module_path);

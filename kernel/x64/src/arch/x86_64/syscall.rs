@@ -3,11 +3,7 @@
 use mantos_core::graphics;
 use mantos_core::syscall::*;
 
-use crate::drivers::keyboard;
-
 use crate::process::Pc;
-
-use super::{console_syscall, fs_syscall};
 
 const IMAGE_MAX_SIZE: i32 = 4096;
 
@@ -156,41 +152,8 @@ fn gfx_mouse(pointer: u64) -> u64 {
 #[no_mangle]
 pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
     match number {
-        SYS_WRITE_CHAR => console_syscall::write_char(arg1 as u8),
-        SYS_WRITE_BYTES => console_syscall::write_bytes(arg1, arg2),
-        SYS_READ_CHAR => console_syscall::read_char(),
-        SYS_FS_LIST => fs_syscall::list(arg1, arg2),
-        SYS_FS_READ => fs_syscall::read(arg1, arg2),
-        SYS_FS_IS_DIR => fs_syscall::is_directory(arg1),
-        SYS_TRANSLATE => keyboard::translate(arg1 as u8, arg2 != 0)
-            .map(|character| character as u32 as u64)
-            .unwrap_or(0),
-        SYS_LAYOUT_RELOAD => {
-            if crate::keyboard_config::reload() {
-                keyboard::layout() as u64
-            } else {
-                u64::MAX
-            }
-        }
-        SYS_WRITE_UNICODE => console_syscall::write_unicode(arg1),
-        SYS_CLEAR_SCREEN => console_syscall::clear(),
-        SYS_SET_CURSOR => console_syscall::set_cursor(arg1, arg2),
-        SYS_WRITE_VGA => console_syscall::write_screen(arg1, arg2),
-        SYS_FS_READ_RANGE => fs_syscall::read_range(arg1, arg2, arg3),
-        SYS_FS_EXISTS => fs_syscall::exists(arg1),
-        SYS_FS_WRITE => fs_syscall::write(arg1, arg2, arg3),
         SYS_MEMORY_MAP => crate::process::anonymous::map(arg1) as u64,
         SYS_MEMORY_UNMAP => crate::process::anonymous::unmap(arg1, arg2) as u64,
-        SYS_TERMINAL_CREATE => super::terminal_syscall::create(),
-        SYS_TERMINAL_BIND => super::terminal_syscall::bind(arg1),
-        SYS_TERMINAL_SEND => super::terminal_syscall::send(arg1, arg2),
-        SYS_TERMINAL_READ => super::terminal_syscall::read(arg1, arg2, arg3),
-        SYS_TERMINAL_WRITE => super::terminal_syscall::write(arg1, arg2, arg3),
-        SYS_TERMINAL_RECV => super::terminal_syscall::recv(arg1, arg2, arg3),
-        SYS_TERMINAL_CLOSE => super::terminal_syscall::close(arg1),
-        SYS_TERMINAL_RESIZE => super::terminal_syscall::resize(arg1, arg2, arg3),
-        SYS_TERMINAL_INTERRUPT => super::terminal_syscall::interrupt(arg1),
-        SYS_CONSOLE_SIZE => console_syscall::size(),
         SYS_GFX_INFO => gfx_info(arg1),
         SYS_GFX_DRAW => gfx_draw(arg1, arg2),
         SYS_GFX_PRESENT => {

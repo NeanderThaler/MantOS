@@ -286,7 +286,12 @@ fn start_executable(
         sdk::run_with_args(path, &arguments[..argument_count])
     };
     if pid <= 0 || pid > u32::MAX as i64 {
-        sys_write_str("Could not run executable\n");
+        const FULL: i64 = -2;
+        sys_write_str(if pid == FULL {
+            "Too many programs are running\n"
+        } else {
+            "Could not run executable\n"
+        });
         return None;
     }
     Some(pid as u32)
@@ -366,6 +371,44 @@ fn wait_executable(argument: &[u8]) {
     }
 }
 
+fn list_processes() {
+    let mut snapshot = sdk::ProcessSnapshot::EMPTY;
+    if !sdk::processes(&mut snapshot) {
+        sys_write_str("Could not list processes\n");
+        return;
+    }
+    for process in &snapshot.processes {
+        let state = match process.state {
+            sdk::PROCESS_READY => "ready",
+            sdk::PROCESS_RUNNING => "running",
+            sdk::PROCESS_BLOCKED => "waiting",
+            sdk::PROCESS_EXITED => "ended",
+            _ => continue,
+        };
+        let mut name = [0u8; sdk::PROCESS_NAME_CAPACITY];
+        let length = sdk::process_name(process.id, &mut name).unwrap_or(0);
+        let mut digits = [0u8; 10];
+        let Some(count) = format_decimal(process.id as u32, &mut digits) else {
+            continue;
+        };
+        sys_write_bytes(&b"      "[count.min(6)..]);
+        sys_write_bytes(&digits[..count]);
+        sys_write_str("  ");
+        sys_write_str(state);
+        sys_write_bytes(&b"          "[state.len()..]);
+        sys_write_bytes(&name[..length]);
+        sys_write_char(b'\n');
+    }
+}
+
+fn kill_process(argument: &[u8]) {
+    match parse_pid(argument) {
+        None => sys_write_str("Usage: kill <pid>\n"),
+        Some(pid) if sdk::kill(pid) == 0 => {}
+        Some(_) => sys_write_str("Could not end the process\n"),
+    }
+}
+
 fn set_search_path(
     argument: &[u8],
     search_path: &mut [u8; path::PATH_CAPACITY],
@@ -394,7 +437,7 @@ fn handle_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, ls [path], cat <path>, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>\n");
+        sys_write_str("Commands: help, exit, ls [path], cat <path>, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>, ps, kill <pid>\n");
         return false;
     }
     if command_equals(command, b"edit") || command_equals(command, b"nano") {
@@ -491,6 +534,14 @@ fn handle_command(
     }
     if let Some(argument) = command_argument(command, b"wait ") {
         wait_executable(argument);
+        return false;
+    }
+    if command_equals(command, b"ps") {
+        list_processes();
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"kill ") {
+        kill_process(argument);
         return false;
     }
     run_executable(
