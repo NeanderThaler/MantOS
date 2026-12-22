@@ -218,7 +218,7 @@ $(WORKER_ENTRY): $(WORKER_DIR)/../sdk/src/entry.asm
 
 $(WORKER_ELF): $(WORKER_RS_SOURCES) $(WORKER_ENTRY) $(WORKER_DIR)/../sdk/linker.ld $(WORKER_DIR)/Cargo.toml $(WORKER_DIR)/.cargo/config.toml
 	rm -f $@
-	cd $(WORKER_DIR) && cargo build --release --locked
+	cd $(WORKER_DIR) && cargo build --release --locked --features alloc
 
 .PHONY: hello_image
 hello_image: $(HELLO_ELF)

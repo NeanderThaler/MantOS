@@ -193,10 +193,14 @@ class Neighbor:
                 "nothing": b"Executable not found\r\n",
                 "cp /bin/hello /tmp/copy": b"", "/tmp/copy": b"Hello from MantOS!\r\n",
                 "rm /tmp/copy": b"", "ls /tmp": b"",
-                "demo worker 1 1 40000": b""}.items():
+                "demo worker 1 1 40000": b"",
+                "worker heap 7 100": b""}.items():
             telnet.send(command.encode() + b"\r\n")
             output = telnet.wait_for(b"msh> ")
-            assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+            if command.startswith("worker heap"):
+                assert b"heap ok bytes=" in output, (command, output)
+            else:
+                assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
         telnet.send(b"load 1 100\r\n")
         telnet.wait_for(b"load 1 100\r\n")
         telnet.send(b"\x03")
