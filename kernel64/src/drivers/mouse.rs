@@ -18,12 +18,17 @@ const CONFIG_SECOND_PORT_IRQ: u8 = 0x02;
 const CONFIG_SECOND_PORT_CLOCK_DISABLED: u8 = 0x20;
 const PACKET_SYNC: u8 = 0x08;
 const PACKET_SIZE: usize = 3;
+/// A mouse in wheel mode appends the wheel movement.
+const WHEEL_PACKET_SIZE: usize = 4;
 const QUEUE_CAPACITY: usize = 64;
 const POLL_LIMIT: usize = 100_000;
 const ACK: u8 = 0xfa;
 const RESEND: u8 = 0xfe;
 const SET_DEFAULTS: u8 = 0xf6;
 const ENABLE_REPORTING: u8 = 0xf4;
+const SET_SAMPLE_RATE: u8 = 0xf3;
+const READ_ID: u8 = 0xf2;
+const WHEEL_ID: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MouseEvent {
@@ -33,6 +38,8 @@ pub struct MouseEvent {
     pub right: bool,
     pub middle: bool,
     pub overflow: bool,
+    /// Wheel steps; positive is away from the user.
+    pub wheel: i16,
 }
 
 impl MouseEvent {
@@ -43,10 +50,12 @@ impl MouseEvent {
         right: false,
         middle: false,
         overflow: false,
+        wheel: 0,
     };
 }
 
-static mut PACKET: [u8; PACKET_SIZE] = [0; PACKET_SIZE];
+static mut PACKET: [u8; WHEEL_PACKET_SIZE] = [0; WHEEL_PACKET_SIZE];
+static PACKET_LENGTH: AtomicUsize = AtomicUsize::new(PACKET_SIZE);
 static mut EVENTS: [MouseEvent; QUEUE_CAPACITY] = [MouseEvent::EMPTY; QUEUE_CAPACITY];
 static PACKET_INDEX: AtomicUsize = AtomicUsize::new(0);
 static HEAD: AtomicUsize = AtomicUsize::new(0);
@@ -131,7 +140,20 @@ fn mouse_command(command: u8) -> Option<u8> {
     None
 }
 
-fn decode_packet(packet: &[u8; PACKET_SIZE]) -> Option<MouseEvent> {
+/// Asks for packets with wheel movement. A mouse with a wheel switches to them
+/// after three particular sample rates and then reports another ID.
+fn enable_wheel() -> bool {
+    for rate in [200, 100, 80] {
+        if mouse_command(SET_SAMPLE_RATE).is_none() || mouse_command(rate).is_none() {
+            return false;
+        }
+    }
+    let found = mouse_command(READ_ID).is_some() && read_mouse_response() == Some(WHEEL_ID);
+    let _ = mouse_command(SET_SAMPLE_RATE).and_then(|_| mouse_command(100));
+    found
+}
+
+fn decode_packet(packet: &[u8]) -> Option<MouseEvent> {
     if packet[0] & PACKET_SYNC == 0 {
         return None;
     }
@@ -145,6 +167,8 @@ fn decode_packet(packet: &[u8; PACKET_SIZE]) -> Option<MouseEvent> {
         right: packet[0] & 0x02 != 0,
         middle: packet[0] & 0x04 != 0,
         overflow: packet[0] & 0xc0 != 0,
+        // The mouse counts movement towards the user as positive.
+        wheel: packet.get(3).map_or(0, |steps| -i16::from(*steps as i8)),
     })
 }
 
@@ -189,6 +213,8 @@ pub fn init() -> bool {
     if mouse_command(SET_DEFAULTS) != Some(ACK) {
         return false;
     }
+    let length = if enable_wheel() { WHEEL_PACKET_SIZE } else { PACKET_SIZE };
+    PACKET_LENGTH.store(length, Ordering::Relaxed);
     let ready = mouse_command(ENABLE_REPORTING) == Some(ACK);
     for _ in 0..16 {
         let status = inb(STATUS_PORT);
@@ -212,14 +238,15 @@ fn process_byte(byte: u8) {
         packet.add(index).write(byte);
     }
     let next = index + 1;
-    if next < PACKET_SIZE {
+    let length = PACKET_LENGTH.load(Ordering::Relaxed);
+    if next < length {
         PACKET_INDEX.store(next, Ordering::Relaxed);
         return;
     }
 
     PACKET_INDEX.store(0, Ordering::Relaxed);
-    let packet = unsafe { &*(core::ptr::addr_of!(PACKET) as *const [u8; PACKET_SIZE]) };
-    if let Some(event) = decode_packet(packet) {
+    let packet = unsafe { &*core::ptr::addr_of!(PACKET) };
+    if let Some(event) = decode_packet(&packet[..length]) {
         enqueue(event);
     }
 }
@@ -264,6 +291,7 @@ mod tests {
         assert!(event.right);
         assert!(event.middle);
         assert!(!event.overflow);
+        assert_eq!(event.wheel, 0);
     }
 
     #[test]
@@ -271,6 +299,13 @@ mod tests {
         let event = decode_packet(&[0x38, 0xfe, 0xff]).unwrap();
         assert_eq!(event.dx, -2);
         assert_eq!(event.dy, -1);
+    }
+
+    #[test]
+    fn decodes_wheel_steps_in_both_directions() {
+        assert_eq!(decode_packet(&[0x08, 0, 0, 0xff]).unwrap().wheel, 1);
+        assert_eq!(decode_packet(&[0x08, 0, 0, 2]).unwrap().wheel, -2);
+        assert_eq!(decode_packet(&[0x08, 0, 0, 0x80]).unwrap().wheel, 128);
     }
 
     #[test]
@@ -306,6 +341,15 @@ mod tests {
         let event = read().unwrap();
         assert_eq!(event.dx, -2);
         assert_eq!(event.dy, -1);
+
+        PACKET_LENGTH.store(WHEEL_PACKET_SIZE, Ordering::Relaxed);
+        for byte in [0x08, 1, 0, 0xff, 0x08, 2, 0, 0] {
+            process_byte(byte);
+        }
+        PACKET_LENGTH.store(PACKET_SIZE, Ordering::Relaxed);
+        let (first, second) = (read().unwrap(), read().unwrap());
+        assert_eq!((first.dx, first.wheel), (1, 1));
+        assert_eq!((second.dx, second.wheel), (2, 0));
     }
 
     #[test]

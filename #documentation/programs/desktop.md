@@ -26,6 +26,7 @@ With the mouse:
 - drag a title bar to move a window, or to the left, right or top edge of the screen to fill that half or the whole screen;
 - drag the bottom-right corner to resize a window;
 - use the title-bar buttons to hide, fill the screen, or close;
+- turn the wheel to scroll through earlier output of the window under the pointer, active or not;
 - click a shell in the taskbar to show it, or the active one to hide it;
 - use the three taskbar icons to arrange all visible windows;
 - click the process count to open the System panel.
@@ -48,7 +49,7 @@ Everything is made of filled rectangles and 8×16 bitmap characters. There is no
 
 The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text at the width of its window, up to 240 columns and 64 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again.
 
-Each terminal keeps 512 lines, of which up to 448 are scrollback. While you are scrolled back, a small bar at the right shows the position, and new output does not move the text. The mouse wheel does not work yet, because the PS/2 driver reads three-byte packets without wheel data.
+Each terminal keeps 512 lines, of which up to 448 are scrollback. While you are scrolled back, a small bar at the right shows the position, and new output does not move the text.
 
 The desktop reports each window's columns and rows to the kernel, so that programs such as the editor can use the whole window.
 

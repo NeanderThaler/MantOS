@@ -280,16 +280,18 @@ impl WindowManager {
         Rect::new(right, y + (place - 1) * (each + LAYOUT_GAP), side, each)
     }
 
-    /// Handles the start of a click at a point.
-    pub fn press(&mut self, x: i32, y: i32) -> Press {
-        self.release();
-        let hit = self
-            .windows()
+    /// Returns the visible window at a point.
+    pub fn window_at(&self, x: i32, y: i32) -> Option<&Window> {
+        self.windows()
             .iter()
             .rev()
             .find(|window| !window.hidden && window.rect.contains(x, y))
-            .copied();
-        let Some(Window { id, rect, .. }) = hit else {
+    }
+
+    /// Handles the start of a click at a point.
+    pub fn press(&mut self, x: i32, y: i32) -> Press {
+        self.release();
+        let Some(Window { id, rect, .. }) = self.window_at(x, y).copied() else {
             return Press::Outside;
         };
         let from_right = rect.right() - x;

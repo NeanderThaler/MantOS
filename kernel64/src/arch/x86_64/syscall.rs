@@ -108,6 +108,7 @@ pub struct MouseEvent {
     pub right: u8,
     pub middle: u8,
     pub overflow: u8,
+    pub wheel: i16,
 }
 
 fn gfx_info(pointer: u64) -> u64 {
@@ -216,6 +217,7 @@ fn gfx_mouse(pointer: u64) -> u64 {
         right: u8::from(event.right),
         middle: u8::from(event.middle),
         overflow: u8::from(event.overflow),
+        wheel: event.wheel,
     };
     if crate::process::memory::copy_to_user(
         pointer,
