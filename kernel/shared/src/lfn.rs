@@ -1,3 +1,5 @@
+//! Allocation-free FAT directory-entry and long-file-name decoding.
+
 pub const NAME_CAPACITY: usize = 256;
 
 const ATTR_VOLUME_ID: u8 = 0x08;
@@ -7,7 +9,7 @@ const LFN_CHARS_PER_ENTRY: usize = 13;
 const LFN_MAX_CHARS: usize = LFN_MAX_ENTRIES * LFN_CHARS_PER_ENTRY;
 const LFN_OFFSETS: [usize; LFN_CHARS_PER_ENTRY] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DirectoryEntryInfo {
     pub name: [u8; NAME_CAPACITY],
     pub name_len: usize,
@@ -197,7 +199,7 @@ fn short_name_info(entry: &[u8]) -> ([u8; NAME_CAPACITY], usize) {
     (name, length)
 }
 
-fn short_name_checksum(short_name: &[u8]) -> u8 {
+pub fn short_name_checksum(short_name: &[u8]) -> u8 {
     let mut checksum = 0u8;
     for byte in short_name {
         checksum = checksum.rotate_right(1).wrapping_add(*byte);

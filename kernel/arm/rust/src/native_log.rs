@@ -8,7 +8,7 @@
 
 use crate::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use crate::fat32::{Fat32, Fat32Error};
-use crate::lfn::{short_name, short_name_matches};
+use mantos_core::lfn::{short_name, short_name_matches};
 use crate::partition::{read_mbr, Fat32Geometry, Partition, PartitionError};
 use crate::preallocated_log::{decode_slot, PreallocatedLog, PreallocatedLogError};
 use crate::sdhost::{RegisterIo, SdHost, SdHostError};

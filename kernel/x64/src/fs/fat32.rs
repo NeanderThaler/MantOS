@@ -1,5 +1,5 @@
-pub use super::lfn::DirectoryEntryInfo;
-use super::lfn::{entry_matches, short_name, DirectoryDecoder};
+pub use mantos_core::lfn::DirectoryEntryInfo;
+use mantos_core::lfn::{entry_matches, short_name, DirectoryDecoder};
 use crate::drivers::block::BlockDevice;
 use mantos_core::files::{directory_path, file_path, FileError, ReadOnlyFileSystem};
 
