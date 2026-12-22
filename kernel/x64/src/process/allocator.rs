@@ -58,7 +58,7 @@ fn ranges_overlap(left_start: u64, left_end: u64, right_start: u64, right_end: u
     left_start < right_end && right_start < left_end
 }
 
-fn range_is_usable(entries: &[MemoryRegion], start: u64, end: u64) -> bool {
+pub(crate) fn range_is_usable(entries: &[MemoryRegion], start: u64, end: u64) -> bool {
     if start >= end {
         return false;
     }
