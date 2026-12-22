@@ -1,20 +1,9 @@
-pub const MAX_SLOTS: usize = 8;
 pub use mantos_core::pages::{MemoryRegion, PAGE_SIZE};
-pub const SLOT_STRIDE: u64 = 0x400000;
-pub const ALLOCATOR_START: u64 = 0x400000;
-pub const IDENTITY_MAP_END: u64 = 0x4000000;
 pub const MAX_MEMORY_MAP_ENTRIES: usize = 128;
 
 const MEMORY_MAP_COUNT_ADDRESS: usize = 0x9100;
 const MEMORY_MAP_ENTRIES_ADDRESS: usize = 0x9104;
 const MEMORY_MAP_ENTRY_SIZE: usize = 24;
-
-const RESERVED_RANGES: &[(u64, u64)] = &[
-    // Boot data, the 32-bit loader/heap, scheduler stacks, and module slots.
-    (0x000000, 0x800000),
-    // The fixed graphics back-buffer reservation.
-    (0x1000000, 0x2000000),
-];
 
 #[repr(C, packed)]
 struct RawMemoryRegion {
@@ -104,42 +93,6 @@ fn range_is_usable(entries: &[MemoryRegion], start: u64, end: u64) -> bool {
     true
 }
 
-fn range_is_reserved(start: u64, end: u64) -> bool {
-    RESERVED_RANGES
-        .iter()
-        .any(|(reserved_start, reserved_end)| ranges_overlap(start, end, *reserved_start, *reserved_end))
-}
-
-pub fn find_slot_base(
-    entries: &[MemoryRegion],
-    bases: &[u64; MAX_SLOTS],
-    used: &[bool; MAX_SLOTS],
-    slot: usize,
-) -> Option<u64> {
-    if slot >= MAX_SLOTS || used[slot] {
-        return None;
-    }
-
-    let mut candidate = ALLOCATOR_START;
-    while candidate.checked_add(SLOT_STRIDE)? <= IDENTITY_MAP_END {
-        let end = candidate + SLOT_STRIDE;
-        let overlaps_allocated = (0..MAX_SLOTS).any(|other| {
-            other != slot
-                && used[other]
-                && (bases[other] > u64::MAX - SLOT_STRIDE
-                    || ranges_overlap(candidate, end, bases[other], bases[other] + SLOT_STRIDE))
-        });
-        if !overlaps_allocated
-            && !range_is_reserved(candidate, end)
-            && range_is_usable(entries, candidate, end)
-        {
-            return Some(candidate);
-        }
-        candidate = end;
-    }
-    None
-}
-
 /// Validate a kernel-owned DMA interval against the firmware's E820 map.
 /// Process allocation reservations do not apply to these linked kernel statics.
 pub fn network_checkpoint(
@@ -181,81 +134,9 @@ fn network_checkpoint_from(
     mantos_core::boot::checkpoint(&info, window)
 }
 
-pub fn allocate_slot(
-    slot: usize,
-    bases: &[u64; MAX_SLOTS],
-    used: &[bool; MAX_SLOTS],
-) -> Option<u64> {
-    let entries = unsafe { &*core::ptr::addr_of!(MEMORY_MAP) };
-    let count = unsafe { MEMORY_MAP_COUNT };
-    if count == 0 {
-        return None;
-    }
-    find_slot_base(&entries[..count], bases, used, slot)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn usable_through(end: u64) -> [MemoryRegion; 1] {
-        [MemoryRegion::new(0, end, 1)]
-    }
-
-    #[test]
-    fn allocates_aligned_slots_and_skips_reserved_ranges() {
-        let entries = usable_through(IDENTITY_MAP_END);
-        let mut bases = [0; MAX_SLOTS];
-        let mut used = [false; MAX_SLOTS];
-        let first = find_slot_base(&entries, &bases, &used, 0).unwrap();
-        assert_eq!(first, 0x800000);
-        bases[0] = first;
-        used[0] = true;
-        let second = find_slot_base(&entries, &bases, &used, 1).unwrap();
-        assert_eq!(second, 0xc00000);
-        bases[1] = second;
-        used[1] = true;
-        let third = find_slot_base(&entries, &bases, &used, 2).unwrap();
-        assert_eq!(third, 0x2000000);
-    }
-
-    #[test]
-    fn rejects_unusable_or_overlapping_memory() {
-        let entries = usable_through(0x800000);
-        let bases = [0; MAX_SLOTS];
-        let used = [false; MAX_SLOTS];
-        assert!(find_slot_base(&entries, &bases, &used, 0).is_none());
-
-        let mut entries = usable_through(IDENTITY_MAP_END);
-        entries[0].kind = 2;
-        assert!(find_slot_base(&entries, &bases, &used, 0).is_none());
-    }
-
-    #[test]
-    fn used_slots_cannot_be_allocated_again() {
-        let entries = usable_through(IDENTITY_MAP_END);
-        let bases = [0; MAX_SLOTS];
-        let mut used = [false; MAX_SLOTS];
-        used[0] = true;
-        assert!(find_slot_base(&entries, &bases, &used, 0).is_none());
-    }
-
-    #[test]
-    fn released_slots_can_reuse_their_physical_range() {
-        let entries = usable_through(IDENTITY_MAP_END);
-        let mut bases = [0; MAX_SLOTS];
-        let mut used = [false; MAX_SLOTS];
-        let first = find_slot_base(&entries, &bases, &used, 0).unwrap();
-        bases[0] = first;
-        used[0] = true;
-        for slot in 1..MAX_SLOTS {
-            let base = find_slot_base(&entries, &bases, &used, slot).unwrap();
-            bases[slot] = base;
-            used[slot] = true;
-        }
-        used[0] = false;
-        assert_eq!(find_slot_base(&entries, &bases, &used, 0), Some(first));
-    }
 
     #[test]
     fn memory_map_count_ignores_unwritten_upper_padding() {
