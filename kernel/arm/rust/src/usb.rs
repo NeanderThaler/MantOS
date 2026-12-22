@@ -44,6 +44,13 @@ pub enum Speed {
     High,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkState {
+    Down,
+    Negotiating,
+    Up,
+}
+
 /// Physical location and EP0 characteristics of a USB device.
 /// A zero hub address denotes a device directly attached to the root port.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

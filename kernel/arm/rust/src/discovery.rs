@@ -90,7 +90,7 @@ pub(crate) fn control_raw(
         value,
         index,
     };
-    if route.speed == Speed::High && route.hub_address == 0 {
+    if route.hub_address == 0 {
         host.control(address, setup, data)
     } else {
         host.routed_control(route, address, setup, data)
@@ -213,12 +213,20 @@ pub const HUB_PORT_RESET: u16 = 1 << 4;
 pub const HUB_PORT_POWER: u16 = 1 << 8;
 pub const HUB_PORT_LOW_SPEED: u16 = 1 << 9;
 pub const HUB_PORT_HIGH_SPEED: u16 = 1 << 10;
+pub const HUB_FEATURE_RESET: u16 = 4;
+pub const HUB_FEATURE_POWER: u16 = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HubInfo {
     pub address: u8,
     pub ports: u8,
     pub power_on_to_power_good: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PortState {
+    pub connected: bool,
+    pub changed: bool,
 }
 
 impl HubInfo {
@@ -239,12 +247,63 @@ impl HubInfo {
     }
 }
 
+/// Returns the current connection and whether a connection change was latched.
+pub fn port_connected(
+    host: &mut impl Host,
+    hub: &HubInfo,
+    port: u8,
+) -> Result<PortState, Error> {
+    if port == 0 || port > hub.ports {
+        return Err(Error::Descriptor);
+    }
+    let (status, changes) = port_status(host, hub.address, port)?;
+    clear_port_changes(host, hub.address, port, changes)?;
+    let mut changed = changes & HUB_PORT_CONNECTION != 0;
+    if status & HUB_PORT_OVER_CURRENT != 0 {
+        return Ok(PortState {
+            connected: false,
+            changed,
+        });
+    }
+    if status & HUB_PORT_POWER == 0 {
+        set_port_feature(host, hub.address, port, HUB_FEATURE_POWER)?;
+        host.delay_us((u32::from(hub.power_on_to_power_good) * 2_000).max(100_000))?;
+    }
+    let (status, changes) = port_status(host, hub.address, port)?;
+    clear_port_changes(host, hub.address, port, changes)?;
+    changed |= changes & HUB_PORT_CONNECTION != 0;
+    Ok(PortState {
+        connected: status & HUB_PORT_CONNECTION != 0,
+        changed,
+    })
+}
+
+/// Extracts the two bulk endpoints of an enumerated LAN9514 network function.
+pub fn ethernet_device(info: &DeviceInfo) -> Result<crate::usb::Device, Error> {
+    if info.descriptor.vendor != 0x0424 || info.descriptor.product != 0xec00 {
+        return Err(Error::Unsupported);
+    }
+    let (bulk_in, bulk_out) = crate::usb_descriptors::endpoints(
+        crate::usb_descriptors::Function::Ethernet,
+        &info.configuration[9..info.configuration_len],
+    )?;
+    Ok(crate::usb::Device {
+        address: info.address,
+        bulk_in,
+        bulk_out,
+    })
+}
+
+fn hub_route(host: &mut impl Host) -> Route {
+    host.root_route().unwrap_or(Route::direct(Speed::High))
+}
+
 pub fn read_hub(host: &mut impl Host, address: u8) -> Result<HubInfo, Error> {
     if address == 0 || address >= 128 {
         return Err(Error::Descriptor);
     }
-    let route = Route::direct(Speed::High);
-    let mut bytes = [0u8; 9];
+    let route = hub_route(host);
+    let mut bytes = [0u8; 16];
     let count = control_raw(host, route, address, 0xa0, 6, 0x2900, 0, &mut bytes)?;
     if count < 7 || count > bytes.len() {
         return Err(Error::Descriptor);
@@ -253,7 +312,7 @@ pub fn read_hub(host: &mut impl Host, address: u8) -> Result<HubInfo, Error> {
 }
 
 fn port_status(host: &mut impl Host, hub: u8, port: u8) -> Result<(u16, u16), Error> {
-    let route = Route::direct(Speed::High);
+    let route = hub_route(host);
     let mut bytes = [0u8; 4];
     let count = control_raw(host, route, hub, 0xa3, 0, 0, u16::from(port), &mut bytes)?;
     if count != 4 {
@@ -263,7 +322,7 @@ fn port_status(host: &mut impl Host, hub: u8, port: u8) -> Result<(u16, u16), Er
 }
 
 fn clear_port_changes(host: &mut impl Host, hub: u8, port: u8, changes: u16) -> Result<(), Error> {
-    let route = Route::direct(Speed::High);
+    let route = hub_route(host);
     for bit in 0..5 {
         if changes & (1 << bit) != 0 {
             control(
@@ -282,9 +341,10 @@ fn clear_port_changes(host: &mut impl Host, hub: u8, port: u8, changes: u16) -> 
 }
 
 fn set_port_feature(host: &mut impl Host, hub: u8, port: u8, feature: u16) -> Result<(), Error> {
+    let route = hub_route(host);
     control(
         host,
-        Route::direct(Speed::High),
+        route,
         hub,
         0x23,
         3,
@@ -296,18 +356,18 @@ fn set_port_feature(host: &mut impl Host, hub: u8, port: u8, feature: u16) -> Re
 
 fn reset_hub_port(host: &mut impl Host, hub: u8, port: u8) -> Result<Speed, Error> {
     let (status, changes) = port_status(host, hub, port)?;
-    clear_port_changes(host, hub, port, changes)?;
+    clear_port_changes(host, hub, port, changes & !HUB_PORT_CONNECTION)?;
     if status & HUB_PORT_OVER_CURRENT != 0
         || status & (HUB_PORT_POWER | HUB_PORT_CONNECTION) != (HUB_PORT_POWER | HUB_PORT_CONNECTION)
     {
         return Err(Error::Disconnected);
     }
-    set_port_feature(host, hub, port, HUB_PORT_RESET)?;
+    set_port_feature(host, hub, port, HUB_FEATURE_RESET)?;
     for _ in 0..100 {
         host.delay_us(10_000)?;
         let (status, changes) = port_status(host, hub, port)?;
-        clear_port_changes(host, hub, port, changes)?;
-        if changes & HUB_PORT_CONNECTION != 0 || status & HUB_PORT_CONNECTION == 0 {
+        clear_port_changes(host, hub, port, changes & !HUB_PORT_CONNECTION)?;
+        if status & HUB_PORT_CONNECTION == 0 {
             return Err(Error::Disconnected);
         }
         if changes & HUB_PORT_RESET != 0 {
@@ -341,12 +401,12 @@ pub fn enumerate_hub_port(
         return Err(Error::Descriptor);
     }
     let (status, changes) = port_status(host, hub.address, port)?;
-    clear_port_changes(host, hub.address, port, changes)?;
+    clear_port_changes(host, hub.address, port, changes & !HUB_PORT_CONNECTION)?;
     if status & HUB_PORT_OVER_CURRENT != 0 {
         return Ok(None);
     }
     if status & HUB_PORT_POWER == 0 {
-        set_port_feature(host, hub.address, port, HUB_PORT_POWER)?;
+        set_port_feature(host, hub.address, port, HUB_FEATURE_POWER)?;
         host.delay_us((u32::from(hub.power_on_to_power_good) * 2_000).max(100_000))?;
     }
     let (status, _) = port_status(host, hub.address, port)?;
@@ -358,7 +418,11 @@ pub fn enumerate_hub_port(
         Err(Error::Disconnected) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let route = Route::via_hub(hub.address, port, speed, 0);
+    let route = if hub_route(host).speed == Speed::High {
+        Route::via_hub(hub.address, port, speed, 0)
+    } else {
+        Route::direct(speed)
+    };
     enumerate_device(host, route, address).map(Some)
 }
 
@@ -389,6 +453,7 @@ mod tests {
         port_status: u16,
         port_changes: u16,
         reset_pending: bool,
+        connection_during_reset: bool,
     }
 
     impl Fake {
@@ -402,6 +467,7 @@ mod tests {
                 port_status: HUB_PORT_POWER | HUB_PORT_CONNECTION,
                 port_changes: HUB_PORT_CONNECTION,
                 reset_pending: false,
+                connection_during_reset: false,
             }
         }
 
@@ -428,7 +494,10 @@ mod tests {
             } else if address == 1 && setup.request_type == 0xa3 && setup.request == 0 {
                 if self.reset_pending {
                     self.reset_pending = false;
-                    self.port_changes = HUB_PORT_RESET;
+                    self.port_changes |= HUB_PORT_RESET;
+                    if self.connection_during_reset {
+                        self.port_changes |= HUB_PORT_CONNECTION;
+                    }
                     self.port_status = HUB_PORT_POWER
                         | HUB_PORT_CONNECTION
                         | HUB_PORT_ENABLE
@@ -444,9 +513,9 @@ mod tests {
                 self.port_changes &= !(1 << (setup.value - 16));
             } else if address == 1 && setup.request_type == 0x23 && setup.request == 3 {
                 match setup.value {
-                    HUB_PORT_POWER => self.port_status |= HUB_PORT_POWER,
-                    HUB_PORT_RESET => {
-                        assert_eq!(self.port_changes, 0);
+                    HUB_FEATURE_POWER => self.port_status |= HUB_PORT_POWER,
+                    HUB_FEATURE_RESET => {
+                        assert_eq!(self.port_changes & !HUB_PORT_CONNECTION, 0);
                         self.reset_pending = true;
                     }
                     _ => return Err(Error::Unsupported),
@@ -496,15 +565,13 @@ mod tests {
         assert_eq!(info.hid.len(), 1);
         assert_eq!(info.route.ep0_max_packet, 8);
         assert_eq!(low.configured, 2);
-        assert!(low.routes.iter().all(|route| route.ep0_max_packet == 8));
+        assert!(low.routes.is_empty());
 
         let mut full = Fake::new(8);
         let info = enumerate_device(&mut full, Route::direct(Speed::Full), 3).unwrap();
         assert_eq!(info.route.ep0_max_packet, 8);
-        assert_eq!(full.routes[0].ep0_max_packet, 64);
-        assert!(full.routes[1..]
-            .iter()
-            .all(|route| route.ep0_max_packet == 8));
+        assert!(full.routes.is_empty());
+        assert_eq!(full.addressed, 3);
     }
 
     #[test]
@@ -529,6 +596,40 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(empty.addressed, 0);
+    }
+
+    #[test]
+    fn port_connection_change_is_returned_and_cleared() {
+        let mut host = Fake::new(8);
+        let hub = HubInfo {
+            address: 1,
+            ports: 2,
+            power_on_to_power_good: 2,
+        };
+        host.port_changes = HUB_PORT_CONNECTION;
+        let state = port_connected(&mut host, &hub, 1).unwrap();
+        assert!(state.connected);
+        assert!(state.changed);
+        assert_eq!(host.port_changes, 0);
+        let state = port_connected(&mut host, &hub, 1).unwrap();
+        assert!(state.connected);
+        assert!(!state.changed);
+    }
+
+    #[test]
+    fn replacement_during_reset_remains_visible_to_the_next_scan() {
+        let mut host = Fake::new(8);
+        host.connection_during_reset = true;
+        let hub = HubInfo {
+            address: 1,
+            ports: 2,
+            power_on_to_power_good: 2,
+        };
+        enumerate_hub_port(&mut host, &hub, 1, 2).unwrap();
+        assert_ne!(host.port_changes & HUB_PORT_CONNECTION, 0);
+        let state = port_connected(&mut host, &hub, 1).unwrap();
+        assert!(state.connected);
+        assert!(state.changed);
     }
 
     #[test]

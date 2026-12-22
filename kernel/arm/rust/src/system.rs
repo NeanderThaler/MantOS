@@ -18,7 +18,7 @@ use mantos_arm_smoke::{
     memory, network,
     native_card::{native_log_feed_watchdog, Report},
     process::{self, Pi},
-    sched, screen,
+    sched, screen, usb_thread,
 };
 
 const RESULT_PASSED: u32 = 0x600d_0000;
@@ -152,7 +152,20 @@ fn ticks() -> u64 {
     sched::cpu_stats().0
 }
 
+#[cfg(feature = "keyboard-test")]
+fn run() -> Result<(), Stage> {
+    unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
+    let program = runtime::start::<Pi>("/bin/top", &[]).map_err(|_| Stage::Status)?;
+    loop {
+        if !runtime::is_running::<Pi>(program) {
+            return Err(Stage::Status);
+        }
+        sched::wait_event(TICKS_PER_SECOND / 4);
+    }
+}
+
 /// Starts `status` and watches it until the time is over.
+#[cfg(not(feature = "keyboard-test"))]
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
@@ -199,8 +212,14 @@ fn fail(stage: Stage) -> ! {
 extern "C" fn first() {
     match run() {
         // `status` goes on until the watchdog resets the board.
-        Ok(()) => set_result(RESULT_PASSED),
-        Err(stage) => fail(stage),
+        Ok(()) => {
+            usb_thread::report_round_times();
+            set_result(RESULT_PASSED);
+        }
+        Err(stage) => {
+            usb_thread::report_round_times();
+            fail(stage);
+        }
     }
 }
 
@@ -225,7 +244,7 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         }
         interrupts::initialize();
         sched::spawn(first);
-        sched::spawn(network::thread);
+        sched::spawn(usb_thread::thread);
         sched::start()
     }
 }

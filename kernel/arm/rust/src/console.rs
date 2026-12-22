@@ -90,9 +90,11 @@ impl mantos_core::console::Console for Console {
         Self::write_text(text);
     }
 
-    /// Reads the USB keyboard.
+    /// Reads the USB keyboard only for the process that owns the display.
     fn read_key() -> Option<u8> {
-        crate::input::read_key()
+        crate::screen::input_allowed(crate::sched::current_id())
+            .then(crate::input::read_key)
+            .flatten()
     }
 
     fn clear() {}

@@ -132,7 +132,7 @@ fn port() -> Result<(), Error> {
     let state = read(HPRT);
     if state & (CONNECTED | ENABLED | OVERCURRENT) != (CONNECTED | ENABLED) {
         Err(Error::Disconnected)
-    } else if state & SPEED != 0 {
+    } else if ((state & SPEED) >> 17) >= 2 {
         Err(Error::Unsupported)
     } else {
         Ok(())
@@ -279,6 +279,9 @@ impl Dwc {
         reset?;
         host.delay_us(20_000)?;
         let root_speed = root_port_speed()?;
+        if root_speed != Speed::High {
+            write(HCFG, 1 << 2);
+        }
         // HFIR resets to a 1 ms interval; high speed needs 125 us microframes,
         // while a directly attached FS/LS device needs a 1 ms frame.
         write(HFIR, frame_interval(root_speed, read(HFIR)));
