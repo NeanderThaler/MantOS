@@ -10,7 +10,7 @@ const TEMP_PT_INDEX: usize = 0;
 const ALIAS_PT_INDEX: usize = 1;
 const PAGE_TABLE_ENTRIES: usize = 512;
 const PRESENT_WRITE: u64 = 0x03;
-// The legacy eight-process slot pool still uses the low identity-mapped range.
+// Keep boot data and kernel page tables out of physical allocations.
 const RESERVED_RANGES: &[(u64, u64)] = &[(0, LOW_IDENTITY_END)];
 
 static mut PAGE_ALLOCATOR: PageAllocator<{ super::allocator::MAX_MEMORY_MAP_ENTRIES }> =
