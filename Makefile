@@ -22,13 +22,13 @@ MODULE_DRIVER = modules/driver.mod
 
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
-MSH_ENTRY = $(MSH_DIR)/src/entry.o
+MSH_ENTRY = $(MSH_DIR)/target/entry.o
 MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs $(MSH_DIR)/../sdk/src/*.rs)
 
 WORKER_DIR = programs/worker
 WORKER_ELF = $(WORKER_DIR)/target/x86_64-unknown-none/release/worker
-WORKER_ENTRY = $(WORKER_DIR)/src/entry.o
-WORKER_RS_SOURCES = $(wildcard $(WORKER_DIR)/src/*.rs)
+WORKER_ENTRY = $(WORKER_DIR)/target/entry.o
+WORKER_RS_SOURCES = $(wildcard $(WORKER_DIR)/src/*.rs $(WORKER_DIR)/../sdk/src/*.rs)
 
 HELLO_DIR = programs/hello
 HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
@@ -127,20 +127,22 @@ $(MODULE_DRIVER): tools/make_driver_module.py
 .PHONY: msh_image
 msh_image: $(MSH_ELF)
 
-$(MSH_ENTRY): $(MSH_DIR)/src/entry.asm
+$(MSH_ENTRY): $(MSH_DIR)/../sdk/src/entry.asm
+	mkdir -p $(MSH_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(MSH_ELF): $(MSH_RS_SOURCES) $(MSH_ENTRY) $(MSH_DIR)/linker.ld $(MSH_DIR)/Cargo.toml $(MSH_DIR)/.cargo/config.toml
+$(MSH_ELF): $(MSH_RS_SOURCES) $(MSH_ENTRY) $(MSH_DIR)/../sdk/linker.ld $(MSH_DIR)/Cargo.toml $(MSH_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(MSH_DIR) && cargo build --release
 
 .PHONY: worker_image
 worker_image: $(WORKER_ELF)
 
-$(WORKER_ENTRY): $(WORKER_DIR)/src/entry.asm
+$(WORKER_ENTRY): $(WORKER_DIR)/../sdk/src/entry.asm
+	mkdir -p $(WORKER_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(WORKER_ELF): $(WORKER_RS_SOURCES) $(WORKER_ENTRY) $(WORKER_DIR)/linker.ld $(WORKER_DIR)/Cargo.toml $(WORKER_DIR)/.cargo/config.toml
+$(WORKER_ELF): $(WORKER_RS_SOURCES) $(WORKER_ENTRY) $(WORKER_DIR)/../sdk/linker.ld $(WORKER_DIR)/Cargo.toml $(WORKER_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(WORKER_DIR) && cargo build --release
 

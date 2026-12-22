@@ -10,9 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel64" / "src" / "arch" / "x86_64" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
+PROGRAMS = ROOT / "programs"
 SYSCALL_COUNT = 51
 SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT))
-EXPECTED_SDK_GAPS = frozenset({7, 8, 9, 10, 11})
 
 
 def read(relative):
@@ -68,6 +68,16 @@ def sdk_coverage(source, sdk_names, problems):
     return covered
 
 
+def direct_traps():
+    """Find programs that bypass the SDK with their own inline assembly."""
+    return [
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(PROGRAMS.glob("*/src/**/*.rs"))
+        if path.relative_to(PROGRAMS).parts[0] != "sdk"
+        and re.search(r"\basm!\s*\(", path.read_text(encoding="utf-8"))
+    ]
+
+
 def main():
     documentation = DOC.read_text(encoding="utf-8")
     dispatcher = read("kernel64/src/arch/x86_64/syscall.rs")
@@ -103,8 +113,10 @@ def main():
 
     sdk = sdk_coverage(sdk_source, sdk_names, problems)
     actual_gaps = SYSCALL_NUMBERS - sdk
-    if actual_gaps != EXPECTED_SDK_GAPS:
-        problems.append(f"unexpected SDK coverage gaps: {sorted(actual_gaps)}")
+    if actual_gaps:
+        problems.append(f"SDK has no wrapper for calls {sorted(actual_gaps)}")
+    for path in direct_traps():
+        problems.append(f"{path} uses inline assembly instead of the SDK")
 
     if problems:
         for problem in problems:
@@ -115,7 +127,7 @@ def main():
         f"PASS: {len(kernel_names)} dispatcher calls match "
         f"{len(documented_rows)} documented rows numbered 0 through {SYSCALL_COUNT - 1}"
     )
-    print(f"PASS: SDK covers {len(sdk)} calls; gaps are {sorted(EXPECTED_SDK_GAPS)}")
+    print(f"PASS: SDK covers all {len(sdk)} calls and no program bypasses it")
     return 0
 
 

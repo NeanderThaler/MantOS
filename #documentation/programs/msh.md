@@ -1,6 +1,6 @@
 # MantOS Shell
 
-`msh` is the user-mode interactive shell. It provides filesystem navigation, a full-screen console editor, keyboard-layout selection, and execution of other user programs. Its entry point is [msh_main()](../../programs/msh/src/main.rs).
+`msh` is the user-mode interactive shell. It provides filesystem navigation, a full-screen console editor, keyboard-layout selection, and execution of other user programs. Its entry point is [app_main()](../../programs/msh/src/main.rs), and all system calls go through the [SDK](sdk.md).
 
 ## Commands
 
@@ -40,11 +40,10 @@ The editor in [editor.rs](../../programs/msh/src/editor.rs) provides an 80×25 U
 
 | File | Responsibility |
 | --- | --- |
-| [main.rs](../../programs/msh/src/main.rs) | Syscall wrappers, command dispatch, process execution, and shell input loop |
+| [main.rs](../../programs/msh/src/main.rs) | Console and terminal routing, command dispatch, process execution, and shell input loop |
 | [editor.rs](../../programs/msh/src/editor.rs) | UTF-8 document editing, rendering, navigation, and saving |
 | [path.rs](../../programs/msh/src/path.rs) | Path normalization and executable search-path resolution |
-| [entry.asm](../../programs/msh/src/entry.asm) | User-mode startup stub |
-| [linker.ld](../../programs/msh/linker.ld) | Static ELF layout |
+| [SDK entry.asm](../../programs/sdk/src/entry.asm), [linker.ld](../../programs/sdk/linker.ld) | Shared startup stub and static ELF layout |
 
 Host-side editor and path tests are in [tests/editor.rs](../../programs/msh/tests/editor.rs) and the test module in [path.rs](../../programs/msh/src/path.rs).
 
