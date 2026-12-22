@@ -23,10 +23,12 @@ pub mod partition;
 pub mod process;
 pub mod runtime;
 pub mod sched;
+pub mod startup;
 pub mod syscall;
 pub mod table;
 pub mod terminal;
 pub mod terminal_calls;
+pub mod yaml;
 
 /// A physical-memory range whose start and end addresses are inclusive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -64,7 +64,7 @@ The console of a process is either the VGA text screen with the keyboard, or a [
 | 1 | `SYS_WRITE_CHAR` | `byte: u8` | Writes to the console; returns the zero-extended byte. |
 | 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if none is waiting. Without a terminal, also `0` while the desktop runs. |
 | 6 | `SYS_TRANSLATE` | `scancode: u8`, `shift: word` | Unicode scalar, or `0` if unmapped; nonzero `shift` means pressed. Codes `0x60` to `0x67` are not real keys: the driver sends them for [AltGr](drivers.md#keyboard-layouts), and the desktop [pastes](programs/desktop.md#copying-and-pasting) with them. |
-| 7 | `SYS_LAYOUT_RELOAD` | — | Reloads configuration; returns layout ID or `-1`. |
+| 7 | `SYS_LAYOUT_RELOAD` | — | Reloads `/MantOS/conf/keyboard.yml` (legacy `/keyboard.conf` only if the new file is missing); returns layout ID or `-1`. |
 | 8 | `SYS_WRITE_UNICODE` | `scalar: u32` | Writes to the console; returns scalar or `-1` for invalid Unicode. |
 | 9 | `SYS_CLEAR_SCREEN` | — | Clears the console and moves its cursor to the top left; returns `0`. |
 | 10 | `SYS_SET_CURSOR` | `row: word`, `column: word` | Moves the cursor, counting from zero; returns `0`, or `-1` outside the console. |
@@ -86,6 +86,7 @@ The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to 
 | 12 | `SYS_FS_EXISTS` | `path: ptr` | `1` for existing file, otherwise `0`. |
 | 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
 | 66 | `SYS_FS_DELETE` | `path: ptr` | `1` if a file was deleted, `0` if it could not be deleted. Directories and read-only files are not deleted. |
+| 69 | `SYS_FS_MAKE_DIR` | `path: ptr` | `1` if a directory was created, `0` otherwise. Numbers 67 and 68 are reserved for another branch. |
 | 55 | `SYS_FS_READ_RANGE` | `path: ptr`, `range: ptr`, `out: ptr` | Reads the part described by a 16-byte `FileRange`; returns the byte count, `0` past the end. |
 
 Use call 55 for files that may be larger than 64 KiB. It reads at most 65,536 bytes at once, and fewer only at the end of the file.

@@ -155,6 +155,10 @@ pub(crate) fn sys_delete_file(path: &[u8]) -> bool {
     path_text(path).is_some_and(sdk::delete_file)
 }
 
+pub(crate) fn sys_make_directory(path: &[u8]) -> bool {
+    path_text(path).is_some_and(sdk::make_directory)
+}
+
 /// Returns 0 if no key is waiting. Callers should wait for an event then.
 pub(crate) fn sys_read_char() -> u8 {
     sdk::read_char()
@@ -234,6 +238,22 @@ fn remove_files(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: us
         if !sys_delete_file(&resolved) {
             path_error(b"rm", argument, ": could not delete file\n");
         }
+    }
+}
+
+fn make_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
+    let mut parts = argument.split(|byte| *byte == b' ').filter(|part| !part.is_empty());
+    let (Some(path), None) = (parts.next(), parts.next()) else {
+        sys_write_str("Usage: mkdir DIRECTORY\n");
+        return;
+    };
+    let mut resolved = [0u8; path::PATH_CAPACITY];
+    if path::resolve(&cwd[..cwd_length], path, &mut resolved).is_none() {
+        path_error(b"mkdir", path, ": path too long\n");
+        return;
+    }
+    if !sys_make_directory(&resolved) {
+        path_error(b"mkdir", path, ": could not create directory\n");
     }
 }
 
@@ -510,7 +530,7 @@ fn handle_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, ls [path], cat <path>, rm FILE..., cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>, ps, kill <pid>\n");
+        sys_write_str("Commands: help, exit, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>, ps, kill <pid>\n");
         return false;
     }
     if command_equals(command, b"edit") || command_equals(command, b"nano") {
@@ -601,6 +621,14 @@ fn handle_command(
     }
     if let Some(argument) = command_argument(command, b"rm ") {
         remove_files(argument, cwd, *cwd_length);
+        return false;
+    }
+    if command_equals(command, b"mkdir") {
+        make_directory(b"", cwd, *cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"mkdir ") {
+        make_directory(argument, cwd, *cwd_length);
         return false;
     }
     if command_equals(command, b"cp") {

@@ -11,8 +11,9 @@ DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
-SYSCALL_COUNT = 67
-SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT))
+SYSCALL_COUNT = 70
+RESERVED_NUMBERS = frozenset({67, 68})
+SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) - RESERVED_NUMBERS
 
 
 def read(relative):
@@ -93,11 +94,11 @@ def main():
         "documentation", [(name, number) for number, name in documented_rows], problems
     )
 
-    if len(kernel_names) != SYSCALL_COUNT or set(kernel_names.values()) != SYSCALL_NUMBERS:
+    if len(kernel_names) != len(SYSCALL_NUMBERS) or set(kernel_names.values()) != SYSCALL_NUMBERS:
         problems.append(
             f"dispatcher does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1}"
         )
-    if len(documented_rows) != SYSCALL_COUNT or set(documented_names.values()) != SYSCALL_NUMBERS:
+    if len(documented_rows) != len(SYSCALL_NUMBERS) or set(documented_names.values()) != SYSCALL_NUMBERS:
         problems.append(
             f"documentation does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1}"
         )
@@ -112,7 +113,7 @@ def main():
         problems.append("SDK symbolic names or numbers differ from dispatcher")
 
     sdk = sdk_coverage(sdk_source, sdk_names, problems)
-    actual_gaps = SYSCALL_NUMBERS - sdk
+    actual_gaps = frozenset(range(SYSCALL_COUNT)) - sdk
     if actual_gaps:
         problems.append(f"SDK has no wrapper for calls {sorted(actual_gaps)}")
     for path in direct_traps():

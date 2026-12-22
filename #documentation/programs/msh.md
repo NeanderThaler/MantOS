@@ -15,7 +15,7 @@
 | `cd [path]` | Change directory; no argument selects `/` |
 | `pwd` | Print the current directory |
 | `edit [file]`, `nano [file]` | Open the full-screen console editor |
-| `layout` | Reload `/keyboard.conf` and report the active layout |
+| `layout` | Reload `/MantOS/conf/keyboard.yml` (legacy `/keyboard.conf` only if the new file is missing) and report the active layout |
 | `path` or `PATH` | Display the executable search path |
 | `path <dirs>`, `PATH=<dirs>` | Replace the colon-separated executable search path |
 | `<executable> [args...]` | Resolve and run a program with optional whitespace-separated arguments, then wait for it |

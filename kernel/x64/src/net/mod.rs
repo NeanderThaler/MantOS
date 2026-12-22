@@ -77,6 +77,41 @@ pub fn receive_frame(frame: &[u8]) {
     }
 }
 
+fn default_settings(mac: [u8; 6]) -> NetworkConfig {
+    let fallback = Config { mac, ip: MY_IP, netmask: NETMASK, gateway: GATEWAY_IP };
+    NetworkConfig::automatic(mac, Some(fallback)).with_dns(DNS_IP)
+}
+
+/// Applies disk settings after ATA has been mounted. A missing file keeps the
+/// defaults used by `init`; an invalid file reports one serial line.
+pub fn configure_from_disk() {
+    let Some(mut files) = crate::fs::file_system() else { return };
+    if !files.file_exists("/MantOS/conf/network.yml") {
+        return;
+    }
+    let mut bytes = [0; 4096];
+    let Some(length) = files.read_file("/MantOS/conf/network.yml", &mut bytes) else {
+        crate::drivers::serial::write_str("network.yml: line 0; using defaults\n");
+        return;
+    };
+    let mac = e1000::mac_address();
+    let parsed = match core::str::from_utf8(&bytes[..length]) {
+        Ok(text) => NetworkConfig::parse_yaml(text, mac),
+        Err(_) => Err(0),
+    };
+    let settings = match parsed {
+        Ok(settings) => settings,
+        Err(line) => {
+            let _ = write!(Serial, "network.yml: line {line}; using defaults\n");
+            default_settings(mac)
+        }
+    };
+    with_stack(|stack| {
+        stack.configure_network(settings);
+        stack.set_link(Link::Up);
+    });
+}
+
 pub fn init() -> bool {
     let flags = crate::sched::interrupt_save();
     let ready = e1000::init();
@@ -84,8 +119,7 @@ pub fn init() -> bool {
     if ready {
         with_stack(|stack| {
             let mac = e1000::mac_address();
-            let fallback = Config { mac, ip: MY_IP, netmask: NETMASK, gateway: GATEWAY_IP };
-            let settings = NetworkConfig::automatic(mac, Some(fallback)).with_dns(DNS_IP);
+            let settings = default_settings(mac);
             stack.configure_network(settings);
             stack.set_link(Link::Up);
         });

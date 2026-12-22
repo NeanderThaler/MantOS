@@ -78,6 +78,7 @@ pub const SYS_DNS_SERVER: u64 = 63;
 pub const SYS_PING_SEND: u64 = 64;
 pub const SYS_PING_RECEIVE: u64 = 65;
 pub const SYS_FS_DELETE: u64 = 66;
+pub const SYS_FS_MAKE_DIR: u64 = 69;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -134,6 +135,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_FS_READ_RANGE => file_calls::read_range::<T>(first, second, third),
         SYS_FS_WRITE => file_calls::write::<T>(first, second, third),
         SYS_FS_DELETE => file_calls::delete::<T>(first),
+        SYS_FS_MAKE_DIR => file_calls::make_directory::<T>(first),
         SYS_FS_EXISTS => file_calls::exists::<T>(first),
         SYS_FS_IS_DIR => file_calls::is_directory::<T>(first),
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
