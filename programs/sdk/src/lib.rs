@@ -53,6 +53,9 @@ const SYS_TERMINAL_RESIZE: u64 = 51;
 const SYS_CONSOLE_SIZE: u64 = 52;
 const SYS_WAIT_EVENT: u64 = 53;
 const SYS_TERMINAL_INTERRUPT: u64 = 54;
+const SYS_FS_READ_RANGE: u64 = 55;
+const SYS_GFX_IMAGE: u64 = 56;
+const SYS_GFX_MODE: u64 = 57;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -392,6 +395,31 @@ pub fn graphics_draw(commands: &[DrawCommand]) -> bool {
     )
 }
 
+/// Draws an image of palette numbers. The palette holds colors made with
+/// `GraphicsInfo::rgb`.
+pub fn graphics_image(image: &Image, pixels: &[u8], palette: &[u32; 256]) -> bool {
+    let rows = usize::try_from(image.height).unwrap_or(0);
+    let width = usize::try_from(image.width).unwrap_or(0);
+    if rows == 0 || pixels.len() < (rows - 1) * image.stride as usize + width {
+        return false;
+    }
+    result_equals(
+        syscall3(
+            SYS_GFX_IMAGE,
+            pointer(core::ptr::addr_of!(*image)),
+            pointer(pixels.as_ptr()),
+            pointer(palette.as_ptr()),
+        ),
+        1,
+    )
+}
+
+/// Changes the size of the screen. Afterwards, get the new `graphics_info` and
+/// draw everything. If this returns `false`, nothing has changed.
+pub fn graphics_mode(width: u32, height: u32) -> bool {
+    result_equals(syscall2(SYS_GFX_MODE, from_u32(width), from_u32(height)), 1)
+}
+
 pub fn graphics_present() -> bool {
     result_equals(syscall1(SYS_GFX_PRESENT, ZERO), 1)
 }
@@ -472,6 +500,24 @@ pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
         Some(length) if length <= output.len() => Some(length),
         _ => None,
     }
+}
+
+/// Reads a part of a file, at most 64 KiB at once. Returns the number of bytes,
+/// which is smaller than the output only at the end of the file.
+pub fn read_file_range(path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return None;
+    }
+    let length = output.len().min(FILE_READ_CAPACITY);
+    let range = FileRange { offset, length: length as u64 };
+    let result = length_result(syscall3(
+        SYS_FS_READ_RANGE,
+        pointer(buffer.as_ptr()),
+        pointer(core::ptr::addr_of!(range)),
+        mut_pointer(output.as_mut_ptr()),
+    ));
+    result.filter(|read| *read <= length)
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> bool {

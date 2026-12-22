@@ -118,6 +118,8 @@ pub struct WindowManager {
     drag: Drag,
     preview: Option<Rect>,
     next_layout: usize,
+    /// The layout of the windows, until one of them is placed differently.
+    layout: Option<Layout>,
 }
 
 impl WindowManager {
@@ -129,6 +131,7 @@ impl WindowManager {
             drag: Drag::None,
             preview: None,
             next_layout: 1,
+            layout: None,
         }
     }
 
@@ -157,17 +160,49 @@ impl WindowManager {
         if self.len == MAX_WINDOWS || id == 0 || self.position(id).is_some() {
             return false;
         }
-        let (width, height) = window_size(DEFAULT_COLUMNS, DEFAULT_ROWS);
-        let step = (id - 1) as i32;
-        let rect = self.fit(Rect::new(
-            self.area.x + 60 + step * 230,
-            self.area.y + 50 + step * 90,
-            width,
-            height,
-        ));
+        let rect = self.staggered((60, 50), (id - 1) as i32, (230, 90));
+        self.layout = None;
         self.windows[self.len] = Window { id, pid, rect, ..Window::EMPTY };
         self.len += 1;
         true
+    }
+
+    /// Places a window of the default size to the right of and below the ones
+    /// before it. The distances shrink if four windows would not fit.
+    fn staggered(&self, start: (i32, i32), place: i32, step: (i32, i32)) -> Rect {
+        let (width, height) = window_size(DEFAULT_COLUMNS, DEFAULT_ROWS);
+        let last = MAX_WINDOWS as i32 - 1;
+        let step_x = step.0.min((self.area.width - start.0 - width - LAYOUT_GAP) / last).max(0);
+        let step_y = step.1.min((self.area.height - start.1 - height - LAYOUT_GAP) / last).max(0);
+        self.fit(Rect::new(
+            self.area.x + start.0 + place * step_x,
+            self.area.y + start.1 + place * step_y,
+            width,
+            height,
+        ))
+    }
+
+    /// Adapts all windows to another screen size.
+    pub fn set_area(&mut self, area: Rect) {
+        let old = core::mem::replace(&mut self.area, area);
+        self.drag = Drag::None;
+        self.preview = None;
+        if let Some(layout) = self.layout {
+            self.arrange(layout);
+            return;
+        }
+        for index in 0..self.len {
+            let Window { rect, restore, .. } = self.windows[index];
+            self.windows[index].rect = if restore.is_some() {
+                // Fills the screen or a half of it, so it should do so again.
+                let left = (rect.x - old.x) * area.width / old.width;
+                let right = (rect.right() - old.x) * area.width / old.width;
+                Rect::new(area.x + left, area.y, right - left, area.height)
+            } else {
+                self.fit(rect)
+            };
+            self.windows[index].restore = restore.map(|rect| self.fit(rect));
+        }
     }
 
     /// Moves a rectangle into the area and shrinks it if it is too large.
@@ -224,6 +259,7 @@ impl WindowManager {
                 Some(rect) => self.windows[index].rect = rect,
                 None => self.snap(index, area),
             }
+            self.layout = None;
         }
     }
 
@@ -239,6 +275,7 @@ impl WindowManager {
     }
 
     pub fn arrange(&mut self, layout: Layout) {
+        self.layout = Some(layout);
         let focused = self.focused().map_or(0, |window| window.id);
         let mut order = [0; MAX_WINDOWS];
         let mut count = 0;
@@ -269,8 +306,7 @@ impl WindowManager {
         let width = self.area.width - 2 * LAYOUT_GAP;
         let height = self.area.height - 2 * LAYOUT_GAP;
         if layout == Layout::Cascade {
-            let (width, height) = window_size(DEFAULT_COLUMNS, DEFAULT_ROWS);
-            return self.fit(Rect::new(x + 48 + place * 130, y + 30 + place * 76, width, height));
+            return self.staggered((LAYOUT_GAP + 48, LAYOUT_GAP + 30), place, (130, 76));
         }
         if count == 1 {
             return Rect::new(x, y, width, height);
@@ -358,6 +394,7 @@ impl WindowManager {
                     offset_x = offset_x.min(restore.width - 140);
                     window.rect = restore;
                 }
+                self.layout = None;
                 window.rect.x = x - offset_x;
                 window.rect.y = y - offset_y;
                 let rect = self.fit(self.windows[index].rect);
@@ -382,6 +419,7 @@ impl WindowManager {
                 let width = (x + offset_x - rect.x).min(area.right() - rect.x).max(MIN_WIDTH);
                 let height = (y + offset_y - rect.y).min(area.bottom() - rect.y).max(MIN_HEIGHT);
                 if (width, height) != (rect.width, rect.height) {
+                    self.layout = None;
                     window.rect = Rect::new(rect.x, rect.y, width, height);
                     window.restore = None;
                 }
@@ -539,6 +577,49 @@ mod tests {
         assert_eq!(rect(&manager, 1).y, 12);
         assert!(rect(&manager, 4).y > rect(&manager, 1).y);
         assert_eq!(rect(&manager, 2), hidden);
+    }
+
+    #[test]
+    fn windows_adapt_to_another_screen_size() {
+        let small = Rect::new(0, 0, 1024, 712);
+        let mut manager = manager(4);
+        let free = rect(&manager, 4);
+        manager.zoom(1);
+        manager.press(rect(&manager, 2).x + 300, rect(&manager, 2).y + 10);
+        manager.drag_to(1919, 300);
+        manager.release();
+        manager.set_area(small);
+        assert_eq!(rect(&manager, 1), small);
+        assert_eq!(rect(&manager, 2), Rect::new(512, 0, 512, 712));
+        assert!((1..=4).all(|id| small.encloses(rect(&manager, id))));
+        assert_eq!(rect(&manager, 4).width, free.width);
+        manager.set_area(AREA);
+        assert_eq!((rect(&manager, 1), rect(&manager, 2)), (AREA, Rect::new(960, 0, 960, 1024)));
+
+        // An arrangement is made again, unless a window was moved since.
+        manager.arrange(Layout::Grid);
+        let grid = rect(&manager, 4);
+        manager.set_area(small);
+        assert_eq!(rect(&manager, 4).right(), small.right() - LAYOUT_GAP);
+        manager.set_area(AREA);
+        assert_eq!(rect(&manager, 4), grid);
+    }
+
+    #[test]
+    fn four_new_windows_are_reachable_on_small_screens() {
+        for (width, height) in crate::scene::SIZES {
+            let area = Rect::new(0, 0, width, height - 56);
+            let mut manager = WindowManager::new(area);
+            let mut places = std::vec::Vec::new();
+            for id in 1..=4 {
+                assert!(manager.open(id, 9));
+                let rect = rect(&manager, id);
+                assert!(area.encloses(rect) && !places.contains(&(rect.x, rect.y)));
+                places.push((rect.x, rect.y));
+            }
+            // Each title bar shows at least its start.
+            assert!(places.windows(2).all(|pair| pair[1].0 - pair[0].0 >= 60), "{places:?}");
+        }
     }
 
     #[test]

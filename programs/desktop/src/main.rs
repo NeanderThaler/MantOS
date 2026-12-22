@@ -12,12 +12,16 @@ use core::panic::PanicInfo;
 
 use mantos_sdk as sdk;
 
+mod bmp;
 mod canvas;
 mod clipboard;
 mod desktop;
 mod geometry;
+mod label;
+mod logo;
 mod scene;
 mod session_manager;
+mod settings;
 mod terminal_screen;
 mod wallpaper;
 

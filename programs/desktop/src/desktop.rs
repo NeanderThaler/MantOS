@@ -5,9 +5,11 @@ use mantos_sdk as sdk;
 use crate::canvas::{Canvas, Kernel, INK};
 use crate::clipboard::{Keys, Memory, Paste, CAPACITY};
 use crate::geometry::Rect;
-use crate::scene::{Command, Scene, Summary, Target};
+use crate::scene::{Command, Menu, Scene, Summary, Target, SIZES};
 use crate::session_manager::{Press, Window, MAX_WINDOWS, TITLE_HEIGHT};
+use crate::settings;
 use crate::terminal_screen::{Text, LINES, MAX_COLUMNS};
+use crate::wallpaper::Wallpaper;
 
 const KEY_RELEASED: u8 = 0x80;
 const KEY_EXTENDED: u8 = 0xe0;
@@ -45,6 +47,8 @@ struct Desktop {
     control: bool,
     /// The columns and rows last reported to each terminal.
     sizes: [(usize, usize); MAX_WINDOWS],
+    /// A screen size chosen in the menu.
+    new_size: Option<(u32, u32)>,
 }
 
 /// Returns the command of a function key, given its scancode without the
@@ -90,6 +94,7 @@ impl Desktop {
             shift: false,
             control: false,
             sizes: [(0, 0); MAX_WINDOWS],
+            new_size: None,
         }
     }
 
@@ -132,7 +137,19 @@ impl Desktop {
             Command::NextLayout => windows.arrange_next(),
             Command::Arrange(layout) => windows.arrange(layout),
             Command::System => self.scene.panel = !self.scene.panel,
-            Command::Menu => self.scene.menu = !self.scene.menu,
+            Command::Menu if self.scene.menu == Menu::Closed => {
+                self.scene.menu = Menu::Main;
+                return;
+            }
+            Command::Sizes => {
+                self.scene.menu = Menu::Sizes;
+                return;
+            }
+            Command::Menu => {}
+            Command::Size(index) => {
+                let (width, height) = SIZES[index];
+                self.new_size = Some((width as u32, height as u32));
+            }
             Command::Leave => self.leave(),
             Command::Zoom => {
                 if let Some(id) = focused {
@@ -145,7 +162,7 @@ impl Desktop {
                 }
             }
         }
-        self.scene.menu &= command == Command::Menu;
+        self.scene.menu = Menu::Closed;
     }
 
     fn leave(&mut self) -> ! {
@@ -162,7 +179,7 @@ impl Desktop {
             self.run(command);
             return;
         }
-        self.scene.menu = false;
+        self.scene.menu = Menu::Closed;
         let windows = &mut self.scene.windows;
         match target {
             // Clicking the button of the active shell hides it.
@@ -211,7 +228,7 @@ impl Desktop {
         if self.scene.target(x, y) != Target::Windows {
             return;
         }
-        self.scene.menu = false;
+        self.scene.menu = Menu::Closed;
         let Some(Window { id, rect, .. }) = self.scene.windows.window_at(x, y).copied() else {
             return;
         };
@@ -327,8 +344,8 @@ impl Desktop {
                 }
                 return;
             }
-            if scancode == KEY_ESCAPE && self.scene.menu {
-                self.scene.menu = false;
+            if scancode == KEY_ESCAPE && self.scene.menu != Menu::Closed {
+                self.scene.menu = Menu::Closed;
                 return;
             }
         }
@@ -378,6 +395,26 @@ impl Desktop {
             let _ = sdk::terminal_send(id, KEY_EXTENDED);
         }
         let _ = sdk::terminal_send(id, scancode);
+    }
+
+    /// Uses another screen size and its wallpaper. Everything must be painted
+    /// afterwards. Returns `false` if the display does not support the size.
+    fn change_size(&mut self, size: (u32, u32), info: &mut sdk::GraphicsInfo) -> bool {
+        if size == (info.width, info.height)
+            || !sdk::graphics_mode(size.0, size.1)
+            || !sdk::graphics_info(info)
+        {
+            return false;
+        }
+        if let Some(wallpaper) = self.scene.wallpaper.take() {
+            wallpaper.unload();
+        }
+        let screen = Rect::new(0, 0, size.0 as i32, size.1 as i32);
+        self.scene.set_screen(screen);
+        self.scene.wallpaper = Wallpaper::load(info);
+        self.cursor_x = self.cursor_x.min(screen.width - 1);
+        self.cursor_y = self.cursor_y.min(screen.height - 1);
+        true
     }
 
     fn report_sizes(&mut self) {
@@ -431,13 +468,17 @@ impl Desktop {
 static mut TEXTS: [Text; MAX_WINDOWS] = [[[0; MAX_COLUMNS]; LINES]; MAX_WINDOWS];
 static mut CLIPBOARD: Memory = [0; CAPACITY];
 
-pub fn run(info: sdk::GraphicsInfo) -> ! {
-    let mut canvas = Canvas::new(info, Kernel);
-    let screen = canvas.screen();
+pub fn run(mut info: sdk::GraphicsInfo) -> ! {
+    let screen = Rect::new(0, 0, info.width as i32, info.height as i32);
     let color = info.rgb(INK[0], INK[1], INK[2]);
     let texts = unsafe { &mut *core::ptr::addr_of_mut!(TEXTS) };
     let clipboard = unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) };
     let mut desktop = Desktop::new(screen, sdk::getpid(), texts.each_mut(), clipboard);
+    let saved = settings::load().is_some_and(|size| desktop.change_size(size, &mut info));
+    if !saved {
+        desktop.scene.wallpaper = Wallpaper::load(&info);
+    }
+    let mut canvas = Canvas::new(info, Kernel);
     let mut painted: Option<Summary> = None;
     let mut event = sdk::MouseEvent::EMPTY;
     while sdk::mouse_event(&mut event) {}
@@ -446,7 +487,7 @@ pub fn run(info: sdk::GraphicsInfo) -> ! {
         desktop.update_shells();
         let cursor = (desktop.cursor_x, desktop.cursor_y);
         while sdk::mouse_event(&mut event) {
-            desktop.mouse(&event, screen);
+            desktop.mouse(&event, canvas.screen());
         }
         loop {
             let scancode = sdk::read_char();
@@ -456,6 +497,14 @@ pub fn run(info: sdk::GraphicsInfo) -> ! {
             desktop.key(scancode);
         }
         desktop.send_pastes();
+        if let Some(size) = desktop.new_size.take() {
+            if desktop.change_size(size, &mut info) {
+                // Without a disk to write to, the size lasts until the end.
+                let _ = settings::save(size);
+                canvas = Canvas::new(info, Kernel);
+                painted = None;
+            }
+        }
 
         desktop.scene.fit_terminals();
         desktop.report_sizes();

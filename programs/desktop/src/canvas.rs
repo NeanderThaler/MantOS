@@ -20,6 +20,7 @@ const MAX_COMMANDS: usize = 256;
 /// Receives batches of draw commands. The kernel limits a batch to 256.
 pub trait Surface {
     fn submit(&mut self, commands: &[sdk::DrawCommand]) -> bool;
+    fn image(&mut self, image: &sdk::Image, pixels: &[u8], palette: &[u32; 256]) -> bool;
 }
 
 pub struct Kernel;
@@ -27,6 +28,10 @@ pub struct Kernel;
 impl Surface for Kernel {
     fn submit(&mut self, commands: &[sdk::DrawCommand]) -> bool {
         sdk::graphics_draw(commands)
+    }
+
+    fn image(&mut self, image: &sdk::Image, pixels: &[u8], palette: &[u32; 256]) -> bool {
+        sdk::graphics_image(image, pixels, palette)
     }
 }
 
@@ -94,6 +99,19 @@ impl<S: Surface> Canvas<S> {
         }
         let color = self.info.rgb(color[0], color[1], color[2]);
         self.push(sdk::DrawCommand::rect(x, y, width, height, color));
+    }
+
+    /// Paints the region with the same part of a picture that covers the screen.
+    pub fn image(&mut self, pixels: &[u8], width: usize, palette: &[u32; 256]) {
+        let Rect { x, y, width: columns, height: rows } = self.region;
+        let start = y as usize * width + x as usize;
+        if self.region.is_empty() || start >= pixels.len() {
+            return;
+        }
+        // Commands collected so far come first.
+        self.finish();
+        let image = sdk::Image { x, y, width: columns, height: rows, stride: width as u32 };
+        self.failed |= !self.surface.image(&image, &pixels[start..], palette);
     }
 
     pub fn outline(&mut self, area: Rect, thickness: i32, color: Color) {

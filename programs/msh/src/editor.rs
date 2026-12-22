@@ -5,7 +5,7 @@ use crate::{
 };
 
 /// The console may be larger, but the editor does not use more than this.
-const MAX_COLUMNS: usize = 240;
+const MAX_COLUMNS: usize = 320;
 const ROW_CAPACITY: usize = MAX_COLUMNS * 4;
 const MAX_NEWLINES: usize = 65536;
 

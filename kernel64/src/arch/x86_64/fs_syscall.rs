@@ -1,5 +1,5 @@
 use crate::fs::{self, DirectoryEntryInfo};
-use crate::process::memory::copy_to_user;
+use crate::process::memory::{copy_from_user, copy_to_user};
 pub(crate) use crate::process::memory::valid_user_range;
 
 const PATH_CAPACITY: usize = 512;
@@ -142,6 +142,36 @@ pub fn read(path_pointer: u64, output_pointer: u64) -> u64 {
     let output =
         unsafe { core::slice::from_raw_parts_mut(output_pointer as *mut u8, READ_CAPACITY) };
     match file_system.read_file(path, output) {
+        Some(length) => length as u64,
+        None => ERROR_FILESYSTEM,
+    }
+}
+
+/// `range_pointer` points to the offset and the length, two `u64` numbers.
+pub fn read_range(path_pointer: u64, range_pointer: u64, output_pointer: u64) -> u64 {
+    let mut path = [0u8; PATH_CAPACITY];
+    let Some(path_length) = copy_path(path_pointer, &mut path) else {
+        return ERROR_INVALID_PATH;
+    };
+    let Some(path) = path_str(&path, path_length) else {
+        return ERROR_INVALID_PATH;
+    };
+    let mut range = [0u8; 16];
+    if !copy_from_user(range_pointer, &mut range) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let (offset, length) = range.split_at(8);
+    let offset = u64::from_le_bytes(offset.try_into().unwrap_or([0xff; 8]));
+    let length = u64::from_le_bytes(length.try_into().unwrap_or([0xff; 8]));
+    if length > READ_CAPACITY as u64 || !valid_user_range(output_pointer, length as usize) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let Some(mut file_system) = fs::file_system() else {
+        return ERROR_NOT_MOUNTED;
+    };
+    let output =
+        unsafe { core::slice::from_raw_parts_mut(output_pointer as *mut u8, length as usize) };
+    match file_system.read_file_range(path, offset, output) {
         Some(length) => length as u64,
         None => ERROR_FILESYSTEM,
     }
