@@ -4,9 +4,9 @@ This is the board-specific bring-up and recovery record for the [unified MantOS 
 
 ## Current status and objective
 
-**2026-12-21: a Linux-assisted ARMv6 wire run passed on the real B+, but no physical MantOS Ethernet trial delivered matching packets.** The earlier physical MantOS attempts remain inconclusive. Both boot configurations are Linux-only. ARM checkpoint logging and the Linux decoder work together in simulation. WP02 and WP08 remain blocked because there is no independent physical observer. No automatic retry: a physical trial requires power-cycle access and approval of the exact build.
+**2026-12-22: native MantOS sent and received UDP on the real B+.** The PC received all six diagnostic events and verified a challenge reply. Six matching checkpoints were saved to the SD log. See the [successful trial](#native-ethernet-trial-2026-12-22-passed). Two trials on 2026-12-21 delivered nothing. Their cause was probably a USB power timeout that was slightly too short. Both boot configurations are Linux-only. Every trial still uses an exact pinned image and the recovery procedure below.
 
-With explicit operator approval after read-only inspection found no recognizable filesystem, `/dev/mmcblk0p3` was formatted as FAT32 (label `MANTOS`) and mounted at `/mnt/mantos-p3`. The directory contains the current minimal ARM diagnostic images, an offline test `network.bin`, and an empty `logs/` directory. A Linux write/read check passed. A later read-only inspection confirmed that p3 starts at sector 13254656, contains 2097152 512-byte sectors (1 GiB), is FAT32 labeled `MANTOS`, and is currently unmounted. Linux binds the controller at `0x20202000` to `sdhost-bcm2835`; this is evidence of the Linux driver, not of MantOS MMIO ownership or controller setup. This remains storage preparation only: the firmware image still has no real SD/FAT writer, and the offline ARM library has mock-tested SD discovery/FAT32 code but no reviewed real MMIO mapping or controller setup. `p3` is not the firmware boot source, and no native Ethernet or persistent on-device logging is proven. The earlier raw backup was deleted at the operator's request. Do not infer that the partition is a safe or approved boot medium; any later boot or write trial still requires the complete preflight, exact-image authorization, independent observation, and recovery procedure below.
+With explicit operator approval after read-only inspection found no recognizable filesystem, `/dev/mmcblk0p3` was formatted as FAT32 (label `MANTOS`) and mounted at `/mnt/mantos-p3`. The directory contains the current minimal ARM diagnostic images, an offline test `network.bin`, and an empty `logs/` directory. A Linux write/read check passed. A later read-only inspection confirmed that p3 starts at sector 13254656, contains 2097152 512-byte sectors (1 GiB), is FAT32 labeled `MANTOS`, and is currently unmounted. Linux binds the controller at `0x20202000` to `sdhost-bcm2835`; this is evidence of the Linux driver, not of MantOS MMIO ownership or controller setup. Since 2026-12-22 `p3` also holds `/MANTOS.LOG`, which native MantOS can append to. It never changes FAT or directory data. `p3` is not the firmware boot source. The earlier raw backup was deleted at the operator's request. Do not infer that the partition is a safe or approved boot medium; any later boot or write trial still requires the complete preflight, exact-image authorization, independent observation, and recovery procedure below.
 
 The first useful debugging milestone is **one identifiable UDP packet from MantOS to the development PC, followed by automatic recovery to Linux**. There is no serial console. Keep the physical recovery test short, observable and independent of USB, DHCP and the network.
 
@@ -18,11 +18,11 @@ The first useful debugging milestone is **one identifiable UDP packet from MantO
 | 3B. Bare-metal recovery | Passed on Pi | Identifiable ACT signal and unattended Linux return |
 | 4. ARM Rust toolchain | Passed offline | Reproducible soft-float ARMv6 smoke object and emulated Rust calls |
 | 5. Deployment workflow | Staging, status and restoration passed on Pi | Reject unsafe trials; preserve and restore Linux |
-| 6. Minimal Rust kernel | 6A emulated; two Linux returns, no observed signature | Rust entry, timer and fault recovery verified |
-| 7. USB host and hub | Enumeration passed in simulation; native hardware unverified | Enumerate onboard hub and Ethernet function |
-| 8. Ethernet | Simulated TX/RX passed; native hardware unverified | PC captures a frame emitted by this build |
-| 9. Shared IPv4 and UDP | ARM simulation, x86 codec and Linux-assisted tests passed | PC receives a valid, identified UDP beacon from native MantOS |
-| 10. Network diagnostics | Simulator ACK/ARP and Linux-assisted two-way path passed; native physical path unverified | Physical MantOS logs, then checked two-way diagnostics |
+| 6. Minimal Rust kernel | Passed on Pi: entry, timer and watchdog return, proven by the SD log | Rust entry, timer and fault recovery verified |
+| 7. USB host and hub | Passed on Pi | Enumerate onboard hub and Ethernet function |
+| 8. Ethernet | Passed on Pi | PC captures a frame emitted by this build |
+| 9. Shared IPv4 and UDP | Passed on Pi | PC receives a valid, identified UDP beacon from native MantOS |
+| 10. Network diagnostics | Passed on Pi in one trial; unplugged cable and longer runs untested | Physical MantOS logs, then checked two-way diagnostics |
 | 11. Memory and scheduling | After network diagnostics | Bounded allocation and task progress under faults |
 | 12. Filesystem | After 11 | RAM files first; separate storage only by approval |
 | 13. User programs | After 11 and 12 | Isolated ARM process runs and exits |
@@ -396,3 +396,24 @@ The receiver got none of the six sequences. **The SD log shows why.** Linux deco
 Linux on the same firmware reports a 1 microsecond USB power delay. Its driver differs from ours: it sends each request separately, does not set the wait bit in the power state, accepts any reply on the property channel instead of requiring the same address, and allows three seconds. Which difference matters is not known.
 
 Only card sectors 13258898 and 13258899 changed in the first 8 MiB of p3. All seven boot-file hashes and the partition table were unchanged. Boot ID `57720c40` changed to `4c42f2ba` without intervention.
+
+### Native Ethernet trial (2026-12-22; passed)
+
+The image (99,118 bytes, SHA-256 `1586dddfcb6f4493a86af5831842dafff13572774613d0d1f0fac3dfb3906bc0`, run ID 1733765301) sent the firmware requests separately and allowed three seconds for USB power. It first passed 14 simulated scenarios on copies of the real card and device tree.
+
+**The PC received sequences 0 to 5 and verified the reply to a random challenge**, so both directions work. The SD log identifies the run before USB starts:
+
+| Slot | Stage | Time | Result |
+| --- | --- | --- | --- |
+| 4 | 1, device tree | 0.005 s | Accepted |
+| 5 | 2, firmware revision | 0.043 s | Reply after 60 us |
+| 6 | 2, MAC address | 0.078 s | Reply after 19 us |
+| 7 | 2, USB power | 0.641 s | **Reply after 527,649 us** |
+| 8 | 3, USB host | 0.903 s | Port enabled at high speed |
+| 9 | 4, hub and network chip | 1.181 s | Found, `0424:ec00` at address 2 |
+| 10 | 5, network chip setup | 2.951 s | 100 Mbit/s full duplex |
+| 11 | 6, frame exchange | 4.999 s | 8 frames sent, 5 received |
+
+**Cause of the first logged failure:** USB power takes 0.528 seconds, and the old limit was 0.5. The reply used the same address form, so the old address check was not the problem. The 2026-12-21 trials used the same limit, so they probably failed here as well, but they left no record.
+
+Only card sectors 13258900 to 13258907 changed in the first 8 MiB of p3. All seven boot-file hashes and the partition table were unchanged, and Linux logged no card, filesystem or voltage errors. Boot ID `4c42f2ba` changed to `2e3e85c6` without intervention. This is one successful run. An unplugged cable, longer runs and repeated trials are untested.
