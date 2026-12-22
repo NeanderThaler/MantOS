@@ -131,10 +131,12 @@ def build_programs(directory, address, gateway, dns):
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
     for name in ("console", "demo", "hello", "load", "msh", "nslookup", "parent", "ping", "status", "telnetd", "top", "webserver", "worker"):
+        features = ["--features", "alloc"] if name == "worker" else []
+        build_std = "core,alloc" if name == "worker" else "core"
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
-            "--target-dir", directory / "program-build", "-Zbuild-std=core",
+            "--target-dir", directory / "program-build", "-Zbuild-std=" + build_std, *features,
         ], check=True, env=environment)
         update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())

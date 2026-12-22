@@ -2,8 +2,12 @@
 
 #[cfg(test)]
 extern crate std;
+#[cfg(feature = "alloc")]
+extern crate alloc;
 
 pub mod terminal_screen;
+#[cfg(any(test, all(feature = "alloc", target_os = "none")))]
+mod heap;
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "arm")))]
 compile_error!("the MantOS SDK syscall runtime supports only x86-64 int 0x80 and ARM svc");
@@ -81,6 +85,11 @@ pub mod dns;
 pub mod raw;
 mod target;
 pub use abi::*;
+
+#[cfg(all(feature = "alloc", not(test), target_os = "none"))]
+pub fn heap_stats() -> (usize, usize) {
+    heap::stats()
+}
 
 use target::{
     from_bool, from_i32, from_u16, from_u32, from_u8, from_usize, is_minus_one, length_result,
