@@ -1,4 +1,4 @@
-//! Polled, high-speed USB subset for the B+ hub and onboard Ethernet function.
+//! Polled USB host contracts for the B+ hub, Ethernet, and boot HID devices.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -37,11 +37,91 @@ pub struct Device {
     pub bulk_out: u8,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Speed {
+    Low,
+    Full,
+    High,
+}
+
+/// Physical location and EP0 characteristics of a USB device.
+/// A zero hub address denotes a device directly attached to the root port.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Route {
+    pub speed: Speed,
+    pub hub_address: u8,
+    pub hub_port: u8,
+    pub ep0_max_packet: usize,
+}
+
+impl Route {
+    pub const fn direct(speed: Speed) -> Self {
+        Self {
+            speed,
+            hub_address: 0,
+            hub_port: 0,
+            ep0_max_packet: match speed {
+                Speed::Low => 8,
+                Speed::Full | Speed::High => 64,
+            },
+        }
+    }
+
+    pub const fn via_hub(
+        hub_address: u8,
+        hub_port: u8,
+        speed: Speed,
+        ep0_max_packet: usize,
+    ) -> Self {
+        Self {
+            speed,
+            hub_address,
+            hub_port,
+            ep0_max_packet,
+        }
+    }
+
+    pub const fn is_split(self) -> bool {
+        self.hub_address != 0 && !matches!(self.speed, Speed::High)
+    }
+}
+
 pub trait Host {
     /// EP0 is 64 bytes. The data slice supplies wLength, including zero for no data.
     fn control(&mut self, address: u8, setup: Setup, data: &mut [u8]) -> Result<usize, Error>;
+    /// Routed control transfer. The default preserves the original high-speed
+    /// Ethernet-only host implementations until they declare route support.
+    fn routed_control(
+        &mut self,
+        _route: Route,
+        address: u8,
+        setup: Setup,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        let _ = address;
+        let _ = setup;
+        let _ = data;
+        Err(Error::Unsupported)
+    }
     /// Endpoint numbers exclude the direction bit. Both bulk endpoints use 512 bytes.
     fn bulk_out(&mut self, device: Device, data: &[u8]) -> Result<(), Error>;
     fn bulk_in(&mut self, device: Device, data: &mut [u8]) -> Result<usize, Error>;
+    /// Returns the directly attached root-port route after reset. Hosts without
+    /// a root-port query retain the default unsupported result.
+    fn root_route(&mut self) -> Result<Route, Error> {
+        Err(Error::Unsupported)
+    }
+    /// Polls one interrupt-IN packet. Host controllers without HID support can
+    /// retain the default unsupported result.
+    fn interrupt_in(
+        &mut self,
+        _route: Route,
+        _address: u8,
+        _endpoint: u8,
+        _max_packet_size: usize,
+        _data: &mut [u8],
+    ) -> Result<usize, Error> {
+        Err(Error::Unsupported)
+    }
     fn delay_us(&mut self, us: u32) -> Result<(), Error>;
 }
