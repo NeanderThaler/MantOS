@@ -63,7 +63,7 @@ SECTIONS = {
         "roadmap": "Roadmap",
         "runtime-module-updates": "Kernel modules",
         "msh-mcp-plan": "msh over MCP",
-        "toolchain-plan": "Compiler inside MantOS",
+        "rust-plan": "Rust on MantOS",
     },
 }
 CURATED = {key + ".md": (section, title) for section, pages in SECTIONS.items() for key, title in pages.items()}
