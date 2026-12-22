@@ -1,52 +1,13 @@
 //! Reads the registers of a system call and answers those that need a PC driver.
 
+use mantos_core::graphics;
 use mantos_core::syscall::*;
 
 use crate::drivers::keyboard;
 
-use super::{console_syscall, fs_syscall, process_syscall};
+use crate::process::Pc;
 
-#[repr(C)]
-pub struct GraphicsInfo {
-    pub width: u32,
-    pub height: u32,
-    pub pitch: u32,
-    pub red_mask: u32,
-    pub red_shift: u32,
-    pub green_mask: u32,
-    pub green_shift: u32,
-    pub blue_mask: u32,
-    pub blue_shift: u32,
-}
-
-const DRAW_RECT: u32 = 0;
-const DRAW_PIXEL: u32 = 1;
-const DRAW_GLYPH: u32 = 2;
-const DRAW_CLIP: u32 = 3;
-const DRAW_COMMAND_SIZE: usize = 24;
-const DRAW_MAX_COMMANDS: usize = 256;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct DrawCommand {
-    pub kind: u32,
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub color: u32,
-}
-
-impl DrawCommand {
-    const EMPTY: Self = Self {
-        kind: 0,
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-        color: 0,
-    };
-}
+use super::{console_syscall, fs_syscall};
 
 const IMAGE_MAX_SIZE: i32 = 4096;
 
@@ -85,30 +46,7 @@ fn gfx_info(pointer: u64) -> u64 {
         crate::drivers::framebuffer::release_graphics(pid);
         return 0;
     };
-    let info = GraphicsInfo {
-        width: framebuffer.width(),
-        height: framebuffer.height(),
-        pitch: framebuffer.pitch(),
-        red_mask: framebuffer.red_mask(),
-        red_shift: framebuffer.red_shift(),
-        green_mask: framebuffer.green_mask(),
-        green_shift: framebuffer.green_shift(),
-        blue_mask: framebuffer.blue_mask(),
-        blue_shift: framebuffer.blue_shift(),
-    };
-    if crate::process::memory::copy_to_user(
-        pointer,
-        unsafe {
-            core::slice::from_raw_parts(
-                core::ptr::addr_of!(info) as *const u8,
-                core::mem::size_of::<GraphicsInfo>(),
-            )
-        },
-    ) {
-        1
-    } else {
-        0
-    }
+    graphics::info::<Pc>(framebuffer.back_buffer(), pointer)
 }
 
 fn gfx_draw(pointer: u64, count: u64) -> u64 {
@@ -121,42 +59,7 @@ fn gfx_draw(pointer: u64, count: u64) -> u64 {
     let Some(framebuffer) = crate::drivers::framebuffer::get() else {
         return 0;
     };
-    if count > DRAW_MAX_COMMANDS as u64 {
-        return 0;
-    }
-    let count = count as usize;
-    let mut commands = [DrawCommand::EMPTY; DRAW_MAX_COMMANDS];
-    let bytes = count * DRAW_COMMAND_SIZE;
-    let command_bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            commands.as_mut_ptr() as *mut u8,
-            DRAW_MAX_COMMANDS * DRAW_COMMAND_SIZE,
-        )
-    };
-    if !crate::process::memory::copy_from_user(pointer, &mut command_bytes[..bytes]) {
-        return 0;
-    }
-    if commands[..count]
-        .iter()
-        .any(|command| command.kind > DRAW_CLIP)
-    {
-        return 0;
-    }
-
-    let canvas = framebuffer.back_buffer();
-    let mut clip = canvas.bounds();
-    for command in &commands[..count] {
-        let region = || canvas.region(command.x, command.y, command.width, command.height);
-        match command.kind {
-            DRAW_RECT => canvas.fill(region().intersect(clip), command.color),
-            DRAW_PIXEL => canvas.set_pixel_clipped(clip, command.x, command.y, command.color),
-            DRAW_GLYPH => {
-                canvas.draw_glyph(clip, command.x, command.y, command.width as u32, command.color)
-            }
-            _ => clip = region(),
-        }
-    }
-    1
+    graphics::draw::<Pc>(framebuffer.back_buffer(), pointer, count)
 }
 
 /// Draws an image of palette numbers. The palette holds 256 colors in the
@@ -276,7 +179,6 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_FS_READ_RANGE => fs_syscall::read_range(arg1, arg2, arg3),
         SYS_FS_EXISTS => fs_syscall::exists(arg1),
         SYS_FS_WRITE => fs_syscall::write(arg1, arg2, arg3),
-        SYS_PS => process_syscall::ps(arg1, arg2),
         SYS_NET_SOCKET => super::net_syscall::socket(),
         SYS_NET_BIND => super::net_syscall::bind(arg1, arg2),
         SYS_NET_LISTEN => super::net_syscall::listen(arg1),
@@ -332,6 +234,6 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
                 ))
             }
         }
-        _ => dispatch::<crate::process::Pc>(number, arg1, arg2, arg3),
+        _ => dispatch::<Pc>(number, arg1, arg2, arg3),
     }
 }

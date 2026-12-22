@@ -50,6 +50,16 @@ TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
 TOP_ENTRY = $(TOP_DIR)/target/entry.o
 TOP_RS_SOURCES = $(wildcard $(TOP_DIR)/src/*.rs $(TOP_DIR)/../sdk/src/*.rs)
 
+STATUS_DIR = programs/status
+STATUS_ELF = $(STATUS_DIR)/target/x86_64-unknown-none/release/status
+STATUS_ENTRY = $(STATUS_DIR)/target/entry.o
+STATUS_RS_SOURCES = $(wildcard $(STATUS_DIR)/src/*.rs $(STATUS_DIR)/../sdk/src/*.rs)
+
+LOAD_DIR = programs/load
+LOAD_ELF = $(LOAD_DIR)/target/x86_64-unknown-none/release/load
+LOAD_ENTRY = $(LOAD_DIR)/target/entry.o
+LOAD_RS_SOURCES = $(wildcard $(LOAD_DIR)/src/*.rs $(LOAD_DIR)/../sdk/src/*.rs)
+
 DEMO_DIR = programs/demo
 DEMO_ELF = $(DEMO_DIR)/target/x86_64-unknown-none/release/demo
 DEMO_ENTRY = $(DEMO_DIR)/target/entry.o
@@ -86,7 +96,7 @@ bootkernel: boot/stage2/bootkernel.bin kernel.bin
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
-.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check
 arm-build:
 	python3 kernel/arm/rust/build.py
 
@@ -118,6 +128,13 @@ arm-selftest:
 
 arm-selftest-check:
 	python3 kernel/arm/check_selftest.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+
+# MantOS with the status program on the ST7789 display.
+arm-system:
+	python3 kernel/arm/rust/build.py --system
+
+arm-system-check:
+	python3 kernel/arm/check_system.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
 arm-ethernet:
 	python3 kernel/arm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"
@@ -216,6 +233,26 @@ $(TOP_ENTRY): $(TOP_DIR)/../sdk/src/entry.asm
 $(TOP_ELF): $(TOP_RS_SOURCES) $(TOP_ENTRY) $(TOP_DIR)/../sdk/linker.ld $(TOP_DIR)/Cargo.toml $(TOP_DIR)/.cargo/config.toml
 	cd $(TOP_DIR) && cargo build --release
 
+.PHONY: status_image
+status_image: $(STATUS_ELF)
+
+$(STATUS_ENTRY): $(STATUS_DIR)/../sdk/src/entry.asm
+	mkdir -p $(STATUS_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(STATUS_ELF): $(STATUS_RS_SOURCES) $(STATUS_ENTRY) $(STATUS_DIR)/../sdk/linker.ld $(STATUS_DIR)/Cargo.toml $(STATUS_DIR)/.cargo/config.toml
+	cd $(STATUS_DIR) && cargo build --release
+
+.PHONY: load_image
+load_image: $(LOAD_ELF)
+
+$(LOAD_ENTRY): $(LOAD_DIR)/../sdk/src/entry.asm
+	mkdir -p $(LOAD_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(LOAD_ELF): $(LOAD_RS_SOURCES) $(LOAD_ENTRY) $(LOAD_DIR)/../sdk/linker.ld $(LOAD_DIR)/Cargo.toml $(LOAD_DIR)/.cargo/config.toml
+	cd $(LOAD_DIR) && cargo build --release
+
 .PHONY: demo_image
 demo_image: $(DEMO_ELF)
 
@@ -256,7 +293,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image top_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image top_image status_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -269,6 +306,8 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(PARENT_ELF) /mnt/mantosHD/bin/parent
 	sudo cp $(DESKTOP_ELF) /mnt/mantosHD/bin/desktop
 	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
+	sudo cp $(STATUS_ELF) /mnt/mantosHD/bin/status
+	sudo cp $(LOAD_ELF) /mnt/mantosHD/bin/load
 	sudo cp $(DEMO_ELF) /mnt/mantosHD/bin/demo
 	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver
 	sudo cp $(TELNETD_ELF) /mnt/mantosHD/bin/telnetd
@@ -347,6 +386,10 @@ clean:
 	cd $(PARENT_DIR) && cargo clean
 	cd $(TOP_DIR) && cargo clean
 	rm -f $(TOP_ENTRY)
+	cd $(STATUS_DIR) && cargo clean
+	rm -f $(STATUS_ENTRY)
+	cd $(LOAD_DIR) && cargo clean
+	rm -f $(LOAD_ENTRY)
 	cd $(WEBSERVER_DIR) && cargo clean
 	rm -f $(WEBSERVER_ENTRY)
 	cd $(TELNETD_DIR) && cargo clean

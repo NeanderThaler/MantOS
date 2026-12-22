@@ -4,31 +4,17 @@
 #![no_std]
 #![no_main]
 
-use core::cell::RefCell;
-use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+use core::ptr::{addr_of_mut, write_volatile};
 
-use mantos_arm_smoke::driver::{DriverError, TimeSource};
-use mantos_arm_smoke::gpio::{Gpio, GpioDriver, SharedGpio};
-use mantos_arm_smoke::mmio::Mmio;
+use mantos_arm_smoke::board::{drain, now};
+use mantos_arm_smoke::driver::DriverError;
+use mantos_arm_smoke::gpio::Gpio;
 use mantos_arm_smoke::native_card::{native_log_feed_watchdog, Report};
-use mantos_arm_smoke::spi::{configure_spi0_pins, SpiBus, SpiDriver};
+use mantos_arm_smoke::screen::{open_panel, panel_config};
 use mantos_arm_smoke::st7789::{
-    madctl_value, rgb565_from_read, Config, Pins, Rect, Rotation, SharedDataLine, St7789Driver,
-    RAMRD, RDDCOLMOD, RDDID, RDDMADCTL, RDDPM,
+    madctl_value, rgb565_from_read, Rect, SharedDataLine, RAMRD, RDDCOLMOD, RDDID, RDDMADCTL, RDDPM,
 };
 
-const SPI_CORE_CLOCK_HZ: u32 = 250_000_000;
-const SPI_MAX_POLLS: usize = 100_000;
-const SPI_SPEED_HZ: u32 = 4_000_000;
-
-/// No backlight pin: the output stage of GPIO18 on this board no longer works
-/// and nothing measurable is connected to it. The backlight needs its own supply.
-const PINS: Pins = Pins {
-    dc: 25,
-    reset: Some(27),
-    backlight: None,
-};
-const CHIP_SELECT: u8 = 8;
 const LINE: SharedDataLine = SharedDataLine {
     clock: 11,
     data: 10,
@@ -62,49 +48,10 @@ const BARS: [(u16, u8, u16); 6] = [
 ];
 
 /// 8x16 glyphs for characters from 0x20, shared with the PC desktop.
-static FONT: &[u8; 3072] = include_bytes!("../../../x64/assets/spleen-8x16.dat");
+static FONT: &[u8; 3072] = include_bytes!("../../../shared/assets/spleen-8x16.dat");
 
-static mut GPIO_CELL: RefCell<Option<GpioDriver<Mmio>>> = RefCell::new(None);
 #[no_mangle]
 pub static mut DISPLAY_RESULT: u32 = 0;
-
-fn drain() {
-    unsafe {
-        core::arch::asm!("mcr p15, 0, {}, c7, c10, 4", in(reg) 0u32, options(nostack, preserves_flags));
-    }
-}
-
-fn timer_now() -> u32 {
-    drain();
-    let value = unsafe { read_volatile(0x2000_3004 as *const u32) };
-    drain();
-    value
-}
-
-fn delay(duration: u32) -> Result<(), DriverError> {
-    let start = timer_now();
-    // A stopped timer must fail instead of spinning forever. The watchdog
-    // remains independent of this bound.
-    let limit = duration.saturating_mul(16).saturating_add(1024);
-    for _ in 0..limit {
-        if timer_now().wrapping_sub(start) >= duration {
-            return Ok(());
-        }
-    }
-    Err(DriverError::Timeout)
-}
-
-struct Timer;
-
-impl TimeSource for Timer {
-    fn now(&mut self) -> Result<u32, DriverError> {
-        Ok(timer_now())
-    }
-
-    fn delay_us(&mut self, microseconds: u32) -> Result<(), DriverError> {
-        delay(microseconds)
-    }
-}
 
 /// The step that failed: the number of LED flashes, and 30 more seconds each
 /// until the reset.
@@ -127,7 +74,7 @@ fn at(stage: Stage) -> impl Fn(DriverError) -> Failure {
 
 /// Called once after each completed step, never from a loop.
 fn milestone(entered: u32) -> u32 {
-    let elapsed = timer_now().wrapping_sub(entered);
+    let elapsed = now().wrapping_sub(entered);
     if elapsed < WORK_DEADLINE_MICROS {
         unsafe { native_log_feed_watchdog() };
     }
@@ -184,30 +131,8 @@ fn row(y: u16) -> [u16; SIZE as usize] {
 
 fn run(entered: u32) -> Result<(), Failure> {
     let start = at(Stage::Initialize);
-    let gpio = unsafe { Mmio::gpio() }.map_err(|_| start(DriverError::Io))?;
-    let spi = unsafe { Mmio::spi() }.map_err(|_| start(DriverError::Io))?;
-    unsafe {
-        addr_of_mut!(GPIO_CELL).write(RefCell::new(Some(GpioDriver::new(gpio))));
-    }
-    let cell = unsafe { &*addr_of_mut!(GPIO_CELL) };
-    let mut bus = SpiDriver::new(
-        spi,
-        SharedGpio::new(cell),
-        CHIP_SELECT,
-        false,
-        SPI_CORE_CLOCK_HZ,
-        SPI_MAX_POLLS,
-    )
-    .map_err(&start)?;
-    configure_spi0_pins(bus.gpio_mut(), CHIP_SELECT).map_err(&start)?;
-    bus.set_chip_select(false).map_err(&start)?;
-
-    // The orientation of the Python library that showed a picture from Linux.
-    let mut config = Config::new(SIZE, SIZE).map_err(&start)?;
-    config.rotation = Rotation::R90;
-    let mut display =
-        St7789Driver::new(bus, SharedGpio::new(cell), Timer, config, PINS).map_err(&start)?;
-    display.initialize(SPI_SPEED_HZ).map_err(&start)?;
+    let mut display = unsafe { open_panel() }.map_err(&start)?;
+    let config = panel_config().map_err(&start)?;
     let initialized_ms = milestone(entered);
 
     let draw = at(Stage::Draw);
@@ -289,7 +214,7 @@ fn error_code(error: DriverError) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_entry(_dtb: usize) -> ! {
-    let entered = timer_now();
+    let entered = now();
     let report = unsafe { Report::start() };
     let (stage, result) = match run(entered) {
         Ok(()) => (0, 1),

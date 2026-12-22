@@ -119,6 +119,19 @@ impl Target for Pc {
         crate::terminal::release_process(id);
     }
 
+    fn memory_bytes(process: &Process) -> u64 {
+        let (pages, tables) = anonymous::memory_usage(process.slot);
+        (process.pages() + pages + tables) * memory::PAGE_SIZE
+    }
+
+    fn total_memory() -> u64 {
+        physical::usable_memory_bytes()
+    }
+
+    fn cpu_stats() -> (u64, u64) {
+        crate::sched::cpu_stats()
+    }
+
     fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
         memory::copy_from_user(address, output)
     }

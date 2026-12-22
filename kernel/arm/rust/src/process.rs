@@ -5,6 +5,7 @@ use core::fmt::Write;
 use core::ptr::{addr_of, addr_of_mut};
 
 use mantos_core::files::RamFileSystem;
+use mantos_core::graphics;
 use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND};
 use mantos_core::sched::State;
@@ -12,7 +13,7 @@ use mantos_core::syscall::*;
 
 use crate::console::{self, Console};
 use crate::interrupts::{interrupt_restore, interrupt_save};
-use crate::{memory, sched};
+use crate::{memory, sched, screen};
 
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut FILES: RamFileSystem = RamFileSystem::new(&[]);
@@ -118,8 +119,22 @@ impl Target for Pi {
     /// Each place in the process table has its own fixed memory.
     fn free_memory(_: &Process) {}
 
-    /// Programs cannot hold a screen, network connections or terminals yet.
-    fn release_resources(_: u32) {}
+    /// Programs cannot hold network connections or terminals yet.
+    fn release_resources(id: u32) {
+        screen::release(id);
+    }
+
+    fn memory_bytes(process: &Process) -> u64 {
+        process.pages() * memory::PAGE as u64
+    }
+
+    fn total_memory() -> u64 {
+        memory::POOL_SIZE as u64
+    }
+
+    fn cpu_stats() -> (u64, u64) {
+        sched::cpu_stats()
+    }
 
     fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
         let Some(input) = user_memory(address, output.len(), false) else {
@@ -192,6 +207,15 @@ fn read_file(path: u64, output: u64) -> u64 {
     }
 }
 
+fn graphics_info(address: u64) -> u64 {
+    screen::acquire(sched::current_id()).map_or(0, |canvas| graphics::info::<Pi>(canvas, address))
+}
+
+fn graphics_draw(address: u64, count: u64) -> u64 {
+    screen::canvas_of(sched::current_id())
+        .map_or(0, |canvas| graphics::draw::<Pi>(canvas, address, count))
+}
+
 /// Runs with interrupts disabled on the kernel stack of the process.
 #[no_mangle]
 extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -> u32 {
@@ -204,6 +228,12 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_WRITE_BYTES => write_bytes(first, second),
         SYS_WRITE_UNICODE => write_unicode(first),
         SYS_FS_READ => read_file(first, second),
+        SYS_READ_CHAR => 0, // there is no keyboard yet
+        SYS_GFX_INFO => graphics_info(first),
+        SYS_GFX_DRAW => graphics_draw(first, second),
+        SYS_GFX_PRESENT => {
+            screen::canvas_of(sched::current_id()).map_or(0, |canvas| screen::present(canvas).into())
+        }
         number => dispatch::<Pi>(number, first, second, third),
     };
     result as u32

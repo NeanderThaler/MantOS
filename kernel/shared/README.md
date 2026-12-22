@@ -38,6 +38,8 @@ network checksum and frame codecs are implemented in `mantos_core::net`.
   blocking interrupts. The functions in `runtime` start, wait for, end and stop
   programs with it, in the order in which that is safe.
 - **`syscall`**: the numbers of all system calls, and the calls about processes.
+- **`graphics`**: draws rectangles, characters and images into a picture in memory, also
+  for the drawing calls of programs. Bringing it to a display is up to the target.
 - **`keyboard_layout`**: translates set-1 scancodes. Reading a keyboard is up to the
   target.
 

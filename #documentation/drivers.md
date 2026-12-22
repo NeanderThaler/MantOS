@@ -19,7 +19,7 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [keyboard_layout.rs](../kernel/shared/src/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
 - [mouse.rs](../kernel/x64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
 - [framebuffer.rs](../kernel/x64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped rectangles and characters, and dirty-region presentation.
-- [font.rs](../kernel/x64/src/drivers/font.rs): 8×16 bitmap font for the graphical desktop.
+- [font.rs](../kernel/shared/src/font.rs): 8×16 bitmap font for the graphical desktop.
 - [text_mode.rs](../kernel/x64/src/drivers/text_mode.rs): saves and restores the VGA text console around graphics mode.
 - [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.

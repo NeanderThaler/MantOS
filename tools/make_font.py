@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert an 8x16 BDF font to the glyph table used by the graphics driver.
 
-Usage: python3 tools/make_font.py spleen-8x16.bdf kernel/x64/assets/spleen-8x16.dat
+Usage: python3 tools/make_font.py spleen-8x16.bdf kernel/shared/assets/spleen-8x16.dat
 
 The table holds 16 bytes per glyph for characters 0x20-0x7f and 0xa0-0xff.
 """

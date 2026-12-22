@@ -12,13 +12,11 @@ mod arch {
     }
 }
 
-#[path = "../src/drivers/font.rs"]
-mod font;
 #[path = "../src/drivers/text_mode.rs"]
 mod text_mode;
 
 mod drivers {
-    pub(crate) use super::{font, text_mode};
+    pub(crate) use super::text_mode;
 
     pub mod port {
         pub fn inb(_: u16) -> u8 {

@@ -691,7 +691,7 @@ mod tests {
     use std::vec::Vec;
 
     const SCREEN: Rect = Rect::new(0, 0, 1920, 1080);
-    static FONT: &[u8] = include_bytes!("../../../kernel/x64/assets/spleen-8x16.dat");
+    static FONT: &[u8] = include_bytes!("../../../kernel/shared/assets/spleen-8x16.dat");
 
     /// Draws like the kernel does, into memory.
     pub struct Picture {

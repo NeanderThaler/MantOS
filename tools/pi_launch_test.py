@@ -105,6 +105,20 @@ class LauncherTests(unittest.TestCase):
         self.trial.restore.assert_called_once()
         self.reboot.assert_not_called()
 
+    def test_system_image_is_pinned_and_expires_after_reboot(self):
+        self.trial.status.side_effect = ["baseline", "staged", "staged", "baseline"]
+        with patch.object(launch, "SYSTEM_BOOT", "current"):
+            launch.run("stage", True, "current", system=True)
+        self.assertEqual(self.trial.stage.call_args.args[2:5], (
+            launch.BUNDLE / "mantos-system.bin", launch.SYSTEM_SIZE, launch.SYSTEM_DIGEST
+        ))
+        for action in ("stage", "test"):
+            with self.assertRaisesRegex(pf.PreflightError, "expired"):
+                launch.run(action, True, "current", system=True)
+        launch.run("restore", True, "current", system=True)
+        self.trial.restore.assert_called_once()
+        self.reboot.assert_not_called()
+
     def test_display_image_is_pinned_and_expires_after_reboot(self):
         self.trial.status.side_effect = ["baseline", "staged", "staged", "baseline"]
         with patch.object(launch, "DISPLAY_BOOT", "current"):

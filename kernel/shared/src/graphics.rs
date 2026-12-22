@@ -1,0 +1,550 @@
+//! Drawing into a picture in memory, and the calls with which programs draw.
+//!
+//! A target owns the picture and brings it to its display. Everything here works
+//! the same for a PC monitor and for the small display of the Raspberry Pi.
+
+use core::cell::Cell;
+
+use crate::font;
+use crate::runtime::Target;
+
+/// Size and colors of a picture with 32 bits per pixel, as programs see it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GraphicsInfo {
+    pub width: u32,
+    pub height: u32,
+    /// The distance between two rows in bytes.
+    pub pitch: u32,
+    pub red_mask: u32,
+    pub red_shift: u32,
+    pub green_mask: u32,
+    pub green_shift: u32,
+    pub blue_mask: u32,
+    pub blue_shift: u32,
+}
+
+impl GraphicsInfo {
+    pub const EMPTY: Self = Self {
+        width: 0,
+        height: 0,
+        pitch: 0,
+        red_mask: 0,
+        red_shift: 0,
+        green_mask: 0,
+        green_shift: 0,
+        blue_mask: 0,
+        blue_shift: 0,
+    };
+
+    /// Rows without gaps, and colors written as `0xRRGGBB`.
+    pub const fn rgb(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            pitch: width * 4,
+            red_mask: 0xff_0000,
+            red_shift: 16,
+            green_mask: 0xff00,
+            green_shift: 8,
+            blue_mask: 0xff,
+            blue_shift: 0,
+        }
+    }
+}
+
+const DRAW_RECT: u32 = 0;
+const DRAW_PIXEL: u32 = 1;
+const DRAW_GLYPH: u32 = 2;
+const DRAW_CLIP: u32 = 3;
+const DRAW_MAX_COMMANDS: u64 = 256;
+/// Commands copied from a program at a time, to save space on the kernel stack.
+const DRAW_BATCH: usize = 32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrawCommand {
+    kind: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    color: u32,
+}
+
+impl DrawCommand {
+    const EMPTY: Self = Self {
+        kind: 0,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        color: 0,
+    };
+}
+
+/// Tells a program about the picture. Returns `1`, or `0` for a bad address.
+pub fn info<T: Target>(canvas: &Canvas, address: u64) -> u64 {
+    let format = canvas.format();
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::addr_of!(format).cast::<u8>(),
+            size_of::<GraphicsInfo>(),
+        )
+    };
+    u64::from(T::copy_to_user(address, bytes))
+}
+
+/// Draws a list of commands. Returns `1`, or `0` without drawing anything if one
+/// of them is unknown or cannot be read.
+pub fn draw<T: Target>(canvas: &Canvas, address: u64, count: u64) -> u64 {
+    if count > DRAW_MAX_COMMANDS {
+        return 0;
+    }
+    let count = count as usize;
+    let mut valid = true;
+    let readable = for_each_batch::<T>(address, count, |commands| {
+        valid &= commands.iter().all(|command| command.kind <= DRAW_CLIP);
+    });
+    if !readable || !valid {
+        return 0;
+    }
+    let mut clip = canvas.bounds();
+    let drawn = for_each_batch::<T>(address, count, |commands| {
+        for command in commands {
+            draw_one(canvas, &mut clip, command);
+        }
+    });
+    u64::from(drawn)
+}
+
+fn for_each_batch<T: Target>(
+    address: u64,
+    count: usize,
+    mut operation: impl FnMut(&[DrawCommand]),
+) -> bool {
+    let mut batch = [DrawCommand::EMPTY; DRAW_BATCH];
+    for start in (0..count).step_by(DRAW_BATCH) {
+        let commands = &mut batch[..DRAW_BATCH.min(count - start)];
+        let bytes = unsafe {
+            core::slice::from_raw_parts_mut(
+                commands.as_mut_ptr().cast::<u8>(),
+                size_of_val::<[DrawCommand]>(commands),
+            )
+        };
+        let offset = (start * size_of::<DrawCommand>()) as u64;
+        let copied = address
+            .checked_add(offset)
+            .is_some_and(|address| T::copy_from_user(address, bytes));
+        if !copied {
+            return false;
+        }
+        operation(commands);
+    }
+    true
+}
+
+fn draw_one(canvas: &Canvas, clip: &mut DirtyRegion, command: &DrawCommand) {
+    let region = || canvas.region(command.x, command.y, command.width, command.height);
+    match command.kind {
+        DRAW_RECT => canvas.fill(region().intersect(*clip), command.color),
+        DRAW_PIXEL => canvas.set_pixel_clipped(*clip, command.x, command.y, command.color),
+        DRAW_GLYPH => {
+            canvas.draw_glyph(*clip, command.x, command.y, command.width as u32, command.color)
+        }
+        _ => *clip = region(),
+    }
+}
+
+fn clip_rect(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    bounds_width: u32,
+    bounds_height: u32,
+) -> Option<(i64, i64, i64, i64)> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let x0 = i64::from(x).max(0);
+    let y0 = i64::from(y).max(0);
+    let x1 = (i64::from(x) + i64::from(width)).min(i64::from(bounds_width));
+    let y1 = (i64::from(y) + i64::from(height)).min(i64::from(bounds_height));
+    (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+}
+
+/// A rectangle on a canvas. The right and lower edges are not part of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirtyRegion {
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+}
+
+impl DirtyRegion {
+    pub const EMPTY: Self = Self {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+    };
+
+    fn new(x0: i64, y0: i64, x1: i64, y1: i64) -> Self {
+        if x0 < x1 && y0 < y1 {
+            Self { x0, y0, x1, y1 }
+        } else {
+            Self::EMPTY
+        }
+    }
+
+    fn full(width: u32, height: u32) -> Self {
+        Self::new(0, 0, i64::from(width), i64::from(height))
+    }
+
+    fn clipped(
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        bounds_width: u32,
+        bounds_height: u32,
+    ) -> Self {
+        clip_rect(x, y, width, height, bounds_width, bounds_height)
+            .map(|(x0, y0, x1, y1)| Self::new(x0, y0, x1, y1))
+            .unwrap_or(Self::EMPTY)
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self::new(
+            self.x0.min(other.x0),
+            self.y0.min(other.y0),
+            self.x1.max(other.x1),
+            self.y1.max(other.y1),
+        )
+    }
+
+    pub fn intersect(self, other: Self) -> Self {
+        Self::new(
+            self.x0.max(other.x0),
+            self.y0.max(other.y0),
+            self.x1.min(other.x1),
+            self.y1.min(other.y1),
+        )
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    fn contains(self, x: i64, y: i64) -> bool {
+        x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
+    }
+
+    pub fn columns(self) -> core::ops::Range<usize> {
+        self.x0 as usize..self.x1 as usize
+    }
+
+    pub fn rows(self) -> core::ops::Range<usize> {
+        self.y0 as usize..self.y1 as usize
+    }
+}
+
+/// A picture with 32 bits per pixel, and the part that changed since it was shown.
+pub struct Canvas {
+    format: GraphicsInfo,
+    base: usize,
+    dirty: Cell<DirtyRegion>,
+}
+
+impl Canvas {
+    pub const EMPTY: Self = Self {
+        format: GraphicsInfo::EMPTY,
+        base: 0,
+        dirty: Cell::new(DirtyRegion::EMPTY),
+    };
+
+    /// The whole picture counts as changed at first.
+    ///
+    /// # Safety
+    /// `pitch * height` bytes at `base` must be writable, aligned to 4 bytes, and
+    /// used only through this canvas or with volatile accesses.
+    pub unsafe fn new(format: GraphicsInfo, base: usize) -> Self {
+        Self {
+            dirty: Cell::new(DirtyRegion::full(format.width, format.height)),
+            format,
+            base,
+        }
+    }
+
+    pub fn format(&self) -> GraphicsInfo {
+        self.format
+    }
+
+    pub fn base(&self) -> usize {
+        self.base
+    }
+
+    fn offset(&self, x: usize, y: usize) -> usize {
+        self.base + y * self.format.pitch as usize + x * 4
+    }
+
+    /// Changes a pixel without marking it. Returns `false` outside the picture.
+    pub fn write_pixel(&self, x: u32, y: u32, color: u32) -> bool {
+        if x >= self.format.width || y >= self.format.height {
+            return false;
+        }
+        unsafe {
+            core::ptr::write_volatile(self.offset(x as usize, y as usize) as *mut u32, color);
+        }
+        true
+    }
+
+    pub fn mark_dirty(&self, region: DirtyRegion) {
+        self.dirty.set(self.dirty.get().union(region));
+    }
+
+    pub fn dirty_region(&self) -> DirtyRegion {
+        self.dirty.get()
+    }
+
+    pub fn clear_dirty(&self) {
+        self.dirty.set(DirtyRegion::EMPTY);
+    }
+
+    pub fn pixel(&self, x: u32, y: u32) -> Option<u32> {
+        if x >= self.format.width || y >= self.format.height {
+            return None;
+        }
+        let address = self.offset(x as usize, y as usize);
+        Some(unsafe { core::ptr::read_volatile(address as *const u32) })
+    }
+
+    /// Returns the part of a rectangle that lies on this canvas.
+    pub fn region(&self, x: i32, y: i32, width: i32, height: i32) -> DirtyRegion {
+        DirtyRegion::clipped(x, y, width, height, self.format.width, self.format.height)
+    }
+
+    pub fn bounds(&self) -> DirtyRegion {
+        DirtyRegion::full(self.format.width, self.format.height)
+    }
+
+    /// Fills a region returned by `region` or `bounds`, or a part of one.
+    pub fn fill(&self, region: DirtyRegion, color: u32) {
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        for row in region.rows() {
+            let start = self.offset(region.columns().start, row) as *mut u32;
+            unsafe {
+                core::slice::from_raw_parts_mut(start, region.columns().len()).fill(color);
+            }
+        }
+    }
+
+    /// Draws one character without a background. Unknown characters are skipped.
+    pub fn draw_glyph(&self, clip: DirtyRegion, x: i32, y: i32, character: u32, color: u32) {
+        let region = self.region(x, y, font::WIDTH, font::HEIGHT).intersect(clip);
+        let Some(rows) = font::glyph(character) else {
+            return;
+        };
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        for row in region.y0..region.y1 {
+            let bits = rows[(row - i64::from(y)) as usize];
+            for column in region.x0..region.x1 {
+                if bits & (0x80 >> (column - i64::from(x))) != 0 {
+                    self.write_pixel(column as u32, row as u32, color);
+                }
+            }
+        }
+    }
+
+    /// Draws `stride` wide rows of palette numbers. `pixels` must reach to the
+    /// end of the last row.
+    pub fn draw_image(
+        &self,
+        (x, y, width, height): (i32, i32, i32, i32),
+        pixels: &[u8],
+        stride: usize,
+        palette: &[u32; 256],
+    ) {
+        let region = self.region(x, y, width, height);
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        for row in region.y0..region.y1 {
+            let start = (row - i64::from(y)) as usize * stride + (region.x0 - i64::from(x)) as usize;
+            let source = &pixels[start..start + (region.x1 - region.x0) as usize];
+            let target = self.offset(region.x0 as usize, row as usize) as *mut u32;
+            let target = unsafe { core::slice::from_raw_parts_mut(target, source.len()) };
+            for (target, &color) in target.iter_mut().zip(source) {
+                *target = palette[usize::from(color)];
+            }
+        }
+    }
+
+    pub fn set_pixel_clipped(&self, clip: DirtyRegion, x: i32, y: i32, color: u32) {
+        if clip.contains(i64::from(x), i64::from(y)) && self.write_pixel(x as u32, y as u32, color) {
+            self.mark_dirty(self.region(x, y, 1, 1));
+        }
+    }
+
+    /// Copies a region to the same place on another canvas of the same format.
+    pub fn copy_to(&self, target: &Canvas, region: DirtyRegion) -> bool {
+        if self.format != target.format {
+            return false;
+        }
+        for row in region.rows() {
+            let column = region.columns().start;
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    self.offset(column, row) as *const u8,
+                    target.offset(column, row) as *mut u8,
+                    region.columns().len() * 4,
+                );
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::runtime::tests::{set_running, Machine};
+    use std::vec::Vec;
+
+    fn canvas(width: u32, height: u32, pixels: &mut [u32]) -> Canvas {
+        assert_eq!(pixels.len(), (width * height) as usize);
+        let canvas =
+            unsafe { Canvas::new(GraphicsInfo::rgb(width, height), pixels.as_mut_ptr() as usize) };
+        assert_eq!(canvas.dirty_region(), canvas.bounds());
+        canvas.clear_dirty();
+        canvas
+    }
+
+    #[test]
+    fn clips_rectangles_to_the_picture() {
+        assert_eq!(clip_rect(-10, -20, 30, 40, 100, 100), Some((0, 0, 20, 20)));
+        assert_eq!(clip_rect(90, 90, 20, 20, 100, 100), Some((90, 90, 100, 100)));
+        assert_eq!(clip_rect(100, 0, 20, 20, 100, 100), None);
+        assert_eq!(clip_rect(0, 0, 0, 20, 100, 100), None);
+    }
+
+    #[test]
+    fn dirty_regions_clip_and_conservatively_union() {
+        let first = DirtyRegion::clipped(-10, -20, 30, 40, 100, 100);
+        assert_eq!(first, DirtyRegion::new(0, 0, 20, 20));
+        let second = DirtyRegion::clipped(90, 90, 20, 20, 100, 100);
+        assert_eq!(first.union(second), DirtyRegion::new(0, 0, 100, 100));
+        assert!(DirtyRegion::clipped(100, 0, 20, 20, 100, 100).is_empty());
+        assert!(DirtyRegion::clipped(i32::MAX, 0, 20, 20, 100, 100).is_empty());
+    }
+
+    #[test]
+    fn canvas_tracks_clipped_writes_and_ignores_out_of_bounds_pixels() {
+        let mut pixels = [0u32; 16];
+        let canvas = canvas(4, 4, &mut pixels);
+        canvas.set_pixel_clipped(canvas.bounds(), 4, 0, 1);
+        assert!(canvas.dirty_region().is_empty());
+        canvas.fill(canvas.region(-1, -1, 3, 3), 0x1234);
+        assert_eq!(canvas.dirty_region(), DirtyRegion::new(0, 0, 2, 2));
+        canvas.clear_dirty();
+        canvas.set_pixel_clipped(canvas.bounds(), 3, 3, 0x5678);
+        assert_eq!(canvas.dirty_region(), DirtyRegion::new(3, 3, 4, 4));
+        assert_eq!(canvas.pixel(1, 1), Some(0x1234));
+        assert_eq!(canvas.pixel(4, 0), None);
+    }
+
+    #[test]
+    fn clips_fills_and_glyphs_to_a_region() {
+        let mut pixels = [0u32; 240];
+        let canvas = canvas(12, 20, &mut pixels);
+        let clip = canvas.region(2, 4, 4, 6);
+
+        canvas.draw_glyph(clip, 0, 0, b'H'.into(), 7);
+        let rows = font::glyph(b'H'.into()).unwrap();
+        for y in 0..20u32 {
+            for x in 0..12u32 {
+                let inside = (2..6).contains(&x) && (4..10).contains(&y);
+                let lit = inside && rows[y as usize] & (0x80 >> x) != 0;
+                assert_eq!(canvas.pixel(x, y), Some(if lit { 7 } else { 0 }), "{x},{y}");
+            }
+        }
+        assert_eq!(canvas.dirty_region(), clip);
+
+        canvas.fill(canvas.region(-5, 8, 100, 100).intersect(clip), 9);
+        assert_eq!(canvas.pixel(2, 8), Some(9));
+        assert_eq!(canvas.pixel(5, 9), Some(9));
+        assert_eq!(canvas.pixel(6, 8), Some(0));
+        assert_eq!(canvas.pixel(2, 10), Some(0));
+
+        // Off-screen and unknown characters must not touch memory.
+        canvas.draw_glyph(canvas.bounds(), -100, i32::MAX, b'H'.into(), 1);
+        canvas.draw_glyph(canvas.bounds(), 0, 0, u32::MAX, 1);
+        assert_eq!(canvas.pixel(0, 0), Some(0));
+    }
+
+    #[test]
+    fn draws_the_visible_part_of_an_image() {
+        let mut pixels = [0u32; 12];
+        let canvas = canvas(4, 3, &mut pixels);
+        let mut palette = [0; 256];
+        for (index, color) in palette.iter_mut().enumerate() {
+            *color = index as u32 * 10;
+        }
+        // Three columns and rows of an image that is four wide.
+        let image = [1, 2, 3, 99, 4, 5, 6, 99, 7, 8, 9];
+        canvas.draw_image((-1, 1, 3, 3), &image, 4, &palette);
+        assert_eq!(canvas.dirty_region(), DirtyRegion::new(0, 1, 2, 3));
+        canvas.draw_image((4, 0, 3, 3), &image, 4, &palette);
+        assert_eq!(pixels, [0, 0, 0, 0, 20, 30, 0, 0, 50, 60, 0, 0]);
+    }
+
+    fn encode(commands: &[[u32; 6]]) -> Vec<u8> {
+        commands.iter().flatten().flat_map(|word| word.to_ne_bytes()).collect()
+    }
+
+    #[test]
+    fn programs_draw_lists_longer_than_one_batch() {
+        let mut pixels = [0u32; 64];
+        let canvas = canvas(64, 1, &mut pixels);
+        let mut commands: Vec<_> = (0..40).map(|x| [DRAW_PIXEL, x, 0, 0, 0, x + 1]).collect();
+        // The clip region stays in force across batches.
+        commands[0] = [DRAW_CLIP, 0, 0, 39, 1, 0];
+        set_running(Some(0), &encode(&commands));
+        assert_eq!(draw::<Machine>(&canvas, 0, 40), 1);
+        assert_eq!([canvas.pixel(0, 0), canvas.pixel(38, 0)], [Some(0), Some(39)]);
+        assert_eq!(canvas.pixel(39, 0), Some(0));
+    }
+
+    #[test]
+    fn nothing_is_drawn_if_one_command_is_bad() {
+        let mut pixels = [0u32; 64];
+        let canvas = canvas(64, 1, &mut pixels);
+        let mut commands = std::vec![[DRAW_RECT, 0, 0, 64, 1, 5]; 40];
+        commands[39][0] = 4;
+        set_running(Some(0), &encode(&commands));
+        assert_eq!(draw::<Machine>(&canvas, 0, 40), 0);
+        assert_eq!(draw::<Machine>(&canvas, 0, 41), 0, "the last one is not readable");
+        assert_eq!(draw::<Machine>(&canvas, 0, 257), 0);
+        assert_eq!(draw::<Machine>(&canvas, u64::MAX, 1), 0);
+        assert!(canvas.dirty_region().is_empty());
+        assert_eq!(draw::<Machine>(&canvas, 0, 39), 1);
+        assert_eq!(canvas.pixel(63, 0), Some(5));
+    }
+}

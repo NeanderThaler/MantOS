@@ -56,6 +56,7 @@ const SYS_TERMINAL_INTERRUPT: u64 = 54;
 const SYS_FS_READ_RANGE: u64 = 55;
 const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
+const SYS_PROCESS_NAME: u64 = 58;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -166,6 +167,17 @@ pub fn processes(snapshot: &mut ProcessSnapshot) -> bool {
         ),
         1,
     )
+}
+
+/// Copies the name of a process, which has at most `PROCESS_NAME_CAPACITY` bytes.
+/// Returns `None` if there is no such process.
+pub fn process_name(id: u64, output: &mut [u8; PROCESS_NAME_CAPACITY]) -> Option<usize> {
+    length_result(syscall3(
+        SYS_PROCESS_NAME,
+        target::from_u64(id)?,
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    ))
 }
 
 /// Timer ticks since the scheduler started, at 100 per second.

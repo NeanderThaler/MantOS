@@ -53,7 +53,7 @@ flowchart LR
 These are the assumptions of this plan. Each can still be changed.
 
 1. **1280×720 instead of 1920×1080.** It has 56% fewer pixels, which matters on a 700 MHz processor. The desktop uses whatever size the display reports.
-2. **HDMI only.** The ST7789 display has 240×240 pixels, room for 30×15 characters. It stays a separate project.
+2. **HDMI only.** The ST7789 display has 240×240 pixels, room for 30×15 characters. It has the [status display](programs/status.md) instead.
 3. **No SD card writes.** The card cannot be replaced. Programs are part of the boot image.
 4. **One kernel.** Shared parts move out of `kernel/x64` into `kernel/shared`; they are not copied into `kernel/arm`.
 
@@ -83,7 +83,7 @@ A separate ARM image, `mantos-hdmi`, draws the welcome screen and some text. It 
 **Work**
 
 1. **Mailbox:** turn the single request in [board.rs](../kernel/arm/rust/src/board.rs) into a general function with a time limit. Then ask the firmware for a 1280×720 screen with 32 bits per pixel. Use the size, address and row length it reports, not the ones requested.
-2. **Renderer:** move rectangles, characters, clipping and the mouse pointer from [framebuffer.rs](../kernel/x64/src/drivers/framebuffer.rs) to [shared](../kernel/shared/README.md). The PC keeps its adapter setup and back buffer.
+2. **Renderer, done except the mouse pointer:** rectangles, characters and clipping are in [shared](../kernel/shared/src/graphics.rs). The PC keeps its [adapter setup and back buffer](../kernel/x64/src/drivers/framebuffer.rs).
 3. **Desktop as a library:** make the drawing modules usable from outside the program, so that the image and the desktop share them.
 4. **Image:** an own linker script with a larger window than the present 64 KiB, checked against the memory in the device tree.
 5. **Status text:** show each start-up step and any error on the screen. This becomes the Pi's console for all later steps.
@@ -104,7 +104,7 @@ Move code in small pieces. After each, all PC tests and the QEMU regression test
 | [Processes](../kernel/shared/src/process.rs) | [Page tables, address ranges, entering a program](../kernel/x64/src/process/mod.rs) | **Shared** |
 | [Keyboard layout](../kernel/shared/src/keyboard_layout.rs) and AltGr codes | Reading the device; the input queue is still in the [PC driver](../kernel/x64/src/drivers/keyboard.rs) | **Shared**, except the queue |
 | [Starting and ending programs](../kernel/shared/src/runtime.rs) | Loading, and what a [target provides](../kernel/arm/rust/src/process.rs) | **Shared** |
-| [System calls](syscalls.md) | Reading and writing registers | **Shared** for processes; console, files, terminals, network and graphics are open |
+| [System calls](syscalls.md) | Reading and writing registers | **Shared** for processes and drawing; console, files, terminals and network are open |
 
 ARMv6 has no 64-bit atomic counters. The shared scheduler uses plain counters, read with interrupts blocked.
 

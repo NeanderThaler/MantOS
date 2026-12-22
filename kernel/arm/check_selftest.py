@@ -31,9 +31,9 @@ def build():
 
 
 def patched(image, directory, address, instruction):
-    """A copy that starts one function with another instruction."""
+    """A copy that starts one function with other instructions."""
     raw = bytearray(image.read_bytes())
-    raw[address - 0x8000:address - 0x8000 + 4] = instruction
+    raw[address - 0x8000:address - 0x8000 + len(instruction)] = instruction
     copy = directory / "patched.bin"
     copy.write_bytes(raw)
     shutil.copy(image.with_suffix(".elf"), copy.with_suffix(".elf"))

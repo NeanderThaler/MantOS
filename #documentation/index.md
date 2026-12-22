@@ -17,7 +17,7 @@ MantOS is a hobby operating system. The current PC boot path uses a 32-bit C++ k
 
 The [program guides](programs/index.md) cover the applications installed in `/bin` and the shared SDK.
 
-- **Desktop and shell:** [Desktop](programs/desktop.md), [MantOS Shell](programs/msh.md), [Process monitor](programs/top.md).
+- **Desktop and shell:** [Desktop](programs/desktop.md), [MantOS Shell](programs/msh.md), [Process monitor](programs/top.md), [Status display](programs/status.md).
 - **Examples and process tests:** [Hello](programs/hello.md), [Parent](programs/parent.md), [Worker](programs/worker.md).
 - **Network services:** [Webserver](programs/webserver.md), [Telnetd](programs/telnetd.md).
 - **Development tools:** [mrustc](programs/mrustc.md), [User-program SDK](programs/sdk.md).

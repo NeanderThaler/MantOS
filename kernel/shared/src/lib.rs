@@ -2,6 +2,8 @@
 
 pub mod boot;
 pub mod files;
+pub mod font;
+pub mod graphics;
 pub mod keyboard_layout;
 pub mod log;
 pub mod net;

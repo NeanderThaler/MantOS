@@ -3,8 +3,9 @@
 //! Each target reads the number and arguments from its registers, answers the
 //! calls that need its own drivers, and passes the others to [`dispatch`].
 
-use crate::process::{MAX_ARGUMENTS, TERMINAL_CLOSED};
+use crate::process::{Process, MAX_ARGUMENTS, TERMINAL_CLOSED};
 use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
+use crate::sched::{State, MAX_PROCESSES};
 
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE_CHAR: u64 = 1;
@@ -64,6 +65,7 @@ pub const SYS_TERMINAL_INTERRUPT: u64 = 54;
 pub const SYS_FS_READ_RANGE: u64 = 55;
 pub const SYS_GFX_IMAGE: u64 = 56;
 pub const SYS_GFX_MODE: u64 = 57;
+pub const SYS_PROCESS_NAME: u64 = 58;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -97,6 +99,8 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_GETPID => u64::from(T::current_id()),
         SYS_ARGUMENT_COUNT => argument_count::<T>(),
         SYS_ARGUMENT => argument::<T>(first, second, third),
+        SYS_PS => processes::<T>(first, second),
+        SYS_PROCESS_NAME => process_name::<T>(first, second, third),
         _ => u64::MAX,
     }
 }
@@ -197,6 +201,80 @@ fn argument<T: Target>(index: u64, address: u64, capacity: u64) -> u64 {
     length as u64
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ProcessInfo {
+    id: u64,
+    state: u64,
+    memory_bytes: u64,
+    cpu_ticks: u64,
+}
+
+/// The same bytes on every target, because all fields have a fixed width.
+#[repr(C)]
+struct ProcessSnapshot {
+    processes: [ProcessInfo; MAX_PROCESSES],
+    process_count: u64,
+    memory_used_bytes: u64,
+    memory_total_bytes: u64,
+    total_ticks: u64,
+    idle_ticks: u64,
+}
+
+fn snapshot<T: Target>() -> ProcessSnapshot {
+    let records: [Process; MAX_PROCESSES] =
+        locked::<T, _>(|table| table.snapshot(T::process_state));
+    let used = |process: &&Process| process.state != State::Empty;
+    let (total_ticks, idle_ticks) = T::cpu_stats();
+    ProcessSnapshot {
+        processes: records.each_ref().map(|process| ProcessInfo {
+            id: process.id.into(),
+            state: process.state as u64,
+            memory_bytes: if used(&process) { T::memory_bytes(process) } else { 0 },
+            cpu_ticks: process.cpu_ticks,
+        }),
+        process_count: records
+            .iter()
+            .filter(used)
+            .filter(|process| process.state != State::Exited)
+            .count() as u64,
+        memory_used_bytes: records.iter().filter(used).map(T::memory_bytes).sum(),
+        memory_total_bytes: T::total_memory(),
+        total_ticks,
+        idle_ticks,
+    }
+}
+
+fn processes<T: Target>(address: u64, capacity: u64) -> u64 {
+    if capacity < size_of::<ProcessSnapshot>() as u64 {
+        return 0;
+    }
+    let snapshot = snapshot::<T>();
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::addr_of!(snapshot).cast::<u8>(),
+            size_of::<ProcessSnapshot>(),
+        )
+    };
+    u64::from(T::copy_to_user(address, bytes))
+}
+
+/// Copies the name of a process and returns its length.
+fn process_name<T: Target>(id: u64, address: u64, capacity: u64) -> u64 {
+    let process = locked::<T, _>(|table| {
+        let index = table.find(u32::try_from(id).ok()?)?;
+        Some(*table.get(index))
+    });
+    let Some(process) = process else {
+        return negative(ERROR_NOT_FOUND);
+    };
+    let name = process.name();
+    if capacity < name.len() as u64 || !T::copy_to_user(address, name) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    name.len() as u64
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -246,6 +324,29 @@ mod tests {
         set_running(None, &[b'a'; PATH_CAPACITY + 1]);
         assert_eq!(call(SYS_RUN, 0, 0, 0), -1);
         assert_eq!(call(1000, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn processes_are_listed_with_their_names() {
+        set_running(None, b"/bin/good\0");
+        assert_eq!(call(SYS_RUN, 0, 0, 0), 1);
+        set_running(None, &[0xff; 296]);
+        assert_eq!(call(SYS_PS, 0, 295, 0), 0);
+        assert_eq!(call(SYS_PS, 0, 296, 0), 1);
+        let words: Vec<_> = user_memory()
+            .chunks(8)
+            .map(|word| u64::from_ne_bytes(word.try_into().unwrap()))
+            .collect();
+        // One ready process of five pages, then places without one.
+        assert_eq!(words[..4], [1, State::Ready as u64, 5 * 4096, 0]);
+        assert_eq!(words[4..32], [0; 28]);
+        assert_eq!(words[32..], [1, 5 * 4096, 1 << 24, 100, 25]);
+
+        assert_eq!(call(SYS_PROCESS_NAME, 1, 0, 4), 4);
+        assert_eq!(user_memory()[..4], *b"good");
+        assert_eq!(call(SYS_PROCESS_NAME, 1, 0, 3), -2);
+        assert_eq!(call(SYS_PROCESS_NAME, 2, 0, 16), -4);
+        crate::runtime::kill::<Machine>(1).unwrap();
     }
 
     #[test]

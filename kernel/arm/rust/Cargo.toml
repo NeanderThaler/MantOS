@@ -36,6 +36,12 @@ path = "src/selftest.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "mantos-system"
+path = "src/system.rs"
+test = false
+bench = false
+
 [features]
 # Compiles the one-record append into mantos-native-log. Off: the image only reads.
 native-log-write = []

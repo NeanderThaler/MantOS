@@ -15,10 +15,11 @@ pub const STACK_END: u32 = STACK_START + SECTION as u32;
 /// The memory of processes: one section for the program and one for the stack.
 const POOL: usize = 0x100_0000;
 /// The kernel uses no memory from here on, except device registers.
-pub const MEMORY_END: usize = POOL + 2 * SECTION * MAX_PROCESSES;
+pub const MEMORY_END: usize = POOL + POOL_SIZE;
+pub const POOL_SIZE: usize = 2 * SECTION * MAX_PROCESSES;
 
 const SECTION: usize = 1 << 20;
-const PAGE: usize = 4096;
+pub const PAGE: usize = 4096;
 /// Pages in a section, and the pages of a program or a stack.
 pub const SECTION_PAGES: usize = SECTION / PAGE;
 const LOW_SECTIONS: usize = 128;

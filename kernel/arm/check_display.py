@@ -34,7 +34,7 @@ EXPECTED_INIT = [
     0xD0, 0xC6, 0xE0, 0xE1, 0x21, 0x11, 0x29,
 ]
 ROWS, COLUMNS = 320, 240
-FONT = Path(__file__).resolve().parents[1] / "x64/assets/spleen-8x16.dat"
+FONT = Path(__file__).resolve().parents[1] / "shared/assets/spleen-8x16.dat"
 # Result and seconds from entry to the reset. The faults cover every stage.
 OUTCOMES = {
     None: (1, 60),
