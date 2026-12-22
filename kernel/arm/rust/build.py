@@ -141,9 +141,9 @@ def build_programs(directory, address, gateway, dns):
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("console", "demo", "fileserver", "hello", "load", "msh", "nslookup", "parent", "ping", "status", "telnetd", "top", "webserver", "worker"):
-        features = ["--features", "alloc"] if name == "worker" else []
-        build_std = "core,alloc" if name == "worker" else "core"
+    for name in ("console", "demo", "fetch", "fileserver", "hello", "load", "msh", "nslookup", "parent", "ping", "status", "telnetd", "top", "webserver", "worker"):
+        features = ["--features", "alloc"] if name in ("fetch", "worker") else []
+        build_std = "core,alloc" if name in ("fetch", "worker") else "core"
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",

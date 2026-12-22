@@ -69,6 +69,7 @@ done
 mmd -D s -i "$disk@@1048576" ::/wallpapers > /dev/null 2>&1
 mcopy -o -i "$disk@@1048576" programs/desktop/wallpapers/*.bmp ::/wallpapers/ || fail=1
 run "PC in QEMU" python3 tools/qemu_regression.py --disk "$disk" --kernel kernel/x64/kernel64.bin
+run "HTTP in QEMU" python3 tools/fetch_qemu_test.py --disk "$disk" --kernel kernel/x64/kernel64.bin --program programs/fetch/target/x86_64-unknown-none/release/fetch --mcopy mcopy
 [ "$mode" = pc ] && finish
 
 for check in arm-check arm-selftest-check arm-system-check arm-display-check arm-ethernet-check \

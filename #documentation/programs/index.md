@@ -24,6 +24,7 @@ This section documents the source directories in [programs/](../../programs/). T
 | `telnetd` | Basic remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
 | `nslookup` | DNS A-record lookup with an optional server address | [nslookup](nslookup.md) |
 | `ping` | ICMP echo requests with reply and loss statistics | [ping](ping.md) |
+| `fetch` | HTTP downloads to the console or a file | [fetch](fetch.md) |
 | `mrustc` | Self-hosted Rust-subset compiler and ELF64 generator | [mrustc](mrustc.md) |
 | `sdk` | Shared Rust syscall wrappers, startup code, linker script, and ELF validator | [User-program SDK](sdk.md) |
 
