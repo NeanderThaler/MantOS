@@ -10,10 +10,6 @@ mod drivers {
 }
 
 mod fs {
-    pub mod lfn {
-        include!("../src/fs/lfn.rs");
-    }
-
     pub mod fat32 {
         include!("../src/fs/fat32.rs");
     }
@@ -22,7 +18,7 @@ mod fs {
 use std::vec::Vec;
 
 use fs::fat32::Fat32;
-use fs::lfn::DirectoryEntryInfo;
+use mantos_core::lfn::DirectoryEntryInfo;
 use mantos_core::files::{
     example_image, DirectoryEntry, FileError, RamFileSystem, ReadOnlyFileSystem, EXAMPLE_HELLO,
     EXAMPLE_README,

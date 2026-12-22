@@ -26,8 +26,8 @@
 
 use crate::block::{BlockDevice, BlockError, SECTOR_SIZE};
 use crate::filesystem::WritableFileSystem;
-pub use crate::lfn::DirectoryEntryInfo;
-use crate::lfn::{entry_matches, short_name, DirectoryDecoder};
+pub use mantos_core::lfn::DirectoryEntryInfo;
+use mantos_core::lfn::{entry_matches, short_name, DirectoryDecoder};
 use crate::partition::{read_fat32_geometry, read_mbr, Fat32Geometry, Partition, PartitionError};
 use mantos_core::files::{directory_path, file_path, FileError, ReadOnlyFileSystem};
 

@@ -3,7 +3,7 @@ use std::vec::Vec;
 use mantos_arm_smoke::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use mantos_arm_smoke::fat32::{DirectoryEntryInfo, Fat32, Fat32Error};
 use mantos_arm_smoke::filesystem::WritableFileSystem;
-use mantos_arm_smoke::lfn::short_name_checksum;
+use mantos_core::lfn::short_name_checksum;
 use mantos_arm_smoke::partition::{BpbError, PartitionError};
 use mantos_core::files::{FileError, ReadOnlyFileSystem};
 

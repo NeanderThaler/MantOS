@@ -1,5 +1,4 @@
 pub mod fat32;
-mod lfn;
 
 use core::ops::{Deref, DerefMut};
 

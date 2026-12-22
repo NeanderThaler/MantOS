@@ -52,7 +52,7 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `kernel/shared/src/terminal.rs` | Terminals between the desktop, a shell and its programs | Shared; runs on the PC, compiles for ARMv6 |
 | `kernel/x64/src/sched/mod.rs` | Kernel stacks, page-table activation, interrupt blocking and context switching for the shared scheduler | Implemented for fixed capacities |
 | `kernel/x64/src/fs/fat32.rs` | FAT32 mounting, file reads/writes, and directory listing | Implemented |
-| `kernel/x64/src/fs/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
+| `kernel/shared/src/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
 | `kernel/x64/src/program/elf.rs` | ELF64 executable parser | Implemented |
 | `kernel/x64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
 | `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | Eight-process implementation |
