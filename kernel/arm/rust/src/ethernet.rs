@@ -363,7 +363,7 @@ mod firmware {
         static mut DMA: dwc::Bounce = dwc::Bounce::new();
         let buffer = addr_of_mut!(DMA);
         let host = if (0x8000..=DMA_END - size_of::<dwc::Bounce>()).contains(&(buffer as usize)) {
-            dwc::Dwc::init(buffer, None)
+            dwc::Dwc::init(buffer, None).and_then(dwc::Dwc::require_high_speed)
         } else {
             Err(Error::Buffer)
         };
