@@ -31,7 +31,7 @@ See [Processes and multithreading](process.md) for scheduler and address-space d
 | [fault.rs](../kernel/x64/src/fault.rs) | Panic handler, fatal-error console, and halt |
 | [arch/x86_64/idt.rs](../kernel/x64/src/arch/x86_64/idt.rs) | 64-bit IDT, PIC remapping, and IRQ dispatch |
 | [drivers/](../kernel/x64/src/drivers/) | Rust hardware drivers and driver registry |
-| [fs/](../kernel/x64/src/fs/) | FAT32 and long-filename support |
+| [fs/](../kernel/x64/src/fs/) | FAT32, long filenames, and the `/tmp` wrapper; memory files are lost at restart and never written to disk |
 | [process/](../kernel/x64/src/process/) | Process memory, allocation, and page mapping |
 | [sched.rs](../kernel/shared/src/sched.rs) | Shared scheduler for kernel threads and processes; [sched/mod.rs](../kernel/x64/src/sched/mod.rs) performs its switches on the PC |
 | [modules/](../kernel/x64/src/modules/) | Module validation, loading, and lifecycle |

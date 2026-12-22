@@ -62,6 +62,7 @@ const SYS_TICKS: u64 = 60;
 const SYS_SYSTEM_INFO: u64 = 61;
 const SYS_PROCESS_LIST: u64 = 62;
 const SYS_DNS_SERVER: u64 = 63;
+const SYS_FS_DELETE: u64 = 66;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -598,6 +599,14 @@ pub fn write_file(path: &str, data: &[u8]) -> bool {
         ),
         0,
     )
+}
+
+pub fn delete_file(path: &str) -> bool {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return false;
+    }
+    result_equals(syscall1(SYS_FS_DELETE, pointer(buffer.as_ptr())), 1)
 }
 
 pub fn socket() -> i64 {

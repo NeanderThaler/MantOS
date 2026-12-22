@@ -2,10 +2,11 @@
 //! and the system calls that need a driver of this target.
 
 use core::fmt::Write;
-use core::ptr::{addr_of, addr_of_mut};
+use core::ptr::addr_of_mut;
 
-use mantos_core::files::RamFileSystem;
+use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::graphics;
+use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
 use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
@@ -21,7 +22,28 @@ use crate::{memory, network, sched, screen};
 
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
-static mut FILES: RamFileSystem = RamFileSystem::new(&[]);
+
+/// Pages for the files in `/tmp`.
+pub struct PiPages;
+
+impl PageAllocator for PiPages {
+    fn allocate_page(&mut self) -> Option<*mut u8> {
+        memory::allocate_block(0)
+    }
+
+    fn free_page(&mut self, page: *mut u8) {
+        memory::free_block(page, 0);
+    }
+
+    fn total_memory(&self) -> u64 {
+        memory::total()
+    }
+}
+
+pub type PiFiles = WithMemoryFiles<RamFileSystem<'static>, PiPages>;
+static mut FILES: PiFiles = WithMemoryFiles::new(RamFileSystem::new(&[]), PiPages);
+/// Holds a program from `/tmp` while it is loaded.
+static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 
 /// The Raspberry Pi, as the shared process rules see it.
 pub enum Pi {}
@@ -31,15 +53,11 @@ pub enum Pi {}
 /// # Safety
 /// Call once, before the first program starts.
 pub unsafe fn mount(files: RamFileSystem<'static>) {
-    FILES = files;
-}
-
-fn open(path: &str) -> Option<&'static [u8]> {
-    unsafe { (*addr_of!(FILES)).open(path).ok() }
+    *(*addr_of_mut!(FILES)).inner_mut() = files;
 }
 
 impl Target for Pi {
-    type Files = RamFileSystem<'static>;
+    type Files = PiFiles;
     type Console = Console;
 
     fn interrupt_save() -> usize {
@@ -117,11 +135,22 @@ impl Target for Pi {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        let file = open(path).ok_or(ERROR_NOT_FOUND)?;
-        memory::load(file).map_err(|error| match error {
-            memory::LoadError::Invalid => ERROR_INVALID,
-            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+        Self::files(|files| {
+            // The programs of the image are in memory already.
+            let program = match files.inner().open(path) {
+                Ok(program) => program,
+                Err(_) => {
+                    let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
+                    let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
+                    &buffer[..length]
+                }
+            };
+            memory::load(program).map_err(|error| match error {
+                memory::LoadError::Invalid => ERROR_INVALID,
+                memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+            })
         })
+        .unwrap_or(Err(ERROR_NOT_FOUND))
     }
 
     fn free_memory(process: &Process) {
