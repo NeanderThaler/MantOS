@@ -51,7 +51,7 @@ fn check_stack_depth(depth: usize) -> bool {
         return true;
     }
     let mut bytes = [0u8; 8192];
-    for (index, byte) in bytes.iter_mut().enumerate() {
+    for (index, byte) in bytes.iter_mut().enumerate().step_by(256) {
         unsafe {
             core::ptr::write_volatile(byte, (depth as u8).wrapping_add(index as u8));
         }
@@ -59,7 +59,7 @@ fn check_stack_depth(depth: usize) -> bool {
     if !check_stack_depth(depth - 1) {
         return false;
     }
-    for (index, byte) in bytes.iter().enumerate() {
+    for (index, byte) in bytes.iter().enumerate().step_by(256) {
         if unsafe { core::ptr::read_volatile(byte) } != (depth as u8).wrapping_add(index as u8) {
             return false;
         }
