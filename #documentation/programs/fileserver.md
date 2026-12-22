@@ -40,9 +40,9 @@ Then use `http://127.0.0.1:18080/hello.txt` from the host. Choose a different fr
 
 ## Limits and behavior
 
-- Uploads are limited to 16 MiB and require `Content-Length`; chunked transfer encoding is refused. The complete body is mapped into memory and written once, so a disconnected upload does not replace the old file. Only one upload runs at a time; downloads continue meanwhile. **Current PC kernel limitation:** TCP uploads larger than about 16 KiB can stall because the kernel drains its 4 KiB receive queue without sending a window-update ACK. Small uploads work; large-upload support needs a kernel networking fix.
+- Uploads are limited to 16 MiB and require `Content-Length`; chunked transfer encoding is refused. The complete body is mapped into memory and written once, so a disconnected upload does not replace the old file. Only one upload runs at a time; downloads continue meanwhile.
 - Downloads use ranged reads and work for files larger than the 64 KiB read-call buffer. The server first determines the length, sends `Content-Length`, and closes early if a later read fails.
-- A new FAT32 file needs an 8.3 name (at most eight base-name bytes and three extension bytes). The server cannot create folders. Existing long-name files can be replaced.
+- If a write fails, the server returns `500` with a message about the name, folder, and available space. The server cannot create folders.
 - Paths are percent-decoded and limited to 511 bytes. Traversal, empty or dot components, backslashes, control characters, NUL, and invalid UTF-8 are refused. The current kernel syscall path buffer effectively accepts at most 510 path bytes; see the report for this kernel limit.
 - Headers are limited to 4 KiB, with a 10-second header timeout and a 30-second transfer idle timeout. At most four connections are handled by this process. The kernel has 12 TCP sockets for the whole system, including listeners, and a 2,048-byte maximum per socket syscall.
 - Five wrong passwords in a row cause `429` responses for 10 seconds. Authentication failures return `401` with `WWW-Authenticate`.
@@ -50,6 +50,6 @@ Then use `http://127.0.0.1:18080/hello.txt` from the host. Choose a different fr
 
 ## Raspberry Pi image integration
 
-The PC Makefile does not modify the Pi kernel. To include the program in the Pi image, add `"fileserver"` to the program tuple in `kernel/arm/rust/build.py` (`build_programs`, currently the tuple containing `demo`, `hello`, `load`, `msh`, `parent`, `status`, `telnetd`, `webserver`, and `worker`). Add `program!("fileserver")` to the `bin` entries in `kernel/arm/rust/src/system.rs`. Do **not** add a `runtime::start` call for fileserver; it must remain manual. These two kernel-file edits are intentionally not made by this program change.
+This branch already includes `"fileserver"` in the `build_programs` tuple in `kernel/arm/rust/build.py` and `program!("fileserver")` in the `bin` entries in `kernel/arm/rust/src/system.rs`. When porting to another Pi image, add those two entries. Do **not** add a `runtime::start` call for fileserver; it must remain manual. The PC Makefile does not modify the Pi kernel.
 
 See also [Webserver](webserver.md) for the nonblocking socket template and [TCP sockets](../syscalls.md#tcp-sockets) for kernel socket limits.
