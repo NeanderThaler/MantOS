@@ -99,7 +99,7 @@ Move code in small pieces. After each, all PC tests and the QEMU regression test
 
 | Piece | What stays behind for each processor | Status |
 | --- | --- | --- |
-| [Terminals](../kernel/shared/src/terminal.rs) | [Locking and waiting](../kernel/x64/src/terminal.rs) | **Shared** |
+| [Terminals](../kernel/shared/src/terminal.rs) | None | **Shared** |
 | [Scheduler](../kernel/shared/src/sched.rs) | Switching threads, blocking interrupts, waiting for an interrupt: [PC](../kernel/x64/src/sched/mod.rs), [Pi](../kernel/arm/rust/src/sched.rs) | **Shared** |
 | [Processes](../kernel/shared/src/process.rs) | [Page tables, address ranges, entering a program](../kernel/x64/src/process/mod.rs) | **Shared** |
 | [Keyboard layout](../kernel/shared/src/keyboard_layout.rs) and AltGr codes | Reading the device; the input queue is still in the [PC driver](../kernel/x64/src/drivers/keyboard.rs) | **Shared**, except the queue |

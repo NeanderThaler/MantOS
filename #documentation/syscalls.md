@@ -1,9 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 60 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and the calls about processes are [shared](../kernel/shared/src/syscall.rs).
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 60 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** calls 0–2, 4, 8, 14–20, 22–34, 43–48, 53, 58 and 59 [work](../kernel/arm/rust/src/process.rs), in QEMU and [on the board](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). Call 2 always returns `0`, because there is no keyboard yet. All others return `-1`.
+- **Raspberry Pi:** all calls work except 21, 42, 49, 50, 56 and 57, which return `-1`: the mouse, its cursor, extra memory, images and screen modes. There is no keyboard yet, so call 2 returns keys only in a terminal, such as one of [telnetd](programs/telnetd.md). Files are part of the kernel image, so call 13 fails. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Module ABI boundary
 
@@ -76,7 +76,7 @@ Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero.
 
 ## Filesystem
 
-The [filesystem handlers](../kernel/x64/src/arch/x86_64/fs_syscall.rs) take a pointer to a NUL-terminated UTF-8 path. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
+The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to a NUL-terminated UTF-8 path. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -143,7 +143,7 @@ When the process that owns graphics ends, the kernel turns the graphics mode off
 
 ## Terminals
 
-The [terminal service](../kernel/shared/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. Programs started by the shell share its terminal through the [console calls](#console-and-keyboard). The [terminal handlers](../kernel/x64/src/arch/x86_64/terminal_syscall.rs) transfer at most 2,048 bytes per call.
+The [terminal service](../kernel/shared/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. Programs started by the shell share its terminal through the [console calls](#console-and-keyboard). The [terminal handlers](../kernel/shared/src/terminal_calls.rs) transfer at most 2,048 bytes per call.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |

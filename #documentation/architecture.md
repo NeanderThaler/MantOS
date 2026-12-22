@@ -49,16 +49,18 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `kernel/x64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
 | `kernel/shared/src/sched.rs` | Thread states, turns, waiting, events, time limits and tick counts | Shared; runs on the PC, compiles for ARMv6 |
 | `kernel/shared/src/process.rs` | Process table: IDs, waiting, ending, orphans, arguments and foreground programs | Shared; runs on the PC, compiles for ARMv6 |
-| `kernel/shared/src/terminal.rs` | Terminals between the desktop, a shell and its programs | Shared; runs on the PC, compiles for ARMv6 |
+| `kernel/shared/src/terminal.rs`, `terminal_calls.rs` | Terminals between the desktop or `telnetd`, a shell and its programs | Shared; runs on the PC and the Pi |
+| `kernel/shared/src/console.rs`, `file_calls.rs` | Text output, keys and files of programs, and the keyboard layout from `/keyboard.conf` | Shared; runs on the PC and the Pi |
+| `kernel/shared/src/pages.rs` | Hands out pages of physical memory | Shared; used by the PC so far |
 | `kernel/x64/src/sched/mod.rs` | Kernel stacks, page-table activation, interrupt blocking and context switching for the shared scheduler | Implemented for fixed capacities |
 | `kernel/x64/src/fs/fat32.rs` | FAT32 mounting, file reads/writes, and directory listing | Implemented |
 | `kernel/shared/src/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
-| `kernel/shared/src/elf.rs` | Shared ELF32/ELF64 executable parser and ELF32 loader | Implemented |
+| `kernel/shared/src/elf.rs` | Checks ELF32 and ELF64 programs and loads ELF32 ones | Shared; runs on the PC and the Pi |
 | `kernel/x64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
 | `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | Eight-process implementation |
 | `kernel/x64/src/process/mod.rs` | Loads programs, frees their memory and blocks threads for the shared process table | Eight-process implementation |
 | `kernel/x64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
-| `kernel/x64/src/arch/x86_64/syscall.rs` | Console, filesystem, graphics, and mouse syscalls; those about processes are in `kernel/shared/src/syscall.rs` | Implemented |
+| `kernel/x64/src/arch/x86_64/syscall.rs` | Graphics, mouse and memory syscalls; all others are in `kernel/shared/src/syscall.rs` | Implemented |
 | `kernel/x64/src/drivers/framebuffer.rs` | Framebuffer/back-buffer mapping and presentation | Implemented for QEMU DISPI |
 | `kernel/x64/src/shell.rs` | Rust kernel shell, `spawn`, `waitall`, `run`, `msh`, `desktop`, `ps`, and module commands | Implemented |
 | `programs/desktop/src/main.rs` | Separate user-mode desktop/window-manager process | Implemented |
@@ -72,7 +74,6 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `kernel/x64/src/drivers/vga.rs` | VGA text driver | Implemented |
 | `kernel/x64/src/drivers/keyboard.rs` | PS/2 scancode queue and shared layout interface | Implemented |
 | `kernel/shared/src/keyboard_layout.rs` | English/German QWERTZ translation and configuration parsing | Implemented |
-| `kernel/x64/src/keyboard_config.rs` | `/keyboard.conf` loading and runtime layout reload | Implemented |
 | `kernel/x64/src/drivers/timer.rs` | PIT tick driver | Implemented |
 | `kernel/x64/src/drivers/ata.rs` | ATA/IDE PIO block driver | Implemented; hardware validation pending |
 | `boot/kernelCpp/Kernel.cpp` | Legacy pre-kernel `Kernel` object; not the runtime kernel | Legacy support code |
