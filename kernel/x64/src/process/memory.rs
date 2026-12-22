@@ -8,6 +8,7 @@ pub use range::{IMAGE_END as USER_END, IMAGE_START as USER_START, STACK_END as U
 
 const IMAGE_PAGES: usize = 256;
 const STACK_PAGES: usize = 256;
+const INITIAL_STACK_PAGES: usize = 4;
 const PAGE_TABLE_PAGES: u32 = 5;
 const KERNEL_PAGE_DIRECTORY: u64 = 0x70000;
 const KERNEL_PD: *const u64 = 0x72000 as *const u64;
@@ -15,6 +16,8 @@ const KERNEL_PAGE_TABLES: *const u64 = 0x73000 as *const u64;
 const PROGRAM_BUFFER_SIZE: usize = 262144;
 
 static mut PROGRAM_BUFFER: [u8; PROGRAM_BUFFER_SIZE] = [0; PROGRAM_BUFFER_SIZE];
+static mut GROWN_STACK_PAGES: [u32; crate::process::MAX_PROCESSES] =
+    [0; crate::process::MAX_PROCESSES];
 
 pub struct LoadedImage {
     pub slot: usize,
@@ -58,6 +61,10 @@ fn allocate_zeroed_page() -> Option<u64> {
         physical::free_page(page);
         None
     }
+}
+
+pub fn stack_page_allowed(address: u64) -> bool {
+    address >= range::STACK_START + PAGE_SIZE && address < range::STACK_END
 }
 
 fn allocate_tables() -> Option<Tables> {
@@ -153,14 +160,15 @@ fn allocate_user_pages(
         image_pages += 1;
     }
 
-    let mut stack_pages = 0;
-    for index in IMAGE_PAGES..IMAGE_PAGES + STACK_PAGES {
+    let stack_pages = INITIAL_STACK_PAGES as u32;
+    for index in IMAGE_PAGES + STACK_PAGES - INITIAL_STACK_PAGES
+        ..IMAGE_PAGES + STACK_PAGES
+    {
         let page = allocate_zeroed_page().ok_or(LoadError::NoMemory)?;
         if !physical::write_entry_checked(tables.stack, index, page | PRESENT_USER) {
             physical::free_page(page);
             return Err(LoadError::NoMemory);
         }
-        stack_pages += 1;
     }
 
     Ok((image_pages, stack_pages))
@@ -205,6 +213,9 @@ fn load_into_slot<B: BlockDevice>(
         core::ptr::write_bytes(kernel_stack_base as *mut u8, 0, crate::sched::STACK_SIZE as usize);
     }
 
+    if slot < crate::process::MAX_PROCESSES {
+        unsafe { GROWN_STACK_PAGES[slot] = 0 };
+    }
     let Some(tables) = allocate_tables() else {
         return Err(LoadError::NoMemory);
     };
@@ -310,6 +321,78 @@ fn load_with_kernel_address_space<T>(load: impl FnOnce() -> T) -> T {
     result
 }
 
+pub fn grow_stack(address: u64) -> bool {
+    if !stack_page_allowed(address) {
+        return false;
+    }
+    let flags = crate::sched::interrupt_save();
+    let result = (|| {
+        let Some((page_directory, slot)) = crate::process::current_address_space() else {
+            return false;
+        };
+        if slot >= crate::process::MAX_PROCESSES {
+            return false;
+        }
+        let Some(pml4_entry) = physical::read_entry_checked(page_directory, 0) else {
+            return false;
+        };
+        if pml4_entry & page_table::PRESENT == 0 {
+            return false;
+        }
+        let pdpt = pml4_entry & ADDRESS_MASK;
+        let Some(pdpt_entry) = physical::read_entry_checked(pdpt, 0) else {
+            return false;
+        };
+        if pdpt_entry & page_table::PRESENT == 0 {
+            return false;
+        }
+        let pd = pdpt_entry & ADDRESS_MASK;
+        let Some(pd_entry) = physical::read_entry_checked(pd, 3) else {
+            return false;
+        };
+        if pd_entry & page_table::PRESENT == 0 {
+            return false;
+        }
+        let stack = pd_entry & ADDRESS_MASK;
+        let index = IMAGE_PAGES + ((address - range::STACK_START) / PAGE_SIZE) as usize;
+        let Some(entry) = physical::read_entry_checked(stack, index) else {
+            return false;
+        };
+        if entry & page_table::PRESENT_USER == PRESENT_USER {
+            return true;
+        }
+        if entry & page_table::PRESENT != 0 {
+            return false;
+        }
+        let Some(page) = allocate_zeroed_page() else {
+            return false;
+        };
+        if !physical::write_entry_checked(stack, index, page | PRESENT_USER) {
+            physical::free_page(page);
+            return false;
+        }
+        unsafe {
+            core::arch::asm!(
+                "invlpg [{}]",
+                in(reg) address,
+                options(nostack, preserves_flags)
+            );
+            GROWN_STACK_PAGES[slot] = GROWN_STACK_PAGES[slot].saturating_add(1);
+        }
+        true
+    })();
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
+pub fn grown_stack_pages(slot: usize) -> u32 {
+    if slot < crate::process::MAX_PROCESSES {
+        unsafe { GROWN_STACK_PAGES[slot] }
+    } else {
+        0
+    }
+}
+
 fn table_entry(table: u64, index: usize) -> Option<u64> {
     super::physical::read_entry_checked(table, index)
 }
@@ -319,7 +402,10 @@ fn user_page_mapped(address: u64) -> bool {
 }
 
 pub fn valid_user_range(address: u64, length: usize) -> bool {
-    crate::arch::x86_64::user::is_active() && range::mapped_range(address, length, user_page_mapped)
+    crate::arch::x86_64::user::is_active()
+        && range::mapped_range(address, length, |page| {
+            user_page_mapped(page) || grow_stack(page)
+        })
 }
 
 pub fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
@@ -378,5 +464,17 @@ mod tests {
         assert_eq!(((USER_STACK_TOP - PAGE_SIZE) >> 21) & 0x1ff, 3);
         assert_eq!(((USER_STACK_TOP - PAGE_SIZE) >> 12) & 0x1ff, 511);
         assert_eq!((USER_END - USER_START) / PAGE_SIZE, IMAGE_PAGES as u64);
+    }
+
+    #[test]
+    fn only_stack_addresses_above_the_guard_page_can_grow() {
+        assert!(!stack_page_allowed(0));
+        assert!(!stack_page_allowed(range::STACK_START));
+        assert!(!stack_page_allowed(range::STACK_START + PAGE_SIZE - 1));
+        assert!(stack_page_allowed(range::STACK_START + PAGE_SIZE));
+        assert!(stack_page_allowed(range::STACK_START + PAGE_SIZE + 1));
+        assert!(stack_page_allowed(range::STACK_END - 1));
+        assert!(!stack_page_allowed(range::STACK_END));
+        assert!(!stack_page_allowed(u64::MAX));
     }
 }
