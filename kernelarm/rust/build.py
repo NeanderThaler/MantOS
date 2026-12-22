@@ -22,7 +22,7 @@ def output(*args):
     return subprocess.check_output(args, text=True)
 
 
-def build(directory, ethernet=False, native_log=False, write=False):
+def build(directory, ethernet=False, native_log=False, write=False, sd_log=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -76,7 +76,8 @@ def build(directory, ethernet=False, native_log=False, write=False):
         name = "mantos-native-log"
     else:
         name = "mantos-ethernet" if ethernet else "mantos-arm"
-    features = ["--features", "native-log-write"] if write else []
+    feature = "native-log-write" if write else "ethernet-log" if sd_log else None
+    features = ["--features", feature] if feature else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
         Path(item["executable"]) for item in map(json.loads, messages.splitlines())
@@ -93,10 +94,13 @@ def build(directory, ethernet=False, native_log=False, write=False):
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
         if ("write_sector" in output(PREFIX + "nm", firmware)) != write:
             sys.exit(f"{name}: SD write code must be present only in the write image")
+    if sd_log:
+        name = "mantos-ethernet-log"
+        firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
     image = obj.with_name(name + ".bin")
     subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
     data = image.read_bytes()
-    maximum_size = 262144 if native_log else 65536
+    maximum_size = 262144 if native_log or sd_log else 65536
     if not 0 < len(data) <= maximum_size:
         sys.exit(f"Invalid firmware size: {len(data)} (maximum {maximum_size})")
     print(f"Trial image: {image} ({len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()})")
@@ -124,9 +128,9 @@ def ethernet_config(args, parser):
 
 def native_log_config(args, parser):
     if args.run_id is None or not 0 < args.run_id <= 0xffffffff:
-        parser.error("a native log build needs a nonzero 32-bit --run-id")
+        parser.error("an SD log build needs a nonzero 32-bit --run-id")
     if None in (args.log_lba, args.log_slots, args.marker_run_id):
-        parser.error("a native log build needs --log-lba --log-slots --marker-run-id; "
+        parser.error("an SD log build needs --log-lba --log-slots --marker-run-id; "
                      "get them from tools/mlgr_log_prepare.py locate")
     if (not 0 < args.log_lba <= 0xffffffff or not 2 <= args.log_slots <= 64
             or not 0 < args.marker_run_id <= 0xffffffff):
@@ -172,6 +176,8 @@ if __name__ == "__main__":
     parser.add_argument("--native-log", action="store_true", help="build the read-only native SD log probe")
     parser.add_argument("--write", action="store_true",
                         help="with --native-log: build the image that appends one record")
+    parser.add_argument("--sd-log", action="store_true",
+                        help="with --ethernet: save each checkpoint to MANTOS.LOG")
     parser.add_argument("--log-lba", type=int, help="first card sector of MANTOS.LOG")
     parser.add_argument("--log-slots", type=int)
     parser.add_argument("--marker-run-id", type=int)
@@ -185,8 +191,12 @@ if __name__ == "__main__":
     if args.native_log and args.check:
         parser.error("test the native SD logger with kernelarm/check_native_log.py")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
-    if (args.write or log_options) and not args.native_log:
-        parser.error("log options require --native-log")
+    if args.write and not args.native_log or args.sd_log and not args.ethernet:
+        parser.error("--write requires --native-log, and --sd-log requires --ethernet")
+    if log_options and not (args.native_log or args.sd_log):
+        parser.error("log options require --native-log or --ethernet --sd-log")
+    if args.sd_log and args.check:
+        parser.error("test the logged Ethernet image with kernelarm/check_ethernet_log.py")
     network_options = any(x is not None for x in (args.local_ip, args.peer_ip, args.peer_mac))
     if network_options and (not args.ethernet or args.native_log or args.check):
         parser.error("network parameters are only accepted for explicit --ethernet builds without --check")
@@ -197,15 +207,16 @@ if __name__ == "__main__":
     os.environ["LC_ALL"] = "C"
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     if args.ethernet:
-        directory /= "ethernet-test" if args.check else "ethernet"
+        directory /= "ethernet-test" if args.check else "ethernet-log" if args.sd_log else "ethernet"
         config = ethernet_config(args, parser)
         directory.mkdir(parents=True, exist_ok=True)
         config_path = directory / "network.bin"
         if not config_path.exists() or config_path.read_bytes() != config:
             config_path.write_bytes(config)
         os.environ["MANTOS_ETH_CONFIG"] = str(config_path)
-    if args.native_log:
-        directory /= "native-log"
+    if args.native_log or args.sd_log:
+        if args.native_log:
+            directory /= "native-log"
         config = native_log_config(args, parser)
         directory.mkdir(parents=True, exist_ok=True)
         config_path = directory / "log-config.bin"
@@ -213,7 +224,7 @@ if __name__ == "__main__":
             config_path.write_bytes(config)
         os.environ["MANTOS_LOG_CONFIG"] = str(config_path)
     try:
-        linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write)
+        linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write, args.sd_log)
         if args.check:
             check_calls(linked)
             check = "check_ethernet.py" if args.ethernet else "check_probe.py"

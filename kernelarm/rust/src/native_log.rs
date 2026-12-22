@@ -122,13 +122,22 @@ pub fn allow_next_append<T: RegisterIo>(
     log: &mut PreallocatedLog<SdHost<T>>,
     card_rca: u16,
 ) -> Result<(), NativeLogError> {
+    allow_appends(log, card_rca, 1)
+}
+
+/// Permits writes to exactly the next `count` append slots, which must be free.
+pub fn allow_appends<T: RegisterIo>(
+    log: &mut PreallocatedLog<SdHost<T>>,
+    card_rca: u16,
+    count: u64,
+) -> Result<(), NativeLogError> {
     let slot = log.next_slot();
-    if slot == 0 || slot >= log.slot_count() {
+    if slot == 0 || count == 0 || count > log.slot_count() - slot {
         return Err(NativeLogError::LocationMismatch);
     }
     let lba = log.first_lba() + slot;
     log.device_mut()
-        .allow_writes(card_rca, lba, 1)
+        .allow_writes(card_rca, lba, count)
         .map_err(NativeLogError::WriteAccess)
 }
 

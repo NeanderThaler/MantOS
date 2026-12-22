@@ -27,6 +27,8 @@ bench = false
 [features]
 # Compiles the one-record append into mantos-native-log. Off: the image only reads.
 native-log-write = []
+# Saves the Ethernet trial checkpoints of mantos-ethernet to the SD log.
+ethernet-log = []
 
 [dependencies]
 mantos-core = { path = "../../shared" }

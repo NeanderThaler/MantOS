@@ -91,6 +91,28 @@ make arm-native-log-check DTB=board.dtb        # use a device tree captured from
 
 The ELF32 little-endian ARMv6 object identifies `arm1176jzf-s` and calls `__aeabi_fmul` and `__aeabi_fadd`. [Arm's ELF specification](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst) defines `EF_ARM_ABI_FLOAT_SOFT` for executables and shared objects, not relocatable objects. The object flag `0x05000000` is therefore not a failure. Check the GNU-linked ELF for `0x05000200` (EABI5, soft-float) and reject VFP register argument passing. The execution test verifies the base calling convention on this sample, not a complete kernel.
 
+## Ethernet trial with an SD log
+
+`--ethernet --sd-log` builds `mantos-ethernet-log.bin`: the Ethernet experiment below, plus up to six records in the verified SD log. **It has only run in simulation.** It opens the log before touching USB and stops if the log is unusable or has fewer than six free slots. The SD driver refuses every sector except those six slots.
+
+| Record stage | Saved after | Diagnostic values |
+| --- | --- | --- |
+| 1 | Device tree accepted | Device tree address |
+| 2 | USB power and MAC address request | None |
+| 3 | USB host setup | Controller ID, features, reset, interrupt and port registers |
+| 4 | Hub and network chip found | Endpoints, port state, last USB request and its result |
+| 5 | Network chip setup | Chip, FIFO, MAC and PHY registers |
+| 6 | Frame exchange | The same, plus frames sent and received |
+
+`error_code` is zero, or `0x100` plus the [USB error number](src/usb.rs). A missing record means the board hung in that step. If the card fails, logging stops and the network trial continues. The watchdog restarts after each record, so a hang still resets the board within about 12 seconds. The LEDs and reset time work as for the SD images: steady for success, stages 2 to 6 as above, and seven flashes for an unusable log.
+
+```sh
+make arm-ethernet-log-check               # needs qemu-system-arm, dosfstools and Unicorn
+python3 kernelarm/check_ethernet_log.py --show   # also print every record
+```
+
+[check_ethernet_log.py](../check_ethernet_log.py) runs the image on the Ethernet simulator with an SD card model, covering success and each network fault. It then runs the image on QEMU's SD controller. It compares the whole card every time.
+
 ## Separate Ethernet experiment
 
 Run `make arm-ethernet-check` from the repository root to exercise the USB and network code locally. The [Unicorn model](../check_ethernet.py) supplies a simulated B+ device tree, power mailbox, DWC controller, LAN9514 hub and Ethernet function. It inspects raw bulk transfers and delivers decoded UDP payloads only to a temporary loopback socket. It cannot establish real PHY timing, power, DMA coherency or packet delivery on the wire.

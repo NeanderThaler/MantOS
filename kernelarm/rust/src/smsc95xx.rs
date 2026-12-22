@@ -172,6 +172,32 @@ pub fn init(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(), Er
     regs.write(MAC_CR, mode | MAC_TX | MAC_RX)
 }
 
+/// Device registers, then PHY registers, for diagnostics. Changes no settings.
+#[cfg(any(test, feature = "ethernet-log"))]
+pub fn snapshot(
+    host: &mut impl Host,
+    device: Device,
+) -> Result<[(&'static str, u32); 12], Error> {
+    let mut regs = Registers {
+        host,
+        address: device.address,
+    };
+    Ok([
+        ("id", regs.read(0x00)?),
+        ("int", regs.read(0x08)?),
+        ("hw", regs.read(HW_CFG)?),
+        ("rxf", regs.read(0x18)?),
+        ("txf", regs.read(0x1c)?),
+        ("mac", regs.read(MAC_CR)?),
+        ("bmcr", regs.phy_read(PHY_CONTROL)?.into()),
+        ("bmsr", regs.phy_read(PHY_STATUS)?.into()),
+        ("adv", regs.phy_read(PHY_ADVERTISE)?.into()),
+        ("lpa", regs.phy_read(5)?.into()),
+        ("modes", regs.phy_read(PHY_SPECIAL_MODES)?.into()),
+        ("phy31", regs.phy_read(PHY_SPECIAL)?.into()),
+    ])
+}
+
 /// Send a frame without FCS. Hardware supplies short-frame padding and CRC.
 pub fn transmit(host: &mut impl Host, device: Device, frame: &[u8]) -> Result<(), Error> {
     if !(14..=MAX_FRAME).contains(&frame.len()) {

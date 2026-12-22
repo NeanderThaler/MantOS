@@ -8,6 +8,8 @@ pub mod fat32;
 pub mod filesystem;
 pub mod lfn;
 pub mod mmio;
+#[cfg(target_arch = "arm")]
+pub mod native_card;
 pub mod native_log;
 pub mod partition;
 pub mod preallocated_log;

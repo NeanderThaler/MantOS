@@ -8,6 +8,9 @@ mod boot_trace;
 #[cfg_attr(test, allow(dead_code))] // Host tests cannot initialize the MMIO registers.
 mod dwc;
 mod enumerate;
+#[cfg(any(test, feature = "ethernet-log"))]
+#[cfg_attr(test, allow(dead_code))]
+mod ethernet_log;
 mod smsc95xx;
 mod usb;
 
@@ -284,63 +287,144 @@ mod firmware {
     use super::*;
     use boot_trace::Trace;
     use core::ptr::{addr_of_mut, write_volatile};
+    #[cfg(feature = "ethernet-log")]
+    use ethernet_log::{Journal, Text};
+
+    /// Reported when the SD log cannot be opened; follows the trial stages.
+    #[cfg(feature = "ethernet-log")]
+    const LOG_UNUSABLE: u8 = 7;
+
+    #[cfg(feature = "ethernet-log")]
+    extern "C" {
+        static __stack_top: u8;
+    }
 
     #[no_mangle]
     pub static mut MANTOS_DTB: usize = 0;
     #[no_mangle]
     pub static mut ETHERNET_RESULT: u32 = 0;
 
-    fn checkpoint<T>(
-        trace: &mut Trace,
+    /// The RAM trace, plus the SD log when it is compiled in.
+    struct Recorder {
+        trace: Trace<'static>,
         start: u32,
-        stage: u8,
-        result: Result<T, Error>,
-        detail: impl FnOnce(&T) -> u32,
-    ) -> Result<T, (u8, Error)> {
-        let elapsed = board::now().wrapping_sub(start);
-        let value = result.as_ref().map_or(0, detail);
-        if !trace.record(stage, result.as_ref().err().copied(), elapsed, value) {
-            return Err((stage, Error::Buffer));
+        #[cfg(feature = "ethernet-log")]
+        journal: Journal,
+    }
+
+    impl Recorder {
+        fn checkpoint<T>(
+            &mut self,
+            stage: u8,
+            result: Result<T, Error>,
+            detail: impl FnOnce(&T) -> u32,
+        ) -> Result<T, (u8, Error)> {
+            let elapsed = board::now().wrapping_sub(self.start);
+            let value = result.as_ref().map_or(0, detail);
+            if !self.trace.record(stage, result.as_ref().err().copied(), elapsed, value) {
+                return Err((stage, Error::Buffer));
+            }
+            result.map_err(|error| (stage, error))
         }
-        result.map_err(|error| (stage, error))
+
+        #[cfg(feature = "ethernet-log")]
+        fn save<T>(&mut self, stage: u8, result: &Result<T, Error>, text: &Text) {
+            let elapsed = board::now().wrapping_sub(self.start);
+            self.journal
+                .record(stage, result.as_ref().err().copied(), elapsed, text);
+        }
     }
 
     unsafe fn device_transfer(
-        trace: &mut Trace,
-        start: u32,
+        recorder: &mut Recorder,
         config: &[u8; 18],
     ) -> Result<(), (u8, Error)> {
-        let mac = checkpoint(trace, start, 2, board::power_and_mac(), |_| 0)?;
+        let power = board::power_and_mac();
+        #[cfg(feature = "ethernet-log")]
+        recorder.save(2, &power, &Text::new("USB power and MAC address"));
+        let mac = recorder.checkpoint(2, power, |_| 0)?;
         let trial = Trial::from_config(mac, config);
-        let mut host = checkpoint(trace, start, 3, dwc::Dwc::init(), |_| 0)?;
-        let device = checkpoint(trace, start, 4, enumerate::ethernet(&mut host), |d| {
-            u32::from_le_bytes([d.address, d.bulk_in, d.bulk_out, 0])
-        })?;
-        checkpoint(
-            trace,
-            start,
-            5,
-            smsc95xx::init(&mut host, device, mac),
-            |_| 0,
-        )?;
+
+        let host = dwc::Dwc::init();
+        #[cfg(feature = "ethernet-log")]
+        {
+            let mut text = Text::new("USB host");
+            text.values(&dwc::registers());
+            recorder.save(3, &host, &text);
+        }
+        let mut host = recorder.checkpoint(3, host, |_| 0)?;
+
+        let device = enumerate::ethernet(&mut host);
+        let device_word =
+            |d: &Device| u32::from_le_bytes([d.address, d.bulk_in, d.bulk_out, 0]);
+        #[cfg(feature = "ethernet-log")]
+        {
+            let mut text = Text::new("enumerate");
+            text.values(&[
+                ("dev", device.as_ref().map_or(0, device_word)),
+                ("port", dwc::registers()[7].1),
+            ]);
+            text.activity(&host.activity);
+            recorder.save(4, &device, &text);
+        }
+        let device = recorder.checkpoint(4, device, device_word)?;
+
+        let nic = smsc95xx::init(&mut host, device, mac);
+        #[cfg(feature = "ethernet-log")]
+        recorder.save(5, &nic, &nic_text("NIC setup", &mut host, device));
+        recorder.checkpoint(5, nic, |_| 0)?;
+
+        let start = recorder.start;
         let result = trial.run(&mut host, device, || {
             board::now().wrapping_sub(start) / 1000
         });
-        checkpoint(trace, start, 6, result, |_| 6)
+        #[cfg(feature = "ethernet-log")]
+        recorder.save(6, &result, &nic_text("frames", &mut host, device));
+        recorder.checkpoint(6, result, |_| 6)
+    }
+
+    /// The totals come first and predate the register reads that follow them.
+    #[cfg(feature = "ethernet-log")]
+    fn nic_text(title: &str, host: &mut dwc::Dwc, device: Device) -> Text {
+        let mut text = Text::new(title);
+        text.activity(&host.activity);
+        match smsc95xx::snapshot(host, device) {
+            Ok(values) => text.values(&values),
+            Err(error) => text.values(&[("unreadable", error as u32)]),
+        }
+        text
     }
 
     unsafe fn start(dtb: usize) -> Result<(), (u8, Error)> {
         let config = include_bytes!(env!("MANTOS_ETH_CONFIG"));
         let run_id = u32::from_be_bytes(config[14..18].try_into().unwrap());
+        #[cfg(feature = "ethernet-log")]
+        let image_end = core::ptr::addr_of!(__stack_top) as u64;
+        // No evidence, no trial: stop before USB if the log is not usable.
+        #[cfg(feature = "ethernet-log")]
+        let journal =
+            Journal::open(dtb, image_end).ok_or((LOG_UNUSABLE, Error::Unsupported))?;
         // Single boot CPU, IRQ/FIQ masked, BSS cleared by the entry stub.
-        let mut trace = Trace::new(run_id);
-        let start = board::now();
-        checkpoint(&mut trace, start, 0, Ok(()), |_| dtb as u32)?;
-        let initialization = checkpoint(&mut trace, start, 1, board::check_tree(dtb), |_| 0)?;
+        let mut recorder = Recorder {
+            trace: Trace::new(run_id),
+            start: board::now(),
+            #[cfg(feature = "ethernet-log")]
+            journal,
+        };
+        recorder.checkpoint(0, Ok(()), |_| dtb as u32)?;
+        #[cfg(not(feature = "ethernet-log"))]
+        let tree = board::check_tree(dtb);
+        #[cfg(feature = "ethernet-log")]
+        let tree = board::check_tree_with_image_end(dtb, image_end);
+        #[cfg(feature = "ethernet-log")]
+        {
+            let mut text = Text::new("Ethernet trial start");
+            text.values(&[("dtb", dtb as u32)]);
+            recorder.save(1, &tree, &text);
+        }
+        let initialization = recorder.checkpoint(1, tree, |_| 0)?;
         let result = initialization.run(|stage, _| match stage {
-            mantos_core::boot::InitStage::DeviceTransfer => {
-                device_transfer(&mut trace, start, config)
-            }
+            mantos_core::boot::InitStage::DeviceTransfer => device_transfer(&mut recorder, config),
             // The entry stub armed the watchdog and left IRQ/FIQ masked.
             _ => Ok(()),
         });
@@ -355,14 +439,20 @@ mod firmware {
     pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         unsafe {
             write_volatile(addr_of_mut!(MANTOS_DTB), dtb);
+            #[cfg(feature = "ethernet-log")]
+            let report = mantos_arm_smoke::native_card::Report::start();
             let (result, stage) = match start(dtb) {
                 Ok(()) => (1, 0),
                 Err((stage, error)) => (0x100 + error as u32, stage),
             };
             write_volatile(addr_of_mut!(ETHERNET_RESULT), result);
             board::drain();
+            #[cfg(feature = "ethernet-log")]
+            report.finish(stage.into());
+            #[cfg(not(feature = "ethernet-log"))]
             board::signal(stage);
         }
+        #[cfg(not(feature = "ethernet-log"))]
         loop {}
     }
 
