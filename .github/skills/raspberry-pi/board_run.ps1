@@ -122,7 +122,7 @@ try {
         }
         Start-Sleep -Milliseconds 400
     }
-    "Linux answers again after $([int]((Get-Date) - $down).TotalSeconds) seconds"
+    "Linux answers again after $([int]((Get-Date) - $down).TotalSeconds) seconds; about 245 are normal, 165 of them for Linux"
     Start-Sleep 15
 
     $key = Open-Board
