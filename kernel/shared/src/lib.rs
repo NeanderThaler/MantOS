@@ -3,6 +3,7 @@
 pub mod boot;
 pub mod console;
 pub mod elf;
+pub mod extra_memory;
 pub mod file_calls;
 pub mod files;
 pub mod font;

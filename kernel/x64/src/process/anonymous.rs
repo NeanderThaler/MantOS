@@ -1,17 +1,17 @@
 use super::allocator::PAGE_SIZE;
 use super::page_table::{self, PageState, ADDRESS_MASK, PRESENT, PRESENT_USER};
 use super::{physical, range};
+use mantos_core::extra_memory::{self, Area, PageTables, NOT_USER};
 
 const ENTRIES: usize = 512;
 const DYNAMIC_TABLE: u64 = 1 << 11;
 const TABLE_FLAGS: u64 = PRESENT_USER | DYNAMIC_TABLE;
-const INVALID: i64 = -1;
-const NO_MEMORY: i64 = -2;
-const ADDRESS_SPACE_FULL: i64 = -3;
-const NOT_MAPPED: i64 = -4;
-const NOT_USER: i64 = -5;
 
-static mut NEXT_ADDRESS: [u64; super::MAX_PROCESSES] = [range::ANON_START; super::MAX_PROCESSES];
+static mut AREAS: [Area; super::MAX_PROCESSES] = [Area {
+    start: range::ANON_START,
+    end: range::USER_CANONICAL_END,
+    next: range::ANON_START,
+}; super::MAX_PROCESSES];
 static mut DATA_PAGES: [u64; super::MAX_PROCESSES] = [0; super::MAX_PROCESSES];
 static mut TABLE_PAGES: [u64; super::MAX_PROCESSES] = [0; super::MAX_PROCESSES];
 
@@ -164,52 +164,6 @@ fn map_one(page_directory: u64, address: u64, slot: usize) -> bool {
     true
 }
 
-fn range_is_free(page_directory: u64, start: u64, pages: u64) -> bool {
-    (0..pages).all(|offset| {
-        let Some(address) = start.checked_add(offset * PAGE_SIZE) else { return false };
-        state(page_directory, address) == PageState::Free
-    })
-}
-
-fn find_range(page_directory: u64, slot: usize, pages: u64) -> Option<u64> {
-    let stored = unsafe { NEXT_ADDRESS[slot] };
-    let first = if stored >= range::ANON_START && stored < range::USER_CANONICAL_END {
-        stored
-    } else {
-        range::ANON_START
-    };
-    let mut candidate = first;
-    let mut wrapped = false;
-    loop {
-        if candidate == first && wrapped {
-            return None;
-        }
-        if candidate >= range::USER_CANONICAL_END {
-            if wrapped {
-                return None;
-            }
-            candidate = range::ANON_START;
-            wrapped = true;
-            continue;
-        }
-        let Some(end) = candidate.checked_add(pages.checked_mul(PAGE_SIZE)?) else {
-            return None;
-        };
-        if end > range::USER_CANONICAL_END {
-            if wrapped {
-                return None;
-            }
-            candidate = range::ANON_START;
-            wrapped = true;
-            continue;
-        }
-        if range_is_free(page_directory, candidate, pages) {
-            return Some(candidate);
-        }
-        candidate = candidate.checked_add(PAGE_SIZE)?;
-    }
-}
-
 fn anonymous_data_page(page_directory: u64, address: u64) -> Option<u64> {
     let index = indices(address);
     let pml4_entry = read(page_directory, index[0])?;
@@ -262,16 +216,27 @@ fn unmap_one(page_directory: u64, address: u64, slot: usize) -> bool {
     true
 }
 
-fn unmap_range(page_directory: u64, start: u64, pages: u64, slot: usize) -> bool {
-    // From the end, because looking for entries left in a table stops at the
-    // first one. From the start, large ranges would take seconds.
-    for offset in (0..pages).rev() {
-        let Some(address) = start.checked_add(offset * PAGE_SIZE) else { return false };
-        if !unmap_one(page_directory, address, slot) {
-            return false;
-        }
+struct Tables {
+    page_directory: u64,
+    slot: usize,
+}
+
+impl PageTables for Tables {
+    fn is_free(&mut self, address: u64) -> bool {
+        state(self.page_directory, address) == PageState::Free
     }
-    true
+
+    fn is_mapped(&mut self, address: u64) -> bool {
+        anonymous_data_page(self.page_directory, address).is_some()
+    }
+
+    fn map(&mut self, address: u64) -> bool {
+        map_one(self.page_directory, address, self.slot)
+    }
+
+    fn unmap(&mut self, address: u64) -> bool {
+        unmap_one(self.page_directory, address, self.slot)
+    }
 }
 
 pub fn reset(slot: usize) {
@@ -279,7 +244,11 @@ pub fn reset(slot: usize) {
         return;
     }
     unsafe {
-        NEXT_ADDRESS[slot] = range::ANON_START;
+        AREAS[slot] = Area {
+            start: range::ANON_START,
+            end: range::USER_CANONICAL_END,
+            next: range::ANON_START,
+        };
         DATA_PAGES[slot] = 0;
         TABLE_PAGES[slot] = 0;
     }
@@ -296,96 +265,34 @@ pub fn memory_usage(slot: usize) -> (u64, u64) {
 }
 
 pub fn map(length: u64) -> i64 {
-    if length == 0 {
-        return INVALID;
-    }
     let flags = crate::sched::interrupt_save();
     let Some((page_directory, slot)) = crate::process::current_address_space() else {
         crate::sched::interrupt_restore(flags);
         return NOT_USER;
     };
-    let Some(pages) = length
-        .checked_add(PAGE_SIZE - 1)
-        .map(|value| value / PAGE_SIZE)
-    else {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    };
-    if pages == 0 {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    }
-    let Some(bytes) = pages.checked_mul(PAGE_SIZE) else {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    };
-    if bytes > range::USER_CANONICAL_END - range::ANON_START {
-        crate::sched::interrupt_restore(flags);
-        return ADDRESS_SPACE_FULL;
-    }
-
-    let result = (|| {
-        let Some(start) = find_range(page_directory, slot, pages) else {
-            return ADDRESS_SPACE_FULL;
-        };
-        for offset in 0..pages {
-            let address = start + offset * PAGE_SIZE;
-            if !map_one(page_directory, address, slot) {
-                let mapped = offset;
-                if mapped != 0 {
-                    let _ = unmap_range(page_directory, start, mapped, slot);
-                }
-                return NO_MEMORY;
-            }
-        }
-        unsafe { NEXT_ADDRESS[slot] = start + pages * PAGE_SIZE };
-        start as i64
-    })();
+    let mut tables = Tables { page_directory, slot };
+    let result = extra_memory::map(
+        &mut tables,
+        unsafe { &mut AREAS[slot] },
+        length,
+    );
     crate::sched::interrupt_restore(flags);
     result
 }
 
 pub fn unmap(address: u64, length: u64) -> i64 {
-    if address < range::ANON_START
-        || address & (PAGE_SIZE - 1) != 0
-        || length == 0
-        || address >= range::USER_CANONICAL_END
-    {
-        return INVALID;
-    }
     let flags = crate::sched::interrupt_save();
     let Some((page_directory, slot)) = crate::process::current_address_space() else {
         crate::sched::interrupt_restore(flags);
         return NOT_USER;
     };
-    let Some(pages) = length
-        .checked_add(PAGE_SIZE - 1)
-        .map(|value| value / PAGE_SIZE)
-    else {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    };
-    let Some(end) = address.checked_add(pages.checked_mul(PAGE_SIZE).unwrap_or(u64::MAX)) else {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    };
-    if pages == 0 || end > range::USER_CANONICAL_END {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    }
-
-    let result = (|| {
-        for offset in 0..pages {
-            if anonymous_data_page(page_directory, address + offset * PAGE_SIZE).is_none() {
-                return NOT_MAPPED;
-            }
-        }
-        if unmap_range(page_directory, address, pages, slot) {
-            0
-        } else {
-            NOT_MAPPED
-        }
-    })();
+    let mut tables = Tables { page_directory, slot };
+    let result = extra_memory::unmap(
+        &mut tables,
+        unsafe { &AREAS[slot] },
+        address,
+        length,
+    );
     crate::sched::interrupt_restore(flags);
     result
 }
