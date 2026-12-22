@@ -4,6 +4,7 @@ pub mod boot;
 pub mod files;
 pub mod log;
 pub mod net;
+pub mod sched;
 
 /// A physical-memory range whose start and end addresses are inclusive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
