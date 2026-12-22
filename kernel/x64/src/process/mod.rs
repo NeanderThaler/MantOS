@@ -139,7 +139,8 @@ impl Target for Pc {
 
     fn memory_bytes(process: &Process) -> u64 {
         let (pages, tables) = anonymous::memory_usage(process.slot);
-        (process.pages() + pages + tables) * memory::PAGE_SIZE
+        let grown_stack = u64::from(memory::grown_stack_pages(process.slot));
+        (process.pages() + pages + tables + grown_stack) * memory::PAGE_SIZE
     }
 
     fn total_memory() -> u64 {

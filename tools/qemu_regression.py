@@ -98,6 +98,12 @@ def _check_idle_clients(web_port, telnet_port):
         # The output of a program arrives here, and Ctrl+C ends one.
         other.sendall(b"/bin/hello\r\n")
         _read_until(other, b"Hello from MantOS!\r\nmsh> ")
+        other.sendall(b"worker overflow\r\n")
+        output = _read_until(other, b"\r\nmsh> ")
+        if b"Executable exited with an error" not in output:
+            raise RuntimeError(f"stack overflow was not reported: {output!r}")
+        other.sendall(b"pwd\r\n")
+        _read_until(other, b"\r\n/\r\nmsh> ")
         other.sendall(b"load 1 60\r\n")
         time.sleep(1)
         other.sendall(b"\x03")
@@ -152,7 +158,11 @@ def run(disk, kernel, qemu, timeout, run_dir):
         start = serial.stat().st_size
         _type(process, "run /bin/parent\n")
         output = wait(start, b"process exited\n" + prompt, "the prompt after /bin/parent")
-        if b"parent wait ok" not in output or b"stopped: page fault" not in output:
+        if (
+            b"parent wait ok" not in output
+            or b"stopped: page fault" not in output
+            or b"stack-ok" not in output
+        ):
             raise RuntimeError(f"fault isolation failed:\n{output.decode('utf-8', 'replace')}")
         print("PASS: a faulting process ends without stopping its parent or the kernel")
 
