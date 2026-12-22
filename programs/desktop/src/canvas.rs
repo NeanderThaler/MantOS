@@ -43,6 +43,7 @@ pub struct Canvas<S: Surface> {
     len: usize,
     failed: bool,
     region: Rect,
+    clip: Rect,
 }
 
 impl<S: Surface> Canvas<S> {
@@ -54,6 +55,7 @@ impl<S: Surface> Canvas<S> {
             len: 0,
             failed: false,
             region: Rect::EMPTY,
+            clip: Rect::EMPTY,
         }
     }
 
@@ -67,6 +69,15 @@ impl<S: Surface> Canvas<S> {
 
     pub fn begin(&mut self, region: Rect) {
         self.region = region.intersect(self.screen());
+        self.clip = self.region;
+        self.len = 0;
+    }
+
+    /// Changes the clip for subsequent commands without losing the damage
+    /// region used to decide whether a window needs repainting.
+    pub fn set_clip(&mut self, area: Rect) {
+        self.finish();
+        self.clip = area.intersect(self.region).intersect(self.screen());
         self.len = 0;
     }
 
@@ -85,7 +96,7 @@ impl<S: Surface> Canvas<S> {
         }
         if self.len == 0 {
             // The kernel forgets the clip rectangle after every batch.
-            let Rect { x, y, width, height } = self.region;
+            let Rect { x, y, width, height } = self.clip;
             self.commands[0] = sdk::DrawCommand::clip(x, y, width, height);
             self.len = 1;
         }
@@ -94,7 +105,7 @@ impl<S: Surface> Canvas<S> {
     }
 
     pub fn rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: Color) {
-        if !Rect::new(x, y, width, height).intersects(self.region) {
+        if !Rect::new(x, y, width, height).intersects(self.clip) {
             return;
         }
         let color = self.info.rgb(color[0], color[1], color[2]);
@@ -140,7 +151,7 @@ impl<S: Surface> Canvas<S> {
 
     pub fn character(&mut self, x: i32, y: i32, character: u8, color: Color) {
         if character == b' '
-            || !Rect::new(x, y, CHARACTER_WIDTH, LINE_HEIGHT).intersects(self.region)
+            || !Rect::new(x, y, CHARACTER_WIDTH, LINE_HEIGHT).intersects(self.clip)
         {
             return;
         }
