@@ -6,6 +6,14 @@ version = 4
 name = "mantos-desktop"
 version = "0.1.0"
 dependencies = [
+ "mantos-gui",
+ "mantos-sdk",
+]
+
+[[package]]
+name = "mantos-gui"
+version = "0.1.0"
+dependencies = [
  "mantos-sdk",
 ]
 
