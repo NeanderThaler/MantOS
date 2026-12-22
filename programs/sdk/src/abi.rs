@@ -1,4 +1,4 @@
-pub const MAX_PROCESSES: usize = 8;
+pub const MAX_PROCESSES: usize = 16;
 pub const PROCESS_NAME_CAPACITY: usize = 16;
 /// Exit status of a process that the kernel stopped after a CPU fault.
 pub const EXIT_FAULT: i64 = 139;
@@ -285,10 +285,10 @@ const _: () = {
     assert!(core::mem::offset_of!(SystemInfo, memory_total_bytes) == 16);
     assert!(core::mem::offset_of!(SystemInfo, total_ticks) == 24);
     assert!(core::mem::offset_of!(SystemInfo, idle_ticks) == 32);
-    assert!(core::mem::size_of::<ProcessSnapshot>() == 296);
+    assert!(core::mem::size_of::<ProcessSnapshot>() == 552);
     assert!(core::mem::align_of::<ProcessSnapshot>() == 8);
     assert!(core::mem::offset_of!(ProcessSnapshot, processes) == 0);
-    assert!(core::mem::offset_of!(ProcessSnapshot, system) == 256);
+    assert!(core::mem::offset_of!(ProcessSnapshot, system) == 512);
     assert!(core::mem::size_of::<GraphicsInfo>() == 36);
     assert!(core::mem::align_of::<GraphicsInfo>() == 4);
     assert!(core::mem::offset_of!(GraphicsInfo, width) == 0);

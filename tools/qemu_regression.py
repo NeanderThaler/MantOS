@@ -102,6 +102,21 @@ def _check_idle_clients(web_port, telnet_port):
         time.sleep(1)
         other.sendall(b"\x03")
         _read_until(other, b"^C\r\nmsh> ")
+        # Programs request, fill, check and return memory.
+        other.sendall(b"demo worker 1 3 1000000\r\n")
+        output = _read_until(other, b"\r\nmsh> ")
+        if b"error" in output:
+            raise RuntimeError(f"the memory check failed: {output!r}")
+        # Together with the servers and two shells, these are more than eight.
+        for _ in range(8):
+            other.sendall(b"spawn load 1 4\r\n")
+            output = _read_until(other, b"\r\nmsh> ")
+            if b"pid=" not in output:
+                raise RuntimeError(f"could not start one more program: {output!r}")
+        other.sendall(b"ps\r\n")
+        running = _read_until(other, b"\r\nmsh> ").count(b" load\r\n")
+        if running != 8:
+            raise RuntimeError(f"only {running} of 8 programs are listed")
         other.sendall(b"exit\r\n")
         while other.recv(4096):
             pass

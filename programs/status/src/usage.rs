@@ -146,6 +146,21 @@ mod tests {
     }
 
     #[test]
+    fn every_process_slot_is_tracked() {
+        let mut before = ProcessSnapshot::EMPTY;
+        let mut after = ProcessSnapshot::EMPTY;
+        for index in 0..MAX_PROCESSES {
+            before.processes[index].id = index as u64 + 1;
+            after.processes[index].id = index as u64 + 1;
+            after.processes[index].cpu_ticks = 10;
+        }
+        after.system.total_ticks = 100;
+        let mut usage = Usage::new(&before);
+        usage.update(&after);
+        assert_eq!(usage.process(MAX_PROCESSES - 1), 10);
+    }
+
+    #[test]
     fn percentages_are_rounded_and_limited() {
         assert_eq!([percent(1, 3), percent(2, 3), percent(5, 0)], [33, 67, 0]);
         assert_eq!(percent(120, 100), 100);

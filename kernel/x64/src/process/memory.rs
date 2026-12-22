@@ -80,22 +80,6 @@ fn allocate_tables() -> Option<Tables> {
     })
 }
 
-fn image_page_indices(image: &crate::program::elf::ElfImage) -> [bool; IMAGE_PAGES] {
-    let mut needed = [false; IMAGE_PAGES];
-    for index in 0..image.segment_count {
-        let segment = image.segments[index];
-        if segment.mem_size == 0 {
-            continue;
-        }
-        let first = ((segment.vaddr - USER_START) / PAGE_SIZE) as usize;
-        let last = ((segment.vaddr + segment.mem_size - 1 - USER_START) / PAGE_SIZE) as usize;
-        for page in needed.iter_mut().take(last + 1).skip(first) {
-            *page = true;
-        }
-    }
-    needed
-}
-
 fn free_image_table(table: u64, first: usize, end: usize) {
     for index in first..end {
         if let Some(entry) = physical::read_entry_checked(table, index) {
@@ -142,42 +126,16 @@ fn build_page_tables(tables: &Tables) -> bool {
     true
 }
 
-fn copy_segment(bytes: &[u8], tables: &Tables, segment: crate::program::elf::ProgramSegment) -> bool {
-    let mut source = segment.file_offset as usize;
-    let mut remaining = segment.file_size as usize;
-    let mut address = segment.vaddr;
-    while remaining != 0 {
-        let Some(page) = physical::read_entry_checked(tables.image, ((address - USER_START) / PAGE_SIZE) as usize) else {
-            return false;
-        };
-        if page & page_table::PRESENT == 0 {
-            return false;
-        }
-        let offset = (address & (PAGE_SIZE - 1)) as usize;
-        let length = remaining.min((PAGE_SIZE as usize) - offset);
-        let mapped = physical::map_page(page & ADDRESS_MASK);
-        if mapped == 0 {
-            return false;
-        }
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr().add(source),
-                (mapped as *mut u8).add(offset),
-                length,
-            );
-        }
-        source += length;
-        remaining -= length;
-        address += length as u64;
-    }
-    true
-}
-
-fn allocate_user_pages(tables: &Tables, image: &crate::program::elf::ElfImage, bytes: &[u8]) -> Result<(u32, u32), LoadError> {
-    let needed = image_page_indices(image);
+/// Fills the image table and the stack table. Returns the pages of each.
+fn allocate_user_pages(
+    tables: &Tables,
+    image: &crate::program::elf::ElfImage,
+    file: &[u8],
+) -> Result<(u32, u32), LoadError> {
     let mut image_pages = 0;
     for index in 0..IMAGE_PAGES {
-        if !needed[index] {
+        let address = USER_START + index as u64 * PAGE_SIZE;
+        if image.page_flags(address).is_none() {
             continue;
         }
         let page = allocate_zeroed_page().ok_or(LoadError::NoMemory)?;
@@ -185,6 +143,13 @@ fn allocate_user_pages(tables: &Tables, image: &crate::program::elf::ElfImage, b
             physical::free_page(page);
             return Err(LoadError::NoMemory);
         }
+        let mapped = physical::map_page(page);
+        if mapped == 0 {
+            return Err(LoadError::NoMemory);
+        }
+        let bytes =
+            unsafe { core::slice::from_raw_parts_mut(mapped as *mut u8, PAGE_SIZE as usize) };
+        image.fill_page(file, address, bytes);
         image_pages += 1;
     }
 
@@ -198,12 +163,6 @@ fn allocate_user_pages(tables: &Tables, image: &crate::program::elf::ElfImage, b
         stack_pages += 1;
     }
 
-    for index in 0..image.segment_count {
-        let segment = image.segments[index];
-        if segment.mem_size != 0 && !copy_segment(bytes, tables, segment) {
-            return Err(LoadError::NoMemory);
-        }
-    }
     Ok((image_pages, stack_pages))
 }
 
@@ -237,25 +196,8 @@ fn load_into_slot<B: BlockDevice>(
         return Err(LoadError::Invalid);
     }
 
-    for index in 0..image.segment_count {
-        let segment = image.segments[index];
-        if segment.mem_size == 0 {
-            continue;
-        }
-        let segment_end = segment
-            .vaddr
-            .checked_add(segment.mem_size)
-            .ok_or(LoadError::Invalid)?;
-        if segment.vaddr < USER_START || segment_end > USER_END {
-            return Err(LoadError::Invalid);
-        }
-        let file_end = segment
-            .file_offset
-            .checked_add(segment.file_size)
-            .ok_or(LoadError::Invalid)?;
-        if file_end > size as u64 || segment.file_size > segment.mem_size {
-            return Err(LoadError::Invalid);
-        }
+    if !image.lies_within(USER_START, USER_END) {
+        return Err(LoadError::Invalid);
     }
 
     let kernel_stack_base = kernel_stack_top(slot) - crate::sched::STACK_SIZE;
@@ -410,26 +352,6 @@ pub fn copy_to_user(address: u64, input: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    fn elf_with_segments(segments: &[crate::program::elf::ProgramSegment]) -> crate::program::elf::ElfImage {
-        let mut image = crate::program::elf::ElfImage {
-            entry: USER_START,
-            segments: [crate::program::elf::ProgramSegment::EMPTY; crate::program::elf::MAX_LOAD_SEGMENTS],
-            segment_count: segments.len(),
-        };
-        image.segments[..segments.len()].copy_from_slice(segments);
-        image
-    }
-
-    fn segment(vaddr: u64, file_size: u64, mem_size: u64) -> crate::program::elf::ProgramSegment {
-        crate::program::elf::ProgramSegment {
-            vaddr,
-            mem_size,
-            file_offset: 0,
-            file_size,
-            flags: 0,
-        }
-    }
-
     #[test]
     fn kernel_stacks_have_disjoint_layouts() {
         for slot in 0..crate::process::MAX_PROCESSES {
@@ -456,28 +378,5 @@ mod tests {
         assert_eq!(((USER_STACK_TOP - PAGE_SIZE) >> 21) & 0x1ff, 3);
         assert_eq!(((USER_STACK_TOP - PAGE_SIZE) >> 12) & 0x1ff, 511);
         assert_eq!((USER_END - USER_START) / PAGE_SIZE, IMAGE_PAGES as u64);
-    }
-
-    #[test]
-    fn image_page_selection_handles_shared_pages_and_page_boundaries() {
-        let image = elf_with_segments(&[
-            segment(USER_START + 0x800, 0x800, 0x1000),
-            segment(USER_START + 0x1800, 0x800, 0x800),
-            segment(USER_START + 0x3000, 0x1000, 0x1000),
-        ]);
-        let needed = image_page_indices(&image);
-        assert!(needed[0] && needed[1] && !needed[2] && needed[3]);
-        assert!(!needed[4]);
-    }
-
-    #[test]
-    fn image_page_selection_includes_bss_and_skips_empty_segments() {
-        let image = elf_with_segments(&[
-            segment(USER_START + 0x1800, 0, 0x1800),
-            segment(USER_START + 0x8000, 0, 0),
-        ]);
-        let needed = image_page_indices(&image);
-        assert!(!needed[0] && needed[1] && needed[2]);
-        assert!((3..IMAGE_PAGES).all(|index| !needed[index]));
     }
 }
