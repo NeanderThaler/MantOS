@@ -200,6 +200,26 @@ fn graphics_draw(address: u64, count: u64) -> u64 {
         .map_or(0, |canvas| graphics::draw::<Pi>(canvas, address, count))
 }
 
+/// Gives the next mouse event to the program that owns the screen.
+fn read_mouse(address: u64) -> u64 {
+    if screen::canvas_of(sched::current_id()).is_none() {
+        return 0;
+    }
+    let Some(output) = Pi::user_memory(address, 10, true) else {
+        return 0;
+    };
+    let Some(event) = crate::input::read_mouse() else {
+        return 0;
+    };
+    let mut bytes = [0; 10];
+    bytes[..2].copy_from_slice(&event.dx.to_le_bytes());
+    bytes[2..4].copy_from_slice(&event.dy.to_le_bytes());
+    bytes[4..8].copy_from_slice(&[event.left, event.right, event.middle, event.overflow].map(u8::from));
+    bytes[8..].copy_from_slice(&event.wheel.to_le_bytes());
+    unsafe { (*output).copy_from_slice(&bytes) };
+    1
+}
+
 /// Runs with interrupts disabled on the kernel stack of the process.
 #[no_mangle]
 extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -> u32 {
@@ -215,6 +235,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_GFX_PRESENT => {
             screen::canvas_of(sched::current_id()).map_or(0, |canvas| screen::present(canvas).into())
         }
+        SYS_GFX_MOUSE => read_mouse(first),
         number => dispatch::<Pi>(number, first, second, third),
     };
     result as u32

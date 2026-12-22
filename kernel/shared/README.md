@@ -42,6 +42,11 @@ network checksum and frame codecs are implemented in `mantos_core::net`.
   for the drawing calls of programs. Bringing it to a display is up to the target.
 - **`keyboard_layout`**: translates set-1 scancodes. Reading a keyboard is up to the
   target.
+- **`hid`**: validates boot HID configuration descriptors (including composite
+  configurations), diffs boot keyboard reports into PS/2 set-1 key events (including
+  modifiers and extended keys), and decodes signed boot mouse reports. It does not perform
+  USB transfers or access hardware. Print Screen, Pause, report descriptors, and wheel
+  reports remain separate work.
 
 All errors are values, not panics. Unsafe platform implementations remain responsible for
 DMA/cache correctness, buffer capacity, and hardware behavior.

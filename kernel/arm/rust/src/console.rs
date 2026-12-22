@@ -90,9 +90,9 @@ impl mantos_core::console::Console for Console {
         Self::write_text(text);
     }
 
-    /// There is no keyboard yet.
+    /// Reads the USB keyboard.
     fn read_key() -> Option<u8> {
-        None
+        crate::input::read_key()
     }
 
     fn clear() {}

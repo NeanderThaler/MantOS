@@ -1,7 +1,12 @@
-//! BCM2835 DWC OTG: one polled buffer-DMA channel, high-speed traffic only.
+//! BCM2835 DWC OTG: one polled buffer-DMA channel for Ethernet and HID.
 
-use crate::usb::{Device, Error, Host, Setup};
+use crate::usb::{Device, Error, Host, Route, Setup, Speed};
 use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
+
+pub mod engine;
+pub mod split;
+#[cfg(any(target_arch = "arm", test))]
+mod split_adapter;
 
 const BASE: usize = 0x2098_0000;
 #[cfg(target_arch = "arm")]
@@ -56,6 +61,7 @@ const BULK_MPS: usize = 512;
 const GUSBCFG_TIMING_MASK: u32 = 0x7 | (0xf << 10);
 const GUSBCFG_HOST_TIMING: u32 = 0x7 | (9 << 10);
 const HS_FRAME_INTERVAL: u32 = 125 * 60 - 1;
+const FS_LS_FRAME_INTERVAL: u32 = 1000 * 60 - 1;
 
 /// Memory for one packet, shared with the controller.
 #[repr(align(64))]
@@ -130,6 +136,26 @@ fn port() -> Result<(), Error> {
         Err(Error::Unsupported)
     } else {
         Ok(())
+    }
+}
+
+fn root_port_speed() -> Result<Speed, Error> {
+    let state = read(HPRT);
+    if state & (CONNECTED | ENABLED | OVERCURRENT) != (CONNECTED | ENABLED) {
+        return Err(Error::Disconnected);
+    }
+    match (state & SPEED) >> 17 {
+        0 => Ok(Speed::High),
+        1 => Ok(Speed::Full),
+        2 => Ok(Speed::Low),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+fn frame_interval(speed: Speed, current: u32) -> u32 {
+    match speed {
+        Speed::High => high_speed_hfir(current),
+        Speed::Full | Speed::Low => (current & !0xffff) | FS_LS_FRAME_INTERVAL,
     }
 }
 
@@ -252,9 +278,10 @@ impl Dwc {
         write(HPRT, POWER);
         reset?;
         host.delay_us(20_000)?;
-        port()?;
-        // HFIR resets to a 1 ms interval; high speed needs 125 us microframes.
-        write(HFIR, high_speed_hfir(read(HFIR)));
+        let root_speed = root_port_speed()?;
+        // HFIR resets to a 1 ms interval; high speed needs 125 us microframes,
+        // while a directly attached FS/LS device needs a 1 ms frame.
+        write(HFIR, frame_interval(root_speed, read(HFIR)));
         Ok(host)
     }
 
@@ -471,6 +498,38 @@ impl Host for Dwc {
         Ok(actual)
     }
 
+    fn routed_control(
+        &mut self,
+        route: Route,
+        address: u8,
+        setup: Setup,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        split_adapter::routed_control(self, route, address, setup, data)
+    }
+
+    fn root_route(&mut self) -> Result<Route, Error> {
+        split_adapter::root_route()
+    }
+
+    fn interrupt_in(
+        &mut self,
+        route: Route,
+        address: u8,
+        endpoint: u8,
+        max_packet_size: usize,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        split_adapter::interrupt_in(
+            self,
+            route,
+            address,
+            endpoint,
+            max_packet_size,
+            data,
+        )
+    }
+
     fn bulk_out(&mut self, device: Device, data: &[u8]) -> Result<(), Error> {
         self.transfer(
             device.address,
@@ -530,6 +589,9 @@ mod tests {
         assert_eq!(host_phy_config(0x8000_0a00), 0xa000_2407);
         assert_eq!(high_speed_hfir(60_000), 7_499);
         assert_eq!(high_speed_hfir(0x0001_ea60), 0x0001_1d4b);
+        assert_eq!(frame_interval(Speed::High, 60_000), 7_499);
+        assert_eq!(frame_interval(Speed::Full, 60_000), 59_999);
+        assert_eq!(frame_interval(Speed::Low, 0x0001_0000), 0x0001_ea5f);
     }
 
     #[test]
