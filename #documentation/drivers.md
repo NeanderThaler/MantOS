@@ -18,17 +18,19 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
 - [keyboard_layout.rs](../kernel/x64/src/drivers/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
 - [mouse.rs](../kernel/x64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
-- [framebuffer.rs](../kernel/x64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped canvas operations, and full-frame presentation.
+- [framebuffer.rs](../kernel/x64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped rectangles and characters, and dirty-region presentation.
+- [font.rs](../kernel/x64/src/drivers/font.rs): 8×16 bitmap font for the graphical desktop.
+- [text_mode.rs](../kernel/x64/src/drivers/text_mode.rs): saves and restores the VGA text console around graphics mode.
 - [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
 - [block.rs](../kernel/x64/src/drivers/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
-The separate user-mode desktop window manager is implemented in [window_manager.rs](../programs/desktop/src/window_manager.rs); it is a user process, not a kernel driver.
+The separate user-mode desktop window manager is described in the [desktop guide](programs/desktop.md); it is a user process, not a kernel driver.
 
 These Rust kernel drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending.
 
-The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes standard three-byte packets, and queues relative movement and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
+The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes three-byte packets, or four-byte ones if the mouse has a wheel, and queues relative movement, wheel steps and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
 
 The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as characters are typed. Backspace erases the previous character cell and moves the cursor back, including at a wrapped line boundary. Shift press and release scancodes are tracked so uppercase path components can be entered.
 
@@ -47,6 +49,8 @@ layout=en
 ```
 
 The values `german` and `english` are accepted as well, and blank lines and `#` or `;` comments are ignored. German covers the Y/Z swap, umlauts, `ß`, and the German shifted punctuation. Input is stored as UTF-8; the VGA text console renders the available CP437 glyphs and uses an ASCII fallback for accents without a CP437 glyph.
+
+With the German layout, AltGr types `{`, `[`, `]`, `}`, `\`, `@`, `~`, and `|` with `7`, `8`, `9`, `0`, `ß`, `Q`, `+`, and `<`. The driver converts these keys to private codes `0x60`–`0x67`, so programs do not need AltGr handling. The characters `€`, `²`, `³`, and `µ` are not supported.
 
 The `layout` command in the Rust kernel shell or `msh` reloads `/keyboard.conf` and prints the active layout. After changing the file externally, run `layout` or reboot to apply it. A missing or invalid file leaves the current layout unchanged.
 

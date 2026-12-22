@@ -1,0 +1,1152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MantOS desktop V2: Nightfall variants</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --mono: Consolas, "Liberation Mono", monospace;
+      --paper: #060e0d;
+      --ink: #f1f7ee;
+      --accent: #bcfa73;
+      --quiet: #a4b8af;
+      --rule: #b5f2cc30;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 16px/1.6 "Segoe UI", system-ui, sans-serif;
+    }
+    header, main, footer { width: min(94%, 1480px); margin-inline: auto; }
+    h1, h2, h3, p, ul, ol { margin: 0; }
+    h1 { font-size: clamp(32px, 3.4vw, 50px); line-height: 1.1; letter-spacing: -.045em; }
+    h2 { font-size: clamp(28px, 2.6vw, 38px); line-height: 1.1; letter-spacing: -.04em; }
+    h3 { font-size: 17px; margin-bottom: 8px; }
+    p { max-width: 70ch; color: var(--quiet); }
+    p strong { color: var(--ink); }
+    a { color: var(--accent); text-underline-offset: 3px; }
+    code { font: .92em var(--mono); color: #d9f5c4; }
+    ul, ol { padding-left: 1.15em; color: var(--quiet); }
+    li { margin-bottom: 6px; }
+    li::marker { color: var(--accent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    header { display: grid; grid-template-columns: 1fr 1.5fr; gap: 10px 5%; align-items: end; padding: 34px 0 24px; }
+    button { font: inherit; color: var(--quiet); background: none; border: 1px solid transparent; cursor: pointer; }
+    button:hover { color: var(--ink); }
+    canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+    .picker { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; align-items: start; }
+    .picker button { padding: 0 0 8px; text-align: left; border-bottom: 3px solid transparent; }
+    .picker canvas { border: 1px solid var(--rule); margin-bottom: 9px; }
+    .picker b { display: block; font-size: 17px; color: var(--ink); line-height: 1.35; }
+    .picker span { display: block; font-size: 14px; line-height: 1.4; }
+    .picker button[aria-pressed="true"] { border-bottom-color: var(--accent); }
+    .picker button[aria-pressed="true"] b { color: var(--accent); }
+    .variant { margin-top: 38px; padding-top: 34px; border-top: 1px solid var(--rule); }
+    .head { display: grid; grid-template-columns: 1fr 2.4fr; gap: 10px 5%; align-items: start; margin-bottom: 20px; }
+    .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; font-size: 15px; }
+    .tools button { padding: 7px 14px; }
+    .tools button[aria-pressed="true"] { color: var(--ink); background: #12332680; border-color: var(--rule); }
+    .tools .full { margin-left: auto; border-color: var(--rule); }
+    .stage { border: 1px solid var(--rule); object-fit: contain; touch-action: none; }
+    .cost { max-width: none; margin-top: 10px; font-size: 14px; }
+    .cost b { color: var(--accent); font-weight: 600; }
+    .notes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px 5%; margin-top: 28px; }
+    .choose { margin-top: 64px; padding: 44px 0 20px; border-top: 1px solid var(--rule); }
+    .scroll { overflow-x: auto; margin: 22px 0 48px; }
+    table { border-collapse: collapse; width: 100%; min-width: 940px; }
+    th, td { text-align: left; vertical-align: top; padding: 12px 22px 12px 0; border-bottom: 1px solid var(--rule); }
+    td { color: var(--quiet); }
+    thead th { font-size: 17px; }
+    tbody th { font-weight: 600; width: 16%; }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 36px 6%; }
+    .split h2 { font-size: 26px; margin-bottom: 12px; }
+    .split p + ol { margin-top: 12px; }
+    .split b { color: var(--ink); }
+    footer { padding: 34px 0 48px; font-size: 14px; color: var(--quiet); }
+    [hidden] { display: none; }
+    @media (max-width: 860px) {
+      header, .head, .notes, .split { grid-template-columns: 1fr; }
+      .picker { grid-template-columns: repeat(5, 46vw); overflow-x: auto; padding: 4px; }
+      .tools .full { margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Nightfall, five ways</h1>
+    <p>All five keep the night forest, the mantis, the pixel font and floating windows that snap to the edges. Each one follows a different idea for the rest. Click, drag and type in the large mockup. <a href="mantos-desktop-proposals.html">V1 is still here.</a></p>
+  </header>
+
+  <main>
+    <div class="picker" role="group" aria-label="Nightfall variants"></div>
+
+    <section class="variant" id="clearing" data-name="Clearing" data-idea="V1, plus one-click tidying">
+      <div class="head">
+        <h2>Clearing</h2>
+        <p><strong>Float when you want, tidy when you don't.</strong> This is V1 with three layout buttons in the bar: cascade, grid, and one large window beside the rest. Windows stay free afterwards. Clicking the active shell in the bar hides it.</p>
+      </div>
+      <div class="notes">
+        <div><h3>What it adds to V1</h3><ul><li>One function that places up to four windows</li><li>A hidden state for each window</li><li>F6 steps through the layouts</li></ul></div>
+        <div><h3>Why choose it</h3><ul><li>Smallest step from V1, and the most familiar</li><li>Takes the best part of Console without losing dragging</li></ul></div>
+        <div><h3>Watch out for</h3><ul><li>The bar holds the most buttons of all five</li><li>Four tiled shells get 76 columns each</li></ul></div>
+      </div>
+    </section>
+
+    <section class="variant" id="canopy" data-name="Canopy" data-idea="Quiet: the picture comes first">
+      <div class="head">
+        <h2>Canopy</h2>
+        <p><strong>Less desktop, more forest.</strong> One thin bar at the top blends into the sky, so the trees run to the bottom edge. The mantis is a dark shape in front of a full moon. Windows have no frame, just one line that turns green when active.</p>
+      </div>
+      <div class="notes">
+        <div><h3>What it adds to V1</h3><ul><li>A moon: about 250 stacked rectangles</li><li>The mantis as solid blocks instead of text</li><li>Shell tabs in a 40-pixel top bar</li></ul></div>
+        <div><h3>Why choose it</h3><ul><li>The strongest picture, and closest to a real wallpaper</li><li>The fewest parts to draw for each window</li><li>The mantis works even before the glyph command exists</li></ul></div>
+        <div><h3>Watch out for</h3><ul><li>Without frames, overlapping windows are harder to tell apart</li><li>No maximize button; you drag to the top edge or press F4</li></ul></div>
+      </div>
+    </section>
+
+    <section class="variant" id="perch" data-name="Perch" data-idea="See every shell in a side rail">
+      <div class="head">
+        <h2>Perch</h2>
+        <p><strong>Always see what every shell is doing.</strong> MantOS allows four shells, so a rail on the left shows exactly four live previews. Each character becomes a tiny block, which is enough to notice new output. Close-up, the mantis watches from the right.</p>
+      </div>
+      <div class="notes">
+        <div><h3>What it adds to V1</h3><ul><li>A preview painter: one small rectangle per word</li><li>The rail, which replaces the bottom bar</li><li>A 4&times; font size for the large mantis</li></ul></div>
+        <div><h3>Why choose it</h3><ul><li>You can see a finished command in a covered window</li><li>Windows get the full 1080 pixels of height</li><li>The preview reads terminal text that already exists</li></ul></div>
+        <div><h3>Watch out for</h3><ul><li>The rail takes 232 pixels of width</li><li>New output repaints the preview too</li><li>Half-screen windows get 68 columns</li></ul></div>
+      </div>
+    </section>
+
+    <section class="variant" id="grove" data-name="Grove" data-idea="The forest is the taskbar">
+      <div class="head">
+        <h2>Grove</h2>
+        <p><strong>The wallpaper is the system monitor.</strong> MantOS has eight process slots, so eight trees stand at the bottom. A tree grows as its process uses CPU time, and the moon fills as slots are taken. Every shell has its own color, shared by its tree and window tab. Click a tree to open its window, or a stump to start a shell.</p>
+      </div>
+      <div class="notes">
+        <div><h3>What it adds to V1</h3><ul><li>A tree painter that takes a height and a color</li><li>A <code>processes()</code> check about once a second</li><li>Tab-shaped title bars in the shell's color</li></ul></div>
+        <div><h3>Why choose it</h3><ul><li>The most original, and only possible on MantOS</li><li>Color links a window to its tree at a glance</li><li>Uses real numbers the kernel already reports</li></ul></div>
+        <div><h3>Watch out for</h3><ul><li>The trees need 128 pixels, more than twice V1's bar</li><li>New users must learn that trees are buttons</li><li>All processes busy-wait today, so trees mostly show age</li></ul></div>
+      </div>
+    </section>
+
+    <section class="variant" id="prompt" data-name="Prompt" data-idea="Type to control the desktop">
+      <div class="head">
+        <h2>Prompt</h2>
+        <p><strong>The <code>K&gt;</code> prompt never leaves.</strong> The bar is a command line. Press F2 and type <code>new</code>, <code>2</code>, <code>grid</code> or <code>close</code>; matching commands appear above it. The mantis becomes a constellation, leaving the darkest and calmest background of the five.</p>
+      </div>
+      <div class="notes">
+        <div><h3>What it adds to V1</h3><ul><li>A small input line and a list of about ten commands</li><li>F2 switches typing between shell and desktop</li><li>The mantis as a table of stars and lines</li></ul></div>
+        <div><h3>Why choose it</h3><ul><li>Fits a system that starts at a prompt</li><li>New features become new words, not new buttons</li><li>Could start any program in <code>/bin</code> later</li></ul></div>
+        <div><h3>Watch out for</h3><ul><li>You must always see where your typing goes</li><li>Starting programs has to wait until their output reaches a window</li></ul></div>
+      </div>
+    </section>
+
+    <section class="choose">
+      <h2>Which one?</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><td></td><th scope="col">Clearing</th><th scope="col">Canopy</th><th scope="col">Perch</th><th scope="col">Grove</th><th scope="col">Prompt</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Switch shells with</th><td>Bottom bar</td><td>Top tabs</td><td>Live previews</td><td>Trees</td><td>A typed number</td></tr>
+            <tr><th scope="row">Space it takes</th><td>56 px, bottom</td><td>40 px, top</td><td>232 px, left</td><td>128 px, bottom</td><td>48 px, bottom</td></tr>
+            <tr><th scope="row">Mantis</th><td>Text, as in V1</td><td>Solid shape</td><td>Large text</td><td>Small text</td><td>Constellation</td></tr>
+            <tr><th scope="row">Extra work over V1</th><td>Small</td><td>Small</td><td>Medium</td><td>Medium</td><td>Medium</td></tr>
+            <tr id="counts"><th scope="row">Draw commands for a full redraw, two shells</th></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="split">
+        <div>
+          <h2>My pick: Canopy, with Clearing's layouts</h2>
+          <p>Canopy looks the most like its own system, and its windows are the simplest to draw. Layouts are one function and need no buttons there: F6 is enough.</p>
+          <ol>
+            <li>Build the top bar and frameless windows on a plain dark sky.</li>
+            <li>Add the moon, mantis and trees, repainting only the changed area.</li>
+            <li>Add F6 for the layouts and F4 to fill the screen.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Pieces you can swap</h2>
+          <ul>
+            <li><b>Any wallpaper fits any variant.</b> Each one is a single paint function.</li>
+            <li><b>Shell colors from Grove</b> would solve Canopy's weak spot, telling overlapping windows apart.</li>
+            <li><b>Prompt's command line</b> can be added to any variant later.</li>
+            <li><b>Perch and Grove replace the bar,</b> so choose at most one of them.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>Everything is drawn with filled rectangles and 5&times;7 bitmap characters at 1920&times;1080. Shell text and CPU times are examples. The groundwork listed in V1 still comes first.</footer>
+
+  <script type="text/plain" id="mantis">
+          __..--------..__
+      .--'                `-._
+                              `-.
+    __..-----------..__          `.
+ .-'                   `--._       \
+'                           `-.     \
+                              `:=++=#-.
+                          .+%@@@@@@@@@@%+.
+                         +@@@%*++*%@@@%#%#
+                        :@@#  .@   %@@#*+#:
+                        +@@@.     .@@@@%*:
+                        :%@@@%%%%@@@%##=.
+                         *%@@@%##***+#@%+.
+                         :#%#=:.     *@@@%=
+                         .*=          #@@@%=
+                                      .%@@@%+
+              .:-.                   .+@@@@@%+
+             +@@@@*.    .+*:.      .+%@@##@@@%+
+            +@%#@@@@+  =####*.   .+%@@*##:=%@@%+
+           =@%: *@@@@*+#+ '=##*.+@@@*: ##: +%@@@+
+          :@#:  /+%@@@#=   '*%@@@@*:  +#-   *%@@@+
+          %@+    '/%@@@%:   :#@@*:   +#=     *%@@@+            .-+#%*.
+         *@*      '/%@@@%: .+%+:##+ =#=       +%@@@*        .-*@@%+: +%:
+        +@*       =#'+%@@@%+%#- '####+         +%@@@#    .-+%@@#=.    :%:
+       =@+       *#: '+%@@@@#-   '*#+           +%@@@%.-+%@@%+:        :#:
+      :%+       *#:  '*@@@#-       - .+%%#*=-.   +%@@@@@@#+:            :#:
+      #=       =#-    .%#:          +@%*-=+#%@@%##@@@@@@@@@@%%##**++==-:.:#:
+     *:       =*-      -           *@+      `-+%@@@@@@@@@@%@@@@@@@@@@%%%##**+=-..
+    +.       :*'                  +%+          .+%@@%#%@@%##%%%@@@@@@@@%%%%%##**+=-:..
+   /        .+                   +%-         .=*#*:  :#@@@%#+=--=+*##%%%%%%%####**++==-:.
+  '        .'                   +%-        :*#+:       `+%@@@%*#%%%#*+=--=+**#######**+=-._
+                               +%-       .+*-            `+##%@@%+#%@@%+*%%%#*+=--=+****+=-:._
+                              +%:       :#+                 `+##%#=*#%%+=#%%%++*##*++===--:..-'
+                             +#:        *=                     =#-  `-=+*=-=+**+=-===--::..-'
+                            +#:        :+                       *=             :#:
+                           +#:         *:                       :+              :#:
+                          =#-         :+                         *=              :#:
+                         =*-          +:                         :+               :#:
+                        =*-          :+                           *=               :*-
+                       =*-           +:                           :+.               .*=.
+                     .++'        _.-='                              `=--..            :*-
+                 _.-=+'       .--'                                                     `=+-._
+              .--'                                                                         `--:.
+</script>
+  <script>
+    const W = 1920, H = 1080;
+    const PAPER = '#060e0d', INK = '#f1f7ee', LIME = '#bcfa73', QUIET = '#a4b8af';
+    /* Printable ASCII 32-126. Each glyph is 9 rows of 5 bits, one base-32 digit per row. */
+    const FONT = '000000000 444440400 aaa000000 aavavaa00 4fke5u400 op248j300 cik8lid00 448000000 248884200 842224800 0a4v4a000 044v44000 0000c4800 000v00000 00000cc00 122488g00 ehjlphe00 4c4444e00 eh1248v00 u11e11u00 26aiv2200 vggu11u00 egguhhe00 v12488800 ehhehhe00 ehhf11e00 0cc0cc000 0cc0c4800 124842100 00v0v0000 g84248g00 eh1240400 ehnlnge00 ehhvhhh00 uhhuhhu00 ehggghe00 uhhhhhu00 vgguggv00 vgguggg00 ehgnhhf00 hhhvhhh00 e44444e00 7222iic00 hikokih00 ggggggv00 hrllhhh00 hpljhhh00 ehhhhhe00 uhhuggg00 ehhhlid00 uhhukih00 fgge11u00 v44444400 hhhhhhe00 hhhhha400 hhhllla00 hha4ahh00 hha444400 v1248gv00 e88888e00 g88422100 e22222e00 4ah000000 000000v00 840000000 00e1fhf00 gguhhhu00 00egghe00 11fhhhf00 00ehvge00 698s88800 00fhhhf1e gguhhhh00 40c444e00 2062222ic ggikoki00 c44444e00 00qllll00 00uhhhh00 00ehhhe00 00uhhhugg 00fhhhf11 00mpggg00 00fge1u00 88s889600 00hhhhf00 00hhha400 00hhlla00 00ha4ah00 00hhhhf1e 00v248v00 244844200 444444400 844244800 008l20000'.split(' ');
+    const MARK = [
+      '##.............##', '..##.........##..', '....#.......#....', '.....#.....#.....',
+      '.###..#####..###.', '#####.......#####', '#####.......#####', '#####.......#####',
+      '.####.......####.', '..##.........##..', '...##.......##...', '....##.#.#.##....',
+      '.....##.#.##.....', '......##.##......', '.......###.......',
+    ];
+    const WORDMARK = [
+      '##     ##                      ##      ######    #######',
+      '###   ###                      ##     ##    ##  ##',
+      '#### ####   ######   #######  ######  ##    ##  ##',
+      '## ### ##       ##   ##   ##   ##     ##    ##   ######',
+      '##  #  ##   ######   ##   ##   ##     ##    ##        ##',
+      '##     ##  ##   ##   ##   ##   ##     ##    ##        ##',
+      '##     ##   #######  ##   ##    ####   ######   #######',
+    ];
+    const MANTIS = document.querySelector('#mantis').textContent.replace(/^\n/, '').trimEnd().split('\n');
+
+    /* The only drawing operations the mockups may use: a rectangle and a glyph. */
+    class Gfx {
+      constructor(canvas) {
+        this.ctx = canvas.getContext('2d');
+        this.cache = new Map();
+        this.reset();
+      }
+      reset() { this.commands = 0; this.pixelCommands = 0; }
+      rect(x, y, w, h, color) {
+        if (w <= 0 || h <= 0 || x >= W || y >= H || x + w <= 0 || y + h <= 0) return;
+        this.ctx.fillStyle = color;
+        this.ctx.fillRect(x, y, w, h);
+        this.commands++;
+        this.pixelCommands++;
+      }
+      box(x, y, w, h, t, color) {
+        this.rect(x, y, w, t, color);
+        this.rect(x, y + h - t, w, t, color);
+        this.rect(x, y + t, t, h - 2 * t, color);
+        this.rect(x + w - t, y + t, t, h - 2 * t, color);
+      }
+      glyph(char, x, y, color, scale = 2) {
+        if (char === ' ' || x >= W || y >= H || x + 5 * scale <= 0) return;
+        const key = char + color + scale;
+        let hit = this.cache.get(key);
+        if (!hit) {
+          const image = document.createElement('canvas');
+          image.width = 5 * scale;
+          image.height = 9 * scale;
+          const ctx = image.getContext('2d');
+          ctx.fillStyle = color;
+          let lit = 0;
+          [...FONT[char.charCodeAt(0) - 32]].forEach((digit, row) => {
+            for (let column = 0; column < 5; column++) {
+              if (parseInt(digit, 32) >> (4 - column) & 1) {
+                ctx.fillRect(column * scale, row * scale, scale, scale);
+                lit++;
+              }
+            }
+          });
+          hit = { image, lit };
+          this.cache.set(key, hit);
+        }
+        this.ctx.drawImage(hit.image, x, y);
+        this.commands++;
+        this.pixelCommands += hit.lit;
+      }
+      text(string, x, y, color, scale = 2) {
+        [...string].forEach((char, i) => this.glyph(char, x + i * 6 * scale, y, color, scale));
+      }
+      bitmap(rows, x, y, sx, sy, color) {
+        rows.forEach((row, r) => {
+          for (const run of row.matchAll(/#+/g)) {
+            this.rect(x + run.index * sx, y + r * sy, run[0].length * sx, sy, typeof color === 'function' ? color(run.index) : color);
+          }
+        });
+      }
+    }
+    const width = (text, scale = 2) => (text.length * 6 - 1) * scale;
+    const center = (g, text, x, y, w, color, scale = 2) => g.text(text, Math.round(x + (w - width(text, scale)) / 2), y, color, scale);
+
+    /* ---------- Terminals ---------- */
+    const SESSIONS = {
+      1: ['> ls', 'bin/', 'keyboard.conf', '> cd bin', '> ls', 'msh', 'worker', 'hello', 'parent', 'desktop', 'top', 'demo', 'webserver', 'telnetd', 'mrustc', '> '],
+      2: ['> pwd', '/', '> layout', 'Keyboard layout: English', '> '],
+      3: ['> help', 'Commands: help, exit, ls [path], cat <path>, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>', '> '],
+      4: ['> cd home', 'Not a directory', '> cat notes.txt', 'Could not read file', '> cd bin', '> pwd', '/bin', '> '],
+    };
+    function terminalLines(slot, columns, rows) {
+      const lines = [];
+      for (const entry of SESSIONS[slot]) {
+        const prompt = entry.startsWith('> ');
+        const text = prompt ? 'msh' + entry : entry;
+        for (let i = 0; i === 0 || i < text.length; i += columns) {
+          lines.push({ text: text.slice(i, i + columns), prompt: prompt && i === 0 ? 4 : 0 });
+        }
+      }
+      return lines.slice(-Math.max(rows, 1));
+    }
+    function drawTerminal(g, slot, x, y, w, h, focused, accent = LIME) {
+      const text = focused ? INK : QUIET, prompt = focused ? accent : '#6b9a58';
+      const lines = terminalLines(slot, Math.floor(w / 12), Math.floor(h / 20));
+      lines.forEach((line, row) => {
+        g.text(line.text.slice(0, line.prompt), x, y + row * 20, prompt);
+        g.text(line.text.slice(line.prompt), x + line.prompt * 12, y + row * 20, text);
+      });
+      const cx = x + lines.at(-1).text.length * 12, cy = y + (lines.length - 1) * 20 - 2;
+      if (focused) g.rect(cx, cy, 12, 18, accent);
+      else g.box(cx, cy, 12, 18, 2, '#4f7564');
+    }
+
+    /* ---------- Wallpaper parts ---------- */
+    let seed = 42;
+    const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const makeStars = (count, bottom) => Array.from({ length: count }, (_, i) => ({
+      x: Math.floor(random() * W), y: Math.floor(random() * bottom), size: i % 9 ? 2 : 4,
+      color: ['#2c5444', '#3f7059', '#5f9a78'][Math.floor(random() * 3)],
+    }));
+    const STEP = 4;
+    function makeRidges(base, rise, trees, colors = ['#11372a', '#0b251e', '#061210']) {
+      return colors.map((color, layer) => {
+        const ground = x => base + rise * layer + rise * Math.sin(x / 313 + layer) + rise * .56 * Math.cos(x / 113 + layer);
+        const heights = Array.from({ length: W / STEP }, (_, i) => ground(i * STEP));
+        for (let x = 0; x < W; x += (13 + layer * 9) * Math.sqrt(trees)) {
+          const height = (22 + 20 * layer) * trees * (random() + .5);
+          const half = height * .2;
+          for (let i = Math.max(0, Math.floor((x - half) / STEP)); i <= (x + half) / STEP && i < heights.length; i++) {
+            heights[i] = Math.min(heights[i], ground(x) - height * (1 - Math.abs(i * STEP - x) / half));
+          }
+        }
+        return { color, heights: heights.map(y => Math.round(y / STEP) * STEP) };
+      });
+    }
+    function drawSky(g, bottom, from = [5, 13, 13], to = [14, 54, 41], bands = 27) {
+      const band = Math.ceil(bottom / bands);
+      for (let i = 0; i < bands; i++) {
+        g.rect(0, i * band, W, band, `rgb(${from.map((value, c) => Math.round(value + (to[c] - value) * i / bands))})`);
+      }
+    }
+    const drawStars = (g, stars) => stars.forEach(star => g.rect(star.x, star.y, star.size, star.size, star.color));
+    function drawRidges(g, ridges, bottom) {
+      for (const { color, heights } of ridges) {
+        for (let i = 0; i < heights.length;) {
+          let end = i + 1;
+          while (heights[end] === heights[i]) end++;
+          g.rect(i * STEP, heights[i], (end - i) * STEP, bottom - heights[i], color);
+          i = end;
+        }
+      }
+    }
+    function drawDisc(g, cx, cy, r, color, from = -r, to = r, step = 8) {
+      for (let y = Math.ceil(from / step) * step; y < to; y += step) {
+        const half = Math.round(Math.sqrt(Math.max(0, r * r - (y + step / 2) ** 2)) / 4) * 4;
+        g.rect(cx - half, cy + y, half * 2, Math.min(step, to - y), color);
+      }
+    }
+    const isFaint = char => /[.,:`'~_\-\/\\]/.test(char);
+    function drawMantis(g, x, y, sx, sy, scale, colors, rows = MANTIS) {
+      rows.forEach((line, row) => [...line].forEach((char, column) => {
+        g.glyph(char, x + column * sx, y + row * sy, colors[char === '@' ? 2 : isFaint(char) ? 0 : 1], scale);
+      }));
+    }
+    function drawMantisShape(g, x, y, sx, sy, color) {
+      MANTIS.forEach((source, row) => {
+        const eye = source.indexOf(' .@ ');
+        const line = eye < 0 ? source : source.replace(' .@ ', '    ');
+        if (eye >= 0) g.rect(x + eye * sx + 14, y + row * sy - 2, 16, 16, LIME);
+        for (const run of line.matchAll(/[=+*#%@:]+|[.,`'~_\-\/\\]+/g)) {
+          const faint = isFaint(run[0][0]) && run[0][0] !== ':';
+          const low = run[0][0] === '_' || run[0][0] === '.';
+          g.rect(x + run.index * sx, y + row * sy + (faint ? (low ? sy - 6 : sy / 2 - 3) : 0), run[0].length * sx, faint ? 6 : sy, color);
+        }
+      });
+    }
+    /* The same mantis as stars joined by dotted lines. */
+    const CONSTELLATION = [
+      [[968, 155], [1045, 133], [1130, 135], [1250, 185], [1275, 225]],
+      [[908, 215], [985, 184], [1100, 185], [1215, 230]],
+      [[1220, 235], [1315, 262], [1310, 330], [1175, 350], [1155, 275], [1220, 235]],
+      [[1310, 330], [1335, 400], [1400, 480], [1450, 560], [1600, 585], [1760, 615], [1850, 672], [1700, 692], [1530, 676], [1450, 560]],
+      [[1335, 400], [1215, 485], [1160, 550], [1065, 415], [1005, 520], [930, 640]],
+      [[1450, 560], [1580, 488], [1645, 575], [1720, 720], [1780, 800], [1860, 850]],
+      [[1450, 560], [1310, 555], [1270, 595], [1180, 750], [1120, 818], [1050, 850]],
+      [[1450, 560], [1330, 665], [1290, 790], [1210, 832]],
+      [[1530, 676], [1570, 780], [1640, 815]],
+    ];
+    function drawConstellation(g, bright) {
+      for (const path of CONSTELLATION) {
+        path.forEach(([x, y], i) => {
+          if (i) {
+            const [px, py] = path[i - 1], length = Math.hypot(x - px, y - py), dots = Math.floor(length / 12);
+            for (let d = 1; d < dots; d++) g.rect(Math.round(px + (x - px) * d / dots), Math.round(py + (y - py) * d / dots), 2, 2, bright ? '#4f8a6b' : '#2f5c49');
+          }
+        });
+      }
+      for (const [x, y] of CONSTELLATION.flat()) {
+        g.rect(x - 3, y - 3, 8, 8, bright ? '#8fc766' : '#4f8a5b');
+        g.rect(x - 1, y - 1, 4, 4, bright ? '#e2ff9c' : '#8fc766');
+      }
+      g.rect(1216, 283, 12, 12, LIME);
+    }
+    function drawPine(g, x, base, height, color, trunk) {
+      g.rect(x - 4, base - 12, 8, 12, trunk);
+      const rows = Math.floor((height - 12) / 4);
+      for (let i = 0; i < rows; i++) {
+        const t = (i + 1) / rows, tier = t * 4 % 1 || 1;
+        const half = Math.max(2, Math.round(height * .27 * (.2 + .8 * t) * (.5 + .5 * tier) / 2) * 2);
+        g.rect(x - half, base - height + i * 4, half * 2, 4, color);
+      }
+    }
+    function drawWelcome(desk, g, x, y, label = 'New shell') {
+      g.bitmap(WORDMARK, x, y, 11, 19, column => column < 38 ? INK : LIME);
+      g.text('Your system is ready.', x, y + 180, QUIET, 3);
+      g.rect(x + 2, y + 246, 242, 56, LIME);
+      g.rect(x, y + 248, 246, 52, LIME);
+      center(g, label, x, y + 267, 190, PAPER);
+      g.text('F2', x + 198, y + 267, '#4d7a2c');
+      desk.hit(x, y + 246, 246, 56, () => desk.command('new'));
+    }
+
+    /* ---------- Shared window behavior ----------
+       Hit areas are recorded while painting; the last one painted is on top. */
+    class Desk {
+      constructor(section, look) {
+        this.look = look;
+        this.section = section;
+        const tools = document.createElement('div');
+        tools.className = 'tools';
+        tools.setAttribute('role', 'group');
+        tools.setAttribute('aria-label', section.dataset.name + ' views');
+        this.buttons = Object.keys(look.scenes).map(name => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = name;
+          button.addEventListener('click', () => this.show(name));
+          return button;
+        });
+        const full = document.createElement('button');
+        full.type = 'button';
+        full.className = 'full';
+        full.textContent = 'Full screen';
+        full.addEventListener('click', () => {
+          this.canvas.requestFullscreen?.().catch(() => {});
+          this.canvas.focus({ preventScroll: true });
+        });
+        tools.append(...this.buttons, full);
+        this.canvas = document.createElement('canvas');
+        this.canvas.className = 'stage';
+        this.canvas.width = W;
+        this.canvas.height = H;
+        this.canvas.tabIndex = 0;
+        this.canvas.setAttribute('role', 'application');
+        this.canvas.setAttribute('aria-label', `Interactive ${section.dataset.name} mockup. ${look.keys || 'F2 opens a shell'}, F3 moves to the next, F4 fills the screen, F6 changes the layout, F9 closes, F1 shows system information.`);
+        this.canvas.style.cursor = CURSOR;
+        this.cost = document.createElement('p');
+        this.cost.className = 'cost';
+        section.querySelector('.head').after(tools, this.canvas, this.cost);
+        this.g = new Gfx(this.canvas);
+        for (const [type, name] of [['pointerdown', 'down'], ['pointermove', 'move'], ['pointerup', 'up'], ['pointercancel', 'up'], ['keydown', 'key']]) {
+          this.canvas.addEventListener(type, event => this[name](event));
+        }
+        this.show('Two shells');
+      }
+      get visible() { return this.windows.filter(win => !win.hidden); }
+      get focused() { return this.visible.at(-1); }
+      byId() { return [...this.windows].sort((a, b) => a.id - b.id); }
+      processes() {
+        return [
+          { pid: 1, name: '', seconds: 96 }, { pid: 2, name: '', seconds: 95 }, { pid: 3, name: 'desktop', seconds: 74 },
+          ...this.byId().map(win => ({ pid: win.pid, name: 'shell ' + win.id, seconds: win.seconds, win })),
+        ];
+      }
+      show(name) {
+        Object.assign(this, { windows: [], pid: 4, menu: null, panel: false, left: false, typing: false, typed: '', layout: 0 });
+        const scene = this.look.scenes[name];
+        scene.windows.forEach((rect, i) => { this.open(rect); this.windows.at(-1).seconds = [52, 31, 12, 4][i]; });
+        if (scene.focus) this.focus(this.windows.find(win => win.id === scene.focus));
+        if (scene.layout) this.arrange(scene.layout);
+        for (const key of ['panel', 'menu', 'typing', 'typed']) if (scene[key]) this[key] = scene[key];
+        this.buttons.forEach(button => button.setAttribute('aria-pressed', button.textContent === name));
+        this.paint();
+      }
+      open(rect) {
+        const id = [1, 2, 3, 4].find(slot => !this.windows.some(win => win.id === slot));
+        if (!id) return;
+        const [ax, ay] = this.look.area;
+        const [x, y, w, h] = rect || [ax + 60 + (id - 1) * 210, ay + 50 + (id - 1) * 84, 984, 562];
+        this.windows.push({ id, pid: this.pid++, x, y, w, h, seconds: 1 });
+      }
+      focus(win) {
+        if (!win) return;
+        win.hidden = false;
+        this.windows = this.windows.filter(other => other !== win).concat(win);
+      }
+      close(win) { this.windows = this.windows.filter(other => other !== win); }
+      command(name) {
+        if (name === 'new') this.open();
+        if (name === 'close') this.close(this.focused);
+        if (name === 'next') this.focus(this.visible[0]);
+        if (name === 'zoom') this.zoom(this.focused);
+        if (name === 'layout') this.arrange(['grid', 'main', 'cascade'][this.layout++ % 3]);
+        if (name === 'panel') this.panel = !this.panel;
+        if (name === 'leave') this.left = true;
+      }
+      zoom(win) {
+        if (!win) return;
+        if (win.restore) Object.assign(win, win.restore, { restore: null });
+        else this.snap(win, this.look.area);
+      }
+      snap(win, [x, y, w, h]) {
+        win.restore = win.restore || { x: win.x, y: win.y, w: win.w, h: win.h };
+        Object.assign(win, { x, y, w, h });
+      }
+      arrange(kind) {
+        const windows = this.byId().filter(win => !win.hidden), count = windows.length, gap = 12;
+        if (!count) return;
+        const main = this.focused;
+        const [x, y, w, h] = this.look.area.map((value, i) => value + (i < 2 ? gap : -2 * gap));
+        if (kind === 'cascade') {
+          windows.forEach((win, i) => Object.assign(win, { x: x + 48 + i * 130, y: y + 30 + i * 76, w: 984, h: 562, restore: null }));
+          return;
+        }
+        const side = kind === 'main' ? Math.round(w * .36) : (w - gap) / 2;
+        const order = kind === 'main' ? [main, ...windows.filter(win => win !== main)] : windows;
+        const place = (win, px, py, pw, ph) => Object.assign(win, { x: Math.round(px), y: Math.round(py), w: Math.round(pw), h: Math.round(ph), restore: null });
+        if (count === 1) return void place(order[0], x, y, w, h);
+        if (kind === 'main' || count < 4) {
+          const rest = count - 1, rh = (h - gap * (rest - 1)) / rest;
+          place(order[0], x, y, w - side - gap, h);
+          order.slice(1).forEach((win, i) => place(win, x + w - side, y + i * (rh + gap), side, rh));
+          return;
+        }
+        order.forEach((win, i) => place(win, x + i % 2 * (side + gap), y + Math.floor(i / 2) * ((h - gap) / 2 + gap), side, (h - gap) / 2));
+      }
+      hit(x, y, w, h, action) { this.hits.push({ x, y, w, h, action }); }
+      point(event) {
+        const box = this.canvas.getBoundingClientRect();
+        const scale = Math.min(box.width / W, box.height / H);
+        const limit = (value, max) => Math.max(0, Math.min(max, Math.round(value)));
+        return [
+          limit((event.clientX - box.left - (box.width - W * scale) / 2) / scale, W - 1),
+          limit((event.clientY - box.top - (box.height - H * scale) / 2) / scale, H - 1),
+        ];
+      }
+      down(event) {
+        if (event.button) return;
+        const [x, y] = this.point(event);
+        this.canvas.setPointerCapture(event.pointerId);
+        const target = this.hits.findLast(hit => x >= hit.x && y >= hit.y && x < hit.x + hit.w && y < hit.y + hit.h);
+        const menu = this.menu;
+        this.menu = null;
+        this.typing = false;
+        this.drag = target?.action(x, y, menu) || null;
+        this.changed();
+      }
+      move(event) {
+        if (!this.drag) return;
+        this.drag.move(...this.point(event));
+        this.paint();
+      }
+      up() {
+        if (!this.drag) return;
+        this.drag.end?.();
+        this.drag = null;
+        this.paint();
+      }
+      key(event) {
+        if (event.ctrlKey || event.altKey || event.metaKey) return;
+        const name = { F1: 'panel', F2: 'new', F3: 'next', F4: 'zoom', F6: 'layout', F9: 'close', F10: 'leave' }[event.key];
+        if (this.left && name) this.left = false;
+        else if (this.look.key?.(this, event)) { /* handled by the variant */ }
+        else if (name) this.command(name);
+        else return;
+        event.preventDefault();
+        this.menu = null;
+        this.changed();
+      }
+      changed() {
+        this.buttons.forEach(button => button.setAttribute('aria-pressed', false));
+        this.paint();
+      }
+      mover(win) {
+        const [ax, ay, aw, ah] = this.look.area;
+        return (x, y) => {
+          this.focus(win);
+          let dx = x - win.x, dy = y - win.y, target = null;
+          const x0 = x, y0 = y;
+          return {
+            preview: () => target,
+            move: (mx, my) => {
+              if (Math.abs(mx - x0) + Math.abs(my - y0) < 4 && !target) return;
+              if (win.restore) {
+                const { w, h } = win.restore;
+                dx = Math.min(dx, w - 120);
+                Object.assign(win, { w, h, restore: null });
+              }
+              win.x = Math.max(ax, Math.min(ax + aw - win.w, mx - dx));
+              win.y = Math.max(ay, Math.min(ay + ah - win.h, my - dy));
+              target = mx <= ax + 4 ? [ax, ay, aw / 2, ah] : mx >= W - 5 ? [ax + aw / 2, ay, aw / 2, ah] : my <= ay + 4 ? this.look.area : null;
+            },
+            end: () => { if (target) this.snap(win, target); },
+          };
+        };
+      }
+      resizer(win) {
+        const [ax, ay, aw, ah] = this.look.area;
+        return (x, y) => {
+          this.focus(win);
+          const { w, h } = win;
+          win.restore = null;
+          return { move: (mx, my) => {
+            win.w = Math.max(384, Math.min(ax + aw - win.x, w + mx - x));
+            win.h = Math.max(200, Math.min(ay + ah - win.y, h + my - y));
+          } };
+        };
+      }
+      paint() {
+        this.hits = [];
+        this.g.reset();
+        if (this.left) this.paintLeft();
+        else {
+          this.look.wallpaper(this, this.g);
+          this.visible.forEach(win => this.look.window(this, this.g, win, win === this.focused));
+          const preview = this.drag?.preview?.();
+          if (preview) this.g.box(preview[0] + 8, preview[1] + 8, preview[2] - 16, preview[3] - 16, 4, LIME);
+          this.look.chrome(this, this.g);
+        }
+        const number = value => value.toLocaleString('en-US');
+        this.cost.innerHTML = `Drawing this whole screen takes <b>${number(this.g.commands)}</b> draw commands with a glyph command, or ${number(this.g.pixelCommands)} with today's text drawing.`;
+      }
+      paintLeft() {
+        this.g.rect(0, 0, W, H, '#000000');
+        this.g.text('K>', 24, 24, '#55ff55', 3);
+        this.g.rect(78, 22, 18, 26, '#55ff55');
+        this.g.text('Back in the text console. Click to return to the desktop.', 24, 70, '#2f8f2f');
+        this.hit(0, 0, W, H, () => { this.left = false; });
+      }
+    }
+
+    const CURSOR = (() => {
+      const rows = ['1', '11', '121', '1221', '12221', '122221', '1222221', '12222221', '122222221', '1222221111', '1221221', '121 1221', '11  1221', '1    1221', '     1221', '      11'];
+      const image = document.createElement('canvas');
+      image.width = 12;
+      image.height = 16;
+      const ctx = image.getContext('2d');
+      rows.forEach((row, y) => [...row].forEach((value, x) => {
+        if (value === ' ') return;
+        ctx.fillStyle = value === '1' ? PAPER : INK;
+        ctx.fillRect(x, y, 1, 1);
+      }));
+      return `url(${image.toDataURL()}) 0 0, default`;
+    })();
+
+    function shadow(g, win) {
+      if (win.restore) return;
+      g.rect(win.x + win.w, win.y + 10, 8, win.h - 2, '#040a09');
+      g.rect(win.x + 10, win.y + win.h, win.w - 2, 8, '#040a09');
+    }
+    function grip(g, desk, win, color) {
+      const right = win.x + win.w, bottom = win.y + win.h;
+      g.rect(right - 8, bottom - 16, 3, 3, color);
+      g.rect(right - 8, bottom - 8, 3, 3, color);
+      g.rect(right - 16, bottom - 8, 3, 3, color);
+      desk.hit(right - 24, bottom - 24, 24, 24, desk.resizer(win));
+    }
+    /* The framed V1 window: title bar with buttons and a border. */
+    function framedWindow(desk, g, win, focused, canHide) {
+      const { x, y, w, h } = win, icon = focused ? INK : QUIET;
+      shadow(g, win);
+      g.rect(x, y, w, h, focused ? '#4b7f56' : '#1f4034');
+      g.rect(x + 2, y + 2, w - 4, 36, focused ? '#174534' : '#0d251e');
+      g.rect(x + 2, y + 38, w - 4, h - 40, '#07110f');
+      if (focused) g.rect(x, y, w, 3, LIME);
+      g.text('Shell ' + win.id, x + 16, y + 14, icon);
+      g.text('pid ' + win.pid, x + 112, y + 14, focused ? '#7fae8f' : '#4f7564');
+      desk.hit(x, y, w, h, () => desk.focus(win));
+      desk.hit(x, y, w, 38, desk.mover(win));
+      if (canHide) {
+        g.rect(x + w - 113, y + 25, 14, 2, icon);
+        desk.hit(x + w - 124, y, 40, 38, () => { win.hidden = true; });
+      }
+      g.box(x + w - 71, y + 14, 14, 13, 2, icon);
+      g.text('x', x + w - 29, y + 13, icon);
+      desk.hit(x + w - 84, y, 40, 38, () => { desk.focus(win); desk.zoom(win); });
+      desk.hit(x + w - 44, y, 44, 38, () => desk.close(win));
+      drawTerminal(g, win.id, x + 14, y + 52, w - 28, h - 64, focused);
+      grip(g, desk, win, focused ? LIME : '#4f7564');
+    }
+    function drawMenu(desk, g, x, y, items) {
+      const h = items.length * 44 + 12;
+      g.rect(x, y, 320, h, '#4b7f56');
+      g.rect(x + 2, y + 2, 316, h - 4, '#0d251e');
+      items.forEach(([label, key, name], i) => {
+        const top = y + 6 + i * 44;
+        g.text(label, x + 20, top + 15, INK);
+        g.text(key, x + 300 - key.length * 12, top + 15, '#7fae8f');
+        desk.hit(x, top, 320, 44, () => desk.command(name));
+      });
+    }
+    const MENU = [['New shell', 'F2', 'new'], ['Change layout', 'F6', 'layout'], ['System', 'F1', 'panel'], ['Leave desktop', 'F10', 'leave']];
+    const menuHeight = MENU.length * 44 + 12;
+    function drawPanel(desk, g, x, y) {
+      const rows = desk.processes(), w = 460, h = 158 + 8 * 26;
+      g.rect(x, y, w, h, '#4b7f56');
+      g.rect(x + 2, y + 2, w - 4, 36, '#174534');
+      g.rect(x + 2, y + 38, w - 4, h - 40, '#07110f');
+      g.text('System', x + 16, y + 14, INK);
+      g.text('x', x + w - 29, y + 13, INK);
+      g.text('Slots', x + 20, y + 56, INK);
+      for (let i = 0; i < 8; i++) g.rect(x + 104 + i * 28, y + 56, 22, 14, i < rows.length ? LIME : '#174534');
+      g.text(`${rows.length} of 8`, x + w - 80, y + 56, QUIET);
+      const at = [20, 92, 224, 344];
+      ['PID', 'Name', 'State', 'CPU time'].forEach((label, i) => g.text(label, x + at[i], y + 92, QUIET));
+      g.rect(x + 20, y + 114, w - 40, 2, '#174534');
+      rows.forEach((row, i) => {
+        [String(row.pid), row.name || '-', row.pid === 3 ? 'running' : 'ready', row.seconds + ' s'].forEach((value, column) => {
+          g.text(value, x + at[column], y + 128 + i * 26, column ? INK : LIME);
+        });
+      });
+      desk.hit(x, y, w, h, () => {});
+      desk.hit(x + w - 44, y, 44, 38, () => desk.command('panel'));
+    }
+    const used = desk => `${desk.windows.length + 3} of 8 processes`;
+
+    /* ---------- Clearing ---------- */
+    const clearing = {
+      area: [0, 0, W, H - 56],
+      stars: makeStars(110, 850),
+      ridges: makeRidges(912, 46, 1),
+      scenes: {
+        'Empty': { windows: [] },
+        'Two shells': { windows: [[72, 84, 984, 562], [420, 560, 744, 402]] },
+        'Four shells, grid': { windows: [0, 0, 0, 0], layout: 'grid', focus: 1 },
+        'Four shells, one large': { windows: [0, 0, 0, 0], focus: 1, layout: 'main' },
+        'Menu and system': { windows: [[72, 84, 984, 562], [420, 480, 744, 402]], panel: true, menu: 'main' },
+      },
+      wallpaper(desk, g) {
+        drawSky(g, H - 56);
+        drawStars(g, this.stars);
+        drawRidges(g, this.ridges, H - 56);
+        drawMantis(g, 906, 126, 10, 17, 2, ['#3c7a59', '#4f9c68', '#8fc766']);
+        if (!desk.windows.length) drawWelcome(desk, g, 116, 330);
+      },
+      window: (desk, g, win, focused) => framedWindow(desk, g, win, focused, true),
+      chrome(desk, g) {
+        const y = H - 56;
+        if (desk.panel) drawPanel(desk, g, W - 480, y - 386);
+        g.rect(0, y, W, 56, '#07130f');
+        g.rect(0, y, W, 2, '#24493a');
+        desk.hit(0, y, W, 56, () => {});
+        if (desk.menu) g.rect(0, y + 2, 172, 54, '#174534');
+        g.bitmap(MARK, 18, y + 15, 2, 2, LIME);
+        g.text('MantOS', 68, y + 22, INK);
+        desk.hit(0, y, 172, 56, (x, py, menu) => { desk.menu = menu ? null : 'main'; });
+        const full = desk.windows.length === 4;
+        g.rect(188, y + 11, 148, 36, full ? '#24493a' : LIME);
+        center(g, 'New shell', 188, y + 22, 148, full ? '#6f9080' : PAPER);
+        if (!full) desk.hit(188, y + 11, 148, 36, () => desk.command('new'));
+        desk.byId().forEach((win, i) => {
+          const x = 360 + i * 184, active = win === desk.focused;
+          if (win.hidden) g.box(x, y + 11, 172, 36, 2, '#1b3a2f');
+          else g.rect(x, y + 11, 172, 36, active ? '#174534' : '#0d251e');
+          if (active) g.rect(x, y + 11, 172, 3, LIME);
+          g.text('Shell ' + win.id, x + 16, y + 22, active ? INK : win.hidden ? '#5f8573' : QUIET);
+          desk.hit(x, y + 8, 172, 40, () => { if (active) win.hidden = true; else desk.focus(win); });
+        });
+        const icons = [
+          ['cascade', [[0, 0, 18, 12], [5, 5, 18, 12], [10, 10, 18, 12]]],
+          ['grid', [[0, 0, 13, 10], [15, 0, 13, 10], [0, 12, 13, 10], [15, 12, 13, 10]]],
+          ['main', [[0, 0, 17, 22], [19, 0, 9, 6], [19, 8, 9, 6], [19, 16, 9, 6]]],
+        ];
+        icons.forEach(([kind, parts], i) => {
+          const x = 1480 + i * 52;
+          parts.forEach(([px, py, w, h], n) => {
+            if (kind === 'cascade' && n) g.rect(x + px - 2, y + 18 + py - 2, w + 2, h + 2, '#07130f');
+            g.rect(x + px, y + 18 + py, w, h, desk.windows.length ? n ? '#5f9a78' : LIME : '#24493a');
+          });
+          desk.hit(x - 10, y, 48, 56, () => desk.arrange(kind));
+        });
+        g.text(used(desk), W - 24 - used(desk).length * 12, y + 22, desk.panel ? LIME : QUIET);
+        desk.hit(W - 250, y, 250, 56, () => desk.command('panel'));
+        if (desk.menu) drawMenu(desk, g, 0, y - menuHeight, MENU);
+      },
+    };
+
+    /* ---------- Canopy ---------- */
+    const canopy = {
+      area: [0, 40, W, H - 40],
+      stars: makeStars(90, 760),
+      ridges: makeRidges(930, 40, 1.9, ['#10372a', '#0a231c', '#040c0a']),
+      scenes: {
+        'Empty': { windows: [] },
+        'Two shells': { windows: [[60, 110, 860, 500], [330, 520, 720, 380]] },
+        'Four shells': { windows: [[40, 74, 920, 520], [900, 120, 960, 500], [120, 500, 920, 500], [980, 580, 800, 420]], focus: 3 },
+        'Menu and system': { windows: [[360, 330, 860, 500]], panel: true, menu: 'main' },
+      },
+      wallpaper(desk, g) {
+        drawSky(g, H, [5, 13, 13], [15, 58, 44]);
+        drawStars(g, this.stars);
+        drawDisc(g, 1390, 500, 420, '#123f30');
+        drawDisc(g, 1390, 500, 392, '#2a6a4d');
+        for (const [x, y, r] of [[1560, 300, 52], [1130, 560, 40], [1500, 720, 30], [1660, 470, 26], [1240, 760, 44]]) drawDisc(g, x, y, r, '#235c43');
+        drawMantisShape(g, 912, 184, 10, 17, '#04100c');
+        drawRidges(g, this.ridges, H);
+        if (!desk.windows.length) drawWelcome(desk, g, 116, 330);
+      },
+      window(desk, g, win, focused) {
+        const { x, y, w, h } = win;
+        shadow(g, win);
+        g.rect(x, y, w, h, focused ? '#07110f' : '#081512');
+        g.rect(x, y, w, 3, focused ? LIME : '#2f5c49');
+        g.text('Shell ' + win.id, x + 18, y + 17, focused ? LIME : '#5f8573');
+        g.text('x', x + w - 30, y + 16, focused ? INK : '#5f8573');
+        desk.hit(x, y, w, h, () => desk.focus(win));
+        desk.hit(x, y, w, 42, desk.mover(win));
+        desk.hit(x + w - 46, y, 46, 42, () => desk.close(win));
+        drawTerminal(g, win.id, x + 18, y + 50, w - 36, h - 64, focused);
+        grip(g, desk, win, focused ? LIME : '#2f5c49');
+      },
+      chrome(desk, g) {
+        g.rect(0, 0, W, 40, '#040b0a');
+        desk.hit(0, 0, W, 40, () => {});
+        g.bitmap(MARK, 18, 5, 2, 2, LIME);
+        g.text('MantOS', 66, 13, desk.menu ? LIME : INK);
+        desk.hit(0, 0, 160, 40, (x, y, menu) => { desk.menu = menu ? null : 'main'; });
+        desk.byId().forEach((win, i) => {
+          const x = 196 + i * 124, active = win === desk.focused;
+          g.text('Shell ' + win.id, x + 14, 13, active ? INK : '#7f9b8e');
+          if (active) g.rect(x, 37, 110, 3, LIME);
+          desk.hit(x, 0, 116, 40, () => desk.focus(win));
+        });
+        if (desk.windows.length < 4) {
+          const x = 196 + desk.windows.length * 124;
+          g.text('+', x + 14, 13, LIME);
+          desk.hit(x, 0, 48, 40, () => desk.command('new'));
+        }
+        g.text(used(desk), W - 20 - used(desk).length * 12, 13, desk.panel ? LIME : '#7f9b8e');
+        desk.hit(W - 240, 0, 240, 40, () => desk.command('panel'));
+        if (desk.panel) drawPanel(desk, g, W - 480, 60);
+        if (desk.menu) drawMenu(desk, g, 0, 40, MENU);
+      },
+    };
+
+    /* ---------- Perch ---------- */
+    const RAIL = 232;
+    const perch = {
+      area: [RAIL, 0, W - RAIL, H],
+      stars: makeStars(110, 860),
+      ridges: makeRidges(980, 34, 1.2),
+      scenes: {
+        'Empty': { windows: [] },
+        'Two shells': { windows: [[290, 90, 860, 540], [560, 560, 744, 402]] },
+        'Four shells': { windows: [[264, 40, 860, 500], [980, 90, 860, 500], [300, 470, 860, 500], [1020, 560, 800, 440]], focus: 2 },
+        'Side by side': { windows: [0, 0, 0], layout: 'grid', focus: 1 },
+        'System': { windows: [[290, 90, 860, 540], [900, 400, 744, 402]], panel: true },
+      },
+      wallpaper(desk, g) {
+        drawSky(g, H);
+        drawStars(g, this.stars);
+        const open = desk.windows.length > 0;
+        drawMantis(g, 620, 24, 24, 40, 4, open ? ['#1f4a39', '#27604a', '#3b8057'] : ['#2f6a4f', '#3d8560', '#86bd62'], MANTIS.slice(0, 23));
+        drawRidges(g, this.ridges, H);
+        if (!desk.windows.length) drawWelcome(desk, g, 330, 330);
+      },
+      window: (desk, g, win, focused) => framedWindow(desk, g, win, focused, false),
+      chrome(desk, g) {
+        g.rect(0, 0, RAIL, H, '#07130f');
+        g.rect(RAIL - 2, 0, 2, H, '#24493a');
+        desk.hit(0, 0, RAIL, H, () => {});
+        g.bitmap(MARK, 18, 20, 2, 2, LIME);
+        g.text('MantOS', 68, 27, INK);
+        desk.hit(0, 0, RAIL, 70, (x, y, menu) => { desk.menu = menu ? null : 'main'; });
+        const next = [1, 2, 3, 4].find(slot => !desk.windows.some(win => win.id === slot));
+        [1, 2, 3, 4].forEach((slot, i) => {
+          const y = 80 + i * 192, x = 16, w = 200, h = 128;
+          const win = desk.windows.find(item => item.id === slot), active = win && win === desk.focused;
+          if (!win) {
+            if (slot !== next) return g.box(x, y, w, h, 2, '#12281f');
+            g.box(x, y, w, h, 2, '#2f5c49');
+            center(g, '+', x, y + 42, w, LIME, 3);
+            center(g, 'New shell', x, y + 84, w, QUIET);
+            desk.hit(x, y, w, h, () => desk.command('new'));
+            return;
+          }
+          g.rect(x - 3, y - 3, w + 6, h + 6, active ? LIME : '#24493a');
+          g.rect(x, y, w, h, '#07110f');
+          terminalLines(slot, Math.floor((win.w - 28) / 12), 28).forEach((line, row) => {
+            for (const word of line.text.matchAll(/\S+/g)) {
+              const px = x + 8 + word.index * 2;
+              const pw = Math.min(word[0].length * 2, x + w - 6 - px);
+              g.rect(px, y + 8 + row * 4, pw, 3, word.index < line.prompt ? LIME : active ? '#b9c9bf' : '#7f9b8e');
+            }
+          });
+          g.text('Shell ' + slot, x, y + h + 14, active ? INK : QUIET);
+          g.text('pid ' + win.pid, x + w - 12 * ('pid ' + win.pid).length + 2, y + h + 14, '#5f8573');
+          desk.hit(0, y - 4, RAIL, h + 40, () => desk.focus(win));
+        });
+        const y = 880;
+        g.rect(16, y, 200, 2, '#24493a');
+        g.text('Processes', 16, y + 24, desk.panel ? LIME : INK);
+        g.text(`${desk.windows.length + 3} of 8`, 146, y + 24, QUIET);
+        for (let i = 0; i < 8; i++) g.rect(16 + i * 25, y + 54, 20, 14, i < desk.windows.length + 3 ? LIME : '#174534');
+        desk.hit(0, y, RAIL, 90, () => desk.command('panel'));
+        g.text('F1 System', 16, y + 104, '#5f8573');
+        g.text('F6 Layout', 16, y + 132, '#5f8573');
+        g.text('F10 Leave', 16, y + 160, '#5f8573');
+        if (desk.panel) drawPanel(desk, g, RAIL + 20, H - 386);
+        if (desk.menu) drawMenu(desk, g, RAIL, 12, MENU);
+      },
+    };
+
+    /* ---------- Grove ---------- */
+    const TINTS = { 1: ['#bcfa73', '#34582c'], 2: ['#63d3cd', '#1f5655'], 3: ['#efd873', '#5a5128'], 4: ['#f0a277', '#5e3f2d'] };
+    const GROUND = H - 128;
+    const grove = {
+      area: [0, 0, W, GROUND],
+      stars: makeStars(120, 780),
+      ridges: makeRidges(880, 34, 1.1, ['#11372a', '#0c2a21', '#081c17']),
+      scenes: {
+        'Empty': { windows: [] },
+        'Two shells': { windows: [[70, 90, 860, 500], [430, 470, 744, 402]] },
+        'Four shells': { windows: [[40, 40, 900, 480], [860, 80, 900, 480], [130, 400, 900, 500], [980, 470, 800, 430]], focus: 3 },
+        'System': { windows: [[70, 90, 860, 500], [430, 470, 744, 402]], panel: true },
+      },
+      wallpaper(desk, g) {
+        drawSky(g, H);
+        drawStars(g, this.stars);
+        const count = desk.windows.length + 3, r = 104, fill = r - 2 * r * count / 8;
+        drawDisc(g, 1690, 170, r + 8, '#1f4a39');
+        drawDisc(g, 1690, 170, r, '#0d2a21', -r, r, 4);
+        drawDisc(g, 1690, 170, r, '#d9efb0', fill, r, 4);
+        drawRidges(g, this.ridges, H);
+        drawMantis(g, 1160, 480, 6, 10, 1, ['#4f9c68', '#78c47c', '#d5f594']);
+        if (!desk.windows.length) drawWelcome(desk, g, 116, 300);
+        center(g, `${count} of 8 slots`, 1590, 298, 200, desk.panel ? LIME : '#a9c9b4');
+        desk.hit(1580, 60, 220, 260, () => desk.command('panel'));
+      },
+      window(desk, g, win, focused) {
+        const { x, y, w, h } = win, [tint, dim] = TINTS[win.id], tab = 214, top = y + 36;
+        if (!win.restore) {
+          g.rect(x + w, top + 8, 8, h - 36, '#040a09');
+          g.rect(x + 10, y + h, w - 2, 8, '#040a09');
+        }
+        g.rect(x, y, tab, 36, focused ? tint : dim);
+        g.rect(x, top, w, h - 36, focused ? tint : dim);
+        g.rect(x + 3, top + 3, w - 6, h - 42, '#07110f');
+        const ink = focused ? PAPER : tint;
+        g.text('Shell ' + win.id, x + 16, y + 13, ink);
+        g.box(x + tab - 65, y + 13, 14, 13, 2, ink);
+        g.text('x', x + tab - 28, y + 12, ink);
+        desk.hit(x, top, w, h - 36, () => desk.focus(win));
+        desk.hit(x, y, tab, 36, desk.mover(win));
+        desk.hit(x + tab - 76, y, 36, 36, () => { desk.focus(win); desk.zoom(win); });
+        desk.hit(x + tab - 40, y, 40, 36, () => desk.close(win));
+        drawTerminal(g, win.id, x + 18, top + 18, w - 36, h - 66, focused, tint);
+        grip(g, desk, win, focused ? tint : dim);
+      },
+      chrome(desk, g) {
+        g.rect(0, H - 34, W, 34, '#040c0a');
+        desk.hit(0, GROUND, W, 128, () => {});
+        const rows = desk.processes();
+        for (let i = 0; i < 8; i++) {
+          const x = 120 + i * 240, row = rows[i], base = H - 32;
+          if (!row) {
+            const ready = i === rows.length && desk.windows.length < 4;
+            g.rect(x - 10, base - 14, 20, 14, ready ? '#5b7f4a' : '#1d3b30');
+            g.rect(x - 12, base - 16, 24, 4, ready ? LIME : '#2b5243');
+            center(g, ready ? '+ New shell' : 'free', x - 110, H - 22, 220, ready ? LIME : '#3f6654');
+            if (ready) desk.hit(x - 110, GROUND, 220, 128, () => desk.command('new'));
+            continue;
+          }
+          const height = Math.round((40 + 54 * Math.min(1, Math.log2(row.seconds + 1) / 6.6)) / 4) * 4;
+          const active = row.win && row.win === desk.focused;
+          const tint = row.win ? TINTS[row.win.id] : ['#8fae9c', '#2d5a47'];
+          drawPine(g, x, base, height, row.win ? tint[0] : tint[1], row.win ? tint[1] : '#1d3b30');
+          if (active) g.rect(x - 60, H - 3, 120, 3, tint[0]);
+          center(g, row.win ? 'Shell ' + row.win.id : row.name || 'pid ' + row.pid, x - 110, H - 22, 220, active ? INK : tint[0]);
+          if (row.win) desk.hit(x - 110, GROUND, 220, 128, () => desk.focus(row.win));
+          else desk.hit(x - 110, GROUND, 220, 128, () => desk.command('panel'));
+        }
+        if (desk.panel) drawPanel(desk, g, W - 480, 340);
+      },
+    };
+
+    /* ---------- Prompt ---------- */
+    const COMMANDS = [
+      ['new', 'Open a shell', desk => desk.command('new')],
+      ...[1, 2, 3, 4].map(id => [String(id), 'Go to shell ' + id, desk => desk.focus(desk.windows.find(win => win.id === id))]),
+      ['grid', 'Show all shells side by side', desk => desk.arrange('grid')],
+      ['main', 'One large window, the rest beside it', desk => desk.arrange('main')],
+      ['close', 'Close the active shell', desk => desk.command('close')],
+      ['system', 'Show or hide system information', desk => desk.command('panel')],
+      ['leave', 'Return to the text console', desk => desk.command('leave')],
+    ];
+    const prompt = {
+      area: [0, 0, W, H - 48],
+      keys: 'F2 switches to the command line; type new, close, grid or a shell number and press Enter',
+      stars: makeStars(210, 940),
+      ridges: makeRidges(1002, 20, .7, ['#0c2a21', '#071713']),
+      scenes: {
+        'Empty': { windows: [], typing: true },
+        'Two shells': { windows: [[72, 100, 860, 520], [420, 520, 744, 402]] },
+        'Typing a command': { windows: [[72, 100, 860, 520], [700, 360, 860, 420]], typing: true },
+        'Four shells': { windows: [0, 0, 0, 0], layout: 'grid', focus: 3 },
+        'System': { windows: [[72, 100, 860, 520], [420, 520, 744, 402]], panel: true },
+      },
+      matches: desk => COMMANDS.filter(([word]) => word.startsWith(desk.typed) && (!/\d/.test(word) || desk.windows.some(win => String(win.id) === word))),
+      run(desk, command) {
+        desk.typed = '';
+        desk.typing = false;
+        command[2](desk);
+        if (!desk.windows.length) desk.typing = true;
+      },
+      key(desk, event) {
+        if (event.key === 'F2') { desk.typing = !desk.typing; desk.typed = ''; return true; }
+        if (!desk.typing) return false;
+        if (event.key === 'Escape') { desk.typing = false; desk.typed = ''; return true; }
+        if (event.key === 'Backspace') { desk.typed = desk.typed.slice(0, -1); return true; }
+        if (event.key === 'Enter') {
+          const match = desk.typed && this.matches(desk)[0];
+          if (match) this.run(desk, match);
+          return true;
+        }
+        if (/^[a-z0-9]$/i.test(event.key)) { desk.typed = (desk.typed + event.key.toLowerCase()).slice(0, 24); return true; }
+        return false;
+      },
+      wallpaper(desk, g) {
+        drawSky(g, H - 48, [4, 9, 11], [9, 33, 29]);
+        drawStars(g, this.stars);
+        drawConstellation(g, !desk.windows.length);
+        drawRidges(g, this.ridges, H - 48);
+        if (desk.windows.length) return;
+        g.bitmap(WORDMARK, 116, 330, 11, 19, column => column < 38 ? INK : LIME);
+        g.text('Your system is ready.', 116, 510, QUIET, 3);
+        g.text('Type', 116, 580, QUIET);
+        g.text('new', 176, 580, LIME);
+        g.text('and press Enter to open a shell.', 224, 580, QUIET);
+      },
+      window(desk, g, win, focused) {
+        const { x, y, w, h } = win, live = focused && !desk.typing;
+        shadow(g, win);
+        g.rect(x, y, w, h, live ? '#4b7f56' : '#1f4034');
+        g.rect(x + 2, y + 2, w - 4, h - 4, '#060f0e');
+        g.rect(x, y, 40, 36, live ? LIME : '#24493a');
+        g.text(String(win.id), x + 13, y + 8, live ? PAPER : QUIET, 3);
+        g.text('msh', x + 56, y + 13, live ? INK : QUIET);
+        g.text('pid ' + win.pid, x + 104, y + 13, '#5f8573');
+        g.text('x', x + w - 29, y + 12, live ? INK : QUIET);
+        desk.hit(x, y, w, h, () => desk.focus(win));
+        desk.hit(x, y, w, 38, desk.mover(win));
+        desk.hit(x + w - 44, y, 44, 38, () => desk.close(win));
+        drawTerminal(g, win.id, x + 16, y + 52, w - 32, h - 64, live);
+        grip(g, desk, win, live ? LIME : '#4f7564');
+      },
+      chrome(desk, g) {
+        const y = H - 48;
+        if (desk.panel) drawPanel(desk, g, W - 480, y - 386);
+        g.rect(0, y, W, 48, desk.typing ? '#0f2f24' : '#050d0c');
+        g.rect(0, y, W, desk.typing ? 3 : 2, desk.typing ? LIME : '#1f4034');
+        desk.hit(0, y, W, 48, () => { desk.typing = true; desk.typed = ''; });
+        g.text('K>', 20, y + 14, desk.typing ? LIME : '#5f8573', 3);
+        if (desk.typing) {
+          g.text(desk.typed, 74, y + 14, INK, 3);
+          g.rect(74 + desk.typed.length * 18, y + 11, 16, 27, LIME);
+        } else g.text('F2 to type a command', 76, y + 19, '#5f8573');
+        const right = desk.typing && desk.windows.length ? 'Esc back to the shell' : used(desk);
+        g.text(right, W - 20 - right.length * 12, y + 19, QUIET);
+        if (!desk.typing || (!desk.typed && desk.windows.length === 0)) return;
+        const rows = this.matches(desk), h = Math.max(rows.length, 1) * 36 + 16, top = y - h;
+        g.rect(0, top, 680, h, '#4b7f56');
+        g.rect(0, top + 2, 678, h - 2, '#0a1f19');
+        if (!rows.length) g.text('No such command', 20, top + 19, QUIET);
+        rows.forEach((command, i) => {
+          const line = top + 8 + i * 36, first = i === 0 && desk.typed;
+          if (first) g.rect(0, line, 678, 36, '#174534');
+          g.text(command[0], 20, line + 11, LIME);
+          g.text(command[1], 128, line + 11, first ? INK : QUIET);
+          if (first) g.text('Enter', 600, line + 11, '#7fae8f');
+          desk.hit(0, line, 678, 36, () => this.run(desk, command));
+        });
+      },
+    };
+
+    /* ---------- Page ---------- */
+    const picker = document.querySelector('.picker');
+    const variants = [['clearing', clearing], ['canopy', canopy], ['perch', perch], ['grove', grove], ['prompt', prompt]];
+    const desks = variants.map(([id, look]) => {
+      const section = document.getElementById(id);
+      const desk = new Desk(section, look);
+      const button = document.createElement('button');
+      const thumb = document.createElement('canvas');
+      const name = document.createElement('b');
+      const idea = document.createElement('span');
+      button.type = 'button';
+      button.dataset.id = id;
+      thumb.width = 640;
+      thumb.height = 360;
+      thumb.setAttribute('aria-hidden', 'true');
+      const ctx = thumb.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(desk.canvas, 0, 0, 640, 360);
+      name.textContent = section.dataset.name;
+      idea.textContent = section.dataset.idea;
+      button.append(thumb, name, idea);
+      button.addEventListener('click', () => { select(id); history.replaceState(null, '', '#' + id); });
+      picker.append(button);
+      const cell = document.createElement('td');
+      cell.textContent = desk.g.commands.toLocaleString('en-US');
+      document.querySelector('#counts').append(cell);
+      return desk;
+    });
+    function select(id) {
+      for (const desk of desks) desk.section.hidden = desk.section.id !== id;
+      for (const button of picker.children) button.setAttribute('aria-pressed', button.dataset.id === id);
+    }
+    const fromHash = () => variants.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'clearing';
+    window.addEventListener('hashchange', () => select(fromHash()));
+    select(fromHash());
+  </script>
+</body>
+</html>

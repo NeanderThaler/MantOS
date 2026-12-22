@@ -157,6 +157,8 @@ pub fn run() -> ! {
                             serial::write_str("Desktop already running\n");
                             vga::write_str("Desktop already running\n");
                         } else {
+                            // Free the slot of the previous desktop, which has ended.
+                            let _ = crate::process::wait(DESKTOP_PID.load(Ordering::Acquire));
                             match crate::program::spawn("/bin/DESKTOP") {
                                 Ok(pid) => {
                                     DESKTOP_PID.store(pid, Ordering::Release);
@@ -282,7 +284,7 @@ pub fn run() -> ! {
                 }
             }
         } else {
-            core::hint::spin_loop();
+            crate::sched::wait_event(u32::MAX);
         }
     }
 }

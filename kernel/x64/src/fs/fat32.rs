@@ -38,6 +38,17 @@ struct Bpb {
     root_cluster: u32,
 }
 
+/// The last sector read from the FAT, which links 128 clusters.
+struct FatSector {
+    lba: u64,
+    bytes: [u8; SECTOR_SIZE],
+}
+
+impl FatSector {
+    /// Sector 0 holds the partition table, so it never matches.
+    const EMPTY: Self = Self { lba: 0, bytes: [0; SECTOR_SIZE] };
+}
+
 #[derive(Clone, Copy)]
 struct DirectoryEntry {
     attributes: u8,
@@ -103,6 +114,47 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     fn read_result(&mut self, path: &str, output: &mut [u8]) -> Result<usize, FileError> {
+        let entry = self.find_file(path)?;
+        if entry.file_size as u64 > output.len() as u64 {
+            return Err(FileError::BufferTooSmall);
+        }
+        self.read_file_data(entry, output).ok_or(FileError::Io)
+    }
+
+    /// Reads from `offset` until the output is full or the file ends, and
+    /// returns the number of bytes.
+    pub fn read_file_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+        let entry = self.find_file(path).ok()?;
+        let end = u64::from(entry.file_size).min(offset.saturating_add(output.len() as u64));
+        if offset >= end {
+            return Some(0);
+        }
+        let cluster_size = self.sectors_per_cluster * SECTOR_SIZE as u64;
+        let mut cluster = entry.first_cluster;
+        let mut fat = FatSector::EMPTY;
+        for _ in 0..offset / cluster_size {
+            cluster = self.next_cluster_from(cluster, &mut fat)?;
+        }
+        let mut position = offset;
+        while position < end {
+            if position != offset && position % cluster_size == 0 {
+                cluster = self.next_cluster_from(cluster, &mut fat)?;
+            }
+            let lba = self.cluster_lba(cluster, position % cluster_size / SECTOR_SIZE as u64)?;
+            let mut sector = [0u8; SECTOR_SIZE];
+            if !self.device.read_sector(lba, &mut sector) {
+                return None;
+            }
+            let start = position as usize % SECTOR_SIZE;
+            let count = (SECTOR_SIZE - start).min((end - position) as usize);
+            let written = (position - offset) as usize;
+            output[written..written + count].copy_from_slice(&sector[start..start + count]);
+            position += count as u64;
+        }
+        Some((end - offset) as usize)
+    }
+
+    fn find_file(&mut self, path: &str) -> Result<DirectoryEntry, FileError> {
         let path = file_path(path)?;
 
         let mut directory_cluster = self.root_cluster;
@@ -117,10 +169,7 @@ impl<B: BlockDevice> Fat32<B> {
                 if entry.attributes & ATTR_DIRECTORY != 0 {
                     return Err(FileError::IsDirectory);
                 }
-                if entry.file_size as u64 > output.len() as u64 {
-                    return Err(FileError::BufferTooSmall);
-                }
-                return self.read_file_data(entry, output).ok_or(FileError::Io);
+                return Ok(entry);
             }
 
             if entry.attributes & ATTR_DIRECTORY == 0 {
@@ -1084,6 +1133,12 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     fn next_cluster(&mut self, cluster: u32) -> Option<u32> {
+        self.next_cluster_from(cluster, &mut FatSector::EMPTY)
+    }
+
+    /// Like `next_cluster`, but reads from the disk only if `sector` does not
+    /// already hold the entry.
+    fn next_cluster_from(&mut self, cluster: u32, sector: &mut FatSector) -> Option<u32> {
         self.validate_cluster(cluster)?;
         let fat_offset = (cluster as u64).checked_mul(4)?;
         let fat_sector = fat_offset / SECTOR_SIZE as u64;
@@ -1096,19 +1151,14 @@ impl<B: BlockDevice> Fat32<B> {
         if lba >= self.data_start_lba || lba >= self.volume_end_lba {
             return None;
         }
-        let mut sector = [0u8; SECTOR_SIZE];
-        if !self.device.read_sector(lba, &mut sector) {
-            return None;
+        if sector.lba != lba {
+            sector.lba = 0;
+            if !self.device.read_sector(lba, &mut sector.bytes) {
+                return None;
+            }
+            sector.lba = lba;
         }
-
-        Some(
-            u32::from_le_bytes([
-                sector[offset],
-                sector[offset + 1],
-                sector[offset + 2],
-                sector[offset + 3],
-            ]) & 0x0fff_ffff,
-        )
+        Some(u32_at(&sector.bytes, offset) & 0x0fff_ffff)
     }
 
     fn validate_cluster(&self, cluster: u32) -> Option<()> {
@@ -1337,6 +1387,24 @@ mod tests {
             ReadOnlyFileSystem::list(&mut fat, "/", &mut entries[..0]),
             Err(FileError::OutputTooSmall)
         );
+    }
+
+    #[test]
+    fn reads_parts_of_a_file_across_clusters() {
+        let mut fat = mounted();
+        let input: Vec<u8> = (0..1500).map(|index| (index % 251) as u8).collect();
+        assert!(fat.write_file("/HELLO.TXT", &input));
+        for (offset, length) in [(0, 1500), (0, 512), (512, 512), (500, 600), (1023, 2), (1400, 300)] {
+            let mut output = std::vec![0u8; length];
+            let end = input.len().min(offset + length);
+            let count = fat.read_file_range("/HELLO.TXT", offset as u64, &mut output);
+            assert_eq!(count, Some(end - offset));
+            assert_eq!(output[..end - offset], input[offset..end], "{offset} {length}");
+        }
+        let mut output = [0u8; 8];
+        assert_eq!(fat.read_file_range("/HELLO.TXT", 1500, &mut output), Some(0));
+        assert_eq!(fat.read_file_range("/HELLO.TXT", u64::MAX, &mut output), Some(0));
+        assert_eq!(fat.read_file_range("/MISSING.TXT", 0, &mut output), None);
     }
 
     #[test]

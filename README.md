@@ -23,7 +23,7 @@ MantOS is a hobby operating system. Its current PC boot path uses a custom two-s
 - **Rust kernel shell** with a `K>` prompt, eight concurrent user-process slots with private memory, user-mode `msh`, and dynamically loaded PIC kernel modules with a driver registry.
 - **Network services**: an automatically started `webserver` for static HTTP content and `telnetd` for a basic remote shell, with concurrent QEMU host forwarding.
 - **Self-hosted compiler**: `mrustc` compiles a small Rust subset inside MantOS into a runnable ELF64 program.
-- **Separate desktop process**: the text shell starts at boot; `desktop` launches `/bin/desktop`, a user-mode 1920×1080 window manager using Rust kernel framebuffer/input syscalls.
+- **Separate desktop process**: the text shell starts at boot; `desktop` launches `/bin/desktop`, a user-mode window manager for common screen sizes using Rust kernel framebuffer/input syscalls.
 
 ## Shell Commands
 

@@ -1,6 +1,8 @@
 pub const MAX_PROCESSES: usize = 8;
 /// Exit status of a process that the kernel stopped after a CPU fault.
 pub const EXIT_FAULT: i64 = 139;
+/// Exit status of a process that was stopped with Ctrl+C.
+pub const EXIT_INTERRUPT: i64 = 130;
 pub const PROCESS_EMPTY: u64 = 0;
 pub const PROCESS_READY: u64 = 1;
 pub const PROCESS_RUNNING: u64 = 2;
@@ -107,6 +109,10 @@ pub struct DrawCommand {
 impl DrawCommand {
     pub const RECT: u32 = 0;
     pub const PIXEL: u32 = 1;
+    /// One 8x16 character; `width` holds its Latin-1 code.
+    pub const GLYPH: u32 = 2;
+    /// Limits the following commands of the same batch to a rectangle.
+    pub const CLIP: u32 = 3;
 
     pub const fn rect(x: i32, y: i32, width: i32, height: i32, color: u32) -> Self {
         Self {
@@ -129,6 +135,48 @@ impl DrawCommand {
             color,
         }
     }
+
+    pub const fn glyph(x: i32, y: i32, character: u8, color: u32) -> Self {
+        Self {
+            kind: Self::GLYPH,
+            x,
+            y,
+            width: character as i32,
+            height: 0,
+            color,
+        }
+    }
+
+    pub const fn clip(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            kind: Self::CLIP,
+            x,
+            y,
+            width,
+            height,
+            color: 0,
+        }
+    }
+}
+
+/// Where to draw an image of palette numbers, one byte per pixel.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Image {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// The distance between two rows in bytes.
+    pub stride: u32,
+}
+
+/// A part of a file.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct FileRange {
+    pub offset: u64,
+    pub length: u64,
 }
 
 #[repr(C)]
@@ -140,6 +188,8 @@ pub struct MouseEvent {
     pub right: u8,
     pub middle: u8,
     pub overflow: u8,
+    /// Wheel steps; positive is away from the user.
+    pub wheel: i16,
 }
 
 impl MouseEvent {
@@ -150,6 +200,7 @@ impl MouseEvent {
         right: 0,
         middle: 0,
         overflow: 0,
+        wheel: 0,
     };
 }
 
@@ -190,7 +241,18 @@ const _: () = {
     assert!(core::mem::offset_of!(DrawCommand, width) == 12);
     assert!(core::mem::offset_of!(DrawCommand, height) == 16);
     assert!(core::mem::offset_of!(DrawCommand, color) == 20);
-    assert!(core::mem::size_of::<MouseEvent>() == 8);
+    assert!(core::mem::size_of::<Image>() == 20);
+    assert!(core::mem::align_of::<Image>() == 4);
+    assert!(core::mem::offset_of!(Image, x) == 0);
+    assert!(core::mem::offset_of!(Image, y) == 4);
+    assert!(core::mem::offset_of!(Image, width) == 8);
+    assert!(core::mem::offset_of!(Image, height) == 12);
+    assert!(core::mem::offset_of!(Image, stride) == 16);
+    assert!(core::mem::size_of::<FileRange>() == 16);
+    assert!(core::mem::align_of::<FileRange>() == 8);
+    assert!(core::mem::offset_of!(FileRange, offset) == 0);
+    assert!(core::mem::offset_of!(FileRange, length) == 8);
+    assert!(core::mem::size_of::<MouseEvent>() == 10);
     assert!(core::mem::align_of::<MouseEvent>() == 2);
     assert!(core::mem::offset_of!(MouseEvent, dx) == 0);
     assert!(core::mem::offset_of!(MouseEvent, dy) == 2);
@@ -198,6 +260,7 @@ const _: () = {
     assert!(core::mem::offset_of!(MouseEvent, right) == 5);
     assert!(core::mem::offset_of!(MouseEvent, middle) == 6);
     assert!(core::mem::offset_of!(MouseEvent, overflow) == 7);
+    assert!(core::mem::offset_of!(MouseEvent, wheel) == 8);
 };
 
 #[cfg(test)]
@@ -297,8 +360,12 @@ mod tests {
             2 * size_of::<i16>() + 3 * size_of::<u8>()
         );
         assert_eq!(
-            size_of::<MouseEvent>(),
+            offset_of!(MouseEvent, wheel),
             2 * size_of::<i16>() + 4 * size_of::<u8>()
+        );
+        assert_eq!(
+            size_of::<MouseEvent>(),
+            3 * size_of::<i16>() + 4 * size_of::<u8>()
         );
         assert_eq!(align_of::<MouseEvent>(), align_of::<i16>());
     }

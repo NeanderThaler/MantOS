@@ -174,9 +174,35 @@ fn translate_with_layout(scancode: u8, shift: bool, layout: Layout) -> Option<ch
                 ('\\', '|')
             }
         }
+        // Produced by AltGr (see keyboard.rs) and used by the desktop for pasting.
+        0x60 => ('@', '@'),
+        0x61 => ('[', '['),
+        0x62 => ('\\', '\\'),
+        0x63 => (']', ']'),
+        0x64 => ('{', '{'),
+        0x65 => ('|', '|'),
+        0x66 => ('}', '}'),
+        0x67 => ('~', '~'),
         _ => return None,
     };
     Some(if shift { shifted } else { normal })
+}
+
+pub fn alt_gr_code(scancode: u8, layout: Layout) -> Option<u8> {
+    if layout != Layout::German {
+        return None;
+    }
+    match scancode {
+        0x08 => Some(0x64),
+        0x09 => Some(0x61),
+        0x0a => Some(0x63),
+        0x0b => Some(0x66),
+        0x0c => Some(0x62),
+        0x10 => Some(0x60),
+        0x1b => Some(0x67),
+        0x56 => Some(0x65),
+        _ => None,
+    }
 }
 
 pub fn parse_layout_config(config: &str) -> Option<Layout> {
@@ -292,6 +318,50 @@ mod tests {
             Some('?')
         );
         assert_eq!(translate_with_layout(0x2a, false, Layout::English), None);
+    }
+
+    #[test]
+    fn every_ascii_character_can_be_pasted() {
+        for layout in [Layout::English, Layout::German] {
+            for character in ' '..='~' {
+                let found = (1..0x80).any(|code| {
+                    [false, true]
+                        .into_iter()
+                        .any(|shift| translate_with_layout(code, shift, layout) == Some(character))
+                });
+                assert!(found, "{character} in {layout:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn german_alt_gr_keys_produce_private_characters_with_any_shift() {
+        let keys = [
+            (0x08, '{'),
+            (0x09, '['),
+            (0x0a, ']'),
+            (0x0b, '}'),
+            (0x0c, '\\'),
+            (0x10, '@'),
+            (0x1b, '~'),
+            (0x56, '|'),
+        ];
+        for (scancode, character) in keys {
+            let code = alt_gr_code(scancode, Layout::German).unwrap();
+            for shift in [false, true] {
+                assert_eq!(
+                    translate_with_layout(code, shift, Layout::German),
+                    Some(character)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn english_has_no_alt_gr_codes() {
+        for scancode in [0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x10, 0x1b, 0x56] {
+            assert_eq!(alt_gr_code(scancode, Layout::English), None);
+        }
     }
 
     #[test]

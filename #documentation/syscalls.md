@@ -1,6 +1,6 @@
 # Syscalls
 
-MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) implements the 51 calls numbered 0 through 50 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
+MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) implements the 58 calls numbered 0 through 57 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
 
 ## Module ABI boundary
 
@@ -25,7 +25,7 @@ An unknown number returns `-1`. Fixed-width inputs occupy the low bits of their 
 - `word` is an unsigned target-word value (currently `u64`, proposed `u32`). `sword` is a signed target-word result. Byte counts, capacities, and lengths are in bytes unless stated otherwise.
 - `u8`, `u16`, `u32`, and `i32` have fixed widths on both targets. A result described as `sword` can be negative even when its successful value is an ID, scalar, length, or status.
 
-For example, this current x86-64 assembly writes a UTF-8 string to VGA and serial. The length excludes any terminator.
+For example, this current x86-64 assembly writes a UTF-8 string to the console. The length excludes any terminator.
 
 ```asm
 mov eax, 22                 ; SYS_WRITE_BYTES
@@ -42,25 +42,38 @@ Rust programs can use `mantos_sdk::write_str("Hello, MantOS!\n")` instead. The [
 
 **Reading the contract:** every row gives its input types and result convention. Zero can mean success, no data, or failure depending on the call. Check negative results first where `sword` is specified. Output pointers must be writable for the bytes copied; filesystem list/read additionally validate their entire fixed output ranges. Zero-length input/output operations may skip pointer validation.
 
+## Waiting for work
+
+A program that polls for input should not call `SYS_YIELD` in a loop, because that keeps the CPU busy. Use `SYS_WAIT_EVENT` instead:
+
+1. Look for all work: keys, mouse events, terminal output, sockets.
+2. If there was none, call `SYS_WAIT_EVENT`.
+3. Start again.
+
+Events are keys, mouse movement, terminal input, output and size changes, received network packets, broken connections, and the start or end of a process. Every waiting program wakes up for every event and looks for itself. The kernel remembers an event that arrives between steps 1 and 2, and then step 2 returns at once. Repeat step 1 until it finds nothing, because several events are remembered as one. Pass a limit if the program also has timeouts.
+
 ## Console and keyboard
+
+The console of a process is either the VGA text screen with the keyboard, or a [terminal](#terminals). A process inherits its console from the process that starts it, so a program started from a desktop shell reads and writes in that shell's window. Only the VGA console also writes to the serial port.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
-| 1 | `SYS_WRITE_CHAR` | `byte: u8` | Writes to VGA and serial; returns the zero-extended byte. |
-| 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if unavailable/input belongs to desktop. |
-| 6 | `SYS_TRANSLATE` | `scancode: u8`, `shift: word` | Unicode scalar, or `0` if unmapped; nonzero `shift` means pressed. |
+| 1 | `SYS_WRITE_CHAR` | `byte: u8` | Writes to the console; returns the zero-extended byte. |
+| 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if none is waiting. Without a terminal, also `0` while the desktop runs. |
+| 6 | `SYS_TRANSLATE` | `scancode: u8`, `shift: word` | Unicode scalar, or `0` if unmapped; nonzero `shift` means pressed. Codes `0x60` to `0x67` are not real keys: the driver sends them for [AltGr](drivers.md#keyboard-layouts), and the desktop [pastes](programs/desktop.md#copying-and-pasting) with them. |
 | 7 | `SYS_LAYOUT_RELOAD` | — | Reloads configuration; returns layout ID or `-1`. |
-| 8 | `SYS_WRITE_UNICODE` | `scalar: u32` | Writes to VGA/serial; returns scalar or `-1` for invalid Unicode. |
-| 9 | `SYS_CLEAR_SCREEN` | — | Clears VGA; returns `0`. |
-| 10 | `SYS_SET_CURSOR` | `row: word`, `column: word` | Sets VGA cursor; returns `0` or `-1` for invalid coordinates. |
-| 11 | `SYS_WRITE_VGA` | `in: ptr`, `length: word` | Writes UTF-8 to VGA only; returns byte count or `-1`. |
-| 22 | `SYS_WRITE_BYTES` | `in: ptr`, `length: word` | Writes UTF-8 to VGA and serial; returns byte count or `-1`. |
+| 8 | `SYS_WRITE_UNICODE` | `scalar: u32` | Writes to the console; returns scalar or `-1` for invalid Unicode. |
+| 9 | `SYS_CLEAR_SCREEN` | — | Clears the console and moves its cursor to the top left; returns `0`. |
+| 10 | `SYS_SET_CURSOR` | `row: word`, `column: word` | Moves the cursor, counting from zero; returns `0`, or `-1` outside the console. |
+| 11 | `SYS_WRITE_VGA` | `in: ptr`, `length: word` | Writes UTF-8 to the console but never to serial; returns byte count or `-1`. |
+| 22 | `SYS_WRITE_BYTES` | `in: ptr`, `length: word` | Writes UTF-8 to the console; returns byte count or `-1`. |
+| 52 | `SYS_CONSOLE_SIZE` | — | Visible size as `columns << 16 \| rows`; 80×25 for VGA. |
 
-Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero. For keyboard input, read a scancode first, track modifier state, then translate printable keys. See the [shell guide](programs/msh.md).
+Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero. Writing to a terminal waits while it is full, so no output is lost; writes return `-1` once the terminal is closed. For keyboard input, read a scancode first, track modifier state, then translate printable keys. See the [shell guide](programs/msh.md).
 
 ## Filesystem
 
-The [filesystem handlers](../kernel/x64/src/arch/x86_64/fs_syscall.rs) take a pointer to a NUL-terminated UTF-8 path. **List and read have no capacity argument.** The kernel checks the entire fixed output range even for short results.
+The [filesystem handlers](../kernel/x64/src/arch/x86_64/fs_syscall.rs) take a pointer to a NUL-terminated UTF-8 path. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -69,6 +82,9 @@ The [filesystem handlers](../kernel/x64/src/arch/x86_64/fs_syscall.rs) take a po
 | 5 | `SYS_FS_IS_DIR` | `path: ptr` | `1` for directory, otherwise `0`. |
 | 12 | `SYS_FS_EXISTS` | `path: ptr` | `1` for existing file, otherwise `0`. |
 | 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
+| 55 | `SYS_FS_READ_RANGE` | `path: ptr`, `range: ptr`, `out: ptr` | Reads the part described by a 16-byte `FileRange`; returns the byte count, `0` past the end. |
+
+Use call 55 for files that may be larger than 64 KiB. It reads at most 65,536 bytes at once, and fewer only at the end of the file.
 
 Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` filesystem operation failed, `-4` directory output failed, `-5` filesystem not mounted.
 
@@ -83,6 +99,7 @@ The [process handlers](../kernel/x64/src/arch/x86_64/process_syscall.rs) copy pa
 | 15 | `SYS_WAIT` | `pid: u32` | Blocks until exit; returns signed 32-bit exit status, `-4` not found, or `-5` busy. |
 | 16 | `SYS_YIELD` | — | Gives scheduler a chance to run another task; returns `0` on resumption. |
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
+| 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Fills `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least its size. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
 | 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. Current `argv` contains `count` 64-bit little-endian pointers (up to four); proposed ARMv6 must contain 32-bit pointers. |
@@ -100,28 +117,49 @@ The [desktop](programs/desktop.md) acquires exclusive graphics ownership through
 | ID | Call | Inputs (types) | Result: `1` success, `0` failure |
 | --- | --- | --- | --- |
 | 18 | `SYS_GFX_INFO` | `out: ptr` | Acquires graphics and writes 36-byte `GraphicsInfo`: dimensions, pitch and color format. |
-| 19 | `SYS_GFX_DRAW` | `in: ptr`, `count: word` | Draws up to 256 24-byte `DrawCommand` records; kind `0` rectangle, `1` pixel. |
+| 19 | `SYS_GFX_DRAW` | `in: ptr`, `count: word` | Draws up to 256 24-byte `DrawCommand` records of the kinds listed below. |
 | 20 | `SYS_GFX_PRESENT` | — | Presents the back buffer. |
-| 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies an 8-byte `MouseEvent`; also returns `0` if no event is available. |
+| 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies a 10-byte `MouseEvent`; also returns `0` if no event is available. |
 | 42 | `SYS_GFX_CURSOR` | `x: i32`, `y: i32`, `color: u32` | Moves/colors graphical cursor overlay. Current dispatcher truncates `x` and `y` from register slots to `i32`; proposed callers must sign-extend to their word width. |
+| 56 | `SYS_GFX_IMAGE` | `image: ptr`, `pixels: ptr`, `palette: ptr` | Draws one byte per pixel through 256 `u32` colors. The 20-byte `Image` holds the place, the size (up to 4096 each way) and the distance between rows. |
+| 57 | `SYS_GFX_MODE` | `width: u32`, `height: u32` | Changes the screen size. Afterwards, call 18 again and draw everything. After a `0`, nothing has changed. |
+
+Sizes from 800×600 to 2560×1600 are possible if the width is a multiple of 8 and the display has enough memory. Each program starts with 1920×1080.
+
+A batch with an unknown command kind is refused as a whole.
+
+| Kind | Name | Fields |
+| --- | --- | --- |
+| 0 | `RECT` | Fills a rectangle. |
+| 1 | `PIXEL` | Sets one pixel; `width` and `height` are ignored. |
+| 2 | `GLYPH` | Draws one 8×16 character without a background. `width` is its Latin-1 code; `height` is ignored. Characters outside `0x20`–`0x7e` and `0xa0`–`0xff` draw nothing. |
+| 3 | `CLIP` | Limits the following commands of the same batch to a rectangle; `color` is ignored. |
+
+When the process that owns graphics ends, the kernel turns the graphics mode off and restores the text screen.
 
 ## Terminals
 
-The [terminal service](../kernel/x64/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. The [terminal handlers](../kernel/x64/src/arch/x86_64/terminal_syscall.rs) transfer at most 2,048 bytes per call.
+The [terminal service](../kernel/x64/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. Programs started by the shell share its terminal through the [console calls](#console-and-keyboard). The [terminal handlers](../kernel/x64/src/arch/x86_64/terminal_syscall.rs) transfer at most 2,048 bytes per call.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
 | 35 | `SYS_TERMINAL_CREATE` | — | Creates a terminal owned by caller; returns ID 1–4 or `-1` if full. |
-| 36 | `SYS_TERMINAL_BIND` | `id: word` | Binds calling shell to an unbound terminal; returns `0` on success. |
-| 37 | `SYS_TERMINAL_SEND` | `id: word`, `scancode: u8` | Owner queues one input byte; returns `0` success or `-3` if input queue full. |
+| 36 | `SYS_TERMINAL_BIND` | `id: word` | Binds calling shell to an unbound terminal, which becomes its console; returns `0` on success. |
+| 37 | `SYS_TERMINAL_SEND` | `id: word`, `scancode: u8` | Owner queues one input byte; returns `0` success or `-3` if input queue full. After `-3`, the owner gets an [event](#waiting-for-work) once the queue is empty. |
 | 38 | `SYS_TERMINAL_READ` | `id: word`, `out: ptr`, `capacity: word` | Shell reads queued scancodes; returns byte count or `0` if empty. |
-| 39 | `SYS_TERMINAL_WRITE` | `id: word`, `in: ptr`, `length: word` | Shell appends output; returns bytes written. Ring drops oldest bytes when full. |
+| 39 | `SYS_TERMINAL_WRITE` | `id: word`, `in: ptr`, `length: word` | Shell appends output; returns bytes written. Waits while the terminal is full. |
 | 40 | `SYS_TERMINAL_RECV` | `id: word`, `out: ptr`, `capacity: word` | Owner drains shell output; returns byte count or `0` if empty. |
-| 41 | `SYS_TERMINAL_CLOSE` | `id: word` | Owner releases terminal and detaches its shell; returns `0` on success. |
+| 41 | `SYS_TERMINAL_CLOSE` | `id: word` | Owner releases the terminal and ends every process that still uses it; returns `0` on success. |
+| 51 | `SYS_TERMINAL_RESIZE` | `id: word`, `columns: word`, `rows: word` | Owner reports the visible size, 1 to 65,535 each; returns `0` on success. |
+| 54 | `SYS_TERMINAL_INTERRUPT` | `id: word` | Owner ends the foreground program, as Ctrl+C should, and drops the input it has not read; returns `0`, or `-1` if there is none. |
+
+The foreground program is the one the bound shell waits for with call 15, together with any program that this one waits for. After call 54 their exit status is 130. The shell itself keeps running.
+
+Calls 9 and 10 reach the owner as ANSI sequences: `ESC[2J` followed by `ESC[H`, and `ESC[row;columnH` counting from one. Owners must interpret both.
 
 Other negative results include `-1` for an invalid operation, role or length, and `-2` for an invalid ID or user buffer.
 
-When a process ends for any reason, the kernel closes the terminals it owns and detaches it from the one it is bound to. A shell whose terminal has closed gets `-1` from call 38 and should exit, as `msh` does.
+When a process ends for any reason, the kernel closes the terminals it owns, which ends the programs in them, and detaches it from the one it is bound to. When only the shell ends, programs it started keep the terminal until the owner closes it. The desktop does so at once.
 
 ## TCP sockets
 
@@ -182,7 +220,9 @@ All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offse
 | `ProcessSnapshot` | Eight `ProcessInfo` entries at offset 0 (256 bytes), then `system@256`; size/alignment 296/8. No pointer-sized fields or architecture-dependent padding. |
 | `GraphicsInfo` | Nine `u32` fields at offsets 0, 4, …, 32 in declaration order (`width`, `height`, `pitch`, `red_mask`, `red_shift`, `green_mask`, `green_shift`, `blue_mask`, `blue_shift`); size/alignment 36/4. |
 | `DrawCommand` | `kind:u32@0`, `x:i32@4`, `y:i32@8`, `width:i32@12`, `height:i32@16`, `color:u32@20`; size/alignment 24/4. |
-| `MouseEvent` | `dx:i16@0`, `dy:i16@2`, `left:u8@4`, `right:u8@5`, `middle:u8@6`, `overflow:u8@7`; size/alignment 8/2. |
+| `Image` | `x:i32@0`, `y:i32@4`, `width:i32@8`, `height:i32@12`, `stride:u32@16`; size/alignment 20/4. |
+| `FileRange` | `offset:u64@0`, `length:u64@8`; size/alignment 16/8. |
+| `MouseEvent` | `dx:i16@0`, `dy:i16@2`, `left:u8@4`, `right:u8@5`, `middle:u8@6`, `overflow:u8@7`, `wheel:i16@8`; size/alignment 10/2. `wheel` counts steps, positive away from the user; `dy` is positive upwards. |
 
 Shared compile-time assertions in `abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target, while the ARM user ABI remains not implemented.
 
@@ -203,7 +243,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 51 calls. Wrapper coverage does not establish ARM support.
+The SDK has wrappers for all 58 calls. Wrapper coverage does not establish ARM support.
 
 Run the host contract check from the repository root:
 

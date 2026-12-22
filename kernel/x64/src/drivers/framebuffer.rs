@@ -2,24 +2,30 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::drivers::port::{inw, outw};
+use crate::drivers::{font, text_mode};
 
 const GRAPHICS_INFO_ADDRESS: usize = 0x8000;
 const GRAPHICS_INFO_MAGIC: u32 = 0x4D474658;
 const GRAPHICS_INFO_VERSION: u32 = 1;
+/// The size set up by the boot loader, and used until a program changes it.
 const TARGET_WIDTH: u32 = 1920;
 const TARGET_HEIGHT: u32 = 1080;
+const MIN_WIDTH: u32 = 800;
+const MIN_HEIGHT: u32 = 600;
+const MAX_WIDTH: u32 = 2560;
+const MAX_HEIGHT: u32 = 1600;
 const PAGE_SIZE: u64 = 4096;
-const PAGE_TABLE_BASE: u64 = 0x320000;
+const LARGE_PAGE_SIZE: u64 = 0x200000;
+/// Memory mapped for each of the two buffers, whatever size is in use. New
+/// processes copy the mapping, so it must not change later.
+const FRAME_CAPACITY: u64 = 8 * LARGE_PAGE_SIZE;
 const FRAMEBUFFER_VIRTUAL: u64 = 0x20000000;
 const BACK_BUFFER_PHYSICAL: u64 = 0x1000000;
 const BACK_BUFFER_VIRTUAL: u64 = 0x30000000;
-const BACK_BUFFER_PAGE_TABLE_BASE: u64 = 0x324000;
 const MEMORY_MAP_COUNT_ADDRESS: usize = 0x9100;
 const MEMORY_MAP_ENTRIES_ADDRESS: usize = 0x9104;
 const MEMORY_MAP_ENTRY_SIZE: usize = 24;
 const MAX_MEMORY_MAP_ENTRIES: usize = 128;
-const PAGE_TABLE_ENTRIES: usize = 512;
-const MAX_PAGE_TABLES: usize = 4;
 const PD_ADDRESS: *mut u64 = 0x72000 as *mut u64;
 const DISPI_INDEX: u16 = 0x1CE;
 const DISPI_DATA: u16 = 0x1CF;
@@ -33,6 +39,7 @@ const DISPI_VIRT_WIDTH: u16 = 6;
 const DISPI_VIRT_HEIGHT: u16 = 7;
 const DISPI_X_OFFSET: u16 = 8;
 const DISPI_Y_OFFSET: u16 = 9;
+const DISPI_MEMORY_64K: u16 = 10;
 const DISPI_ENABLED_LFB: u16 = 0x41;
 
 #[repr(C)]
@@ -78,6 +85,23 @@ impl GraphicsInfo {
         u64::from(self.framebuffer_low) | (u64::from(self.framebuffer_high) << 32)
     }
 
+    /// Describes the same display at another size, if that is supported.
+    fn resized(&self, width: u32, height: u32) -> Option<Self> {
+        // The adapter only accepts widths that are a multiple of eight.
+        let allowed = (MIN_WIDTH..=MAX_WIDTH).contains(&width)
+            && (MIN_HEIGHT..=MAX_HEIGHT).contains(&height)
+            && width % 8 == 0;
+        if !allowed {
+            return None;
+        }
+        let info = Self { width, height, pitch: width * 4, ..*self };
+        (info.frame_size() <= FRAME_CAPACITY - text_mode::MEMORY_SIZE as u64).then_some(info)
+    }
+
+    fn frame_size(&self) -> u64 {
+        u64::from(self.pitch) * u64::from(self.height)
+    }
+
     fn valid(&self) -> bool {
         self.magic == GRAPHICS_INFO_MAGIC
             && self.version == GRAPHICS_INFO_VERSION
@@ -98,6 +122,26 @@ impl GraphicsInfo {
             && self.green_mask & self.blue_mask == 0
     }
 }
+
+/// An arrow: the black outline and the colored inside of each row.
+const CURSOR_SHAPE: [(u16, u16); 16] = [
+    (0x8000, 0x0000),
+    (0xc000, 0x0000),
+    (0xa000, 0x4000),
+    (0x9000, 0x6000),
+    (0x8800, 0x7000),
+    (0x8400, 0x7800),
+    (0x8200, 0x7c00),
+    (0x8100, 0x7e00),
+    (0x8080, 0x7f00),
+    (0x83c0, 0x7c00),
+    (0x9200, 0x6c00),
+    (0xa900, 0x4600),
+    (0xc900, 0x0600),
+    (0x8480, 0x0300),
+    (0x0480, 0x0300),
+    (0x0300, 0x0000),
+];
 
 fn clip_rect(
     x: i32,
@@ -173,8 +217,21 @@ impl DirtyRegion {
         )
     }
 
+    pub fn intersect(self, other: Self) -> Self {
+        Self::new(
+            self.x0.max(other.x0),
+            self.y0.max(other.y0),
+            self.x1.min(other.x1),
+            self.y1.min(other.y1),
+        )
+    }
+
     pub fn is_empty(self) -> bool {
         self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    fn contains(self, x: i64, y: i64) -> bool {
+        x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
     }
 
     fn as_tuple(self) -> (i32, i32, i32, i32) {
@@ -298,17 +355,84 @@ impl Canvas {
         })
     }
 
-    pub fn fill_rect(&self, x: i32, y: i32, width: i32, height: i32, color: u32) {
-        let Some((x0, y0, x1, y1)) = clip_rect(x, y, width, height, self.width(), self.height())
-        else {
+    /// Returns the part of a rectangle that lies on this canvas.
+    pub fn region(&self, x: i32, y: i32, width: i32, height: i32) -> DirtyRegion {
+        DirtyRegion::clipped(x, y, width, height, self.width(), self.height())
+    }
+
+    pub fn bounds(&self) -> DirtyRegion {
+        DirtyRegion::full(self.width(), self.height())
+    }
+
+    /// Fills a region returned by `region` or `bounds`, or a part of one.
+    pub fn fill(&self, region: DirtyRegion, color: u32) {
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        let width = (region.x1 - region.x0) as usize;
+        for row in region.y0..region.y1 {
+            let offset = row as usize * self.info.pitch as usize + region.x0 as usize * 4;
+            unsafe {
+                core::slice::from_raw_parts_mut((self.base as *mut u8).add(offset) as *mut u32, width)
+                    .fill(color);
+            }
+        }
+    }
+
+    /// Draws one character without a background. Unknown characters are skipped.
+    pub fn draw_glyph(&self, clip: DirtyRegion, x: i32, y: i32, character: u32, color: u32) {
+        let region = self.region(x, y, font::WIDTH, font::HEIGHT).intersect(clip);
+        let Some(rows) = font::glyph(character) else {
             return;
         };
-        self.mark_dirty(DirtyRegion::new(x0, y0, x1, y1));
-
-        for row in y0..y1 {
-            for column in x0..x1 {
-                self.write_pixel(column as u32, row as u32, color);
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        for row in region.y0..region.y1 {
+            let bits = rows[(row - i64::from(y)) as usize];
+            for column in region.x0..region.x1 {
+                if bits & (0x80 >> (column - i64::from(x))) != 0 {
+                    self.write_pixel(column as u32, row as u32, color);
+                }
             }
+        }
+    }
+
+    /// Draws `stride` wide rows of palette numbers. `pixels` must reach to the
+    /// end of the last row.
+    pub fn draw_image(
+        &self,
+        (x, y, width, height): (i32, i32, i32, i32),
+        pixels: &[u8],
+        stride: usize,
+        palette: &[u32; 256],
+    ) {
+        let region = self.region(x, y, width, height);
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        for row in region.y0..region.y1 {
+            let start = (row - i64::from(y)) as usize * stride + (region.x0 - i64::from(x)) as usize;
+            let source = &pixels[start..start + (region.x1 - region.x0) as usize];
+            let offset = row as usize * self.info.pitch as usize + region.x0 as usize * 4;
+            let target = unsafe {
+                core::slice::from_raw_parts_mut(
+                    (self.base as *mut u8).add(offset) as *mut u32,
+                    source.len(),
+                )
+            };
+            for (target, &color) in target.iter_mut().zip(source) {
+                *target = palette[usize::from(color)];
+            }
+        }
+    }
+
+    pub fn set_pixel_clipped(&self, clip: DirtyRegion, x: i32, y: i32, color: u32) {
+        if clip.contains(i64::from(x), i64::from(y)) {
+            self.set_pixel(x as u32, y as u32, color);
         }
     }
 }
@@ -425,20 +549,17 @@ impl Framebuffer {
     }
 
     fn draw_cursor(&self, x: i32, y: i32, color: u32) {
-        for offset in 0..16 {
-            self.canvas.set_pixel((x + offset) as u32, y as u32, color);
-            self.canvas.set_pixel(x as u32, (y + offset) as u32, color);
-            self.canvas.set_pixel(
-                (x + offset) as u32,
-                (y + 15 - offset) as u32,
-                color,
-            );
-            self.canvas.set_pixel(
-                (x + 15 - offset) as u32,
-                (y + offset) as u32,
-                color,
-            );
-            self.canvas.set_pixel((x + offset) as u32, (y + offset) as u32, color);
+        for (row, (outline, fill)) in CURSOR_SHAPE.iter().enumerate() {
+            for column in 0..16 {
+                let bit = 0x8000u16 >> column;
+                let color = match (outline & bit != 0, fill & bit != 0) {
+                    (true, _) => 0,
+                    (_, true) => color,
+                    _ => continue,
+                };
+                self.canvas
+                    .write_pixel((x + column) as u32, (y + row as i32) as u32, color);
+            }
         }
     }
 
@@ -530,8 +651,7 @@ fn read_memory_map_count(address: usize) -> usize {
     (unsafe { core::ptr::read_volatile(address as *const u16) }) as usize
 }
 
-fn read_back_buffer(info: &GraphicsInfo) -> Option<(u64, u64)> {
-    let frame_size = u64::from(info.pitch).checked_mul(u64::from(info.height))?;
+fn find_back_buffer() -> Option<u64> {
     let count = read_memory_map_count(MEMORY_MAP_COUNT_ADDRESS);
     if count == 0 || count > MAX_MEMORY_MAP_ENTRIES {
         return None;
@@ -542,8 +662,7 @@ fn read_back_buffer(info: &GraphicsInfo) -> Option<(u64, u64)> {
         let address = MEMORY_MAP_ENTRIES_ADDRESS + index * MEMORY_MAP_ENTRY_SIZE;
         *entry = unsafe { core::ptr::read_unaligned(address as *const MemoryMapEntry) };
     }
-    let physical = select_back_buffer(&entries[..count], frame_size)?;
-    Some((physical, frame_size))
+    select_back_buffer(&entries[..count], FRAME_CAPACITY)
 }
 
 static mut FRAMEBUFFER: Framebuffer = Framebuffer::EMPTY;
@@ -551,6 +670,10 @@ static mut CURSOR_POSITION: (i32, i32, u32) = (0, 0, 0);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static GRAPHICS_OWNER: AtomicU32 = AtomicU32::new(0);
+
+/// The text screen is stored behind the largest possible frame while graphics
+/// are active.
+const TEXT_STORAGE: u64 = BACK_BUFFER_VIRTUAL + FRAME_CAPACITY - text_mode::MEMORY_SIZE as u64;
 
 fn dispi_read(index: u16) -> u16 {
     outw(DISPI_INDEX, index);
@@ -567,66 +690,17 @@ fn read_info() -> Option<GraphicsInfo> {
     info.valid().then_some(info)
 }
 
-fn map_framebuffer(info: &GraphicsInfo) -> Option<u64> {
-    let frame_size = u64::from(info.pitch).checked_mul(u64::from(info.height))?;
-    let page_count = frame_size.checked_add(PAGE_SIZE - 1)? / PAGE_SIZE;
-    let table_count = (page_count as usize + PAGE_TABLE_ENTRIES - 1) / PAGE_TABLE_ENTRIES;
-    if table_count == 0 || table_count > MAX_PAGE_TABLES {
-        return None;
+/// Maps `FRAME_CAPACITY` bytes with large pages, which need no page tables.
+fn map_frame(virtual_address: u64, physical: u64) -> bool {
+    const PRESENT_WRITE_LARGE: u64 = 0x83;
+    if physical % LARGE_PAGE_SIZE != 0 {
+        return false;
     }
-
-    for table in 0..table_count {
-        let pages = (PAGE_TABLE_BASE + table as u64 * PAGE_SIZE) as *mut u64;
-        for index in 0..PAGE_TABLE_ENTRIES {
-            unsafe { pages.add(index).write(0) };
-        }
+    for offset in (0..FRAME_CAPACITY).step_by(LARGE_PAGE_SIZE as usize) {
+        let index = ((virtual_address + offset) / LARGE_PAGE_SIZE % 512) as usize;
+        unsafe { PD_ADDRESS.add(index).write((physical + offset) | PRESENT_WRITE_LARGE) };
     }
-
-    for page in 0..page_count {
-        let virtual_address = FRAMEBUFFER_VIRTUAL + page * PAGE_SIZE;
-        let pd_index = ((virtual_address >> 21) & 0x1FF) as usize;
-        let pt_index = ((virtual_address >> 12) & 0x1FF) as usize;
-        let table = (page as usize / PAGE_TABLE_ENTRIES) as u64;
-        let pages = (PAGE_TABLE_BASE + table * PAGE_SIZE) as *mut u64;
-        let physical = info.framebuffer_address() + page * PAGE_SIZE;
-        unsafe {
-            PD_ADDRESS.add(pd_index).write(pages as u64 | 0x03);
-            pages.add(pt_index).write(physical | 0x03);
-        }
-    }
-
-    Some(FRAMEBUFFER_VIRTUAL)
-}
-
-fn map_back_buffer(physical: u64, frame_size: u64) -> Option<u64> {
-    let page_count = frame_size.checked_add(PAGE_SIZE - 1)? / PAGE_SIZE;
-    let table_count = (page_count as usize + PAGE_TABLE_ENTRIES - 1) / PAGE_TABLE_ENTRIES;
-    if table_count == 0 || table_count > MAX_PAGE_TABLES {
-        return None;
-    }
-
-    for table in 0..table_count {
-        let pages = (BACK_BUFFER_PAGE_TABLE_BASE + table as u64 * PAGE_SIZE) as *mut u64;
-        for index in 0..PAGE_TABLE_ENTRIES {
-            unsafe { pages.add(index).write(0) };
-        }
-    }
-
-    for page in 0..page_count {
-        let virtual_address = BACK_BUFFER_VIRTUAL + page * PAGE_SIZE;
-        let pd_index = ((virtual_address >> 21) & 0x1FF) as usize;
-        let pt_index = ((virtual_address >> 12) & 0x1FF) as usize;
-        let table = (page as usize / PAGE_TABLE_ENTRIES) as u64;
-        let pages = (BACK_BUFFER_PAGE_TABLE_BASE + table * PAGE_SIZE) as *mut u64;
-        unsafe {
-            PD_ADDRESS.add(pd_index).write(pages as u64 | 0x03);
-            pages
-                .add(pt_index)
-                .write((physical + page * PAGE_SIZE) | 0x03);
-        }
-    }
-
-    Some(BACK_BUFFER_VIRTUAL)
+    true
 }
 
 fn activate_dispi(info: &GraphicsInfo) -> bool {
@@ -658,22 +732,55 @@ pub fn prepare() -> bool {
     let Some(info) = read_info() else {
         return false;
     };
-    let Some(base) = map_framebuffer(&info) else {
+    let Some(back_physical) = find_back_buffer() else {
         return false;
     };
-    let Some((back_physical, frame_size)) = read_back_buffer(&info) else {
+    if info.frame_size() > FRAME_CAPACITY - text_mode::MEMORY_SIZE as u64
+        || !map_frame(FRAMEBUFFER_VIRTUAL, info.framebuffer_address())
+        || !map_frame(BACK_BUFFER_VIRTUAL, back_physical)
+    {
         return false;
-    };
-    let Some(back_base) = map_back_buffer(back_physical, frame_size) else {
-        return false;
-    };
+    }
+    use_info(info);
+    INITIALIZED.store(true, Ordering::Release);
+    true
+}
+
+fn use_info(info: GraphicsInfo) {
     unsafe {
         FRAMEBUFFER = Framebuffer {
-            canvas: Canvas::new(info, base),
-            back_buffer: Canvas::new(info, back_base),
+            canvas: Canvas::new(info, FRAMEBUFFER_VIRTUAL),
+            back_buffer: Canvas::new(info, BACK_BUFFER_VIRTUAL),
         };
+        CURSOR_POSITION = (0, 0, 0);
     }
-    INITIALIZED.store(true, Ordering::Release);
+}
+
+/// Changes the size of the screen. The caller must then draw all of it. If the
+/// display refuses the size, everything stays as it was.
+pub fn set_mode(width: u32, height: u32) -> bool {
+    if !ensure_initialized() {
+        return false;
+    }
+    let Some(framebuffer) = get() else { return false };
+    let old = framebuffer.canvas.info;
+    if (old.width, old.height) == (width, height) {
+        return true;
+    }
+    let Some(new) = old.resized(width, height) else {
+        return false;
+    };
+    if new.frame_size() > u64::from(dispi_read(DISPI_MEMORY_64K)) * 0x10000 {
+        return false;
+    }
+    if !activate_dispi(&new) {
+        // Changing the mode has cleared the screen.
+        activate_dispi(&old);
+        framebuffer.back_buffer.mark_dirty(framebuffer.back_buffer.bounds());
+        framebuffer.present();
+        return false;
+    }
+    use_info(new);
     true
 }
 
@@ -687,6 +794,7 @@ pub fn ensure_initialized() -> bool {
     let Some(framebuffer) = get() else {
         return false;
     };
+    unsafe { text_mode::save(framebuffer.canvas.base, TEXT_STORAGE) };
     if !activate_dispi(&framebuffer.canvas.info) {
         return false;
     }
@@ -752,13 +860,22 @@ pub fn graphics_owner() -> u32 {
     GRAPHICS_OWNER.load(Ordering::Acquire)
 }
 
+/// Gives up graphics and returns to the text screen if `pid` was using them.
 pub fn release_graphics(pid: u32) {
-    let _ = GRAPHICS_OWNER.compare_exchange(
-        pid,
-        0,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    if !owns_graphics(pid) {
+        return;
+    }
+    if DISPLAY_ACTIVE.swap(false, Ordering::AcqRel) {
+        if let Some(framebuffer) = get() {
+            dispi_write(DISPI_ENABLE, 0);
+            unsafe { text_mode::restore(framebuffer.canvas.base, TEXT_STORAGE) };
+            // The next program starts with the usual size again.
+            if let Some(info) = framebuffer.canvas.info.resized(TARGET_WIDTH, TARGET_HEIGHT) {
+                use_info(info);
+            }
+        }
+    }
+    GRAPHICS_OWNER.store(0, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -838,12 +955,81 @@ mod tests {
         canvas.clear_dirty();
         assert!(!canvas.set_pixel(4, 0, 1));
         assert!(canvas.dirty_region().is_empty());
-        canvas.fill_rect(-1, -1, 3, 3, 0x1234);
+        canvas.fill(canvas.region(-1, -1, 3, 3), 0x1234);
         assert_eq!(canvas.dirty_region(), DirtyRegion::new(0, 0, 2, 2));
         canvas.clear_dirty();
         canvas.set_pixel(3, 3, 0x5678);
         assert_eq!(canvas.dirty_region(), DirtyRegion::new(3, 3, 4, 4));
         assert_eq!(canvas.pixel(1, 1), Some(0x1234));
+    }
+
+    #[test]
+    fn clips_fills_and_glyphs_to_a_region() {
+        let mut info = test_info();
+        info.width = 12;
+        info.height = 20;
+        info.pitch = 48;
+        let mut pixels = [0u32; 240];
+        let canvas = Canvas::new(info, pixels.as_mut_ptr() as u64);
+        let clip = canvas.region(2, 4, 4, 6);
+        canvas.clear_dirty();
+
+        canvas.draw_glyph(clip, 0, 0, b'H'.into(), 7);
+        let rows = font::glyph(b'H'.into()).unwrap();
+        for y in 0..20u32 {
+            for x in 0..12u32 {
+                let inside = (2..6).contains(&x) && (4..10).contains(&y);
+                let lit = inside && rows[y as usize] & (0x80 >> x) != 0;
+                assert_eq!(canvas.pixel(x, y), Some(if lit { 7 } else { 0 }), "{x},{y}");
+            }
+        }
+        assert_eq!(canvas.dirty_region().as_tuple(), (2, 4, 4, 6));
+
+        canvas.fill(canvas.region(-5, 8, 100, 100).intersect(clip), 9);
+        assert_eq!(canvas.pixel(2, 8), Some(9));
+        assert_eq!(canvas.pixel(5, 9), Some(9));
+        assert_eq!(canvas.pixel(6, 8), Some(0));
+        assert_eq!(canvas.pixel(2, 10), Some(0));
+
+        // Off-screen and unknown characters must not touch memory.
+        canvas.draw_glyph(canvas.bounds(), -100, i32::MAX, b'H'.into(), 1);
+        canvas.draw_glyph(canvas.bounds(), 0, 0, u32::MAX, 1);
+        assert_eq!(canvas.pixel(0, 0), Some(0));
+    }
+
+    #[test]
+    fn other_sizes_must_fit_the_adapter_and_the_mapped_memory() {
+        let info = test_info();
+        for (width, height) in [(800, 600), (1280, 720), (1360, 768), (2560, 1440), (2560, 1600)] {
+            let resized = info.resized(width, height).unwrap();
+            assert_eq!((resized.width, resized.height, resized.pitch), (width, height, width * 4));
+            assert_eq!(resized.framebuffer_address(), info.framebuffer_address());
+        }
+        for (width, height) in [(1366, 768), (640, 480), (3840, 2160), (0, 0), (u32::MAX, u32::MAX)] {
+            assert!(info.resized(width, height).is_none());
+        }
+    }
+
+    #[test]
+    fn draws_the_visible_part_of_an_image() {
+        let mut info = test_info();
+        info.width = 4;
+        info.height = 3;
+        info.pitch = 16;
+        let mut pixels = [0u32; 12];
+        let canvas = Canvas::new(info, pixels.as_mut_ptr() as u64);
+        canvas.clear_dirty();
+        let mut palette = [0; 256];
+        for (index, color) in palette.iter_mut().enumerate() {
+            *color = index as u32 * 10;
+        }
+        // Three columns and rows of an image that is four wide.
+        let image = [1, 2, 3, 99, 4, 5, 6, 99, 7, 8, 9];
+        canvas.draw_image((-1, 1, 3, 3), &image, 4, &palette);
+        assert_eq!(pixels, [0, 0, 0, 0, 20, 30, 0, 0, 50, 60, 0, 0]);
+        assert_eq!(canvas.dirty_region(), DirtyRegion::new(0, 1, 2, 3));
+        canvas.draw_image((4, 0, 3, 3), &image, 4, &palette);
+        assert_eq!(pixels[3], 0);
     }
 
     #[test]
@@ -860,12 +1046,12 @@ mod tests {
         };
         framebuffer.canvas.clear_dirty();
         framebuffer.back_buffer.clear_dirty();
-        framebuffer.back_buffer.fill_rect(1, 1, 2, 2, 0x1234);
+        framebuffer.back_buffer.fill(framebuffer.back_buffer.region(1, 1, 2, 2), 0x1234);
         assert!(framebuffer.present());
         assert_eq!(framebuffer.canvas.pixel(1, 1), Some(0x1234));
         assert_eq!(framebuffer.canvas.pixel(0, 0), Some(0));
         assert!(framebuffer.back_buffer.dirty_region().is_empty());
-        framebuffer.back_buffer.fill_rect(3, 3, 1, 1, 0x5678);
+        framebuffer.back_buffer.fill(framebuffer.back_buffer.region(3, 3, 1, 1), 0x5678);
         assert!(framebuffer.present());
         assert_eq!(framebuffer.canvas.pixel(3, 3), Some(0x5678));
         assert!(framebuffer.back_buffer.dirty_region().is_empty());
@@ -897,7 +1083,7 @@ mod tests {
             kind: 1,
             acpi: 1,
         };
-        let frame_size = TARGET_WIDTH as u64 * TARGET_HEIGHT as u64 * 4;
+        let frame_size = FRAME_CAPACITY;
         assert_eq!(
             select_back_buffer(&[usable], frame_size),
             Some(BACK_BUFFER_PHYSICAL)
