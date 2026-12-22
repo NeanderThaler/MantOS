@@ -71,6 +71,13 @@ pub fn recv(id: u64, pointer: u64, length: u64) -> u64 {
     result(received)
 }
 
+pub fn resize(id: u64, columns: u64, rows: u64) -> u64 {
+    match (u16::try_from(columns), u16::try_from(rows)) {
+        (Ok(columns), Ok(rows)) => result(terminal::resize(id, columns, rows)),
+        _ => INVALID,
+    }
+}
+
 pub fn close(id: u64) -> u64 {
     result(terminal::close(id))
 }

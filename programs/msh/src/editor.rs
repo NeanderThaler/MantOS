@@ -4,29 +4,54 @@ use crate::{
     sys_read_file, sys_set_cursor, sys_translate, sys_write_file, sys_write_str, sys_write_vga,
 };
 
-const SCREEN_COLUMNS: usize = 80;
-const SCREEN_ROWS: usize = 25;
-const TEXT_ROWS: usize = 23;
-const ROW_CAPACITY: usize = SCREEN_COLUMNS * 4;
+/// The console may be larger, but the editor does not use more than this.
+const MAX_COLUMNS: usize = 240;
+const ROW_CAPACITY: usize = MAX_COLUMNS * 4;
 const MAX_NEWLINES: usize = 65536;
+
+/// The size of the console. The first row is the title and the last the help.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Screen {
+    columns: usize,
+    rows: usize,
+}
+
+impl Screen {
+    fn new((columns, rows): (usize, usize)) -> Self {
+        Self {
+            columns: columns.clamp(20, MAX_COLUMNS),
+            rows: rows.max(4),
+        }
+    }
+
+    fn current() -> Self {
+        Self::new(mantos_sdk::console_size())
+    }
+
+    fn text_rows(self) -> usize {
+        self.rows - 2
+    }
+}
 
 struct RowBuffer {
     bytes: [u8; ROW_CAPACITY],
     length: usize,
     columns: usize,
+    limit: usize,
 }
 
 impl RowBuffer {
-    fn new() -> Self {
+    fn new(limit: usize) -> Self {
         Self {
             bytes: [0; ROW_CAPACITY],
             length: 0,
             columns: 0,
+            limit,
         }
     }
 
     fn push_char(&mut self, character: char) {
-        if self.columns >= SCREEN_COLUMNS {
+        if self.columns >= self.limit {
             return;
         }
         let mut encoded = [0u8; 4];
@@ -69,6 +94,7 @@ struct Document<'a> {
     dirty: bool,
     crlf: [u8; MAX_NEWLINES],
     crlf_len: usize,
+    screen: Screen,
 }
 
 impl<'a> Document<'a> {
@@ -85,6 +111,7 @@ impl<'a> Document<'a> {
             dirty: false,
             crlf: [0; MAX_NEWLINES],
             crlf_len: 0,
+            screen: Screen::new((80, 25)),
         }
     }
 
@@ -117,13 +144,13 @@ impl<'a> Document<'a> {
         let (line, _, _, column) = self.line_info();
         if line < self.top_line {
             self.top_line = line;
-        } else if line >= self.top_line + TEXT_ROWS {
-            self.top_line = line + 1 - TEXT_ROWS;
+        } else if line >= self.top_line + self.screen.text_rows() {
+            self.top_line = line + 1 - self.screen.text_rows();
         }
         if column < self.horizontal {
             self.horizontal = column;
-        } else if column >= self.horizontal + SCREEN_COLUMNS {
-            self.horizontal = column + 1 - SCREEN_COLUMNS;
+        } else if column >= self.horizontal + self.screen.columns {
+            self.horizontal = column + 1 - self.screen.columns;
         }
     }
 
@@ -382,15 +409,16 @@ fn offset_at_column(bytes: &[u8], start: usize, end: usize, column: usize) -> us
     end
 }
 
-fn write_row(row: usize, bytes: &[u8]) {
-    if row >= SCREEN_ROWS || bytes.is_empty() {
+fn write_row(screen: Screen, row: usize, bytes: &[u8]) {
+    if row >= screen.rows || bytes.is_empty() {
         return;
     }
     sys_set_cursor(row, 0);
-    if row == SCREEN_ROWS - 1 {
+    if row == screen.rows - 1 {
+        // Filling the last cell would scroll the screen.
         let text = core::str::from_utf8(bytes).unwrap_or("?");
-        let mut limited = RowBuffer::new();
-        for character in text.chars().take(SCREEN_COLUMNS - 1) {
+        let mut limited = RowBuffer::new(screen.columns - 1);
+        for character in text.chars() {
             limited.push_char(character);
         }
         sys_write_vga(limited.as_slice());
@@ -400,9 +428,10 @@ fn write_row(row: usize, bytes: &[u8]) {
 }
 
 fn render_with_help(document: &Document, help: &[u8]) {
+    let screen = document.screen;
     sys_clear_screen();
 
-    let mut title = RowBuffer::new();
+    let mut title = RowBuffer::new(screen.columns);
     title.push_str("MantOS Edit");
     if document.path_length != 0 {
         title.push_str(" - ");
@@ -412,18 +441,18 @@ fn render_with_help(document: &Document, help: &[u8]) {
     if document.dirty {
         title.push_str(" *");
     }
-    write_row(0, title.as_slice());
+    write_row(screen, 0, title.as_slice());
 
     let (cursor_line, _, _, cursor_column) = document.line_info();
     let count = line_count(document.buffer, document.length);
     let mut start = line_start_at(document.buffer, document.length, document.top_line);
     let mut has_line = document.top_line < count;
-    for row in 0..TEXT_ROWS {
+    for row in 0..screen.text_rows() {
         if !has_line {
             continue;
         }
         let end = line_end(document.buffer, document.length, start);
-        let mut text = RowBuffer::new();
+        let mut text = RowBuffer::new(screen.columns);
         let mut column = 0;
         let line_text = core::str::from_utf8(&document.buffer[start..end]).unwrap_or("?");
         for (_, character) in line_text.char_indices() {
@@ -431,13 +460,13 @@ fn render_with_help(document: &Document, help: &[u8]) {
                 column += 1;
                 continue;
             }
-            if column >= document.horizontal + SCREEN_COLUMNS {
+            if column >= document.horizontal + screen.columns {
                 break;
             }
             text.push_display_char(character);
             column += 1;
         }
-        write_row(row + 1, text.as_slice());
+        write_row(screen, row + 1, text.as_slice());
         if end < document.length {
             start = end + 1;
         } else {
@@ -445,12 +474,12 @@ fn render_with_help(document: &Document, help: &[u8]) {
         }
     }
 
-    let mut help_row = RowBuffer::new();
+    let mut help_row = RowBuffer::new(screen.columns);
     let help_text = core::str::from_utf8(help).unwrap_or("?");
     for character in help_text.chars() {
         help_row.push_display_char(character);
     }
-    write_row(SCREEN_ROWS - 1, help_row.as_slice());
+    write_row(screen, screen.rows - 1, help_row.as_slice());
 
     let row = 1 + cursor_line - document.top_line;
     let column = cursor_column - document.horizontal;
@@ -458,7 +487,7 @@ fn render_with_help(document: &Document, help: &[u8]) {
 }
 
 fn render_normal(document: &Document, message: Option<&str>) {
-    let mut help = RowBuffer::new();
+    let mut help = RowBuffer::new(document.screen.columns);
     if let Some(message) = message {
         help.push_str(message);
     } else {
@@ -492,6 +521,23 @@ fn remove_input_character(input: &[u8], length: &mut usize) {
     *length = start;
 }
 
+/// Waits for a key. Returns 0 if the console changed its size instead.
+fn wait_key(document: &mut Document) -> u8 {
+    loop {
+        let scancode = sys_read_char();
+        if scancode != 0 {
+            return scancode;
+        }
+        let screen = Screen::current();
+        if screen != document.screen {
+            document.screen = screen;
+            document.ensure_visible();
+            return 0;
+        }
+        mantos_sdk::yield_now();
+    }
+}
+
 fn prompt_path(
     document: &mut Document,
     cwd: &[u8; path::PATH_CAPACITY],
@@ -505,9 +551,9 @@ fn prompt_path(
         let input_text = core::str::from_utf8(&input[..input_length]).unwrap_or("?");
         let input_columns = input_text.chars().count();
         let prefix_columns = 6;
-        let available = SCREEN_COLUMNS - prefix_columns;
+        let available = document.screen.columns - prefix_columns;
         let start = input_columns.saturating_sub(available - 1);
-        let mut help = RowBuffer::new();
+        let mut help = RowBuffer::new(document.screen.columns);
         help.push_str("File: ");
         let mut column = 0;
         for character in input_text.chars() {
@@ -523,9 +569,9 @@ fn prompt_path(
         }
         help.push_str(" Enter=OK Esc=Cancel");
         render_with_help(document, help.as_slice());
-        sys_set_cursor(SCREEN_ROWS - 1, prefix_columns + input_columns - start);
+        sys_set_cursor(document.screen.rows - 1, prefix_columns + input_columns - start);
 
-        let scancode = sys_read_char();
+        let scancode = wait_key(document);
         if scancode == 0 {
             continue;
         }
@@ -667,6 +713,7 @@ pub fn run(
     cwd_length: usize,
 ) {
     let mut document = Document::new(file_output());
+    document.screen = Screen::current();
     if let Err(message) = open_document(&mut document, argument, cwd, cwd_length) {
         sys_clear_screen();
         sys_write_str("edit: ");
@@ -682,8 +729,9 @@ pub fn run(
     render_normal(&document, None);
 
     loop {
-        let scancode = sys_read_char();
+        let scancode = wait_key(&mut document);
         if scancode == 0 {
+            render_normal(&document, None);
             continue;
         }
 
@@ -696,8 +744,8 @@ pub fn run(
                 0x4d => document.move_right(),
                 0x47 => document.move_home(),
                 0x4f => document.move_end(),
-                0x49 => document.move_vertical(-(TEXT_ROWS as isize)),
-                0x51 => document.move_vertical(TEXT_ROWS as isize),
+                0x49 => document.move_vertical(-(document.screen.text_rows() as isize)),
+                0x51 => document.move_vertical(document.screen.text_rows() as isize),
                 0x53 => document.delete(),
                 _ => {}
             }
@@ -761,8 +809,8 @@ pub fn run(
             0x4d => document.move_right(),
             0x47 => document.move_home(),
             0x4f => document.move_end(),
-            0x49 => document.move_vertical(-(TEXT_ROWS as isize)),
-            0x51 => document.move_vertical(TEXT_ROWS as isize),
+            0x49 => document.move_vertical(-(document.screen.text_rows() as isize)),
+            0x51 => document.move_vertical(document.screen.text_rows() as isize),
             0x53 => document.delete(),
             0x0e => document.backspace(),
             0x1c => {
@@ -876,5 +924,21 @@ mod tests {
         document.backspace();
         assert_eq!(&document.buffer[..document.length], b"abcd");
         assert_eq!(document.cursor, 2);
+    }
+
+    #[test]
+    fn scrolling_follows_the_console_size() {
+        let mut storage = [0u8; 256];
+        let mut document = Document::new(&mut storage);
+        for _ in 0..20 {
+            assert!(document.insert_newline());
+        }
+        assert!(document.insert_bytes(&[b'x'; 50]));
+        assert_eq!((document.top_line, document.horizontal), (0, 0));
+        document.screen = Screen::new((40, 12));
+        document.ensure_visible();
+        assert_eq!((document.top_line, document.horizontal), (11, 11));
+        document.screen = Screen::new((0, 0));
+        assert_eq!(document.screen.text_rows(), 2);
     }
 }

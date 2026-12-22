@@ -2,7 +2,7 @@
 
 `desktop` is a separate user-mode graphical process. It uses the [MantOS SDK](sdk.md) to query the framebuffer, draw through kernel syscalls, and consume keyboard and mouse events. The kernel shell starts `/bin/desktop`; the process is not part of the text-mode `msh` shell.
 
-It opens with a welcome screen. Click **New shell** or press F2 to open a terminal window with its own `msh`. Up to four can be open at once, because the kernel has four terminals.
+It opens with a welcome screen. Click **New shell** or press F2 to open a terminal window with its own `msh`. The menu can also open one that starts the text editor or the process list. Up to four windows can be open at once, because the kernel has four terminals.
 
 ## Controls
 
@@ -30,7 +30,7 @@ With the mouse:
 
 The System panel lists processes with their CPU time and updates once a second. The kernel does not report program names, so only the desktop and its own shells have one.
 
-Programs started from a desktop shell, such as `top` and `hello`, still print to the hidden text console. Only the output of `msh` itself appears in the window.
+Programs started from a shell, such as `top` and `hello`, read and write in its window. Closing a window ends its shell and every program started there. A window also closes when its shell ends.
 
 ## How it works
 
@@ -44,7 +44,9 @@ A host test paints many changes this way and compares each result with a complet
 
 Everything is made of filled rectangles and 8×16 bitmap characters. There is no transparency, smoothing or image loading. The kernel draws the characters, so one costs a single command. The [draw commands](../syscalls.md#graphics-and-mouse) are part of the syscall reference.
 
-The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text at the width of its window, up to 240 columns and 64 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Resizing does not wrap old text again, and there is no scrollback.
+The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text at the width of its window, up to 240 columns and 64 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again, and there is no scrollback.
+
+The desktop reports each window's columns and rows to the kernel, so that programs such as the editor can use the whole window.
 
 ## Artwork and font
 

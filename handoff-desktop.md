@@ -12,7 +12,9 @@ The chosen design is **Nightfall** with the **Clearing** layouts and the **Small
 - Windows can be moved, resized, hidden, closed, snapped to the left, right or top edge, and arranged as a grid, one large window beside the rest, or a cascade.
 - The taskbar has a menu, a button per shell, layout buttons and the process count. The System panel lists processes and their CPU time.
 - F10 ends the shells and returns to the text console. The desktop can then be started again.
-- The kernel has two new draw commands, `GLYPH` and `CLIP`. They extend `SYS_GFX_DRAW`; no syscall was added. **Kernel and desktop must be updated together.**
+- Programs started from a shell use its window for output and keys. `top`, `hello` and the `msh` editor work there. The menu opens the editor and `top` directly.
+- Closing a window ends its shell and all programs started in it, so nothing keeps running unseen.
+- `SYS_GFX_DRAW` has two new commands, `GLYPH` and `CLIP`. Syscalls 51 and 52 report the size of a terminal. **Kernel, desktop and `msh` must be updated together.**
 
 Three things changed for users: the desktop no longer opens a shell by itself, the Hello button is gone, and the mouse is no longer upside down.
 
@@ -26,12 +28,22 @@ Three things changed for users: the desktop no longer opens a shell by itself, t
 
 The memory gauge in V1 is unrealistic. The kernel reports the same image size for every process, so the real desktop shows process slots and CPU time.
 
+## How programs reach a window
+
+Every process has a console: a terminal number, or 0 for the VGA screen. A new process inherits it, and `terminal_bind` sets it for a shell. [console_syscall.rs](./kernel64/src/arch/x86_64/console_syscall.rs) sends the ordinary console calls to the right place, so programs need no changes.
+
+- A writer waits while its terminal is full. The desktop empties it in every round.
+- Clearing the screen and moving the cursor travel through the terminal as ANSI sequences.
+- Closing a terminal ends its programs. A program that ends the desktop from inside a window, such as `top` with `kill`, ends as well.
+
 ## Validation
 
 Recorded on 2026-12-22 with a clean build:
 
-- 15 desktop tests and all kernel and SDK host tests passed. One desktop test checks after each of many changes that repainting only the changed area equals a complete repaint.
+- 16 desktop tests and all kernel, `msh` and SDK host tests passed. One desktop test checks after each of many changes that repainting only the changed area equals a complete repaint.
 - In QEMU, on a copy of the disk image: typing (including umlauts), moving, snapping, resizing, hiding, the three layouts, the menu, the System panel, `exit`, closing, leaving, and starting again.
+- Also in QEMU: `hello` and `top` in a window, `cat` of a 45 KB file, editing and saving a file while the window changed size, closing windows with running programs, `top` ending the desktop, and ten restarts in a row. No process was left behind.
+- The text console still works as before, including the editor and serial output.
 - `tools/qemu_regression.py` and `tools/check_syscall_abi.py` passed.
 - Under QEMU without hardware acceleration, dragging kept up with the mouse. A full-screen redraw took about 0.4 seconds.
 
@@ -55,18 +67,18 @@ For automated checks, start QEMU with a monitor socket and use `sendkey`, `mouse
 
 ## Known limits
 
-- Programs started from a desktop shell, such as `top` and `hello`, print to the hidden text console. Only output from `msh` itself reaches the window.
-- `terminal_write` refuses more than 2,048 bytes at once and `msh` ignores the error, so `cat` of a larger file shows nothing in a window.
-- The `msh` editor does not work in a window, because terminals have no clear-screen or cursor control.
+- An interactive program started with `spawn` competes with the shell for keys. There is no foreground process yet.
+- There is no Ctrl+C. Close the window to stop a program that hangs.
+- The editor redraws its whole window for every key.
 - There is no scrollback, and resizing does not wrap old text again.
-- The desktop still busy-waits with `yield`.
+- The desktop and its shells still busy-wait with `yield`.
 
 ## Next steps
 
-1. **Send program output to the shell window.** Let a process started from a terminal inherit it, and route its console writes, and later its input, there. `top` is a good test. Decide what happens when the shell exits first.
-2. Split large `msh` writes into chunks of at most 2,048 bytes.
-3. Add clear-screen and cursor control to terminals, so the editor works.
-4. Then add programs to the menu again.
+1. Add a blocking read or a sleep call, so that the desktop, shells and servers stop using all CPU time. `REVIEW.md` item 15 describes it.
+2. Add scrollback to terminal windows.
+3. Add Ctrl+C and a foreground process for each terminal.
+4. Try the desktop on real hardware.
 
 ## Take care
 
@@ -75,4 +87,8 @@ For automated checks, start QEMU with a monitor socket and use `sendkey`, `mouse
 - The Spleen font requires [its license text](./kernel64/assets/SPLEEN-LICENSE.txt) to be distributed with MantOS images.
 - The saved text screen lies directly behind the graphics back buffer. Check [framebuffer.rs](./kernel64/src/drivers/framebuffer.rs) before moving either.
 
-This work was committed on `feature/msh-mcp-server`. The same folder held unrelated, uncommitted Raspberry Pi work at that time, described in `HANDOFF.md`. Stage files by name and review the diff before committing.
+## Branch
+
+The desktop is developed on `feature/nightfall-desktop`, in its own worktree at `C:\Projects\MantOS-desktop`. It branches from `feature/msh-mcp-server` at `cc35f1f`. The main folder holds unrelated, uncommitted Raspberry Pi work; leave it alone.
+
+Git ignores disk images, so each worktree needs its own `mantoshdd.img`. This one has a copy made on 2026-12-22; `make runMant` updates the programs and kernel in it.

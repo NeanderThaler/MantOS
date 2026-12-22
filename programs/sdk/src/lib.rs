@@ -49,6 +49,9 @@ const SYS_TERMINAL_READ: u64 = 38;
 const SYS_TERMINAL_WRITE: u64 = 39;
 const SYS_TERMINAL_RECV: u64 = 40;
 const SYS_TERMINAL_CLOSE: u64 = 41;
+const SYS_TERMINAL_RESIZE: u64 = 51;
+const SYS_CONSOLE_SIZE: u64 = 52;
+const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
 const FILE_READ_CAPACITY: usize = 65536;
@@ -69,16 +72,34 @@ pub fn write_char(byte: u8) {
     syscall1(SYS_WRITE_CHAR, from_u8(byte));
 }
 
+/// Returns how much text one write can take without splitting a character.
+fn write_length(bytes: &[u8]) -> usize {
+    if bytes.len() <= WRITE_CAPACITY {
+        return bytes.len();
+    }
+    (WRITE_CAPACITY - 3..=WRITE_CAPACITY)
+        .rev()
+        .find(|&end| bytes[end] & 0xc0 != 0x80)
+        .unwrap_or(WRITE_CAPACITY)
+}
+
+/// Writes to the console: the terminal this process was started from, or the
+/// VGA screen and serial port. A full terminal makes the caller wait.
 pub fn write_bytes(bytes: &[u8]) {
-    let result = syscall2(
-        SYS_WRITE_BYTES,
-        pointer(bytes.as_ptr()),
-        from_usize(bytes.len()),
-    );
-    if is_minus_one(result) {
-        for byte in bytes {
-            write_char(*byte);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (part, remaining) = rest.split_at(write_length(rest));
+        let result = syscall2(
+            SYS_WRITE_BYTES,
+            pointer(part.as_ptr()),
+            from_usize(part.len()),
+        );
+        if is_minus_one(result) {
+            for byte in part {
+                write_char(*byte);
+            }
         }
+        rest = remaining;
     }
 }
 
@@ -86,12 +107,13 @@ pub fn write_str(text: &str) {
     write_bytes(text.as_bytes());
 }
 
-/// Writes one character to the VGA console and serial port.
+/// Writes one character to the console.
 pub fn write_unicode(character: char) {
     syscall1(SYS_WRITE_UNICODE, from_u32(character as u32));
 }
 
-/// Writes UTF-8 to the VGA console only. The kernel accepts at most 4,096 bytes.
+/// Writes UTF-8 to the console, but never to the serial port. The kernel
+/// accepts at most 4,096 bytes.
 pub fn write_vga(bytes: &[u8]) -> bool {
     !is_minus_one(syscall2(
         SYS_WRITE_VGA,
@@ -104,7 +126,7 @@ pub fn clear_screen() {
     syscall1(SYS_CLEAR_SCREEN, ZERO);
 }
 
-/// Returns `false` if the position is outside the text console.
+/// Returns `false` if the position is outside the console.
 pub fn set_cursor(row: usize, column: usize) -> bool {
     result_equals(
         syscall2(SYS_SET_CURSOR, from_usize(row), from_usize(column)),
@@ -265,6 +287,27 @@ pub fn terminal_recv(id: u64, output: &mut [u8]) -> i64 {
     ))
 }
 
+/// Tells programs in a terminal how many columns and rows are visible.
+pub fn terminal_resize(id: u64, columns: usize, rows: usize) -> i64 {
+    let id = match target::from_u64(id) {
+        Some(id) => id,
+        None => return -1,
+    };
+    signed_result(syscall3(
+        SYS_TERMINAL_RESIZE,
+        id,
+        from_usize(columns),
+        from_usize(rows),
+    ))
+}
+
+/// Returns the columns and rows of the console.
+pub fn console_size() -> (usize, usize) {
+    let size = u32_result(syscall1(SYS_CONSOLE_SIZE, ZERO));
+    ((size >> 16) as usize, (size & 0xffff) as usize)
+}
+
+/// Closes a terminal and ends the programs that still use it.
 pub fn terminal_close(id: u64) -> i64 {
     let id = match target::from_u64(id) {
         Some(id) => id,
