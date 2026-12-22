@@ -2,6 +2,12 @@
 
 The `no_std` library exports two C ABI functions for validating the toolchain. Only the separate [kernel binary](src/kernel.rs) is intended for a firmware trial. Both are local builds; neither command below stages or executes an image on the Pi.
 
+## USB HID foundation and diagnostic
+
+[src/hid.rs](src/hid.rs) selects the HID boot protocol and converts boot keyboard and mouse reports through the shared `mantos_core::hid` decoder. The shared parser handles composite configurations and the DWC layer has direct and hub-routed control/interrupt-IN paths with bounded retries and data toggles. [discovery.rs](src/discovery.rs) implements EP0 negotiation, address assignment, configuration discovery, and hub-port reset/enumeration. Host tests cover these paths with scripted transfers and a test-only hub-backed interrupt model with delayed NAK/NYET and disconnects; the existing high-speed Ethernet path remains separate. [input.rs](src/input.rs) provides bounded keyboard/mouse queues, and the ARM self-test syscall handlers expose them.
+
+`make arm-hid` cross-builds the standalone `mantos-hid` diagnostic. It can enumerate a root device or the B+ hub, poll boot HID reports, and feed decoded events into the input queues. It does **not** start the scheduler or provide an end-to-end input service. A USB peripheral model and physical validation are still required before this is a validated input driver. Report descriptors, mouse wheel reports, Print Screen, and Pause remain later work.
+
 ## Driver contracts (WP-D1)
 
 The `driver`, `gpio`, `spi`, and `st7789` modules define hardware-independent contracts and configuration validation for the planned Raspberry Pi display work. Host mocks in `src/driver_contracts.rs` and the SPI tests verify the contracts with `cargo test --lib`.
@@ -59,6 +65,10 @@ The panel keeps its pixels through a board reset. [pi_panel.py](../../../tools/p
 ## Offline display checks (WP-D6)
 
 `make arm-display-check` runs the image on an emulated ARM1176 with a model of the board and panel. It compares every pixel, the diagnostic record, the pin modes and the reset time. Four failures must end safely: a stopped timer, a stuck SPI controller, a silent panel and a wrong pixel. The model cannot show whether the backlight is lit.
+
+## USB HID diagnostic build
+
+From the repository root, `make arm-hid` builds [src/hid_input.rs](src/hid_input.rs) as a separate image under `target/hid/`. The diagnostic feeds decoded reports into the bounded input queues and reports a result code after bounded enumeration and polling. It deliberately does not start the ARM scheduler or process syscalls, so it is not an end-to-end input-service image. Use a USB model before attempting a board trial; no physical USB test has been performed by this change.
 
 ## Prerequisites
 
@@ -161,7 +171,7 @@ make arm-native-log-check DTB=board.dtb        # use a device tree captured from
 - **Memory:** a program sees itself at `0x400000` and its 1 MiB stack below `0x800000`, like on the PC. Unlike there, its code is read-only and its data cannot be executed. The kernel and device registers are closed to it.
 - **Limits:** the board has 448 MiB for the processor. The kernel uses the first 32 MiB: 1 MiB for itself, and from 16 MiB a fixed 2 MiB for each of the eight processes.
 - **Faults:** a fault in a program ends only that program, with status 139. One in the kernel is saved in `KERNEL_FAULT`, and the watchdog resets the board.
-- **System calls:** starting, waiting for and stopping programs, arguments, writing text, reading a file, sleeping and yielding. All others return `-1`. See [Syscalls](../../../%23documentation/syscalls.md).
+- **System calls:** starting, waiting for and stopping programs, arguments, writing text, reading a file, sleeping and yielding. Handlers also read raw keyboard, layout-translation and mouse events from bounded input queues; the self-test does not exercise USB input. The separate HID diagnostic can feed those queues but does not start the syscall service. All others return `-1`. See [Syscalls](../../../%23documentation/syscalls.md).
 
 `make arm-selftest` builds the image. It cross-builds `hello`, `parent` and `worker` from the same sources as for the PC and puts them into the image as files. It uses no storage, USB or network. The lights and reset time work as for the SD images:
 

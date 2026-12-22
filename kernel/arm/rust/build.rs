@@ -17,10 +17,10 @@ fn main() {
             .status()
             .expect("ARM assembler required for the firmware entry");
         assert!(status.success(), "ARM entry assembly failed: {status}");
-        for bin in ["mantos-arm", "mantos-ethernet", "mantos-native-log", "mantos-display", "mantos-selftest", "mantos-system"] {
+        for bin in ["mantos-arm", "mantos-ethernet", "mantos-native-log", "mantos-display", "mantos-hid", "mantos-selftest", "mantos-system"] {
             // These hold the whole kernel, which owns the first two MiB.
             let whole = matches!(bin, "mantos-selftest" | "mantos-system");
-            let script = if bin == "mantos-native-log" || whole
+            let script = if matches!(bin, "mantos-native-log" | "mantos-hid") || whole
                 || (bin == "mantos-ethernet" && env::var_os("CARGO_FEATURE_ETHERNET_LOG").is_some())
             {
                 &native_log_script

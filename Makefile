@@ -106,7 +106,7 @@ bootkernel: boot/stage2/bootkernel.bin kernel.bin
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
-.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check arm-hid
 arm-build:
 	python3 kernel/arm/rust/build.py
 
@@ -129,6 +129,9 @@ arm-check:
 
 arm-display:
 	python3 kernel/arm/rust/build.py --display
+
+arm-hid:
+	python3 kernel/arm/rust/build.py --hid
 
 arm-display-check:
 	python3 kernel/arm/rust/build.py --display --check

@@ -8,6 +8,7 @@ pub mod file_calls;
 pub mod files;
 pub mod font;
 pub mod graphics;
+pub mod hid;
 pub mod keyboard_layout;
 pub mod lfn;
 pub mod log;

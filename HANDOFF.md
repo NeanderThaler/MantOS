@@ -43,6 +43,8 @@ The goal is one MantOS for the PC and the Pi, not two kernels. Code lives in `ke
 
 The scheduler, processes, drawing, the network, terminals, the console, file calls, keyboard layouts and the check of program files are shared since 2026-12-22. Both kernels run on them. So are the [allocator for memory pages](./kernel/shared/src/pages.rs) and the rules for [extra memory](./kernel/shared/src/extra_memory.rs). Up to 16 programs run at once. The desktop is merged; see [its handoff](./handoff-desktop.md).
 
+The USB keyboard and mouse code is merged too. System calls 2 and 21 read its queues on the Pi, but only the separate test image `mantos-hid` fills them so far, and it has not run on the board. Next: let the network thread, which owns the USB controller, find and poll the devices.
+
 **Threads and the PC's `hello`, `parent` and `worker` run in protected memory on the board since 2026-12-22.** See the [trial record](./%23documentation/raspberry-pi-plan.md#kernel-self-test-2026-12-22-passed).
 
 **MantOS runs on the board with a [status display](./%23documentation/programs/status.md) since 2026-12-22,** for five minutes at a time. The operator watched it live. See the [trial record](./%23documentation/raspberry-pi-plan.md#status-display-on-the-board-2026-12-22-passed).

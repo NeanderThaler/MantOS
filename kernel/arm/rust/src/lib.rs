@@ -6,8 +6,9 @@ pub mod card;
 #[cfg(target_arch = "arm")]
 pub mod console;
 pub mod driver;
-#[cfg(target_arch = "arm")]
-mod dwc;
+#[cfg(any(target_arch = "arm", test))]
+#[allow(dead_code)]
+pub mod dwc;
 pub use mantos_core::elf as elf32;
 #[cfg(target_arch = "arm")]
 mod enumerate;
@@ -42,7 +43,13 @@ pub mod st7789;
 #[cfg(test)]
 mod driver_contracts;
 
-#[cfg(target_arch = "arm")]
+#[cfg(any(target_arch = "arm", test))]
+pub mod hid;
+#[cfg(any(target_arch = "arm", test))]
+pub mod input;
+#[cfg(any(target_arch = "arm", test))]
+pub mod discovery;
+#[cfg(any(target_arch = "arm", test))]
 #[allow(dead_code)]
 pub mod usb;
 
