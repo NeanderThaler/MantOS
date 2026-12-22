@@ -1,5 +1,7 @@
 //! Checks program files in the ELF format, for 32-bit and 64-bit processors.
 
+use crate::pages::PAGE_SIZE;
+
 const ELF64_HEADER_SIZE: usize = 64;
 const ELF32_HEADER_SIZE: usize = 52;
 const ELF64_PROGRAM_HEADER_SIZE: u16 = 56;
@@ -43,6 +45,43 @@ pub struct ElfImage {
     pub entry: u64,
     pub segments: [ProgramSegment; MAX_LOAD_SEGMENTS],
     pub segment_count: usize,
+}
+
+impl ElfImage {
+    fn used_segments(&self) -> impl Iterator<Item = &ProgramSegment> {
+        self.segments[..self.segment_count].iter().filter(|segment| segment.mem_size != 0)
+    }
+
+    /// Whether the program uses only addresses from `start` up to `end`.
+    pub fn lies_within(&self, start: u64, end: u64) -> bool {
+        self.used_segments().all(|segment| {
+            let segment_end = segment.vaddr.checked_add(segment.mem_size);
+            segment.vaddr >= start && segment_end.is_some_and(|segment_end| segment_end <= end)
+        })
+    }
+
+    /// What the segments in a page allow together, or `None` if it is unused.
+    pub fn page_flags(&self, page: u64) -> Option<u32> {
+        self.used_segments()
+            .filter(|segment| {
+                segment.vaddr < page + PAGE_SIZE && page < segment.vaddr + segment.mem_size
+            })
+            .map(|segment| segment.flags)
+            .reduce(|all, flags| all | flags)
+    }
+
+    /// Copies what the file has for a page of zeros.
+    pub fn fill_page(&self, file: &[u8], page: u64, output: &mut [u8]) {
+        for segment in self.used_segments() {
+            let start = segment.vaddr.max(page);
+            let end = (segment.vaddr + segment.file_size).min(page + output.len() as u64);
+            if start < end {
+                let source = (segment.file_offset + start - segment.vaddr) as usize;
+                let (target, length) = ((start - page) as usize, (end - start) as usize);
+                output[target..target + length].copy_from_slice(&file[source..source + length]);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -361,6 +400,8 @@ fn u64_at(bytes: &[u8], offset: usize) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
 
     const IMAGE_SIZE: usize = 1024;
@@ -572,6 +613,37 @@ mod tests {
             put_u32(&mut bytes, header + 28, 0x1000);
         }
         bytes
+    }
+
+    #[test]
+    fn programs_are_loaded_page_by_page() {
+        const TEXT: u64 = 0x40_0000;
+        let file: std::vec::Vec<u8> = (0..=255).cycle().take(0x3000).collect();
+        let segment = |vaddr, mem_size, file_offset, file_size, flags| ProgramSegment {
+            vaddr, mem_size, file_offset, file_size, flags,
+        };
+        let mut segments = [ProgramSegment::EMPTY; MAX_LOAD_SEGMENTS];
+        segments[0] = segment(TEXT + 0x10, 0x1ff0, 0x20, 0x1ff0, 5);
+        segments[1] = segment(TEXT + 0x2ffe, 0x1003, 0x2101, 4, 6);
+        segments[2] = segment(TEXT + 0x9000, 0, 0, 0, 7);
+        let program = ElfImage { entry: TEXT, segments, segment_count: 3 };
+
+        let flags = [0, 1, 2, 3, 4, 9].map(|page| program.page_flags(TEXT + page * PAGE_SIZE));
+        assert_eq!(flags, [Some(5), Some(5), Some(6), Some(6), Some(6), None]);
+        let page = |number: u64| {
+            let mut output = std::vec![0; PAGE_SIZE as usize];
+            program.fill_page(&file, TEXT + number * PAGE_SIZE, &mut output);
+            output
+        };
+        assert_eq!((page(0)[0xf], &page(0)[0x10..]), (0, &file[0x20..0x1010]));
+        assert_eq!(page(1), file[0x1010..0x2010]);
+        assert_eq!((page(2)[0xffd], &page(2)[0xffe..]), (0, &file[0x2101..0x2103]));
+        assert_eq!(page(3)[..3], [file[0x2103], file[0x2104], 0]);
+        assert_eq!(page(4), [0; PAGE_SIZE as usize]);
+
+        assert!(program.lies_within(TEXT + 0x10, TEXT + 0x4001));
+        assert!(!program.lies_within(TEXT + 0x11, TEXT + 0x4001));
+        assert!(!program.lies_within(TEXT, TEXT + 0x4000));
     }
 
     #[test]

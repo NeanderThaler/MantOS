@@ -7,11 +7,7 @@ const ENTRIES: usize = 512;
 const DYNAMIC_TABLE: u64 = 1 << 11;
 const TABLE_FLAGS: u64 = PRESENT_USER | DYNAMIC_TABLE;
 
-static mut AREAS: [Area; super::MAX_PROCESSES] = [Area {
-    start: range::ANON_START,
-    end: range::USER_CANONICAL_END,
-    next: range::ANON_START,
-}; super::MAX_PROCESSES];
+static mut NEXT_ADDRESS: [u64; super::MAX_PROCESSES] = [range::ANON_START; super::MAX_PROCESSES];
 static mut DATA_PAGES: [u64; super::MAX_PROCESSES] = [0; super::MAX_PROCESSES];
 static mut TABLE_PAGES: [u64; super::MAX_PROCESSES] = [0; super::MAX_PROCESSES];
 
@@ -239,16 +235,21 @@ impl PageTables for Tables {
     }
 }
 
+fn area(slot: usize) -> Area {
+    Area {
+        start: range::ANON_START,
+        end: range::USER_CANONICAL_END,
+        next: unsafe { NEXT_ADDRESS[slot] },
+        memory: physical::usable_memory_bytes(),
+    }
+}
+
 pub fn reset(slot: usize) {
     if slot >= super::MAX_PROCESSES {
         return;
     }
     unsafe {
-        AREAS[slot] = Area {
-            start: range::ANON_START,
-            end: range::USER_CANONICAL_END,
-            next: range::ANON_START,
-        };
+        NEXT_ADDRESS[slot] = range::ANON_START;
         DATA_PAGES[slot] = 0;
         TABLE_PAGES[slot] = 0;
     }
@@ -271,11 +272,9 @@ pub fn map(length: u64) -> i64 {
         return NOT_USER;
     };
     let mut tables = Tables { page_directory, slot };
-    let result = extra_memory::map(
-        &mut tables,
-        unsafe { &mut AREAS[slot] },
-        length,
-    );
+    let mut area = area(slot);
+    let result = extra_memory::map(&mut tables, &mut area, length);
+    unsafe { NEXT_ADDRESS[slot] = area.next };
     crate::sched::interrupt_restore(flags);
     result
 }
@@ -287,12 +286,7 @@ pub fn unmap(address: u64, length: u64) -> i64 {
         return NOT_USER;
     };
     let mut tables = Tables { page_directory, slot };
-    let result = extra_memory::unmap(
-        &mut tables,
-        unsafe { &AREAS[slot] },
-        address,
-        length,
-    );
+    let result = extra_memory::unmap(&mut tables, &area(slot), address, length);
     crate::sched::interrupt_restore(flags);
     result
 }

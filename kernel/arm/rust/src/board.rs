@@ -759,6 +759,16 @@ pub unsafe fn check_tree_with_image_end(
         .ok_or(Error::Unsupported)
 }
 
+/// The bytes of a device tree.
+///
+/// # Safety
+/// [`check_tree_with_image_end`] must have accepted it, and it must not change.
+#[cfg(target_arch = "arm")]
+pub unsafe fn device_tree(address: usize) -> &'static [u8] {
+    let size = (address as *const u32).add(1).read();
+    core::slice::from_raw_parts(address as *const u8, u32::from_be(size) as usize)
+}
+
 #[cfg(target_arch = "arm")]
 pub fn drain() {
     unsafe {

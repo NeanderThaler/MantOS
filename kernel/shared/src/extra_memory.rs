@@ -20,12 +20,15 @@ pub trait PageTables {
     fn unmap(&mut self, address: u64) -> bool;
 }
 
-/// Addresses for extra memory, and where the next search starts.
+/// Addresses for extra memory, where the next search starts, and the bytes that
+/// all programs share. A larger request fails without a search, which could take
+/// very long.
 #[derive(Clone, Copy)]
 pub struct Area {
     pub start: u64,
     pub end: u64,
     pub next: u64,
+    pub memory: u64,
 }
 
 fn pages(length: u64) -> Option<(u64, u64)> {
@@ -91,6 +94,9 @@ pub fn map(tables: &mut impl PageTables, area: &mut Area, length: u64) -> i64 {
     };
     if size > area_size {
         return ADDRESS_SPACE_FULL;
+    }
+    if size > area.memory {
+        return NO_MEMORY;
     }
     let Some(start) = find_range(tables, area, size) else {
         return ADDRESS_SPACE_FULL;
@@ -201,6 +207,7 @@ mod tests {
             start: START,
             end: START + pages * PAGE_SIZE,
             next: START,
+            memory: pages * PAGE_SIZE,
         }
     }
 
@@ -251,6 +258,15 @@ mod tests {
         assert!(tables.mapped.is_empty());
         assert_eq!(area.next, START + PAGE_SIZE);
         assert_eq!(tables.unmaps.as_slice(), &[START + PAGE_SIZE]);
+    }
+
+    #[test]
+    fn more_than_all_memory_is_refused_without_a_search() {
+        let mut tables = Fake::new();
+        tables.foreign.insert(START);
+        let mut area = Area { end: 1 << 47, ..area(3) };
+        assert_eq!(map(&mut tables, &mut area, 1 << 46), NO_MEMORY);
+        assert_eq!(map(&mut tables, &mut area, 3 * PAGE_SIZE), (START + PAGE_SIZE) as i64);
     }
 
     #[test]
