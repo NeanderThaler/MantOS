@@ -190,6 +190,7 @@ python3 kernel/arm/check_selftest.py --show      # also print what the programs 
 
 - **Display:** [screen.rs](src/screen.rs) keeps the picture in memory and sends only pixels that changed, because a full picture takes a quarter of a second. Interrupts can happen after each row. One program at a time has the screen.
 - **Network:** [network.rs](src/network.rs) connects USB, the hub and the network chip to the [shared network](../../shared/src/net/stack.rs). The address is fixed when the image is built; change it with `build.py --system --address 192.168.178.36/24 --gateway 192.168.178.1`. Without a cable or a chip everything else goes on.
+- **Memory:** [memory.rs](src/memory.rs) gives programs single pages from all memory that the [device tree](src/memory_map.rs) leaves to the kernel, about 440 MiB. The first 8 MiB belong to the kernel. `demo worker 1 2 100000000` in the shell requests, fills and checks 200 MB.
 - **Shell:** `telnet` to the address of the Pi. It has no password. Files are part of the image and cannot be changed.
 - **Time limit:** nothing can end it yet, so it stops after 600 seconds. The watchdog then resets the board 12 seconds later, and Linux starts.
 - **Watchdog:** it is renewed only while threads run and `status` brings a new picture at least every 5 seconds. A failure before the end shows in the lights and the reset time: 1 flash and 90 s for the memory map, 2 and 120 s for the display. If `status` stops, the lights flash 3 times, and the reset comes at 150 s or within 12 seconds after that.

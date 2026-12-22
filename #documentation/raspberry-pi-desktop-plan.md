@@ -117,7 +117,7 @@ Each part gets its own small test image in QEMU before the next begins.
 **Done on 2026-12-22 for `hello`, `parent` and `worker`,** in QEMU and [on the board](raspberry-pi-plan.md#kernel-self-test-2026-12-22-passed). `make arm-selftest-check` [tests all five parts](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). Open is `msh`, which needs files, a console and input.
 
 1. **Exceptions:** [handlers](../kernel/arm/rust/src/interrupts.rs) for system calls, interrupts and faults. Showing a fault on the screen is open.
-2. **Memory protection and caches:** [the kernel in 1 MiB sections, programs in 4 KiB pages](../kernel/arm/rust/src/memory.rs). Device registers must never be cached, and the screen memory only be write-combined. After a program is loaded, the instruction cache must be emptied.
+2. **Memory protection and caches:** [the kernel in 1 MiB sections, programs in 4 KiB pages](../kernel/arm/rust/src/memory.rs) from all memory that the [device tree](../kernel/arm/rust/src/memory_map.rs) leaves to the kernel. Device registers must never be cached, and the screen memory only be write-combined. After a program is loaded, the instruction cache must be emptied.
 3. **Timer:** 100 interrupts per second from the system timer.
 4. **Switching:** two threads take turns, one sleeps and wakes, both end.
 5. **Programs:** start code and linker script for ARM in the [SDK](programs/sdk.md), then the existing checked [ELF32 loader](../kernel/shared/src/elf.rs).
