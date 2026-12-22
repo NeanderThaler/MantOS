@@ -1,9 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 66 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 67 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), but only the separate test image `mantos-hid` fills them so far. In MantOS itself, call 2 returns keys only in a terminal, such as one of [telnetd](programs/telnetd.md). Files are part of the kernel image, so call 13 fails. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
+- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), but only the separate test image `mantos-hid` fills them so far. In MantOS itself, call 2 returns keys only in a terminal, such as one of [telnetd](programs/telnetd.md). Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Module ABI boundary
 
@@ -85,9 +85,12 @@ The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to 
 | 5 | `SYS_FS_IS_DIR` | `path: ptr` | `1` for directory, otherwise `0`. |
 | 12 | `SYS_FS_EXISTS` | `path: ptr` | `1` for existing file, otherwise `0`. |
 | 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
+| 66 | `SYS_FS_DELETE` | `path: ptr` | `1` if a file was deleted, `0` if it could not be deleted. Directories and read-only files are not deleted. |
 | 55 | `SYS_FS_READ_RANGE` | `path: ptr`, `range: ptr`, `out: ptr` | Reads the part described by a 16-byte `FileRange`; returns the byte count, `0` past the end. |
 
 Use call 55 for files that may be larger than 64 KiB. It reads at most 65,536 bytes at once, and fewer only at the end of the file.
+
+`/tmp` is a flat, writable, case-insensitive memory filesystem on both machines. Names keep their spelling, contain at most 255 bytes, and cannot contain slashes, backslashes, control characters, `.` or `..`. Its contents and metadata use order-0 pages, are limited to one quarter of total machine memory, and are lost at a restart. Nothing in `/tmp` is written to the SD card or FAT disk. On the PC, `/tmp` also works when no disk is mounted; other paths still need the disk. Programs can be loaded from `/tmp`, and call 66 deletes files. Calls 64 and 65 are intentionally undocumented and reserved.
 
 Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` filesystem operation failed, `-4` directory output failed, `-5` filesystem not mounted.
 

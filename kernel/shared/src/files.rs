@@ -60,6 +60,11 @@ pub trait FileSystem {
     fn write(&mut self, path: &str, input: &[u8]) -> bool;
     fn is_file(&mut self, path: &str) -> bool;
     fn is_directory(&mut self, path: &str) -> bool;
+    /// Deletes a file. Read-only file systems return `false`.
+    fn delete(&mut self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
 }
 
 /// The contents of one entry in a [`RamFileSystem`].
