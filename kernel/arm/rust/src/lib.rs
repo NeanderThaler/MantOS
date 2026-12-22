@@ -17,6 +17,7 @@ pub mod gpio;
 #[cfg(target_arch = "arm")]
 pub mod interrupts;
 pub mod memory;
+pub mod memory_map;
 pub mod mmio;
 #[cfg(target_arch = "arm")]
 pub mod native_card;
