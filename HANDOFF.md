@@ -41,17 +41,20 @@ The first logged trial stopped at the USB power request. That request takes 0.52
 
 The goal is one MantOS for the PC and the Pi, not two kernels. Code lives in `kernel/shared`, `kernel/x64` and `kernel/arm`; these were `shared`, `kernel64` and `kernelarm`. New logic that does not touch hardware belongs in `kernel/shared`.
 
-To merge a branch from before the move, let Git put its new files in the new folders:
+The scheduler, process table, terminals and keyboard layouts are shared since 2026-12-22. The PC runs on them. The desktop is merged; see [its handoff](./handoff-desktop.md).
+
+`feature/pi-gpio-st7789` holds display drivers that are not merged. It starts from before the move. Let Git put its new files in the new folders:
 
 ```sh
-git -c merge.directoryRenames=true merge <branch>
+git -c merge.directoryRenames=true merge feature/pi-gpio-st7789
 ```
 
 ## Next steps
 
 1. **Test failure behavior on the board:** an unplugged cable, then a second normal run.
-2. **Make the log and network part of the normal ARM kernel** instead of separate trial images. Keep the location, marker and write-range checks. This needs a watchdog policy for longer runs.
-3. **Continue with WP09 to WP11** in the [roadmap](./%23documentation/immediate-next-steps.md): memory, scheduling and user programs on ARM.
+2. **Give ARM the processor part of the shared scheduler:** exceptions, a timer interrupt, context switching and interrupt blocking. Prove two threads in QEMU first. Compare with the [PC part](./kernel/x64/src/sched/mod.rs).
+3. **Build one ARM kernel that keeps running,** with the log and network as threads. Keep the location, marker and write-range checks. This needs a watchdog policy for longer runs.
+4. **Run the same `hello` program on both machines.** The [Pi desktop plan](./%23documentation/raspberry-pi-desktop-plan.md) lists the steps, including the system calls that are still tied to the PC.
 
 The operator allows further trials on this Pi without asking each time, within the same limits: writes only to the log, the exact pinned image, and boot files restored and checked afterwards. Only power-cycle if Linux has not returned after about 10 minutes.
 

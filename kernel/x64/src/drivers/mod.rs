@@ -4,7 +4,6 @@ pub mod e1000;
 pub mod font;
 pub mod framebuffer;
 pub mod keyboard;
-mod keyboard_layout;
 pub mod mouse;
 pub mod pci;
 pub mod port;

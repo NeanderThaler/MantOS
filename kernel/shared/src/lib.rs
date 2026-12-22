@@ -2,6 +2,7 @@
 
 pub mod boot;
 pub mod files;
+pub mod keyboard_layout;
 pub mod log;
 pub mod net;
 pub mod process;

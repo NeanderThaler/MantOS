@@ -139,7 +139,7 @@ When the process that owns graphics ends, the kernel turns the graphics mode off
 
 ## Terminals
 
-The [terminal service](../kernel/x64/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. Programs started by the shell share its terminal through the [console calls](#console-and-keyboard). The [terminal handlers](../kernel/x64/src/arch/x86_64/terminal_syscall.rs) transfer at most 2,048 bytes per call.
+The [terminal service](../kernel/shared/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. Programs started by the shell share its terminal through the [console calls](#console-and-keyboard). The [terminal handlers](../kernel/x64/src/arch/x86_64/terminal_syscall.rs) transfer at most 2,048 bytes per call.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
