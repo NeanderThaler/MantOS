@@ -22,6 +22,8 @@ const ARP_CACHE_SIZE: usize = 4;
 const MAX_SOCKETS: usize = 4;
 pub const UDP_FD_BASE: u64 = MAX_SOCKETS as u64;
 const RETRANSMIT_TICKS: u64 = 50;
+/// How long a closed descriptor's connection may take to finish (10 seconds).
+const LINGER_TICKS: u64 = 1000;
 
 const TCP_FIN: u8 = 1 << 0;
 const TCP_SYN: u8 = 1 << 1;
@@ -53,6 +55,10 @@ enum LastPacket {
 
 #[derive(Clone, Copy)]
 struct Socket {
+    /// Process holding the descriptor. `None` with an open state means that the
+    /// descriptor was closed but the connection is still shutting down.
+    owner: Option<u32>,
+    closed_tick: u64,
     state: TcpState,
     local_port: u16,
     peer_ip: u32,
@@ -77,6 +83,8 @@ struct Socket {
 
 impl Socket {
     const EMPTY: Self = Self {
+        owner: None,
+        closed_tick: 0,
         state: TcpState::Closed,
         local_port: 0,
         peer_ip: 0,
@@ -153,10 +161,26 @@ fn socket() -> &'static mut Socket {
 }
 
 fn socket_at(fd: u64) -> Option<&'static mut Socket> {
-    if fd >= MAX_SOCKETS as u64 {
-        return None;
-    }
-    Some(&mut socket_table()[fd as usize])
+    let index = usize::try_from(fd).ok()?;
+    let pid = crate::sched::current_id();
+    socket_table()
+        .get_mut(index)
+        .filter(|socket| socket.owner == Some(pid))
+}
+
+fn claim_socket(table: &mut [Socket], pid: u32) -> Option<usize> {
+    let index = table
+        .iter()
+        .position(|socket| socket.owner.is_none() && socket.state == TcpState::Closed)?;
+    table[index] = Socket::EMPTY;
+    table[index].owner = Some(pid);
+    Some(index)
+}
+
+fn port_held_by_other(table: &[Socket], port: u16, pid: u32) -> bool {
+    table.iter().any(|socket| {
+        socket.local_port == port && socket.owner.is_some_and(|owner| owner != pid)
+    })
 }
 
 fn udp_socket_table() -> &'static mut [udp::Socket; udp::MAX_SOCKETS] {
@@ -174,7 +198,8 @@ fn udp_fd_index(fd: u64) -> Option<usize> {
 
 fn udp_socket_at(fd: u64) -> Option<&'static mut udp::Socket> {
     let index = udp_fd_index(fd)?;
-    Some(&mut udp_socket_table()[index])
+    let pid = crate::sched::current_id();
+    Some(&mut udp_socket_table()[index]).filter(|socket| socket.in_use && socket.owner == pid)
 }
 
 fn learn_arp(ip: u32, mac: [u8; 6]) {
@@ -297,6 +322,16 @@ fn clear_connection(socket: &mut Socket) {
     socket.peer_closed = false;
     socket.last_packet = LastPacket::None;
     socket.last_tick = 0;
+}
+
+/// Drops the active connection immediately and tells the peer.
+fn abort_connection() {
+    let socket = socket();
+    if !matches!(socket.state, TcpState::Closed | TcpState::Listening) {
+        let _ = send_tcp(TCP_RST | TCP_ACK, socket.send_next, socket.receive_next, &[]);
+    }
+    socket.state = TcpState::Closed;
+    clear_connection(socket);
 }
 
 fn compact_send_buffer(socket: &mut Socket) {
@@ -440,6 +475,14 @@ fn retransmit() {
 }
 
 fn drive_socket() {
+    let socket = socket();
+    if socket.owner.is_none()
+        && socket.state != TcpState::Closed
+        && timer::ticks().wrapping_sub(socket.closed_tick) >= LINGER_TICKS
+    {
+        abort_connection();
+        return;
+    }
     send_next_data();
     maybe_send_fin();
     retransmit();
@@ -830,14 +873,8 @@ pub fn poll() {
 
 pub fn socket_open() -> i64 {
     let flags = crate::sched::interrupt_save();
-    let mut result = WOULD_BLOCK;
-    for index in 0..MAX_SOCKETS {
-        if socket_table()[index].state == TcpState::Closed {
-            socket_table()[index] = Socket::EMPTY;
-            result = index as i64;
-            break;
-        }
-    }
+    let result = claim_socket(socket_table(), crate::sched::current_id())
+        .map_or(WOULD_BLOCK, |index| index as i64);
     crate::sched::interrupt_restore(flags);
     result
 }
@@ -847,11 +884,12 @@ pub fn bind(fd: u64, port: u16) -> i64 {
         return INVALID;
     }
     let flags = crate::sched::interrupt_save();
+    let port_taken = port_held_by_other(socket_table(), port, crate::sched::current_id());
     let Some(socket) = socket_at(fd) else {
         crate::sched::interrupt_restore(flags);
         return INVALID;
     };
-    let result = if socket.state == TcpState::Closed {
+    let result = if socket.state == TcpState::Closed && !port_taken {
         socket.local_port = port;
         0
     } else {
@@ -968,21 +1006,38 @@ pub fn close(fd: u64) -> i64 {
         return INVALID;
     };
     unsafe { ACTIVE_SOCKET = fd as usize };
-    let result = match socket.state {
+    socket.owner = None;
+    socket.closed_tick = timer::ticks();
+    match socket.state {
         TcpState::Established => {
             socket.close_pending = true;
             maybe_send_fin();
-            0
         }
-        TcpState::Listening | TcpState::Closed => {
-            socket.state = TcpState::Closed;
-            clear_connection(socket);
-            0
-        }
-        _ => WOULD_BLOCK,
-    };
+        TcpState::Closed | TcpState::Listening | TcpState::SynReceived => abort_connection(),
+        TcpState::FinWait1 | TcpState::LastAck => {}
+    }
     crate::sched::interrupt_restore(flags);
-    result
+    0
+}
+
+/// Closes every descriptor that an ending process still holds. Its connections
+/// are reset, because nothing remains to finish the exchange.
+pub fn release_process(pid: u32) {
+    let flags = crate::sched::interrupt_save();
+    for index in 0..MAX_SOCKETS {
+        if socket_table()[index].owner == Some(pid) {
+            unsafe { ACTIVE_SOCKET = index };
+            abort_connection();
+            socket_table()[index].owner = None;
+        }
+    }
+    unsafe { ACTIVE_SOCKET = 0 };
+    for socket in udp_socket_table() {
+        if socket.in_use && socket.owner == pid {
+            *socket = udp::Socket::EMPTY;
+        }
+    }
+    crate::sched::interrupt_restore(flags);
 }
 
 pub fn udp_socket_open() -> i64 {
@@ -992,6 +1047,7 @@ pub fn udp_socket_open() -> i64 {
         if !udp_socket_table()[index].in_use {
             udp_socket_table()[index] = udp::Socket::EMPTY;
             udp_socket_table()[index].in_use = true;
+            udp_socket_table()[index].owner = crate::sched::current_id();
             result = (UDP_FD_BASE + index as u64) as i64;
             break;
         }
@@ -1008,12 +1064,16 @@ pub fn udp_bind(fd: u64, port: u16) -> i64 {
         return INVALID;
     }
     let flags = crate::sched::interrupt_save();
+    if udp_socket_at(fd).is_none() {
+        crate::sched::interrupt_restore(flags);
+        return INVALID;
+    }
     let table = udp_socket_table();
     if table.iter().any(|socket| socket.in_use && socket.local_port == port) {
         crate::sched::interrupt_restore(flags);
         return ERROR;
     }
-    let result = if !table[index].in_use || table[index].local_port != 0 {
+    let result = if table[index].local_port != 0 {
         ERROR
     } else {
         table[index].local_port = port;
@@ -1032,7 +1092,7 @@ pub fn udp_connect(fd: u64, destination_ip: u32, destination_port: u16) -> i64 {
         crate::sched::interrupt_restore(flags);
         return INVALID;
     };
-    let result = if socket.in_use && socket.local_port != 0 {
+    let result = if socket.local_port != 0 {
         socket.peer_ip = destination_ip;
         socket.peer_port = destination_port;
         0
@@ -1057,7 +1117,7 @@ pub fn udp_send(
         crate::sched::interrupt_restore(flags);
         return INVALID;
     };
-    if !socket.in_use || socket.local_port == 0 {
+    if socket.local_port == 0 {
         crate::sched::interrupt_restore(flags);
         return ERROR;
     }
@@ -1101,7 +1161,7 @@ pub fn udp_receive_from(
         crate::sched::interrupt_restore(flags);
         return INVALID;
     };
-    let result = if !socket.in_use || socket.local_port == 0 {
+    let result = if socket.local_port == 0 {
         ERROR
     } else if let Some((length, ip, port)) = socket.receive(output) {
         *source_ip = ip;
@@ -1129,10 +1189,6 @@ pub fn udp_close(fd: u64) -> i64 {
         crate::sched::interrupt_restore(flags);
         return INVALID;
     };
-    if !socket.in_use {
-        crate::sched::interrupt_restore(flags);
-        return ERROR;
-    }
     *socket = udp::Socket::EMPTY;
     crate::sched::interrupt_restore(flags);
     0
@@ -1166,6 +1222,35 @@ mod tests {
         assert_eq!(udp_fd_index(UDP_FD_BASE + 3), Some(3));
         assert_eq!(udp_fd_index(UDP_FD_BASE - 1), None);
         assert_eq!(udp_fd_index(UDP_FD_BASE + 4), None);
+    }
+
+    #[test]
+    fn a_claimed_socket_is_not_handed_out_twice() {
+        let mut table = [Socket::EMPTY; 2];
+        assert_eq!(claim_socket(&mut table, 1), Some(0));
+        assert_eq!(claim_socket(&mut table, 2), Some(1));
+        assert_eq!(claim_socket(&mut table, 3), None);
+    }
+
+    #[test]
+    fn a_closed_descriptor_is_reused_only_after_its_connection_ends() {
+        let mut table = [Socket::EMPTY; 1];
+        table[0].state = TcpState::LastAck;
+        assert_eq!(claim_socket(&mut table, 1), None);
+        table[0].state = TcpState::Closed;
+        assert_eq!(claim_socket(&mut table, 1), Some(0));
+    }
+
+    #[test]
+    fn a_port_is_reserved_against_other_processes_until_released() {
+        let mut table = [Socket::EMPTY; 2];
+        table[0].owner = Some(1);
+        table[0].local_port = 80;
+        assert!(port_held_by_other(&table, 80, 2));
+        assert!(!port_held_by_other(&table, 80, 1));
+        assert!(!port_held_by_other(&table, 23, 2));
+        table[0].owner = None;
+        assert!(!port_held_by_other(&table, 80, 2));
     }
 
     #[test]

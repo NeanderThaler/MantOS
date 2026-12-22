@@ -196,8 +196,9 @@ pub(crate) fn sys_read_char() -> u8 {
             if result > 0 {
                 return buffer[0];
             }
+            // The terminal's owner has closed it or ended.
             if result < 0 {
-                return 0;
+                sdk::exit(0);
             }
             sdk::yield_now();
         }

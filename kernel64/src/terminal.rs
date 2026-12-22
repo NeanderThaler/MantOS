@@ -169,6 +169,23 @@ pub fn recv_output(id: u64, output: &mut [u8]) -> i64 {
     length as i64
 }
 
+fn release_in(table: &mut [Terminal], pid: u32) {
+    for terminal in table.iter_mut().filter(|terminal| terminal.active) {
+        if terminal.owner == pid {
+            *terminal = Terminal::EMPTY;
+        } else if terminal.shell == pid {
+            terminal.shell = 0;
+        }
+    }
+}
+
+/// Closes the terminals owned by an ending process and detaches it from others.
+pub fn release_process(pid: u32) {
+    let flags = crate::sched::interrupt_save();
+    release_in(terminals(), pid);
+    crate::sched::interrupt_restore(flags);
+}
+
 pub fn close(id: u64) -> i64 {
     let Some(index) = index(id) else { return NOT_FOUND };
     let flags = crate::sched::interrupt_save();
@@ -181,4 +198,29 @@ pub fn close(id: u64) -> i64 {
     };
     crate::sched::interrupt_restore(flags);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ending_process_releases_only_its_own_terminals() {
+        let terminal = |owner, shell| Terminal {
+            active: true,
+            owner,
+            shell,
+            ..Terminal::EMPTY
+        };
+        let mut table = [terminal(1, 10), terminal(1, 11), terminal(2, 12)];
+
+        release_in(&mut table, 12);
+        assert!(table[2].active);
+        assert_eq!(table[2].shell, 0);
+        assert_eq!(table[0].shell, 10);
+
+        release_in(&mut table, 1);
+        assert!(!table[0].active && !table[1].active);
+        assert!(table[2].active);
+    }
 }
