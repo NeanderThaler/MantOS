@@ -196,25 +196,21 @@ pub fn run() -> ! {
                         }
                     } else if command_equals(&command[..length], b"ps") {
                         handled = true;
-                        let processes = crate::process::snapshot();
-                        let mut count = 0;
-                        for process in processes
-                            .iter()
-                            .filter(|process| process.state != crate::process::ProcessState::Empty)
-                        {
-                            count += 1;
+                        let mut last = 0;
+                        while let Some((id, state)) = crate::process::next_after(last) {
+                            last = id;
                             serial::write_str("pid=");
                             vga::write_str("pid=");
-                            write_pid(process.id);
+                            write_pid(id);
                             serial::write_str(" state=");
                             vga::write_str(" state=");
-                            let state = process_state_name(process.state);
+                            let state = process_state_name(state);
                             serial::write_str(state);
                             vga::write_str(state);
                             serial::write(b'\n');
                             vga::write_char(b'\n');
                         }
-                        if count == 0 {
+                        if last == 0 {
                             serial::write_str("no processes\n");
                             vga::write_str("no processes\n");
                         }

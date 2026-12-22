@@ -90,7 +90,7 @@ fn receive<T: Target>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::stack::{Config, ERROR, WOULD_BLOCK};
+    use crate::net::stack::{Config, NetworkConfig, ERROR, WOULD_BLOCK};
     use crate::runtime::tests::{set_running, user_memory, Machine};
 
     const LOCAL: u32 = 0x7f00_0001;
@@ -137,6 +137,21 @@ mod tests {
         assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), 0);
         assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), INVALID);
         assert_eq!(call(1000, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn dns_server_call_does_not_change_network_information() {
+        Machine::network(|stack| {
+            stack.configure_network(
+                NetworkConfig::fixed(Config { mac: [2; 6], ip: LOCAL, netmask: !0, gateway: 0 })
+                    .with_dns(0x0808_0808),
+            );
+        });
+        assert_eq!(
+            crate::syscall::dispatch::<Machine>(SYS_DNS_SERVER, 0, 0, 0),
+            0x0808_0808
+        );
+        Machine::network(|stack| assert_eq!(stack.dns_server(), 0x0808_0808));
     }
 
     #[test]

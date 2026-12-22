@@ -65,6 +65,11 @@ STATUS_ELF = $(STATUS_DIR)/target/x86_64-unknown-none/release/status
 STATUS_ENTRY = $(STATUS_DIR)/target/entry.o
 STATUS_RS_SOURCES = $(wildcard $(STATUS_DIR)/src/*.rs $(STATUS_DIR)/../sdk/src/*.rs)
 
+NSLOOKUP_DIR = programs/nslookup
+NSLOOKUP_ELF = $(NSLOOKUP_DIR)/target/x86_64-unknown-none/release/nslookup
+NSLOOKUP_ENTRY = $(NSLOOKUP_DIR)/target/entry.o
+NSLOOKUP_RS_SOURCES = $(wildcard $(NSLOOKUP_DIR)/src/*.rs $(NSLOOKUP_DIR)/../sdk/src/*.rs)
+
 LOAD_DIR = programs/load
 LOAD_ELF = $(LOAD_DIR)/target/x86_64-unknown-none/release/load
 LOAD_ENTRY = $(LOAD_DIR)/target/entry.o
@@ -173,15 +178,15 @@ $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 
 $(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(wildcard $(KERNEL64_DIR)/assets/*.dat) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
 	rm -f $@
-	cd $(KERNEL64_DIR) && cargo build --release
+	cd $(KERNEL64_DIR) && cargo build --release --locked
 
 $(KERNEL64_BIN): $(KERNEL64_ELF)
 	objcopy -O binary $< $@
 
 $(KERNEL64_SYS): $(KERNEL64_BIN)
-	@size=$$(stat -c %s $<); if [ $$size -gt 131072 ]; then echo "kernel64 image exceeds 128 KiB loader capacity" >&2; exit 1; fi
+	@size=$$(stat -c %s $<); if [ $$size -gt 524288 ]; then echo "kernel64 image exceeds 512 KiB loader capacity" >&2; exit 1; fi
 	dd if=$< of=$@ bs=512 conv=sync status=none
-	truncate -s 131072 $@
+	truncate -s 524288 $@
 
 $(MODULE_EXAMPLE): tools/make_example_module.py
 	python3 tools/make_example_module.py
@@ -198,7 +203,7 @@ $(MSH_ENTRY): $(MSH_DIR)/../sdk/src/entry.asm
 
 $(MSH_ELF): $(MSH_RS_SOURCES) $(MSH_ENTRY) $(MSH_DIR)/../sdk/linker.ld $(MSH_DIR)/Cargo.toml $(MSH_DIR)/.cargo/config.toml
 	rm -f $@
-	cd $(MSH_DIR) && cargo build --release
+	cd $(MSH_DIR) && cargo build --release --locked
 
 .PHONY: worker_image
 worker_image: $(WORKER_ELF)
@@ -209,7 +214,7 @@ $(WORKER_ENTRY): $(WORKER_DIR)/../sdk/src/entry.asm
 
 $(WORKER_ELF): $(WORKER_RS_SOURCES) $(WORKER_ENTRY) $(WORKER_DIR)/../sdk/linker.ld $(WORKER_DIR)/Cargo.toml $(WORKER_DIR)/.cargo/config.toml
 	rm -f $@
-	cd $(WORKER_DIR) && cargo build --release
+	cd $(WORKER_DIR) && cargo build --release --locked
 
 .PHONY: hello_image
 hello_image: $(HELLO_ELF)
@@ -219,7 +224,7 @@ $(HELLO_ENTRY): $(HELLO_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(HELLO_ELF): $(HELLO_RS_SOURCES) $(HELLO_ENTRY) $(HELLO_DIR)/../sdk/linker.ld $(HELLO_DIR)/Cargo.toml $(HELLO_DIR)/.cargo/config.toml
-	cd $(HELLO_DIR) && cargo build --release
+	cd $(HELLO_DIR) && cargo build --release --locked
 
 .PHONY: parent_image
 parent_image: $(PARENT_ELF)
@@ -229,7 +234,7 @@ $(PARENT_ENTRY): $(PARENT_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(PARENT_ELF): $(PARENT_RS_SOURCES) $(PARENT_ENTRY) $(PARENT_DIR)/../sdk/linker.ld $(PARENT_DIR)/Cargo.toml $(PARENT_DIR)/.cargo/config.toml
-	cd $(PARENT_DIR) && cargo build --release
+	cd $(PARENT_DIR) && cargo build --release --locked
 
 .PHONY: desktop_image
 desktop_image: $(DESKTOP_ELF)
@@ -239,7 +244,7 @@ $(DESKTOP_ENTRY): $(DESKTOP_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(DESKTOP_ELF): $(DESKTOP_RS_SOURCES) $(wildcard $(DESKTOP_DIR)/assets/*) $(DESKTOP_ENTRY) $(DESKTOP_DIR)/../sdk/linker.ld $(DESKTOP_DIR)/Cargo.toml $(DESKTOP_DIR)/.cargo/config.toml
-	cd $(DESKTOP_DIR) && cargo build --release
+	cd $(DESKTOP_DIR) && cargo build --release --locked
 
 .PHONY: calculator_image
 calculator_image: $(CALCULATOR_ELF)
@@ -249,7 +254,7 @@ $(CALCULATOR_ENTRY): $(CALCULATOR_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(CALCULATOR_ELF): $(CALCULATOR_RS_SOURCES) $(CALCULATOR_ENTRY) $(CALCULATOR_DIR)/../sdk/linker.ld $(CALCULATOR_DIR)/Cargo.toml $(CALCULATOR_DIR)/.cargo/config.toml
-	cd $(CALCULATOR_DIR) && cargo build --release
+	cd $(CALCULATOR_DIR) && cargo build --release --locked
 
 .PHONY: notepad_image
 notepad_image: $(NOTEPAD_ELF)
@@ -259,7 +264,7 @@ $(NOTEPAD_ENTRY): $(NOTEPAD_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/.cargo/config.toml
-	cd $(NOTEPAD_DIR) && cargo build --release
+	cd $(NOTEPAD_DIR) && cargo build --release --locked
 
 .PHONY: top_image
 top_image: $(TOP_ELF)
@@ -269,7 +274,7 @@ $(TOP_ENTRY): $(TOP_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(TOP_ELF): $(TOP_RS_SOURCES) $(TOP_ENTRY) $(TOP_DIR)/../sdk/linker.ld $(TOP_DIR)/Cargo.toml $(TOP_DIR)/.cargo/config.toml
-	cd $(TOP_DIR) && cargo build --release
+	cd $(TOP_DIR) && cargo build --release --locked
 
 .PHONY: status_image
 status_image: $(STATUS_ELF)
@@ -279,7 +284,17 @@ $(STATUS_ENTRY): $(STATUS_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(STATUS_ELF): $(STATUS_RS_SOURCES) $(STATUS_ENTRY) $(STATUS_DIR)/../sdk/linker.ld $(STATUS_DIR)/Cargo.toml $(STATUS_DIR)/.cargo/config.toml
-	cd $(STATUS_DIR) && cargo build --release
+	cd $(STATUS_DIR) && cargo build --release --locked
+
+.PHONY: nslookup_image
+nslookup_image: $(NSLOOKUP_ELF)
+
+$(NSLOOKUP_ENTRY): $(NSLOOKUP_DIR)/../sdk/src/entry.asm
+	mkdir -p $(NSLOOKUP_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(NSLOOKUP_ELF): $(NSLOOKUP_RS_SOURCES) $(NSLOOKUP_ENTRY) $(NSLOOKUP_DIR)/../sdk/linker.ld $(NSLOOKUP_DIR)/Cargo.toml $(NSLOOKUP_DIR)/.cargo/config.toml
+	cd $(NSLOOKUP_DIR) && cargo build --release --locked
 
 .PHONY: load_image
 load_image: $(LOAD_ELF)
@@ -289,7 +304,7 @@ $(LOAD_ENTRY): $(LOAD_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(LOAD_ELF): $(LOAD_RS_SOURCES) $(LOAD_ENTRY) $(LOAD_DIR)/../sdk/linker.ld $(LOAD_DIR)/Cargo.toml $(LOAD_DIR)/.cargo/config.toml
-	cd $(LOAD_DIR) && cargo build --release
+	cd $(LOAD_DIR) && cargo build --release --locked
 
 .PHONY: demo_image
 demo_image: $(DEMO_ELF)
@@ -299,7 +314,7 @@ $(DEMO_ENTRY): $(DEMO_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(DEMO_ELF): $(DEMO_RS_SOURCES) $(DEMO_ENTRY) $(DEMO_DIR)/../sdk/linker.ld $(DEMO_DIR)/Cargo.toml $(DEMO_DIR)/.cargo/config.toml
-	cd $(DEMO_DIR) && cargo build --release
+	cd $(DEMO_DIR) && cargo build --release --locked
 
 .PHONY: webserver_image
 webserver_image: $(WEBSERVER_ELF)
@@ -309,7 +324,7 @@ $(WEBSERVER_ENTRY): $(WEBSERVER_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(WEBSERVER_ELF): $(WEBSERVER_RS_SOURCES) $(WEBSERVER_ENTRY) $(WEBSERVER_DIR)/../sdk/linker.ld $(WEBSERVER_DIR)/Cargo.toml $(WEBSERVER_DIR)/.cargo/config.toml
-	cd $(WEBSERVER_DIR) && cargo build --release
+	cd $(WEBSERVER_DIR) && cargo build --release --locked
 
 .PHONY: fileserver_image
 fileserver_image: $(FILESERVER_ELF)
@@ -319,7 +334,7 @@ $(FILESERVER_ENTRY): $(FILESERVER_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(FILESERVER_ELF): $(FILESERVER_RS_SOURCES) $(FILESERVER_ENTRY) $(FILESERVER_DIR)/../sdk/linker.ld $(FILESERVER_DIR)/Cargo.toml $(FILESERVER_DIR)/.cargo/config.toml
-	cd $(FILESERVER_DIR) && cargo build --release
+	cd $(FILESERVER_DIR) && cargo build --release --locked
 
 .PHONY: telnetd_image
 telnetd_image: $(TELNETD_ELF)
@@ -329,7 +344,7 @@ $(TELNETD_ENTRY): $(TELNETD_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(TELNETD_ELF): $(TELNETD_RS_SOURCES) $(TELNETD_ENTRY) $(TELNETD_DIR)/../sdk/linker.ld $(TELNETD_DIR)/Cargo.toml $(TELNETD_DIR)/.cargo/config.toml
-	cd $(TELNETD_DIR) && cargo build --release
+	cd $(TELNETD_DIR) && cargo build --release --locked
 
 .PHONY: mrustc_image
 mrustc_image: $(MRUSTC_ELF)
@@ -339,9 +354,9 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
-	cd $(MRUSTC_DIR) && cargo build --release
+	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image load_image demo_image webserver_image fileserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image load_image demo_image webserver_image fileserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -357,6 +372,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(NOTEPAD_ELF) /mnt/mantosHD/bin/notepad
 	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
 	sudo cp $(STATUS_ELF) /mnt/mantosHD/bin/status
+	sudo cp $(NSLOOKUP_ELF) /mnt/mantosHD/bin/nslookup
 	sudo cp $(LOAD_ELF) /mnt/mantosHD/bin/load
 	sudo cp $(DEMO_ELF) /mnt/mantosHD/bin/demo
 	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver

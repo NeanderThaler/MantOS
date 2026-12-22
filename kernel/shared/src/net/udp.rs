@@ -89,7 +89,7 @@ impl Socket {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::ipv4::{parse, parse_ipv4, parse_udp, HEADER_LEN};
+    use crate::net::ipv4::{parse, parse_udp, HEADER_LEN};
 
     const SOURCE: u32 = 0x0a00_0202;
     const DESTINATION: u32 = 0x0a00_020f;

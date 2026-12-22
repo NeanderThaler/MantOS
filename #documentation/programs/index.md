@@ -21,6 +21,7 @@ This section documents the source directories in [programs/](../../programs/). T
 | `webserver` | Static HTTP server process for the QEMU e1000 network path | [Webserver](webserver.md) |
 | `fileserver` | Authenticated HTTP upload/download server | [Fileserver](fileserver.md) |
 | `telnetd` | Basic remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
+| `nslookup` | DNS A-record lookup with an optional server address | [nslookup](nslookup.md) |
 | `mrustc` | Self-hosted Rust-subset compiler and ELF64 generator | [mrustc](mrustc.md) |
 | `sdk` | Shared Rust syscall wrappers, startup code, linker script, and ELF validator | [User-program SDK](sdk.md) |
 

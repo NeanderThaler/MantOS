@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory = $true, Position = 0)]
     [ValidateSet('ListIssues', 'GetIssue', 'CreateIssue', 'UpdateIssue', 'Comment',
         'AddSubIssue', 'BlockedBy', 'CreateLabel',
-        'ListPulls', 'GetPull', 'CreatePull', 'UpdatePull')]
+        'ListMilestones', 'CreateMilestone', 'SetMilestone',
+        'ListPulls', 'GetPull', 'CreatePull', 'UpdatePull', 'MergePull')]
     [string]$Action,
 
     [int]$Number,
@@ -19,11 +20,15 @@ param(
     [string[]]$Labels,
     [ValidateSet('open', 'closed', 'all')]
     [string]$State,
+    # The number of a milestone, not of an issue.
+    [int]$Milestone,
 
     # Branches of a pull request. Both must exist on GitHub.
     [string]$Head,
     [string]$Base = 'master',
     [switch]$Draft,
+    # The tested commit. A merge fails if the branch has moved on.
+    [string]$Commit,
 
     [string]$EnvPath
 )
@@ -216,6 +221,20 @@ switch ($Action) {
         if (-not $Title) { throw 'CreateLabel needs -Title.' }
         (Invoke-GitHub POST '/labels' @{ name = $Title; color = '5319e7' }).name
     }
+    'ListMilestones' {
+        Invoke-GitHub GET "/milestones?state=$filter&per_page=100" | ForEach-Object { $_ } |
+            Where-Object { $_ } | Select-Object number, state, title, open_issues, closed_issues
+    }
+    'CreateMilestone' {
+        if (-not $Title) { throw 'CreateMilestone needs -Title.' }
+        (Invoke-GitHub POST '/milestones' @{ title = $Title }).number
+    }
+    'SetMilestone' {
+        $id = Get-Number
+        if ($Milestone -le 0) { throw 'SetMilestone needs -Milestone.' }
+        Invoke-GitHub PATCH "/issues/$id" @{ milestone = $Milestone } | Out-Null
+        "#$id is in milestone $Milestone"
+    }
     'ListPulls' {
         Invoke-GitHub GET "/pulls?state=$filter&per_page=100" | ForEach-Object { $_ } |
             Where-Object { $_ } | Show-Entry
@@ -237,5 +256,10 @@ switch ($Action) {
         if ($State -eq 'all') { throw '-State must be open or closed.' }
         if ($State) { $fields.state = $State }
         Invoke-GitHub PATCH "/pulls/$id" $fields | Show-Entry
+    }
+    'MergePull' {
+        $id = Get-Number
+        if ($Commit -notmatch '^[0-9a-f]{40}$') { throw 'MergePull needs -Commit with the full hash of the tested commit.' }
+        (Invoke-GitHub PUT "/pulls/$id/merge" @{ sha = $Commit; merge_method = 'merge' }).message
     }
 }

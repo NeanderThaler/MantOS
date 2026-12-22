@@ -8,6 +8,7 @@ global syscall_stub
 global exception_stubs
 global spurious_master_stub
 global spurious_slave_stub
+extern __image_end_mark
 extern __bss_start
 extern __bss_end
 extern kernel_main
@@ -23,7 +24,11 @@ extern exception_handler
 section .text.start
 _start:
     cld
-    mov rsp, 0x200000
+    mov rsp, 0x300000
+    ; An older pre-kernel reads only the first 128 KiB of the image.
+    mov rax, 0x444e45534f544e4d
+    cmp [__image_end_mark], rax
+    jne image_incomplete
     ; The loader fills only the raw image, and RAM keeps its contents across a
     ; warm reset, so BSS must be cleared before any Rust code runs.
     mov rdi, __bss_start
@@ -36,6 +41,29 @@ _start:
     cli
     hlt
     jmp .hang
+
+; Writes a message to the serial port and to the text screen.
+image_incomplete:
+    mov rsi, incomplete_message
+    mov rdi, 0xb8000
+.next:
+    lodsb
+    test al, al
+    jz _start.hang
+    mov ah, 0x4f
+    stosw
+    mov bl, al
+    mov dx, 0x3fd
+.busy:
+    in al, dx
+    test al, 0x20
+    jz .busy
+    mov dx, 0x3f8
+    mov al, bl
+    out dx, al
+    jmp .next
+incomplete_message:
+    db "MantOS: the kernel was not loaded completely. Update KERNEL.SYS on the disk.", 0
 
 %macro IRQ_STUB 1
 global irq%1_stub

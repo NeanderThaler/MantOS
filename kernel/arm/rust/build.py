@@ -121,7 +121,7 @@ def update(path, content):
         path.write_bytes(content)
 
 
-def build_programs(directory, address, gateway):
+def build_programs(directory, address, gateway, dns):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
@@ -130,7 +130,7 @@ def build_programs(directory, address, gateway):
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("demo", "hello", "load", "msh", "parent", "status", "telnetd", "webserver", "worker"):
+    for name in ("demo", "fileserver", "hello", "load", "msh", "nslookup", "parent", "status", "telnetd", "top", "webserver", "worker"):
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
@@ -138,7 +138,10 @@ def build_programs(directory, address, gateway):
         ], check=True, env=environment)
         update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
-    update(programs / "network.conf", f"address {address}\ngateway {gateway}\n".encode())
+    address_text = "dhcp" if str(address) == "dhcp" else str(address)
+    gateway_text = "" if address_text == "dhcp" else f"gateway {gateway}\n"
+    dns_text = "" if address_text == "dhcp" else f"dns {dns}\n"
+    update(programs / "network.conf", f"address {address_text}\n{gateway_text}{dns_text}".encode())
     os.environ["MANTOS_PROGRAMS"] = str(programs)
 
 
@@ -223,9 +226,10 @@ if __name__ == "__main__":
                         help="build MantOS with the status program on the ST7789 display")
     parser.add_argument("--serial-network", action="store_true",
                         help="with --system: use the second serial port as network, for QEMU")
-    parser.add_argument("--address", type=ipaddress.IPv4Interface, default="192.168.178.36/24",
-                        help="with --system: address of the Pi and length of the network part")
+    parser.add_argument("--address", default="192.168.178.36/24",
+                        help="with --system: 'dhcp' or address of the Pi and network length")
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
+    parser.add_argument("--dns", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--seconds", type=int, default=60,
                         help="with --system: time until the watchdog returns to Linux")
     parser.add_argument("--hid", action="store_true", help="build the isolated USB HID diagnostic image")
@@ -241,6 +245,11 @@ if __name__ == "__main__":
     if args.hid and args.check:
         parser.error("the HID diagnostic needs a USB model before --check is supported")
     kernel = "mantos-selftest" if args.selftest else "mantos-system" if args.system else None
+    if args.address != "dhcp":
+        try:
+            args.address = ipaddress.IPv4Interface(args.address)
+        except ValueError:
+            parser.error("--address must be 'dhcp' or an IPv4 address with a prefix")
     if kernel and args.check:
         parser.error("use kernel/arm/check_selftest.py or check_system.py")
     if not 10 <= args.seconds <= 86400:
@@ -265,7 +274,7 @@ if __name__ == "__main__":
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     if kernel:
         directory /= "kernel"
-        build_programs(directory, args.address, args.gateway)
+        build_programs(directory, args.address, args.gateway, args.dns)
         os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)
     if args.hid:
         directory /= "hid"

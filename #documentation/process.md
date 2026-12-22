@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This document is an implementation plan and status record. The current `master` contains reusable kernel-thread slots, sixteen user-process slots, private per-process image/stack mappings, process IDs and exit statuses, blocking waits, `spawn`, `waitall`, `run`, `msh`, and `ps` shell commands, timer-driven round-robin scheduling, and user-initiated `SYS_RUN`/`SYS_WAIT` with checked path copying and exit-status propagation. The 64-bit Rust kernel boots into its text shell; the `desktop` command starts `/bin/desktop` as a separate user process with checked framebuffer-draw, presentation, mouse, terminal, and cursor syscalls. Graphics ownership is exclusive, released on process exit, and duplicate desktop launches are rejected. Each scheduler slot has a fixed 16 KiB ring-0 stack in the reserved low-RAM region at `0x500000`–`0x54C000`. Filesystem and process syscall pointers are checked against the current process's actual user mappings, including page permissions and range overflow, and filesystem operations are serialized with interrupt-safe guards. QEMU tests cover sequential shell/filesystem use, SDK programs, parent/child run/wait and error paths, concurrent workers with timer preemption and private-memory checks, table exhaustion, failed loads, repeated create/exit/reap cycles, and independent graphical shell windows. Programs use individual physical pages from an E820-checked allocator, with only the image pages required by their load segments and four initial stack pages per process. Further stack pages are allocated and zeroed on first use; the lowest stack page remains unmapped. General-purpose demand paging and comprehensive console/driver locking remain unimplemented.
+This document is an implementation plan and status record. The current `master` contains reusable kernel-thread slots, as many user processes as memory allows, private per-process image/stack mappings, process IDs and exit statuses, blocking waits, `spawn`, `waitall`, `run`, `msh`, and `ps` shell commands, timer-driven round-robin scheduling, and user-initiated `SYS_RUN`/`SYS_WAIT` with checked path copying and exit-status propagation. The 64-bit Rust kernel boots into its text shell; the `desktop` command starts `/bin/desktop` as a separate user process with checked framebuffer-draw, presentation, mouse, terminal, and cursor syscalls. Graphics ownership is exclusive, released on process exit, and duplicate desktop launches are rejected. Each thread has a 16 KiB ring-0 stack from the block allocator, which is freed with its process. Filesystem and process syscall pointers are checked against the current process's actual user mappings, including page permissions and range overflow, and filesystem operations are serialized with interrupt-safe guards. QEMU tests cover sequential shell/filesystem use, SDK programs, parent/child run/wait and error paths, concurrent workers with timer preemption and private-memory checks, hundreds of programs at once, failed loads, repeated create/exit/reap cycles, and independent graphical shell windows. Programs use individual physical pages from an E820-checked allocator, with only the image pages required by their load segments and four initial stack pages per process. Further stack pages are allocated and zeroed on first use; the lowest stack page remains unmapped. General-purpose demand paging and comprehensive console/driver locking remain unimplemented.
 
 The first target is a fixed-capacity, single-CPU process system with:
 
@@ -21,14 +21,14 @@ The current source provides a fixed-capacity process implementation with the fol
 
 | Area | Current behavior | Consequence for this feature |
 | --- | --- | --- |
-| Scheduler | The [shared scheduler](../kernel/shared/src/sched.rs), with its [PC part](../kernel/x64/src/sched/mod.rs), has two kernel slots, sixteen user slots, an idle slot, reusable states, and timer-driven round-robin scheduling. | The fixed-capacity scheduler is implemented; general thread creation and dynamic run queues remain later work. |
+| Scheduler | The [shared scheduler](../kernel/shared/src/sched.rs), with its [PC part](../kernel/x64/src/sched/mod.rs), has two kernel threads, an idle thread and one thread for each process. The tables of threads and processes grow in blocks. One list holds the threads that can run, in turn, and then the waiting ones, sorted by time. | The work for a switch, a tick or an event does not depend on the number of threads. An event still wakes every thread that waits for one, and more than two kernel threads need a change. |
 | Rust kernel startup | [main.rs](../kernel/x64/src/main.rs) spawns the kernel shell thread and starts the unified scheduler. | The normal boot path enters the scheduler with an idle fallback. |
-| User entry | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) keeps per-process user entry/stack data and updates the TSS ring-0 stack on each user-slot activation. | Sequential and concurrent user entry are implemented for the fixed sixteen-process layout. |
+| User entry | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) keeps per-process user entry/stack data and updates the TSS ring-0 stack on each switch to a process. | Sequential and concurrent user entry are implemented. |
 | Program loading | [memory.rs](../kernel/x64/src/process/memory.rs) loads ELF images into process-owned physical pages at fixed virtual addresses. | Private address spaces allocate only required image pages and four initial stack pages; further stack pages grow on first use, and malformed loads clean up partial allocations. |
 | Memory mapping | The [pre-kernel Loader64.cpp](../boot/kernelCpp/Loader64.cpp) identity-maps low memory, while [memory.rs](../kernel/x64/src/process/memory.rs) builds private process page-table trees. | Five process table pages share the kernel’s other page tables; an E820-checked page allocator and complete permission audit remain later work. |
-| TSS | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) selects a per-process ring-0 stack when a user slot is activated. | Each of the sixteen user slots has a 16 KiB ring-0 stack. |
+| TSS | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) selects the ring-0 stack of a process when it is activated. | Each process has a 16 KiB ring-0 stack while it exists. |
 | Shared services | Filesystem access uses interrupt-safe guards; keyboard, console, and driver registry state still need complete ownership rules. | Filesystem serialization is implemented, but foreground-input routing and broader locking remain open. |
-| Build/image | The Makefile discovers selected Rust directories and pads the Rust kernel image to 128 KiB. The Rust kernel uses `opt-level = "z"` to stay within that limit. | Rust kernel, worker, SDK hello, and parent/child test programs are built; image growth remains a checked constraint. |
+| Build/image | The Makefile discovers selected Rust directories and pads the Rust kernel image to 512 KiB. The Rust kernel uses `opt-level = "z"` to stay within that limit. | Rust kernel, worker, SDK hello, and parent/child test programs are built; image growth remains a checked constraint. |
 
 The documentation currently contains conflicting claims about user mode and multitasking. The source and fresh QEMU tests, rather than those claims, must be the baseline for implementation.
 
@@ -107,7 +107,7 @@ Each PCB should contain, at minimum:
 - Parent PID, exit status, and wait-queue linkage where applicable.
 - Reference counts for mappings and resources that cannot be freed immediately.
 
-Use a fixed process-table capacity initially. The current limit is sixteen processes, with explicit errors for table exhaustion. PID allocation must not reuse a live PID; reuse after wraparound is a later concern.
+The process table grows as needed, up to 65,536 processes; memory usually ends before that. A small program needs about 70 KB on the PC with its stacks and page tables. Too little memory is reported as an explicit error, and leaves nothing behind. PIDs are not reused while they are in use, also after four billion processes.
 
 ### State transitions
 
@@ -346,7 +346,7 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 
 ## Validated milestone
 
-- The 64-bit Rust kernel and worker test program build successfully with Cargo. The raw Rust kernel image is padded to the existing 128 KiB boot limit.
+- The 64-bit Rust kernel and worker test program build successfully with Cargo. The raw Rust kernel image is padded to the existing 512 KiB boot limit.
 - Fifteen standalone Rust tests pass for address ranges, page-table permission walks, and ELF parsing.
 - QEMU sequential tests pass for `msh`, the SDK `hello` example, user-initiated parent/child `run`/`wait`, exit-status and error propagation, filesystem commands, `run`, exit, `ps`, missing files, and non-ELF input.
 - QEMU concurrent tests pass for two workers with distinct nonzero PIDs, private-memory and syscall-pointer checks, timer preemption, zombie reporting, `waitall`, table exhaustion, and repeated slot reuse.
@@ -356,7 +356,7 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 ## Delivery rules
 
 - Keep the 32-bit [pre-kernel/intermediary](pre-kernel.md) and text-mode fallback unchanged unless a specific requirement forces a boot-protocol change.
-- Update the Makefile source discovery and check the 128 KiB Rust kernel-image limit whenever new code is added.
+- Update the Makefile source discovery and check the 512 KiB Rust kernel-image limit whenever new code is added.
 - Update [architecture.md](architecture.md), [implementation.md](implementation.md), [plan.md](plan.md), and the README when behavior changes.
 - Do not claim process isolation or concurrent user-mode scheduling until the corresponding QEMU tests pass.
 - Preserve unrelated uncommitted work and review the final diff before committing.

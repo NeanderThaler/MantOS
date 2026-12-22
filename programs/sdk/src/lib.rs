@@ -61,6 +61,7 @@ const SYS_NET_INFO: u64 = 59;
 const SYS_TICKS: u64 = 60;
 const SYS_SYSTEM_INFO: u64 = 61;
 const SYS_PROCESS_LIST: u64 = 62;
+const SYS_DNS_SERVER: u64 = 63;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -68,6 +69,7 @@ const FILE_READ_CAPACITY: usize = 65536;
 const LIST_DIRECTORY_CAPACITY: usize = 4096;
 
 mod abi;
+pub mod dns;
 pub mod raw;
 mod target;
 pub use abi::*;
@@ -288,6 +290,11 @@ pub fn network_info() -> NetworkInfo {
     let mut info = NetworkInfo::EMPTY;
     syscall1(SYS_NET_INFO, mut_pointer(core::ptr::addr_of_mut!(info)));
     info
+}
+
+/// The configured DNS server in network byte order, or zero if none is known.
+pub fn dns_server() -> u32 {
+    u32_result(syscall1(SYS_DNS_SERVER, ZERO))
 }
 
 pub fn terminal_create() -> i64 {

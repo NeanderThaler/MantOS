@@ -41,7 +41,7 @@ The first logged trial stopped at the USB power request. That request takes 0.52
 
 The goal is one MantOS for the PC and the Pi, not two kernels. Code lives in `kernel/shared`, `kernel/x64` and `kernel/arm`; these were `shared`, `kernel64` and `kernelarm`. New logic that does not touch hardware belongs in `kernel/shared`.
 
-The scheduler, processes, drawing, the network, terminals, the console, file calls, keyboard layouts and the check of program files are shared since 2026-12-22. Both kernels run on them. So are the [allocator for memory pages](./kernel/shared/src/pages.rs) and the rules for [extra memory](./kernel/shared/src/extra_memory.rs). Up to 16 programs run at once. The desktop is merged; see [its handoff](./handoff-desktop.md).
+The scheduler, processes, drawing, the network, terminals, the console, file calls, keyboard layouts and the check of program files are shared since 2026-12-22. Both kernels run on them. So are the [allocator for memory](./kernel/shared/src/blocks.rs) and the rules for [extra memory](./kernel/shared/src/extra_memory.rs). Any number of programs runs at once, as long as there is memory: the tables of [threads](./kernel/shared/src/sched.rs) and [processes](./kernel/shared/src/process.rs) grow, and each process gets its kernel stack and page tables when it starts. The desktop is merged; see [its handoff](./handoff-desktop.md).
 
 The USB keyboard and mouse code is merged too. System calls 2 and 21 read its queues on the Pi, but only the separate test image `mantos-hid` fills them so far, and it has not run on the board. Next: let the network thread, which owns the USB controller, find and poll the devices.
 

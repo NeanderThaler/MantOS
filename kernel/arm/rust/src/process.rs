@@ -116,27 +116,16 @@ impl Target for Pi {
         addr_of_mut!(TABLE)
     }
 
-    fn load(path: &str, process: usize) -> Result<(Process, u64), i32> {
+    fn load(path: &str) -> Result<(Process, u64), i32> {
         let file = open(path).ok_or(ERROR_NOT_FOUND)?;
-        // SAFETY: The shared rules load only into unused places of the table,
-        // with interrupts disabled.
-        let loaded = unsafe { memory::load(file, process) }.map_err(|error| match error {
+        memory::load(file).map_err(|error| match error {
             memory::LoadError::Invalid => ERROR_INVALID,
             memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-        })?;
-        let process = Process {
-            slot: process,
-            page_directory: loaded.space as u64,
-            image_pages: loaded.image_pages,
-            stack_pages: memory::STACK_PAGES,
-            page_table_pages: 1,
-            ..Process::EMPTY
-        };
-        Ok((process, loaded.entry.into()))
+        })
     }
 
     fn free_memory(process: &Process) {
-        memory::release(process.slot);
+        memory::release(process);
     }
 
     fn release_resources(id: u32) {
@@ -145,12 +134,20 @@ impl Target for Pi {
         terminal_calls::release_process::<Self>(id);
     }
 
-    fn memory_bytes(process: &Process) -> u64 {
-        (process.pages() + memory::added_pages(process.slot)) * memory::PAGE as u64
+    fn allocate_block(order: usize) -> Option<*mut u8> {
+        memory::allocate_block(order)
+    }
+
+    fn free_block(block: *mut u8, order: usize) {
+        memory::free_block(block, order);
     }
 
     fn total_memory() -> u64 {
         memory::total()
+    }
+
+    fn used_memory() -> u64 {
+        memory::used_pages() * memory::PAGE as u64
     }
 
     fn cpu_stats() -> (u64, u64) {
@@ -176,15 +173,20 @@ impl Target for Pi {
         if length == 0 {
             return Some(&mut []);
         }
-        let process = sched::current_process()?;
-        memory::allows(process, address, length, write)
+        memory::allows(current_record()?, address, length, write)
             .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
     }
 }
 
+/// The record of the running process, which stays at its place.
+fn current_record() -> Option<*mut Process> {
+    let index = sched::current_process()?;
+    Some(runtime::locked::<Pi, _>(|table| table.record(index)))
+}
+
 /// Gives the running program one more page of stack, if the address is there.
 pub(crate) fn grow_stack(address: u32) -> bool {
-    sched::current_process().is_some_and(|process| memory::grow_stack(process, address))
+    current_record().is_some_and(|process| memory::grow_stack(process, address))
 }
 
 pub fn account_tick(process: usize) {
@@ -226,9 +228,9 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
     let (first, second, third) = (first.into(), second.into(), third.into());
     let result = match number.into() {
         SYS_MEMORY_MAP => {
-            sched::current_process().map_or(NOT_USER, |process| memory::map(process, first)) as u64
+            current_record().map_or(NOT_USER, |process| memory::map(process, first)) as u64
         }
-        SYS_MEMORY_UNMAP => sched::current_process()
+        SYS_MEMORY_UNMAP => current_record()
             .map_or(NOT_USER, |process| memory::unmap(process, first, second)) as u64,
         SYS_GFX_INFO => graphics_info(first),
         SYS_GFX_DRAW => graphics_draw(first, second),
