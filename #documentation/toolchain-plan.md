@@ -6,15 +6,14 @@
 
 This plan records the likely long-term port of the Portable C Compiler (PCC), a linker for MantOS, and the conditions for porting the Rust toolchain to MantOS. It does not authorize replacing the current build system or starting a full LLVM/Rust port.
 
-The immediate goal remains host cross-compilation. A compiler running inside MantOS requires a native user-mode runtime, executable loading, filesystem access, memory management, and process support. Those prerequisites are tracked in [Immediate next steps](immediate-next-steps.md), [Raspberry Pi plan](raspberry-pi-plan.md), and [Runtime module updates and rollback](runtime-module-updates.md).
+Until then, programs are compiled on the PC. A compiler inside MantOS needs programs with enough memory and files that can be written. Both work on the PC; on the Pi, files can only be written in memory once `/tmp` exists.
 
 ## Current foundation
 
 - The [ARM Rust build](../kernel/arm/rust/README.md) already uses a pinned nightly, `rust-src`, `armv6-none-eabi`, ARM1176JZF-S, soft-float code generation, and `-Zbuild-std=core`.
 - The current [mrustc implementation](../programs/mrustc/src/compiler.rs) is a tiny x86-64 demonstration compiler. It is not a self-hosting Rust compiler and cannot compile its own source.
 - The existing [32-bit C++ build](../Makefile) is a host cross-toolchain for the x86 loader; it is not a native ARM C toolchain.
-- The current ARM images are early bare-metal or Ethernet experiments. They do not provide the complete user-mode runtime needed to run a compiler on the Pi.
-- Native physical Raspberry Pi Ethernet remains a hardware gate in the current documentation. Host tests, emulation, and Linux-assisted fixtures are not substitutes for native evidence.
+- Both machines run user programs in private memory, from the same sources. See [Processes and threads](process.md) and [Executables](executables.md).
 
 ## Terminology
 

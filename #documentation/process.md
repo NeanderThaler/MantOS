@@ -13,7 +13,7 @@ The first target is a fixed-capacity, single-CPU process system with:
 - Round-robin scheduling, including timer-driven user-mode preemption.
 - A small process-console interface and a small, versioned syscall ABI.
 
-This document complements the [64-bit kernel plan](plan.md); it does not replace that plan. The 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) remains the one-way boot loader. Work should be isolated from unrelated changes already present in the working tree.
+The 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) remains the one-way boot loader. Work should be isolated from unrelated changes already present in the working tree.
 
 ## Current state and constraints
 
@@ -357,6 +357,6 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 
 - Keep the 32-bit [pre-kernel/intermediary](pre-kernel.md) and text-mode fallback unchanged unless a specific requirement forces a boot-protocol change.
 - Update the Makefile source discovery and check the 512 KiB Rust kernel-image limit whenever new code is added.
-- Update [architecture.md](architecture.md), [implementation.md](implementation.md), [plan.md](plan.md), and the README when behavior changes.
+- Update [architecture.md](architecture.md), [implementation.md](implementation.md), and the README when behavior changes.
 - Do not claim process isolation or concurrent user-mode scheduling until the corresponding QEMU tests pass.
 - Preserve unrelated uncommitted work and review the final diff before committing.

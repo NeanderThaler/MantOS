@@ -71,4 +71,4 @@ The legacy C++ `MemoryManager` described in the [pre-kernel guide](pre-kernel.md
 
 The Rust [shell.rs](../kernel/x64/src/shell.rs) implements the `K>` kernel shell and its process, desktop, filesystem, and module commands. The Rust [timer.rs](../kernel/x64/src/drivers/timer.rs) configures a 100 Hz PIT tick counter. The older C++ shell and approximately 10 kHz busy-wait timer belong to the [pre-kernel](pre-kernel.md), not this runtime kernel.
 
-For the complete boot sequence, see [Boot process and disk layout](boot.md). For the planned Rust kernel architecture, see the [64-bit kernel plan](plan.md).
+For the complete boot sequence, see [Boot process and disk layout](boot.md). For the whole system, see [Architecture](architecture.md).
