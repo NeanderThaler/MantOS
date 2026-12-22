@@ -19,7 +19,7 @@ The [program guides](programs/index.md) cover the applications installed in `/bi
 
 - **Desktop and shell:** [Desktop](programs/desktop.md), [MantOS Shell](programs/msh.md), [Process monitor](programs/top.md), [Status display](programs/status.md).
 - **Examples and process tests:** [Hello](programs/hello.md), [Parent](programs/parent.md), [Worker](programs/worker.md).
-- **Network services:** [Webserver](programs/webserver.md), [Telnetd](programs/telnetd.md).
+- **Network services:** [Webserver](programs/webserver.md), [Fileserver](programs/fileserver.md), [Telnetd](programs/telnetd.md).
 - **Development tools:** [mrustc](programs/mrustc.md), [User-program SDK](programs/sdk.md).
 
 ## Development plans
