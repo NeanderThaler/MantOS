@@ -1,0 +1,34 @@
+---
+name: mantos-checks
+description: Test a MantOS worktree in a copy (shared code, both kernels, all programs, PC in QEMU, emulated Raspberry Pi), and merge branches that add a program. Use before every commit of kernel or program code, before a push, and to check the work of another agent.
+---
+
+# Checks of a MantOS worktree
+
+Run from Windows. The scripts run in WSL and test a copy, so the worktree stays clean and several worktrees can be tested at the same time.
+
+```powershell
+wsl.exe bash -l /mnt/c/Projects/WORKTREE/.github/skills/mantos-checks/check.sh /mnt/c/Projects/WORKTREE full
+```
+
+| Mode | Covers | Time |
+| --- | --- | --- |
+| `quick` | Tests of the shared code and the PC kernel, builds of all kernels | 2 minutes |
+| `pc` | Also the Pi's host tests, all programs, and the PC in QEMU | 8 minutes |
+| `full` | Also every emulated check of the Pi | 20 minutes |
+
+- The last line is `ALL OK` or `SOME CHECKS FAILED` with the path of the log. Anything else means that the script itself stopped.
+- Start `pc` and `full` in the background. You can change files again as soon as `copied` is shown.
+- For a push, commit first and test exactly that state. Report what was not tested.
+- The PC test needs a disk image with a partition and the basic files. It takes `mantoshdd.img` from the folder `MantOS` beside the worktree, or the path in `MANTOS_DISK`. It works on a copy.
+- Emulated checks say nothing about cache, timing or real devices. A board run is a task of its own; see the [raspberry-pi skill](../raspberry-pi/SKILL.md#run-mantos-on-the-board).
+
+## Merge a branch with a new program
+
+```powershell
+git merge --no-commit --no-ff agent/NAME
+py .\.github\skills\mantos-checks\merge_program.py PROGRAM
+git diff HEAD
+```
+
+The script keeps both sides of a conflict and adds the program to all lists. Files after `ours` keep only our side. Read the result before you commit it.
