@@ -94,6 +94,11 @@ WEBSERVER_ELF = $(WEBSERVER_DIR)/target/x86_64-unknown-none/release/webserver
 WEBSERVER_ENTRY = $(WEBSERVER_DIR)/target/entry.o
 WEBSERVER_RS_SOURCES = $(wildcard $(WEBSERVER_DIR)/src/*.rs $(WEBSERVER_DIR)/../sdk/src/*.rs)
 
+FILESERVER_DIR = programs/fileserver
+FILESERVER_ELF = $(FILESERVER_DIR)/target/x86_64-unknown-none/release/fileserver
+FILESERVER_ENTRY = $(FILESERVER_DIR)/target/entry.o
+FILESERVER_RS_SOURCES = $(wildcard $(FILESERVER_DIR)/src/*.rs $(FILESERVER_DIR)/../sdk/src/*.rs)
+
 TELNETD_DIR = programs/telnetd
 TELNETD_ELF = $(TELNETD_DIR)/target/x86_64-unknown-none/release/telnetd
 TELNETD_ENTRY = $(TELNETD_DIR)/target/entry.o
@@ -349,6 +354,16 @@ $(WEBSERVER_ENTRY): $(WEBSERVER_DIR)/../sdk/src/entry.asm
 $(WEBSERVER_ELF): $(WEBSERVER_RS_SOURCES) $(WEBSERVER_ENTRY) $(WEBSERVER_DIR)/../sdk/linker.ld $(WEBSERVER_DIR)/Cargo.toml $(WEBSERVER_DIR)/.cargo/config.toml
 	cd $(WEBSERVER_DIR) && cargo build --release --locked
 
+.PHONY: fileserver_image
+fileserver_image: $(FILESERVER_ELF)
+
+$(FILESERVER_ENTRY): $(FILESERVER_DIR)/../sdk/src/entry.asm
+	mkdir -p $(FILESERVER_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(FILESERVER_ELF): $(FILESERVER_RS_SOURCES) $(FILESERVER_ENTRY) $(FILESERVER_DIR)/../sdk/linker.ld $(FILESERVER_DIR)/Cargo.toml $(FILESERVER_DIR)/.cargo/config.toml
+	cd $(FILESERVER_DIR) && cargo build --release --locked
+
 .PHONY: telnetd_image
 telnetd_image: $(TELNETD_ELF)
 
@@ -369,7 +384,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fileserver_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -391,6 +406,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(LOAD_ELF) /mnt/mantosHD/bin/load
 	sudo cp $(DEMO_ELF) /mnt/mantosHD/bin/demo
 	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver
+	sudo cp $(FILESERVER_ELF) /mnt/mantosHD/bin/fileserver
 	sudo cp $(TELNETD_ELF) /mnt/mantosHD/bin/telnetd
 	sudo cp $(MRUSTC_ELF) /mnt/mantosHD/bin/mrustc
 	sudo mkdir -p /mnt/mantosHD/compiler
@@ -477,6 +493,8 @@ clean:
 	rm -f $(LOAD_ENTRY)
 	cd $(WEBSERVER_DIR) && cargo clean
 	rm -f $(WEBSERVER_ENTRY)
+	cd $(FILESERVER_DIR) && cargo clean
+	rm -f $(FILESERVER_ENTRY)
 	cd $(TELNETD_DIR) && cargo clean
 	rm -f $(TELNETD_ENTRY)
 	cd $(MRUSTC_DIR) && cargo clean
