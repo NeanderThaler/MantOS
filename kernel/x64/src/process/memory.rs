@@ -103,6 +103,12 @@ fn build_page_tables(tables: &Tables) -> bool {
     {
         return false;
     }
+    let direct_map = unsafe {
+        core::ptr::read((KERNEL_PAGE_DIRECTORY as *const u64).add(256))
+    };
+    if !physical::write_entry_checked(tables.pml4, 256, direct_map) {
+        return false;
+    }
     for index in 0..512 {
         if !physical::write_entry_checked(
             tables.pd,
