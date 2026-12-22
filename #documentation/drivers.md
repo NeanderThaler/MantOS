@@ -30,7 +30,7 @@ The separate user-mode desktop window manager is described in the [desktop guide
 
 These Rust kernel drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending.
 
-The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes standard three-byte packets, and queues relative movement and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
+The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes three-byte packets, or four-byte ones if the mouse has a wheel, and queues relative movement, wheel steps and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
 
 The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as characters are typed. Backspace erases the previous character cell and moves the cursor back, including at a wrapped line boundary. Shift press and release scancodes are tracked so uppercase path components can be entered.
 

@@ -168,6 +168,8 @@ pub struct MouseEvent {
     pub right: u8,
     pub middle: u8,
     pub overflow: u8,
+    /// Wheel steps; positive is away from the user.
+    pub wheel: i16,
 }
 
 impl MouseEvent {
@@ -178,6 +180,7 @@ impl MouseEvent {
         right: 0,
         middle: 0,
         overflow: 0,
+        wheel: 0,
     };
 }
 
@@ -218,7 +221,7 @@ const _: () = {
     assert!(core::mem::offset_of!(DrawCommand, width) == 12);
     assert!(core::mem::offset_of!(DrawCommand, height) == 16);
     assert!(core::mem::offset_of!(DrawCommand, color) == 20);
-    assert!(core::mem::size_of::<MouseEvent>() == 8);
+    assert!(core::mem::size_of::<MouseEvent>() == 10);
     assert!(core::mem::align_of::<MouseEvent>() == 2);
     assert!(core::mem::offset_of!(MouseEvent, dx) == 0);
     assert!(core::mem::offset_of!(MouseEvent, dy) == 2);
@@ -226,6 +229,7 @@ const _: () = {
     assert!(core::mem::offset_of!(MouseEvent, right) == 5);
     assert!(core::mem::offset_of!(MouseEvent, middle) == 6);
     assert!(core::mem::offset_of!(MouseEvent, overflow) == 7);
+    assert!(core::mem::offset_of!(MouseEvent, wheel) == 8);
 };
 
 #[cfg(test)]
@@ -325,8 +329,12 @@ mod tests {
             2 * size_of::<i16>() + 3 * size_of::<u8>()
         );
         assert_eq!(
-            size_of::<MouseEvent>(),
+            offset_of!(MouseEvent, wheel),
             2 * size_of::<i16>() + 4 * size_of::<u8>()
+        );
+        assert_eq!(
+            size_of::<MouseEvent>(),
+            3 * size_of::<i16>() + 4 * size_of::<u8>()
         );
         assert_eq!(align_of::<MouseEvent>(), align_of::<i16>());
     }

@@ -116,7 +116,7 @@ The [desktop](programs/desktop.md) acquires exclusive graphics ownership through
 | 18 | `SYS_GFX_INFO` | `out: ptr` | Acquires graphics and writes 36-byte `GraphicsInfo`: dimensions, pitch and color format. |
 | 19 | `SYS_GFX_DRAW` | `in: ptr`, `count: word` | Draws up to 256 24-byte `DrawCommand` records of the kinds listed below. |
 | 20 | `SYS_GFX_PRESENT` | — | Presents the back buffer. |
-| 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies an 8-byte `MouseEvent`; also returns `0` if no event is available. |
+| 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies a 10-byte `MouseEvent`; also returns `0` if no event is available. |
 | 42 | `SYS_GFX_CURSOR` | `x: i32`, `y: i32`, `color: u32` | Moves/colors graphical cursor overlay. Current dispatcher truncates `x` and `y` from register slots to `i32`; proposed callers must sign-extend to their word width. |
 
 A batch with an unknown command kind is refused as a whole.
@@ -213,7 +213,7 @@ All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offse
 | `ProcessSnapshot` | Eight `ProcessInfo` entries at offset 0 (256 bytes), then `system@256`; size/alignment 296/8. No pointer-sized fields or architecture-dependent padding. |
 | `GraphicsInfo` | Nine `u32` fields at offsets 0, 4, …, 32 in declaration order (`width`, `height`, `pitch`, `red_mask`, `red_shift`, `green_mask`, `green_shift`, `blue_mask`, `blue_shift`); size/alignment 36/4. |
 | `DrawCommand` | `kind:u32@0`, `x:i32@4`, `y:i32@8`, `width:i32@12`, `height:i32@16`, `color:u32@20`; size/alignment 24/4. |
-| `MouseEvent` | `dx:i16@0`, `dy:i16@2`, `left:u8@4`, `right:u8@5`, `middle:u8@6`, `overflow:u8@7`; size/alignment 8/2. |
+| `MouseEvent` | `dx:i16@0`, `dy:i16@2`, `left:u8@4`, `right:u8@5`, `middle:u8@6`, `overflow:u8@7`, `wheel:i16@8`; size/alignment 10/2. `wheel` counts steps, positive away from the user; `dy` is positive upwards. |
 
 Shared compile-time assertions in `abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target, while the ARM user ABI remains not implemented.
 

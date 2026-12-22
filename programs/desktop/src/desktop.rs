@@ -20,6 +20,8 @@ const KEY_C: u8 = 0x2e;
 const KEY_PAGE_UP: u8 = 0x49;
 const KEY_PAGE_DOWN: u8 = 0x51;
 
+/// Lines to scroll for each step of the mouse wheel.
+const WHEEL_LINES: isize = 3;
 /// The System panel shows new CPU times this often.
 const REFRESH_TICKS: u32 = 50;
 
@@ -172,6 +174,20 @@ impl Desktop {
             self.press();
         }
         self.left_pressed = pressed;
+        if event.wheel != 0 {
+            self.wheel(isize::from(event.wheel));
+        }
+    }
+
+    /// Scrolls the window under the pointer, which need not be the active one.
+    fn wheel(&mut self, steps: isize) {
+        let (x, y) = (self.cursor_x, self.cursor_y);
+        if self.scene.target(x, y) != Target::Windows {
+            return;
+        }
+        if let Some(id) = self.scene.windows.window_at(x, y).map(|window| window.id) {
+            self.scene.terminals[id as usize - 1].scroll(steps * WHEEL_LINES);
+        }
     }
 
     fn key(&mut self, scancode: u8) {
