@@ -337,7 +337,7 @@ $(FETCH_ENTRY): $(FETCH_DIR)/../sdk/src/entry.asm
 	nasm -f elf64 $< -o $@
 
 $(FETCH_ELF): $(FETCH_RS_SOURCES) $(FETCH_ENTRY) $(FETCH_DIR)/../sdk/linker.ld $(FETCH_DIR)/Cargo.toml $(FETCH_DIR)/.cargo/config.toml
-	cd $(FETCH_DIR) && cargo build --release --locked
+	cd $(FETCH_DIR) && cargo build --release --locked --features alloc
 
 .PHONY: load_image
 load_image: $(LOAD_ELF)

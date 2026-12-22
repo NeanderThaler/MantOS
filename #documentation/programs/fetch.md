@@ -21,6 +21,6 @@ reports bytes, elapsed seconds, and KB/s. A non-200 status, connection error,
 invalid response, oversized body, or failed write produces an error and exit
 status 1; only a complete successful download returns 0.
 
-The allocation-free implementation is in the SDK's [HTTP module](../../programs/sdk/src/http.rs).
+The SDK's [HTTP module](../../programs/sdk/src/http.rs) uses the `alloc` feature.
 Build with `make fetch_image`; `copystuff` installs `/bin/fetch`. The Raspberry
 Pi system image includes the same program.

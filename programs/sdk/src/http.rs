@@ -1,896 +1,458 @@
-//! Small allocation-free HTTP/1.0 and HTTP/1.1 client.
+//! A small HTTP client: `GET` without encryption.
+//!
+//! The server may be broken or hostile. Its headers, numbers and lengths are limited
+//! and checked, and text from it can contain anything except control characters.
 
 use crate::tcp;
-
+use alloc::{format, string::String, vec::Vec};
 const HEADER_LIMIT: usize = 8192;
-const HOST_LIMIT: usize = 255;
-const PATH_LIMIT: usize = 2048;
-const REASON_LIMIT: usize = 128;
+const MAX_REDIRECTS: usize = 5;
 const IDLE_TICKS: u64 = 3000;
 const WOULD_BLOCK: i64 = -2;
-
-#[derive(Clone, Copy, Debug)]
-pub struct Url {
-    host: [u8; HOST_LIMIT],
-    host_len: usize,
-    path: [u8; PATH_LIMIT],
-    path_len: usize,
-    port: u16,
-    https: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UrlError {
-    Invalid,
-    TooLong,
-}
-
-impl UrlError {
-    pub const fn message(self) -> &'static str {
-        match self {
-            Self::Invalid => "invalid URL",
-            Self::TooLong => "URL is too long",
-        }
-    }
-}
-
-impl Url {
-    pub fn parse(text: &str) -> Result<Self, UrlError> {
-        Self::parse_bytes(text.as_bytes())
-    }
-
-    fn parse_bytes(text: &[u8]) -> Result<Self, UrlError> {
-        if text.iter().any(|b| *b <= 0x20 || *b == 0x7f || *b >= 0x80) {
-            return Err(UrlError::Invalid);
-        }
-        let (https, rest) = if starts_ignore_case(text, b"http://") {
-            (false, &text[7..])
-        } else if starts_ignore_case(text, b"https://") {
-            (true, &text[8..])
-        } else if text.windows(3).any(|w| w == b"://") {
-            return Err(UrlError::Invalid);
-        } else {
-            (false, text)
-        };
-        let authority_end = rest
-            .iter()
-            .position(|b| *b == b'/' || *b == b'?')
-            .unwrap_or(rest.len());
-        let authority = &rest[..authority_end];
-        if authority.is_empty() {
-            return Err(UrlError::Invalid);
-        }
-        let colon = authority.iter().rposition(|b| *b == b':');
-        let (host, port) = if let Some(at) = colon {
-            if authority[..at].contains(&b':') {
-                return Err(UrlError::Invalid);
-            }
-            let port = parse_decimal(&authority[at + 1..], 10)?;
-            if port == 0 || port > u16::MAX as u64 {
-                return Err(UrlError::Invalid);
-            }
-            (&authority[..at], port as u16)
-        } else {
-            (authority, 80)
-        };
-        if host.is_empty()
-            || !host
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'.' | b'-' | b'_'))
-        {
-            return Err(UrlError::Invalid);
-        }
-        if host.len() > HOST_LIMIT {
-            return Err(UrlError::TooLong);
-        }
-        let path = if authority_end == rest.len() {
-            b"/".as_slice()
-        } else if rest[authority_end] == b'?' {
-            // Keep the query while giving the request a valid origin-form target.
-            return Self::make(host, port, https, b"/", Some(&rest[authority_end..]));
-        } else {
-            &rest[authority_end..]
-        };
-        Self::make(host, port, https, path, None)
-    }
-
-    fn make(
-        host: &[u8],
-        port: u16,
-        https: bool,
-        path: &[u8],
-        query: Option<&[u8]>,
-    ) -> Result<Self, UrlError> {
-        let path_len = path.len().checked_add(query.map_or(0, |q| q.len()));
-        let Some(path_len) = path_len else {
-            return Err(UrlError::TooLong);
-        };
-        if path_len > PATH_LIMIT || path.first() != Some(&b'/') {
-            return Err(if path_len > PATH_LIMIT {
-                UrlError::TooLong
-            } else {
-                UrlError::Invalid
-            });
-        }
-        let mut result = Self {
-            host: [0; HOST_LIMIT],
-            host_len: host.len(),
-            path: [0; PATH_LIMIT],
-            path_len,
-            port,
-            https,
-        };
-        result.host[..host.len()].copy_from_slice(host);
-        result.path[..path.len()].copy_from_slice(path);
-        if let Some(query) = query {
-            result.path[path.len()..].copy_from_slice(query);
-        }
-        Ok(result)
-    }
-
-    pub fn resolve(location: &[u8], base: &Self) -> Result<Self, UrlError> {
-        if location.starts_with(b"/") {
-            return Self::make(
-                &base.host[..base.host_len],
-                base.port,
-                base.https,
-                location,
-                None,
-            );
-        }
-        Self::parse_bytes(location)
-    }
-
-    pub fn host(&self) -> &str {
-        core::str::from_utf8(&self.host[..self.host_len]).unwrap_or("")
-    }
-
-    pub fn path(&self) -> &str {
-        core::str::from_utf8(&self.path[..self.path_len]).unwrap_or("")
-    }
-
-    pub const fn port(&self) -> u16 {
-        self.port
-    }
-
-    pub const fn is_https(&self) -> bool {
-        self.https
-    }
-}
-
-fn starts_ignore_case(text: &[u8], prefix: &[u8]) -> bool {
-    text.len() >= prefix.len()
-        && text[..prefix.len()]
-            .iter()
-            .zip(prefix)
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
-}
-
-fn parse_decimal(text: &[u8], radix: u64) -> Result<u64, UrlError> {
-    if text.is_empty() {
-        return Err(UrlError::Invalid);
-    }
-    let mut value = 0u64;
-    for &byte in text {
-        let digit = match byte {
-            b'0'..=b'9' => u64::from(byte - b'0'),
-            b'a'..=b'f' if radix == 16 => u64::from(byte - b'a') + 10,
-            b'A'..=b'F' if radix == 16 => u64::from(byte - b'A') + 10,
-            _ => return Err(UrlError::Invalid),
-        };
-        value = value
-            .checked_mul(radix)
-            .and_then(|v| v.checked_add(digit))
-            .ok_or(UrlError::Invalid)?;
-    }
-    Ok(value)
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Response {
-    status: u16,
-    reason: [u8; REASON_LIMIT],
-    reason_len: usize,
-    content_length: Option<u64>,
-}
-
-impl Response {
-    pub const fn status(&self) -> u16 {
-        self.status
-    }
-
-    pub fn reason(&self) -> &[u8] {
-        &self.reason[..self.reason_len]
-    }
-
-    pub const fn content_length(&self) -> Option<u64> {
-        self.content_length
-    }
-}
+type Result<T> = core::result::Result<T, Error>;
 
 #[derive(Debug)]
-pub enum Error {
-    Url(UrlError),
-    Connect(tcp::ConnectError),
-    Https(Url),
-    Timeout,
-    NoAnswer,
-    Io,
-    Protocol,
-    EarlyEnd,
-    RedirectLimit,
-    Body,
+pub struct Error {
+    pub message: &'static str,
+    pub address: Option<String>,
 }
 
 impl Error {
-    pub const fn message(&self) -> &'static str {
-        match self {
-            Self::Url(error) => error.message(),
-            Self::Connect(error) => error.message(),
-            Self::Https(_) => "https is not supported",
-            Self::Timeout => "no answer for 30 seconds",
-            Self::NoAnswer => "no answer from server",
-            Self::Io => "could not read or write connection",
-            Self::Protocol => "invalid HTTP response",
-            Self::EarlyEnd => "connection ended too early",
-            Self::RedirectLimit => "too many redirects",
-            Self::Body => "could not save the response body",
-        }
-    }
-
-    pub const fn url(&self) -> Option<&Url> {
-        match self {
-            Self::Https(url) => Some(url),
-            _ => None,
-        }
-    }
-}
-
-impl From<UrlError> for Error {
-    fn from(error: UrlError) -> Self {
-        Self::Url(error)
-    }
-}
-
-impl From<tcp::ConnectError> for Error {
-    fn from(error: tcp::ConnectError) -> Self {
-        Self::Connect(error)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum State {
-    Status,
-    Headers,
-    Length,
-    UntilEnd,
-    ChunkSize,
-    ChunkData,
-    ChunkEnd,
-    Trailers,
-    Done,
-}
-
-pub struct Decoder {
-    state: State,
-    line: [u8; HEADER_LIMIT],
-    line_len: usize,
-    header_bytes: usize,
-    response: Response,
-    length: Option<u64>,
-    seen_length: bool,
-    chunked: bool,
-    remaining: u64,
-    deliver: bool,
-    status_pending: bool,
-    location: [u8; PATH_LIMIT],
-    location_len: usize,
-}
-
-impl Decoder {
-    pub const fn new() -> Self {
+    const fn new(message: &'static str) -> Self {
         Self {
-            state: State::Status,
-            line: [0; HEADER_LIMIT],
-            line_len: 0,
-            header_bytes: 0,
-            response: Response {
-                status: 0,
-                reason: [0; REASON_LIMIT],
-                reason_len: 0,
-                content_length: None,
+            message,
+            address: None,
+        }
+    }
+    const INVALID: Self = Self::new("invalid URL");
+    const TIMEOUT: Self = Self::new("no answer for 30 seconds");
+    const NO_ANSWER: Self = Self::new("no answer from server");
+    const IO: Self = Self::new("could not read or write connection");
+    const PROTOCOL: Self = Self::new("invalid HTTP response");
+    const EARLY_END: Self = Self::new("connection ended too early");
+    const REDIRECT_LIMIT: Self = Self::new("too many redirects");
+    const TOO_LARGE: Self = Self::new("the page or file is too large");
+    const MEMORY: Self = Self::new("out of memory");
+
+    fn connect(error: tcp::ConnectError) -> Self {
+        Self::new(error.message())
+    }
+
+    fn https(address: String) -> Self {
+        Self {
+            message: "https is not supported",
+            address: Some(address),
+        }
+    }
+}
+
+pub struct Url {
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+}
+
+impl Url {
+    pub fn parse(text: &str) -> Result<Self> {
+        if text
+            .bytes()
+            .any(|b| !b.is_ascii() || b <= 0x20 || b == 0x7f)
+        {
+            return Err(Error::INVALID);
+        }
+        if let Some(address) = text.strip_prefix("https://") {
+            return Err(Error::https(format!("https://{address}")));
+        }
+        let rest = text.strip_prefix("http://").unwrap_or(text);
+        let (authority, path) = match rest.split_once('/') {
+            Some((authority, path)) => (authority, format!("/{path}")),
+            None => match rest.split_once('?') {
+                Some((authority, query)) => (authority, format!("/?{query}")),
+                None => (rest, String::from("/")),
             },
-            length: None,
-            seen_length: false,
-            chunked: false,
-            remaining: 0,
-            deliver: true,
-            status_pending: false,
-            location: [0; PATH_LIMIT],
-            location_len: 0,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.state = State::Status;
-        self.line_len = 0;
-        self.header_bytes = 0;
-        self.response.status = 0;
-        self.response.reason_len = 0;
-        self.response.content_length = None;
-        self.length = None;
-        self.seen_length = false;
-        self.chunked = false;
-        self.remaining = 0;
-        self.deliver = true;
-        self.status_pending = false;
-        self.location_len = 0;
-    }
-
-    pub const fn response(&self) -> Response {
-        self.response
-    }
-
-    pub fn push<H, F>(&mut self, input: &[u8], mut header: H, mut body: F) -> Result<usize, Error>
-    where
-        H: FnMut(Response) -> Result<(), ()>,
-        F: FnMut(&[u8]) -> Result<(), ()>,
-    {
-        let mut at = 0;
-        while at < input.len() && self.state != State::Done {
-            match self.state {
-                State::Status
-                | State::Headers
-                | State::ChunkSize
-                | State::ChunkEnd
-                | State::Trailers => {
-                    let byte = input[at];
-                    at += 1;
-                    self.read_line(
-                        byte,
-                        matches!(self.state, State::Status | State::Headers | State::Trailers),
-                    )?;
-                    if self.line_len >= 2 && self.line[self.line_len - 2..self.line_len] == *b"\r\n"
-                    {
-                        let line_len = self.line_len - 2;
-                        // The line methods do not modify the line buffer.
-                        let line = unsafe {
-                            core::slice::from_raw_parts(
-                                core::ptr::addr_of!(self.line).cast::<u8>(),
-                                line_len,
-                            )
-                        };
-                        match self.state {
-                            State::Status => self.status_line(&line[..line_len])?,
-                            State::Headers => self.header_line(&line[..line_len])?,
-                            State::ChunkSize => self.chunk_size(&line[..line_len])?,
-                            State::ChunkEnd => {
-                                if line_len != 0 {
-                                    return Err(Error::Protocol);
-                                }
-                                self.state = State::ChunkSize;
-                            }
-                            State::Trailers => {
-                                if line_len == 0 {
-                                    self.state = State::Done;
-                                } else {
-                                    validate_header(&line[..line_len])?;
-                                }
-                            }
-                            _ => unreachable!(),
-                        }
-                        self.line_len = 0;
-                        if self.status_pending {
-                            header(self.response).map_err(|_| Error::Body)?;
-                            self.status_pending = false;
-                        }
-                    }
-                }
-                State::Length => {
-                    let amount = self.remaining.min((input.len() - at) as u64) as usize;
-                    if amount == 0 {
-                        self.state = State::Done;
-                        continue;
-                    }
-                    if self.deliver {
-                        body(&input[at..at + amount]).map_err(|_| Error::Body)?;
-                    }
-                    self.remaining -= amount as u64;
-                    at += amount;
-                    if self.remaining == 0 {
-                        self.state = State::Done;
-                    }
-                }
-                State::UntilEnd => {
-                    if self.deliver {
-                        body(&input[at..]).map_err(|_| Error::Body)?;
-                    }
-                    at = input.len();
-                }
-                State::ChunkData => {
-                    let amount = self.remaining.min((input.len() - at) as u64) as usize;
-                    if amount == 0 {
-                        self.state = State::ChunkEnd;
-                        continue;
-                    }
-                    if self.deliver {
-                        body(&input[at..at + amount]).map_err(|_| Error::Body)?;
-                    }
-                    self.remaining -= amount as u64;
-                    at += amount;
-                    if self.remaining == 0 {
-                        self.state = State::ChunkEnd;
-                    }
-                }
-                State::Done => {}
-            }
-        }
-        Ok(at)
-    }
-
-    pub fn finish(&mut self) -> Result<Response, Error> {
-        if self.state == State::Status && self.response.status == 0 {
-            return Err(Error::NoAnswer);
-        }
-        if self.state == State::UntilEnd {
-            self.state = State::Done;
-        }
-        if self.state != State::Done {
-            return Err(Error::EarlyEnd);
-        }
-        Ok(self.response)
-    }
-
-    fn read_line(&mut self, byte: u8, counted: bool) -> Result<(), Error> {
-        if self.line_len == HEADER_LIMIT
-            || counted && self.header_bytes == HEADER_LIMIT
-            || byte < 0x20 && !matches!(byte, b'\r' | b'\n' | b'\t')
-            || byte == 0x7f
-        {
-            return Err(Error::Protocol);
-        }
-        self.line[self.line_len] = byte;
-        self.line_len += 1;
-        if counted {
-            self.header_bytes += 1;
-        }
-        if byte == b'\n' {
-            if self.line_len < 2
-                || self.line[self.line_len - 2] != b'\r'
-                || self.line[..self.line_len - 2]
-                    .iter()
-                    .any(|b| *b < 0x20 && *b != b'\t')
-            {
-                return Err(Error::Protocol);
-            }
-        } else if byte == b'\r' && self.line_len < HEADER_LIMIT {
-            // A following line feed completes the line.
-        }
-        Ok(())
-    }
-
-    fn status_line(&mut self, line: &[u8]) -> Result<(), Error> {
-        let version = if line.starts_with(b"HTTP/1.1 ") {
-            9
-        } else if line.starts_with(b"HTTP/1.0 ") {
-            9
-        } else {
-            return Err(Error::Protocol);
         };
-        if line.len() < version + 3 || !line[version..version + 3].iter().all(u8::is_ascii_digit) {
-            return Err(Error::Protocol);
-        }
-        let status = (u16::from(line[version]) - u16::from(b'0')) * 100
-            + (u16::from(line[version + 1]) - u16::from(b'0')) * 10
-            + u16::from(line[version + 2])
-            - u16::from(b'0');
-        if !(100..600).contains(&status) {
-            return Err(Error::Protocol);
-        }
-        self.response.status = status;
-        self.response.reason_len = 0;
-        if line[version..]
-            .iter()
-            .any(|b| *b < 0x20 && *b != b'\t' || *b == 0x7f)
-        {
-            return Err(Error::Protocol);
-        }
-        let reason = if line.len() > version + 3 {
-            if line[version + 3] != b' ' {
-                return Err(Error::Protocol);
-            }
-            &line[version + 4..]
-        } else {
-            &[]
-        };
-        if reason.len() > REASON_LIMIT {
-            return Err(Error::Protocol);
-        }
-        self.response.reason[..reason.len()].copy_from_slice(reason);
-        self.response.reason_len = reason.len();
-        self.state = State::Headers;
-        Ok(())
-    }
-
-    fn header_line(&mut self, line: &[u8]) -> Result<(), Error> {
-        if line.is_empty() {
-            if (100..200).contains(&self.response.status) {
-                self.state = State::Status;
-                self.response.status = 0;
-                self.response.reason_len = 0;
-                self.length = None;
-                self.seen_length = false;
-                self.chunked = false;
-                self.location_len = 0;
-                return Ok(());
-            }
-            self.finish_headers()
-        } else {
-            self.parse_header(line)
-        }
-    }
-
-    fn parse_header(&mut self, line: &[u8]) -> Result<(), Error> {
-        validate_header(line)?;
-        let at = line
-            .iter()
-            .position(|b| *b == b':')
-            .ok_or(Error::Protocol)?;
-        let name = &line[..at];
-        let value = trim(&line[at + 1..]);
-        if name.eq_ignore_ascii_case(b"content-length") {
-            let length = parse_number(value, 10).ok_or(Error::Protocol)?;
-            if self.seen_length && self.length != Some(length) {
-                return Err(Error::Protocol);
-            }
-            self.seen_length = true;
-            self.length = Some(length);
-        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
-            let parts = value.split(|b| *b == b',');
-            let mut last = false;
-            for part in parts {
-                let part = trim(part);
-                if part.is_empty() {
-                    return Err(Error::Protocol);
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => {
+                let port = port.parse::<u16>().map_err(|_| Error::INVALID)?;
+                if port == 0 {
+                    return Err(Error::INVALID);
                 }
-                last = part.eq_ignore_ascii_case(b"chunked");
-                if !last && part != b"chunked" {
-                    return Err(Error::Protocol);
-                }
+                (host, port)
             }
-            if !last {
-                return Err(Error::Protocol);
-            }
-            self.chunked = true;
-        } else if name.eq_ignore_ascii_case(b"location") {
-            if value.len() > PATH_LIMIT {
-                return Err(Error::Protocol);
-            }
-            self.location[..value.len()].copy_from_slice(value);
-            self.location_len = value.len();
-        }
-        Ok(())
-    }
-
-    fn finish_headers(&mut self) -> Result<(), Error> {
-        if self.chunked && self.seen_length {
-            return Err(Error::Protocol);
-        }
-        self.response.content_length = if self.chunked { None } else { self.length };
-        self.deliver = !matches!(self.response.status, 301 | 302 | 303 | 307 | 308);
-        self.status_pending = true;
-        self.state = if matches!(self.response.status, 204 | 304) {
-            State::Done
-        } else if self.chunked {
-            State::ChunkSize
-        } else if self.seen_length {
-            self.remaining = self.length.unwrap_or(0);
-            if self.remaining == 0 {
-                State::Done
-            } else {
-                State::Length
-            }
-        } else {
-            State::UntilEnd
+            None => (authority, 80),
         };
-        Ok(())
-    }
-
-    fn chunk_size(&mut self, line: &[u8]) -> Result<(), Error> {
-        if line.iter().any(|b| *b < 0x20 && *b != b'\t' || *b == 0x7f) {
-            return Err(Error::Protocol);
+        if host.is_empty() {
+            return Err(Error::INVALID);
         }
-        let end = line.iter().position(|b| *b == b';').unwrap_or(line.len());
-        let size = parse_number(trim(&line[..end]), 16).ok_or(Error::Protocol)?;
-        self.remaining = size;
-        self.state = if size == 0 {
-            State::Trailers
-        } else {
-            State::ChunkData
-        };
-        Ok(())
-    }
-}
-
-fn trim(mut value: &[u8]) -> &[u8] {
-    while value.first().is_some_and(|b| matches!(*b, b' ' | b'\t')) {
-        value = &value[1..];
-    }
-    while value.last().is_some_and(|b| matches!(*b, b' ' | b'\t')) {
-        value = &value[..value.len() - 1];
-    }
-    value
-}
-
-fn validate_header(line: &[u8]) -> Result<(), Error> {
-    let at = line
-        .iter()
-        .position(|b| *b == b':')
-        .ok_or(Error::Protocol)?;
-    if at == 0
-        || line.first().is_some_and(|b| matches!(*b, b' ' | b'\t'))
-        || line.iter().any(|b| *b < 0x20 && *b != b'\t' || *b == 0x7f)
-        || !line[..at].iter().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    *b,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
+        Ok(Self {
+            host: String::from(host),
+            port,
+            path,
         })
-    {
-        return Err(Error::Protocol);
     }
-    Ok(())
-}
 
-fn parse_number(text: &[u8], radix: u64) -> Option<u64> {
-    if text.is_empty() {
-        return None;
-    }
-    let mut value = 0u64;
-    for &byte in text {
-        let digit = match byte {
-            b'0'..=b'9' => u64::from(byte - b'0'),
-            b'a'..=b'f' if radix == 16 => u64::from(byte - b'a') + 10,
-            b'A'..=b'F' if radix == 16 => u64::from(byte - b'A') + 10,
-            _ => return None,
+    /// The address that a redirect from this one means.
+    fn follow(&self, location: &str) -> Result<Self> {
+        if location.contains("://") {
+            return Self::parse(location);
+        }
+        if location.starts_with("//") {
+            return Self::parse(&format!("http:{location}"));
+        }
+        let page = self.path.split('?').next().unwrap_or("");
+        let folder = match location.starts_with('/') {
+            true => "",
+            false => &page[..=page.rfind('/').unwrap_or(0)],
         };
-        value = value.checked_mul(radix)?.checked_add(digit)?;
+        Self::parse(&format!(
+            "http://{}:{}{folder}{location}",
+            self.host, self.port
+        ))
     }
-    Some(value)
 }
 
-fn send_all(fd: u64, mut bytes: &[u8], last: &mut u64) -> Result<(), Error> {
-    while !bytes.is_empty() {
-        let amount = bytes.len().min(2048);
-        match crate::send(fd, &bytes[..amount]) {
-            n if n > 0 => {
-                let n = n as usize;
-                if n > amount {
-                    return Err(Error::Io);
-                }
-                bytes = &bytes[n..];
-                *last = crate::ticks();
-            }
-            WOULD_BLOCK => {
-                if crate::ticks().wrapping_sub(*last) >= IDLE_TICKS {
-                    return Err(Error::Timeout);
-                }
-                crate::wait_event(10);
-            }
-            _ => return Err(Error::Io),
-        }
-    }
-    Ok(())
+pub struct Response {
+    pub status: u16,
+    pub reason: String,
+    pub length: Option<u64>,
+    chunked: bool,
+    /// Only for a redirect.
+    location: Option<String>,
 }
 
-fn request(url: &Url, output: &mut [u8]) -> Result<usize, Error> {
-    let mut length = 0usize;
-    let mut append = |bytes: &[u8]| -> Result<(), Error> {
-        let end = length
-            .checked_add(bytes.len())
-            .ok_or(Error::Url(UrlError::TooLong))?;
-        if end > output.len() {
-            return Err(Error::Url(UrlError::TooLong));
+struct Reader<'a> {
+    source: &'a mut dyn FnMut(&mut [u8]) -> Result<usize>,
+    buffer: Vec<u8>,
+    headers: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(source: &'a mut dyn FnMut(&mut [u8]) -> Result<usize>) -> Self {
+        Self {
+            source,
+            buffer: Vec::new(),
+            headers: 0,
         }
-        output[length..end].copy_from_slice(bytes);
-        length = end;
-        Ok(())
-    };
-    append(b"GET ")?;
-    append(&url.path[..url.path_len])?;
-    append(b" HTTP/1.1\r\nHost: ")?;
-    append(&url.host[..url.host_len])?;
-    if url.port != 80 {
-        append(b":")?;
-        let mut digits = [0u8; 5];
-        let mut at = digits.len();
-        let mut port = url.port;
+    }
+
+    fn fill(&mut self) -> Result<usize> {
+        let mut input = [0u8; 2048];
+        let count = (self.source)(&mut input)?;
+        self.buffer.try_reserve(count).map_err(|_| Error::MEMORY)?;
+        self.buffer.extend_from_slice(&input[..count]);
+        Ok(count)
+    }
+
+    fn line(&mut self, counted: bool) -> Result<String> {
         loop {
-            at -= 1;
-            digits[at] = b'0' + (port % 10) as u8;
-            port /= 10;
-            if port == 0 {
+            let Some(end) = self.buffer.windows(2).position(|window| window == b"\r\n") else {
+                if self.buffer.len() > HEADER_LIMIT {
+                    return Err(Error::PROTOCOL);
+                }
+                if self.fill()? == 0 {
+                    return Err(Error::EARLY_END);
+                }
+                continue;
+            };
+            let raw = &self.buffer[..end];
+            if raw.iter().any(|b| b.is_ascii_control() && *b != b'\t') {
+                return Err(Error::PROTOCOL);
+            }
+            let text = String::from_utf8_lossy(raw).into_owned();
+            let size = raw.len() + 2;
+            self.buffer.drain(..size);
+            if counted {
+                self.headers += size;
+                if self.headers > HEADER_LIMIT {
+                    return Err(Error::PROTOCOL);
+                }
+            }
+            return Ok(text);
+        }
+    }
+
+    fn take(&mut self, max: usize) -> Result<Vec<u8>> {
+        if self.buffer.is_empty() && self.fill()? == 0 {
+            return Ok(Vec::new());
+        }
+        let amount = max.min(self.buffer.len());
+        let part = self.buffer[..amount].to_vec();
+        self.buffer.drain(..amount);
+        Ok(part)
+    }
+}
+
+fn number(text: &str, radix: u32) -> Option<u64> {
+    // The function below also takes a plus sign.
+    let valid = text.chars().all(|character| character.is_digit(radix));
+    u64::from_str_radix(text, radix).ok().filter(|_| valid)
+}
+
+fn response(reader: &mut Reader) -> Result<Response> {
+    if reader.fill()? == 0 {
+        return Err(Error::NO_ANSWER);
+    }
+    loop {
+        let status_line = reader.line(true)?;
+        let mut parts = status_line.splitn(3, ' ');
+        let version = parts.next().unwrap_or("");
+        if version != "HTTP/1.0" && version != "HTTP/1.1" {
+            return Err(Error::PROTOCOL);
+        }
+        let status = parts.next().and_then(|text| number(text, 10));
+        let status = status
+            .filter(|status| (100..600).contains(status))
+            .ok_or(Error::PROTOCOL)? as u16;
+        let reason = String::from(parts.next().unwrap_or(""));
+        let mut length = None;
+        let mut chunked = false;
+        let mut location = None;
+        loop {
+            let line = reader.line(true)?;
+            if line.is_empty() {
                 break;
             }
-        }
-        append(&digits[at..])?;
-    }
-    append(b"\r\nUser-Agent: MantOS\r\nAccept: */*\r\nConnection: close\r\n\r\n")?;
-    Ok(length)
-}
-
-enum Outcome {
-    Response(Response),
-    Redirect(Url),
-}
-
-static mut DECODER: Decoder = Decoder::new();
-static mut REQUEST: [u8; 4096] = [0; 4096];
-static mut INPUT: [u8; 2048] = [0; 2048];
-
-fn run<H, F>(url: &Url, mut header: H, mut body: F) -> Result<Outcome, Error>
-where
-    H: FnMut(Response) -> Result<(), ()>,
-    F: FnMut(&[u8]) -> Result<(), ()>,
-{
-    let fd = tcp::open(url.host(), url.port())?;
-    let result = (|| {
-        let request_bytes = unsafe { &mut *core::ptr::addr_of_mut!(REQUEST) };
-        let request_len = request(url, request_bytes)?;
-        let mut last = crate::ticks();
-        send_all(fd, &request_bytes[..request_len], &mut last)?;
-        let decoder = unsafe { &mut *core::ptr::addr_of_mut!(DECODER) };
-        decoder.reset();
-        let input = unsafe { &mut *core::ptr::addr_of_mut!(INPUT) };
-        loop {
-            match crate::recv(fd, input) {
-                n if n > 0 => {
-                    let n = n as usize;
-                    if n > input.len() {
-                        return Err(Error::Io);
-                    }
-                    last = crate::ticks();
-                    let used = decoder.push(&input[..n], &mut header, &mut body)?;
-                    if used != n && decoder.state != State::Done {
-                        return Err(Error::Io);
-                    }
-                    if decoder.state == State::Done {
-                        let response = decoder.finish()?;
-                        if matches!(response.status, 301 | 302 | 303 | 307 | 308)
-                            && decoder.location_len != 0
-                        {
-                            let next =
-                                Url::resolve(&decoder.location[..decoder.location_len], url)?;
-                            if next.https {
-                                return Err(Error::Https(next));
-                            }
-                            return Ok(Outcome::Redirect(next));
-                        }
-                        return Ok(Outcome::Response(response));
-                    }
+            let (name, value) = line.split_once(':').ok_or(Error::PROTOCOL)?;
+            if name.is_empty() {
+                return Err(Error::PROTOCOL);
+            }
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("content-length") {
+                let parsed = number(value, 10).ok_or(Error::PROTOCOL)?;
+                if length.replace(parsed).is_some_and(|old| old != parsed) {
+                    return Err(Error::PROTOCOL);
                 }
-                0 => {
-                    let response = decoder.finish()?;
-                    if matches!(response.status, 301 | 302 | 303 | 307 | 308)
-                        && decoder.location_len != 0
-                    {
-                        let next = Url::resolve(&decoder.location[..decoder.location_len], url)?;
-                        if next.https {
-                            return Err(Error::Https(next));
-                        }
-                        return Ok(Outcome::Redirect(next));
-                    }
-                    return Ok(Outcome::Response(response));
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                if !value.eq_ignore_ascii_case("chunked") {
+                    return Err(Error::PROTOCOL);
                 }
-                WOULD_BLOCK => {
-                    if crate::ticks().wrapping_sub(last) >= IDLE_TICKS {
-                        return Err(Error::Timeout);
-                    }
-                    crate::wait_event(10);
-                }
-                _ => return Err(Error::Io),
+                chunked = true;
+            } else if name.eq_ignore_ascii_case("location") {
+                location = Some(String::from(value));
             }
         }
-    })();
+        if (100..200).contains(&status) {
+            continue;
+        }
+        if chunked && length.is_some() {
+            return Err(Error::PROTOCOL);
+        }
+        let location = location.filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308));
+        return Ok(Response {
+            status,
+            reason,
+            length,
+            chunked,
+            location,
+        });
+    }
+}
+
+/// The decoded content, and who is told about its growth.
+struct Body<'a> {
+    bytes: Vec<u8>,
+    limit: usize,
+    progress: &'a mut dyn FnMut(usize),
+}
+
+impl Body<'_> {
+    /// Takes as many bytes as announced, or everything until the end.
+    fn copy(&mut self, reader: &mut Reader, mut left: Option<u64>) -> Result<()> {
+        while left != Some(0) {
+            let part = reader.take(left.map_or(2048, |left| left.min(2048) as usize))?;
+            if part.is_empty() {
+                return if left.is_some() {
+                    Err(Error::EARLY_END)
+                } else {
+                    Ok(())
+                };
+            }
+            left = left.map(|left| left - part.len() as u64);
+            if part.len() > self.limit - self.bytes.len() {
+                return Err(Error::TOO_LARGE);
+            }
+            self.bytes
+                .try_reserve(part.len())
+                .map_err(|_| Error::MEMORY)?;
+            self.bytes.extend_from_slice(&part);
+            (self.progress)(self.bytes.len());
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, reader: &mut Reader, response: &Response) -> Result<()> {
+        if matches!(response.status, 204 | 304) {
+            return Ok(());
+        }
+        if !response.chunked {
+            return self.copy(reader, response.length);
+        }
+        loop {
+            let line = reader.line(false)?;
+            let size = line.split(';').next().unwrap_or("").trim();
+            let size = number(size, 16).ok_or(Error::PROTOCOL)?;
+            if size == 0 {
+                break;
+            }
+            self.copy(reader, Some(size))?;
+            if !reader.line(false)?.is_empty() {
+                return Err(Error::PROTOCOL);
+            }
+        }
+        while !reader.line(true)?.is_empty() {}
+        Ok(())
+    }
+}
+
+fn idle(last: &mut u64) -> Result<()> {
+    if crate::ticks().wrapping_sub(*last) >= IDLE_TICKS {
+        Err(Error::TIMEOUT)
+    } else {
+        crate::wait_event(10);
+        Ok(())
+    }
+}
+
+fn send_all(fd: u64, mut bytes: &[u8], last: &mut u64) -> Result<()> {
+    while !bytes.is_empty() {
+        match crate::send(fd, bytes) {
+            count if count > 0 => {
+                bytes = &bytes[count as usize..];
+                *last = crate::ticks();
+            }
+            WOULD_BLOCK => idle(last)?,
+            _ => return Err(Error::IO),
+        }
+    }
+    Ok(())
+}
+
+fn run(
+    url: &Url,
+    limit: usize,
+    progress: &mut dyn FnMut(usize, Option<u64>),
+) -> Result<(Response, Vec<u8>)> {
+    let fd = tcp::open(&url.host, url.port).map_err(Error::connect)?;
+    let result = exchange(fd, url, limit, progress);
     let _ = crate::close(fd);
     result
 }
 
-/// Fetches a URL, following at most five redirects. The callback receives only
-/// decoded body bytes; redirect bodies are discarded.
-pub fn get<H, F>(text: &str, mut header: H, mut body: F) -> Result<Response, Error>
-where
-    H: FnMut(Response) -> Result<(), ()>,
-    F: FnMut(&[u8]) -> Result<(), ()>,
-{
-    let mut current = Url::parse(text)?;
-    if current.https {
-        return Err(Error::Https(current));
-    }
-    for redirects in 0..=5 {
-        match run(&current, &mut header, &mut body)? {
-            Outcome::Response(response) => return Ok(response),
-            Outcome::Redirect(next) => {
-                if redirects == 5 {
-                    return Err(Error::RedirectLimit);
-                }
-                current = next;
+fn exchange(
+    fd: u64,
+    url: &Url,
+    limit: usize,
+    progress: &mut dyn FnMut(usize, Option<u64>),
+) -> Result<(Response, Vec<u8>)> {
+    let port = if url.port == 80 {
+        String::new()
+    } else {
+        format!(":{}", url.port)
+    };
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: MantOS\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        url.path, url.host,
+    );
+    let mut last = crate::ticks();
+    send_all(fd, request.as_bytes(), &mut last)?;
+    let mut source = |output: &mut [u8]| loop {
+        match crate::recv(fd, output) {
+            count if count >= 0 => {
+                last = crate::ticks();
+                return Ok(count as usize);
             }
+            WOULD_BLOCK => idle(&mut last)?,
+            _ => return Err(Error::IO),
         }
+    };
+    let mut reader = Reader::new(&mut source);
+    let response = response(&mut reader)?;
+    if response.length.is_some_and(|length| length > limit as u64) {
+        return Err(Error::TOO_LARGE);
     }
-    Err(Error::RedirectLimit)
+    let mut body = Body {
+        bytes: Vec::new(),
+        limit,
+        progress: &mut |bytes| progress(bytes, response.length),
+    };
+    // The connection is closed anyway, so nobody needs the text of a redirect.
+    if response.location.is_none() {
+        body.read(&mut reader, &response)?;
+    }
+    let bytes = body.bytes;
+    Ok((response, bytes))
 }
 
-#[cfg(test)]
-extern crate std;
+/// Loads a page and follows redirects. `progress` gets the size so far, and the
+/// final size if the server told it.
+pub fn get(
+    text: &str,
+    limit: usize,
+    mut progress: impl FnMut(usize, Option<u64>),
+) -> Result<(Response, Vec<u8>)> {
+    let mut url = Url::parse(text)?;
+    for _ in 0..=MAX_REDIRECTS {
+        let (response, body) = run(&url, limit, &mut progress)?;
+        match &response.location {
+            Some(location) => url = url.follow(location)?,
+            None => return Ok((response, body)),
+        }
+    }
+    Err(Error::REDIRECT_LIMIT)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::vec::Vec;
 
-    fn decode(input: &[u8]) -> Result<(Response, Vec<u8>), Error> {
-        let mut decoder = Decoder::new();
-        let mut output = Vec::new();
-        for &byte in input {
-            let used = decoder.push(
-                &[byte],
-                |_| Ok(()),
-                |part| {
-                    output.extend_from_slice(part);
-                    Ok(())
-                },
-            )?;
-            assert_eq!(used, 1);
-        }
-        Ok((decoder.finish()?, output))
+    fn parse(input: &[u8], piece: usize) -> Result<(Response, Vec<u8>, Option<String>)> {
+        let mut at = 0;
+        let mut source = |output: &mut [u8]| {
+            if at == input.len() {
+                return Ok(0);
+            }
+            let count = piece.min(output.len()).min(input.len() - at);
+            output[..count].copy_from_slice(&input[at..at + count]);
+            at += count;
+            Ok(count)
+        };
+        let mut reader = Reader::new(&mut source);
+        let response = response(&mut reader)?;
+        let mut body = Body {
+            bytes: Vec::new(),
+            limit: 9,
+            progress: &mut |_| {},
+        };
+        body.read(&mut reader, &response)?;
+        let bytes = body.bytes;
+        let location = response.location.clone();
+        Ok((response, bytes, location))
     }
 
     #[test]
-    fn length_chunked_and_until_end_at_every_split() {
-        let cases: &[(&[u8], &[u8])] = &[
-            (b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", b"hello"),
-            (b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;foo=x\r\nabc\r\n2\r\nde\r\n0\r\nX-T: yes\r\n\r\n", b"abcde"),
-            (b"HTTP/1.1 200 OK\r\n\r\nuntil end", b"until end"),
-            (b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", b"ok"),
-        ];
+    fn bodies_at_every_piece_size() {
+        let cases: &[(&[u8], &[u8])] = &[(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", b"hello"), (b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;foo=x\r\nabc\r\n2\r\nde\r\n0\r\nX-T: yes\r\n\r\n", b"abcde"), (b"HTTP/1.1 200 OK\r\n\r\nuntil end", b"until end"), (b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", b"ok")];
         for &(input, expected) in cases {
-            let (response, output) = decode(input).unwrap();
-            assert_eq!(response.status(), 200);
-            assert_eq!(output, expected);
+            for piece in 1..=input.len() {
+                let (_, body, _) = parse(input, piece).unwrap();
+                assert_eq!(body, expected);
+            }
         }
     }
 
     #[test]
-    fn redirect_location_survives_every_split() {
+    fn redirect_and_bad_input() {
         let input = b"HTTP/1.1 302 Found\r\nLocation: /next?q=1\r\nContent-Length: 0\r\n\r\n";
-        let mut decoder = Decoder::new();
-        for &byte in input {
-            decoder.push(&[byte], |_| Ok(()), |_| Ok(())).unwrap();
+        for piece in 1..=input.len() {
+            let (_, _, location) = parse(input, piece).unwrap();
+            assert_eq!(location.as_deref(), Some("/next?q=1"));
         }
-        assert_eq!(decoder.response().status(), 302);
-        assert_eq!(&decoder.location[..decoder.location_len], b"/next?q=1");
-        decoder.finish().unwrap();
-    }
-
-    #[test]
-    fn bad_numbers_duplicates_and_early_end_are_errors() {
         for input in [
-            &b"HTTP/1.1 200 OK\r\nContent-Length: 12x\r\n\r\n"[..],
+            &b"HTTP/1.1 999 OK\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\n\r\nmore than nine bytes"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\n"[..],
             &b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551616\r\n\r\n"[..],
             &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nabc"[..],
             &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
@@ -898,20 +460,29 @@ mod tests {
             &b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab"[..],
             &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\na"[..],
         ] {
-            assert!(decode(input).is_err());
+            assert!(parse(input, 3).is_err());
         }
     }
 
     #[test]
-    fn urls_and_redirects_are_bounded() {
+    fn urls_hold_https_address() {
         let url = Url::parse("example.com:8080/a?b=c").unwrap();
-        assert_eq!(url.host(), "example.com");
-        assert_eq!(url.port(), 8080);
-        assert_eq!(url.path(), "/a?b=c");
-        let next = Url::resolve(b"/next", &url).unwrap();
-        assert_eq!(next.host(), "example.com");
-        assert_eq!(next.path(), "/next");
-        assert!(Url::parse("https://example.com/").unwrap().is_https());
+        assert_eq!(url.host, "example.com");
+        assert_eq!(url.port, 8080);
+        assert_eq!(url.path, "/a?b=c");
+        for (location, wanted) in [
+            ("/next", "example.com:8080/next"),
+            ("next?x=/", "example.com:8080/next?x=/"),
+            ("//other/x", "other:80/x"),
+            ("http://other", "other:80/"),
+        ] {
+            let next = url.follow(location).unwrap();
+            assert_eq!(format!("{}:{}{}", next.host, next.port, next.path), wanted);
+        }
+        assert!(url.follow("/a b").is_err());
+        let error = Url::parse("https://example.com/").err().unwrap();
+        assert_eq!(error.message, "https is not supported");
+        assert_eq!(error.address.as_deref(), Some("https://example.com/"));
         assert!(Url::parse("http://example.com:99999/").is_err());
     }
 }
