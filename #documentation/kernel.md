@@ -57,7 +57,7 @@ Process 3 stopped: page fault (vector 14, error 0x5) at 0x400100, address 0x0
 
 Exit, fault, and kill all release the same resources: graphics ownership, sockets, and terminals immediately, and memory once the process is reaped. A process that nobody waited for is reaped automatically after its parent has ended, when the next process starts. Processes started from the kernel shell are kept until `waitall`.
 
-RAM keeps its contents across a warm reset and the loader fills only the raw 128 KiB image, so `_start` must clear BSS before any Rust code runs. The [linker script](../kernel/x64/linker.ld) fails the build if BSS leaves less than 128 KiB for the boot stack.
+RAM keeps its contents across a warm reset and the loader fills only the raw 512 KiB image, so `_start` must clear BSS before any Rust code runs. The [linker script](../kernel/x64/linker.ld) fails the build if BSS leaves less than 128 KiB for the boot stack.
 
 `make qemu-regression` checks fault containment, that idle web and telnet clients do not block others, cleanup after killing the web server, and the warm reset in headless QEMU, using a copy of `mantoshdd.img`. Set `QEMU_DISK` to use another image. The image must contain current programs.
 

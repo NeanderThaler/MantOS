@@ -28,7 +28,7 @@ The current source provides a fixed-capacity process implementation with the fol
 | Memory mapping | The [pre-kernel Loader64.cpp](../boot/kernelCpp/Loader64.cpp) identity-maps low memory, while [memory.rs](../kernel/x64/src/process/memory.rs) builds private process page-table trees. | Five process table pages share the kernel’s other page tables; an E820-checked page allocator and complete permission audit remain later work. |
 | TSS | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) selects a per-process ring-0 stack when a user slot is activated. | Each of the sixteen user slots has a 16 KiB ring-0 stack. |
 | Shared services | Filesystem access uses interrupt-safe guards; keyboard, console, and driver registry state still need complete ownership rules. | Filesystem serialization is implemented, but foreground-input routing and broader locking remain open. |
-| Build/image | The Makefile discovers selected Rust directories and pads the Rust kernel image to 128 KiB. The Rust kernel uses `opt-level = "z"` to stay within that limit. | Rust kernel, worker, SDK hello, and parent/child test programs are built; image growth remains a checked constraint. |
+| Build/image | The Makefile discovers selected Rust directories and pads the Rust kernel image to 512 KiB. The Rust kernel uses `opt-level = "z"` to stay within that limit. | Rust kernel, worker, SDK hello, and parent/child test programs are built; image growth remains a checked constraint. |
 
 The documentation currently contains conflicting claims about user mode and multitasking. The source and fresh QEMU tests, rather than those claims, must be the baseline for implementation.
 
@@ -346,7 +346,7 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 
 ## Validated milestone
 
-- The 64-bit Rust kernel and worker test program build successfully with Cargo. The raw Rust kernel image is padded to the existing 128 KiB boot limit.
+- The 64-bit Rust kernel and worker test program build successfully with Cargo. The raw Rust kernel image is padded to the existing 512 KiB boot limit.
 - Fifteen standalone Rust tests pass for address ranges, page-table permission walks, and ELF parsing.
 - QEMU sequential tests pass for `msh`, the SDK `hello` example, user-initiated parent/child `run`/`wait`, exit-status and error propagation, filesystem commands, `run`, exit, `ps`, missing files, and non-ELF input.
 - QEMU concurrent tests pass for two workers with distinct nonzero PIDs, private-memory and syscall-pointer checks, timer preemption, zombie reporting, `waitall`, table exhaustion, and repeated slot reuse.
@@ -356,7 +356,7 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 ## Delivery rules
 
 - Keep the 32-bit [pre-kernel/intermediary](pre-kernel.md) and text-mode fallback unchanged unless a specific requirement forces a boot-protocol change.
-- Update the Makefile source discovery and check the 128 KiB Rust kernel-image limit whenever new code is added.
+- Update the Makefile source discovery and check the 512 KiB Rust kernel-image limit whenever new code is added.
 - Update [architecture.md](architecture.md), [implementation.md](implementation.md), [plan.md](plan.md), and the README when behavior changes.
 - Do not claim process isolation or concurrent user-mode scheduling until the corresponding QEMU tests pass.
 - Preserve unrelated uncommitted work and review the final diff before committing.

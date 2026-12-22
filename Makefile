@@ -174,9 +174,9 @@ $(KERNEL64_BIN): $(KERNEL64_ELF)
 	objcopy -O binary $< $@
 
 $(KERNEL64_SYS): $(KERNEL64_BIN)
-	@size=$$(stat -c %s $<); if [ $$size -gt 131072 ]; then echo "kernel64 image exceeds 128 KiB loader capacity" >&2; exit 1; fi
+	@size=$$(stat -c %s $<); if [ $$size -gt 524288 ]; then echo "kernel64 image exceeds 512 KiB loader capacity" >&2; exit 1; fi
 	dd if=$< of=$@ bs=512 conv=sync status=none
-	truncate -s 131072 $@
+	truncate -s 524288 $@
 
 $(MODULE_EXAMPLE): tools/make_example_module.py
 	python3 tools/make_example_module.py

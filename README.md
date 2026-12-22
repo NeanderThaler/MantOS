@@ -80,7 +80,7 @@ flowchart LR
 | `0x600000`–`0x640000` | Rust kernel-module slots         |
 | `0x800000`–`0x1000000`, from `0x2000000` | Pages for programs, checked against the E820 map |
 
-The legacy pre-kernel layout retains its low-memory `0xFFFF` limit; see [#documentation/memorymap.txt](%23documentation/memorymap.txt). The 64-bit Rust kernel image is separately padded to 128 KiB and loaded at `0x100000`.
+The legacy pre-kernel layout retains its low-memory `0xFFFF` limit; see [#documentation/memorymap.txt](%23documentation/memorymap.txt). The 64-bit Rust kernel image is separately padded to 512 KiB and loaded at `0x100000`.
 
 ## Project Structure
 

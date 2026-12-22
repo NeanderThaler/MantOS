@@ -80,7 +80,7 @@ The root [Makefile](../Makefile) remains the build orchestrator. Moves should us
 
 ## 64-bit boot protocol
 
-- The 32-bit pre-kernel reads 256 sectors (128 KiB) from LBA 1 into physical address `0x100000`.
+- The 32-bit pre-kernel reads 1,024 sectors (512 KiB) from LBA 1 into physical address `0x100000`.
 - The raw 64-bit Rust kernel is linked at `0x100000`, with `_start` as its entry point.
 - The pre-kernel identity-maps low memory, installs a 64-bit GDT, and enters long mode.
 - The 64-bit Rust kernel uses a stack at `0x200000` and writes a serial marker.

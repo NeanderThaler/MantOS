@@ -13,7 +13,7 @@ This is a proposed expansion for the 64-bit Rust kernel. The 32-bit C++ [pre-ker
 - Query and set the display mode while firmware services are available, in real mode or through the VBE protected-mode interface. Do not call legacy BIOS services after entering long mode. Pass the resulting mode information through the pre-kernel handoff to the 64-bit Rust kernel in a fixed-width boot-information structure.
 - A 1920×1080 32-bit frame is about 8 MiB. Double buffering needs about 16 MiB before window buffers and page tables. Use the mode's pitch, not just its width, when calculating buffer sizes and row addresses.
 - The current pre-kernel transition identity-maps the first 64 MiB. A linear framebuffer is often at a high physical address, so its mapping must be added explicitly; do not assume that the existing mapping covers it.
-- The current Rust kernel image is padded to 128 KiB and the pre-kernel reads 256 sectors. If the graphics code grows the image, update the image padding/truncation and pre-kernel read length together and add a size check.
+- The current Rust kernel image is padded to 512 KiB and the pre-kernel reads 1,024 sectors. If the graphics code grows the image, update the image padding/truncation and pre-kernel read length together and add a size check.
 - Frame and window buffers need a Rust kernel allocator or fixed pools with checked sizes and explicit lifetimes. The legacy pre-kernel's non-reclaiming bump-allocation approach is not sufficient for a long-lived window manager.
 - Keep VGA text output available for early diagnostics and fallback. Once graphical mode is active, use the framebuffer API rather than mixing text-memory writes with graphical output.
 
