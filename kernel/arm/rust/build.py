@@ -130,7 +130,7 @@ def build_programs(directory, address, gateway, dns):
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("demo", "hello", "load", "msh", "nslookup", "parent", "status", "telnetd", "top", "webserver", "worker"):
+    for name in ("console", "demo", "hello", "load", "msh", "nslookup", "parent", "status", "telnetd", "top", "webserver", "worker"):
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",

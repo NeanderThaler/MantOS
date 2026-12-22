@@ -1,5 +1,10 @@
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
+pub mod terminal_screen;
+
 #[cfg(not(any(target_arch = "x86_64", target_arch = "arm")))]
 compile_error!("the MantOS SDK syscall runtime supports only x86-64 int 0x80 and ARM svc");
 
