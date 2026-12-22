@@ -16,6 +16,8 @@ pub const ERROR_NOT_FOUND: i32 = -4;
 pub const ERROR_BUSY: i32 = -5;
 /// Exit status of a process stopped by a CPU fault, on every architecture.
 pub const EXIT_FAULT: i32 = 139;
+/// Exit status of a process stopped with Ctrl+C.
+pub const EXIT_INTERRUPT: i32 = 130;
 /// The terminal of a process that outlived it by closing it itself.
 pub const TERMINAL_CLOSED: u64 = u64::MAX;
 
@@ -344,6 +346,10 @@ pub fn waitall() -> Result<(), i32> {
 }
 
 pub fn kill(pid: u32) -> Result<(), i32> {
+    kill_with_status(pid, -1)
+}
+
+fn kill_with_status(pid: u32, status: i32) -> Result<(), i32> {
     let flags = crate::sched::interrupt_save();
     let index = match find_pid(pid) {
         Some(index) => index,
@@ -372,7 +378,7 @@ pub fn kill(pid: u32) -> Result<(), i32> {
     crate::sched::kill_user(index);
     unsafe {
         PROCESSES[index].state = ProcessState::Exited;
-        PROCESSES[index].exit_status = -1;
+        PROCESSES[index].exit_status = status;
         WAITERS[index] = usize::MAX;
     }
     if waiter == usize::MAX {
@@ -411,6 +417,42 @@ pub fn end_terminal(terminal: u64) {
         }
     }
     crate::sched::interrupt_restore(flags);
+}
+
+/// Follows who waits for whom from a process. Returns the slots in between and
+/// their number, starting with the process that `index` waits for.
+fn waited_for(waiters: &[usize; MAX_PROCESSES], index: usize) -> ([usize; MAX_PROCESSES], usize) {
+    let mut chain = [0; MAX_PROCESSES];
+    let mut count = 0;
+    let mut waiter = index;
+    while let Some(next) = waiters
+        .iter()
+        .position(|slot| *slot == crate::sched::USER_SLOT_BASE + waiter)
+    {
+        if count == MAX_PROCESSES || next == index {
+            break;
+        }
+        chain[count] = next;
+        count += 1;
+        waiter = next;
+    }
+    (chain, count)
+}
+
+/// Ends the program in the foreground of a shell: the one it waits for, and
+/// any that this one waits for in turn. Returns `false` if there is none.
+pub fn interrupt_foreground(shell: u32) -> bool {
+    let flags = crate::sched::interrupt_save();
+    let mut interrupted = false;
+    if let Some(index) = find_pid(shell) {
+        let (chain, count) = waited_for(unsafe { &*core::ptr::addr_of!(WAITERS) }, index);
+        for &index in chain[..count].iter().rev() {
+            let pid = unsafe { PROCESSES[index].id };
+            interrupted |= kill_with_status(pid, EXIT_INTERRUPT).is_ok();
+        }
+    }
+    crate::sched::interrupt_restore(flags);
+    interrupted
 }
 
 pub fn account_tick(index: usize) {
@@ -485,6 +527,22 @@ mod tests {
     #[test]
     fn missing_process_wait_returns_not_found() {
         assert_eq!(wait(0xffffffff), Err(ERROR_NOT_FOUND));
+    }
+
+    #[test]
+    fn follows_the_foreground_from_a_shell() {
+        let slot = |index| crate::sched::USER_SLOT_BASE + index;
+        let mut waiters = [usize::MAX; MAX_PROCESSES];
+        assert_eq!(waited_for(&waiters, 2).1, 0);
+        // The shell in slot 2 waits for 5, which waits for 0. A kernel thread waits for 3.
+        waiters[5] = slot(2);
+        waiters[0] = slot(5);
+        waiters[3] = 0;
+        let (chain, count) = waited_for(&waiters, 2);
+        assert_eq!(&chain[..count], &[5, 0]);
+        // Processes that wait for each other must not cause an endless loop.
+        waiters[2] = slot(0);
+        assert_eq!(waited_for(&waiters, 2).1, 2);
     }
 
     #[test]

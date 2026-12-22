@@ -16,8 +16,10 @@ It opens with a welcome screen. Click **New shell** or press F2 to open a termin
 | F9 | Close the active window |
 | F10 | End all shells and return to the text console |
 | Esc | Close the menu |
+| Shift+PageUp, Shift+PageDown | Scroll through earlier output of the active window |
+| Ctrl+C | Stop the program running in the active window |
 
-These keys never reach a shell. All other keys go to the active window.
+The function keys and scrolling never reach a shell. Ctrl+C does if no program is running. All other keys go to the active window and scroll it back to the end.
 
 With the mouse:
 
@@ -34,7 +36,7 @@ Programs started from a shell, such as `top` and `hello`, read and write in its 
 
 ## How it works
 
-[desktop.rs](../../programs/desktop/src/desktop.rs) runs the main loop. Each round reads terminal output and input events, changes the [scene](../../programs/desktop/src/scene.rs), and paints what changed:
+[desktop.rs](../../programs/desktop/src/desktop.rs) runs the main loop. Each round reads terminal output and input events, changes the [scene](../../programs/desktop/src/scene.rs), and paints what changed. It then [sleeps](../syscalls.md#waiting-for-work) until the next event, or for half a second to keep the System panel current:
 
 1. A summary of the scene is compared with the one painted last. The difference and the changed text rows give one rectangle to repaint.
 2. The scene is painted from back to front, limited to that rectangle. If one window covers all of it, everything below is skipped.
@@ -44,7 +46,9 @@ A host test paints many changes this way and compares each result with a complet
 
 Everything is made of filled rectangles and 8×16 bitmap characters. There is no transparency, smoothing or image loading. The kernel draws the characters, so one costs a single command. The [draw commands](../syscalls.md#graphics-and-mouse) are part of the syscall reference.
 
-The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text at the width of its window, up to 240 columns and 64 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again, and there is no scrollback.
+The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text at the width of its window, up to 240 columns and 64 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again.
+
+Each terminal keeps 512 lines, of which up to 448 are scrollback. While you are scrolled back, a small bar at the right shows the position, and new output does not move the text. The mouse wheel does not work yet, because the PS/2 driver reads three-byte packets without wheel data.
 
 The desktop reports each window's columns and rows to the kernel, so that programs such as the editor can use the whole window.
 

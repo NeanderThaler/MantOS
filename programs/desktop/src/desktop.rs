@@ -1,17 +1,27 @@
 //! The main loop: input, shell processes and painting.
 
-use core::mem::MaybeUninit;
-
 use mantos_sdk as sdk;
 
 use crate::canvas::{Canvas, Kernel, INK};
 use crate::geometry::Rect;
 use crate::scene::{Command, Scene, Summary, Target};
 use crate::session_manager::{Press, Window, MAX_WINDOWS};
+use crate::terminal_screen::{Text, LINES, MAX_COLUMNS};
 
 const KEY_RELEASED: u8 = 0x80;
 const KEY_EXTENDED: u8 = 0xe0;
 const KEY_ESCAPE: u8 = 0x01;
+const KEY_CONTROL: u8 = 0x1d;
+const KEY_LEFT_SHIFT: u8 = 0x2a;
+const KEY_RIGHT_SHIFT: u8 = 0x36;
+const KEY_ALT: u8 = 0x38;
+const KEY_C: u8 = 0x2e;
+/// These follow `KEY_EXTENDED`.
+const KEY_PAGE_UP: u8 = 0x49;
+const KEY_PAGE_DOWN: u8 = 0x51;
+
+/// The System panel shows new CPU times this often.
+const REFRESH_TICKS: u32 = 50;
 
 struct Desktop {
     scene: Scene,
@@ -19,6 +29,8 @@ struct Desktop {
     cursor_y: i32,
     left_pressed: bool,
     extended_key: bool,
+    shift: bool,
+    control: bool,
     /// The columns and rows last reported to each terminal.
     sizes: [(usize, usize); MAX_WINDOWS],
 }
@@ -45,13 +57,15 @@ fn end_shell(id: u64, pid: u32) {
 }
 
 impl Desktop {
-    fn new(screen: Rect, pid: u32) -> Self {
+    fn new(screen: Rect, pid: u32, texts: [&'static mut Text; MAX_WINDOWS]) -> Self {
         Self {
-            scene: Scene::new(screen, pid),
+            scene: Scene::new(screen, pid, texts),
             cursor_x: screen.width / 2,
             cursor_y: screen.height / 2,
             left_pressed: false,
             extended_key: false,
+            shift: false,
+            control: false,
             sizes: [(0, 0); MAX_WINDOWS],
         }
     }
@@ -161,10 +175,23 @@ impl Desktop {
     }
 
     fn key(&mut self, scancode: u8) {
-        let extended = core::mem::replace(&mut self.extended_key, scancode == KEY_EXTENDED);
+        if scancode == KEY_EXTENDED {
+            // Held back until the next byte tells which key it is.
+            self.extended_key = true;
+            return;
+        }
+        let extended = core::mem::replace(&mut self.extended_key, false);
+        let pressed = scancode & KEY_RELEASED == 0;
+        let code = scancode & !KEY_RELEASED;
+        match code {
+            KEY_CONTROL => self.control = pressed,
+            // Keyboards send extended shift codes that no key was pressed for.
+            KEY_LEFT_SHIFT | KEY_RIGHT_SHIFT if !extended => self.shift = pressed,
+            _ => {}
+        }
         if !extended {
-            if let Some(command) = function_key(scancode & !KEY_RELEASED) {
-                if scancode & KEY_RELEASED == 0 {
+            if let Some(command) = function_key(code) {
+                if pressed {
                     self.run(command);
                 }
                 return;
@@ -174,9 +201,32 @@ impl Desktop {
                 return;
             }
         }
-        if let Some(window) = self.scene.windows.focused() {
-            let _ = sdk::terminal_send(window.id, scancode);
+        let Some(id) = self.scene.windows.focused().map(|window| window.id) else {
+            return;
+        };
+        let terminal = &mut self.scene.terminals[id as usize - 1];
+        if extended && self.shift && matches!(code, KEY_PAGE_UP | KEY_PAGE_DOWN) {
+            let page = terminal.visible_rows().max(2) as isize - 1;
+            if pressed {
+                terminal.scroll(if code == KEY_PAGE_UP { page } else { -page });
+            }
+            return;
         }
+        let modifier = matches!(code, KEY_CONTROL | KEY_LEFT_SHIFT | KEY_RIGHT_SHIFT | KEY_ALT);
+        if pressed && !modifier {
+            terminal.scroll_to_end();
+        }
+        if pressed && !extended && self.control && code == KEY_C {
+            if sdk::terminal_interrupt(id) == 0 {
+                return;
+            }
+            // The shell may have missed this key while a program was running.
+            let _ = sdk::terminal_send(id, KEY_CONTROL);
+        }
+        if extended {
+            let _ = sdk::terminal_send(id, KEY_EXTENDED);
+        }
+        let _ = sdk::terminal_send(id, scancode);
     }
 
     fn report_sizes(&mut self) {
@@ -226,15 +276,15 @@ impl Desktop {
     }
 }
 
-// Too large for the stack, and left out of the program file.
-static mut DESKTOP: MaybeUninit<Desktop> = MaybeUninit::uninit();
+// Too large for the stack. All zero, so it takes no space in the program file.
+static mut TEXTS: [Text; MAX_WINDOWS] = [[[0; MAX_COLUMNS]; LINES]; MAX_WINDOWS];
 
 pub fn run(info: sdk::GraphicsInfo) -> ! {
     let mut canvas = Canvas::new(info, Kernel);
     let screen = canvas.screen();
     let color = info.rgb(INK[0], INK[1], INK[2]);
-    let storage = unsafe { &mut *core::ptr::addr_of_mut!(DESKTOP) };
-    let desktop = storage.write(Desktop::new(screen, sdk::getpid()));
+    let texts = unsafe { &mut *core::ptr::addr_of_mut!(TEXTS) };
+    let mut desktop = Desktop::new(screen, sdk::getpid(), texts.each_mut());
     let mut painted: Option<Summary> = None;
     let mut event = sdk::MouseEvent::EMPTY;
     while sdk::mouse_event(&mut event) {}
@@ -275,6 +325,6 @@ pub fn run(info: sdk::GraphicsInfo) -> ! {
         {
             sdk::exit(1);
         }
-        sdk::yield_now();
+        sdk::wait_event(REFRESH_TICKS);
     }
 }

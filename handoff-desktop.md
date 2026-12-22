@@ -14,7 +14,9 @@ The chosen design is **Nightfall** with the **Clearing** layouts and the **Small
 - F10 ends the shells and returns to the text console. The desktop can then be started again.
 - Programs started from a shell use its window for output and keys. `top`, `hello` and the `msh` editor work there. The menu opens the editor and `top` directly.
 - Closing a window ends its shell and all programs started in it, so nothing keeps running unseen.
-- `SYS_GFX_DRAW` has two new commands, `GLYPH` and `CLIP`. Syscalls 51 and 52 report the size of a terminal. **Kernel, desktop and `msh` must be updated together.**
+- Ctrl+C stops the program in the active window. Shift+PageUp and Shift+PageDown scroll through up to 448 earlier lines.
+- The desktop, shells, servers and the kernel shell sleep until something happens.
+- `SYS_GFX_DRAW` has two new commands, `GLYPH` and `CLIP`. Syscalls 51 and 52 report the size of a terminal, 53 waits for an event, and 54 stops the foreground program. **The kernel and all programs must be updated together.**
 
 Three things changed for users: the desktop no longer opens a shell by itself, the Hello button is gone, and the mouse is no longer upside down.
 
@@ -36,13 +38,21 @@ Every process has a console: a terminal number, or 0 for the VGA screen. A new p
 - Clearing the screen and moving the cursor travel through the terminal as ANSI sequences.
 - Closing a terminal ends its programs. A program that ends the desktop from inside a window, such as `top` with `kill`, ends as well.
 
+## How programs wait
+
+`sdk::wait_event` sleeps until any event or a time limit. The kernel calls `sched::notify` for keys, mouse, terminals, network packets, and process starts and ends, which wakes every waiting thread. Each thread has a flag for an event since its last wait, so none is lost between looking for work and sleeping.
+
+Two rules keep this correct. New kernel code that produces work for a program must call `sched::notify`. A program must look for all its work before it waits; the servers use a `busy` flag for that.
+
 ## Validation
 
 Recorded on 2026-12-22 with a clean build:
 
-- 16 desktop tests and all kernel, `msh` and SDK host tests passed. One desktop test checks after each of many changes that repainting only the changed area equals a complete repaint.
+- 18 desktop tests and all kernel, SDK, `msh`, `top` and server host tests passed. One desktop test checks after each of many changes that repainting only the changed area equals a complete repaint.
 - In QEMU, on a copy of the disk image: typing (including umlauts), moving, snapping, resizing, hiding, the three layouts, the menu, the System panel, `exit`, closing, leaving, and starting again.
 - Also in QEMU: `hello` and `top` in a window, `cat` of a 45 KB file, editing and saving a file while the window changed size, closing windows with running programs, `top` ending the desktop, and ten restarts in a row. No process was left behind.
+- Idle CPU use of QEMU fell from 100% to 2–5% of a host core. Keys and mouse became slightly faster, and web requests did not become slower.
+- Ctrl+C stopped `top` and a program that never waits. Web and telnet clients were served in bursts and next to a busy program. The regression test passed three times in a row.
 - The text console still works as before, including the editor and serial output.
 - `tools/qemu_regression.py` and `tools/check_syscall_abi.py` passed.
 - Under QEMU without hardware acceleration, dragging kept up with the mouse. A full-screen redraw took about 0.4 seconds.
@@ -67,18 +77,20 @@ For automated checks, start QEMU with a monitor socket and use `sendkey`, `mouse
 
 ## Known limits
 
-- An interactive program started with `spawn` competes with the shell for keys. There is no foreground process yet.
-- There is no Ctrl+C. Close the window to stop a program that hangs.
+- An interactive program started with `spawn` competes with the shell for keys, and Ctrl+C does not stop it.
+- Ctrl+C does not stop programs in the text console.
+- The mouse wheel does not scroll. The PS/2 driver would have to switch the mouse to four-byte packets, and `MouseEvent` has no field for it.
+- More than about four web clients at once wait up to 6 seconds, because the server has four connections and refused ones retry slowly. This was so before.
 - The editor redraws its whole window for every key.
-- There is no scrollback, and resizing does not wrap old text again.
-- The desktop and its shells still busy-wait with `yield`.
+- Resizing does not wrap old text again.
+- `demo` still draws continuously and keeps the CPU busy.
 
 ## Next steps
 
-1. Add a blocking read or a sleep call, so that the desktop, shells and servers stop using all CPU time. `REVIEW.md` item 15 describes it.
-2. Add scrollback to terminal windows.
-3. Add Ctrl+C and a foreground process for each terminal.
-4. Try the desktop on real hardware.
+1. Try the desktop on real hardware.
+2. Add the mouse wheel for scrolling.
+3. Let the editor redraw only changed rows.
+4. Add selecting and copying text.
 
 ## Take care
 

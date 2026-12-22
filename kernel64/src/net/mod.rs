@@ -379,6 +379,7 @@ fn abort_connection() {
     }
     socket.state = TcpState::Closed;
     clear_connection(socket);
+    crate::sched::notify();
 }
 
 fn compact_send_buffer(socket: &mut Socket) {
@@ -867,6 +868,7 @@ pub fn receive_frame(frame: &[u8]) {
         }
         _ => {}
     }
+    crate::sched::notify();
 }
 
 pub fn init() -> bool {

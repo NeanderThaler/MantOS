@@ -142,7 +142,7 @@ Connecting to port 23 immediately returns a `mantos>` prompt that can read files
 
 ## Medium priority
 
-**9. Critical sections are not compiler barriers.** [`interrupt_save`](kernel64/src/sched/mod.rs#L66), its [IDT twin](kernel64/src/arch/x86_64/idt.rs#L174) and the `mov cr3` blocks use `options(nomem)`. That tells the compiler it may move memory accesses across `cli`, `sti` and page-table switches. The code relies on these to protect `static mut` data. Remove `nomem` from them, and keep a single implementation.
+**9. Critical sections are not compiler barriers.** [`interrupt_save`](kernel64/src/sched/mod.rs#L66), its [IDT twin](kernel64/src/arch/x86_64/idt.rs#L174) and the `mov cr3` blocks use `options(nomem)`. That tells the compiler it may move memory accesses across `cli`, `sti` and page-table switches. The code relies on these to protect `static mut` data. Remove `nomem` from them, and keep a single implementation. **Status: partly fixed.** The scheduler's pair no longer uses it; the IDT twin and the `mov cr3` blocks still do.
 
 **10. `waitall` hangs the kernel shell.** [`waitall`](kernel64/src/process/mod.rs#L304) waits for every process, including the auto-started servers, which never exit. **Reproduced:** no prompt after 15 seconds. Wait only for the caller's children.
 
@@ -157,7 +157,7 @@ Connecting to port 23 immediately returns a `mantos>` prompt that can read files
 
 **14. The E1000 driver writes a device-owned register.** [`complete_transmits`](kernel64/src/drivers/e1000.rs#L547) writes the transmit head on every poll. The hardware owns that register while transmission is enabled. QEMU tolerates it; real hardware may drop or resend frames. Delete the write.
 
-**15. Everything busy-waits.** There is no sleep or blocking-read syscall. Programs can read a 100 Hz tick count only through the process snapshot. The kernel shell spins, and the servers and desktop loop on `yield`, so the CPU never idles and the idle figure in `top` means little. Add a sleep call first, then blocking `accept`, `recv` and keyboard reads using the existing `block_current`/`wake`.
+**15. Everything busy-waits.** There is no sleep or blocking-read syscall. Programs can read a 100 Hz tick count only through the process snapshot. The kernel shell spins, and the servers and desktop loop on `yield`, so the CPU never idles and the idle figure in `top` means little. Add a sleep call first, then blocking `accept`, `recv` and keyboard reads using the existing `block_current`/`wake`. **Status: fixed** with one call, `SYS_WAIT_EVENT`, that sleeps until any event or a time limit. An idle system now uses 2–5% of a host core in QEMU instead of 100%.
 
 **16. File API and FAT32 limits**
 - [`SYS_FS_READ`](kernel64/src/arch/x86_64/fs_syscall.rs#L125) takes no buffer size and assumes 64 KiB. The [`worker`](programs/worker/src/main.rs) test passed a 64-byte buffer (since fixed), which was safe only because `hello.txt` is 24 bytes. Files over 64 KiB cannot be read at all. Add `open`/`read`/`seek`/`close` with explicit lengths.

@@ -78,6 +78,10 @@ pub fn resize(id: u64, columns: u64, rows: u64) -> u64 {
     }
 }
 
+pub fn interrupt(id: u64) -> u64 {
+    result(terminal::interrupt(id))
+}
+
 pub fn close(id: u64) -> u64 {
     result(terminal::close(id))
 }

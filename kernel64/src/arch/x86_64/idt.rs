@@ -199,12 +199,14 @@ extern "C" fn irq0_handler() {
 #[no_mangle]
 extern "C" fn irq1_handler() {
     keyboard::on_irq();
+    crate::sched::notify();
     outb(0x20, 0x20);
 }
 
 #[no_mangle]
 extern "C" fn irq12_handler() {
     mouse::on_irq();
+    crate::sched::notify();
     outb(0xa0, 0x20);
     outb(0x20, 0x20);
 }

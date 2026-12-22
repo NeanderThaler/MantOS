@@ -13,7 +13,7 @@ use crate::geometry::Rect;
 use crate::session_manager::{
     Layout, Window, WindowManager, LAYOUTS, MAX_WINDOWS, SHADOW, TEXT_X, TEXT_Y, TITLE_HEIGHT,
 };
-use crate::terminal_screen::TerminalScreen;
+use crate::terminal_screen::{TerminalScreen, Text};
 use crate::wallpaper;
 
 const BAR_HEIGHT: i32 = 56;
@@ -133,13 +133,13 @@ impl Write for Label {
 }
 
 impl Scene {
-    pub const fn new(screen: Rect, desktop_pid: u32) -> Self {
+    pub fn new(screen: Rect, desktop_pid: u32, texts: [&'static mut Text; MAX_WINDOWS]) -> Self {
         let area = Rect::new(0, 0, screen.width, screen.height - BAR_HEIGHT);
         Self {
             screen,
             desktop_pid,
             windows: WindowManager::new(area),
-            terminals: [TerminalScreen::new(); MAX_WINDOWS],
+            terminals: texts.map(TerminalScreen::new),
             menu: false,
             panel: false,
             processes: sdk::ProcessSnapshot::EMPTY,
@@ -256,10 +256,11 @@ impl Scene {
         for window in self.windows.windows() {
             let rows = self.terminals[window.id as usize - 1].take_damage();
             if let (Some((first, last)), false) = (rows, window.hidden) {
+                // Reaches up to the border, to include the scroll bar.
                 damage = damage.union(Rect::new(
                     window.rect.x + TEXT_X,
                     window.rect.y + TEXT_Y + first as i32 * LINE_HEIGHT,
-                    window.columns() as i32 * CHARACTER_WIDTH,
+                    window.rect.width - TEXT_X - 1,
                     (last - first + 1) as i32 * LINE_HEIGHT,
                 ));
             }
@@ -413,7 +414,16 @@ impl Scene {
             canvas.text(left, y, &line[..split], prompt);
             canvas.text(left + split as i32 * CHARACTER_WIDTH, y, &line[split..], text);
         }
-        let (row, column) = terminal.cursor();
+        if let Some((first, total)) = terminal.scroll_position() {
+            let height = terminal.visible_rows() as i32 * LINE_HEIGHT;
+            let thumb = (height * terminal.visible_rows() as i32 / total as i32).max(16);
+            let hidden = (total - terminal.visible_rows()) as i32;
+            let y = top + (height - thumb) * first as i32 / hidden;
+            canvas.rect(window.rect.right() - 9, y, 4, thumb, prompt);
+        }
+        let Some((row, column)) = terminal.cursor() else {
+            return;
+        };
         let x = left + column as i32 * CHARACTER_WIDTH;
         let y = top + row as i32 * LINE_HEIGHT;
         if focused {
@@ -652,6 +662,11 @@ mod tests {
         }
     }
 
+    fn scene() -> std::boxed::Box<Scene> {
+        let texts = core::array::from_fn(|_| crate::terminal_screen::tests::text());
+        std::boxed::Box::new(Scene::new(SCREEN, 3, texts))
+    }
+
     pub fn picture() -> Picture {
         Picture { pixels: vec![0; (SCREEN.width * SCREEN.height) as usize] }
     }
@@ -692,7 +707,7 @@ mod tests {
 
     #[test]
     fn painting_only_the_damage_equals_painting_everything() {
-        let mut scene = std::boxed::Box::new(Scene::new(SCREEN, 3));
+        let mut scene = scene();
         let mut picture = picture();
         let mut old = None;
         assert_eq!(check(&mut scene, &mut picture, &mut old, "start"), SCREEN);
@@ -709,6 +724,15 @@ mod tests {
         scene.terminals[3].write(b"help");
         let damage = check(&mut scene, &mut picture, &mut old, "text on top");
         assert_eq!(damage.height, LINE_HEIGHT);
+
+        scene.terminals[3].write(&[b'\n'; 90]);
+        check(&mut scene, &mut picture, &mut old, "scroll");
+        for lines in [1, 60, -30, isize::MIN] {
+            scene.terminals[3].scroll(lines);
+            check(&mut scene, &mut picture, &mut old, "scroll back");
+            scene.terminals[3].write(b"x\ny");
+            check(&mut scene, &mut picture, &mut old, "text while scrolled back");
+        }
 
         let first = scene.windows.window(1).unwrap().rect;
         scene.windows.press(first.x + 50, first.y + 10);
@@ -749,7 +773,7 @@ mod tests {
 
     #[test]
     fn clicks_find_what_is_visible() {
-        let mut scene = std::boxed::Box::new(Scene::new(SCREEN, 3));
+        let mut scene = scene();
         let new_shell = Target::Command(Command::NewShell);
         assert_eq!(scene.target(200, 600), new_shell);
         assert_eq!(scene.target(260, 1050), new_shell);
