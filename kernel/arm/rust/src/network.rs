@@ -186,7 +186,8 @@ mod usb {
     /// # Safety
     /// Only the network thread may use the USB controller and the memory for it.
     pub unsafe fn connect(mac: [u8; 6]) -> Result<UsbEthernet, Error> {
-        let mut host = Dwc::init(memory::DEVICE_MEMORY as *mut Bounce, Some(pause))?;
+        let mut host = Dwc::init(memory::DEVICE_MEMORY as *mut Bounce, Some(pause))?
+            .require_high_speed()?;
         host.renew();
         let device = enumerate::ethernet(&mut host)?;
         host.renew();

@@ -285,6 +285,14 @@ impl Dwc {
         Ok(host)
     }
 
+    /// The hub of the board, which leads to the network chip, is always fast.
+    /// Only a keyboard or mouse may be slower.
+    #[allow(dead_code)]
+    pub fn require_high_speed(self) -> Result<Self, Error> {
+        port()?;
+        Ok(self)
+    }
+
     /// Starts the time for the next operations.
     #[allow(dead_code)]
     pub fn renew(&mut self) {
