@@ -1,57 +1,57 @@
-# mantos-core
+# Shared MantOS library
 
-`mantos-core` (`mantos_core`) is a dependency-free Rust 2021 `no_std` library for
-`x86_64` and `armv6-none-eabi`. Platform entry code, timers, serial ports, and Ethernet
-drivers remain in their targets. It does not allocate or start threads. The shared
-network checksum and frame codecs are implemented in `mantos_core::net`.
+`mantos-core` (`mantos_core`) is a dependency-free Rust 2021 `no_std` library for `x86_64` and `armv6-none-eabi`. Hardware drivers stay in each target. The library does not heap-allocate or start threads. See [src](src) and [the ARM guide](../arm/rust/README.md).
 
-## Contracts and units
+## Modules
 
-- **`MemoryRange` / `BootInfo`**: physical addresses use bytes and inclusive `u64`
-  endpoints, so `len()` is `end - start + 1`. `MemoryRange::from_start_len` safely
-  converts firmware start/length input with checked arithmetic. Reversed or empty ranges,
-  full-address-space ranges, and arithmetic overflow are rejected. `BootInfo` borrows
-  usable and reserved slices with a non-static lifetime, allowing checked stack storage.
-  It rejects an empty usable list, malformed ranges, overlaps, and total-length overflow.
-  Accounted bytes are not necessarily contiguous or allocatable.
-- **`Clock`**: one tick is one microsecond. The wrapping `u32` counter and bounded
-  deadlines support wraparound; the clock must come from a monotonic source.
-- **`Diagnostic`**: individual `write` calls must finish and make bounded progress.
-  `write_all` stops on short-write completion, zero progress, invalid counts, or device
-  errors. It does not allocate or impose formatting.
-- **`Ethernet`**: each `receive` and `transmit_frame` call must return without waiting
-  indefinitely or sleeping. Buffers remain caller-owned. `transmit` validates `frame_len`
-  before passing a slice to `transmit_frame`. `receive` reports absence with `Ok(None)`;
-  zero-length and over-capacity received frames are rejected. Frame lengths exclude FCS;
-  drivers must not include it.
-  `receive_until` checks deadline expiry before every device access and performs at most
-  `max_polls` device accesses. It therefore terminates even with a frozen clock and returns
-  `Timeout` when the deadline or poll budget is exhausted. A zero budget performs no device
-  access.
+| Module | One-line purpose |
+| --- | --- |
+| [block.rs](src/block.rs) | Checked 512-byte block-device operations |
+| [blocks.rs](src/blocks.rs) | Physical block allocation and coalescing |
+| [boot.rs](src/boot.rs) | Validated boot memory windows and initialization stages |
+| [console.rs](src/console.rs) | Target-independent text console calls |
+| [elf.rs](src/elf.rs) | Parsing and loading 32-bit and 64-bit ELF programs |
+| [extra_memory.rs](src/extra_memory.rs) | Mapping and unmapping extra process memory |
+| [file_calls.rs](src/file_calls.rs) | File system system calls |
+| [files.rs](src/files.rs) | Read-only file systems and RAM files |
+| [fat32.rs](src/fat32.rs) | FAT32 mounting, reading and appending over blocks |
+| [filesystem.rs](src/filesystem.rs) | Writable file-system contract and file log writer |
+| [font.rs](src/font.rs) | The 8×16 bitmap font |
+| [graphics.rs](src/graphics.rs) | Canvases, rectangles, characters, images and dirty regions |
+| [hid.rs](src/hid.rs) | USB HID descriptors, keyboards and mouse reports |
+| [keyboard_layout.rs](src/keyboard_layout.rs) | English and German set-1 scancode translation |
+| [lfn.rs](src/lfn.rs) | FAT directory entries and long file names |
+| [log.rs](src/log.rs) | Bounded MLGR diagnostic records and streams |
+| [net](src/net) | Checksums, frames, IPv4, UDP, DHCP, sockets and diagnostics |
+| [pages.rs](src/pages.rs) | Physical memory regions described by firmware |
+| [partition.rs](src/partition.rs) | MBR and FAT32 partition geometry |
+| [process.rs](src/process.rs) | Process records and lifecycle rules |
+| [runtime.rs](src/runtime.rs) | Process operations through the target interface |
+| [sched.rs](src/sched.rs) | Thread scheduling, sleeping, waking and events |
+| [syscall.rs](src/syscall.rs) | System-call numbers and shared dispatch |
+| [table.rs](src/table.rs) | Growing tables whose entries never move |
+| [terminal.rs](src/terminal.rs) | Terminal ownership, input and output queues |
+| [terminal_calls.rs](src/terminal_calls.rs) | Terminal system calls and shell lifecycle |
 
-- **`sched::Scheduler`, `process::ProcessTable`, `terminal::Terminals`**: these decide
-  but never touch hardware. The target calls them with interrupts disabled and performs
-  what they return: a switch, a wait, a wake-up or the freeing of memory. They use no
-  64-bit atomics, which ARMv6 lacks, and must stay valid when all bytes are zero where
-  noted, so that they need no space in the kernel image.
-- **`runtime::Target`**: what a target provides for processes: threads, memory and
-  blocking interrupts. The functions in `runtime` start, wait for, end and stop
-  programs with it, in the order in which that is safe.
-- **`syscall`**: the numbers of all system calls, and the calls about processes.
-- **`graphics`**: draws rectangles, characters and images into a picture in memory, also
-  for the drawing calls of programs. Bringing it to a display is up to the target.
-- **`keyboard_layout`**: translates set-1 scancodes. Reading a keyboard is up to the
-  target.
-- **`hid`**: validates boot HID configuration descriptors (including composite
-  configurations), diffs boot keyboard reports into PS/2 set-1 key events (including
-  modifiers and extended keys), and decodes signed boot mouse reports. It does not perform
-  USB transfers or access hardware. Print Screen, Pause, report descriptors, and wheel
-  reports remain separate work.
+The [network modules](src/net) are checksums, diagnostics, DHCP, frames, IPv4, system calls, the stack and UDP.
 
-All errors are values, not panics. Unsafe platform implementations remain responsible for
-DMA/cache correctness, buffer capacity, and hardware behavior.
+The library uses errors as values. Target implementations must still handle hardware safety, DMA, cache visibility, buffer capacity and real device behavior.
 
-## Validation
+## How both kernels connect
+
+[runtime::Target](src/runtime.rs) is the main target interface. It provides interrupts, threads, memory, files, terminals and access to the network stack. The shared process and system-call code calls it with interrupts disabled. The target performs the returned switch, wait, wake-up or memory operation.
+
+- The PC implements `Target` for `Pc` in [kernel/x64/src/process/mod.rs](../x64/src/process/mod.rs). The Pi implements it for `Pi` in [kernel/arm/rust/src/process.rs](../arm/rust/src/process.rs).
+- [sched::Scheduler](src/sched.rs) decides threads; each target saves registers and switches.
+- [process::ProcessTable](src/process.rs) keeps records; each target loads programs and manages memory.
+- [net::stack::Stack](src/net/stack.rs) owns ARP, ping, TCP and UDP. Target drivers supply frames and time.
+- [graphics](src/graphics.rs) draws in memory; each target presents its own display.
+- [files](src/files.rs) defines read-only access; the Pi uses embedded RAM files.
+- [block](src/block.rs), [partition](src/partition.rs) and [fat32](src/fat32.rs) let a target provide block storage.
+
+`Clock`, `Diagnostic` and `Ethernet` in [lib.rs](src/lib.rs) define wrapping time, bounded output and nonblocking frame I/O. `MemoryRange` and `BootInfo` use inclusive 64-bit physical addresses and validate overlaps and overflow.
+
+## Tests
 
 From the repository root:
 
@@ -61,12 +61,11 @@ cargo +nightly-2026-12-01 check --manifest-path kernel/shared/Cargo.toml --locke
   --target armv6-none-eabi -Zbuild-std=core
 ```
 
-The ARM command checks the core-only target; it does not imply target runtime testing.
+The ARM command checks only the core-only target. It does not test a Pi runtime. Target tests cover scheduler, memory and drivers:
 
-## Current integration slices
+```sh
+cargo +nightly-2026-12-01 test --manifest-path kernel/arm/rust/Cargo.toml --locked
+cargo test --manifest-path kernel/x64/Cargo.toml --locked
+```
 
-- **WP05:** `boot::checkpoint` validates a fixed startup window against usable and reserved ranges; platform initialization is not complete.
-- **WP06:** `net::diagnostics` encodes MANT events, while `net::frame` and `net::checksum` provide shared codecs for E1000 and SMSC adapter work. This is not a shared socket runtime or physical-delivery proof.
-- **WP07:** `files::RamFileSystem` is the portable read-only RAM reader; `fat32`, `block`, `partition`, and `filesystem` provide the shared block-backed FAT32 implementation. No mounted Pi filesystem is claimed.
-
-Both kernels are built on this library. See the [roadmap](../../%23documentation/roadmap.md) for what comes next.
+The Pi system and self-test images also have QEMU checks. See [Raspberry Pi results](../../%23documentation/raspberry-pi.md#results-on-the-board) for what has and has not run on the board.
