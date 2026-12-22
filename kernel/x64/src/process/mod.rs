@@ -8,7 +8,7 @@ pub mod range;
 use crate::drivers::block::BlockDevice;
 use crate::fs::Fat32;
 
-pub const MAX_PROCESSES: usize = 8;
+pub use mantos_core::sched::MAX_PROCESSES;
 pub const ERROR_INVALID: i32 = -1;
 pub const ERROR_FULL: i32 = -2;
 pub const ERROR_NO_MEMORY: i32 = -3;
@@ -21,15 +21,7 @@ pub const EXIT_INTERRUPT: i32 = 130;
 /// The terminal of a process that outlived it by closing it itself.
 pub const TERMINAL_CLOSED: u64 = u64::MAX;
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProcessState {
-    Empty,
-    Ready,
-    Running,
-    Blocked,
-    Exited,
-}
+pub use mantos_core::sched::State as ProcessState;
 
 pub const MAX_PROCESS_ARGS: usize = 4;
 pub const PROCESS_ARG_CAPACITY: usize = 512;
