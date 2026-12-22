@@ -133,7 +133,7 @@ Other targets:
 | `arm-check`      | Check the reference probe, raw Rust entry, ABI and Raspberry Pi tools locally; no board access |
 | `arm-ethernet-check` | Test the B+ USB/Ethernet stack and diagnostic beacon locally using simulated peripherals and loopback |
 | `arm-ethernet` | Build a separate [configured Ethernet image](kernelarm/rust/README.md) without staging or booting it |
-| `qemu-regression` | Boot a copy of the disk image in headless QEMU; check recovery from a faulting program, a killed service, and a warm reset |
+| `qemu-regression` | Boot a copy of the disk image in headless QEMU; check recovery from a faulting program, idle network clients, a killed service, and a warm reset |
 | `mountImage`     | Mount the image partition at `/mnt/mantosHD`        |
 | `umountImage`    | Unmount the image                                   |
 | `emptyDiskImage` | Create an empty 135 MB raw disk image               |
