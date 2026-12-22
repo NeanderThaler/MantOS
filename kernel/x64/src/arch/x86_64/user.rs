@@ -196,8 +196,6 @@ pub fn is_active() -> bool {
 pub fn init() {
     USER_ACTIVE.store(false, Ordering::Relaxed);
     unsafe {
-        core::ptr::addr_of_mut!(TSS.rsp0)
-            .write_unaligned(crate::sched::kernel_stack_top(crate::sched::IDLE_INDEX));
         core::ptr::addr_of_mut!(TSS.ist1).write_unaligned(
             core::ptr::addr_of!(FAULT_STACK) as u64 + FAULT_STACK_SIZE as u64,
         );

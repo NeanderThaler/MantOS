@@ -113,19 +113,10 @@ def _check_idle_clients(web_port, telnet_port):
         output = _read_until(other, b"\r\nmsh> ")
         if b"error" in output:
             raise RuntimeError(f"the memory check failed: {output!r}")
-        # Together with the servers and two shells, these are more than eight.
-        for _ in range(8):
-            other.sendall(b"spawn load 1 4\r\n")
-            output = _read_until(other, b"\r\nmsh> ")
-            if b"pid=" not in output:
-                raise RuntimeError(f"could not start one more program: {output!r}")
-        other.sendall(b"ps\r\n")
-        running = _read_until(other, b"\r\nmsh> ").count(b" load\r\n")
-        if running != 8:
-            raise RuntimeError(f"only {running} of 8 programs are listed")
         other.sendall(b"exit\r\n")
         while other.recv(4096):
             pass
+    _check_many_programs(telnet_port)
     # Closing a connection ends its shell.
     with _telnet(telnet_port, 10) as client:
         client.sendall(b"ps\r\n")
@@ -133,6 +124,34 @@ def _check_idle_clients(web_port, telnet_port):
         if shells != 1:
             raise RuntimeError(f"{shells} shells are running for one client")
 
+
+def _check_many_programs(telnet_port, count=300):
+    """Run far more programs than the kernel has memory reserved for, twice.
+    All of them end with their connection, and all memory comes back."""
+    used = []
+    for _ in range(2):
+        with _telnet(telnet_port, 60) as shell:
+            for _ in range(count):
+                shell.sendall(b"spawn load 1 600\r\n")
+                output = _read_until(shell, b"\r\nmsh> ")
+                if b"pid=" not in output:
+                    raise RuntimeError(f"could not start one more program: {output!r}")
+            shell.sendall(b"ps\r\n")
+            running = _read_until(shell, b"\r\nmsh> ").count(b" load\r\n")
+            if running != count:
+                raise RuntimeError(f"only {running} of {count} programs are listed")
+        time.sleep(2)
+        with _telnet(telnet_port, 20) as shell:
+            shell.sendall(b"ps\r\n")
+            if b" load\r\n" in _read_until(shell, b"\r\nmsh> "):
+                raise RuntimeError("programs outlived their terminal")
+            shell.sendall(b"top\r\n")
+            output = _read_until(shell, b"top> ")
+            used.append(int(re.search(rb"Mem pool: (\d+)", output)[1]))
+            shell.sendall(b"quit\r\n")
+            _read_until(shell, b"msh> ")
+    if used[0] != used[1]:
+        raise RuntimeError(f"memory was not freed: {used} KiB in use after each round")
 
 def run(disk, kernel, qemu, timeout, run_dir):
     port = _free_port()
@@ -207,7 +226,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
                 raise RuntimeError(f"could not restart the web server: {output!r}")
             pid = int(started[1], 16)
         _check_web_server(port, f"web server PID {pid}")
-        print("PASS: killed web servers release their port, sockets and process slots")
+        print("PASS: killed web servers release their port, sockets and processes")
 
         start = serial.stat().st_size
         _monitor(process, "system_reset")

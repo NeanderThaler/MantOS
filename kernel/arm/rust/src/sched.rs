@@ -2,17 +2,21 @@
 //! itself. [`mantos_core::sched`] makes every decision. The PC has the same
 //! functions in `kernel/x64/src/sched/mod.rs`.
 
-use core::ptr::{addr_of, addr_of_mut};
+use core::ptr::addr_of_mut;
 
-use mantos_core::sched::{Scheduler, Switch, Wait, FIRST_PROCESS_THREAD};
+use mantos_core::blocks::order_for;
+use mantos_core::sched::{
+    Scheduler, Switch, Threads, Wait, FIRST_PROCESS_THREAD, IDLE_THREAD,
+};
 
 use crate::interrupts::{interrupt_restore, interrupt_save, wait_for_interrupt};
 use crate::{memory, process};
 
-pub use mantos_core::sched::{State, IDLE_THREAD, MAX_THREADS};
+pub use mantos_core::sched::State;
 
-pub const SPAWN_ERROR: usize = MAX_THREADS;
+pub const SPAWN_ERROR: usize = usize::MAX;
 pub const STACK_SIZE: usize = 16384;
+const STACK_ORDER: usize = order_for(STACK_SIZE);
 /// `switch_context` keeps the user stack pointer and return address, r4 to r12
 /// and its own return address on the stack.
 const SAVED_WORDS: usize = 12;
@@ -30,6 +34,8 @@ struct Context {
     entry: Option<ThreadEntry>,
     /// Address space, as [`memory`] describes it.
     space: usize,
+    /// The lowest address of its stack, or 0 if it has none.
+    stack: usize,
 }
 
 impl Context {
@@ -37,14 +43,11 @@ impl Context {
         sp: 0,
         entry: None,
         space: 0,
+        stack: 0,
     };
 }
 
-#[repr(C, align(8))]
-struct Stack([u8; STACK_SIZE]);
-
-static mut SCHEDULER: Scheduler<Context> = Scheduler::new(Context::EMPTY);
-static mut STACKS: [Stack; MAX_THREADS] = [const { Stack([0; STACK_SIZE]) }; MAX_THREADS];
+static mut SCHEDULER: Scheduler<Context> = Scheduler::new();
 
 extern "C" {
     fn switch_context(old_sp: *mut usize, new_sp: usize);
@@ -67,23 +70,51 @@ fn locked<T>(operation: impl FnOnce(&mut Scheduler<Context>) -> T) -> T {
     result
 }
 
+/// Makes sure that the scheduler has a place for a thread.
+fn make_place(thread: usize) -> bool {
+    let order = order_for(size_of::<Threads<Context>>());
+    while !scheduler().has(thread) {
+        let Some(block) = memory::allocate_block(order) else {
+            return false;
+        };
+        if !scheduler().grow(unsafe { &mut *block.cast() }, Context::EMPTY) {
+            memory::free_block(block, order);
+            return false;
+        }
+    }
+    true
+}
+
 /// Prepares a stack so that the first switch to it returns to a trampoline.
-unsafe fn prepare_stack(thread: usize, trampoline: unsafe extern "C" fn()) -> *mut usize {
-    let stack = addr_of_mut!(STACKS[thread]);
-    stack.write_bytes(0, 1);
-    stack.cast::<usize>().write(STACK_GUARD);
-    let sp = stack.add(1).cast::<usize>().sub(SAVED_WORDS);
+unsafe fn prepare_stack(stack: usize, trampoline: unsafe extern "C" fn()) -> *mut usize {
+    (stack as *mut u8).write_bytes(0, STACK_SIZE);
+    (stack as *mut usize).write(STACK_GUARD);
+    let sp = ((stack + STACK_SIZE) as *mut usize).sub(SAVED_WORDS);
     sp.add(SAVED_WORDS - 1).write(trampoline as *const () as usize);
     sp
 }
 
-unsafe fn initialize_slot(thread: usize, entry: ThreadEntry, id: u32) {
+/// Returns `false` if there is no memory. A kernel thread keeps its stack for the
+/// next one in its place.
+unsafe fn initialize_kernel_thread(thread: usize, entry: ThreadEntry, id: u32) -> bool {
+    if !make_place(thread) {
+        return false;
+    }
+    let mut stack = scheduler().context(thread).stack;
+    if stack == 0 {
+        let Some(block) = memory::allocate_block(STACK_ORDER) else {
+            return false;
+        };
+        stack = block as usize;
+    }
     *scheduler().context(thread) = Context {
-        sp: prepare_stack(thread, thread_trampoline) as usize,
+        sp: prepare_stack(stack, thread_trampoline) as usize,
         entry: Some(entry),
         space: memory::kernel_space(),
+        stack,
     };
     scheduler().make_ready(thread, id);
+    true
 }
 
 extern "C" fn idle_entry() {
@@ -97,48 +128,54 @@ extern "C" fn idle_entry() {
     }
 }
 
-/// Returns the thread, or `SPAWN_ERROR` if all are in use.
+/// Returns the thread, or `SPAWN_ERROR` if there is no place or memory for it.
 pub fn spawn(entry: ThreadEntry) -> usize {
     let status = interrupt_save();
-    let slot = scheduler().free_kernel_thread();
-    if let Some(thread) = slot {
+    let spawned = scheduler().free_kernel_thread().filter(|&thread| {
         let id = scheduler().allocate_id();
-        unsafe { initialize_slot(thread, entry, id) };
-    }
+        unsafe { initialize_kernel_thread(thread, entry, id) }
+    });
     interrupt_restore(status);
-    slot.unwrap_or(SPAWN_ERROR)
+    spawned.unwrap_or(SPAWN_ERROR)
 }
 
-/// Makes the thread of a process ready to enter its program.
-pub fn spawn_user(process: usize, id: u32, entry: usize, stack: usize, space: usize) -> bool {
+/// Makes the thread of a process ready to enter its program. Returns `false` if
+/// there is no memory for it.
+pub fn spawn_user(process: usize, id: u32, entry: usize, stack_end: usize, space: usize) -> bool {
     let thread = FIRST_PROCESS_THREAD + process;
     let status = interrupt_save();
-    let free = scheduler().state(thread) == State::Empty;
-    if free {
+    let stack = make_place(thread).then(|| memory::allocate_block(STACK_ORDER)).flatten();
+    if let Some(stack) = stack {
+        assert_eq!(scheduler().state(thread), State::Empty);
+        let stack = stack as usize;
         unsafe {
-            let sp = prepare_stack(thread, program_trampoline);
-            sp.add(USER_STACK).write(stack);
+            let sp = prepare_stack(stack, program_trampoline);
+            sp.add(USER_STACK).write(stack_end);
             sp.add(R4).write(entry);
-            *scheduler().context(thread) = Context {
-                sp: sp as usize,
-                entry: None,
-                space,
-            };
+            let context = Context { sp: sp as usize, entry: None, space, stack };
+            *scheduler().context(thread) = context;
         }
         scheduler().make_ready(thread, id);
         scheduler().notify();
     }
     interrupt_restore(status);
-    free
+    stack.is_some()
 }
 
 pub fn process_state(process: usize) -> State {
     state(FIRST_PROCESS_THREAD + process)
 }
 
-/// Makes the thread of an ended process available again.
+/// Frees the thread of an ended process and its stack.
 pub fn reap_user(process: usize) {
-    locked(|scheduler| scheduler.release(FIRST_PROCESS_THREAD + process, Context::EMPTY));
+    let thread = FIRST_PROCESS_THREAD + process;
+    locked(|scheduler| {
+        if scheduler.state(thread) == State::Exited {
+            let stack = scheduler.context(thread).stack;
+            scheduler.release(thread, Context::EMPTY);
+            memory::free_block(stack as *mut u8, STACK_ORDER);
+        }
+    });
 }
 
 pub fn kill_user(process: usize) {
@@ -173,7 +210,7 @@ fn schedule() {
     };
     unsafe {
         // The thread below may be damaged already, so nothing can continue.
-        assert_eq!(addr_of!(STACKS[from]).cast::<usize>().read(), STACK_GUARD);
+        assert_eq!((scheduler().context(from).stack as *const usize).read(), STACK_GUARD);
         memory::activate(scheduler().context(to).space);
         let old_sp = addr_of_mut!(scheduler().context(from).sp);
         let new_sp = scheduler().context(to).sp;
@@ -234,7 +271,7 @@ pub(crate) fn on_timer_tick() {
 /// Call once, after [`memory::initialize`] and [`crate::interrupts::initialize`].
 pub unsafe fn start() -> ! {
     let _ = interrupt_save();
-    initialize_slot(IDLE_THREAD, idle_entry, 0);
+    assert!(initialize_kernel_thread(IDLE_THREAD, idle_entry, 0));
     let first = scheduler().start();
     start_thread(scheduler().context(first).sp)
 }

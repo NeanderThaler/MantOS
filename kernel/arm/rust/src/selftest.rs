@@ -11,7 +11,6 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
 use mantos_core::files::{RamEntry, RamFileSystem};
 use mantos_core::runtime::{self, Target};
-use mantos_core::sched::MAX_PROCESSES;
 
 use mantos_arm_smoke::{
     board, console,
@@ -310,14 +309,22 @@ fn check_programs() -> Result<(), Stage> {
     check(runtime::kill::<Pi>(workers[1]) == Ok(()))?;
     check(runtime::wait::<Pi>(workers[0]) == Ok(42) && runtime::wait::<Pi>(workers[2]) == Ok(42))?;
     check(runtime::locked::<Pi, _>(|table| table.count()) == 0)?;
-    check((0..MAX_PROCESSES).all(|process| Pi::process_state(process) == State::Empty))?;
+    // The kernel keeps the memory of its tables.
+    let used = memory::used_pages();
+
+    // More than the kernel once had places for.
+    let mut programs = [0; 40];
+    for id in &mut programs {
+        *id = start("/bin/hello")?;
+    }
+    check(programs.iter().all(|&id| runtime::wait::<Pi>(id) == Ok(0)))?;
 
     // Requests, fills, verifies and returns memory, twice at the same time.
     let users = ["1", "2"].map(|seed| {
         runtime::start::<Pi>("/bin/demo", &["worker", seed, "2", "50000"]).unwrap_or(0)
     });
     require(users.iter().all(|&id| runtime::wait::<Pi>(id) == Ok(0)), Stage::Memory)?;
-    require(memory::used_pages() == 0, Stage::Memory)
+    require(memory::used_pages() == used, Stage::Memory)
 }
 
 fn finish(result: Result<(), Stage>) -> ! {

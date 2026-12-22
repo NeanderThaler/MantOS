@@ -4,6 +4,16 @@ use crate::pages::{MemoryRegion, PAGE_SIZE};
 
 pub const ORDERS: usize = 3;
 
+/// The smallest block that holds this many bytes.
+pub const fn order_for(bytes: usize) -> usize {
+    let mut order = 0;
+    while (PAGE_SIZE as usize) << order < bytes {
+        order += 1;
+    }
+    assert!(order < ORDERS, "no block is that large");
+    order
+}
+
 const PAGE_MASK: u64 = PAGE_SIZE - 1;
 const WORD_BITS: u64 = 64;
 
