@@ -86,9 +86,18 @@ bootkernel: boot/stage2/bootkernel.bin kernel.bin
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
-.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check
 arm-build:
 	python3 kernelarm/rust/build.py
+
+# Read-only probe by default; WRITE=1 builds the image that appends one record.
+arm-native-log:
+	python3 kernelarm/rust/build.py --native-log $(if $(filter 1,$(WRITE)),--write) --run-id "$(RUN_ID)" \
+	  --log-lba "$(LOG_LBA)" --log-slots "$(LOG_SLOTS)" --marker-run-id "$(MARKER_RUN_ID)"
+
+QEMU_ARM ?= qemu-system-arm
+arm-native-log-check:
+	python3 kernelarm/check_native_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
 arm-check:
 	$(MAKE) -C kernelarm check-reference

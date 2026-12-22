@@ -4,7 +4,8 @@
 //! payload and a two-byte integrity checksum. All integer fields are big-endian.
 //! The checksum is CRC-16/CCITT-FALSE over every preceding record byte. Encoding
 //! borrows the payload; decoding borrows it from the input record. Neither API
-//! allocates or performs I/O.
+//! allocates or performs I/O. [`StreamWriter`] appends records to a bounded
+//! buffer, and [`StreamDecoder`] recovers a stream of concatenated records.
 //!
 //! ```text
 //! offset  size  field
@@ -178,6 +179,318 @@ impl<'a> Record<'a> {
     }
 }
 
+/// Largest possible encoded record, including its header and checksum.
+pub const MAX_RECORD_LEN: usize = HEADER_LEN + MAX_PAYLOAD_LEN + CHECKSUM_LEN;
+
+/// A bounded, append-only view of an MLGR stream.
+///
+/// `StreamWriter` never grows its buffer and never overwrites an existing
+/// prefix. Use [`StreamWriter::with_len`] when the buffer already contains a
+/// stream prefix. A record is appended only when the whole record fits; a
+/// failed append leaves both the prefix and the unused buffer unchanged.
+pub struct StreamWriter<'a> {
+    buffer: &'a mut [u8],
+    len: usize,
+}
+
+impl<'a> StreamWriter<'a> {
+    /// Starts an empty stream in `buffer`.
+    pub const fn new(buffer: &'a mut [u8]) -> Self {
+        Self { buffer, len: 0 }
+    }
+
+    /// Starts a stream after an existing `len`-byte prefix.
+    pub fn with_len(buffer: &'a mut [u8], len: usize) -> Result<Self, EncodeError> {
+        if len > buffer.len() {
+            return Err(EncodeError::BufferTooSmall);
+        }
+        Ok(Self { buffer, len })
+    }
+
+    /// Number of initialized stream bytes.
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Number of bytes still available for appends.
+    pub const fn remaining(&self) -> usize {
+        self.buffer.len() - self.len
+    }
+
+    /// Returns the initialized stream prefix.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.buffer[..self.len]
+    }
+
+    /// Appends one complete record, returning its encoded length.
+    pub fn append(&mut self, record: Record<'_>) -> Result<usize, EncodeError> {
+        let record_len = record.encoded_len();
+        if record_len > self.remaining() {
+            return Err(EncodeError::BufferTooSmall);
+        }
+        let written = record.encode(&mut self.buffer[self.len..])?;
+        self.len += written;
+        Ok(written)
+    }
+}
+
+/// One item produced while recovering an MLGR stream.
+///
+/// Offsets are relative to the slice passed to [`StreamDecoder::new`]. A
+/// `Record` event is followed by the next unconsumed byte. `Garbage` contains
+/// bytes before the next magic (or to EOF). `Invalid` contains a complete
+/// candidate rejected by [`Record::decode`], or a header with an unsupported
+/// version/oversized payload, or an incomplete candidate followed by another
+/// magic. `Truncated` is a final partial record, including a final prefix of
+/// the four-byte magic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StreamEvent<'a> {
+    Record {
+        offset: usize,
+        record: Record<'a>,
+    },
+    Garbage {
+        offset: usize,
+        len: usize,
+    },
+    Invalid {
+        offset: usize,
+        len: usize,
+        error: DecodeError,
+    },
+    Truncated {
+        offset: usize,
+        len: usize,
+    },
+}
+
+impl<'a> StreamEvent<'a> {
+    pub const fn offset(self) -> usize {
+        match self {
+            Self::Record { offset, .. }
+            | Self::Garbage { offset, .. }
+            | Self::Invalid { offset, .. }
+            | Self::Truncated { offset, .. } => offset,
+        }
+    }
+
+    /// Number of input bytes consumed by this event.
+    pub const fn len(self) -> usize {
+        match self {
+            Self::Record { record, .. } => record.encoded_len(),
+            Self::Garbage { len, .. } | Self::Invalid { len, .. } | Self::Truncated { len, .. } => {
+                len
+            }
+        }
+    }
+}
+
+/// Allocation-free decoder for concatenated MLGR records and damaged input.
+///
+/// The decoder borrows the input and returns borrowed records. At a magic
+/// boundary it uses the payload length to bound the candidate. Complete bad
+/// candidates are skipped by their declared length when possible. If a later
+/// magic lies inside a bad candidate, recovery ends at that magic instead of
+/// trusting its corrupted length.
+/// An incomplete candidate with no later magic produces one `Truncated` event
+/// and ends the stream; a later magic is recovered as a new candidate. No
+/// bytes are invented or allocated.
+pub struct StreamDecoder<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> StreamDecoder<'a> {
+    pub const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    /// Byte offset of the next unconsumed input.
+    pub const fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// Returns the next event, or `None` after EOF.
+    pub fn next_event(&mut self) -> Option<StreamEvent<'a>> {
+        if self.offset == self.bytes.len() {
+            return None;
+        }
+        let start = self.offset;
+        let bytes = &self.bytes[start..];
+
+        if bytes.len() < MAGIC.len() || bytes[..MAGIC.len()] != MAGIC {
+            if let Some(relative) = find_magic(bytes, 1) {
+                self.offset = start + relative;
+                return Some(StreamEvent::Garbage {
+                    offset: start,
+                    len: relative,
+                });
+            }
+            if let Some(relative) = partial_magic_suffix(bytes) {
+                if relative != 0 {
+                    self.offset = start + relative;
+                    return Some(StreamEvent::Garbage {
+                        offset: start,
+                        len: relative,
+                    });
+                }
+            }
+            self.offset = self.bytes.len();
+            let event = if is_partial_magic(bytes) {
+                StreamEvent::Truncated {
+                    offset: start,
+                    len: bytes.len(),
+                }
+            } else {
+                StreamEvent::Garbage {
+                    offset: start,
+                    len: bytes.len(),
+                }
+            };
+            return Some(event);
+        }
+
+        // Even an empty payload needs a header and a two-byte checksum.
+        if bytes.len() < HEADER_LEN + CHECKSUM_LEN {
+            if let Some(relative) = find_magic(bytes, 1) {
+                self.offset = start + relative;
+                return Some(StreamEvent::Invalid {
+                    offset: start,
+                    len: relative,
+                    error: DecodeError::Truncated,
+                });
+            }
+            self.offset = self.bytes.len();
+            return Some(StreamEvent::Truncated {
+                offset: start,
+                len: bytes.len(),
+            });
+        }
+
+        if bytes[4] != VERSION {
+            return Some(self.reject_header(start, DecodeError::UnsupportedVersion));
+        }
+        let payload_len = bytes[5] as usize;
+        if payload_len > MAX_PAYLOAD_LEN {
+            return Some(self.reject_header(start, DecodeError::PayloadTooLarge));
+        }
+        let record_len = HEADER_LEN + payload_len + CHECKSUM_LEN;
+        if bytes.len() < record_len {
+            if let Some(relative) = find_magic(bytes, 1) {
+                self.offset = start + relative;
+                return Some(StreamEvent::Invalid {
+                    offset: start,
+                    len: relative,
+                    error: DecodeError::Truncated,
+                });
+            }
+            self.offset = self.bytes.len();
+            return Some(StreamEvent::Truncated {
+                offset: start,
+                len: bytes.len(),
+            });
+        }
+
+        match Record::decode(&bytes[..record_len]) {
+            Ok(record) => {
+                self.offset = start + record_len;
+                Some(StreamEvent::Record {
+                    offset: start,
+                    record,
+                })
+            }
+            Err(error) => {
+                if let Some(relative) = find_magic(bytes, 1) {
+                    if relative < record_len {
+                        self.offset = start + relative;
+                        return Some(StreamEvent::Invalid {
+                            offset: start,
+                            len: relative,
+                            error,
+                        });
+                    }
+                }
+                self.offset = start + record_len;
+                Some(StreamEvent::Invalid {
+                    offset: start,
+                    len: record_len,
+                    error,
+                })
+            }
+        }
+    }
+
+    fn reject_header(&mut self, start: usize, error: DecodeError) -> StreamEvent<'a> {
+        let bytes = &self.bytes[start..];
+        if let Some(relative) = find_magic(bytes, 1) {
+            self.offset = start + relative;
+            StreamEvent::Invalid {
+                offset: start,
+                len: relative,
+                error,
+            }
+        } else {
+            if let Some(relative) = partial_magic_suffix(bytes) {
+                if relative != 0 {
+                    self.offset = start + relative;
+                    return StreamEvent::Invalid {
+                        offset: start,
+                        len: relative,
+                        error,
+                    };
+                }
+            }
+            self.offset = self.bytes.len();
+            StreamEvent::Invalid {
+                offset: start,
+                len: bytes.len(),
+                error,
+            }
+        }
+    }
+}
+
+impl<'a> Iterator for StreamDecoder<'a> {
+    type Item = StreamEvent<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_event()
+    }
+}
+
+/// Starts decoding a borrowed MLGR stream.
+pub fn decode_stream(bytes: &[u8]) -> StreamDecoder<'_> {
+    StreamDecoder::new(bytes)
+}
+
+fn find_magic(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start;
+    while index <= bytes.len() && bytes.len() - index >= MAGIC.len() {
+        if bytes[index..index + MAGIC.len()] == MAGIC {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn is_partial_magic(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.len() < MAGIC.len() && bytes == &MAGIC[..bytes.len()]
+}
+
+/// Returns the start of a final proper prefix of magic, if present.
+fn partial_magic_suffix(bytes: &[u8]) -> Option<usize> {
+    let maximum = bytes.len().min(MAGIC.len() - 1);
+    let mut length = maximum;
+    while length > 0 {
+        if bytes[bytes.len() - length..] == MAGIC[..length] {
+            return Some(bytes.len() - length);
+        }
+        length -= 1;
+    }
+    None
+}
+
 /// Validation failures while constructing or encoding a record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EncodeError {
@@ -285,6 +598,8 @@ pub const fn checksum(bytes: &[u8]) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::{Diagnostic, DiagnosticError};
 
@@ -447,6 +762,281 @@ mod tests {
             Err(EncodeError::BufferTooSmall)
         );
         assert_eq!(bytes, original);
+    }
+
+    fn stream_record(run_id: u32, sequence: u64, payload: &'static str) -> Record<'static> {
+        Record::new(run_id, sequence, 9, 5_000, 0, payload).unwrap()
+    }
+
+    fn append_record(
+        bytes: &mut [u8],
+        offset: usize,
+        run_id: u32,
+        sequence: u64,
+        payload: &'static str,
+    ) -> usize {
+        let mut writer = StreamWriter::with_len(bytes, offset).unwrap();
+        writer
+            .append(stream_record(run_id, sequence, payload))
+            .unwrap()
+    }
+
+    #[test]
+    fn stream_writer_appends_concatenated_records_without_overwriting() {
+        let mut bytes = [0xa5; 2 * MAX_RECORD_LEN];
+        let first_len = append_record(&mut bytes, 0, 1, 0, "boot");
+        let mut writer = StreamWriter::with_len(&mut bytes, first_len).unwrap();
+        assert_eq!(writer.remaining(), 2 * MAX_RECORD_LEN - first_len);
+        let second_len = writer
+            .append(stream_record(2, u64::MAX, "snowman \u{2603}"))
+            .unwrap();
+        assert_eq!(writer.len(), first_len + second_len);
+        assert_eq!(writer.remaining(), 2 * MAX_RECORD_LEN - writer.len());
+
+        let records: [Record<'_>; 2] = decode_stream(writer.as_bytes())
+            .map(|event| match event {
+                StreamEvent::Record { record, .. } => record,
+                other => panic!("unexpected stream event: {other:?}"),
+            })
+            .collect::<std::vec::Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert_eq!(records[0].run_id(), 1);
+        assert_eq!(records[0].sequence(), 0);
+        assert_eq!(records[0].payload(), "boot");
+        assert_eq!(records[1].run_id(), 2);
+        assert_eq!(records[1].sequence(), u64::MAX);
+        assert_eq!(records[1].payload(), "snowman \u{2603}");
+        assert!(writer.as_bytes()[writer.len()..]
+            .iter()
+            .all(|byte| *byte == 0xa5));
+    }
+
+    #[test]
+    fn stream_writer_rejects_partial_append_without_mutating_prefix() {
+        let mut bytes = [0xa5; 64];
+        let first_len = append_record(&mut bytes, 0, 1, 0, "first");
+        let original = bytes;
+        let mut writer = StreamWriter::with_len(&mut bytes, first_len).unwrap();
+        assert_eq!(
+            writer.append(stream_record(2, 1, "too large for remaining buffer")),
+            Err(EncodeError::BufferTooSmall)
+        );
+        assert_eq!(writer.len(), first_len);
+        assert_eq!(writer.as_bytes(), &original[..first_len]);
+        assert!(writer.as_bytes()[first_len..]
+            .iter()
+            .all(|byte| *byte == 0xa5));
+        let capacity = bytes.len();
+        assert!(StreamWriter::with_len(&mut bytes, capacity + 1).is_err());
+    }
+
+    #[test]
+    fn stream_decodes_records_and_preserves_run_sequence_metadata() {
+        let mut bytes = [0; 2 * MAX_RECORD_LEN];
+        let first_len = append_record(&mut bytes, 0, 0x0102_0304, 7, "one");
+        let second_len = {
+            let mut writer = StreamWriter::with_len(&mut bytes, first_len).unwrap();
+            writer.append(stream_record(0x0102_0304, 8, "two")).unwrap()
+        };
+        let events: std::vec::Vec<_> = decode_stream(&bytes[..first_len + second_len]).collect();
+        assert_eq!(events.len(), 2);
+        match events[0] {
+            StreamEvent::Record { offset, record } => {
+                assert_eq!(offset, 0);
+                assert_eq!(record.run_id(), 0x0102_0304);
+                assert_eq!(record.sequence(), 7);
+                assert_eq!(record.stage(), 9);
+                assert_eq!(record.elapsed_micros(), 5_000);
+                assert_eq!(record.error_code(), 0);
+                assert_eq!(record.payload(), "one");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        match events[1] {
+            StreamEvent::Record { offset, record } => {
+                assert_eq!(offset, first_len);
+                assert_eq!(record.run_id(), 0x0102_0304);
+                assert_eq!(record.sequence(), 8);
+                assert_eq!(record.payload(), "two");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stream_reports_garbage_and_recovers_at_next_magic() {
+        let mut bytes = [0; MAX_RECORD_LEN * 2 + 5];
+        let first_len = append_record(&mut bytes, 3, 1, 1, "ok");
+        bytes[..3].copy_from_slice(b"bad");
+        let mut writer = StreamWriter::with_len(&mut bytes, 3 + first_len).unwrap();
+        writer.append(stream_record(2, 2, "after")).unwrap();
+        let events: std::vec::Vec<_> = decode_stream(writer.as_bytes()).collect();
+        assert_eq!(events[0], StreamEvent::Garbage { offset: 0, len: 3 });
+        match events[1] {
+            StreamEvent::Record { offset, record } => {
+                assert_eq!(offset, 3);
+                assert_eq!(record.payload(), "ok");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        match events[2] {
+            StreamEvent::Record { offset, record } => {
+                assert_eq!(offset, 3 + first_len);
+                assert_eq!(record.payload(), "after");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stream_reports_bad_checksum_and_continues() {
+        let mut bytes = [0; 2 * MAX_RECORD_LEN];
+        let first_len = append_record(&mut bytes, 0, 1, 1, "bad crc");
+        bytes[HEADER_LEN] ^= 1;
+        let mut writer = StreamWriter::with_len(&mut bytes, first_len).unwrap();
+        writer.append(stream_record(2, 2, "good")).unwrap();
+        let events: std::vec::Vec<_> = decode_stream(writer.as_bytes()).collect();
+        assert_eq!(
+            events[0],
+            StreamEvent::Invalid {
+                offset: 0,
+                len: first_len,
+                error: DecodeError::BadChecksum,
+            }
+        );
+        assert!(matches!(
+            events[1],
+            StreamEvent::Record { record, .. } if record.payload() == "good"
+        ));
+    }
+
+    #[test]
+    fn stream_recovers_after_invalid_header_without_trusting_length() {
+        let mut bytes = [0; 2 * MAX_RECORD_LEN];
+        let first_len = append_record(&mut bytes, 0, 1, 1, "bad version");
+        bytes[4] = VERSION + 1;
+        let mut writer = StreamWriter::with_len(&mut bytes, 2 + first_len).unwrap();
+        writer.append(stream_record(2, 2, "good")).unwrap();
+        let events: std::vec::Vec<_> = decode_stream(writer.as_bytes()).collect();
+        assert!(matches!(
+            events[0],
+            StreamEvent::Invalid {
+                error: DecodeError::UnsupportedVersion,
+                ..
+            }
+        ));
+        assert!(matches!(
+            events[1],
+            StreamEvent::Record { record, .. } if record.payload() == "good"
+        ));
+    }
+
+    #[test]
+    fn stream_recovers_when_bad_length_precedes_next_record() {
+        let mut bytes = [0; 2 * MAX_RECORD_LEN];
+        let first_len = append_record(&mut bytes, 0, 1, 1, "bad");
+        let second_len = append_record(&mut bytes, first_len, 2, 2, "good");
+        bytes[5] = 10;
+        let events: std::vec::Vec<_> = decode_stream(&bytes[..first_len + second_len]).collect();
+        assert!(matches!(
+            events[0],
+            StreamEvent::Invalid { len, error: DecodeError::BadChecksum, .. } if len == first_len
+        ));
+        assert!(matches!(
+            events[1],
+            StreamEvent::Record { record, .. } if record.payload() == "good"
+        ));
+    }
+
+    #[test]
+    fn stream_arbitrary_inputs_make_progress_without_panicking() {
+        let mut bytes = [0; 512];
+        let mut state = 0x4d4c_4752u32;
+        for length in 0..=bytes.len() {
+            for _ in 0..8 {
+                for byte in &mut bytes {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    *byte = (state >> 24) as u8;
+                }
+                let mut offset = 0;
+                for event in decode_stream(&bytes[..length]) {
+                    assert_eq!(event.offset(), offset);
+                    assert!(event.len() > 0);
+                    offset += event.len();
+                    assert!(offset <= length);
+                }
+                assert_eq!(offset, length);
+            }
+        }
+    }
+
+    #[test]
+    fn stream_distinguishes_torn_header_payload_and_checksum() {
+        let (mut bytes, length) = encoded("torn payload");
+        for truncated in 0..length {
+            let events: std::vec::Vec<_> = decode_stream(&bytes[..truncated]).collect();
+            if truncated == 0 {
+                assert!(events.is_empty());
+                continue;
+            }
+            assert_eq!(events.len(), 1, "truncated length {truncated}");
+            assert!(
+                matches!(
+                    events[0],
+                    StreamEvent::Truncated { offset: 0, len } if len == truncated
+                ),
+                "truncated length {truncated}: {:?}",
+                events[0]
+            );
+        }
+
+        bytes[length - 1] ^= 1;
+        let events: std::vec::Vec<_> = decode_stream(&bytes[..length]).collect();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            events[0],
+            StreamEvent::Invalid {
+                error: DecodeError::BadChecksum,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn stream_handles_trailing_garbage_and_partial_magic() {
+        let (bytes, length) = encoded("ok");
+        let mut stream = [0; MAX_RECORD_LEN + 4];
+        stream[..length].copy_from_slice(&bytes[..length]);
+        stream[length..length + 3].copy_from_slice(b"jun");
+        stream[length + 3] = b'M';
+        let events: std::vec::Vec<_> = decode_stream(&stream[..length + 4]).collect();
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[1],
+            StreamEvent::Garbage {
+                offset: length,
+                len: 3
+            }
+        );
+        assert_eq!(
+            events[2],
+            StreamEvent::Truncated {
+                offset: length + 3,
+                len: 1
+            }
+        );
+
+        let events: std::vec::Vec<_> = decode_stream(b"not an mlgr stream").collect();
+        assert_eq!(events, [StreamEvent::Garbage { offset: 0, len: 18 }]);
+    }
+
+    #[test]
+    fn stream_never_consumes_zero_bytes() {
+        let mut decoder = StreamDecoder::new(b"garbage");
+        let event = decoder.next_event().unwrap();
+        assert!(event.len() > 0);
+        assert!(decoder.next_event().is_none());
     }
 
     struct ShortWriter {

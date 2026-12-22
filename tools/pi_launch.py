@@ -16,7 +16,8 @@ BUNDLE = Path(__file__).resolve().parent
 LINUX = {
     "kernel.img": "018d3637cf9ee1650aa1353b558dbda519c97c4638ad01003b3178420f119c65",
     "initramfs": "70c8f1c089fbc973c5b1f3a4c8ca58748e9a7156d8b1fd75a2ed31a90420fc64",
-    "config.txt": "b12db8ca4846197499b83377d1cc9bcd127f4c2b19c9fdf8b251a0bd7eecac6b",
+    # Includes the ST7789 display settings added on 2026-12-21.
+    "config.txt": "4483662f2c280a63b500168a56f5ae85482b6b1d4f93bf6d608ae180bf88023c",
     "cmdline.txt": "96d9a79f7b99afcc0d50d4db3b46578a05a3cbdb868a6a45c1a42b7c330b2050",
     "kernelpi.img": "018d3637cf9ee1650aa1353b558dbda519c97c4638ad01003b3178420f119c65",
     "cmdprobe.txt": "6439fed64b4e96d5876122247821787660e062668b6f054b37a706664dab1be9",
@@ -30,6 +31,15 @@ DIGEST = "a8a5f742fc79cf705c517559c2798641f6dba2e2334f686cc6fef8d30054ad63"
 ETHERNET_BOOT = "9c196854-5fe0-403b-84c8-f513e40dd59c"
 ETHERNET_SIZE = 24472
 ETHERNET_DIGEST = "9a9b44ea79272e43082793198e0799196bb4308575b3fa52f9922fb24668ef15"
+# Read-only SD log probe, built for the log at sector 13258896 of this card.
+PROBE_SIZE = 46785
+PROBE_DIGEST = "1e9880f4bb0290e403ee03e39915ffabfae63b4da6093257c0b1031f53515795"
+
+# Appends one record to the same log. Like the Ethernet trial, it expires with
+# this Linux boot, so it cannot be repeated without a new review.
+WRITE_BOOT = "257604d4-3bc9-42a9-ac7a-cd6bf25839d7"
+WRITE_SIZE = 52001
+WRITE_DIGEST = "55693848aa57f7aa45dd1fdd00fe967f93f3f4fb2d5dba56e7b9878ec5fada5c"
 
 
 def require(ok, message):
@@ -70,7 +80,7 @@ def check_linux():
     require(states == ["active"] * len(units), "required Linux services not active")
 
 
-def run(action, apply, expected_boot, ethernet=False):
+def run(action, apply, expected_boot, ethernet=False, probe=False, write=False):
     state = board_state()
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     if apply:
@@ -79,6 +89,12 @@ def run(action, apply, expected_boot, ethernet=False):
         if action in ("stage", "test"):
             require(boot == ETHERNET_BOOT, "Ethernet trial boot expired")
         size, digest, name = ETHERNET_SIZE, ETHERNET_DIGEST, "mantos-ethernet.bin"
+    elif probe:
+        size, digest, name = PROBE_SIZE, PROBE_DIGEST, "mantos-log-probe.bin"
+    elif write:
+        if action in ("stage", "test"):
+            require(boot == WRITE_BOOT, "SD log write trial boot expired")
+        size, digest, name = WRITE_SIZE, WRITE_DIGEST, "mantos-log-write.bin"
     else:
         size, digest, name = SIZE, DIGEST, "mantos-arm.bin"
     args = (FIRMWARE, LINUX, size, digest)
@@ -111,7 +127,10 @@ def run(action, apply, expected_boot, ethernet=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("status", "stage", "test", "restore"))
-    parser.add_argument("--ethernet", action="store_true", help="use the separately pinned Ethernet trial")
+    image = parser.add_mutually_exclusive_group()
+    image.add_argument("--ethernet", action="store_true", help="use the separately pinned Ethernet trial")
+    image.add_argument("--probe", action="store_true", help="use the pinned read-only SD log probe")
+    image.add_argument("--write", action="store_true", help="use the pinned one-record SD log write")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--boot-id", help="required for any change; use the current Linux boot ID")
     args = parser.parse_args()
@@ -130,7 +149,7 @@ def main():
         fd = os.open(FIRMWARE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run(args.action, args.apply, args.boot_id, args.ethernet)
+            run(args.action, args.apply, args.boot_id, args.ethernet, args.probe, args.write)
         finally:
             os.close(fd)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

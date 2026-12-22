@@ -1,8 +1,11 @@
-//! Offline BCM2835 SD-host register state machine for read-only CMD17 access.
+//! Offline BCM2835 SD-host register state machine for CMD17 reads and CMD24 writes.
 //!
 //! This is a protocol model, not a BCM2835 hardware driver. It never
-//! dereferences an MMIO address. The caller supplies register access and a
-//! register-read budget; no wall-clock delay or actual MMIO is involved.
+//! dereferences an MMIO address. The caller supplies register access. Polling is
+//! bounded by [`OPERATION_TIMEOUT_US`] when that access has a clock, and by a
+//! register-read budget otherwise.
+//!
+//! Writes are refused until [`SdHost::allow_writes`] names the exact sectors.
 //!
 //! Controller initialization does not discover or select a card. The optional
 //! `SdHostCardTransport` adapter issues command-only native-SD commands through
@@ -30,6 +33,8 @@ pub const SDHCFG: u32 = 0x38;
 pub const SDHBCT: u32 = 0x3c;
 pub const SDDATA: u32 = 0x40;
 pub const SDHBLC: u32 = 0x50;
+
+pub const SDCDIV_MAX_CDIV: u32 = 0x7ff;
 
 pub const SDCMD_NEW_FLAG: u32 = 0x8000;
 pub const SDCMD_FAIL_FLAG: u32 = 0x4000;
@@ -65,8 +70,11 @@ pub const SDEDM_FSM_MASK: u32 = 0xf;
 pub const SDEDM_FSM_IDENTMODE: u32 = 0x0;
 pub const SDEDM_FSM_DATAMODE: u32 = 0x1;
 pub const SDEDM_FSM_READDATA: u32 = 0x2;
+pub const SDEDM_FSM_WRITEDATA: u32 = 0x3;
 pub const SDEDM_FSM_READWAIT: u32 = 0x4;
 pub const SDEDM_FSM_READCRC: u32 = 0x5;
+pub const SDEDM_FSM_WRITESTART1: u32 = 0xa;
+pub const SDEDM_FSM_WRITESTART2: u32 = 0xb;
 pub const SDEDM_FORCE_DATA_MODE: u32 = 1 << 19;
 
 use crate::card::{
@@ -76,11 +84,23 @@ use crate::card::{
 
 pub const CMD17: u32 = 17;
 pub const CMD17_LAUNCH: u32 = SDCMD_NEW_FLAG | SDCMD_READ_CMD | CMD17;
+pub const CMD24: u32 = 24;
+pub const CMD24_LAUNCH: u32 = SDCMD_NEW_FLAG | SDCMD_WRITE_CMD | CMD24;
+pub const CMD13: u32 = 13;
+pub const CMD13_LAUNCH: u32 = SDCMD_NEW_FLAG | CMD13;
 pub const R1_ERROR_MASK: u32 = 0xfff9_a000;
+pub const R1_READY_FOR_DATA: u32 = 1 << 8;
+pub const R1_STATE_MASK: u32 = 0xf << 9;
+pub const R1_STATE_TRANSFER: u32 = 4 << 9;
+
+/// Limit for one command or sector transfer on a clocked register interface.
+/// SD cards may stay busy for 250 ms (SDHC) or 500 ms (SDXC) after a write.
+pub const OPERATION_TIMEOUT_US: u32 = 1_000_000;
 
 const DEFAULT_SDTOUT: u32 = 0x00f0_0000;
 const RESET_STATUS_CLEAR: u32 = 0x7f8;
 const FIFO_THRESHOLD: u32 = 4;
+const SDDATA_FIFO_WORDS: usize = 16;
 const SDDATA_FIFO_PIO_BURST: usize = 8;
 const INITIAL_SDHCFG: u32 = SDHCFG_WIDE_INT_BUS | SDHCFG_SLOW_CARD;
 
@@ -99,6 +119,20 @@ pub enum RegisterError {
 pub trait RegisterIo {
     fn read(&mut self, address: u32) -> Result<u32, RegisterError>;
     fn write(&mut self, address: u32, value: u32) -> Result<(), RegisterError>;
+
+    /// A wrapping microsecond clock. Hardware must provide one: a poll count
+    /// alone gives a different timeout on every CPU speed.
+    fn micros(&mut self) -> Option<u32> {
+        None
+    }
+}
+
+/// The sectors a host may write, and the card address used to confirm them.
+#[derive(Clone, Copy)]
+struct WriteAccess {
+    card_rca: u16,
+    first_lba: u64,
+    end_lba: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,6 +141,7 @@ pub enum SdHostError {
     NotInitialized,
     InvalidBufferLength,
     InvalidGeometry,
+    InvalidClockDivider,
     OutOfBounds,
     OffsetOverflow,
     AddressTooLarge,
@@ -118,16 +153,98 @@ pub enum SdHostError {
     CommandInProgress,
     UnsupportedCommand,
     WriteUnsupported,
+    WriteNotAllowed,
 }
 
-/// A read-only controller model. Initialization configures the controller
-/// registers only; it does not perform card identification or any card write.
+/// The stage at which a checked CMD24 write failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WritePhase {
+    /// Validation or controller setup failed before CMD24 was attempted.
+    BeforeLaunch,
+    /// CMD24 launch, response, or command-status handling failed.
+    Command,
+    /// The PIO data transfer failed.
+    DataTransfer,
+    /// Final status or controller completion failed after data submission.
+    Completion,
+}
+
+/// What can be said about storage after a failed checked write.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StorageModification {
+    /// CMD24 was not attempted, so this call did not modify storage.
+    NotModified,
+    /// A data transfer was attempted and may have partially modified storage.
+    MayHaveBeenModified,
+    /// Launch or completion was not established, so the storage state is unknown.
+    Unknown,
+}
+
+/// A checked-write failure with an explicit storage-safety boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WriteError {
+    pub phase: WritePhase,
+    pub error: SdHostError,
+    pub storage: StorageModification,
+}
+
+impl WriteError {
+    fn before_launch(error: SdHostError) -> Self {
+        Self {
+            phase: WritePhase::BeforeLaunch,
+            error,
+            storage: StorageModification::NotModified,
+        }
+    }
+
+    fn command(error: SdHostError) -> Self {
+        Self {
+            phase: WritePhase::Command,
+            error,
+            storage: StorageModification::Unknown,
+        }
+    }
+
+    fn data_transfer(error: SdHostError) -> Self {
+        Self {
+            phase: WritePhase::DataTransfer,
+            error,
+            storage: StorageModification::MayHaveBeenModified,
+        }
+    }
+
+    fn completion(error: SdHostError) -> Self {
+        Self {
+            phase: WritePhase::Completion,
+            error,
+            storage: StorageModification::Unknown,
+        }
+    }
+
+    /// Returns true unless this failure occurred before CMD24 was attempted.
+    /// `Unknown` is conservatively treated as possibly modified.
+    pub fn storage_may_have_been_modified(&self) -> bool {
+        self.storage != StorageModification::NotModified
+    }
+
+    /// Returns true when no reliable storage state or completion outcome is known.
+    pub fn storage_outcome_is_unknown(&self) -> bool {
+        self.storage == StorageModification::Unknown
+    }
+}
+
+/// Result of the phase-aware CMD24 write operation.
+pub type CheckedWriteResult = Result<(), WriteError>;
+
+/// A controller model. Initialization configures the controller registers only;
+/// it does not perform card identification or sector I/O.
 pub struct SdHost<T> {
     io: T,
     sector_count: u64,
     block_addressing: bool,
     max_polls: usize,
     initialized: bool,
+    write_access: Option<WriteAccess>,
 }
 
 impl<T: RegisterIo> SdHost<T> {
@@ -138,6 +255,7 @@ impl<T: RegisterIo> SdHost<T> {
             block_addressing,
             max_polls,
             initialized: false,
+            write_access: None,
         }
     }
 
@@ -180,7 +298,7 @@ impl<T: RegisterIo> SdHost<T> {
     }
 
     /// Validates and updates geometry without issuing sector or register I/O.
-    /// Every LBA in the configured capacity must have a CMD17-representable
+    /// Every LBA in the configured capacity must have a CMD17/CMD24-representable
     /// argument and a representable 512-byte byte range.
     pub fn configure_geometry(
         &mut self,
@@ -190,6 +308,30 @@ impl<T: RegisterIo> SdHost<T> {
         validate_geometry(sector_count, block_addressing)?;
         self.sector_count = sector_count;
         self.block_addressing = block_addressing;
+        self.write_access = None;
+        Ok(())
+    }
+
+    /// Permits writes to `count` sectors from `first_lba`, replacing any earlier
+    /// permission. Every other write fails before a register is touched.
+    pub fn allow_writes(
+        &mut self,
+        card_rca: u16,
+        first_lba: u64,
+        count: u64,
+    ) -> Result<(), SdHostError> {
+        self.write_access = None;
+        let end_lba = first_lba
+            .checked_add(count)
+            .ok_or(SdHostError::OffsetOverflow)?;
+        if card_rca == 0 || count == 0 || end_lba > self.sector_count {
+            return Err(SdHostError::OutOfBounds);
+        }
+        self.write_access = Some(WriteAccess {
+            card_rca,
+            first_lba,
+            end_lba,
+        });
         Ok(())
     }
 
@@ -197,11 +339,20 @@ impl<T: RegisterIo> SdHost<T> {
         self.initialized
     }
 
-    /// Performs the bounded controller reset/configuration sequence.
-    ///
-    /// The caller remains responsible for power, pin muxing, clock setup and
-    /// any required settling delays. No card command is issued here.
+    /// Performs the bounded controller reset/configuration sequence without
+    /// settling delays. No card command is issued here.
     pub fn initialize(&mut self) -> Result<(), SdHostError> {
+        self.initialize_with_settle(|| {})
+    }
+
+    /// Performs controller reset/configuration with caller-provided settling.
+    /// The callback runs after the FIFO setup and after card power is enabled,
+    /// matching the two 20 ms waits used by the BCM2835 Linux driver. The
+    /// caller remains responsible for pin muxing and selecting the clock.
+    pub fn initialize_with_settle<F>(&mut self, mut settle: F) -> Result<(), SdHostError>
+    where
+        F: FnMut(),
+    {
         self.initialized = false;
         write_register(&mut self.io, SDVDD, 0)?;
         write_register(&mut self.io, SDCMD, 0)?;
@@ -219,7 +370,9 @@ impl<T: RegisterIo> SdHost<T> {
         let thresholds = (FIFO_THRESHOLD << SDEDM_WRITE_THRESHOLD_SHIFT)
             | (FIFO_THRESHOLD << SDEDM_READ_THRESHOLD_SHIFT);
         write_register(&mut self.io, SDEDM, (edm & !threshold_bits) | thresholds)?;
+        settle();
         write_register(&mut self.io, SDVDD, 1)?;
+        settle();
         write_register(&mut self.io, SDHCFG, INITIAL_SDHCFG)?;
         write_register(&mut self.io, SDCDIV, 0)?;
 
@@ -227,13 +380,30 @@ impl<T: RegisterIo> SdHost<T> {
         Ok(())
     }
 
+    /// Selects the SD_host identification divider after initialization.
+    /// `SDCDIV` contains `divider - 2`; the native logger keeps the slow-card
+    /// mode so this value remains in effect for subsequent PIO transfers. The
+    /// BCM2835 VPU clock is 250 MHz, and SDTOUT is half the resulting clock in
+    /// Hz, matching the Linux driver's timeout calibration.
+    pub fn set_clock_divider(&mut self, divider: u32) -> Result<(), SdHostError> {
+        if !self.initialized {
+            return Err(SdHostError::NotInitialized);
+        }
+        if divider > SDCDIV_MAX_CDIV {
+            return Err(SdHostError::InvalidClockDivider);
+        }
+        let clock_hz = 250_000_000u32 / (divider + 2);
+        write_register(&mut self.io, SDCDIV, divider)?;
+        write_register(&mut self.io, SDTOUT, clock_hz / 2)
+    }
+
     /// Reads one 512-byte sector with CMD17, returning only after the controller
     /// transfer completes. The output is staged and is unchanged on every error.
     ///
     /// The model uses the controller's PIO FIFO semantics. A data flag alone
     /// does not prove that a word is available: the EDM FIFO count is checked,
-    /// and the FSM is validated on the short-FIFO path. No card discovery or
-    /// write command is issued.
+    /// and the FSM is validated on the short-FIFO path. No card discovery is
+    /// issued.
     pub fn read_sector(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), SdHostError> {
         let argument = self.validate_sector(lba, buffer.len())?;
         if !self.initialized {
@@ -288,10 +458,109 @@ impl<T: RegisterIo> SdHost<T> {
         Ok(())
     }
 
-    /// Sector writes are deliberately unsupported; validation still occurs first.
+    /// Writes one 512-byte sector with CMD24 and PIO, returning only after the
+    /// controller completes the write. Validation happens before any register
+    /// access. As with reads, every polling loop shares the configured budget.
+    ///
+    /// This compatibility API retains the original error type. Use
+    /// [`SdHost::write_sector_checked`] when the caller needs the failure phase
+    /// and storage-modification uncertainty. Unlike the `BlockDevice` contract,
+    /// neither API promises unchanged storage on error: a CMD24 transfer can be
+    /// partially applied. No rollback or power-loss atomicity is provided.
     pub fn write_sector(&mut self, lba: u64, buffer: &[u8]) -> Result<(), SdHostError> {
-        self.validate_sector(lba, buffer.len())?;
-        Err(SdHostError::WriteUnsupported)
+        self.write_sector_checked(lba, buffer)
+            .map_err(|failure| failure.error)
+    }
+
+    /// Performs a CMD24 write and reports where an error occurred.
+    ///
+    /// `BeforeLaunch` errors occur before the launch register write is attempted
+    /// and report [`StorageModification::NotModified`]. Errors after launch are
+    /// reported as `Command`, `DataTransfer`, or `Completion`. A failed launch
+    /// write has an unknown outcome because the register operation may have
+    /// taken effect. A write outside the [`SdHost::allow_writes`] range fails
+    /// before launch. After the transfer, CMD13 is polled until the card has
+    /// finished programming. Data-transfer errors report `MayHaveBeenModified`; final
+    /// status/completion errors report `Unknown`, since a timeout does not prove
+    /// either commit or rollback. A successful return means the controller
+    /// completion sequence finished, not that power-loss atomicity is guaranteed.
+    pub fn write_sector_checked(&mut self, lba: u64, buffer: &[u8]) -> CheckedWriteResult {
+        let argument = self
+            .validate_sector(lba, buffer.len())
+            .map_err(WriteError::before_launch)?;
+        if !self.initialized {
+            return Err(WriteError::before_launch(SdHostError::NotInitialized));
+        }
+        let card_rca = match self.write_access {
+            Some(access) if (access.first_lba..access.end_lba).contains(&lba) => access.card_rca,
+            _ => return Err(WriteError::before_launch(SdHostError::WriteNotAllowed)),
+        };
+
+        let mut poll = Poll::new(&mut self.io, self.max_polls);
+        let mut phase = WritePhase::BeforeLaunch;
+        let result = (|| -> Result<(), SdHostError> {
+            poll.check_idle_state()?;
+            poll.wait_command_idle()?;
+            let status = poll.read(SDHSTS)?;
+            if status & SDHSTS_ERROR_MASK != 0 {
+                poll.write(SDHSTS, status)?;
+            }
+            poll.write(
+                SDHCFG,
+                INITIAL_SDHCFG | SDHCFG_DATA_IRPT_EN | SDHCFG_BUSY_IRPT_EN,
+            )?;
+            poll.write(SDHBCT, SECTOR_SIZE as u32)?;
+            poll.write(SDHBLC, 1)?;
+            poll.write(SDARG, argument)?;
+
+            // The launch register write itself has an unknown effect if it fails.
+            phase = WritePhase::Command;
+            poll.write(SDCMD, CMD24_LAUNCH)?;
+            let command = poll.wait_command()?;
+            let status = poll.read(SDHSTS)?;
+            if command & SDCMD_FAIL_FLAG != 0 {
+                poll.write(SDHSTS, SDHSTS_ERROR_MASK)?;
+                return Err(status_error(command, status));
+            }
+            if status & SDHSTS_ERROR_MASK != 0 {
+                return Err(status_error(command, status));
+            }
+            let response = poll.read(SDRSP0)?;
+            if response & R1_ERROR_MASK != 0 {
+                return Err(SdHostError::ResponseFailed(response));
+            }
+
+            phase = WritePhase::DataTransfer;
+            poll.write_data_block(buffer)?;
+
+            phase = WritePhase::Completion;
+            let status = poll.read(SDHSTS)?;
+            if status & SDHSTS_ERROR_MASK != 0 {
+                return Err(status_error(0, status));
+            }
+
+            // bcm2835_finish_data clears DATA/BLOCK interrupts but retains
+            // BUSY_IRPT_EN before the final write-FSM wait. CMD24 is R1, not
+            // R1B, so no BUSYWAIT flag or separate busy-command wait is added.
+            poll.write(
+                SDHCFG,
+                INITIAL_SDHCFG | SDHCFG_BUSY_IRPT_EN,
+            )?;
+            poll.wait_write_complete()?;
+            // The controller is idle before the card is: it may still be
+            // programming, and would reject the next read.
+            poll.wait_card_ready(card_rca)
+        })();
+
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => Err(match phase {
+                WritePhase::BeforeLaunch => WriteError::before_launch(error),
+                WritePhase::Command => WriteError::command(error),
+                WritePhase::DataTransfer => WriteError::data_transfer(error),
+                WritePhase::Completion => WriteError::completion(error),
+            }),
+        }
     }
 
     fn validate_sector(&self, lba: u64, buffer_len: usize) -> Result<u32, SdHostError> {
@@ -317,22 +586,23 @@ impl<T: RegisterIo> BlockDevice for SdHost<T> {
         self.read_sector(lba, buffer).map_err(map_host_error)
     }
 
-    fn write_sector_data(&mut self, lba: u64, _buffer: &Sector) -> Result<(), BlockError> {
-        self.validate_sector(lba, SECTOR_SIZE)
-            .map_err(map_host_error)?;
+    fn write_sector_data(&mut self, _lba: u64, _buffer: &Sector) -> Result<(), BlockError> {
+        // CMD24 can be partially applied on error. Do not expose it through
+        // BlockDevice's unchanged-on-error write contract; the inherent
+        // write_sector API requires a separate recovery policy.
         Err(BlockError::WriteUnsupported)
     }
 }
 
 /// Native-SD response classes understood by `card.rs`.
 ///
-/// R1B is deliberately not included: this register-only adapter has no
-/// verified busy-interrupt completion callback, so it does not guess at the
-/// additional busy-wait state machine.
+/// R1B has a separate busy-wait state machine: the controller must report the
+/// busy interrupt before the response is considered complete.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandClass {
     NoResponse,
     R1,
+    R1B,
     R2,
     R3,
     R6,
@@ -347,7 +617,8 @@ impl CommandClass {
             CMD2 | CMD9 => Some(Self::R2),
             CMD3 => Some(Self::R6),
             CMD41 => Some(Self::R3),
-            CMD7 | CMD55 => Some(Self::R1),
+            CMD7 => Some(Self::R1B),
+            CMD55 => Some(Self::R1),
             CMD8 => Some(Self::R7),
             _ => None,
         }
@@ -359,7 +630,8 @@ impl CommandClass {
             CMD2 | CMD9 => self == Self::R2,
             CMD3 => self == Self::R6,
             CMD41 => self == Self::R3,
-            CMD7 | CMD55 => self == Self::R1,
+            CMD7 => self == Self::R1B,
+            CMD55 => self == Self::R1,
             CMD8 => self == Self::R7,
             _ => false,
         };
@@ -372,6 +644,7 @@ impl CommandClass {
         }
         let response = match self {
             Self::NoResponse => SDCMD_NO_RESPONSE,
+            Self::R1B => SDCMD_BUSYWAIT,
             Self::R2 => SDCMD_LONG_RESPONSE,
             Self::R1 | Self::R3 | Self::R6 | Self::R7 => 0,
         };
@@ -382,7 +655,7 @@ impl CommandClass {
         match self {
             Self::NoResponse => 0,
             Self::R2 => 4,
-            Self::R1 | Self::R3 | Self::R6 | Self::R7 => 1,
+            Self::R1 | Self::R1B | Self::R3 | Self::R6 | Self::R7 => 1,
         }
     }
 }
@@ -399,6 +672,7 @@ enum CommandPhase {
     WaitCommand,
     CheckStatus,
     Response,
+    BusyWait,
 }
 
 #[derive(Clone, Copy)]
@@ -408,21 +682,21 @@ struct ActiveCommand {
     class: CommandClass,
     launch: u32,
     phase: CommandPhase,
-    remaining: usize,
+    budget: Budget,
     command_word: u32,
     response: [u32; 4],
     response_index: usize,
 }
 
 impl ActiveCommand {
-    fn new(command: u8, argument: u32, class: CommandClass, launch: u32, max_polls: usize) -> Self {
+    fn new(command: u8, argument: u32, class: CommandClass, launch: u32, budget: Budget) -> Self {
         Self {
             command,
             argument,
             class,
             launch,
             phase: CommandPhase::CheckIdle,
-            remaining: max_polls,
+            budget,
             command_word: 0,
             response: [0; 4],
             response_index: 0,
@@ -444,7 +718,8 @@ enum Advance {
 /// Nonblocking, command-only native-SD transport over `RegisterIo`.
 ///
 /// `max_polls` is the total register-read budget for one command attempt,
-/// including launch, completion and response reads. A pending command returns
+/// including launch, completion and response reads. Register access with a
+/// clock uses [`OPERATION_TIMEOUT_US`] instead. A pending command returns
 /// `Ok(None)` and must be polled with the same command and argument. Exhausting
 /// the budget returns `SdHostError::Timeout` without losing the active command
 /// or its response phase; subsequent calls cannot exceed it.
@@ -526,7 +801,7 @@ impl<T: RegisterIo> SdHostCardTransport<T> {
                     argument,
                     class,
                     launch,
-                    self.max_polls,
+                    Budget::new(self.max_polls, self.io.micros()),
                 ));
             }
             CommandState::Active(active) => {
@@ -587,6 +862,18 @@ impl<T: RegisterIo> SdHostCardTransport<T> {
                         // back to clear stale errors, not normal interrupt bits.
                         write_register(&mut self.io, SDHSTS, status)?;
                     }
+                    if active.class == CommandClass::R1B {
+                        write_register(
+                            &mut self.io,
+                            SDHSTS,
+                            SDHSTS_BUSY_IRPT
+                                | SDHSTS_BLOCK_IRPT
+                                | SDHSTS_SDIO_IRPT
+                                | SDHSTS_DATA_FLAG,
+                        )?;
+                        let config = read_register(&mut self.io, SDHCFG)?;
+                        write_register(&mut self.io, SDHCFG, config | SDHCFG_BUSY_IRPT_EN)?;
+                    }
                     write_register(&mut self.io, SDARG, active.argument)?;
                     write_register(&mut self.io, SDCMD, active.launch)?;
                     active.phase = CommandPhase::WaitCommand;
@@ -623,10 +910,14 @@ impl<T: RegisterIo> SdHostCardTransport<T> {
                         active.response[active.response_index] = value;
                         active.response_index += 1;
                     }
+                    if active.class == CommandClass::R1B {
+                        active.phase = CommandPhase::BusyWait;
+                        continue;
+                    }
                     let raw = active.response;
                     let response = match active.class {
                         CommandClass::NoResponse => Response::NoResponse,
-                        CommandClass::R1 => Response::R1(raw[0]),
+                        CommandClass::R1 | CommandClass::R1B => Response::R1(raw[0]),
                         CommandClass::R2 => Response::R2([raw[3], raw[2], raw[1], raw[0]]),
                         CommandClass::R3 => Response::R3(raw[0]),
                         CommandClass::R6 => Response::R6(raw[0]),
@@ -634,16 +925,26 @@ impl<T: RegisterIo> SdHostCardTransport<T> {
                     };
                     return Ok(Advance::Complete(response));
                 }
+                CommandPhase::BusyWait => {
+                    let status = self.read_active(active, SDHSTS)?;
+                    if status & SDHSTS_ERROR_MASK != 0 {
+                        return Err(status_error(0, status));
+                    }
+                    if status & SDHSTS_BUSY_IRPT == 0 {
+                        return Ok(Advance::Pending);
+                    }
+                    write_register(&mut self.io, SDHSTS, SDHSTS_BUSY_IRPT)?;
+                    return Ok(Advance::Complete(Response::R1(active.response[0])));
+                }
             }
         }
     }
 
     fn read_active(&mut self, active: &mut ActiveCommand, offset: u32) -> Result<u32, SdHostError> {
-        if active.remaining == 0 {
+        if let Err(error) = active.budget.charge(self.io.micros()) {
             self.poll_budget_exhausted = true;
-            return Err(SdHostError::Timeout);
+            return Err(error);
         }
-        active.remaining -= 1;
         read_register(&mut self.io, offset)
     }
 }
@@ -667,6 +968,10 @@ impl<T: RegisterIo> CardTransport for SdHostCardTransport<T> {
             Some(callback) => callback(&mut self.io, state),
             None => Err(TransportError::Failed),
         }
+    }
+
+    fn micros(&mut self) -> Option<u32> {
+        self.io.micros()
     }
 }
 
@@ -730,24 +1035,47 @@ fn status_error(command: u32, status: u32) -> SdHostError {
     }
 }
 
+/// Bounds polling by elapsed time, or by a count when there is no clock.
+#[derive(Clone, Copy)]
+struct Budget {
+    remaining: usize,
+    started: Option<u32>,
+}
+
+impl Budget {
+    fn new(max_polls: usize, started: Option<u32>) -> Self {
+        Self {
+            remaining: max_polls,
+            started,
+        }
+    }
+
+    fn charge(&mut self, now: Option<u32>) -> Result<(), SdHostError> {
+        if let (Some(started), Some(now)) = (self.started, now) {
+            return if now.wrapping_sub(started) < OPERATION_TIMEOUT_US {
+                Ok(())
+            } else {
+                Err(SdHostError::Timeout)
+            };
+        }
+        self.remaining = self.remaining.checked_sub(1).ok_or(SdHostError::Timeout)?;
+        Ok(())
+    }
+}
+
 struct Poll<'a, T> {
     io: &'a mut T,
-    remaining: usize,
+    budget: Budget,
 }
 
 impl<'a, T: RegisterIo> Poll<'a, T> {
     fn new(io: &'a mut T, max_polls: usize) -> Self {
-        Self {
-            io,
-            remaining: max_polls,
-        }
+        let budget = Budget::new(max_polls, io.micros());
+        Self { io, budget }
     }
 
     fn read(&mut self, offset: u32) -> Result<u32, SdHostError> {
-        if self.remaining == 0 {
-            return Err(SdHostError::Timeout);
-        }
-        self.remaining -= 1;
+        self.budget.charge(self.io.micros())?;
         read_register(self.io, offset)
     }
 
@@ -772,6 +1100,27 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
             let command = self.read(SDCMD)?;
             if command & SDCMD_NEW_FLAG == 0 {
                 return Ok(command);
+            }
+        }
+    }
+
+    fn wait_card_ready(&mut self, card_rca: u16) -> Result<(), SdHostError> {
+        loop {
+            self.wait_command_idle()?;
+            self.write(SDARG, u32::from(card_rca) << 16)?;
+            self.write(SDCMD, CMD13_LAUNCH)?;
+            let command = self.wait_command()?;
+            let status = self.read(SDHSTS)?;
+            if command & SDCMD_FAIL_FLAG != 0 || status & SDHSTS_ERROR_MASK != 0 {
+                self.write(SDHSTS, SDHSTS_ERROR_MASK)?;
+                return Err(status_error(command, status));
+            }
+            let response = self.read(SDRSP0)?;
+            if response & R1_ERROR_MASK != 0 {
+                return Err(SdHostError::ResponseFailed(response));
+            }
+            if response & R1_READY_FOR_DATA != 0 && response & R1_STATE_MASK == R1_STATE_TRANSFER {
+                return Ok(());
             }
         }
     }
@@ -806,11 +1155,59 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
         Ok(())
     }
 
+    fn write_data_block(&mut self, mut input: &[u8]) -> Result<(), SdHostError> {
+        let mut remaining = input.len() / 4;
+        while remaining != 0 {
+            let burst_words = remaining.min(SDDATA_FIFO_PIO_BURST);
+            let edm = self.read(SDEDM)?;
+            let used = ((edm >> 4) & SDEDM_THRESHOLD_MASK) as usize;
+            let available = SDDATA_FIFO_WORDS.saturating_sub(used);
+            if available < burst_words {
+                let fsm = edm & SDEDM_FSM_MASK;
+                if fsm != SDEDM_FSM_WRITEDATA
+                    && fsm != SDEDM_FSM_WRITESTART1
+                    && fsm != SDEDM_FSM_WRITESTART2
+                {
+                    let status = self.read(SDHSTS)?;
+                    if status & SDHSTS_ERROR_MASK != 0 {
+                        return Err(status_error(0, status));
+                    }
+                }
+                continue;
+            }
+            let words = available.min(burst_words);
+            for word in input[..words * 4].chunks_exact(4) {
+                let mut bytes = [0u8; 4];
+                bytes.copy_from_slice(word);
+                self.write(SDDATA, u32::from_le_bytes(bytes))?;
+            }
+            input = &input[words * 4..];
+            remaining -= words;
+        }
+        Ok(())
+    }
+
     fn wait_transfer_complete(&mut self) -> Result<(), SdHostError> {
         loop {
             let edm = self.read(SDEDM)?;
             let fsm = edm & SDEDM_FSM_MASK;
             let complete = if fsm == SDEDM_FSM_READWAIT {
+                self.write(SDEDM, edm | SDEDM_FORCE_DATA_MODE)?;
+                true
+            } else {
+                fsm == SDEDM_FSM_IDENTMODE || fsm == SDEDM_FSM_DATAMODE
+            };
+            if complete {
+                return Ok(());
+            }
+        }
+    }
+
+    fn wait_write_complete(&mut self) -> Result<(), SdHostError> {
+        loop {
+            let edm = self.read(SDEDM)?;
+            let fsm = edm & SDEDM_FSM_MASK;
+            let complete = if fsm == SDEDM_FSM_WRITESTART1 {
                 self.write(SDEDM, edm | SDEDM_FORCE_DATA_MODE)?;
                 true
             } else {

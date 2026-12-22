@@ -323,6 +323,8 @@ fn validates_r3_r6_and_transport_failures() {
         parse_r3(CMD41, 1 << 25),
         Err(CardError::MalformedResponse(CMD41))
     );
+    // QEMU's card also advertises the low-voltage ranges.
+    assert_eq!(parse_r3(CMD41, 0xc0ff_ff00), Ok(0xc0ff_ff00));
     assert_eq!(parse_r6(0), Err(CardError::InvalidRca));
     assert_eq!(parse_r6(RCA_RESPONSE).unwrap().rca, 0x1234);
 
@@ -462,4 +464,49 @@ fn r1_status_and_rca_helpers_preserve_valid_values() {
     assert_eq!(r6.rca, 0x1234);
     assert_eq!(r6.status, 0);
     assert_eq!(parse_r7(0x0000_01aa).unwrap().voltage, 1);
+}
+
+/// Answers every command after a millisecond and becomes ready at `ready_at`.
+struct ClockedCard {
+    now: u32,
+    ready_at: u32,
+}
+
+impl CardTransport for ClockedCard {
+    fn try_command(&mut self, command: u8, _: u32) -> Result<Option<Response>, TransportError> {
+        self.now = self.now.wrapping_add(1_000);
+        Ok(Some(match command {
+            CMD0 => Response::NoResponse,
+            CMD8 => Response::R7(0x1aa),
+            CMD55 => Response::R1(R1_APP),
+            CMD41 if (self.now.wrapping_sub(self.ready_at) as i32) < 0 => {
+                Response::R3(OCR_VOLTAGE_33)
+            }
+            CMD41 => Response::R3(READY_HC),
+            CMD2 => Response::R2([1, 2, 3, 4]),
+            CMD3 => Response::R6(RCA_RESPONSE),
+            CMD9 => Response::R2(csd_v2(1)),
+            _ => Response::R1(R1_SELECTED),
+        }))
+    }
+
+    fn try_settle(&mut self, _: SettleState) -> Result<bool, TransportError> {
+        Ok(true)
+    }
+
+    fn micros(&mut self) -> Option<u32> {
+        Some(self.now)
+    }
+}
+
+#[test]
+fn a_clocked_discovery_is_limited_by_time_not_by_polls() {
+    let start = u32::MAX - 500_000;
+    for (delay, expected) in [(1_000_000, None), (3_000_000, Some(CardError::Timeout))] {
+        let card = ClockedCard {
+            now: start,
+            ready_at: start.wrapping_add(delay),
+        };
+        assert_eq!(CardDiscovery::new(card, 0).discover().err(), expected);
+    }
 }
