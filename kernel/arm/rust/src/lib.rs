@@ -32,9 +32,17 @@ pub mod st7789;
 #[cfg(test)]
 mod driver_contracts;
 
-#[cfg(target_arch = "arm")]
+#[cfg(any(target_arch = "arm", test))]
+pub mod hid;
+#[cfg(any(target_arch = "arm", test))]
+pub mod input;
+#[cfg(any(target_arch = "arm", test))]
+pub mod discovery;
+#[cfg(any(target_arch = "arm", test))]
 #[allow(dead_code)]
-mod usb;
+pub mod dwc;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb;
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_smoke(value: u32) -> u32 {

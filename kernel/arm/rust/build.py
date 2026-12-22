@@ -23,7 +23,7 @@ def output(*args):
 
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
-          selftest=False):
+          selftest=False, hid=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -77,6 +77,8 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         name = "mantos-native-log"
     elif selftest:
         name = "mantos-selftest"
+    elif hid:
+        name = "mantos-hid"
     else:
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
     feature = "native-log-write" if write else "ethernet-log" if sd_log else None
@@ -209,15 +211,18 @@ if __name__ == "__main__":
     parser.add_argument("--display", action="store_true", help="build the isolated ST7789 bring-up image")
     parser.add_argument("--selftest", action="store_true",
                         help="build the kernel self-test with threads and programs")
+    parser.add_argument("--hid", action="store_true", help="build the isolated USB HID diagnostic image")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-mac")
     parser.add_argument("--run-id", type=int)
     args = parser.parse_args()
-    if args.ethernet + args.native_log + args.display + args.selftest > 1:
-        parser.error("choose only one of --ethernet, --native-log, --display and --selftest")
+    if args.ethernet + args.native_log + args.display + args.selftest + args.hid > 1:
+        parser.error("choose only one of --ethernet, --native-log, --display, --selftest and --hid")
     if args.native_log and args.check:
         parser.error("test the native SD logger with kernel/arm/check_native_log.py")
+    if args.hid and args.check:
+        parser.error("the HID diagnostic needs a USB model before --check is supported")
     if args.selftest and args.check:
         parser.error("run the self-test with kernel/arm/check_selftest.py")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
@@ -239,6 +244,8 @@ if __name__ == "__main__":
     if args.selftest:
         directory /= "selftest"
         build_programs(directory)
+    if args.hid:
+        directory /= "hid-test" if args.check else "hid"
     if args.display:
         directory /= "display-test" if args.check else "display"
     if args.ethernet:
@@ -260,7 +267,7 @@ if __name__ == "__main__":
         os.environ["MANTOS_LOG_CONFIG"] = str(config_path)
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
-                                        args.sd_log, args.display, args.selftest)
+                                        args.sd_log, args.display, args.selftest, hid=args.hid)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,

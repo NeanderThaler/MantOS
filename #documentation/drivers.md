@@ -34,6 +34,10 @@ The 64-bit PS/2 mouse driver enables the second controller port, drains command 
 
 The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as characters are typed. Backspace erases the previous character cell and moves the cursor back, including at a wrapped line boundary. Shift press and release scancodes are tracked so uppercase path components can be entered.
 
+## USB HID input foundation
+
+[kernel/shared/src/hid.rs](../kernel/shared/src/hid.rs) contains hardware-independent boot HID descriptor parsing, keyboard report diffing, USB-to-PS/2 key translation, and signed boot mouse reports. The ARM [HID class](../kernel/arm/rust/src/hid.rs), [discovery layer](../kernel/arm/rust/src/discovery.rs), and [DWC transport](../kernel/arm/rust/src/dwc.rs) implement boot protocol setup, direct and hub-routed control/interrupt transfers, EP0 negotiation, and hub-port enumeration. The [input queues](../kernel/arm/rust/src/input.rs) and ARM self-test syscall handlers expose keyboard/mouse input, while the standalone diagnostic feeds those queues without starting the scheduler. Scripted host tests, including a test-only hub-backed interrupt model with delayed NAK/NYET and disconnects, and an ARMv6 diagnostic build are available; no full runtime USB model, end-to-end ARM input-service wiring, x64 USB host controller, or physical validation is complete yet. Print Screen, Pause, report descriptors, and mouse wheel reports remain separate work.
+
 ## Keyboard layouts
 
 The 64-bit Rust kernel and `msh` share the same layout translator. The built-in default is German QWERTZ; `/keyboard.conf` on the FAT32 disk can override it with either:

@@ -175,6 +175,55 @@ fn write_unicode(scalar: u64) -> u64 {
     scalar
 }
 
+#[repr(C)]
+struct MouseEventAbi {
+    dx: i16,
+    dy: i16,
+    left: u8,
+    right: u8,
+    middle: u8,
+    overflow: u8,
+    wheel: i16,
+}
+
+const _: () = assert!(core::mem::size_of::<MouseEventAbi>() == 10);
+
+fn read_key() -> u64 {
+    u64::from(crate::input::read_key().unwrap_or(0))
+}
+
+fn translate(scancode: u64, shift: u64) -> u64 {
+    mantos_core::keyboard_layout::translate(scancode as u8, shift != 0)
+        .map(|character| character as u32 as u64)
+        .unwrap_or(0)
+}
+
+fn read_mouse(pointer: u64) -> u64 {
+    let Some(output) = user_memory(pointer, core::mem::size_of::<MouseEventAbi>(), true) else {
+        return 0;
+    };
+    let Some(event) = crate::input::read_mouse() else {
+        return 0;
+    };
+    let event = MouseEventAbi {
+        dx: event.dx,
+        dy: event.dy,
+        left: u8::from(event.left),
+        right: u8::from(event.right),
+        middle: u8::from(event.middle),
+        overflow: u8::from(event.overflow),
+        wheel: event.wheel,
+    };
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::addr_of!(event).cast::<u8>(),
+            core::mem::size_of::<MouseEventAbi>(),
+        )
+    };
+    unsafe { (*output).copy_from_slice(bytes) };
+    1
+}
+
 fn read_file(path: u64, output: u64) -> u64 {
     let mut buffer = [0; PATH_CAPACITY];
     let Some(path) = copy_path::<Pi>(path, &mut buffer) else {
@@ -201,6 +250,9 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
             console::write(&[first as u8]);
             first & 0xff
         }
+        SYS_READ_CHAR => read_key(),
+        SYS_TRANSLATE => translate(first, second),
+        SYS_GFX_MOUSE => read_mouse(first),
         SYS_WRITE_BYTES => write_bytes(first, second),
         SYS_WRITE_UNICODE => write_unicode(first),
         SYS_FS_READ => read_file(first, second),
