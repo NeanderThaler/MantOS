@@ -17,6 +17,7 @@ pub mod process;
 pub mod runtime;
 pub mod sched;
 pub mod syscall;
+pub mod table;
 pub mod terminal;
 pub mod terminal_calls;
 
