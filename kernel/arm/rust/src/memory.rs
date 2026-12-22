@@ -102,11 +102,11 @@ impl AddressSpace {
         let segments = &program.segments[..program.segment_count];
         let mut used = 0;
         for (number, entry) in self.image.iter_mut().enumerate() {
-            let start = IMAGE_START + (number * PAGE) as u32;
+            let start = u64::from(IMAGE_START) + (number * PAGE) as u64;
             let flags = segments
                 .iter()
                 .filter(|segment| {
-                    segment.vaddr < start + PAGE as u32 && start < segment.vaddr + segment.mem_size
+                    segment.vaddr < start + PAGE as u64 && start < segment.vaddr + segment.mem_size
                 })
                 .map(|segment| segment.flags)
                 .reduce(|all, flags| all | flags);
@@ -289,10 +289,11 @@ mod hardware {
     /// The process must not exist, and interrupts must be disabled.
     pub unsafe fn load(file: &[u8], process: usize) -> Option<Loaded> {
         let program = parse_elf32(file).filter(|program| program.entry % 4 == 0)?;
+        let entry = u32::try_from(program.entry).ok()?;
         let physical = POOL + process * 2 * SECTION;
         let memory = core::slice::from_raw_parts_mut(physical as *mut u8, 2 * SECTION);
         memory.fill(0);
-        load_segments(&program, file, &mut memory[..SECTION], IMAGE_START)?;
+        load_segments(&program, file, &mut memory[..SECTION], u64::from(IMAGE_START))?;
 
         let space = &mut *addr_of_mut!(SPACES[process]);
         space.map_kernel();
@@ -303,7 +304,7 @@ mod hardware {
         write_back(physical, SECTION);
         forget_instructions();
         Some(Loaded {
-            entry: program.entry,
+            entry,
             space: space.sections.as_ptr() as usize,
             image_pages,
         })
@@ -347,12 +348,17 @@ mod tests {
     fn space(segments: &[(u32, u32, u32)]) -> (AddressSpace, u32) {
         let unused = ProgramSegment { vaddr: 0, mem_size: 0, file_offset: 0, file_size: 0, flags: 0 };
         let mut program = ElfImage {
-            entry: IMAGE_START,
+            entry: u64::from(IMAGE_START),
             segments: [unused; MAX_LOAD_SEGMENTS],
             segment_count: segments.len(),
         };
         for (target, &(vaddr, mem_size, flags)) in program.segments.iter_mut().zip(segments) {
-            *target = ProgramSegment { vaddr, mem_size, flags, ..unused };
+            *target = ProgramSegment {
+                vaddr: u64::from(vaddr),
+                mem_size: u64::from(mem_size),
+                flags,
+                ..unused
+            };
         }
         let mut space = AddressSpace::EMPTY;
         let pages = space.map_program(&program, PHYSICAL);

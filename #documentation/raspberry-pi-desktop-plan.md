@@ -120,7 +120,7 @@ Each part gets its own small test image in QEMU before the next begins.
 2. **Memory protection and caches:** [the kernel in 1 MiB sections, programs in 4 KiB pages](../kernel/arm/rust/src/memory.rs). Device registers must never be cached, and the screen memory only be write-combined. After a program is loaded, the instruction cache must be emptied.
 3. **Timer:** 100 interrupts per second from the system timer.
 4. **Switching:** two threads take turns, one sleeps and wakes, both end.
-5. **Programs:** start code and linker script for ARM in the [SDK](programs/sdk.md), then the existing checked [ELF32 loader](../kernel/arm/rust/src/elf32.rs).
+5. **Programs:** start code and linker script for ARM in the [SDK](programs/sdk.md), then the existing checked [ELF32 loader](../kernel/shared/src/elf.rs).
 
 **Done when** `hello`, `parent`, `worker` and `msh` run in QEMU with output on the screen, a faulting program ends without affecting others, and repeated starts and stops lose no memory.
 

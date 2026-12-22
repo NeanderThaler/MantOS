@@ -2,6 +2,7 @@
 
 pub mod boot;
 pub mod console;
+pub mod elf;
 pub mod file_calls;
 pub mod files;
 pub mod font;
