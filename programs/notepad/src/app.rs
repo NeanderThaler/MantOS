@@ -11,7 +11,7 @@ use crate::markdown::Renderer;
 const DEFAULT_WIDTH: i32 = 640;
 const DEFAULT_HEIGHT: i32 = 520;
 const MARGIN: i32 = 8;
-const GAP: i32 = 4;
+const GAP: i32 = 2;
 const TOOLBAR_HEIGHT: i32 = 36;
 const STATUS_HEIGHT: i32 = 24;
 const DIALOG_WIDTH: i32 = 360;
@@ -180,9 +180,9 @@ impl App {
         )
     }
 
-    fn button_at(&self, x: i16, y: i16) -> Option<Button> {
+    fn button_at(width: i32, x: i32, y: i32) -> Option<Button> {
         (0..BUTTONS.len()).find(|&index| {
-            Self::button_rect(index, self.width).contains(i32::from(x), i32::from(y))
+            Self::button_rect(index, width).contains(x, y)
         }).map(|index| BUTTONS[index].0)
     }
 
@@ -352,7 +352,7 @@ impl App {
         if left && !self.left {
             self.pressed = if self.dialog.is_some() {
                 self.dialog_button_at(x, y)
-            } else if let Some(button) = self.button_at(x, y) {
+            } else if let Some(button) = Self::button_at(self.width, i32::from(x), i32::from(y)) {
                 Some(MouseTarget::Button(button))
             } else if self.content().contains(i32::from(x), i32::from(y)) {
                 self.place_cursor(x, y);
@@ -363,7 +363,9 @@ impl App {
         } else if !left && self.left {
             if let Some(target) = self.pressed.take() {
                 let same = match target {
-                    MouseTarget::Button(button) => self.button_at(x, y) == Some(button),
+                    MouseTarget::Button(button) => {
+                        Self::button_at(self.width, i32::from(x), i32::from(y)) == Some(button)
+                    }
                     MouseTarget::DialogOpen | MouseTarget::DialogSave | MouseTarget::DialogCancel => {
                         self.dialog_button_at(x, y) == Some(target)
                     }
@@ -766,5 +768,42 @@ pub fn run(id: u64) -> ! {
             app.dirty = false;
         }
         sdk::wait_event(u32::MAX);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_buttons_fit_and_hit_their_drawn_areas() {
+        // The desktop's 384px minimum window minus its 16px horizontal insets.
+        let minimum_width = 384 - 2 * 8;
+        for width in minimum_width..=u16::MAX as i32 {
+            let window = Rect::new(0, 0, width, TOOLBAR_HEIGHT);
+            let mut canvas = Canvas::new();
+            for (index, (button, label)) in BUTTONS.iter().enumerate() {
+                let area = App::button_rect(index, width);
+                assert!(window.encloses(area), "{width}: {area:?}");
+                for other in 0..index {
+                    assert!(!area.intersects(App::button_rect(other, width)));
+                }
+                assert_eq!(App::button_at(width, area.x, area.y), Some(*button));
+                assert_eq!(
+                    App::button_at(width, area.right() - 1, area.bottom() - 1),
+                    Some(*button)
+                );
+                let control = mantos_gui::Button::new(area, label);
+                assert!(control.draw(&mut canvas, &Theme::NIGHTFALL, false));
+                let glyphs = canvas.commands().iter().filter(|command| {
+                    command.kind == mantos_sdk::DrawCommand::GLYPH
+                }).collect::<std::vec::Vec<_>>();
+                assert_eq!(glyphs.len(), label.chars().count(), "{width}: {label}");
+                assert!(glyphs.iter().all(|command| {
+                    command.x >= area.x && command.x + 8 <= area.right()
+                }), "{width}: {label}");
+                canvas.clear();
+            }
+        }
     }
 }
