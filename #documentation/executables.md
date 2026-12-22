@@ -75,7 +75,7 @@ At process entry, `RIP` is the ELF entry point. The startup stub establishes the
 
 - Use `int 0x80` with the syscall number in `RAX` and initial arguments in `RDI`, `RSI`, and `RDX`; return the result in `RAX`.
 - Use syscall 22 (`SYS_WRITE_BYTES`) with a UTF-8 buffer pointer in `RDI` and its length in `RSI` for atomic console strings; syscall 1 remains available for individual bytes.
-- Use syscall 23 (`SYS_PS`) for process/memory/CPU snapshots and syscall 24 (`SYS_KILL`) for process termination; see the [process plan](process.md) for their buffer layout and errors.
+- Use syscalls 60–62 (`SYS_TICKS`, `SYS_SYSTEM_INFO`, and paged `SYS_PROCESS_LIST`) for process/memory/CPU data and syscall 24 (`SYS_KILL`) for process termination; call 23 remains only for older programs. See the [process plan](process.md) for layouts and errors.
 - Preserve existing syscall numbers 0–13 for current programs. Assign new process operations new numbers according to [the process plan](process.md).
 - Use signed negative values for errors and never confuse a large valid `u64` result with an error sentinel.
 - Validate every user pointer against the current process address space. Use checked copy helpers for page boundaries, overflow, and partial copies.

@@ -1,4 +1,3 @@
-pub const MAX_PROCESSES: usize = 16;
 pub const PROCESS_NAME_CAPACITY: usize = 16;
 /// Exit status of a process that the kernel stopped after a CPU fault.
 pub const EXIT_FAULT: i64 = 139;
@@ -45,20 +44,6 @@ impl SystemInfo {
         memory_total_bytes: 0,
         total_ticks: 0,
         idle_ticks: 0,
-    };
-}
-
-#[repr(C, align(8))]
-#[derive(Clone, Copy)]
-pub struct ProcessSnapshot {
-    pub processes: [ProcessInfo; MAX_PROCESSES],
-    pub system: SystemInfo,
-}
-
-impl ProcessSnapshot {
-    pub const EMPTY: Self = Self {
-        processes: [ProcessInfo::EMPTY; MAX_PROCESSES],
-        system: SystemInfo::EMPTY,
     };
 }
 
@@ -285,10 +270,6 @@ const _: () = {
     assert!(core::mem::offset_of!(SystemInfo, memory_total_bytes) == 16);
     assert!(core::mem::offset_of!(SystemInfo, total_ticks) == 24);
     assert!(core::mem::offset_of!(SystemInfo, idle_ticks) == 32);
-    assert!(core::mem::size_of::<ProcessSnapshot>() == 552);
-    assert!(core::mem::align_of::<ProcessSnapshot>() == 8);
-    assert!(core::mem::offset_of!(ProcessSnapshot, processes) == 0);
-    assert!(core::mem::offset_of!(ProcessSnapshot, system) == 512);
     assert!(core::mem::size_of::<GraphicsInfo>() == 36);
     assert!(core::mem::align_of::<GraphicsInfo>() == 4);
     assert!(core::mem::offset_of!(GraphicsInfo, width) == 0);
@@ -350,7 +331,6 @@ mod tests {
         assert_eq!(size_of::<ProcessInfo>(), offset);
         assert_eq!(align_of::<ProcessInfo>(), 8);
         assert_eq!(align_of::<SystemInfo>(), 8);
-        assert_eq!(align_of::<ProcessSnapshot>(), 8);
 
         offset = 0;
         for field in [
@@ -364,16 +344,6 @@ mod tests {
             offset += size_of::<u64>();
         }
         assert_eq!(size_of::<SystemInfo>(), offset);
-
-        assert_eq!(offset_of!(ProcessSnapshot, processes), 0);
-        assert_eq!(
-            offset_of!(ProcessSnapshot, system),
-            size_of::<[ProcessInfo; MAX_PROCESSES]>()
-        );
-        assert_eq!(
-            size_of::<ProcessSnapshot>(),
-            size_of::<[ProcessInfo; MAX_PROCESSES]>() + size_of::<SystemInfo>()
-        );
     }
 
     #[test]
