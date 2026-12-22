@@ -35,6 +35,7 @@ LIST_Y = 127
 PI, NEIGHBOR = bytes((192, 168, 178, 36)), bytes((192, 168, 178, 27))
 PI_MAC, NEIGHBOR_MAC = bytes((2, 0, 0, 0, 0, 1)), bytes((2, 0, 0, 0, 0, 2))
 FIN, SYN, PUSH, ACK = 1, 2, 8, 16
+SHELL = "--startup", "/bin/console", "/bin/webserver", "/bin/telnetd"
 
 
 def build(*options):
@@ -44,10 +45,10 @@ def build(*options):
     return Path(re.search(r"^Trial image: (.*?) \(", output, re.M)[1])
 
 
-def read_line(pixels, y):
+def read_line(pixels, y, margin=8):
     """The text of one line. Each character has one color on a plain background."""
     text = ""
-    for left in range(8, SIZE - 8, 8):
+    for left in range(margin, SIZE - margin, 8):
         cell = [pixels[(y + row) * SIZE + left:(y + row) * SIZE + left + 8] for row in range(16)]
         background = cell[0][0]
         rows = bytes(sum(0x80 >> x for x in range(8) if row[x] != background) for row in cell)
@@ -290,72 +291,14 @@ class Connection:
         self.segment(FIN | ACK)
 
 
-class SerialCapture:
-    """Captures the kernel UART without involving the network test peer."""
-
-    def __init__(self, directory):
-        self.path = directory / "console"
-        self.path.unlink(missing_ok=True)
-        self.server = socket.socket(socket.AF_UNIX)
-        self.server.bind(str(self.path))
-        self.server.listen(1)
-        self.connection = None
-        self.data = b""
-
-    def connect(self):
-        self.server.settimeout(10)
-        self.connection, _ = self.server.accept()
-        self.connection.setblocking(False)
-
-    def read(self):
-        if self.connection is not None:
-            try:
-                while True:
-                    chunk = self.connection.recv(4096)
-                    if not chunk:
-                        break
-                    self.data += chunk
-            except BlockingIOError:
-                pass
-
-    def take(self):
-        self.read()
-        data, self.data = self.data, b""
-        return data
-
-    def wait_for(self, text, timeout=10):
-        deadline = time.monotonic() + timeout
-        while text not in self.data:
-            assert time.monotonic() < deadline, f"missing {text!r} in {self.data!r}"
-            self.read()
-            time.sleep(0.02)
-        end = self.data.index(text) + len(text)
-        taken, self.data = self.data[:end], self.data[end:]
-        return taken
-
-    def collect(self, duration):
-        deadline = time.monotonic() + duration
-        data = b""
-        while time.monotonic() < deadline:
-            data += self.take()
-            time.sleep(0.02)
-        return data
-
-    def close(self):
-        if self.connection is not None:
-            self.connection.close()
-        self.server.close()
-
-
 class System(Machine):
-    def __init__(self, qemu, image, tree, directory, neighbor=None, usb=False, real_time=False,
-                 console_capture=None):
+    def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False):
         extra = ("-serial", f"unix:{neighbor.path}") if neighbor else ()
-        if usb:
+        if keyboard:
             extra += ("-device", "usb-kbd")
-        serial = f"unix:{console_capture.path}" if console_capture else "null"
-        super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", serial=serial,
-                         extra=extra, icount=None if real_time else "shift=8,sleep=off")
+        # The keyboard of QEMU follows the real time.
+        super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", extra=extra,
+                         icount=None if keyboard else "shift=8,sleep=off")
         self.dump = directory / "screen.bin"
 
     def screen(self):
@@ -445,21 +388,30 @@ def check_without_adapter(qemu, image, tree, directory):
     assert {"status", "webserver", "load", "worker"} <= programs, programs
 
 
-def check_keyboard(qemu, image, tree, directory):
-    """One QEMU key press produces exactly one character through syscall 2."""
-    capture = SerialCapture(directory)
-    machine = System(qemu, image, tree, directory, usb=True, real_time=True,
-                     console_capture=capture)
+def check_shell(qemu, image, tree, directory, keys=""):
+    """The shell on the display takes what is typed on a USB keyboard."""
+    machine = System(qemu, image, tree, directory, keyboard=True)
+
+    def wait_for(expected):
+        deadline = time.monotonic() + 30
+        lines = None
+        while lines != expected:
+            assert time.monotonic() < deadline, f"{lines} instead of {expected}"
+            time.sleep(0.2)
+            if pixels := machine.screen():
+                lines = [read_line(pixels, y, 0).rstrip() for y in range(0, SIZE, 16)]
+                while lines and not lines[-1]:
+                    lines.pop()
+
     try:
-        capture.connect()
-        capture.wait_for(b"top> ", timeout=30)
-        capture.take()
-        machine.call("human-monitor-command", **{"command-line": "sendkey a 100"})
-        actual = capture.collect(0.35)
-        assert actual == b"a", f"expected exactly b'a', got {actual!r}"
+        wait_for(["msh>"])
+        if keys:
+            for key in [*keys, "ret"]:
+                machine.call("human-monitor-command", **{"command-line": f"sendkey {key} 60"})
+                time.sleep(0.2)
+            wait_for([f"msh> {keys}", "Hello from MantOS!", "msh>"])
     finally:
         machine.process.kill()
-        capture.close()
 
 
 def check_failure(qemu, image, tree, directory, expected):
@@ -481,19 +433,27 @@ def main():
     parser.add_argument("--pictures", type=Path, help="save a picture every 30 seconds here")
     parser.add_argument("--address", default="192.168.178.36/24",
                         help="address or 'dhcp' in the image for the board; the emulated network keeps its own")
+    parser.add_argument("--shell", action="store_true",
+                        help="the last image, for the board, shows a shell instead of the status")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
         for old in args.pictures.glob("*.png"):
             old.unlink()
     tree = args.dtb.read_bytes() if args.dtb else device_tree()
-    # The next image gets the same name.
-    keyboard = build("--serial-network", "--startup", "/bin/top")
-    for suffix in ".elf", ".bin":
-        shutil.copy(keyboard.with_suffix(suffix), keyboard.with_name("mantos-keyboard" + suffix))
-    keyboard = keyboard.with_name("mantos-keyboard.bin")
+
+    def keep(image, name):
+        """The next image would replace this one."""
+        for suffix in ".elf", ".bin":
+            shutil.copy(image.with_suffix(suffix), image.with_name(name + suffix))
+        return image.with_name(name + ".bin")
+
+    shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
     networked = build("--serial-network")
     image = build("--address", args.address)
+    if args.shell:
+        image = keep(image, "mantos-status")
+        shell_image = build("--address", args.address, *SHELL)
     symbols = read_symbols(image.with_suffix(".elf"))
     present, spi = symbols["screen_present"], symbols["screen_initialize"]
     fail = struct.pack("<2I", 0xE3A00000, 0xE12FFF1E)  # return 0
@@ -503,8 +463,8 @@ def main():
             lambda path: check_status(args.qemu, networked, tree, path, args.pictures),
         "the system works without a network adapter":
             lambda path: check_without_adapter(args.qemu, image, tree, path),
-        "one QEMU USB key press produces exactly one character":
-            lambda path: check_keyboard(args.qemu, keyboard, tree, path),
+        "the shell on the display works with a USB keyboard":
+            lambda path: check_shell(args.qemu, shell, tree, path, "hello"),
         "a display that fails to start is reported":
             lambda path: check_failure(args.qemu, patched(image, path, spi, error), tree, path,
                                        SCREEN_STAGE),
@@ -512,6 +472,9 @@ def main():
             lambda path: check_failure(args.qemu, patched(image, path, present, fail), tree, path,
                                        STATUS_STAGE),
     }
+    if args.shell:
+        cases["the image with the shell starts"] = lambda path: check_shell(
+            args.qemu, shell_image, tree, path)
     failures = 0
     for name, check in cases.items():
         with tempfile.TemporaryDirectory(prefix="mantos-system-") as directory:
