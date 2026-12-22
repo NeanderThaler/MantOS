@@ -4,7 +4,7 @@
 
 This is a proposed implementation plan for MantOS user programs. It defines a stable executable format, memory layout, startup contract, syscall ABI, build flow, and loader integration. It complements [the processes and multithreading plan](process.md); it does not replace that plan or describe completed functionality.
 
-The current source has an [ELF64 parser](../kernel64/src/program/elf.rs) and a fixed-address [program loader](../kernel64/src/program/loader.rs). The existing [msh](../programs/msh/) program is the initial compatibility fixture. Process isolation, concurrent user processes, and the complete process lifecycle remain subject to the process plan and QEMU validation.
+The current source has an [ELF64 parser](../kernel/shared/src/elf.rs) and a fixed-address [program loader](../kernel/x64/src/program/loader.rs). The existing [msh](../programs/msh/) program is the initial compatibility fixture. Process isolation, concurrent user processes, and the complete process lifecycle remain subject to the process plan and QEMU validation.
 
 ## Goals and non-goals
 

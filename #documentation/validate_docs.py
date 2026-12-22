@@ -2,8 +2,12 @@ from pathlib import Path
 from html.parser import HTMLParser
 import re
 
+from viewer import docs_service
+
 root = Path(__file__).resolve().parent
-names = sorted(path.relative_to(root).as_posix() for path in root.rglob("*.md"))
+names = sorted(path.relative_to(root).as_posix() for path in root.rglob("*.md")
+               if path.relative_to(root).parts[0] != "viewer"
+               and not any(part.startswith(".") for part in path.relative_to(root).parts))
 errors = []
 
 for name in names:
@@ -20,40 +24,31 @@ class ViewerParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.ids = []
-        self.articles = 0
-        self.nav_buttons = 0
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if "id" in attrs:
             self.ids.append(attrs["id"])
-        classes = attrs.get("class", "").split()
-        if tag == "article" and "doc" in classes:
-            self.articles += 1
-        if tag == "button" and "nav-doc" in classes:
-            self.nav_buttons += 1
+        asset = attrs.get("src") or attrs.get("href", "")
+        if asset.startswith("/assets/") and not (root / "viewer" / asset[8:]).is_file():
+            errors.append(f"missing viewer asset: {asset}")
 
-viewer_text = (root / "viewer.html").read_text(encoding="utf-8")
+viewer_text = (root / "viewer" / "viewer.html").read_text(encoding="utf-8")
 parser = ViewerParser()
 parser.feed(viewer_text)
 if len(parser.ids) != len(set(parser.ids)):
     errors.append("viewer contains duplicate HTML IDs")
 
-is_dynamic_viewer = 'id="content"' in viewer_text and "/api/documents" in viewer_text
-if is_dynamic_viewer:
-    service_path = root / "docs_service.py"
-    if not service_path.exists():
-        errors.append("dynamic viewer requires docs_service.py")
-    else:
-        service_text = service_path.read_text(encoding="utf-8")
-        for name in names:
-            if f'"{name}"' not in service_text:
-                errors.append(f"docs_service.py does not register {name}")
-else:
-    if parser.articles != len(names):
-        errors.append(f"viewer has {parser.articles} articles, expected {len(names)}")
-    if parser.nav_buttons != len(names):
-        errors.append(f"viewer has {parser.nav_buttons} navigation buttons, expected {len(names)}")
+pages = docs_service.documents()
+if sorted(page["file"] for page in pages.values()) != names:
+    errors.append("dynamic viewer catalog does not match Markdown files")
+for name in docs_service.CURATED.keys() - set(names):
+    errors.append(f"missing curated document: {name}")
+for doc_id in pages:
+    article = ViewerParser()
+    article.feed(docs_service.document_payload(doc_id, pages)["html"])
+    if len(article.ids) != len(set(article.ids)):
+        errors.append(f"{doc_id}: duplicate section IDs")
 
 if errors:
     raise SystemExit("\n".join(errors))

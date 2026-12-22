@@ -1,0 +1,394 @@
+//! System call numbers, and the calls that work the same on every target.
+//!
+//! Each target reads the number and arguments from its registers, answers the
+//! calls that need its own drivers, and passes the others to [`dispatch`].
+
+use crate::{console, file_calls, keyboard_layout, net, terminal_calls};
+use crate::process::{Process, EXIT_INTERRUPT, MAX_ARGUMENTS, TERMINAL_CLOSED};
+use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
+use crate::sched::{State, MAX_PROCESSES};
+
+pub const SYS_EXIT: u64 = 0;
+pub const SYS_WRITE_CHAR: u64 = 1;
+pub const SYS_READ_CHAR: u64 = 2;
+pub const SYS_FS_LIST: u64 = 3;
+pub const SYS_FS_READ: u64 = 4;
+pub const SYS_FS_IS_DIR: u64 = 5;
+pub const SYS_TRANSLATE: u64 = 6;
+pub const SYS_LAYOUT_RELOAD: u64 = 7;
+pub const SYS_WRITE_UNICODE: u64 = 8;
+pub const SYS_CLEAR_SCREEN: u64 = 9;
+pub const SYS_SET_CURSOR: u64 = 10;
+pub const SYS_WRITE_VGA: u64 = 11;
+pub const SYS_FS_EXISTS: u64 = 12;
+pub const SYS_FS_WRITE: u64 = 13;
+pub const SYS_RUN: u64 = 14;
+pub const SYS_WAIT: u64 = 15;
+pub const SYS_YIELD: u64 = 16;
+pub const SYS_GETPID: u64 = 17;
+pub const SYS_GFX_INFO: u64 = 18;
+pub const SYS_GFX_DRAW: u64 = 19;
+pub const SYS_GFX_PRESENT: u64 = 20;
+pub const SYS_GFX_MOUSE: u64 = 21;
+pub const SYS_WRITE_BYTES: u64 = 22;
+pub const SYS_PS: u64 = 23;
+pub const SYS_KILL: u64 = 24;
+pub const SYS_NET_SOCKET: u64 = 25;
+pub const SYS_NET_BIND: u64 = 26;
+pub const SYS_NET_LISTEN: u64 = 27;
+pub const SYS_NET_ACCEPT: u64 = 28;
+pub const SYS_NET_RECV: u64 = 29;
+pub const SYS_NET_SEND: u64 = 30;
+pub const SYS_NET_CLOSE: u64 = 31;
+pub const SYS_RUN_WITH_ARGS: u64 = 32;
+pub const SYS_ARGUMENT_COUNT: u64 = 33;
+pub const SYS_ARGUMENT: u64 = 34;
+pub const SYS_TERMINAL_CREATE: u64 = 35;
+pub const SYS_TERMINAL_BIND: u64 = 36;
+pub const SYS_TERMINAL_SEND: u64 = 37;
+pub const SYS_TERMINAL_READ: u64 = 38;
+pub const SYS_TERMINAL_WRITE: u64 = 39;
+pub const SYS_TERMINAL_RECV: u64 = 40;
+pub const SYS_TERMINAL_CLOSE: u64 = 41;
+pub const SYS_GFX_CURSOR: u64 = 42;
+pub const SYS_UDP_SOCKET: u64 = 43;
+pub const SYS_UDP_BIND: u64 = 44;
+pub const SYS_UDP_CONNECT: u64 = 45;
+pub const SYS_UDP_SEND: u64 = 46;
+pub const SYS_UDP_RECV: u64 = 47;
+pub const SYS_UDP_CLOSE: u64 = 48;
+pub const SYS_MEMORY_MAP: u64 = 49;
+pub const SYS_MEMORY_UNMAP: u64 = 50;
+pub const SYS_TERMINAL_RESIZE: u64 = 51;
+pub const SYS_CONSOLE_SIZE: u64 = 52;
+pub const SYS_WAIT_EVENT: u64 = 53;
+pub const SYS_TERMINAL_INTERRUPT: u64 = 54;
+pub const SYS_FS_READ_RANGE: u64 = 55;
+pub const SYS_GFX_IMAGE: u64 = 56;
+pub const SYS_GFX_MODE: u64 = 57;
+pub const SYS_PROCESS_NAME: u64 = 58;
+pub const SYS_NET_INFO: u64 = 59;
+
+pub const PATH_CAPACITY: usize = 512;
+/// The program must offer this much space to read a whole file.
+pub const READ_CAPACITY: usize = 65536;
+/// The most text that one call can write.
+pub const WRITE_CAPACITY: u64 = 4096;
+
+pub const ERROR_INVALID_PATH: u64 = u64::MAX;
+pub const ERROR_INVALID_OUTPUT: u64 = u64::MAX - 1;
+pub const ERROR_FILESYSTEM: u64 = u64::MAX - 2;
+
+/// A negative number in the register of a 64-bit target. Its low half is the
+/// same number on a 32-bit target.
+fn negative(error: i32) -> u64 {
+    i64::from(error) as u64
+}
+
+/// Answers a call, or returns -1 for an unknown number.
+pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
+    match number {
+        SYS_EXIT => runtime::exit::<T>(first as i32),
+        SYS_RUN => run::<T>(first, 0, 0),
+        SYS_RUN_WITH_ARGS => run::<T>(first, second, third),
+        SYS_WAIT => wait::<T>(first),
+        SYS_KILL => kill::<T>(first),
+        SYS_YIELD => {
+            T::yield_now();
+            0
+        }
+        SYS_WAIT_EVENT => u64::from(T::wait_event(u32::try_from(first).unwrap_or(u32::MAX))),
+        SYS_GETPID => u64::from(T::current_id()),
+        SYS_ARGUMENT_COUNT => argument_count::<T>(),
+        SYS_ARGUMENT => argument::<T>(first, second, third),
+        SYS_PS => processes::<T>(first, second),
+        SYS_PROCESS_NAME => process_name::<T>(first, second, third),
+        SYS_WRITE_CHAR => console::write_char::<T>(first as u8),
+        SYS_WRITE_BYTES => console::write_bytes::<T>(first, second),
+        SYS_WRITE_VGA => console::write_screen::<T>(first, second),
+        SYS_WRITE_UNICODE => console::write_unicode::<T>(first),
+        SYS_READ_CHAR => console::read_char::<T>(),
+        SYS_CLEAR_SCREEN => console::clear::<T>(),
+        SYS_SET_CURSOR => console::set_cursor::<T>(first, second),
+        SYS_CONSOLE_SIZE => console::size::<T>(),
+        SYS_TRANSLATE => keyboard_layout::translate(first as u8, second != 0)
+            .map_or(0, |character| character as u64),
+        SYS_LAYOUT_RELOAD if file_calls::reload_layout::<T>() => keyboard_layout::layout() as u64,
+        SYS_LAYOUT_RELOAD => u64::MAX,
+        SYS_FS_LIST => file_calls::list::<T>(first, second),
+        SYS_FS_READ => file_calls::read::<T>(first, second),
+        SYS_FS_READ_RANGE => file_calls::read_range::<T>(first, second, third),
+        SYS_FS_WRITE => file_calls::write::<T>(first, second, third),
+        SYS_FS_EXISTS => file_calls::exists::<T>(first),
+        SYS_FS_IS_DIR => file_calls::is_directory::<T>(first),
+        SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
+        SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,
+        SYS_TERMINAL_SEND => terminal_calls::send::<T>(first, second) as u64,
+        SYS_TERMINAL_READ => terminal_calls::read::<T>(first, second, third) as u64,
+        SYS_TERMINAL_WRITE => terminal_calls::write_output::<T>(first, second, third) as u64,
+        SYS_TERMINAL_RECV => terminal_calls::receive_output::<T>(first, second, third) as u64,
+        SYS_TERMINAL_RESIZE => terminal_calls::resize::<T>(first, second, third) as u64,
+        SYS_TERMINAL_INTERRUPT => terminal_calls::interrupt::<T>(first) as u64,
+        SYS_TERMINAL_CLOSE => terminal_calls::close::<T>(first) as u64,
+        _ => net::calls::dispatch::<T>(number, first, second, third),
+    }
+}
+
+/// Copies a path that ends with a zero byte. Returns `None` if the program may
+/// not read it, or if it is too long or not UTF-8.
+pub fn copy_path<T: Target>(address: u64, output: &mut [u8; PATH_CAPACITY]) -> Option<&str> {
+    for length in 0..PATH_CAPACITY - 1 {
+        let mut byte = [0];
+        if !T::copy_from_user(address.checked_add(length as u64)?, &mut byte) {
+            return None;
+        }
+        if byte[0] == 0 {
+            return core::str::from_utf8(&output[..length]).ok();
+        }
+        output[length] = byte[0];
+    }
+    None
+}
+
+fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
+    if count > MAX_ARGUMENTS as u64 {
+        return ERROR_INVALID_PATH;
+    }
+    let mut path_buffer = [0; PATH_CAPACITY];
+    let Some(path) = copy_path::<T>(path, &mut path_buffer) else {
+        return ERROR_INVALID_PATH;
+    };
+    let mut buffers = [[0; PATH_CAPACITY]; MAX_ARGUMENTS];
+    let mut texts = [""; MAX_ARGUMENTS];
+    let count = count as usize;
+    for (index, buffer) in buffers[..count].iter_mut().enumerate() {
+        // Programs and kernel have the same pointer width on every target.
+        let mut pointer = [0; size_of::<usize>()];
+        let text = arguments
+            .checked_add((index * size_of::<usize>()) as u64)
+            .filter(|&address| T::copy_from_user(address, &mut pointer))
+            .and_then(|_| copy_path::<T>(usize::from_le_bytes(pointer) as u64, buffer));
+        let Some(text) = text else {
+            return ERROR_INVALID_PATH;
+        };
+        texts[index] = text;
+    }
+    match runtime::start::<T>(path, &texts[..count]) {
+        Ok(id) => u64::from(id),
+        Err(error @ (ERROR_FULL | ERROR_NOT_FOUND)) => negative(error),
+        Err(_) => ERROR_INVALID_PATH,
+    }
+}
+
+fn wait<T: Target>(id: u64) -> u64 {
+    if id > i32::MAX as u64 {
+        return negative(ERROR_NOT_FOUND);
+    }
+    // A Ctrl+C right after the start of a program came before anyone waited for it.
+    if terminal_calls::take_interrupt::<T>() && runtime::interrupt::<T>(id as u32) {
+        return negative(EXIT_INTERRUPT);
+    }
+    match runtime::wait::<T>(id as u32) {
+        Ok(status) => negative(status),
+        Err(ERROR_BUSY) => negative(ERROR_BUSY),
+        Err(_) => negative(ERROR_NOT_FOUND),
+    }
+}
+
+fn kill<T: Target>(id: u64) -> u64 {
+    if id == 0 || id > u64::from(u32::MAX) {
+        return negative(ERROR_NOT_FOUND);
+    }
+    match runtime::kill::<T>(id as u32) {
+        // The caller ended the owner of its own terminal, such as the desktop.
+        Ok(()) if runtime::current_terminal::<T>() == TERMINAL_CLOSED => runtime::exit::<T>(-1),
+        Ok(()) => 0,
+        Err(ERROR_BUSY) => negative(ERROR_BUSY),
+        Err(_) => negative(ERROR_NOT_FOUND),
+    }
+}
+
+fn argument_count<T: Target>() -> u64 {
+    locked::<T, _>(|table| {
+        T::current_process().map_or(0, |index| table.arguments(index).count() as u64)
+    })
+}
+
+fn argument<T: Target>(index: u64, address: u64, capacity: u64) -> u64 {
+    if index >= MAX_ARGUMENTS as u64 || capacity > PATH_CAPACITY as u64 {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let mut bytes = [0; PATH_CAPACITY];
+    let length = locked::<T, _>(|table| {
+        let argument = table.arguments(T::current_process()?).get(index as usize)?;
+        bytes[..argument.len()].copy_from_slice(argument);
+        Some(argument.len())
+    });
+    let Some(length) = length else {
+        return negative(ERROR_NOT_FOUND);
+    };
+    // The byte after the argument stays zero.
+    if capacity <= length as u64 || !T::copy_to_user(address, &bytes[..=length]) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    length as u64
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ProcessInfo {
+    id: u64,
+    state: u64,
+    memory_bytes: u64,
+    cpu_ticks: u64,
+}
+
+/// The same bytes on every target, because all fields have a fixed width.
+#[repr(C)]
+struct ProcessSnapshot {
+    processes: [ProcessInfo; MAX_PROCESSES],
+    process_count: u64,
+    memory_used_bytes: u64,
+    memory_total_bytes: u64,
+    total_ticks: u64,
+    idle_ticks: u64,
+}
+
+fn snapshot<T: Target>() -> ProcessSnapshot {
+    let records: [Process; MAX_PROCESSES] =
+        locked::<T, _>(|table| table.snapshot(T::process_state));
+    let used = |process: &&Process| process.state != State::Empty;
+    let (total_ticks, idle_ticks) = T::cpu_stats();
+    ProcessSnapshot {
+        processes: records.each_ref().map(|process| ProcessInfo {
+            id: process.id.into(),
+            state: process.state as u64,
+            memory_bytes: if used(&process) { T::memory_bytes(process) } else { 0 },
+            cpu_ticks: process.cpu_ticks,
+        }),
+        process_count: records
+            .iter()
+            .filter(used)
+            .filter(|process| process.state != State::Exited)
+            .count() as u64,
+        memory_used_bytes: records.iter().filter(used).map(T::memory_bytes).sum(),
+        memory_total_bytes: T::total_memory(),
+        total_ticks,
+        idle_ticks,
+    }
+}
+
+fn processes<T: Target>(address: u64, capacity: u64) -> u64 {
+    if capacity < size_of::<ProcessSnapshot>() as u64 {
+        return 0;
+    }
+    let snapshot = snapshot::<T>();
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::addr_of!(snapshot).cast::<u8>(),
+            size_of::<ProcessSnapshot>(),
+        )
+    };
+    u64::from(T::copy_to_user(address, bytes))
+}
+
+/// Copies the name of a process and returns its length.
+fn process_name<T: Target>(id: u64, address: u64, capacity: u64) -> u64 {
+    let process = locked::<T, _>(|table| {
+        let index = table.find(u32::try_from(id).ok()?)?;
+        Some(*table.get(index))
+    });
+    let Some(process) = process else {
+        return negative(ERROR_NOT_FOUND);
+    };
+    let name = process.name();
+    if capacity < name.len() as u64 || !T::copy_to_user(address, name) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    name.len() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::runtime::tests::{set_running, user_memory, Machine};
+    use std::vec::Vec;
+
+    const POINTER: usize = size_of::<usize>();
+
+    fn call(number: u64, first: usize, second: usize, third: usize) -> i64 {
+        dispatch::<Machine>(number, first as u64, second as u64, third as u64) as i64
+    }
+
+    /// A path at 0, an argument at 16 and the list of arguments at 32.
+    fn memory(path: &[u8], argument: &[u8]) -> Vec<u8> {
+        let mut memory = std::vec![0; 32 + POINTER];
+        memory[..path.len()].copy_from_slice(path);
+        memory[16..16 + argument.len()].copy_from_slice(argument);
+        memory[32..].copy_from_slice(&16usize.to_le_bytes());
+        memory
+    }
+
+    #[test]
+    fn programs_are_started_with_their_arguments() {
+        set_running(None, &memory(b"/bin/good\0", b"one\0"));
+        assert_eq!(call(SYS_RUN_WITH_ARGS, 0, 32, 1), 1);
+
+        set_running(Some(0), &[0xff; 8]);
+        assert_eq!(call(SYS_ARGUMENT_COUNT, 0, 0, 0), 1);
+        assert_eq!(call(SYS_ARGUMENT, 0, 1, 7), 3);
+        assert_eq!(user_memory(), *b"\xffone\0\xff\xff\xff");
+        // There must be space for the final zero byte.
+        assert_eq!(call(SYS_ARGUMENT, 0, 0, 3), -2);
+        assert_eq!(call(SYS_ARGUMENT, 0, 5, 8), -2);
+        assert_eq!(call(SYS_ARGUMENT, 1, 0, 8), -4);
+        assert_eq!(call(SYS_WAIT, 1, 0, 0), -5, "a process cannot wait for itself");
+    }
+
+    #[test]
+    fn unreadable_and_endless_paths_are_refused() {
+        set_running(None, &memory(b"/bin/bad\0", b"one\0"));
+        assert_eq!(call(SYS_RUN, 0, 0, 0), -4);
+        assert_eq!(call(SYS_RUN, 0x1000, 0, 0), -1);
+        assert_eq!(call(SYS_RUN_WITH_ARGS, 0, 0x1000, 1), -1);
+        assert_eq!(call(SYS_RUN_WITH_ARGS, 0, 32, MAX_ARGUMENTS + 1), -1);
+        set_running(None, &[b'a'; PATH_CAPACITY + 1]);
+        assert_eq!(call(SYS_RUN, 0, 0, 0), -1);
+        assert_eq!(call(1000, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn processes_are_listed_with_their_names() {
+        set_running(None, b"/bin/good\0");
+        assert_eq!(call(SYS_RUN, 0, 0, 0), 1);
+        let snapshot_size = size_of::<ProcessSnapshot>();
+        set_running(None, &std::vec![0xff; snapshot_size]);
+        assert_eq!(call(SYS_PS, 0, snapshot_size - 1, 0), 0);
+        assert_eq!(call(SYS_PS, 0, snapshot_size, 0), 1);
+        let words: Vec<_> = user_memory()
+            .chunks(size_of::<u64>())
+            .map(|word| u64::from_ne_bytes(word.try_into().unwrap()))
+            .collect();
+        // One ready process of five pages, then places without one.
+        let system_word = MAX_PROCESSES * size_of::<ProcessInfo>() / size_of::<u64>();
+        assert_eq!(words[..4], [1, State::Ready as u64, 5 * 4096, 0]);
+        assert!(words[4..system_word].iter().all(|&word| word == 0));
+        assert_eq!(words[system_word..], [1, 5 * 4096, 1 << 24, 100, 25]);
+
+        assert_eq!(call(SYS_PROCESS_NAME, 1, 0, 4), 4);
+        assert_eq!(user_memory()[..4], *b"good");
+        assert_eq!(call(SYS_PROCESS_NAME, 1, 0, 3), -2);
+        assert_eq!(call(SYS_PROCESS_NAME, 2, 0, 16), -4);
+        crate::runtime::kill::<Machine>(1).unwrap();
+    }
+
+    #[test]
+    fn ids_that_no_process_can_have_are_refused() {
+        for id in [0, u64::MAX, 1 << 32] {
+            assert_eq!(dispatch::<Machine>(SYS_KILL, id, 0, 0) as i64, -4);
+            assert_eq!(dispatch::<Machine>(SYS_WAIT, id, 0, 0) as i64, -4);
+        }
+    }
+}

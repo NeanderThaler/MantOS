@@ -1,0 +1,308 @@
+"""Cross-build the ARMv6 smoke object and check its linked calling convention."""
+
+import argparse
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+NIGHTLY = "nightly-2026-12-01"
+TARGET = "armv6-none-eabi"
+PREFIX = "arm-linux-gnueabihf-"
+ROOT = Path(__file__).resolve().parent
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True)
+
+
+def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
+          kernel=None, serial_network=False, hid=False):
+    for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
+                    PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
+        if not shutil.which(command):
+            sys.exit(f"Missing prerequisite: {command}")
+    components = output("rustup", "component", "list", "--installed", "--toolchain", NIGHTLY)
+    if "rust-src" not in components.split():
+        sys.exit(f"Install rust-src with rustup component add rust-src --toolchain {NIGHTLY}")
+
+    cargo = [
+        "cargo", "+" + NIGHTLY, "rustc", "--manifest-path", ROOT / "Cargo.toml",
+        "--locked", "--release", "--target", TARGET, "--target-dir", directory,
+        "-Zbuild-std=core", "--message-format=json-render-diagnostics",
+    ]
+    cpu = ["--", "-C", "target-cpu=arm1176jzf-s"]
+    messages = output(*cargo, "--lib", *cpu)
+    # Use Cargo's artifact paths, never a stale rlib from a previous toolchain.
+    libraries = {}
+    for line in messages.splitlines():
+        message = json.loads(line)
+        if message["reason"] == "compiler-artifact":
+            for path in message["filenames"]:
+                if path.endswith(".rlib"):
+                    libraries[message["target"]["name"]] = path
+
+    archive = libraries["mantos_arm_smoke"]
+    members = [s for s in output(PREFIX + "ar", "t", archive).splitlines() if s.endswith(".o")]
+    if len(members) != 1:
+        sys.exit(f"Expected one smoke object, got {members}")
+    obj = directory / TARGET / "smoke.o"
+    obj.write_bytes(subprocess.check_output([PREFIX + "ar", "p", archive, members[0]]))
+    attributes = output("readelf", "-hArW", obj)
+    for pattern in (
+        r"Class:\s+ELF32", r"Data:.*little endian", r"Machine:\s+ARM\b",
+        r"Tag_CPU_name:\s+\"arm1176jzf-s\"", r"Tag_CPU_arch:\s+v6\b",
+        r"R_ARM_CALL.*__aeabi_fmul\b", r"R_ARM_CALL.*__aeabi_fadd\b",
+    ):
+        if not re.search(pattern, attributes):
+            sys.exit(f"Unexpected ARM object: missing {pattern}\n{attributes}")
+
+    # AAELF32 defines the float ABI flag on ET_EXEC/ET_DYN, not ET_REL.
+    elf = obj.with_suffix(".elf")
+    subprocess.run([
+        PREFIX + "ld", "--gc-sections", "-Ttext=0x8000", "-e", "mantos_arm_smoke",
+        "-u", "mantos_arm_smoke_f32", "-o", elf, obj, libraries["compiler_builtins"],
+    ], check=True)
+    header = output("readelf", "-hA", elf)
+    if "soft-float ABI" not in header or "hard-float ABI" in header or "VFP registers" in header:
+        sys.exit(f"Expected GNU ld to produce a soft-float ARM executable\n{header}")
+    print(f"Verified ARM1176 soft-float: {obj} and {elf} (not firmware)")
+    if native_log:
+        name = "mantos-native-log"
+    elif kernel:
+        name = kernel
+    elif hid:
+        name = "mantos-hid"
+    else:
+        name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
+    feature = ("native-log-write" if write else "ethernet-log" if sd_log
+               else "serial-network" if serial_network else None)
+    features = ["--features", feature] if feature else []
+    messages = output(*cargo, "--bin", name, *features, *cpu)
+    firmware, = [
+        Path(item["executable"]) for item in map(json.loads, messages.splitlines())
+        if item["reason"] == "compiler-artifact" and item["target"]["name"] == name
+        and item["executable"]
+    ]
+    info = output("readelf", "-hrW", firmware)
+    if (not re.search(r"Entry point address:\s+0x8000\b", info)
+            or "soft-float ABI" not in info or "There are no relocations" not in info):
+        sys.exit(f"Unexpected ARM firmware layout\n{info}")
+    if native_log:
+        name = "mantos-log-write" if write else "mantos-log-probe"
+        # Keep each mode's symbols: Cargo gives both the same file name.
+        firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
+        if ("write_sector" in output(PREFIX + "nm", firmware)) != write:
+            sys.exit(f"{name}: SD write code must be present only in the write image")
+    if sd_log or kernel:
+        name = f"{kernel}-serial" if serial_network else kernel or "mantos-ethernet-log"
+        firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
+    if kernel and re.search("sdhost|write_sector", output(PREFIX + "nm", firmware)):
+        sys.exit(f"{name} must not contain SD card code")
+    image = obj.with_name(name + ".bin")
+    subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
+    data = image.read_bytes()
+    maximum_size = 1 << 20 if kernel else 262144 if native_log or sd_log else 65536
+    if not 0 < len(data) <= maximum_size:
+        sys.exit(f"Invalid firmware size: {len(data)} (maximum {maximum_size})")
+    print(f"Trial image: {image} ({len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()})")
+    return elf, firmware, image
+
+
+def update(path, content):
+    """Write a file only if it changed, so that Cargo does not build again."""
+    if not path.exists() or path.read_bytes() != content:
+        path.write_bytes(content)
+
+
+def build_programs(directory, address, gateway):
+    """Cross-build the PC's programs from the same sources, for the kernel images."""
+    programs = directory / "programs"
+    programs.mkdir(parents=True, exist_ok=True)
+    script = ROOT.parents[2] / "programs/sdk/linker_arm.ld"
+    flags = ["-Ctarget-cpu=arm1176jzf-s", "-Crelocation-model=static", f"-Clink-arg=-T{script}",
+             "-Clink-arg=-zmax-page-size=4096"]
+    environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
+                                "CARGO_PROFILE_RELEASE_STRIP": "true"}
+    for name in ("demo", "hello", "load", "msh", "parent", "status", "telnetd", "webserver", "worker"):
+        subprocess.run([
+            "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
+            "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
+            "--target-dir", directory / "program-build", "-Zbuild-std=core",
+        ], check=True, env=environment)
+        update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
+    update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
+    update(programs / "network.conf", f"address {address}\ngateway {gateway}\n".encode())
+    os.environ["MANTOS_PROGRAMS"] = str(programs)
+
+
+def ethernet_config(args, parser):
+    if args.check:
+        # TEST-NET-1, never the Pi's Linux network or SSH address.
+        return bytes.fromhex("c0000201 c0000202 020000000002 01020304")
+    if not all((args.local_ip, args.peer_ip, args.peer_mac, args.run_id)):
+        parser.error("an Ethernet build needs --local-ip --peer-ip --peer-mac --run-id")
+    local = args.local_ip
+    peer = args.peer_ip
+    if peer == local or any(ip.is_loopback or ip.is_multicast or ip.is_unspecified
+                           or ip.is_reserved for ip in (local, peer)):
+        parser.error("choose distinct on-link unicast IPv4 addresses")
+    if not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", args.peer_mac):
+        parser.error("use a colon-separated six-byte MAC")
+    mac = bytes.fromhex(args.peer_mac.replace(":", ""))
+    if mac == bytes(6) or mac[0] & 1 or not 0 < args.run_id <= 0xffffffff:
+        parser.error("expected a unicast MAC and a nonzero 32-bit run ID")
+    return local.packed + peer.packed + mac + args.run_id.to_bytes(4, "big")
+
+
+def native_log_config(args, parser):
+    if args.run_id is None or not 0 < args.run_id <= 0xffffffff:
+        parser.error("an SD log build needs a nonzero 32-bit --run-id")
+    if None in (args.log_lba, args.log_slots, args.marker_run_id):
+        parser.error("an SD log build needs --log-lba --log-slots --marker-run-id; "
+                     "get them from tools/mlgr_log_prepare.py locate")
+    if (not 0 < args.log_lba <= 0xffffffff or not 2 <= args.log_slots <= 64
+            or not 0 < args.marker_run_id <= 0xffffffff):
+        parser.error("the log location or marker is out of range")
+    values = (args.run_id, args.log_lba, args.log_slots, args.marker_run_id)
+    return b"".join(value.to_bytes(4, "big") for value in values)
+
+
+def check_calls(elf):
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
+    from unicorn.arm_const import (
+        UC_CPU_ARM_1176, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP,
+    )
+
+    # Load the linked text and read-only data, but never create a boot image.
+    raw = subprocess.check_output([PREFIX + "objcopy", "-O", "binary", elf, "/dev/stdout"])
+    symbols = {}
+    for line in output(PREFIX + "nm", "--defined-only", elf).splitlines():
+        address, _, name = line.split(maxsplit=2)
+        symbols[name] = int(address, 16)
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.ctl_set_cpu_model(UC_CPU_ARM_1176)
+    cpu.mem_map(0x8000, (len(raw) + 4095) & ~4095)
+    cpu.mem_write(0x8000, raw)
+    cpu.mem_map(0x100000, 0x4000)
+    for name, argument, expected in (
+        ("mantos_arm_smoke", 0, 0xA5A55A5A),
+        ("mantos_arm_smoke_f32", 0x40800000, 0x40400000),  # 4.0 * 0.5 + 1.0
+    ):
+        cpu.reg_write(UC_ARM_REG_SP, 0x104000)
+        cpu.reg_write(UC_ARM_REG_LR, 0x4000)
+        cpu.reg_write(UC_ARM_REG_R0, argument)
+        cpu.emu_start(symbols[name], 0x4000, count=100000)
+        if cpu.reg_read(UC_ARM_REG_PC) != 0x4000 or cpu.reg_read(UC_ARM_REG_R0) != expected:
+            sys.exit(f"{name} failed the ARM1176 register call test")
+    print("ARM1176 integer and soft-float calls returned expected results in r0")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="also run the linked code in Unicorn")
+    parser.add_argument("--ethernet", action="store_true", help="build the separate wired diagnostic image")
+    parser.add_argument("--native-log", action="store_true", help="build the read-only native SD log probe")
+    parser.add_argument("--write", action="store_true",
+                        help="with --native-log: build the image that appends one record")
+    parser.add_argument("--sd-log", action="store_true",
+                        help="with --ethernet: save each checkpoint to MANTOS.LOG")
+    parser.add_argument("--log-lba", type=int, help="first card sector of MANTOS.LOG")
+    parser.add_argument("--log-slots", type=int)
+    parser.add_argument("--marker-run-id", type=int)
+    parser.add_argument("--display", action="store_true", help="build the isolated ST7789 bring-up image")
+    parser.add_argument("--selftest", action="store_true",
+                        help="build the kernel self-test with threads and programs")
+    parser.add_argument("--system", action="store_true",
+                        help="build MantOS with the status program on the ST7789 display")
+    parser.add_argument("--serial-network", action="store_true",
+                        help="with --system: use the second serial port as network, for QEMU")
+    parser.add_argument("--address", type=ipaddress.IPv4Interface, default="192.168.178.36/24",
+                        help="with --system: address of the Pi and length of the network part")
+    parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
+    parser.add_argument("--seconds", type=int, default=60,
+                        help="with --system: time until the watchdog returns to Linux")
+    parser.add_argument("--hid", action="store_true", help="build the isolated USB HID diagnostic image")
+    parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
+    parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
+    parser.add_argument("--peer-mac")
+    parser.add_argument("--run-id", type=int)
+    args = parser.parse_args()
+    if args.ethernet + args.native_log + args.display + args.selftest + args.system + args.hid > 1:
+        parser.error("choose only one of --ethernet, --native-log, --display, --selftest, --system and --hid")
+    if args.native_log and args.check:
+        parser.error("test the native SD logger with kernel/arm/check_native_log.py")
+    if args.hid and args.check:
+        parser.error("the HID diagnostic needs a USB model before --check is supported")
+    kernel = "mantos-selftest" if args.selftest else "mantos-system" if args.system else None
+    if kernel and args.check:
+        parser.error("use kernel/arm/check_selftest.py or check_system.py")
+    if not 10 <= args.seconds <= 86400:
+        parser.error("--seconds must be from 10 to 86400")
+    if args.serial_network and not args.system:
+        parser.error("--serial-network requires --system")
+    log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
+    if args.write and not args.native_log or args.sd_log and not args.ethernet:
+        parser.error("--write requires --native-log, and --sd-log requires --ethernet")
+    if log_options and not (args.native_log or args.sd_log):
+        parser.error("log options require --native-log or --ethernet --sd-log")
+    if args.sd_log and args.check:
+        parser.error("test the logged Ethernet image with kernel/arm/check_ethernet_log.py")
+    network_options = any(x is not None for x in (args.local_ip, args.peer_ip, args.peer_mac))
+    if network_options and (not args.ethernet or args.native_log or args.check):
+        parser.error("network parameters are only accepted for explicit --ethernet builds without --check")
+    if args.run_id is not None and (
+        not (args.ethernet or args.native_log) or (args.ethernet and args.check)
+    ):
+        parser.error("--run-id requires a non-check --ethernet or --native-log build")
+    os.environ["LC_ALL"] = "C"
+    directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    if kernel:
+        directory /= "kernel"
+        build_programs(directory, args.address, args.gateway)
+        os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)
+    if args.hid:
+        directory /= "hid"
+    if args.display:
+        directory /= "display-test" if args.check else "display"
+    if args.ethernet:
+        directory /= "ethernet-test" if args.check else "ethernet-log" if args.sd_log else "ethernet"
+        config = ethernet_config(args, parser)
+        directory.mkdir(parents=True, exist_ok=True)
+        config_path = directory / "network.bin"
+        if not config_path.exists() or config_path.read_bytes() != config:
+            config_path.write_bytes(config)
+        os.environ["MANTOS_ETH_CONFIG"] = str(config_path)
+    if args.native_log or args.sd_log:
+        if args.native_log:
+            directory /= "native-log"
+        config = native_log_config(args, parser)
+        directory.mkdir(parents=True, exist_ok=True)
+        config_path = directory / "log-config.bin"
+        if not config_path.exists() or config_path.read_bytes() != config:
+            config_path.write_bytes(config)
+        os.environ["MANTOS_LOG_CONFIG"] = str(config_path)
+    try:
+        linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
+                                        args.sd_log, args.display, kernel, args.serial_network,
+                                        args.hid)
+        if args.check:
+            if args.display:
+                subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
+                                "--kernel-elf", firmware], check=True)
+                for fault in ("timer-stuck", "spi-stuck", "panel-silent", "pixel-error"):
+                    subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
+                                    "--kernel-elf", firmware, "--fault", fault], check=True)
+            else:
+                check_calls(linked)
+                check = "check_ethernet.py" if args.ethernet else "check_probe.py"
+                subprocess.run([sys.executable, ROOT.parent / check, image,
+                                "--kernel-elf", firmware], check=True)
+    except subprocess.CalledProcessError as exc:
+        sys.exit(str(exc))

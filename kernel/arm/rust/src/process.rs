@@ -1,0 +1,260 @@
+//! Programs on the Pi: their threads and memory for the shared process rules,
+//! and the system calls that need a driver of this target.
+
+use core::fmt::Write;
+use core::ptr::{addr_of, addr_of_mut};
+
+use mantos_core::files::RamFileSystem;
+use mantos_core::graphics;
+use mantos_core::net::stack::Stack;
+use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
+use mantos_core::extra_memory::NOT_USER;
+use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
+use mantos_core::sched::State;
+use mantos_core::syscall::*;
+use mantos_core::terminal::Terminals;
+use mantos_core::terminal_calls;
+
+use crate::console::Console;
+use crate::interrupts::{interrupt_restore, interrupt_save};
+use crate::{memory, network, sched, screen};
+
+static mut TABLE: ProcessTable = ProcessTable::new();
+static mut TERMINALS: Terminals = Terminals::new();
+static mut FILES: RamFileSystem = RamFileSystem::new(&[]);
+
+/// The Raspberry Pi, as the shared process rules see it.
+pub enum Pi {}
+
+/// Sets the files that programs can read, including the programs themselves.
+///
+/// # Safety
+/// Call once, before the first program starts.
+pub unsafe fn mount(files: RamFileSystem<'static>) {
+    FILES = files;
+}
+
+fn open(path: &str) -> Option<&'static [u8]> {
+    unsafe { (*addr_of!(FILES)).open(path).ok() }
+}
+
+impl Target for Pi {
+    type Files = RamFileSystem<'static>;
+    type Console = Console;
+
+    fn interrupt_save() -> usize {
+        interrupt_save() as usize
+    }
+
+    fn interrupt_restore(saved: usize) {
+        interrupt_restore(saved as u32);
+    }
+
+    fn current_thread() -> usize {
+        sched::current_slot()
+    }
+
+    fn current_process() -> Option<usize> {
+        sched::current_process()
+    }
+
+    fn current_id() -> u32 {
+        sched::current_id()
+    }
+
+    fn process_state(process: usize) -> State {
+        sched::process_state(process)
+    }
+
+    fn yield_now() {
+        sched::yield_now();
+    }
+
+    fn block_current() {
+        sched::block_current();
+    }
+
+    fn wake(thread: usize) {
+        sched::wake(thread);
+    }
+
+    fn wait_event(ticks: u32) -> bool {
+        sched::wait_event(ticks)
+    }
+
+    fn notify() {
+        sched::notify();
+    }
+
+    fn return_event() {
+        sched::return_event();
+    }
+
+    fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
+        sched::spawn_user(
+            process,
+            id,
+            entry as usize,
+            memory::STACK_END as usize,
+            memory.page_directory as usize,
+        )
+    }
+
+    fn stop_thread(process: usize) {
+        sched::kill_user(process);
+    }
+
+    fn release_thread(process: usize) {
+        sched::reap_user(process);
+    }
+
+    fn exit_thread() -> ! {
+        sched::exit_current()
+    }
+
+    fn table() -> *mut ProcessTable {
+        addr_of_mut!(TABLE)
+    }
+
+    fn load(path: &str, process: usize) -> Result<(Process, u64), i32> {
+        let file = open(path).ok_or(ERROR_NOT_FOUND)?;
+        // SAFETY: The shared rules load only into unused places of the table,
+        // with interrupts disabled.
+        let loaded = unsafe { memory::load(file, process) }.map_err(|error| match error {
+            memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+        })?;
+        let process = Process {
+            slot: process,
+            page_directory: loaded.space as u64,
+            image_pages: loaded.image_pages,
+            stack_pages: memory::STACK_PAGES,
+            page_table_pages: 1,
+            ..Process::EMPTY
+        };
+        Ok((process, loaded.entry.into()))
+    }
+
+    fn free_memory(process: &Process) {
+        memory::release(process.slot);
+    }
+
+    fn release_resources(id: u32) {
+        screen::release(id);
+        network::with_stack(|stack| stack.release_process(id));
+        terminal_calls::release_process::<Self>(id);
+    }
+
+    fn memory_bytes(process: &Process) -> u64 {
+        (process.pages() + memory::added_pages(process.slot)) * memory::PAGE as u64
+    }
+
+    fn total_memory() -> u64 {
+        memory::total()
+    }
+
+    fn cpu_stats() -> (u64, u64) {
+        sched::cpu_stats()
+    }
+
+    fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
+        network::with_stack(operation)
+    }
+
+    fn terminals() -> *mut Terminals {
+        addr_of_mut!(TERMINALS)
+    }
+
+    fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+        let status = interrupt_save();
+        let result = operation(unsafe { &mut *addr_of_mut!(FILES) });
+        interrupt_restore(status);
+        Some(result)
+    }
+
+    fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]> {
+        if length == 0 {
+            return Some(&mut []);
+        }
+        let process = sched::current_process()?;
+        memory::allows(process, address, length, write)
+            .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
+    }
+}
+
+/// Gives the running program one more page of stack, if the address is there.
+pub(crate) fn grow_stack(address: u32) -> bool {
+    sched::current_process().is_some_and(|process| memory::grow_stack(process, address))
+}
+
+pub fn account_tick(process: usize) {
+    runtime::locked::<Pi, _>(|table| table.account_tick(process));
+}
+
+fn graphics_info(address: u64) -> u64 {
+    screen::acquire(sched::current_id()).map_or(0, |canvas| graphics::info::<Pi>(canvas, address))
+}
+
+fn graphics_draw(address: u64, count: u64) -> u64 {
+    screen::canvas_of(sched::current_id())
+        .map_or(0, |canvas| graphics::draw::<Pi>(canvas, address, count))
+}
+
+/// Gives the next mouse event to the program that owns the screen.
+fn read_mouse(address: u64) -> u64 {
+    if screen::canvas_of(sched::current_id()).is_none() {
+        return 0;
+    }
+    let Some(output) = Pi::user_memory(address, 10, true) else {
+        return 0;
+    };
+    let Some(event) = crate::input::read_mouse() else {
+        return 0;
+    };
+    let mut bytes = [0; 10];
+    bytes[..2].copy_from_slice(&event.dx.to_le_bytes());
+    bytes[2..4].copy_from_slice(&event.dy.to_le_bytes());
+    bytes[4..8].copy_from_slice(&[event.left, event.right, event.middle, event.overflow].map(u8::from));
+    bytes[8..].copy_from_slice(&event.wheel.to_le_bytes());
+    unsafe { (*output).copy_from_slice(&bytes) };
+    1
+}
+
+/// Runs with interrupts disabled on the kernel stack of the process.
+#[no_mangle]
+extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -> u32 {
+    let (first, second, third) = (first.into(), second.into(), third.into());
+    let result = match number.into() {
+        SYS_MEMORY_MAP => {
+            sched::current_process().map_or(NOT_USER, |process| memory::map(process, first)) as u64
+        }
+        SYS_MEMORY_UNMAP => sched::current_process()
+            .map_or(NOT_USER, |process| memory::unmap(process, first, second)) as u64,
+        SYS_GFX_INFO => graphics_info(first),
+        SYS_GFX_DRAW => graphics_draw(first, second),
+        SYS_GFX_PRESENT => {
+            screen::canvas_of(sched::current_id()).map_or(0, |canvas| screen::present(canvas).into())
+        }
+        SYS_GFX_MOUSE => read_mouse(first),
+        number => dispatch::<Pi>(number, first, second, third),
+    };
+    result as u32
+}
+
+/// Ends a program that did something forbidden. The others continue.
+#[no_mangle]
+pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
+    let name = match kind {
+        1 => "undefined instruction",
+        3 => "forbidden jump",
+        4 => "forbidden memory access",
+        _ => "CPU exception",
+    };
+    let _ = writeln!(
+        Console,
+        "\nProcess {} stopped: {name} at {instruction:#x}, address {:#x}",
+        sched::current_id(),
+        crate::interrupts::fault_address(),
+    );
+    runtime::exit::<Pi>(EXIT_FAULT)
+}

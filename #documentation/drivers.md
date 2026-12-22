@@ -1,36 +1,46 @@
 # Drivers
 
-## Driver model
+## Driver layers
 
-MantOS does not have a device-driver framework or a bus enumerator. The kernel directly constructs driver objects and initializes them during boot. Hardware access uses x86 port I/O through `inb`, `inw`, `outb`, and `outw` in [cpu/ports.cpp](../cpu/ports.cpp).
+MantOS has two distinct driver layers:
 
-Interrupt-driven drivers register callbacks with `InterruptHandler::register_interrupt_handler()`. The keyboard and timer are the current interrupt-driven examples. The disk driver is synchronous and incomplete.
+- The **64-bit Rust kernel** is the runtime kernel. Its Rust driver modules use the port-I/O helpers in [port.rs](../kernel/x64/src/drivers/port.rs), and its driver registry manages module lifecycle.
+- The **32-bit C++ pre-kernel/intermediary** contains legacy drivers used during boot and the one-way handoff. These are not the runtime kernel's drivers. See the [pre-kernel guide](pre-kernel.md) for their role.
 
-## 64-bit Rust driver foundation
+The legacy C++ pre-kernel code directly constructs driver objects and uses x86 port I/O through `inb`, `inw`, `outb`, and `outw` in [cpu/ports.cpp](../boot/kernelCpp/cpu/ports.cpp). Its interrupt-driven drivers register callbacks with `InterruptHandler::register_interrupt_handler()`; its disk driver is synchronous and incomplete.
 
-The 64-bit kernel has independent Rust driver modules using the port-I/O helpers in [port.rs](../kernel64/src/drivers/port.rs):
+## 64-bit Rust kernel drivers
 
-- [serial.rs](../kernel64/src/drivers/serial.rs): COM1 initialization and output.
-- [vga.rs](../kernel64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
-- [keyboard.rs](../kernel64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
-- [keyboard_layout.rs](../kernel64/src/drivers/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
-- [mouse.rs](../kernel64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
-- [framebuffer.rs](../kernel64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped canvas operations, and full-frame presentation.
-- [window_manager.rs](../programs/desktop/src/window_manager.rs): user-mode fixed-capacity test windows with focus/z-order, dragging, close buttons, and batched rendering.
-- [timer.rs](../kernel64/src/drivers/timer.rs): 100 Hz PIT tick counter.
-- [ata.rs](../kernel64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
-- [block.rs](../kernel64/src/drivers/block.rs): block-device interface used by the filesystem.
-- [idt.rs](../kernel64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
+The 64-bit Rust kernel has independent Rust driver modules:
 
-These drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending.
+- [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output.
+- [vga.rs](../kernel/x64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
+- [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
+- [keyboard_layout.rs](../kernel/shared/src/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
+- [mouse.rs](../kernel/x64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
+- [framebuffer.rs](../kernel/x64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped rectangles and characters, and dirty-region presentation.
+- [font.rs](../kernel/shared/src/font.rs): 8×16 bitmap font for the graphical desktop.
+- [text_mode.rs](../kernel/x64/src/drivers/text_mode.rs): saves and restores the VGA text console around graphics mode.
+- [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
+- [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
+- [block.rs](../kernel/x64/src/drivers/block.rs): block-device interface used by the filesystem.
+- [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
-The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes standard three-byte packets, and queues relative movement and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
+The separate user-mode desktop window manager is described in the [desktop guide](programs/desktop.md); it is a user process, not a kernel driver.
+
+These Rust kernel drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending.
+
+The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes three-byte packets, or four-byte ones if the mouse has a wheel, and queues relative movement, wheel steps and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
 
 The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as characters are typed. Backspace erases the previous character cell and moves the cursor back, including at a wrapped line boundary. Shift press and release scancodes are tracked so uppercase path components can be entered.
 
+## USB HID input foundation
+
+[kernel/shared/src/hid.rs](../kernel/shared/src/hid.rs) contains hardware-independent boot HID descriptor parsing, keyboard report diffing, USB-to-PS/2 key translation, and signed boot mouse reports. The ARM [HID class](../kernel/arm/rust/src/hid.rs), [discovery layer](../kernel/arm/rust/src/discovery.rs), and [DWC transport](../kernel/arm/rust/src/dwc.rs) implement boot protocol setup, direct and hub-routed control/interrupt transfers, EP0 negotiation, and hub-port enumeration. The [input queues](../kernel/arm/rust/src/input.rs) and ARM self-test syscall handlers expose keyboard/mouse input, while the standalone diagnostic feeds those queues without starting the scheduler. Scripted host tests, including a test-only hub-backed interrupt model with delayed NAK/NYET and disconnects, and an ARMv6 diagnostic build are available; no full runtime USB model, end-to-end ARM input-service wiring, x64 USB host controller, or physical validation is complete yet. Print Screen, Pause, report descriptors, and mouse wheel reports remain separate work.
+
 ## Keyboard layouts
 
-The kernel and `msh` share the same layout translator. The built-in default is German QWERTZ; `/keyboard.conf` on the FAT32 disk can override it with either:
+The 64-bit Rust kernel and `msh` share the same layout translator. The built-in default is German QWERTZ; `/keyboard.conf` on the FAT32 disk can override it with either:
 
 ```text
 layout=de
@@ -44,11 +54,13 @@ layout=en
 
 The values `german` and `english` are accepted as well, and blank lines and `#` or `;` comments are ignored. German covers the Y/Z swap, umlauts, `ß`, and the German shifted punctuation. Input is stored as UTF-8; the VGA text console renders the available CP437 glyphs and uses an ASCII fallback for accents without a CP437 glyph.
 
-The `layout` command in either shell reloads `/keyboard.conf` and prints the active layout. After changing the file externally, run `layout` or reboot to apply it. A missing or invalid file leaves the current layout unchanged.
+With the German layout, AltGr types `{`, `[`, `]`, `}`, `\`, `@`, `~`, and `|` with `7`, `8`, `9`, `0`, `ß`, `Q`, `+`, and `<`. The driver converts these keys to private codes `0x60`–`0x67`, so programs do not need AltGr handling. The characters `€`, `²`, `³`, and `µ` are not supported.
 
-## Screen driver
+The `layout` command in the Rust kernel shell or `msh` reloads `/keyboard.conf` and prints the active layout. After changing the file externally, run `layout` or reboot to apply it. A missing or invalid file leaves the current layout unchanged.
 
-[ drivers/Screen.cpp](../drivers/Screen.cpp) implements an 80×25 VGA text console.
+## Legacy pre-kernel Screen driver
+
+[drivers/Screen.cpp](../boot/kernelCpp/drivers/Screen.cpp) implements an 80×25 VGA text console.
 
 - Video memory is at `0xB8000`.
 - The internal buffer contains 2,000 character bytes.
@@ -61,9 +73,9 @@ The `layout` command in either shell reloads `/keyboard.conf` and prints the act
 
 `Screen::init()` registers the static instance used by other subsystems. The driver renders text memory; it is not a graphical framebuffer driver.
 
-## Keyboard driver
+## Legacy pre-kernel Keyboard driver
 
-[Keyboard.cpp](../drivers/Keyboard.cpp) handles PS/2 keyboard IRQ1.
+[Keyboard.cpp](../boot/kernelCpp/drivers/Keyboard.cpp) handles PS/2 keyboard IRQ1.
 
 - The callback reads the scancode from port `0x60`.
 - Scancodes with the high bit set are treated as key releases.
@@ -71,13 +83,13 @@ The `layout` command in either shell reloads `/keyboard.conf` and prints the act
 - Scancode values above `SC_MAX` are ignored.
 - Lowercase and uppercase German QWERTZ mapping tables provide characters.
 - Left Shift (`0x2A`) selects the uppercase table.
-- Characters are forwarded to an `IKeyHandler`, which is the kernel shell in the current kernel.
+- Characters are forwarded to an `IKeyHandler`, which is the legacy C++ shell; the runtime shell is implemented in Rust.
 
 The driver tracks key state in `key_pressed`. It does not implement a complete modifier-state model, all keyboard layouts, or a general input event system.
 
-## Serial port driver
+## Legacy pre-kernel Serial port driver
 
-[Serialport.cpp](../drivers/Serialport.cpp) implements COM1 at port `0x3F8`.
+[Serialport.cpp](../boot/kernelCpp/drivers/Serialport.cpp) implements COM1 at port `0x3F8`.
 
 Initialization configures:
 
@@ -86,13 +98,13 @@ Initialization configures:
 - FIFO enable and clear.
 - RTS/DSR-related modem control bits.
 
-The class provides `write()` for strings, `write_byte()`, `write_word()`, and `write_dword()`. Output waits for the transmitter-empty status before writing. The kernel uses this interface for its boot marker and other diagnostics.
+The class provides `write()` for strings, `write_byte()`, `write_word()`, and `write_dword()`. Output waits for the transmitter-empty status before writing. The pre-kernel uses this interface for its boot marker and other diagnostics.
 
 QEMU's `runMant` target redirects COM1 to `serial.log`, making the serial output available as a boot log.
 
-## ATA/IDE disk driver
+## Legacy pre-kernel ATA/IDE disk driver
 
-[Disk.cpp](../drivers/Disk.cpp) implements ATA/IDE PIO transfers.
+[Disk.cpp](../boot/kernelCpp/drivers/Disk.cpp) implements ATA/IDE PIO transfers.
 
 - `DeviceInfo` stores drive type, channel, capabilities, 64-bit size, and model information.
 - `devno` selects drive and channel: drive is `devno % 2`, channel is `devno >> 1`.
@@ -102,9 +114,9 @@ QEMU's `runMant` target redirects COM1 to `serial.log`, making the serial output
 - `write()` supports whole-sector writes and cache flushing.
 - Transfers poll for BSY/DRQ and report errors through `bool` return values.
 
-Reads copy all 256 words from each sector into the caller's buffer. The driver still requires QEMU and physical-hardware validation; it does not provide a kernel filesystem.
+Reads copy all 256 words from each sector into the caller's buffer. The driver still requires QEMU and physical-hardware validation; it does not provide the Rust kernel's filesystem. The Rust kernel uses its separate `ata.rs` and `block.rs` drivers.
 
-The older `drivers/hdd.c`, `drivers/hdd.h`, and partition-related files are not part of the current Makefile source list.
+The older `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/drivers/hdd.h`, and partition-related files are not part of the current Makefile source list.
 
 ## Hardware port summary
 
@@ -119,11 +131,24 @@ The older `drivers/hdd.c`, `drivers/hdd.h`, and partition-related files are not 
 
 ## Driver source map
 
+### 64-bit Rust kernel
+
 | File | Responsibility |
 | --- | --- |
-| [Screen.cpp](../drivers/Screen.cpp) | VGA text output, cursor, clearing, and scrolling |
-| [Keyboard.cpp](../drivers/Keyboard.cpp) | PS/2 scancode input and QWERTZ mapping |
-| [Serialport.cpp](../drivers/Serialport.cpp) | COM1 setup and diagnostic output |
-| [Disk.cpp](../drivers/Disk.cpp) | ATA identification and PIO read/write support |
+| [serial.rs](../kernel/x64/src/drivers/serial.rs) | COM1 setup and output |
+| [vga.rs](../kernel/x64/src/drivers/vga.rs) | VGA text output, cursor, clearing, and scrolling |
+| [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs) | PS/2 scancode input and layout interface |
+| [timer.rs](../kernel/x64/src/drivers/timer.rs) | 100 Hz PIT tick counter |
+| [ata.rs](../kernel/x64/src/drivers/ata.rs) and [block.rs](../kernel/x64/src/drivers/block.rs) | ATA/IDE PIO transfers and block-device interface |
+| [registry.rs](../kernel/x64/src/drivers/registry.rs) | Driver operations, ownership, and interrupt-safe lifecycle |
 
-For kernel initialization and interrupt registration, see [Kernel](kernel.md). For the list of unimplemented functionality, see [Implemented features and limitations](implementation.md).
+### Legacy pre-kernel (32-bit C++)
+
+| File | Responsibility |
+| --- | --- |
+| [Screen.cpp](../boot/kernelCpp/drivers/Screen.cpp) | Legacy VGA text output, cursor, clearing, and scrolling |
+| [Keyboard.cpp](../boot/kernelCpp/drivers/Keyboard.cpp) | Legacy PS/2 scancode input and QWERTZ mapping |
+| [Serialport.cpp](../boot/kernelCpp/drivers/Serialport.cpp) | Legacy COM1 setup and diagnostic output |
+| [Disk.cpp](../boot/kernelCpp/drivers/Disk.cpp) | Legacy ATA identification and PIO read/write support used by the handoff |
+
+For Rust kernel initialization and interrupt registration, see [Kernel](kernel.md). For legacy pre-kernel details, see the [pre-kernel guide](pre-kernel.md). For unimplemented functionality, see [Implemented features and limitations](implementation.md).

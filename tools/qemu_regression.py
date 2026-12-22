@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Check in QEMU that MantOS survives faulting and killed programs, idle
+network clients, and a warm reset.
+
+Usage: python3 tools/qemu_regression.py --disk mantoshdd.img --kernel kernel/x64/kernel64.bin
+
+The disk needs current programs. It is copied first
+and never modified.
+"""
+
+import argparse
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from conformance import PROMPT, _prepare_x86_disk, _stop_process, _wait_serial
+
+# The default keyboard layout is German, where Shift+7 types a slash.
+KEYS = {"/": "shift-7", " ": "spc", "\n": "ret"}
+
+
+def _monitor(process, command):
+    process.stdin.write(command.encode("ascii") + b"\n")
+    process.stdin.flush()
+
+
+def _type(process, text):
+    for character in text:
+        _monitor(process, f"sendkey {KEYS.get(character, character)} 50")
+        time.sleep(0.1)
+
+
+def _free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _check_web_server(port, description):
+    """Require every request to succeed at the first attempt.
+
+    A listener left behind by a killed server swallows one request and then
+    recovers, so retrying would hide the leak.
+    """
+    for number in range(1, 4):
+        time.sleep(0.5)
+        try:
+            with socket.create_connection(("127.0.0.1", port), 5) as client:
+                client.settimeout(5)
+                client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                reply = client.recv(15)
+        except OSError as error:
+            reply = type(error).__name__
+        if reply != b"HTTP/1.1 200 OK":
+            raise RuntimeError(f"{description}: request {number} got {reply!r}")
+
+
+def _telnet(port, timeout):
+    client = socket.create_connection(("127.0.0.1", port), 5)
+    client.settimeout(timeout)
+    _read_until(client, b"msh> ")
+    return client
+
+
+def _read_until(client, needle):
+    data = b""
+    while needle not in data:
+        received = client.recv(4096)
+        if not received:
+            raise RuntimeError(f"connection closed before {needle!r}: {data!r}")
+        data += received
+    return data
+
+
+def _check_idle_clients(web_port, telnet_port):
+    """Hold connections open and require that other clients are still served."""
+    idle = [socket.create_connection(("127.0.0.1", web_port), 5) for _ in range(3)]
+    try:
+        _check_web_server(web_port, "with three idle clients")
+        idle[0].settimeout(20)
+        if idle[0].recv(1):
+            raise RuntimeError("an idle web client received data")
+    finally:
+        for client in idle:
+            client.close()
+    # The first session waits for a process that does not end.
+    with _telnet(telnet_port, 10) as waiting, _telnet(telnet_port, 10) as other:
+        waiting.sendall(b"wait 1\r\n")
+        time.sleep(0.5)
+        other.sendall(b"pwd\r\n")
+        _read_until(other, b"\r\n/\r\nmsh> ")
+        # The output of a program arrives here, and Ctrl+C ends one.
+        other.sendall(b"/bin/hello\r\n")
+        _read_until(other, b"Hello from MantOS!\r\nmsh> ")
+        other.sendall(b"worker overflow\r\n")
+        output = _read_until(other, b"\r\nmsh> ")
+        if b"Executable exited with an error" not in output:
+            raise RuntimeError(f"stack overflow was not reported: {output!r}")
+        other.sendall(b"pwd\r\n")
+        _read_until(other, b"\r\n/\r\nmsh> ")
+        other.sendall(b"load 1 60\r\n")
+        time.sleep(1)
+        other.sendall(b"\x03")
+        _read_until(other, b"^C\r\nmsh> ")
+        # Programs request, fill, check and return memory.
+        other.sendall(b"demo worker 1 3 1000000\r\n")
+        output = _read_until(other, b"\r\nmsh> ")
+        if b"error" in output:
+            raise RuntimeError(f"the memory check failed: {output!r}")
+        # Together with the servers and two shells, these are more than eight.
+        for _ in range(8):
+            other.sendall(b"spawn load 1 4\r\n")
+            output = _read_until(other, b"\r\nmsh> ")
+            if b"pid=" not in output:
+                raise RuntimeError(f"could not start one more program: {output!r}")
+        other.sendall(b"ps\r\n")
+        running = _read_until(other, b"\r\nmsh> ").count(b" load\r\n")
+        if running != 8:
+            raise RuntimeError(f"only {running} of 8 programs are listed")
+        other.sendall(b"exit\r\n")
+        while other.recv(4096):
+            pass
+    # Closing a connection ends its shell.
+    with _telnet(telnet_port, 10) as client:
+        client.sendall(b"ps\r\n")
+        shells = _read_until(client, b"msh> ").count(b" msh\r\n")
+        if shells != 1:
+            raise RuntimeError(f"{shells} shells are running for one client")
+
+
+def run(disk, kernel, qemu, timeout, run_dir):
+    port = _free_port()
+    telnet_port = _free_port()
+    prompt = PROMPT.encode()
+    serial = run_dir / "serial.log"
+    copy = _prepare_x86_disk(disk, kernel, run_dir)
+    process = subprocess.Popen(
+        [qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown",
+         "-serial", f"file:{serial}", "-drive", f"file={copy},format=raw",
+         "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:80,"
+         f"hostfwd=tcp:127.0.0.1:{telnet_port}-:23", "-device", "e1000,netdev=net0"],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+
+    def wait(start, needle, description):
+        data = _wait_serial(serial, process, time.monotonic() + timeout,
+                            lambda data: needle in data[start:], description)
+        return data[start:]
+
+    try:
+        wait(0, prompt, "the first prompt")
+        time.sleep(1)
+        start = serial.stat().st_size
+        _type(process, "run /bin/parent\n")
+        output = wait(start, b"process exited\n" + prompt, "the prompt after /bin/parent")
+        if (
+            b"parent wait ok" not in output
+            or b"stopped: page fault" not in output
+            or b"stack-ok" not in output
+        ):
+            raise RuntimeError(f"fault isolation failed:\n{output.decode('utf-8', 'replace')}")
+        print("PASS: a faulting process ends without stopping its parent or the kernel")
+
+        _check_idle_clients(port, telnet_port)
+        print("PASS: idle web and telnet clients do not block others")
+
+        # Kill the server while it listens and, in odd rounds, while a client is
+        # connected. A listener that outlives its process swallows a request.
+        pid = 1
+        for round_number in range(5):
+            _check_web_server(port, f"web server PID {pid}")
+            time.sleep(1)
+            client = socket.create_connection(("127.0.0.1", port), 5) if round_number % 2 else None
+            try:
+                start = serial.stat().st_size
+                _type(process, "run /bin/top\n")
+                wait(start, b"top> ", "the top prompt")
+                _type(process, f"kill {pid}\n")
+                wait(start, f"Killed PID {pid}\n".encode(), "the web server to be killed")
+                _type(process, "quit\n")
+                wait(start, b"process exited\n" + prompt, "the prompt after /bin/top")
+            finally:
+                if client:
+                    client.close()
+            start = serial.stat().st_size
+            _type(process, "spawn /bin/webserver\n")
+            output = wait(start, prompt, "the web server to restart")
+            started = re.search(rb"pid=([0-9a-f]{8})", output)
+            if not started:
+                raise RuntimeError(f"could not restart the web server: {output!r}")
+            pid = int(started[1], 16)
+        _check_web_server(port, f"web server PID {pid}")
+        print("PASS: killed web servers release their port, sockets and process slots")
+
+        start = serial.stat().st_size
+        _monitor(process, "system_reset")
+        output = wait(start, prompt, "the prompt after a warm reset")
+        if output.count(b"boot: memory checkpoint") != 1:
+            raise RuntimeError("the kernel restarted more than once after a warm reset")
+        print("PASS: the kernel boots again after a warm reset")
+        _monitor(process, "quit")
+        process.wait(timeout=5)
+    finally:
+        _stop_process(process)
+        process.stdin.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--disk", required=True, type=Path)
+    parser.add_argument("--kernel", required=True, type=Path)
+    parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--timeout", type=float, default=60, help="seconds per step")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
+        try:
+            run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory))
+        except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.TimeoutExpired) as error:
+            print(f"FAIL: {error}", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

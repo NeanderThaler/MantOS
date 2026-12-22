@@ -1,0 +1,1115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MantOS desktop proposals</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --mono: Consolas, "Liberation Mono", monospace;
+      --paper: #060e0d;
+      --ink: #f1f7ee;
+      --accent: #bcfa73;
+      --quiet: #a4b8af;
+      --rule: #b5f2cc30;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 16px/1.6 "Segoe UI", system-ui, sans-serif;
+    }
+    .top, main, footer { width: min(92%, 1480px); margin-inline: auto; }
+    .bar { border-bottom: 1px solid var(--rule); }
+    .top { height: 60px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; letter-spacing: -.04em; }
+    .brand svg { width: 32px; height: 32px; fill: none; stroke: var(--accent); color: var(--accent); }
+    nav { display: flex; gap: 26px; font-size: 15px; }
+    a { color: var(--quiet); text-decoration: none; }
+    a:hover { color: var(--accent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    h1, h2, h3, p, ul, ol { margin: 0; }
+    h1 { font-size: clamp(34px, 4.2vw, 62px); line-height: 1.08; letter-spacing: -.05em; }
+    h2 { font-size: clamp(30px, 3.2vw, 46px); line-height: 1.1; letter-spacing: -.045em; }
+    h3 { font-size: 17px; margin-bottom: 8px; }
+    p { max-width: 68ch; }
+    code { font: .92em var(--mono); color: #d9f5c4; }
+    ul, ol { padding-left: 1.15em; }
+    li { margin-bottom: 6px; }
+    li::marker { color: var(--accent); }
+    .intro { display: grid; grid-template-columns: 1.1fr 1fr; gap: 30px 6%; align-items: center; padding: 60px 0 76px; }
+    .intro p { margin-top: 18px; color: var(--quiet); }
+    .intro strong { color: var(--ink); }
+    figure { margin: 0; }
+    figcaption { margin-top: 10px; font-size: 14px; color: var(--quiet); }
+    canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; object-fit: contain; touch-action: none; }
+    .frame { border: 1px solid var(--rule); }
+    .proposal { padding: 56px 0 72px; border-top: 1px solid var(--rule); }
+    .head { display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px 5%; align-items: end; margin-bottom: 26px; }
+    .head p { color: var(--quiet); }
+    .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+    button {
+      font: 15px "Segoe UI", system-ui, sans-serif;
+      color: var(--quiet);
+      background: none;
+      border: 1px solid transparent;
+      padding: 8px 14px;
+      cursor: pointer;
+    }
+    button:hover { color: var(--ink); }
+    button[aria-pressed="true"] { color: var(--ink); background: #12332680; border-color: var(--rule); }
+    .full { margin-left: auto; border-color: var(--rule); }
+    .cost { max-width: none; margin-top: 10px; font-size: 14px; color: var(--quiet); }
+    .cost b { color: var(--accent); font-weight: 600; }
+    .notes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px 5%; margin-top: 34px; }
+    .notes ul { color: var(--quiet); }
+    .scroll { overflow-x: auto; margin-top: 28px; }
+    table { border-collapse: collapse; width: 100%; min-width: 760px; }
+    th, td { text-align: left; vertical-align: top; padding: 13px 24px 13px 0; border-bottom: 1px solid var(--rule); }
+    thead th { font-size: 18px; }
+    tbody th { font-weight: 600; width: 20%; }
+    td { color: var(--quiet); }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 40px 6%; margin-top: 56px; }
+    .split p, .split li { color: var(--quiet); }
+    .split h2 { font-size: 28px; margin-bottom: 14px; }
+    .split li b { color: var(--ink); }
+    .split p + ol, .split ol + p { margin-top: 14px; }
+    footer { padding: 24px 0 48px; font-size: 14px; color: var(--quiet); }
+    @media (max-width: 860px) {
+      .intro, .head, .notes, .split { grid-template-columns: 1fr; }
+      .intro { padding: 36px 0 48px; }
+      nav { gap: 16px; font-size: 14px; }
+      .brand span { display: none; }
+      .full { margin-left: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <header class="top">
+      <div class="brand">
+        <svg viewBox="0 0 40 40" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Z" stroke-width="2.2"/>
+          <path d="M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z" fill="currentColor"/>
+          <path d="m17 27 3 3 3-3"/>
+        </svg>
+        <span>MantOS</span>
+      </div>
+      <nav aria-label="Proposals">
+        <a href="#nightfall">Nightfall</a>
+        <a href="#console">Console</a>
+        <a href="#cells">Cells</a>
+        <a href="#compare">Compare</a>
+      </nav>
+    </header>
+  </div>
+
+  <main>
+    <section class="intro">
+      <div>
+        <h1>Three desktops for MantOS</h1>
+        <p>Each one carries the welcome screen into the window manager, with a different idea of how windows should behave. <strong>I would build Nightfall</strong>: it keeps the move, resize and focus code you already have.</p>
+        <p>The mockups use only what MantOS can draw: filled rectangles and a 5&times;7 bitmap font, at the real 1920&times;1080. There is no transparency, blur, smoothing or image loading. You can click and drag inside them.</p>
+      </div>
+      <figure>
+        <canvas class="frame" id="today" width="1920" height="1080" role="img" aria-label="The current MantOS desktop: a blue grid background, two blue terminal windows and a two-button taskbar"></canvas>
+        <figcaption>The desktop today, redrawn from <code>compositor.rs</code>. The font has no lowercase letters.</figcaption>
+      </figure>
+    </section>
+
+    <section class="proposal" id="nightfall">
+      <div class="head">
+        <h2>Nightfall</h2>
+        <p>The welcome screen becomes the wallpaper, and windows float above it. Drag a title bar to move a window, or to a screen edge to fill that half. The bar at the bottom lists every open shell.</p>
+      </div>
+      <div class="tools" role="group" aria-label="Nightfall mockup view"></div>
+      <canvas class="frame" width="1920" height="1080" tabindex="0" role="application" aria-label="Interactive Nightfall mockup. F2 opens a shell, F3 moves to the next, F4 fills the screen, F9 closes, F1 shows system information."></canvas>
+      <p class="cost" aria-live="off"></p>
+      <div class="notes">
+        <div>
+          <h3>What you build</h3>
+          <ul>
+            <li>New colors and window frame in <code>draw_window</code></li>
+            <li>One bar button per shell, plus a small menu</li>
+            <li>Wallpaper: color bands, three tables of tree heights, and the mantis as text</li>
+            <li>Edge snapping, checked when the mouse button is released</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What works well</h3>
+          <ul>
+            <li>Nearly all of <code>session_manager.rs</code> stays</li>
+            <li>It can be done in small steps, and works after each one</li>
+            <li>Leaves room for graphical programs later</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What it costs</h3>
+          <ul>
+            <li>Moving a window must repaint the wallpaper behind it</li>
+            <li>Dragging needs a smaller repaint area; today every move redraws the full screen</li>
+            <li>Four 80-column shells overlap at this resolution</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="proposal" id="console">
+      <div class="head">
+        <h2>Console</h2>
+        <p>Windows never overlap. Opening a shell splits the screen, closing one gives the space back. Function keys do everything, and the footer always shows them. The mouse only picks a window or presses a footer key.</p>
+      </div>
+      <div class="tools" role="group" aria-label="Console mockup view"></div>
+      <canvas class="frame" width="1920" height="1080" tabindex="0" role="application" aria-label="Interactive Console mockup. F2 opens a shell, F3 moves to the next, F4 zooms, F9 closes, F1 shows system information."></canvas>
+      <p class="cost" aria-live="off"></p>
+      <div class="notes">
+        <div>
+          <h3>What you build</h3>
+          <ul>
+            <li>One layout function for one to four windows</li>
+            <li>Function keys, caught before scancodes go to the shell</li>
+            <li>Header, footer and a one-line window frame</li>
+            <li>A terminal that can change its column count</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What works well</h3>
+          <ul>
+            <li>The least code: no moving, resizing or window order</li>
+            <li>With no overlap, new output only repaints its own tile</li>
+            <li>Fully usable without a mouse</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What it costs</h3>
+          <ul>
+            <li>You give up the working drag and resize code</li>
+            <li>Two shells side by side get 75 columns, not 80</li>
+            <li>Every new window changes the size of the others</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="proposal" id="cells">
+      <div class="head">
+        <h2>Cells</h2>
+        <p>The whole screen is one text grid of 160&times;54 characters. Windows, menus, shadows and the mantis are all characters with two colors, like the classic DOS tools. Windows move one cell at a time.</p>
+      </div>
+      <div class="tools" role="group" aria-label="Cells mockup view"></div>
+      <canvas class="frame" width="1920" height="1080" tabindex="0" role="application" aria-label="Interactive Cells mockup. F2 opens a shell, F3 moves to the next, F4 fills the screen, F9 closes, F1 shows system information."></canvas>
+      <p class="cost" aria-live="off"></p>
+      <div class="notes">
+        <div>
+          <h3>What you build</h3>
+          <ul>
+            <li>A grid that stores a character and two colors per cell</li>
+            <li>Line and corner characters for the font</li>
+            <li>Drop-down menus and window frames made of text</li>
+            <li>A comparison with the previous frame, to draw only changed cells</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What works well</h3>
+          <ul>
+            <li>Finding what to repaint is a simple cell comparison</li>
+            <li>Shadows are free: darken the colors of the cells below</li>
+            <li>The same idea could later run on the 80&times;25 VGA console</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What it costs</h3>
+          <ul>
+            <li>Replaces the current compositor instead of extending it</li>
+            <li>Graphical programs do not fit in a text grid</li>
+            <li>The mouse feels coarser, because windows jump by a cell</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="proposal" id="compare">
+      <h2>Side by side</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><td></td><th scope="col">Nightfall</th><th scope="col">Console</th><th scope="col">Cells</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Windows</th><td>Float and overlap, snap to edges</td><td>Tiled automatically</td><td>Float and overlap on a character grid</td></tr>
+            <tr><th scope="row">Main input</th><td>Mouse, with function keys</td><td>Keyboard</td><td>Mouse and keyboard</td></tr>
+            <tr><th scope="row">Current code kept</th><td>Almost everything</td><td>Shell handling, focus and close</td><td>Shell handling, focus and close</td></tr>
+            <tr><th scope="row">Size of the change</th><td>Medium, in small steps</td><td>Small</td><td>Large, mostly up front</td></tr>
+            <tr><th scope="row">Graphical programs later</th><td>Good fit</td><td>Good fit, one tile each</td><td>Poor fit</td></tr>
+            <tr id="counts"><th scope="row">Draw commands for a full redraw, four shells</th></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="split">
+        <div>
+          <h2>Do this first, whichever you pick</h2>
+          <ol>
+            <li><b>Add a glyph draw command.</b> Today every lit font pixel is its own rectangle, so about 16 characters fill a window's 256-command cache. A third command kind fits the existing 24-byte <code>DrawCommand</code>: put the character in <code>width</code> and the scale in <code>height</code>.</li>
+            <li><b>Finish the font.</b> Lowercase and symbols such as <code>#</code>, <code>%</code> and <code>|</code> are missing. The 95 characters used here can be copied from this file.</li>
+            <li><b>Grow the terminal</b> from 40&times;15 to 80&times;25, with one color byte per character for the green prompt.</li>
+            <li><b>Fix the mouse direction.</b> <code>desktop.rs</code> adds <code>dy</code>, so up and down are swapped.</li>
+            <li><b>Send program output to the window.</b> <code>hello</code> and <code>top</code> started from a desktop shell still print to the hidden text console. The Hello button has the same problem, so I left it out.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>How I would build Nightfall</h2>
+          <ol>
+            <li>Change the colors and window frame, with a plain dark green background.</li>
+            <li>Replace the taskbar with the MantOS menu, New shell and the shell list.</li>
+            <li>Repaint only the old and new window area while dragging.</li>
+            <li>Add the wallpaper. If it is too slow, keep the color bands and skip the trees.</li>
+            <li>Add edge snapping and Console's function keys.</li>
+            <li>Add the System panel. It uses the existing <code>processes()</code> call and needs no extra process.</li>
+          </ol>
+          <p>There is no clock in any mockup, because MantOS has no system call for the time yet.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>Shell text and system figures are examples. Colors and artwork come from <code>mantos-welcome-prototype.html</code>.</footer>
+
+  <script type="text/plain" id="mantis">
+          __..--------..__
+      .--'                `-._
+                              `-.
+    __..-----------..__          `.
+ .-'                   `--._       \
+'                           `-.     \
+                              `:=++=#-.
+                          .+%@@@@@@@@@@%+.
+                         +@@@%*++*%@@@%#%#
+                        :@@#  .@   %@@#*+#:
+                        +@@@.     .@@@@%*:
+                        :%@@@%%%%@@@%##=.
+                         *%@@@%##***+#@%+.
+                         :#%#=:.     *@@@%=
+                         .*=          #@@@%=
+                                      .%@@@%+
+              .:-.                   .+@@@@@%+
+             +@@@@*.    .+*:.      .+%@@##@@@%+
+            +@%#@@@@+  =####*.   .+%@@*##:=%@@%+
+           =@%: *@@@@*+#+ '=##*.+@@@*: ##: +%@@@+
+          :@#:  /+%@@@#=   '*%@@@@*:  +#-   *%@@@+
+          %@+    '/%@@@%:   :#@@*:   +#=     *%@@@+            .-+#%*.
+         *@*      '/%@@@%: .+%+:##+ =#=       +%@@@*        .-*@@%+: +%:
+        +@*       =#'+%@@@%+%#- '####+         +%@@@#    .-+%@@#=.    :%:
+       =@+       *#: '+%@@@@#-   '*#+           +%@@@%.-+%@@%+:        :#:
+      :%+       *#:  '*@@@#-       - .+%%#*=-.   +%@@@@@@#+:            :#:
+      #=       =#-    .%#:          +@%*-=+#%@@%##@@@@@@@@@@%%##**++==-:.:#:
+     *:       =*-      -           *@+      `-+%@@@@@@@@@@%@@@@@@@@@@%%%##**+=-..
+    +.       :*'                  +%+          .+%@@%#%@@%##%%%@@@@@@@@%%%%%##**+=-:..
+   /        .+                   +%-         .=*#*:  :#@@@%#+=--=+*##%%%%%%%####**++==-:.
+  '        .'                   +%-        :*#+:       `+%@@@%*#%%%#*+=--=+**#######**+=-._
+                               +%-       .+*-            `+##%@@%+#%@@%+*%%%#*+=--=+****+=-:._
+                              +%:       :#+                 `+##%#=*#%%+=#%%%++*##*++===--:..-'
+                             +#:        *=                     =#-  `-=+*=-=+**+=-===--::..-'
+                            +#:        :+                       *=             :#:
+                           +#:         *:                       :+              :#:
+                          =#-         :+                         *=              :#:
+                         =*-          +:                         :+               :#:
+                        =*-          :+                           *=               :*-
+                       =*-           +:                           :+.               .*=.
+                     .++'        _.-='                              `=--..            :*-
+                 _.-=+'       .--'                                                     `=+-._
+              .--'                                                                         `--:.
+</script>
+  <script>
+    const W = 1920, H = 1080;
+    const PAPER = '#060e0d', INK = '#f1f7ee', LIME = '#bcfa73', QUIET = '#a4b8af';
+
+    /* Printable ASCII 32-126. Each glyph is 9 rows of 5 bits, one base-32 digit per row;
+       the last two rows are for descenders. */
+    const FONT = '000000000 444440400 aaa000000 aavavaa00 4fke5u400 op248j300 cik8lid00 448000000 248884200 842224800 0a4v4a000 044v44000 0000c4800 000v00000 00000cc00 122488g00 ehjlphe00 4c4444e00 eh1248v00 u11e11u00 26aiv2200 vggu11u00 egguhhe00 v12488800 ehhehhe00 ehhf11e00 0cc0cc000 0cc0c4800 124842100 00v0v0000 g84248g00 eh1240400 ehnlnge00 ehhvhhh00 uhhuhhu00 ehggghe00 uhhhhhu00 vgguggv00 vgguggg00 ehgnhhf00 hhhvhhh00 e44444e00 7222iic00 hikokih00 ggggggv00 hrllhhh00 hpljhhh00 ehhhhhe00 uhhuggg00 ehhhlid00 uhhukih00 fgge11u00 v44444400 hhhhhhe00 hhhhha400 hhhllla00 hha4ahh00 hha444400 v1248gv00 e88888e00 g88422100 e22222e00 4ah000000 000000v00 840000000 00e1fhf00 gguhhhu00 00egghe00 11fhhhf00 00ehvge00 698s88800 00fhhhf1e gguhhhh00 40c444e00 2062222ic ggikoki00 c44444e00 00qllll00 00uhhhh00 00ehhhe00 00uhhhugg 00fhhhf11 00mpggg00 00fge1u00 88s889600 00hhhhf00 00hhha400 00hhlla00 00ha4ah00 00hhhhf1e 00v248v00 244844200 444444400 844244800 008l20000'.split(' ');
+    const IN_CURRENT_FONT = ' !"\'()*+,-./0123456789:;<=>?ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]_';
+    const MISSING = 'vhhhhhv00';
+    /* Line-drawing characters as rectangles inside a 12x20 cell. */
+    const BOX = {
+      '─': [[0, 9, 12, 2]], '│': [[5, 0, 2, 20]],
+      '┌': [[5, 9, 7, 2], [5, 9, 2, 11]], '┐': [[0, 9, 7, 2], [5, 9, 2, 11]],
+      '└': [[5, 9, 7, 2], [5, 0, 2, 11]], '┘': [[0, 9, 7, 2], [5, 0, 2, 11]],
+      '═': [[0, 7, 12, 2], [0, 11, 12, 2]], '║': [[3, 0, 2, 20], [7, 0, 2, 20]],
+      '╔': [[3, 7, 9, 2], [3, 7, 2, 13], [7, 11, 5, 2], [7, 11, 2, 9]],
+      '╗': [[0, 7, 9, 2], [7, 7, 2, 13], [0, 11, 5, 2], [3, 11, 2, 9]],
+      '╚': [[3, 0, 2, 13], [3, 11, 9, 2], [7, 0, 2, 9], [7, 7, 5, 2]],
+      '╝': [[7, 0, 2, 13], [0, 11, 9, 2], [3, 0, 2, 9], [0, 7, 5, 2]],
+    };
+    const MARK = [
+      '##.............##', '..##.........##..', '....#.......#....', '.....#.....#.....',
+      '.###..#####..###.', '#####.......#####', '#####.......#####', '#####.......#####',
+      '.####.......####.', '..##.........##..', '...##.......##...', '....##.#.#.##....',
+      '.....##.#.##.....', '......##.##......', '.......###.......',
+    ];
+    const WORDMARK = [
+      '##     ##                      ##      ######    #######',
+      '###   ###                      ##     ##    ##  ##',
+      '#### ####   ######   #######  ######  ##    ##  ##',
+      '## ### ##       ##   ##   ##   ##     ##    ##   ######',
+      '##  #  ##   ######   ##   ##   ##     ##    ##        ##',
+      '##     ##  ##   ##   ##   ##   ##     ##    ##        ##',
+      '##     ##   #######  ##   ##    ####   ######   #######',
+    ];
+    const MANTIS = document.querySelector('#mantis').textContent.replace(/^\n/, '').trimEnd().split('\n');
+
+    /* The only drawing operations the mockups may use: a rectangle and a glyph. */
+    class Gfx {
+      constructor(canvas) {
+        this.ctx = canvas.getContext('2d');
+        this.cache = new Map();
+        this.reset();
+      }
+      reset() { this.commands = 0; this.pixelCommands = 0; }
+      rect(x, y, w, h, color) {
+        if (w <= 0 || h <= 0) return;
+        this.ctx.fillStyle = color;
+        this.ctx.fillRect(x, y, w, h);
+        this.commands++;
+        this.pixelCommands++;
+      }
+      box(x, y, w, h, t, color) {
+        this.rect(x, y, w, t, color);
+        this.rect(x, y + h - t, w, t, color);
+        this.rect(x, y + t, t, h - 2 * t, color);
+        this.rect(x + w - t, y + t, t, h - 2 * t, color);
+      }
+      glyph(char, x, y, color, scale = 2, old = false) {
+        if (char === ' ') return;
+        const key = char + color + scale + old;
+        let hit = this.cache.get(key);
+        if (!hit) {
+          const image = document.createElement('canvas');
+          image.width = 12 * scale;
+          image.height = 20 * scale;
+          const ctx = image.getContext('2d');
+          ctx.fillStyle = color;
+          let lit = 0;
+          if (BOX[char]) {
+            for (const part of BOX[char]) { ctx.fillRect(...part); lit++; }
+          } else {
+            const look = old ? char.toUpperCase() : char;
+            const rows = old && !IN_CURRENT_FONT.includes(look) ? MISSING : FONT[look.charCodeAt(0) - 32] || MISSING;
+            [...rows].forEach((digit, row) => {
+              for (let column = 0; column < 5; column++) {
+                if (parseInt(digit, 32) >> (4 - column) & 1) {
+                  ctx.fillRect(column * scale, row * scale, scale, scale);
+                  lit++;
+                }
+              }
+            });
+          }
+          hit = { image, lit };
+          this.cache.set(key, hit);
+        }
+        this.ctx.drawImage(hit.image, x, y);
+        this.commands++;
+        this.pixelCommands += hit.lit;
+      }
+      text(string, x, y, color, scale = 2, old = false) {
+        [...string].forEach((char, i) => this.glyph(char, x + i * 6 * scale, y, color, scale, old));
+      }
+      bitmap(rows, x, y, sx, sy, color) {
+        rows.forEach((row, r) => {
+          for (const run of row.matchAll(/#+/g)) {
+            const c = typeof color === 'function' ? color(run.index) : color;
+            this.rect(x + run.index * sx, y + r * sy, run[0].length * sx, sy, c);
+          }
+        });
+      }
+    }
+
+    /* Sample shell sessions. Only msh built-ins, because their output reaches the window today. */
+    const SESSIONS = {
+      1: ['> ls', 'bin/', 'keyboard.conf', '> cd bin', '> ls', 'msh', 'worker', 'hello', 'parent', 'desktop', 'top', 'demo', 'webserver', 'telnetd', 'mrustc', '> '],
+      2: ['> pwd', '/', '> layout', 'Keyboard layout: English', '> '],
+      3: ['> help', 'Commands: help, exit, ls [path], cat <path>, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>', '> '],
+      4: ['> cd home', 'Not a directory', '> cat notes.txt', 'Could not read file', '> cd bin', '> pwd', '/bin', '> '],
+    };
+    function terminalLines(slot, columns, rows) {
+      const lines = [];
+      for (const entry of SESSIONS[slot]) {
+        const prompt = entry.startsWith('> ');
+        const text = prompt ? 'msh' + entry : entry;
+        for (let i = 0; i === 0 || i < text.length; i += columns) {
+          lines.push({ text: text.slice(i, i + columns), prompt: prompt && i === 0 ? 4 : 0 });
+        }
+      }
+      return lines.slice(-Math.max(rows, 1));
+    }
+    function drawTerminal(g, slot, x, y, w, h, focused, colors) {
+      const lines = terminalLines(slot, Math.floor(w / 12), Math.floor(h / 20));
+      lines.forEach((line, row) => {
+        g.text(line.text.slice(0, line.prompt), x, y + row * 20, colors.prompt);
+        g.text(line.text.slice(line.prompt), x + line.prompt * 12, y + row * 20, colors.text);
+      });
+      const cx = x + lines.at(-1).text.length * 12;
+      const cy = y + (lines.length - 1) * 20 - 2;
+      if (focused) g.rect(cx, cy, 12, 18, colors.prompt);
+      else g.box(cx, cy, 12, 18, 2, colors.idle);
+    }
+
+    function processRows(desk) {
+      const rows = [
+        { pid: 1, name: '' }, { pid: 2, name: '' }, { pid: 3, name: 'desktop' },
+        ...desk.byId().map(win => ({ pid: win.pid, name: 'shell ' + win.id })),
+      ];
+      const cpu = Math.floor(100 / rows.length);
+      return rows.map(row => ({ ...row, cpu, state: row.pid === 3 ? 'running' : 'ready' }));
+    }
+
+    const TONES = [[/[.,:`'~_\-]/, 0], [/[=+*#]/, 1], [/@/, 2]];
+    const tone = (char, colors) => colors[(TONES.find(([test]) => test.test(char)) || [0, 1])[1]];
+    function drawMantis(g, x, y, sx, sy, colors) {
+      MANTIS.forEach((line, row) => [...line].forEach((char, column) => {
+        g.glyph(char, x + column * sx, y + row * sy, tone(char, colors));
+      }));
+    }
+
+    /* Repeatable stars and tree heights: constant tables in the real desktop. */
+    let seed = 42;
+    const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const STARS = Array.from({ length: 110 }, (_, i) => ({
+      x: Math.floor(random() * W), y: Math.floor(random() * 850), size: i % 9 ? 2 : 4,
+      color: ['#2c5444', '#3f7059', '#5f9a78'][Math.floor(random() * 3)],
+    }));
+    const STEP = 4;
+    const RIDGES = ['#11372a', '#0b251e', '#061210'].map((color, layer) => {
+      const ground = x => 912 + 46 * layer + 46 * Math.sin(x / 313 + layer) + 26 * Math.cos(x / 113 + layer);
+      const heights = Array.from({ length: W / STEP }, (_, i) => ground(i * STEP));
+      for (let x = 0; x < W; x += 13 + layer * 9) {
+        const height = (22 + 20 * layer) * (random() + .5);
+        const half = height * .2;
+        for (let i = Math.max(0, Math.floor((x - half) / STEP)); i <= (x + half) / STEP && i < heights.length; i++) {
+          heights[i] = Math.min(heights[i], ground(x) - height * (1 - Math.abs(i * STEP - x) / half));
+        }
+      }
+      return { color, heights: heights.map(y => Math.round(y / STEP) * STEP) };
+    });
+    function drawLandscape(g, bottom) {
+      const bands = 27, band = Math.ceil(bottom / bands);
+      for (let i = 0; i < bands; i++) {
+        const mix = (from, to) => Math.round(from + (to - from) * i / bands);
+        g.rect(0, i * band, W, band, `rgb(${mix(5, 14)},${mix(13, 54)},${mix(13, 41)})`);
+      }
+      for (const star of STARS) g.rect(star.x, star.y, star.size, star.size, star.color);
+      for (const { color, heights } of RIDGES) {
+        for (let i = 0; i < heights.length;) {
+          let end = i + 1;
+          while (heights[end] === heights[i]) end++;
+          g.rect(i * STEP, heights[i], (end - i) * STEP, bottom - heights[i], color);
+          i = end;
+        }
+      }
+    }
+
+    /* Window state shared by the three proposals. Hit areas are recorded while painting;
+       the last one painted is on top. */
+    class Desk {
+      constructor(section, look, scene) {
+        this.look = look;
+        this.canvas = section.querySelector('canvas');
+        this.cost = section.querySelector('.cost');
+        this.tools = section.querySelector('.tools');
+        this.g = new Gfx(this.canvas);
+        this.windows = [];
+        this.buttons = Object.keys(look.scenes).map(name => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = name;
+          button.addEventListener('click', () => this.show(name));
+          this.tools.append(button);
+          return button;
+        });
+        const full = document.createElement('button');
+        full.type = 'button';
+        full.className = 'full';
+        full.textContent = 'Full screen';
+        full.addEventListener('click', () => {
+          this.canvas.requestFullscreen?.().catch(() => {});
+          this.canvas.focus({ preventScroll: true });
+        });
+        this.tools.append(full);
+        this.canvas.style.cursor = CURSOR;
+        this.canvas.addEventListener('pointerdown', event => this.down(event));
+        this.canvas.addEventListener('pointermove', event => this.move(event));
+        this.canvas.addEventListener('pointerup', event => this.up(event));
+        this.canvas.addEventListener('pointercancel', event => this.up(event));
+        this.canvas.addEventListener('keydown', event => this.key(event));
+        this.show(scene);
+      }
+      get focused() { return this.windows.at(-1); }
+      byId() { return [...this.windows].sort((a, b) => a.id - b.id); }
+      show(name) {
+        this.windows = [];
+        this.pid = 4;
+        this.menu = null;
+        this.panel = false;
+        this.zoom = false;
+        this.left = false;
+        const scene = this.look.scenes[name];
+        scene.windows.forEach(rect => this.open(rect));
+        if (scene.focus) this.focus(this.windows.find(win => win.id === scene.focus));
+        this.panel = !!scene.panel;
+        this.menu = scene.menu || null;
+        this.buttons.forEach(button => button.setAttribute('aria-pressed', button.textContent === name));
+        this.paint();
+      }
+      open(rect) {
+        const id = [1, 2, 3, 4].find(slot => !this.windows.some(win => win.id === slot));
+        if (!id) return;
+        const [x, y, w, h] = rect || this.look.spawn(id);
+        this.windows.push({ id, pid: this.pid++, x, y, w, h });
+        this.zoom = false;
+      }
+      focus(win) {
+        if (!win) return;
+        this.windows = this.windows.filter(other => other !== win).concat(win);
+      }
+      close(win) { this.windows = this.windows.filter(other => other !== win); this.zoom = false; }
+      command(name) {
+        if (name === 'new') this.open();
+        if (name === 'close') this.close(this.focused);
+        if (name === 'next') this.focus(this.windows[0]);
+        if (name === 'zoom' && this.focused) this.toggleZoom(this.focused);
+        if (name === 'panel') this.panel = !this.panel;
+        if (name === 'leave') this.left = true;
+      }
+      toggleZoom(win) {
+        if (!this.look.area) { this.zoom = !this.zoom; return; }
+        if (win.restore) { Object.assign(win, win.restore); win.restore = null; return; }
+        this.snap(win, this.look.area);
+      }
+      snap(win, [x, y, w, h]) {
+        win.restore = win.restore || { x: win.x, y: win.y, w: win.w, h: win.h };
+        Object.assign(win, { x, y, w, h });
+      }
+      hit(x, y, w, h, action) { this.hits.push({ x, y, w, h, action }); }
+      point(event) {
+        const box = this.canvas.getBoundingClientRect();
+        const scale = Math.min(box.width / W, box.height / H);
+        const limit = (value, max) => Math.max(0, Math.min(max, Math.round(value)));
+        return [
+          limit((event.clientX - box.left - (box.width - W * scale) / 2) / scale, W - 1),
+          limit((event.clientY - box.top - (box.height - H * scale) / 2) / scale, H - 1),
+        ];
+      }
+      down(event) {
+        if (event.button) return;
+        const [x, y] = this.point(event);
+        this.canvas.setPointerCapture(event.pointerId);
+        const target = this.hits.findLast(hit => x >= hit.x && y >= hit.y && x < hit.x + hit.w && y < hit.y + hit.h);
+        const menu = this.menu;
+        this.menu = null;
+        this.drag = target?.action(x, y, menu) || null;
+        this.changed();
+      }
+      move(event) {
+        if (!this.drag) return;
+        this.drag.move(...this.point(event));
+        this.paint();
+      }
+      up() {
+        if (!this.drag) return;
+        this.drag.end?.();
+        this.drag = null;
+        this.paint();
+      }
+      key(event) {
+        const name = { F1: 'panel', F2: 'new', F3: 'next', F4: 'zoom', F9: 'close', F10: 'leave' }[event.key];
+        if (!name || event.ctrlKey || event.altKey || event.metaKey) return;
+        event.preventDefault();
+        this.menu = null;
+        this.left ? this.left = false : this.command(name);
+        this.changed();
+      }
+      changed() {
+        this.buttons.forEach(button => button.setAttribute('aria-pressed', false));
+        this.paint();
+      }
+      mover(win, grid = [1, 1], snapEdges = true) {
+        const [ax, ay, aw, ah] = this.look.area;
+        const round = (value, size) => Math.round(value / size) * size;
+        return (x, y) => {
+          this.focus(win);
+          let dx = x - win.x, dy = y - win.y, target = null;
+          return {
+            preview: () => target,
+            move: (mx, my) => {
+              if (win.restore) {
+                const { w, h } = win.restore;
+                dx = Math.min(dx, w - 120);
+                Object.assign(win, { w, h, restore: null });
+              }
+              win.x = Math.max(ax, Math.min(ax + aw - win.w, round(mx - dx, grid[0])));
+              win.y = Math.max(ay, Math.min(ay + ah - win.h, round(my - dy, grid[1])));
+              if (snapEdges) {
+                target = mx <= 4 ? [ax, ay, aw / 2, ah] : mx >= W - 5 ? [ax + aw / 2, ay, aw / 2, ah]
+                  : my <= 4 ? this.look.area : null;
+              }
+            },
+            end: () => { if (target) this.snap(win, target); },
+          };
+        };
+      }
+      resizer(win, grid = [1, 1]) {
+        const [ax, ay, aw, ah] = this.look.area;
+        const round = (value, size) => Math.round(value / size) * size;
+        return (x, y) => {
+          this.focus(win);
+          const { w, h } = win;
+          win.restore = null;
+          return { move: (mx, my) => {
+            win.w = Math.max(384, Math.min(ax + aw - win.x, round(w + mx - x, grid[0])));
+            win.h = Math.max(200, Math.min(ay + ah - win.y, round(h + my - y, grid[1])));
+          } };
+        };
+      }
+      paint() {
+        this.hits = [];
+        this.g.reset();
+        if (this.left) this.paintLeft(); else this.look.paint(this, this.g);
+        const fewer = Math.round(this.g.pixelCommands / this.g.commands);
+        const number = value => value.toLocaleString('en-US');
+        this.cost.innerHTML = `Drawing this whole screen takes <b>${number(this.g.commands)}</b> draw commands with a glyph command, or ${number(this.g.pixelCommands)} with today's text drawing` + (fewer > 1 ? ` (about ${fewer} times as many).` : '.');
+      }
+      paintLeft() {
+        this.g.rect(0, 0, W, H, '#000000');
+        this.g.text('K> ', 24, 24, '#55ff55', 3);
+        this.g.rect(78, 22, 18, 26, '#55ff55');
+        this.g.text('Back in the text console. Click to return to the desktop.', 24, 70, '#2f8f2f');
+        this.hit(0, 0, W, H, () => { this.left = false; });
+      }
+    }
+
+    const CURSOR = (() => {
+      const rows = ['1', '11', '121', '1221', '12221', '122221', '1222221', '12222221', '122222221', '1222221111', '1221221', '121 1221', '11  1221', '1    1221', '     1221', '      11'];
+      const image = document.createElement('canvas');
+      image.width = 12;
+      image.height = 16;
+      const ctx = image.getContext('2d');
+      rows.forEach((row, y) => [...row].forEach((value, x) => {
+        if (value === ' ') return;
+        ctx.fillStyle = value === '1' ? PAPER : INK;
+        ctx.fillRect(x, y, 1, 1);
+      }));
+      return `url(${image.toDataURL()}) 0 0, default`;
+    })();
+
+    const center = (g, text, x, y, w, color, scale = 2) => g.text(text, Math.round(x + (w - (text.length * 6 - 1) * scale) / 2), y, color, scale);
+
+    function drawSystem(g, desk, x, y, w, colors) {
+      const rows = processRows(desk);
+      const memory = rows.length / 8;
+      const bar = w - 132;
+      const meter = (label, share, value, top) => {
+        g.text(label, x, top, colors.text);
+        g.rect(x + 108, top, bar - 80, 14, colors.track);
+        g.rect(x + 108, top, Math.round((bar - 80) * share), 14, colors.bar);
+        g.text(value, x + w - 12 * value.length, top, colors.dim);
+      };
+      meter('Memory', memory, Math.round(memory * 100) + '%', y);
+      meter('Slots', memory, rows.length + ' of 8', y + 30);
+      const at = [0, 72, 204, 324];
+      ['PID', 'Name', 'State', 'CPU'].forEach((label, i) => g.text(label, x + at[i], y + 76, colors.dim));
+      g.rect(x, y + 98, w, 2, colors.track);
+      rows.forEach((row, i) => {
+        const top = y + 112 + i * 26;
+        [String(row.pid), row.name || '-', row.state, row.cpu + '%'].forEach((value, column) => {
+          g.text(value, x + at[column], top, column ? colors.text : colors.bar);
+        });
+      });
+    }
+
+    /* ---------- 1. Nightfall ---------- */
+    const nightfall = {
+      area: [0, 0, W, H - 56],
+      spawn: id => [[60, 60, 984, 562], [420, 400, 984, 562], [880, 60, 984, 562], [140, 440, 984, 562]][id - 1],
+      scenes: {
+        'Empty': { windows: [] },
+        'Two shells': { windows: [[72, 84, 984, 562], [420, 560, 744, 402]] },
+        'Four shells': { windows: [[36, 32, 984, 562], [900, 80, 984, 562], [120, 430, 984, 562], [980, 540, 800, 442]], focus: 3 },
+        'Menu and system': { windows: [[72, 84, 984, 562], [420, 480, 744, 402]], panel: true, menu: 'main' },
+      },
+      paint(desk, g) {
+        const bottom = H - 56;
+        drawLandscape(g, bottom);
+        drawMantis(g, 906, 126, 10, 17, ['#3c7a59', '#4f9c68', '#8fc766']);
+        if (!desk.windows.length) {
+          g.bitmap(WORDMARK, 116, 330, 11, 19, column => column < 38 ? INK : LIME);
+          g.text('Your system is ready.', 116, 510, QUIET, 3);
+          g.rect(118, 576, 242, 56, LIME);
+          g.rect(116, 578, 246, 52, LIME);
+          center(g, 'New shell', 116, 597, 190, PAPER, 2);
+          g.text('F2', 314, 597, '#4d7a2c');
+          desk.hit(116, 576, 246, 56, () => desk.command('new'));
+        }
+        desk.windows.forEach(win => this.window(desk, g, win, win === desk.focused));
+        const preview = desk.drag?.preview?.();
+        if (preview) g.box(preview[0] + 8, preview[1] + 8, preview[2] - 16, preview[3] - 16, 4, LIME);
+        if (desk.panel) this.panel(desk, g);
+        this.bar(desk, g);
+        if (desk.menu) this.menu(desk, g);
+      },
+      window(desk, g, win, focused) {
+        const { x, y, w, h } = win;
+        const edge = focused ? '#4b7f56' : '#1f4034';
+        if (!win.restore) {
+          g.rect(x + w, y + 10, 8, h - 2, '#040a09');
+          g.rect(x + 10, y + h, w - 2, 8, '#040a09');
+        }
+        g.rect(x, y, w, h, edge);
+        g.rect(x + 2, y + 2, w - 4, 36, focused ? '#174534' : '#0d251e');
+        g.rect(x + 2, y + 38, w - 4, h - 40, '#07110f');
+        if (focused) g.rect(x, y, w, 3, LIME);
+        const label = 'Shell ' + win.id;
+        g.text(label, x + 16, y + 14, focused ? INK : QUIET);
+        g.text('pid ' + win.pid, x + 28 + label.length * 12, y + 14, focused ? '#7fae8f' : '#4f7564');
+        const icon = focused ? INK : QUIET;
+        g.box(x + w - 71, y + 14, 14, 13, 2, icon);
+        g.text('x', x + w - 29, y + 13, icon);
+        drawTerminal(g, win.id, x + 14, y + 52, w - 28, h - 64, focused, { text: focused ? INK : QUIET, prompt: focused ? LIME : '#6b9a58', idle: '#4f7564' });
+        const grip = focused ? LIME : '#4f7564';
+        g.rect(x + w - 8, y + h - 16, 3, 3, grip);
+        g.rect(x + w - 8, y + h - 8, 3, 3, grip);
+        g.rect(x + w - 16, y + h - 8, 3, 3, grip);
+        desk.hit(x, y, w, h, () => desk.focus(win));
+        desk.hit(x, y, w, 38, desk.mover(win));
+        desk.hit(x + w - 84, y, 40, 38, () => { desk.focus(win); desk.toggleZoom(win); });
+        desk.hit(x + w - 44, y, 44, 38, () => desk.close(win));
+        desk.hit(x + w - 24, y + h - 24, 24, 24, desk.resizer(win));
+      },
+      bar(desk, g) {
+        const y = H - 56;
+        g.rect(0, y, W, 56, '#07130f');
+        g.rect(0, y, W, 2, '#24493a');
+        if (desk.menu) g.rect(0, y + 2, 172, 54, '#174534');
+        g.bitmap(MARK, 18, y + 15, 2, 2, LIME);
+        g.text('MantOS', 68, y + 22, INK);
+        desk.hit(0, y, W, 56, () => {});
+        desk.hit(0, y, 172, 56, (x, yy, menu) => { desk.menu = menu ? null : 'main'; });
+        const full = desk.windows.length === 4;
+        g.rect(188, y + 11, 148, 36, full ? '#24493a' : LIME);
+        center(g, 'New shell', 188, y + 22, 148, full ? '#6f9080' : PAPER);
+        if (!full) desk.hit(188, y + 11, 148, 36, () => desk.command('new'));
+        desk.byId().forEach((win, i) => {
+          const x = 360 + i * 204, active = win === desk.focused;
+          g.rect(x, y + 11, 192, 36, active ? '#174534' : '#0d251e');
+          if (active) g.rect(x, y + 11, 192, 3, LIME);
+          g.text('Shell ' + win.id, x + 16, y + 22, active ? INK : QUIET);
+          desk.hit(x, y + 8, 192, 40, () => desk.focus(win));
+        });
+        const count = `${desk.windows.length + 3} of 8 processes`;
+        g.text(count, W - 24 - count.length * 12, y + 22, desk.panel ? LIME : QUIET);
+        desk.hit(W - 260, y, 260, 56, () => desk.command('panel'));
+      },
+      menu(desk, g) {
+        const items = [['New shell', 'F2', 'new'], ['System', 'F1', 'panel'], ['Leave desktop', 'F10', 'leave']];
+        const h = items.length * 44 + 12, y = H - 56 - h;
+        g.rect(0, y, 300, h, '#4b7f56');
+        g.rect(0, y + 2, 298, h - 2, '#0d251e');
+        items.forEach(([label, key, name], i) => {
+          const top = y + 6 + i * 44;
+          g.text(label, 20, top + 15, INK);
+          g.text(key, 278 - key.length * 12, top + 15, '#7fae8f');
+          desk.hit(0, top, 300, 44, () => desk.command(name));
+        });
+      },
+      panel(desk, g) {
+        const w = 460, h = 390, x = W - w - 20, y = H - 56 - h - 20;
+        g.rect(x, y, w, h, '#4b7f56');
+        g.rect(x + 2, y + 2, w - 4, 36, '#174534');
+        g.rect(x + 2, y + 38, w - 4, h - 40, '#07110f');
+        g.text('System', x + 16, y + 14, INK);
+        g.text('x', x + w - 29, y + 13, INK);
+        drawSystem(g, desk, x + 20, y + 58, w - 40, { text: INK, dim: QUIET, bar: LIME, track: '#174534' });
+        desk.hit(x, y, w, h, () => {});
+        desk.hit(x + w - 44, y, 44, 38, () => desk.command('panel'));
+      },
+    };
+
+    /* ---------- 2. Console ---------- */
+    const consoleLook = {
+      spawn: () => [0, 0, 0, 0],
+      scenes: {
+        'Empty': { windows: [] },
+        'One shell': { windows: [0] },
+        'Two shells': { windows: [0, 0], focus: 1 },
+        'Three shells': { windows: [0, 0, 0], focus: 1 },
+        'Four shells': { windows: [0, 0, 0, 0], focus: 2 },
+        'With system': { windows: [0, 0], focus: 1, panel: true },
+      },
+      tiles(count, [x, y, w, h], gap) {
+        const hw = (w - gap) / 2, hh = (h - gap) / 2, right = x + hw + gap, low = y + hh + gap;
+        return [
+          [],
+          [[x, y, w, h]],
+          [[x, y, hw, h], [right, y, hw, h]],
+          [[x, y, hw, h], [right, y, hw, hh], [right, low, hw, hh]],
+          [[x, y, hw, hh], [right, y, hw, hh], [x, low, hw, hh], [right, low, hw, hh]],
+        ][count];
+      },
+      paint(desk, g) {
+        g.rect(0, 0, W, H, PAPER);
+        this.header(desk, g);
+        this.footer(desk, g);
+        let area = [16, 74, W - 32, H - 74 - 72];
+        if (desk.panel) {
+          this.frame(g, W - 496, 74, 480, area[3], 'System', '', false);
+          drawSystem(g, desk, W - 472, 112, 432, { text: INK, dim: QUIET, bar: LIME, track: '#1b3a2f' });
+          desk.hit(W - 496, 74, 480, area[3], () => {});
+          area = [16, 74, W - 32 - 496, area[3]];
+        }
+        const shown = desk.zoom ? [desk.focused] : desk.byId();
+        const tiles = this.tiles(shown.length, area, 16);
+        shown.forEach((win, i) => {
+          const [x, y, w, h] = tiles[i], focused = win === desk.focused;
+          this.frame(g, x, y, w, h, `${win.id} Shell`, 'pid ' + win.pid, focused);
+          drawTerminal(g, win.id, x + 18, y + 26, w - 36, h - 38, focused, { text: focused ? INK : QUIET, prompt: focused ? LIME : '#6b9a58', idle: '#4f7564' });
+          desk.hit(x, y, w, h, () => desk.focus(win));
+        });
+        if (!shown.length) {
+          const wide = !desk.panel;
+          if (wide) drawMantis(g, 880, 128, 10, 17, ['#65bd89', '#6bd584', '#e2ff9c']);
+          g.bitmap(WORDMARK, 130, 350, 11, 19, column => column < 38 ? INK : LIME);
+          g.text('K>', 130, 530, LIME, 3);
+          g.text('Your system is ready.', 184, 530, QUIET, 3);
+          g.rect(568, 526, 18, 26, LIME);
+          g.rect(130, 596, 232, 44, LIME);
+          g.text('[F2] New shell', 162, 611, PAPER);
+          desk.hit(130, 596, 232, 44, () => desk.command('new'));
+        }
+      },
+      frame(g, x, y, w, h, title, note, focused) {
+        g.box(x, y + 6, w, h - 6, 2, focused ? LIME : '#2b5243');
+        const width = title.length * 12 + 20;
+        g.rect(x + 16, y - 2, width, 20, focused ? LIME : PAPER);
+        g.text(title, x + 27, y + 1, focused ? PAPER : QUIET);
+        if (!note) return;
+        const left = x + w - 36 - note.length * 12;
+        g.rect(left, y + 6, note.length * 12 + 20, 2, PAPER);
+        g.text(note, left + 11, y, focused ? LIME : '#5f8573');
+      },
+      rule(g, y) { g.rect(0, y, W, 2, '#2b5243'); g.rect(0, y + 5, W, 2, '#2b5243'); },
+      header(desk, g) {
+        g.bitmap(MARK, 18, 9, 2, 2, LIME);
+        g.text('MantOS', 66, 17, INK);
+        g.text('/ CONSOLE', 150, 17, '#5f8573');
+        [1, 2, 3, 4].forEach((slot, i) => {
+          const win = desk.windows.find(item => item.id === slot);
+          const x = 860 + i * 52, active = win && win === desk.focused;
+          if (active) g.rect(x, 9, 40, 30, LIME);
+          else g.box(x, 9, 40, 30, 2, win ? '#5f8573' : '#1b3a2f');
+          g.text(String(slot), x + 15, 17, active ? PAPER : win ? INK : '#2b5243');
+          if (win) desk.hit(x, 4, 40, 40, () => desk.focus(win));
+        });
+        const count = `${desk.windows.length + 3} of 8 processes`;
+        g.text(count, W - 18 - count.length * 12, 17, QUIET);
+        this.rule(g, 48);
+      },
+      footer(desk, g) {
+        this.rule(g, H - 56);
+        let x = 18;
+        const keys = [['F1', 'System', 'panel'], ['F2', 'New shell', 'new'], ['F3', 'Next', 'next'], ['F4', desk.zoom ? 'Unzoom' : 'Zoom', 'zoom'], ['F9', 'Close', 'close'], ['F10', 'Leave', 'leave']];
+        for (const [key, label, name] of keys) {
+          const enabled = name === 'panel' || name === 'leave' || (name === 'new' ? desk.windows.length < 4 : desk.windows.length > 0);
+          const kw = key.length * 12 + 14, total = kw + 12 + label.length * 12;
+          g.rect(x, H - 37, kw, 26, enabled ? '#1b3a2f' : '#0f1f1a');
+          g.text(key, x + 8, H - 31, enabled ? LIME : '#2b5243');
+          g.text(label, x + kw + 12, H - 31, enabled ? INK : '#3b6352');
+          if (enabled) desk.hit(x, H - 48, total + 12, 48, () => desk.command(name));
+          x += total + 40;
+        }
+      },
+    };
+
+    /* ---------- 3. Cells ---------- */
+    const COLS = 160, ROWS = 54, CW = 12, CH = 20;
+    const cells = {
+      area: [0, CH, W, (ROWS - 2) * CH],
+      spawn: id => [[4, 3, 82, 27], [40, 16, 82, 27], [74, 5, 82, 27], [12, 24, 82, 27]][id - 1].map((v, i) => v * (i % 2 ? CH : CW)),
+      scenes: Object.fromEntries(Object.entries({
+        'Empty': { windows: [] },
+        'Two shells': { windows: [[4, 4, 60, 22], [20, 27, 62, 20]] },
+        'Four shells': { windows: [[3, 3, 82, 25], [73, 5, 82, 25], [10, 25, 82, 25], [86, 30, 66, 20]], focus: 3 },
+        'Menu and system': { windows: [[4, 4, 60, 22], [20, 27, 62, 20]], panel: true, menu: 'window' },
+      }).map(([name, scene]) => [name, { ...scene, windows: scene.windows.map(rect => rect.map((v, i) => v * (i % 2 ? CH : CW))) }])),
+      put(x, y, text, fg, bg) {
+        [...text].forEach((char, i) => {
+          if (x + i < 0 || x + i >= COLS || y < 0 || y >= ROWS) return;
+          const cell = this.grid[y * COLS + x + i];
+          cell.char = char;
+          cell.fg = fg;
+          if (bg) cell.bg = bg;
+        });
+      },
+      fill(x, y, w, h, bg) { for (let r = 0; r < h; r++) this.put(x, y + r, ' '.repeat(w), bg, bg); },
+      shadow(x, y, w, h) {
+        for (let r = y; r < Math.min(y + h, ROWS - 1); r++) {
+          for (let c = x; c < Math.min(x + w, COLS); c++) {
+            const cell = this.grid[r * COLS + c];
+            cell.bg = '#05120d';
+            cell.fg = '#1f4636';
+          }
+        }
+      },
+      frame(x, y, w, h, title, focused, bg) {
+        const line = focused ? '═║╔╗╚╝' : '─│┌┐└┘';
+        const color = focused ? LIME : '#4f8a6b';
+        this.shadow(x + 2, y + 1, w, h);
+        this.fill(x, y, w, h, bg);
+        this.put(x, y, line[2] + line[0].repeat(w - 2) + line[3], color);
+        for (let r = 1; r < h - 1; r++) { this.put(x, y + r, line[1], color); this.put(x + w - 1, y + r, line[1], color); }
+        this.put(x, y + h - 1, line[4] + line[0].repeat(w - 2) + line[5], color);
+        const label = ` ${title} `;
+        this.put(x + Math.floor((w - label.length) / 2), y, label, focused ? PAPER : '#a9d3bb', focused ? LIME : bg);
+        this.put(x + w - 5, y, '[x]', focused ? INK : '#4f8a6b');
+      },
+      paint(desk, g) {
+        const back = '#0f3b2c';
+        this.grid = Array.from({ length: COLS * ROWS }, () => ({ char: ' ', fg: back, bg: back }));
+        MANTIS.forEach((line, r) => [...line].forEach((char, c) => {
+          if (char !== ' ') this.put(60 + c, 4 + r, char, tone(char, ['#2b6b4e', '#37855e', '#5aae72']));
+        }));
+        if (!desk.windows.length) {
+          WORDMARK.forEach((row, r) => [...row].forEach((char, c) => {
+            if (char === '#') this.put(5 + c, 19 + r, ' ', INK, c < 38 ? INK : LIME);
+          }));
+          this.put(5, 28, 'Your system is ready.', '#c4dccd');
+          this.shadow(7, 32, 18, 1);
+          this.put(6, 31, '  New shell  F2  '.padEnd(18), PAPER, LIME);
+          desk.hit(6 * CW, 30 * CH, 18 * CW, 3 * CH, () => desk.command('new'));
+        }
+        for (const win of desk.windows) {
+          const focused = win === desk.focused;
+          const [x, y, w, h] = [Math.round(win.x / CW), Math.round(win.y / CH), Math.round(win.w / CW), Math.round(win.h / CH)];
+          this.frame(x, y, w, h, `Shell ${win.id}`, focused, '#04100c');
+          const lines = terminalLines(win.id, w - 2, h - 2);
+          lines.forEach((line, r) => {
+            this.put(x + 1, y + 1 + r, line.text.slice(0, line.prompt), focused ? LIME : '#6b9a58');
+            this.put(x + 1 + line.prompt, y + 1 + r, line.text.slice(line.prompt), focused ? '#8dff8d' : '#5fa877');
+          });
+          this.put(x + 1 + lines.at(-1).text.length, y + lines.length, ' ', LIME, focused ? LIME : '#2b5b45');
+          desk.hit(win.x, win.y, win.w, win.h, () => desk.focus(win));
+          desk.hit(win.x, win.y, win.w, CH, desk.mover(win, [CW, CH], false));
+          desk.hit(win.x + win.w - 5 * CW, win.y, 3 * CW, CH, () => desk.close(win));
+          desk.hit(win.x + win.w - 2 * CW, win.y + win.h - CH, 2 * CW, CH, desk.resizer(win, [CW, CH]));
+        }
+        if (desk.panel) this.panel(desk);
+        this.bars(desk);
+        this.flush(g);
+      },
+      panel(desk) {
+        const x = 112, y = 32, w = 44, rows = processRows(desk), h = rows.length + 8;
+        this.frame(x, y, w, h, 'System', false, '#0a2a20');
+        const used = Math.round(rows.length / 8 * 20);
+        this.put(x + 3, y + 2, 'Memory', INK);
+        this.put(x + 12, y + 2, ' '.repeat(20), INK, '#1d5440');
+        this.put(x + 12, y + 2, ' '.repeat(used), INK, LIME);
+        this.put(x + 34, y + 2, Math.round(rows.length / 8 * 100) + '%', '#a9d3bb');
+        this.put(x + 3, y + 4, 'PID   Name       State      CPU', '#a9d3bb');
+        rows.forEach((row, i) => {
+          this.put(x + 3, y + 5 + i, String(row.pid).padEnd(6), LIME);
+          this.put(x + 9, y + 5 + i, (row.name || '-').padEnd(11) + row.state.padEnd(11) + row.cpu + '%', INK);
+        });
+        desk.hit(x * CW, y * CH, w * CW, h * CH, () => {});
+        desk.hit((x + w - 5) * CW, y * CH, 3 * CW, CH, () => desk.command('panel'));
+      },
+      bars(desk) {
+        const bg = '#1b5f47';
+        this.fill(0, 0, COLS, 1, bg);
+        this.fill(0, ROWS - 1, COLS, 1, bg);
+        desk.hit(0, 0, W, CH, () => {});
+        desk.hit(0, (ROWS - 1) * CH, W, CH, () => {});
+        for (const [name, label, x] of [['main', ' MantOS ', 1], ['window', ' Window ', 10]]) {
+          const open = desk.menu === name;
+          this.put(x, 0, label, open ? PAPER : INK, open ? LIME : bg);
+          desk.hit(x * CW, 0, label.length * CW, CH, (px, py, menu) => { desk.menu = menu === name ? null : name; });
+        }
+        let x = 2;
+        for (const [key, label, name] of [['F1', 'System', 'panel'], ['F2', 'New shell', 'new'], ['F3', 'Next', 'next'], ['F4', 'Fill screen', 'zoom'], ['F9', 'Close', 'close']]) {
+          this.put(x, ROWS - 1, key, LIME);
+          this.put(x + key.length + 1, ROWS - 1, label, INK);
+          const width = key.length + label.length + 1;
+          desk.hit(x * CW, (ROWS - 1) * CH, width * CW, CH, () => desk.command(name));
+          x += width + 3;
+        }
+        const count = `${desk.windows.length + 3} of 8 processes`;
+        this.put(COLS - 2 - count.length, ROWS - 1, count, '#c4dccd');
+        if (!desk.menu) return;
+        const main = desk.menu === 'main';
+        const items = main
+          ? [['New shell', 'F2', () => desk.command('new')], ['System', 'F1', () => desk.command('panel')], ['Leave desktop', 'F10', () => desk.command('leave')]]
+          : [...desk.byId().map(win => [`Shell ${win.id}`, '', () => desk.focus(win)]), ['Next window', 'F3', () => desk.command('next')], ['Close window', 'F9', () => desk.command('close')]];
+        const left = main ? 1 : 10, width = 26;
+        this.shadow(left + 2, 2, width, items.length + 2);
+        this.fill(left, 1, width, items.length + 2, bg);
+        this.put(left, 1, '┌' + '─'.repeat(width - 2) + '┐', '#8fd0ad');
+        items.forEach(([label, key, action], i) => {
+          this.put(left, 2 + i, '│ ' + label.padEnd(width - 4 - key.length) + key + ' │', '#8fd0ad');
+          this.put(left + 2, 2 + i, label, INK);
+          this.put(left + width - 2 - key.length, 2 + i, key, LIME);
+          desk.hit(left * CW, (2 + i) * CH, width * CW, CH, action);
+        });
+        this.put(left, 2 + items.length, '└' + '─'.repeat(width - 2) + '┘', '#8fd0ad');
+      },
+      flush(g) {
+        for (let r = 0; r < ROWS; r++) {
+          for (let c = 0; c < COLS;) {
+            const { bg } = this.grid[r * COLS + c];
+            let end = c + 1;
+            while (end < COLS && this.grid[r * COLS + end].bg === bg) end++;
+            g.rect(c * CW, r * CH, (end - c) * CW, CH, bg);
+            c = end;
+          }
+          for (let c = 0; c < COLS; c++) {
+            const { char, fg } = this.grid[r * COLS + c];
+            g.glyph(char, c * CW + (BOX[char] ? 0 : 1), r * CH + (BOX[char] ? 0 : 2), fg);
+          }
+        }
+      },
+    };
+
+    /* The desktop as compositor.rs draws it now. */
+    function drawToday() {
+      const g = new Gfx(document.querySelector('#today'));
+      g.rect(0, 0, W, H, 'rgb(18,28,45)');
+      for (let x = 0; x < W; x += 120) g.rect(x, 0, 1, H, 'rgb(30,45,65)');
+      for (let y = 0; y < H; y += 120) g.rect(0, y, W, 1, 'rgb(30,45,65)');
+      [[60, 1, false], [760, 2, true]].forEach(([x, slot, focused]) => {
+        const y = 60, w = 640, h = 360, border = focused ? 'rgb(100,180,230)' : 'rgb(35,50,70)';
+        g.rect(x, y, w, h, 'rgb(8,12,18)');
+        g.rect(x, y, w, 32, focused ? 'rgb(70,130,190)' : 'rgb(45,65,90)');
+        g.box(x, y, w, h, 2, border);
+        g.text('SHELL', x + 10, y + 9, '#ffffff', 2, true);
+        g.rect(x + w - 26, y + 6, 20, 20, 'rgb(180,65,75)');
+        g.text('X', x + w - 21, y + 9, '#ffffff', 2, true);
+        terminalLines(slot, 40, 15).forEach((line, row) => g.text(line.text, x + 8, y + 40 + row * 14, 'rgb(220,230,235)', 2, true));
+        g.rect(x + w - 20, y + h - 20, 20, 20, border);
+        g.rect(x + w - 20, y + h - 1, 12, 1, 'rgb(220,230,235)');
+        g.rect(x + w - 1, y + h - 20, 1, 12, 'rgb(220,230,235)');
+      });
+      g.rect(0, H - 48, W, 48, 'rgb(25,35,50)');
+      g.rect(0, H - 48, W, 2, 'rgb(70,100,130)');
+      ['SHELL', 'HELLO'].forEach((label, i) => {
+        g.rect(i * 160 + 4, H - 42, 152, 34, 'rgb(45,65,90)');
+        g.text(label, i * 160 + 18, H - 33, 'rgb(240,240,240)', 2, true);
+      });
+    }
+
+    drawToday();
+    const desks = [['#nightfall', nightfall], ['#console', consoleLook], ['#cells', cells]].map(([id, look]) => {
+      const desk = new Desk(document.querySelector(id), look, 'Four shells');
+      const cell = document.createElement('td');
+      cell.textContent = desk.g.commands.toLocaleString('en-US');
+      document.querySelector('#counts').append(cell);
+      desk.show('Two shells');
+      return desk;
+    });
+  </script>
+</body>
+</html>

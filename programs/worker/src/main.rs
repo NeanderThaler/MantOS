@@ -1,64 +1,30 @@
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
 use core::panic::PanicInfo;
+
+use mantos_sdk as sdk;
+
+const FILE_CAPACITY: usize = 65536;
+// Supervisor-only memory and the unmapped gap between the image and the stack.
+const KERNEL_ADDRESS: usize = 0x1000;
+const GAP_ADDRESS: usize = 0x600000;
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
+    sdk::write_str("worker panic\n");
+    sdk::exit(1)
 }
-
-const SYS_WRITE_CHAR: u64 = 1;
-const SYS_WRITE_BYTES: u64 = 22;
-const SYS_YIELD: u64 = 16;
-const SYS_GETPID: u64 = 17;
-const SYS_FS_READ: u64 = 4;
 
 static mut MARKER: [u8; 64] = [0; 64];
-static mut IO_BUFFER: [u8; 64] = [0; 64];
+static mut IO_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
 
-fn syscall1(number: u64, arg1: u64) -> u64 {
-    let result: u64;
-    unsafe {
-        asm!("int 0x80", inlateout("rax") number => result, in("rdi") arg1);
-    }
-    result
+fn rejects_output(address: usize) -> bool {
+    let path = b"/hello.txt\0";
+    unsafe { sdk::raw::read_file(path.as_ptr(), address as *mut u8) == -2 }
 }
 
-fn syscall2(number: u64, arg1: u64, arg2: u64) -> u64 {
-    let result: u64;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("rax") number => result,
-            in("rdi") arg1,
-            in("rsi") arg2
-        );
-    }
-    result
-}
-
-fn write_bytes(bytes: &[u8]) {
-    let result = syscall2(
-        SYS_WRITE_BYTES,
-        bytes.as_ptr() as u64,
-        bytes.len() as u64,
-    );
-    if result == u64::MAX {
-        for byte in bytes {
-            syscall1(SYS_WRITE_CHAR, *byte as u64);
-        }
-    }
-}
-
-fn write_str(text: &str) {
-    write_bytes(text.as_bytes());
-}
-
-fn write_worker_status(pid: u64, status: &str) {
+fn write_worker_status(pid: u32, status: &str) {
     let mut output = [0u8; 64];
     output[..7].copy_from_slice(b"worker ");
     let mut length = 7;
@@ -76,35 +42,70 @@ fn write_worker_status(pid: u64, status: &str) {
     let count = core::cmp::min(status_bytes.len(), output.len() - length);
     output[length..length + count].copy_from_slice(&status_bytes[..count]);
     length += count;
-    write_bytes(&output[..length]);
+    sdk::write_bytes(&output[..length]);
 }
 
-fn sys_exit(status: u64) -> ! {
-    syscall1(0, status);
-    loop {
-        core::hint::spin_loop();
+#[inline(never)]
+fn check_stack_depth(depth: usize) -> bool {
+    if depth == 0 {
+        return true;
     }
+    let mut bytes = [0u8; 8192];
+    for (index, byte) in bytes.iter_mut().enumerate().step_by(256) {
+        unsafe {
+            core::ptr::write_volatile(byte, (depth as u8).wrapping_add(index as u8));
+        }
+    }
+    if !check_stack_depth(depth - 1) {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate().step_by(256) {
+        if unsafe { core::ptr::read_volatile(byte) } != (depth as u8).wrapping_add(index as u8) {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn overflow_stack() -> bool {
+    let mut byte = 0u8;
+    unsafe { core::ptr::write_volatile(&mut byte, 1) };
+    let result = overflow_stack();
+    unsafe { core::ptr::read_volatile(&byte) };
+    result
 }
 
 #[no_mangle]
-extern "C" fn worker_main() -> ! {
-    let pid = syscall1(SYS_GETPID, 0);
+pub extern "C" fn app_main() -> u64 {
+    let mut argument = [0u8; 16];
+    if let Some(length) = sdk::argument(0, &mut argument) {
+        if &argument[..length] == b"fault" {
+            unsafe { core::ptr::read_volatile(KERNEL_ADDRESS as *const u8) };
+            sdk::write_str("worker fault was ignored\n");
+            return 1;
+        }
+        if &argument[..length] == b"overflow" {
+            let _ = overflow_stack();
+            return 1;
+        }
+    }
+    if !check_stack_depth(75) {
+        sdk::write_str("stack-failed\n");
+        return 1;
+    }
+    sdk::write_str("stack-ok\n");
+
+    let pid = sdk::getpid();
     let marker = unsafe { &mut *core::ptr::addr_of_mut!(MARKER) };
     marker[0] = pid as u8;
     marker[1] = 0x5a;
 
-    let path = b"/hello.txt\0";
-    let output = syscall2(
-        SYS_FS_READ,
-        path.as_ptr() as u64,
-        core::ptr::addr_of_mut!(IO_BUFFER) as u64,
-    );
-    let kernel_output = syscall2(SYS_FS_READ, path.as_ptr() as u64, 0x1000);
-    let gap_output = syscall2(SYS_FS_READ, path.as_ptr() as u64, 0x600000);
+    let output = unsafe { &mut *core::ptr::addr_of_mut!(IO_BUFFER) };
     let status = if pid != 0
-        && output != u64::MAX - 2
-        && kernel_output == u64::MAX - 1
-        && gap_output == u64::MAX - 1
+        && sdk::read_file("/hello.txt", output).is_some()
+        && rejects_output(KERNEL_ADDRESS)
+        && rejects_output(GAP_ADDRESS)
         && marker[0] == pid as u8
         && marker[1] == 0x5a
     {
@@ -114,7 +115,7 @@ extern "C" fn worker_main() -> ! {
     };
     write_worker_status(pid, status);
 
-    let mut state = pid ^ 0x9e37_79b9;
+    let mut state = u64::from(pid) ^ 0x9e37_79b9;
     for _ in 0..250_000 {
         state = state
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -128,17 +129,17 @@ extern "C" fn worker_main() -> ! {
     }
 
     for _ in 0..1024 {
-        syscall1(SYS_YIELD, 0);
+        sdk::yield_now();
     }
     if pid != 0
         && marker[0] == pid as u8
         && marker[1] == 0x5a
         && marker[2] == state as u8
     {
-        write_str("preempt-ok\n");
+        sdk::write_str("preempt-ok\n");
     } else {
-        write_str("preempt-failed\n");
+        sdk::write_str("preempt-failed\n");
     }
-    write_str("worker done\n");
-    sys_exit(42)
+    sdk::write_str("worker done\n");
+    42
 }

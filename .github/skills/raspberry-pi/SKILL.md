@@ -8,6 +8,8 @@ argument-hint: "Command|Upload|Download [options]"
 
 Use the bundled [PowerShell helper](./raspberry.ps1) for SSH commands and SCP file transfers. The helper defaults to host `192.168.178.36`, user `pi`, port `22`, and the repository's `.env` file.
 
+The device at `192.168.178.36` was identified as **Raspberry Pi Model B Plus Rev 1.2** (Raspberry Pi 1 Model B+, revision 1.2), as reported by `/proc/device-tree/model`.
+
 ## Safety and credentials
 
 - Read `RASPBERRY_PASSWORD` from `.env` inside the helper. Never print, log, commit, or paste the password into chat, scripts, command output, or remote files.

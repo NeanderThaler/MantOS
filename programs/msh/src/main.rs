@@ -7,7 +7,6 @@ extern crate std;
 #[cfg(all(not(test), not(target_os = "none")))]
 fn main() {}
 
-use core::arch::asm;
 use mantos_sdk as sdk;
 #[cfg(all(not(test), target_os = "none"))]
 use core::panic::PanicInfo;
@@ -18,35 +17,10 @@ mod path;
 #[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
+    sdk::write_str("msh panic\n");
+    sdk::exit(1)
 }
 
-fn syscall1(number: u64, arg1: u64) -> u64 {
-    let result: u64;
-    unsafe {
-        asm!("int 0x80", inlateout("rax") number => result, in("rdi") arg1);
-    }
-    result
-}
-
-const SYS_WRITE_CHAR: u64 = 1;
-const SYS_WRITE_BYTES: u64 = 22;
-const SYS_FS_LIST: u64 = 3;
-const SYS_FS_READ: u64 = 4;
-const SYS_FS_IS_DIR: u64 = 5;
-const SYS_TRANSLATE: u64 = 6;
-const SYS_LAYOUT_RELOAD: u64 = 7;
-const SYS_WRITE_UNICODE: u64 = 8;
-const SYS_CLEAR_SCREEN: u64 = 9;
-const SYS_SET_CURSOR: u64 = 10;
-const SYS_WRITE_VGA: u64 = 11;
-const SYS_FS_EXISTS: u64 = 12;
-const SYS_FS_WRITE: u64 = 13;
-const SYS_RUN: u64 = 14;
-const SYS_WAIT: u64 = 15;
-const SYS_RUN_WITH_ARGS: u64 = 32;
 const MAX_ARGUMENTS: usize = 4;
 const DEFAULT_SEARCH_PATH: &[u8] = b"/bin";
 const LIST_CAPACITY: usize = 4096;
@@ -56,120 +30,38 @@ const SAVE_CAPACITY: usize = FILE_CAPACITY * 2;
 static mut LIST_BUFFER: [u8; LIST_CAPACITY] = [0; LIST_CAPACITY];
 static mut FILE_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
 static mut SAVE_BUFFER: [u8; SAVE_CAPACITY] = [0; SAVE_CAPACITY];
-static mut TERMINAL_ID: u64 = 0;
 
-fn terminal_id() -> u64 {
-    unsafe { TERMINAL_ID }
-}
-
+/// The desktop starts a shell with its terminal number and, optionally, a
+/// command to run first.
 fn initialize_terminal() -> bool {
     if sdk::argument_count() < 1 {
         return true;
     }
     let mut buffer = [0u8; 32];
-    let Some(length) = sdk::argument(0, &mut buffer) else {
-        return false;
-    };
-    let mut id = 0u64;
-    for byte in &buffer[..length] {
-        if !byte.is_ascii_digit() {
-            return false;
-        }
-        id = id * 10 + u64::from(byte - b'0');
+    match sdk::argument(0, &mut buffer).map(|length| &buffer[..length]) {
+        Some([digit @ b'1'..=b'4']) => sdk::terminal_bind(u64::from(digit - b'0')) == 0,
+        _ => false,
     }
-    if (1..=4).contains(&id) && sdk::terminal_bind(id) == 0 {
-        unsafe { *core::ptr::addr_of_mut!(TERMINAL_ID) = id };
-        true
-    } else {
-        false
-    }
-}
-
-fn syscall2(number: u64, arg1: u64, arg2: u64) -> u64 {
-    let result: u64;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("rax") number => result,
-            in("rdi") arg1,
-            in("rsi") arg2
-        );
-    }
-    result
-}
-
-fn syscall3(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
-    let result: u64;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("rax") number => result,
-            in("rdi") arg1,
-            in("rsi") arg2,
-            in("rdx") arg3
-        );
-    }
-    result
 }
 
 fn sys_write_char(byte: u8) {
-    if terminal_id() != 0 {
-        let bytes = [byte];
-        let _ = sdk::terminal_write(terminal_id(), &bytes);
-        return;
-    }
-    syscall1(SYS_WRITE_CHAR, byte as u64);
+    sdk::write_char(byte);
 }
 
 fn sys_write_bytes(bytes: &[u8]) {
-    if terminal_id() != 0 {
-        let _ = sdk::terminal_write(terminal_id(), bytes);
-        return;
-    }
-    let result = syscall2(
-        SYS_WRITE_BYTES,
-        bytes.as_ptr() as u64,
-        bytes.len() as u64,
-    );
-    if result == u64::MAX {
-        for byte in bytes {
-            sys_write_char(*byte);
-        }
-    }
+    sdk::write_bytes(bytes);
 }
 
 pub(crate) fn sys_write_str(text: &str) {
-    sys_write_bytes(text.as_bytes());
+    sdk::write_str(text);
 }
 
 fn sys_write_unicode(character: char) {
-    let mut encoded = [0u8; 4];
-    if terminal_id() != 0 {
-        let _ = sdk::terminal_write(
-            terminal_id(),
-            character.encode_utf8(&mut encoded).as_bytes(),
-        );
-        return;
-    }
-    syscall1(SYS_WRITE_UNICODE, character as u32 as u64);
+    sdk::write_unicode(character);
 }
 
 pub(crate) fn sys_translate(scancode: u8, shift: bool) -> Option<char> {
-    let result = syscall2(SYS_TRANSLATE, scancode as u64, shift as u64);
-    if result == 0 || result > 0x10ffff {
-        None
-    } else {
-        core::char::from_u32(result as u32)
-    }
-}
-
-fn sys_reload_layout() -> Option<u64> {
-    let result = syscall1(SYS_LAYOUT_RELOAD, 0);
-    if result == u64::MAX {
-        None
-    } else {
-        Some(result)
-    }
+    sdk::translate(scancode, shift)
 }
 
 fn append_character(buffer: &mut [u8], length: &mut usize, character: char) -> bool {
@@ -218,110 +110,47 @@ pub(crate) fn save_output() -> &'static mut [u8] {
     }
 }
 
-fn sys_failed(result: u64) -> bool {
-    (result as i64) < 0
+fn path_text(path: &[u8]) -> Option<&str> {
+    let end = path
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(path.len());
+    core::str::from_utf8(&path[..end]).ok()
 }
 
 pub(crate) fn sys_clear_screen() {
-    if terminal_id() == 0 {
-        syscall1(SYS_CLEAR_SCREEN, 0);
-    }
+    sdk::clear_screen();
 }
 
 pub(crate) fn sys_set_cursor(row: usize, column: usize) {
-    if terminal_id() == 0 {
-        syscall2(SYS_SET_CURSOR, row as u64, column as u64);
-    }
+    sdk::set_cursor(row, column);
 }
 
 pub(crate) fn sys_write_vga(bytes: &[u8]) {
     if !bytes.is_empty() {
-        if terminal_id() != 0 {
-            sys_write_bytes(bytes);
-        } else {
-            syscall2(SYS_WRITE_VGA, bytes.as_ptr() as u64, bytes.len() as u64);
-        }
+        sdk::write_vga(bytes);
     }
 }
 
 pub(crate) fn sys_file_exists(path: &[u8]) -> Option<bool> {
-    let result = syscall1(SYS_FS_EXISTS, path.as_ptr() as u64);
-    if sys_failed(result) {
-        None
-    } else {
-        Some(result == 1)
-    }
+    path_text(path).map(sdk::file_exists)
 }
 
 pub(crate) fn sys_path_is_directory(path: &[u8]) -> bool {
-    syscall1(SYS_FS_IS_DIR, path.as_ptr() as u64) == 1
+    path_text(path).is_some_and(sdk::path_is_directory)
 }
 
 pub(crate) fn sys_read_file(path: &[u8], output: &mut [u8]) -> Option<usize> {
-    let result = syscall2(SYS_FS_READ, path.as_ptr() as u64, output.as_mut_ptr() as u64);
-    if sys_failed(result) || result as usize > output.len() {
-        None
-    } else {
-        Some(result as usize)
-    }
+    sdk::read_file(path_text(path)?, output)
 }
 
 pub(crate) fn sys_write_file(path: &[u8], data: &[u8]) -> bool {
-    syscall3(
-        SYS_FS_WRITE,
-        path.as_ptr() as u64,
-        data.as_ptr() as u64,
-        data.len() as u64,
-    ) == 0
+    path_text(path).is_some_and(|path| sdk::write_file(path, data))
 }
 
-fn sys_run(path: &[u8]) -> i64 {
-    syscall1(SYS_RUN, path.as_ptr() as u64) as i64
-}
-
-fn sys_run_with_args(
-    path: &[u8],
-    arguments: &[[u8; path::PATH_CAPACITY]; MAX_ARGUMENTS],
-    count: usize,
-) -> i64 {
-    let mut pointers = [0u64; MAX_ARGUMENTS];
-    for index in 0..count {
-        pointers[index] = arguments[index].as_ptr() as u64;
-    }
-    syscall3(
-        SYS_RUN_WITH_ARGS,
-        path.as_ptr() as u64,
-        pointers.as_ptr() as u64,
-        count as u64,
-    ) as i64
-}
-
-fn sys_wait(pid: u32) -> i64 {
-    syscall1(SYS_WAIT, pid as u64) as i64
-}
-
+/// Returns 0 if no key is waiting. Callers should wait for an event then.
 pub(crate) fn sys_read_char() -> u8 {
-    if terminal_id() != 0 {
-        let mut buffer = [0u8; 1];
-        loop {
-            let result = sdk::terminal_read(terminal_id(), &mut buffer);
-            if result > 0 {
-                return buffer[0];
-            }
-            if result < 0 {
-                return 0;
-            }
-            sdk::yield_now();
-        }
-    }
-    syscall1(2, 0) as u8
-}
-
-fn sys_exit() -> ! {
-    syscall1(0, 0);
-    loop {
-        core::hint::spin_loop();
-    }
+    sdk::read_char()
 }
 
 fn command_equals(command: &[u8], expected: &[u8]) -> bool {
@@ -349,20 +178,11 @@ fn list_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: 
         }
     };
     let output = list_output();
-    let result = syscall2(
-        SYS_FS_LIST,
-        resolved.as_ptr() as u64,
-        output.as_mut_ptr() as u64,
-    );
-    if sys_failed(result) {
+    let Some(length) = path_text(&resolved).and_then(|path| sdk::list_directory(path, output))
+    else {
         sys_write_str("Could not list directory\n");
         return;
-    }
-    let length = result as usize;
-    if length > output.len() {
-        sys_write_str("Invalid directory response\n");
-        return;
-    }
+    };
     sys_write_bytes(&output[..length]);
 }
 
@@ -376,20 +196,10 @@ fn read_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize
         }
     };
     let output = file_output();
-    let result = syscall2(
-        SYS_FS_READ,
-        resolved.as_ptr() as u64,
-        output.as_mut_ptr() as u64,
-    );
-    if sys_failed(result) {
+    let Some(length) = sys_read_file(&resolved, output) else {
         sys_write_str("Could not read file\n");
         return;
-    }
-    let length = result as usize;
-    if length > output.len() {
-        sys_write_str("Invalid file response\n");
-        return;
-    }
+    };
     sys_write_bytes(&output[..length]);
 }
 
@@ -402,7 +212,7 @@ fn change_directory(argument: &[u8], cwd: &mut [u8; path::PATH_CAPACITY], cwd_le
             return;
         }
     };
-    if syscall1(SYS_FS_IS_DIR, resolved.as_ptr() as u64) != 1 {
+    if !sys_path_is_directory(&resolved) {
         sys_write_str("Not a directory\n");
         return;
     }
@@ -441,18 +251,17 @@ fn start_executable(
 ) -> Option<u32> {
     let mut parts = command.split(|byte| *byte == b' ');
     let executable = parts.next().unwrap_or(command);
-    let mut argument_buffers = [[0u8; path::PATH_CAPACITY]; MAX_ARGUMENTS];
+    let mut arguments = [""; MAX_ARGUMENTS];
     let mut argument_count = 0usize;
     for part in parts {
         if part.is_empty() {
             continue;
         }
-        if argument_count == MAX_ARGUMENTS || part.len() >= path::PATH_CAPACITY {
+        if argument_count == MAX_ARGUMENTS {
             sys_write_str("Too many arguments\n");
             return None;
         }
-        argument_buffers[argument_count][..part.len()].copy_from_slice(part);
-        argument_buffers[argument_count][part.len()] = 0;
+        arguments[argument_count] = path_text(part)?;
         argument_count += 1;
     }
 
@@ -470,13 +279,19 @@ fn start_executable(
             return None;
         }
     };
+    let path = path_text(&resolved[..length])?;
     let pid = if argument_count == 0 {
-        sys_run(&resolved[..=length])
+        sdk::run(path)
     } else {
-        sys_run_with_args(&resolved[..=length], &argument_buffers, argument_count)
+        sdk::run_with_args(path, &arguments[..argument_count])
     };
     if pid <= 0 || pid > u32::MAX as i64 {
-        sys_write_str("Could not run executable\n");
+        const FULL: i64 = -2;
+        sys_write_str(if pid == FULL {
+            "Too many programs are running\n"
+        } else {
+            "Could not run executable\n"
+        });
         return None;
     }
     Some(pid as u32)
@@ -493,9 +308,11 @@ fn run_executable(
     else {
         return;
     };
-    let status = sys_wait(pid);
+    let status = sdk::wait(pid);
     if status < 0 {
         sys_write_str("Could not wait for executable\n");
+    } else if status == sdk::EXIT_INTERRUPT {
+        sys_write_str("^C\n");
     } else if status != 0 {
         sys_write_str("Executable exited with an error\n");
     }
@@ -540,7 +357,7 @@ fn wait_executable(argument: &[u8]) {
         sys_write_str("Usage: wait <pid>\n");
         return;
     };
-    let status = sys_wait(pid);
+    let status = sdk::wait(pid);
     if status < 0 {
         sys_write_str("Could not wait for process\n");
     } else {
@@ -551,6 +368,44 @@ fn wait_executable(argument: &[u8]) {
         };
         line[12 + length] = b'\n';
         sys_write_bytes(&line[..13 + length]);
+    }
+}
+
+fn list_processes() {
+    let mut snapshot = sdk::ProcessSnapshot::EMPTY;
+    if !sdk::processes(&mut snapshot) {
+        sys_write_str("Could not list processes\n");
+        return;
+    }
+    for process in &snapshot.processes {
+        let state = match process.state {
+            sdk::PROCESS_READY => "ready",
+            sdk::PROCESS_RUNNING => "running",
+            sdk::PROCESS_BLOCKED => "waiting",
+            sdk::PROCESS_EXITED => "ended",
+            _ => continue,
+        };
+        let mut name = [0u8; sdk::PROCESS_NAME_CAPACITY];
+        let length = sdk::process_name(process.id, &mut name).unwrap_or(0);
+        let mut digits = [0u8; 10];
+        let Some(count) = format_decimal(process.id as u32, &mut digits) else {
+            continue;
+        };
+        sys_write_bytes(&b"      "[count.min(6)..]);
+        sys_write_bytes(&digits[..count]);
+        sys_write_str("  ");
+        sys_write_str(state);
+        sys_write_bytes(&b"          "[state.len()..]);
+        sys_write_bytes(&name[..length]);
+        sys_write_char(b'\n');
+    }
+}
+
+fn kill_process(argument: &[u8]) {
+    match parse_pid(argument) {
+        None => sys_write_str("Usage: kill <pid>\n"),
+        Some(pid) if sdk::kill(pid) == 0 => {}
+        Some(_) => sys_write_str("Could not end the process\n"),
     }
 }
 
@@ -582,7 +437,7 @@ fn handle_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, ls [path], cat <path>, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>\n");
+        sys_write_str("Commands: help, exit, ls [path], cat <path>, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>, ps, kill <pid>\n");
         return false;
     }
     if command_equals(command, b"edit") || command_equals(command, b"nano") {
@@ -598,7 +453,7 @@ fn handle_command(
         return false;
     }
     if command_equals(command, b"layout") {
-        if let Some(layout) = sys_reload_layout() {
+        if let Some(layout) = sdk::reload_layout() {
             if layout == 1 {
                 sys_write_str("Keyboard layout: German\n");
             } else {
@@ -681,6 +536,14 @@ fn handle_command(
         wait_executable(argument);
         return false;
     }
+    if command_equals(command, b"ps") {
+        list_processes();
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"kill ") {
+        kill_process(argument);
+        return false;
+    }
     run_executable(
         command,
         cwd,
@@ -692,9 +555,9 @@ fn handle_command(
 }
 
 #[no_mangle]
-extern "C" fn msh_main() -> ! {
+pub extern "C" fn app_main() -> u64 {
     if !initialize_terminal() {
-        sys_exit();
+        return 0;
     }
     let mut line = [0u8; path::MAX_PATH];
     let mut length = 0usize;
@@ -705,18 +568,40 @@ extern "C" fn msh_main() -> ! {
     search_path[..DEFAULT_SEARCH_PATH.len()].copy_from_slice(DEFAULT_SEARCH_PATH);
     let mut search_path_length = DEFAULT_SEARCH_PATH.len();
     let mut shift = false;
+    let mut control = false;
     sys_write_str("msh> ");
+    if let Some(first) = sdk::argument(1, &mut line) {
+        sys_write_bytes(&line[..first]);
+        sys_write_char(b'\n');
+        if handle_command(
+            &line[..first],
+            &mut cwd,
+            &mut cwd_length,
+            &mut search_path,
+            &mut search_path_length,
+        ) {
+            return 0;
+        }
+        sys_write_str("msh> ");
+    }
 
     loop {
         let scancode = sys_read_char();
         if scancode == 0 {
-            core::hint::spin_loop();
+            sdk::wait_event(u32::MAX);
             continue;
         }
 
         match scancode {
             0x2a | 0x36 => shift = true,
             0xaa | 0xb6 => shift = false,
+            0x1d => control = true,
+            0x9d => control = false,
+            0x2e if control => {
+                sys_write_str("^C\nmsh> ");
+                length = 0;
+            }
+            _ if control => {}
             0x1c => {
                 sys_write_char(b'\n');
                 if handle_command(
@@ -726,7 +611,7 @@ extern "C" fn msh_main() -> ! {
                     &mut search_path,
                     &mut search_path_length,
                 ) {
-                    sys_exit();
+                    return 0;
                 }
                 length = 0;
                 shift = false;
@@ -746,5 +631,17 @@ extern "C" fn msh_main() -> ! {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_text;
+
+    #[test]
+    fn path_text_stops_at_the_terminator_and_rejects_invalid_utf8() {
+        assert_eq!(path_text(b"/bin/msh\0stale"), Some("/bin/msh"));
+        assert_eq!(path_text(b"/bin"), Some("/bin"));
+        assert_eq!(path_text(b"/\xff\0"), None);
     }
 }

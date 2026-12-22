@@ -1,0 +1,796 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nightfall at 1920×1080</title>
+  <style>
+    :root { color-scheme: dark; --paper: #060e0d; --ink: #f1f7ee; --accent: #bcfa73; --quiet: #a4b8af; --rule: #b5f2cc30; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.6 "Segoe UI", system-ui, sans-serif; }
+    .wrap { width: min(94%, 1480px); margin-inline: auto; }
+    h1, h2, p, ol { margin: 0; }
+    h1 { font-size: clamp(32px, 3.4vw, 50px); line-height: 1.1; letter-spacing: -.045em; }
+    h2 { font-size: 28px; letter-spacing: -.035em; margin-bottom: 12px; }
+    p { max-width: 72ch; color: var(--quiet); }
+    p strong, li b { color: var(--ink); }
+    code { font: .92em Consolas, monospace; color: #d9f5c4; }
+    header { display: grid; grid-template-columns: 1fr 1.6fr; gap: 12px 5%; align-items: end; padding: 34px 0 26px; }
+    button { font: inherit; color: var(--quiet); background: none; border: 1px solid transparent; cursor: pointer; }
+    button:hover { color: var(--ink); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    canvas { display: block; background: #000; }
+    .styles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; align-items: start; }
+    .styles button { padding: 0 0 10px; text-align: left; border-bottom: 3px solid transparent; }
+    .styles div { overflow: hidden; border: 1px solid var(--rule); margin-bottom: 10px; }
+    .styles b { display: block; font-size: 18px; color: var(--ink); }
+    .styles span { display: block; font-size: 14px; line-height: 1.45; }
+    .styles [aria-pressed="true"] { border-bottom-color: var(--accent); }
+    .styles [aria-pressed="true"] b { color: var(--accent); }
+    .tools { display: flex; flex-wrap: wrap; gap: 6px; margin: 30px auto 12px; font-size: 15px; }
+    .tools button { padding: 7px 14px; }
+    .tools button[aria-pressed="true"] { color: var(--ink); background: #12332680; border-color: var(--rule); }
+    .tools .full, .tools .size { border-color: var(--rule); }
+    .tools .size { margin-left: auto; }
+    .view { overflow-x: auto; border-block: 1px solid var(--rule); }
+    .stage { touch-action: none; object-fit: contain; }
+    .cost { margin-top: 10px; font-size: 14px; max-width: none; }
+    .cost b { color: var(--accent); }
+    .more { padding: 48px 0 60px; }
+    .scroll { overflow-x: auto; margin-bottom: 44px; }
+    table { border-collapse: collapse; width: 100%; min-width: 720px; }
+    th, td { text-align: left; vertical-align: top; padding: 12px 24px 12px 0; border-bottom: 1px solid var(--rule); }
+    td { color: var(--quiet); }
+    tbody th { font-weight: 600; width: 24%; }
+    footer { padding-bottom: 40px; font-size: 13px; color: var(--quiet); }
+    footer pre { white-space: pre-wrap; font: 12px/1.5 Consolas, monospace; }
+    summary { cursor: pointer; }
+    @media (max-width: 860px) { header, .styles { grid-template-columns: 1fr; } .tools .size { margin-left: 0; } }
+  </style>
+</head>
+<body>
+  <header class="wrap">
+    <h1>Nightfall at 1920&times;1080</h1>
+    <p><strong>The large pixels are a choice, not a limit.</strong> V1 already runs at 1920&times;1080, but draws every font dot as 2&times;2 pixels, as your desktop does today. Here is the same desktop using single pixels. The three samples are shown pixel for pixel; click one to load it below.</p>
+  </header>
+
+  <main>
+    <div class="styles wrap" role="group" aria-label="Pixel style"></div>
+    <section id="desk">
+      <div class="tools wrap" role="group" aria-label="View"></div>
+      <div class="view"><canvas class="stage" width="1920" height="1080" tabindex="0" role="application" aria-label="Interactive Nightfall mockup. F2 opens a shell, F3 moves to the next, F4 fills the screen, F9 closes, F1 shows system information."></canvas></div>
+      <p class="cost wrap"></p>
+    </section>
+
+    <section class="more wrap">
+      <div class="scroll">
+        <table>
+          <thead><tr><td></td><th scope="col">Chunky</th><th scope="col">Fine</th><th scope="col">Small</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Font</th><td>5&times;7, doubled</td><td>12&times;24</td><td>8&times;16</td></tr>
+            <tr><th scope="row">Font data, 95 characters</th><td>855 bytes</td><td>4,560 bytes</td><td>1,520 bytes</td></tr>
+            <tr><th scope="row">Text area for 80&times;25</th><td>960&times;500 pixels</td><td>960&times;600 pixels</td><td>640&times;400 pixels</td></tr>
+            <tr><th scope="row">Text in a full-screen window</th><td id="t-chunky"></td><td id="t-fine"></td><td id="t-small"></td></tr>
+            <tr><th scope="row">Draw commands, two shells</th><td id="c-chunky"></td><td id="c-fine"></td><td id="c-small"></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h2>My pick: Fine</h2>
+      <p>It keeps V1's look and text width, but letters are far easier to read. Text costs the same number of draw commands as Chunky; the extra ones come mostly from the detailed trees. They matter when the full screen or the forest behind a window is redrawn; drawing the trees in 2-pixel steps would roughly halve the forest's share. The desktop needs the glyph draw command first, and then the font is just a table, so Small can be offered as a setting.</p>
+    </section>
+  </main>
+  <footer class="wrap">
+    <p>Everything is still filled rectangles and one-color bitmap characters, without smoothing or transparency. Shell text and CPU times are examples.</p>
+    <details><summary>Font license: Spleen 2.3.0 by Frederic Cambus, BSD 2-Clause</summary><pre>Copyright (c) 2018-2026, Frederic Cambus
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS &quot;AS IS&quot;
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS
+BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.</pre></details>
+  </footer>
+
+  <script type="text/plain" id="mantis">
+          __..--------..__
+      .--'                `-._
+                              `-.
+    __..-----------..__          `.
+ .-'                   `--._       \
+'                           `-.     \
+                              `:=++=#-.
+                          .+%@@@@@@@@@@%+.
+                         +@@@%*++*%@@@%#%#
+                        :@@#  .@   %@@#*+#:
+                        +@@@.     .@@@@%*:
+                        :%@@@%%%%@@@%##=.
+                         *%@@@%##***+#@%+.
+                         :#%#=:.     *@@@%=
+                         .*=          #@@@%=
+                                      .%@@@%+
+              .:-.                   .+@@@@@%+
+             +@@@@*.    .+*:.      .+%@@##@@@%+
+            +@%#@@@@+  =####*.   .+%@@*##:=%@@%+
+           =@%: *@@@@*+#+ '=##*.+@@@*: ##: +%@@@+
+          :@#:  /+%@@@#=   '*%@@@@*:  +#-   *%@@@+
+          %@+    '/%@@@%:   :#@@*:   +#=     *%@@@+            .-+#%*.
+         *@*      '/%@@@%: .+%+:##+ =#=       +%@@@*        .-*@@%+: +%:
+        +@*       =#'+%@@@%+%#- '####+         +%@@@#    .-+%@@#=.    :%:
+       =@+       *#: '+%@@@@#-   '*#+           +%@@@%.-+%@@%+:        :#:
+      :%+       *#:  '*@@@#-       - .+%%#*=-.   +%@@@@@@#+:            :#:
+      #=       =#-    .%#:          +@%*-=+#%@@%##@@@@@@@@@@%%##**++==-:.:#:
+     *:       =*-      -           *@+      `-+%@@@@@@@@@@%@@@@@@@@@@%%%##**+=-..
+    +.       :*'                  +%+          .+%@@%#%@@%##%%%@@@@@@@@%%%%%##**+=-:..
+   /        .+                   +%-         .=*#*:  :#@@@%#+=--=+*##%%%%%%%####**++==-:.
+  '        .'                   +%-        :*#+:       `+%@@@%*#%%%#*+=--=+**#######**+=-._
+                               +%-       .+*-            `+##%@@%+#%@@%+*%%%#*+=--=+****+=-:._
+                              +%:       :#+                 `+##%#=*#%%+=#%%%++*##*++===--:..-'
+                             +#:        *=                     =#-  `-=+*=-=+**+=-===--::..-'
+                            +#:        :+                       *=             :#:
+                           +#:         *:                       :+              :#:
+                          =#-         :+                         *=              :#:
+                         =*-          +:                         :+               :#:
+                        =*-          :+                           *=               :*-
+                       =*-           +:                           :+.               .*=.
+                     .++'        _.-='                              `=--..            :*-
+                 _.-=+'       .--'                                                     `=+-._
+              .--'                                                                         `--:.
+</script>
+  <script>
+    const W = 1920, H = 1080, BAR = 56;
+    const PAPER = '#060e0d', INK = '#f1f7ee', LIME = '#bcfa73', QUIET = '#a4b8af';
+    const MARK = [
+      '##.............##', '..##.........##..', '....#.......#....', '.....#.....#.....',
+      '.###..#####..###.', '#####.......#####', '#####.......#####', '#####.......#####',
+      '.####.......####.', '..##.........##..', '...##.......##...', '....##.#.#.##....',
+      '.....##.#.##.....', '......##.##......', '.......###.......',
+    ];
+    const WORDMARK = [
+      '##     ##                      ##      ######    #######',
+      '###   ###                      ##     ##    ##  ##',
+      '#### ####   ######   #######  ######  ##    ##  ##',
+      '## ### ##       ##   ##   ##   ##     ##    ##   ######',
+      '##  #  ##   ######   ##   ##   ##     ##    ##        ##',
+      '##     ##  ##   ##   ##   ##   ##     ##    ##        ##',
+      '##     ##   #######  ##   ##    ####   ######   #######',
+    ];
+    const MANTIS = document.querySelector('#mantis').textContent.replace(/^\n/, '').trimEnd().split('\n');
+
+    /* Fonts for ASCII 32-126. `rows` returns one number per pixel row; `top` and `cap` locate capital letters. */
+    const hexFont = (data, digits, width, height, top, cap, line) => ({
+      width, height, top, cap, line, advance: width, scale: 1,
+      rows: code => Array.from({ length: height }, (_, row) => {
+        const at = ((code - 32) * height + row) * digits;
+        return parseInt(data.slice(at, at + digits), 16);
+      }),
+    });
+    const SMALL_DATA = '00000000000000000000000000000000000018181818181818001818000000000066666666000000000000000000000000006c6cfe6c6c6c6cfe6c6c0000000000107ed0d0d07c16161616fc10000000000006666c0c181830366660000000000000386c6c6c3870dacccc7a0000000000181818180000000000000000000000000e183030606060603030180e0000000070180c0c060606060c0c187000000000000000663c18ff183c660000000000000000000018187e181800000000000000000000000000000000181830000000000000000000007e0000000000000000000000000000000000001818000000000006060c0c181830306060c0c000000000007cc6c6cedef6e6c6c67c0000000000001838785818181818187e0000000000007cc606060c183060c6fe0000000000007cc606063c060606c67c000000000000c0c0ccccccccfe0c0c0c000000000000fec6c0c0fc060606c67c0000000000007cc6c0c0fcc6c6c6c67c000000000000fec606060c18303030300000000000007cc6c6c67cc6c6c6c67c0000000000007cc6c6c6c67e0606c67c0000000000000000001818000000181800000000000000000018180000001818300000000000060c1830606030180c060000000000000000007e00007e0000000000000000006030180c06060c1830600000000000007cc6060c183030003030000000000000007cc2dadadadadec07c0000000000007cc6c6c6fec6c6c6c6c6000000000000fcc6c6c6fcc6c6c6c6fc0000000000007ec0c0c0c0c0c0c0c07e000000000000fcc6c6c6c6c6c6c6c6fc0000000000007ec0c0c0f8c0c0c0c07e0000000000007ec0c0c0f8c0c0c0c0c00000000000007ec0c0c0dec6c6c6c67e000000000000c6c6c6c6fec6c6c6c6c60000000000007e18181818181818187e0000000000007e1818181818181818f0000000000000c6c6c6ccf8ccc6c6c6c6000000000000c0c0c0c0c0c0c0c0c07e000000000000c6eefed6c6c6c6c6c6c6000000000000c6c6e6e6d6d6cecec6c60000000000007cc6c6c6c6c6c6c6c67c000000000000fcc6c6c6fcc0c0c0c0c00000000000007cc6c6c6c6c6c6d6d67c180c00000000fcc6c6c6fcc6c6c6c6c60000000000007ec0c0c07c06060606fc000000000000ff181818181818181818000000000000c6c6c6c6c6c6c6c6c67e000000000000c6c6c6c6c6c6c66c3810000000000000c6c6c6c6c6c6d6feeec6000000000000c6c6c66c386cc6c6c6c6000000000000c6c6c6c67e06060606fc000000000000fe06060c183060c0c0fe00000000003e303030303030303030303e00000000c0c06060303018180c0c0606000000007c0c0c0c0c0c0c0c0c0c0c7c0000000010386cc600000000000000000000000000000000000000000000000000fe000030180c00000000000000000000000000000000007c067ec6c6c67e000000000000c0c0c0fcc6c6c6c6c6fc0000000000000000007ec0c0c0c0c07e0000000000000606067ec6c6c6c6c67e0000000000000000007ec6c6fec0c07e0000000000001e3030307c30303030300000000000000000007ec6c6c6c6c67c0606fc000000c0c0c0fcc6c6c6c6c6c60000000000001818003818181818181c00000000000018180018181818181818181870000000c0c0c0ccd8f0f0d8ccc60000000000003030303030303030301c000000000000000000ecd6d6d6d6c6c6000000000000000000fcc6c6c6c6c6c60000000000000000007cc6c6c6c6c67c000000000000000000fcc6c6c6c6c6fcc0c0c00000000000007ec6c6c6c6c67e0606060000000000007ec6c0c0c0c0c00000000000000000007ec0c07c0606fc0000000000003030307c30303030301e000000000000000000c6c6c6c6c6c67e000000000000000000c6c6c6c66c3810000000000000000000c6c6d6d6d6d66e000000000000000000c66c38386cc6c6000000000000000000c6c6c6c6c6c67e0606fc000000000000fe060c183060fe00000000000e181818187070181818180e000000001818181818181818181818180000000070181818180e0e1818181870000000000000000000327e4c00000000000000';
+    const FINE_DATA = '00000000000000000000000000000000000000000000000000000000000000000000000000000000000006006006006006006006006006006006000000006006000000000000000000000030c30c30c30c30c30c30c00000000000000000000000000000000000000000000000000000000030c30c30c7fe30c30c30c30c30c30c30c7fe30c30c30c0000000000000000000000600601fe3606606606606603601f806c06606606606606c7f806006000000000000000000000000000c38c6d86d83b00300600600c00dc1b61b631c3000000000000000000000000000000f019830c30c30c30c1980f033061a60e60c60c31e1f300000000000000000000006006006006006006006000000000000000000000000000000000000000000000000000000e0180300600c00c01801801801801801801801800c00c006003001800e0000000000007001800c00600300300180180180180180180180180300300600c018070000000000000000000000000000000030c1980f00607fe0600f019830c0000000000000000000000000000000000000000000000000600600603fc0600600600000000000000000000000000000000000000000000000000000000000000000000000000600600600c01800000000000000000000000000000000000000000000003fc00000000000000000000000000000000000000000000000000000000000000000000000000000000000006006000000000000000000000000300300600600c00c0180180300300600600c00c01801803003006006000000000000000000001f830c60660660e61e6366666c678670660660630c1f80000000000000000000000000000e01e03602600600600600600600600600600600603fc0000000000000000000000000001f830c60600600600600c0180300600c01803006067fe0000000000000000000000000001f830c60600600600c0f800c00600600600660630c1f80000000000000000000000000006006006006186186186186186186187fe0180180180180000000000000000000000000007fe6066006006006007f800c00600600600660630c1f80000000000000000000000000001fc3066006006006007f860c60660660660660630c1f80000000000000000000000000007fe60600600600600c0180300600c00c00c00c00c00c00000000000000000000000000001f830c60660660630c1f830c60660660660660630c1f80000000000000000000000000001f830c6066066066066063061fe00600600600660c3f80000000000000000000000000000000000000000000000600600000000000000000600600000000000000000000000000000000000000000000000600600000000000000600600600c018000000000000000000000000c0180300600c01803006003001800c006003001800c0000000000000000000000000000000000000000007fe0000000000007fe0000000000000000000000000000000000000003001800c006003001800c00600c0180300600c01803000000000000000000000000000001f830c60600600600c0180300600600600000000600600000000000000000000000000000001f830c60660667667667667667667667e6003001fc0000000000000000000000000001f830c6066066066066067fe6066066066066066066060000000000000000000000000007f860c60660660660660c7f860c60660660660660c7f80000000000000000000000000001fe3006006006006006006006006006006006003001fe0000000000000000000000000007f860c60660660660660660660660660660660660c7f80000000000000000000000000001fe3006006006006006007f86006006006006003001fe0000000000000000000000000001fe3006006006006006007f86006006006006006006000000000000000000000000000001fe30060060060060060063e6066066066066063061fe0000000000000000000000000006066066066066066066067fe6066066066066066066060000000000000000000000000003fc0600600600600600600600600600600600600603fc0000000000000000000000000003fc0600600600600600600600600600600600600e07c000000000000000000000000000060660660660660660c6187f061860c6066066066066060000000000000000000000000006006006006006006006006006006006006006003001fe00000000000000000000000000060670e79e6f66666066066066066066066066066066060000000000000000000000000006067067067867866c66c666666663663661e61e60e60e0000000000000000000000000001f830c60660660660660660660660660660660630c1f80000000000000000000000000007f860c60660660660660c7f86006006006006006006000000000000000000000000000001f830c60660660660660660660660666666663633c1f801800c00c0000000000000000007f860c60660660660660c7f860c6066066066066066060000000000000000000000000001fe3006006006006003001f800c00600600600600c7f80000000000000000000000000007fe0600600600600600600600600600600600600600600000000000000000000000000006066066066066066066066066066066066066063061fe00000000000000000000000000060660660660660660660660660660630c30c1980f00600000000000000000000000000006066066066066066066066066066066666f679e70e60600000000000000000000000000060660660660660660630c1f830c6066066066066066060000000000000000000000000006066066066066066063061fe00600600600600600e7fc0000000000000000000000000007fe00600600600c0180300600c01803006006006007fe0000000000000000001fe1801801801801801801801801801801801801801801801801801801801801fe000000000c00c006006003003001801800c00c006006003003001801800c00c0060060000000007f80180180180180180180180180180180180180180180180180180180180187f80000000000400e01b031860cc060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007fe0000000001800c00600300000000000000000000000000000000000000000000000000000000000000000000000000000003f800c0060061fe3066066066063061fe0000000000000000000000000006006006006007f860c60660660660660660660660c7f80000000000000000000000000000000000000001fe3006006006006006006006003001fe0000000000000000000000000000060060060061fe3066066066066066066066063061fe0000000000000000000000000000000000000001fe3066066066067fe6006006003001fe00000000000000000000000000007c0e00c00c00c00c03f80c00c00c00c00c00c00c00c00000000000000000000000000000000000000001fe3066066066066066066066063061fc00c00600600c3f80000000000006006006006007f860c6066066066066066066066066060000000000000000000000000000600600000001e00600600600600600600600600600780000000000000000000000000000600600000000600600600600600600600600600600600600600600c078000000000000030030030030030c30c3183303e036033031830c3063060000000000000000000000000000c00c00c00c00c00c00c00c00c00c00c00c00c00e007c00000000000000000000000000000000000000079866c6666666666666666666066066060000000000000000000000000000000000000007f860c6066066066066066066066066060000000000000000000000000000000000000001f830c60660660660660660660630c1f80000000000000000000000000000000000000007f860c60660660660660660660660c7f86006006006006000000000000000000000000001fe3066066066066066066066063061fe0060060060060060000000000000000000000001fe3066006006006006006006006006000000000000000000000000000000000000000003fe6006006006003fc0060060060067fc0000000000000000000000000000c00c00c00c03f80c00c00c00c00c00c00c00c00e007c0000000000000000000000000000000000000006066066066066066066066066063061fe00000000000000000000000000000000000000060660660660660660630c30c1980f006000000000000000000000000000000000000000060660660666666666666666666636619e00000000000000000000000000000000000000060660630c1980f00f019830c30c6066060000000000000000000000000000000000000006066066066066066066066066063061fe00600600600c7f80000000000000000000000007fe00600c0180300600c01803006007fe00000000000000000001e0300600600600600600600600c03803800c006006006006006006006003001e0000000000000600600600600600600600600600600600600600600600600600600000000000007800c006006006006006006006003001c01c0300600600600600600600600c07800000000000000000000000000000000003866c6c6cc38000000000000000000000000000000';
+    const CHUNKY_DATA = '000000000 444440400 aaa000000 aavavaa00 4fke5u400 op248j300 cik8lid00 448000000 248884200 842224800 0a4v4a000 044v44000 0000c4800 000v00000 00000cc00 122488g00 ehjlphe00 4c4444e00 eh1248v00 u11e11u00 26aiv2200 vggu11u00 egguhhe00 v12488800 ehhehhe00 ehhf11e00 0cc0cc000 0cc0c4800 124842100 00v0v0000 g84248g00 eh1240400 ehnlnge00 ehhvhhh00 uhhuhhu00 ehggghe00 uhhhhhu00 vgguggv00 vgguggg00 ehgnhhf00 hhhvhhh00 e44444e00 7222iic00 hikokih00 ggggggv00 hrllhhh00 hpljhhh00 ehhhhhe00 uhhuggg00 ehhhlid00 uhhukih00 fgge11u00 v44444400 hhhhhhe00 hhhhha400 hhhllla00 hha4ahh00 hha444400 v1248gv00 e88888e00 g88422100 e22222e00 4ah000000 000000v00 840000000 00e1fhf00 gguhhhu00 00egghe00 11fhhhf00 00ehvge00 698s88800 00fhhhf1e gguhhhh00 40c444e00 2062222ic ggikoki00 c44444e00 00qllll00 00uhhhh00 00ehhhe00 00uhhhugg 00fhhhf11 00mpggg00 00fge1u00 88s889600 00hhhhf00 00hhha400 00hhlla00 00ha4ah00 00hhhhf1e 00v248v00 244844200 444444400 844244800 008l20000'.split(' ');
+    const FONTS = {
+      chunky: { width: 5, height: 9, top: 0, cap: 14, line: 20, advance: 12, scale: 2, rows: code => [...CHUNKY_DATA[code - 32]].map(digit => parseInt(digit, 32)) },
+      chunkyLarge: { width: 5, height: 9, top: 0, cap: 21, line: 30, advance: 18, scale: 3, rows: code => FONTS.chunky.rows(code) },
+      chunkyArt: { width: 5, height: 9, top: 0, cap: 14, line: 17, advance: 10, scale: 2, rows: code => FONTS.chunky.rows(code) },
+      fine: hexFont(FINE_DATA, 3, 12, 24, 4, 15, 24),
+      small: hexFont(SMALL_DATA, 2, 8, 16, 2, 10, 16),
+    };
+
+    class Gfx {
+      constructor(canvas) { this.ctx = canvas.getContext('2d'); this.cache = new Map(); this.reset(); }
+      reset() { this.commands = 0; }
+      rect(x, y, w, h, color) {
+        if (w <= 0 || h <= 0) return;
+        this.ctx.fillStyle = color;
+        this.ctx.fillRect(x, y, w, h);
+        this.commands++;
+      }
+      box(x, y, w, h, t, color) {
+        this.rect(x, y, w, t, color);
+        this.rect(x, y + h - t, w, t, color);
+        this.rect(x, y + t, t, h - 2 * t, color);
+        this.rect(x + w - t, y + t, t, h - 2 * t, color);
+      }
+      /* Rounded corners are a few shorter rows; no smoothing. */
+      round(x, y, w, h, r, color, bottom = true) {
+        for (let i = 0; i < r; i++) {
+          const inset = Math.round(r - Math.sqrt(r * r - (r - i - .5) ** 2));
+          this.rect(x + inset, y + i, w - 2 * inset, 1, color);
+          if (bottom) this.rect(x + inset, y + h - 1 - i, w - 2 * inset, 1, color);
+        }
+        this.rect(x, y + r, w, h - (bottom ? 2 : 1) * r, color);
+      }
+      glyph(char, x, y, color, font) {
+        if (char === ' ') return;
+        let image = this.cache.get(font)?.get(char + color);
+        if (!image) {
+          image = document.createElement('canvas');
+          image.width = font.width * font.scale;
+          image.height = font.height * font.scale;
+          const ctx = image.getContext('2d');
+          ctx.fillStyle = color;
+          font.rows(char.charCodeAt(0)).forEach((bits, row) => {
+            for (let column = 0; column < font.width; column++) {
+              if (bits >> (font.width - 1 - column) & 1) ctx.fillRect(column * font.scale, row * font.scale, font.scale, font.scale);
+            }
+          });
+          if (!this.cache.has(font)) this.cache.set(font, new Map());
+          this.cache.get(font).set(char + color, image);
+        }
+        this.ctx.drawImage(image, x, y - font.top);
+        this.commands++;
+      }
+      /* y is the top of the capital letters. */
+      text(string, x, y, color, font = this.font) {
+        [...string].forEach((char, i) => this.glyph(char, x + i * font.advance, y, color, font));
+      }
+      bitmap(rows, x, y, sx, sy, color) {
+        rows.forEach((row, r) => {
+          for (const run of row.matchAll(/#+/g)) this.rect(x + run.index * sx, y + r * sy, run[0].length * sx, sy, typeof color === 'function' ? color(run.index) : color);
+        });
+      }
+      shape(rects, x, y, color) { for (const [rx, ry, w, h] of rects) this.rect(x + rx, y + ry, w, h, color); }
+    }
+
+    /* Turns a drawn shape into one-color rectangles, as a build step would. */
+    function trace(width, height, draw) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      draw(ctx);
+      const pixels = ctx.getImageData(0, 0, width, height).data;
+      const done = [];
+      let open = new Map();
+      for (let y = 0; y < height; y++) {
+        const next = new Map();
+        for (let x = 0; x < width;) {
+          if (pixels[(y * width + x) * 4 + 3] < 128) { x++; continue; }
+          let end = x;
+          while (end < width && pixels[(y * width + end) * 4 + 3] >= 128) end++;
+          const key = x + ':' + end;
+          const rect = open.get(key) || [x, y, end - x, 0];
+          if (!rect[3]) done.push(rect);
+          rect[3]++;
+          next.set(key, rect);
+          x = end;
+        }
+        open = next;
+      }
+      return done;
+    }
+    const letters = draw => trace(720, 140, ctx => { ctx.lineWidth = 22; ctx.translate(0, 2); draw(ctx); });
+    const LOGO_MANT = letters(ctx => {
+      ctx.fillRect(0, 0, 23, 132);
+      ctx.fillRect(97, 0, 23, 132);
+      ctx.beginPath();
+      [[0, 0], [25, 0], [60, 66], [95, 0], [120, 0], [120, 8], [69, 100], [51, 100], [0, 8]].forEach(([x, y]) => ctx.lineTo(x, y));
+      ctx.fill();
+      ctx.beginPath(); ctx.ellipse(186, 84, 36, 37, 0, 0, 7); ctx.stroke();
+      ctx.fillRect(211, 38, 22, 94);
+      ctx.fillRect(255, 38, 22, 94);
+      ctx.beginPath(); ctx.moveTo(266, 132); ctx.lineTo(266, 84); ctx.arc(301, 82, 35, Math.PI, 0); ctx.lineTo(336, 132); ctx.stroke();
+      ctx.fillRect(360, 38, 66, 19);
+      ctx.beginPath(); ctx.moveTo(388, 10); ctx.lineTo(388, 98); ctx.quadraticCurveTo(388, 121, 410, 121); ctx.lineTo(426, 121); ctx.stroke();
+    });
+    const LOGO_OS = letters(ctx => {
+      ctx.beginPath(); ctx.ellipse(503, 66, 50, 56, 0, 0, 7); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(666, 30); ctx.bezierCurveTo(652, 2, 592, 4, 592, 38); ctx.bezierCurveTo(592, 74, 670, 56, 670, 95); ctx.bezierCurveTo(670, 131, 600, 131, 585, 100); ctx.stroke();
+    });
+    const FINE_MARK = trace(38, 38, ctx => {
+      ctx.scale(.94, .94);
+      ctx.lineWidth = 2.4;
+      ctx.lineJoin = ctx.lineCap = 'round';
+      ctx.stroke(new Path2D('M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Zm11 14 3 3 3-3'));
+      const eyes = new Path2D('M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z');
+      ctx.fill(eyes);
+      ctx.stroke(eyes);
+    });
+
+    const SESSIONS = {
+      1: ['> ls', 'bin/', 'keyboard.conf', '> cd bin', '> ls', 'msh', 'worker', 'hello', 'parent', 'desktop', 'top', 'demo', 'webserver', 'telnetd', 'mrustc', '> '],
+      2: ['> pwd', '/', '> layout', 'Keyboard layout: English', '> '],
+      3: ['> help', 'Commands: help, exit, ls [path], cat <path>, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>', '> '],
+      4: ['> cd home', 'Not a directory', '> cat notes.txt', 'Could not read file', '> cd bin', '> pwd', '/bin', '> '],
+    };
+    function terminalLines(slot, columns, rows) {
+      const lines = [];
+      for (const entry of SESSIONS[slot]) {
+        const prompt = entry.startsWith('> ');
+        const text = prompt ? 'msh' + entry : entry;
+        for (let i = 0; i === 0 || i < text.length; i += columns) lines.push({ text: text.slice(i, i + columns), prompt: prompt && i === 0 ? 4 : 0 });
+      }
+      return lines.slice(-Math.max(rows, 1));
+    }
+
+    /* ---------- Wallpaper ---------- */
+    let seed = 42;
+    const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const starColors = ['#2c5444', '#3f7059', '#5f9a78'];
+    const makeStars = (count, sizes) => Array.from({ length: count }, (_, i) => ({
+      x: Math.floor(random() * W), y: Math.floor(random() * 850), size: sizes[i % sizes.length], color: starColors[Math.floor(random() * 3)],
+    }));
+    function makeRidges(step, detail) {
+      return ['#11372a', '#0b251e', '#061210'].map((color, layer) => {
+        const ground = x => 912 + 46 * layer + 46 * Math.sin(x / 313 + layer) + 26 * Math.cos(x / 113 + layer);
+        const heights = Array.from({ length: W / step }, (_, i) => ground(i * step));
+        for (let x = 0; x < W; x += detail ? 7 + layer * 5 + random() * 6 : 13 + layer * 9) {
+          const height = (22 + 20 * layer) * (random() + .5);
+          const half = height * (detail ? .24 : .2);
+          for (let i = Math.max(0, Math.floor((x - half) / step)); i <= (x + half) / step && i < heights.length; i++) {
+            const t = Math.min(1, Math.abs(i * step - x) / half);
+            /* Fine trees get a thin tip and uneven branches. */
+            const rise = detail ? (1 - t) ** 1.25 * height + (t > .1 ? (random() - .5) * height * .13 : 0) : height * (1 - t);
+            heights[i] = Math.min(heights[i], ground(x) - rise);
+          }
+        }
+        return { color, step, heights: heights.map(y => detail ? Math.round(y) : Math.round(y / step) * step) };
+      });
+    }
+    function drawLandscape(g, style, bottom) {
+      const bands = style.bands, band = Math.ceil(bottom / bands);
+      for (let i = 0; i < bands; i++) {
+        const mix = (from, to) => Math.round(from + (to - from) * i / bands);
+        g.rect(0, i * band, W, band, `rgb(${mix(5, 14)},${mix(13, 54)},${mix(13, 41)})`);
+      }
+      for (const star of style.stars) {
+        if (star.size === 'cross') {
+          g.rect(star.x - 3, star.y, 7, 1, star.color);
+          g.rect(star.x, star.y - 3, 1, 7, star.color);
+          g.rect(star.x - 1, star.y - 1, 3, 3, '#a9dba0');
+        } else g.rect(star.x, star.y, star.size, star.size, star.color);
+      }
+      for (const { color, step, heights } of style.ridges) {
+        for (let i = 0; i < heights.length;) {
+          let end = i + 1;
+          while (heights[end] === heights[i]) end++;
+          g.rect(i * step, heights[i], (end - i) * step, bottom - heights[i], color);
+          i = end;
+        }
+      }
+    }
+    function drawMantis(g, style) {
+      const shades = style.mantis;
+      MANTIS.forEach((line, row) => [...line].forEach((char, column) => {
+        const shade = char === '@' ? 2 : /[.:,`'~_\-]/.test(char) ? 0 : 1;
+        g.glyph(char, 906 + column * 10 + style.artX, 126 + row * 17, shades[shade], style.artFont);
+      }));
+    }
+
+    const fineStars = makeStars(260, [1, 1, 2, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 'cross']).filter(star => star.size !== 'cross' || star.x < 880 || star.y < 110);
+    const fineRidges = makeRidges(1, true);
+    seed = 42;
+    const STYLES = {
+      chunky: {
+        name: 'Chunky', note: 'V1 as you saw it. Retro, with every dot 2×2 pixels.',
+        font: FONTS.chunky, large: FONTS.chunkyLarge, artFont: FONTS.chunkyArt, artX: 0,
+        mantis: ['#3c7a59', '#4f9c68', '#8fc766'], bands: 27, stars: makeStars(110, [4, 2, 2, 2, 2, 2, 2, 2, 2]), ridges: makeRidges(4, false),
+      },
+      fine: {
+        name: 'Fine', note: 'Same text width, drawn with single pixels. Smooth letters and detailed trees.', smooth: true,
+        font: FONTS.fine, large: FONTS.fine, artFont: FONTS.small, artX: 1,
+        mantis: ['#4a9169', '#5fb87a', '#b4ee77'], bands: 41, stars: fineStars, ridges: fineRidges,
+      },
+      small: {
+        name: 'Small', note: 'Single pixels and text at classic VGA size. The most room.', smooth: true,
+        font: FONTS.small, large: FONTS.fine, artFont: FONTS.small, artX: 1,
+        mantis: ['#4a9169', '#5fb87a', '#b4ee77'], bands: 41, stars: fineStars, ridges: fineRidges,
+      },
+    };
+
+    class Desk {
+      constructor(section, look, scene) {
+        this.look = look;
+        this.canvas = section.querySelector('canvas');
+        this.cost = section.querySelector('.cost');
+        this.tools = section.querySelector('.tools');
+        this.g = new Gfx(this.canvas);
+        this.windows = [];
+        this.buttons = Object.keys(look.scenes).map(name => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = name;
+          button.addEventListener('click', () => this.show(name));
+          this.tools.append(button);
+          return button;
+        });
+        const full = document.createElement('button');
+        full.type = 'button';
+        full.className = 'full';
+        full.textContent = 'Full screen';
+        full.addEventListener('click', () => {
+          this.canvas.requestFullscreen?.().catch(() => {});
+          this.canvas.focus({ preventScroll: true });
+        });
+        this.tools.append(full);
+        this.canvas.style.cursor = CURSOR;
+        this.canvas.addEventListener('pointerdown', event => this.down(event));
+        this.canvas.addEventListener('pointermove', event => this.move(event));
+        this.canvas.addEventListener('pointerup', event => this.up(event));
+        this.canvas.addEventListener('pointercancel', event => this.up(event));
+        this.canvas.addEventListener('keydown', event => this.key(event));
+        this.show(scene);
+      }
+      get focused() { return this.windows.at(-1); }
+      byId() { return [...this.windows].sort((a, b) => a.id - b.id); }
+      show(name) {
+        this.windows = [];
+        this.pid = 4;
+        this.menu = null;
+        this.panel = false;
+        this.zoom = false;
+        this.left = false;
+        const scene = this.look.scenes[name];
+        scene.windows.forEach(rect => this.open(rect));
+        if (scene.focus) this.focus(this.windows.find(win => win.id === scene.focus));
+        this.panel = !!scene.panel;
+        this.menu = scene.menu || null;
+        this.buttons.forEach(button => button.setAttribute('aria-pressed', button.textContent === name));
+        this.paint();
+      }
+      open(rect) {
+        const id = [1, 2, 3, 4].find(slot => !this.windows.some(win => win.id === slot));
+        if (!id) return;
+        const [x, y, w, h] = rect || this.look.spawn(id);
+        this.windows.push({ id, pid: this.pid++, x, y, w, h });
+        this.zoom = false;
+      }
+      focus(win) {
+        if (!win) return;
+        this.windows = this.windows.filter(other => other !== win).concat(win);
+      }
+      close(win) { this.windows = this.windows.filter(other => other !== win); this.zoom = false; }
+      command(name) {
+        if (name === 'new') this.open();
+        if (name === 'close') this.close(this.focused);
+        if (name === 'next') this.focus(this.windows[0]);
+        if (name === 'zoom' && this.focused) this.toggleZoom(this.focused);
+        if (name === 'panel') this.panel = !this.panel;
+        if (name === 'leave') this.left = true;
+      }
+      toggleZoom(win) {
+        if (!this.look.area) { this.zoom = !this.zoom; return; }
+        if (win.restore) { Object.assign(win, win.restore); win.restore = null; return; }
+        this.snap(win, this.look.area);
+      }
+      snap(win, [x, y, w, h]) {
+        win.restore = win.restore || { x: win.x, y: win.y, w: win.w, h: win.h };
+        Object.assign(win, { x, y, w, h });
+      }
+      hit(x, y, w, h, action) { this.hits.push({ x, y, w, h, action }); }
+      point(event) {
+        const box = this.canvas.getBoundingClientRect();
+        const scale = Math.min(box.width / W, box.height / H);
+        const limit = (value, max) => Math.max(0, Math.min(max, Math.round(value)));
+        return [
+          limit((event.clientX - box.left - (box.width - W * scale) / 2) / scale, W - 1),
+          limit((event.clientY - box.top - (box.height - H * scale) / 2) / scale, H - 1),
+        ];
+      }
+      down(event) {
+        if (event.button) return;
+        const [x, y] = this.point(event);
+        this.canvas.setPointerCapture(event.pointerId);
+        const target = this.hits.findLast(hit => x >= hit.x && y >= hit.y && x < hit.x + hit.w && y < hit.y + hit.h);
+        const menu = this.menu;
+        this.menu = null;
+        this.drag = target?.action(x, y, menu) || null;
+        this.changed();
+      }
+      move(event) {
+        if (!this.drag) return;
+        this.drag.move(...this.point(event));
+        this.paint();
+      }
+      up() {
+        if (!this.drag) return;
+        this.drag.end?.();
+        this.drag = null;
+        this.paint();
+      }
+      key(event) {
+        const name = { F1: 'panel', F2: 'new', F3: 'next', F4: 'zoom', F9: 'close', F10: 'leave' }[event.key];
+        if (!name || event.ctrlKey || event.altKey || event.metaKey) return;
+        event.preventDefault();
+        this.menu = null;
+        this.left ? this.left = false : this.command(name);
+        this.changed();
+      }
+      changed() {
+        this.buttons.forEach(button => button.setAttribute('aria-pressed', false));
+        this.paint();
+      }
+      mover(win, grid = [1, 1], snapEdges = true) {
+        const [ax, ay, aw, ah] = this.look.area;
+        const round = (value, size) => Math.round(value / size) * size;
+        return (x, y) => {
+          this.focus(win);
+          let dx = x - win.x, dy = y - win.y, target = null;
+          return {
+            preview: () => target,
+            move: (mx, my) => {
+              if (win.restore) {
+                const { w, h } = win.restore;
+                dx = Math.min(dx, w - 120);
+                Object.assign(win, { w, h, restore: null });
+              }
+              win.x = Math.max(ax, Math.min(ax + aw - win.w, round(mx - dx, grid[0])));
+              win.y = Math.max(ay, Math.min(ay + ah - win.h, round(my - dy, grid[1])));
+              if (snapEdges) {
+                target = mx <= 4 ? [ax, ay, aw / 2, ah] : mx >= W - 5 ? [ax + aw / 2, ay, aw / 2, ah]
+                  : my <= 4 ? this.look.area : null;
+              }
+            },
+            end: () => { if (target) this.snap(win, target); },
+          };
+        };
+      }
+      resizer(win, grid = [1, 1]) {
+        const [ax, ay, aw, ah] = this.look.area;
+        const round = (value, size) => Math.round(value / size) * size;
+        return (x, y) => {
+          this.focus(win);
+          const { w, h } = win;
+          win.restore = null;
+          return { move: (mx, my) => {
+            win.w = Math.max(384, Math.min(ax + aw - win.x, round(w + mx - x, grid[0])));
+            win.h = Math.max(200, Math.min(ay + ah - win.y, round(h + my - y, grid[1])));
+          } };
+        };
+      }
+      paint() {
+        this.hits = [];
+        this.g.reset();
+        if (this.left) this.paintLeft(); else this.look.paint(this, this.g);
+        this.cost.innerHTML = `Drawing this whole screen takes <b>${this.g.commands.toLocaleString('en-US')}</b> draw commands.`;
+      }
+      paintLeft() {
+        this.g.rect(0, 0, W, H, '#000000');
+        this.g.text('K>', 24, 24, '#55ff55', FONTS.chunkyLarge);
+        this.g.rect(78, 22, 18, 26, '#55ff55');
+        this.g.text('Back in the text console. Click to return to the desktop.', 24, 70, '#2f8f2f');
+        this.hit(0, 0, W, H, () => { this.left = false; });
+      }
+    }
+    const CURSOR = (() => {
+      const rows = ['1', '11', '121', '1221', '12221', '122221', '1222221', '12222221', '122222221', '1222221111', '1221221', '121 1221', '11  1221', '1    1221', '     1221', '      11'];
+      const image = document.createElement('canvas');
+      image.width = 12;
+      image.height = 16;
+      const ctx = image.getContext('2d');
+      rows.forEach((row, y) => [...row].forEach((value, x) => {
+        if (value === ' ') return;
+        ctx.fillStyle = value === '1' ? PAPER : INK;
+        ctx.fillRect(x, y, 1, 1);
+      }));
+      return `url(${image.toDataURL()}) 0 0, default`;
+    })();
+
+    /* ---------- Nightfall, V1 ---------- */
+    class Nightfall {
+      constructor(style) {
+        this.style = style;
+        this.area = [0, 0, W, H - BAR];
+        const shell = (x, y, columns, rows) => [x, y, ...this.size(columns, rows)];
+        const small = style.name === 'Small', fine = style.name === 'Fine';
+        this.scenes = {
+          'Empty': { windows: [] },
+          'Two shells': { windows: [shell(72, 84, 80, fine ? 21 : 25), shell(small ? 330 : 420, small ? 440 : 560, 60, fine ? 14 : 17)] },
+          'Four shells': { windows: small
+            ? [shell(40, 40, 80, 25), shell(740, 90, 80, 25), shell(120, 500, 80, 25), shell(860, 540, 80, 22)]
+            : [shell(36, 32, 80, fine ? 19 : 25), shell(900, 80, 80, fine ? 19 : 25), shell(120, 430, 80, fine ? 19 : 25), shell(980, 540, 64, fine ? 15 : 19)], focus: 3 },
+          'Menu and system': { windows: [shell(72, 84, 80, fine ? 21 : 25), shell(small ? 330 : 420, 480, 60, fine ? 14 : 17)], panel: true, menu: 'main' },
+        };
+      }
+      size(columns, rows) { return [columns * this.style.font.advance + 28, rows * this.style.font.line + 62]; }
+      spawn(id) { return [60 + (id - 1) * 230, 50 + (id - 1) * 90, ...this.size(80, this.style.name === 'Fine' ? 19 : 25)]; }
+      paint(desk, g) {
+        const { style } = this, bottom = H - BAR;
+        g.font = style.font;
+        drawLandscape(g, style, bottom);
+        drawMantis(g, style);
+        if (!desk.windows.length) this.welcome(desk, g);
+        desk.windows.forEach(win => this.window(desk, g, win, win === desk.focused));
+        const preview = desk.drag?.preview?.();
+        if (preview) g.box(preview[0] + 8, preview[1] + 8, preview[2] - 16, preview[3] - 16, style.smooth ? 2 : 4, LIME);
+        if (desk.panel) this.panel(desk, g);
+        this.bar(desk, g);
+        if (desk.menu) this.menu(desk, g);
+      }
+      middle(y, h) { return y + Math.round((h - this.style.font.cap) / 2); }
+      center(g, text, x, y, w, color) { g.text(text, Math.round(x + (w - text.length * g.font.advance) / 2), y, color); }
+      button(g, x, y, w, h, color) {
+        if (this.style.smooth) g.round(x, y, w, h, 7, color);
+        else { g.rect(x + 2, y, w - 4, h, color); g.rect(x, y + 2, w, h - 4, color); }
+      }
+      welcome(desk, g) {
+        const { style } = this;
+        if (style.smooth) {
+          g.shape(LOGO_MANT, 116, 328, INK);
+          g.shape(LOGO_OS, 116, 328, LIME);
+        } else g.bitmap(WORDMARK, 116, 330, 11, 19, column => column < 38 ? INK : LIME);
+        g.text('Your system is ready.', 116, 510, QUIET, style.large);
+        this.button(g, 116, 576, 246, 56, LIME);
+        this.center(g, 'New shell', 116, this.middle(576, 56), 190, PAPER);
+        g.text('F2', 314, this.middle(576, 56), '#4d7a2c');
+        desk.hit(116, 576, 246, 56, () => desk.command('new'));
+      }
+      close(g, x, y, color) {
+        if (!this.style.smooth) return g.text('x', x, y - 5, color);
+        for (let i = 0; i < 11; i++) { g.rect(x + i, y - 5 + i, 2, 1, color); g.rect(x + 10 - i, y - 5 + i, 2, 1, color); }
+      }
+      frame(g, x, y, w, h, focused, title) {
+        const edge = focused ? '#4b7f56' : '#1f4034', head = focused ? '#174534' : '#0d251e', t = this.style.smooth ? 1 : 2;
+        if (this.style.smooth) {
+          g.round(x, y, w, h, 7, edge);
+          g.round(x + t, y + t, w - 2 * t, h - 2 * t, 6, '#07110f');
+          g.round(x + t, y + t, w - 2 * t, 37, 6, head, false);
+          if (focused) g.rect(x + 5, y, w - 10, 2, LIME);
+        } else {
+          g.rect(x, y, w, h, edge);
+          g.rect(x + t, y + t, w - 2 * t, 36, head);
+          g.rect(x + t, y + 38, w - 2 * t, h - 40, '#07110f');
+          if (focused) g.rect(x, y, w, 3, LIME);
+        }
+        g.text(title, x + 16, this.middle(y + 2, 36), focused ? INK : QUIET);
+      }
+      window(desk, g, win, focused) {
+        const { x, y, w, h } = win, font = g.font, icon = focused ? INK : QUIET, smooth = this.style.smooth;
+        if (!win.restore) {
+          g.rect(x + w, y + 10, 8, h - 2, '#040a09');
+          g.rect(x + 10, y + h, w - 2, 8, '#040a09');
+        }
+        this.frame(g, x, y, w, h, focused, 'Shell ' + win.id);
+        g.text('pid ' + win.pid, x + 16 + 8 * font.advance, this.middle(y + 2, 36), focused ? '#7fae8f' : '#4f7564');
+        g.box(x + w - 71, y + 14, smooth ? 13 : 14, smooth ? 12 : 13, smooth ? 1 : 2, icon);
+        this.close(g, x + w - 29, y + 19, icon);
+        const left = x + 14, top = y + 50, columns = Math.floor((w - 28) / font.advance);
+        const lines = terminalLines(win.id, columns, Math.floor((h - 60) / font.line));
+        lines.forEach((line, row) => {
+          const ty = top + row * font.line;
+          g.text(line.text.slice(0, line.prompt), left, ty, focused ? LIME : '#6b9a58');
+          g.text(line.text.slice(line.prompt), left + line.prompt * font.advance, ty, focused ? INK : QUIET);
+        });
+        const cx = left + lines.at(-1).text.length * font.advance, cy = top + (lines.length - 1) * font.line - 2;
+        if (focused) g.rect(cx, cy, font.advance, font.cap + 4, LIME);
+        else g.box(cx, cy, font.advance, font.cap + 4, smooth ? 1 : 2, '#4f7564');
+        const grip = focused ? LIME : '#4f7564';
+        if (smooth) for (let i = 0; i < 3; i++) for (let n = 0; n < 4 + i * 4; n++) g.rect(x + w - 6 - n, y + h - 6 - (3 + i * 4) + n, 1, 1, grip);
+        else [[8, 16], [8, 8], [16, 8]].forEach(([dx, dy]) => g.rect(x + w - dx, y + h - dy, 3, 3, grip));
+        desk.hit(x, y, w, h, () => desk.focus(win));
+        desk.hit(x, y, w, 38, desk.mover(win));
+        desk.hit(x + w - 84, y, 40, 38, () => { desk.focus(win); desk.toggleZoom(win); });
+        desk.hit(x + w - 44, y, 44, 38, () => desk.close(win));
+        desk.hit(x + w - 24, y + h - 24, 24, 24, desk.resizer(win));
+      }
+      bar(desk, g) {
+        const y = H - BAR, ty = this.middle(y + 2, 54), smooth = this.style.smooth, cw = g.font.advance;
+        g.rect(0, y, W, BAR, '#07130f');
+        g.rect(0, y, W, smooth ? 1 : 2, '#24493a');
+        desk.hit(0, y, W, BAR, () => {});
+        if (desk.menu) g.rect(0, y + 2, 172, 54, '#174534');
+        if (smooth) g.shape(FINE_MARK, 16, y + 11, LIME); else g.bitmap(MARK, 18, y + 15, 2, 2, LIME);
+        g.text('MantOS', 68, ty, INK);
+        desk.hit(0, y, 172, BAR, (x, yy, menu) => { desk.menu = menu ? null : 'main'; });
+        const full = desk.windows.length === 4;
+        if (smooth) this.button(g, 188, y + 11, 148, 36, full ? '#24493a' : LIME); else g.rect(188, y + 11, 148, 36, full ? '#24493a' : LIME);
+        this.center(g, 'New shell', 188, this.middle(y + 11, 36), 148, full ? '#6f9080' : PAPER);
+        if (!full) desk.hit(188, y + 11, 148, 36, () => desk.command('new'));
+        desk.byId().forEach((win, i) => {
+          const x = 360 + i * 204, active = win === desk.focused;
+          if (smooth) g.round(x, y + 11, 192, 36, 5, active ? '#174534' : '#0d251e'); else g.rect(x, y + 11, 192, 36, active ? '#174534' : '#0d251e');
+          if (active) g.rect(x + (smooth ? 5 : 0), y + 11, smooth ? 182 : 192, smooth ? 2 : 3, LIME);
+          g.text('Shell ' + win.id, x + 16, this.middle(y + 11, 36), active ? INK : QUIET);
+          desk.hit(x, y + 8, 192, 40, () => desk.focus(win));
+        });
+        const count = `${desk.windows.length + 3} of 8 processes`;
+        g.text(count, W - 24 - count.length * cw, ty, desk.panel ? LIME : QUIET);
+        desk.hit(W - 260, y, 260, BAR, () => desk.command('panel'));
+      }
+      menu(desk, g) {
+        const items = [['New shell', 'F2', 'new'], ['System', 'F1', 'panel'], ['Leave desktop', 'F10', 'leave']];
+        const h = items.length * 44 + 12, y = H - BAR - h, t = this.style.smooth ? 1 : 2;
+        g.rect(0, y, 300, h, '#4b7f56');
+        g.rect(0, y + t, 300 - t, h - t, '#0d251e');
+        items.forEach(([label, key, name], i) => {
+          const top = y + 6 + i * 44, ty = this.middle(top, 44);
+          g.text(label, 20, ty, INK);
+          g.text(key, 278 - key.length * g.font.advance, ty, '#7fae8f');
+          desk.hit(0, top, 300, 44, () => desk.command(name));
+        });
+      }
+      panel(desk, g) {
+        const w = 460, h = 372, x = W - w - 20, y = H - BAR - h - 20, cw = g.font.advance;
+        this.frame(g, x, y, w, h, true, 'System');
+        this.close(g, x + w - 29, y + 19, INK);
+        const rows = [{ pid: 1, seconds: 96 }, { pid: 2, seconds: 95 }, { pid: 3, name: 'desktop', seconds: 74 },
+          ...desk.byId().map(win => ({ pid: win.pid, name: 'shell ' + win.id, seconds: Math.max(2, 72 - win.pid * 6) }))];
+        g.text('Slots', x + 20, y + 56, INK);
+        for (let i = 0; i < 8; i++) g.rect(x + 104 + i * 28, y + 56, 22, g.font.cap, i < rows.length ? LIME : '#174534');
+        g.text(`${rows.length} of 8`, x + w - 20 - 6 * cw, y + 56, QUIET);
+        const at = [20, 92, 224, 336];
+        ['PID', 'Name', 'State', 'CPU time'].forEach((label, i) => g.text(label, x + at[i], y + 92, QUIET));
+        g.rect(x + 20, y + 116, w - 40, this.style.smooth ? 1 : 2, '#24493a');
+        rows.forEach((row, i) => {
+          [String(row.pid), row.name || '-', row.pid === 3 ? 'running' : 'ready', row.seconds + ' s'].forEach((value, column) => {
+            g.text(value, x + at[column], y + 130 + i * 27, column ? INK : LIME);
+          });
+        });
+        desk.hit(x, y, w, h, () => {});
+        desk.hit(x + w - 44, y, 44, 38, () => desk.command('panel'));
+      }
+    }
+
+    /* ---------- Page ---------- */
+    const section = document.querySelector('#desk');
+    const looks = Object.fromEntries(Object.entries(STYLES).map(([id, style]) => [id, new Nightfall(style)]));
+    const desk = new Desk(section, looks.chunky, 'Two shells');
+    const stage = desk.canvas, dots = () => window.devicePixelRatio || 1;
+    let actual = true, scene = 'Two shells', styleId = 'chunky';
+    desk.buttons.forEach(button => button.addEventListener('click', () => { scene = button.textContent; }));
+    const size = document.createElement('button');
+    size.type = 'button';
+    size.className = 'size';
+    size.addEventListener('click', () => { actual = !actual; layout(); });
+    desk.tools.querySelector('.full').before(size);
+
+    /* One mockup pixel is one screen pixel, whatever the browser zoom. */
+    function layout() {
+      stage.style.width = actual ? W / dots() + 'px' : '100%';
+      stage.style.height = 'auto';
+      size.textContent = actual ? 'Fit to window' : 'Actual size';
+      document.querySelectorAll('.styles canvas').forEach(canvas => { canvas.style.width = canvas.width / dots() + 'px'; });
+    }
+    function select(id) {
+      styleId = id;
+      desk.look = looks[id];
+      desk.show(scene);
+      for (const button of document.querySelector('.styles').children) button.setAttribute('aria-pressed', button.dataset.id === id);
+      history.replaceState(null, '', '#' + id);
+    }
+    for (const [id, style] of Object.entries(STYLES)) {
+      desk.look = looks[id];
+      desk.show('Two shells');
+      document.querySelector('#c-' + id).textContent = desk.g.commands.toLocaleString('en-US');
+      const font = style.font;
+      document.querySelector('#t-' + id).textContent = `${Math.floor((W - 28) / font.advance)} columns, ${Math.floor((H - BAR - 60) / font.line)} rows`;
+      const button = document.createElement('button'), clip = document.createElement('div'), crop = document.createElement('canvas');
+      const name = document.createElement('b'), note = document.createElement('span');
+      button.type = 'button';
+      button.dataset.id = id;
+      crop.width = 640;
+      crop.height = 300;
+      crop.setAttribute('aria-hidden', 'true');
+      desk.show('Empty');
+      desk.open([1060 - 420, 150, ...looks[id].size(id === 'small' ? 50 : 36, id === 'fine' ? 14 : 18)]);
+      desk.focused.id = 2;
+      desk.paint();
+      crop.getContext('2d').drawImage(stage, -620, -130);
+      name.textContent = style.name;
+      note.textContent = style.note;
+      clip.append(crop);
+      button.append(clip, name, note);
+      button.addEventListener('click', () => select(id));
+      document.querySelector('.styles').append(button);
+    }
+    window.addEventListener('resize', layout);
+    layout();
+    select(STYLES[location.hash.slice(1)] ? location.hash.slice(1) : 'fine');
+  </script>
+</body>
+</html>
