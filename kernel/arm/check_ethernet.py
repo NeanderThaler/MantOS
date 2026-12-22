@@ -15,7 +15,7 @@ from unicorn.arm_const import UC_CPU_ARM_1176, UC_ARM_REG_R2
 
 from check_probe import ACT, GPIO, PM, TIMER, read_symbols
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import pi_boot_trace
 import pi_diagnostics
 

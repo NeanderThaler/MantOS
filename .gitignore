@@ -9,7 +9,7 @@ mantoshdd.img
 *.bin
 *.sys
 target/
-kernelarm/build/
+kernel/arm/build/
 __pycache__/
 *.py[cod]
 /CMakeLists.txt

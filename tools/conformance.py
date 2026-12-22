@@ -4,7 +4,7 @@
 Usage (all artifact paths are explicit):
   python3 tools/conformance.py --x86-disk DISK --x86-kernel KERNEL \
     --arm-image IMAGE --arm-elf ELF --arm-network NETWORK \
-    --arm-checker kernelarm/check_ethernet.py --work-dir RUN_PARENT \
+    --arm-checker kernel/arm/check_ethernet.py --work-dir RUN_PARENT \
     [--qemu-network-probe]
 
 The JSON report is written to stdout.  Exit status is zero only when the
@@ -1179,7 +1179,7 @@ def main(argv=None):
     parser.add_argument("--arm-elf", type=Path, required=True)
     parser.add_argument("--arm-network", type=Path, required=True)
     parser.add_argument("--arm-checker", type=Path,
-                        default=Path(__file__).resolve().parents[1] / "kernelarm/check_ethernet.py")
+                        default=Path(__file__).resolve().parents[1] / "kernel/arm/check_ethernet.py")
     parser.add_argument("--work-dir", type=Path, default=Path.cwd())
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--python", default=sys.executable)

@@ -1,6 +1,6 @@
 # Syscalls
 
-MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel64/src/arch/x86_64/syscall.rs) implements the 51 calls numbered 0 through 50 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
+MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) implements the 51 calls numbered 0 through 50 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
 
 ## Module ABI boundary
 
@@ -60,7 +60,7 @@ Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero.
 
 ## Filesystem
 
-The [filesystem handlers](../kernel64/src/arch/x86_64/fs_syscall.rs) take a pointer to a NUL-terminated UTF-8 path. **List and read have no capacity argument.** The kernel checks the entire fixed output range even for short results.
+The [filesystem handlers](../kernel/x64/src/arch/x86_64/fs_syscall.rs) take a pointer to a NUL-terminated UTF-8 path. **List and read have no capacity argument.** The kernel checks the entire fixed output range even for short results.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -74,7 +74,7 @@ Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` f
 
 ## Processes and arguments
 
-The [process handlers](../kernel64/src/arch/x86_64/process_syscall.rs) copy paths and argument strings from user memory. Supply NUL-terminated UTF-8 strings. The current copy loop checks the first 511 bytes for the terminator, so a string can contain at most 510 bytes before it.
+The [process handlers](../kernel/x64/src/arch/x86_64/process_syscall.rs) copy paths and argument strings from user memory. Supply NUL-terminated UTF-8 strings. The current copy loop checks the first 511 bytes for the terminator, so a string can contain at most 510 bytes before it.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -107,7 +107,7 @@ The [desktop](programs/desktop.md) acquires exclusive graphics ownership through
 
 ## Terminals
 
-The [terminal service](../kernel64/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. The [terminal handlers](../kernel64/src/arch/x86_64/terminal_syscall.rs) transfer at most 2,048 bytes per call.
+The [terminal service](../kernel/x64/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. The [terminal handlers](../kernel/x64/src/arch/x86_64/terminal_syscall.rs) transfer at most 2,048 bytes per call.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -125,7 +125,7 @@ When a process ends for any reason, the kernel closes the terminals it owns and 
 
 ## TCP sockets
 
-The [network interface](../kernel64/src/arch/x86_64/net_syscall.rs) is nonblocking. For TCP and UDP, `-2` means **would block**: yield and retry later. Other errors include `-1` for an operation or state error, `-3` for invalid parameters and `-4` for an invalid buffer. The syscall transfer limit is 2,048 bytes.
+The [network interface](../kernel/x64/src/arch/x86_64/net_syscall.rs) is nonblocking. For TCP and UDP, `-2` means **would block**: yield and retry later. Other errors include `-1` for an operation or state error, `-3` for invalid parameters and `-4` for an invalid buffer. The syscall transfer limit is 2,048 bytes.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -154,11 +154,11 @@ See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) fo
 | 47 | `SYS_UDP_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Returns datagram bytes copied, without sender address or port. |
 | 48 | `SYS_UDP_CLOSE` | `fd: word` | Releases UDP descriptor; returns `0` on success. |
 
-Bind before connecting. Sending can return `-2` while the [network stack](../kernel64/src/net/mod.rs) resolves the next hop.
+Bind before connecting. Sending can return `-2` while the [network stack](../kernel/x64/src/net/mod.rs) resolves the next hop.
 
 ## Anonymous memory
 
-The [anonymous-memory implementation](../kernel64/src/process/anonymous.rs) and [address ranges](../kernel64/src/process/range.rs) use 4,096-byte pages. Both lengths are rounded up to whole pages. The automatic allocation range is `[1 << 39, 1 << 47)`, and mappings cannot overlap existing user mappings.
+The [anonymous-memory implementation](../kernel/x64/src/process/anonymous.rs) and [address ranges](../kernel/x64/src/process/range.rs) use 4,096-byte pages. Both lengths are rounded up to whole pages. The automatic allocation range is `[1 << 39, 1 << 47)`, and mappings cannot overlap existing user mappings.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |

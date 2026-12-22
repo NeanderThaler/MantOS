@@ -10,7 +10,7 @@ The immediate goal remains host cross-compilation. A compiler running inside Man
 
 ## Current foundation
 
-- The [ARM Rust build](../kernelarm/rust/README.md) already uses a pinned nightly, `rust-src`, `armv6-none-eabi`, ARM1176JZF-S, soft-float code generation, and `-Zbuild-std=core`.
+- The [ARM Rust build](../kernel/arm/rust/README.md) already uses a pinned nightly, `rust-src`, `armv6-none-eabi`, ARM1176JZF-S, soft-float code generation, and `-Zbuild-std=core`.
 - The current [mrustc implementation](../programs/mrustc/src/compiler.rs) is a tiny x86-64 demonstration compiler. It is not a self-hosting Rust compiler and cannot compile its own source.
 - The existing [32-bit C++ build](../Makefile) is a host cross-toolchain for the x86 loader; it is not a native ARM C toolchain.
 - The current ARM images are early bare-metal or Ethernet experiments. They do not provide the complete user-mode runtime needed to run a compiler on the Pi.

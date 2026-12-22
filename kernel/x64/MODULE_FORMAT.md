@@ -7,8 +7,8 @@
 - Module format version: 1.
 - Modules are freestanding and use the C ABI.
 - Integers and the module header use little-endian byte order.
-- The C declarations are in [module_abi.h](include/mantos/module_abi.h). The Rust example is in [module.rs](../modules/example/module.rs).
-- See the [Module ABI guide](../%23documentation/module-abi.md) for complete layouts, entry-point signatures, return codes, and safety limitations.
+- The C declarations are in [module_abi.h](include/mantos/module_abi.h). The Rust example is in [module.rs](../../modules/example/module.rs).
+- See the [Module ABI guide](../../%23documentation/module-abi.md) for complete layouts, entry-point signatures, return codes, and safety limitations.
 
 ## Module header
 

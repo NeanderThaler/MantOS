@@ -8,7 +8,7 @@ The 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) remai
 
 This document complements the [64-bit kernel plan](plan.md), which lists networking as a separate expansion. It does not replace that plan.
 
-The [Raspberry Pi Ethernet trial](raspberry-pi-plan.md) shares [Ethernet/ARP/IPv4/UDP encoding](../shared/src/net/frame.rs) and [checksums](../shared/src/net/checksum.rs) with the 64-bit Rust kernel. Its separate ARM image uses the B+ USB host and LAN9514, not PCI, QEMU addresses or x86 sockets. Simulator results are not evidence of physical Ethernet operation.
+The [Raspberry Pi Ethernet trial](raspberry-pi-plan.md) shares [Ethernet/ARP/IPv4/UDP encoding](../kernel/shared/src/net/frame.rs) and [checksums](../kernel/shared/src/net/checksum.rs) with the 64-bit Rust kernel. Its separate ARM image uses the B+ USB host and LAN9514, not PCI, QEMU addresses or x86 sockets. Simulator results are not evidence of physical Ethernet operation.
 
 **2026-12-21 Linux-assisted B+ evidence:** run `1538106117` used a nonprivileged ARMv6 ELF and the same `mantos_core::net::diagnostics` codec to send six distinct MANT messages from `192.168.178.36:5001` to the PC at `192.168.178.27:5000` (eth0, 100/full). The PC's random `MWCH0001` challenge and the returning `MWACK001` matched. The ARM encoder ran on the physical B+, while Linux provided UDP/IP/Ethernet/USB and Python replies. This is not proof of native MantOS USB, firmware boot or Ethernet. Seven baseline hashes remained intact on the same Linux boot; no reboot or deployment occurred.
 
@@ -16,7 +16,7 @@ The native trial is separate: after six events it accepts only a peer `MTCH0001`
 
 ## Offline diagnostic records
 
-[shared/src/log.rs](../shared/src/log.rs) defines the separate `MLGR` version-1 record format for future serial or storage debugging. It is not the `MANT` UDP wire protocol. Each record has a 31-byte big-endian header: magic, version, payload length, nonzero run ID, 64-bit sequence, stage, 64-bit elapsed microseconds, and 32-bit error code. The UTF-8 payload is limited to 240 bytes and is followed by a two-byte CRC-16/CCITT-FALSE checksum. Encoding and decoding are allocation-free and reject truncation, trailing bytes, invalid metadata, and checksum failures. `LogSink` provides bounded writes and partial-write/error handling; it does not itself open a device or filesystem.
+[kernel/shared/src/log.rs](../kernel/shared/src/log.rs) defines the separate `MLGR` version-1 record format for future serial or storage debugging. It is not the `MANT` UDP wire protocol. Each record has a 31-byte big-endian header: magic, version, payload length, nonzero run ID, 64-bit sequence, stage, 64-bit elapsed microseconds, and 32-bit error code. The UTF-8 payload is limited to 240 bytes and is followed by a two-byte CRC-16/CCITT-FALSE checksum. Encoding and decoding are allocation-free and reject truncation, trailing bytes, invalid metadata, and checksum failures. `LogSink` provides bounded writes and partial-write/error handling; it does not itself open a device or filesystem.
 
 The PC receiver’s optional `--jsonl PATH` writes UTC-stamped event and sequence-gap records as JSON Lines. It refuses to overwrite an existing path, and an export failure is reported without discarding an otherwise valid receiver result. This is PC-side evidence, not a MantOS storage log.
 
@@ -57,7 +57,7 @@ The receive path runs in reverse: NIC RX ring, Ethernet, optional ARP, IPv4, the
 ### Source layout
 
 ```text
-kernel64/src/
+kernel/x64/src/
 ├── drivers/
 │   ├── pci.rs          # PCI configuration and device enumeration
 │   ├── e1000.rs        # e1000 register, descriptor, RX, and TX support
@@ -72,16 +72,16 @@ kernel64/src/
     └── socket.rs       # kernel-mode socket API and buffer ownership
 ```
 
-The [Makefile](../Makefile) includes `kernel64/src/net/*.rs` in Rust kernel source discovery. Keep new network sources within that wildcard or update the build explicitly.
+The [Makefile](../Makefile) includes `kernel/x64/src/net/*.rs` in Rust kernel source discovery. Keep new network sources within that wildcard or update the build explicitly.
 
 ## Prerequisites and integration work
 
 | Area | Required work | Reason |
 | --- | --- | --- |
 | PCI | Extend configuration-mechanism access and enumeration beyond bus 0. | The current NIC path scans bus 0, enables memory/bus-mastering for the e1000, and uses the PCI-reported interrupt line for legacy PIC routing. |
-| Wide I/O and MMIO | Extend [port.rs](../kernel64/src/drivers/port.rs) with the required wide port operations and add volatile MMIO accessors where the NIC needs them. | Device registers are not all byte-wide or port-mapped. |
+| Wide I/O and MMIO | Extend [port.rs](../kernel/x64/src/drivers/port.rs) with the required wide port operations and add volatile MMIO accessors where the NIC needs them. | Device registers are not all byte-wide or port-mapped. |
 | DMA memory | Provide a general physical-page allocator with explicit physical addresses, stable lifetimes, and mapping rules. | The e1000 currently uses fixed low-RAM RX/TX rings and packet buffers; a general DMA allocator remains future work. |
-| Interrupts | Add MSI/APIC routing and more general IRQ registration if required by other hardware. | The legacy PIC path now has a NIC IRQ stub, dispatch, PIC unmasking, and slave/master EOI handling in [idt.rs](../kernel64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel64/src/arch/x86_64/entry.asm). |
+| Interrupts | Add MSI/APIC routing and more general IRQ registration if required by other hardware. | The legacy PIC path now has a NIC IRQ stub, dispatch, PIC unmasking, and slave/master EOI handling in [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm). |
 | Build and image size | Add new sources to the build and check the Rust kernel image size. | The current pre-kernel reads a fixed 256 sectors (128 KiB). If the network stack exceeds that size, update the image padding/truncation and pre-kernel read length together and add a size check. |
 | Concurrency | Extend packet-pool ownership and timer-based timeouts for more general workloads. | Socket state and packet queues are protected by interrupt-safe guards; the current IRQ path performs bounded protocol processing without allocation or blocking waits. |
 

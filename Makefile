@@ -8,14 +8,14 @@ CC = /usr/local/i386elfgcc/bin/i386-elf-g++
 GDB = /usr/local/i386elfgcc/bin/i386-elf-gdb
 LD = /usr/local/i386elfgcc/bin/i386-elf-ld
 
-KERNEL64_DIR = kernel64
+KERNEL64_DIR = kernel/x64
 KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
 KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
-SHARED_RS_SOURCES = $(wildcard shared/src/*.rs shared/src/net/*.rs)
-SHARED_MANIFEST = shared/Cargo.toml shared/Cargo.lock
+SHARED_RS_SOURCES = $(wildcard kernel/shared/src/*.rs kernel/shared/src/net/*.rs)
+SHARED_MANIFEST = kernel/shared/Cargo.toml kernel/shared/Cargo.lock
 
 MODULE_EXAMPLE = modules/example.mod
 MODULE_DRIVER = modules/driver.mod
@@ -88,32 +88,32 @@ kernel64_image: $(KERNEL64_SYS)
 
 .PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check
 arm-build:
-	python3 kernelarm/rust/build.py
+	python3 kernel/arm/rust/build.py
 
 # Read-only probe by default; WRITE=1 builds the image that appends one record.
 arm-native-log:
-	python3 kernelarm/rust/build.py --native-log $(if $(filter 1,$(WRITE)),--write) --run-id "$(RUN_ID)" \
+	python3 kernel/arm/rust/build.py --native-log $(if $(filter 1,$(WRITE)),--write) --run-id "$(RUN_ID)" \
 	  --log-lba "$(LOG_LBA)" --log-slots "$(LOG_SLOTS)" --marker-run-id "$(MARKER_RUN_ID)"
 
 QEMU_ARM ?= qemu-system-arm
 arm-native-log-check:
-	python3 kernelarm/check_native_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+	python3 kernel/arm/check_native_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
 arm-ethernet-log-check:
-	python3 kernelarm/check_ethernet_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+	python3 kernel/arm/check_ethernet_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
 arm-check:
-	$(MAKE) -C kernelarm check-reference
-	python3 kernelarm/rust/build.py --check
+	$(MAKE) -C kernel/arm check-reference
+	python3 kernel/arm/rust/build.py --check
 	python3 -m unittest discover -s tools -p 'pi_*_test.py'
 
 arm-ethernet:
-	python3 kernelarm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"
+	python3 kernel/arm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"
 
 arm-ethernet-check:
-	cargo test --manifest-path shared/Cargo.toml --locked
-	cargo +nightly-2026-12-01 test --manifest-path kernelarm/rust/Cargo.toml --locked --bin mantos-ethernet
-	python3 kernelarm/rust/build.py --ethernet --check
+	cargo test --manifest-path kernel/shared/Cargo.toml --locked
+	cargo +nightly-2026-12-01 test --manifest-path kernel/arm/rust/Cargo.toml --locked --bin mantos-ethernet
+	python3 kernel/arm/rust/build.py --ethernet --check
 
 # The disk is copied first; it must contain current programs.
 QEMU_DISK ?= mantoshdd.img

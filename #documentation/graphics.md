@@ -54,7 +54,7 @@ The exact filenames can change, but the responsibilities should remain separate:
 ```text
 boot/                         # firmware mode query/set, if done before long mode
 boot/kernelCpp/               # 32-bit pre-kernel/intermediary and legacy support
-kernel64/src/
+kernel/x64/src/
 ├── drivers/
 │   ├── framebuffer.rs        # mapped framebuffer and pixel operations
 │   ├── mouse.rs              # PS/2 mouse input and event production

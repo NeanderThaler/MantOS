@@ -25,7 +25,9 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | --- | --- |
 | `boot/` | BIOS bootloader stages; current pre-kernel sources remain under `boot/kernelCpp` |
 | `kernel32/` | Proposed location for the 32-bit pre-kernel/intermediary; current sources remain `boot/kernelCpp` |
-| `kernel64/` | Rust 64-bit kernel |
+| `kernel/shared/` | Rust code used by both kernels. New logic that does not touch hardware belongs here |
+| `kernel/x64/` | PC-specific Rust kernel: 64-bit startup, page tables, context switching, and drivers |
+| `kernel/arm/` | Raspberry Pi-specific Rust code: ARMv6 startup, drivers, and trial images |
 | `modules/` | Loadable driver-module sources |
 | `programs/` | Disk-based user programs such as `msh` |
 | `build/` | Generated artifacts |
@@ -41,35 +43,35 @@ The current 32-bit [pre-kernel/intermediary](pre-kernel.md) is grouped under `bo
 | `boot/kernelCpp/kernel_entry.asm` | Pre-kernel stack setup and call to C++ `kernel_main()` | Implemented |
 | `boot/kernelCpp/long_mode.asm` | 64-bit GDT, paging enable, and long-mode transition | Implemented |
 | `boot/kernelCpp/Loader64.cpp` | Pre-kernel identity page tables for the first 64 MiB | Implemented |
-| `kernel64/src/main.rs` | 64-bit Rust runtime kernel entry and initialization | Implemented |
-| `kernel64/src/arch/x86_64/entry.asm` | Rust kernel `_start`, 64-bit stack setup, and entry | Implemented |
-| `kernel64/src/arch/x86_64/exception.rs` | CPU exception reporting; ends a faulting user process | Implemented |
-| `kernel64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
-| `kernel64/src/sched/mod.rs` | Unified kernel/user slots, ring-0 stacks, run queues, and context switching | Implemented for fixed capacities |
-| `kernel64/src/fs/fat32.rs` | FAT32 mounting, file reads/writes, and directory listing | Implemented |
-| `kernel64/src/fs/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
-| `kernel64/src/program/elf.rs` | ELF64 executable parser | Implemented |
-| `kernel64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
-| `kernel64/src/process/memory.rs` | Private process image/stack pages and page tables | Eight-process implementation |
-| `kernel64/src/process/mod.rs` | Process IDs, lifecycle, waiting, and process table | Eight-process implementation |
-| `kernel64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
-| `kernel64/src/arch/x86_64/syscall.rs` | Console, filesystem, process, graphics, and mouse syscalls | Implemented |
-| `kernel64/src/drivers/framebuffer.rs` | Framebuffer/back-buffer mapping and presentation | Implemented for QEMU DISPI |
-| `kernel64/src/shell.rs` | Rust kernel shell, `spawn`, `waitall`, `run`, `msh`, `desktop`, `ps`, and module commands | Implemented |
+| `kernel/x64/src/main.rs` | 64-bit Rust runtime kernel entry and initialization | Implemented |
+| `kernel/x64/src/arch/x86_64/entry.asm` | Rust kernel `_start`, 64-bit stack setup, and entry | Implemented |
+| `kernel/x64/src/arch/x86_64/exception.rs` | CPU exception reporting; ends a faulting user process | Implemented |
+| `kernel/x64/src/arch/x86_64/idt.rs` | 64-bit IDT, PIC remapping, and IRQ dispatch | Implemented |
+| `kernel/x64/src/sched/mod.rs` | Unified kernel/user slots, ring-0 stacks, run queues, and context switching | Implemented for fixed capacities |
+| `kernel/x64/src/fs/fat32.rs` | FAT32 mounting, file reads/writes, and directory listing | Implemented |
+| `kernel/x64/src/fs/lfn.rs` | Case-sensitive long-filename decoding and ASCII case-insensitive short-name fallback | Implemented |
+| `kernel/x64/src/program/elf.rs` | ELF64 executable parser | Implemented |
+| `kernel/x64/src/program/loader.rs` | Legacy single-program ELF loader | Legacy path |
+| `kernel/x64/src/process/memory.rs` | Private process image/stack pages and page tables | Eight-process implementation |
+| `kernel/x64/src/process/mod.rs` | Process IDs, lifecycle, waiting, and process table | Eight-process implementation |
+| `kernel/x64/src/arch/x86_64/user.rs` | TSS, user GDT, and user-mode entry/return | Implemented |
+| `kernel/x64/src/arch/x86_64/syscall.rs` | Console, filesystem, process, graphics, and mouse syscalls | Implemented |
+| `kernel/x64/src/drivers/framebuffer.rs` | Framebuffer/back-buffer mapping and presentation | Implemented for QEMU DISPI |
+| `kernel/x64/src/shell.rs` | Rust kernel shell, `spawn`, `waitall`, `run`, `msh`, `desktop`, `ps`, and module commands | Implemented |
 | `programs/desktop/src/main.rs` | Separate user-mode desktop/window-manager process | Implemented |
-| `kernel64/src/modules/format.rs` | Module header validation and malformed-input tests | Implemented |
-| `kernel64/src/modules/loader.rs` | FAT32 module loading, exports, and slot cleanup | Implemented |
-| `kernel64/src/modules/registry.rs` | Module discovery, reference counts, and load/unload/reload | Implemented |
-| `kernel64/src/drivers/registry.rs` | Driver operations, ownership, and interrupt-safe lifecycle | Implemented |
+| `kernel/x64/src/modules/format.rs` | Module header validation and malformed-input tests | Implemented |
+| `kernel/x64/src/modules/loader.rs` | FAT32 module loading, exports, and slot cleanup | Implemented |
+| `kernel/x64/src/modules/registry.rs` | Module discovery, reference counts, and load/unload/reload | Implemented |
+| `kernel/x64/src/drivers/registry.rs` | Driver operations, ownership, and interrupt-safe lifecycle | Implemented |
 | `programs/msh/src/main.rs` | User-mode MantOS Shell and console editor commands | Implemented |
 | `programs/msh/src/editor.rs` | Full-screen UTF-8 console text editor | Implemented |
-| `kernel64/src/drivers/serial.rs` | COM1 serial driver | Implemented |
-| `kernel64/src/drivers/vga.rs` | VGA text driver | Implemented |
-| `kernel64/src/drivers/keyboard.rs` | PS/2 scancode queue and shared layout interface | Implemented |
-| `kernel64/src/drivers/keyboard_layout.rs` | English/German QWERTZ translation and configuration parsing | Implemented |
-| `kernel64/src/keyboard_config.rs` | `/keyboard.conf` loading and runtime layout reload | Implemented |
-| `kernel64/src/drivers/timer.rs` | PIT tick driver | Implemented |
-| `kernel64/src/drivers/ata.rs` | ATA/IDE PIO block driver | Implemented; hardware validation pending |
+| `kernel/x64/src/drivers/serial.rs` | COM1 serial driver | Implemented |
+| `kernel/x64/src/drivers/vga.rs` | VGA text driver | Implemented |
+| `kernel/x64/src/drivers/keyboard.rs` | PS/2 scancode queue and shared layout interface | Implemented |
+| `kernel/x64/src/drivers/keyboard_layout.rs` | English/German QWERTZ translation and configuration parsing | Implemented |
+| `kernel/x64/src/keyboard_config.rs` | `/keyboard.conf` loading and runtime layout reload | Implemented |
+| `kernel/x64/src/drivers/timer.rs` | PIT tick driver | Implemented |
+| `kernel/x64/src/drivers/ata.rs` | ATA/IDE PIO block driver | Implemented; hardware validation pending |
 | `boot/kernelCpp/Kernel.cpp` | Legacy pre-kernel `Kernel` object; not the runtime kernel | Legacy support code |
 | `boot/kernelCpp/KernelShell.cpp` | Legacy pre-kernel interactive command line | Legacy support code |
 | `boot/kernelCpp/MemoryManager.cpp` | Legacy pre-kernel bump allocator and E820 display | Implemented, not a general-purpose allocator |
@@ -120,13 +122,13 @@ The legacy pre-kernel `MemoryManager::printMemoryInfo()` can read and display th
 
 ## Rust kernel initialization sequence
 
-After the pre-kernel's one-way handoff, the Rust `_start` entry sets the stack and calls `kernel_main()` in [main.rs](../kernel64/src/main.rs). The Rust kernel initializes serial/VGA output, ATA and FAT32 checks, keyboard configuration, process memory, network and module services, the 64-bit IDT, timer, keyboard, mouse, framebuffer, and user-mode support. It then starts the shell thread and unified scheduler. See [Rust kernel](kernel.md) for the source map.
+After the pre-kernel's one-way handoff, the Rust `_start` entry sets the stack and calls `kernel_main()` in [main.rs](../kernel/x64/src/main.rs). The Rust kernel initializes serial/VGA output, ATA and FAT32 checks, keyboard configuration, process memory, network and module services, the 64-bit IDT, timer, keyboard, mouse, framebuffer, and user-mode support. It then starts the shell thread and unified scheduler. See [Rust kernel](kernel.md) for the source map.
 
 The older C++ `Kernel::init()` sequence is legacy pre-kernel support code, not the runtime kernel's initialization path; see the [pre-kernel guide](pre-kernel.md).
 
 ## Interrupt architecture
 
-The 64-bit Rust kernel implements its IDT, PIC remapping, and IRQ dispatch in [idt.rs](../kernel64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel64/src/arch/x86_64/entry.asm). The 32-bit pre-kernel also contains a legacy 256-entry C++ IDT and dispatcher; those are separate pre-kernel support code, not the runtime kernel's interrupt architecture. See [Drivers](drivers.md) and the [pre-kernel guide](pre-kernel.md).
+The 64-bit Rust kernel implements its IDT, PIC remapping, and IRQ dispatch in [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs) and [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm). The 32-bit pre-kernel also contains a legacy 256-entry C++ IDT and dispatcher; those are separate pre-kernel support code, not the runtime kernel's interrupt architecture. See [Drivers](drivers.md) and the [pre-kernel guide](pre-kernel.md).
 
 ## Build and image pipeline
 

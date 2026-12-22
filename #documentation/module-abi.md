@@ -2,7 +2,7 @@
 
 **Current status:** module format and ABI **version 1** are implemented for trusted **x86-64 ring-0 modules**. This is a custom module format, not ELF, and it is not a security or isolation boundary. There is no implemented ARMv6 module ABI.
 
-The declarations are in [`module_abi.h`](../kernel64/include/mantos/module_abi.h). The implementation is in [`format.rs`](../kernel64/src/modules/format.rs), [`loader.rs`](../kernel64/src/modules/loader.rs), and [`registry.rs`](../kernel64/src/modules/registry.rs). The Rust example in [`modules/example/module.rs`](../modules/example/module.rs) demonstrates the layout and init checks.
+The declarations are in [`module_abi.h`](../kernel/x64/include/mantos/module_abi.h). The implementation is in [`format.rs`](../kernel/x64/src/modules/format.rs), [`loader.rs`](../kernel/x64/src/modules/loader.rs), and [`registry.rs`](../kernel/x64/src/modules/registry.rs). The Rust example in [`modules/example/module.rs`](../modules/example/module.rs) demonstrates the layout and init checks.
 
 ## Trust model and scope
 

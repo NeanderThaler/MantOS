@@ -220,7 +220,7 @@ fn assert_only_log_sectors_changed(
 fn test_output_dir() -> PathBuf {
     std::env::var_os("MANTOS_TEST_OUTPUT_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("kernelarm/rust/target/preallocated-fat32-test"))
+        .unwrap_or_else(|| PathBuf::from("kernel/arm/rust/target/preallocated-fat32-test"))
 }
 
 fn export_and_decode(

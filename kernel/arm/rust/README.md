@@ -31,7 +31,7 @@ The [build driver](build.py) extracts `target/armv6-none-eabi/smoke.o` from the 
 
 The firmware candidate is `target/armv6-none-eabi/mantos-arm.bin`. The [build script](build.rs) assembles the Rust variant of [start.S](../start.S); the [kernel linker script](../kernel.ld) fixes the entry at `0x8000` and limits the early RAM footprint including BSS and a 16 KiB stack to 64 KiB. The assembly-only reference remains position-independent and separately tested.
 
-The watchdog is armed before BSS initialization. Rust records but does not dereference the firmware DT pointer. GPIO47 shows two long flashes (one second off, 2.5 seconds on, twice), then stays off. The kernel deliberately stalls until the 12-second watchdog expires. Panic, a frozen timer, or an unexpected return must never refresh it. No storage, USB or network device is initialized. See the [Raspberry Pi plan](../../%23documentation/raspberry-pi-plan.md) for the separate hardware gate.
+The watchdog is armed before BSS initialization. Rust records but does not dereference the firmware DT pointer. GPIO47 shows two long flashes (one second off, 2.5 seconds on, twice), then stays off. The kernel deliberately stalls until the 12-second watchdog expires. Panic, a frozen timer, or an unexpected return must never refresh it. No storage, USB or network device is initialized. See the [Raspberry Pi plan](../../../%23documentation/raspberry-pi-plan.md) for the separate hardware gate.
 
 ## Separate native SD logging images
 
@@ -44,7 +44,7 @@ The watchdog is armed before BSS initialization. Rust records but does not deref
 
 ### Prepare and build
 
-[mlgr_log_prepare.py](../../tools/mlgr_log_prepare.py) creates the file from Linux and reports where it is on the card. Both steps on the Pi need separate operator approval.
+[mlgr_log_prepare.py](../../../tools/mlgr_log_prepare.py) creates the file from Linux and reports where it is on the card. Both steps on the Pi need separate operator approval.
 
 ```sh
 python3 tools/mlgr_log_prepare.py create /mnt/mantos-p3/MANTOS.LOG --marker-run-id 1297830449
@@ -85,7 +85,7 @@ make arm-native-log-check                      # needs qemu-system-arm and dosfs
 make arm-native-log-check DTB=board.dtb        # use a device tree captured from the board
 ```
 
-[check_native_log.py](../check_native_log.py) runs both images on QEMU's `raspi1ap` machine with an 8 GiB card laid out like the real one, and compares the whole card after each boot. It also checks both LEDs and the reset time. QEMU does not model card busy time, torn writes or the watchdog delay. The [pipeline tests](tests/native_log_pipeline.rs) cover the first two with a mock. See [the Raspberry Pi plan](../../%23documentation/raspberry-pi-plan.md) before any board trial.
+[check_native_log.py](../check_native_log.py) runs both images on QEMU's `raspi1ap` machine with an 8 GiB card laid out like the real one, and compares the whole card after each boot. It also checks both LEDs and the reset time. QEMU does not model card busy time, torn writes or the watchdog delay. The [pipeline tests](tests/native_log_pipeline.rs) cover the first two with a mock. See [the Raspberry Pi plan](../../../%23documentation/raspberry-pi-plan.md) before any board trial.
 
 ## ABI checks
 
@@ -108,7 +108,7 @@ The ELF32 little-endian ARMv6 object identifies `arm1176jzf-s` and calls `__aeab
 
 ```sh
 make arm-ethernet-log-check               # needs qemu-system-arm, dosfstools and Unicorn
-python3 kernelarm/check_ethernet_log.py --show   # also print every record
+python3 kernel/arm/check_ethernet_log.py --show   # also print every record
 ```
 
 [check_ethernet_log.py](../check_ethernet_log.py) runs the image on the Ethernet simulator with an SD card model, covering success and each network fault. It then runs the image on QEMU's SD controller. It compares the whole card every time.
@@ -117,7 +117,7 @@ python3 kernelarm/check_ethernet_log.py --show   # also print every record
 
 Run `make arm-ethernet-check` from the repository root to exercise the USB and network code locally. The [Unicorn model](../check_ethernet.py) supplies a simulated B+ device tree, power mailbox, DWC controller, LAN9514 hub and Ethernet function. It inspects raw bulk transfers and delivers decoded UDP payloads only to a temporary loopback socket. It cannot establish real PHY timing, power, DMA coherency or packet delivery on the wire.
 
-The current WP06 slice covers MANT event encoding and SMSC adapter work alongside the shared E1000 path; it is not full platform initialization, a shared socket runtime, or a new physical pass. The [WP03 offline harness](../../%23documentation/immediate-next-steps.md#reproduce-the-offline-checks) records the exact command and evidence limits. WP02 remains blocked: there is no guaranteed RAM retention after reset and no safe physical checkpoint observation.
+The current WP06 slice covers MANT event encoding and SMSC adapter work alongside the shared E1000 path; it is not full platform initialization, a shared socket runtime, or a new physical pass. The [WP03 offline harness](../../../%23documentation/immediate-next-steps.md#reproduce-the-offline-checks) records the exact command and evidence limits. WP02 remains blocked: there is no guaranteed RAM retention after reset and no safe physical checkpoint observation.
 
 `make arm-ethernet LOCAL_IP=192.0.2.1 PEER_IP=192.0.2.2 PEER_MAC=02:00:00:00:00:02 RUN_ID=16909060` is a build-only example with documentation addresses. For any later isolated-LAN trial, reserve an unused source address and supply the actual on-link receiver IPv4 address and unicast MAC, plus a new nonzero 32-bit run ID. The firmware gets its own MAC from the board. Destination UDP port is 5000, source 5001. The configured image is `target/ethernet/armv6-none-eabi/mantos-ethernet.bin`; tests use `target/ethernet-test/` instead.
 
@@ -125,7 +125,7 @@ This is not the LED candidate. Never rename it to bypass the launcher's pinned h
 
 ### Linux-assisted wire fixture
 
-The [payload source](../../tools/pi_wire_payload.rs) and [test driver](../../tools/pi_wire_test.py) are a Linux-assisted fixture, not a firmware image. On 2026-12-21, run `1538106117` on the real B+ used a nonprivileged ARMv6 ELF from fresh `/dev/shm` tmpfs, linked to the same `mantos_core::net::diagnostics` codec. Six distinct MANT messages and the random `MWCH0001`/`MWACK001` exchange matched over `192.168.178.36:5001` (eth0 100/full) to PC `192.168.178.27:5000` and back. Linux supplied UDP/IP/Ethernet/USB and Python replies; this is not native MantOS USB, firmware boot or Ethernet proof. The payload uses only Linux EABI `write` and `exit`; it does not access MMIO. All seven baseline hashes stayed intact on the same Linux boot, with no reboot or deployment.
+The [payload source](../../../tools/pi_wire_payload.rs) and [test driver](../../../tools/pi_wire_test.py) are a Linux-assisted fixture, not a firmware image. On 2026-12-21, run `1538106117` on the real B+ used a nonprivileged ARMv6 ELF from fresh `/dev/shm` tmpfs, linked to the same `mantos_core::net::diagnostics` codec. Six distinct MANT messages and the random `MWCH0001`/`MWACK001` exchange matched over `192.168.178.36:5001` (eth0 100/full) to PC `192.168.178.27:5000` and back. Linux supplied UDP/IP/Ethernet/USB and Python replies; this is not native MantOS USB, firmware boot or Ethernet proof. The payload uses only Linux EABI `write` and `exit`; it does not access MMIO. All seven baseline hashes stayed intact on the same Linux boot, with no reboot or deployment.
 
 From the repository root on ARM Linux, use a fresh target directory and build the shared libraries and payload from the same release artifacts. The commands below create no upload or deployment script:
 
@@ -190,8 +190,8 @@ No command in this fixture stages boot files, uploads firmware, or requests a re
 From the repository root in WSL after `make arm-ethernet`, keep the ELF, raw image and 18-byte `network.bin` from the same build:
 
 ```sh
-out="${CARGO_TARGET_DIR:-kernelarm/rust/target}/ethernet"
-python3 kernelarm/check_ethernet.py "$out/armv6-none-eabi/mantos-ethernet.bin" \
+out="${CARGO_TARGET_DIR:-kernel/arm/rust/target}/ethernet"
+python3 kernel/arm/check_ethernet.py "$out/armv6-none-eabi/mantos-ethernet.bin" \
     --kernel-elf "$out/armv6-none-eabi/release/mantos-ethernet" \
     --network "$out/network.bin"
 ```
@@ -203,8 +203,8 @@ The fixture specifies local and peer IPv4 addresses, peer MAC and run ID. The si
 After `make arm-ethernet-check`, run from the repository root using a new output directory:
 
 ```sh
-out="${CARGO_TARGET_DIR:-kernelarm/rust/target}/ethernet-test"
-python3 kernelarm/check_ethernet.py "$out/armv6-none-eabi/mantos-ethernet.bin" \
+out="${CARGO_TARGET_DIR:-kernel/arm/rust/target}/ethernet-test"
+python3 kernel/arm/check_ethernet.py "$out/armv6-none-eabi/mantos-ethernet.bin" \
     --kernel-elf "$out/armv6-none-eabi/release/mantos-ethernet" \
     --network "$out/network.bin" --trace-dir "$out/traces-1"
 python3 tools/pi_boot_trace.py "$out/traces-1/sim-16909060-link-up.bin" --expect-run 16909060 --all
