@@ -53,6 +53,14 @@ pub(crate) const fn decode_unsigned<const BITS: u32>(value: u64) -> Result<u64, 
     encode_unsigned::<BITS>(value)
 }
 
+#[cfg(any(target_arch = "arm", test))]
+pub(crate) const fn encode_syscall_number(number: u64) -> Option<u32> {
+    match encode_unsigned::<32>(number) {
+        Ok(number) => Some(number as u32),
+        Err(_) => None,
+    }
+}
+
 pub(crate) const fn decode_signed<const BITS: u32>(value: u64) -> Result<i64, WordError> {
     if BITS == 0 || BITS > 64 {
         return Err(WordError::InvalidWidth);
@@ -154,6 +162,13 @@ pub(crate) fn result_equals(value: Word, expected: u64) -> bool {
 pub(crate) fn is_minus_one(value: Word) -> bool {
     signed_result(value) == -1
 }
+
+#[cfg(target_arch = "arm")]
+#[path = "target_arm.rs"]
+mod arm;
+
+#[cfg(target_arch = "arm")]
+pub(crate) use arm::{syscall1, syscall2, syscall3};
 
 #[cfg(target_arch = "x86_64")]
 #[path = "target_x86_64.rs"]

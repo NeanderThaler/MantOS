@@ -1,7 +1,7 @@
 #![no_std]
 
-#[cfg(not(target_arch = "x86_64"))]
-compile_error!("the MantOS SDK syscall runtime currently supports only x86-64 int 0x80");
+#[cfg(not(any(target_arch = "x86_64", target_arch = "arm")))]
+compile_error!("the MantOS SDK syscall runtime supports only x86-64 int 0x80 and ARM svc");
 
 const SYS_EXIT: u64 = 0;
 const SYS_WRITE_CHAR: u64 = 1;

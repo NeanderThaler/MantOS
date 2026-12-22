@@ -134,6 +134,114 @@ pub fn parse_elf32(bytes: &[u8]) -> Option<ElfImage> {
     })
 }
 
+#[derive(Clone, Copy)]
+struct LoadPlan {
+    source_start: usize,
+    source_end: usize,
+    destination_start: usize,
+    destination_end: usize,
+    file_size: usize,
+}
+
+impl LoadPlan {
+    const EMPTY: Self = Self {
+        source_start: 0,
+        source_end: 0,
+        destination_start: 0,
+        destination_end: 0,
+        file_size: 0,
+    };
+}
+
+/// Loads an ELF32 image into a caller-provided buffer without executing it.
+///
+/// `load_buffer[0]` corresponds to virtual address `load_base`. The complete
+/// image is validated before any bytes are written to `load_buffer`.
+pub fn load_elf32(bytes: &[u8], load_buffer: &mut [u8], load_base: u32) -> Option<ElfImage> {
+    let image = parse_elf32(bytes)?;
+    load_segments(&image, bytes, load_buffer, load_base)?;
+    Some(image)
+}
+
+/// Validates and loads the active segments of an already parsed ELF32 image.
+///
+/// The destination is unchanged if any segment is invalid, overlaps another
+/// segment, overflows an address calculation, or does not fit in the buffer.
+pub fn load_segments(
+    image: &ElfImage,
+    bytes: &[u8],
+    load_buffer: &mut [u8],
+    load_base: u32,
+) -> Option<()> {
+    if image.segment_count > MAX_LOAD_SEGMENTS {
+        return None;
+    }
+
+    let buffer_len = u64::try_from(load_buffer.len()).ok()?;
+    let load_end = (load_base as u64).checked_add(buffer_len)?;
+    if load_end > u32::MAX as u64 + 1 {
+        return None;
+    }
+
+    let mut plans = [LoadPlan::EMPTY; MAX_LOAD_SEGMENTS];
+    for index in 0..image.segment_count {
+        let segment = image.segments[index];
+        if segment.mem_size < segment.file_size {
+            return None;
+        }
+
+        let file_offset = usize::try_from(segment.file_offset).ok()?;
+        let file_size = usize::try_from(segment.file_size).ok()?;
+        let source_end = file_offset.checked_add(file_size)?;
+        if source_end > bytes.len() {
+            return None;
+        }
+
+        let segment_end = segment.vaddr.checked_add(segment.mem_size)?;
+        for previous in &image.segments[..index] {
+            if previous.mem_size == 0 || segment.mem_size == 0 {
+                continue;
+            }
+            let previous_end = previous.vaddr.checked_add(previous.mem_size)?;
+            if segment.vaddr < previous_end && previous.vaddr < segment_end {
+                return None;
+            }
+        }
+
+        let (destination_start, destination_end) = if segment.mem_size == 0 {
+            (0, 0)
+        } else {
+            if segment.vaddr < load_base {
+                return None;
+            }
+            let destination_start = usize::try_from(segment.vaddr - load_base).ok()?;
+            let memory_size = usize::try_from(segment.mem_size).ok()?;
+            let destination_end = destination_start.checked_add(memory_size)?;
+            if destination_end > load_buffer.len() {
+                return None;
+            }
+            (destination_start, destination_end)
+        };
+
+        plans[index] = LoadPlan {
+            source_start: file_offset,
+            source_end,
+            destination_start,
+            destination_end,
+            file_size,
+        };
+    }
+
+    for plan in &plans[..image.segment_count] {
+        let source = &bytes[plan.source_start..plan.source_end];
+        let destination = &mut load_buffer[plan.destination_start..plan.destination_end];
+        destination[..plan.file_size].copy_from_slice(source);
+        destination[plan.file_size..].fill(0);
+    }
+
+    Some(())
+}
+
 fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
     let end = offset.checked_add(N)?;
     let mut result = [0; N];

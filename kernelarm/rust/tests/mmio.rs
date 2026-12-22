@@ -76,3 +76,42 @@ fn validates_the_last_physical_register_without_wrapping() {
         Err(MmioError::MisalignedAddress)
     );
 }
+
+#[test]
+fn accepts_a_window_ending_at_the_physical_address_space_limit() {
+    let window = RegisterWindow::new(4, u32::MAX - 3).unwrap();
+    let last_offset = window.size() - 4;
+
+    assert_eq!(window.offset_address(0), Ok(4));
+    assert_eq!(window.offset_address(last_offset), Ok(u32::MAX - 3));
+    assert_eq!(window.address_offset(4), Ok(0));
+    assert_eq!(window.address_offset(u32::MAX - 3), Ok(last_offset));
+    assert_eq!(
+        window.address_offset(0),
+        Err(MmioError::AddressOutOfBounds)
+    );
+    assert_eq!(
+        window.offset_address(last_offset + 4),
+        Err(MmioError::OffsetOverflow)
+    );
+
+    assert_eq!(
+        RegisterWindow::new(u32::MAX - 7, 12),
+        Err(MmioError::AddressOverflow)
+    );
+}
+
+#[test]
+fn rejects_aligned_addresses_outside_the_top_window_without_access() {
+    let window = RegisterWindow::new(u32::MAX - 3, 4).unwrap();
+
+    assert_eq!(
+        window.address_offset(u32::MAX - 7),
+        Err(MmioError::AddressOutOfBounds)
+    );
+    assert_eq!(
+        window.address_offset(0),
+        Err(MmioError::AddressOutOfBounds)
+    );
+    assert_eq!(window.offset_address(4), Err(MmioError::OffsetOutOfBounds));
+}
