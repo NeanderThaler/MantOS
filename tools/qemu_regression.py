@@ -154,6 +154,18 @@ def run(disk, kernel, qemu, timeout, run_dir):
 
     try:
         wait(0, prompt, "the first prompt")
+        lease = wait(0, b"DHCP: lease acquired", "the DHCP lease")
+        address = re.search(
+            rb"DHCP: lease acquired\nDHCP: address ([0-9.]+)\n", lease
+        )
+        if not address or len(address[1].split(b".")) != 4:
+            raise RuntimeError(f"DHCP lease address was not reported: {lease!r}")
+        try:
+            octets = [int(part) for part in address[1].split(b".")]
+            if any(part > 255 for part in octets):
+                raise ValueError
+        except ValueError as error:
+            raise RuntimeError(f"invalid DHCP lease address: {address[1]!r}") from error
         time.sleep(1)
         start = serial.stat().st_size
         _type(process, "run /bin/parent\n")
