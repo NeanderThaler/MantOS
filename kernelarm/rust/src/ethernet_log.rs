@@ -6,8 +6,9 @@ use core::fmt::Write;
 use crate::dwc::Activity;
 use crate::usb::Error;
 
-/// Start, power, USB host, enumeration, NIC setup and frame exchange.
-pub const RECORDS: u64 = 6;
+/// Start, up to five firmware requests, USB host, enumeration, NIC setup and
+/// frame exchange.
+pub const RECORDS: u64 = 10;
 
 /// One record's text. Output beyond the record limit is dropped.
 pub struct Text {

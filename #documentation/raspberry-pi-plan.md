@@ -379,3 +379,20 @@ Boot ID `2083c5a9` changed to `257604d4` without intervention. The launcher rest
 After the probe passed, the operator accepted the risk to the irreplaceable card and approved one write. The image (52,001 bytes, SHA-256 `55693848aa57f7aa45dd1fdd00fe967f93f3f4fb2d5dba56e7b9878ec5fada5c`, run ID 1932657331) first passed all 12 QEMU scenarios on copies of the real card layout. Linux had logged no low voltage since startup.
 
 The board was offline for 77.1 seconds, again matching a pass. Linux then decoded the new record from `/MANTOS.LOG` slot 1: run ID 1932657331, sequence 0, stage 10, 958,784 microseconds, payload `native-log append`. **This is the first proven native MantOS SD write.** In the first 8 MiB of p3, only card sector 13258897 changed. All seven boot-file hashes and the partition table were unchanged, and Linux logged no card or filesystem errors. Boot ID `257604d4` changed to `57720c40` without intervention.
+
+### Logged Ethernet trial (2026-12-22; stopped at the power request)
+
+The operator approved one trial and up to six log writes. The image (97,966 bytes, SHA-256 `2dfcc067cfd330669dda1823cef8ee11a8fbbaf27569f64cfb65b37e683b6125`, run ID 1839309123) passed 14 simulated scenarios on copies of the real card and device tree. Before the trial, a UDP packet sent by Linux on the Pi reached the PC receiver, so the cable, addresses and firewall were working.
+
+The receiver got none of the six sequences. **The SD log shows why.** Linux decoded two new records:
+
+| Slot | Stage | Time | Result |
+| --- | --- | --- | --- |
+| 2 | 1, device tree | 0.004 s | Accepted, device tree at `0x1bfe8400` |
+| 3 | 2, USB power and MAC address | 0.542 s | `0x100`, timeout |
+
+[`power_and_mac`](../kernelarm/rust/src/board.rs) waited its full 500 ms without accepting a mailbox reply. USB, the hub and the network chip were never touched. The board stayed offline 123.4 seconds longer than an ordinary reboot, which matches the code for stage 2. The earlier trials used the same request, so this may also explain them, but they left no record.
+
+Linux on the same firmware reports a 1 microsecond USB power delay. Its driver differs from ours: it sends each request separately, does not set the wait bit in the power state, accepts any reply on the property channel instead of requiring the same address, and allows three seconds. Which difference matters is not known.
+
+Only card sectors 13258898 and 13258899 changed in the first 8 MiB of p3. All seven boot-file hashes and the partition table were unchanged. Boot ID `57720c40` changed to `4c42f2ba` without intervention.

@@ -26,11 +26,11 @@ LINUX = {
 # Pin a reviewed image, never bless an arbitrary file by hashing it on the Pi.
 SIZE = 368
 DIGEST = "a8a5f742fc79cf705c517559c2798641f6dba2e2334f686cc6fef8d30054ad63"
-# Separately reviewed Ethernet trial. Stage/test expires with this Linux boot;
+# Separately reviewed Ethernet trial that saves its checkpoints to the SD log. Stage/test expires with this Linux boot;
 # recovery must still recognize the staged files on the next boot.
-ETHERNET_BOOT = "9c196854-5fe0-403b-84c8-f513e40dd59c"
-ETHERNET_SIZE = 24472
-ETHERNET_DIGEST = "9a9b44ea79272e43082793198e0799196bb4308575b3fa52f9922fb24668ef15"
+ETHERNET_BOOT = "57720c40-8d9a-421c-b68e-7bd807345595"
+ETHERNET_SIZE = 97966
+ETHERNET_DIGEST = "2dfcc067cfd330669dda1823cef8ee11a8fbbaf27569f64cfb65b37e683b6125"
 # Read-only SD log probe, built for the log at sector 13258896 of this card.
 PROBE_SIZE = 46785
 PROBE_DIGEST = "1e9880f4bb0290e403ee03e39915ffabfae63b4da6093257c0b1031f53515795"
@@ -88,7 +88,7 @@ def run(action, apply, expected_boot, ethernet=False, probe=False, write=False):
     if ethernet:
         if action in ("stage", "test"):
             require(boot == ETHERNET_BOOT, "Ethernet trial boot expired")
-        size, digest, name = ETHERNET_SIZE, ETHERNET_DIGEST, "mantos-ethernet.bin"
+        size, digest, name = ETHERNET_SIZE, ETHERNET_DIGEST, "mantos-ethernet-log.bin"
     elif probe:
         size, digest, name = PROBE_SIZE, PROBE_DIGEST, "mantos-log-probe.bin"
     elif write:

@@ -35,8 +35,8 @@ The write image (52,001 bytes, SHA-256 `55693848aa57f7aa45dd1fdd00fe967f93f3f4fb
 
 ## Next steps
 
-1. **Commit the Ethernet logging changes** when the operator asks. The SD logging work is in commit `733e8da`.
-2. **Run the logged Ethernet image once.** It is built and passes 14 of 14 simulated scenarios, but has not run on the Pi. It writes up to six records and shows which network step fails. Build it for the real addresses with a new run ID, start the PC receiver first, and pin it in the launcher. See the [ARM README](./kernelarm/rust/README.md#ethernet-trial-with-an-sd-log).
+1. **Commit the updated launcher pin and trial record** when the operator asks. The SD log is in `733e8da` and the Ethernet log in `54fb061`.
+2. **Fix the USB power request.** The logged Ethernet image ran once on 2026-12-22 and stopped at stage 2: the firmware mailbox gave no accepted reply within 500 ms. USB and the network chip were never reached. Send the requests separately as Linux does, record the raw reply and mailbox status in the log, then run a new trial. See the [trial record](./%23documentation/raspberry-pi-plan.md#logged-ethernet-trial-2026-12-22-stopped-at-the-power-request).
 3. **Then make the log part of the normal ARM kernel.** Keep the location, marker and write-range checks.
 
 Every Pi write, boot change or reboot still needs operator approval. Only power-cycle if Linux has not returned after about 10 minutes.

@@ -433,6 +433,8 @@ class Model:
         self.nyet_count = 0
         self.accepted_out = set()
         self.regs[0x404] = 60000
+        self.mail_requests = []
+        self.replies = []
 
     def dma(self, address, length):
         assert address >> 29 == 4, f"unexpected bus alias: {address:#x}"
@@ -443,14 +445,26 @@ class Model:
 
     def mailbox(self, message):
         assert message & 15 == 8 and len(self.watchdog) == 3
-        addr = self.dma(message & ~15, 52)
-        fields = list(struct.unpack("<13I", self.cpu.mem_read(addr, 52)))
-        assert fields == [52, 0, 0x28001, 8, 0, 3, 3, 0x10003, 8, 0, 0, 0, 0]
-        fields[1], fields[4], fields[6], fields[9] = 0x80000000, 0x80000008, 1, 0x80000006
-        fields[10:12] = struct.unpack("<II", MAC + bytes(2))
-        self.cpu.mem_write(addr, struct.pack("<13I", *fields))
-        self.cpu.mem_write(MAIL, struct.pack("<I", message))
-        self.powered = True
+        self.mail_requests.append(message)
+        if self.fault == "no-mail":
+            return
+        # The other aliases reach the same RAM; only DMA is limited to one.
+        addr = self.dma(message & 0x3FFFFFF0 | 0x80000000, 32)
+        fields = list(struct.unpack("<8I", self.cpu.mem_read(addr, 32)))
+        tag, value = fields[2], fields[5:7]
+        assert fields[:2] == [32, 0] and fields[3:5] == [8, 0] and fields[7] == 0
+        fields[1] = 0x80000000
+        if tag == 1:
+            fields[4:6] = 0x80000004, 0x6AA809C1
+        elif tag == 0x10003:
+            fields[4:7] = 0x80000006, *struct.unpack("<II", MAC + bytes(2))
+        else:
+            assert (tag, value) == (0x28001, [3, 1])
+            fields[4] = 0x80000008
+            self.powered = True
+        self.cpu.mem_write(addr, struct.pack("<8I", *fields))
+        # The address form of a reply is not guaranteed.
+        self.replies.append(message & 0x3FFFFFFF)
 
     def channel(self, channel, char):
         regs = self.regs
@@ -599,7 +613,9 @@ class Model:
             assert self.powered
             result = self.regs.get(addr - USB, 0)
         elif addr == MAIL + 0x18:
-            result = 1 << 30 if self.fault == "no-mail" else 0
+            result = 0 if self.replies else 1 << 30
+        elif addr == MAIL:
+            result = self.replies.pop(0)
         else:
             return
         cpu.mem_write(addr, struct.pack("<I", result))

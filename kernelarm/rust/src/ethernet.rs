@@ -339,9 +339,22 @@ mod firmware {
         recorder: &mut Recorder,
         config: &[u8; 18],
     ) -> Result<(), (u8, Error)> {
-        let power = board::power_and_mac();
-        #[cfg(feature = "ethernet-log")]
-        recorder.save(2, &power, &Text::new("USB power and MAC address"));
+        let power = board::power_and_mac(|_label, _error, _mailbox| {
+            #[cfg(feature = "ethernet-log")]
+            {
+                let mut text = Text::new(_label);
+                text.values(&[
+                    ("sent", _mailbox.sent),
+                    ("reply", _mailbox.reply),
+                    ("replies", _mailbox.replies),
+                    ("status", _mailbox.status),
+                    ("code", _mailbox.code),
+                    ("tag", _mailbox.tag),
+                    ("us", _mailbox.elapsed),
+                ]);
+                recorder.save(2, &_error.map_or(Ok(()), Err), &text);
+            }
+        });
         let mac = recorder.checkpoint(2, power, |_| 0)?;
         let trial = Trial::from_config(mac, config);
 

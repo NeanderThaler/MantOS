@@ -60,7 +60,7 @@ class LauncherTests(unittest.TestCase):
         with patch.object(launch, "ETHERNET_BOOT", "current"):
             launch.run("stage", True, "current", ethernet=True)
         self.assertEqual(self.trial.stage.call_args.args[2:5], (
-            launch.BUNDLE / "mantos-ethernet.bin", launch.ETHERNET_SIZE, launch.ETHERNET_DIGEST
+            launch.BUNDLE / "mantos-ethernet-log.bin", launch.ETHERNET_SIZE, launch.ETHERNET_DIGEST
         ))
         for action in ("stage", "test"):
             with self.assertRaisesRegex(pf.PreflightError, "expired"):
