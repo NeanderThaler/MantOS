@@ -66,7 +66,7 @@ The legacy `Timer` registered an IRQ0 callback at approximately 10,000 ticks per
 
 Stage 2 saves the E820 records at `0x9100` and `0x9104`. The legacy `MemoryManager::printMemoryInfo()` reads and displays them. The legacy allocator starts its `freeaddress` counter at `0x200000`, rounds requests up to 4 KiB units, and advances the counter; `malloc()` and `calloc()` use it, while `free()` does not reclaim memory. It is not a general-purpose heap or page allocator.
 
-The current loader does not initialize this legacy allocator. The Rust kernel has separate process-memory code in [process/allocator.rs](../kernel/x64/src/process/allocator.rs) and [process/physical.rs](../kernel/x64/src/process/physical.rs), which consumes the E820 map for process slots and page mapping. See the [process plan](process.md) for the runtime memory model.
+The current loader does not initialize this legacy allocator. The Rust kernel has separate process-memory code in [process/allocator.rs](../kernel/x64/src/process/allocator.rs) and [shared pages](../kernel/shared/src/pages.rs), which consumes the E820 map for process slots and page mapping. See the [process plan](process.md) for the runtime memory model.
 
 ## Related documentation
 
