@@ -13,6 +13,7 @@ import argparse
 import itertools
 from pathlib import Path
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -289,10 +290,72 @@ class Connection:
         self.segment(FIN | ACK)
 
 
+class SerialCapture:
+    """Captures the kernel UART without involving the network test peer."""
+
+    def __init__(self, directory):
+        self.path = directory / "console"
+        self.path.unlink(missing_ok=True)
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(str(self.path))
+        self.server.listen(1)
+        self.connection = None
+        self.data = b""
+
+    def connect(self):
+        self.server.settimeout(10)
+        self.connection, _ = self.server.accept()
+        self.connection.setblocking(False)
+
+    def read(self):
+        if self.connection is not None:
+            try:
+                while True:
+                    chunk = self.connection.recv(4096)
+                    if not chunk:
+                        break
+                    self.data += chunk
+            except BlockingIOError:
+                pass
+
+    def take(self):
+        self.read()
+        data, self.data = self.data, b""
+        return data
+
+    def wait_for(self, text, timeout=10):
+        deadline = time.monotonic() + timeout
+        while text not in self.data:
+            assert time.monotonic() < deadline, f"missing {text!r} in {self.data!r}"
+            self.read()
+            time.sleep(0.02)
+        end = self.data.index(text) + len(text)
+        taken, self.data = self.data[:end], self.data[end:]
+        return taken
+
+    def collect(self, duration):
+        deadline = time.monotonic() + duration
+        data = b""
+        while time.monotonic() < deadline:
+            data += self.take()
+            time.sleep(0.02)
+        return data
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+        self.server.close()
+
+
 class System(Machine):
-    def __init__(self, qemu, image, tree, directory, neighbor=None):
+    def __init__(self, qemu, image, tree, directory, neighbor=None, usb=False, real_time=False,
+                 console_capture=None):
         extra = ("-serial", f"unix:{neighbor.path}") if neighbor else ()
-        super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", extra=extra)
+        if usb:
+            extra += ("-device", "usb-kbd")
+        serial = f"unix:{console_capture.path}" if console_capture else "null"
+        super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", serial=serial,
+                         extra=extra, icount=None if real_time else "shift=8,sleep=off")
         self.dump = directory / "screen.bin"
 
     def screen(self):
@@ -382,6 +445,23 @@ def check_without_adapter(qemu, image, tree, directory):
     assert {"status", "webserver", "load", "worker"} <= programs, programs
 
 
+def check_keyboard(qemu, image, tree, directory):
+    """One QEMU key press produces exactly one character through syscall 2."""
+    capture = SerialCapture(directory)
+    machine = System(qemu, image, tree, directory, usb=True, real_time=True,
+                     console_capture=capture)
+    try:
+        capture.connect()
+        capture.wait_for(b"top> ", timeout=30)
+        capture.take()
+        machine.call("human-monitor-command", **{"command-line": "sendkey a 100"})
+        actual = capture.collect(0.35)
+        assert actual == b"a", f"expected exactly b'a', got {actual!r}"
+    finally:
+        machine.process.kill()
+        capture.close()
+
+
 def check_failure(qemu, image, tree, directory, expected):
     machine = System(qemu, image, tree, directory)
     try:
@@ -407,6 +487,11 @@ def main():
         for old in args.pictures.glob("*.png"):
             old.unlink()
     tree = args.dtb.read_bytes() if args.dtb else device_tree()
+    # The next image gets the same name.
+    keyboard = build("--serial-network", "--startup", "/bin/top")
+    for suffix in ".elf", ".bin":
+        shutil.copy(keyboard.with_suffix(suffix), keyboard.with_name("mantos-keyboard" + suffix))
+    keyboard = keyboard.with_name("mantos-keyboard.bin")
     networked = build("--serial-network")
     image = build("--address", args.address)
     symbols = read_symbols(image.with_suffix(".elf"))
@@ -418,6 +503,8 @@ def main():
             lambda path: check_status(args.qemu, networked, tree, path, args.pictures),
         "the system works without a network adapter":
             lambda path: check_without_adapter(args.qemu, image, tree, path),
+        "one QEMU USB key press produces exactly one character":
+            lambda path: check_keyboard(args.qemu, keyboard, tree, path),
         "a display that fails to start is reported":
             lambda path: check_failure(args.qemu, patched(image, path, spi, error), tree, path,
                                        SCREEN_STAGE),

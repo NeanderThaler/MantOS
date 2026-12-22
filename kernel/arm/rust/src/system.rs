@@ -18,7 +18,7 @@ use mantos_arm_smoke::{
     memory, network,
     native_card::{native_log_feed_watchdog, Report},
     process::{self, Pi},
-    sched, screen,
+    sched, screen, usb_thread,
 };
 
 const RESULT_PASSED: u32 = 0x600d_0000;
@@ -171,7 +171,6 @@ fn ticks() -> u64 {
     sched::cpu_stats().0
 }
 
-/// Starts `status` and watches it until the time is over.
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let mut status = None;
@@ -223,7 +222,9 @@ fn fail(stage: Stage) -> ! {
 }
 
 extern "C" fn first() {
-    match run() {
+    let result = run();
+    usb_thread::report_round_times();
+    match result {
         // `status` goes on until the watchdog resets the board.
         Ok(()) => set_result(RESULT_PASSED),
         Err(stage) => fail(stage),
@@ -251,7 +252,7 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         }
         interrupts::initialize();
         sched::spawn(first);
-        sched::spawn(network::thread);
+        sched::spawn(usb_thread::thread);
         sched::start()
     }
 }

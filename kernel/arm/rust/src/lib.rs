@@ -10,8 +10,6 @@ pub mod driver;
 #[allow(dead_code)]
 pub mod dwc;
 pub use mantos_core::elf as elf32;
-#[cfg(target_arch = "arm")]
-mod enumerate;
 pub mod gpio;
 #[cfg(target_arch = "arm")]
 pub mod interrupts;
@@ -23,6 +21,10 @@ pub mod native_card;
 pub mod native_log;
 #[cfg(target_arch = "arm")]
 pub mod network;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_service;
+#[cfg(target_arch = "arm")]
+pub mod usb_thread;
 pub mod preallocated_log;
 #[cfg(target_arch = "arm")]
 pub mod process;
@@ -49,6 +51,8 @@ pub mod discovery;
 #[cfg(any(target_arch = "arm", test))]
 #[allow(dead_code)]
 pub mod usb;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_descriptors;
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_smoke(value: u32) -> u32 {
