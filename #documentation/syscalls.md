@@ -60,7 +60,7 @@ The console of a process is either the VGA text screen with the keyboard, or a [
 | --- | --- | --- | --- |
 | 1 | `SYS_WRITE_CHAR` | `byte: u8` | Writes to the console; returns the zero-extended byte. |
 | 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if none is waiting. Without a terminal, also `0` while the desktop runs. |
-| 6 | `SYS_TRANSLATE` | `scancode: u8`, `shift: word` | Unicode scalar, or `0` if unmapped; nonzero `shift` means pressed. |
+| 6 | `SYS_TRANSLATE` | `scancode: u8`, `shift: word` | Unicode scalar, or `0` if unmapped; nonzero `shift` means pressed. Codes `0x60` to `0x67` are not real keys: the driver sends them for [AltGr](drivers.md#keyboard-layouts), and the desktop [pastes](programs/desktop.md#copying-and-pasting) with them. |
 | 7 | `SYS_LAYOUT_RELOAD` | — | Reloads configuration; returns layout ID or `-1`. |
 | 8 | `SYS_WRITE_UNICODE` | `scalar: u32` | Writes to the console; returns scalar or `-1` for invalid Unicode. |
 | 9 | `SYS_CLEAR_SCREEN` | — | Clears the console and moves its cursor to the top left; returns `0`. |
@@ -138,13 +138,13 @@ The [terminal service](../kernel64/src/terminal.rs) connects an owner, normally 
 | --- | --- | --- | --- |
 | 35 | `SYS_TERMINAL_CREATE` | — | Creates a terminal owned by caller; returns ID 1–4 or `-1` if full. |
 | 36 | `SYS_TERMINAL_BIND` | `id: word` | Binds calling shell to an unbound terminal, which becomes its console; returns `0` on success. |
-| 37 | `SYS_TERMINAL_SEND` | `id: word`, `scancode: u8` | Owner queues one input byte; returns `0` success or `-3` if input queue full. |
+| 37 | `SYS_TERMINAL_SEND` | `id: word`, `scancode: u8` | Owner queues one input byte; returns `0` success or `-3` if input queue full. After `-3`, the owner gets an [event](#waiting-for-work) once the queue is empty. |
 | 38 | `SYS_TERMINAL_READ` | `id: word`, `out: ptr`, `capacity: word` | Shell reads queued scancodes; returns byte count or `0` if empty. |
 | 39 | `SYS_TERMINAL_WRITE` | `id: word`, `in: ptr`, `length: word` | Shell appends output; returns bytes written. Waits while the terminal is full. |
 | 40 | `SYS_TERMINAL_RECV` | `id: word`, `out: ptr`, `capacity: word` | Owner drains shell output; returns byte count or `0` if empty. |
 | 41 | `SYS_TERMINAL_CLOSE` | `id: word` | Owner releases the terminal and ends every process that still uses it; returns `0` on success. |
 | 51 | `SYS_TERMINAL_RESIZE` | `id: word`, `columns: word`, `rows: word` | Owner reports the visible size, 1 to 65,535 each; returns `0` on success. |
-| 54 | `SYS_TERMINAL_INTERRUPT` | `id: word` | Owner ends the foreground program, as Ctrl+C should; returns `0`, or `-1` if there is none. |
+| 54 | `SYS_TERMINAL_INTERRUPT` | `id: word` | Owner ends the foreground program, as Ctrl+C should, and drops the input it has not read; returns `0`, or `-1` if there is none. |
 
 The foreground program is the one the bound shell waits for with call 15, together with any program that this one waits for. After call 54 their exit status is 130. The shell itself keeps running.
 

@@ -13,6 +13,7 @@ use core::panic::PanicInfo;
 use mantos_sdk as sdk;
 
 mod canvas;
+mod clipboard;
 mod desktop;
 mod geometry;
 mod scene;

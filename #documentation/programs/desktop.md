@@ -18,18 +18,24 @@ It opens with a welcome screen. Click **New shell** or press F2 to open a termin
 | Esc | Close the menu |
 | Shift+PageUp, Shift+PageDown | Scroll through earlier output of the active window |
 | Ctrl+C | Stop the program running in the active window |
+| Ctrl+Shift+C | Copy the selected text |
+| Ctrl+Shift+V | Paste into the active window |
 
-The function keys and scrolling never reach a shell. Ctrl+C does if no program is running. All other keys go to the active window and scroll it back to the end.
+The function keys, scrolling, copying and pasting never reach a shell. Ctrl+C does if no program is running. All other keys go to the active window and scroll it back to the end.
 
 With the mouse:
 
 - drag a title bar to move a window, or to the left, right or top edge of the screen to fill that half or the whole screen;
 - drag the bottom-right corner to resize a window;
 - use the title-bar buttons to hide, fill the screen, or close;
+- drag over text to select it, and click to remove the selection;
+- right-click a window to copy its selection, or to paste if nothing is selected;
 - turn the wheel to scroll through earlier output of the window under the pointer, active or not;
 - click a shell in the taskbar to show it, or the active one to hide it;
 - use the three taskbar icons to arrange all visible windows;
 - click the process count to open the System panel.
+
+While selecting, turn the wheel or move the pointer above or below the window to reach more text. Copying joins lines that were only broken to fit the window, and leaves out empty space at line ends. The selection stays on its text while the window scrolls, and disappears when that text changes. Pasted line ends act like Enter, so **every complete pasted line runs as a command** in a shell.
 
 The System panel lists processes with their CPU time and updates once a second. The kernel does not report program names, so only the desktop and its own shells have one.
 
@@ -51,6 +57,16 @@ The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text a
 
 Each terminal keeps 512 lines, of which up to 448 are scrollback. While you are scrolled back, a small bar at the right shows the position, and new output does not move the text.
 
+## Copying and pasting
+
+The [clipboard](../../programs/desktop/src/clipboard.rs) belongs to the desktop and holds as much as one terminal keeps. It is lost when the desktop ends.
+
+Programs only read keys, so pasting types the text: the desktop asks the kernel which key gives which character in the current layout and sends those keys, with shift where needed. For `[ ] { } \ | @ ~` it uses the same [private codes](../drivers.md#keyboard-layouts) as the keyboard driver does for AltGr. Characters the layout cannot produce, such as `é`, are pasted as `?`.
+
+A terminal holds 128 keys. When it is full, the desktop continues once the program has read them all. Until then, other keys for that window are ignored. Ctrl+C cancels the paste, and the kernel drops the keys that the stopped program has not read, so that they do not end up in the shell.
+
+## Window sizes
+
 The desktop reports each window's columns and rows to the kernel, so that programs such as the editor can use the whole window.
 
 ## Artwork and font
@@ -69,7 +85,8 @@ The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus
 | [session_manager.rs](../../programs/desktop/src/session_manager.rs) | Window order, movement, resizing, snapping, hiding, and layouts |
 | [wallpaper.rs](../../programs/desktop/src/wallpaper.rs) | Sky, stars, mantis, forest, and logo |
 | [canvas.rs](../../programs/desktop/src/canvas.rs) | Colors, text, and draw-command batches |
-| [terminal_screen.rs](../../programs/desktop/src/terminal_screen.rs) | Terminal text, wrapping, scrolling, and editing |
+| [terminal_screen.rs](../../programs/desktop/src/terminal_screen.rs) | Terminal text, wrapping, scrolling, editing, and selecting |
+| [clipboard.rs](../../programs/desktop/src/clipboard.rs) | Copied text and pasting it as keys |
 | [geometry.rs](../../programs/desktop/src/geometry.rs) | Rectangles |
 
 See the [window manager plan](../window-manager-plan.md) and [graphics plan](../graphics.md) for the architecture and remaining work.
