@@ -1,5 +1,5 @@
 pub const MAX_SLOTS: usize = 8;
-pub const PAGE_SIZE: u64 = 4096;
+pub use mantos_core::pages::{MemoryRegion, PAGE_SIZE};
 pub const SLOT_STRIDE: u64 = 0x400000;
 pub const ALLOCATOR_START: u64 = 0x400000;
 pub const IDENTITY_MAP_END: u64 = 0x4000000;
@@ -15,29 +15,6 @@ const RESERVED_RANGES: &[(u64, u64)] = &[
     // The fixed graphics back-buffer reservation.
     (0x1000000, 0x2000000),
 ];
-
-#[derive(Clone, Copy)]
-pub struct MemoryRegion {
-    pub base: u64,
-    pub length: u64,
-    pub kind: u32,
-}
-
-impl MemoryRegion {
-    pub const EMPTY: Self = Self {
-        base: 0,
-        length: 0,
-        kind: 0,
-    };
-
-    pub const fn new(base: u64, length: u64, kind: u32) -> Self {
-        Self { base, length, kind }
-    }
-
-    fn end(&self) -> Option<u64> {
-        self.base.checked_add(self.length)
-    }
-}
 
 #[repr(C, packed)]
 struct RawMemoryRegion {
