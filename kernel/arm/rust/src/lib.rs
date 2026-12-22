@@ -3,9 +3,11 @@
 pub mod board;
 pub mod block;
 pub mod card;
+pub mod driver;
 pub mod elf32;
 pub mod fat32;
 pub mod filesystem;
+pub mod gpio;
 pub mod lfn;
 pub mod mmio;
 #[cfg(target_arch = "arm")]
@@ -15,6 +17,11 @@ pub mod partition;
 pub mod preallocated_log;
 pub mod sd;
 pub mod sdhost;
+pub mod spi;
+pub mod st7789;
+
+#[cfg(test)]
+mod driver_contracts;
 
 #[cfg(target_arch = "arm")]
 #[allow(dead_code)]

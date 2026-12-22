@@ -34,6 +34,7 @@ Start with [Immediate next steps](immediate-next-steps.md) for the overall work 
 - [Multiple-shell window manager plan](window-manager-plan.md): the implemented terminal windows, taskbar, keyboard routing, resizing, cleanup, and cursor-overlay design.
 - [msh MCP wrapper plan](msh-mcp-plan.md): a proposed MCP-only `msh` wrapper for shell commands, application keyboard input, and captured output.
 - [Raspberry Pi plan](raspberry-pi-plan.md): tested Linux-first boot and watchdog recovery, ARMv6 work packages and the path to UDP diagnostics.
+- [Raspberry Pi GPIO and ST7789 driver plan](mantos-display-driver-plan.md): work packages and milestones for mockable GPIO/SPI drivers, display bring-up, offline validation, and later OS integration.
 - [Raspberry Pi desktop plan](raspberry-pi-desktop-plan.md): steps from an HDMI picture to the Nightfall desktop with USB keyboard and mouse, and the board trials.
 - [Runtime module updates and rollback](runtime-module-updates.md): proposed user-space module lifecycle, AI-requested rollback, automatic crash recovery, and restart-gated fallback replacement.
 - [Native compiler and linker toolchain](toolchain-plan.md): deferred PCC and linker porting, plus the separate long-term evaluation of a native Rust toolchain.

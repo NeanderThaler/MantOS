@@ -55,6 +55,7 @@ SECTIONS = {
         "window-manager-plan": "Window manager",
         "msh-mcp-plan": "msh MCP wrapper",
         "raspberry-pi-plan": "Raspberry Pi",
+        "mantos-display-driver-plan": "Pi GPIO and ST7789",
         "raspberry-pi-desktop-plan": "Raspberry Pi desktop",
         "runtime-module-updates": "Runtime module updates",
         "toolchain-plan": "Native toolchain",

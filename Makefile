@@ -86,7 +86,7 @@ bootkernel: boot/stage2/bootkernel.bin kernel.bin
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
-.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check
 arm-build:
 	python3 kernel/arm/rust/build.py
 
@@ -106,6 +106,12 @@ arm-check:
 	$(MAKE) -C kernel/arm check-reference
 	python3 kernel/arm/rust/build.py --check
 	python3 -m unittest discover -s tools -p 'pi_*_test.py'
+
+arm-display:
+	python3 kernel/arm/rust/build.py --display
+
+arm-display-check:
+	python3 kernel/arm/rust/build.py --display --check
 
 arm-ethernet:
 	python3 kernel/arm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"
