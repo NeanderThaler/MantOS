@@ -45,6 +45,12 @@ pub trait Target: Sized {
     /// Releases everything a process holds except its memory.
     fn release_resources(id: u32);
 
+    /// All memory that a process uses, and all that processes can share.
+    fn memory_bytes(process: &Process) -> u64;
+    fn total_memory() -> u64;
+    /// All timer ticks and those spent idle.
+    fn cpu_stats() -> (u64, u64);
+
     /// Copies from the running process, or returns `false` if it may not read it.
     fn copy_from_user(address: u64, output: &mut [u8]) -> bool;
     /// Copies to the running process, or returns `false` if it may not write it.
@@ -104,7 +110,7 @@ fn start_with_interrupts_disabled<T: Target>(
     let (memory, entry) = T::load(path, index)?;
     // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
     let parent = T::current_process();
-    let id = locked::<T, _>(|table| table.add(index, memory, arguments, parent));
+    let id = locked::<T, _>(|table| table.add(index, memory, path, arguments, parent));
     if !T::start_thread(index, id, &memory, entry) {
         locked::<T, _>(|table| table.remove(index));
         T::free_memory(&memory);
@@ -326,23 +332,33 @@ pub(crate) mod tests {
             if path != "/bin/good" {
                 return Err(ERROR_NOT_FOUND);
             }
-            Ok((Process { slot: process, ..Process::EMPTY }, 0x400000))
+            let pages = Process { image_pages: 3, stack_pages: 2, ..Process::EMPTY };
+            Ok((Process { slot: process, ..pages }, 0x400000))
         }
         fn free_memory(process: &Process) {
             machine(|machine| machine.freed.push(process.slot));
         }
         fn release_resources(_: u32) {}
+        fn memory_bytes(process: &Process) -> u64 {
+            process.pages() * 4096
+        }
+        fn total_memory() -> u64 {
+            1 << 24
+        }
+        fn cpu_stats() -> (u64, u64) {
+            (100, 25)
+        }
         fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
             machine(|machine| {
                 let start = address as usize;
-                let bytes = machine.memory.get(start..start + output.len());
+                let bytes = machine.memory.get(start..start.saturating_add(output.len()));
                 bytes.map(|bytes| output.copy_from_slice(bytes)).is_some()
             })
         }
         fn copy_to_user(address: u64, input: &[u8]) -> bool {
             machine(|machine| {
                 let start = address as usize;
-                let bytes = machine.memory.get_mut(start..start + input.len());
+                let bytes = machine.memory.get_mut(start..start.saturating_add(input.len()));
                 bytes.map(|bytes| bytes.copy_from_slice(input)).is_some()
             })
         }

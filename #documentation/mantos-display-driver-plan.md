@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-- **Status:** native MantOS draws a correct picture into the real display's memory, and the user saw the test picture on 2026-12-22. Colors, orientation and edges are not yet confirmed by eye. See the [trials](#native-display-trials-2026-12-22) and the [ARM README](../kernel/arm/rust/README.md#display-firmware-wp-d5).
+- **Status:** native MantOS draws a correct picture into the real display's memory, and the user saw it on 2026-12-22. The [status display](raspberry-pi-plan.md#status-display-on-the-board-2026-12-22-passed) uses the same driver, and the user confirmed that it looks right. See the [trials](#native-display-trials-2026-12-22) and the [ARM README](../kernel/arm/rust/README.md#display-firmware-wp-d5).
 - **Date:** 2026-12-21
 - **Target:** Raspberry Pi Model B+ Rev 1.2, BCM2835, ARMv6 `kernel/arm` Rust firmware.
 - **Scope:** Reusable GPIO and SPI0 drivers, an ST7789 display driver, offline validation, a separate display trial image, and later OS integration.
@@ -36,7 +36,7 @@ Linux filled the panel with fresh random data before each trial. Afterwards none
 
 After both trials the seven boot files, the partition table and the first 8 MiB of p3 were unchanged, and Linux was healthy. No power cycle was needed.
 
-**Seen by the user:** at about 14:00 or shortly after, the user reported: "i saw the test image on the display from the subagent". Which moment that was is not recorded. Besides the two trials, Linux woke the display for less than a minute between 13:59:00 and 13:59:48 to show the pixels left by trial 1. The picture was the same each time, and MantOS had drawn it. Colors, mirroring, orientation and offsets have not been confirmed by eye.
+**Seen by the user:** at about 14:00 or shortly after, the user reported: "i saw the test image on the display from the subagent". Which moment that was is not recorded. Besides the two trials, Linux woke the display for less than a minute between 13:59:00 and 13:59:48 to show the pixels left by trial 1. The picture was the same each time, and MantOS had drawn it. Later the same day, the user confirmed that the [status display](raspberry-pi-plan.md#status-display-on-the-board-2026-12-22-passed) looks right.
 
 ## Architectural findings
 
@@ -211,7 +211,7 @@ The ST7789 driver must depend on SPI and GPIO abstractions, not directly on fixe
 
 **Milestone M7 — Physical acceptance:** The native MantOS image displays the expected image and returns to a verified healthy Linux state after success and induced failure tests. No physical milestone is claimed from emulation alone.
 
-**Progress:** drawing, readback, recovery and Linux restoration passed. Still open: the user's confirmation of colors, orientation and edges, the mantis image, and a deliberately induced failure on the board. Trial 1 did show that a reported failure recovers by itself.
+**Progress:** drawing, readback, recovery and Linux restoration passed. Still open: the mantis image, and a deliberately induced failure on the board. Trial 1 did show that a reported failure recovers by itself.
 
 **Dependencies:** WP-D6 plus explicit operator approval and recovery access.
 

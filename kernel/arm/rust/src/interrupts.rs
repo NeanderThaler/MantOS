@@ -60,6 +60,14 @@ pub fn interrupt_restore(status: u32) {
     }
 }
 
+/// Lets waiting interrupts happen in the middle of a long operation. Another
+/// thread may run meanwhile, or stop this one.
+pub fn handle_pending() {
+    let status = interrupt_save();
+    unsafe { asm!("cpsie i", "nop", "cpsid i", options(nostack)) };
+    interrupt_restore(status);
+}
+
 /// Sleeps until an interrupt is pending, even while interrupts are disabled.
 pub fn wait_for_interrupt() {
     board::drain();

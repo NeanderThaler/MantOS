@@ -24,6 +24,8 @@ pub mod preallocated_log;
 pub mod process;
 #[cfg(target_arch = "arm")]
 pub mod sched;
+#[cfg(target_arch = "arm")]
+pub mod screen;
 pub mod sd;
 pub mod sdhost;
 pub mod spi;

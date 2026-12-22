@@ -432,3 +432,18 @@ The [self-test](../kernel/arm/rust/README.md#kernel-self-test-threads-and-progra
 **Why run 1 failed:** the programs were too slow, not wrong. When no other thread was ready, the scheduler gave the processor to the idle thread, which slept until the next tick. Each of the worker's 1,024 yields therefore cost up to 10 ms. The PC had the same rule, so a program that computed alone got only about half the processor there. The [shared scheduler](../kernel/shared/src/sched.rs) now idles only if nothing else can run. The QEMU check had missed it because QEMU does not run the watchdog; it now measures the time.
 
 After both runs the boot files, the partition table and the first 8 MiB of p3 were unchanged. The result rests on one successful run and on its timing; the programs' text was not seen on the board.
+
+### Status display on the board (2026-12-22; passed)
+
+MantOS ran [status](programs/status.md) on the ST7789 display for five minutes, twice, while other programs started, computed, failed and ended. The image has 145,720 bytes and SHA-256 `e06e9fc4dbac9dad15d94ee66612d28d07c11af4bb3b025f0a8f3d8f1013863a`. It contains no SD card, USB or network code.
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Offline (CET) | 15:23:22 | 15:35:39 |
+| Extra time over a normal reboot | 318 s | 318.5 s |
+| Expected | 300 s, 12 s of watchdog and the second firmware load | The same |
+| Last picture in the panel | Clock at 0:05:11, `status` running with 2% | Left on the display |
+
+Before run 1, Linux filled the panel with random data. Afterwards its memory held the complete picture, which `pi_panel.py` read back. The operator then saw that picture and confirmed that it looks right, and watched run 2 live. Boot files, partition table and the first 8 MiB of p3 were unchanged after both runs.
+
+**Memory:** the firmware gives the processor 448 MiB. This version uses only the first 32 MiB, and offers 16 MiB of them to programs, 2 MiB each.

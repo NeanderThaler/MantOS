@@ -1,4 +1,5 @@
 pub const MAX_PROCESSES: usize = 8;
+pub const PROCESS_NAME_CAPACITY: usize = 16;
 /// Exit status of a process that the kernel stopped after a CPU fault.
 pub const EXIT_FAULT: i64 = 139;
 /// Exit status of a process that was stopped with Ctrl+C.

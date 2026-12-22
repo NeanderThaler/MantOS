@@ -1,7 +1,6 @@
 pub mod ata;
 pub mod block;
 pub mod e1000;
-pub mod font;
 pub mod framebuffer;
 pub mod keyboard;
 pub mod mouse;

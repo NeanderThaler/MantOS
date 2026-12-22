@@ -159,7 +159,7 @@ make arm-native-log-check DTB=board.dtb        # use a device tree captured from
 
 - **Threads:** channel 3 of the system timer interrupts 100 times per second. All other interrupt sources are off. Each thread has a 16 KiB kernel stack. If one was overrun, the kernel stops at the next switch.
 - **Memory:** a program sees itself at `0x400000` and its 1 MiB stack below `0x800000`, like on the PC. Unlike there, its code is read-only and its data cannot be executed. The kernel and device registers are closed to it.
-- **Limits:** the kernel uses the first 32 MiB: 1 MiB for itself, and from 16 MiB a fixed 2 MiB for each of the eight processes.
+- **Limits:** the board has 448 MiB for the processor. The kernel uses the first 32 MiB: 1 MiB for itself, and from 16 MiB a fixed 2 MiB for each of the eight processes.
 - **Faults:** a fault in a program ends only that program, with status 139. One in the kernel is saved in `KERNEL_FAULT`, and the watchdog resets the board.
 - **System calls:** starting, waiting for and stopping programs, arguments, writing text, reading a file, sleeping and yielding. All others return `-1`. See [Syscalls](../../../%23documentation/syscalls.md).
 
@@ -183,6 +183,22 @@ python3 kernel/arm/check_selftest.py --show      # also print what the programs 
 ```
 
 [check_selftest.py](../check_selftest.py) runs the image in QEMU. It also checks that a dead timer is reported, that a fault in the kernel is recorded, and that the programs finish before the watchdog would reset the board. **QEMU does not model caches,** so a missing cache operation would show only on the board.
+
+## MantOS with the status display
+
+`mantos-system` is the first image that keeps running: the kernel starts [status](../../../%23documentation/programs/status.md) on the ST7789 display, while other programs come and go. It uses no storage, USB or network. **It passed on the board on 2026-12-22;** see the [trial record](../../../%23documentation/raspberry-pi-plan.md#status-display-on-the-board-2026-12-22-passed).
+
+- **Display:** [screen.rs](src/screen.rs) keeps the picture in memory and sends only pixels that changed, because a full picture takes a quarter of a second. Interrupts can happen after each row. One program at a time has the screen.
+- **Time limit:** there is no keyboard to end it, so it stops after 300 seconds. The watchdog then resets the board 12 seconds later, and Linux starts.
+- **Watchdog:** it is renewed only while threads run and `status` brings a new picture at least every 5 seconds. A failure before the end shows in the lights and the reset time: 1 flash and 90 s for the memory map, 2 and 120 s for the display. If `status` stops, the lights flash 3 times, and the reset comes at 150 s or within 12 seconds after that.
+
+```sh
+make arm-system
+make arm-system-check                                      # needs qemu-system-arm
+python3 kernel/arm/check_system.py --pictures pictures     # also save a picture every ten seconds
+```
+
+[check_system.py](../check_system.py) watches all five minutes in QEMU and reads the text on the display with the same font. It also checks a display that does not start and one that stops working. QEMU has no ST7789, so it checks what the kernel sends, not the connection.
 
 ## ABI checks
 

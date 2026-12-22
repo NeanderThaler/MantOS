@@ -13,6 +13,9 @@ pub const MAX_ARGUMENTS: usize = 4;
 /// Longest argument, including one spare byte.
 pub const ARGUMENT_CAPACITY: usize = 512;
 
+/// Longest name of a process. Longer ones are cut off.
+pub const NAME_CAPACITY: usize = 16;
+
 /// Exit status of a process stopped by a CPU fault, on every architecture.
 pub const EXIT_FAULT: i32 = 139;
 /// Exit status of a process stopped with Ctrl+C.
@@ -43,6 +46,8 @@ pub struct Process {
     pub image_pages: u32,
     pub stack_pages: u32,
     pub page_table_pages: u32,
+    /// See [`Process::name`]. Unused bytes at the end are zero.
+    pub name: [u8; NAME_CAPACITY],
 }
 
 impl Process {
@@ -58,7 +63,28 @@ impl Process {
         image_pages: 0,
         stack_pages: 0,
         page_table_pages: 0,
+        name: [0; NAME_CAPACITY],
     };
+
+    /// The file name of the program in small letters.
+    pub fn name(&self) -> &[u8] {
+        let length = self.name.iter().position(|byte| *byte == 0);
+        &self.name[..length.unwrap_or(NAME_CAPACITY)]
+    }
+
+    /// Pages of the program, its stack and its page tables.
+    pub fn pages(&self) -> u64 {
+        u64::from(self.image_pages) + u64::from(self.stack_pages) + u64::from(self.page_table_pages)
+    }
+}
+
+fn name_of(path: &str) -> [u8; NAME_CAPACITY] {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let mut name = [0; NAME_CAPACITY];
+    for (target, byte) in name.iter_mut().zip(file.bytes()) {
+        *target = byte.to_ascii_lowercase();
+    }
+    name
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +190,7 @@ impl ProcessTable {
         &mut self,
         index: usize,
         memory: Process,
+        path: &str,
         arguments: &[&str],
         parent: Option<usize>,
     ) -> u32 {
@@ -177,6 +204,7 @@ impl ProcessTable {
             terminal: parent.terminal,
             exit_status: 0,
             cpu_ticks: 0,
+            name: name_of(path),
             ..memory
         };
         self.arguments[index].set(arguments);
@@ -360,7 +388,7 @@ mod tests {
     /// Adds a process and returns its index and ID.
     fn add(table: &mut ProcessTable, parent: Option<usize>) -> (usize, u32) {
         let index = table.free_index().unwrap();
-        (index, table.add(index, Process::EMPTY, &[], parent))
+        (index, table.add(index, Process::EMPTY, "/bin/Test", &[], parent))
     }
 
     #[test]
@@ -373,6 +401,7 @@ mod tests {
         assert_eq!((shell_id, child_id), (1, 2));
         assert_eq!(table.get(child).parent_id, shell_id);
         assert_eq!(table.get(child).terminal, 3);
+        assert_eq!(table.get(child).name(), b"test");
         assert_eq!(table.find(child_id), Some(child));
 
         table.remove(shell);
@@ -477,6 +506,14 @@ mod tests {
         assert_eq!(table.detach(other, 1, Some(caller)), None);
         let terminals = [caller, program, other].map(|index| table.get(index).terminal);
         assert_eq!(terminals, [TERMINAL_CLOSED, 0, 2]);
+    }
+
+    #[test]
+    fn names_come_from_the_path_and_are_cut_off() {
+        let name = |path| Process { name: name_of(path), ..Process::EMPTY };
+        assert_eq!(name("/bin/DESKTOP").name(), b"desktop");
+        assert_eq!(name("a-very-long-program-name").name(), b"a-very-long-prog");
+        assert_eq!(name("/").name(), b"");
     }
 
     #[test]

@@ -1,9 +1,9 @@
-//! The 8x16 bitmap font of the graphical desktop (Spleen, BSD 2-Clause).
+//! The 8x16 bitmap font for graphics (Spleen, BSD 2-Clause).
 
 pub const WIDTH: i32 = 8;
 pub const HEIGHT: i32 = 16;
 
-static TABLE: &[u8; 3072] = include_bytes!("../../assets/spleen-8x16.dat");
+static TABLE: &[u8; 3072] = include_bytes!("../assets/spleen-8x16.dat");
 
 /// Returns one byte per row, or `None` outside printable Latin-1.
 pub fn glyph(character: u32) -> Option<&'static [u8]> {

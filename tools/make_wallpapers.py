@@ -16,7 +16,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MANTIS = ROOT / "programs" / "desktop" / "assets" / "mantis.txt"
-FONT = ROOT / "kernel" / "x64" / "assets" / "spleen-8x16.dat"
+FONT = ROOT / "kernel" / "shared" / "assets" / "spleen-8x16.dat"
 OUTPUT = ROOT / "programs" / "desktop" / "wallpapers"
 
 # Keep this list and SIZES in programs/desktop/src/scene.rs the same.

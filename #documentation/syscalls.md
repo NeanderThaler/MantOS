@@ -1,9 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 58 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and the calls about processes are [shared](../kernel/shared/src/syscall.rs).
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 59 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and the calls about processes are [shared](../kernel/shared/src/syscall.rs).
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** calls 0, 1, 4, 8, 14–17, 22, 24, 32–34 and 53 [work](../kernel/arm/rust/src/process.rs), in QEMU and [on the board](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). All others return `-1`.
+- **Raspberry Pi:** calls 0–2, 4, 8, 14–20, 22–24, 32–34, 53 and 58 [work](../kernel/arm/rust/src/process.rs), in QEMU and [on the board](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). Call 2 always returns `0`, because there is no keyboard yet. All others return `-1`.
 
 ## Module ABI boundary
 
@@ -126,6 +126,7 @@ The [desktop](programs/desktop.md) acquires exclusive graphics ownership through
 | 42 | `SYS_GFX_CURSOR` | `x: i32`, `y: i32`, `color: u32` | Moves/colors graphical cursor overlay. Current dispatcher truncates `x` and `y` from register slots to `i32`; proposed callers must sign-extend to their word width. |
 | 56 | `SYS_GFX_IMAGE` | `image: ptr`, `pixels: ptr`, `palette: ptr` | Draws one byte per pixel through 256 `u32` colors. The 20-byte `Image` holds the place, the size (up to 4096 each way) and the distance between rows. |
 | 57 | `SYS_GFX_MODE` | `width: u32`, `height: u32` | Changes the screen size. Afterwards, call 18 again and draw everything. After a `0`, nothing has changed. |
+| 58 | `SYS_PROCESS_NAME` | `id: u32`, `out: ptr`, `capacity: word` | Copies the program name of a process, at most 16 bytes, without a final zero. Returns its length, `-4` for a missing process or `-2` for bad output. |
 
 Sizes from 800×600 to 2560×1600 are possible if the width is a multiple of 8 and the display has enough memory. Each program starts with 1920×1080.
 
@@ -246,7 +247,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 58 calls, also for those that the Pi does not answer yet.
+The SDK has wrappers for all 59 calls, also for those that the Pi does not answer yet.
 
 Run the host contract check from the repository root:
 
