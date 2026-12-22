@@ -4,6 +4,7 @@ pub mod boot;
 pub mod files;
 pub mod log;
 pub mod net;
+pub mod process;
 pub mod sched;
 pub mod terminal;
 

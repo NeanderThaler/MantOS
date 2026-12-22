@@ -269,6 +269,8 @@ mod tests {
             stack_pages: 20,
             page_table_pages: 3,
             cpu_ticks: 7,
+            // No real slot, so that no other test changes its memory use.
+            slot: MAX_PROCESSES,
             ..Process::EMPTY
         }
     }
