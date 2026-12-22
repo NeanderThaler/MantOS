@@ -1,4 +1,4 @@
-use super::allocator::{MemoryRegion, PAGE_SIZE};
+use mantos_core::pages::{total_usable_bytes, PageAccess, PageAllocator, PAGE_SIZE};
 
 pub const LOW_IDENTITY_END: u64 = 0x400_0000;
 pub const TEMP_PAGE_TABLE: u64 = 0x348000;
@@ -13,97 +13,14 @@ const PRESENT_WRITE: u64 = 0x03;
 // The legacy eight-process slot pool still uses the low identity-mapped range.
 const RESERVED_RANGES: &[(u64, u64)] = &[(0, LOW_IDENTITY_END)];
 
-static mut FREE_LIST: u64 = 0;
-static mut NEXT_PAGES: [u64; super::allocator::MAX_MEMORY_MAP_ENTRIES] =
-    [0; super::allocator::MAX_MEMORY_MAP_ENTRIES];
-static mut NEXT_REGION: usize = 0;
+static mut PAGE_ALLOCATOR: PageAllocator<{ super::allocator::MAX_MEMORY_MAP_ENTRIES }> =
+    PageAllocator::new();
 static mut INITIALIZED: bool = false;
-
-fn align_up(address: u64) -> Option<u64> {
-    address
-        .checked_add(PAGE_SIZE - 1)
-        .map(|value| value & !(PAGE_SIZE - 1))
-}
-
-fn ranges_overlap(left_start: u64, left_end: u64, right_start: u64, right_end: u64) -> bool {
-    left_start < right_end && right_start < left_end
-}
-
-fn find_free_page_impl(
-    entries: &[MemoryRegion],
-    cursor: u64,
-    region_index: Option<usize>,
-) -> Option<u64> {
-    for (index, entry) in entries.iter().enumerate() {
-        if entry.kind != 1 || region_index.is_some_and(|wanted| wanted != index) {
-            continue;
-        }
-        let entry_end = entry.base.checked_add(entry.length)?;
-        let start = entry.base.max(cursor);
-        let mut candidate = align_up(start)?;
-        while candidate < entry_end {
-            let page_end = candidate.checked_add(PAGE_SIZE)?;
-            if page_end > entry_end {
-                break;
-            }
-            let mut skip_to = None;
-            for (reserved_start, reserved_end_address) in RESERVED_RANGES {
-                if ranges_overlap(candidate, page_end, *reserved_start, *reserved_end_address) {
-                    skip_to = Some(align_up(*reserved_end_address)?);
-                    break;
-                }
-            }
-            for other in entries {
-                if other.kind == 1 {
-                    continue;
-                }
-                let other_end = other.base.checked_add(other.length)?;
-                if ranges_overlap(candidate, page_end, other.base, other_end) {
-                    skip_to = Some(align_up(other_end)?);
-                    break;
-                }
-            }
-            if let Some(skip_to) = skip_to {
-                if skip_to <= candidate {
-                    return None;
-                }
-                candidate = skip_to;
-            } else {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-pub fn find_free_page(entries: &[MemoryRegion], cursor: u64) -> Option<u64> {
-    find_free_page_impl(entries, cursor, None)
-}
-
-fn find_free_page_in_region(
-    entries: &[MemoryRegion],
-    region_index: usize,
-    cursor: u64,
-) -> Option<u64> {
-    find_free_page_impl(entries, cursor, Some(region_index))
-}
-
-pub fn total_usable_bytes(entries: &[MemoryRegion]) -> u64 {
-    entries.iter().fold(0u64, |total, entry| {
-        if entry.kind == 1 && entry.base.checked_add(entry.length).is_some() {
-            total.saturating_add(entry.length)
-        } else {
-            total
-        }
-    })
-}
 
 pub fn init() {
     let flags = crate::sched::interrupt_save();
     unsafe {
-        FREE_LIST = 0;
-        NEXT_PAGES = [0; super::allocator::MAX_MEMORY_MAP_ENTRIES];
-        NEXT_REGION = 0;
+        PAGE_ALLOCATOR.reset();
         INITIALIZED = false;
     }
     if super::allocator::memory_map().is_some() {
@@ -195,37 +112,26 @@ pub fn allocate_page() -> Option<u64> {
     result
 }
 
+struct PhysicalPageAccess;
+
+impl PageAccess for PhysicalPageAccess {
+    fn read_link(&mut self, page: u64) -> Option<u64> {
+        read_entry_checked(page, 0)
+    }
+
+    fn write_link(&mut self, page: u64, next: u64) -> bool {
+        write_entry_checked(page, 0, next)
+    }
+}
+
 fn allocate_page_inner() -> Option<u64> {
     if !unsafe { INITIALIZED } {
         return None;
     }
-    let free = unsafe { FREE_LIST };
-    if free != 0 {
-        let next = read_entry_checked(free, 0)?;
-        unsafe { FREE_LIST = next };
-        return Some(free);
-    }
-    let entries = super::allocator::memory_map()?;
-    let count = entries.len();
-    if count == 0 {
-        return None;
-    }
-    for offset in 0..count {
-        let index = (unsafe { NEXT_REGION } + offset) % count;
-        let entry = &entries[index];
-        if entry.kind != 1 {
-            continue;
-        }
-        let cursor = unsafe { NEXT_PAGES[index] };
-        if let Some(page) = find_free_page_in_region(entries, index, cursor) {
-            unsafe {
-                NEXT_PAGES[index] = page.checked_add(PAGE_SIZE).unwrap_or(u64::MAX);
-                NEXT_REGION = (index + 1) % count;
-            }
-            return Some(page);
-        }
-    }
-    None
+    let entries = super::allocator::memory_map().unwrap_or(&[]);
+    let mut access = PhysicalPageAccess;
+    let allocator = unsafe { &mut *core::ptr::addr_of_mut!(PAGE_ALLOCATOR) };
+    allocator.allocate(entries, RESERVED_RANGES, &mut access)
 }
 
 pub fn free_page(page: u64) {
@@ -233,13 +139,9 @@ pub fn free_page(page: u64) {
         return;
     }
     let flags = crate::sched::interrupt_save();
-    let mapped = map_page(page);
-    if mapped != 0 {
-        unsafe {
-            (mapped as *mut u64).write(FREE_LIST);
-            FREE_LIST = page;
-        }
-    }
+    let mut access = PhysicalPageAccess;
+    let allocator = unsafe { &mut *core::ptr::addr_of_mut!(PAGE_ALLOCATOR) };
+    let _ = allocator.free(page, &mut access);
     crate::sched::interrupt_restore(flags);
 }
 
@@ -247,71 +149,4 @@ pub fn usable_memory_bytes() -> u64 {
     super::allocator::memory_map()
         .map(total_usable_bytes)
         .unwrap_or(0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn usable(base: u64, length: u64) -> MemoryRegion {
-        MemoryRegion::new(base, length, 1)
-    }
-
-    #[test]
-    fn finds_pages_above_existing_low_memory_reservations() {
-        let entries = [usable(0, 0x1000_0000)];
-        assert_eq!(find_free_page(&entries, 0), Some(LOW_IDENTITY_END));
-        assert_eq!(
-            find_free_page(&entries, LOW_IDENTITY_END + PAGE_SIZE),
-            Some(LOW_IDENTITY_END + PAGE_SIZE)
-        );
-    }
-
-    #[test]
-    fn skips_unusable_and_partial_pages() {
-        let base = LOW_IDENTITY_END + 0x2000;
-        let entries = [
-            usable(base, 0x1800),
-            MemoryRegion::new(base + 0x8000, 0x2000, 2),
-        ];
-        assert_eq!(find_free_page(&entries, 0), Some(base));
-        assert_eq!(find_free_page(&entries, base + 0x1000), None);
-
-        let reserved = [
-            usable(base, 0x3000),
-            MemoryRegion::new(base + 0x1000, 0x1000, 2),
-        ];
-        assert_eq!(find_free_page(&reserved, 0), Some(base));
-        assert_eq!(
-            find_free_page(&reserved, base + PAGE_SIZE),
-            Some(base + 0x2000)
-        );
-    }
-
-    #[test]
-    fn region_allocation_checks_reservations_in_other_regions() {
-        let base = LOW_IDENTITY_END + 0x2000;
-        let entries = [
-            usable(base, 0x3000),
-            MemoryRegion::new(base + 0x1000, 0x1000, 2),
-            usable(base + 0x10000, 0x3000),
-        ];
-        assert_eq!(find_free_page_in_region(&entries, 0, 0), Some(base));
-        assert_eq!(
-            find_free_page_in_region(&entries, 0, base + PAGE_SIZE),
-            Some(base + 0x2000)
-        );
-        assert_eq!(find_free_page_in_region(&entries, 2, 0), Some(base + 0x10000));
-    }
-
-    #[test]
-    fn handles_overflow_and_totals_usable_memory() {
-        let entries = [
-            usable(0, 100),
-            MemoryRegion::new(200, 50, 2),
-            usable(u64::MAX - 10, 20),
-        ];
-        assert_eq!(total_usable_bytes(&entries), 100);
-        assert_eq!(find_free_page(&entries, u64::MAX), None);
-    }
 }

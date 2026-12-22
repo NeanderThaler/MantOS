@@ -10,6 +10,7 @@ pub mod keyboard_layout;
 pub mod lfn;
 pub mod log;
 pub mod net;
+pub mod pages;
 pub mod process;
 pub mod runtime;
 pub mod sched;
