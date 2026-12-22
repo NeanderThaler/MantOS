@@ -70,6 +70,7 @@ const SYS_DNS_SERVER: u64 = 63;
 const SYS_PING_SEND: u64 = 64;
 const SYS_PING_RECEIVE: u64 = 65;
 const SYS_FS_DELETE: u64 = 66;
+const SYS_NET_CONNECT: u64 = 67;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -78,6 +79,7 @@ const LIST_DIRECTORY_CAPACITY: usize = 4096;
 
 mod abi;
 pub mod dns;
+pub mod tcp;
 pub mod raw;
 mod target;
 pub use abi::*;
@@ -644,6 +646,26 @@ pub fn listen(fd: u64) -> i64 {
         None => return -1,
     };
     signed_result(syscall1(SYS_NET_LISTEN, fd))
+}
+
+pub const CONNECT_CONNECTED: i64 = 0;
+pub const CONNECT_WOULD_BLOCK: i64 = -2;
+pub const CONNECT_REFUSED: i64 = -4;
+pub const CONNECT_TIMEOUT: i64 = -5;
+pub const CONNECT_NO_ROUTE: i64 = -6;
+
+/// Starts a connection, or reports its state on a later call.
+pub fn connect(fd: u64, ip: u32, port: u16) -> i64 {
+    let fd = match target::from_u64(fd) {
+        Some(fd) => fd,
+        None => return -1,
+    };
+    signed_result(syscall3(
+        SYS_NET_CONNECT,
+        fd,
+        from_u32(ip),
+        from_u16(port),
+    ))
 }
 
 /// Returns a new descriptor for the next client; the listener stays open.

@@ -94,5 +94,4 @@ On Windows, use `py ".\#documentation\viewer\docs_service.py" --port 8766`.
 ## Limits
 
 - The boot stages of the PC only handle disks and files as this build makes them. MantOS has not run on a real PC yet.
-- Programs cannot open TCP connections yet, only accept them.
 - The shell over telnet has no password. Do not make it reachable from outside of your own network.
