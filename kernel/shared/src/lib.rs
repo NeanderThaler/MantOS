@@ -16,6 +16,7 @@ pub mod hid;
 pub mod keyboard_layout;
 pub mod lfn;
 pub mod log;
+pub mod memory_files;
 pub mod net;
 pub mod pages;
 pub mod partition;

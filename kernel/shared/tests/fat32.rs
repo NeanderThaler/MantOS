@@ -822,3 +822,52 @@ fn post_commit_cleanup_errors_are_not_overwritten() {
     );
     assert_eq!(fat.take_cleanup_error(), None);
 }
+
+#[test]
+fn delete_frees_space_and_leaves_other_files() {
+    let mut fat = mounted();
+    assert!(fat.delete_file("/hello.txt").is_ok());
+    assert!(!fat.file_exists("/HELLO.TXT"));
+    assert_eq!(fat_entry(fat.device(), FAT1_LBA, 3), 0);
+    assert_eq!(fat_entry(fat.device(), FAT2_LBA, 3), 0);
+    assert_eq!(fat_entry(fat.device(), FAT1_LBA, 2), FAT32_EOC);
+    assert!(fat.delete_file("/hello.txt").is_err());
+    assert!(fat.delete_file("/").is_err());
+}
+
+#[test]
+fn delete_removes_long_name_entries() {
+    let mut device = valid_device();
+    add_long_file(&mut device);
+    let mut fat = Fat32::mount(device).unwrap();
+    assert!(fat.delete_file("/long-file-name.txt").is_ok());
+    assert!(!fat.file_exists("/long-file-name.txt"));
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+    assert_eq!(fat_entry(fat.device(), FAT1_LBA, 4), 0);
+    let root = fat.device().sectors[ROOT_LBA as usize];
+    assert_eq!(root[0], b'H');
+    assert_eq!(root[32], 0xe5);
+    assert_eq!(root[64], 0xe5);
+    assert_eq!(root[96], 0xe5);
+}
+
+#[test]
+fn delete_interruption_never_frees_a_linked_chain() {
+    let mut fat = mounted();
+    let before = fat_snapshot(&fat);
+    fat.device_mut().fail_write_lba = Some(ROOT_LBA);
+    assert!(fat.delete_file("/HELLO.TXT").is_err());
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello");
+    assert_eq!(fat_snapshot(&fat), before);
+
+    let mut fat = mounted();
+    fat.device_mut().fail_write_at = Some(2);
+    assert!(fat.delete_file("/HELLO.TXT").is_ok());
+    assert!(!fat.file_exists("/HELLO.TXT"));
+    assert_eq!(fat.device().sectors[ROOT_LBA as usize][0], 0xe5);
+    assert_ne!(fat_entry(fat.device(), FAT1_LBA, 3), 0);
+    assert_eq!(
+        fat.take_cleanup_error(),
+        Some(Fat32Error::Device(BlockError::WriteFailed))
+    );
+}

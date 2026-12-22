@@ -15,8 +15,6 @@ use mantos_core::terminal::Terminals;
 use mantos_core::terminal_calls;
 
 use crate::arch::x86_64::user::UserStart;
-use crate::drivers::ata::AtaDrive;
-use crate::fs::Fat32;
 
 pub use mantos_core::process::{Process, EXIT_FAULT};
 pub use mantos_core::runtime::{ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
@@ -29,7 +27,7 @@ static mut TERMINALS: Terminals = Terminals::new();
 pub enum Pc {}
 
 impl Target for Pc {
-    type Files = Fat32<AtaDrive>;
+    type Files = crate::fs::PcFiles;
     type Console = crate::console::Console;
 
     fn interrupt_save() -> usize {
@@ -102,12 +100,13 @@ impl Target for Pc {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        let mut file_system = crate::fs::file_system().ok_or(ERROR_NOT_FOUND)?;
-        memory::load_process_image(&mut file_system, path).map_err(|error| match error {
-            memory::LoadError::NotFound => ERROR_NOT_FOUND,
-            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-            memory::LoadError::Invalid => ERROR_INVALID,
-        })
+        Self::files(|files| memory::load_process_image(files, path))
+            .map(|result| result.map_err(|error| match error {
+                memory::LoadError::NotFound => ERROR_NOT_FOUND,
+                memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+                memory::LoadError::Invalid => ERROR_INVALID,
+            }))
+            .unwrap_or(Err(ERROR_NOT_FOUND))
     }
 
     fn free_memory(process: &Process) {

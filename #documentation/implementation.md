@@ -38,7 +38,7 @@ The shell has a 64-byte command buffer. It supports `spawn <path>` for backgroun
 
 ## MantOS Shell
 
-The 64-bit user-mode `msh` program supports filesystem navigation through `ls [path]`, `cat <path>`, `cd [path]`, and `pwd`, in addition to `help`, `exit`, and `layout`. Paths may be absolute or relative and `.` and `..` components are normalized by the shell. FAT32 long filenames are decoded with exact-case matching; entries without a valid long name use ASCII case-insensitive short-name matching. The disk image includes `/hello.txt` as a small file for testing `cat`.
+The 64-bit user-mode `msh` program supports filesystem navigation through `ls [path]`, `cat <path>`, `cp FROM TO`, `rm FILE...`, `cd [path]`, and `pwd`, in addition to `help`, `exit`, and `layout`. Paths may be absolute or relative and `.` and `..` components are normalized by the shell. FAT32 long filenames are decoded with exact-case matching; entries without a valid long name use ASCII case-insensitive short-name matching. The disk image includes `/hello.txt` as a small file for testing `cat`.
 
 `msh` executes programs through `SYS_RUN` and `SYS_WAIT`. Its default `PATH` is `/bin`; bare names are searched in colon-separated directories, while names containing `/` are resolved directly. `path` or `PATH` displays the search path, and `path <dirs>` or `PATH=<dirs>` changes it. Commands run in the foreground and wait for the child process to exit. `spawn <executable>` starts a background process and prints its PID; `wait <pid>` waits for that process and prints its exit status. The `/bin/top` monitor provides `refresh`, `kill <pid>`, and `quit` commands for process, memory, and CPU statistics.
 
@@ -63,7 +63,7 @@ Use `tools/run_tests.sh` from the repository root for the complete host-side sui
 ## Known limitations
 
 - **Storage:** ATA/IDE PIO reads and whole-sector writes are implemented, but still need QEMU and physical-hardware validation.
-- **Filesystem:** FAT32 file writes support existing files and new 8.3 files in existing directories; shell file APIs use fixed buffers. Long names are limited to 20 LFN entries and 255 UTF-8 bytes, with exact short-name fallback when LFN validation fails. Disk writes still need QEMU and physical-hardware validation.
+- **Filesystem:** FAT32 file writes and deletion support existing files and new 8.3 files in existing directories; shell file APIs use fixed buffers. `/tmp` is writable order-0-page memory on both kernels, limited to one quarter of RAM, lost at restart, and never written to the SD card. Long names are limited to 20 LFN entries and 255 UTF-8 bytes, with exact short-name fallback when LFN validation fails. Disk writes still need QEMU and physical-hardware validation.
 - **Memory:** the legacy 32-bit `free()` is a no-op and its bump allocator ignores E820. The 64-bit kernel gives programs single pages from the E820 map and takes them back when they end.
 - **CPU state:** A20 is not explicitly enabled and paging is not used.
 - **Compiler:** `mrustc` supports only `fn main()` and `print("...");` statements with basic string escapes. Full Rust, the standard library, and self-compiling the kernel remain future work.

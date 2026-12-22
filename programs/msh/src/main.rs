@@ -151,6 +151,10 @@ pub(crate) fn sys_write_file(path: &[u8], data: &[u8]) -> bool {
     path_text(path).is_some_and(|path| sdk::write_file(path, data))
 }
 
+pub(crate) fn sys_delete_file(path: &[u8]) -> bool {
+    path_text(path).is_some_and(sdk::delete_file)
+}
+
 /// Returns 0 if no key is waiting. Callers should wait for an event then.
 pub(crate) fn sys_read_char() -> u8 {
     sdk::read_char()
@@ -204,6 +208,65 @@ fn read_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize
         return;
     };
     sys_write_bytes(&output[..length]);
+}
+
+fn path_error(command: &[u8], path: &[u8], message: &str) {
+    sys_write_bytes(command);
+    sys_write_str(": ");
+    sys_write_bytes(path);
+    sys_write_str(message);
+}
+
+fn remove_files(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
+    let mut arguments = argument
+        .split(|byte| *byte == b' ')
+        .filter(|part| !part.is_empty());
+    let Some(first) = arguments.next() else {
+        sys_write_str("Usage: rm FILE...\n");
+        return;
+    };
+    for argument in core::iter::once(first).chain(arguments) {
+        let mut resolved = [0u8; path::PATH_CAPACITY];
+        if path::resolve(&cwd[..cwd_length], argument, &mut resolved).is_none() {
+            path_error(b"rm", argument, ": path too long\n");
+            continue;
+        }
+        if !sys_delete_file(&resolved) {
+            path_error(b"rm", argument, ": could not delete file\n");
+        }
+    }
+}
+
+fn copy_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
+    let mut arguments = argument
+        .split(|byte| *byte == b' ')
+        .filter(|part| !part.is_empty());
+    let (Some(source), Some(destination), None) =
+        (arguments.next(), arguments.next(), arguments.next())
+    else {
+        sys_write_str("Usage: cp FROM TO\n");
+        return;
+    };
+
+    let mut source_path = [0u8; path::PATH_CAPACITY];
+    if path::resolve(&cwd[..cwd_length], source, &mut source_path).is_none() {
+        path_error(b"cp", source, ": path too long\n");
+        return;
+    }
+    let mut destination_path = [0u8; path::PATH_CAPACITY];
+    if path::resolve(&cwd[..cwd_length], destination, &mut destination_path).is_none() {
+        path_error(b"cp", destination, ": path too long\n");
+        return;
+    }
+
+    let output = file_output();
+    let Some(length) = sys_read_file(&source_path, output) else {
+        path_error(b"cp", source, ": could not read file\n");
+        return;
+    };
+    if !sys_write_file(&destination_path, &output[..length]) {
+        path_error(b"cp", destination, ": could not write file\n");
+    }
 }
 
 fn change_directory(argument: &[u8], cwd: &mut [u8; path::PATH_CAPACITY], cwd_length: &mut usize) {
@@ -447,7 +510,7 @@ fn handle_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, ls [path], cat <path>, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>, ps, kill <pid>\n");
+        sys_write_str("Commands: help, exit, ls [path], cat <path>, rm FILE..., cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>, ps, kill <pid>\n");
         return false;
     }
     if command_equals(command, b"edit") || command_equals(command, b"nano") {
@@ -530,6 +593,22 @@ fn handle_command(
     }
     if let Some(argument) = command_argument(command, b"cat ") {
         read_file(argument, cwd, *cwd_length);
+        return false;
+    }
+    if command_equals(command, b"rm") {
+        remove_files(b"", cwd, *cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"rm ") {
+        remove_files(argument, cwd, *cwd_length);
+        return false;
+    }
+    if command_equals(command, b"cp") {
+        copy_file(b"", cwd, *cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"cp ") {
+        copy_file(argument, cwd, *cwd_length);
         return false;
     }
     if let Some(argument) = command_argument(command, b"spawn ") {
