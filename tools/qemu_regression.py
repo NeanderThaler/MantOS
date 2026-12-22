@@ -113,6 +113,10 @@ def _check_idle_clients(web_port, telnet_port):
         output = _read_until(other, b"\r\nmsh> ")
         if b"error" in output:
             raise RuntimeError(f"the memory check failed: {output!r}")
+        other.sendall(b"worker heap 7 100\r\n")
+        output = _read_until(other, b"\r\nmsh> ")
+        if b"heap ok bytes=" not in output:
+            raise RuntimeError(f"the heap check failed: {output!r}")
         other.sendall(b"exit\r\n")
         while other.recv(4096):
             pass
