@@ -32,6 +32,13 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
             receive::<T>(second, third, |stack, output| stack.udp_receive(id, fd, output))
         }
         SYS_UDP_CLOSE => T::network(|stack| stack.udp_close(id, fd)),
+        SYS_PING_SEND => match (u32::try_from(first), u16::try_from(second)) {
+            (Ok(ip), Ok(sequence)) => {
+                T::network(|stack| stack.ping_send(id, ip, sequence))
+            }
+            _ => INVALID,
+        },
+        SYS_PING_RECEIVE => T::network(|stack| stack.ping_receive(id)),
         SYS_NET_INFO => info::<T>(first),
         _ => -1,
     };

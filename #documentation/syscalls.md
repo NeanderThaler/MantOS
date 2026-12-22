@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 64 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 66 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), but only the separate test image `mantos-hid` fills them so far. In MantOS itself, call 2 returns keys only in a terminal, such as one of [telnetd](programs/telnetd.md). Files are part of the kernel image, so call 13 fails. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -208,6 +208,15 @@ See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) fo
 
 Bind before connecting. Sending can return `-2` while the [network stack](../kernel/shared/src/net/stack.rs) resolves the next hop.
 
+## ICMP echo
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 64 | `SYS_PING_SEND` | `ipv4: u32`, `sequence: u16` | Sends one request with a fixed 32-byte payload; returns `0` when queued, `-2` while ARP, the frame queue, or DHCP address resolution is pending, or `-1` for an unavailable network, route, or full table. Pinging the machine's own address is answered locally without ARP or a NIC. |
+| 65 | `SYS_PING_RECEIVE` | — | Returns the next answered sequence belonging to the calling process, or `-2` if none is ready. |
+
+Each process has one fixed table entry with a unique identifier and a small ring of requests. A reply must have a valid checksum, type 0/code 0, the expected identifier, source address, sequence, and payload; duplicates are ignored. Sending to a new address clears that process's old requests. The entry is released when the process ends. Destination-unreachable messages are not used by this interface.
+
 ## Anonymous memory
 
 The [anonymous-memory implementation](../kernel/x64/src/process/anonymous.rs) and [address ranges](../kernel/x64/src/process/range.rs) use 4,096-byte pages. Both lengths are rounded up to whole pages. The automatic allocation range is `[1 << 39, 1 << 47)`, and mappings cannot overlap existing user mappings.
@@ -258,7 +267,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 63 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 66 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

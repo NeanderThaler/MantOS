@@ -75,6 +75,8 @@ pub const SYS_TICKS: u64 = 60;
 pub const SYS_SYSTEM_INFO: u64 = 61;
 pub const SYS_PROCESS_LIST: u64 = 62;
 pub const SYS_DNS_SERVER: u64 = 63;
+pub const SYS_PING_SEND: u64 = 64;
+pub const SYS_PING_RECEIVE: u64 = 65;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
