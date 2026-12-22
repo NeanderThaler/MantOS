@@ -10,8 +10,8 @@ pub const GPIO_BASE: u32 = 0x2020_0000;
 pub const GPIO_WINDOW_SIZE: u32 = 0x3c;
 
 const GPFSEL_BASE: u32 = 0x00;
-const GPSET_BASE: u32 = 0x20;
-const GPCLR_BASE: u32 = 0x2c;
+const GPSET_BASE: u32 = 0x1c;
+const GPCLR_BASE: u32 = 0x28;
 const GPLEV_BASE: u32 = 0x34;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

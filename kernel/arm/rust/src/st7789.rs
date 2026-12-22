@@ -8,6 +8,13 @@ pub const DEFAULT_CHUNK_SIZE: usize = 4096;
 const PIXEL_BLOCK_BYTES: usize = 4096;
 const PIXELS_PER_BLOCK: usize = PIXEL_BLOCK_BYTES / 2;
 
+/// Read commands answered on the shared data line.
+pub const RDDID: u8 = 0x04;
+pub const RDDPM: u8 = 0x0a;
+pub const RDDMADCTL: u8 = 0x0b;
+pub const RDDCOLMOD: u8 = 0x0c;
+pub const RAMRD: u8 = 0x2e;
+
 const SWRESET: u8 = 0x01;
 const SLPOUT: u8 = 0x11;
 const INVOFF: u8 = 0x20;
@@ -212,6 +219,23 @@ pub const fn rgb565(red: u8, green: u8, blue: u8) -> u16 {
 
 pub const fn rgb565_bytes(color: u16) -> [u8; 2] {
     [(color >> 8) as u8, color as u8]
+}
+
+/// Converts one pixel returned by `RAMRD`: three bytes with six bits each.
+pub const fn rgb565_from_read(pixel: [u8; 3]) -> u16 {
+    rgb565(pixel[0], pixel[1], pixel[2])
+}
+
+/// The SPI clock and data pins, driven as plain GPIOs while reading.
+///
+/// The panel answers on the data line it also receives on (SDA), so its
+/// contents can be read even when the module has no MISO connection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SharedDataLine {
+    pub clock: u8,
+    pub data: u8,
+    /// The alternate function that returns both pins to the SPI controller.
+    pub spi_function: u8,
 }
 
 pub fn madctl_value(config: &Config) -> u8 {
@@ -428,7 +452,14 @@ impl<S: SpiBus, G: Gpio, T: TimeSource> St7789Driver<S, G, T> {
     }
 
     pub fn set_window(&mut self, x0: u16, y0: u16, x1: u16, y1: u16) -> Result<(), DriverError> {
-        self.validate_rect(Rect::new(x0, y0, x1, y1))?;
+        self.set_address(Rect::new(x0, y0, x1, y1))?;
+        self.command(RAMWR, &[])
+    }
+
+    /// Selects the pixels that the next `RAMWR` or `RAMRD` transfers.
+    pub fn set_address(&mut self, rect: Rect) -> Result<(), DriverError> {
+        self.validate_rect(rect)?;
+        let Rect { x0, y0, x1, y1 } = rect;
         let (x_offset, y_offset) = self.config.address_offsets();
         let x0 = x0
             .checked_add(x_offset)
@@ -449,8 +480,7 @@ impl<S: SpiBus, G: Gpio, T: TimeSource> St7789Driver<S, G, T> {
         self.command(
             PASET,
             &[(y0 >> 8) as u8, y0 as u8, (y1 >> 8) as u8, y1 as u8],
-        )?;
-        self.command(RAMWR, &[])
+        )
     }
 
     fn validate_rect(&self, rect: Rect) -> Result<(), DriverError> {
@@ -582,6 +612,65 @@ impl<S: SpiBus, G: Gpio, T: TimeSource> St7789Driver<S, G, T> {
         Ok(())
     }
 
+    /// Reads a register or, after [`Self::set_address`], pixel memory.
+    /// `dummy_clocks` is 1 for `RDDID`, 8 for `RAMRD` and 0 for the
+    /// single-byte registers. The pins return to the SPI controller afterwards.
+    pub fn read(
+        &mut self,
+        line: SharedDataLine,
+        command: u8,
+        dummy_clocks: u8,
+        output: &mut [u8],
+    ) -> Result<(), DriverError> {
+        let result = self.read_inner(line, command, dummy_clocks, output);
+        // End the read first: only then does the panel release the data line.
+        let cs_result = self.bus.set_chip_select(false);
+        let dc_result = self.gpio.write(self.pins.dc, true);
+        let spi = PinMode::Alternate(line.spi_function);
+        let data_result = self.gpio.set_mode(line.data, spi);
+        let clock_result = self.gpio.set_mode(line.clock, spi);
+        finish_transaction(result, dc_result, cs_result)?;
+        data_result?;
+        clock_result
+    }
+
+    fn read_inner(
+        &mut self,
+        line: SharedDataLine,
+        command: u8,
+        dummy_clocks: u8,
+        output: &mut [u8],
+    ) -> Result<(), DriverError> {
+        self.gpio.write(line.clock, false)?;
+        self.gpio.write(line.data, false)?;
+        self.gpio.set_mode(line.clock, PinMode::Output)?;
+        self.gpio.set_mode(line.data, PinMode::Output)?;
+        self.gpio.write(self.pins.dc, false)?;
+        self.bus.set_chip_select(true)?;
+        for bit in (0..8).rev() {
+            self.gpio.write(line.clock, false)?;
+            self.gpio.write(line.data, command & (1 << bit) != 0)?;
+            self.gpio.write(line.clock, true)?;
+        }
+        // The panel drives the line from the next falling edge.
+        self.gpio.set_mode(line.data, PinMode::Input)?;
+        self.gpio.write(self.pins.dc, true)?;
+        self.gpio.write(line.clock, false)?;
+        for _ in 0..dummy_clocks {
+            self.gpio.write(line.clock, true)?;
+            self.gpio.write(line.clock, false)?;
+        }
+        for byte in output.iter_mut() {
+            *byte = 0;
+            for _ in 0..8 {
+                *byte = *byte << 1 | self.gpio.read(line.data)? as u8;
+                self.gpio.write(line.clock, true)?;
+                self.gpio.write(line.clock, false)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn draw_pixel(&mut self, x: u16, y: u16, color: u16) -> Result<(), DriverError> {
         self.rendering(|this| {
             let (width, height) = this.config.rotated_dimensions();
@@ -696,6 +785,33 @@ mod tests {
         writes: [(u8, bool); 64],
         write_count: usize,
         fail_write_at: usize,
+        panel: Option<MockPanel>,
+    }
+
+    /// Answers one read command on the shared data line of pins 11 and 10.
+    struct MockPanel {
+        reply: &'static [u8],
+        command: u8,
+        command_bits: usize,
+        reply_bit: usize,
+    }
+
+    impl MockPanel {
+        fn clock(&mut self, high: bool, data: bool, mode: PinMode) {
+            if high && self.command_bits < 8 {
+                assert_eq!(mode, PinMode::Output);
+                self.command = self.command << 1 | data as u8;
+                self.command_bits += 1;
+            } else if !high && self.command_bits == 8 {
+                assert_eq!(mode, PinMode::Input, "both sides drive the data line");
+                self.reply_bit += 1;
+            }
+        }
+
+        fn level(&self) -> bool {
+            let bit = self.reply_bit - 1;
+            self.reply[bit / 8] & (0x80 >> (bit % 8)) != 0
+        }
     }
 
     impl MockGpio {
@@ -706,6 +822,7 @@ mod tests {
                 writes: [(0, false); 64],
                 write_count: 0,
                 fail_write_at: usize::MAX,
+                panel: None,
             }
         }
     }
@@ -720,11 +837,21 @@ mod tests {
 
         fn read(&mut self, pin: u8) -> Result<bool, DriverError> {
             validate_pin(pin)?;
-            Ok(self.levels[pin as usize])
+            match &self.panel {
+                Some(panel) if pin == 10 => Ok(panel.level()),
+                _ => Ok(self.levels[pin as usize]),
+            }
         }
 
         fn write(&mut self, pin: u8, high: bool) -> Result<(), DriverError> {
             validate_pin(pin)?;
+            if let Some(panel) = self.panel.as_mut() {
+                if pin == 11 && self.levels[11] != high {
+                    panel.clock(high, self.levels[10], self.modes[10]);
+                }
+                self.levels[pin as usize] = high;
+                return Ok(());
+            }
             if self.write_count >= self.fail_write_at || self.write_count >= 64 {
                 return Err(DriverError::Io);
             }
@@ -858,6 +985,34 @@ mod tests {
         assert_eq!(&bus.writes[8][..bus.lengths[8]], &[0x07, 0xe0]);
         assert_eq!(&bus.writes[9][..bus.lengths[9]], &[0x00, 0x1f]);
         assert_eq!(&bus.writes[10][..bus.lengths[10]], &[0xff, 0xff]);
+    }
+
+    #[test]
+    fn reads_the_panel_on_the_shared_data_line_and_returns_the_pins() {
+        let line = SharedDataLine { clock: 11, data: 10, spi_function: 0 };
+        // The first bit is the dummy clock before the ID 85 85 52.
+        let mut driver = make_driver();
+        driver.gpio_mut().panel = Some(MockPanel {
+            reply: &[0x42, 0xc2, 0xa9, 0x00, 0x00],
+            command: 0,
+            command_bits: 0,
+            reply_bit: 0,
+        });
+        let mut id = [0; 3];
+        driver.read(line, RDDID, 1, &mut id).unwrap();
+        assert_eq!(id, [0x85, 0x85, 0x52]);
+        let gpio = driver.gpio();
+        assert_eq!(gpio.panel.as_ref().unwrap().command, RDDID);
+        assert_eq!(gpio.modes[10], PinMode::Alternate(0));
+        assert_eq!(gpio.modes[11], PinMode::Alternate(0));
+        assert!(gpio.levels[25]);
+        let bus = driver.bus();
+        assert_eq!(&bus.chip_selects[..bus.chip_select_count], &[true, false]);
+        // Values returned by the real panel for f800, 07e0, 001f and a55a.
+        assert_eq!(rgb565_from_read([0xf8, 0x00, 0x00]), 0xf800);
+        assert_eq!(rgb565_from_read([0x04, 0xfc, 0x04]), 0x07e0);
+        assert_eq!(rgb565_from_read([0x00, 0x00, 0xf8]), 0x001f);
+        assert_eq!(rgb565_from_read([0xa0, 0xa8, 0xd0]), 0xa55a);
     }
 
     #[test]
