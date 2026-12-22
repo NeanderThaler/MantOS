@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Generate the desktop's wallpaper and logo tables from their design values.
+"""Generate the desktop's logo tables from their design values.
 
 Usage: python3 tools/make_desktop_assets.py
 
-Reads mantis.txt and tagline.txt in programs/desktop/assets and writes:
-  ridges.dat  three rows of 1920 tree heights, one byte each
-  stars.dat   records of x:u16, y:u16, size:u8, color:u8
+Reads tagline.txt in programs/desktop/assets and writes:
   logo.dat    rectangles of x:u16, y:u16, width:u16, height:u16
   mark.dat    the same, for the taskbar icon
-All numbers are little-endian. The desktop never loads or scales images.
+All numbers are little-endian. For the wallpapers, see make_wallpapers.py.
 """
 
 import math
@@ -16,56 +14,6 @@ from pathlib import Path
 import struct
 
 ASSETS = Path(__file__).resolve().parents[1] / "programs" / "desktop" / "assets"
-WIDTH = 1920
-GROUND = 1024
-RIDGE_BASE = 780
-STAR_CROSS = 0
-
-
-class Random:
-    """The Park-Miller generator, so that the scene is always the same."""
-
-    def __init__(self, seed):
-        self.seed = seed
-
-    def next(self):
-        self.seed = self.seed * 16807 % 2147483647
-        return self.seed / 2147483647
-
-
-def make_stars(random):
-    sizes = [1, 1, 2, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, STAR_CROSS]
-    stars = []
-    for index in range(260):
-        x = int(random.next() * WIDTH)
-        y = int(random.next() * 850)
-        color = int(random.next() * 3)
-        size = sizes[index % len(sizes)]
-        # Keep the bright stars away from the mantis.
-        if size != STAR_CROSS or x < 880 or y < 110:
-            stars.append((x, y, size, color))
-    return stars
-
-
-def make_ridge(random, layer):
-    def ground(x):
-        return 912 + 46 * layer + 46 * math.sin(x / 313 + layer) + 26 * math.cos(x / 113 + layer)
-
-    heights = [ground(x) for x in range(WIDTH)]
-    x = 0.0
-    while x < WIDTH:
-        height = (22 + 20 * layer) * (random.next() + 0.5)
-        half = height * 0.24
-        column = max(0, math.floor(x - half))
-        while column <= x + half and column < WIDTH:
-            distance = min(1.0, abs(column - x) / half)
-            rise = (1 - distance) ** 1.25 * height
-            if distance > 0.1:
-                rise += (random.next() - 0.5) * height * 0.13
-            heights[column] = min(heights[column], ground(x) - rise)
-            column += 1
-        x += 7 + layer * 5 + random.next() * 6
-    return bytes(min(GROUND, max(RIDGE_BASE, round(y))) - RIDGE_BASE for y in heights)
 
 
 def curve(*points, steps=48):
@@ -201,16 +149,11 @@ def pack_rectangles(rectangles):
 
 
 def main():
-    random = Random(42)
-    stars = make_stars(random)
-    ridges = b"".join(make_ridge(random, layer) for layer in range(3))
     white, green = make_wordmark()
     bitmap = (ASSETS / "tagline.txt").read_text(encoding="ascii").splitlines()
     tagline = trace(max(map(len, bitmap)), len(bitmap),
                     lambda x, y: x < len(bitmap[y]) and bitmap[y][x] == "#")
     outputs = {
-        "ridges.dat": ridges,
-        "stars.dat": b"".join(struct.pack("<HHBB", *star) for star in stars),
         # The three parts have different colors, so each starts with its length.
         "logo.dat": b"".join(struct.pack("<H", len(part)) + pack_rectangles(part)
                              for part in (white, green, tagline)),

@@ -13,7 +13,7 @@ const RESERVED_RANGES: &[(u64, u64)] = &[
     // Boot data, the 32-bit loader/heap, scheduler stacks, and module slots.
     (0x000000, 0x800000),
     // The fixed graphics back-buffer reservation.
-    (0x1000000, 0x1800000),
+    (0x1000000, 0x2000000),
 ];
 
 #[derive(Clone, Copy)]
@@ -239,7 +239,7 @@ mod tests {
         bases[1] = second;
         used[1] = true;
         let third = find_slot_base(&entries, &bases, &used, 2).unwrap();
-        assert_eq!(third, 0x1800000);
+        assert_eq!(third, 0x2000000);
     }
 
     #[test]

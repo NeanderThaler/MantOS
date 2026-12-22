@@ -38,7 +38,7 @@ Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_W
 
 ## Console editor
 
-The editor in [editor.rs](../../programs/msh/src/editor.rs) provides a UTF-8 console interface with a 64 KiB document buffer. It uses the whole console, up to 240 columns, and follows a desktop window when its size changes. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are tracked independently when saving.
+The editor in [editor.rs](../../programs/msh/src/editor.rs) provides a UTF-8 console interface with a 64 KiB document buffer. It uses the whole console, up to 320 columns, and follows a desktop window when its size changes. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are tracked independently when saving.
 
 - **Ctrl+O** saves. An untitled buffer is promoted to a named file when possible.
 - **Ctrl+X** exits. If changes are unsaved, a second **Ctrl+X** confirms the exit.

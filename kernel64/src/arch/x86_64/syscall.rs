@@ -57,6 +57,9 @@ pub const SYS_TERMINAL_RESIZE: u64 = 51;
 pub const SYS_CONSOLE_SIZE: u64 = 52;
 pub const SYS_WAIT_EVENT: u64 = 53;
 pub const SYS_TERMINAL_INTERRUPT: u64 = 54;
+pub const SYS_FS_READ_RANGE: u64 = 55;
+pub const SYS_GFX_IMAGE: u64 = 56;
+pub const SYS_GFX_MODE: u64 = 57;
 
 #[repr(C)]
 pub struct GraphicsInfo {
@@ -98,6 +101,19 @@ impl DrawCommand {
         height: 0,
         color: 0,
     };
+}
+
+const IMAGE_MAX_SIZE: i32 = 4096;
+
+/// Where to draw an image. `stride` is the distance between its rows.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Image {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub stride: u32,
 }
 
 #[repr(C)]
@@ -198,6 +214,61 @@ fn gfx_draw(pointer: u64, count: u64) -> u64 {
     1
 }
 
+/// Draws an image of palette numbers. The palette holds 256 colors in the
+/// format of the framebuffer.
+fn gfx_image(pointer: u64, pixels: u64, palette_pointer: u64) -> u64 {
+    if !crate::drivers::framebuffer::owns_graphics(crate::sched::current_id()) {
+        return 0;
+    }
+    let Some(framebuffer) = crate::drivers::framebuffer::get() else {
+        return 0;
+    };
+    let mut image = Image { x: 0, y: 0, width: 0, height: 0, stride: 0 };
+    let mut palette = [0u32; 256];
+    let (image_bytes, palette_bytes) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(
+                core::ptr::addr_of_mut!(image) as *mut u8,
+                core::mem::size_of::<Image>(),
+            ),
+            core::slice::from_raw_parts_mut(
+                palette.as_mut_ptr() as *mut u8,
+                core::mem::size_of_val(&palette),
+            ),
+        )
+    };
+    if !crate::process::memory::copy_from_user(pointer, image_bytes)
+        || !crate::process::memory::copy_from_user(palette_pointer, palette_bytes)
+    {
+        return 0;
+    }
+    let Image { x, y, width, height, stride } = image;
+    let sizes = 1..=IMAGE_MAX_SIZE;
+    if !sizes.contains(&width)
+        || !sizes.contains(&height)
+        || !(width as u32..=IMAGE_MAX_SIZE as u32).contains(&stride)
+    {
+        return 0;
+    }
+    let length = (height as usize - 1) * stride as usize + width as usize;
+    if !crate::process::memory::valid_user_range(pixels, length) {
+        return 0;
+    }
+    let pixels = unsafe { core::slice::from_raw_parts(pixels as *const u8, length) };
+    framebuffer
+        .back_buffer()
+        .draw_image((x, y, width, height), pixels, stride as usize, &palette);
+    1
+}
+
+fn gfx_mode(width: u64, height: u64) -> u64 {
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return 0;
+    };
+    let allowed = crate::drivers::framebuffer::owns_graphics(crate::sched::current_id());
+    u64::from(allowed && crate::drivers::framebuffer::set_mode(width, height))
+}
+
 fn gfx_mouse(pointer: u64) -> u64 {
     if !crate::drivers::framebuffer::owns_graphics(crate::sched::current_id())
         || !crate::process::memory::valid_user_range(
@@ -258,6 +329,7 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_CLEAR_SCREEN => console_syscall::clear(),
         SYS_SET_CURSOR => console_syscall::set_cursor(arg1, arg2),
         SYS_WRITE_VGA => console_syscall::write_screen(arg1, arg2),
+        SYS_FS_READ_RANGE => fs_syscall::read_range(arg1, arg2, arg3),
         SYS_FS_EXISTS => fs_syscall::exists(arg1),
         SYS_FS_WRITE => fs_syscall::write(arg1, arg2, arg3),
         SYS_RUN => process_syscall::run(arg1),
@@ -315,6 +387,8 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
             }
         }
         SYS_GFX_MOUSE => gfx_mouse(arg1),
+        SYS_GFX_IMAGE => gfx_image(arg1, arg2, arg3),
+        SYS_GFX_MODE => gfx_mode(arg1, arg2),
         SYS_GFX_CURSOR => {
             let pid = crate::sched::current_id();
             if !crate::drivers::framebuffer::owns_graphics(pid)

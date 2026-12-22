@@ -1,6 +1,6 @@
 # Syscalls
 
-MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel64/src/arch/x86_64/syscall.rs) implements the 55 calls numbered 0 through 54 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
+MantOS x86-64 user programs call the kernel through **`int 0x80`**. The [kernel dispatcher](../kernel64/src/arch/x86_64/syscall.rs) implements the 58 calls numbered 0 through 57 below. These are MantOS numbers, not Linux syscall numbers. **The proposed ARMv6 user ABI is not implemented**: there is no ARM `svc` user adapter, ARM syscall dispatcher, ELF32 user loader, or ARM application entry stub in the current runtime.
 
 ## Module ABI boundary
 
@@ -73,7 +73,7 @@ Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero.
 
 ## Filesystem
 
-The [filesystem handlers](../kernel64/src/arch/x86_64/fs_syscall.rs) take a pointer to a NUL-terminated UTF-8 path. **List and read have no capacity argument.** The kernel checks the entire fixed output range even for short results.
+The [filesystem handlers](../kernel64/src/arch/x86_64/fs_syscall.rs) take a pointer to a NUL-terminated UTF-8 path. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -82,6 +82,9 @@ The [filesystem handlers](../kernel64/src/arch/x86_64/fs_syscall.rs) take a poin
 | 5 | `SYS_FS_IS_DIR` | `path: ptr` | `1` for directory, otherwise `0`. |
 | 12 | `SYS_FS_EXISTS` | `path: ptr` | `1` for existing file, otherwise `0`. |
 | 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
+| 55 | `SYS_FS_READ_RANGE` | `path: ptr`, `range: ptr`, `out: ptr` | Reads the part described by a 16-byte `FileRange`; returns the byte count, `0` past the end. |
+
+Use call 55 for files that may be larger than 64 KiB. It reads at most 65,536 bytes at once, and fewer only at the end of the file.
 
 Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` filesystem operation failed, `-4` directory output failed, `-5` filesystem not mounted.
 
@@ -118,6 +121,10 @@ The [desktop](programs/desktop.md) acquires exclusive graphics ownership through
 | 20 | `SYS_GFX_PRESENT` | — | Presents the back buffer. |
 | 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies a 10-byte `MouseEvent`; also returns `0` if no event is available. |
 | 42 | `SYS_GFX_CURSOR` | `x: i32`, `y: i32`, `color: u32` | Moves/colors graphical cursor overlay. Current dispatcher truncates `x` and `y` from register slots to `i32`; proposed callers must sign-extend to their word width. |
+| 56 | `SYS_GFX_IMAGE` | `image: ptr`, `pixels: ptr`, `palette: ptr` | Draws one byte per pixel through 256 `u32` colors. The 20-byte `Image` holds the place, the size (up to 4096 each way) and the distance between rows. |
+| 57 | `SYS_GFX_MODE` | `width: u32`, `height: u32` | Changes the screen size. Afterwards, call 18 again and draw everything. After a `0`, nothing has changed. |
+
+Sizes from 800×600 to 2560×1600 are possible if the width is a multiple of 8 and the display has enough memory. Each program starts with 1920×1080.
 
 A batch with an unknown command kind is refused as a whole.
 
@@ -213,6 +220,8 @@ All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offse
 | `ProcessSnapshot` | Eight `ProcessInfo` entries at offset 0 (256 bytes), then `system@256`; size/alignment 296/8. No pointer-sized fields or architecture-dependent padding. |
 | `GraphicsInfo` | Nine `u32` fields at offsets 0, 4, …, 32 in declaration order (`width`, `height`, `pitch`, `red_mask`, `red_shift`, `green_mask`, `green_shift`, `blue_mask`, `blue_shift`); size/alignment 36/4. |
 | `DrawCommand` | `kind:u32@0`, `x:i32@4`, `y:i32@8`, `width:i32@12`, `height:i32@16`, `color:u32@20`; size/alignment 24/4. |
+| `Image` | `x:i32@0`, `y:i32@4`, `width:i32@8`, `height:i32@12`, `stride:u32@16`; size/alignment 20/4. |
+| `FileRange` | `offset:u64@0`, `length:u64@8`; size/alignment 16/8. |
 | `MouseEvent` | `dx:i16@0`, `dy:i16@2`, `left:u8@4`, `right:u8@5`, `middle:u8@6`, `overflow:u8@7`, `wheel:i16@8`; size/alignment 10/2. `wheel` counts steps, positive away from the user; `dy` is positive upwards. |
 
 Shared compile-time assertions in `abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target, while the ARM user ABI remains not implemented.
@@ -234,7 +243,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 55 calls. Wrapper coverage does not establish ARM support.
+The SDK has wrappers for all 58 calls. Wrapper coverage does not establish ARM support.
 
 Run the host contract check from the repository root:
 

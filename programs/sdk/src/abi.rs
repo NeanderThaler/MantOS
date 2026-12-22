@@ -159,6 +159,26 @@ impl DrawCommand {
     }
 }
 
+/// Where to draw an image of palette numbers, one byte per pixel.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Image {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// The distance between two rows in bytes.
+    pub stride: u32,
+}
+
+/// A part of a file.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct FileRange {
+    pub offset: u64,
+    pub length: u64,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MouseEvent {
@@ -221,6 +241,17 @@ const _: () = {
     assert!(core::mem::offset_of!(DrawCommand, width) == 12);
     assert!(core::mem::offset_of!(DrawCommand, height) == 16);
     assert!(core::mem::offset_of!(DrawCommand, color) == 20);
+    assert!(core::mem::size_of::<Image>() == 20);
+    assert!(core::mem::align_of::<Image>() == 4);
+    assert!(core::mem::offset_of!(Image, x) == 0);
+    assert!(core::mem::offset_of!(Image, y) == 4);
+    assert!(core::mem::offset_of!(Image, width) == 8);
+    assert!(core::mem::offset_of!(Image, height) == 12);
+    assert!(core::mem::offset_of!(Image, stride) == 16);
+    assert!(core::mem::size_of::<FileRange>() == 16);
+    assert!(core::mem::align_of::<FileRange>() == 8);
+    assert!(core::mem::offset_of!(FileRange, offset) == 0);
+    assert!(core::mem::offset_of!(FileRange, length) == 8);
     assert!(core::mem::size_of::<MouseEvent>() == 10);
     assert!(core::mem::align_of::<MouseEvent>() == 2);
     assert!(core::mem::offset_of!(MouseEvent, dx) == 0);

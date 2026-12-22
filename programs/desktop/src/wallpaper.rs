@@ -1,64 +1,63 @@
-//! The night forest, painted from the tables made by tools/make_desktop_assets.py.
+//! The background picture, read from the file for the current screen size.
 
-use crate::canvas::{Canvas, Color, Surface, CHARACTER_WIDTH, INK, LIME, LINE_HEIGHT, QUIET};
+use mantos_sdk as sdk;
+
+use crate::bmp::Bitmap;
+use crate::canvas::{Canvas, Color, Surface};
 use crate::geometry::Rect;
-
-/// The size the scene was designed for, without the taskbar.
-const DESIGN_WIDTH: i32 = 1920;
-const DESIGN_HEIGHT: i32 = 1024;
+use crate::label::Label;
 
 const SKY_BANDS: i32 = 41;
 const SKY_TOP: Color = [5, 13, 13];
 const SKY_BOTTOM: Color = [14, 54, 41];
 
-static RIDGES: &[u8; 3 * DESIGN_WIDTH as usize] = include_bytes!("../assets/ridges.dat");
-const RIDGE_BASE: i32 = 780;
-const RIDGE_COLORS: [Color; 3] = [[0x11, 0x37, 0x2a], [0x0b, 0x25, 0x1e], [0x06, 0x12, 0x10]];
-
-static STARS: &[u8] = include_bytes!("../assets/stars.dat");
-const STAR_COLORS: [Color; 3] = [[0x2c, 0x54, 0x44], [0x3f, 0x70, 0x59], [0x5f, 0x9a, 0x78]];
-const BRIGHT_STAR: Color = [0xa9, 0xdb, 0xa0];
-
-static MANTIS: &str = include_str!("../assets/mantis.txt");
-const MANTIS_X: i32 = 907;
-const MANTIS_Y: i32 = 124;
-const MANTIS_COLUMN: i32 = 10;
-const MANTIS_ROW: i32 = 17;
-const MANTIS_FAINT: Color = [0x4a, 0x91, 0x69];
-const MANTIS_MIDDLE: Color = [0x5f, 0xb8, 0x7a];
-const MANTIS_BRIGHT: Color = [0xb4, 0xee, 0x77];
-
-static LOGO: &[u8] = include_bytes!("../assets/logo.dat");
-pub const LOGO_X: i32 = 116;
-const LOGO_Y: i32 = 328;
-const TAGLINE_Y: i32 = 506;
-
-fn number(bytes: &[u8], index: usize) -> i32 {
-    i32::from(u16::from_le_bytes([bytes[index * 2], bytes[index * 2 + 1]]))
+/// Palette numbers for the whole screen, with colors in the display's format.
+pub struct Wallpaper {
+    pub pixels: &'static [u8],
+    pub width: usize,
+    pub palette: [u32; 256],
 }
 
-/// Paints a table of rectangles in one color.
-pub fn shape<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, table: &[u8], color: Color) {
-    for part in table.chunks_exact(8) {
-        canvas.rect(
-            x + number(part, 0),
-            y + number(part, 1),
-            number(part, 2),
-            number(part, 3),
-            color,
-        );
+impl Wallpaper {
+    /// Loads /wallpapers/<width>x<height>.bmp into memory of its own.
+    pub fn load(info: &sdk::GraphicsInfo) -> Option<Self> {
+        let path = Label::new(format_args!("/wallpapers/{}x{}.bmp", info.width, info.height));
+        let mut offset = 0;
+        let bitmap = Bitmap::open(|buffer: &mut [u8]| {
+            let length = sdk::read_file_range(path.as_str(), offset, buffer).unwrap_or(0);
+            offset += length as u64;
+            length
+        })?;
+        let (width, height) = (bitmap.width, bitmap.height);
+        if (width, height) != (info.width as usize, info.height as usize) {
+            return None;
+        }
+        let palette = bitmap.colors.map(|[red, green, blue]| info.rgb(red, green, blue));
+        let length = width * height;
+        let address = sdk::memory_map(length);
+        if address <= 0 {
+            return None;
+        }
+        let pixels = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) };
+        if !bitmap.pixels(pixels) {
+            let _ = sdk::memory_unmap(address as usize, length);
+            return None;
+        }
+        Some(Self { pixels, width, palette })
+    }
+
+    /// Releases the memory taken by `load`.
+    pub fn unload(self) {
+        let _ = sdk::memory_unmap(self.pixels.as_ptr() as usize, self.pixels.len());
+    }
+
+    pub fn paint<S: Surface>(&self, canvas: &mut Canvas<S>) {
+        canvas.image(self.pixels, self.width, &self.palette);
     }
 }
 
-/// `area` is the screen above the taskbar.
-pub fn paint<S: Surface>(canvas: &mut Canvas<S>, area: Rect) {
-    sky(canvas, area);
-    stars(canvas);
-    mantis(canvas, area);
-    ridges(canvas, area);
-}
-
-fn sky<S: Surface>(canvas: &mut Canvas<S>, area: Rect) {
+/// Paints a plain sky for screen sizes without a picture.
+pub fn sky<S: Surface>(canvas: &mut Canvas<S>, area: Rect) {
     let height = (area.height + SKY_BANDS - 1) / SKY_BANDS;
     for band in 0..SKY_BANDS {
         let mix = |channel: usize| {
@@ -71,72 +70,22 @@ fn sky<S: Surface>(canvas: &mut Canvas<S>, area: Rect) {
     }
 }
 
-fn stars<S: Surface>(canvas: &mut Canvas<S>) {
-    for star in STARS.chunks_exact(6) {
-        let (x, y) = (number(star, 0), number(star, 1));
-        let color = STAR_COLORS[usize::from(star[5]) % STAR_COLORS.len()];
-        match i32::from(star[4]) {
-            0 => {
-                canvas.rect(x - 3, y, 7, 1, color);
-                canvas.rect(x, y - 3, 1, 7, color);
-                canvas.rect(x - 1, y - 1, 3, 3, BRIGHT_STAR);
-            }
-            size => canvas.rect(x, y, size, size, color),
-        }
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
 
-fn mantis<S: Surface>(canvas: &mut Canvas<S>, area: Rect) {
-    let left = area.right() - DESIGN_WIDTH + MANTIS_X;
-    let top = area.bottom() - DESIGN_HEIGHT + MANTIS_Y;
-    let region = canvas.region();
-    for (row, line) in MANTIS.lines().enumerate() {
-        let y = top + row as i32 * MANTIS_ROW;
-        if y >= region.bottom() || y + LINE_HEIGHT <= region.y {
-            continue;
+    #[test]
+    fn every_offered_screen_size_has_a_picture() {
+        for (width, height) in crate::scene::SIZES {
+            let path = std::format!("wallpapers/{width}x{height}.bmp");
+            let mut file = std::fs::File::open(&path).expect(&path);
+            let bitmap = Bitmap::open(|buffer: &mut [u8]| file.read(buffer).unwrap()).expect(&path);
+            assert_eq!((bitmap.width, bitmap.height), (width as usize, height as usize));
+            let mut pixels = std::vec![255; bitmap.width * bitmap.height];
+            assert!(bitmap.pixels(&mut pixels), "{path}");
+            // The palette has fewer colors, so no pixel may be left over.
+            assert!(!pixels.contains(&255), "{path}");
         }
-        for (column, character) in line.bytes().enumerate() {
-            let x = left + column as i32 * MANTIS_COLUMN;
-            if x >= region.right() || x + CHARACTER_WIDTH <= region.x {
-                continue;
-            }
-            let color = match character {
-                b'@' => MANTIS_BRIGHT,
-                b'.' | b':' | b',' | b'`' | b'\'' | b'~' | b'_' | b'-' => MANTIS_FAINT,
-                _ => MANTIS_MIDDLE,
-            };
-            canvas.character(x, y, character, color);
-        }
-    }
-}
-
-fn ridges<S: Surface>(canvas: &mut Canvas<S>, area: Rect) {
-    let region = canvas.region().intersect(area);
-    let offset = area.bottom() - DESIGN_HEIGHT + RIDGE_BASE;
-    if region.bottom() <= offset {
-        return;
-    }
-    for (heights, color) in RIDGES.chunks_exact(DESIGN_WIDTH as usize).zip(RIDGE_COLORS) {
-        let height = |x: i32| heights[(x % DESIGN_WIDTH) as usize];
-        let mut x = region.x;
-        while x < region.right() {
-            let start = x;
-            let value = height(x);
-            while x < region.right() && height(x) == value {
-                x += 1;
-            }
-            let y = offset + i32::from(value);
-            canvas.rect(start, y, x - start, area.bottom() - y, color);
-        }
-    }
-}
-
-/// Paints the large logo and the line below it.
-pub fn logo<S: Surface>(canvas: &mut Canvas<S>) {
-    let mut table = LOGO;
-    for (y, color) in [(LOGO_Y, INK), (LOGO_Y, LIME), (TAGLINE_Y, QUIET)] {
-        let (part, rest) = table[2..].split_at(number(table, 0) as usize * 8);
-        shape(canvas, LOGO_X, y, part, color);
-        table = rest;
     }
 }

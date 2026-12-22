@@ -1,20 +1,20 @@
 //! Everything visible on the desktop: what it looks like, where it can be
 //! clicked, and which part has to be painted again after a change.
 
-use core::fmt::Write;
-
 use mantos_sdk as sdk;
 
 use crate::canvas::{
-    Canvas, Color, Surface, CHARACTER_WIDTH, CORNER_5, CORNER_6, CORNER_7, INK, LIME, LINE_HEIGHT,
+    text_width, Canvas, Color, Surface, CHARACTER_WIDTH, CORNER_5, CORNER_6, CORNER_7, INK, LIME, LINE_HEIGHT,
     PAPER, QUIET,
 };
 use crate::geometry::Rect;
+use crate::label::Label;
+use crate::logo::{self, Scale};
 use crate::session_manager::{
     Layout, Window, WindowManager, LAYOUTS, MAX_WINDOWS, SHADOW, TEXT_X, TEXT_Y, TITLE_HEIGHT,
 };
 use crate::terminal_screen::{TerminalScreen, Text};
-use crate::wallpaper;
+use crate::wallpaper::{self, Wallpaper};
 
 const BAR_HEIGHT: i32 = 56;
 const PANEL_WIDTH: i32 = 460;
@@ -23,6 +23,9 @@ const PANEL_MARGIN: i32 = 20;
 const PANEL_ROW: i32 = 26;
 const MENU_WIDTH: i32 = 320;
 const MENU_ROW: i32 = 44;
+const SIZE_ROW: i32 = 36;
+/// Narrower screens get a taskbar with shorter texts.
+const WIDE_SCREEN: i32 = 1200;
 const TICKS_PER_SECOND: u64 = 100;
 const PROMPT: &[u8] = b"msh> ";
 
@@ -58,14 +61,41 @@ pub enum Command {
     Arrange(Layout),
     System,
     Menu,
+    /// Shows the screen sizes in the menu.
+    Sizes,
+    /// Changes to one of `SIZES`.
+    Size(usize),
     Leave,
 }
 
-const MENU: [(&str, &str, Command); 6] = [
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Menu {
+    Closed,
+    Main,
+    Sizes,
+}
+
+/// Common screen sizes. Each has a picture from tools/make_wallpapers.py.
+pub const SIZES: [(i32, i32); 11] = [
+    (1024, 768),
+    (1280, 720),
+    (1280, 800),
+    (1280, 1024),
+    (1360, 768),
+    (1440, 900),
+    (1600, 900),
+    (1680, 1050),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1440),
+];
+
+const MENU: [(&str, &str, Command); 7] = [
     ("New shell", "F2", Command::NewShell),
     ("Text editor", "", Command::Program("edit")),
     ("Process list", "", Command::Program("top")),
     ("Change layout", "F6", Command::NextLayout),
+    ("Screen size", "", Command::Sizes),
     ("System", "F1", Command::System),
     ("Leave desktop", "F10", Command::Leave),
 ];
@@ -85,9 +115,10 @@ pub enum Target {
 pub struct Scene {
     screen: Rect,
     desktop_pid: u32,
+    pub wallpaper: Option<Wallpaper>,
     pub windows: WindowManager,
     pub terminals: [TerminalScreen; MAX_WINDOWS],
-    pub menu: bool,
+    pub menu: Menu,
     pub panel: bool,
     pub processes: sdk::ProcessSnapshot,
 }
@@ -98,57 +129,38 @@ pub struct Summary {
     windows: [Option<Window>; MAX_WINDOWS],
     focused: u64,
     preview: Option<Rect>,
-    menu: bool,
+    menu: Menu,
     panel: bool,
     processes: u64,
     second: u64,
 }
 
-struct Label {
-    bytes: [u8; 32],
-    len: usize,
-}
-
-impl Label {
-    fn new(arguments: core::fmt::Arguments) -> Self {
-        let mut label = Self { bytes: [0; 32], len: 0 };
-        let _ = label.write_fmt(arguments);
-        label
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
-    }
-}
-
-impl Write for Label {
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        let end = self.len + text.len();
-        self.bytes
-            .get_mut(self.len..end)
-            .ok_or(core::fmt::Error)?
-            .copy_from_slice(text.as_bytes());
-        self.len = end;
-        Ok(())
-    }
-}
-
 impl Scene {
     pub fn new(screen: Rect, desktop_pid: u32, texts: [&'static mut Text; MAX_WINDOWS]) -> Self {
-        let area = Rect::new(0, 0, screen.width, screen.height - BAR_HEIGHT);
         Self {
             screen,
             desktop_pid,
-            windows: WindowManager::new(area),
+            wallpaper: None,
+            windows: WindowManager::new(above_bar(screen)),
             terminals: texts.map(TerminalScreen::new),
-            menu: false,
+            menu: Menu::Closed,
             panel: false,
             processes: sdk::ProcessSnapshot::EMPTY,
         }
     }
 
+    /// Changes the size of the screen. The wallpaper has to be replaced too.
+    pub fn set_screen(&mut self, screen: Rect) {
+        self.screen = screen;
+        self.windows.set_area(above_bar(screen));
+    }
+
     fn area(&self) -> Rect {
-        Rect::new(0, 0, self.screen.width, self.screen.height - BAR_HEIGHT)
+        above_bar(self.screen)
+    }
+
+    fn wide(&self) -> bool {
+        self.screen.width >= WIDE_SCREEN
     }
 
     fn bar(&self) -> Rect {
@@ -156,37 +168,67 @@ impl Scene {
     }
 
     fn start_button(&self) -> Rect {
-        Rect::new(0, self.bar().y, 172, BAR_HEIGHT)
+        Rect::new(0, self.bar().y, if self.wide() { 172 } else { 72 }, BAR_HEIGHT)
     }
 
     fn new_button(&self) -> Rect {
-        Rect::new(188, self.bar().y + 11, 148, 36)
+        let (x, width) = if self.wide() { (188, 148) } else { (84, 104) };
+        Rect::new(x, self.bar().y + 11, width, 36)
     }
 
     fn shell_button(&self, place: usize) -> Rect {
-        Rect::new(360 + place as i32 * 184, self.bar().y + 11, 172, 36)
+        const GAP: i32 = 12;
+        let left = self.new_button().right() + if self.wide() { 2 * GAP } else { GAP };
+        let space = self.layout_button(0).x - left;
+        let width = (space / MAX_WINDOWS as i32 - GAP).min(172);
+        Rect::new(left + place as i32 * (width + GAP), self.bar().y + 11, width, 36)
     }
 
     fn layout_button(&self, place: usize) -> Rect {
-        Rect::new(self.screen.width - 450 + place as i32 * 52, self.bar().y, 48, BAR_HEIGHT)
+        let gap = if self.wide() { 44 } else { 4 };
+        let left = self.status_button().x - gap - LAYOUTS.len() as i32 * 52;
+        Rect::new(left + place as i32 * 52, self.bar().y, 48, BAR_HEIGHT)
     }
 
     fn status_button(&self) -> Rect {
-        Rect::new(self.screen.width - 250, self.bar().y, 250, BAR_HEIGHT)
+        let width = if self.wide() { 250 } else { 110 };
+        Rect::new(self.screen.width - width, self.bar().y, width, BAR_HEIGHT)
     }
 
     fn welcome_button(&self) -> Rect {
-        Rect::new(wallpaper::LOGO_X, 576, 246, 56)
+        logo::button(self.area())
     }
 
-    fn menu_rect(&self) -> Rect {
-        let height = MENU.len() as i32 * MENU_ROW + 12;
+    /// Returns the number of rows in a menu and their height.
+    fn menu_rows(menu: Menu) -> (usize, i32) {
+        match menu {
+            Menu::Closed => (0, 0),
+            Menu::Main => (MENU.len(), MENU_ROW),
+            Menu::Sizes => (SIZES.len(), SIZE_ROW),
+        }
+    }
+
+    fn menu_rect(&self, menu: Menu) -> Rect {
+        let (count, row) = Self::menu_rows(menu);
+        if count == 0 {
+            return Rect::EMPTY;
+        }
+        let height = count as i32 * row + 12;
         Rect::new(0, self.bar().y - height, MENU_WIDTH, height)
     }
 
     fn menu_item(&self, index: usize) -> Rect {
-        let menu = self.menu_rect();
-        Rect::new(menu.x, menu.y + 6 + index as i32 * MENU_ROW, menu.width, MENU_ROW)
+        let menu = self.menu_rect(self.menu);
+        let (_, row) = Self::menu_rows(self.menu);
+        Rect::new(menu.x, menu.y + 6 + index as i32 * row, menu.width, row)
+    }
+
+    fn menu_command(&self, index: usize) -> Command {
+        if self.menu == Menu::Sizes {
+            Command::Size(index)
+        } else {
+            MENU[index].2
+        }
     }
 
     fn panel_rect(&self) -> Rect {
@@ -207,10 +249,10 @@ impl Scene {
     }
 
     pub fn target(&self, x: i32, y: i32) -> Target {
-        if self.menu && self.menu_rect().contains(x, y) {
-            return (0..MENU.len())
+        if self.menu_rect(self.menu).contains(x, y) {
+            return (0..Self::menu_rows(self.menu).0)
                 .find(|index| self.menu_item(*index).contains(x, y))
-                .map_or(Target::Nothing, |index| Target::Command(MENU[index].2));
+                .map_or(Target::Nothing, |index| Target::Command(self.menu_command(index)));
         }
         if self.bar().contains(x, y) {
             if self.start_button().contains(x, y) {
@@ -320,7 +362,7 @@ impl Scene {
             damage = damage.union(self.panel_rect());
         }
         if old.menu != new.menu {
-            damage = damage.union(self.menu_rect());
+            damage = damage.union(self.menu_rect(old.menu)).union(self.menu_rect(new.menu));
         }
         if bar {
             damage = damage.union(self.bar());
@@ -337,7 +379,10 @@ impl Scene {
                 .iter()
                 .rposition(|window| !window.hidden && solid_part(window.rect).encloses(region));
             if first.is_none() {
-                wallpaper::paint(canvas, self.area());
+                match &self.wallpaper {
+                    Some(wallpaper) => wallpaper.paint(canvas),
+                    None => wallpaper::sky(canvas, self.area()),
+                }
                 if windows.is_empty() {
                     self.paint_welcome(canvas);
                 }
@@ -358,13 +403,13 @@ impl Scene {
         if self.bar().intersects(region) {
             self.paint_bar(canvas);
         }
-        if self.menu && self.menu_rect().intersects(region) {
+        if self.menu_rect(self.menu).intersects(region) {
             self.paint_menu(canvas);
         }
     }
 
     fn paint_welcome<S: Surface>(&self, canvas: &mut Canvas<S>) {
-        wallpaper::logo(canvas);
+        logo::paint(canvas, self.area());
         let button = self.welcome_button();
         canvas.rounded(button, &CORNER_7, true, LIME);
         canvas.centered_label(Rect::new(button.x, button.y, 190, button.height), "New shell", PAPER);
@@ -443,12 +488,14 @@ impl Scene {
         let bar = self.bar();
         canvas.rect(bar.x, bar.y, bar.width, bar.height, BAR);
         canvas.rect(bar.x, bar.y, bar.width, 1, RULE);
-        if self.menu {
+        if self.menu != Menu::Closed {
             let start = self.start_button();
             canvas.rect(start.x, start.y + 1, start.width, start.height - 1, HEAD);
         }
-        wallpaper::shape(canvas, 16, bar.y + 11, MARK, LIME);
-        canvas.label(68, bar.y + 2, BAR_HEIGHT - 2, "MantOS", INK);
+        logo::shape(canvas, (16, bar.y + 11), MARK, Scale::FULL, LIME);
+        if self.wide() {
+            canvas.label(68, bar.y + 2, BAR_HEIGHT - 2, "MantOS", INK);
+        }
 
         let button = self.new_button();
         let (fill, text) = if self.can_open() { (LIME, PAPER) } else { (RULE, DISABLED) };
@@ -473,7 +520,8 @@ impl Scene {
                 QUIET
             };
             let name = Label::new(format_args!("Shell {}", window.id));
-            canvas.label(button.x + 16, button.y, button.height, name.as_str(), text);
+            let inset = ((button.width - text_width(name.as_str())) / 2).min(16);
+            canvas.label(button.x + inset, button.y, button.height, name.as_str(), text);
         }
 
         for (place, layout) in LAYOUTS.iter().enumerate() {
@@ -482,7 +530,8 @@ impl Scene {
         }
 
         let count = self.processes.system.process_count;
-        let status = Label::new(format_args!("{count} of {} processes", sdk::MAX_PROCESSES));
+        let unit = if self.wide() { " processes" } else { "" };
+        let status = Label::new(format_args!("{count} of {}{unit}", sdk::MAX_PROCESSES));
         let color = if self.panel { LIME } else { QUIET };
         canvas.right_label(bar.right() - 24, bar.y + 2, BAR_HEIGHT - 2, status.as_str(), color);
     }
@@ -508,9 +557,22 @@ impl Scene {
     }
 
     fn paint_menu<S: Surface>(&self, canvas: &mut Canvas<S>) {
-        let Rect { x, y, width, height } = self.menu_rect();
+        let Rect { x, y, width, height } = self.menu_rect(self.menu);
         canvas.rect(x, y, width, height, EDGE);
         canvas.rect(x, y + 1, width - 1, height - 1, HEAD_IDLE);
+        if self.menu == Menu::Sizes {
+            for (index, &(columns, rows)) in SIZES.iter().enumerate() {
+                let item = self.menu_item(index);
+                let current = (columns, rows) == (self.screen.width, self.screen.height);
+                let color = if current { LIME } else { INK };
+                let name = Label::new(format_args!("{columns} x {rows}"));
+                canvas.label(item.x + 20, item.y, item.height, name.as_str(), color);
+                if current {
+                    canvas.right_label(item.right() - 20, item.y, item.height, "now", NOTE);
+                }
+            }
+            return;
+        }
         for (index, (name, key, command)) in MENU.iter().enumerate() {
             let item = self.menu_item(index);
             let opens = matches!(command, Command::NewShell | Command::Program(_));
@@ -583,6 +645,10 @@ impl Summary {
             .find(|(_, window)| window.id == id)
             .map(|(place, window)| (*window, place, self.focused == id))
     }
+}
+
+fn above_bar(screen: Rect) -> Rect {
+    Rect::new(0, 0, screen.width, screen.height - BAR_HEIGHT)
 }
 
 fn state_name(state: u64) -> Option<&'static str> {
@@ -665,6 +731,18 @@ mod tests {
             }
             true
         }
+
+        fn image(&mut self, image: &sdk::Image, pixels: &[u8], palette: &[u32; 256]) -> bool {
+            let area = Rect::new(image.x, image.y, image.width, image.height);
+            assert!(SCREEN.encloses(area) && !area.is_empty());
+            for y in 0..area.height {
+                for x in 0..area.width {
+                    let color = palette[usize::from(pixels[(y * image.stride as i32 + x) as usize])];
+                    self.pixels[((area.y + y) * SCREEN.width + area.x + x) as usize] = color;
+                }
+            }
+            true
+        }
     }
 
     fn scene() -> std::boxed::Box<Scene> {
@@ -713,6 +791,12 @@ mod tests {
     #[test]
     fn painting_only_the_damage_equals_painting_everything() {
         let mut scene = scene();
+        let pixels = (0..SCREEN.width * SCREEN.height).map(|index| (index % 251) as u8);
+        scene.wallpaper = Some(Wallpaper {
+            pixels: pixels.collect::<Vec<u8>>().leak(),
+            width: SCREEN.width as usize,
+            palette: core::array::from_fn(|index| index as u32 * 0x010203),
+        });
         let mut picture = picture();
         let mut old = None;
         assert_eq!(check(&mut scene, &mut picture, &mut old, "start"), SCREEN);
@@ -778,10 +862,12 @@ mod tests {
         assert_eq!(check(&mut scene, &mut picture, &mut old, "hidden text"), Rect::EMPTY);
         scene.windows.focus(2);
         check(&mut scene, &mut picture, &mut old, "show");
-        scene.menu = true;
-        check(&mut scene, &mut picture, &mut old, "menu");
+        for menu in [Menu::Main, Menu::Sizes, Menu::Main] {
+            scene.menu = menu;
+            check(&mut scene, &mut picture, &mut old, "menu");
+        }
         scene.panel = true;
-        scene.menu = false;
+        scene.menu = Menu::Closed;
         check(&mut scene, &mut picture, &mut old, "panel");
         scene.processes.system.process_count = 5;
         scene.processes.system.total_ticks = 500;
@@ -811,13 +897,41 @@ mod tests {
         assert_eq!(scene.target(740, 1050), Target::Nothing);
 
         assert_eq!(scene.target(50, 1000), Target::Windows);
-        scene.menu = true;
+        scene.menu = Menu::Main;
         assert_eq!(scene.target(50, 1000), Target::Command(Command::Leave));
-        assert_eq!(scene.target(50, 760), new_shell);
-        assert_eq!(scene.target(50, 850), Target::Command(Command::Program("top")));
+        assert_eq!(scene.target(50, 716), new_shell);
+        assert_eq!(scene.target(50, 806), Target::Command(Command::Program("top")));
+        assert_eq!(scene.target(50, 900), Target::Command(Command::Sizes));
+        scene.menu = Menu::Sizes;
+        assert_eq!(scene.target(50, 1000), Target::Command(Command::Size(SIZES.len() - 1)));
+        assert_eq!(scene.target(50, 640), Target::Command(Command::Size(0)));
+        assert_eq!(scene.target(50, 610), Target::Windows);
         assert_eq!(scene.target(1870, 660), Target::Windows);
         scene.panel = true;
         assert_eq!(scene.target(1870, 660), Target::Command(Command::System));
         assert_eq!(scene.target(1800, 800), Target::Nothing);
+    }
+
+    #[test]
+    fn nothing_overlaps_at_any_screen_size() {
+        for (width, height) in SIZES.into_iter().chain([(800, 600)]) {
+            let mut scene = scene();
+            let screen = Rect::new(0, 0, width, height);
+            scene.set_screen(screen);
+            let mut parts = std::vec![scene.start_button(), scene.new_button()];
+            parts.extend((0..MAX_WINDOWS).map(|place| scene.shell_button(place)));
+            parts.extend((0..LAYOUTS.len()).map(|place| scene.layout_button(place)));
+            parts.push(scene.status_button());
+            assert!(parts.iter().all(|part| scene.bar().encloses(*part)));
+            for pair in parts.windows(2) {
+                assert!(pair[0].right() < pair[1].x, "{width}x{height}: {pair:?}");
+            }
+            assert!(scene.shell_button(0).width > text_width("Shell 1") + 8);
+            let button = scene.welcome_button();
+            assert!(scene.area().encloses(button) && scene.area().encloses(scene.panel_rect()));
+            for menu in [Menu::Main, Menu::Sizes] {
+                assert!(scene.area().encloses(scene.menu_rect(menu)));
+            }
+        }
     }
 }

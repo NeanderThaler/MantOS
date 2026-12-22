@@ -1,6 +1,6 @@
-/// The grid fits a full-screen window at 1920x1080 with 8x16 characters.
-pub const MAX_COLUMNS: usize = 240;
-pub const MAX_ROWS: usize = 64;
+/// The grid fits a full-screen window at 2560x1600 with 8x16 characters.
+pub const MAX_COLUMNS: usize = 320;
+pub const MAX_ROWS: usize = 96;
 /// Lines kept for each terminal. All but `MAX_ROWS` are scrollback.
 pub const LINES: usize = 512;
 const HISTORY: usize = LINES - MAX_ROWS;
