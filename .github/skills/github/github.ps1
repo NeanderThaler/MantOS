@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory = $true, Position = 0)]
     [ValidateSet('ListIssues', 'GetIssue', 'CreateIssue', 'UpdateIssue', 'Comment',
         'AddSubIssue', 'BlockedBy', 'CreateLabel',
-        'ListPulls', 'GetPull', 'CreatePull', 'UpdatePull')]
+        'ListPulls', 'GetPull', 'CreatePull', 'UpdatePull', 'MergePull')]
     [string]$Action,
 
     [int]$Number,
@@ -24,6 +24,8 @@ param(
     [string]$Head,
     [string]$Base = 'master',
     [switch]$Draft,
+    # The tested commit. A merge fails if the branch has moved on.
+    [string]$Commit,
 
     [string]$EnvPath
 )
@@ -237,5 +239,10 @@ switch ($Action) {
         if ($State -eq 'all') { throw '-State must be open or closed.' }
         if ($State) { $fields.state = $State }
         Invoke-GitHub PATCH "/pulls/$id" $fields | Show-Entry
+    }
+    'MergePull' {
+        $id = Get-Number
+        if ($Commit -notmatch '^[0-9a-f]{40}$') { throw 'MergePull needs -Commit with the full hash of the tested commit.' }
+        (Invoke-GitHub PUT "/pulls/$id/merge" @{ sha = $Commit; merge_method = 'merge' }).message
     }
 }
