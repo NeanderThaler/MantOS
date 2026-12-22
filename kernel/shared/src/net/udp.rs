@@ -1,4 +1,7 @@
-pub use mantos_core::net::ipv4::{parse_ipv4, parse_udp, MAX_PAYLOAD};
+//! Datagrams that wait for a program.
+
+pub use super::ipv4::MAX_PAYLOAD;
+
 pub const MAX_SOCKETS: usize = 4;
 const QUEUE_SIZE: usize = 4;
 
@@ -32,6 +35,10 @@ pub struct Socket {
 }
 
 impl Socket {
+    pub(super) fn belongs_to(&self, process: u32) -> bool {
+        self.in_use && self.owner == process
+    }
+
     pub(super) const EMPTY: Self = Self {
         in_use: false,
         owner: 0,
@@ -82,7 +89,7 @@ impl Socket {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mantos_core::net::ipv4::{parse, HEADER_LEN};
+    use crate::net::ipv4::{parse, parse_ipv4, parse_udp, HEADER_LEN};
 
     const SOURCE: u32 = 0x0a00_0202;
     const DESTINATION: u32 = 0x0a00_020f;
@@ -167,18 +174,18 @@ mod tests {
 
     #[test]
     fn encoded_datagram_decodes_and_enters_the_socket_queue() {
-        let source = mantos_core::net::frame::Endpoint {
+        let source = crate::net::frame::Endpoint {
             mac: [2, 0, 0, 0, 0, 1],
             ip: SOURCE,
             port: 1234,
         };
-        let destination = mantos_core::net::frame::Endpoint {
+        let destination = crate::net::frame::Endpoint {
             mac: [2, 0, 0, 0, 0, 2],
             ip: DESTINATION,
             port: 53,
         };
-        let mut buffer = [0u8; mantos_core::net::frame::UDP_PREFIX + MAX_PAYLOAD];
-        let length = mantos_core::net::frame::encode_udp(
+        let mut buffer = [0u8; crate::net::frame::UDP_PREFIX + MAX_PAYLOAD];
+        let length = crate::net::frame::encode_udp(
             &mut buffer,
             source,
             destination,

@@ -3,6 +3,7 @@
 //! A [`Target`] switches threads and manages memory. The functions here combine
 //! that with the rules of the [`ProcessTable`], in the order in which it is safe.
 
+use crate::net::stack::Stack;
 use crate::process::{Arguments, Error, Process, ProcessTable, Wait, EXIT_INTERRUPT};
 use crate::sched::{State, MAX_PROCESSES};
 
@@ -51,6 +52,12 @@ pub trait Target: Sized {
     /// All timer ticks and those spent idle.
     fn cpu_stats() -> (u64, u64);
 
+    /// Lets an operation use the network, with interrupts disabled. Afterwards the
+    /// target sends the queued frames and passes on events.
+    fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R;
+
+    /// Whether the running process may write all of this memory.
+    fn writable(address: u64, length: usize) -> bool;
     /// Copies from the running process, or returns `false` if it may not read it.
     fn copy_from_user(address: u64, output: &mut [u8]) -> bool;
     /// Copies to the running process, or returns `false` if it may not write it.
@@ -347,6 +354,25 @@ pub(crate) mod tests {
         }
         fn cpu_stats() -> (u64, u64) {
             (100, 25)
+        }
+        /// The only machine on its network: it receives what it sends.
+        fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
+            std::thread_local! {
+                static STACK: RefCell<std::boxed::Box<Stack>> =
+                    RefCell::new(std::boxed::Box::new(Stack::new()));
+            }
+            STACK.with(|stack| {
+                let stack = &mut *stack.borrow_mut();
+                let result = operation(stack);
+                while let Some(frame) = stack.frame_to_send().map(<[u8]>::to_vec) {
+                    stack.frame_sent();
+                    stack.receive_frame(&frame);
+                }
+                result
+            })
+        }
+        fn writable(address: u64, length: usize) -> bool {
+            machine(|machine| address as usize + length <= machine.memory.len())
         }
         fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
             machine(|machine| {

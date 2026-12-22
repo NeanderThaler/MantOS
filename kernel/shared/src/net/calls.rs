@@ -1,0 +1,128 @@
+//! The system calls with which programs use the network.
+
+use super::stack::{Stack, INVALID, MAX_IO};
+use crate::runtime::Target;
+use crate::syscall::*;
+
+const BAD_ADDRESS: i64 = -4;
+
+/// Answers a network call, or returns -1 for an unknown number.
+pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
+    let id = T::current_id();
+    let fd = first;
+    let result = match number {
+        SYS_NET_SOCKET => T::network(|stack| stack.open(id)),
+        SYS_NET_BIND => {
+            u16::try_from(second).map_or(INVALID, |port| T::network(|stack| stack.bind(id, fd, port)))
+        }
+        SYS_NET_LISTEN => T::network(|stack| stack.listen(id, fd)),
+        SYS_NET_ACCEPT => T::network(|stack| stack.accept(id, fd)),
+        SYS_NET_RECV => receive::<T>(second, third, |stack, output| stack.receive(id, fd, output)),
+        SYS_NET_SEND => send::<T>(second, third, |stack, input| stack.send(id, fd, input)),
+        SYS_NET_CLOSE => T::network(|stack| stack.close(id, fd)),
+        SYS_UDP_SOCKET => T::network(|stack| stack.udp_open(id)),
+        SYS_UDP_BIND => u16::try_from(second)
+            .map_or(INVALID, |port| T::network(|stack| stack.udp_bind(id, fd, port))),
+        SYS_UDP_CONNECT => match (u32::try_from(second), u16::try_from(third)) {
+            (Ok(ip), Ok(port)) => T::network(|stack| stack.udp_connect(id, fd, ip, port)),
+            _ => INVALID,
+        },
+        SYS_UDP_SEND => send::<T>(second, third, |stack, input| stack.udp_send(id, fd, input)),
+        SYS_UDP_RECV => {
+            receive::<T>(second, third, |stack, output| stack.udp_receive(id, fd, output))
+        }
+        SYS_UDP_CLOSE => T::network(|stack| stack.udp_close(id, fd)),
+        _ => -1,
+    };
+    result as u64
+}
+
+fn send<T: Target>(
+    address: u64,
+    length: u64,
+    operation: impl FnOnce(&mut Stack, &[u8]) -> i64,
+) -> i64 {
+    if length > MAX_IO as u64 {
+        return INVALID;
+    }
+    let mut buffer = [0; MAX_IO];
+    let input = &mut buffer[..length as usize];
+    if !input.is_empty() && !T::copy_from_user(address, input) {
+        return BAD_ADDRESS;
+    }
+    T::network(|stack| operation(stack, input))
+}
+
+fn receive<T: Target>(
+    address: u64,
+    length: u64,
+    operation: impl FnOnce(&mut Stack, &mut [u8]) -> i64,
+) -> i64 {
+    if length > MAX_IO as u64 {
+        return INVALID;
+    }
+    let length = length as usize;
+    // Check first: what is taken from the connection must not get lost.
+    if length != 0 && !T::writable(address, length) {
+        return BAD_ADDRESS;
+    }
+    let mut buffer = [0; MAX_IO];
+    let received = T::network(|stack| operation(stack, &mut buffer[..length]));
+    if received > 0 && !T::copy_to_user(address, &buffer[..received as usize]) {
+        return BAD_ADDRESS;
+    }
+    received
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::stack::{Config, ERROR, WOULD_BLOCK};
+    use crate::runtime::tests::{set_running, user_memory, Machine};
+
+    const LOCAL: u32 = 0x7f00_0001;
+
+    fn call(number: u64, first: i64, second: u64, third: u64) -> i64 {
+        dispatch::<Machine>(number, first as u64, second, third) as i64
+    }
+
+    #[test]
+    fn datagrams_pass_between_user_memory_and_the_stack() {
+        Machine::network(|stack| {
+            let mac = [2; 6];
+            stack.configure(Config { mac, ip: LOCAL, netmask: !0, gateway: 0 });
+        });
+        set_running(Some(0), b"ping....");
+        let fd = call(SYS_UDP_SOCKET, 0, 0, 0);
+        assert_eq!(call(SYS_UDP_BIND, fd, 0x1_0007, 0), INVALID);
+        assert_eq!(call(SYS_UDP_BIND, fd, 7, 0), 0);
+        assert_eq!(call(SYS_UDP_CONNECT, fd, 1 << 32, 7), INVALID);
+        assert_eq!(call(SYS_UDP_CONNECT, fd, LOCAL.into(), 7), 0);
+        assert_eq!(call(SYS_UDP_SEND, fd, 0, 4), WOULD_BLOCK, "asks for the address");
+        // The mock returns every frame to its sender, including that question.
+        assert_eq!(call(SYS_UDP_SEND, fd, 0, 4), 4);
+
+        assert_eq!(call(SYS_UDP_RECV, fd, 6, 4), BAD_ADDRESS);
+        assert_eq!(call(SYS_UDP_RECV, fd, 4, 4), 4, "not lost");
+        assert_eq!(user_memory(), *b"pingping");
+        assert_eq!(call(SYS_UDP_SEND, fd, 6, 4), BAD_ADDRESS);
+        assert_eq!(call(SYS_UDP_SEND, fd, 0, MAX_IO as u64 + 1), INVALID);
+        assert_eq!(call(SYS_UDP_CLOSE, fd, 0, 0), 0);
+        assert_eq!(call(SYS_UDP_CLOSE, fd, 0, 0), INVALID);
+    }
+
+    #[test]
+    fn connections_are_managed_by_number() {
+        let fd = call(SYS_NET_SOCKET, 0, 0, 0);
+        assert_eq!(call(SYS_NET_LISTEN, fd, 0, 0), ERROR, "without a port");
+        assert_eq!(call(SYS_NET_BIND, fd, 1 << 16, 0), INVALID);
+        assert_eq!(call(SYS_NET_BIND, fd, 80, 0), 0);
+        assert_eq!(call(SYS_NET_LISTEN, fd, 0, 0), 0);
+        assert_eq!(call(SYS_NET_ACCEPT, fd, 0, 0), WOULD_BLOCK);
+        assert_eq!(call(SYS_NET_SEND, fd, 0, 0), ERROR);
+        assert_eq!(call(SYS_NET_RECV, fd, 0, 0), WOULD_BLOCK);
+        assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), 0);
+        assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), INVALID);
+        assert_eq!(call(1000, 0, 0, 0), -1);
+    }
+}

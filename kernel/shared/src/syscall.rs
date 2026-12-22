@@ -3,6 +3,7 @@
 //! Each target reads the number and arguments from its registers, answers the
 //! calls that need its own drivers, and passes the others to [`dispatch`].
 
+use crate::net;
 use crate::process::{Process, MAX_ARGUMENTS, TERMINAL_CLOSED};
 use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
 use crate::sched::{State, MAX_PROCESSES};
@@ -83,7 +84,8 @@ fn negative(error: i32) -> u64 {
     i64::from(error) as u64
 }
 
-/// Answers a call about processes, or returns -1 for an unknown number.
+/// Answers a call about processes or the network, or returns -1 for an unknown
+/// number.
 pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
     match number {
         SYS_EXIT => runtime::exit::<T>(first as i32),
@@ -101,7 +103,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_ARGUMENT => argument::<T>(first, second, third),
         SYS_PS => processes::<T>(first, second),
         SYS_PROCESS_NAME => process_name::<T>(first, second, third),
-        _ => u64::MAX,
+        _ => net::calls::dispatch::<T>(number, first, second, third),
     }
 }
 
