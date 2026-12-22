@@ -128,7 +128,7 @@ impl Target for Pi {
             slot: process,
             page_directory: loaded.space as u64,
             image_pages: loaded.image_pages,
-            stack_pages: memory::SECTION_PAGES as u32,
+            stack_pages: memory::STACK_PAGES,
             page_table_pages: 1,
             ..Process::EMPTY
         };
@@ -146,7 +146,7 @@ impl Target for Pi {
     }
 
     fn memory_bytes(process: &Process) -> u64 {
-        (process.pages() + memory::extra_pages(process.slot)) * memory::PAGE as u64
+        (process.pages() + memory::added_pages(process.slot)) * memory::PAGE as u64
     }
 
     fn total_memory() -> u64 {
@@ -180,6 +180,11 @@ impl Target for Pi {
         memory::allows(process, address, length, write)
             .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
     }
+}
+
+/// Gives the running program one more page of stack, if the address is there.
+pub(crate) fn grow_stack(address: u32) -> bool {
+    sched::current_process().is_some_and(|process| memory::grow_stack(process, address))
 }
 
 pub fn account_tick(process: usize) {
@@ -217,7 +222,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
 
 /// Ends a program that did something forbidden. The others continue.
 #[no_mangle]
-extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
+pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
     let name = match kind {
         1 => "undefined instruction",
         3 => "forbidden jump",

@@ -258,10 +258,11 @@ fn check_reuse() -> Result<(), Stage> {
 
 /// Programs reach their own memory, and nothing else.
 fn check_memory() -> Result<(), Stage> {
-    const CASES: [(u32, bool, bool); 8] = [
+    const CASES: [(u32, bool, bool); 9] = [
         (memory::IMAGE_START, false, true),
         (memory::IMAGE_START, true, false),
-        (memory::STACK_START, true, true),
+        (memory::STACK_START, true, false),
+        (memory::STACK_END - 0x4000, true, true),
         (memory::STACK_END - 4, true, true),
         (0x1000, false, false),
         (0x60_0000, false, false),
