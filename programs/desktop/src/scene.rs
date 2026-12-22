@@ -42,6 +42,7 @@ const DISABLED: Color = [0x6f, 0x90, 0x80];
 const HIDDEN: Color = [0x5f, 0x85, 0x73];
 const HIDDEN_EDGE: Color = [0x1b, 0x3a, 0x2f];
 const LAYOUT_PART: Color = [0x5f, 0x9a, 0x78];
+const SELECTED: Color = [0x2b, 0x63, 0x49];
 
 static MARK: &[u8] = include_bytes!("../assets/mark.dat");
 
@@ -410,6 +411,10 @@ impl Scene {
                 continue;
             }
             let line = terminal.row(row);
+            if let Some((from, to)) = terminal.selected(row) {
+                let (x, width) = (from as i32 * CHARACTER_WIDTH, (to - from) as i32 * CHARACTER_WIDTH);
+                canvas.rect(left + x, y, width, LINE_HEIGHT, SELECTED);
+            }
             let split = if line.starts_with(PROMPT) { PROMPT.len() } else { 0 };
             canvas.text(left, y, &line[..split], prompt);
             canvas.text(left + split as i32 * CHARACTER_WIDTH, y, &line[split..], text);
@@ -733,6 +738,24 @@ mod tests {
             scene.terminals[3].write(b"x\ny");
             check(&mut scene, &mut picture, &mut old, "text while scrolled back");
         }
+
+        scene.terminals[3].scroll(5);
+        for (row, column) in [(3, 7), (3, 12), (9, 2), (5, 80), (0, 0), (3, 7)] {
+            if column == 7 {
+                scene.terminals[3].select(row, column);
+            } else {
+                scene.terminals[3].extend_selection(row, column);
+            }
+            check(&mut scene, &mut picture, &mut old, "select");
+        }
+        scene.terminals[3].extend_selection(6, 0);
+        scene.terminals[3].scroll_to_end();
+        check(&mut scene, &mut picture, &mut old, "scroll a selection");
+        scene.terminals[3].deselect();
+        check(&mut scene, &mut picture, &mut old, "deselect");
+        scene.terminals[0].select(0, 3);
+        scene.terminals[0].extend_selection(20, 9);
+        check(&mut scene, &mut picture, &mut old, "select below");
 
         let first = scene.windows.window(1).unwrap().rect;
         scene.windows.press(first.x + 50, first.y + 10);

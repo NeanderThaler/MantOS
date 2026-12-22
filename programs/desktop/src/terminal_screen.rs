@@ -19,11 +19,27 @@ enum Sequence {
     Control([usize; 2], usize),
 }
 
+/// A line and the number of characters before a place in it. Lines are counted
+/// from the first one ever shown, so scrolling does not change them.
+type Position = (usize, usize);
+
+fn join(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> Option<(usize, usize)> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+        _ => a.or(b),
+    }
+}
+
 /// Text of one terminal. Cells hold Latin-1 characters.
 pub struct TerminalScreen {
     /// A ring, so that scrolling does not move any text.
     lines: &'static mut Text,
-    /// The line at the top of the screen, when it is not scrolled back.
+    /// Which lines continue on the next one, because they were too long.
+    wrapped: [bool; LINES],
+    /// The cursor is on a new line only because the last one was full.
+    wrapping: bool,
+    /// The number of the line at the top of the screen, when it is not scrolled
+    /// back. The place in the ring is the remainder of dividing by `LINES`.
     first: usize,
     /// How many lines before it are scrollback.
     history: usize,
@@ -35,7 +51,11 @@ pub struct TerminalScreen {
     column: usize,
     utf8_lead: u8,
     sequence: Sequence,
+    /// Where selecting started, and where it ends now.
+    selection: Option<(Position, Position)>,
     damage: Option<(usize, usize)>,
+    /// Displayed rows whose highlighting changed.
+    selection_damage: Option<(usize, usize)>,
 }
 
 impl TerminalScreen {
@@ -43,6 +63,8 @@ impl TerminalScreen {
         lines.fill([b' '; MAX_COLUMNS]);
         Self {
             lines,
+            wrapped: [false; LINES],
+            wrapping: false,
             first: 0,
             history: 0,
             scrolled: 0,
@@ -52,12 +74,17 @@ impl TerminalScreen {
             column: 0,
             utf8_lead: 0,
             sequence: Sequence::None,
+            selection: None,
             damage: None,
+            selection_damage: None,
         }
     }
 
     pub fn clear(&mut self) {
         self.lines.fill([b' '; MAX_COLUMNS]);
+        self.wrapped = [false; LINES];
+        self.wrapping = false;
+        self.selection = None;
         self.first = 0;
         self.history = 0;
         self.scrolled = 0;
@@ -72,12 +99,37 @@ impl TerminalScreen {
         &mut self.lines[(self.first + row) % LINES]
     }
 
+    /// Changes one character. Text that changes is no longer selected.
+    fn set(&mut self, column: usize, character: u8) {
+        let selected = self.selected_in(self.first + self.row);
+        let cell = &mut self.line(self.row)[column];
+        let changed = core::mem::replace(cell, character) != character;
+        if changed && selected.is_some_and(|(from, to)| (from..to).contains(&column)) {
+            self.deselect();
+        }
+    }
+
+    /// Clears a line from a column on.
+    fn erase(&mut self, row: usize, column: usize) {
+        let number = self.first + row;
+        let selected = self.selected_in(number).is_some_and(|(_, to)| to > column);
+        if selected && self.line(row)[column..].iter().any(|&character| character != b' ') {
+            self.deselect();
+        }
+        self.line(row)[column..].fill(b' ');
+        self.wrapped[number % LINES] = false;
+    }
+
     /// Moves the first line of the screen into the scrollback.
     fn advance(&mut self) {
-        self.first = (self.first + 1) % LINES;
+        self.first += 1;
         self.history = (self.history + 1).min(HISTORY);
+        let oldest = self.first - self.history;
+        if self.selection.is_some_and(|(start, end)| start.min(end).0 < oldest) {
+            self.deselect();
+        }
         // This held the oldest scrollback line until now.
-        self.line(MAX_ROWS - 1).fill(b' ');
+        self.erase(MAX_ROWS - 1, 0);
     }
 
     /// Changes the visible size. Text is not wrapped again, but the line with
@@ -95,7 +147,7 @@ impl TerminalScreen {
         }
         if rows > self.rows && self.row + 1 == self.rows {
             let returned = self.history.min(rows - self.rows);
-            self.first = (self.first + LINES - returned) % LINES;
+            self.first -= returned;
             self.history -= returned;
             self.row += returned;
         }
@@ -107,10 +159,7 @@ impl TerminalScreen {
     }
 
     fn mark(&mut self, row: usize) {
-        self.damage = Some(match self.damage {
-            Some((first, last)) => (first.min(row), last.max(row)),
-            None => (row, row),
-        });
+        self.damage = join(self.damage, Some((row, row)));
     }
 
     fn mark_all(&mut self) {
@@ -125,7 +174,7 @@ impl TerminalScreen {
         }
         self.advance();
         // A smaller window may have hidden text below the last row.
-        self.line(self.rows - 1).fill(b' ');
+        self.erase(self.rows - 1, 0);
         if self.scrolled != 0 {
             // Keep showing the same lines.
             self.scrolled = (self.scrolled + 1).min(self.history);
@@ -134,11 +183,15 @@ impl TerminalScreen {
     }
 
     fn put(&mut self, character: u8) {
-        let column = self.column;
-        self.line(self.row)[column] = character;
+        self.set(self.column, character);
+        if self.wrapping {
+            self.wrapping = false;
+            self.wrapped[(self.first + self.row - 1) % LINES] = true;
+        }
         self.column += 1;
         if self.column == self.columns {
             self.next_line();
+            self.wrapping = true;
         }
     }
 
@@ -176,17 +229,15 @@ impl TerminalScreen {
             (b'H', _) => {
                 self.row = numbers[0].max(1).min(self.rows) - 1;
                 self.column = numbers[1].max(1).min(self.columns) - 1;
+                self.wrapping = false;
             }
             (b'J', 2) => {
                 for row in 0..MAX_ROWS {
-                    self.line(row).fill(b' ');
+                    self.erase(row, 0);
                 }
                 self.mark_all();
             }
-            (b'K', 0) => {
-                let column = self.column;
-                self.line(self.row)[column..].fill(b' ');
-            }
+            (b'K', 0) => self.erase(self.row, self.column),
             _ => {}
         }
     }
@@ -199,8 +250,13 @@ impl TerminalScreen {
                 continue;
             }
             let lead = core::mem::replace(&mut self.utf8_lead, 0);
+            // Control characters move the cursor away from the wrapped text.
+            self.wrapping &= byte >= b' ';
             match byte {
-                b'\n' => self.next_line(),
+                b'\n' => {
+                    self.wrapped[(self.first + self.row) % LINES] = false;
+                    self.next_line();
+                }
                 b'\r' => self.column = 0,
                 b'\t' => {
                     let stop = ((self.column / TAB + 1) * TAB).min(self.columns - 1);
@@ -212,9 +268,9 @@ impl TerminalScreen {
                     } else if self.row > 0 {
                         self.row -= 1;
                         self.column = self.columns - 1;
+                        self.wrapped[(self.first + self.row) % LINES] = false;
                     }
-                    let column = self.column;
-                    self.line(self.row)[column] = b' ';
+                    self.set(self.column, b' ');
                 }
                 32..=126 => self.put(byte),
                 0xc2 | 0xc3 => self.utf8_lead = byte,
@@ -249,13 +305,95 @@ impl TerminalScreen {
         (self.scrolled != 0).then(|| (self.history - self.scrolled, self.history + self.rows))
     }
 
+    /// Starts selecting at a visible row, before the given column.
+    pub fn select(&mut self, row: usize, column: usize) {
+        self.deselect();
+        let position = self.position(row, column);
+        self.selection = Some((position, position));
+    }
+
+    /// Moves the end of the selection, unless its text has changed meanwhile.
+    pub fn extend_selection(&mut self, row: usize, column: usize) {
+        let position = self.position(row, column);
+        if let Some((_, end)) = &mut self.selection {
+            let old = core::mem::replace(end, position);
+            if old != position {
+                self.mark_selection(old.0.min(position.0), old.0.max(position.0));
+            }
+        }
+    }
+
+    pub fn deselect(&mut self) {
+        if let Some((start, end)) = self.selection.take() {
+            self.mark_selection(start.0.min(end.0), start.0.max(end.0));
+        }
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selection.is_some_and(|(start, end)| start != end)
+    }
+
+    fn position(&self, row: usize, column: usize) -> Position {
+        (self.first - self.scrolled + row.min(self.rows - 1), column.min(self.columns))
+    }
+
+    /// Marks the displayed ones of a range of lines.
+    fn mark_selection(&mut self, from: usize, to: usize) {
+        let top = self.first - self.scrolled;
+        if to >= top && from < top + self.rows {
+            let rows = (from.saturating_sub(top), (to - top).min(self.rows - 1));
+            self.selection_damage = join(self.selection_damage, Some(rows));
+        }
+    }
+
+    /// Returns the first selected column of a line and the one after the last.
+    fn selected_in(&self, line: usize) -> Option<(usize, usize)> {
+        let (a, b) = self.selection?;
+        let (start, end) = (a.min(b), a.max(b));
+        let from = if line == start.0 { start.1 } else { 0 };
+        let to = if line == end.0 { end.1.min(self.columns) } else { self.columns };
+        ((start.0..=end.0).contains(&line) && from < to).then_some((from, to))
+    }
+
+    /// Returns the selected columns of a visible row.
+    pub fn selected(&self, row: usize) -> Option<(usize, usize)> {
+        self.selected_in(self.first - self.scrolled + row)
+    }
+
+    /// Copies the selected text and returns its length. Lines that were too
+    /// long for the window are joined again, and empty space after the end of
+    /// a line is left out.
+    pub fn copy(&self, output: &mut [u8]) -> usize {
+        let Some((a, b)) = self.selection else {
+            return 0;
+        };
+        let last = a.max(b).0;
+        let mut length = 0;
+        for number in a.min(b).0..=last {
+            let line = &self.lines[number % LINES][..self.columns];
+            let continues = self.wrapped[number % LINES];
+            let used = if continues { line.len() } else { line.trim_ascii_end().len() };
+            let (from, to) = self.selected_in(number).unwrap_or((0, 0));
+            let text = line.get(from..to.min(used)).unwrap_or(&[]);
+            let end: &[u8] = if continues || number == last { b"" } else { b"\n" };
+            for part in [text, end] {
+                let Some(target) = output.get_mut(length..length + part.len()) else {
+                    return length;
+                };
+                target.copy_from_slice(part);
+                length += part.len();
+            }
+        }
+        length
+    }
+
     pub fn visible_rows(&self) -> usize {
         self.rows
     }
 
     /// Returns a visible row, which is scrollback if the screen is scrolled.
     pub fn row(&self, row: usize) -> &[u8] {
-        let line = (self.first + LINES - self.scrolled + row) % LINES;
+        let line = (self.first - self.scrolled + row) % LINES;
         &self.lines[line][..self.columns]
     }
 
@@ -268,12 +406,13 @@ impl TerminalScreen {
 
     /// Returns the first and last visible row changed since the previous call.
     pub fn take_damage(&mut self) -> Option<(usize, usize)> {
-        let damage = self.damage.take()?;
-        if self.scrolled != 0 {
+        let selection = self.selection_damage.take();
+        let mut damage = self.damage.take();
+        if self.scrolled != 0 && damage.is_some() {
             // Changed rows are elsewhere on the screen, and so is the position.
-            return Some((0, self.rows - 1));
+            damage = Some((0, self.rows - 1));
         }
-        Some(damage)
+        join(damage, selection)
     }
 }
 
@@ -391,6 +530,90 @@ pub mod tests {
         assert_eq!(screen.row(0)[0], b'2');
         screen.scroll_to_end();
         assert_eq!((screen.row(2)[0], screen.cursor()), (b'6', Some((2, 1))));
+    }
+
+    fn copied(screen: &TerminalScreen) -> std::string::String {
+        let mut output = [0; 200];
+        let length = screen.copy(&mut output);
+        output[..length].iter().map(|&byte| char::from(byte)).collect()
+    }
+
+    #[test]
+    fn copies_the_selected_text_in_either_direction() {
+        let mut screen = screen(10, 5);
+        screen.write("one two\n\nß 3   \nfour".as_bytes());
+        screen.select(0, 4);
+        assert_eq!((screen.selected(0), copied(&screen)), (None, "".into()));
+        screen.extend_selection(3, 2);
+        assert_eq!(copied(&screen), "two\n\nß 3\nfo");
+        assert_eq!((screen.selected(0), screen.selected(1)), (Some((4, 10)), Some((0, 10))));
+        assert_eq!((screen.selected(3), screen.selected(4)), (Some((0, 2)), None));
+        screen.select(3, 2);
+        screen.extend_selection(0, 4);
+        assert_eq!(copied(&screen), "two\n\nß 3\nfo");
+        // A space between words counts, the empty rest of a line does not.
+        screen.select(0, 0);
+        screen.extend_selection(0, 4);
+        assert_eq!(copied(&screen), "one ");
+        screen.extend_selection(99, 99);
+        assert_eq!(copied(&screen), "one two\n\nß 3\nfour\n");
+    }
+
+    #[test]
+    fn copying_joins_lines_only_if_text_was_wrapped() {
+        let mut screen = screen(4, 6);
+        screen.write(b"abc defg\x08h\nx");
+        screen.select(0, 0);
+        screen.extend_selection(5, 4);
+        assert_eq!(copied(&screen).trim_end(), "abc defh\n\nx");
+        // Programs that fill the window place each row themselves.
+        screen.write(b"\x1b[2J\x1b[1;1Habcd\x1b[2;1Hefgh\x1b[3;1Hx");
+        screen.select(0, 0);
+        screen.extend_selection(2, 4);
+        assert_eq!(copied(&screen), "abcd\nefgh\nx");
+    }
+
+    #[test]
+    fn a_selection_stays_on_its_text_until_that_changes() {
+        let mut screen = screen(8, 3);
+        screen.write(b"1\n2\n3");
+        screen.select(1, 0);
+        screen.extend_selection(1, 1);
+        screen.take_damage();
+        // Other text on the same row does not matter.
+        screen.write(b"\x1b[2;3Hx\x1b[3;2H\n4\n5");
+        assert_eq!(copied(&screen), "2");
+        assert!((0..3).all(|row| screen.selected(row).is_none()));
+        screen.scroll(1);
+        assert_eq!(screen.selected(0), Some((0, 1)));
+        screen.take_damage();
+        screen.extend_selection(1, 1);
+        assert_eq!((screen.take_damage(), copied(&screen)), (Some((0, 1)), "2 x\n3".into()));
+        screen.resize(5, 4);
+        assert_eq!(copied(&screen), "2 x\n3");
+
+        screen.write(b"\x1b[2;1H3");
+        assert_eq!(copied(&screen), "2 x\n3");
+        screen.write(b"\x1b[2;1H4");
+        assert_eq!(copied(&screen), "");
+        screen.select(0, 0);
+        screen.extend_selection(0, 1);
+        screen.write(b"\x1b[2J");
+        assert_eq!(copied(&screen), "");
+    }
+
+    #[test]
+    fn a_selection_ends_when_its_lines_are_dropped() {
+        let mut screen = screen(8, 3);
+        screen.write(b"old");
+        screen.select(0, 0);
+        screen.extend_selection(0, 3);
+        for _ in 0..HISTORY + 2 {
+            screen.write(b"\n");
+        }
+        assert_eq!(copied(&screen), "old");
+        screen.write(b"\n");
+        assert_eq!(copied(&screen), "");
     }
 
     #[test]

@@ -17,6 +17,8 @@ pub struct Terminal {
     input_head: usize,
     input_tail: usize,
     input_len: usize,
+    /// The owner has more input than fits.
+    input_refused: bool,
     output: [u8; OUTPUT_CAPACITY],
     output_head: usize,
     output_tail: usize,
@@ -36,6 +38,7 @@ impl Terminal {
         input_head: 0,
         input_tail: 0,
         input_len: 0,
+        input_refused: false,
         output: [0; OUTPUT_CAPACITY],
         output_head: 0,
         output_tail: 0,
@@ -43,6 +46,20 @@ impl Terminal {
         columns: 0,
         rows: 0,
     };
+
+    /// Takes one scancode. Once a full terminal is empty, its owner can send more.
+    fn pop_input(&mut self) -> Option<u8> {
+        if self.input_len == 0 {
+            return None;
+        }
+        let scancode = self.input[self.input_tail];
+        self.input_tail = (self.input_tail + 1) % INPUT_CAPACITY;
+        self.input_len -= 1;
+        if self.input_len == 0 && core::mem::take(&mut self.input_refused) {
+            crate::sched::notify();
+        }
+        Some(scancode)
+    }
 
     /// Stores as many bytes as fit and returns their number.
     fn push_output(&mut self, bytes: &[u8]) -> usize {
@@ -116,6 +133,7 @@ pub fn send(id: u64, scancode: u8) -> i64 {
     let result = if !terminal.active || terminal.owner != crate::sched::current_id() {
         ERROR
     } else if terminal.input_len == INPUT_CAPACITY {
+        terminal.input_refused = true;
         FULL
     } else {
         terminal.input[terminal.input_head] = scancode;
@@ -138,9 +156,7 @@ pub fn read_input(id: u64, output: &mut [u8]) -> i64 {
     }
     let length = output.len().min(terminal.input_len);
     for target in &mut output[..length] {
-        *target = terminal.input[terminal.input_tail];
-        terminal.input_tail = (terminal.input_tail + 1) % INPUT_CAPACITY;
-        terminal.input_len -= 1;
+        *target = terminal.pop_input().unwrap_or(0);
     }
     crate::sched::interrupt_restore(flags);
     length as i64
@@ -150,12 +166,7 @@ pub fn read_input(id: u64, output: &mut [u8]) -> i64 {
 pub fn read_key(id: u64) -> Option<u8> {
     let terminal = &mut terminals()[index(id)?];
     let flags = crate::sched::interrupt_save();
-    let key = (terminal.active && terminal.input_len != 0).then(|| {
-        let key = terminal.input[terminal.input_tail];
-        terminal.input_tail = (terminal.input_tail + 1) % INPUT_CAPACITY;
-        terminal.input_len -= 1;
-        key
-    });
+    let key = if terminal.active { terminal.pop_input() } else { None };
     crate::sched::interrupt_restore(flags);
     key
 }
@@ -217,19 +228,21 @@ pub fn resize(id: u64, columns: u16, rows: u16) -> i64 {
     if allowed { 0 } else { ERROR }
 }
 
-/// Ends the program in the foreground of a terminal, as Ctrl+C should.
+/// Ends the program in the foreground of a terminal, as Ctrl+C should. Input it
+/// has not read is dropped, or the shell would take it for commands.
 pub fn interrupt(id: u64) -> i64 {
     let Some(index) = index(id) else { return NOT_FOUND };
-    let terminal = &terminals()[index];
-    if terminal.active
+    let flags = crate::sched::interrupt_save();
+    let terminal = &mut terminals()[index];
+    let interrupted = terminal.active
         && terminal.owner == crate::sched::current_id()
         && terminal.shell != 0
-        && crate::process::interrupt_foreground(terminal.shell)
-    {
-        0
-    } else {
-        ERROR
+        && crate::process::interrupt_foreground(terminal.shell);
+    if interrupted {
+        while terminal.pop_input().is_some() {}
     }
+    crate::sched::interrupt_restore(flags);
+    if interrupted { 0 } else { ERROR }
 }
 
 /// Returns the columns and rows of a terminal.

@@ -3,9 +3,10 @@
 use mantos_sdk as sdk;
 
 use crate::canvas::{Canvas, Kernel, INK};
+use crate::clipboard::{Keys, Memory, Paste, CAPACITY};
 use crate::geometry::Rect;
 use crate::scene::{Command, Scene, Summary, Target};
-use crate::session_manager::{Press, Window, MAX_WINDOWS};
+use crate::session_manager::{Press, Window, MAX_WINDOWS, TITLE_HEIGHT};
 use crate::terminal_screen::{Text, LINES, MAX_COLUMNS};
 
 const KEY_RELEASED: u8 = 0x80;
@@ -16,6 +17,7 @@ const KEY_LEFT_SHIFT: u8 = 0x2a;
 const KEY_RIGHT_SHIFT: u8 = 0x36;
 const KEY_ALT: u8 = 0x38;
 const KEY_C: u8 = 0x2e;
+const KEY_V: u8 = 0x2f;
 /// These follow `KEY_EXTENDED`.
 const KEY_PAGE_UP: u8 = 0x49;
 const KEY_PAGE_DOWN: u8 = 0x51;
@@ -30,6 +32,14 @@ struct Desktop {
     cursor_x: i32,
     cursor_y: i32,
     left_pressed: bool,
+    right_pressed: bool,
+    /// The window in which the left button is selecting text.
+    selecting: Option<u64>,
+    clipboard: &'static mut Memory,
+    clipboard_len: usize,
+    /// For the layout at the time of the last paste.
+    keys: Keys,
+    pastes: [Option<Paste>; MAX_WINDOWS],
     extended_key: bool,
     shift: bool,
     control: bool,
@@ -59,12 +69,23 @@ fn end_shell(id: u64, pid: u32) {
 }
 
 impl Desktop {
-    fn new(screen: Rect, pid: u32, texts: [&'static mut Text; MAX_WINDOWS]) -> Self {
+    fn new(
+        screen: Rect,
+        pid: u32,
+        texts: [&'static mut Text; MAX_WINDOWS],
+        clipboard: &'static mut Memory,
+    ) -> Self {
         Self {
             scene: Scene::new(screen, pid, texts),
             cursor_x: screen.width / 2,
             cursor_y: screen.height / 2,
             left_pressed: false,
+            right_pressed: false,
+            selecting: None,
+            clipboard,
+            clipboard_len: 0,
+            keys: Keys::EMPTY,
+            pastes: [None; MAX_WINDOWS],
             extended_key: false,
             shift: false,
             control: false,
@@ -95,6 +116,7 @@ impl Desktop {
         }
         self.scene.terminals[id as usize - 1].clear();
         self.sizes[id as usize - 1] = (0, 0);
+        self.pastes[id as usize - 1] = None;
         if !self.scene.windows.open(id, pid as u32) {
             end_shell(id, pid as u32);
         }
@@ -148,12 +170,99 @@ impl Desktop {
                 windows.hide(id);
             }
             Target::Shell(id) => windows.focus(id),
-            Target::Windows => {
-                if let Press::Close(window) = windows.press(x, y) {
-                    end_shell(window.id, window.pid);
-                }
-            }
+            Target::Windows => match windows.press(x, y) {
+                Press::Close(window) => end_shell(window.id, window.pid),
+                Press::Text(id) => self.start_selecting(id),
+                Press::Inside | Press::Outside => {}
+            },
             _ => {}
+        }
+    }
+
+    fn start_selecting(&mut self, id: u64) {
+        // Only one selection is shown at a time.
+        for terminal in &mut self.scene.terminals {
+            terminal.deselect();
+        }
+        if let Some(window) = self.scene.windows.window(id) {
+            let (row, column) = window.text_position(self.cursor_x, self.cursor_y);
+            self.scene.terminals[id as usize - 1].select(row, column);
+            self.selecting = Some(id);
+        }
+    }
+
+    /// Selects up to the pointer. Outside the window, moving it also scrolls.
+    fn select(&mut self) {
+        let Some(id) = self.selecting else { return };
+        let Some(window) = self.scene.windows.window(id) else { return };
+        let terminal = &mut self.scene.terminals[id as usize - 1];
+        if self.cursor_y < window.rect.y + TITLE_HEIGHT {
+            terminal.scroll(1);
+        } else if self.cursor_y >= window.rect.bottom() {
+            terminal.scroll(-1);
+        }
+        let (row, column) = window.text_position(self.cursor_x, self.cursor_y);
+        terminal.extend_selection(row, column);
+    }
+
+    /// Copies the selection of a window, or else pastes into it.
+    fn right_press(&mut self) {
+        let (x, y) = (self.cursor_x, self.cursor_y);
+        if self.scene.target(x, y) != Target::Windows {
+            return;
+        }
+        self.scene.menu = false;
+        let Some(Window { id, rect, .. }) = self.scene.windows.window_at(x, y).copied() else {
+            return;
+        };
+        if y < rect.y + TITLE_HEIGHT {
+            return;
+        }
+        self.scene.windows.focus(id);
+        if !self.copy(id) {
+            self.paste(id);
+        }
+    }
+
+    /// Returns `false` if no text is selected.
+    fn copy(&mut self, id: u64) -> bool {
+        let terminal = &mut self.scene.terminals[id as usize - 1];
+        if !terminal.has_selection() {
+            return false;
+        }
+        // Text that is still being pasted is replaced.
+        self.pastes = [None; MAX_WINDOWS];
+        self.clipboard_len = terminal.copy(self.clipboard);
+        terminal.deselect();
+        true
+    }
+
+    fn paste(&mut self, id: u64) {
+        let paste = &mut self.pastes[id as usize - 1];
+        if self.clipboard_len != 0 && paste.is_none() {
+            *paste = Some(Paste::START);
+            self.keys = Keys::new(sdk::translate);
+            self.scene.terminals[id as usize - 1].scroll_to_end();
+        }
+    }
+
+    /// Sends as much pasted text as the terminals accept. The kernel wakes the
+    /// desktop when a full one has been read.
+    fn send_pastes(&mut self) {
+        let text = &self.clipboard[..self.clipboard_len];
+        for (index, paste) in self.pastes.iter_mut().enumerate() {
+            while let Some(state) = *paste {
+                let Some((scancode, next)) =
+                    state.next(text, &self.keys, (self.control, self.shift))
+                else {
+                    *paste = None;
+                    break;
+                };
+                if sdk::terminal_send(index as u64 + 1, scancode) != 0 {
+                    break;
+                }
+                *paste = Some(next);
+            }
         }
     }
 
@@ -167,15 +276,21 @@ impl Desktop {
         let pressed = event.left != 0;
         if self.left_pressed {
             self.scene.windows.drag_to(self.cursor_x, self.cursor_y);
+            self.select();
             if !pressed {
                 self.scene.windows.release();
+                self.selecting = None;
             }
         } else if pressed {
             self.press();
+        } else if event.right != 0 && !self.right_pressed {
+            self.right_press();
         }
         self.left_pressed = pressed;
+        self.right_pressed = event.right != 0;
         if event.wheel != 0 {
             self.wheel(isize::from(event.wheel));
+            self.select();
         }
     }
 
@@ -220,6 +335,16 @@ impl Desktop {
         let Some(id) = self.scene.windows.focused().map(|window| window.id) else {
             return;
         };
+        if pressed && !extended && self.control && self.shift {
+            match code {
+                KEY_C => {
+                    self.copy(id);
+                    return;
+                }
+                KEY_V => return self.paste(id),
+                _ => {}
+            }
+        }
         let terminal = &mut self.scene.terminals[id as usize - 1];
         if extended && self.shift && matches!(code, KEY_PAGE_UP | KEY_PAGE_DOWN) {
             let page = terminal.visible_rows().max(2) as isize - 1;
@@ -232,12 +357,22 @@ impl Desktop {
         if pressed && !modifier {
             terminal.scroll_to_end();
         }
+        let paste = &mut self.pastes[id as usize - 1];
         if pressed && !extended && self.control && code == KEY_C {
+            let pasting = paste.take().is_some();
             if sdk::terminal_interrupt(id) == 0 {
                 return;
             }
+            if pasting {
+                let _ = sdk::terminal_send(id, KEY_LEFT_SHIFT | KEY_RELEASED);
+            }
             // The shell may have missed this key while a program was running.
             let _ = sdk::terminal_send(id, KEY_CONTROL);
+        }
+        if paste.is_some() {
+            // Keys must not get mixed into the text. Usually it has arrived
+            // long before the next key; if not, the terminal is full anyway.
+            return;
         }
         if extended {
             let _ = sdk::terminal_send(id, KEY_EXTENDED);
@@ -294,13 +429,15 @@ impl Desktop {
 
 // Too large for the stack. All zero, so it takes no space in the program file.
 static mut TEXTS: [Text; MAX_WINDOWS] = [[[0; MAX_COLUMNS]; LINES]; MAX_WINDOWS];
+static mut CLIPBOARD: Memory = [0; CAPACITY];
 
 pub fn run(info: sdk::GraphicsInfo) -> ! {
     let mut canvas = Canvas::new(info, Kernel);
     let screen = canvas.screen();
     let color = info.rgb(INK[0], INK[1], INK[2]);
     let texts = unsafe { &mut *core::ptr::addr_of_mut!(TEXTS) };
-    let mut desktop = Desktop::new(screen, sdk::getpid(), texts.each_mut());
+    let clipboard = unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) };
+    let mut desktop = Desktop::new(screen, sdk::getpid(), texts.each_mut(), clipboard);
     let mut painted: Option<Summary> = None;
     let mut event = sdk::MouseEvent::EMPTY;
     while sdk::mouse_event(&mut event) {}
@@ -318,6 +455,7 @@ pub fn run(info: sdk::GraphicsInfo) -> ! {
             }
             desktop.key(scancode);
         }
+        desktop.send_pastes();
 
         desktop.scene.fit_terminals();
         desktop.report_sizes();

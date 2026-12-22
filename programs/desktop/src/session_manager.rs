@@ -61,6 +61,18 @@ impl Window {
     pub fn rows(&self) -> usize {
         ((self.rect.height - TEXT_Y - TEXT_BOTTOM) / crate::canvas::LINE_HEIGHT).max(1) as usize
     }
+
+    /// Returns the text row nearest to a point, and the nearest gap between two
+    /// characters in it.
+    pub fn text_position(&self, x: i32, y: i32) -> (usize, usize) {
+        let width = crate::canvas::CHARACTER_WIDTH;
+        let row = (y - self.rect.y - TEXT_Y) / crate::canvas::LINE_HEIGHT;
+        let column = (x - self.rect.x - TEXT_X + width / 2) / width;
+        (
+            (row.max(0) as usize).min(self.rows() - 1),
+            (column.max(0) as usize).min(self.columns()),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,6 +104,8 @@ enum Drag {
 pub enum Press {
     Outside,
     Inside,
+    /// On the text of this window.
+    Text(u64),
     /// The window was removed; its shell still has to be ended.
     Close(Window),
 }
@@ -320,6 +334,8 @@ impl WindowManager {
                 offset_x: from_right,
                 offset_y: rect.bottom() - y,
             };
+        } else {
+            return Press::Text(id);
         }
         Press::Inside
     }
@@ -523,5 +539,20 @@ mod tests {
         assert_eq!(rect(&manager, 1).y, 12);
         assert!(rect(&manager, 4).y > rect(&manager, 1).y);
         assert_eq!(rect(&manager, 2), hidden);
+    }
+
+    #[test]
+    fn a_press_on_text_finds_the_nearest_gap_between_characters() {
+        let mut manager = WindowManager::new(Rect::new(0, 0, 1920, 1024));
+        manager.open(1, 11);
+        let window = *manager.window(1).unwrap();
+        let (x, y) = (window.rect.x + TEXT_X, window.rect.y + TEXT_Y);
+        assert_eq!(manager.press(x + 3, y + 1), Press::Text(1));
+        assert_eq!(window.text_position(x + 3, y + 15), (0, 0));
+        assert_eq!(window.text_position(x + 5, y + 16), (1, 1));
+        assert_eq!(window.text_position(-50, -50), (0, 0));
+        assert_eq!(window.text_position(1900, 1000), (24, 80));
+        let corner = (window.rect.right() - 5, window.rect.bottom() - 5);
+        assert_eq!(manager.press(corner.0, corner.1), Press::Inside);
     }
 }

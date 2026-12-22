@@ -15,6 +15,7 @@ The chosen design is **Nightfall** with the **Clearing** layouts and the **Small
 - Programs started from a shell use its window for output and keys. `top`, `hello` and the `msh` editor work there. The menu opens the editor and `top` directly.
 - Closing a window ends its shell and all programs started in it, so nothing keeps running unseen.
 - Ctrl+C stops the program in the active window. Shift+PageUp, Shift+PageDown and the mouse wheel scroll through up to 448 earlier lines.
+- Text can be selected with the mouse, copied with Ctrl+Shift+C or a right click, and pasted with Ctrl+Shift+V or a right click. Pasting works in the shell, the editor and every other program that reads keys.
 - The desktop, shells, servers and the kernel shell sleep until something happens.
 - `SYS_GFX_DRAW` has two new commands, `GLYPH` and `CLIP`. Syscalls 51 and 52 report the size of a terminal, 53 waits for an event, and 54 stops the foreground program. **The kernel and all programs must be updated together.**
 
@@ -44,16 +45,26 @@ Every process has a console: a terminal number, or 0 for the VGA screen. A new p
 
 Two rules keep this correct. New kernel code that produces work for a program must call `sched::notify`. A program must look for all its work before it waits; the servers use a `busy` flag for that.
 
+## How pasting works
+
+Programs read key codes, not characters, so the desktop types the copied text. The [desktop guide](./%23documentation/programs/desktop.md#copying-and-pasting) describes it. Keep in mind when changing keyboard code:
+
+- The codes `0x60` to `0x67` in [keyboard_layout.rs](./kernel64/src/drivers/keyboard_layout.rs) stand for the characters `@ [ \ ] { | } ~`. The [keyboard driver](./kernel64/src/drivers/keyboard.rs) creates them for AltGr keys, and the desktop pastes with them. Programs only call `translate` and need to know nothing about AltGr.
+- The kernel wakes the desktop when a terminal that refused a key has been read empty.
+- The editor now draws only after handling all waiting keys. Otherwise it would redraw its window for every pasted character.
+
 ## Validation
 
 Recorded on 2026-12-22 with a clean build:
 
-- 18 desktop tests and all kernel, SDK, `msh`, `top` and server host tests passed. One desktop test checks after each of many changes that repainting only the changed area equals a complete repaint.
+- 25 desktop tests and all kernel, SDK, `msh`, `top` and server host tests passed. One desktop test checks after each of many changes that repainting only the changed area equals a complete repaint.
 - In QEMU, on a copy of the disk image: typing (including umlauts), moving, snapping, resizing, hiding, the three layouts, the menu, the System panel, `exit`, closing, leaving, and starting again.
 - Also in QEMU: `hello` and `top` in a window, `cat` of a 45 KB file, editing and saving a file while the window changed size, closing windows with running programs, `top` ending the desktop, and ten restarts in a row. No process was left behind.
 - Idle CPU use of QEMU fell from 100% to 2–5% of a host core. Keys and mouse became slightly faster, and web requests did not become slower.
 - Ctrl+C stopped `top` and a program that never waits. Web and telnet clients were served in bursts and next to a busy program. The regression test passed three times in a row.
 - The wheel scrolled active and covered windows in both directions in QEMU, while moving and dragging still worked.
+- A 9,288-character file with umlauts and long lines was selected through the scrollback, pasted into the editor and saved; the result was identical. Six pasted commands ran in order in another shell. Pasting into a program that never reads keys used no extra CPU time, and Ctrl+C left a clean prompt.
+- AltGr typed all eight characters in the text console, the shell and the editor, also when the host reports AltGr as Ctrl+Alt. A second `webserver` or `telnetd` ends with a message, and the first one keeps running.
 - The text console still works as before, including the editor and serial output.
 - `tools/qemu_regression.py` and `tools/check_syscall_abi.py` passed.
 - Under QEMU without hardware acceleration, dragging kept up with the mouse. A full-screen redraw took about 0.4 seconds.
@@ -82,7 +93,9 @@ For automated checks, start QEMU with a monitor socket and use `sendkey`, `mouse
 - Ctrl+C does not stop programs in the text console.
 - In the editor, the wheel shows the output from before it was started, not other parts of the file. The next key returns to the editor.
 - More than about four web clients at once wait up to 6 seconds, because the server has four connections and refused ones retry slowly. This was so before.
-- The editor redraws its whole window for every key.
+- The editor redraws its whole window after every key.
+- The clipboard exists only inside the desktop. Text on the welcome screen, title bars and the System panel cannot be selected.
+- AltGr does not type `€`, `²`, `³` or `µ`.
 - Resizing does not wrap old text again.
 - `demo` still draws continuously and keeps the CPU busy.
 
@@ -90,7 +103,6 @@ For automated checks, start QEMU with a monitor socket and use `sendkey`, `mouse
 
 1. Try the desktop on real hardware. Check a mouse with a wheel and one without: the driver detects the wheel by the standard sample-rate sequence, which has only been tested with QEMU's mouse.
 2. Let the editor redraw only changed rows.
-3. Add selecting and copying text.
 
 ## Take care
 

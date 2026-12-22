@@ -521,6 +521,17 @@ fn remove_input_character(input: &[u8], length: &mut usize) {
     *length = start;
 }
 
+/// Adapts to the size of the console and tells whether it has changed.
+fn fit_console(document: &mut Document) -> bool {
+    let screen = Screen::current();
+    if screen == document.screen {
+        return false;
+    }
+    document.screen = screen;
+    document.ensure_visible();
+    true
+}
+
 /// Waits for a key. Returns 0 if the console changed its size instead.
 fn wait_key(document: &mut Document) -> u8 {
     loop {
@@ -528,10 +539,7 @@ fn wait_key(document: &mut Document) -> u8 {
         if scancode != 0 {
             return scancode;
         }
-        let screen = Screen::current();
-        if screen != document.screen {
-            document.screen = screen;
-            document.ensure_visible();
+        if fit_console(document) {
             return 0;
         }
         mantos_sdk::wait_event(u32::MAX);
@@ -726,12 +734,19 @@ pub fn run(
     let mut control = false;
     let mut extended = false;
     let mut confirm_exit = false;
-    render_normal(&document, None);
+    let mut message = None;
+    let mut changed = true;
 
     loop {
-        let scancode = wait_key(&mut document);
+        let scancode = sys_read_char();
         if scancode == 0 {
-            render_normal(&document, None);
+            // Drawing after every key would make pasting slow.
+            if fit_console(&mut document) || changed {
+                render_normal(&document, message);
+                changed = false;
+            } else {
+                mantos_sdk::wait_event(u32::MAX);
+            }
             continue;
         }
 
@@ -749,7 +764,8 @@ pub fn run(
                 0x53 => document.delete(),
                 _ => {}
             }
-            render_normal(&document, None);
+            message = None;
+            changed = true;
             continue;
         }
 
@@ -777,19 +793,15 @@ pub fn run(
             _ if control && scancode == 0x18 => {
                 confirm_exit = false;
                 let saved = save_document(&mut document, cwd, cwd_length);
-                render_normal(
-                    &document,
-                    Some(if saved { "Saved" } else { "Could not save" }),
-                );
+                message = Some(if saved { "Saved" } else { "Could not save" });
+                changed = true;
                 continue;
             }
             _ if control && scancode == 0x2d => {
                 if document.dirty && !confirm_exit {
                     confirm_exit = true;
-                    render_normal(
-                        &document,
-                        Some("Unsaved changes - Ctrl+X again to exit"),
-                    );
+                    message = Some("Unsaved changes - Ctrl+X again to exit");
+                    changed = true;
                 } else {
                     sys_clear_screen();
                     return;
@@ -801,7 +813,8 @@ pub fn run(
         }
 
         confirm_exit = false;
-        let mut message = None;
+        message = None;
+        changed = true;
         match scancode {
             0x48 => document.move_vertical(-1),
             0x50 => document.move_vertical(1),
@@ -831,7 +844,6 @@ pub fn run(
                 }
             }
         }
-        render_normal(&document, message);
     }
 }
 
