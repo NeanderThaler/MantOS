@@ -39,7 +39,7 @@ import qemu_network_probe
 
 
 KERNEL_OFFSET = 512
-KERNEL_CAPACITY = 131072
+KERNEL_CAPACITY = 524288
 PROMPT = "K> "
 HELLO_COMMAND = "K> run /bin/hello"
 SDK_HELLO = "Hello from MantOS!"

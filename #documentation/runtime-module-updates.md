@@ -49,7 +49,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 | Trying a set once | a note on the disk, written before the start and removed after success | the one-time boot of the firmware (`tryboot`) |
 | A hanging kernel | needs a watchdog; without one, a person restarts the PC | the watchdog resets the board |
 
-Loading from files also removes the limit of 128 KiB for the PC kernel. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
+Loading from files also removes the limit of 512 KiB for the PC kernel. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
 
 ## Goals
 

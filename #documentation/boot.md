@@ -15,7 +15,7 @@ sequenceDiagram
     S2->>PM: Load KERNEL.SYS at 0xB000
     PM->>PM: Enter 32-bit protected mode
     PM->>PK: Call C++ kernel_main() at 0xB200
-    PK->>PK: Read 256 sectors from LBA 1 to 0x100000
+    PK->>PK: Read 1,024 sectors from LBA 1 to 0x100000
     PK->>PK: Prepare paging and enter long mode
     PK->>RK: Jump to Rust _start at 0x100000
     RK->>RK: Set RSP and call Rust kernel_main()

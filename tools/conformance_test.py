@@ -108,7 +108,7 @@ class ConformanceTests(unittest.TestCase):
             root = Path(temporary)
             disk = root / "source.img"
             kernel = root / "kernel.bin"
-            original_disk = bytes(range(256)) * 2048
+            original_disk = bytes(range(256)) * 4096
             original_kernel = b"kernel" * 10
             disk.write_bytes(original_disk)
             kernel.write_bytes(original_kernel)
@@ -527,7 +527,7 @@ class ConformanceTests(unittest.TestCase):
             root = Path(temporary)
             disk = root / "disk"
             kernel = root / "kernel"
-            disk.write_bytes(bytes(range(256)) * 2048)
+            disk.write_bytes(bytes(range(256)) * 4096)
             kernel.write_bytes(b"kernel")
             artifacts = {key: conformance._artifact(path) for key, path in
                          (("x86_disk", disk), ("x86_kernel", kernel))}
