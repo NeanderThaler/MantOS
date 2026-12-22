@@ -74,6 +74,6 @@ system call 0. The complete ABI is in [syscalls.md](syscalls.md).
   segments.
 - The PC does not enforce ELF segment permissions for syscall buffer accesses.
   The ARM target does.
-- The Pi system image uses its built-in RAM filesystem. It does not mount the
-  PC's FAT32 disk.
+- The Pi system image starts programs from its image and from `/tmp`, there
+  up to 256 KiB. It has no disk.
 - For later work, see [roadmap.md](roadmap.md).

@@ -92,8 +92,8 @@ lowest stack page is also a guard page here. Anonymous pages use the range from
 
 The Pi kernel reserves memory below `0x800000`. Its kernel mappings are closed
 to programs, and program pages carry read, write, and execute permissions from
-the ELF segment flags. Programs are read from the RAM filesystem mounted by
-[process.rs](../kernel/arm/rust/src/process.rs), not from a PC-style ATA disk.
+the ELF segment flags. Programs come from the kernel image or from `/tmp`; see
+[process.rs](../kernel/arm/rust/src/process.rs).
 
 ## Known limits
 
