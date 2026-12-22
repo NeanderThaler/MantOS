@@ -10,6 +10,7 @@ The SDK is a shared `no_std` Rust library and a small set of build-time files fo
 | [target.rs](../../programs/sdk/src/target.rs) | Per-architecture traps and word conversion for x86-64 and ARMv6 |
 | [raw.rs](../../programs/sdk/src/raw.rs) | `unsafe` calls with caller-supplied addresses, for testing kernel pointer checks |
 | [abi.rs](../../programs/sdk/src/abi.rs) | C-compatible process, graphics, and mouse structures, constructors, and layout tests |
+| [terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) | Shared terminal text model: wrapping, cursor, UTF-8, scrolling, editing, selection, and damage tracking |
 | [entry.asm](../../programs/sdk/src/entry.asm) | Startup stub that calls `app_main()` and exits with its return value |
 | [target_arm.rs](../../programs/sdk/src/target_arm.rs) | System calls and startup code for the Raspberry Pi |
 | [linker.ld](../../programs/sdk/linker.ld), [linker_arm.ld](../../programs/sdk/linker_arm.ld) | Static image layout beginning at `0x400000`, for the PC and the Pi |
@@ -29,6 +30,12 @@ The nonblocking TCP socket wrappers are `socket`, `bind`, `listen`, `accept`, `s
 `memory_map(length)` and `memory_unmap(address, length)` wrap syscalls 49 and 50. Lengths are rounded up to 4 KiB pages. Mapping returns the new base address or a negative error; unmapping requires a page-aligned address in the anonymous range and returns `0` only when the entire range was mapped. See [Anonymous memory](../syscalls.md#anonymous-memory) for address limits and failure codes.
 
 The C-compatible ABI structures are `GraphicsInfo`, `DrawCommand`, and `MouseEvent`. `GraphicsInfo::rgb` converts RGB components using the masks and shifts reported by the kernel. The ABI layout tests are in [abi.rs](../../programs/sdk/src/abi.rs).
+
+## Terminal text model
+
+[terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) is shared by the desktop and console. It stores Latin-1 cells in a 512-line ring, with up to 416 lines of scrollback and at most 96 visible rows. It handles wrapping, cursor movement, tabs, backspace, ANSI clear/cursor commands, split UTF-8 reads, selection, and damage ranges. Characters outside the font's glyph repertoire are ignored.
+
+Its unit tests run on the host with `cargo test --target x86_64-unknown-linux-gnu` in `programs/sdk`; the SDK also has target-boundary integration tests.
 
 ## ELF validation
 

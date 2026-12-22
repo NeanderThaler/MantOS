@@ -15,7 +15,7 @@ use crate::session_manager::{
     Layout, Window, WindowKind, WindowManager, LAYOUTS, MAX_WINDOWS, SHADOW, TEXT_X, TEXT_Y,
     TITLE_HEIGHT,
 };
-use crate::terminal_screen::{TerminalScreen, Text};
+use mantos_sdk::terminal_screen::{TerminalScreen, Text};
 use crate::wallpaper::{self, Wallpaper};
 
 const BAR_HEIGHT: i32 = 56;
@@ -891,6 +891,7 @@ fn paint_cross<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, color: Color)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mantos_sdk::terminal_screen::{LINES, MAX_COLUMNS};
     use std::vec;
     use std::vec::Vec;
 
@@ -949,8 +950,12 @@ mod tests {
         }
     }
 
+    fn text() -> &'static mut Text {
+        std::vec![[0; MAX_COLUMNS]; LINES].leak().try_into().unwrap()
+    }
+
     fn scene() -> std::boxed::Box<Scene> {
-        let texts = core::array::from_fn(|_| crate::terminal_screen::tests::text());
+        let texts = core::array::from_fn(|_| text());
         let gui = std::boxed::Box::leak(std::boxed::Box::new([
             GuiScreen::new(),
             GuiScreen::new(),

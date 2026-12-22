@@ -16,6 +16,7 @@ This section documents the source directories in [programs/](../../programs/). T
 | `worker` | Private-memory, filesystem, scheduling, and exit-status test process | [Worker process test](worker.md) |
 | `top` | Process list, termination, memory, and CPU monitor | [Process monitor](top.md) |
 | `status` | System status on a small display, for the Raspberry Pi and the PC | [Status display](status.md) |
+| `console` | Full-screen shell terminal for the Raspberry Pi and the PC | [Console](console.md) |
 | `load` | Keeps the processor busy for a test | [Status display](status.md#load) |
 | `demo` | Standalone visual dynamic-memory and multitasking benchmark | [Memory Lab](demo.md) |
 | `webserver` | Static HTTP server process for the QEMU e1000 network path | [Webserver](webserver.md) |

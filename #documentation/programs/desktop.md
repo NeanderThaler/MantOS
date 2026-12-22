@@ -59,7 +59,7 @@ A host test paints many changes this way and compares each result with a complet
 
 Apart from the wallpaper, everything is made of filled rectangles and 8×16 bitmap characters. There is no transparency or smoothing. The kernel draws the characters, so one costs a single command. The [draw commands](../syscalls.md#graphics-and-mouse) are part of the syscall reference.
 
-The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text at the width of its window, up to 320 columns and 96 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again.
+The [terminal model](../../programs/sdk/src/terminal_screen.rs) wraps text at the width of its window, up to 320 columns and 96 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again.
 
 Each terminal keeps 512 lines, of which up to 416 are scrollback. While you are scrolled back, a small bar at the right shows the position, and new output does not move the text.
 
@@ -118,7 +118,7 @@ The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus
 | [logo.rs](../../programs/desktop/src/logo.rs) | Logo and the arrangement of the welcome screen |
 | [settings.rs](../../programs/desktop/src/settings.rs) | The saved screen size |
 | [canvas.rs](../../programs/desktop/src/canvas.rs) | Colors, text, and draw-command batches |
-| [terminal_screen.rs](../../programs/desktop/src/terminal_screen.rs) | Terminal text, wrapping, scrolling, editing, and selecting |
+| [terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) | Shared terminal text, wrapping, scrolling, editing, and selecting |
 | [clipboard.rs](../../programs/desktop/src/clipboard.rs) | Copied text and pasting it as keys |
 | [geometry.rs](../../programs/desktop/src/geometry.rs) | Re-export of the shared GUI rectangle type |
 

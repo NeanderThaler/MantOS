@@ -11,7 +11,7 @@ use crate::scene::{
 };
 use crate::session_manager::{Press, Window, WindowKind, MAX_WINDOWS, TITLE_HEIGHT};
 use crate::settings;
-use crate::terminal_screen::{Text, LINES, MAX_COLUMNS};
+use mantos_sdk::terminal_screen::{Text, LINES, MAX_COLUMNS};
 use crate::wallpaper::Wallpaper;
 use mantos_gui::{encode_input, Input, INPUT_PACKET_SIZE};
 

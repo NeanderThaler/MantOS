@@ -30,6 +30,7 @@ SECTIONS = {
         "programs/index": "Program guides",
         "programs/desktop": "Desktop",
         "programs/msh": "MantOS Shell",
+        "programs/console": "Console",
         "programs/top": "Process monitor",
         "programs/status": "Status display",
     },
