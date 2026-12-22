@@ -232,6 +232,10 @@ impl PageTables for Tables {
     fn unmap(&mut self, address: u64) -> bool {
         unmap_one(self.page_directory, address, self.slot)
     }
+
+    fn pause(&mut self) {
+        crate::sched::handle_pending();
+    }
 }
 
 fn area(slot: usize) -> Area {
