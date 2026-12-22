@@ -10,6 +10,8 @@
 | `exit` | Leave the shell |
 | `ls [path]` | List a directory, defaulting to the current directory |
 | `cat <path>` | Write a file's contents to the console |
+| `cp FROM TO` | Copy a whole file, up to the shell's 64 KiB read buffer and the write call's limit |
+| `rm FILE...` | Delete each file and report failures |
 | `cd [path]` | Change directory; no argument selects `/` |
 | `pwd` | Print the current directory |
 | `edit [file]`, `nano [file]` | Open the full-screen console editor |
@@ -21,6 +23,8 @@
 | `wait <pid>` | Wait for a process and print its exit status |
 | `ps` | List the running programs with their numbers |
 | `kill <pid>` | End a program |
+
+Use `cp /bin/hello /tmp/hello` and then `/tmp/hello` to run a program from the memory filesystem. `/tmp` is lost at restart and is never written to the SD card. `rm` cannot delete directories.
 
 The default search path is `/bin`. A bare command is searched in each colon-separated directory; a name containing `/` is resolved directly. An empty search-path entry denotes the current directory. Paths may be absolute or relative, and `.` and `..` components are normalized by [path.rs](../../programs/msh/src/path.rs).
 

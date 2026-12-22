@@ -82,6 +82,8 @@ struct DirectoryEntry {
     file_size: u32,
     directory_lba: u64,
     directory_offset: usize,
+    long_slots: [DirectorySlot; 20],
+    long_count: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +92,15 @@ struct DirectorySlot {
     offset: usize,
     end_of_directory: bool,
     next_lba: Option<u64>,
+}
+
+impl DirectorySlot {
+    const EMPTY: Self = Self {
+        lba: 0,
+        offset: 0,
+        end_of_directory: false,
+        next_lba: None,
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -265,6 +276,51 @@ impl<B: BlockDevice> Fat32<B> {
     /// Creates a file or replaces its contents using copy-on-write.
     pub fn write_file(&mut self, path: &str, input: &[u8]) -> Result<(), Fat32Error> {
         self.write_result(path, input, true)
+    }
+
+    /// Deletes a file, invalidating its directory entries before freeing clusters.
+    pub fn delete_file(&mut self, path: &str) -> Result<(), Fat32Error> {
+        let (parent, component) = split_parent(path)?;
+        let directory = self.find_directory(parent)?;
+        let entry = self.find_entry(directory, component)?;
+        if entry.attributes & ATTR_DIRECTORY != 0 {
+            return Err(Fat32Error::File(FileError::IsDirectory));
+        }
+        if entry.file_size != 0 {
+            self.validate_file_chain(entry.first_cluster, entry.file_size as usize)?;
+        }
+        self.remove_directory_entry(&entry)?;
+        if entry.first_cluster != 0 {
+            if let Err(error) = self.free_existing_chain(entry.first_cluster) {
+                if self.cleanup_error.is_none() {
+                    self.cleanup_error = Some(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_directory_entry(&mut self, entry: &DirectoryEntry) -> Result<(), Fat32Error> {
+        // Long-name entries go first. The short entry is the commit point: if
+        // an earlier write is interrupted, its clusters have not been freed.
+        for slot in &entry.long_slots[..entry.long_count] {
+            let mut sector = [0u8; SECTOR_SIZE];
+            self.device
+                .read_sector(slot.lba, &mut sector)
+                .map_err(Fat32Error::Device)?;
+            sector[slot.offset] = 0xe5;
+            self.device
+                .write_sector(slot.lba, &sector)
+                .map_err(Fat32Error::Device)?;
+        }
+        let mut sector = [0u8; SECTOR_SIZE];
+        self.device
+            .read_sector(entry.directory_lba, &mut sector)
+            .map_err(Fat32Error::Device)?;
+        sector[entry.directory_offset] = 0xe5;
+        self.device
+            .write_sector(entry.directory_lba, &sector)
+            .map_err(Fat32Error::Device)
     }
 
     /// Reads at most `output.len()` bytes starting at `offset`.
@@ -561,6 +617,8 @@ impl<B: BlockDevice> Fat32<B> {
         let mut decoder = DirectoryDecoder::new();
         let mut cluster = directory_cluster;
         let mut chain_length = 0u64;
+        let mut long_slots = [DirectorySlot::EMPTY; 20];
+        let mut long_count = 0usize;
         loop {
             if chain_length >= self.geometry.cluster_count() {
                 return Err(Fat32Error::Corrupt);
@@ -577,7 +635,21 @@ impl<B: BlockDevice> Fat32<B> {
                     if entry_bytes[0] == 0x00 {
                         return Err(Fat32Error::File(FileError::NotFound));
                     }
-                    if let Some(info) = decoder.decode_entry(entry_bytes) {
+                    let is_long = entry_bytes[0] != 0xe5 && entry_bytes[11] == 0x0f;
+                    let info = decoder.decode_entry(entry_bytes);
+                    if is_long {
+                        if long_count < long_slots.len() {
+                            long_slots[long_count] = DirectorySlot {
+                                lba,
+                                offset: entry_index * 32,
+                                end_of_directory: false,
+                                next_lba: None,
+                            };
+                            long_count += 1;
+                        }
+                        continue;
+                    }
+                    if let Some(info) = info {
                         if entry_matches(&info, component, &entry_bytes[..11]) {
                             return Ok(DirectoryEntry {
                                 attributes: info.attributes,
@@ -585,9 +657,12 @@ impl<B: BlockDevice> Fat32<B> {
                                 file_size: info.file_size,
                                 directory_lba: lba,
                                 directory_offset: entry_index * 32,
+                                long_slots,
+                                long_count,
                             });
                         }
                     }
+                    long_count = 0;
                 }
             }
             let next = self.next_cluster(cluster)?;

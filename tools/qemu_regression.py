@@ -117,12 +117,29 @@ def _check_idle_clients(web_port, telnet_port):
         while other.recv(4096):
             pass
     _check_many_programs(telnet_port)
+    _check_memory_files(telnet_port)
     # Closing a connection ends its shell.
     with _telnet(telnet_port, 10) as client:
         client.sendall(b"ps\r\n")
         shells = _read_until(client, b"msh> ").count(b" msh\r\n")
         if shells != 1:
             raise RuntimeError(f"{shells} shells are running for one client")
+
+
+def _check_memory_files(telnet_port):
+    with _telnet(telnet_port, 10) as shell:
+        shell.sendall(b"cp /bin/hello /tmp/hello\r\n")
+        _read_until(shell, b"msh> ")
+        shell.sendall(b"/tmp/hello\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"Hello from MantOS!" not in output:
+            raise RuntimeError(f"could not run a file from /tmp: {output!r}")
+        shell.sendall(b"rm /tmp/hello\r\n")
+        _read_until(shell, b"msh> ")
+        shell.sendall(b"/tmp/hello\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"Executable not found" not in output:
+            raise RuntimeError(f"deleted /tmp file still runs: {output!r}")
 
 
 def _check_many_programs(telnet_port, count=300):

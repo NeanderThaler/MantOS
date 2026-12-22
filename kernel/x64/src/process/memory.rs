@@ -1,9 +1,8 @@
 pub use super::allocator::PAGE_SIZE;
 use super::page_table::{ADDRESS_MASK, PRESENT_USER};
 use super::{page_table, physical, range};
-use mantos_core::block::BlockDevice;
+use mantos_core::files::FileSystem;
 use mantos_core::process::Process;
-use crate::fs::Fat32;
 
 pub use range::{IMAGE_END as USER_END, IMAGE_START as USER_START, STACK_END as USER_STACK_TOP};
 
@@ -179,14 +178,14 @@ fn release_allocated(tables: &Tables) {
     }
 }
 
-fn load<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Result<(Process, u64), LoadError> {
+fn load<F: FileSystem>(fs: &mut F, path: &str) -> Result<(Process, u64), LoadError> {
     let bytes = unsafe {
         core::slice::from_raw_parts_mut(
             core::ptr::addr_of_mut!(PROGRAM_BUFFER) as *mut u8,
             PROGRAM_BUFFER_SIZE,
         )
     };
-    let size = fs.read_file(path, bytes).ok_or(LoadError::NotFound)?;
+    let size = fs.read(path, bytes).ok_or(LoadError::NotFound)?;
     let image = crate::program::elf::parse_elf64(&bytes[..size]).ok_or(LoadError::Invalid)?;
     if image.entry < USER_START || image.entry >= USER_END {
         return Err(LoadError::Invalid);
@@ -219,8 +218,8 @@ fn load<B: BlockDevice>(fs: &mut Fat32<B>, path: &str) -> Result<(Process, u64),
 }
 
 /// Loads a program. Returns the record of its memory and its first address.
-pub fn load_process_image<B: BlockDevice>(
-    fs: &mut Fat32<B>,
+pub fn load_process_image<F: FileSystem>(
+    fs: &mut F,
     path: &str,
 ) -> Result<(Process, u64), LoadError> {
     load_with_kernel_address_space(|| load(fs, path))
