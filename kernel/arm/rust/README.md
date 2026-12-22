@@ -4,7 +4,7 @@ The `no_std` library exports two C ABI functions for validating the toolchain. O
 
 ## Driver contracts (WP-D1)
 
-The `driver`, `gpio`, `spi`, and `st7789` modules define hardware-independent contracts and configuration validation for the planned Raspberry Pi display work. Host mocks in `src/driver_contracts.rs` and the SPI tests verify the contracts with `cargo test --lib`; device initialization and protocol implementations remain separate work packages.
+The `driver`, `gpio`, `spi`, and `st7789` modules define hardware-independent contracts and configuration validation for the planned Raspberry Pi display work. Host mocks in `src/driver_contracts.rs` and the SPI tests verify the contracts with `cargo test --lib`.
 
 ## GPIO driver (WP-D2)
 
@@ -12,21 +12,53 @@ The `driver`, `gpio`, `spi`, and `st7789` modules define hardware-independent co
 
 ## SPI0 driver (WP-D3)
 
-`spi::SpiDriver` implements mode/clock configuration, GPIO chip select, bounded 64-byte-FIFO polling transfers, write-only draining, and full-duplex transfers over a mockable register transport. `configure_spi0_pins` selects ALT0 for GPIO9/10/11 (MISO/MOSI/SCLK) and configures GPIO8 as a software chip-select output. The ARM adapter is available as `mmio::Mmio::spi()`; no DMA, native-chip-select, or physical SPI0 test is implied. Transfers larger than the 16-bit DLEN field are rejected and must be chunked by the display layer.
+`spi::SpiDriver` implements mode/clock configuration, GPIO chip select, bounded 64-byte-FIFO polling transfers, write-only draining, and full-duplex transfers over a mockable register transport. `configure_spi0_pins` selects ALT0 for GPIO9/10/11 (MISO/MOSI/SCLK) and configures GPIO8 as a software chip-select output. The ARM adapter is available as `mmio::Mmio::spi()`; there is no DMA or native chip select. It drove the real display on 2026-12-22 with the same register values as Linux: mode 0, chip select 3, divider 64 (about 3.9 MHz). Transfers larger than the 16-bit DLEN field are rejected and must be chunked by the display layer.
 
 ## ST7789 protocol (WP-D4)
 
-`st7789::St7789Driver` implements reset and initialization sequencing, D/C command/data switching, configurable rotation/offsets/inversion/BGR (90°/270° restricted to square panels), RGB565 big-endian conversion, address windows, clipping, and chunked streaming pixel writes. It uses the `SpiBus`, `Gpio`, and `TimeSource` contracts and keeps a fixed 4 KiB pixel block rather than allocating a full frame buffer. Host tests cover initialization, reset/backlight polarity, address windows, RGB565 output, chunk boundaries, clipping, and I/O failure cleanup. No physical display test or firmware entry point is included yet.
+`st7789::St7789Driver` implements reset and initialization sequencing, D/C command/data switching, configurable rotation/offsets/inversion/BGR (90°/270° restricted to square panels), RGB565 big-endian conversion, address windows, clipping, and chunked streaming pixel writes. It uses the `SpiBus`, `Gpio`, and `TimeSource` contracts and keeps a fixed 4 KiB pixel block rather than allocating a full frame buffer. Host tests cover initialization, reset/backlight polarity, address windows, RGB565 output, chunk boundaries, clipping, and I/O failure cleanup.
+
+`St7789Driver::read` reads registers and pixel memory. The display's MISO pin is not connected, but the panel answers on its data input, GPIO10. The driver therefore clocks GPIO10 and GPIO11 as plain pins during a read and then returns them to SPI0.
 
 ## Display firmware (WP-D5)
 
-From the repository root, `make arm-display` builds the isolated ST7789 image, and `make arm-display-check` also runs it under ARM1176 Unicorn with a GPIO/SPI/timer model. Outputs are under `target/display/` and `target/display-test/`; the existing ARM and Ethernet output directories are unchanged. The image initializes a 240×240 display, streams a white screen and then six vertical color bars using a fixed 4 KiB buffer, records `DISPLAY_RESULT`, and enters a final self-branch without refreshing the watchdog. The checker validates initialization, all address windows and pixel bytes, SPI byte accounting, and the final loop. It does not stage boot files, upload an image, reboot the Pi, or prove physical display operation.
+From the repository root, `make arm-display` builds the isolated ST7789 image. It contains no SD card code. The image:
 
-Current offline display candidate: `target/display/armv6-none-eabi/mantos-display.bin`, **13,652 bytes**, SHA-256 `eec64adfbe765e20c521b83af1056710052a4352055e1194c448e80bd5890009`. This identifies the tested offline image only; it is not authorization for deployment or a physical trial.
+1. resets and initializes the 240x240 panel and draws the test picture;
+2. reads back the panel ID, power mode, orientation, color format and every eighth line of pixels;
+3. writes a 12-word diagnostic record into panel memory outside the visible area;
+4. shows the result on both LEDs until a fixed deadline, then lets the watchdog reset the board.
 
-## Offline failure injection (WP-D6)
+| Reset after entry | Meaning |
+| --- | --- |
+| 60 s | Passed |
+| 90 s | Initialization failed |
+| 120 s | Drawing failed |
+| 150 s | Wrong panel status, or no answer |
+| 180 s | Wrong pixels in panel memory |
+| about 12 s | Crash or hang |
 
-`make arm-display-check` runs the normal display model plus two failure scenarios against the same image. A stuck timer must produce `DISPLAY_RESULT = 0x103` without starting an SPI transfer; a controller that never reports FIFO readiness must also return `0x103` within the 100,000-poll bound. The normal model additionally checks GPIO pin modes, mode-0 clock/divider settings, chip-select transitions, every address window, all RGB565 bytes, and the final self-branch. Host tests cover invalid configurations, reset/backlight polarity, short/chunked transfers, and injected I/O errors. These are offline checks only; physical recovery and display validation still require separate approval.
+**The picture:** black background with a two-pixel white frame on the outermost pixels. A small red square marks the top left corner. "MantOS" stands in large white letters, "native on Pi 1" below it. The lower part has six vertical bars, from left to right red, green, blue, yellow, cyan and magenta, labeled R G B Y C M.
+
+**Backlight:** the image does not use GPIO18. That pin's output no longer works on this board; see the [display plan](../../../%23documentation/mantos-display-driver-plan.md#board-findings-2026-12-22).
+
+**Board result, 2026-12-22:** 23,613 bytes, SHA-256 `32cffe3f65f0a95d5c8d4421ea8fd34489d026f61afb1d108256e2f4e6aab0b4`, passed. See the [trial record](../../../%23documentation/mantos-display-driver-plan.md#native-display-trials-2026-12-22).
+
+[pi_launch.py](../../../tools/pi_launch.py) `--display` accepts only this image and only during the Linux boot it was reviewed for. A new trial needs a new pin.
+
+### Checking a trial from Linux
+
+The panel keeps its pixels through a board reset. [pi_panel.py](../../../tools/pi_panel.py) reads them on the Pi, so a trial can be verified without watching it:
+
+1. Before the trial, `pi_panel.py fill SEED FILE` overwrites all pixels with random data.
+2. On the PC, `check_display.py IMAGE --kernel-elf ELF --memory EXPECTED` saves the picture the emulator predicts.
+3. After the trial, `pi_panel.py dump FILE EXPECTED` compares every visible pixel.
+
+`pi_panel.py show` wakes the display without writing pixels, so the last picture can be viewed from Linux; `off` returns it to reset.
+
+## Offline display checks (WP-D6)
+
+`make arm-display-check` runs the image on an emulated ARM1176 with a model of the board and panel. It compares every pixel, the diagnostic record, the pin modes and the reset time. Four failures must end safely: a stopped timer, a stuck SPI controller, a silent panel and a wrong pixel. The model cannot show whether the backlight is lit.
 
 ## Prerequisites
 

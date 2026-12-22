@@ -265,7 +265,7 @@ if __name__ == "__main__":
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
                                 "--kernel-elf", firmware], check=True)
-                for fault in ("timer-stuck", "spi-stuck"):
+                for fault in ("timer-stuck", "spi-stuck", "panel-silent", "pixel-error"):
                     subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
                                     "--kernel-elf", firmware, "--fault", fault], check=True)
             else:

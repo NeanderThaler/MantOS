@@ -241,10 +241,15 @@ fn gpio_driver_preserves_neighbors_and_maps_alternate_functions() {
 fn gpio_driver_uses_output_and_level_banks() {
     let mut driver = GpioDriver::new(MockRegisters::new());
 
+    // BCM2835 ARM Peripherals: GPSET0/1 at 0x1c/0x20, GPCLR0/1 at 0x28/0x2c.
+    driver.write(25, true).unwrap();
+    assert_eq!(driver.io().get(0x1c), 1 << 25);
+    driver.write(25, false).unwrap();
+    assert_eq!(driver.io().get(0x28), 1 << 25);
     driver.write(33, true).unwrap();
-    assert_eq!(driver.io().get(0x24), 1 << 1);
+    assert_eq!(driver.io().get(0x20), 1 << 1);
     driver.write(33, false).unwrap();
-    assert_eq!(driver.io().get(0x30), 1 << 1);
+    assert_eq!(driver.io().get(0x2c), 1 << 1);
 
     driver.io_mut().set(0x34, 1 << 5);
     assert!(driver.read(5).unwrap());
