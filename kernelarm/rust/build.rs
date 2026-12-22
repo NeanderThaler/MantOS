@@ -15,7 +15,7 @@ fn main() {
             .status()
             .expect("ARM assembler required for the firmware entry");
         assert!(status.success(), "ARM entry assembly failed: {status}");
-        for bin in ["mantos-arm", "mantos-ethernet"] {
+        for bin in ["mantos-arm", "mantos-ethernet", "mantos-display"] {
             println!("cargo:rustc-link-arg-bin={bin}={}", object.display());
             println!("cargo:rustc-link-arg-bin={bin}=-T{}", script.display());
         }

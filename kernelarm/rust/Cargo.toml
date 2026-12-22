@@ -18,6 +18,12 @@ name = "mantos-ethernet"
 path = "src/ethernet.rs"
 bench = false
 
+[[bin]]
+name = "mantos-display"
+path = "src/display.rs"
+test = false
+bench = false
+
 [dependencies]
 mantos-core = { path = "../../shared" }
 
