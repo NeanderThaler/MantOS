@@ -360,7 +360,7 @@ def check_without_adapter(qemu, image, tree, directory):
     last, programs = 0, set()
     try:
         deadline = time.monotonic() + 120
-        while last < 30:
+        while last < 40:
             assert time.monotonic() < deadline, f"stuck after {last} seconds"
             assert not (result := machine.word(machine.result)), result
             pixels = machine.screen()
