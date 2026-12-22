@@ -31,6 +31,7 @@ const SIZE_ROW: i32 = 36;
 const WIDE_SCREEN: i32 = 1200;
 const TICKS_PER_SECOND: u64 = 100;
 const PROMPT: &[u8] = b"msh> ";
+pub const PROCESS_LIST_CAPACITY: usize = 16;
 
 const EDGE: Color = [0x4b, 0x7f, 0x56];
 const EDGE_IDLE: Color = [0x1f, 0x40, 0x34];
@@ -128,7 +129,9 @@ pub struct Scene {
     pub gui: &'static mut [GuiScreen; MAX_WINDOWS],
     pub menu: Menu,
     pub panel: bool,
-    pub processes: sdk::ProcessSnapshot,
+    pub system: sdk::SystemInfo,
+    pub processes: [sdk::ProcessInfo; PROCESS_LIST_CAPACITY],
+    pub process_list_count: usize,
 }
 
 /// The state that decides how the scene looks, except for terminal text.
@@ -140,6 +143,7 @@ pub struct Summary {
     menu: Menu,
     panel: bool,
     processes: u64,
+    process_list: u64,
     second: u64,
 }
 
@@ -159,7 +163,9 @@ impl Scene {
             gui,
             menu: Menu::Closed,
             panel: false,
-            processes: sdk::ProcessSnapshot::EMPTY,
+            system: sdk::SystemInfo::EMPTY,
+            processes: [sdk::ProcessInfo::EMPTY; PROCESS_LIST_CAPACITY],
+            process_list_count: 0,
         }
     }
 
@@ -191,11 +197,11 @@ impl Scene {
     }
 
     fn shell_button(&self, place: usize) -> Rect {
-        const GAP: i32 = 12;
-        let left = self.new_button().right() + if self.wide() { 2 * GAP } else { GAP };
+        let gap = if self.wide() { 12 } else { 4 };
+        let left = self.new_button().right() + if self.wide() { 2 * gap } else { gap };
         let space = self.layout_button(0).x - left;
-        let width = (space / MAX_WINDOWS as i32 - GAP).min(172);
-        Rect::new(left + place as i32 * (width + GAP), self.bar().y + 11, width, 36)
+        let width = (space / MAX_WINDOWS as i32 - gap).min(172);
+        Rect::new(left + place as i32 * (width + gap), self.bar().y + 11, width, 36)
     }
 
     fn layout_button(&self, place: usize) -> Rect {
@@ -205,7 +211,7 @@ impl Scene {
     }
 
     fn status_button(&self) -> Rect {
-        let width = if self.wide() { 250 } else { 110 };
+        let width = if self.wide() { 250 } else { 160 };
         Rect::new(self.screen.width - width, self.bar().y, width, BAR_HEIGHT)
     }
 
@@ -247,8 +253,7 @@ impl Scene {
 
     fn panel_rect(&self) -> Rect {
         let required = PANEL_LIST_Y
-            + (sdk::MAX_PROCESSES as i32 - 1) * PANEL_ROW
-            + LINE_HEIGHT
+            + (PROCESS_LIST_CAPACITY as i32 + 1) * PANEL_ROW
             + PANEL_BOTTOM;
         let available = self.bar().y - 2 * PANEL_MARGIN;
         let height = required.min(available);
@@ -261,27 +266,15 @@ impl Scene {
     }
 
     fn panel_row(&self) -> i32 {
-        let available = self.panel_rect().height - PANEL_LIST_Y - LINE_HEIGHT - PANEL_BOTTOM;
-        (available / (sdk::MAX_PROCESSES as i32 - 1)).min(PANEL_ROW).max(LINE_HEIGHT)
+        let available = self.panel_rect().height - PANEL_LIST_Y - PANEL_BOTTOM;
+        (available / (PROCESS_LIST_CAPACITY as i32 + 1))
+            .min(PANEL_ROW)
+            .max(LINE_HEIGHT)
     }
 
     fn panel_row_count(&self) -> i32 {
-        ((self.panel_rect().height - PANEL_LIST_Y) / self.panel_row())
-            .min(sdk::MAX_PROCESSES as i32)
-    }
-
-    fn panel_slot_rect(&self, slot: i32) -> Rect {
-        let panel = self.panel_rect();
-        // Reserve space for the full-capacity count label.
-        let capacity = Label::new(format_args!("{0} of {0}", sdk::MAX_PROCESSES));
-        let bars_right = panel.right() - PANEL_MARGIN - text_width(capacity.as_str()) - 8;
-        let distance = (bars_right - (panel.x + 104)) / sdk::MAX_PROCESSES as i32;
-        Rect::new(
-            panel.x + 104 + slot * distance,
-            panel.y + 56,
-            distance - 6,
-            14,
-        )
+        ((self.panel_rect().height - PANEL_LIST_Y - PANEL_BOTTOM) / self.panel_row())
+            .min(PROCESS_LIST_CAPACITY as i32 + 1)
     }
 
     fn panel_process_rect(&self, row: i32) -> Rect {
@@ -395,10 +388,42 @@ impl Scene {
         }
     }
 
+    pub fn refresh_processes(&mut self, page: &mut [sdk::ProcessInfo; PROCESS_LIST_CAPACITY]) {
+        self.system = sdk::system_info();
+        self.process_list_count = 0;
+        let mut after = 0;
+        loop {
+            let count = sdk::processes_after(after, page);
+            if count == 0 {
+                break;
+            }
+            for process in &page[..count] {
+                if state_name(process.state).is_some() && self.process_list_count < PROCESS_LIST_CAPACITY {
+                    self.processes[self.process_list_count] = *process;
+                    self.process_list_count += 1;
+                }
+            }
+            if self.process_list_count == PROCESS_LIST_CAPACITY {
+                break;
+            }
+            after = page[count - 1].id;
+            if count < PROCESS_LIST_CAPACITY {
+                break;
+            }
+        }
+    }
+
     pub fn summary(&self) -> Summary {
         let mut windows = [None; MAX_WINDOWS];
         for (target, window) in windows.iter_mut().zip(self.windows.windows()) {
             *target = Some(*window);
+        }
+        let mut process_list = self.process_list_count as u64;
+        for process in &self.processes[..self.process_list_count] {
+            process_list = process_list
+                .wrapping_mul(31)
+                .wrapping_add(process.id)
+                .wrapping_add(process.state << 32);
         }
         Summary {
             windows,
@@ -406,8 +431,9 @@ impl Scene {
             preview: self.windows.preview(),
             menu: self.menu,
             panel: self.panel,
-            processes: self.processes.system.process_count,
-            second: self.processes.system.total_ticks / TICKS_PER_SECOND,
+            processes: self.system.process_count,
+            process_list,
+            second: self.system.total_ticks / TICKS_PER_SECOND,
         }
     }
 
@@ -442,7 +468,11 @@ impl Scene {
                 damage = damage.union(preview);
             }
         }
-        if old.panel != new.panel || new.panel && old.second != new.second {
+        if old.panel != new.panel
+            || new.panel && (old.second != new.second
+                || old.process_list != new.process_list
+                || old.processes != new.processes)
+        {
             damage = damage.union(self.panel_rect());
         }
         if old.menu != new.menu {
@@ -695,9 +725,8 @@ impl Scene {
             self.paint_layout_icon(canvas, button.x + 10, button.y + 18, *layout);
         }
 
-        let count = self.processes.system.process_count;
-        let unit = if self.wide() { " processes" } else { "" };
-        let status = Label::new(format_args!("{count} of {}{unit}", sdk::MAX_PROCESSES));
+        let count = self.system.process_count;
+        let status = Label::new(format_args!("{count} processes"));
         let color = if self.panel { LIME } else { QUIET };
         canvas.right_label(bar.right() - 24, bar.y + 2, BAR_HEIGHT - 2, status.as_str(), color);
     }
@@ -758,15 +787,9 @@ impl Scene {
         canvas.label(x + 16, y + 2, 36, "System", INK);
         paint_cross(canvas, x + width - 29, y + 14, INK);
 
-        let count = self.processes.system.process_count;
-        canvas.label(x + 20, y + 56, 14, "Slots", INK);
-        let slots = Label::new(format_args!("{count} of {}", sdk::MAX_PROCESSES));
-        for slot in 0..sdk::MAX_PROCESSES as i32 {
-            let color = if (slot as u64) < count { LIME } else { HEAD };
-            let bar = self.panel_slot_rect(slot);
-            canvas.rect(bar.x, bar.y, bar.width, bar.height, color);
-        }
-        canvas.right_label(x + width - 20, y + 56, 14, slots.as_str(), QUIET);
+        let count = self.system.process_count;
+        let processes = Label::new(format_args!("Processes  {count}"));
+        canvas.label(x + 20, y + 56, 14, processes.as_str(), INK);
 
         const COLUMNS: [i32; 4] = [20, 92, 224, 344];
         for (column, title) in COLUMNS.iter().zip(["PID", "Name", "State", "CPU time"]) {
@@ -774,17 +797,12 @@ impl Scene {
         }
         canvas.rect(x + 20, y + 114, width - 40, 1, RULE);
 
-        let mut previous = 0;
-        for row in 0..self.panel_row_count() {
-            // Slots are reused, so list the processes by PID instead.
-            let next = self
-                .processes
-                .processes
-                .iter()
-                .filter(|process| state_name(process.state).is_some() && process.id > previous)
-                .min_by_key(|process| process.id);
-            let Some(process) = next else { break };
-            previous = process.id;
+        let rows = self.panel_row_count();
+        let visible = (self.process_list_count as i32).min(rows);
+        let more = count > visible as u64;
+        let process_rows = if more && visible == rows { rows - 1 } else { visible };
+        for row in 0..process_rows {
+            let process = self.processes[row as usize];
             let top = self.panel_process_rect(row).y;
             let pid = Label::new(format_args!("{}", process.id));
             let name = if process.id == u64::from(self.desktop_pid) {
@@ -801,6 +819,12 @@ impl Scene {
             for (column, text) in COLUMNS[1..].iter().zip([name.as_str(), state, time.as_str()]) {
                 canvas.label(x + column, top, 14, text, INK);
             }
+        }
+        if more {
+            let row = if visible == rows { rows - 1 } else { visible };
+            let remaining = count - process_rows as u64;
+            let text = Label::new(format_args!("{remaining} more"));
+            canvas.label(x + 20, self.panel_process_rect(row).y, 14, text.as_str(), QUIET);
         }
     }
 }
@@ -1055,9 +1079,13 @@ mod tests {
         scene.panel = true;
         scene.menu = Menu::Closed;
         check(&mut scene, &mut picture, &mut old, "panel");
-        scene.processes.system.process_count = 5;
-        scene.processes.system.total_ticks = 500;
-        scene.processes.processes[2] =
+        scene.system = sdk::SystemInfo {
+            process_count: 5,
+            total_ticks: 500,
+            ..sdk::SystemInfo::EMPTY
+        };
+        scene.process_list_count = 1;
+        scene.processes[0] =
             sdk::ProcessInfo { id: 3, state: sdk::PROCESS_RUNNING, memory_bytes: 0, cpu_ticks: 450 };
         check(&mut scene, &mut picture, &mut old, "processes");
         for id in 1..=4 {
@@ -1173,20 +1201,29 @@ mod tests {
     }
 
     #[test]
-    fn panel_fits_all_processes_on_the_smallest_screen() {
+    fn panel_fits_all_process_rows_on_the_smallest_screen() {
         let mut scene = scene();
         scene.set_screen(Rect::new(0, 0, 800, 600));
-        scene.processes.system.process_count = sdk::MAX_PROCESSES as u64;
+        scene.system.process_count = 20;
+        scene.process_list_count = PROCESS_LIST_CAPACITY;
         let panel = scene.panel_rect();
         assert!(scene.area().encloses(panel));
         assert!(panel.bottom() <= scene.bar().y);
-        assert_eq!(scene.panel_row_count(), sdk::MAX_PROCESSES as i32);
-        for slot in 0..sdk::MAX_PROCESSES as i32 {
-            assert!(panel.encloses(scene.panel_slot_rect(slot)));
-        }
+        assert_eq!(scene.panel_row_count(), PROCESS_LIST_CAPACITY as i32 + 1);
         for row in 0..scene.panel_row_count() {
             assert!(panel.encloses(scene.panel_process_rect(row)));
         }
+    }
+
+    #[test]
+    fn opening_windows_depends_on_terminals_not_processes() {
+        let mut scene = scene();
+        scene.system.process_count = u64::MAX;
+        assert!(scene.can_open());
+        for id in 1..=MAX_WINDOWS as u64 {
+            assert!(scene.windows.open(id, id as u32));
+        }
+        assert!(!scene.can_open());
     }
 
     #[test]
@@ -1195,6 +1232,15 @@ mod tests {
             let mut scene = scene();
             let screen = Rect::new(0, 0, width, height);
             scene.set_screen(screen);
+            scene.system.process_count = 13;
+            let status = "13 processes";
+            let status_rect = Rect::new(
+                scene.bar().right() - 24 - text_width(status),
+                scene.bar().y,
+                text_width(status),
+                BAR_HEIGHT,
+            );
+            assert!(scene.status_button().encloses(status_rect));
             let mut parts = std::vec![scene.start_button(), scene.new_button()];
             parts.extend((0..MAX_WINDOWS).map(|place| scene.shell_button(place)));
             parts.extend((0..LAYOUTS.len()).map(|place| scene.layout_button(place)));

@@ -58,6 +58,9 @@ const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
 const SYS_PROCESS_NAME: u64 = 58;
 const SYS_NET_INFO: u64 = 59;
+const SYS_TICKS: u64 = 60;
+const SYS_SYSTEM_INFO: u64 = 61;
+const SYS_PROCESS_LIST: u64 = 62;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -159,13 +162,11 @@ pub fn translate(scancode: u8, shift: bool) -> Option<char> {
     }
 }
 
-pub fn processes(snapshot: &mut ProcessSnapshot) -> bool {
+/// Compatibility wrapper for the legacy 16-entry snapshot, kept as raw bytes.
+/// New programs should use `processes_after` and `system_info` instead.
+pub fn processes(output: &mut [u8]) -> bool {
     result_equals(
-        syscall2(
-            SYS_PS,
-            mut_pointer(core::ptr::addr_of_mut!(*snapshot)),
-            from_usize(core::mem::size_of::<ProcessSnapshot>()),
-        ),
+        syscall2(SYS_PS, mut_pointer(output.as_mut_ptr()), from_usize(output.len())),
         1,
     )
 }
@@ -183,9 +184,45 @@ pub fn process_name(id: u64, output: &mut [u8; PROCESS_NAME_CAPACITY]) -> Option
 
 /// Timer ticks since the scheduler started, at 100 per second.
 pub fn ticks() -> u64 {
-    let mut snapshot = ProcessSnapshot::EMPTY;
-    processes(&mut snapshot);
-    snapshot.system.total_ticks
+    let mut value = 0u64;
+    if result_equals(
+        syscall1(SYS_TICKS, mut_pointer(core::ptr::addr_of_mut!(value))),
+        0,
+    ) {
+        value
+    } else {
+        0
+    }
+}
+
+/// System counters at one instant. A failed call returns an empty value.
+pub fn system_info() -> SystemInfo {
+    let mut info = SystemInfo::EMPTY;
+    syscall1(SYS_SYSTEM_INFO, mut_pointer(core::ptr::addr_of_mut!(info)));
+    info
+}
+
+/// Copies processes with IDs greater than `after`, in ascending ID order.
+pub fn processes_after(after: u64, output: &mut [ProcessInfo]) -> usize {
+    let Some(after) = target::from_u64(after) else {
+        return 0;
+    };
+    let count = output.len().min(32);
+    length_result(syscall3(
+        SYS_PROCESS_LIST,
+        after,
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(count),
+    ))
+    .unwrap_or(0)
+    .min(count)
+}
+
+/// Finds one process by ID.
+pub fn find_process(id: u64) -> Option<ProcessInfo> {
+    let after = id.checked_sub(1)?;
+    let mut output = [ProcessInfo::EMPTY];
+    (processes_after(after, &mut output) == 1 && output[0].id == id).then_some(output[0])
 }
 
 pub fn kill(pid: u32) -> i64 {

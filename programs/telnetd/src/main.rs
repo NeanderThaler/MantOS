@@ -89,12 +89,10 @@ impl Output {
 }
 
 fn has_ended(pid: u32) -> bool {
-    let mut snapshot = sdk::ProcessSnapshot::EMPTY;
-    !sdk::processes(&mut snapshot)
-        || !snapshot
-            .processes
-            .iter()
-            .any(|process| process.id == u64::from(pid) && process.state != sdk::PROCESS_EXITED)
+    match sdk::find_process(u64::from(pid)) {
+        Some(process) => process.state == sdk::PROCESS_EXITED,
+        None => true,
+    }
 }
 
 struct Session {

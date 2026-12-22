@@ -43,7 +43,7 @@ While selecting, turn the wheel or move the pointer above or below the window to
 
 To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/DESKTOP.CFG`.
 
-The System panel lists processes with their CPU time and updates once a second. The kernel does not report program names, so only the desktop and its own shells have one.
+The System panel shows the process count as `Processes  N`, lists active processes by PID with their CPU time, and updates once a second. It retains 16 entries and uses the last visible row for the number more when necessary. The taskbar shows `N processes` without a process maximum. The kernel does not report program names, so only the desktop and its own shells have one.
 
 Programs started from a shell, such as `top` and `hello`, read and write in its window. Closing a window ends its shell and every program started there. A window also closes when its shell ends.
 
