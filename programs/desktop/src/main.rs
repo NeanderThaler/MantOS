@@ -23,7 +23,6 @@ mod logo;
 mod scene;
 mod session_manager;
 mod settings;
-mod terminal_screen;
 mod wallpaper;
 
 #[cfg(all(not(test), target_os = "none"))]

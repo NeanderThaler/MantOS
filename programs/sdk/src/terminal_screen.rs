@@ -1,3 +1,5 @@
+//! Terminal text, wrapping, scrolling, editing, and selection.
+
 /// The grid fits a full-screen window at 2560x1600 with 8x16 characters.
 pub const MAX_COLUMNS: usize = 320;
 pub const MAX_ROWS: usize = 96;
@@ -417,10 +419,10 @@ impl TerminalScreen {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
 
-    pub fn text() -> &'static mut Text {
+    fn text() -> &'static mut Text {
         std::vec![[0; MAX_COLUMNS]; LINES].leak().try_into().unwrap()
     }
 
