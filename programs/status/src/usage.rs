@@ -13,6 +13,9 @@ pub struct Usage {
     processes: [u8; MAX_PROCESSES],
     processor: u8,
     history: [u8; HISTORY],
+    /// All network frames so far, and those of the last interval.
+    traffic: u64,
+    frames: u64,
 }
 
 /// Rounded, and never above 100.
@@ -32,6 +35,8 @@ impl Usage {
             processes: [0; MAX_PROCESSES],
             processor: 0,
             history: [0; HISTORY],
+            traffic: 0,
+            frames: 0,
         }
     }
 
@@ -74,6 +79,16 @@ impl Usage {
             .for_each(update);
         self.total = snapshot.system.total_ticks;
         self.idle = snapshot.system.idle_ticks;
+    }
+
+    /// Takes the total number of network frames at the end of an interval.
+    pub fn update_network(&mut self, traffic: u64) {
+        self.frames = traffic - self.traffic;
+        self.traffic = traffic;
+    }
+
+    pub fn frames(&self) -> u64 {
+        self.frames
     }
 
     pub fn processor(&self) -> u8 {

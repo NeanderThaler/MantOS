@@ -659,7 +659,9 @@ pub extern "C" fn app_main() -> u64 {
             return 1;
         };
         if !announced {
-            sdk::write_str("telnetd: listening on 10.0.2.15:23\n");
+            sdk::write_str("telnetd: listening on ");
+            sdk::write_bytes(sdk::AddressText::new(sdk::network_info().ip).as_bytes());
+            sdk::write_str(":23\n");
             announced = true;
         }
         loop {

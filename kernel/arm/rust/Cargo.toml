@@ -47,6 +47,8 @@ bench = false
 native-log-write = []
 # Saves the Ethernet trial checkpoints of mantos-ethernet to the SD log.
 ethernet-log = []
+# Frames over the second serial port instead of USB, for QEMU.
+serial-network = []
 
 [dependencies]
 mantos-core = { path = "../../shared" }

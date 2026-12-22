@@ -67,6 +67,7 @@ pub const SYS_FS_READ_RANGE: u64 = 55;
 pub const SYS_GFX_IMAGE: u64 = 56;
 pub const SYS_GFX_MODE: u64 = 57;
 pub const SYS_PROCESS_NAME: u64 = 58;
+pub const SYS_NET_INFO: u64 = 59;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.

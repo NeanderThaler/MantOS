@@ -19,6 +19,10 @@ pub const MEMORY_END: usize = POOL + POOL_SIZE;
 pub const POOL_SIZE: usize = 2 * SECTION * MAX_PROCESSES;
 
 const SECTION: usize = 1 << 20;
+/// The kernel's code and data. Its code must be in the first section.
+const KERNEL_SECTIONS: usize = 2;
+/// Memory that devices read and write by themselves, so it is never cached.
+pub const DEVICE_MEMORY: usize = KERNEL_SECTIONS * SECTION;
 pub const PAGE: usize = 4096;
 /// Pages in a section, and the pages of a program or a stack.
 pub const SECTION_PAGES: usize = SECTION / PAGE;
@@ -40,6 +44,7 @@ const PAGE_ACCESS: u32 = 0b11 << 4;
 const PAGE_NOT_GLOBAL: u32 = 1 << 11;
 const CACHED: u32 = 0b11 << 2;
 const DEVICE: u32 = 0b01 << 2;
+const SECTION_UNCACHED: u32 = 0b001 << 12;
 
 /// The page tables of one process. The first two must be aligned to 1 KiB, the
 /// last one to 512 bytes.
@@ -51,7 +56,8 @@ pub struct AddressSpace {
 }
 
 fn kernel_section(number: usize) -> u32 {
-    let entry = (number * SECTION) as u32 | SECTION_ENTRY | SECTION_KERNEL_ONLY | CACHED;
+    let kind = if number == DEVICE_MEMORY / SECTION { SECTION_UNCACHED } else { CACHED };
+    let entry = (number * SECTION) as u32 | SECTION_ENTRY | SECTION_KERNEL_ONLY | kind;
     // The kernel's own code is in the first section.
     if number == 0 {
         entry
@@ -173,7 +179,7 @@ mod hardware {
     ///
     /// # Safety
     /// Call once at boot, in supervisor mode with interrupts disabled and the
-    /// MMU and caches off. The kernel image must end below 1 MiB, and memory up
+    /// MMU and caches off. The kernel image must end below [`DEVICE_MEMORY`], and memory up
     /// to [`MEMORY_END`] must exist and belong to the kernel.
     pub unsafe fn initialize() {
         let high = &mut *addr_of_mut!(KERNEL_HIGH.0);
@@ -391,6 +397,7 @@ mod tests {
     fn sections_are_closed_to_programs() {
         assert_eq!(kernel_section(0), 0x40e);
         assert_eq!(kernel_section(16), 0x100_041e);
+        assert_eq!(kernel_section(DEVICE_MEMORY / SECTION), 0x20_1412);
         assert_eq!(device_section(0x202), 0x2020_0416);
         let mut space = AddressSpace::EMPTY;
         space.map_kernel();

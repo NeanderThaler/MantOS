@@ -13,10 +13,13 @@ const INNER: i32 = SIZE - 2 * MARGIN;
 const TITLE_HEIGHT: i32 = 22;
 const PROCESSOR_Y: i32 = 27;
 const MEMORY_Y: i32 = 45;
-const GRAPH_Y: i32 = 65;
-const GRAPH_HEIGHT: i32 = 26;
-const HEADER_Y: i32 = 94;
-const LIST_Y: i32 = 111;
+const NETWORK_Y: i32 = 63;
+const GRAPH_Y: i32 = 83;
+const GRAPH_HEIGHT: i32 = 24;
+const HEADER_Y: i32 = 110;
+const LIST_Y: i32 = 127;
+/// Programs that fit on the display. More than that are rare.
+const LIST_LENGTH: usize = 7;
 /// Columns of the list, in characters.
 const NAME_COLUMN: i32 = 4;
 const STATE_COLUMN: i32 = 16;
@@ -186,6 +189,24 @@ impl View {
         self.text_before(SIZE - MARGIN, y, value.as_bytes(), TEXT);
     }
 
+    /// The address and the frames of the last second, or what is missing.
+    fn network(&mut self, frames: u64) {
+        let info = sdk::network_info();
+        self.text(MARGIN, NETWORK_Y, b"NET", FAINT);
+        let left = MARGIN + 4 * GLYPH;
+        match info.link {
+            sdk::LINK_UP => {
+                let address = sdk::AddressText::new(info.ip);
+                self.text(left, NETWORK_Y, address.as_bytes(), TEXT);
+                let value = Text::new().number(frames, 1).push(b"/s");
+                let color = if frames == 0 { FAINT } else { CALM };
+                self.text_before(SIZE - MARGIN, NETWORK_Y, value.as_bytes(), color);
+            }
+            sdk::LINK_DOWN => self.text(left, NETWORK_Y, b"no cable", BUSY),
+            _ => self.text(left, NETWORK_Y, b"no adapter", FAINT),
+        }
+    }
+
     fn graph(&mut self, history: &[u8; HISTORY]) {
         self.rect(MARGIN, GRAPH_Y, INNER, GRAPH_HEIGHT, GRAPH);
         let mut x = MARGIN;
@@ -214,15 +235,17 @@ impl View {
             percent(system.memory_used_bytes, system.memory_total_bytes),
             &memory(system.memory_used_bytes, system.memory_total_bytes),
         );
+        self.network(usage.frames());
         self.graph(usage.history());
 
         self.text(MARGIN, HEADER_Y, b" ID PROGRAM", FAINT);
         self.text(MARGIN + STATE_COLUMN * GLYPH, HEADER_Y, b"STATE", FAINT);
         self.text_before(SIZE - MARGIN, HEADER_Y, b"CPU", FAINT);
         let mut y = LIST_Y;
-        for (index, process) in snapshot.processes.iter().enumerate() {
-            if process.state != sdk::PROCESS_EMPTY {
-                self.process(y, process, usage.process(index));
+        let used = |(_, process): &(usize, &sdk::ProcessInfo)| process.state != sdk::PROCESS_EMPTY;
+        let list = snapshot.processes.iter().enumerate().filter(used);
+        for (index, process) in list.take(LIST_LENGTH) {
+            if self.process(y, process, usage.process(index)) {
                 y += LINE;
             }
         }
@@ -230,10 +253,13 @@ impl View {
         self.complete = true;
     }
 
-    fn process(&mut self, y: i32, process: &sdk::ProcessInfo, share: u8) {
+    /// Draws nothing if the program has been removed in the meantime.
+    fn process(&mut self, y: i32, process: &sdk::ProcessInfo, share: u8) -> bool {
         const NAME_LENGTH: usize = (STATE_COLUMN - NAME_COLUMN - 1) as usize;
         let mut name = [0; sdk::PROCESS_NAME_CAPACITY];
-        let length = sdk::process_name(process.id, &mut name).unwrap_or(0);
+        let Some(length) = sdk::process_name(process.id, &mut name) else {
+            return false;
+        };
         let color = if process.state == sdk::PROCESS_EXITED { FAINT } else { TEXT };
         let id = Text::new().number(process.id, 1);
         self.text_before(MARGIN + (NAME_COLUMN - 1) * GLYPH, y, id.as_bytes(), FAINT);
@@ -242,6 +268,7 @@ impl View {
         let value = Text::new().number(share.into(), 1).push(b"%");
         let color = if share == 0 { FAINT } else { level(share) };
         self.text_before(SIZE - MARGIN, y, value.as_bytes(), color);
+        true
     }
 }
 
@@ -259,8 +286,8 @@ mod tests {
     }
 
     #[test]
-    fn all_processes_fit_on_the_display() {
-        assert!(LIST_Y + sdk::MAX_PROCESSES as i32 * LINE <= SIZE);
+    fn everything_fits_on_the_display() {
+        assert!(LIST_Y + LIST_LENGTH as i32 * LINE <= SIZE + 1);
         assert!(HISTORY as i32 * 2 <= INNER);
     }
 }

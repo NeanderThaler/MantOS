@@ -48,6 +48,8 @@ pub extern "C" fn app_main() -> u64 {
         let elapsed = snapshot.system.total_ticks - usage.since();
         if elapsed >= INTERVAL {
             usage.update(&snapshot);
+            let network = sdk::network_info();
+            usage.update_network(network.received + network.sent);
         } else if !usage.programs_changed(&snapshot) && view.is_complete() {
             // Any event ends this early, so that new programs appear at once.
             sdk::wait_event((INTERVAL - elapsed) as u32);

@@ -358,7 +358,15 @@ mod firmware {
         let mac = recorder.checkpoint(2, power, |_| 0)?;
         let trial = Trial::from_config(mac, config);
 
-        let host = dwc::Dwc::init();
+        // The linker script and the board check reserve this low-RAM window.
+        const DMA_END: usize = if cfg!(feature = "ethernet-log") { 0x40000 } else { 0x18000 };
+        static mut DMA: dwc::Bounce = dwc::Bounce::new();
+        let buffer = addr_of_mut!(DMA);
+        let host = if (0x8000..=DMA_END - size_of::<dwc::Bounce>()).contains(&(buffer as usize)) {
+            dwc::Dwc::init(buffer, None)
+        } else {
+            Err(Error::Buffer)
+        };
         #[cfg(feature = "ethernet-log")]
         {
             let mut text = Text::new("USB host");

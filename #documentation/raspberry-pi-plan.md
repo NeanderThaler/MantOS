@@ -174,7 +174,7 @@ The current [controller](../kernel/arm/rust/src/dwc.rs) uses one 512-byte DMA bo
 
 ### Phases 9-10: first packet and remote visibility
 
-The [shared wire format](../kernel/shared/src/net/frame.rs) writes Ethernet II, IPv4, UDP and ARP into caller-owned buffers, using the existing [checksums](../kernel/shared/src/net/checksum.rs). The [x86 transmit path](../kernel/x64/src/net/mod.rs) retains E1000, socket state, neighbor resolution and QEMU addresses. The Pi trial uses USB Ethernet and a configured peer instead. Its receive path is deliberately limited to ARP, not UDP commands. The [x86 UDP parser](../kernel/x64/src/net/udp.rs) provides an independent round-trip test of the shared encoder.
+The [shared wire format](../kernel/shared/src/net/frame.rs) writes Ethernet II, IPv4, UDP and ARP into caller-owned buffers, using the existing [checksums](../kernel/shared/src/net/checksum.rs). The [network of programs](../kernel/shared/src/net/stack.rs) is shared as well; this trial image does not use it. The Pi trial uses USB Ethernet and a configured peer instead. Its receive path is deliberately limited to ARP, not UDP commands. The [UDP parser](../kernel/shared/src/net/udp.rs) provides an independent round-trip test of the shared encoder.
 
 Use an isolated test LAN, a reserved non-conflicting source IPv4 and a configured PC destination. Do not blindly reuse the Linux SSH address. Start with a known peer MAC for transmit-only testing if necessary, then ARP and a checked receive path. DHCP, routing beyond the local subnet and TCP come later.
 
@@ -447,3 +447,19 @@ MantOS ran [status](programs/status.md) on the ST7789 display for five minutes, 
 Before run 1, Linux filled the panel with random data. Afterwards its memory held the complete picture, which `pi_panel.py` read back. The operator then saw that picture and confirmed that it looks right, and watched run 2 live. Boot files, partition table and the first 8 MiB of p3 were unchanged after both runs.
 
 **Memory:** the firmware gives the processor 448 MiB. This version uses only the first 32 MiB, and offers 16 MiB of them to programs, 2 MiB each.
+
+### Web server on the board (2026-12-22; passed)
+
+The kernel with the status display now also drives the USB network chip and runs the PC's `webserver`. The image has 215,176 bytes and SHA-256 `d027f6b45f85c4437c5fd61d26cf454cbe7a55b41d441dcdab9486b312009f76`. It contains no SD card code. A PC at `192.168.178.27` loaded the page and pinged `192.168.178.36` all the time.
+
+| | Result |
+| --- | --- |
+| First page after Linux went offline (16:22:18 CET) | 17 s |
+| Page loads every two seconds until the planned end | 390 of 390 correct, median 31 ms |
+| Pings | 388 of 390; the longest took 39 ms |
+| 260 further loads, up to eight at once | All correct; four at once gave 118 per second |
+| Longest wait | 3 s with eight at once, because the server takes four and the others ask again |
+| Extra time over a normal reboot | 619 s; 618 were expected |
+| Last picture in the panel | Clock at 0:10:11, address and 16 frames per second, processor 2% |
+
+Boot files, partition table and the first 8 MiB of p3 were unchanged. Not tested yet: pulling the cable while the system runs.

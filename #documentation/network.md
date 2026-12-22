@@ -2,7 +2,10 @@
 
 ## Status and scope
 
-**ARP, ping, TCP, UDP and the network calls of programs are in the [shared part](../kernel/shared/src/net/stack.rs) since 2026-12-22.** It takes received frames, keeps the connections, and queues frames to send; it never touches hardware. Each target adds its adapter and passes on the time. The PC does so in [net/mod.rs](../kernel/x64/src/net/mod.rs).
+**ARP, ping, TCP, UDP and the network calls of programs are in the [shared part](../kernel/shared/src/net/stack.rs) since 2026-12-22.** It takes received frames, keeps the connections, and queues frames to send; it never touches hardware. Each target adds its adapter and passes on the time.
+
+- **PC:** [net/mod.rs](../kernel/x64/src/net/mod.rs) moves the frames in the interrupt of the `e1000`.
+- **Raspberry Pi:** the network chip hangs on the USB bus, which is slow. A [thread](../kernel/arm/rust/src/network.rs) therefore moves the frames 100 times a second. It also checks the cable every second and starts the adapter again after a failure. The `webserver` of the PC [runs on the board](raspberry-pi-plan.md#web-server-on-the-board-2026-12-22-passed) since 2026-12-22.
 
 A QEMU networking path is implemented in the 64-bit Rust kernel. It includes PCI enumeration, an `e1000` DMA driver with polling and IRQ completion, Ethernet II, IPv4, ARP, UDP datagram sockets, a small TCP connection state machine, nonblocking user socket syscalls, and the `webserver` and `telnetd` processes. UDP parsing validates lengths, fragmentation, TTL, and checksums; received datagrams use bounded per-socket queues. UDP payloads are limited to 1472 bytes so unfragmented IPv4 packets stay within the 1500-byte MTU. Port-zero datagrams and receives on unbound sockets are rejected.
 
@@ -69,7 +72,7 @@ kernel/x64/src/
     ├── ethernet.rs     # Ethernet header and EtherType handling
     ├── ipv4.rs         # IPv4 headers, checksums, and protocol dispatch
     ├── arp.rs          # ARP cache, requests, and replies
-    ├── udp.rs          # UDP headers and datagram sockets
+    ├── udp.rs          # UDP headers and datagram sockets (now in kernel/shared)
     ├── tcp.rs          # TCP connection state and reliable byte stream
     └── socket.rs       # kernel-mode socket API and buffer ownership
 ```

@@ -1,6 +1,6 @@
 //! The system calls with which programs use the network.
 
-use super::stack::{Stack, INVALID, MAX_IO};
+use super::stack::{Info, Stack, INVALID, MAX_IO};
 use crate::runtime::Target;
 use crate::syscall::*;
 
@@ -32,9 +32,22 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
             receive::<T>(second, third, |stack, output| stack.udp_receive(id, fd, output))
         }
         SYS_UDP_CLOSE => T::network(|stack| stack.udp_close(id, fd)),
+        SYS_NET_INFO => info::<T>(first),
         _ => -1,
     };
     result as u64
+}
+
+fn info<T: Target>(address: u64) -> i64 {
+    let info = T::network(|stack| stack.info());
+    let bytes = unsafe {
+        core::slice::from_raw_parts(core::ptr::addr_of!(info).cast::<u8>(), size_of::<Info>())
+    };
+    if T::copy_to_user(address, bytes) {
+        0
+    } else {
+        BAD_ADDRESS
+    }
 }
 
 fn send<T: Target>(
@@ -124,5 +137,14 @@ mod tests {
         assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), 0);
         assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), INVALID);
         assert_eq!(call(1000, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn network_information_has_a_fixed_layout() {
+        Machine::network(|stack| stack.set_link(crate::net::stack::Link::Up));
+        set_running(Some(0), &[0xff; 32]);
+        assert_eq!(call(SYS_NET_INFO, 1, 0, 0), BAD_ADDRESS);
+        assert_eq!(call(SYS_NET_INFO, 0, 0, 0), 0);
+        assert_eq!(user_memory()[12..], [&[2, 0, 0, 0][..], &[0; 16]].concat());
     }
 }

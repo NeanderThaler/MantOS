@@ -47,14 +47,17 @@ The scheduler, processes with their system calls, drawing, terminals and keyboar
 
 **MantOS runs on the board with a [status display](./%23documentation/programs/status.md) since 2026-12-22,** for five minutes at a time. The operator watched it live. See the [trial record](./%23documentation/raspberry-pi-plan.md#status-display-on-the-board-2026-12-22-passed).
 
+**The Pi serves a web page from its own kernel since 2026-12-22,** with the PC's `webserver` and the network code that both share. See the [trial record](./%23documentation/raspberry-pi-plan.md#web-server-on-the-board-2026-12-22-passed).
+
 **The ST7789 display works.** Every visible pixel was read back correctly. Linux can show and read the last picture with [pi_panel.py](./tools/pi_panel.py). GPIO18 of this board is defective and no longer used. See the [display plan](./%23documentation/mantos-display-driver-plan.md#native-display-trials-2026-12-22).
 
 ## Next steps
 
-1. **Test failure behavior on the board:** an unplugged cable, then a second normal run.
+1. **Run `msh` and `telnetd` on both machines.** They need the calls for files, terminals and input, which are still tied to the PC. The [Pi desktop plan](./%23documentation/raspberry-pi-desktop-plan.md) lists the steps.
 2. **Use all memory of the Pi.** The kernel offers programs 16 of 448 MiB, in fixed places of 2 MiB. Share the PC's rules for [handing out memory](./kernel/x64/src/process/physical.rs), then add the calls with which programs ask for more.
-3. **Bring the SD log and the network into the kernel that keeps running,** as threads. Keep the location, marker and write-range checks. Kernel messages and faults should also appear on the display.
-4. **Run `msh` on both machines.** It needs the calls for files, terminals and input, which are still tied to the PC. The [Pi desktop plan](./%23documentation/raspberry-pi-desktop-plan.md) lists the steps.
+3. **Bring the SD log into the kernel that keeps running,** as a thread. Keep the location, marker and write-range checks. Kernel messages and faults should also appear on the display.
+4. **Test failure behavior on the board:** unplug the cable while the system runs, then plug it in again.
+5. **Ask the router for an address (DHCP),** on both machines.
 
 The operator allows further trials on this Pi without asking each time, within the same limits: writes only to the log, the exact pinned image, and boot files restored and checked afterwards. Only power-cycle if Linux has not returned after about 10 minutes.
 
