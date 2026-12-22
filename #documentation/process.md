@@ -231,7 +231,10 @@ Preserve existing syscall numbers for current programs and add new operations wi
 | 20 | `SYS_GFX_PRESENT` | Present the owned framebuffer. |
 | 21 | `SYS_GFX_MOUSE` | Mouse-event output pointer. |
 | 22 | `SYS_WRITE_BYTES` | User buffer pointer and length; writes one UTF-8 string atomically to VGA and serial, returning its length or an error. |
-| 23 | `SYS_PS` | `ProcessSnapshot` pointer and capacity; return `1` on success or `0` for an invalid buffer. |
+| 23 | `SYS_PS` | Legacy 16-entry `ProcessSnapshot` pointer and capacity; return `1` on success or `0` for an invalid buffer. Kept for older programs. |
+| 60 | `SYS_TICKS` | Output pointer for one `u64` tick counter; return `0` or `-2`. |
+| 61 | `SYS_SYSTEM_INFO` | Output pointer for five `u64` system fields; return `0` or `-2`. |
+| 62 | `SYS_PROCESS_LIST` | `after`, output pointer, and entry capacity; return a page of at most 32 ascending `ProcessInfo` entries, `0`, or `-2`. |
 | 24 | `SYS_KILL` | PID; return `0` on success, `-4` for a missing/exited PID, or `-5` when targeting the current process. |
 | 32 | `SYS_RUN_WITH_ARGS` | Executable path pointer, pointer array of argument-string pointers, and count; return a new PID or a negative error. |
 | 33 | `SYS_ARGUMENT_COUNT` | Return the current process's argument count. |
@@ -247,7 +250,7 @@ Preserve existing syscall numbers for current programs and add new operations wi
 
 Arguments are stored per process, with at most four arguments and 511 bytes per argument. `SYS_RUN` retains its original behavior and starts a process with no arguments. User pointers are checked before copying, and argument strings are copied into kernel-owned storage before the child is started.
 
-`SYS_PS` returns sixteen fixed `ProcessInfo` records followed by `SystemInfo`; every field is a `u64`. Each process record contains `id`, `state`, `memory_bytes`, and `cpu_ticks`. The system record contains the active process count, allocated memory, reserved process-pool capacity, total scheduler ticks, and idle ticks. Memory usage includes image, stack, and page-table pages; it is not a measurement of total physical RAM. CPU percentages use these ticks since scheduler startup and are approximate.
+Legacy `SYS_PS` returns sixteen fixed `ProcessInfo` records followed by `SystemInfo`; new programs use calls 60–62 instead. Every field is a `u64`. Each process record contains `id`, `state`, `memory_bytes`, and `cpu_ticks`. The system record contains the active process count, allocated memory, reserved process-pool capacity, total scheduler ticks, and idle ticks. Memory usage includes image, stack, and page-table pages; it is not a measurement of total physical RAM. CPU percentages use these ticks since scheduler startup and are approximate.
 
 `SYS_KILL` marks another process exited with status `-1`, releases its graphics ownership, sockets, and terminals, and wakes its waiter. A killed process with no waiter is reaped immediately. Outgoing wait relationships are cleared when a blocked process is killed. The caller must still use `wait` or `waitall` for processes that have waiters.
 

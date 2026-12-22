@@ -7,6 +7,10 @@ use core::panic::PanicInfo;
 use mantos_sdk as sdk;
 
 const LINE_CAPACITY: usize = 64;
+const PROCESS_PAGE: usize = 16;
+
+static mut PROCESS_BUFFER: [sdk::ProcessInfo; PROCESS_PAGE] =
+    [sdk::ProcessInfo::EMPTY; PROCESS_PAGE];
 
 #[cfg(not(test))]
 #[panic_handler]
@@ -58,32 +62,40 @@ fn state_name(state: u64) -> &'static str {
 }
 
 fn print_snapshot() {
-    let mut snapshot = sdk::ProcessSnapshot::EMPTY;
-    if !sdk::processes(&mut snapshot) {
-        sdk::write_str("Could not read process statistics\n");
-        return;
-    }
-
+    let system = sdk::system_info();
+    let processes = unsafe { &mut *core::ptr::addr_of_mut!(PROCESS_BUFFER) };
+    let mut after = 0;
+    let mut active = 0;
     sdk::write_str("\nActive processes:\n");
-    for process in snapshot.processes.iter() {
-        if process.state == sdk::PROCESS_EMPTY || process.state == sdk::PROCESS_EXITED {
-            continue;
+    loop {
+        let count = sdk::processes_after(after, processes);
+        if count == 0 {
+            break;
         }
-        sdk::write_str("PID ");
-        write_decimal(process.id);
-        sdk::write_str(" | ");
-        sdk::write_str(state_name(process.state));
-        sdk::write_str(" | ");
-        write_decimal(process.memory_bytes / 1024);
-        sdk::write_str(" KiB | ");
-        write_percent(process.cpu_ticks, snapshot.system.total_ticks);
-        sdk::write_str(" CPU\n");
+        for process in &processes[..count] {
+            if process.state == sdk::PROCESS_EMPTY || process.state == sdk::PROCESS_EXITED {
+                continue;
+            }
+            active += 1;
+            sdk::write_str("PID ");
+            write_decimal(process.id);
+            sdk::write_str(" | ");
+            sdk::write_str(state_name(process.state));
+            sdk::write_str(" | ");
+            write_decimal(process.memory_bytes / 1024);
+            sdk::write_str(" KiB | ");
+            write_percent(process.cpu_ticks, system.total_ticks);
+            sdk::write_str(" CPU\n");
+        }
+        after = processes[count - 1].id;
+        if count < PROCESS_PAGE {
+            break;
+        }
     }
-    if snapshot.system.process_count == 0 {
+    if active == 0 {
         sdk::write_str("No active processes\n");
     }
 
-    let system = snapshot.system;
     sdk::write_str("Processes: ");
     write_decimal(system.process_count);
     sdk::write_str(" | Mem pool: ");
