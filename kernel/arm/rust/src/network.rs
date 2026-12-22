@@ -1,26 +1,18 @@
-//! The network of the Pi: the shared [`Stack`], and a thread that owns the adapter.
+//! The shared network stack of the Pi.
 //!
-//! The network chip hangs on the USB bus, where a transfer takes much longer than
-//! a memory access. Programs therefore only use the stack, and this thread moves
-//! the frames between it and the adapter. If the adapter fails, the thread starts
-//! over, and everything else goes on.
+//! Programs use this stack directly. The USB thread moves frames between it and
+//! the optional adapter and also serves USB input devices.
 
 use core::ptr::addr_of_mut;
 
-use mantos_core::net::stack::{Link, NetworkConfig, Stack, MAX_FRAME};
+use mantos_core::net::stack::{NetworkConfig, Stack, MAX_FRAME};
+#[cfg(feature = "serial-network")]
 use mantos_core::{Ethernet, EthernetError};
 
 use crate::interrupts::{interrupt_restore, interrupt_save, TICKS_PER_SECOND};
 use crate::sched;
+#[cfg(feature = "serial-network")]
 use crate::usb::Error;
-
-/// Pause after a failure before the adapter is started again.
-const RESTART_TICKS: u32 = 2 * TICKS_PER_SECOND;
-const LINK_CHECK_TICKS: u64 = TICKS_PER_SECOND as u64;
-/// Frames received in a row before queued ones are sent.
-const BURST: usize = 16;
-/// A damaged frame is no reason to start over, but many in a row are.
-const MAX_ERRORS: u32 = 8;
 
 static mut STACK: Stack = Stack::new();
 static mut MAC: Option<[u8; 6]> = None;
@@ -38,6 +30,11 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     result
 }
 
+/// Returns the configured hardware address, if the firmware supplied one.
+pub fn configured_mac() -> Option<[u8; 6]> {
+    unsafe { MAC }
+}
+
 /// Sets the address of this machine. Without a hardware address from the firmware
 /// there is no network.
 ///
@@ -52,15 +49,8 @@ pub unsafe fn configure(settings: &str, mac: Option<[u8; 6]>) {
     }
 }
 
-/// An adapter that is ready to work.
-pub trait Adapter: Ethernet<Error = Error> {
-    /// Called before each round of work.
-    fn begin_round(&mut self) {}
-    fn link(&mut self) -> Result<bool, Error>;
-}
-
 /// Sleeps while other threads run.
-fn sleep(ticks: u32) {
+pub(crate) fn sleep(ticks: u32) {
     let end = sched::cpu_stats().0 + u64::from(ticks);
     loop {
         let now = sched::cpu_stats().0;
@@ -73,22 +63,13 @@ fn sleep(ticks: u32) {
 
 /// Pauses of the USB driver, in microseconds.
 #[cfg_attr(feature = "serial-network", allow(dead_code))]
-fn pause(micros: u32) {
+pub(crate) fn pause(micros: u32) {
     sleep(micros * TICKS_PER_SECOND / 1_000_000);
-}
-
-fn count_error(errors: &mut u32, error: EthernetError<Error>) -> Result<(), Error> {
-    *errors += 1;
-    match error {
-        EthernetError::Device(error) if *errors > MAX_ERRORS => Err(error),
-        _ if *errors > MAX_ERRORS => Err(Error::Buffer),
-        _ => Ok(()),
-    }
 }
 
 /// Copies the next queued frame, so that the adapter can send it while programs
 /// go on.
-fn take_frame(buffer: &mut [u8; MAX_FRAME]) -> Option<usize> {
+pub(crate) fn take_frame(buffer: &mut [u8; MAX_FRAME]) -> Option<usize> {
     with_stack(|stack| {
         let frame = stack.frame_to_send()?;
         let length = frame.len();
@@ -98,132 +79,10 @@ fn take_frame(buffer: &mut [u8; MAX_FRAME]) -> Option<usize> {
     })
 }
 
-/// Moves frames until the cable is pulled or the adapter fails.
-fn serve(adapter: &mut impl Adapter) -> Result<(), Error> {
-    // Used by this thread only, and too large for its stack.
-    static mut FRAME: [u8; MAX_FRAME + 4] = [0; MAX_FRAME + 4];
-    static mut OUTGOING: [u8; MAX_FRAME] = [0; MAX_FRAME];
-    let (frame, outgoing) = unsafe { (&mut *addr_of_mut!(FRAME), &mut *addr_of_mut!(OUTGOING)) };
-    let mut errors = 0;
-    let mut polled = 0;
-    let mut link_checked = sched::cpu_stats().0;
-    with_stack(|stack| stack.set_link(Link::Up));
-    loop {
-        adapter.begin_round();
-        for _ in 0..BURST {
-            match adapter.receive(frame) {
-                Ok(Some(length)) => {
-                    errors = 0;
-                    with_stack(|stack| stack.receive_frame(&frame[..length]));
-                }
-                Ok(None) => break,
-                Err(error) => count_error(&mut errors, error)?,
-            }
-        }
-        let now = sched::cpu_stats().0;
-        if now != polled {
-            polled = now;
-            with_stack(Stack::poll);
-        }
-        while let Some(length) = take_frame(outgoing) {
-            if let Err(error) = adapter.transmit_frame(&outgoing[..length]) {
-                count_error(&mut errors, error)?;
-            }
-        }
-        if now >= link_checked + LINK_CHECK_TICKS {
-            link_checked = now;
-            if !adapter.link()? {
-                return Err(Error::Link);
-            }
-        }
-        sched::wait_event(1);
-    }
-}
-
-/// The network thread.
-pub extern "C" fn thread() {
-    let Some(mac) = (unsafe { MAC }) else {
-        return;
-    };
-    loop {
-        let result = unsafe { connect(mac) }.and_then(|mut adapter| serve(&mut adapter));
-        let link = match result {
-            Err(Error::Link) => Link::Down,
-            _ => Link::Missing,
-        };
-        with_stack(|stack| {
-            stack.set_link(link);
-            // Nothing can be sent now, and it would be outdated later.
-            while stack.frame_to_send().is_some() {
-                stack.frame_sent();
-            }
-        });
-        sleep(RESTART_TICKS);
-    }
-}
-
-#[cfg(not(feature = "serial-network"))]
-use usb::connect;
-#[cfg(feature = "serial-network")]
-use serial::connect;
-
-/// The network chip on the USB bus of the board.
-#[cfg(not(feature = "serial-network"))]
-mod usb {
-    use super::*;
-    use crate::dwc::{Bounce, Dwc};
-    use crate::usb::Device;
-    use crate::{enumerate, memory, smsc95xx};
-
-    pub struct UsbEthernet {
-        host: Dwc,
-        device: Device,
-    }
-
-    /// Starts the USB controller, the hub behind it and the network chip. Without
-    /// a cable this fails after five seconds.
-    ///
-    /// # Safety
-    /// Only the network thread may use the USB controller and the memory for it.
-    pub unsafe fn connect(mac: [u8; 6]) -> Result<UsbEthernet, Error> {
-        let mut host = Dwc::init(memory::DEVICE_MEMORY as *mut Bounce, Some(pause))?
-            .require_high_speed()?;
-        host.renew();
-        let device = enumerate::ethernet(&mut host)?;
-        host.renew();
-        smsc95xx::init(&mut host, device, mac)?;
-        Ok(UsbEthernet { host, device })
-    }
-
-    impl Ethernet for UsbEthernet {
-        type Error = Error;
-
-        fn receive(&mut self, buffer: &mut [u8]) -> Result<Option<usize>, EthernetError<Error>> {
-            smsc95xx::receive(&mut self.host, self.device, buffer)
-                .map(|length| (length != 0).then_some(length))
-                .map_err(EthernetError::Device)
-        }
-
-        fn transmit_frame(&mut self, frame: &[u8]) -> Result<(), EthernetError<Error>> {
-            smsc95xx::transmit(&mut self.host, self.device, frame).map_err(EthernetError::Device)
-        }
-    }
-
-    impl Adapter for UsbEthernet {
-        fn begin_round(&mut self) {
-            self.host.renew();
-        }
-
-        fn link(&mut self) -> Result<bool, Error> {
-            smsc95xx::link(&mut self.host, self.device)
-        }
-    }
-}
-
 /// Frames over the second serial port, each after its length in two bytes. This
 /// stands in for the network chip in QEMU, which has no such chip.
 #[cfg(feature = "serial-network")]
-mod serial {
+pub(crate) mod serial {
     use super::*;
     use crate::board::drain;
     use core::ptr::{read_volatile, write_volatile};
@@ -285,12 +144,6 @@ mod serial {
             (frame.len() as u16).to_be_bytes().into_iter().for_each(send);
             frame.iter().copied().for_each(send);
             Ok(())
-        }
-    }
-
-    impl Adapter for SerialLink {
-        fn link(&mut self) -> Result<bool, Error> {
-            Ok(true)
         }
     }
 }

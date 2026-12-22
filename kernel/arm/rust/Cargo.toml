@@ -55,6 +55,8 @@ native-log-write = []
 ethernet-log = []
 # Frames over the second serial port instead of USB, for QEMU.
 serial-network = []
+# Starts the echoing top program for the USB keyboard system check.
+keyboard-test = []
 
 [dependencies]
 mantos-core = { path = "../../shared" }

@@ -134,6 +134,12 @@ pub fn canvas_of(process: u32) -> Option<&'static Canvas> {
     unsafe { (process != 0 && OWNER == process).then(|| &*addr_of!(CANVAS)) }
 }
 
+/// Matches the PC console rule: with no owner, input is available; otherwise
+/// only the owner may read it.
+pub fn input_allowed(process: u32) -> bool {
+    process != 0 && unsafe { OWNER == 0 || OWNER == process }
+}
+
 /// The last picture stays visible.
 pub fn release(process: u32) {
     unsafe {

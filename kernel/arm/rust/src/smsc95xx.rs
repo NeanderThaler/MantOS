@@ -1,6 +1,6 @@
 //! Polled LAN9514 Ethernet, one Ethernet frame per high-speed USB transfer.
 
-use crate::usb::{Device, Error, Host, Setup};
+use crate::usb::{Device, Error, Host, LinkState, Setup};
 
 const TX_CFG: u16 = 0x10;
 const HW_CFG: u16 = 0x14;
@@ -116,7 +116,7 @@ impl<H: Host> Registers<'_, H> {
         Err(Error::Timeout)
     }
 
-    fn negotiate(&mut self) -> Result<u32, Error> {
+    fn prepare_phy(&mut self) -> Result<(), Error> {
         let modes = self.phy_read(PHY_SPECIAL_MODES)?;
         if modes & PHY_MODE_MASK == PHY_MODE_POWERDOWN {
             self.phy_command(PHY_SPECIAL_MODES, Some(modes | PHY_MODE_ALL))?;
@@ -125,26 +125,12 @@ impl<H: Host> Registers<'_, H> {
         self.phy_wait_clear(PHY_CONTROL, PHY_SOFT_RESET)?;
         // Advertise 10/100, half and full duplex, without pause frames.
         self.phy_command(PHY_ADVERTISE, Some(0x01e1))?;
-        self.phy_command(PHY_CONTROL, Some(0x1200))?;
-        for _ in 0..100 {
-            self.host.delay_us(50_000)?;
-            // Link down is latched; the second read gives current state.
-            self.phy_read(PHY_STATUS)?;
-            let status = self.phy_read(PHY_STATUS)?;
-            if status & (LINK_UP | NEGOTIATED) == (LINK_UP | NEGOTIATED) {
-                return match self.phy_read(PHY_SPECIAL)? & 0x1c {
-                    0x14 | 0x18 => Ok(MAC_FULL_DUPLEX),
-                    0x04 | 0x08 => Ok(MAC_DISABLE_RX_OWN),
-                    _ => Err(Error::Link),
-                };
-            }
-        }
-        Err(Error::Link)
+        self.phy_command(PHY_CONTROL, Some(0x1200))
     }
 }
 
-/// Configure the enumerated USB Ethernet function without touching its EEPROM.
-pub fn init(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(), Error> {
+/// Configures the USB function and PHY without waiting for a network link.
+pub fn prepare(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(), Error> {
     if mac == [0; 6] || mac[0] & 1 != 0 {
         return Err(Error::Unsupported);
     }
@@ -165,23 +151,46 @@ pub fn init(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(), Er
     regs.write(HW_CFG, cfg)?;
     regs.write(COE_CR, 0)?;
     regs.write(VLAN1, 0x8100)?;
-
-    let mode = regs.negotiate()?;
-    regs.write(MAC_CR, mode | MAC_TX)?;
-    regs.write(TX_CFG, TX_ON)?;
-    regs.write(MAC_CR, mode | MAC_TX | MAC_RX)
+    regs.prepare_phy()
 }
 
-/// Whether the cable is connected at this moment.
-#[allow(dead_code)]
-pub fn link(host: &mut impl Host, device: Device) -> Result<bool, Error> {
-    let mut regs = Registers {
-        host,
-        address: device.address,
-    };
-    // Link down is latched; the second read gives the current state.
+/// Configures and negotiates an adapter for the finite Ethernet trial.
+pub fn init(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(), Error> {
+    prepare(host, device, mac)?;
+    for _ in 0..100 {
+        host.delay_us(50_000)?;
+        match activate(host, device)? {
+            LinkState::Up => return Ok(()),
+            LinkState::Down | LinkState::Negotiating => {}
+        }
+    }
+    Err(Error::Link)
+}
+
+/// Polls link negotiation once and enables an established connection.
+pub fn activate(
+    host: &mut impl Host,
+    device: Device,
+) -> Result<LinkState, Error> {
+    let mut regs = Registers { host, address: device.address };
+    // Link down is latched; the second read gives current state.
     regs.phy_read(PHY_STATUS)?;
-    Ok(regs.phy_read(PHY_STATUS)? & LINK_UP != 0)
+    let status = regs.phy_read(PHY_STATUS)?;
+    if status & LINK_UP == 0 {
+        return Ok(LinkState::Down);
+    }
+    if status & NEGOTIATED == 0 {
+        return Ok(LinkState::Negotiating);
+    }
+    let mode = match regs.phy_read(PHY_SPECIAL)? & 0x1c {
+        0x14 | 0x18 => MAC_FULL_DUPLEX,
+        0x04 | 0x08 => MAC_DISABLE_RX_OWN,
+        _ => return Err(Error::Link),
+    };
+    regs.write(MAC_CR, mode | MAC_TX)?;
+    regs.write(TX_CFG, TX_ON)?;
+    regs.write(MAC_CR, mode | MAC_TX | MAC_RX)?;
+    Ok(LinkState::Up)
 }
 
 /// Device registers, then PHY registers, for diagnostics. Changes no settings.
@@ -271,6 +280,9 @@ mod tests {
         phy: [u16; 32],
         stuck: Option<u16>,
         stuck_phy_reset: bool,
+        cable: bool,
+        negotiating: bool,
+        negotiation_stuck: bool,
         control_len: usize,
         elapsed: u32,
         data: [u8; 1536],
@@ -281,13 +293,16 @@ mod tests {
     impl Fake {
         fn new() -> Self {
             let mut phy = [0; 32];
-            phy[1] = 0x24;
+            phy[1] = LINK_UP;
             phy[31] = 0x18;
             Self {
                 regs: [0; 80],
                 phy,
                 stuck: None,
                 stuck_phy_reset: false,
+                cable: true,
+                negotiating: true,
+                negotiation_stuck: false,
                 control_len: 4,
                 elapsed: 0,
                 data: [0; 1536],
@@ -328,6 +343,13 @@ mod tests {
                                         phy_value
                                     };
                                 } else {
+                                    if phy_reg == PHY_STATUS as usize {
+                                        if self.cable {
+                                            self.phy[phy_reg] |= LINK_UP;
+                                        } else {
+                                            self.phy[phy_reg] &= !LINK_UP;
+                                        }
+                                    }
                                     self.regs[0x118 / 4] = u32::from(self.phy[phy_reg]);
                                 }
                                 self.regs[reg] &= !1;
@@ -363,13 +385,26 @@ mod tests {
         fn delay_us(&mut self, us: u32) -> Result<(), Error> {
             self.elapsed += us;
             assert!(self.elapsed < 6_000_000);
+            if self.negotiating
+                && !self.negotiation_stuck
+                && us == 50_000
+                && self.phy[PHY_CONTROL as usize] == 0x1200
+            {
+                self.negotiating = false;
+                self.phy[PHY_STATUS as usize] |= NEGOTIATED;
+            }
+            if !self.cable {
+                self.phy[PHY_STATUS as usize] &= !LINK_UP;
+            } else {
+                self.phy[PHY_STATUS as usize] |= LINK_UP;
+            }
             Ok(())
         }
     }
 
     #[test]
     fn configures_single_frame_io_and_negotiated_duplex() {
-        for (speed, mode) in [(0x18, 0x10000c), (0x04, 0x80000c)] {
+        for (speed, mode) in [(0x18, 0x10000c), (0x04, 0x80000c), (0x14, 0x10000c)] {
             let mut host = Fake::new();
             host.phy[18] = 0x00c0;
             host.phy[31] = speed;
@@ -388,6 +423,37 @@ mod tests {
     }
 
     #[test]
+    fn activation_polls_without_waiting_or_enabling_pending_links() {
+        let mut host = Fake::new();
+        prepare(&mut host, DEVICE, MAC).unwrap();
+        host.negotiating = true;
+        assert_eq!(activate(&mut host, DEVICE), Ok(LinkState::Negotiating));
+        assert_eq!(host.regs[MAC_CR as usize / 4], 0);
+        assert_eq!(host.regs[TX_CFG as usize / 4], 0);
+
+        host.cable = false;
+        assert_eq!(activate(&mut host, DEVICE), Ok(LinkState::Down));
+        assert_eq!(host.regs[MAC_CR as usize / 4], 0);
+        assert_eq!(host.regs[TX_CFG as usize / 4], 0);
+
+        host.cable = true;
+        host.phy[31] = 0x04;
+        host.delay_us(50_000).unwrap();
+        assert_eq!(activate(&mut host, DEVICE), Ok(LinkState::Up));
+        assert_eq!(host.regs[MAC_CR as usize / 4], MAC_DISABLE_RX_OWN | MAC_TX | MAC_RX);
+        assert_eq!(host.regs[TX_CFG as usize / 4], TX_ON);
+
+        host.cable = false;
+        assert_eq!(activate(&mut host, DEVICE), Ok(LinkState::Down));
+        host.cable = true;
+        host.phy[31] = 0x18;
+        host.negotiating = true;
+        host.delay_us(50_000).unwrap();
+        assert_eq!(activate(&mut host, DEVICE), Ok(LinkState::Up));
+        assert_eq!(host.regs[MAC_CR as usize / 4], MAC_FULL_DUPLEX | MAC_TX | MAC_RX);
+    }
+
+    #[test]
     fn reset_mii_and_link_waits_are_bounded_before_enabling_tx() {
         for reg in [0x14, 0x20, 0x114] {
             let mut host = Fake::new();
@@ -397,7 +463,7 @@ mod tests {
             assert_eq!(host.regs[0x10 / 4], 0);
         }
         let mut host = Fake::new();
-        host.phy[1] = 4; // Carrier without completed negotiation.
+        host.negotiation_stuck = true; // Carrier without completed negotiation.
         assert_eq!(init(&mut host, DEVICE, MAC), Err(Error::Link));
         assert!(host.elapsed >= 5_000_000);
         assert_eq!(host.regs[0x10 / 4], 0);

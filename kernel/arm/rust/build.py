@@ -23,7 +23,7 @@ def output(*args):
 
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
-          kernel=None, serial_network=False, hid=False):
+          kernel=None, serial_network=False, hid=False, keyboard_test=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -83,7 +83,10 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
     feature = ("native-log-write" if write else "ethernet-log" if sd_log
                else "serial-network" if serial_network else None)
-    features = ["--features", feature] if feature else []
+    selected = [feature] if feature else []
+    if keyboard_test:
+        selected.append("keyboard-test")
+    features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
         Path(item["executable"]) for item in map(json.loads, messages.splitlines())
@@ -101,7 +104,10 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         if ("write_sector" in output(PREFIX + "nm", firmware)) != write:
             sys.exit(f"{name}: SD write code must be present only in the write image")
     if sd_log or kernel:
-        name = f"{kernel}-serial" if serial_network else kernel or "mantos-ethernet-log"
+        if keyboard_test:
+            name = f"{kernel}-keyboard-serial"
+        else:
+            name = f"{kernel}-serial" if serial_network else kernel or "mantos-ethernet-log"
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
     if kernel and re.search("sdhost|write_sector", output(PREFIX + "nm", firmware)):
         sys.exit(f"{name} must not contain SD card code")
@@ -226,6 +232,8 @@ if __name__ == "__main__":
                         help="build MantOS with the status program on the ST7789 display")
     parser.add_argument("--serial-network", action="store_true",
                         help="with --system: use the second serial port as network, for QEMU")
+    parser.add_argument("--keyboard-test", action="store_true",
+                        help="with --system: start the echoing top program for QEMU input")
     parser.add_argument("--address", default="192.168.178.36/24",
                         help="with --system: 'dhcp' or address of the Pi and network length")
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
@@ -256,6 +264,8 @@ if __name__ == "__main__":
         parser.error("--seconds must be from 10 to 86400")
     if args.serial_network and not args.system:
         parser.error("--serial-network requires --system")
+    if args.keyboard_test and not args.system:
+        parser.error("--keyboard-test requires --system")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
     if args.write and not args.native_log or args.sd_log and not args.ethernet:
         parser.error("--write requires --native-log, and --sd-log requires --ethernet")
@@ -300,7 +310,7 @@ if __name__ == "__main__":
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
                                         args.sd_log, args.display, kernel, args.serial_network,
-                                        args.hid)
+                                        args.hid, args.keyboard_test)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,

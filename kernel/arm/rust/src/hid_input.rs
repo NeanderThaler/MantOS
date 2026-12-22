@@ -70,11 +70,12 @@ fn run(host: &mut Dwc) -> Result<usize, Error> {
 
     let mut report = [0u8; 64];
     for _ in 0..POLL_REPORTS {
+        let now_ms = u64::from(board::now() / 1000);
         for index in 0..MAX_DEVICES {
             let Some(device) = devices[index].as_mut() else {
                 continue;
             };
-            let disconnected = match device.poll(host, &mut report) {
+            let disconnected = match device.poll(host, &mut report, now_ms) {
                 Ok(Some(events)) => {
                     consume(events);
                     false
@@ -86,6 +87,8 @@ fn run(host: &mut Dwc) -> Result<usize, Error> {
             if disconnected {
                 consume(device.disconnect());
                 devices[index] = None;
+            } else {
+                consume(device.repeat(now_ms));
             }
         }
         host.delay_us(10_000)?;

@@ -13,6 +13,7 @@ mod enumerate;
 mod ethernet_log;
 mod smsc95xx;
 mod usb;
+mod usb_descriptors;
 
 use frame::Endpoint;
 use mantos_core::net::{diagnostics, frame, ipv4};
