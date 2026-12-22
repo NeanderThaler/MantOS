@@ -805,58 +805,144 @@ pub unsafe fn signal(stage: u8) {
     }
 }
 
+/// What the firmware mailbox did with one request, for diagnostics.
 #[cfg(target_arch = "arm")]
-pub unsafe fn power_and_mac() -> Result<[u8; 6], Error> {
+#[derive(Clone, Copy)]
+pub struct Mailbox {
+    pub sent: u32,
+    pub reply: u32,
+    pub replies: u32,
+    pub status: u32,
+    pub code: u32,
+    pub tag: u32,
+    pub elapsed: u32,
+}
+
+/// Sends one property tag with an eight-byte value and waits for its reply.
+/// `bus` selects the VideoCore alias of the buffer.
+#[cfg(target_arch = "arm")]
+unsafe fn property(
+    tag: u32,
+    value: [u32; 2],
+    bus: u32,
+    limit: u32,
+) -> (Result<[u32; 2], Error>, Mailbox) {
     use core::ptr::{addr_of_mut, read_volatile, write_volatile};
     const MBOX: usize = 0x2000b880;
-    const POWER: u32 = 0x28001;
-    const MAC: u32 = 0x10003;
-    const RESPONSE: u32 = 1 << 31;
-    #[repr(align(16))]
-    struct Property([u32; 13]);
-    // Static even on timeout: the firmware can still own the request buffer.
-    static mut REQUEST: Property = Property([0; 13]);
-    let ptr = addr_of_mut!(REQUEST.0).cast::<u32>();
-    // Old USB power domain 3, on + wait, followed by the board MAC tag.
-    let words = [52, 0, POWER, 8, 0, 3, 3, MAC, 8, 0, 0, 0, 0];
-    for (i, value) in words.into_iter().enumerate() {
-        write_volatile(ptr.add(i), value);
+    const REPLY: *const u32 = MBOX as *const u32;
+    const REPLY_STATUS: *const u32 = (MBOX + 0x18) as *const u32;
+    const REQUEST: *mut u32 = (MBOX + 0x20) as *mut u32;
+    const REQUEST_STATUS: *const u32 = (MBOX + 0x38) as *const u32;
+    const FULL: u32 = 1 << 31;
+    const EMPTY: u32 = 1 << 30;
+    const DONE: u32 = 1 << 31;
+    const PROPERTY_CHANNEL: u32 = 8;
+    #[repr(align(64))]
+    #[derive(Clone, Copy)]
+    struct Buffer([u32; 8]);
+    // One buffer per request: after a timeout the firmware may still own it.
+    static mut BUFFERS: [Buffer; 5] = [Buffer([0; 8]); 5];
+    static mut USED: usize = 0;
+
+    let mut mailbox = Mailbox {
+        sent: 0,
+        reply: 0,
+        replies: 0,
+        status: 0,
+        code: 0,
+        tag: 0,
+        elapsed: 0,
+    };
+    let index = USED;
+    if index >= 5 {
+        return (Err(Error::Buffer), mailbox);
     }
-    let message = ptr as u32 | 0x80000000 | 8;
+    USED = index + 1;
+    let buffer = addr_of_mut!(BUFFERS).cast::<u32>().add(index * 16);
+    for (i, word) in [32, 0, tag, 8, 0, value[0], value[1], 0]
+        .into_iter()
+        .enumerate()
+    {
+        write_volatile(buffer.add(i), word);
+    }
+    let message = buffer as u32 | bus | PROPERTY_CHANNEL;
     let start = now();
-    let mut sent = false;
-    for _ in 0..1_000_000 {
-        if now().wrapping_sub(start) >= 500000 {
+    let mut done = false;
+    loop {
+        mailbox.elapsed = now().wrapping_sub(start);
+        if mailbox.elapsed >= limit {
             break;
         }
-        if !sent {
-            if read_volatile((MBOX + 0x38) as *const u32) & (1 << 31) == 0 {
-                write_volatile((MBOX + 0x20) as *mut u32, message);
-                sent = true;
+        if mailbox.sent == 0 {
+            if read_volatile(REQUEST_STATUS) & FULL == 0 {
+                write_volatile(REQUEST, message);
+                mailbox.sent = message;
             }
-        } else if read_volatile((MBOX + 0x18) as *const u32) & (1 << 30) == 0
-            && read_volatile(MBOX as *const u32) == message
-        {
+        } else if read_volatile(REPLY_STATUS) & EMPTY == 0 {
+            mailbox.reply = read_volatile(REPLY);
+            mailbox.replies += 1;
             drain();
-            let get = |index| read_volatile(ptr.add(index));
-            if get(1) != RESPONSE
-                || get(2) != POWER
-                || get(4) != RESPONSE | 8
-                || get(5) != 3
-                || get(6) & 3 != 1
-                || get(7) != MAC
-                || get(9) != RESPONSE | 6
-            {
-                return Err(Error::Transfer);
+            // The buffer proves completion. Like Linux, do not require the
+            // firmware to repeat the address in the same form.
+            if mailbox.reply & 15 == PROPERTY_CHANNEL && read_volatile(buffer.add(1)) & DONE != 0 {
+                done = true;
+                break;
             }
-            let mut mac = [0; 6];
-            mac[..4].copy_from_slice(&get(10).to_le_bytes());
-            mac[4..].copy_from_slice(&get(11).to_le_bytes()[..2]);
-            if mac == [0; 6] || mac[0] & 1 != 0 {
-                return Err(Error::Descriptor);
-            }
-            return Ok(mac);
         }
     }
-    Err(Error::Timeout)
+    drain();
+    mailbox.status = read_volatile(REPLY_STATUS);
+    mailbox.code = read_volatile(buffer.add(1));
+    mailbox.tag = read_volatile(buffer.add(4));
+    let result = if !done {
+        Err(Error::Timeout)
+    } else if mailbox.code != DONE || mailbox.tag & DONE == 0 {
+        Err(Error::Transfer)
+    } else {
+        Ok([read_volatile(buffer.add(5)), read_volatile(buffer.add(6))])
+    };
+    (result, mailbox)
+}
+
+/// Reads the board MAC and powers the USB block. `report` receives every
+/// request in turn; its label names the request.
+#[cfg(target_arch = "arm")]
+pub unsafe fn power_and_mac(
+    mut report: impl FnMut(&str, Option<Error>, &Mailbox),
+) -> Result<[u8; 6], Error> {
+    const REVISION: u32 = 0x0000_0001;
+    const MAC: u32 = 0x0001_0003;
+    const POWER: u32 = 0x0002_8001;
+    const USB: u32 = 3;
+    let mut request = |label: &str, tag, value, bus, limit| {
+        let (result, mailbox) = property(tag, value, bus, limit);
+        report(label, result.err(), &mailbox);
+        result
+    };
+
+    // Linux uses the first alias on this board. The others only help to show
+    // why a request fails.
+    let mut answer = Err(Error::Timeout);
+    let mut bus = 0;
+    for alias in [0x8000_0000, 0xc000_0000, 0x4000_0000] {
+        bus = alias;
+        answer = request("firmware", REVISION, [0; 2], bus, 1_000_000);
+        if answer.is_ok() {
+            break;
+        }
+    }
+    answer?;
+
+    let [low, high] = request("MAC", MAC, [0; 2], bus, 1_000_000)?;
+    let mut mac = [0; 6];
+    mac[..4].copy_from_slice(&low.to_le_bytes());
+    mac[4..].copy_from_slice(&high.to_le_bytes()[..2]);
+    if mac == [0; 6] || mac[0] & 1 != 0 {
+        return Err(Error::Descriptor);
+    }
+    let [device, state] = request("USB power", POWER, [USB, 1], bus, 3_000_000)?;
+    if device != USB || state & 3 != 1 {
+        return Err(Error::Transfer);
+    }
+    Ok(mac)
 }

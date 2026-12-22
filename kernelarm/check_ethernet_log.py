@@ -24,7 +24,9 @@ import check_ethernet as eth
 import check_native_log as sd
 from check_probe import GPIO, PM, TIMER, read_symbols
 
-RECORDS = 6
+RECORDS = 10
+# The stage of each record when nothing fails.
+STAGES = [1, 2, 2, 2, 3, 4, 5, 6]
 LOG_UNUSABLE = 7
 SDHOST = 0x20202000
 BASE, WINDOW, DTB = 0x8000, 0x40000, 0x1BF00000
@@ -145,6 +147,12 @@ def new_records(before, after, first, run_id, limit=RECORDS):
     return records
 
 
+def check_stages(records, stage, code):
+    assert [r.stage for r in records] == [s for s in STAGES if s <= stage], records
+    assert [r.error_code for r in records[:-1]] == [0] * (len(records) - 1)
+    assert records[-1].error_code == (0 if code == 1 else code)
+
+
 def simulate(name, image, symbols, network, tree, before, first, fault, stage, code,
              writes_allowed=None):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -177,11 +185,17 @@ def simulate(name, image, symbols, network, tree, before, first, fault, stage, c
         assert not records and not card.written and not model.powered
         return records
     # A refused write ends logging, never the network trial.
-    expected = stage if writes_allowed is None else writes_allowed
-    assert len(card.written) == (expected if writes_allowed is None else expected + 1)
-    assert [r.stage for r in records] == list(range(1, expected + 1))
-    if writes_allowed is None:
-        assert [r.error_code for r in records] == [0] * (stage - 1) + [0 if code == 1 else code]
+    if writes_allowed is not None:
+        assert [r.stage for r in records] == STAGES[:writes_allowed]
+        assert len(card.written) == writes_allowed + 1
+    elif fault == "no-mail":
+        # Three address forms are tried, each in its own buffer.
+        assert [(r.stage, r.error_code) for r in records] == [(1, 0)] + [(2, code)] * 3
+        assert [m >> 28 for m in model.mail_requests] == [8, 12, 4]
+        assert len({m & 0x0FFFFFFF for m in model.mail_requests}) == 3
+    else:
+        check_stages(records, stage, code)
+        assert len(card.written) == len(records)
     if fault is None:
         model.nic.verify_effects()
         ack = (eth.ACK_MAGIC + struct.pack("!I", network.run_id) + model.nic.challenge_token)
@@ -203,8 +217,7 @@ def emulate(qemu, image, tree, base, first, run_id, stage, code, extra=()):
                              result="ETHERNET_RESULT", extra=extra)
         _, light, reset_at, _ = machine.finish()
         records = new_records(before, sd.contents(card), first, run_id)
-    assert [r.stage for r in records] == list(range(1, stage + 1)), records
-    assert [r.error_code for r in records] == [0] * (stage - 1) + [code]
+    check_stages(records, stage, code)
     assert light >= {(True, True), (False, False)}
     assert 58.5 <= reset_at - 30 * stage <= 60, reset_at
     return records

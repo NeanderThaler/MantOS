@@ -93,7 +93,7 @@ The ELF32 little-endian ARMv6 object identifies `arm1176jzf-s` and calls `__aeab
 
 ## Ethernet trial with an SD log
 
-`--ethernet --sd-log` builds `mantos-ethernet-log.bin`: the Ethernet experiment below, plus up to six records in the verified SD log. **It has only run in simulation.** It opens the log before touching USB and stops if the log is unusable or has fewer than six free slots. The SD driver refuses every sector except those six slots.
+`--ethernet --sd-log` builds `mantos-ethernet-log.bin`: the Ethernet experiment below, plus up to six records in the verified SD log. **On the board it logged two records and stopped at stage 2, the USB power request.** It opens the log before touching USB and stops if the log is unusable or has fewer than six free slots. The SD driver refuses every sector except those six slots.
 
 | Record stage | Saved after | Diagnostic values |
 | --- | --- | --- |
