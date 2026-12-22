@@ -18,11 +18,12 @@
 //! These are error-rollback guarantees for a `BlockDevice` that honors its
 //! unchanged-on-error contract. A device that partially modifies a sector and
 //! then returns an error violates that contract and is outside these guarantees.
-//! They are not power-loss or torn-sector atomicity: a reset can interrupt FAT,
-//! data, or directory writes and leave stale metadata or leaked clusters. The
-//! directory write is only a commit point after a
-//! successful return; this implementation has no journal, cache-flush protocol,
-//! or recovery pass, and makes no real-media atomicity claim.
+//!
+//! A power loss leaves the old or the new content, and may leak clusters: data
+//! and FAT are flushed before the directory entry is written, and the entry
+//! before old clusters are freed. This needs a device that writes a sector
+//! completely or not at all, and that keeps what it has flushed. There is no
+//! journal and no recovery pass.
 
 use crate::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use crate::filesystem::WritableFileSystem;
@@ -290,6 +291,7 @@ impl<B: BlockDevice> Fat32<B> {
             self.validate_file_chain(entry.first_cluster, entry.file_size as usize)?;
         }
         self.remove_directory_entry(&entry)?;
+        self.flush()?;
         if entry.first_cluster != 0 {
             if let Err(error) = self.free_existing_chain(entry.first_cluster) {
                 if self.cleanup_error.is_none() {
@@ -536,13 +538,16 @@ impl<B: BlockDevice> Fat32<B> {
                 input,
                 allocation.count,
                 new_size,
-            ) {
+            ).and_then(|()| self.flush()) {
                 return self.rollback_append(allocation.first, error);
             }
             if let Err(error) = self.update_directory_entry(&entry, allocation.first, new_size_u32)
             {
                 return self.rollback_append(allocation.first, error);
             }
+            // If this fails, nobody knows which content a power loss would leave.
+            // Both are complete, so neither may be freed.
+            self.flush()?;
 
             if entry.first_cluster != 0 {
                 if let Err(error) = self.free_existing_chain(entry.first_cluster) {
@@ -562,7 +567,8 @@ impl<B: BlockDevice> Fat32<B> {
             .find_free_directory_slot(directory)?
             .ok_or(Fat32Error::NoSpace)?;
         if input.is_empty() {
-            return self.write_new_directory_entry(&slot, name, 0, 0);
+            self.write_new_directory_entry(&slot, name, 0, 0)?;
+            return self.flush();
         }
 
         let size = u32::try_from(input.len()).map_err(|_| Fat32Error::NoSpace)?;
@@ -570,13 +576,21 @@ impl<B: BlockDevice> Fat32<B> {
         let allocation = self.allocate_chain(required)?;
         if let Err(error) =
             self.stage_file_data(0, 0, allocation.first, input, allocation.count, input.len())
+                .and_then(|()| self.flush())
         {
             return self.rollback_append(allocation.first, error);
         }
         if let Err(error) = self.write_new_directory_entry(&slot, name, allocation.first, size) {
             return self.rollback_append(allocation.first, error);
         }
-        Ok(())
+        self.flush()
+    }
+
+    /// Everything written before is on the disk before anything that follows. A
+    /// directory entry must never point to clusters that a power loss can undo,
+    /// and clusters must not be reused while an entry on the disk points to them.
+    fn flush(&mut self) -> Result<(), Fat32Error> {
+        self.device.flush().map_err(Fat32Error::Device)
     }
 
     fn rollback_append(&mut self, first: u32, error: Fat32Error) -> Result<(), Fat32Error> {
@@ -797,6 +811,7 @@ impl<B: BlockDevice> Fat32<B> {
             self.device
                 .write_sector(next_lba, &next_sector)
                 .map_err(Fat32Error::Device)?;
+            self.flush()?;
             marker_written = true;
         }
 

@@ -31,6 +31,8 @@ struct FakeDevice {
     fail_write_at: Option<usize>,
     fail_write_at_lba: Vec<(usize, u64)>,
     write_calls: usize,
+    /// Writes since the start in groups; a flush ends a group.
+    groups: Vec<Vec<(u64, Sector)>>,
 }
 
 impl FakeDevice {
@@ -43,6 +45,7 @@ impl FakeDevice {
             fail_write_at: None,
             fail_write_at_lba: Vec::new(),
             write_calls: 0,
+            groups: vec![Vec::new()],
         }
     }
 
@@ -54,6 +57,11 @@ impl FakeDevice {
 impl BlockDevice for FakeDevice {
     fn sector_count(&self) -> u64 {
         self.sectors.len() as u64
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.groups.push(Vec::new());
+        Ok(())
     }
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
@@ -97,6 +105,7 @@ impl BlockDevice for FakeDevice {
             .get_mut(lba as usize)
             .ok_or(BlockError::OutOfBounds)?;
         destination.copy_from_slice(buffer);
+        self.groups.last_mut().unwrap().push((lba, *buffer));
         Ok(())
     }
 }
@@ -518,6 +527,91 @@ fn failed_fat_writes_roll_back_without_touching_old_file() {
         assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello", "{fail_at}");
         assert_eq!(fat_snapshot(&fat), before, "{fail_at}");
     }
+}
+
+/// Runs an operation and calls `check` with the disk after a power loss at every
+/// point. The device may have saved any of the writes since the last flush: here
+/// none, all, only one, or all but one of them.
+fn lose_power(
+    device: FakeDevice,
+    operation: impl Fn(&mut Fat32<FakeDevice>),
+    check: impl Fn(&mut Fat32<FakeDevice>),
+) {
+    let mut saved = device.sectors.clone();
+    let mut fat = Fat32::mount(device).unwrap();
+    operation(&mut fat);
+    let groups = std::mem::take(&mut fat.device_mut().groups);
+    let after = |saved: &[Sector], writes: &[(u64, Sector)], kept: &dyn Fn(usize) -> bool| {
+        let mut device = FakeDevice::new(saved.len() as u64);
+        device.sectors = saved.to_vec();
+        for (index, (lba, sector)) in writes.iter().enumerate() {
+            if kept(index) {
+                device.set_sector(*lba, sector);
+            }
+        }
+        check(&mut Fat32::mount(device).unwrap());
+    };
+    for writes in groups {
+        for end in 0..=writes.len() {
+            after(&saved, &writes[..end], &|_| true);
+            for one in 0..end {
+                after(&saved, &writes[..end], &|index| index == one);
+                after(&saved, &writes[..end], &|index| index != one);
+            }
+        }
+        for (lba, sector) in &writes {
+            saved[*lba as usize] = *sector;
+        }
+    }
+}
+
+#[test]
+fn a_power_loss_leaves_the_old_or_the_new_file() {
+    let new = vec![b'n'; 3 * SECTOR_SIZE];
+    let old = vec![b'o'; 2 * SECTOR_SIZE];
+    let mut fat = mounted();
+    fat.write_file("/HELLO.TXT", &old).unwrap();
+    let mut device = fat.into_inner();
+    device.groups = vec![Vec::new()];
+    let sectors = device.sectors.clone();
+    let start = || {
+        let mut device = FakeDevice::new(sectors.len() as u64);
+        device.sectors = sectors.clone();
+        device
+    };
+    let content = |fat: &mut Fat32<FakeDevice>, path: &str| {
+        let mut output = vec![0; 4 * SECTOR_SIZE];
+        fat.read_file(path, &mut output).ok().map(|length| output[..length].to_vec())
+    };
+
+    lose_power(
+        start(),
+        |fat| fat.write_file("/HELLO.TXT", &new).unwrap(),
+        |fat| {
+            let found = content(fat, "/HELLO.TXT").expect("the file is readable");
+            assert!(found == old || found == new);
+        },
+    );
+    lose_power(
+        start(),
+        |fat| fat.write_file("/OTHER.TXT", &new).unwrap(),
+        |fat| {
+            assert_eq!(content(fat, "/HELLO.TXT").as_ref(), Some(&old));
+            assert!(!fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new));
+        },
+    );
+    // Freed clusters are used again at once.
+    lose_power(
+        start(),
+        |fat| {
+            fat.delete_file("/HELLO.TXT").unwrap();
+            fat.write_file("/OTHER.TXT", &new).unwrap();
+        },
+        |fat| {
+            assert!(!fat.file_exists("/HELLO.TXT") || content(fat, "/HELLO.TXT").as_ref() == Some(&old));
+            assert!(!fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new));
+        },
+    );
 }
 
 #[test]
