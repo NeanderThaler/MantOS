@@ -11,7 +11,8 @@ use crate::syscall::{
 const LIST_CAPACITY: usize = 4096;
 /// The longest name on a FAT disk, and the characters after it.
 const LINE_CAPACITY: usize = 258;
-const LAYOUT_PATH: &str = "/keyboard.conf";
+const LAYOUT_PATH: &str = "/MantOS/conf/keyboard.yml";
+const LEGACY_LAYOUT_PATH: &str = "/keyboard.conf";
 const LAYOUT_CAPACITY: usize = 256;
 
 const ERROR_OUTPUT: u64 = u64::MAX - 3;
@@ -103,6 +104,10 @@ pub fn delete<T: Target>(path: u64) -> u64 {
     with_path::<T>(path, |files, path| Some(files.delete(path).into()))
 }
 
+pub fn make_directory<T: Target>(path: u64) -> u64 {
+    with_path::<T>(path, |files, path| Some(files.create_directory(path).into()))
+}
+
 pub fn exists<T: Target>(path: u64) -> u64 {
     with_path::<T>(path, |files, path| Some(files.is_file(path).into()))
 }
@@ -115,10 +120,28 @@ pub fn is_directory<T: Target>(path: u64) -> u64 {
 #[inline(never)]
 pub fn reload_layout<T: Target>() -> bool {
     let mut bytes = [0; LAYOUT_CAPACITY];
-    T::files(|files| files.read(LAYOUT_PATH, &mut bytes))
+    let new = T::files(|files| files.is_file(LAYOUT_PATH)).unwrap_or(false);
+    let path = if new { LAYOUT_PATH } else { LEGACY_LAYOUT_PATH };
+    T::files(|files| files.read(path, &mut bytes))
         .flatten()
         .and_then(|length| core::str::from_utf8(&bytes[..length]).ok())
-        .is_some_and(keyboard_layout::set_layout_from_config)
+        .and_then(|text| {
+            if new {
+                let document = crate::yaml::Document::parse(text).ok()?;
+                let mut value = [0; 32];
+                let layout = document.get("layout", &mut value)?;
+                if layout == "en" {
+                    keyboard_layout::set_layout_from_config("layout=en").then_some(())
+                } else if layout == "de" {
+                    keyboard_layout::set_layout_from_config("layout=de").then_some(())
+                } else {
+                    None
+                }
+            } else {
+                keyboard_layout::set_layout_from_config(text).then_some(())
+            }
+        })
+        .is_some()
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@
 #![no_std]
 #![no_main]
 
+use core::fmt::Write;
 use core::ptr::{addr_of_mut, write_volatile};
 
 use mantos_core::files::{RamEntry, RamFileSystem};
@@ -56,7 +57,7 @@ macro_rules! program {
     };
 }
 
-static FILES: [RamEntry; 3] = [
+static FILES: [RamEntry; 4] = [
     RamEntry::directory(
         "bin",
         &[
@@ -83,8 +84,21 @@ static FILES: [RamEntry; 3] = [
         )],
     ),
     RamEntry::file("hello.txt", b"Hello\n"),
+    RamEntry::directory(
+        "MantOS",
+        &[RamEntry::directory(
+            "conf",
+            &[
+                RamEntry::file("keyboard.yml", include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/MantOS/conf/keyboard.yml"))),
+                RamEntry::file("network.yml", include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/MantOS/conf/network.yml"))),
+                RamEntry::file("startup.yml", include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/MantOS/conf/startup.yml"))),
+            ],
+        )],
+    ),
 ];
-const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.conf"));
+const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/MantOS/conf/network.yml"));
+const DEFAULT_NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network-default.yml"));
+const DEFAULT_STARTUP: &[&str] = &["/bin/status", "/bin/webserver", "/bin/telnetd"];
 
 /// Programs to look at: when they start, in seconds, and how. Then it repeats.
 /// They leave places for a shell and what it starts.
@@ -155,10 +169,26 @@ fn ticks() -> u64 {
 /// Starts `status` and watches it until the time is over.
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
-    let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
-    // The system goes on without them.
-    let _ = runtime::start::<Pi>("/bin/webserver", &[]);
-    let _ = runtime::start::<Pi>("/bin/telnetd", &[]);
+    let mut status = mantos_core::startup::start::<Pi>(DEFAULT_STARTUP, |problem| {
+        match problem {
+            mantos_core::startup::Problem::Invalid(error) => {
+                let line = error.map_or(0, |error| error.line);
+                let _ = write!(console::Console, "startup.yml: line {line}; using defaults\n");
+            }
+            mantos_core::startup::Problem::TooLarge => {
+                let _ = write!(console::Console, "startup.yml: too large; using defaults\n");
+            }
+            mantos_core::startup::Problem::TooMany => {
+                let _ = write!(console::Console, "startup.yml: too many programs; using defaults\n");
+            }
+            mantos_core::startup::Problem::Program(path) => {
+                let _ = write!(console::Console, "startup: could not start {path}\n");
+            }
+        }
+    });
+    if status.is_none() {
+        screen::show_text("MantOS runs\n");
+    }
     let mut visitors = Visitors::new();
     let mut pictures = screen::pictures();
     let mut answered = ticks();
@@ -169,7 +199,18 @@ fn run() -> Result<(), Stage> {
             pictures = screen::pictures();
             answered = now;
         }
-        if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
+        if screen::failed() {
+            return Err(Stage::Status);
+        }
+        if let Some(id) = status.filter(|id| !runtime::is_running::<Pi>(*id)) {
+            if runtime::wait::<Pi>(id) != Ok(0) {
+                return Err(Stage::Status);
+            }
+            status = None;
+            screen::show_text("MantOS runs\n");
+            answered = now;
+        }
+        if status.is_some() && now - answered > ANSWER_TICKS {
             return Err(Stage::Status);
         }
         if now >= RUN_TICKS {
@@ -219,7 +260,7 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         let mac = board::power_and_mac(|_, _, _| {}).ok();
         #[cfg(feature = "serial-network")]
         let mac = Some([2, 0, 0, 0, 0, 1]);
-        network::configure(NETWORK, mac);
+        network::configure(NETWORK, DEFAULT_NETWORK, mac);
         if !memory::initialize(dtb) {
             fail(Stage::Board);
         }

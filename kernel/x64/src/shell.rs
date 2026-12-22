@@ -64,6 +64,22 @@ fn write_pid(pid: u32) {
     }
 }
 
+fn write_decimal(mut value: usize) {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    for digit in &digits[at..] {
+        serial::write(*digit);
+    }
+}
+
 fn process_state_name(state: crate::process::ProcessState) -> &'static str {
     match state {
         crate::process::ProcessState::Empty => "empty",
@@ -87,16 +103,32 @@ pub fn read_keyboard() -> Option<u8> {
 }
 
 pub fn run() -> ! {
-    if crate::net::initialized() {
-        match crate::program::spawn("/bin/webserver") {
-            Ok(_) => serial::write_str("WEBSERVER STARTED\n"),
-            Err(()) => serial::write_str("WEBSERVER SPAWN FAILED\n"),
+    let defaults: &[&str] = if crate::net::initialized() {
+        &["/bin/webserver", "/bin/telnetd"]
+    } else {
+        &[]
+    };
+    let _ = mantos_core::startup::start::<crate::process::Pc>(defaults, |problem| {
+        match problem {
+            mantos_core::startup::Problem::Invalid(error) => {
+                let line = error.map_or(0, |error| error.line);
+                serial::write_str("startup.yml: line ");
+                write_decimal(line);
+                serial::write_str("; using defaults\n");
+            }
+            mantos_core::startup::Problem::TooLarge => {
+                serial::write_str("startup.yml: too large; using defaults\n");
+            }
+            mantos_core::startup::Problem::TooMany => {
+                serial::write_str("startup.yml: too many programs; using defaults\n");
+            }
+            mantos_core::startup::Problem::Program(path) => {
+                serial::write_str("startup: could not start ");
+                serial::write_str(path);
+                serial::write(b'\n');
+            }
         }
-        match crate::program::spawn("/bin/telnetd") {
-            Ok(_) => serial::write_str("TELNETD STARTED\n"),
-            Err(()) => serial::write_str("TELNETD SPAWN FAILED\n"),
-        }
-    }
+    });
     let mut command = [0u8; 256];
     let mut length = 0usize;
     let mut shift = false;

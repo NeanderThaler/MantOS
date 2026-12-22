@@ -23,6 +23,7 @@ SECTIONS = {
         "network": "Network",
         "graphics": "Graphics",
         "syscalls": "System calls",
+        "settings": "Settings",
         "implementation": "Features and limitations",
     },
     "PC": {

@@ -47,6 +47,7 @@ pub static mut SCREEN_SENDING: u32 = 0;
 /// The process that draws, or zero.
 static mut OWNER: u32 = 0;
 static mut PICTURES: u32 = 0;
+static mut DISPLAY_FAILED: bool = false;
 
 pub struct Timer;
 
@@ -148,6 +149,26 @@ pub fn pictures() -> u32 {
     unsafe { addr_of!(PICTURES).read_volatile() }
 }
 
+pub fn failed() -> bool {
+    unsafe { addr_of!(DISPLAY_FAILED).read_volatile() }
+}
+
+/// Shows a kernel message when no status program owns the display.
+pub fn show_text(text: &str) {
+    let canvas = unsafe { &*addr_of!(CANVAS) };
+    canvas.fill(canvas.bounds(), 0);
+    for (index, character) in text.chars().enumerate() {
+        canvas.draw_glyph(
+            canvas.bounds(),
+            index as i32 * 8,
+            0,
+            character as u32,
+            0x00ff_ffff,
+        );
+    }
+    present(canvas);
+}
+
 /// The first and last column that differ from what the display shows.
 fn changed_columns(row: &[u32], shown: &[u16]) -> Option<(usize, usize)> {
     let differs = |column: &usize| color(row[*column]) != shown[*column];
@@ -184,6 +205,7 @@ pub fn present(canvas: &Canvas) -> bool {
     unsafe { addr_of_mut!(SCREEN_SENDING).write_volatile(1) };
     for y in canvas.dirty_region().rows() {
         if unsafe { show_row(y) }.is_err() {
+                unsafe { DISPLAY_FAILED = true };
             return false;
         }
         interrupts::handle_pending();

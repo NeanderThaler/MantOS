@@ -65,59 +65,66 @@ impl NetworkConfig {
         self
     }
 
-    /// Reads `address 192.168.1.5/24` and `gateway 192.168.1.1`, each on a line.
-    /// `address dhcp` can have `fallback 192.168.1.5/24` with a gateway.
     pub fn parse(text: &str, mac: [u8; 6]) -> Option<Self> {
-        let (mut address, mut fallback, mut gateway, mut dns) = (None, None, None, None);
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let (key, value) = line.trim().split_once(' ')?;
-            let value = value.trim();
-            let repeated = match (key, value) {
-                ("address", "dhcp") => address.replace(None).is_some(),
-                ("address", _) => address.replace(Some(parse_network(value)?)).is_some(),
-                ("fallback", _) => fallback.replace(parse_network(value)?).is_some(),
-                ("gateway", _) => gateway.replace(parse_address(value)?).is_some(),
-                ("dns", _) => {
-                    let server = parse_address(value)?;
-                    if server == 0
-                        || server == u32::MAX
-                        || server >> 24 == 127
-                        || server >> 24 >= 224
-                    {
-                        return None;
-                    }
-                    dns.replace(server).is_some()
-                }
-                _ => return None,
-            };
-            if repeated {
-                return None;
+        Self::parse_yaml(text, mac).ok()
+    }
+
+    /// Reads YAML settings and reports the line that made them invalid.
+    pub fn parse_yaml(text: &str, mac: [u8; 6]) -> Result<Self, usize> {
+        use crate::yaml::Document;
+        let document = Document::parse(text).map_err(|error| error.line)?;
+        document.check_names(&["address", "fallback", "gateway", "dns"])?;
+        let line = |name| document.line(name).unwrap_or(1);
+        let (automatic, fixed) = {
+            let mut buffer = [0; 128];
+            let address = document.get("address", &mut buffer).ok_or_else(|| line("address"))?;
+            if address == "dhcp" {
+                (true, None)
+            } else {
+                (false, Some(parse_network(address).ok_or_else(|| line("address"))?))
             }
-        }
-        let address = address?;
-        if address.is_some() && fallback.is_some()
-            || address.is_none() && dns.is_some() && fallback.is_none()
+        };
+        let fallback = {
+            let mut buffer = [0; 128];
+            document.get("fallback", &mut buffer)
+                .map(|text| parse_network(text).ok_or_else(|| line("fallback")))
+                .transpose()?
+        };
+        let gateway = {
+            let mut buffer = [0; 128];
+            document.get("gateway", &mut buffer)
+                .map(|text| parse_address(text).ok_or_else(|| line("gateway")))
+                .transpose()?
+        };
+        let dns = {
+            let mut buffer = [0; 128];
+            document.get("dns", &mut buffer).map(|text| {
+                let server = parse_address(text).ok_or_else(|| line("dns"))?;
+                if server == 0 || server == u32::MAX || server >> 24 == 127 || server >> 24 >= 224 {
+                    return Err(line("dns"));
+                }
+                Ok(server)
+            }).transpose()?
+        };
+        if fixed.is_some() && fallback.is_some()
+            || !automatic && fallback.is_some()
+            || automatic && dns.is_some() && fallback.is_none()
         {
-            return None;
+            return Err(line("address"));
         }
-        let known = match (address.or(fallback), gateway) {
+        let known = match (fixed.or(fallback), gateway) {
             (None, None) => None,
-            (None, Some(_)) => return None,
+            (None, Some(_)) => return Err(line("gateway")),
             (Some((ip, netmask)), gateway) => {
                 let config = Config { mac, ip, netmask, gateway: gateway.unwrap_or(0) };
-                let usable = valid_fixed_address(config.gateway, netmask)
-                    && config.is_neighbor(config.gateway);
-                if config.gateway != 0 && !usable {
-                    return None;
+                if config.gateway != 0 && !(valid_fixed_address(config.gateway, netmask) && config.is_neighbor(config.gateway)) {
+                    return Err(line("gateway"));
                 }
                 Some(config)
             }
         };
-        let settings = match address {
-            Some(_) => Self::fixed(known?),
-            None => Self::automatic(mac, known),
-        };
-        Some(settings.with_dns(dns.unwrap_or(0)))
+        let settings = if automatic { Self::automatic(mac, known) } else { Self::fixed(known.ok_or(1usize)?) };
+        Ok(settings.with_dns(dns.unwrap_or(0)))
     }
 }
 
@@ -1814,12 +1821,12 @@ mod tests {
 
     #[test]
     fn settings_are_read_from_text() {
-        let text = "address 192.168.178.36/24\r\n\n gateway 192.168.178.1 \n";
+        let text = "address: 192.168.178.36/24\r\n\ngateway: 192.168.178.1\n";
         let config = NetworkConfig::parse(text, ME.mac).map(|settings| settings.config).unwrap();
         assert_eq!((config.ip, config.gateway), (0xc0a8_b224, 0xc0a8_b201));
         assert_eq!((config.netmask, config.mac), (0xffff_ff00, ME.mac));
-        for text in ["", "address 1.2.3.4", "address 1.2.3/24", "address 1.2.3.4.5/24",
-            "address 1.2.3.256/24", "address 1.2.3.4/31", "adress 1.2.3.4/24"] {
+        for text in ["", "address: 1.2.3.4", "address: 1.2.3/24", "address: 1.2.3.4.5/24",
+            "address: 1.2.3.256/24", "address: 1.2.3.4/31", "adress: 1.2.3.4/24"] {
             assert_eq!(NetworkConfig::parse(text, ME.mac).map(|settings| settings.config), None, "{text}");
         }
     }
@@ -2286,9 +2293,9 @@ mod tests {
 
     fn automatic_stack(fallback: bool) -> std::boxed::Box<Stack> {
         let text = if fallback {
-            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2"
+            "address: dhcp\nfallback: 10.0.2.15/24\ngateway: 10.0.2.2"
         } else {
-            "address dhcp"
+            "address: dhcp"
         };
         let settings = NetworkConfig::parse(text, ME.mac).unwrap();
         let mut stack = std::boxed::Box::new(Stack::new());
@@ -2449,32 +2456,32 @@ mod tests {
     #[test]
     fn automatic_settings_and_bad_fallback_text() {
         let settings = NetworkConfig::parse(
-            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2",
+            "address: dhcp\nfallback: 10.0.2.15/24\ngateway: 10.0.2.2",
             ME.mac,
         )
         .unwrap();
         assert!(settings.automatic);
         assert_eq!(settings.config.ip, 0);
         assert_eq!(settings.fallback, Some(ME));
-        let without = NetworkConfig::parse("address dhcp", ME.mac);
+        let without = NetworkConfig::parse("address: dhcp", ME.mac);
         assert_eq!(without, Some(NetworkConfig::automatic(ME.mac, None)));
         for text in [
-            "address dhcp\nfallback 10.0.2.15",
-            "address dhcp\nfallback 10.0.2.256/24",
-            "address dhcp\nfallback 10.0.2.15/31",
-            "address dhcp\nfallback 10.0.2.0/24",
-            "address dhcp\nfallback 10.0.2.255/24",
-            "address dhcp\nfallback 10.0.2.15/24 extra",
-            "address dhcp\naddress 10.0.2.15/24",
-            "address dhcp\ngateway 10.0.2.2",
-            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.3.2",
-            "address 10.0.2.15/24\nfallback 10.0.2.16/24",
-            "address dhcp\ndns 10.0.2.3",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 0.0.0.0",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 255.255.255.255",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 224.0.0.1",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 127.0.0.1",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 10.0.2.3\ndns 10.0.2.4",
+            "address: dhcp\nfallback: 10.0.2.15",
+            "address: dhcp\nfallback: 10.0.2.256/24",
+            "address: dhcp\nfallback: 10.0.2.15/31",
+            "address: dhcp\nfallback: 10.0.2.0/24",
+            "address: dhcp\nfallback: 10.0.2.255/24",
+            "address: dhcp\nfallback: 10.0.2.15/24 extra",
+            "address: dhcp\naddress: 10.0.2.15/24",
+            "address: dhcp\ngateway: 10.0.2.2",
+            "address: dhcp\nfallback: 10.0.2.15/24\ngateway: 10.0.3.2",
+            "address: 10.0.2.15/24\nfallback: 10.0.2.16/24",
+            "address: dhcp\ndns: 10.0.2.3",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 0.0.0.0",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 255.255.255.255",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 224.0.0.1",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 127.0.0.1",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 10.0.2.3\ndns: 10.0.2.4",
         ] {
             assert_eq!(NetworkConfig::parse(text, ME.mac), None, "{text}");
         }
@@ -2508,14 +2515,14 @@ mod tests {
         empty.configure_network(NetworkConfig::automatic(ME.mac, None));
         assert_eq!(empty.dns_server(), 0);
 
-        let fixed = NetworkConfig::parse("address 192.168.178.36/24\ndns 8.8.4.4", ME.mac)
+        let fixed = NetworkConfig::parse("address: 192.168.178.36/24\ndns: 8.8.4.4", ME.mac)
             .unwrap();
         let mut stack = std::boxed::Box::new(Stack::new());
         stack.configure_network(fixed);
         assert_eq!(stack.dns_server(), 0x0808_0404);
 
         let automatic = NetworkConfig::parse(
-            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2\ndns 10.0.2.3",
+            "address: dhcp\nfallback: 10.0.2.15/24\ngateway: 10.0.2.2\ndns: 10.0.2.3",
             ME.mac,
         )
         .unwrap();

@@ -5,6 +5,7 @@
 //! the frames between it and the adapter. If the adapter fails, the thread starts
 //! over, and everything else goes on.
 
+use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use mantos_core::net::stack::{Link, NetworkConfig, Stack, MAX_FRAME};
@@ -43,12 +44,20 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
 ///
 /// # Safety
 /// Call once, before threads run.
-pub unsafe fn configure(settings: &str, mac: Option<[u8; 6]>) {
+pub unsafe fn configure(settings: &str, defaults: &str, mac: Option<[u8; 6]>) {
     MAC = mac;
-    let config = mac.and_then(|mac| NetworkConfig::parse(settings, mac));
-    match config {
-        Some(config) => with_stack(|stack| stack.configure_network(config)),
-        None => MAC = None,
+    let config = match mac {
+        Some(mac) => match NetworkConfig::parse_yaml(settings, mac) {
+            Ok(config) => Some(config),
+            Err(line) => {
+                let _ = write!(crate::console::Console, "network.yml: line {line}; using defaults\n");
+                NetworkConfig::parse_yaml(defaults, mac).ok()
+            }
+        },
+        None => None,
+    };
+    if let Some(config) = config {
+        with_stack(|stack| stack.configure_network(config));
     }
 }
 

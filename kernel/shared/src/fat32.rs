@@ -278,6 +278,65 @@ impl<B: BlockDevice> Fat32<B> {
         self.write_result(path, input, true)
     }
 
+    /// Creates one directory below an existing parent using an 8.3 name.
+    ///
+    /// The new cluster and its `.` and `..` entries are written before the
+    /// parent directory entry is committed. A failed creation never exposes a
+    /// partial directory; cleanup failure may leave its cluster allocated.
+    pub fn create_directory(&mut self, path: &str) -> Result<(), Fat32Error> {
+        let (parent, component) = split_parent(path)?;
+        let directory = self.find_directory(parent)?;
+        match self.find_entry(directory, component) {
+            Ok(entry) if entry.attributes & ATTR_DIRECTORY != 0 => {
+                return Err(Fat32Error::File(FileError::IsDirectory));
+            }
+            Ok(_) => return Err(Fat32Error::File(FileError::InvalidPath)),
+            Err(Fat32Error::File(FileError::NotFound)) => {}
+            Err(error) => return Err(error),
+        }
+
+        let name = short_name(component).ok_or(Fat32Error::InvalidName)?;
+        let slot = self
+            .find_free_directory_slot(directory)?
+            .ok_or(Fat32Error::NoSpace)?;
+        let allocation = self.allocate_chain(1)?;
+        let first = allocation.first;
+        let mut sector = [0u8; SECTOR_SIZE];
+        for (offset, name, cluster) in [
+            (0, *b".          ", first),
+            (32, *b"..         ", directory),
+        ] {
+            sector[offset..offset + 11].copy_from_slice(&name);
+            sector[offset + 11] = ATTR_DIRECTORY;
+            sector[offset + 20..offset + 22]
+                .copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
+            sector[offset + 26..offset + 28].copy_from_slice(&(cluster as u16).to_le_bytes());
+        }
+
+        for sector_index in 0..self.geometry.sectors_per_cluster() {
+            let lba = match self.cluster_lba(first, sector_index) {
+                Ok(lba) => lba,
+                Err(error) => return self.rollback_append(first, error),
+            };
+            if sector_index != 0 {
+                sector.fill(0);
+            }
+            if let Err(error) = self.device.write_sector(lba, &sector) {
+                return self.rollback_append(first, error.into());
+            }
+        }
+        if let Err(error) = self.write_new_directory_entry_with_attributes(
+            &slot,
+            name,
+            first,
+            0,
+            ATTR_DIRECTORY,
+        ) {
+            return self.rollback_append(first, error);
+        }
+        Ok(())
+    }
+
     /// Deletes a file, invalidating its directory entries before freeing clusters.
     pub fn delete_file(&mut self, path: &str) -> Result<(), Fat32Error> {
         let (parent, component) = split_parent(path)?;
@@ -747,13 +806,24 @@ impl<B: BlockDevice> Fat32<B> {
         first_cluster: u32,
         size: u32,
     ) -> Result<(), Fat32Error> {
+        self.write_new_directory_entry_with_attributes(slot, name, first_cluster, size, 0x20)
+    }
+
+    fn write_new_directory_entry_with_attributes(
+        &mut self,
+        slot: &DirectorySlot,
+        name: [u8; 11],
+        first_cluster: u32,
+        size: u32,
+        attributes: u8,
+    ) -> Result<(), Fat32Error> {
         let mut sector = [0u8; SECTOR_SIZE];
         self.device
             .read_sector(slot.lba, &mut sector)
             .map_err(Fat32Error::Device)?;
         let mut entry = [0u8; 32];
         entry[..11].copy_from_slice(&name);
-        entry[11] = 0x20;
+        entry[11] = attributes;
         entry[20..22].copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
         entry[26..28].copy_from_slice(&(first_cluster as u16).to_le_bytes());
         entry[28..32].copy_from_slice(&size.to_le_bytes());

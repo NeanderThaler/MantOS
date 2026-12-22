@@ -118,6 +118,10 @@ fn get_u32(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
+fn get_u16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
 fn set_partition(sector: &mut [u8], index: usize, partition_type: u8, start: u32, count: u32) {
     let offset = 446 + index * 16;
     sector[offset] = 0x80;
@@ -396,6 +400,104 @@ fn creates_and_appends_missing_and_existing_files() {
     assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello world");
     append(&mut fat, "/empty.txt", b"").unwrap();
     assert_eq!(read(&mut fat, "/empty.txt"), b"");
+}
+
+#[test]
+fn creates_a_zeroed_directory_with_dot_entries_and_mirrored_fat() {
+    let mut device = valid_device();
+    device.sectors[(DATA_LBA + 2) as usize].fill(0xa5);
+    let mut fat = Fat32::mount(device).unwrap();
+
+    fat.create_directory("Projects").unwrap();
+
+    assert_eq!(fat_entry(fat.device(), FAT1_LBA, 4), FAT32_EOC);
+    assert_eq!(fat_entry(fat.device(), FAT2_LBA, 4), FAT32_EOC);
+    let root = &fat.device().sectors[ROOT_LBA as usize];
+    assert_eq!(&root[32..43], b"Projects   ");
+    assert_eq!(root[32 + 11], 0x10);
+    assert_eq!(get_u16(root, 32 + 26), 4);
+    assert_eq!(get_u32(root, 32 + 28), 0);
+    assert_eq!(root[64], 0);
+
+    let directory = &fat.device().sectors[(DATA_LBA + 2) as usize];
+    assert_eq!(&directory[..11], b".          ");
+    assert_eq!(&directory[32..43], b"..         ");
+    for offset in [0, 32] {
+        assert_eq!(directory[offset + 11], 0x10);
+        assert_eq!(get_u16(directory, offset + 20), 0);
+        assert_eq!(
+            get_u16(directory, offset + 26),
+            if offset == 0 { 4 } else { 2 }
+        );
+        assert_eq!(get_u32(directory, offset + 28), 0);
+    }
+    assert!(directory[64..].iter().all(|byte| *byte == 0));
+    assert!(fat.directory_exists("/projects"));
+}
+
+#[test]
+fn creates_one_directory_below_an_existing_parent() {
+    let mut device = valid_device();
+    add_directory(&mut device);
+    let mut fat = Fat32::mount(device).unwrap();
+
+    fat.create_directory("/docs/NewDir").unwrap();
+
+    assert!(fat.directory_exists("/DOCS/NEWDIR"));
+    assert_eq!(read(&mut fat, "/docs/inner.txt"), b"nested");
+    let root = &fat.device().sectors[ROOT_LBA as usize];
+    assert_eq!(root[32 + 11], 0x10);
+    let parent = &fat.device().sectors[(DATA_LBA + 2) as usize];
+    assert_eq!(&parent[32..43], b"NewDir     ");
+    assert_eq!(parent[32 + 11], 0x10);
+    assert_eq!(get_u16(parent, 32 + 26), 6);
+    let new_directory = &fat.device().sectors[(DATA_LBA + 4) as usize];
+    assert_eq!(get_u16(new_directory, 26), 6);
+    assert_eq!(get_u16(new_directory, 32 + 26), 4);
+}
+
+#[test]
+fn rejects_invalid_directory_creation_without_writing() {
+    let mut fat = mounted();
+    let before = fat.device().sectors.clone();
+    for path in [
+        "",
+        "/",
+        ".",
+        "..",
+        "docs/child",
+        "/HELLO.TXT/child",
+        "/HELLO.TXT",
+        "/too-long-name",
+        "/bad/name/",
+        "/a\\b",
+    ] {
+        assert!(fat.create_directory(path).is_err(), "{path}");
+    }
+    assert_eq!(fat.device().sectors, before);
+}
+
+#[test]
+fn failed_directory_creation_never_exposes_a_partial_directory() {
+    // Two mirrored FAT writes, one new-cluster write, and the parent commit.
+    for fail_at in 1..=4 {
+        let mut device = valid_device();
+        device.sectors[(DATA_LBA + 2) as usize].fill(0xa5);
+        let root_before = device.sectors[ROOT_LBA as usize];
+        let mut fat = Fat32::mount(device).unwrap();
+        let fat_before = fat_snapshot(&fat);
+        fat.device_mut().fail_write_at = Some(fail_at);
+
+        assert!(fat.create_directory("/Projects").is_err(), "{fail_at}");
+        assert!(!fat.directory_exists("/Projects"), "{fail_at}");
+        assert_eq!(read(&mut fat, "/HELLO.TXT"), b"hello", "{fail_at}");
+        assert_eq!(
+            fat.device().sectors[ROOT_LBA as usize],
+            root_before,
+            "{fail_at}"
+        );
+        assert_eq!(fat_snapshot(&fat), fat_before, "{fail_at}");
+    }
 }
 
 #[test]

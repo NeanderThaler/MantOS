@@ -170,22 +170,47 @@ def _check_many_programs(telnet_port, count=300):
     if used[0] != used[1]:
         raise RuntimeError(f"memory was not freed: {used} KiB in use after each round")
 
+def _write_telnet_only(disk, run_dir):
+    tools = Path.home() / ".cache/mantos-qa/root/usr/bin"
+    mmd = tools / "mmd"
+    mcopy = tools / "mcopy"
+    if not mmd.exists() or not mcopy.exists():
+        raise RuntimeError("mtools are required for the startup regression")
+    for directory in ("MantOS", "MantOS/conf"):
+        subprocess.run([mmd, "-i", f"{disk}@@1048576", f"::{directory}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    startup = run_dir / "startup.yml"
+    startup.write_text("programs:\n  - /bin/telnetd\n")
+    subprocess.run([mcopy, "-o", "-i", f"{disk}@@1048576", startup,
+                    "::/MantOS/conf/startup.yml"], check=True)
+
+
+def _qemu_command(qemu, serial, disk, port, telnet_port):
+    return [
+        qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown",
+        "-serial", f"file:{serial}", "-drive", f"file={disk},format=raw",
+        "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:80,"
+        f"hostfwd=tcp:127.0.0.1:{telnet_port}-:23", "-device", "e1000,netdev=net0",
+    ]
+
+
 def run(disk, kernel, qemu, timeout, run_dir):
     port = _free_port()
     telnet_port = _free_port()
+    while telnet_port == port:
+        telnet_port = _free_port()
     prompt = PROMPT.encode()
     serial = run_dir / "serial.log"
     copy = _prepare_x86_disk(disk, kernel, run_dir)
-    process = subprocess.Popen(
-        [qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown",
-         "-serial", f"file:{serial}", "-drive", f"file={copy},format=raw",
-         "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:80,"
-         f"hostfwd=tcp:127.0.0.1:{telnet_port}-:23", "-device", "e1000,netdev=net0"],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    command = _qemu_command(qemu, serial, copy, port, telnet_port)
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
     def wait(start, needle, description):
-        data = _wait_serial(serial, process, time.monotonic() + timeout,
-                            lambda data: needle in data[start:], description)
+        try:
+            data = _wait_serial(serial, process, time.monotonic() + timeout,
+                                lambda data: needle in data[start:], description)
+        except Exception as error:
+            raise RuntimeError(f"{description}: {error}\n{serial.read_text(errors='replace')}") from error
         return data[start:]
 
     try:
@@ -251,6 +276,31 @@ def run(disk, kernel, qemu, timeout, run_dir):
         if output.count(b"boot: memory checkpoint") != 1:
             raise RuntimeError("the kernel restarted more than once after a warm reset")
         print("PASS: the kernel boots again after a warm reset")
+        _monitor(process, "quit")
+        process.wait(timeout=5)
+        process.stdin.close()
+        _write_telnet_only(copy, run_dir)
+        port = _free_port()
+        telnet_port = _free_port()
+        while telnet_port == port:
+            telnet_port = _free_port()
+        serial = run_dir / "serial-telnet-only.log"
+        command = _qemu_command(qemu, serial, copy, port, telnet_port)
+        start = 0
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        wait(start, prompt, "the prompt with telnet-only startup")
+        wait(start, b"telnetd: listening", "the telnet-only listener")
+        with _telnet(telnet_port, 10):
+            pass
+        try:
+            with socket.create_connection(("127.0.0.1", port), 2) as client:
+                client.settimeout(2)
+                client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                reply = client.recv(100)
+                raise RuntimeError(f"web server started despite telnet-only startup.yml on {port}: {reply!r}")
+        except OSError:
+            pass
+        print("PASS: startup.yml starts telnet without the web server")
         _monitor(process, "quit")
         process.wait(timeout=5)
     finally:
