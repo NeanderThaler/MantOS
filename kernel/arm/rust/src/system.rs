@@ -67,6 +67,7 @@ static FILES: [RamEntry; 3] = [
             program!("parent"),
             program!("status"),
             program!("telnetd"),
+            program!("top"),
             program!("webserver"),
             program!("worker"),
         ],
