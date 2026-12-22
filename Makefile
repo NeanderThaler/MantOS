@@ -86,7 +86,7 @@ bootkernel: boot/stage2/bootkernel.bin kernel.bin
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
-.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check
 arm-build:
 	python3 kernelarm/rust/build.py
 
@@ -98,6 +98,9 @@ arm-native-log:
 QEMU_ARM ?= qemu-system-arm
 arm-native-log-check:
 	python3 kernelarm/check_native_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+
+arm-ethernet-log-check:
+	python3 kernelarm/check_ethernet_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
 arm-check:
 	$(MAKE) -C kernelarm check-reference

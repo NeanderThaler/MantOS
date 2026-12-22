@@ -35,9 +35,9 @@ The write image (52,001 bytes, SHA-256 `55693848aa57f7aa45dd1fdd00fe967f93f3f4fb
 
 ## Next steps
 
-1. **Commit the logging work separately** from the unrelated changes in this tree, when the operator asks.
-2. **Turn the trial into a reusable log.** Let the MantOS ARM kernel record its own startup stages through this path. Keep the location, marker and single-sector write checks.
-3. **Use it to diagnose Ethernet.** A record written before USB setup, and one after each stage, gives the run-specific checkpoint that WP02 and WP08 lack.
+1. **Commit the Ethernet logging changes** when the operator asks. The SD logging work is in commit `733e8da`.
+2. **Run the logged Ethernet image once.** It is built and passes 14 of 14 simulated scenarios, but has not run on the Pi. It writes up to six records and shows which network step fails. Build it for the real addresses with a new run ID, start the PC receiver first, and pin it in the launcher. See the [ARM README](./kernelarm/rust/README.md#ethernet-trial-with-an-sd-log).
+3. **Then make the log part of the normal ARM kernel.** Keep the location, marker and write-range checks.
 
 Every Pi write, boot change or reboot still needs operator approval. Only power-cycle if Linux has not returned after about 10 minutes.
 

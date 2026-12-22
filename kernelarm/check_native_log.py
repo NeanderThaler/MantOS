@@ -183,7 +183,8 @@ def build_images(location, run_id):
 class Machine:
     """One QEMU run, controlled over QMP."""
 
-    def __init__(self, qemu, image, tree, card, directory, feed=False):
+    def __init__(self, qemu, image, tree, card, directory, feed=False,
+                 result="NATIVE_LOG_RESULT", extra=()):
         raw = image.read_bytes()
         symbols = subprocess.check_output(
             ["readelf", "-sW", image.with_suffix(".elf")], text=True)
@@ -191,7 +192,7 @@ class Machine:
         def symbol(name):
             return int(re.search(rf"^\s*\d+: (\w+) .* {name}$", symbols, re.M)[1], 16)
 
-        self.result = symbol("NATIVE_LOG_RESULT")
+        self.result = symbol(result)
         self.last_feed = symbol("NATIVE_LOG_LAST_FEED")
         if not feed:
             at = symbol("native_log_feed_watchdog") - 0x8000
@@ -213,7 +214,7 @@ class Machine:
                    "-device", f"loader,file={stub},addr={STUB},force-raw=on",
                    "-device", f"loader,file={image},addr=0x8000,force-raw=on",
                    "-device", f"loader,file={dtb},addr={DTB},force-raw=on",
-                   "-device", f"loader,addr={STUB},cpu-num=0"]
+                   "-device", f"loader,addr={STUB},cpu-num=0", *extra]
         if card:
             command += ["-drive", f"if=sd,format=raw,file={card}"]
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

@@ -18,7 +18,9 @@ fn main() {
             .expect("ARM assembler required for the firmware entry");
         assert!(status.success(), "ARM entry assembly failed: {status}");
         for bin in ["mantos-arm", "mantos-ethernet", "mantos-native-log"] {
-            let script = if bin == "mantos-native-log" {
+            let script = if bin == "mantos-native-log"
+                || (bin == "mantos-ethernet" && env::var_os("CARGO_FEATURE_ETHERNET_LOG").is_some())
+            {
                 &native_log_script
             } else {
                 &script

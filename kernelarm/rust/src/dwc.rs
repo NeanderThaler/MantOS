@@ -51,6 +51,8 @@ const ONE_PACKET: u32 = 1 << 19;
 const LIFETIME_US: u32 = 9_000_000;
 const PACKET_US: u32 = 100_000;
 const BULK_MPS: usize = 512;
+/// End of the low-RAM window reserved by the linker script and the board check.
+const DMA_END: usize = if cfg!(feature = "ethernet-log") { 0x40000 } else { 0x18000 };
 const GUSBCFG_TIMING_MASK: u32 = 0x7 | (0xf << 10);
 const GUSBCFG_HOST_TIMING: u32 = 0x7 | (9 << 10);
 const HS_FRAME_INTERVAL: u32 = 125 * 60 - 1;
@@ -134,7 +136,35 @@ enum Data<'a> {
     Out(&'a [u8]),
 }
 
+/// The latest transaction and running totals, for diagnosing a failure.
+#[derive(Clone, Copy, Default)]
+pub struct Activity {
+    pub address: u8,
+    pub setup: [u8; 8],
+    pub interrupts: u32,
+    pub transfer_size: u32,
+    pub controls: u32,
+    pub sent: u32,
+    pub received: u32,
+}
+
+/// Controller registers that identify it and show its port, for diagnostics.
+#[cfg(all(target_arch = "arm", feature = "ethernet-log"))]
+pub fn registers() -> [(&'static str, u32); 8] {
+    [
+        ("id", read(GSNPSID)),
+        ("hw2", read(GHWCFG2)),
+        ("hw3", read(GHWCFG3)),
+        ("usbcfg", read(GUSBCFG)),
+        ("rst", read(GRSTCTL)),
+        ("sts", read(GINTSTS)),
+        ("hfir", read(HFIR)),
+        ("port", read(HPRT)),
+    ]
+}
+
 pub struct Dwc {
+    pub activity: Activity,
     started: u32,
     poisoned: bool,
     // Per address, OUT in bits 0..15, IN in bits 16..31.
@@ -148,13 +178,14 @@ impl Dwc {
     /// identity-mapped low RAM, the system timer running and caches disabled.
     pub unsafe fn init() -> Result<Self, Error> {
         let mut host = Self {
+            activity: Activity::default(),
             started: clock(),
             poisoned: false,
             data1: [0; 128],
             ping: [0; 128],
         };
         // The linker and board DT checks reserve this low-RAM window.
-        if !(0x8000..=0x18000 - BULK_MPS).contains(&(buffer() as usize)) {
+        if !(0x8000..=DMA_END - BULK_MPS).contains(&(buffer() as usize)) {
             return Err(Error::Buffer);
         }
         let hw = read(GHWCFG2);
@@ -281,9 +312,11 @@ impl Dwc {
                 }
             }
             barrier();
+            let irq = read(HCINT);
+            self.activity.interrupts = irq;
+            self.activity.transfer_size = read(HCTSIZ);
             port()?;
             result?;
-            let irq = read(HCINT);
             let input = channel & IN != 0;
             *ping = !input && size & SETUP != SETUP && irq & NYET != 0;
             match completion(irq, size, read(HCTSIZ), input)? {
@@ -399,6 +432,9 @@ fn completion(irq: u32, size: u32, residual: u32, input: bool) -> Result<Option<
 impl Host for Dwc {
     fn control(&mut self, address: u8, setup: Setup, data: &mut [u8]) -> Result<usize, Error> {
         let len = u16::try_from(data.len()).map_err(|_| Error::Buffer)?;
+        self.activity.address = address;
+        self.activity.setup = setup.bytes(len);
+        self.activity.controls += 1;
         self.transfer(address, Stage::Setup, Data::Out(&setup.bytes(len)))?;
         let input = len != 0 && setup.request_type & 0x80 != 0;
         let actual = if len == 0 {
@@ -424,11 +460,14 @@ impl Host for Dwc {
             Stage::Bulk(device.bulk_out),
             Data::Out(data),
         )?;
+        self.activity.sent += 1;
         Ok(())
     }
 
     fn bulk_in(&mut self, device: Device, data: &mut [u8]) -> Result<usize, Error> {
-        self.transfer(device.address, Stage::Bulk(device.bulk_in), Data::In(data))
+        let count = self.transfer(device.address, Stage::Bulk(device.bulk_in), Data::In(data))?;
+        self.activity.received += u32::from(count != 0);
+        Ok(count)
     }
 
     fn delay_us(&mut self, us: u32) -> Result<(), Error> {
@@ -498,6 +537,7 @@ mod tests {
     #[test]
     fn clearing_halt_only_resets_the_selected_endpoint_and_direction() {
         let mut host = Dwc {
+            activity: Activity::default(),
             started: 0,
             poisoned: false,
             data1: [0x0002_0006; 128],
@@ -520,6 +560,7 @@ mod tests {
     #[test]
     fn reject_invalid_channels_and_oversize_before_dma() {
         let mut host = Dwc {
+            activity: Activity::default(),
             started: 0,
             poisoned: false,
             data1: [0; 128],
