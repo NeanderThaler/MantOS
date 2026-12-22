@@ -654,10 +654,16 @@ impl Stack {
     pub fn set_time(&mut self, now: u64) {
         self.now = now;
         if self.automatic {
-            self.dhcp.tick(now);
-            self.sync_dhcp();
-            self.send_dhcp();
+            self.advance_dhcp();
         }
+    }
+
+    /// Every call of a program comes through here, so this must exist only once.
+    #[inline(never)]
+    fn advance_dhcp(&mut self) {
+        self.dhcp.tick(self.now);
+        self.sync_dhcp();
+        self.send_dhcp();
     }
 
     /// Whether programs should look at their connections again.
@@ -958,9 +964,7 @@ impl Stack {
     /// Continues all connections. Call this for every tick.
     pub fn poll(&mut self) {
         if self.automatic {
-            self.dhcp.tick(self.now);
-            self.sync_dhcp();
-            self.send_dhcp();
+            self.advance_dhcp();
         }
         if self.automatic && self.config.ip == 0 {
             return;

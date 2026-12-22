@@ -2,6 +2,8 @@
 
 mod qemu_diagnostics;
 
+use core::fmt::Write;
+
 pub(crate) use mantos_core::net::{checksum, frame};
 use mantos_core::net::stack::{Config, Link, NetworkConfig, Stack};
 use mantos_core::Ethernet;
@@ -15,8 +17,6 @@ const NETMASK: u32 = 0xffff_ff00;
 
 static mut STACK: Stack = Stack::new();
 static mut INITIALIZED: bool = false;
-static mut LAST_IP: u32 = 0;
-static mut LAST_LEASED: bool = false;
 
 /// Lets a program or the driver use the stack, then sends what it has queued.
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
@@ -24,34 +24,15 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let stack = unsafe { &mut *core::ptr::addr_of_mut!(STACK) };
     stack.set_time(timer::ticks());
     let result = operation(stack);
-    let ip = stack.config().ip;
-    let leased = stack.has_dhcp_lease();
-    if ip != 0 && (ip != unsafe { LAST_IP } || leased != unsafe { LAST_LEASED }) {
-        unsafe {
-            LAST_IP = ip;
-            LAST_LEASED = leased;
-        }
-        crate::drivers::serial::write_str(if leased {
-            "DHCP: lease acquired\n"
-        } else {
-            "DHCP: fallback address\n"
-        });
-        crate::drivers::serial::write_str("DHCP: address ");
-        for shift in [24, 16, 8, 0] {
-            let octet = (ip >> shift) as u8;
-            if octet >= 100 {
-                crate::drivers::serial::write(b'0' + octet / 100);
-            }
-            if octet >= 10 {
-                crate::drivers::serial::write(b'0' + octet / 10 % 10);
-            }
-            crate::drivers::serial::write(b'0' + octet % 10);
-            if shift != 0 {
-                crate::drivers::serial::write(b'.');
-            }
-        }
-        crate::drivers::serial::write(b'\n');
-    }
+    finish(stack);
+    crate::sched::interrupt_restore(flags);
+    result
+}
+
+/// The part of [`with_stack`] that is the same for all operations.
+#[inline(never)]
+fn finish(stack: &mut Stack) {
+    report_address(stack);
     // What the adapter cannot take now follows at the next tick.
     while stack
         .frame_to_send()
@@ -62,10 +43,29 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     if stack.take_event() {
         crate::sched::notify();
     }
-    crate::sched::interrupt_restore(flags);
-    result
 }
 
+/// Writes a new address and where it comes from to the serial port.
+fn report_address(stack: &Stack) {
+    static mut REPORTED: (u32, bool) = (0, false);
+    let current = (stack.config().ip, stack.has_dhcp_lease());
+    if current.0 == 0 || current == unsafe { REPORTED } {
+        return;
+    }
+    unsafe { REPORTED = current };
+    let source = if current.1 { "lease acquired" } else { "fallback address" };
+    let [a, b, c, d] = current.0.to_be_bytes();
+    let _ = write!(Serial, "DHCP: {source}\nDHCP: address {a}.{b}.{c}.{d}\n");
+}
+
+struct Serial;
+
+impl Write for Serial {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        crate::drivers::serial::write_str(text);
+        Ok(())
+    }
+}
 /// Called by the driver for every frame.
 pub fn receive_frame(frame: &[u8]) {
     let diagnostic_address = with_stack(|stack| stack.config().ip == MY_IP);
