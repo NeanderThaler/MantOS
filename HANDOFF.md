@@ -41,7 +41,7 @@ The first logged trial stopped at the USB power request. That request takes 0.52
 
 The goal is one MantOS for the PC and the Pi, not two kernels. Code lives in `kernel/shared`, `kernel/x64` and `kernel/arm`; these were `shared`, `kernel64` and `kernelarm`. New logic that does not touch hardware belongs in `kernel/shared`.
 
-The scheduler, processes, drawing, the network, terminals, the console, file calls, keyboard layouts and the check of program files are shared since 2026-12-22. Both kernels run on them. The PC also uses the shared [allocator for memory pages](./kernel/shared/src/pages.rs); the Pi does not yet. The desktop is merged; see [its handoff](./handoff-desktop.md).
+The scheduler, processes, drawing, the network, terminals, the console, file calls, keyboard layouts and the check of program files are shared since 2026-12-22. Both kernels run on them. So are the [allocator for memory pages](./kernel/shared/src/pages.rs) and the rules for [extra memory](./kernel/shared/src/extra_memory.rs). Up to 16 programs run at once. The desktop is merged; see [its handoff](./handoff-desktop.md).
 
 **Threads and the PC's `hello`, `parent` and `worker` run in protected memory on the board since 2026-12-22.** See the [trial record](./%23documentation/raspberry-pi-plan.md#kernel-self-test-2026-12-22-passed).
 
@@ -51,15 +51,16 @@ The scheduler, processes, drawing, the network, terminals, the console, file cal
 
 **`msh` runs on the Pi over telnet since 2026-12-22,** without a password. See the [trial record](./%23documentation/raspberry-pi-plan.md#shell-over-telnet-on-the-board-2026-12-22-passed).
 
+**Programs on the Pi share about 440 MiB since 2026-12-22,** in pages of 4 KiB. See the [trial record](./%23documentation/raspberry-pi-plan.md#all-memory-on-the-board-2026-12-22-passed).
+
 **The ST7789 display works.** Every visible pixel was read back correctly. Linux can show and read the last picture with [pi_panel.py](./tools/pi_panel.py). GPIO18 of this board is defective and no longer used. See the [display plan](./%23documentation/mantos-display-driver-plan.md#native-display-trials-2026-12-22).
 
 ## Next steps
 
-1. **Use all memory of the Pi.** The kernel offers programs 16 of 448 MiB, in fixed places of 2 MiB. Use the shared [page allocator](./kernel/shared/src/pages.rs), then add the calls with which programs ask for more. More than eight programs should fit as well.
-2. **One FAT32 driver** in `kernel/shared`. The PC and the Pi still have their own.
-3. **Bring the SD log into the kernel that keeps running,** as a thread. Keep the location, marker and write-range checks. Kernel messages and faults should also appear on the display.
-4. **Test failure behavior on the board:** unplug the cable while the system runs, then plug it in again.
-5. **Ask the router for an address (DHCP),** on both machines.
+1. **One FAT32 driver** in `kernel/shared`. The PC and the Pi still have their own.
+2. **Bring the SD log into the kernel that keeps running,** as a thread. Keep the location, marker and write-range checks. Kernel messages and faults should also appear on the display.
+3. **Test failure behavior on the board:** unplug the cable while the system runs, then plug it in again.
+4. **Ask the router for an address (DHCP),** on both machines.
 
 The operator allows further trials on this Pi without asking each time, within the same limits: writes only to the log, the exact pinned image, and boot files restored and checked afterwards. Only power-cycle if Linux has not returned after about 10 minutes.
 

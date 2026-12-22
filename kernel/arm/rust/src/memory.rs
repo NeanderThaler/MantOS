@@ -512,7 +512,8 @@ mod hardware {
     pub fn release(process: usize) {
         let mut space = space(process);
         // Its last switch has already activated another space.
-        unsafe { assert_ne!(ACTIVE, space.sections.0.as_ptr() as usize) };
+        let active = unsafe { ACTIVE };
+        assert_ne!(active, space.sections.0.as_ptr() as usize);
         space.release();
         unsafe { EXTRA[process].pages = 0 };
     }
