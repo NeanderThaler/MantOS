@@ -16,18 +16,8 @@ fn address(ip: u32) {
 }
 
 fn report_error(error: sdk::dns::DnsError) -> u64 {
-    let message = match error {
-        sdk::dns::DnsError::InvalidName => "invalid name",
-        sdk::dns::DnsError::NoServer => "no DNS server is configured",
-        sdk::dns::DnsError::NoNetwork => "no network address or connection",
-        sdk::dns::DnsError::NotFound => "name does not exist",
-        sdk::dns::DnsError::NoAddress => "name has no IPv4 address",
-        sdk::dns::DnsError::Refused => "DNS server refused the query",
-        sdk::dns::DnsError::Timeout => "DNS server did not answer",
-        sdk::dns::DnsError::BadAnswer => "DNS server returned a bad answer",
-    };
     sdk::write_str("nslookup: ");
-    sdk::write_str(message);
+    sdk::write_str(error.message());
     sdk::write_str("\n");
     1
 }

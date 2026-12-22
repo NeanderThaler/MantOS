@@ -38,6 +38,10 @@ stack address, not from a cryptographic random source.
 
 The nonblocking TCP socket wrappers are `socket`, `bind`, `listen`, `accept`, `send`, `recv`, and `close` (syscalls 25–31). `accept` returns a new descriptor for each client and leaves the listener open. The kernel does not time out idle connections; use `ticks` (100 per second since boot) for deadlines. The UDP wrappers are `udp_socket`, `udp_bind`, `udp_connect`, `udp_send`, `udp_recv`, and `udp_close` (syscalls 43–48). Bind a UDP socket before connecting it. UDP destinations use the same numeric IPv4 representation as the kernel, for example `0x0a00_0203` for `10.0.2.3`; `udp_send` uses the connected peer. UDP payloads are limited to 1472 bytes. A would-block result is `-2`; callers should yield and retry, including while ARP resolution is pending. `udp_recv` currently discards source address metadata. The [webserver](webserver.md) and [telnetd](telnetd.md) demonstrate TCP; a temporary SDK client validated a UDP DNS exchange in QEMU.
 
+`ping_send(ip, sequence)` sends one ICMP request with a fixed 32-byte payload;
+`ping_receive()` returns the next answered sequence for the calling process, or
+`-2` when no answer is ready. Both are nonblocking and use syscalls 64 and 65.
+
 `memory_map(length)` and `memory_unmap(address, length)` wrap syscalls 49 and 50. Lengths are rounded up to 4 KiB pages. Mapping returns the new base address or a negative error; unmapping requires a page-aligned address in the anonymous range and returns `0` only when the entire range was mapped. See [Anonymous memory](../syscalls.md#anonymous-memory) for address limits and failure codes.
 
 The C-compatible ABI structures are `GraphicsInfo`, `DrawCommand`, and `MouseEvent`. `GraphicsInfo::rgb` converts RGB components using the masks and shifts reported by the kernel. The ABI layout tests are in [abi.rs](../../programs/sdk/src/abi.rs).
