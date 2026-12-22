@@ -1,5 +1,5 @@
-C_SOURCES = $(wildcard kernel/*.cpp drivers/*.cpp cpu/*.cpp libc/*.cpp)
-HEADERS = $(wildcard kernel/*.h drivers/*.h cpu/*.h libc/*.h)
+C_SOURCES = $(wildcard boot/kernelCpp/*.cpp boot/kernelCpp/drivers/*.cpp boot/kernelCpp/cpu/*.cpp boot/kernelCpp/libc/*.cpp)
+HEADERS = $(wildcard boot/kernelCpp/*.h boot/kernelCpp/drivers/*.h boot/kernelCpp/cpu/*.h boot/kernelCpp/libc/*.h)
 # Nice syntax for file extension replacement
 OBJ = ${C_SOURCES:.cpp=.o}
 
@@ -8,25 +8,27 @@ CC = /usr/local/i386elfgcc/bin/i386-elf-g++
 GDB = /usr/local/i386elfgcc/bin/i386-elf-gdb
 LD = /usr/local/i386elfgcc/bin/i386-elf-ld
 
-KERNEL64_DIR = kernel64
+KERNEL64_DIR = kernel/x64
 KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
 KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
+SHARED_RS_SOURCES = $(wildcard kernel/shared/src/*.rs kernel/shared/src/net/*.rs)
+SHARED_MANIFEST = kernel/shared/Cargo.toml kernel/shared/Cargo.lock
 
 MODULE_EXAMPLE = modules/example.mod
 MODULE_DRIVER = modules/driver.mod
 
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
-MSH_ENTRY = $(MSH_DIR)/src/entry.o
+MSH_ENTRY = $(MSH_DIR)/target/entry.o
 MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs $(MSH_DIR)/../sdk/src/*.rs)
 
 WORKER_DIR = programs/worker
 WORKER_ELF = $(WORKER_DIR)/target/x86_64-unknown-none/release/worker
-WORKER_ENTRY = $(WORKER_DIR)/src/entry.o
-WORKER_RS_SOURCES = $(wildcard $(WORKER_DIR)/src/*.rs)
+WORKER_ENTRY = $(WORKER_DIR)/target/entry.o
+WORKER_RS_SOURCES = $(wildcard $(WORKER_DIR)/src/*.rs $(WORKER_DIR)/../sdk/src/*.rs)
 
 HELLO_DIR = programs/hello
 HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
@@ -41,12 +43,37 @@ PARENT_RS_SOURCES = $(wildcard $(PARENT_DIR)/src/*.rs $(PARENT_DIR)/../sdk/src/*
 DESKTOP_DIR = programs/desktop
 DESKTOP_ELF = $(DESKTOP_DIR)/target/x86_64-unknown-none/release/desktop
 DESKTOP_ENTRY = $(DESKTOP_DIR)/target/entry.o
-DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs $(DESKTOP_DIR)/../sdk/src/*.rs)
+DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs $(DESKTOP_DIR)/../sdk/src/*.rs $(DESKTOP_DIR)/../gui/src/*.rs)
+
+CALCULATOR_DIR = programs/calculator
+CALCULATOR_ELF = $(CALCULATOR_DIR)/target/x86_64-unknown-none/release/calculator
+CALCULATOR_ENTRY = $(CALCULATOR_DIR)/target/entry.o
+CALCULATOR_RS_SOURCES = $(wildcard $(CALCULATOR_DIR)/src/*.rs $(CALCULATOR_DIR)/../sdk/src/*.rs $(CALCULATOR_DIR)/../gui/src/*.rs)
+
+NOTEPAD_DIR = programs/notepad
+NOTEPAD_ELF = $(NOTEPAD_DIR)/target/x86_64-unknown-none/release/notepad
+NOTEPAD_ENTRY = $(NOTEPAD_DIR)/target/entry.o
+NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs)
 
 TOP_DIR = programs/top
 TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
 TOP_ENTRY = $(TOP_DIR)/target/entry.o
 TOP_RS_SOURCES = $(wildcard $(TOP_DIR)/src/*.rs $(TOP_DIR)/../sdk/src/*.rs)
+
+STATUS_DIR = programs/status
+STATUS_ELF = $(STATUS_DIR)/target/x86_64-unknown-none/release/status
+STATUS_ENTRY = $(STATUS_DIR)/target/entry.o
+STATUS_RS_SOURCES = $(wildcard $(STATUS_DIR)/src/*.rs $(STATUS_DIR)/../sdk/src/*.rs)
+
+LOAD_DIR = programs/load
+LOAD_ELF = $(LOAD_DIR)/target/x86_64-unknown-none/release/load
+LOAD_ENTRY = $(LOAD_DIR)/target/entry.o
+LOAD_RS_SOURCES = $(wildcard $(LOAD_DIR)/src/*.rs $(LOAD_DIR)/../sdk/src/*.rs)
+
+DEMO_DIR = programs/demo
+DEMO_ELF = $(DEMO_DIR)/target/x86_64-unknown-none/release/demo
+DEMO_ENTRY = $(DEMO_DIR)/target/entry.o
+DEMO_RS_SOURCES = $(wildcard $(DEMO_DIR)/src/*.rs $(DEMO_DIR)/../sdk/src/*.rs)
 
 WEBSERVER_DIR = programs/webserver
 WEBSERVER_ELF = $(WEBSERVER_DIR)/target/x86_64-unknown-none/release/webserver
@@ -67,22 +94,79 @@ MRUSTC_RS_SOURCES = $(wildcard $(MRUSTC_DIR)/src/*.rs $(MRUSTC_DIR)/../sdk/src/*
 CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
 
 # First rule is run by default
-boot_stage1: boot/boot_stage1.bin
+boot_stage1: boot/stage1/boot_stage1.bin
 	cat $^ > boot_stage1.bin
 
-boot_stage2: boot/boot_stage2.bin
+boot_stage2: boot/stage2/boot_stage2.bin
 		cat $^ > boot_stage2.sys
 
-bootkernel: boot/bootkernel.bin kernel.bin
+bootkernel: boot/stage2/bootkernel.bin kernel.bin
 		cat $^ > kernel.sys
 
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check arm-hid
+arm-build:
+	python3 kernel/arm/rust/build.py
+
+# Read-only probe by default; WRITE=1 builds the image that appends one record.
+arm-native-log:
+	python3 kernel/arm/rust/build.py --native-log $(if $(filter 1,$(WRITE)),--write) --run-id "$(RUN_ID)" \
+	  --log-lba "$(LOG_LBA)" --log-slots "$(LOG_SLOTS)" --marker-run-id "$(MARKER_RUN_ID)"
+
+QEMU_ARM ?= qemu-system-arm
+arm-native-log-check:
+	python3 kernel/arm/check_native_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+
+arm-ethernet-log-check:
+	python3 kernel/arm/check_ethernet_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+
+arm-check:
+	$(MAKE) -C kernel/arm check-reference
+	python3 kernel/arm/rust/build.py --check
+	python3 -m unittest discover -s tools -p 'pi_*_test.py'
+
+arm-display:
+	python3 kernel/arm/rust/build.py --display
+
+arm-hid:
+	python3 kernel/arm/rust/build.py --hid
+
+arm-display-check:
+	python3 kernel/arm/rust/build.py --display --check
+
+arm-selftest:
+	python3 kernel/arm/rust/build.py --selftest
+
+arm-selftest-check:
+	python3 kernel/arm/check_selftest.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+
+# MantOS with the status program on the ST7789 display.
+arm-system:
+	python3 kernel/arm/rust/build.py --system
+
+arm-system-check:
+	python3 kernel/arm/check_system.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+
+arm-ethernet:
+	python3 kernel/arm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"
+
+arm-ethernet-check:
+	cargo test --manifest-path kernel/shared/Cargo.toml --locked
+	cargo +nightly-2026-12-01 test --manifest-path kernel/arm/rust/Cargo.toml --locked --bin mantos-ethernet
+	python3 kernel/arm/rust/build.py --ethernet --check
+
+# The disk is copied first; it must contain current programs.
+QEMU_DISK ?= mantoshdd.img
+.PHONY: qemu-regression
+qemu-regression: kernel64_image
+	python3 tools/qemu_regression.py --disk "$(QEMU_DISK)" --kernel $(KERNEL64_BIN)
+
 $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 	nasm -f elf64 $< -o $@
 
-$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
+$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(wildcard $(KERNEL64_DIR)/assets/*.dat) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(KERNEL64_DIR) && cargo build --release
 
@@ -103,20 +187,22 @@ $(MODULE_DRIVER): tools/make_driver_module.py
 .PHONY: msh_image
 msh_image: $(MSH_ELF)
 
-$(MSH_ENTRY): $(MSH_DIR)/src/entry.asm
+$(MSH_ENTRY): $(MSH_DIR)/../sdk/src/entry.asm
+	mkdir -p $(MSH_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(MSH_ELF): $(MSH_RS_SOURCES) $(MSH_ENTRY) $(MSH_DIR)/linker.ld $(MSH_DIR)/Cargo.toml $(MSH_DIR)/.cargo/config.toml
+$(MSH_ELF): $(MSH_RS_SOURCES) $(MSH_ENTRY) $(MSH_DIR)/../sdk/linker.ld $(MSH_DIR)/Cargo.toml $(MSH_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(MSH_DIR) && cargo build --release
 
 .PHONY: worker_image
 worker_image: $(WORKER_ELF)
 
-$(WORKER_ENTRY): $(WORKER_DIR)/src/entry.asm
+$(WORKER_ENTRY): $(WORKER_DIR)/../sdk/src/entry.asm
+	mkdir -p $(WORKER_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(WORKER_ELF): $(WORKER_RS_SOURCES) $(WORKER_ENTRY) $(WORKER_DIR)/linker.ld $(WORKER_DIR)/Cargo.toml $(WORKER_DIR)/.cargo/config.toml
+$(WORKER_ELF): $(WORKER_RS_SOURCES) $(WORKER_ENTRY) $(WORKER_DIR)/../sdk/linker.ld $(WORKER_DIR)/Cargo.toml $(WORKER_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(WORKER_DIR) && cargo build --release
 
@@ -147,8 +233,28 @@ $(DESKTOP_ENTRY): $(DESKTOP_DIR)/../sdk/src/entry.asm
 	mkdir -p $(DESKTOP_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(DESKTOP_ELF): $(DESKTOP_RS_SOURCES) $(DESKTOP_ENTRY) $(DESKTOP_DIR)/../sdk/linker.ld $(DESKTOP_DIR)/Cargo.toml $(DESKTOP_DIR)/.cargo/config.toml
+$(DESKTOP_ELF): $(DESKTOP_RS_SOURCES) $(wildcard $(DESKTOP_DIR)/assets/*) $(DESKTOP_ENTRY) $(DESKTOP_DIR)/../sdk/linker.ld $(DESKTOP_DIR)/Cargo.toml $(DESKTOP_DIR)/.cargo/config.toml
 	cd $(DESKTOP_DIR) && cargo build --release
+
+.PHONY: calculator_image
+calculator_image: $(CALCULATOR_ELF)
+
+$(CALCULATOR_ENTRY): $(CALCULATOR_DIR)/../sdk/src/entry.asm
+	mkdir -p $(CALCULATOR_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(CALCULATOR_ELF): $(CALCULATOR_RS_SOURCES) $(CALCULATOR_ENTRY) $(CALCULATOR_DIR)/../sdk/linker.ld $(CALCULATOR_DIR)/Cargo.toml $(CALCULATOR_DIR)/.cargo/config.toml
+	cd $(CALCULATOR_DIR) && cargo build --release
+
+.PHONY: notepad_image
+notepad_image: $(NOTEPAD_ELF)
+
+$(NOTEPAD_ENTRY): $(NOTEPAD_DIR)/../sdk/src/entry.asm
+	mkdir -p $(NOTEPAD_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/.cargo/config.toml
+	cd $(NOTEPAD_DIR) && cargo build --release
 
 .PHONY: top_image
 top_image: $(TOP_ELF)
@@ -159,6 +265,36 @@ $(TOP_ENTRY): $(TOP_DIR)/../sdk/src/entry.asm
 
 $(TOP_ELF): $(TOP_RS_SOURCES) $(TOP_ENTRY) $(TOP_DIR)/../sdk/linker.ld $(TOP_DIR)/Cargo.toml $(TOP_DIR)/.cargo/config.toml
 	cd $(TOP_DIR) && cargo build --release
+
+.PHONY: status_image
+status_image: $(STATUS_ELF)
+
+$(STATUS_ENTRY): $(STATUS_DIR)/../sdk/src/entry.asm
+	mkdir -p $(STATUS_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(STATUS_ELF): $(STATUS_RS_SOURCES) $(STATUS_ENTRY) $(STATUS_DIR)/../sdk/linker.ld $(STATUS_DIR)/Cargo.toml $(STATUS_DIR)/.cargo/config.toml
+	cd $(STATUS_DIR) && cargo build --release
+
+.PHONY: load_image
+load_image: $(LOAD_ELF)
+
+$(LOAD_ENTRY): $(LOAD_DIR)/../sdk/src/entry.asm
+	mkdir -p $(LOAD_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(LOAD_ELF): $(LOAD_RS_SOURCES) $(LOAD_ENTRY) $(LOAD_DIR)/../sdk/linker.ld $(LOAD_DIR)/Cargo.toml $(LOAD_DIR)/.cargo/config.toml
+	cd $(LOAD_DIR) && cargo build --release
+
+.PHONY: demo_image
+demo_image: $(DEMO_ELF)
+
+$(DEMO_ENTRY): $(DEMO_DIR)/../sdk/src/entry.asm
+	mkdir -p $(DEMO_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(DEMO_ELF): $(DEMO_RS_SOURCES) $(DEMO_ENTRY) $(DEMO_DIR)/../sdk/linker.ld $(DEMO_DIR)/Cargo.toml $(DEMO_DIR)/.cargo/config.toml
+	cd $(DEMO_DIR) && cargo build --release
 
 .PHONY: webserver_image
 webserver_image: $(WEBSERVER_ELF)
@@ -190,7 +326,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image top_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -202,7 +338,12 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(HELLO_ELF) /mnt/mantosHD/bin/hello
 	sudo cp $(PARENT_ELF) /mnt/mantosHD/bin/parent
 	sudo cp $(DESKTOP_ELF) /mnt/mantosHD/bin/desktop
+	sudo cp $(CALCULATOR_ELF) /mnt/mantosHD/bin/calc
+	sudo cp $(NOTEPAD_ELF) /mnt/mantosHD/bin/notepad
 	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
+	sudo cp $(STATUS_ELF) /mnt/mantosHD/bin/status
+	sudo cp $(LOAD_ELF) /mnt/mantosHD/bin/load
+	sudo cp $(DEMO_ELF) /mnt/mantosHD/bin/demo
 	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver
 	sudo cp $(TELNETD_ELF) /mnt/mantosHD/bin/telnetd
 	sudo cp $(MRUSTC_ELF) /mnt/mantosHD/bin/mrustc
@@ -211,6 +352,8 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(MSH_DIR)/hello.txt /mnt/mantosHD/hello.txt
 	sudo mkdir -p /mnt/mantosHD/www
 	sudo cp www/index.html /mnt/mantosHD/www/index.html
+	sudo mkdir -p /mnt/mantosHD/wallpapers
+	sudo cp $(DESKTOP_DIR)/wallpapers/*.bmp /mnt/mantosHD/wallpapers/
 	sudo mkdir -p /mnt/mantosHD/modules
 	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod
 	sudo cp $(MODULE_DRIVER) /mnt/mantosHD/modules/driver.mod
@@ -219,15 +362,15 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	python copyboot.py
 	dd if=$(KERNEL64_SYS) of=mantoshdd.img bs=512 seek=1 conv=notrunc status=none
 
-kernelhello.bin: boot/bootsect_hello.bin
+kernelhello.bin: boot/stage1/bootsect_hello.bin
 		cat $^ > kernelhello.bin
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernel_entry.o cpu/_Assembly.o boot/long_mode.o ${OBJ}
+kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200 --oformat binary
 
-kernel.elf: boot/kernel_entry.o cpu/_Assembly.o boot/long_mode.o ${OBJ}
+kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200
 
 
@@ -267,7 +410,7 @@ umountImage:
 
 clean:
 	rm -rf *.bin *.dis *.o os-image.bin *.elf
-	rm -rf kernel/*.o boot/*.bin drivers/*.o boot/*.o cpu/*.o libc/*.o
+	rm -rf boot/*.bin boot/*.o boot/stage1/*.bin boot/stage2/*.bin boot/kernelCpp/*.o boot/kernelCpp/drivers/*.o boot/kernelCpp/cpu/*.o boot/kernelCpp/libc/*.o boot/stage1/*.o boot/stage2/*.o
 	cd $(KERNEL64_DIR) && cargo clean
 	rm -f $(KERNEL64_BIN) $(KERNEL64_SYS) $(KERNEL64_ENTRY)
 	cd $(MSH_DIR) && cargo clean
@@ -278,6 +421,10 @@ clean:
 	cd $(PARENT_DIR) && cargo clean
 	cd $(TOP_DIR) && cargo clean
 	rm -f $(TOP_ENTRY)
+	cd $(STATUS_DIR) && cargo clean
+	rm -f $(STATUS_ENTRY)
+	cd $(LOAD_DIR) && cargo clean
+	rm -f $(LOAD_ENTRY)
 	cd $(WEBSERVER_DIR) && cargo clean
 	rm -f $(WEBSERVER_ENTRY)
 	cd $(TELNETD_DIR) && cargo clean

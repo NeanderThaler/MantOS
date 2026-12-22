@@ -1,46 +1,21 @@
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
-
 use mantos_sdk as sdk;
 
+// Unmapped for user programs, so the kernel must reject it.
+const KERNEL_ADDRESS: usize = 0x1000;
+
 fn invalid_run() -> i64 {
-    let result: u64;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("rax") 14u64 => result,
-            in("rdi") 0x1000u64
-        );
-    }
-    result as i64
+    unsafe { sdk::raw::run(KERNEL_ADDRESS as *const u8) }
 }
 
 fn invalid_write() -> i64 {
-    let result: u64;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("rax") 22u64 => result,
-            in("rdi") 0x1000u64,
-            in("rsi") 1u64
-        );
-    }
-    result as i64
+    unsafe { sdk::raw::write_bytes(KERNEL_ADDRESS as *const u8, 1) }
 }
 
 fn empty_write() -> i64 {
-    let result: u64;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("rax") 22u64 => result,
-            in("rdi") 0u64,
-            in("rsi") 0u64
-        );
-    }
-    result as i64
+    unsafe { sdk::raw::write_bytes(core::ptr::null(), 0) }
 }
 
 #[panic_handler]
@@ -80,6 +55,11 @@ pub extern "C" fn app_main() -> u64 {
     }
     if empty_write() != 0 {
         sdk::write_str("parent empty write failed\n");
+        return 1;
+    }
+    let faulting = sdk::run_with_args("/bin/worker", &["fault"]);
+    if faulting <= 0 || sdk::wait(faulting as u32) != sdk::EXIT_FAULT {
+        sdk::write_str("parent fault isolation failed\n");
         return 1;
     }
     if sdk::wait(pid as u32) != -4 {

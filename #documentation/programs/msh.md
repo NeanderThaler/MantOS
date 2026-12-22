@@ -1,6 +1,6 @@
 # MantOS Shell
 
-`msh` is the user-mode interactive shell. It provides filesystem navigation, a full-screen console editor, keyboard-layout selection, and execution of other user programs. Its entry point is [msh_main()](../../programs/msh/src/main.rs).
+`msh` is the user-mode interactive shell. It provides filesystem navigation, a full-screen console editor, keyboard-layout selection, and execution of other user programs. Its entry point is [app_main()](../../programs/msh/src/main.rs), and all system calls go through the [SDK](sdk.md).
 
 ## Commands
 
@@ -19,14 +19,28 @@
 | `<executable> [args...]` | Resolve and run a program with optional whitespace-separated arguments, then wait for it |
 | `spawn <executable>` | Start a background process and print its PID |
 | `wait <pid>` | Wait for a process and print its exit status |
+| `ps` | List the running programs with their numbers |
+| `kill <pid>` | End a program |
 
 The default search path is `/bin`. A bare command is searched in each colon-separated directory; a name containing `/` is resolved directly. An empty search-path entry denotes the current directory. Paths may be absolute or relative, and `.` and `..` components are normalized by [path.rs](../../programs/msh/src/path.rs).
+
+## In a desktop window
+
+The [desktop](desktop.md) starts `msh` with the number of a terminal as its first argument. The shell binds itself to it, and programs it runs then share the window. An optional second argument is a command to run first; the shell stays open afterwards.
+
+Press Ctrl+C in a window to stop the program that the shell waits for. At the prompt, Ctrl+C discards the line. In the text console it only discards the line.
+
+A program started with `spawn` shares the window too, but Ctrl+C does not stop it. If it reads keys, it competes with the shell for them, so start interactive programs such as `top` without `spawn`.
+
+## Proposed MCP wrapper
+
+The [msh MCP wrapper plan](../msh-mcp-plan.md) describes a separate MCP-only mode for executing shell commands, sending keyboard input to foreground applications, and retrieving their output. It is a design document, not an implemented feature, and does not change ordinary interactive `msh` startup.
 
 Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_WITH_ARGS` when arguments are present, followed by `SYS_WAIT`. For example, `mrustc /compiler/hello.rs /bin/hello` passes both paths to the compiler. A nonzero exit status is reported by the shell. `spawn` returns immediately with `pid=<number>`, and `wait` reports `exit status=<number>`.
 
 ## Console editor
 
-The editor in [editor.rs](../../programs/msh/src/editor.rs) provides an 80×25 UTF-8 console interface with a 64 KiB document buffer. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are tracked independently when saving.
+The editor in [editor.rs](../../programs/msh/src/editor.rs) provides a UTF-8 console interface with a 64 KiB document buffer. It uses the whole console, up to 320 columns, and follows a desktop window when its size changes. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are tracked independently when saving.
 
 - **Ctrl+O** saves. An untitled buffer is promoted to a named file when possible.
 - **Ctrl+X** exits. If changes are unsaved, a second **Ctrl+X** confirms the exit.
@@ -36,11 +50,10 @@ The editor in [editor.rs](../../programs/msh/src/editor.rs) provides an 80×25 U
 
 | File | Responsibility |
 | --- | --- |
-| [main.rs](../../programs/msh/src/main.rs) | Syscall wrappers, command dispatch, process execution, and shell input loop |
+| [main.rs](../../programs/msh/src/main.rs) | Console wrappers, command dispatch, process execution, and shell input loop |
 | [editor.rs](../../programs/msh/src/editor.rs) | UTF-8 document editing, rendering, navigation, and saving |
 | [path.rs](../../programs/msh/src/path.rs) | Path normalization and executable search-path resolution |
-| [entry.asm](../../programs/msh/src/entry.asm) | User-mode startup stub |
-| [linker.ld](../../programs/msh/linker.ld) | Static ELF layout |
+| [SDK entry.asm](../../programs/sdk/src/entry.asm), [linker.ld](../../programs/sdk/linker.ld) | Shared startup stub and static ELF layout |
 
 Host-side editor and path tests are in [tests/editor.rs](../../programs/msh/tests/editor.rs) and the test module in [path.rs](../../programs/msh/src/path.rs).
 

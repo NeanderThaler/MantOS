@@ -1,0 +1,66 @@
+[package]
+name = "mantos-arm-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "mantos-arm"
+path = "src/kernel.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "mantos-ethernet"
+path = "src/ethernet.rs"
+bench = false
+
+[[bin]]
+name = "mantos-native-log"
+path = "src/native_log_entry.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "mantos-display"
+path = "src/display.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "mantos-hid"
+path = "src/hid_input.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "mantos-selftest"
+path = "src/selftest.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "mantos-system"
+path = "src/system.rs"
+test = false
+bench = false
+
+[features]
+# Compiles the one-record append into mantos-native-log. Off: the image only reads.
+native-log-write = []
+# Saves the Ethernet trial checkpoints of mantos-ethernet to the SD log.
+ethernet-log = []
+# Frames over the second serial port instead of USB, for QEMU.
+serial-network = []
+
+[dependencies]
+mantos-core = { path = "../../shared" }
+
+[profile.release]
+codegen-units = 1
+opt-level = 1
+debug = false
+panic = "abort"

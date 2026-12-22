@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | Protected mode | GDT, `CR0.PE`, far jump, 32-bit segments | No paging or user-mode transition |
 | GDT | Five entries: null, kernel code/data, user code/data | Kernel descriptors are used in the current kernel |
-| IDT | 256 entries with exception stubs 0–31 and IRQ stubs 32–47 | PIC remapped to `0x20`/`0x28` |
+| IDT | 256 entries with exception stubs 0–31, IRQ stubs, spurious-IRQ stubs 39 and 47, and `int 0x80` | PIC remapped to `0x20`/`0x28` |
+| Fault handling | A CPU fault in user mode ends that process with status 139; kernel faults and panics report and halt | See [Kernel](kernel.md#faults-and-panics) |
 | Interrupt dispatch | Register save/restore, C++ handler table, PIC EOI | Drivers register callbacks |
 | ATA/IDE PIO | 28/48-bit LBA reads, multi-sector reads, and whole-sector writes | Hardware validation pending |
 | VGA text output | 80×25 buffer at `0xB8000` | Light-green on black, cursor control, scrolling |
@@ -16,9 +17,9 @@
 | Memory map | BIOS E820 collection | Displayed by `meminfo` |
 | Allocation | Bump allocator starting counter at `0x200000` | 4 KiB granularity; no free list |
 | Shell | Keyboard-driven command line | `cls`, `meminfo`, process and desktop commands |
-| Graphics | QEMU DISPI framebuffer and separate user-mode desktop | 1920×1080 batched drawing, dirty-region presentation, bounded compositor buffers, and mouse input |
+| Graphics | QEMU DISPI framebuffer and separate user-mode desktop | Screen sizes up to 2560×1440, batched drawing, wallpapers from disk, clipped bitmap text, dirty-region presentation, mouse input, and return to the text console |
 | Networking | PCI/e1000, ARP/IPv4, TCP, and UDP | Polling and legacy-PIC IRQ completion; UDP syscalls 43–48; QEMU DNS exchange validated |
-| Process memory | E820-checked reusable 64-bit process slots | Eight slots with checked reuse; general page allocation remains future work |
+| Process memory | Single pages, checked against the E820 map | Up to sixteen programs; each gets only the pages it needs, and more on request |
 | C++ support | `new`/`delete`, pure-virtual stub | Allocation uses the bump allocator |
 | Formatting | Minimal `snprintf`/`vsnprintf` | `%d`, `%u`, `%x`, `%X`, `%c`, `%s`, simple zero padding |
 | Rust-subset compiler | `mrustc` user process and x86-64 ELF64 generator | Default or explicit input/output paths; not full `rustc` |
@@ -33,7 +34,7 @@ The shell prompt is `K>`. It accepts printable characters, backspace, and Enter.
 | `meminfo` | Prints the E820 entries captured during boot |
 | Anything else | Prints `Unknown Command: <command>` |
 
-The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `desktop` to start `/bin/desktop` without blocking the shell and reject duplicate instances, `ps` for PID/state reporting, and the existing module commands. Eight user-process slots are available; a ninth spawn while all are occupied returns an error.
+The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `desktop` to start `/bin/desktop` without blocking the shell and reject duplicate instances, `ps` for PID/state reporting, and the existing module commands. Sixteen user-process slots are available; a seventeenth spawn while all are occupied returns an error.
 
 ## MantOS Shell
 
@@ -55,19 +56,19 @@ The `runDebug` target builds `kernel.elf`, starts QEMU paused with a GDB server 
 
 ## Host-side Rust tests
 
-From the `kernel64`, `programs/desktop`, or `programs/msh` directory in WSL, run `cargo test --target x86_64-unknown-linux-gnu` with a host C toolchain installed. The hosted entry shims allow Cargo to build both unit and integration tests; they are not used by the `x86_64-unknown-none` freestanding release build.
+From the `kernel/x64`, `programs/desktop`, or `programs/msh` directory in WSL, run `cargo test --target x86_64-unknown-linux-gnu` with a host C toolchain installed. The hosted entry shims allow Cargo to build both unit and integration tests; they are not used by the `x86_64-unknown-none` freestanding release build.
 
 ## Known limitations
 
 - **Storage:** ATA/IDE PIO reads and whole-sector writes are implemented, but still need QEMU and physical-hardware validation.
 - **Filesystem:** FAT32 file writes support existing files and new 8.3 files in existing directories; shell file APIs use fixed buffers. Long names are limited to 20 LFN entries and 255 UTF-8 bytes, with exact short-name fallback when LFN validation fails. Disk writes still need QEMU and physical-hardware validation.
-- **Memory:** the legacy 32-bit `free()` is a no-op and its bump allocator ignores E820. The 64-bit process loader uses an E820-checked first-fit slot pool and reuses slots after reaping; a general page allocator remains unimplemented.
+- **Memory:** the legacy 32-bit `free()` is a no-op and its bump allocator ignores E820. The 64-bit kernel gives programs single pages from the E820 map and takes them back when they end.
 - **CPU state:** A20 is not explicitly enabled and paging is not used.
 - **Compiler:** `mrustc` supports only `fn main()` and `print("...");` statements with basic string escapes. Full Rust, the standard library, and self-compiling the kernel remain future work.
-- **Execution model:** the current `master` has reusable kernel-thread slots and eight user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, `ps`, and user-initiated `SYS_RUN`/`SYS_WAIT` are available. QEMU tests cover timer preemption, parent/child status propagation, invalid pointers, repeated lifecycle cleanup, and independent graphical shell windows. The desktop routes focused keyboard input through terminal queues; comprehensive console/driver locking and a general E820-aware page allocator remain unimplemented.
+- **Execution model:** the current `master` has reusable kernel-thread slots and sixteen user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, `ps`, and user-initiated `SYS_RUN`/`SYS_WAIT` are available. QEMU tests cover timer preemption, parent/child status propagation, invalid pointers, repeated lifecycle cleanup, and independent graphical shell windows. The desktop routes focused keyboard input through terminal queues; comprehensive console/driver locking remains unimplemented.
 - **Bootloader portability:** stage 1 uses CHS reads, limited partition-LBA bits, and a fixed 24-sector load. Stage 2's FAT32 cluster handling is experimental.
 - **Input/output:** keyboard handling supports English and German QWERTZ through `/keyboard.conf`, but not every modifier or international key; serial output is primarily diagnostic rather than a complete console.
-- **Legacy code:** several old source files are present but excluded from the current Makefile build, including `kernel/kernelold.c`, `drivers/hdd.c`, `cpu/interrupt.asm`, and the old `bootsect` variants.
+- **Legacy code:** several old source files are present but excluded from the current Makefile build, including `boot/kernelCpp/kernelold.c`, `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/cpu/interrupt.asm`, and the old `bootsect` variants.
 
 ## Current build artifacts
 

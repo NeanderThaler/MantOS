@@ -1,0 +1,1214 @@
+//! Everything visible on the desktop: what it looks like, where it can be
+//! clicked, and which part has to be painted again after a change.
+
+use mantos_sdk as sdk;
+
+use crate::canvas::{
+    text_width, Canvas, Color, Surface, CHARACTER_WIDTH, CORNER_5, CORNER_6, CORNER_7, INK, LIME, LINE_HEIGHT,
+    PAPER, QUIET,
+};
+use crate::geometry::Rect;
+use crate::gui_screen::GuiScreen;
+use crate::label::Label;
+use crate::logo::{self, Scale};
+use crate::session_manager::{
+    Layout, Window, WindowKind, WindowManager, LAYOUTS, MAX_WINDOWS, SHADOW, TEXT_X, TEXT_Y,
+    TITLE_HEIGHT,
+};
+use crate::terminal_screen::{TerminalScreen, Text};
+use crate::wallpaper::{self, Wallpaper};
+
+const BAR_HEIGHT: i32 = 56;
+const PANEL_WIDTH: i32 = 460;
+const PANEL_MARGIN: i32 = 20;
+const PANEL_ROW: i32 = 26;
+const PANEL_LIST_Y: i32 = 126;
+const PANEL_BOTTOM: i32 = 20;
+const MENU_WIDTH: i32 = 320;
+const MENU_ROW: i32 = 44;
+const SIZE_ROW: i32 = 36;
+/// Narrower screens get a taskbar with shorter texts.
+const WIDE_SCREEN: i32 = 1200;
+const TICKS_PER_SECOND: u64 = 100;
+const PROMPT: &[u8] = b"msh> ";
+
+const EDGE: Color = [0x4b, 0x7f, 0x56];
+const EDGE_IDLE: Color = [0x1f, 0x40, 0x34];
+const HEAD: Color = [0x17, 0x45, 0x34];
+const HEAD_IDLE: Color = [0x0d, 0x25, 0x1e];
+const BODY: Color = [0x07, 0x11, 0x0f];
+const SHADE: Color = [0x04, 0x0a, 0x09];
+const BAR: Color = [0x07, 0x13, 0x0f];
+const RULE: Color = [0x24, 0x49, 0x3a];
+const NOTE: Color = [0x7f, 0xae, 0x8f];
+const NOTE_IDLE: Color = [0x4f, 0x75, 0x64];
+const PROMPT_IDLE: Color = [0x6b, 0x9a, 0x58];
+const KEY_ON_LIME: Color = [0x4d, 0x7a, 0x2c];
+const DISABLED: Color = [0x6f, 0x90, 0x80];
+const HIDDEN: Color = [0x5f, 0x85, 0x73];
+const HIDDEN_EDGE: Color = [0x1b, 0x3a, 0x2f];
+const LAYOUT_PART: Color = [0x5f, 0x9a, 0x78];
+const SELECTED: Color = [0x2b, 0x63, 0x49];
+
+static MARK: &[u8] = include_bytes!("../assets/mark.dat");
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Command {
+    NewShell,
+    Calculator,
+    Notepad,
+    /// Opens a shell that starts with this command.
+    Program(&'static str),
+    NextWindow,
+    Zoom,
+    Close,
+    NextLayout,
+    Arrange(Layout),
+    System,
+    Menu,
+    /// Shows the screen sizes in the menu.
+    Sizes,
+    /// Changes to one of `SIZES`.
+    Size(usize),
+    Leave,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Menu {
+    Closed,
+    Main,
+    Sizes,
+}
+
+/// Common screen sizes. Each has a picture from tools/make_wallpapers.py.
+pub const SIZES: [(i32, i32); 11] = [
+    (1024, 768),
+    (1280, 720),
+    (1280, 800),
+    (1280, 1024),
+    (1360, 768),
+    (1440, 900),
+    (1600, 900),
+    (1680, 1050),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1440),
+];
+
+const MENU: [(&str, &str, Command); 9] = [
+    ("New shell", "F2", Command::NewShell),
+    ("Calculator", "", Command::Calculator),
+    ("Notepad", "F7", Command::Notepad),
+    ("Text editor", "", Command::Program("edit")),
+    ("Process list", "", Command::Program("top")),
+    ("Change layout", "F6", Command::NextLayout),
+    ("Screen size", "", Command::Sizes),
+    ("System", "F1", Command::System),
+    ("Leave desktop", "F10", Command::Leave),
+];
+
+/// What lies under a point of the screen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Target {
+    Command(Command),
+    /// The taskbar button of a shell.
+    Shell(u64),
+    /// Part of the desktop's own surfaces that does nothing.
+    Nothing,
+    /// A window or the wallpaper.
+    Windows,
+}
+
+pub struct Scene {
+    screen: Rect,
+    desktop_pid: u32,
+    pub wallpaper: Option<Wallpaper>,
+    pub windows: WindowManager,
+    pub terminals: [TerminalScreen; MAX_WINDOWS],
+    pub gui: &'static mut [GuiScreen; MAX_WINDOWS],
+    pub menu: Menu,
+    pub panel: bool,
+    pub processes: sdk::ProcessSnapshot,
+}
+
+/// The state that decides how the scene looks, except for terminal text.
+#[derive(Clone, Copy)]
+pub struct Summary {
+    windows: [Option<Window>; MAX_WINDOWS],
+    focused: u64,
+    preview: Option<Rect>,
+    menu: Menu,
+    panel: bool,
+    processes: u64,
+    second: u64,
+}
+
+impl Scene {
+    pub fn new(
+        screen: Rect,
+        desktop_pid: u32,
+        texts: [&'static mut Text; MAX_WINDOWS],
+        gui: &'static mut [GuiScreen; MAX_WINDOWS],
+    ) -> Self {
+        Self {
+            screen,
+            desktop_pid,
+            wallpaper: None,
+            windows: WindowManager::new(above_bar(screen)),
+            terminals: texts.map(TerminalScreen::new),
+            gui,
+            menu: Menu::Closed,
+            panel: false,
+            processes: sdk::ProcessSnapshot::EMPTY,
+        }
+    }
+
+    /// Changes the size of the screen. The wallpaper has to be replaced too.
+    pub fn set_screen(&mut self, screen: Rect) {
+        self.screen = screen;
+        self.windows.set_area(above_bar(screen));
+    }
+
+    fn area(&self) -> Rect {
+        above_bar(self.screen)
+    }
+
+    fn wide(&self) -> bool {
+        self.screen.width >= WIDE_SCREEN
+    }
+
+    fn bar(&self) -> Rect {
+        Rect::new(0, self.area().bottom(), self.screen.width, BAR_HEIGHT)
+    }
+
+    fn start_button(&self) -> Rect {
+        Rect::new(0, self.bar().y, if self.wide() { 172 } else { 72 }, BAR_HEIGHT)
+    }
+
+    fn new_button(&self) -> Rect {
+        let (x, width) = if self.wide() { (188, 148) } else { (84, 104) };
+        Rect::new(x, self.bar().y + 11, width, 36)
+    }
+
+    fn shell_button(&self, place: usize) -> Rect {
+        const GAP: i32 = 12;
+        let left = self.new_button().right() + if self.wide() { 2 * GAP } else { GAP };
+        let space = self.layout_button(0).x - left;
+        let width = (space / MAX_WINDOWS as i32 - GAP).min(172);
+        Rect::new(left + place as i32 * (width + GAP), self.bar().y + 11, width, 36)
+    }
+
+    fn layout_button(&self, place: usize) -> Rect {
+        let gap = if self.wide() { 44 } else { 4 };
+        let left = self.status_button().x - gap - LAYOUTS.len() as i32 * 52;
+        Rect::new(left + place as i32 * 52, self.bar().y, 48, BAR_HEIGHT)
+    }
+
+    fn status_button(&self) -> Rect {
+        let width = if self.wide() { 250 } else { 110 };
+        Rect::new(self.screen.width - width, self.bar().y, width, BAR_HEIGHT)
+    }
+
+    fn welcome_button(&self) -> Rect {
+        logo::button(self.area())
+    }
+
+    /// Returns the number of rows in a menu and their height.
+    fn menu_rows(menu: Menu) -> (usize, i32) {
+        match menu {
+            Menu::Closed => (0, 0),
+            Menu::Main => (MENU.len(), MENU_ROW),
+            Menu::Sizes => (SIZES.len(), SIZE_ROW),
+        }
+    }
+
+    fn menu_rect(&self, menu: Menu) -> Rect {
+        let (count, row) = Self::menu_rows(menu);
+        if count == 0 {
+            return Rect::EMPTY;
+        }
+        let height = count as i32 * row + 12;
+        Rect::new(0, self.bar().y - height, MENU_WIDTH, height)
+    }
+
+    fn menu_item(&self, index: usize) -> Rect {
+        let menu = self.menu_rect(self.menu);
+        let (_, row) = Self::menu_rows(self.menu);
+        Rect::new(menu.x, menu.y + 6 + index as i32 * row, menu.width, row)
+    }
+
+    fn menu_command(&self, index: usize) -> Command {
+        if self.menu == Menu::Sizes {
+            Command::Size(index)
+        } else {
+            MENU[index].2
+        }
+    }
+
+    fn panel_rect(&self) -> Rect {
+        let required = PANEL_LIST_Y
+            + (sdk::MAX_PROCESSES as i32 - 1) * PANEL_ROW
+            + LINE_HEIGHT
+            + PANEL_BOTTOM;
+        let available = self.bar().y - 2 * PANEL_MARGIN;
+        let height = required.min(available);
+        Rect::new(
+            self.screen.width - PANEL_WIDTH - PANEL_MARGIN,
+            self.bar().y - height - PANEL_MARGIN,
+            PANEL_WIDTH,
+            height,
+        )
+    }
+
+    fn panel_row(&self) -> i32 {
+        let available = self.panel_rect().height - PANEL_LIST_Y - LINE_HEIGHT - PANEL_BOTTOM;
+        (available / (sdk::MAX_PROCESSES as i32 - 1)).min(PANEL_ROW).max(LINE_HEIGHT)
+    }
+
+    fn panel_row_count(&self) -> i32 {
+        ((self.panel_rect().height - PANEL_LIST_Y) / self.panel_row())
+            .min(sdk::MAX_PROCESSES as i32)
+    }
+
+    fn panel_slot_rect(&self, slot: i32) -> Rect {
+        let panel = self.panel_rect();
+        // Reserve space for the full-capacity count label.
+        let capacity = Label::new(format_args!("{0} of {0}", sdk::MAX_PROCESSES));
+        let bars_right = panel.right() - PANEL_MARGIN - text_width(capacity.as_str()) - 8;
+        let distance = (bars_right - (panel.x + 104)) / sdk::MAX_PROCESSES as i32;
+        Rect::new(
+            panel.x + 104 + slot * distance,
+            panel.y + 56,
+            distance - 6,
+            14,
+        )
+    }
+
+    fn panel_process_rect(&self, row: i32) -> Rect {
+        let panel = self.panel_rect();
+        Rect::new(
+            panel.x + 20,
+            panel.y + PANEL_LIST_Y + row * self.panel_row(),
+            panel.width - 40,
+            LINE_HEIGHT,
+        )
+    }
+
+    fn shells(&self) -> impl Iterator<Item = &Window> {
+        (1..=MAX_WINDOWS as u64).filter_map(|id| self.windows.window(id))
+    }
+
+    pub fn can_open(&self) -> bool {
+        self.windows.windows().len() < MAX_WINDOWS
+    }
+
+    pub fn target(&self, x: i32, y: i32) -> Target {
+        if self.menu_rect(self.menu).contains(x, y) {
+            return (0..Self::menu_rows(self.menu).0)
+                .find(|index| self.menu_item(*index).contains(x, y))
+                .map_or(Target::Nothing, |index| Target::Command(self.menu_command(index)));
+        }
+        if self.bar().contains(x, y) {
+            if self.start_button().contains(x, y) {
+                return Target::Command(Command::Menu);
+            }
+            if self.new_button().contains(x, y) && self.can_open() {
+                return Target::Command(Command::NewShell);
+            }
+            if self.status_button().contains(x, y) {
+                return Target::Command(Command::System);
+            }
+            for (place, layout) in LAYOUTS.iter().enumerate() {
+                if self.layout_button(place).contains(x, y) {
+                    return Target::Command(Command::Arrange(*layout));
+                }
+            }
+            return self
+                .shells()
+                .enumerate()
+                .find(|(place, _)| self.shell_button(*place).contains(x, y))
+                .map_or(Target::Nothing, |(_, window)| Target::Shell(window.id));
+        }
+        let panel = self.panel_rect();
+        if self.panel && panel.contains(x, y) {
+            let close = y < panel.y + TITLE_HEIGHT && x >= panel.right() - 44;
+            return if close { Target::Command(Command::System) } else { Target::Nothing };
+        }
+        if self.windows.windows().is_empty() && self.welcome_button().contains(x, y) {
+            return Target::Command(Command::NewShell);
+        }
+        Target::Windows
+    }
+
+    /// Gives every terminal the number of columns and rows its window shows.
+    pub fn fit_terminals(&mut self) {
+        for window in self.windows.windows() {
+            if window.kind == WindowKind::Terminal {
+                self.terminals[window.id as usize - 1].resize(window.columns(), window.rows());
+            }
+        }
+    }
+
+    /// Returns the part of the screen covering all text changed since last time.
+    pub fn take_text_damage(&mut self) -> Rect {
+        let mut damage = Rect::EMPTY;
+        for window in self.windows.windows() {
+            if window.kind != WindowKind::Terminal {
+                continue;
+            }
+            let rows = self.terminals[window.id as usize - 1].take_damage();
+            if let (Some((first, last)), false) = (rows, window.hidden) {
+                // Reaches up to the border, to include the scroll bar.
+                damage = damage.union(Rect::new(
+                    window.rect.x + TEXT_X,
+                    window.rect.y + TEXT_Y + first as i32 * LINE_HEIGHT,
+                    window.rect.width - TEXT_X - 1,
+                    (last - first + 1) as i32 * LINE_HEIGHT,
+                ));
+            }
+        }
+        damage
+    }
+
+    /// Returns the visible GUI windows whose latest frame has not been painted.
+    pub fn take_gui_damage(&mut self) -> Rect {
+        let mut damage = Rect::EMPTY;
+        for window in self.windows.windows() {
+            if window.kind.is_gui()
+                && !window.hidden
+                && self.gui[window.id as usize - 1].dirty
+            {
+                damage = damage.union(window.rect);
+            }
+        }
+        damage
+    }
+
+    pub fn gui_painted(&mut self, damage: Rect) {
+        for window in self.windows.windows() {
+            if window.kind.is_gui()
+                && !window.hidden
+                && window.rect.intersects(damage)
+            {
+                self.gui[window.id as usize - 1].dirty = false;
+            }
+        }
+    }
+
+    pub fn summary(&self) -> Summary {
+        let mut windows = [None; MAX_WINDOWS];
+        for (target, window) in windows.iter_mut().zip(self.windows.windows()) {
+            *target = Some(*window);
+        }
+        Summary {
+            windows,
+            focused: self.windows.focused().map_or(0, |window| window.id),
+            preview: self.windows.preview(),
+            menu: self.menu,
+            panel: self.panel,
+            processes: self.processes.system.process_count,
+            second: self.processes.system.total_ticks / TICKS_PER_SECOND,
+        }
+    }
+
+    /// Returns the part of the screen that differs between two states.
+    pub fn damage(&self, old: Option<&Summary>, new: &Summary) -> Rect {
+        let Some(old) = old else {
+            return self.screen;
+        };
+        // The welcome screen is only visible without windows.
+        if old.windows[0].is_none() != new.windows[0].is_none() {
+            return self.screen;
+        }
+        let mut damage = Rect::EMPTY;
+        let mut bar = (old.menu, old.panel, old.processes) != (new.menu, new.panel, new.processes);
+        for id in 1..=MAX_WINDOWS as u64 {
+            let (before, after) = (old.appearance(id), new.appearance(id));
+            if before == after {
+                continue;
+            }
+            for (window, _, _) in [before, after].into_iter().flatten() {
+                if !window.hidden {
+                    damage = damage.union(window.outer());
+                }
+            }
+            let button = |state: Option<(Window, usize, bool)>| {
+                state.map(|(window, _, focused)| (window.kind, window.hidden, focused))
+            };
+            bar |= button(before) != button(after);
+        }
+        if old.preview != new.preview {
+            for preview in [old.preview, new.preview].into_iter().flatten() {
+                damage = damage.union(preview);
+            }
+        }
+        if old.panel != new.panel || new.panel && old.second != new.second {
+            damage = damage.union(self.panel_rect());
+        }
+        if old.menu != new.menu {
+            damage = damage.union(self.menu_rect(old.menu)).union(self.menu_rect(new.menu));
+        }
+        if bar {
+            damage = damage.union(self.bar());
+        }
+        damage.intersect(self.screen)
+    }
+
+    pub fn paint<S: Surface>(&self, canvas: &mut Canvas<S>) {
+        let region = canvas.region();
+        if !self.bar().encloses(region) {
+            let windows = self.windows.windows();
+            // Nothing below a window that covers the whole region is visible.
+            let first = windows
+                .iter()
+                .rposition(|window| !window.hidden && solid_part(window.rect).encloses(region));
+            if first.is_none() {
+                match &self.wallpaper {
+                    Some(wallpaper) => wallpaper.paint(canvas),
+                    None => wallpaper::sky(canvas, self.area()),
+                }
+                if windows.is_empty() {
+                    self.paint_welcome(canvas);
+                }
+            }
+            let focused = self.windows.focused().map_or(0, |window| window.id);
+            for window in &windows[first.unwrap_or(0)..] {
+                if !window.hidden && window.outer().intersects(region) {
+                    self.paint_window(canvas, window, window.id == focused);
+                }
+            }
+            if let Some(Rect { x, y, width, height }) = self.windows.preview() {
+                canvas.outline(Rect::new(x + 8, y + 8, width - 16, height - 16), 2, LIME);
+            }
+            if self.panel && self.panel_rect().intersects(region) {
+                self.paint_panel(canvas);
+            }
+        }
+        if self.bar().intersects(region) {
+            self.paint_bar(canvas);
+        }
+        if self.menu_rect(self.menu).intersects(region) {
+            self.paint_menu(canvas);
+        }
+    }
+
+    fn paint_welcome<S: Surface>(&self, canvas: &mut Canvas<S>) {
+        logo::paint(canvas, self.area());
+        let button = self.welcome_button();
+        canvas.rounded(button, &CORNER_7, true, LIME);
+        canvas.centered_label(Rect::new(button.x, button.y, 190, button.height), "New shell", PAPER);
+        canvas.label(button.x + 198, button.y, button.height, "F2", KEY_ON_LIME);
+    }
+
+    fn paint_window<S: Surface>(&self, canvas: &mut Canvas<S>, window: &Window, focused: bool) {
+        let Rect { x, y, width, height } = window.rect;
+        if window.restore.is_none() {
+            canvas.rect(x + width, y + 10, SHADOW, height - 2, SHADE);
+            canvas.rect(x + 10, y + height, width - 2, SHADOW, SHADE);
+        }
+        paint_frame(canvas, window.rect, focused);
+        let icon = if focused { INK } else { QUIET };
+        let note = if focused { NOTE } else { NOTE_IDLE };
+        let head = y + 2;
+        let name = match window.kind {
+            WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
+            WindowKind::Calculator => Label::new(format_args!("Calculator")),
+            WindowKind::Notepad => Label::new(format_args!("Notepad")),
+        };
+        canvas.label(x + 16, head, 36, name.as_str(), icon);
+        let pid = Label::new(format_args!("pid {}", window.pid));
+        canvas.label(x + 80, head, 36, pid.as_str(), note);
+        canvas.rect(x + width - 112, y + 25, 13, 1, icon);
+        canvas.outline(Rect::new(x + width - 71, y + 14, 13, 12), 1, icon);
+        paint_cross(canvas, x + width - 29, y + 14, icon);
+
+        match window.kind {
+            WindowKind::Terminal => self.paint_text(canvas, window, focused),
+            WindowKind::Calculator | WindowKind::Notepad => self.paint_gui(canvas, window),
+        }
+
+        let grip = if focused { LIME } else { NOTE_IDLE };
+        for size in [4, 8, 12] {
+            for step in 0..size {
+                canvas.rect(x + width - 6 - step, y + height - 5 - size + step, 1, 1, grip);
+            }
+        }
+    }
+
+    fn paint_gui<S: Surface>(&self, canvas: &mut Canvas<S>, window: &Window) {
+        let content = gui_content(window.rect);
+        let region = canvas.region();
+        canvas.finish();
+        canvas.begin(content.intersect(region));
+        let frame = self.gui[window.id as usize - 1].frame();
+        let mut offset = 0usize;
+        while offset < frame.len() {
+            if frame.len() - offset < mantos_gui::COMMAND_SIZE {
+                break;
+            }
+            let Some(command) = mantos_gui::decode_command(&frame[offset..]) else {
+                break;
+            };
+            offset += mantos_gui::COMMAND_SIZE;
+            let color = [
+                ((command.color >> 16) & 0xff) as u8,
+                ((command.color >> 8) & 0xff) as u8,
+                (command.color & 0xff) as u8,
+            ];
+            let x = command.x + content.x;
+            let y = command.y + content.y;
+            match command.kind {
+                sdk::DrawCommand::RECT => {
+                    canvas.rect(x, y, command.width, command.height, color)
+                }
+                sdk::DrawCommand::PIXEL => canvas.rect(x, y, 1, 1, color),
+                sdk::DrawCommand::GLYPH => {
+                    canvas.character(x, y, command.width as u8, color)
+                }
+                sdk::DrawCommand::CLIP => {
+                    canvas.set_clip(Rect::new(x, y, command.width, command.height));
+                }
+                mantos_gui::TEXT_COMMAND => {
+                    let length = command.width.max(0) as usize;
+                    if length > frame.len() - offset {
+                        break;
+                    }
+                    let text = core::str::from_utf8(&frame[offset..offset + length]).unwrap_or("");
+                    offset += length;
+                    let mut column = 0i32;
+                    let mut row = 0i32;
+                    for character in text.chars() {
+                        match character {
+                            '\n' => {
+                                row += 1;
+                                column = 0;
+                            }
+                            '\r' => {}
+                            '\t' => {
+                                column += 8 - column % 8;
+                            }
+                            _ => {
+                                canvas.character(
+                                    x + column * mantos_gui::canvas::CHARACTER_WIDTH,
+                                    y + row * mantos_gui::canvas::LINE_HEIGHT,
+                                    mantos_gui::glyph_code(character),
+                                    color,
+                                );
+                                column += 1;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        canvas.finish();
+        canvas.begin(region);
+    }
+
+    fn paint_text<S: Surface>(&self, canvas: &mut Canvas<S>, window: &Window, focused: bool) {
+        let terminal = &self.terminals[window.id as usize - 1];
+        let (text, prompt) = if focused { (INK, LIME) } else { (QUIET, PROMPT_IDLE) };
+        let left = window.rect.x + TEXT_X;
+        let top = window.rect.y + TEXT_Y;
+        let region = canvas.region();
+        for row in 0..terminal.visible_rows() {
+            let y = top + row as i32 * LINE_HEIGHT;
+            if y >= region.bottom() || y + LINE_HEIGHT <= region.y {
+                continue;
+            }
+            let line = terminal.row(row);
+            if let Some((from, to)) = terminal.selected(row) {
+                let (x, width) = (from as i32 * CHARACTER_WIDTH, (to - from) as i32 * CHARACTER_WIDTH);
+                canvas.rect(left + x, y, width, LINE_HEIGHT, SELECTED);
+            }
+            let split = if line.starts_with(PROMPT) { PROMPT.len() } else { 0 };
+            canvas.text(left, y, &line[..split], prompt);
+            canvas.text(left + split as i32 * CHARACTER_WIDTH, y, &line[split..], text);
+        }
+        if let Some((first, total)) = terminal.scroll_position() {
+            let height = terminal.visible_rows() as i32 * LINE_HEIGHT;
+            let thumb = (height * terminal.visible_rows() as i32 / total as i32).max(16);
+            let hidden = (total - terminal.visible_rows()) as i32;
+            let y = top + (height - thumb) * first as i32 / hidden;
+            canvas.rect(window.rect.right() - 9, y, 4, thumb, prompt);
+        }
+        let Some((row, column)) = terminal.cursor() else {
+            return;
+        };
+        let x = left + column as i32 * CHARACTER_WIDTH;
+        let y = top + row as i32 * LINE_HEIGHT;
+        if focused {
+            canvas.rect(x, y, CHARACTER_WIDTH, 14, LIME);
+            canvas.character(x, y, terminal.row(row)[column], PAPER);
+        } else {
+            canvas.outline(Rect::new(x, y, CHARACTER_WIDTH, 14), 1, NOTE_IDLE);
+        }
+    }
+
+    fn paint_bar<S: Surface>(&self, canvas: &mut Canvas<S>) {
+        let bar = self.bar();
+        canvas.rect(bar.x, bar.y, bar.width, bar.height, BAR);
+        canvas.rect(bar.x, bar.y, bar.width, 1, RULE);
+        if self.menu != Menu::Closed {
+            let start = self.start_button();
+            canvas.rect(start.x, start.y + 1, start.width, start.height - 1, HEAD);
+        }
+        logo::shape(canvas, (16, bar.y + 11), MARK, Scale::FULL, LIME);
+        if self.wide() {
+            canvas.label(68, bar.y + 2, BAR_HEIGHT - 2, "MantOS", INK);
+        }
+
+        let button = self.new_button();
+        let (fill, text) = if self.can_open() { (LIME, PAPER) } else { (RULE, DISABLED) };
+        canvas.rounded(button, &CORNER_7, true, fill);
+        canvas.centered_label(button, "New shell", text);
+
+        let focused = self.windows.focused().map_or(0, |window| window.id);
+        for (place, window) in self.shells().enumerate() {
+            let button = self.shell_button(place);
+            let active = window.id == focused;
+            let text = if window.hidden {
+                canvas.rounded(button, &CORNER_5, true, HIDDEN_EDGE);
+                let Rect { x, y, width, height } = button;
+                canvas.rounded(Rect::new(x + 1, y + 1, width - 2, height - 2), &CORNER_5, true, BAR);
+                HIDDEN
+            } else if active {
+                canvas.rounded(button, &CORNER_5, true, HEAD);
+                canvas.rect(button.x + 5, button.y, button.width - 10, 2, LIME);
+                INK
+            } else {
+                canvas.rounded(button, &CORNER_5, true, HEAD_IDLE);
+                QUIET
+            };
+            let name = match window.kind {
+                WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
+                WindowKind::Calculator => Label::new(format_args!("Calculator")),
+                WindowKind::Notepad => Label::new(format_args!("Notepad")),
+            };
+            let inset = ((button.width - text_width(name.as_str())) / 2).min(16);
+            canvas.label(button.x + inset, button.y, button.height, name.as_str(), text);
+        }
+
+        for (place, layout) in LAYOUTS.iter().enumerate() {
+            let button = self.layout_button(place);
+            self.paint_layout_icon(canvas, button.x + 10, button.y + 18, *layout);
+        }
+
+        let count = self.processes.system.process_count;
+        let unit = if self.wide() { " processes" } else { "" };
+        let status = Label::new(format_args!("{count} of {}{unit}", sdk::MAX_PROCESSES));
+        let color = if self.panel { LIME } else { QUIET };
+        canvas.right_label(bar.right() - 24, bar.y + 2, BAR_HEIGHT - 2, status.as_str(), color);
+    }
+
+    fn paint_layout_icon<S: Surface>(&self, canvas: &mut Canvas<S>, x: i32, y: i32, layout: Layout) {
+        let parts: &[(i32, i32, i32, i32)] = match layout {
+            Layout::Cascade => &[(0, 0, 18, 12), (5, 5, 18, 12), (10, 10, 18, 12)],
+            Layout::Grid => &[(0, 0, 13, 10), (15, 0, 13, 10), (0, 12, 13, 10), (15, 12, 13, 10)],
+            Layout::Main => &[(0, 0, 17, 22), (19, 0, 9, 6), (19, 8, 9, 6), (19, 16, 9, 6)],
+        };
+        let enabled = !self.windows.windows().is_empty();
+        for (index, &(dx, dy, width, height)) in parts.iter().enumerate() {
+            if layout == Layout::Cascade && index > 0 {
+                canvas.rect(x + dx - 2, y + dy - 2, width + 2, height + 2, BAR);
+            }
+            let color = match (enabled, index) {
+                (false, _) => RULE,
+                (true, 0) => LIME,
+                (true, _) => LAYOUT_PART,
+            };
+            canvas.rect(x + dx, y + dy, width, height, color);
+        }
+    }
+
+    fn paint_menu<S: Surface>(&self, canvas: &mut Canvas<S>) {
+        let Rect { x, y, width, height } = self.menu_rect(self.menu);
+        canvas.rect(x, y, width, height, EDGE);
+        canvas.rect(x, y + 1, width - 1, height - 1, HEAD_IDLE);
+        if self.menu == Menu::Sizes {
+            for (index, &(columns, rows)) in SIZES.iter().enumerate() {
+                let item = self.menu_item(index);
+                let current = (columns, rows) == (self.screen.width, self.screen.height);
+                let color = if current { LIME } else { INK };
+                let name = Label::new(format_args!("{columns} x {rows}"));
+                canvas.label(item.x + 20, item.y, item.height, name.as_str(), color);
+                if current {
+                    canvas.right_label(item.right() - 20, item.y, item.height, "now", NOTE);
+                }
+            }
+            return;
+        }
+        for (index, (name, key, command)) in MENU.iter().enumerate() {
+            let item = self.menu_item(index);
+            let opens = matches!(
+                command,
+                Command::NewShell | Command::Calculator | Command::Notepad | Command::Program(_)
+            );
+            let color = if opens && !self.can_open() { DISABLED } else { INK };
+            canvas.label(item.x + 20, item.y, item.height, name, color);
+            canvas.right_label(item.right() - 20, item.y, item.height, key, NOTE);
+        }
+    }
+
+    fn paint_panel<S: Surface>(&self, canvas: &mut Canvas<S>) {
+        let panel = self.panel_rect();
+        let Rect { x, y, width, .. } = panel;
+        paint_frame(canvas, panel, true);
+        canvas.label(x + 16, y + 2, 36, "System", INK);
+        paint_cross(canvas, x + width - 29, y + 14, INK);
+
+        let count = self.processes.system.process_count;
+        canvas.label(x + 20, y + 56, 14, "Slots", INK);
+        let slots = Label::new(format_args!("{count} of {}", sdk::MAX_PROCESSES));
+        for slot in 0..sdk::MAX_PROCESSES as i32 {
+            let color = if (slot as u64) < count { LIME } else { HEAD };
+            let bar = self.panel_slot_rect(slot);
+            canvas.rect(bar.x, bar.y, bar.width, bar.height, color);
+        }
+        canvas.right_label(x + width - 20, y + 56, 14, slots.as_str(), QUIET);
+
+        const COLUMNS: [i32; 4] = [20, 92, 224, 344];
+        for (column, title) in COLUMNS.iter().zip(["PID", "Name", "State", "CPU time"]) {
+            canvas.label(x + column, y + 90, 14, title, QUIET);
+        }
+        canvas.rect(x + 20, y + 114, width - 40, 1, RULE);
+
+        let mut previous = 0;
+        for row in 0..self.panel_row_count() {
+            // Slots are reused, so list the processes by PID instead.
+            let next = self
+                .processes
+                .processes
+                .iter()
+                .filter(|process| state_name(process.state).is_some() && process.id > previous)
+                .min_by_key(|process| process.id);
+            let Some(process) = next else { break };
+            previous = process.id;
+            let top = self.panel_process_rect(row).y;
+            let pid = Label::new(format_args!("{}", process.id));
+            let name = if process.id == u64::from(self.desktop_pid) {
+                Label::new(format_args!("desktop"))
+            } else {
+                match self.shells().find(|window| u64::from(window.pid) == process.id) {
+                    Some(window) => Label::new(format_args!("shell {}", window.id)),
+                    None => Label::new(format_args!("-")),
+                }
+            };
+            let time = Label::new(format_args!("{} s", process.cpu_ticks / TICKS_PER_SECOND));
+            let state = state_name(process.state).unwrap_or("");
+            canvas.label(x + COLUMNS[0], top, 14, pid.as_str(), LIME);
+            for (column, text) in COLUMNS[1..].iter().zip([name.as_str(), state, time.as_str()]) {
+                canvas.label(x + column, top, 14, text, INK);
+            }
+        }
+    }
+}
+
+impl Summary {
+    /// Returns a window, its place in the order, and whether it is active.
+    fn appearance(&self, id: u64) -> Option<(Window, usize, bool)> {
+        self.windows
+            .iter()
+            .flatten()
+            .enumerate()
+            .find(|(_, window)| window.id == id)
+            .map(|(place, window)| (*window, place, self.focused == id))
+    }
+}
+
+fn above_bar(screen: Rect) -> Rect {
+    Rect::new(0, 0, screen.width, screen.height - BAR_HEIGHT)
+}
+
+/// The application coordinates are local to this content rectangle.
+pub fn gui_content(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x + 8,
+        rect.y + TITLE_HEIGHT + 8,
+        rect.width - 16,
+        rect.height - TITLE_HEIGHT - 16,
+    )
+}
+
+fn state_name(state: u64) -> Option<&'static str> {
+    match state {
+        sdk::PROCESS_READY => Some("ready"),
+        sdk::PROCESS_RUNNING => Some("running"),
+        sdk::PROCESS_BLOCKED => Some("blocked"),
+        _ => None,
+    }
+}
+
+/// The part of a window without its rounded corners.
+fn solid_part(rect: Rect) -> Rect {
+    let corner = CORNER_7.len() as i32;
+    Rect::new(rect.x, rect.y + corner, rect.width, rect.height - 2 * corner)
+}
+
+fn paint_frame<S: Surface>(canvas: &mut Canvas<S>, rect: Rect, focused: bool) {
+    let Rect { x, y, width, height } = rect;
+    let (edge, head) = if focused { (EDGE, HEAD) } else { (EDGE_IDLE, HEAD_IDLE) };
+    canvas.rounded(rect, &CORNER_7, true, edge);
+    canvas.rounded(Rect::new(x + 1, y + 1, width - 2, height - 2), &CORNER_6, true, BODY);
+    canvas.rounded(Rect::new(x + 1, y + 1, width - 2, TITLE_HEIGHT - 1), &CORNER_6, false, head);
+    if focused {
+        canvas.rect(x + 5, y, width - 10, 2, LIME);
+    }
+}
+
+fn paint_cross<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, color: Color) {
+    for step in 0..11 {
+        canvas.rect(x + step, y + step, 2, 1, color);
+        canvas.rect(x + 10 - step, y + step, 2, 1, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec;
+    use std::vec::Vec;
+
+    const SCREEN: Rect = Rect::new(0, 0, 1920, 1080);
+    static FONT: &[u8] = include_bytes!("../../../kernel/shared/assets/spleen-8x16.dat");
+
+    /// Draws like the kernel does, into memory.
+    pub struct Picture {
+        pub pixels: Vec<u32>,
+    }
+
+    impl Picture {
+        fn fill(&mut self, area: Rect, color: u32) {
+            for y in area.y..area.bottom() {
+                let row = (y * SCREEN.width) as usize;
+                self.pixels[row + area.x as usize..row + area.right() as usize].fill(color);
+            }
+        }
+    }
+
+    impl Surface for &mut Picture {
+        fn submit(&mut self, commands: &[sdk::DrawCommand]) -> bool {
+            assert!(commands.len() <= 256);
+            let mut clip = SCREEN;
+            for command in commands {
+                let area = Rect::new(command.x, command.y, command.width, command.height);
+                match command.kind {
+                    sdk::DrawCommand::RECT => self.fill(area.intersect(clip), command.color),
+                    sdk::DrawCommand::CLIP => clip = area.intersect(SCREEN),
+                    sdk::DrawCommand::GLYPH => {
+                        let code = command.width as usize;
+                        let index = if code < 0xa0 { code - 0x20 } else { code - 0xa0 + 96 } * 16;
+                        for (y, bits) in FONT[index..index + 16].iter().enumerate() {
+                            for x in (0..8).filter(|x| bits & (0x80 >> x) != 0) {
+                                let dot = Rect::new(command.x + x, command.y + y as i32, 1, 1);
+                                self.fill(dot.intersect(clip), command.color);
+                            }
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            true
+        }
+
+        fn image(&mut self, image: &sdk::Image, pixels: &[u8], palette: &[u32; 256]) -> bool {
+            let area = Rect::new(image.x, image.y, image.width, image.height);
+            assert!(SCREEN.encloses(area) && !area.is_empty());
+            for y in 0..area.height {
+                for x in 0..area.width {
+                    let color = palette[usize::from(pixels[(y * image.stride as i32 + x) as usize])];
+                    self.pixels[((area.y + y) * SCREEN.width + area.x + x) as usize] = color;
+                }
+            }
+            true
+        }
+    }
+
+    fn scene() -> std::boxed::Box<Scene> {
+        let texts = core::array::from_fn(|_| crate::terminal_screen::tests::text());
+        let gui = std::boxed::Box::leak(std::boxed::Box::new([
+            GuiScreen::new(),
+            GuiScreen::new(),
+            GuiScreen::new(),
+            GuiScreen::new(),
+        ]));
+        std::boxed::Box::new(Scene::new(SCREEN, 3, texts, gui))
+    }
+
+    pub fn picture() -> Picture {
+        Picture { pixels: vec![0; (SCREEN.width * SCREEN.height) as usize] }
+    }
+
+    pub fn paint(scene: &Scene, picture: &mut Picture, region: Rect) {
+        let info = sdk::GraphicsInfo {
+            width: SCREEN.width as u32,
+            height: SCREEN.height as u32,
+            red_mask: 0xff0000,
+            red_shift: 16,
+            green_mask: 0xff00,
+            green_shift: 8,
+            blue_mask: 0xff,
+            ..sdk::GraphicsInfo::EMPTY
+        };
+        let mut canvas = Canvas::new(info, picture);
+        canvas.begin(region);
+        scene.paint(&mut canvas);
+        assert!(canvas.finish());
+    }
+
+    /// Paints only what changed and checks that nothing was missed.
+    fn check(scene: &mut Scene, picture: &mut Picture, old: &mut Option<Summary>, step: &str) -> Rect {
+        scene.fit_terminals();
+        let summary = scene.summary();
+        let damage = scene.damage(old.as_ref(), &summary).union(scene.take_text_damage());
+        *old = Some(summary);
+        if !damage.is_empty() {
+            paint(scene, picture, damage);
+        }
+        let mut complete = self::picture();
+        paint(scene, &mut complete, SCREEN);
+        let wrong = picture.pixels.iter().zip(&complete.pixels).position(|(a, b)| a != b);
+        let wrong = wrong.map(|index| (index as i32 % SCREEN.width, index as i32 / SCREEN.width));
+        assert_eq!(wrong, None, "after {step}, painted {damage:?}");
+        damage
+    }
+
+    #[test]
+    fn painting_only_the_damage_equals_painting_everything() {
+        let mut scene = scene();
+        let pixels = (0..SCREEN.width * SCREEN.height).map(|index| (index % 251) as u8);
+        scene.wallpaper = Some(Wallpaper {
+            pixels: pixels.collect::<Vec<u8>>().leak(),
+            width: SCREEN.width as usize,
+            palette: core::array::from_fn(|index| index as u32 * 0x010203),
+        });
+        let mut picture = picture();
+        let mut old = None;
+        assert_eq!(check(&mut scene, &mut picture, &mut old, "start"), SCREEN);
+        assert_eq!(check(&mut scene, &mut picture, &mut old, "no change"), Rect::EMPTY);
+
+        for id in 1..=4 {
+            assert!(scene.windows.open(id, 3 + id as u32));
+            scene.terminals[id as usize - 1].write(b"msh> ls\nbin/\nmsh> ");
+            check(&mut scene, &mut picture, &mut old, "open");
+        }
+        // Text in a covered window must not draw over the windows above it.
+        scene.terminals[0].write(&[b'W'; 1500]);
+        check(&mut scene, &mut picture, &mut old, "text below");
+        scene.terminals[3].write(b"help");
+        let damage = check(&mut scene, &mut picture, &mut old, "text on top");
+        assert_eq!(damage.height, LINE_HEIGHT);
+
+        scene.terminals[3].write(&[b'\n'; 90]);
+        check(&mut scene, &mut picture, &mut old, "scroll");
+        for lines in [1, 60, -30, isize::MIN] {
+            scene.terminals[3].scroll(lines);
+            check(&mut scene, &mut picture, &mut old, "scroll back");
+            scene.terminals[3].write(b"x\ny");
+            check(&mut scene, &mut picture, &mut old, "text while scrolled back");
+        }
+
+        scene.terminals[3].scroll(5);
+        for (row, column) in [(3, 7), (3, 12), (9, 2), (5, 80), (0, 0), (3, 7)] {
+            if column == 7 {
+                scene.terminals[3].select(row, column);
+            } else {
+                scene.terminals[3].extend_selection(row, column);
+            }
+            check(&mut scene, &mut picture, &mut old, "select");
+        }
+        scene.terminals[3].extend_selection(6, 0);
+        scene.terminals[3].scroll_to_end();
+        check(&mut scene, &mut picture, &mut old, "scroll a selection");
+        scene.terminals[3].deselect();
+        check(&mut scene, &mut picture, &mut old, "deselect");
+        scene.terminals[0].select(0, 3);
+        scene.terminals[0].extend_selection(20, 9);
+        check(&mut scene, &mut picture, &mut old, "select below");
+
+        let first = scene.windows.window(1).unwrap().rect;
+        scene.windows.press(first.x + 50, first.y + 10);
+        check(&mut scene, &mut picture, &mut old, "raise");
+        for (x, y) in [(400, 300), (403, 305), (1000, 700), (1919, 500), (900, 20), (900, 0)] {
+            scene.windows.drag_to(x, y);
+            check(&mut scene, &mut picture, &mut old, "drag");
+        }
+        scene.windows.release();
+        check(&mut scene, &mut picture, &mut old, "snap");
+        scene.windows.zoom(1);
+        check(&mut scene, &mut picture, &mut old, "restore");
+        for layout in LAYOUTS {
+            scene.windows.arrange(layout);
+            check(&mut scene, &mut picture, &mut old, "arrange");
+        }
+        scene.windows.hide(2);
+        check(&mut scene, &mut picture, &mut old, "hide");
+        scene.terminals[1].write(b"hidden");
+        assert_eq!(check(&mut scene, &mut picture, &mut old, "hidden text"), Rect::EMPTY);
+        scene.windows.focus(2);
+        check(&mut scene, &mut picture, &mut old, "show");
+        for menu in [Menu::Main, Menu::Sizes, Menu::Main] {
+            scene.menu = menu;
+            check(&mut scene, &mut picture, &mut old, "menu");
+        }
+        scene.panel = true;
+        scene.menu = Menu::Closed;
+        check(&mut scene, &mut picture, &mut old, "panel");
+        scene.processes.system.process_count = 5;
+        scene.processes.system.total_ticks = 500;
+        scene.processes.processes[2] =
+            sdk::ProcessInfo { id: 3, state: sdk::PROCESS_RUNNING, memory_bytes: 0, cpu_ticks: 450 };
+        check(&mut scene, &mut picture, &mut old, "processes");
+        for id in 1..=4 {
+            scene.windows.close(id);
+            check(&mut scene, &mut picture, &mut old, "close");
+        }
+    }
+
+    #[test]
+    fn clicks_find_what_is_visible() {
+        let mut scene = scene();
+        let new_shell = Target::Command(Command::NewShell);
+        assert_eq!(scene.target(200, 600), new_shell);
+        assert_eq!(scene.target(260, 1050), new_shell);
+        assert_eq!(scene.target(1000, 500), Target::Windows);
+        assert_eq!(scene.target(1530, 1050), Target::Command(Command::Arrange(Layout::Grid)));
+        for id in [4, 2] {
+            scene.windows.open(id, 9);
+        }
+        assert_eq!(scene.target(200, 600), Target::Windows);
+        assert_eq!(scene.target(370, 1050), Target::Shell(2));
+        assert_eq!(scene.target(560, 1050), Target::Shell(4));
+        assert_eq!(scene.target(740, 1050), Target::Nothing);
+
+        assert_eq!(scene.target(50, 1000), Target::Windows);
+        scene.menu = Menu::Main;
+        assert_eq!(scene.target(50, 1000), Target::Command(Command::Leave));
+        assert_eq!(scene.target(50, 644), new_shell);
+        assert_eq!(scene.target(50, 680), Target::Command(Command::Calculator));
+        assert_eq!(scene.target(50, 716), Target::Command(Command::Notepad));
+        assert_eq!(scene.target(50, 806), Target::Command(Command::Program("top")));
+        assert_eq!(scene.target(50, 900), Target::Command(Command::Sizes));
+        scene.menu = Menu::Sizes;
+        assert_eq!(scene.target(50, 1000), Target::Command(Command::Size(SIZES.len() - 1)));
+        assert_eq!(scene.target(50, 640), Target::Command(Command::Size(0)));
+        assert_eq!(scene.target(50, 610), Target::Windows);
+        assert_eq!(scene.target(1870, 660), Target::Windows);
+        scene.panel = true;
+        let panel = scene.panel_rect();
+        assert_eq!(scene.target(panel.right() - 30, panel.y + 10), Target::Command(Command::System));
+        assert_eq!(scene.target(1800, 800), Target::Nothing);
+    }
+
+    #[test]
+    fn paints_application_frames_in_content_coordinates() {
+        let mut scene = scene();
+        assert!(scene.windows.open_gui(1, 21));
+        let content = gui_content(scene.windows.window(1).unwrap().rect);
+        let commands = [sdk::DrawCommand::rect(0, 0, 12, 12, 0x123456)];
+        let mut encoded = [0; mantos_gui::MAX_FRAME_SIZE];
+        let length = mantos_gui::encode_frame(&commands, &mut encoded).unwrap();
+        for &byte in &encoded[..length] {
+            scene.gui[0].push(byte);
+        }
+        let mut picture = picture();
+        paint(&scene, &mut picture, content);
+        let index = ((content.y + 1) * SCREEN.width + content.x + 1) as usize;
+        assert_eq!(picture.pixels[index], 0x123456);
+    }
+
+    #[test]
+    fn application_clips_are_enforced() {
+        let mut scene = scene();
+        assert!(scene.windows.open_gui(1, 21));
+        let content = gui_content(scene.windows.window(1).unwrap().rect);
+        let commands = [
+            sdk::DrawCommand::rect(0, 0, 12, 12, 0x123456),
+            sdk::DrawCommand::clip(4, 4, 4, 4),
+            sdk::DrawCommand::rect(0, 0, 12, 12, 0x654321),
+            sdk::DrawCommand::pixel(6, 6, 0xabcdef),
+        ];
+        let mut encoded = [0; mantos_gui::MAX_FRAME_SIZE];
+        let length = mantos_gui::encode_frame(&commands, &mut encoded).unwrap();
+        for &byte in &encoded[..length] {
+            scene.gui[0].push(byte);
+        }
+        let mut picture = picture();
+        paint(&scene, &mut picture, content);
+        let pixel = |x: i32, y: i32| {
+            picture.pixels[((content.y + y) * SCREEN.width + content.x + x) as usize]
+        };
+        assert_eq!(pixel(1, 1), 0x123456);
+        assert_eq!(pixel(5, 5), 0x654321);
+        assert_eq!(pixel(6, 6), 0xabcdef);
+        assert_eq!(pixel(10, 10), 0x123456);
+    }
+
+    #[test]
+    fn utf8_text_runs_are_expanded_into_clipped_glyphs() {
+        let mut scene = scene();
+        assert!(scene.windows.open_gui_kind(1, 21, WindowKind::Notepad));
+        let content = gui_content(scene.windows.window(1).unwrap().rect);
+        let mut storage = [0u8; 256];
+        let length = {
+            let mut writer = mantos_gui::FrameWriter::new(&mut storage);
+            assert!(writer.text(0, 0, "A\u{e4}\nB", 0x123456));
+            writer.finish().unwrap()
+        };
+        for &byte in &storage[..length] {
+            scene.gui[0].push(byte);
+        }
+        let mut picture = picture();
+        paint(&scene, &mut picture, content);
+        let has_ink = |column: i32, row: i32| {
+            (0..8).any(|x| (0..16).any(|y| {
+                picture.pixels[((content.y + row * 16 + y) * SCREEN.width
+                    + content.x + column * 8 + x) as usize] == 0x123456
+            }))
+        };
+        assert!(has_ink(0, 0));
+        assert!(has_ink(1, 0));
+        assert!(has_ink(0, 1));
+    }
+
+    #[test]
+    fn panel_fits_all_processes_on_the_smallest_screen() {
+        let mut scene = scene();
+        scene.set_screen(Rect::new(0, 0, 800, 600));
+        scene.processes.system.process_count = sdk::MAX_PROCESSES as u64;
+        let panel = scene.panel_rect();
+        assert!(scene.area().encloses(panel));
+        assert!(panel.bottom() <= scene.bar().y);
+        assert_eq!(scene.panel_row_count(), sdk::MAX_PROCESSES as i32);
+        for slot in 0..sdk::MAX_PROCESSES as i32 {
+            assert!(panel.encloses(scene.panel_slot_rect(slot)));
+        }
+        for row in 0..scene.panel_row_count() {
+            assert!(panel.encloses(scene.panel_process_rect(row)));
+        }
+    }
+
+    #[test]
+    fn nothing_overlaps_at_any_screen_size() {
+        for (width, height) in SIZES.into_iter().chain([(800, 600)]) {
+            let mut scene = scene();
+            let screen = Rect::new(0, 0, width, height);
+            scene.set_screen(screen);
+            let mut parts = std::vec![scene.start_button(), scene.new_button()];
+            parts.extend((0..MAX_WINDOWS).map(|place| scene.shell_button(place)));
+            parts.extend((0..LAYOUTS.len()).map(|place| scene.layout_button(place)));
+            parts.push(scene.status_button());
+            assert!(parts.iter().all(|part| scene.bar().encloses(*part)));
+            for pair in parts.windows(2) {
+                assert!(pair[0].right() < pair[1].x, "{width}x{height}: {pair:?}");
+            }
+            assert!(scene.shell_button(0).width > text_width("Shell 1") + 8);
+            let button = scene.welcome_button();
+            assert!(scene.area().encloses(button) && scene.area().encloses(scene.panel_rect()));
+            for menu in [Menu::Main, Menu::Sizes] {
+                assert!(scene.area().encloses(scene.menu_rect(menu)));
+            }
+        }
+    }
+}

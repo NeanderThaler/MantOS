@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This document is an implementation plan and status record. The current `master` contains reusable kernel-thread slots, eight user-process slots, private per-process image/stack mappings, process IDs and exit statuses, blocking waits, `spawn`, `waitall`, `run`, `msh`, and `ps` shell commands, timer-driven round-robin scheduling, and user-initiated `SYS_RUN`/`SYS_WAIT` with checked path copying and exit-status propagation. The kernel boots into its text shell; the `desktop` command starts `/bin/desktop` as a separate user process with checked framebuffer-draw, presentation, mouse, terminal, and cursor syscalls. Graphics ownership is exclusive, released on process exit, and duplicate desktop launches are rejected. Each scheduler slot has a fixed 16 KiB ring-0 stack in the reserved low-RAM region at `0x500000`–`0x52C000`. Filesystem and process syscall pointers are checked against the current process's actual user mappings, including page permissions and range overflow, and filesystem operations are serialized with interrupt-safe guards. QEMU tests cover sequential shell/filesystem use, SDK programs, parent/child run/wait and error paths, concurrent workers with timer preemption and private-memory checks, table exhaustion, failed loads, repeated create/exit/reap cycles, and independent graphical shell windows. The current milestone uses an E820-checked first-fit pool for reusable process slots within the loader’s identity-mapped low RAM. A general page allocator and comprehensive console/driver locking remain unimplemented.
+This document is an implementation plan and status record. The current `master` contains reusable kernel-thread slots, sixteen user-process slots, private per-process image/stack mappings, process IDs and exit statuses, blocking waits, `spawn`, `waitall`, `run`, `msh`, and `ps` shell commands, timer-driven round-robin scheduling, and user-initiated `SYS_RUN`/`SYS_WAIT` with checked path copying and exit-status propagation. The 64-bit Rust kernel boots into its text shell; the `desktop` command starts `/bin/desktop` as a separate user process with checked framebuffer-draw, presentation, mouse, terminal, and cursor syscalls. Graphics ownership is exclusive, released on process exit, and duplicate desktop launches are rejected. Each scheduler slot has a fixed 16 KiB ring-0 stack in the reserved low-RAM region at `0x500000`–`0x54C000`. Filesystem and process syscall pointers are checked against the current process's actual user mappings, including page permissions and range overflow, and filesystem operations are serialized with interrupt-safe guards. QEMU tests cover sequential shell/filesystem use, SDK programs, parent/child run/wait and error paths, concurrent workers with timer preemption and private-memory checks, table exhaustion, failed loads, repeated create/exit/reap cycles, and independent graphical shell windows. Programs use individual physical pages from an E820-checked allocator, with only the image pages required by their load segments and four initial stack pages per process. Further stack pages are allocated and zeroed on first use; the lowest stack page remains unmapped. General-purpose demand paging and comprehensive console/driver locking remain unimplemented.
 
 The first target is a fixed-capacity, single-CPU process system with:
 
@@ -13,7 +13,7 @@ The first target is a fixed-capacity, single-CPU process system with:
 - Round-robin scheduling, including timer-driven user-mode preemption.
 - A small process-console interface and a small, versioned syscall ABI.
 
-This document complements the [64-bit kernel plan](plan.md); it does not replace that plan. The 32-bit C++ component remains the boot loader. Work should be isolated from unrelated changes already present in the working tree.
+This document complements the [64-bit kernel plan](plan.md); it does not replace that plan. The 32-bit C++ [pre-kernel/intermediary](pre-kernel.md) (`boot/kernelCpp`) remains the one-way boot loader. Work should be isolated from unrelated changes already present in the working tree.
 
 ## Current state and constraints
 
@@ -21,14 +21,14 @@ The current source provides a fixed-capacity process implementation with the fol
 
 | Area | Current behavior | Consequence for this feature |
 | --- | --- | --- |
-| Scheduler | [sched/mod.rs](../kernel64/src/sched/mod.rs) has two kernel slots, eight user slots, an idle slot, reusable states, and timer-driven round-robin scheduling. | The fixed-capacity scheduler is implemented; general thread creation and dynamic run queues remain later work. |
-| Kernel startup | [main.rs](../kernel64/src/main.rs) spawns the kernel shell thread and starts the unified scheduler. | The normal boot path enters the scheduler with an idle fallback. |
-| User entry | [user.rs](../kernel64/src/arch/x86_64/user.rs) keeps per-process user entry/stack data and updates the TSS ring-0 stack on each user-slot activation. | Sequential and concurrent user entry are implemented for the fixed eight-process layout. |
-| Program loading | [memory.rs](../kernel64/src/process/memory.rs) loads ELF images into process-owned physical pages at fixed virtual addresses. | Eight private address spaces and cleanup are implemented; malformed loads are rejected without leaking slots. |
-| Memory mapping | [Loader64.cpp](../kernel/Loader64.cpp) identity-maps low memory, while [memory.rs](../kernel64/src/process/memory.rs) builds private process page-table trees. | E820-checked reusable slot allocation is implemented; a general page allocator and complete permission audit remain later work. |
-| TSS | [user.rs](../kernel64/src/arch/x86_64/user.rs) selects a per-process ring-0 stack when a user slot is activated. | Each of the eight user slots has a 16 KiB ring-0 stack. |
+| Scheduler | The [shared scheduler](../kernel/shared/src/sched.rs), with its [PC part](../kernel/x64/src/sched/mod.rs), has two kernel slots, sixteen user slots, an idle slot, reusable states, and timer-driven round-robin scheduling. | The fixed-capacity scheduler is implemented; general thread creation and dynamic run queues remain later work. |
+| Rust kernel startup | [main.rs](../kernel/x64/src/main.rs) spawns the kernel shell thread and starts the unified scheduler. | The normal boot path enters the scheduler with an idle fallback. |
+| User entry | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) keeps per-process user entry/stack data and updates the TSS ring-0 stack on each user-slot activation. | Sequential and concurrent user entry are implemented for the fixed sixteen-process layout. |
+| Program loading | [memory.rs](../kernel/x64/src/process/memory.rs) loads ELF images into process-owned physical pages at fixed virtual addresses. | Private address spaces allocate only required image pages and four initial stack pages; further stack pages grow on first use, and malformed loads clean up partial allocations. |
+| Memory mapping | The [pre-kernel Loader64.cpp](../boot/kernelCpp/Loader64.cpp) identity-maps low memory, while [memory.rs](../kernel/x64/src/process/memory.rs) builds private process page-table trees. | Five process table pages share the kernel’s other page tables; an E820-checked page allocator and complete permission audit remain later work. |
+| TSS | [user.rs](../kernel/x64/src/arch/x86_64/user.rs) selects a per-process ring-0 stack when a user slot is activated. | Each of the sixteen user slots has a 16 KiB ring-0 stack. |
 | Shared services | Filesystem access uses interrupt-safe guards; keyboard, console, and driver registry state still need complete ownership rules. | Filesystem serialization is implemented, but foreground-input routing and broader locking remain open. |
-| Build/image | The Makefile discovers selected Rust directories and pads the kernel image to 128 KiB. The kernel uses `opt-level = "z"` to stay within that limit. | Kernel, worker, SDK hello, and parent/child test programs are built; image growth remains a checked constraint. |
+| Build/image | The Makefile discovers selected Rust directories and pads the Rust kernel image to 128 KiB. The Rust kernel uses `opt-level = "z"` to stay within that limit. | Rust kernel, worker, SDK hello, and parent/child test programs are built; image growth remains a checked constraint. |
 
 The documentation currently contains conflicting claims about user mode and multitasking. The source and fresh QEMU tests, rather than those claims, must be the baseline for implementation.
 
@@ -74,7 +74,7 @@ A process control block (PCB) owns the process state; the scheduler owns only ru
 ### Proposed source layout
 
 ```text
-kernel64/src/
+kernel/x64/src/
 ├── process/
 │   ├── mod.rs          # Process table, lifecycle, and public operations
 │   ├── types.rs        # PID, PCB, states, and fixed limits
@@ -107,7 +107,7 @@ Each PCB should contain, at minimum:
 - Parent PID, exit status, and wait-queue linkage where applicable.
 - Reference counts for mappings and resources that cannot be freed immediately.
 
-Use a fixed process-table capacity initially. The current limit is eight processes, with explicit errors for table exhaustion. PID allocation must not reuse a live PID; reuse after wraparound is a later concern.
+Use a fixed process-table capacity initially. The current limit is sixteen processes, with explicit errors for table exhaustion. PID allocation must not reuse a live PID; reuse after wraparound is a later concern.
 
 ### State transitions
 
@@ -131,7 +131,7 @@ Retain the existing virtual addresses for the first ELF compatibility milestone:
 | `0x400000`–`0x500000` | ELF image and BSS |
 | `0x700000`–`0x800000` | User stack, growing down from `0x800000` |
 
-These virtual addresses are the same in every process, but each process maps them to different physical pages. The initial image-file buffer can remain at its current 256 KiB capacity; all ELF segment and BSS sizes must still be checked against the 1 MiB image window.
+These virtual addresses are the same in every process, but each process maps them to different physical pages. Each process has five table pages: PML4, PDPT, page directory, image table, and stack table. The image table allocates only pages touched by nonempty load segments; the stack table allocates 256 pages. Other kernel page tables are shared. The initial image-file buffer can remain at its current 256 KiB capacity; all ELF segment and BSS sizes must still be checked against the 1 MiB image window.
 
 A later layout can move user images to a separate virtual region if ELF relocation or a new linker script is required. Do not silently change the existing linker addresses.
 
@@ -144,20 +144,20 @@ Introduce a page allocator or fixed page pools with these rules:
 - Zero image/BSS and stack pages before they become visible to a process.
 - Keep physical addresses stable for the lifetime of the mapping.
 - Check all size and offset arithmetic for overflow.
-- Do not use the current non-reclaiming bump allocator as the long-term process-memory design.
+- Process pages are allocated and released individually through `physical::allocate_page` and `physical::free_page`; failed loads release every partial allocation.
 
 Graphics framebuffer/back-buffer reservations are included in the fixed reservation map; graphics page tables use `0x320000`–`0x328000`, and the back buffer starts at `0x1000000`.
 
 ### Page tables and CR3 switching
 
-Each user process needs its own page-table tree. Kernel mappings can be shared, but a page table containing both kernel and user leaf entries cannot be shared unchanged.
+Each user process needs its own PML4, PDPT, page directory, image table, and stack table. The page directory copies all 512 kernel entries, then replaces entries 2 and 3 with the process's image and stack tables. Other kernel page tables are shared.
 
 For the initial low-address layout:
 
-1. Copy the supervisor kernel entries into a process-private page table where necessary.
-2. Replace only the user image/stack entries with that process's physical pages.
-3. Keep all kernel leaf entries supervisor-only.
-4. Load the process's `CR3` on every context switch, which also flushes stale TLB entries.
+1. Keep PML4 entry 0 and PDPT entry 0 linked to the process's own tables, with all other entries clear.
+2. Allocate only image-table entries touched by load segments and stack-table entries 256 through 511.
+3. Copy the remaining image/stack entries from the kernel tables with the user bit removed, so kernel leaf entries stay supervisor-only.
+4. Load the process's `CR3` on every context switch, which also flushes stale TLB entries, and switch to kernel CR3 before releasing an active process address space.
 5. Ensure page-table pages themselves are accessible while the CPU is switching between address spaces.
 
 Map only the ranges required by the process initially. Do not mark an entire page-table level user-accessible without checking its leaf entries.
@@ -247,9 +247,9 @@ Preserve existing syscall numbers for current programs and add new operations wi
 
 Arguments are stored per process, with at most four arguments and 511 bytes per argument. `SYS_RUN` retains its original behavior and starts a process with no arguments. User pointers are checked before copying, and argument strings are copied into kernel-owned storage before the child is started.
 
-`SYS_PS` returns eight fixed `ProcessInfo` records followed by `SystemInfo`; every field is a `u64`. Each process record contains `id`, `state`, `memory_bytes`, and `cpu_ticks`. The system record contains the active process count, allocated memory, reserved process-pool capacity, total scheduler ticks, and idle ticks. Memory usage includes image, stack, and page-table pages; it is not a measurement of total physical RAM. CPU percentages use these ticks since scheduler startup and are approximate.
+`SYS_PS` returns sixteen fixed `ProcessInfo` records followed by `SystemInfo`; every field is a `u64`. Each process record contains `id`, `state`, `memory_bytes`, and `cpu_ticks`. The system record contains the active process count, allocated memory, reserved process-pool capacity, total scheduler ticks, and idle ticks. Memory usage includes image, stack, and page-table pages; it is not a measurement of total physical RAM. CPU percentages use these ticks since scheduler startup and are approximate.
 
-`SYS_KILL` marks another process exited with status `-1`, releases its graphics ownership, and wakes its waiter. A killed process with no waiter is reaped immediately. Outgoing wait relationships are cleared when a blocked process is killed. The caller must still use `wait` or `waitall` for processes that have waiters.
+`SYS_KILL` marks another process exited with status `-1`, releases its graphics ownership, sockets, and terminals, and wakes its waiter. A killed process with no waiter is reaped immediately. Outgoing wait relationships are cleared when a blocked process is killed. The caller must still use `wait` or `waitall` for processes that have waiters.
 
 Use signed, documented error values for new calls. Do not use a valid large `u64` result as an error sentinel without an explicit ABI rule.
 
@@ -343,7 +343,7 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 
 ## Validated milestone
 
-- The 64-bit kernel and worker test program build successfully with Cargo. The raw kernel image is padded to the existing 128 KiB boot limit.
+- The 64-bit Rust kernel and worker test program build successfully with Cargo. The raw Rust kernel image is padded to the existing 128 KiB boot limit.
 - Fifteen standalone Rust tests pass for address ranges, page-table permission walks, and ELF parsing.
 - QEMU sequential tests pass for `msh`, the SDK `hello` example, user-initiated parent/child `run`/`wait`, exit-status and error propagation, filesystem commands, `run`, exit, `ps`, missing files, and non-ELF input.
 - QEMU concurrent tests pass for two workers with distinct nonzero PIDs, private-memory and syscall-pointer checks, timer preemption, zombie reporting, `waitall`, table exhaustion, and repeated slot reuse.
@@ -352,8 +352,8 @@ Use the existing QEMU disk-image workflow and serial log. Add a second small tes
 
 ## Delivery rules
 
-- Keep the 32-bit loader and text-mode fallback unchanged unless a specific requirement forces a boot-protocol change.
-- Update the Makefile source discovery and check the 128 KiB kernel-image limit whenever new code is added.
+- Keep the 32-bit [pre-kernel/intermediary](pre-kernel.md) and text-mode fallback unchanged unless a specific requirement forces a boot-protocol change.
+- Update the Makefile source discovery and check the 128 KiB Rust kernel-image limit whenever new code is added.
 - Update [architecture.md](architecture.md), [implementation.md](implementation.md), [plan.md](plan.md), and the README when behavior changes.
 - Do not claim process isolation or concurrent user-mode scheduling until the corresponding QEMU tests pass.
 - Preserve unrelated uncommitted work and review the final diff before committing.
