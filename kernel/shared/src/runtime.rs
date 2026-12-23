@@ -85,6 +85,16 @@ pub trait Target: Sized {
         Self::cpu_stats().0
     }
 
+    /// Microseconds since the kernel started, without moving backwards.
+    fn clock_us() -> u64 {
+        crate::time::scale(Self::now(), 10_000, 1)
+    }
+
+    /// Seconds since 1970-01-01 UTC, if a clock source is known.
+    fn date() -> Option<u64> {
+        Self::network(|stack| stack.date())
+    }
+
     /// Lets an operation use the network, with interrupts disabled. Afterwards the
     /// target sends the queued frames and passes on events.
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R;

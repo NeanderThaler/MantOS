@@ -69,6 +69,9 @@ pub const SYS_TERMINAL_INTERRUPT: u64 = 54;
 pub const SYS_FS_READ_RANGE: u64 = 55;
 pub const SYS_GFX_IMAGE: u64 = 56;
 pub const SYS_GFX_MODE: u64 = 57;
+/// Set in the width of [`SYS_GFX_MODE`] to only ask whether the size fills the
+/// screen.
+pub const GFX_MODE_CHECK: u64 = 1 << 31;
 pub const SYS_PROCESS_NAME: u64 = 58;
 pub const SYS_NET_INFO: u64 = 59;
 pub const SYS_TICKS: u64 = 60;
@@ -95,10 +98,16 @@ pub const SYS_INTERRUPTED: u64 = 80;
 pub const SYS_MODULE_STATUS: u64 = 81;
 pub const SYS_MODULE_CONTROL: u64 = 82;
 pub const SYS_MODULE_LIST: u64 = 83;
-pub const SYS_PIPE_CREATE: u64 = 86;
-pub const SYS_RUN_STREAM: u64 = 87;
-pub const SYS_READ_STDIN: u64 = 88;
-pub const SYS_WRITE_ERROR: u64 = 89;
+pub const SYS_WIFI_SCAN: u64 = 84;
+pub const SYS_WIFI_NETWORKS: u64 = 85;
+pub const SYS_WIFI_CONNECT: u64 = 86;
+pub const SYS_WIFI_STATUS: u64 = 87;
+pub const SYS_CLOCK: u64 = 88;
+pub const SYS_DATE: u64 = 89;
+pub const SYS_PIPE_CREATE: u64 = 90;
+pub const SYS_RUN_STREAM: u64 = 91;
+pub const SYS_READ_STDIN: u64 = 92;
+pub const SYS_WRITE_ERROR: u64 = 93;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -145,6 +154,8 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_ARGUMENT => argument::<T>(first, second, third),
         SYS_PS => processes::<T>(first, second),
         SYS_TICKS => ticks::<T>(first),
+        SYS_CLOCK => clock::<T>(first),
+        SYS_DATE => date::<T>(first),
         SYS_SYSTEM_INFO => system_info_call::<T>(first),
         SYS_LOG_READ => log_read::<T>(first, second, third),
         SYS_PROCESS_LIST => process_list::<T>(first, second, third),
@@ -402,6 +413,25 @@ fn ticks<T: Target>(address: u64) -> u64 {
     }
 }
 
+fn clock<T: Target>(address: u64) -> u64 {
+    if T::copy_to_user(address, &T::clock_us().to_ne_bytes()) {
+        0
+    } else {
+        ERROR_INVALID_OUTPUT
+    }
+}
+
+fn date<T: Target>(address: u64) -> u64 {
+    if !T::writable(address, 8) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    match T::date() {
+        Some(seconds) if T::copy_to_user(address, &seconds.to_ne_bytes()) => 0,
+        Some(_) => ERROR_INVALID_OUTPUT,
+        None => negative(ERROR_NOT_FOUND),
+    }
+}
+
 fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 {
     if capacity > text_log::READ_CAPACITY as u64 {
         return ERROR_INVALID_OUTPUT;
@@ -642,6 +672,17 @@ mod tests {
         assert_eq!(words, [1, 5 * 4096, 1 << 24, 100, 25]);
         set_running(None, &std::vec![0xff; size_of::<SystemInfo>() - 1]);
         assert_eq!(call(SYS_SYSTEM_INFO, 0, 0, 0), -2);
+    }
+
+    #[test]
+    fn clock_and_date_use_fixed_width_outputs() {
+        set_running(None, &std::vec![0xff; 8]);
+        assert_eq!(call(SYS_CLOCK, 0, 0, 0), 0);
+        assert_eq!(call(SYS_CLOCK, 0, 0, 0), 0);
+        assert_eq!(call(SYS_DATE, 0, 0, 0), -4);
+        set_running(None, &[0xff; 7]);
+        assert_eq!(call(SYS_CLOCK, 0, 0, 0), -2);
+        assert_eq!(call(SYS_DATE, 0, 0, 0), -2);
     }
 
     #[test]

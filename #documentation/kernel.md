@@ -76,9 +76,8 @@ Programs, page tables, kernel stacks, and process-table chunks come from this
 allocator. ELF `PF_W` and `PF_X` flags protect PC user pages: code and read-only
 data are not writable, while data, stack, heap, and shared pages are not
 executable. The pre-kernel enables `EFER.NXE`; a forbidden access ends only the
-program. The legacy C++ `MemoryManager` in
-[pre-kernel.md](pre-kernel.md#memory-and-allocator-role) is separate and is not
-used by the Rust kernel.
+program. The pre-kernel reserves a stack at `0x03000000`; it does not provide
+a runtime allocator for the Rust kernel.
 
 ## Shell and timer
 

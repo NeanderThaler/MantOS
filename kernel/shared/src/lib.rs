@@ -5,7 +5,9 @@ pub mod blocks;
 pub mod boot;
 pub mod console;
 pub mod elf;
+pub mod exfat;
 pub mod extra_memory;
+pub mod fat16;
 pub mod file_calls;
 pub mod files;
 pub mod fat32;
@@ -19,11 +21,13 @@ pub mod io;
 pub mod keyboard_layout;
 pub mod lfn;
 pub mod log;
+pub mod log_file;
 pub mod memory_files;
 #[path = "message_abi.rs"]
 pub mod message_abi;
 pub mod messages;
 pub mod modules;
+pub mod mounted;
 pub mod net;
 pub mod pages;
 pub mod partition;
@@ -38,6 +42,9 @@ pub mod table;
 pub mod terminal;
 pub mod terminal_calls;
 pub mod text_log;
+pub mod time;
+pub mod volume;
+pub mod wifi;
 pub mod yaml;
 
 /// A physical-memory range whose start and end addresses are inclusive.

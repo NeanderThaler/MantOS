@@ -25,7 +25,8 @@ import threading
 import time
 import zlib
 
-from check_native_log import PASSED, RETURN, ROOT, Machine, device_tree
+from check_native_log import (PASSED, RETURN, ROOT, TIMER, WATCHDOG_SECONDS, Machine,
+                              device_tree)
 from check_probe import read_symbols
 from check_selftest import patched
 
@@ -45,6 +46,12 @@ PASSWORD = b""
 def build(*options):
     environment = os.environ.copy()
     environment["MANTOS_PASSWORD"] = PASSWORD.decode()
+    if "--serial-network" in options:
+        environment["MANTOS_TIME"] = (
+            ".".join(map(str, NEIGHBOR)) if "/bin/status" in options else "none"
+        )
+    else:
+        environment.pop("MANTOS_TIME", None)
     output = subprocess.run([sys.executable, ROOT / "kernel/arm/rust/build.py", "--system", *options],
                             check=True, stdout=subprocess.PIPE, text=True, env=environment).stdout
     print(output.splitlines()[-1])
@@ -151,7 +158,7 @@ class Neighbor:
         self.server.bind(str(self.path))
         self.server.listen()
         self.ports = itertools.count(50000)
-        self.pings = self.pages = self.sessions = 0
+        self.pings = self.pages = self.sessions = self.sntp_answers = 0
         self.received = b""
         self.error = None
         self.stopping = False
@@ -162,6 +169,8 @@ class Neighbor:
             self.link, _ = self.server.accept()
             self.link.settimeout(30)
             while not self.stopping:
+                if self.sntp_answers == 0:
+                    self.sntp()
                 self.resolve()
                 self.ping()
                 assert self.request("/") == (200, (ROOT / "www/index.html").read_bytes())
@@ -216,6 +225,22 @@ class Neighbor:
         self.send(0x806, ask, target=b"\xff" * 6)
         answer = self.receive(0x806)
         assert answer[6:18] == b"\0\2" + PI_MAC + PI, answer.hex()
+
+    def sntp(self):
+        self.resolve()
+        segment = self.receive_ip(17)
+        source, target, length, _ = struct.unpack(">HHHH", segment[:8])
+        assert (source, target, length) == (123, 123, 56), segment.hex()
+        request = segment[8:]
+        assert len(request) == 48 and request[0] & 7 == 3
+        answer = bytearray(48)
+        answer[0], answer[1] = 0x24, 2
+        answer[24:32] = request[40:48]
+        ntp = int(time.time()) + 2_208_988_800
+        answer[40:44] = struct.pack(">I", ntp)
+        reply = struct.pack(">HHHH", 123, source, 56, 0) + answer
+        self.send_ip(17, reply)
+        self.sntp_answers += 1
 
     def ping(self):
         body = struct.pack(">HH", 7, self.pings & 0xFFFF) + bytes(range(56))
@@ -370,7 +395,11 @@ class Neighbor:
             telnet.send(b"\x03")
             output = telnet.wait_for(b"msh> ")
             assert b"Summary:" in output and b"^C" in output, output
+            assert re.search(rb"\d+\.\d{2} ms", output), output
             print(output.decode("utf-8", "replace"))
+        telnet.send(b"date\r\n")
+        date_output = telnet.wait_for(b"msh> ")
+        assert re.search(rb"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", date_output), date_output
         telnet.send(b"ps\r\n")
         processes = telnet.wait_for(b"msh> ")
         assert processes.count(b" msh\r\n") == 1 and b" telnetd\r\n" in processes, processes
@@ -462,15 +491,20 @@ class Connection:
 
 
 class System(Machine):
-    def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False, real_time=False):
+    def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False, real_time=False,
+                 storage=None):
         extra = ("-serial", f"unix:{neighbor.path}") if neighbor else ()
         if keyboard:
             extra += ("-device", "usb-kbd")
+        if storage:
+            extra += ("-drive", f"if=none,id=stick,format=raw,file={storage}",
+                      "-device", "usb-storage,drive=stick")
         # The keyboard of QEMU follows the real time, and hashing a password would take
         # too long in the slow virtual time.
-        real_time = real_time or keyboard or neighbor
+        real_time = real_time or keyboard or neighbor or storage
+        serial = f"file:{directory / 'usb-serial.log'}" if storage and not neighbor else "null"
         super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", extra=extra,
-                         icount=None if real_time else "shift=8,sleep=off")
+                         serial=serial, icount=None if real_time else "shift=8,sleep=off")
         self.dump = directory / "screen.bin"
 
     def screen(self):
@@ -588,6 +622,41 @@ def check_usb_diagnosis(qemu, image, tree, directory):
         machine.process.kill()
 
 
+def check_usb_storage(qemu, image, tree, directory):
+    """A diagnostic reads, replaces and reads back the middle USB-stick sector."""
+    stick = directory / "stick.img"
+    sectors = 16
+    with stick.open("wb") as stream:
+        stream.truncate(sectors * 512)
+        stream.seek(0)
+        stream.write(b"MANTOS USB STICK".ljust(512, b"\0"))
+    before = stick.read_bytes()
+    middle = sectors // 2
+    pattern = bytes((index * 37) & 0xff ^ 0xa5 for index in range(512))
+    expected = before[:middle * 512] + pattern + before[(middle + 1) * 512:]
+    machine = System(qemu, image, tree, directory, storage=stick)
+    try:
+        deadline = time.monotonic() + 30
+        while not (result := machine.word(machine.symbol("USB_STORAGE_DIAGNOSTIC"))):
+            if time.monotonic() >= deadline:
+                log = directory / "usb-serial.log"
+                text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
+                pixels = machine.screen()
+                lines = [] if pixels is None else [read_line(pixels, y, 0) for y in range(0, SIZE, 16)]
+                raise AssertionError(f"USB-storage diagnostic did not finish\n{text}\n{lines}")
+            time.sleep(0.1)
+        if result != 1:
+            log = directory / "usb-serial.log"
+            text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
+            raise AssertionError(f"USB-storage diagnostic result {result}\n{text}")
+    finally:
+        machine.process.kill()
+    after = stick.read_bytes()
+    assert len(before) == len(after) == sectors * 512
+    assert after == expected, "the USB image differs outside or inside the test sector"
+    print(f"      USB image {len(before)} -> {len(after)} bytes; middle sector {middle} changed")
+
+
 def check_shell(qemu, image, tree, directory, keys=""):
     """The shell on the display takes what is typed on a USB keyboard."""
     machine = System(qemu, image, tree, directory, keyboard=True)
@@ -640,6 +709,35 @@ def check_restart(qemu, image, tree, directory):
     print("      restart result=passed, watchdog reset observed")
 
 
+def check_hang(qemu, image, tree, directory):
+    """The watchdog is refreshed for ever, but not if the USB thread or the kernel hangs."""
+    step = r"\S*11usb_service5round\S*"
+    for name, code in (("healthy", ()), ("USB thread loops", (0xEAFFFFFE,)),
+                       ("kernel loops without interrupts", (0xF10C00C0, 0xEAFFFFFE))):
+        place = directory / name.replace(" ", "-")
+        place.mkdir()
+        changed = shutil.copy(image, place / image.name)
+        shutil.copy(image.with_suffix(".elf"), place)
+        machine = System(qemu, Path(changed), tree, place)
+        at = machine.symbol(step)
+        machine.process.kill()
+        raw = bytearray(image.read_bytes())
+        raw[at - 0x8000:at - 0x8000 + 4 * len(code)] = struct.pack(f"<{len(code)}I", *code)
+        Path(changed).write_bytes(raw)
+        machine = System(qemu, Path(changed), tree, place)
+        try:
+            deadline = time.monotonic() + 60
+            while (now := machine.word(TIMER)) < 30_000_000:
+                assert time.monotonic() < deadline, f"{name}: the clock stands still at {now}"
+                time.sleep(0.1)
+            fed = machine.word(machine.last_feed)
+        finally:
+            machine.process.kill()
+        expired = now - fed > WATCHDOG_SECONDS * 1_000_000
+        assert expired == bool(code), f"{name}: refreshed {(now - fed) / 1e6:.1f} s ago"
+        print(f"      {name}: at {now / 1e6:.0f} s last refreshed at {fed / 1e6:.1f} s")
+
+
 def check_failure(qemu, image, tree, directory, expected):
     machine = System(qemu, image, tree, directory)
     try:
@@ -665,6 +763,10 @@ def main():
                         help="the last image, for the board, shows a shell instead of the status")
     parser.add_argument("--usb-diagnosis", action="store_true",
                         help="the last image, for the board, shows USB diagnostics if the network fails")
+    parser.add_argument("--test-modules", action="store_true",
+                        help="the last image, for the board, has the test module")
+    parser.add_argument("--seconds", default="60",
+                        help="how long the last image, for the board, runs")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
@@ -681,9 +783,12 @@ def main():
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
     networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
+    usb_storage = keep(build("--seconds", "0", "--serial-network", "--usb-storage-write"), "mantos-usb-storage")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
-    board = [*(["--usb-diagnosis"] if args.usb_diagnosis else []), *(SHELL if args.shell else [])]
+    board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
+             *(["--usb-diagnosis"] if args.usb_diagnosis else []),
+             *(["--test-modules"] if args.test_modules else []), *(SHELL if args.shell else [])]
     if board:
         image = keep(image, "mantos-status")
         board_image = build("--address", args.address, *board)
@@ -703,6 +808,10 @@ def main():
             lambda path: check_without_adapter(args.qemu, image, tree, path),
         "the shell on the display works with a USB keyboard":
             lambda path: check_shell(args.qemu, shell, tree, path, "hello"),
+        "a hanging kernel or USB thread is left to the watchdog":
+            lambda path: check_hang(args.qemu, unlimited, tree, path),
+        "USB stick reads and writes its raw image": lambda path: check_usb_storage(
+            args.qemu, usb_storage, tree, path),
         "restart ends an unlimited run with a watchdog reset":
             lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":

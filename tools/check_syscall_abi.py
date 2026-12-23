@@ -11,10 +11,8 @@ DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
-SYSCALL_COUNT = 90
-# Reserved for another branch. Remove this set when calls 84 and 85 are added.
-SYSCALL_GAPS = frozenset({84, 85})
-SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) - SYSCALL_GAPS
+SYSCALL_COUNT = 94
+SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT))
 
 
 def read(relative):

@@ -135,25 +135,47 @@ def _install_stage1(disk, run_dir):
     """Install the source stage 1 without changing the partition table."""
     root = Path(__file__).resolve().parents[1]
     stage = run_dir / "stage1.bin"
+    loader = run_dir / "stage1_loader.bin"
     subprocess.run(["nasm", str(root / "boot/stage1/boot_stage1.asm"),
                     "-f", "bin", "-o", str(stage)], cwd=root, check=True,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    subprocess.run(["nasm", str(root / "boot/stage1/stage1_loader.asm"),
+                    "-f", "bin", "-o", str(loader)], cwd=root, check=True,
                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     data = bytearray(disk.read_bytes())
     if len(data) < 512 or data[510:512] != b"\x55\xaa":
         raise ValueError("disk has no valid MBR")
     image = stage.read_bytes()
-    if len(image) > 446:
+    if len(image) > 512 or any(image[446:510]):
         raise ValueError("stage 1 exceeds the MBR code area")
-    data[:446] = image.ljust(446, b"\0")
+    import struct
+    start = None
+    for index in range(4):
+        entry = data[446 + index * 16:462 + index * 16]
+        if entry[4] in (0x0b, 0x0c):
+            start = struct.unpack_from("<I", entry, 8)[0]
+            break
+    # LBA 1 through 1024 is the legacy recovery image.
+    legacy_end = 1 + 1024
+    if start is None or start < legacy_end + 8 or start * 512 > len(data):
+        raise ValueError("FAT32 partition must leave the legacy slot and continuation space")
+    continuation = loader.read_bytes()
+    if len(continuation) > 4096:
+        raise ValueError("stage 1 continuation exceeds eight sectors")
+    data[:446] = image[:446].ljust(446, b"\0")
+    offset = (start - 8) * 512
+    data[offset:offset + 4096] = continuation.ljust(4096, b"\0")
     disk.write_bytes(data)
 
 
-def _install_stage2(run_dir, sets, prekernel=True):
+def _install_stage2(run_dir, sets, prekernel=True, defines=()):
     root = Path(__file__).resolve().parents[1]
     stage = run_dir / "stage2.bin"
-    subprocess.run(["nasm", "-f", "bin", "-o", str(stage),
+    subprocess.run(["nasm", "-f", "bin", *defines, "-o", str(stage),
                     "boot/stage2/boot_stage2.asm"], cwd=root, check=True,
                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if stage.stat().st_size > 4096:
+        raise ValueError("stage 2 exceeds its 4096-byte boot area")
     sets.copy_in(stage, "/BOOT2.SYS")
     if prekernel:
         prekernel = root / "kernel.sys"

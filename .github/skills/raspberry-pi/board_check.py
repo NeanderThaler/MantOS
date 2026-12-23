@@ -6,6 +6,7 @@ minute, so everything here must be done in about 45 seconds.
 """
 
 import argparse
+import calendar
 import os
 from pathlib import Path
 import re
@@ -22,7 +23,7 @@ parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--host", default="192.168.178.36")
 parser.add_argument("--programs", type=int, default=200)
 parser.add_argument("--stay", type=int, default=0,
-                    help="seconds before the restart, so that the owner can type; at most 40")
+                    help="seconds before the restart, so that the owner can try things; less than the image runs")
 options = parser.parse_args()
 HOST = options.host
 failed = []
@@ -99,6 +100,21 @@ def shows(command, wanted):
     return action
 
 
+def modules():
+    """The fallback answers after a crash, and a new version replaces it."""
+    def version():
+        return shell.run("messages module-call version").strip()
+
+    before = version()
+    shell.run("messages module-call crash")
+    fallback = version()
+    shell.run("module replace test-module /bin/testmodule")
+    time.sleep(1)
+    after = version()
+    assert (before, fallback, after) == ("current", "fallback", "current"), (before, fallback, after)
+    return " | ".join(shell.run("module").strip().splitlines())
+
+
 def curl(*arguments):
     result = subprocess.run(
         ["curl", "-sS", "-m", "20", "-u", f"mantos:{password}", "-w",
@@ -128,13 +144,27 @@ def there_and_back():
     data = os.urandom(1 << 20)
     sent, received = work / "sent", work / "received"
     sent.write_bytes(data)
-    code, up, _ = curl("-T", str(sent), "-o", os.devnull, f"{files}/tmp/large")
-    assert code == 201, code
-    code, _, down = curl("-o", str(received), f"{files}/tmp/large")
-    assert code == 200, code
-    assert received.read_bytes() == data, "the content is different"
-    shell.run("rm /tmp/large /tmp/uploaded")
-    return f"up {up:.0f} KB/s, down {down:.0f} KB/s, same content"
+    ups, downs = [], []
+    for _ in range(3):
+        code, up, _ = curl("-T", str(sent), "-o", os.devnull, f"{files}/tmp/large")
+        assert code == 201, code
+        code, _, down = curl("-o", str(received), f"{files}/tmp/large")
+        assert code == 200, code
+        assert received.read_bytes() == data, "the content is different"
+        shell.run("rm /tmp/large")
+        ups.append(f"{up:.0f}")
+        downs.append(f"{down:.0f}")
+    shell.run("rm /tmp/uploaded")
+    return f"up {', '.join(ups)} KB/s, down {', '.join(downs)} KB/s, same content"
+
+
+def date():
+    text = shell.run("date").strip()
+    numbers = [int(number) for number in re.findall(r"\d+", text)[:6]]
+    assert len(numbers) == 6, text
+    behind = time.time() - calendar.timegm(numbers)
+    assert abs(behind) < 5, f"{text} is {behind:.0f} s behind this PC"
+    return f"{text}, {abs(behind):.0f} s from this PC"
 
 
 def save_records():
@@ -169,6 +199,7 @@ def many_programs():
 
 
 check("records", save_records)
+check("date from the internet", date)
 check("a program", shows("hello", "Hello from MantOS!"))
 check("messages between programs", shows("messages test", "messages-test ok"))
 check("speed of messages", shows("messages speed", " us"))
@@ -183,7 +214,9 @@ check("send a program and start it", send_program)
 check("1 MB there and back", there_and_back)
 check("many programs", many_programs)
 check("web page", page)
-time.sleep(max(0, appeared + min(options.stay, 40) - time.time()))
+time.sleep(max(0, appeared + min(options.stay, 280) - time.time()))
+if "test-module" in shell.run("module"):
+    check("crash and replacement of a module", modules)
 check("records at the end", save_records)
 check("restart", restart)
 say("ALL CORRECT" if not failed else f"FAILED: {failed}")
