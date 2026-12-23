@@ -6,6 +6,7 @@ minute, so everything here must be done in about 45 seconds.
 """
 
 import argparse
+import calendar
 import os
 from pathlib import Path
 import re
@@ -157,6 +158,15 @@ def there_and_back():
     return f"up {', '.join(ups)} KB/s, down {', '.join(downs)} KB/s, same content"
 
 
+def date():
+    text = shell.run("date").strip()
+    numbers = [int(number) for number in re.findall(r"\d+", text)[:6]]
+    assert len(numbers) == 6, text
+    behind = time.time() - calendar.timegm(numbers)
+    assert abs(behind) < 5, f"{text} is {behind:.0f} s behind this PC"
+    return f"{text}, {abs(behind):.0f} s from this PC"
+
+
 def save_records():
     """Keeps what MantOS tells about itself, because it is lost after the run."""
     lines = 0
@@ -189,6 +199,7 @@ def many_programs():
 
 
 check("records", save_records)
+check("date from the internet", date)
 check("a program", shows("hello", "Hello from MantOS!"))
 check("messages between programs", shows("messages test", "messages-test ok"))
 check("speed of messages", shows("messages speed", " us"))
