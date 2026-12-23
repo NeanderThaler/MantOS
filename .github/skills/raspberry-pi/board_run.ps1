@@ -13,7 +13,15 @@ $ssh = "$PSScriptRoot\raspberry.ps1"
 $main = Split-Path (& git -C $root rev-parse --path-format=absolute --git-common-dir)
 $output = "$root\target\board"
 
-function Open-Board { & $ssh -Action OpenSession -HostAddress $HostAddress -EnvPath "$main\.env" }
+function Open-Board {
+    # The board is slow, and a login sometimes takes too long.
+    foreach ($attempt in 1..3) {
+        $key = try { & $ssh -Action OpenSession -HostAddress $HostAddress -EnvPath "$main\.env" } catch { }
+        if ($key) { return $key }
+        Start-Sleep 5
+    }
+    throw 'no login on the board after three tries'
+}
 function Close-Board($key) { try { & $ssh -Action CloseSession -SessionKey $key | Out-Null } catch { } }
 function Invoke-Board($key, [string]$script) {
     # Quotes do not survive the way to the board, base64 does.
