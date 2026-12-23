@@ -19,7 +19,7 @@ Redox built Cargo Hello World inside the OS in [July 2024](https://www.redox-os.
 - The next test reached metadata loading and rejected the dated nightly sysroot with E0514: `aa067fb98` versus pinned `29fc7ad5e5af`. Building pinned `core` directly with Cranelift also failed on the unrecognized `simd_from_exposed_addr` intrinsic.
 - A second worktree pinned upstream `79424056b05eaa9563d16dfab9b9a0c8f033f220`, which has a matching rustup sysroot. Compatible bjorn3 driver/Cranelift hunks, synchronous codegen, and the `current_exe()` fallback were applied. Direct release Cargo with target musl and feature `cranelift` finished in **14m39s**.
 - The resulting static PIE was 91,889,960 bytes unstripped. A second link with `-C relocation-model=static -C link-arg=-no-pie` produced a statically linked `ET_EXEC`; `strip --strip-all` produced **68,597,504 bytes**. `file` and `ldd` confirmed a static executable, and `--version` matched the April 13 nightly sysroot.
-- Desktop still failed in Cranelift while assembling inline `int 0x80`; an explicit `-Zcodegen-backend=cranelift` retry failed identically. Hello and alloc succeeded.
+- The original desktop build failed in Cranelift while assembling inline `int 0x80`; an explicit `-Zcodegen-backend=cranelift` retry failed identically. Hello and alloc succeeded. External SDK tests below show two assembly alternatives that compile and link desktop.
 
 ## Measurements with the static `ET_EXEC` compiler
 
@@ -83,13 +83,27 @@ The three `ET_EXEC` traces contain **41 distinct calls and 28,071 calls total**.
 
 FreeBSD's [Linuxulator](https://wiki.freebsd.org/Linuxulator) and [gVisor](https://gvisor.dev/docs/) show that this is a real compatibility layer, not a few trivial calls. Their scale does not make a MantOS implementation small.
 
+## How to repeat it
+
+- Commit `79424056b05eaa9563d16dfab9b9a0c8f033f220`; patch `tools/rustc-static.patch` is **595 lines in 12 files**.
+- The patch links Cranelift statically, makes code generation synchronous, and uses `current_exe()` for sysroot lookup.
+- `tools/build_static_rustc.sh` fetches the source, sets the environment, builds musl `ET_EXEC`, strips it, and checks hello/alloc.
+- Verified from an empty directory in **12m25s**; output was 68,679,424 bytes with SHA-256 `131ba8bfd57483fed1b5fff2d017715914078a632810374267ed86071517a748` (the delivered binary).
+- The repeatable files are in `~/rustc-study/static`; its README has 10 lines. The measurement table above refers to the first static build; this run proves repeatability.
+
+## Desktop assembly test
+
+The refused form is the SDK's `#[inline] asm!("int 0x80", ...)` syscall wrappers, inlined into desktop.
+With a copy outside the repository, C-callable stubs added to `entry.asm` compiled and linked desktop.
+A `global_asm!` version also compiled and linked after using one SDK copy, so either avoids the inline-asm obstacle. Both variants also produced desktop objects with the final repeat-built compiler.
+
 ## Options
 
 | Way | Needs from MantOS | Main risk | Rough work (estimate) |
 | --- | --- | --- | --- |
 | **A: own MantOS-target build, static** | Milestone-4 `std`; MantOS target specification; static driver/Cranelift; no Linux syscall shim | `std` is a prerequisite; Cranelift inline assembly needs work | Very large, but aligned with milestone 4 |
 | **B: same build with a loader** | A plus PIE/shared objects, `PT_INTERP`/`PT_LOAD`, relocations, `dlopen` and TLS | A loader does not make a Linux program's syscalls work; dominated by A | Very large |
-| **C: static musl build on Linux plus Linux-call layer** | Static `ET_EXEC` rustc, matching sysroot files, and the 41-call ABI above | Not a small shim: memory, threads, signals, pipes and process execution are large subsets; desktop assembly fails | Large compatibility project; hello smoke test is cheap |
+| **C: static musl build on Linux plus Linux-call layer** | Static `ET_EXEC` rustc, matching sysroot files, and the 41-call ABI above | Not a small shim: memory, threads, signals, pipes and process execution are large subsets; original inline assembly needs a workaround | Large compatibility project; hello smoke test is cheap |
 
 ## Recommendation
 
@@ -102,5 +116,5 @@ The first cheap proof/kill step for A is to build only milestone-4 `core` and `a
 - Milestone 4 explicitly includes `alloc`, `std`, large programs, open files, threads, pipes, time and random numbers ([roadmap.md](roadmap.md)); those are prerequisites for A, not completed features.
 - The static compiler is 68.6 MB stripped, far above the current 256 KiB image buffer. A larger static-image loader and enough physical/page-table memory are required even without dynamic loading.
 - General `mmap`/`mremap`, descriptor files, directory metadata, TLS, signals, futexes, pipes and user threads remain unimplemented. The measured peaks were 84,396–133,612 KiB.
-- Desktop needs either Cranelift inline-assembly support or a different code generator. A full native MantOS rustc build and a complete Linux compatibility layer were not built or measured here.
+- The original desktop inline assembly fails in Cranelift; external `entry.asm` and `global_asm!` variants compiled and linked successfully. A full native MantOS rustc build and a complete Linux compatibility layer were not built or measured here.
 - External procedural macros need a loader, Wasm runtime or IPC service; the first milestone should avoid them.
