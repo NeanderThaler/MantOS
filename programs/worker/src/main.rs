@@ -55,6 +55,20 @@ fn argument_text(index: usize, output: &mut [u8]) -> Option<&str> {
     core::str::from_utf8(&output[..length]).ok()
 }
 
+fn write_number(mut value: u64) {
+    let mut output = [0u8; 20];
+    let mut at = output.len();
+    loop {
+        at -= 1;
+        output[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    sdk::write_bytes(&output[at..]);
+}
+
 fn connect_mode() -> u64 {
     let count = sdk::argument_count();
     if !(3..=4).contains(&count) {
@@ -166,30 +180,13 @@ fn connect_mode() -> u64 {
         sdk::wait_event(1);
     }
     sdk::write_str("sent=");
-    // Counts are small enough for the fixed test; print them in decimal.
-    fn decimal(mut value: usize, output: &mut [u8; 24]) -> usize {
-        let mut at = output.len();
-        loop {
-            at -= 1;
-            output[at] = b'0' + (value % 10) as u8;
-            value /= 10;
-            if value == 0 {
-                return at;
-            }
-        }
-    }
-    let mut numbers = [0u8; 24];
-    let at = decimal(sent, &mut numbers);
-    sdk::write_bytes(&numbers[at..]);
+    write_number(sent as u64);
     sdk::write_str(" received=");
-    let at = decimal(received, &mut numbers);
-    sdk::write_bytes(&numbers[at..]);
+    write_number(received as u64);
     sdk::write_str(" send-checksum=");
-    let at = decimal(send_sum as usize, &mut numbers);
-    sdk::write_bytes(&numbers[at..]);
+    write_number(u64::from(send_sum));
     sdk::write_str(" receive-checksum=");
-    let at = decimal(receive_sum as usize, &mut numbers);
-    sdk::write_bytes(&numbers[at..]);
+    write_number(u64::from(receive_sum));
     sdk::write_str(if sent == amount && received == amount && send_sum == receive_sum {
         " match=yes\n"
     } else {
@@ -197,6 +194,25 @@ fn connect_mode() -> u64 {
     });
     sdk::close(fd);
     u64::from(sent != amount || received != amount || send_sum != receive_sum)
+}
+
+/// How far the clock gets while a large file is written.
+fn write_mode() -> u64 {
+    const SIZE: usize = 4 * 1024 * 1024;
+    let base = sdk::memory_map(SIZE);
+    if base <= 0 {
+        return 1;
+    }
+    let data = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, SIZE) };
+    data.fill(37);
+    let start = sdk::ticks();
+    let written = sdk::write_file("/large.bin", data);
+    let ticks = sdk::ticks() - start;
+    let removed = sdk::delete_file("/large.bin");
+    sdk::write_str("write-ticks=");
+    write_number(ticks);
+    sdk::write_str("\n");
+    u64::from(!written || !removed)
 }
 
 fn write_worker_status(pid: u32, status: &str) {
@@ -382,6 +398,9 @@ pub extern "C" fn app_main() -> u64 {
         }
         if &argument[..length] == b"verify" {
             return verify_mode();
+        }
+        if &argument[..length] == b"write" {
+            return write_mode();
         }
     }
     if !check_stack_depth(75) {

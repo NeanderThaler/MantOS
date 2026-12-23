@@ -224,6 +224,27 @@ pub fn yield_now() {
     interrupt_restore(status);
 }
 
+/// Prevents a thread switch without disabling interrupts.
+pub fn hold() {
+    locked(|scheduler| scheduler.hold());
+}
+
+/// Releases one hold and performs a switch that waited for it.
+pub fn release() {
+    let status = interrupt_save();
+    if scheduler().release_hold() && status & crate::interrupts::INTERRUPTS_DISABLED == 0 {
+        schedule();
+    }
+    interrupt_restore(status);
+}
+
+/// Clears holds when a fault ends the running thread.
+pub fn clear_hold() {
+    let status = interrupt_save();
+    scheduler().clear_hold();
+    interrupt_restore(status);
+}
+
 pub fn block_current() {
     let status = interrupt_save();
     scheduler().block_current();

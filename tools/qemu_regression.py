@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -30,7 +31,7 @@ KEYS = {"/": "shift-7", " ": "spc", "\n": "ret"}
 PASSWORD = b""
 OLD_PASSWORD = b""
 NEW_PASSWORD = b""
-MCOPY = Path.home() / ".cache/mantos-qa/root/usr/bin/mcopy"
+MCOPY = "mcopy"
 
 
 def _monitor(process, command):
@@ -92,8 +93,7 @@ def _login_fails(port, password):
 
 
 def _mcopy(disk, source, destination):
-    mcopy = MCOPY if MCOPY.exists() else "mcopy"
-    subprocess.run([mcopy, "-o", "-i", f"{disk}@@1048576", source, destination], check=True)
+    subprocess.run([MCOPY, "-o", "-i", f"{disk}@@1048576", source, destination], check=True)
 
 
 def _password_file(directory, password):
@@ -159,6 +159,17 @@ def _check_ping_interrupt(telnet_port):
             raise RuntimeError(f"ping did not print its summary after Ctrl+C: {output!r}")
         print(output.decode("utf-8", "replace"))
     print("PASS: ping prints its summary after Ctrl+C over telnet")
+
+
+def _check_file_write(telnet_port):
+    """The clock must go on while a large file is written."""
+    with _telnet(telnet_port, 60) as client:
+        client.sendall(b"worker write\r\n")
+        output = _read_until(client, b"\r\nmsh> ")
+    match = re.search(rb"write-ticks=(\d+)", output)
+    if not match or int(match.group(1)) < 5:
+        raise RuntimeError(f"the clock stood still during a large write: {output!r}")
+    print(f"PASS: {match.group(1).decode()} clock ticks while a file of 4 MB was written")
 
 
 def _check_idle_clients(web_port, telnet_port):
@@ -268,6 +279,78 @@ def _check_many_programs(telnet_port, count=300):
     if used[0] != used[1]:
         raise RuntimeError(f"memory was not freed: {used} KiB in use after each round")
 
+def _module_call(shell, request, expected, attempts=12):
+    for _ in range(attempts):
+        shell.sendall(b"messages module-call " + request + b"\r\n")
+        output = _read_until(shell, b"msh> ")
+        if expected in output:
+            return output
+        time.sleep(0.5)
+    shell.sendall(b"log\r\n")
+    log = _read_until(shell, b"msh> ")
+    raise RuntimeError(f"module did not answer {request!r}: {output!r}\n{log.decode('utf-8', 'replace')}")
+
+
+def _check_modules(telnet_port, web_port):
+    with _telnet(telnet_port, 20) as shell:
+        _module_call(shell, b"version", b"current")
+        for _ in range(30):
+            shell.sendall(b"module\r\n")
+            output = _read_until(shell, b"msh> ")
+            if b"test-module running current" in output and b"missing-module off" in output:
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError(f"modules did not start or fail as expected: {output!r}")
+        print("MODULE initial:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"messages module-call crash\r\n")
+        _read_until(shell, b"msh> ")
+        _module_call(shell, b"version", b"fallback")
+        _check_web_server(web_port, "during module crash recovery")
+        shell.sendall(b"module replace test-module /bin/testmodule\r\n")
+        _read_until(shell, b"msh> ")
+        time.sleep(1)
+        _module_call(shell, b"version", b"current")
+        shell.sendall(b"messages module-call hang\r\n")
+        _read_until(shell, b"msh> ")
+        _module_call(shell, b"version", b"fallback")
+        _check_web_server(web_port, "during module hang recovery")
+        shell.sendall(b"messages module-call crash\r\n")
+        _read_until(shell, b"msh> ")
+        for _ in range(30):
+            shell.sendall(b"module\r\n")
+            output = _read_until(shell, b"msh> ")
+            if b"test-module off" in output:
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError(f"module did not turn off after three failures: {output!r}")
+        if b"failures=3" not in output:
+            raise RuntimeError(f"wrong failure count: {output!r}")
+        print("MODULE off after three failures:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"module start test-module\r\n")
+        _read_until(shell, b"msh> ")
+        _module_call(shell, b"version", b"current")
+        shell.sendall(b"module\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"test-module running current" not in output:
+            raise RuntimeError(f"module start did not restart current: {output!r}")
+        print("MODULE after start:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"module stop test-module\r\n")
+        _read_until(shell, b"msh> ")
+        shell.sendall(b"module\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"test-module off" not in output:
+            raise RuntimeError(f"module stop did not stop it: {output!r}")
+        print("MODULE after stop:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"log\r\n")
+        log = _read_until(shell, b"msh> ")
+        if b"module test-module" not in log or b"missing-module" not in log:
+            raise RuntimeError(f"module failures missing from log: {log!r}")
+        print(log.decode("utf-8", "replace"))
+    print("PASS: module crash, hang, failed start, fallback, stop, replacement, and web service")
+
+
 def _check_folders(telnet_port):
     """Create the folder for settings, and use it."""
     with _telnet(telnet_port, 20) as client:
@@ -282,8 +365,7 @@ def _write_startup_list(disk, run_dir):
     """Another implementation of FAT32 must accept the folders made by MantOS."""
     startup = run_dir / "startup.yml"
     startup.write_text("programs:\n  - /bin/hello\n  - /bin/telnetd\n")
-    mcopy = Path.home() / ".cache/mantos-qa/root/usr/bin/mcopy"
-    subprocess.run([mcopy if mcopy.exists() else "mcopy", "-o", "-i", f"{disk}@@1048576",
+    subprocess.run([MCOPY, "-o", "-i", f"{disk}@@1048576",
                     startup, "::/MantOS/conf/startup.yml"], check=True)
 
 
@@ -298,7 +380,21 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
     ]
 
 
-def run(disk, kernel, qemu, timeout, run_dir):
+def _prepare_modules(disk, run_dir):
+    root = Path(__file__).resolve().parents[1]
+    current = root / "programs/testmodule/target/x86_64-unknown-none/release/testmodule"
+    fallback = root / "programs/testmodule/target/fallback/x86_64-unknown-none/release/testmodule"
+    for folder in ("::/MantOS/kernel", "::/MantOS/kernel/current", "::/MantOS/kernel/fallback"):
+        subprocess.run(["mmd", "-D", "s", "-i", f"{disk}@@1048576", folder],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    config = run_dir / "modules.yml"
+    config.write_text("modules:\n  - test-module\n  - missing-module\n")
+    _mcopy(disk, str(config), "::/MantOS/conf/modules.yml")
+    _mcopy(disk, str(current), "::/MantOS/kernel/current/test-module")
+    _mcopy(disk, str(fallback), "::/MantOS/kernel/fallback/test-module")
+
+
+def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
     global PASSWORD, OLD_PASSWORD, NEW_PASSWORD
     PASSWORD = secrets.token_hex(16).encode()
     OLD_PASSWORD = PASSWORD
@@ -317,6 +413,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
         subprocess.run(["mmd", "-D", "s", "-i", f"{copy}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _mcopy(copy, str(_password_file(run_dir, PASSWORD)), "::/MantOS/conf/password.yml")
+    _prepare_modules(copy, run_dir)
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
@@ -355,6 +452,8 @@ def run(disk, kernel, qemu, timeout, run_dir):
         _check_idle_clients(port, telnet_port)
         print("PASS: idle web and telnet clients do not block others")
         _check_ping_interrupt(telnet_port)
+        _check_file_write(telnet_port)
+        _check_modules(telnet_port, port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")
         output = wait(start, prompt, "the file server to start")
@@ -456,6 +555,18 @@ def run(disk, kernel, qemu, timeout, run_dir):
         print("PASS: telnet refuses to start without a password file")
         _monitor(process, "quit")
         process.wait(timeout=5)
+    except Exception:
+        print(serial.read_text(errors="replace")[-12000:])
+        if artifact_dir is not None:
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                _monitor(process, f"screendump {artifact_dir / 'regression.ppm'}")
+                time.sleep(1)
+                for log in run_dir.glob("serial*.log"):
+                    shutil.copy(log, artifact_dir / log.name)
+            except (OSError, ValueError):
+                pass
+        raise
     finally:
         _stop_process(process)
         process.stdin.close()
@@ -467,10 +578,11 @@ def main():
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per step")
+    parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
         try:
-            run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory))
+            run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory), args.artifacts)
         except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.TimeoutExpired) as error:
             print(f"FAIL: {error}", file=sys.stderr)
             return 1

@@ -22,6 +22,7 @@ pub mod memory_files;
 #[path = "message_abi.rs"]
 pub mod message_abi;
 pub mod messages;
+pub mod modules;
 pub mod net;
 pub mod pages;
 pub mod partition;
