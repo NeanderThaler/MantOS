@@ -4,7 +4,7 @@
 
 MantOS has two distinct driver layers:
 
-- The **64-bit Rust kernel** is the runtime kernel. Its Rust driver modules use the port-I/O helpers in [port.rs](../kernel/x64/src/drivers/port.rs), and its driver registry manages module lifecycle.
+- The **64-bit Rust kernel** is the runtime kernel. Its Rust driver modules use the port-I/O helpers in [port.rs](../kernel/x64/src/drivers/port.rs).
 - The **32-bit C++ pre-kernel/intermediary** contains legacy drivers used during boot and the one-way handoff. These are not the runtime kernel's drivers. See the [pre-kernel guide](pre-kernel.md) for their role.
 
 The legacy C++ pre-kernel code directly constructs driver objects and uses x86 port I/O through `inb`, `inw`, `outb`, and `outw` in [cpu/ports.cpp](../boot/kernelCpp/cpu/ports.cpp). Its interrupt-driven drivers register callbacks with `InterruptHandler::register_interrupt_handler()`; its disk driver is synchronous and incomplete.
@@ -144,7 +144,6 @@ The older `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/drivers/hdd.h`, and pa
 | [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs) | PS/2 scancode input and layout interface |
 | [timer.rs](../kernel/x64/src/drivers/timer.rs) | 100 Hz PIT tick counter |
 | [ata.rs](../kernel/x64/src/drivers/ata.rs) and [block.rs](../kernel/shared/src/block.rs) | ATA/IDE PIO transfers and block-device interface |
-| [registry.rs](../kernel/x64/src/drivers/registry.rs) | Driver operations, ownership, and interrupt-safe lifecycle |
 
 ### Legacy pre-kernel (32-bit C++)
 

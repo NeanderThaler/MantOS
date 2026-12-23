@@ -1,6 +1,6 @@
 # Pre-kernel and 32-bit intermediary
 
-`boot/kernelCpp` is a **32-bit C++ intermediary/pre-kernel** and **one-way loader** for the **64-bit Rust kernel** in `kernel/x64/`. It is **not the runtime kernel**. The pre-kernel prepares the CPU and loads the Rust image; after the handoff it does not return or provide the runtime kernel's scheduler, filesystem, module manager, or driver registry.
+`boot/kernelCpp` is a **32-bit C++ intermediary/pre-kernel** and **one-way loader** for the **64-bit Rust kernel** in `kernel/x64/`. It is **not the runtime kernel**. The pre-kernel prepares the CPU and loads the Rust image; after the handoff it does not return or provide the runtime kernel's scheduler or filesystem.
 
 ## Boot handoff
 

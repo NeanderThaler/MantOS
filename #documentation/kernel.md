@@ -19,8 +19,7 @@ The Rust initialization performs these steps:
    physical allocator and direct map.
 3. Initializes the user TSS, IDT, timer, keyboard, mouse, and framebuffer.
 4. Initializes the e1000 network adapter when it is available.
-5. Checks ATA and FAT32, reloads the keyboard layout, and runs the module and
-   driver-registry startup checks.
+5. Checks ATA and FAT32 and reloads the keyboard layout.
 6. Starts the kernel shell thread and enters the shared scheduler.
 
 See [Processes and threads](process.md) for scheduling and address spaces, and
@@ -34,12 +33,11 @@ See [Processes and threads](process.md) for scheduling and address spaces, and
 | [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) | Boot stack, BSS clearing, interrupts, and context assembly |
 | [arch/x86_64/](../kernel/x64/src/arch/x86_64/) | IDT, exceptions, syscalls, and user-mode transitions |
 | [fault.rs](../kernel/x64/src/fault.rs) | Panic reporting and fatal halt |
-| [drivers/](../kernel/x64/src/drivers/) | PC hardware drivers and driver registry |
+| [drivers/](../kernel/x64/src/drivers/) | PC hardware drivers |
 | [fs/](../kernel/x64/src/fs/) and [fat32.rs](../kernel/shared/src/fat32.rs) | FAT32 mounting, files, and directories |
 | [process/](../kernel/x64/src/process/) | Process memory, allocation, and page mapping |
 | [sched/mod.rs](../kernel/x64/src/sched/mod.rs) | PC context switches for the shared scheduler |
 | [shared sched.rs](../kernel/shared/src/sched.rs) | Scheduler rules shared with the Pi |
-| [modules/](../kernel/x64/src/modules/) | Module validation, loading, and lifecycle |
 | [program/](../kernel/x64/src/program/) | Executable loading support |
 | [net/](../kernel/x64/src/net/) | PC network adapter and shared-stack integration |
 | [shell.rs](../kernel/x64/src/shell.rs) | Rust kernel shell and `K>` prompt |
@@ -69,7 +67,7 @@ requires BSS to end at or below `0x2e0000`, leaving room for the boot stack.
 
 The [PC physical allocator](../kernel/x64/src/process/physical.rs) consumes the
 E820 map from stage 2. It reserves boot data, the kernel and its page tables,
-module slots, the graphics back buffer, and memory outside the direct map. The
+the graphics back buffer, and memory outside the direct map. The
 shared [block allocator](../kernel/shared/src/blocks.rs) allocates blocks of one,
 two, or four 4 KiB pages and coalesces freed neighbors.
 
@@ -81,7 +79,7 @@ used by the Rust kernel.
 ## Shell and timer
 
 The Rust [shell.rs](../kernel/x64/src/shell.rs) implements the `K>` prompt and
-its process, desktop, layout, and module commands. The current command list is
+its process, desktop, and layout commands. The current command list is
 in [implementation.md](implementation.md#kernel-shell). The
 [timer driver](../kernel/x64/src/drivers/timer.rs) configures a 100 Hz PIT tick.
 The older C++ shell and approximately 10 kHz busy-wait timer belong to the
