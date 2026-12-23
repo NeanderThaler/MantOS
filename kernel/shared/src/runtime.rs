@@ -236,21 +236,19 @@ pub fn exit<T: Target>(status: i32) -> ! {
     T::exit_thread()
 }
 
-/// Repeats one step of a wait until it needs no more blocking. Returns the
-/// status of the ended process, or `None` if there was none to wait for.
-fn wait_until_done<T: Target>(
-    step: impl Fn(&mut ProcessTable, usize) -> Result<Wait, Error>,
-) -> Result<Option<i32>, i32> {
+/// Waits for the end of a process and returns its status.
+pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
     loop {
         let saved = T::interrupt_save();
         let thread = T::current_thread();
-        let result = match locked::<T, _>(|table| step(table, thread)) {
+        let result = match locked::<T, _>(|table| {
+            table.wait(id, thread, T::current_process(), stopped::<T>)
+        }) {
             Ok(Wait::Block) => {
                 T::block_current();
                 None
             }
-            Ok(Wait::Ended(index)) => Some(Ok(Some(reap::<T>(index)))),
-            Ok(Wait::Nothing) => Some(Ok(None)),
+            Ok(Wait::Ended(index)) => Some(Ok(reap::<T>(index))),
             Err(error) => Some(Err(code(error))),
         };
         T::interrupt_restore(saved);
@@ -258,18 +256,6 @@ fn wait_until_done<T: Target>(
             return result;
         }
     }
-}
-
-pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
-    let status = wait_until_done::<T>(|table, thread| {
-        table.wait(id, thread, T::current_process(), stopped::<T>)
-    })?;
-    status.ok_or(ERROR_NOT_FOUND)
-}
-
-pub fn wait_all<T: Target>() -> Result<(), i32> {
-    while wait_until_done::<T>(|table, thread| table.wait_all(thread, stopped::<T>))?.is_some() {}
-    Ok(())
 }
 
 pub fn kill<T: Target>(id: u32) -> Result<(), i32> {

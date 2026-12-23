@@ -16,7 +16,7 @@ The entry point in [main.rs](../../programs/worker/src/main.rs):
 
 The program is launched by [parent](parent.md), which waits for the status `42`.
 
-With the argument `fault`, it instead reads supervisor-only memory immediately. The kernel must stop it with status `139`; `parent` uses this to check that one crashing process does not affect another. With the argument `overflow`, it recurses until the demand-grown stack reaches its guard page, and the kernel stops it with status `139`.
+With the argument `fault`, it instead reads supervisor-only memory immediately. `execute-data`, `execute-stack`, and `execute-heap` jump into non-executable memory; `write-code` and `write-rodata` write read-only pages. The kernel must stop each with status `139`; `parent` uses these to check that one crashing process does not affect another. With the argument `overflow`, it recurses until the demand-grown stack reaches its guard page, and the kernel stops it with status `139`.
 
 ## Build and install
 

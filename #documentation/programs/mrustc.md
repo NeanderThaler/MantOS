@@ -36,6 +36,6 @@ Running `mrustc` with no arguments still uses the default paths.
 
 ## Implementation and limitations
 
-The parser and ELF generator are in [compiler.rs](../../programs/mrustc/src/compiler.rs). The generator emits one loadable segment at the existing user-image virtual address, direct x86-64 syscall instructions, and the decoded string data. Host-side unit tests cover parsing, escapes, invalid syntax, output bounds, and ELF segment layout.
+The parser and ELF generator are in [compiler.rs](../../programs/mrustc/src/compiler.rs). The generator emits one read/execute loadable segment at the existing user-image virtual address, direct x86-64 syscall instructions, and the decoded string data. The compiler reads its own buffers when writing the output file, so read-only data permissions do not block that flow. Host-side unit tests cover parsing, escapes, invalid syntax, output bounds, and ELF segment layout.
 
 This milestone does not compile the MantOS kernel or the full Rust standard library. Those require a larger language implementation, runtime, and syscall environment and remain separate future work.
