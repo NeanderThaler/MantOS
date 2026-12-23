@@ -2,7 +2,7 @@
 
 ## What runs on the tablet today
 
-The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for 40 seconds and then restarts into LineageOS: kernel messages on the left of the screen, the picture of the `status` program on the right, while other programs come and go. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56); Wi-Fi comes next.
+The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (40 seconds unless set otherwise) and then restarts into LineageOS: kernel messages on the left of the screen, the picture of the `status` program on the right, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
 
 There is no input and no serial cable yet. MantOS also reports through the log that LineageOS shows after a restart.
 
@@ -16,6 +16,25 @@ There is no input and no serial cable yet. MantOS also reports through the log t
 | Log | Android's RAM console, 2 MB at `0x40000000`, survives restarts |
 | Watchdog | `0x101d0000`, unmasked in the power management unit at `0x10040000` |
 | Screen | 2560×1600, the bootloader's picture at `0x67000000`; bit 4 of `0x144201a4` keeps it updating |
+| Wi-Fi | Broadcom BCM4354 on the SDIO controller `0x12210000`, enabled by pin GPY7(7), 32 kHz clock from the S2MPS11 power chip |
+
+The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it.
+
+## Wi-Fi
+
+The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does it. A lost link starts the chip over.
+
+```sh
+python3 kernel/arm/tab/build.py --system --wifi <folder with both files> \
+    --env <file with WIFI_NAME and WIFI_PASSWORD> --mac <tablet's address> --seconds 150
+```
+
+The image holds the network's name and the key derived from the password: keep it private, and restore TWRP after the test. `adb shell cat /sys/class/net/wlan0/address` gives the address, so that the router hands out the same IP as to LineageOS. The telnet shell has no password yet ([#36](https://github.com/NeanderThaler/MantOS/issues/36)).
+
+Two things to know about the chip:
+
+- Force its clock on (`0x21` to function 1, register `0x1000e`) before reading anything on its backplane, or it stops answering.
+- A scan does not always find every network, even a near one. Joining scans by itself.
 
 ## Rules
 
@@ -78,3 +97,5 @@ samloader flash --partition RECOVERY twrp-3.7.0_9-0-chagalllte.img
 | 2026-12-23 | tab-system | Passed: text and `status` picture on the screen for 40 seconds, back in LineageOS |
 | 2026-12-23 | tab-system with a deliberate fault and panic | Passed: both reported in the log, back in LineageOS |
 | 2026-12-23 | tab-selftest, with crash reports | Passed |
+| 2026-12-23 | tab-system, Wi-Fi scan | Passed: firmware 7.26.22 started, networks listed |
+| 2026-12-23 | tab-system, Wi-Fi network | Passed: WPA2 login, address by DHCP; web page, ping and telnet shell from the PC |

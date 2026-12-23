@@ -9,6 +9,8 @@ const MIB: usize = 1 << 20;
 pub struct MemoryLayout {
     /// The kernel image is in the first MiB from here.
     pub ram_start: usize,
+    /// MiB of the kernel's code and data, below the memory that devices use.
+    pub kernel_sections: usize,
     /// The kernel uses no RAM from here on.
     pub ram_limit: usize,
     /// Start and end of the device registers.
@@ -25,6 +27,7 @@ pub struct MemoryLayout {
 /// Raspberry Pi 1. The firmware's device tree says how much of the RAM is its own.
 pub const PI: MemoryLayout = MemoryLayout {
     ram_start: 0,
+    kernel_sections: 2,
     ram_limit: 0x2000_0000,
     devices: (0x2000_0000, 0x2100_0000),
     kept: &[],
@@ -40,6 +43,8 @@ pub const TAB_LOG: usize = 0x1a00_0000;
 /// Galaxy Tab S 10.5. It has 3 GiB, but extra memory of programs starts at 1 GiB.
 pub const TAB: MemoryLayout = MemoryLayout {
     ram_start: 0x2000_0000,
+    // With the Wi-Fi firmware.
+    kernel_sections: 4,
     ram_limit: 0x4000_0000,
     devices: (0x1000_0000, 0x1500_0000),
     // Holds other logs that survive a restart, from 0x25ff_0000 to 0x2644_0000.
