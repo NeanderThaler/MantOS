@@ -1,7 +1,7 @@
 //! Split-transfer command generation, independent of MMIO and DMA.
 
 use super::split::{Action, Phase, SplitState, HCCHAR_LSPDDEV};
-use crate::usb::{Error, Route, Speed};
+use crate::usb::{Error, Route, Setup, Speed};
 
 pub const ONE_PACKET: u32 = 1 << 19;
 pub const DATA1: u32 = 2 << 29;
@@ -157,6 +157,7 @@ pub fn run(
                 if poll {
                     return Ok(0);
                 }
+                nyets = 0;
                 if endpoint == 0 {
                     if control_naks >= super::split::MAX_CONTROL_NAKS {
                         return Err(Error::Timeout);
@@ -216,6 +217,30 @@ pub fn run(
             }
         }
     }
+}
+
+/// Runs the setup, data and status stage of a control transfer.
+pub fn control(
+    route: Route,
+    address: u8,
+    setup: Setup,
+    data: &mut [u8],
+    io: &mut impl PacketIo,
+) -> Result<usize, Error> {
+    let length = u16::try_from(data.len()).map_err(|_| Error::Buffer)?;
+    let size = route.ep0_max_packet;
+    let mut bytes = setup.bytes(length);
+    if run(route, address, 0, 0, size, SETUP, false, &mut bytes, false, io)? != bytes.len() {
+        return Err(Error::Transfer);
+    }
+    let input = length != 0 && setup.request_type & 0x80 != 0;
+    let actual = if length == 0 {
+        0
+    } else {
+        run(route, address, 0, 0, size, DATA1, input, data, false, io)?
+    };
+    run(route, address, 0, 0, size, DATA1, !input, &mut [], false, io)?;
+    Ok(actual)
 }
 
 const MAX_DIRECT_RETRIES: u8 = 8;

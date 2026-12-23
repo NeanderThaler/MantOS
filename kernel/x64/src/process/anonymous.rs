@@ -25,6 +25,10 @@ fn write(table: u64, index: usize, value: u64) -> bool {
     physical::write_entry_checked(table, index, value)
 }
 
+fn user_entry(entry: u64) -> bool {
+    entry & PRESENT != 0 && entry & page_table::USER != 0
+}
+
 fn invalidate(address: u64) {
     unsafe {
         core::arch::asm!(
@@ -46,7 +50,7 @@ fn state(page_directory: u64, address: u64) -> PageState {
             if entry & PRESENT == 0 {
                 return PageState::Free;
             }
-            return if entry & PRESENT_USER == PRESENT_USER {
+            return if user_entry(entry) {
                 PageState::Mapped
             } else {
                 PageState::Occupied
@@ -156,7 +160,14 @@ fn map_one(page_directory: u64, address: u64, process: *mut Process) -> bool {
         physical::free_page(data);
         return false;
     }
-    if !map_physical(page_directory, address, data, PRESENT_USER, process, true) {
+    if !map_physical(
+        page_directory,
+        address,
+        data,
+        page_table::user_page(true, false),
+        process,
+        true,
+    ) {
         physical::free_page(data);
         return false;
     }
@@ -180,8 +191,7 @@ fn anonymous_data_page(page_directory: u64, address: u64) -> Option<u64> {
         return None;
     }
     let entry = read(pd_entry & ADDRESS_MASK, index[3])?;
-    (entry & PRESENT != 0 && entry & PRESENT_USER == PRESENT_USER)
-        .then_some(entry & ADDRESS_MASK)
+    user_entry(entry).then_some(entry & ADDRESS_MASK)
 }
 
 fn unmap_entry(page_directory: u64, address: u64, process: *mut Process, shared: bool) -> bool {
@@ -281,9 +291,7 @@ pub fn shared_range(process: *mut Process, pages: usize) -> Option<u64> {
 }
 
 pub fn map_shared(process: *mut Process, address: u64, page: u64, writable: bool) -> bool {
-    let flags = (if writable { PRESENT_USER } else { PRESENT | 0x04 })
-        | page_table::SHARED_PAGE
-        | page_table::NOT_EXECUTE;
+    let flags = page_table::user_page(writable, false) | page_table::SHARED_PAGE;
     map_physical(unsafe { (*process).page_directory }, address, page, flags, process, false)
 }
 
@@ -359,6 +367,13 @@ pub fn release(page_directory: u64) {
 mod tests {
     use super::*;
     use super::super::allocator::PAGE_SIZE;
+
+    #[test]
+    fn read_only_user_pages_are_mapped_data() {
+        assert!(user_entry(0x1000 | page_table::user_page(false, false)));
+        assert!(user_entry(0x1000 | page_table::user_page(true, false)));
+        assert!(!user_entry(0x1000 | page_table::PRESENT));
+    }
 
     #[test]
     fn anonymous_range_is_canonical_and_page_aligned() {

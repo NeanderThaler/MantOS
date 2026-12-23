@@ -14,23 +14,139 @@
 #include "libc/mini_printf.h"
 #include "MemoryManager.h"
 #include "Graphics.h"
-
+#include "Fat32.h"
+#include "KernelSet.h"
+#include "BootMemory.h"
 
 
 extern "C" void prepare_long_mode();
 extern "C" void enter_long_mode(uint32_t kernel_address);
 
-extern "C" void kernel_main() {
-    SerialPort().write_word(0xDDD0);
+namespace {
 
-    constexpr uint32_t KERNEL64_ADDRESS = 0x100000;
-    // The Makefile uses the same size. The first partition starts at sector 2048.
-    constexpr uint32_t KERNEL64_SECTORS = 1024;
+const uint32_t KERNEL64_ADDRESS = 0x100000;
+const uint32_t KERNEL64_CAPACITY = 0x1E0000;
+const uint32_t LEGACY_CAPACITY = 512 * 1024;
+const uint16_t SET_CURRENT = 1;
+const uint16_t SET_FALLBACK = 2;
+const uint16_t SET_LEGACY = 0;
+const uint64_t IMAGE_MAGIC = 0x444e45534f544e4dULL;
+
+const uint8_t* memory_map() {
+    return reinterpret_cast<const uint8_t*>(0x94000);
+}
+
+bool boot_layout_usable() {
+    return memory_range_usable(memory_map(), KERNEL64_ADDRESS, KERNEL64_CAPACITY) &&
+           memory_range_usable(memory_map(), 0x2E0000, 0x20000);
+}
+
+bool disk_read(void* context, uint64_t sector, uint8_t* output) {
+    return static_cast<Disk*>(context)->read(sector, output, 512);
+}
+
+bool valid_image(const uint8_t* image, uint32_t size) {
+    uint32_t last = size;
+    while (last != 0 && image[last - 1] == 0) --last;
+    if (last < 8) return false;
+    uint64_t magic = 0;
+    for (uint32_t i = 0; i < 8; ++i) magic |= (uint64_t)image[last - 8 + i] << (i * 8);
+    return magic == IMAGE_MAGIC;
+}
+
+bool load_legacy(Disk& disk) {
+    uint8_t* image = reinterpret_cast<uint8_t*>(KERNEL64_ADDRESS);
+    if (!boot_layout_usable() ||
+        disk.sector_count() < 1 + LEGACY_CAPACITY / 512 ||
+        !disk.read(1, image, LEGACY_CAPACITY) || !valid_image(image, LEGACY_CAPACITY)) {
+        return false;
+    }
+    *reinterpret_cast<volatile uint16_t*>(0x9004) = SET_LEGACY;
+    return true;
+}
+
+bool load_set(Fat32Reader& fat, const char* folder, uint16_t selection,
+              char* version) {
+    char list_path[64];
+    char kernel_path[64];
+    if (!kernel_set_paths(folder, list_path, sizeof list_path,
+                          kernel_path, sizeof kernel_path)) return false;
+
+    uint8_t list_data[512];
+    uint32_t list_size = 0;
+    KernelSetInfo info;
+    if (!fat.read_path(list_path, list_data, sizeof list_data, &list_size) ||
+        !parse_kernel_set(list_data, list_size, info) ||
+        info.size > KERNEL64_CAPACITY ||
+        !memory_range_usable(memory_map(), KERNEL64_ADDRESS, info.size)) return false;
+    uint8_t digest[32];
+    uint32_t size = 0;
+    uint8_t* image = reinterpret_cast<uint8_t*>(KERNEL64_ADDRESS);
+    if (!fat.read_path(kernel_path, image, info.size, &size, digest) ||
+        !kernel_set_matches(info, size, digest) || !valid_image(image, size)) return false;
+    *reinterpret_cast<volatile uint16_t*>(0x9004) = selection;
+    for (uint32_t i = 0; i < 40 && info.version[i]; ++i) version[i] = info.version[i];
+    version[40] = 0;
+    return true;
+}
+
+void report(Screen& screen, SerialPort& serial, const char* text) {
+    serial.write((char*)text);
+    screen.printNewLine(text);
+}
+
+void report_set(Screen& screen, SerialPort& serial, const char* folder,
+                const char* version) {
+    char message[80] = "boot: ";
+    uint32_t at = 6;
+    for (uint32_t i = 0; folder[i] && at < 78; ++i) message[at++] = folder[i];
+    message[at++] = ' ';
+    for (uint32_t i = 0; version[i] && at < 79; ++i) message[at++] = version[i];
+    message[at] = 0;
+    report(screen, serial, message);
+}
+
+} // namespace
+
+extern "C" void kernel_main() {
+    SerialPort serial;
+    serial.init();
+    serial.write_word(0xDDD0);
+    Screen screen;
+    screen.init();
+    screen.clear();
 
     Disk disk;
     disk.init(0);
-    if (!disk.read(1, reinterpret_cast<uint8_t*>(KERNEL64_ADDRESS), KERNEL64_SECTORS * 512)) {
-        SerialPort().write_word(0xDDD1);
+    Fat32Reader fat;
+    bool selected = false;
+    char version[41] = {0};
+    bool mounted = fat.mount(&disk, disk_read, disk.sector_count());
+    bool layout_ok = mounted && boot_layout_usable();
+    if (!mounted) {
+        report(screen, serial, "boot: FAT32 mount failed; trying legacy kernel");
+    } else if (!layout_ok) {
+        report(screen, serial, "boot: E820 layout unusable; trying legacy kernel");
+    }
+    if (layout_ok) {
+        if (load_set(fat, "current", SET_CURRENT, version)) {
+            selected = true;
+            report_set(screen, serial, "current", version);
+        } else {
+            report(screen, serial, "boot: current missing or damaged; trying fallback");
+            if (load_set(fat, "fallback", SET_FALLBACK, version)) {
+                selected = true;
+                report_set(screen, serial, "fallback", version);
+            } else {
+                report(screen, serial, "boot: fallback missing or damaged; trying legacy kernel");
+            }
+        }
+    } else {
+        report(screen, serial, "boot: no usable kernel sets; trying legacy kernel");
+    }
+    if (!selected && !load_legacy(disk)) {
+        serial.write_word(0xDDD1);
+        report(screen, serial, (char*)"boot: no valid kernel; startup stopped");
         while (true) {}
     }
 

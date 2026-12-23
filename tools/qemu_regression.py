@@ -117,7 +117,7 @@ def _read_until(client, needle):
     return data
 
 
-def _check_log(telnet_port, capture=False):
+def _check_log(telnet_port):
     with _telnet(telnet_port, 10) as client:
         client.sendall(b"log\r\n")
         output = _read_until(client, b"msh> ")
@@ -130,8 +130,6 @@ def _check_log(telnet_port, capture=False):
         if password in output or encoded in output:
             raise RuntimeError("a password reached the kernel log")
     print("PASS: the shell reads timestamped kernel log text over telnet without passwords")
-    if capture:
-        print(output.decode("utf-8", "replace"))
 
 
 def _check_file_server(port, password, old_password=None):
@@ -149,6 +147,29 @@ def _check_file_server(port, password, old_password=None):
             reply = client.recv(4096)
             if not reply.startswith(f"HTTP/1.1 {expected} ".encode()):
                 raise RuntimeError(f"fileserver returned {reply!r}, expected {expected}")
+
+
+def _check_ping_interrupt(telnet_port):
+    with _telnet(telnet_port, 20) as client:
+        client.sendall(b"ping -c 0 10.0.2.15\r\n")
+        output = _read_until(client, b"Reply from ")
+        client.sendall(b"\x03")
+        output += _read_until(client, b"msh> ")
+        if b"Summary:" not in output or b"^C" not in output:
+            raise RuntimeError(f"ping did not print its summary after Ctrl+C: {output!r}")
+        print(output.decode("utf-8", "replace"))
+    print("PASS: ping prints its summary after Ctrl+C over telnet")
+
+
+def _check_file_write(telnet_port):
+    """The clock must go on while a large file is written."""
+    with _telnet(telnet_port, 60) as client:
+        client.sendall(b"worker write\r\n")
+        output = _read_until(client, b"\r\nmsh> ")
+    match = re.search(rb"write-ticks=(\d+)", output)
+    if not match or int(match.group(1)) < 5:
+        raise RuntimeError(f"the clock stood still during a large write: {output!r}")
+    print(f"PASS: {match.group(1).decode()} clock ticks while a file of 4 MB was written")
 
 
 def _check_idle_clients(web_port, telnet_port):
@@ -271,7 +292,7 @@ def _check_folders(telnet_port):
 def _write_startup_list(disk, run_dir):
     """Another implementation of FAT32 must accept the folders made by MantOS."""
     startup = run_dir / "startup.yml"
-    startup.write_text("programs:\n  - /bin/telnetd\n")
+    startup.write_text("programs:\n  - /bin/hello\n  - /bin/telnetd\n")
     mcopy = Path.home() / ".cache/mantos-qa/root/usr/bin/mcopy"
     subprocess.run([mcopy if mcopy.exists() else "mcopy", "-o", "-i", f"{disk}@@1048576",
                     startup, "::/MantOS/conf/startup.yml"], check=True)
@@ -344,6 +365,8 @@ def run(disk, kernel, qemu, timeout, run_dir):
         print("PASS: a wrong telnet password gets no shell")
         _check_idle_clients(port, telnet_port)
         print("PASS: idle web and telnet clients do not block others")
+        _check_ping_interrupt(telnet_port)
+        _check_file_write(telnet_port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")
         output = wait(start, prompt, "the file server to start")
@@ -353,7 +376,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
         print("PASS: fileserver requires the system password")
         _check_folders(telnet_port)
         print("PASS: folders can be created and used")
-        _check_log(telnet_port, capture=True)
+        _check_log(telnet_port)
         with _telnet(telnet_port, 20) as client:
             client.sendall(b"passwd\r\n")
             _read_until(client, b"Current password: ")
@@ -419,9 +442,13 @@ def run(disk, kernel, qemu, timeout, run_dir):
         with _telnet(telnet_port, 10) as client:
             client.sendall(b"ps\r\n")
             programs = _read_until(client, b"\r\nmsh> ")
+            client.sendall(b"log\r\n")
+            log = _read_until(client, b"msh> ")
         if b"webserver" in output + programs or b"telnetd" not in programs:
             raise RuntimeError(f"the startup list was not used: {programs!r}")
-        print("PASS: only the programs of the startup list start")
+        if b"/MantOS/conf/startup.yml: /bin/hello ended after" not in log:
+            raise RuntimeError(f"the early startup exit was not logged: {log!r}")
+        print("PASS: only the programs of the startup list start and early exit is logged")
         _monitor(process, "quit")
         process.wait(timeout=5)
         process.stdin.close()

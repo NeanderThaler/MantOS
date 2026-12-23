@@ -21,6 +21,7 @@ static mut MAC: Option<[u8; 6]> = None;
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let status = interrupt_save();
     let stack = unsafe { &mut *addr_of_mut!(STACK) };
+    stack.set_random_source(crate::random::random_word);
     stack.set_time(sched::cpu_stats().0);
     let result = operation(stack);
     if stack.take_event() {

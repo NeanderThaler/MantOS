@@ -50,6 +50,12 @@ programs:
 
 These programs start in the background after boot, in this order. Each entry is the full path and up to four arguments, separated by spaces. If one cannot be started, the others still are. `programs:` with nothing below starts none. Without the file, the web server starts and telnet starts only when a valid system password exists; on the Raspberry Pi `status` also starts.
 
+If a startup program ends within 10 seconds of its start, the kernel writes one
+line to its log, including the command, elapsed seconds, and exit status. A CPU
+fault is reported the same way. Programs started later by a user are not
+reported. An ended startup process may remain visible in `ps` until the next
+program starts, when the existing orphan reaper removes it.
+
 ## Desktop
 
 ```yaml
@@ -90,6 +96,19 @@ MantOS understands a small part of YAML:
 - Comments after `#`
 
 Everything else is an error. The kernel writes the file and the line to its log, which is the serial port, and does not use any part of the file. A name that is not known is an error too, so that typing mistakes are noticed. A file can have 4096 bytes, and `keyboard.yml` 512.
+
+## Kernel sets
+
+`/MantOS/kernel/current` and `/MantOS/kernel/fallback` each contain `kernel.sys` and a `set.yml`:
+
+```yaml
+version: 1
+kernel: kernel.sys
+size: 140336
+sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+The version is at most 40 printable characters. The pre-kernel checks the size and SHA-256 before starting the kernel. `tools/kernel_set.py` writes and verifies these lists; `make copystuff` promotes a valid old `current` to `fallback` before installing the new `current`.
 
 ## Folders
 

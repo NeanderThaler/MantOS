@@ -21,6 +21,8 @@ PASSWORD = (ROOT / "target/board/password.txt").read_text()
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--host", default="192.168.178.36")
 parser.add_argument("--programs", type=int, default=200)
+parser.add_argument("--stay", type=int, default=0,
+                    help="seconds before the restart, so that the owner can type; at most 40")
 options = parser.parse_args()
 HOST = options.host
 failed = []
@@ -82,6 +84,7 @@ while True:
     assert time.time() < deadline, "MantOS did not appear"
     time.sleep(0.5)
 say(f"MantOS answers at {HOST}")
+appeared = time.time()
 shell = Shell()
 password = PASSWORD
 work = Path(tempfile.mkdtemp())
@@ -92,7 +95,7 @@ def shows(command, wanted):
     def action():
         output = shell.run(command)
         assert wanted in output, repr(output)
-        return " | ".join(output.strip().splitlines()[-3:])
+        return " | ".join(output.strip().splitlines()[-4:])
     return action
 
 
@@ -147,11 +150,12 @@ def save_records():
 def restart():
     shell.socket.sendall(b"restart\r\n")
     started = time.time()
-    while time.time() < started + 5:
+    # The Pi stops when its watchdog ends, up to 12 seconds later.
+    while time.time() < started + 16:
         try:
             page()
         except OSError:
-            return "MantOS has ended"
+            return f"MantOS ended after {time.time() - started:.0f} s"
         time.sleep(0.2)
     raise AssertionError("MantOS still answers")
 
@@ -167,6 +171,7 @@ def many_programs():
 check("records", save_records)
 check("a program", shows("hello", "Hello from MantOS!"))
 check("messages between programs", shows("messages test", "messages-test ok"))
+check("speed of messages", shows("messages speed", " us"))
 check("name lookup", shows("nslookup example.com", "Address: "))
 check("ping to the internet", shows("ping -c 2 example.com", " received"))
 check("alloc", shows("worker heap 7 500", "heap ok"))
@@ -178,6 +183,7 @@ check("send a program and start it", send_program)
 check("1 MB there and back", there_and_back)
 check("many programs", many_programs)
 check("web page", page)
+time.sleep(max(0, appeared + min(options.stay, 40) - time.time()))
 check("records at the end", save_records)
 check("restart", restart)
 say("ALL CORRECT" if not failed else f"FAILED: {failed}")
