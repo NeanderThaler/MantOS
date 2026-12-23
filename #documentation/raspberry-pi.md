@@ -158,6 +158,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-22 | DHCP, DNS, `ping`, `/tmp` and files over the network | Passed twice | Up 733 KB/s, down 27 KB/s |
 | 2026-12-22 | Faster sending, `alloc` | Passed | Up 774 KB/s, down 799 KB/s |
 | 2026-12-23 | Shell on the display, USB keyboard, new USB thread | **Failed** | The shell appeared, the network did not |
+| 2026-12-23 | Network first, password, `fetch`, messages, kernel log, 960x600 picture from the firmware | Passed, except the USB keyboard | Network up after 2.3 s; up 775 KB/s, down 793 KB/s; 201 programs; ports of the keyboard had no power; `ec5054892c64…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)
