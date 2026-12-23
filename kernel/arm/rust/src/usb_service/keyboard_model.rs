@@ -533,6 +533,67 @@ fn network_load_time_report() {
     }
 }
 
+/// A peer that answers each frame after a millisecond, as acknowledgements do.
+#[derive(Default)]
+struct Answering {
+    now_us: u64,
+    answer_us: Option<u64>,
+}
+
+impl NetworkIo for Answering {
+    fn receive<H: Host>(
+        &mut self,
+        _: Option<&mut H>,
+        _: &mut [u8],
+    ) -> Result<Option<usize>, mantos_core::EthernetError<Error>> {
+        self.now_us += 50;
+        Ok(self.answer_us.take_if(|time| *time <= self.now_us).map(|_| 512))
+    }
+
+    fn transmit<H: Host>(
+        &mut self,
+        _: Option<&mut H>,
+        _: &[u8],
+    ) -> Result<(), mantos_core::EthernetError<Error>> {
+        self.now_us += 50;
+        self.answer_us = Some(self.now_us + 1000);
+        Ok(())
+    }
+
+    fn check_link<H: Host>(&mut self, _: Option<&mut H>, _: bool) -> Result<bool, Error> {
+        Ok(true)
+    }
+}
+
+#[test]
+fn an_answer_is_not_left_until_the_next_tick() {
+    let mut network = Answering::default();
+    let mut state = RoundState {
+        active: true,
+        ..RoundState::new()
+    };
+    let mut stack = ModelStack {
+        outgoing: 1,
+        received: 0,
+        sent: 0,
+    };
+    while network.now_us < 500_000 {
+        let now_ms = network.now_us / 1000;
+        assert!(serve_network(None::<&mut Board>, &mut network, &mut stack, &mut state, now_ms));
+        // One frame at a time, the next one after the answer.
+        stack.outgoing = usize::from(stack.received == stack.sent);
+        if !state.busy {
+            network.now_us = (network.now_us / 10_000 + 1) * 10_000;
+        }
+    }
+    assert!(stack.received > 300, "{} answers", stack.received);
+
+    let quiet = network.now_us / 1000 + 100;
+    (network.answer_us, stack.outgoing) = (None, 0);
+    assert!(serve_network(None::<&mut Board>, &mut network, &mut stack, &mut state, quiet));
+    assert!(!state.busy, "a quiet network keeps the thread awake");
+}
+
 #[test]
 fn a_key_is_seen_within_30_ms_under_network_load() {
     let _guard = crate::input::tests::TEST_LOCK.lock().unwrap();
