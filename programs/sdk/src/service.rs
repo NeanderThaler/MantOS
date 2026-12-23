@@ -44,6 +44,18 @@ impl Service {
         Ok(Self { name })
     }
 
+    /// Registers a managed service and marks it ready to the module manager.
+    pub fn register_module(text: &str) -> Result<Self, Error> {
+        let name = name(text)?;
+        result(crate::module::register(&name))?;
+        Ok(Self { name })
+    }
+
+    /// Reports that this managed service is still alive.
+    pub fn alive(&self) -> Result<(), Error> {
+        result(crate::module::heartbeat(&self.name)).map(|_| ())
+    }
+
     pub fn receive(&self, buffer: &mut [u8], timeout: u64) -> Result<Request<'_>, Error> {
         if buffer.len() > 4096 {
             return Err(Error::InvalidArgument);

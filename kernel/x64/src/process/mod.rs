@@ -1,6 +1,8 @@
 //! Processes on the PC. [`mantos_core::process`] keeps the table and its rules;
 //! this loads programs, frees their memory and blocks threads.
 
+use core::fmt::Write;
+
 pub mod allocator;
 pub mod anonymous;
 pub mod memory;
@@ -23,12 +25,12 @@ pub use mantos_core::sched::State as ProcessState;
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
 static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
-
 /// The PC, as the shared process rules see it.
 pub enum Pc {}
 
 #[cfg(all(not(test), target_os = "none"))]
 pub fn restart() -> ! {
+    crate::sched::hold();
     let mut disk = crate::drivers::ata::AtaDrive::new();
     let _ = mantos_core::block::BlockDevice::flush(&mut disk);
     let _flags = crate::sched::interrupt_save();
@@ -73,6 +75,14 @@ impl Target for Pc {
         crate::sched::interrupt_restore(saved as u64);
     }
 
+    fn log(text: &str) {
+        let _ = crate::net::Serial.write_str(text);
+    }
+
+    fn enable_interrupts() {
+        crate::arch::x86_64::idt::enable_interrupts();
+    }
+
     fn current_thread() -> usize {
         crate::sched::current_slot()
     }
@@ -91,6 +101,14 @@ impl Target for Pc {
 
     fn yield_now() {
         crate::sched::yield_now();
+    }
+
+    fn hold() {
+        crate::sched::hold();
+    }
+
+    fn release() {
+        crate::sched::release();
     }
 
     fn block_current() {
@@ -135,13 +153,22 @@ impl Target for Pc {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files(|files| memory::load_process_image(files, path))
+        Self::files_with_interrupts(|files| memory::load_process_image(files, path))
             .map(|result| result.map_err(|error| match error {
                 memory::LoadError::NotFound => ERROR_NOT_FOUND,
                 memory::LoadError::NoMemory => ERROR_NO_MEMORY,
                 memory::LoadError::Invalid => ERROR_INVALID,
             }))
             .unwrap_or(Err(ERROR_NOT_FOUND))
+    }
+
+    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
+        let _ = path;
+        memory::load_process_memory(first, length).map_err(|error| match error {
+            memory::LoadError::NotFound => ERROR_NOT_FOUND,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+            memory::LoadError::Invalid => ERROR_INVALID,
+        })
     }
 
     fn free_memory(process: &Process) {
@@ -190,6 +217,9 @@ impl Target for Pc {
         physical::allocate_page()
     }
 
+    fn page_pointer(page: u64) -> Option<*mut u8> {
+        physical::kernel_pointer(page)
+    }
     fn free_page(page: u64) {
         physical::free_page(page);
     }

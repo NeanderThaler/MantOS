@@ -188,15 +188,8 @@ fn release_allocated(tables: &Tables) {
     }
 }
 
-fn load<F: FileSystem>(fs: &mut F, path: &str) -> Result<(Process, u64), LoadError> {
-    let bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(PROGRAM_BUFFER) as *mut u8,
-            PROGRAM_BUFFER_SIZE,
-        )
-    };
-    let size = fs.read(path, bytes).ok_or(LoadError::NotFound)?;
-    let image = crate::program::elf::parse_elf64(&bytes[..size]).ok_or(LoadError::Invalid)?;
+fn load_bytes(bytes: &[u8]) -> Result<(Process, u64), LoadError> {
+    let image = crate::program::elf::parse_elf64(bytes).ok_or(LoadError::Invalid)?;
     if image.entry < USER_START || image.entry >= USER_END {
         return Err(LoadError::Invalid);
     }
@@ -227,12 +220,54 @@ fn load<F: FileSystem>(fs: &mut F, path: &str) -> Result<(Process, u64), LoadErr
     Ok((process, image.entry))
 }
 
+fn load_file<F: FileSystem>(fs: &mut F, path: &str) -> Result<(Process, u64), LoadError> {
+    let bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(PROGRAM_BUFFER) as *mut u8,
+            PROGRAM_BUFFER_SIZE,
+        )
+    };
+    let size = fs.read(path, bytes).ok_or(LoadError::NotFound)?;
+    load_bytes(&bytes[..size])
+}
+
 /// Loads a program. Returns the record of its memory and its first address.
 pub fn load_process_image<F: FileSystem>(
     fs: &mut F,
     path: &str,
 ) -> Result<(Process, u64), LoadError> {
-    load_with_kernel_address_space(|| load(fs, path))
+    load_with_kernel_address_space(|| load_file(fs, path))
+}
+
+pub fn load_process_memory(
+    first: u64,
+    length: usize,
+) -> Result<(Process, u64), LoadError> {
+    if length == 0 || length > PROGRAM_BUFFER_SIZE { return Err(LoadError::Invalid); }
+    load_with_kernel_address_space(|| {
+        let mut page = first;
+        let mut copied = 0;
+        while copied < length {
+            let count = (length - copied).min(4080);
+            let output = unsafe {
+                core::slice::from_raw_parts_mut(
+                    core::ptr::addr_of_mut!(PROGRAM_BUFFER).cast::<u8>().add(copied),
+                    count,
+                )
+            };
+            let mapped = physical::kernel_pointer(page).ok_or(LoadError::NotFound)?;
+            let next = unsafe { *(mapped as *const u64) };
+            unsafe { core::ptr::copy_nonoverlapping(mapped.add(16), output.as_mut_ptr(), count) };
+            copied += count;
+            page = next;
+        }
+        load_bytes(unsafe {
+            core::slice::from_raw_parts(
+                core::ptr::addr_of_mut!(PROGRAM_BUFFER).cast::<u8>(),
+                length,
+            )
+        })
+    })
 }
 
 fn release_user_tables(page_directory: u64) {

@@ -114,6 +114,7 @@ extern "C" fn kernel_main() -> ! {
     unsafe { crate::net::configure_from_disk() };
 
     arch::x86_64::idt::enable_interrupts();
+    mantos_core::modules::initialize::<process::Pc>();
 
     let start = timer::ticks();
     let mut spins = 0u32;

@@ -126,8 +126,9 @@ The append time is its calibrated TSC guard, excluding simulated keyboard input;
 its 204,900-byte result passed `verify-ok`. A separate TSC probe measured the
 largest 1 MiB write interrupt guard at 1,608,031,118 cycles, about 0.405 s after
 calibration. Earlier calibrated guards were 14.4 s before and 2.1 s with the first
-version. The existing filesystem guard still disables interrupts for a whole
-operation. ATA remains QEMU-tested, not physically validated.
+version. Since then, a file operation only keeps other threads out and leaves
+interrupts on, so the clock and the keyboard go on; see [process.md](process.md).
+ATA remains QEMU-tested, not physically validated.
 
 For the boot sequence and disk layout, see [Boot process and disk layout](boot.md).
 For the whole system, see [Architecture](architecture.md).

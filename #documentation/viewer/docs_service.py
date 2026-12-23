@@ -24,6 +24,7 @@ SECTIONS = {
         "graphics": "Graphics",
         "syscalls": "System calls",
         "messages": "Services and shared memory",
+        "modules": "Program modules",
         "settings": "Settings",
         "implementation": "Features and limitations",
     },
@@ -50,6 +51,7 @@ SECTIONS = {
         "programs/parent": "Parent process test",
         "programs/worker": "Worker process test",
         "programs/messages": "Messages and shared memory",
+        "programs/testmodule": "Test module",
     },
     "Programs/Network services": {
         "programs/webserver": "Webserver",
