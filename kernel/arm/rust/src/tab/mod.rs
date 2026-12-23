@@ -9,10 +9,14 @@
 pub(crate) mod board;
 pub mod buttons;
 pub mod cpu;
+pub mod g2d;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub mod g2d_test;
 pub mod gic;
 pub mod i2c;
 pub mod keyboard;
 pub mod mct;
+pub mod pointer;
 pub mod ram_console;
 pub mod screen;
 pub mod sdio;

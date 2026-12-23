@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use mantos_core::graphics::{Canvas, GraphicsInfo};
+use mantos_core::graphics::{self, Canvas, GraphicsInfo};
 
 use crate::drivers::port::{inw, outw};
 use crate::drivers::text_mode;
@@ -139,26 +139,6 @@ impl DisplayMode {
     }
 }
 
-/// An arrow: the black outline and the colored inside of each row.
-const CURSOR_SHAPE: [(u16, u16); 16] = [
-    (0x8000, 0x0000),
-    (0xc000, 0x0000),
-    (0xa000, 0x4000),
-    (0x9000, 0x6000),
-    (0x8800, 0x7000),
-    (0x8400, 0x7800),
-    (0x8200, 0x7c00),
-    (0x8100, 0x7e00),
-    (0x8080, 0x7f00),
-    (0x83c0, 0x7c00),
-    (0x9200, 0x6c00),
-    (0xa900, 0x4600),
-    (0xc900, 0x0600),
-    (0x8480, 0x0300),
-    (0x0480, 0x0300),
-    (0x0300, 0x0000),
-];
-
 pub struct Framebuffer {
     mode: DisplayMode,
     canvas: Canvas,
@@ -191,18 +171,10 @@ impl Framebuffer {
     }
 
     fn draw_cursor(&self, x: i32, y: i32, color: u32) {
-        for (row, (outline, fill)) in CURSOR_SHAPE.iter().enumerate() {
-            for column in 0..16 {
-                let bit = 0x8000u16 >> column;
-                let color = match (outline & bit != 0, fill & bit != 0) {
-                    (true, _) => 0,
-                    (_, true) => color,
-                    _ => continue,
-                };
-                self.canvas
-                    .write_pixel((x + column) as u32, (y + row as i32) as u32, color);
-            }
-        }
+        graphics::cursor_pixels(color, |column, row, color| {
+            self.canvas
+                .write_pixel((x + column as i32) as u32, (y + row as i32) as u32, color);
+        });
     }
 
     pub fn present_with_cursor(&self, x: i32, y: i32, color: u32) -> bool {

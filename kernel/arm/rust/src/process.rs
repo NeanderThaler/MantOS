@@ -42,8 +42,10 @@ impl PageAllocator for PiPages {
 }
 
 pub type PiFiles = WithMemoryFiles<WithMount<RamFileSystem<'static>>, PiPages>;
+/// The tablet has no disk to write to, so saved files stay in memory.
 static mut FILES: PiFiles =
-    WithMemoryFiles::new(WithMount::new(RamFileSystem::new(&[]), "sd"), PiPages);
+    WithMemoryFiles::new(WithMount::new(RamFileSystem::new(&[]), "sd"), PiPages)
+        .keeping_saves(cfg!(feature = "tab"));
 /// Holds a program from `/tmp` while it is loaded.
 static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 
@@ -277,6 +279,19 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
             screen::canvas_of(sched::current_id()).map_or(0, |canvas| screen::present(canvas).into())
         }
         SYS_GFX_MOUSE => read_mouse(first),
+        #[cfg(feature = "tab")]
+        SYS_GFX_IMAGE => screen::canvas_of(sched::current_id())
+            .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
+        #[cfg(feature = "tab")]
+        SYS_GFX_MODE => screen::set_mode(sched::current_id(), first, second).into(),
+        #[cfg(feature = "tab")]
+        SYS_GFX_CURSOR => screen::move_cursor(
+            sched::current_id(),
+            first as i32,
+            second as i32,
+            third as u32,
+        )
+        .into(),
         number => dispatch::<Pi>(number, first, second, third),
     };
     result as u32
