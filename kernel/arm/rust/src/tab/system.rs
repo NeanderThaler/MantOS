@@ -78,6 +78,7 @@ static FILES: [RamEntry; 4] = [
             program!("top"),
             program!("webserver"),
             program!("worker"),
+            program!("wifi"),
         ],
     ),
     RamEntry::directory(
@@ -132,14 +133,18 @@ fn crash_if_asked() {
 mod wireless {
     use core::fmt::Write;
     use core::ptr::addr_of_mut;
-    use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
     use mantos_arm_smoke::{
         console::Console,
         network, platform, sched,
-        tab::{wifi, wifi_link::Link},
-        usb,
+        tab::{
+            wifi,
+            wifi_control::{self, Command},
+            wifi_link::Link,
+        },
     };
+    use mantos_core::net::wpa::derive_pmk_with_tick;
+    use mantos_core::wifi::WifiCredentials;
 
     static FIRMWARE: &[u8] =
         include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/bcmdhd_sta.bin"));
@@ -165,7 +170,17 @@ mod wireless {
             .unwrap_or([0x00, 0x90, 0x4c, 0x16, 0x70, 0x01])
     }
 
+    fn link_down() {
+        network::with_stack(|stack| {
+            stack.set_link(mantos_core::net::stack::Link::Down);
+            while stack.frame_to_send().is_some() {
+                stack.frame_sent();
+            }
+        });
+    }
+
     fn start() -> Result<wifi::Device<'static>, wifi::Error> {
+        link_down();
         static mut BUFFERS: wifi::Buffers = wifi::Buffers::new();
         // SAFETY: Only the Wi-Fi thread starts the chip, and it drops the device
         // before it starts it again.
@@ -175,39 +190,111 @@ mod wireless {
             mac: Some(mac()),
             tick: || unsafe { platform::feed_watchdog() },
         };
-        let mut device = wifi::start(&mut Console, FIRMWARE, NVRAM, &settings, buffers)?;
-        static SCANNED: AtomicBool = AtomicBool::new(false);
-        if !SCANNED.swap(true, Relaxed) {
-            device.scan(&mut Console)?;
-        }
-        Ok(device)
+        wifi::start(&mut Console, FIRMWARE, NVRAM, &settings, buffers)
     }
 
-    fn connect() -> Result<Link<'static>, usb::Error> {
-        let (Some(ssid), Some(key)) = (SSID, KEY.and_then(hex)) else {
-            unreachable!()
+    fn error_code(error: wifi::Error) -> i32 {
+        let _ = writeln!(Console, "Wi-Fi: {error:?}");
+        match error {
+            wifi::Error::Timeout(_) => -4,
+            wifi::Error::Invalid(_) => -1,
+            _ => -3,
+        }
+    }
+
+    fn scan() {
+        match start() {
+            Ok(mut device) => match device.scan(&mut Console) {
+                Ok(found) => wifi_control::scan_finished(found, 0),
+                Err(error) => wifi_control::scan_finished(&[], error_code(error)),
+            },
+            Err(error) => wifi_control::scan_finished(&[], error_code(error)),
+        }
+    }
+
+    fn serve(link: &mut Link<'static>) {
+        let result = network::serve_with(link, wifi_control::command_pending);
+        link_down();
+        if result.is_err() && !wifi_control::command_pending() {
+            wifi_control::link_lost();
+        }
+    }
+
+    fn connect_build(ssid: &str, pmk: [u8; 32]) -> bool {
+        wifi_control::connect_started();
+        let active = wifi_control::find_network(ssid.as_bytes());
+        let joined = start().and_then(|device| {
+            Link::join(&mut Console, device, ssid.as_bytes(), pmk, || unsafe {
+                platform::feed_watchdog()
+            })
+        });
+        let mut link = match joined {
+            Ok(link) => link,
+            Err(error) => {
+                wifi_control::connect_finished(Err(error_code(error)), None);
+                return true;
+            }
         };
-        start()
-            .and_then(|device| {
-                Link::join(&mut Console, device, ssid.as_bytes(), key, || unsafe {
-                    platform::feed_watchdog()
-                })
+        wifi_control::connect_finished(Ok(()), active);
+        serve(&mut link);
+        !wifi_control::command_pending()
+    }
+
+    fn connect_runtime(mut credentials: WifiCredentials) {
+        let active = wifi_control::find_network(credentials.ssid());
+        let Some(mut pmk) = derive_pmk_with_tick(credentials.password(), credentials.ssid(), || {
+            unsafe { platform::feed_watchdog() }
+        }) else {
+            wifi_control::connect_finished(Err(-1), None);
+            return;
+        };
+        credentials.password.fill(0);
+        let joined = start().and_then(|device| {
+            Link::join(&mut Console, device, credentials.ssid(), pmk, || unsafe {
+                platform::feed_watchdog()
             })
-            .map_err(|error| {
-                let _ = writeln!(Console, "Wi-Fi: {error:?}");
-                usb::Error::Timeout
-            })
+        });
+        pmk.fill(0);
+        let mut link = match joined {
+            Ok(link) => link,
+            Err(error) => {
+                wifi_control::connect_finished(Err(error_code(error)), None);
+                return;
+            }
+        };
+        wifi_control::connect_finished(Ok(()), active);
+        serve(&mut link);
     }
 
     pub extern "C" fn thread() {
-        if SSID.is_some() && KEY.is_some() {
-            network::run(connect);
-        }
-        if let Err(error) = start() {
-            let _ = writeln!(Console, "Wi-Fi: {error:?}");
-        }
+        // Keep the original boot-time scan, now through the same command path
+        // as a desktop request.
+        let _ = wifi_control::scan();
+        let mut automatic = match (SSID, KEY.and_then(hex)) {
+            (Some(ssid), Some(pmk)) => Some((ssid, pmk)),
+            _ => None,
+        };
         loop {
-            sched::wait_event(u32::MAX);
+            match wifi_control::take_command() {
+                Command::Scan => {
+                    automatic = None;
+                    scan();
+                }
+                Command::Connect(credentials) => {
+                    automatic = None;
+                    connect_runtime(credentials);
+                }
+                Command::None => {
+                    if let Some((ssid, pmk)) = automatic.take() {
+                        if connect_build(ssid, pmk) {
+                            automatic = Some((ssid, pmk));
+                            sched::wait_event(200);
+                        }
+                    } else {
+                        sched::wait_event(200);
+                    }
+                }
+            }
         }
     }
 }

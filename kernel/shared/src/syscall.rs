@@ -78,6 +78,10 @@ pub const SYS_DNS_SERVER: u64 = 63;
 pub const SYS_PING_SEND: u64 = 64;
 pub const SYS_PING_RECEIVE: u64 = 65;
 pub const SYS_FS_DELETE: u64 = 66;
+pub const SYS_WIFI_SCAN: u64 = 67;
+pub const SYS_WIFI_NETWORKS: u64 = 68;
+pub const SYS_WIFI_CONNECT: u64 = 69;
+pub const SYS_WIFI_STATUS: u64 = 70;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.

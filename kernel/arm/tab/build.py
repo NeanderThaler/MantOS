@@ -51,7 +51,7 @@ def kernel_image(out, run, binary, name):
     spec = importlib.util.spec_from_file_location("pi_build", RUST / "build.py")
     pi = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pi)
-    pi.build_programs(out, "dhcp", None, None, extra=("desktop", "calculator", "notepad"))
+    pi.build_programs(out, "dhcp", None, None, extra=("desktop", "calculator", "notepad", "wifi"))
     entry = out / "entry.o"
     assemble_object(entry, run, KERNEL=1)
     target = out / "cargo"

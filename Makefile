@@ -55,6 +55,11 @@ NOTEPAD_ELF = $(NOTEPAD_DIR)/target/x86_64-unknown-none/release/notepad
 NOTEPAD_ENTRY = $(NOTEPAD_DIR)/target/entry.o
 NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs)
 
+WIFI_DIR = programs/wifi
+WIFI_ELF = $(WIFI_DIR)/target/x86_64-unknown-none/release/wifi
+WIFI_ENTRY = $(WIFI_DIR)/target/entry.o
+WIFI_RS_SOURCES = $(wildcard $(WIFI_DIR)/src/*.rs $(WIFI_DIR)/../sdk/src/*.rs $(WIFI_DIR)/../gui/src/*.rs)
+
 TOP_DIR = programs/top
 TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
 TOP_ENTRY = $(TOP_DIR)/target/entry.o
@@ -290,6 +295,16 @@ $(NOTEPAD_ENTRY): $(NOTEPAD_DIR)/../sdk/src/entry.asm
 $(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/.cargo/config.toml
 	cd $(NOTEPAD_DIR) && cargo build --release --locked
 
+.PHONY: wifi_image
+wifi_image: $(WIFI_ELF)
+
+$(WIFI_ENTRY): $(WIFI_DIR)/../sdk/src/entry.asm
+	mkdir -p $(WIFI_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(WIFI_ELF): $(WIFI_RS_SOURCES) $(WIFI_ENTRY) $(WIFI_DIR)/../sdk/linker.ld $(WIFI_DIR)/Cargo.toml $(WIFI_DIR)/.cargo/config.toml
+	cd $(WIFI_DIR) && cargo build --release --locked
+
 .PHONY: top_image
 top_image: $(TOP_ELF)
 
@@ -399,7 +414,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fileserver_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image wifi_image top_image status_image nslookup_image console_image ping_image fileserver_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -413,6 +428,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(DESKTOP_ELF) /mnt/mantosHD/bin/desktop
 	sudo cp $(CALCULATOR_ELF) /mnt/mantosHD/bin/calc
 	sudo cp $(NOTEPAD_ELF) /mnt/mantosHD/bin/notepad
+	sudo cp $(WIFI_ELF) /mnt/mantosHD/bin/wifi
 	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
 	sudo cp $(STATUS_ELF) /mnt/mantosHD/bin/status
 	sudo cp $(NSLOOKUP_ELF) /mnt/mantosHD/bin/nslookup
