@@ -109,9 +109,9 @@ has its files in memory and uses no storage device; board details are in
 | `make qemu-regression` | Run the PC regression script with `QEMU_DISK` |
 
 The PC build uses Cargo for `x86_64-unknown-none`, then `objcopy` and the
-[Makefile](../Makefile). `copystuff` mounts the partition at offset 1,048,576
-bytes, copies the files, installs the Rust image as a kernel set, and runs
-[copyboot.py](../copyboot.py) for the MBR. The remaining kernel/BSS limit is the window below `0x2E0000`. The Pi build uses the pinned nightly
+[Makefile](../Makefile). `copystuff` creates or updates the FAT32 image with
+mtools, installs the Rust image as a kernel set, and writes stage 1 to the MBR
+without mounting the partition. The remaining kernel/BSS limit is the window below `0x2E0000`. The Pi build uses the pinned nightly
 toolchain and [build.py](../kernel/arm/rust/build.py). Host tests are described
 in [implementation.md](implementation.md#host-side-rust-tests).
 

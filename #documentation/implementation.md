@@ -86,6 +86,24 @@ host tests use an isolated source copy without firmware binaries. QEMU and
 physical-hardware tests are separate. The [tests workflow](../.github/workflows/tests.yml)
 runs the same script.
 
+## Emulated CI tests
+
+`make copystuff` now calls `tools/make_disk.py` instead of mounting a disk. The
+script creates a 64 MiB raw image with an MBR and one FAT32 partition at sector
+2048, then installs the boot stages, kernel set, programs, settings, web files,
+and wallpapers with mtools. It builds missing prerequisites with the existing
+Make targets. An existing image is updated on a copy and atomically replaced;
+existing `/MantOS/conf` files and owner files are preserved. `tools/pc_disk_manifest.json`
+is the single list of program and file inputs. No root, loop device, or mount is needed.
+
+The checks skill accepts `pc-boot`, `pc-regression`, and `pc-http` for separate
+PC QEMU runs, and `pi-display`, `pi-system`, `pi-storage`, and `pi-network` for
+the Pi checks. GitHub runs these as independent jobs with a 15-minute limit.
+If no image is supplied, the PC modes create one from the current build. Failure
+logs and available QEMU screenshots are retained as workflow artifacts for seven
+days. Ubuntu 24.04's QEMU packages provide the x86 and ARM emulators; the first
+GitHub run remains the compatibility test for the complete Pi scenarios.
+
 ## Known limits
 
 - **Storage:** the ATA/IDE driver is only tested in QEMU, not on a real PC. FAT32 writes support existing files and new
