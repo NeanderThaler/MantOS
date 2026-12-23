@@ -153,7 +153,7 @@ def build_programs(directory, address, gateway, dns, startup):
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("console", "demo", "fetch", "fileserver", "hello", "load", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker"):
+    for name in ("console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker"):
         features = ["--features", "alloc"] if name in ("fetch", "worker") else []
         build_std = "core,alloc" if name in ("fetch", "worker") else "core"
         subprocess.run([

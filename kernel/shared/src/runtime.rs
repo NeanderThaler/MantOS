@@ -6,6 +6,7 @@
 use crate::blocks::order_for;
 use crate::console::Console;
 use crate::files::FileSystem;
+use crate::messages::Messages;
 use crate::net::stack::Stack;
 use crate::process::{
     Arguments, Error, Process, ProcessTable, Processes, Wait, EXIT_INTERRUPT,
@@ -69,6 +70,9 @@ pub trait Target: Sized {
     fn used_memory() -> u64;
     /// All timer ticks and those spent idle.
     fn cpu_stats() -> (u64, u64);
+    fn now() -> u64 {
+        Self::cpu_stats().0
+    }
 
     /// Lets an operation use the network, with interrupts disabled. Afterwards the
     /// target sends the queued frames and passes on events.
@@ -76,6 +80,18 @@ pub trait Target: Sized {
 
     /// Used with interrupts disabled, and not kept across a switch.
     fn terminals() -> *mut Terminals;
+    fn messages() -> *mut Messages;
+
+    /// Allocates one zeroable physical page and its kernel address.
+    fn allocate_page() -> Option<u64>;
+    fn free_page(page: u64);
+    fn zero_page(page: u64) -> bool;
+    /// Lets pending interrupts and thread switches happen between memory steps.
+    fn pause();
+    /// Finds a free user range for `pages` shared pages.
+    fn shared_range(process: u32, pages: usize) -> Option<u64>;
+    fn map_shared_page(process: u32, address: u64, page: *mut u8, writable: bool) -> bool;
+    fn unmap_shared_page(process: u32, address: u64) -> bool;
 
     /// Lets an operation use the files, with interrupts disabled. Returns `None`
     /// if there are none.
@@ -209,6 +225,7 @@ fn start_with_interrupts_disabled<T: Target>(
 /// Ends the running process, or the running kernel thread.
 pub fn exit<T: Target>(status: i32) -> ! {
     if let Some(index) = T::current_process() {
+        crate::messages::release_process::<T>(T::current_id());
         T::release_resources(T::current_id());
         // No other thread may run until this one has stopped.
         let _ = T::interrupt_save();
@@ -264,6 +281,7 @@ fn kill_with_status<T: Target>(id: u32, status: i32) -> Result<(), i32> {
     let result =
         locked::<T, _>(|table| table.prepare_kill(id, T::current_process(), stopped::<T>));
     if let Ok(index) = result {
+        crate::messages::release_process::<T>(id);
         T::release_resources(id);
         T::stop_thread(index);
         match locked::<T, _>(|table| table.end(index, status)) {
@@ -348,10 +366,15 @@ pub(crate) mod tests {
         table: ProcessTable,
         states: Vec<State>,
         current: Option<usize>,
+        current_id: u32,
+        ticks: u64,
+        messages: Messages,
         startable: bool,
         /// Blocks in use, and how many more there are.
         blocks: usize,
         available: usize,
+        map_fails: bool,
+        pause_kills: bool,
         freed: Vec<u64>,
         woken: Vec<usize>,
         /// Memory of the running process, from address zero.
@@ -364,9 +387,14 @@ pub(crate) mod tests {
             table: ProcessTable::new(),
             states: Vec::new(),
             current: None,
+            current_id: 7,
+            ticks: 0,
+            messages: Messages::new(),
             startable: true,
             blocks: 0,
             available: usize::MAX,
+            map_fails: false,
+            pause_kills: false,
             freed: Vec::new(),
             woken: Vec::new(),
             memory: Vec::new(),
@@ -381,8 +409,42 @@ pub(crate) mod tests {
     pub(crate) fn set_running(process: Option<usize>, memory: &[u8]) {
         machine(|machine| {
             machine.current = process;
+            machine.current_id = 7;
             machine.memory = memory.to_vec();
         });
+    }
+
+    pub(crate) fn set_current_id(id: u32) {
+        machine(|machine| machine.current_id = id);
+    }
+
+    pub(crate) fn reset_messages() {
+        machine(|machine| machine.messages = Messages::new());
+    }
+
+    pub(crate) fn set_ticks(ticks: u64) {
+        machine(|machine| machine.ticks = ticks);
+    }
+
+    pub(crate) fn set_available(available: usize) {
+        machine(|machine| machine.available = available);
+    }
+
+    pub(crate) fn fail_map(value: bool) {
+        machine(|machine| machine.map_fails = value);
+    }
+
+    pub(crate) fn kill_on_pause(value: bool) {
+        machine(|machine| machine.pause_kills = value);
+    }
+
+    pub(crate) fn with_messages<R>(operation: impl FnOnce(&mut Messages) -> R) -> R {
+        let messages = machine(|machine| &mut machine.messages as *mut Messages);
+        operation(unsafe { &mut *messages })
+    }
+
+    pub(crate) fn message_blocks() -> usize {
+        machine(|machine| machine.blocks)
     }
 
     pub(crate) fn user_memory() -> Vec<u8> {
@@ -435,7 +497,7 @@ pub(crate) mod tests {
             machine(|machine| machine.current)
         }
         fn current_id() -> u32 {
-            7
+            machine(|machine| machine.current_id)
         }
         fn process_state(process: usize) -> State {
             machine(|machine| machine.states.get(process).copied().unwrap_or(State::Empty))
@@ -453,7 +515,11 @@ pub(crate) mod tests {
             machine(|machine| machine.woken.push(thread));
         }
         fn wait_event(ticks: u32) -> bool {
+            machine(|machine| machine.ticks = machine.ticks.saturating_add(u64::from(ticks)));
             ticks == 1
+        }
+        fn now() -> u64 {
+            machine(|machine| machine.ticks)
         }
         fn notify() {}
         fn return_event() {}
@@ -530,6 +596,35 @@ pub(crate) mod tests {
                 }
                 result
             })
+        }
+        fn messages() -> *mut Messages {
+            machine(|machine| &mut machine.messages as *mut Messages)
+        }
+        fn allocate_page() -> Option<u64> {
+            Self::allocate_block(0).map(|page| page as u64)
+        }
+        fn free_page(page: u64) {
+            Self::free_block(page as *mut u8, 0);
+        }
+        fn zero_page(page: u64) -> bool {
+            unsafe { core::ptr::write_bytes(page as *mut u8, 0, 4096) };
+            true
+        }
+        fn pause() {
+            let kill = machine(|machine| core::mem::take(&mut machine.pause_kills));
+            if kill {
+                let id = machine(|machine| machine.current_id);
+                crate::messages::release_process::<Self>(id);
+            }
+        }
+        fn shared_range(_: u32, _: usize) -> Option<u64> {
+            Some(0x1000_0000)
+        }
+        fn map_shared_page(_: u32, _: u64, _: *mut u8, _: bool) -> bool {
+            !machine(|machine| machine.map_fails)
+        }
+        fn unmap_shared_page(_: u32, _: u64) -> bool {
+            true
         }
         fn terminals() -> *mut Terminals {
             std::thread_local! {
