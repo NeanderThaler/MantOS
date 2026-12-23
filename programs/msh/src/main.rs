@@ -32,19 +32,24 @@ static mut PROCESS_BUFFER: [sdk::ProcessInfo; PROCESS_PAGE] =
     [sdk::ProcessInfo::EMPTY; PROCESS_PAGE];
 static mut LIST_BUFFER: [u8; LIST_CAPACITY] = [0; LIST_CAPACITY];
 static mut FILE_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
+static mut LOG_BUFFER: [u8; 4096] = [0; 4096];
+static mut LOG_TERMINAL: bool = false;
 static mut SAVE_BUFFER: [u8; SAVE_CAPACITY] = [0; SAVE_CAPACITY];
 
 /// The desktop starts a shell with its terminal number and, optionally, a
 /// command to run first.
 fn initialize_terminal() -> bool {
-    if sdk::argument_count() < 1 {
-        return true;
-    }
-    let mut buffer = [0u8; 32];
-    match sdk::argument(0, &mut buffer).map(|length| &buffer[..length]) {
-        Some([digit @ b'1'..=b'4']) => sdk::terminal_bind(u64::from(digit - b'0')) == 0,
-        _ => false,
-    }
+    let terminal = if sdk::argument_count() < 1 {
+        true
+    } else {
+        let mut buffer = [0u8; 32];
+        match sdk::argument(0, &mut buffer).map(|length| &buffer[..length]) {
+            Some([digit @ b'1'..=b'4']) => sdk::terminal_bind(u64::from(digit - b'0')) == 0,
+            _ => false,
+        }
+    };
+    unsafe { LOG_TERMINAL = sdk::argument_count() > 0 && terminal };
+    terminal
 }
 
 fn sys_write_char(byte: u8) {
@@ -494,6 +499,57 @@ fn list_processes() {
     }
 }
 
+fn log_output() -> &'static mut [u8] {
+    unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(LOG_BUFFER) as *mut u8,
+            4096,
+        )
+    }
+}
+
+fn print_log(follow: bool) {
+    let mut cursor = sdk::LogCursor::new();
+    let output = log_output();
+    let mut control = false;
+    loop {
+        let Some(length) = sdk::read_log(&mut cursor, output) else {
+            sys_write_str("Could not read the kernel log\n");
+            return;
+        };
+        if cursor.lost != 0 {
+            sys_write_str("[... text lost ...]\n");
+        }
+        if length != 0 {
+            if unsafe { LOG_TERMINAL } {
+                sys_write_bytes(&output[..length]);
+            } else {
+                sys_write_vga(&output[..length]);
+            }
+            continue;
+        }
+        if !follow {
+            return;
+        }
+        match sys_read_char() {
+            0x1d => control = true,
+            0x9d => control = false,
+            0x2e if control => {
+                sys_write_str("^C\n");
+                return;
+            }
+            0x03 => {
+                sys_write_str("^C\n");
+                return;
+            }
+            0 => {
+                sdk::wait_event(1);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn kill_process(argument: &[u8]) {
     match parse_pid(argument) {
         None => sys_write_str("Usage: kill <pid>\n"),
@@ -530,7 +586,18 @@ fn handle_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, [executable], spawn <executable>, wait <pid>, ps, kill <pid>\n");
+        sys_write_str("Commands: help, exit, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>\n");
+        return false;
+    }
+    if command_equals(command, b"restart") {
+        sdk::restart();
+    }
+    if command_equals(command, b"log") {
+        print_log(false);
+        return false;
+    }
+    if command_equals(command, b"log -f") {
+        print_log(true);
         return false;
     }
     if command_equals(command, b"edit") || command_equals(command, b"nano") {
