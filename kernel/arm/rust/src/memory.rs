@@ -20,7 +20,7 @@ pub const STACK_PAGES: u32 = 4;
 const EXTRA_START: u64 = 0x4000_0000;
 const EXTRA_END: u64 = 0x8000_0000;
 /// Memory from here on is handed out.
-pub const MEMORY_START: usize = LAYOUT.ram_start + 0x80_0000;
+pub const MEMORY_START: usize = LAYOUT.ram_start + LAYOUT.reserved * SECTION;
 
 const SECTION: usize = 1 << 20;
 /// Memory that devices read and write by themselves, so it is never cached. It
@@ -751,8 +751,8 @@ mod tests {
 
         let map = crate::memory_map::MemoryMap::fixed(&TAB).unwrap();
         let mut ranges = Vec::new();
-        let kernel = [(0, TAB.ram_start as u64 + 0x80_0000)];
+        let kernel = [(0, (TAB.ram_start + TAB.reserved * SECTION) as u64)];
         usable_ranges(map.regions(), &kernel, &mut |start, end| ranges.push((start, end)));
-        assert_eq!(ranges, [(0x2080_0000, 0x25f0_0000), (0x2650_0000, 0x4000_0000)]);
+        assert_eq!(ranges, [(0x2180_0000, 0x25f0_0000), (0x2650_0000, 0x4000_0000)]);
     }
 }

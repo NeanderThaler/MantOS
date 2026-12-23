@@ -373,6 +373,11 @@ impl Keyboard {
         }
     }
 
+    /// Draws every key again next time, after something else covered them.
+    pub fn redraw_all(&mut self) {
+        self.changed = u128::MAX;
+    }
+
     /// Draws the keys which changed.
     ///
     /// # Safety

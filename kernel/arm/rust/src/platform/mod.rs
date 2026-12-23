@@ -11,6 +11,8 @@ pub struct MemoryLayout {
     pub ram_start: usize,
     /// MiB of the kernel's code and data, below the memory that devices use.
     pub kernel_sections: usize,
+    /// MiB from the start of RAM that are never handed out.
+    pub reserved: usize,
     /// The kernel uses no RAM from here on.
     pub ram_limit: usize,
     /// Start and end of the device registers.
@@ -28,6 +30,7 @@ pub struct MemoryLayout {
 pub const PI: MemoryLayout = MemoryLayout {
     ram_start: 0,
     kernel_sections: 2,
+    reserved: 8,
     ram_limit: 0x2000_0000,
     devices: (0x2000_0000, 0x2100_0000),
     kept: &[],
@@ -39,12 +42,17 @@ pub const PI: MemoryLayout = MemoryLayout {
 /// addresses of the programs' extra memory: 0x6700_0000 and 0x4000_0000.
 pub const TAB_SCREEN: usize = 0x1800_0000;
 pub const TAB_LOG: usize = 0x1a00_0000;
+/// 16 MiB of cached RAM for the picture of the desktop, which the 2D accelerator
+/// shows on the screen. The kernel sees it at its physical address.
+pub const TAB_PICTURE: usize = 0x2080_0000;
 
 /// Galaxy Tab S 10.5. It has 3 GiB, but extra memory of programs starts at 1 GiB.
 pub const TAB: MemoryLayout = MemoryLayout {
     ram_start: 0x2000_0000,
     // With the Wi-Fi firmware.
     kernel_sections: 4,
+    // With the picture of the desktop at [`TAB_PICTURE`].
+    reserved: 24,
     ram_limit: 0x4000_0000,
     devices: (0x1000_0000, 0x1500_0000),
     // Holds other logs that survive a restart, from 0x25ff_0000 to 0x2644_0000.

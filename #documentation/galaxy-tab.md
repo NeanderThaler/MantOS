@@ -2,9 +2,9 @@
 
 ## What runs on the tablet today
 
-The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (10 minutes unless set otherwise) and then restarts into LineageOS: a shell above an on-screen keyboard, and in a second view the kernel messages and the picture of the `status` program, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
+The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (10 minutes unless set otherwise) and then restarts into LineageOS: the desktop, operated by touch and an on-screen keyboard, and in a second view the kernel messages and the picture of the `status` program, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
 
-Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) operate the shell, and a [microSD card](#microsd-card) appears in `/sd`. MantOS also reports through the log that LineageOS shows after a restart. Not yet tried on the tablet: the Power button, exFAT and FAT16 cards, and starting MantOS with the key combination (Home + Volume Up + Power) instead of from the PC.
+Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) operate the desktop, and a [microSD card](#microsd-card) appears in `/sd`. MantOS also reports through the log that LineageOS shows after a restart. Not yet tried on the tablet: exFAT and FAT16 cards, and starting MantOS with the key combination (Home + Volume Up + Power) instead of from the PC.
 
 ## Hardware
 
@@ -21,36 +21,65 @@ Over the micro-USB cable, the PC sees the log and has a shell, see [USB console]
 | Buttons | Volume Up GPX0.2, Volume Down GPX0.3, Home GPX0.5, Power GPX2.2, low while pressed |
 | Touch | Synaptics (RMI4, function F12) at `0x20` on I2C0, reports 2560×1600, attention on GPX1.6; supplies LDO24 (3.3 V) and LDO32 (1.9 V) |
 | microSD | Controller `0x12220000`, card detect GPX2(4), GPY2(0) switches the card, supply LDO19 and signal lines LDO13 of the S2MPS11 |
+| 2D accelerator | FIMG2D 4.x at `0x10850000`, clocked with 333 MHz, memory management units at `0x10a60000` and `0x10a70000` |
 
-The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it.
+The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it. The 16 MiB from `0x20800000` are reserved for the picture of the desktop.
+
+## 2D accelerator
+
+[g2d.rs](../kernel/arm/rust/src/tab/g2d.rs) drives the 2D accelerator of the processor (FIMG2D 4.x), which fills rectangles and copies images, also scaled. The desktop draws a picture, 1280×800 without a saved choice, which the accelerator scales to the screen ([viewport.rs](../kernel/arm/rust/src/tab/viewport.rs)). Only sizes of the screen's shape are accepted, so there are no black bars; the desktop's menu offers 1280×800, 1440×900, 1680×1050, 1920×1200 and 2560×1600. 1280×800 is shown exactly twice as large and 2560×1600 is the screen's own size, with everything half as large. The other sizes repeat pixels unevenly, and every change copies the whole picture, because parts would not fit together.
+
+| 1280×800 to 2560×1600 | Time |
+| --- | --- |
+| 2D accelerator | 4.2 ms |
+| Processor | 160 ms |
+
+- Its clock is bit 3 of `0x10018800`, and bit 7 clocks its two memory management units, which must be off. **Reading its registers while the clock is off hangs the whole system.** LineageOS switches the clock off while the accelerator is idle, so do not read them with `devmem` there.
+- It does not see the processor's caches: the cache lines of the source are written back before it starts.
+- It does not raise an interrupt here; the driver waits for its flag, at most 0.1 s, and resets it after that.
+
+`build.py --system --g2d` builds an image that fills the screen, copies a test picture scaled by two and a small part of it, checks every pixel and measures both ways.
+
+Every 30 seconds the log says how long the desktop's drawing calls and the copies to the screen took (`UI: desktop drawn` and `shown`). A first picture of the desktop takes about 6 ms to draw and 4 ms to show; small changes such as the status in the taskbar take well below 1 ms.
 
 ## Buttons and touch
 
 The bottom 640 rows of the screen are a keyboard in the system's layout (German at first). It types the scancodes of a PC keyboard into the same queue as the Pi's USB keyboard, so the programs are the same binaries. Shift, Ctrl and AltGr count for the next key; Shift twice locks it. Backspace and the keys with arrows and pages repeat.
 
-Above it are two views:
+Two views share the screen:
 
-- **Shell view:** `console` with `msh`, 106 by 20 characters. It appears by itself. Keys go only to this program.
-- **Log view:** the kernel's messages, and the picture of `status` at the right. A crash switches here.
+- **Desktop view:** the [desktop](programs/desktop.md) of the PC, scaled to the screen. It appears with its first picture and is started again if it ends. It starts shells, the calculator, notepad and Wi-Fi settings itself. The keyboard covers its lower part when asked for. There is no disk to save to: a file saved outside `/tmp`, for example by notepad as `demo`, is kept in memory until the restart (also as `/tmp/demo`).
+- **Log view:** the kernel's messages and the picture of `status`, above the keyboard. A crash switches here.
+
+In the desktop view a finger is the mouse ([pointer.rs](../kernel/arm/rust/src/tab/pointer.rs)):
+
+| Gesture | Mouse |
+| --- | --- |
+| Tap | Left click |
+| Finger moves | Drag |
+| Resting finger (0.6 s) | Right click |
+| Two fingers move | Wheel |
+
+Where a finger comes down decides until it lifts, so a drag over the keyboard types nothing. The kernel turns a touch into the movement from the pointer to the finger, so the desktop is unchanged.
 
 | Button | Effect |
 | --- | --- |
-| Home | Restarts into LineageOS |
-| Power (short) | Switches the view, like the View key |
-| Volume Up, Down | Scroll the shell back and forth |
+| Home, short | Shows or hides the keyboard over the desktop; in the log view, leads to the desktop |
+| Home, held 1.5 s | Restarts into LineageOS |
+| Volume Down, Power | Switches the view, like the View key |
 
-MantOS returns to LineageOS after Home, after 5 minutes without a touch or button, and at the latest after the time set with `--seconds`. [ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
+MantOS returns to LineageOS after Home is held, after 5 minutes without a touch or button, and at the latest after the time set with `--seconds`. [ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
 
 ## Wi-Fi
 
-The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does it. A lost link starts the chip over.
+The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The desktop's **Wi-Fi** window can also scan at runtime, show RSSI/channel/security, and connect to a WPA2-PSK network after password entry. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does the handshake and runtime PMK derivation. A lost link starts the chip over. The build's network is joined again after a lost link or a scan, until the desktop connects to another one.
 
 ```sh
 python3 kernel/arm/tab/build.py --system --wifi <folder with both files> \
     --env <file with WIFI_NAME and WIFI_PASSWORD> --mac <tablet's address> --seconds 150
 ```
 
-The image holds the network's name and the key derived from the password: keep it private, and restore TWRP after the test. `adb shell cat /sys/class/net/wlan0/address` gives the address, so that the router hands out the same IP as to LineageOS. The telnet shell has no password yet ([#36](https://github.com/NeanderThaler/MantOS/issues/36)).
+The optional build-time autostart holds the network's name and the key derived from the password: keep it private. Runtime passwords are used only for the connection request. In **Wi-Fi**, **Scan** or F5 lists networks with RSSI, channel and security; select a WPA2-PSK network, enter its 8–63 byte password and choose **Connect**. Other security types are shown but not accepted yet. Restore TWRP after the test. `adb shell cat /sys/class/net/wlan0/address` gives the address, so that the router hands out the same IP as to LineageOS. The telnet shell has no password yet ([#36](https://github.com/NeanderThaler/MantOS/issues/36)).
 
 Two things to know about the chip:
 
@@ -167,3 +196,5 @@ samloader flash --partition RECOVERY twrp-3.7.0_9-0-chagalllte.img
 | 2026-12-23 | tab-system, USB serial port | Passed: whole log on the PC, shell commands from the PC, ping from the tablet |
 | 2026-12-23 | tab-system, all parts | Wi-Fi did not start: no kernel thread left for it. Touch, keyboard and card worked |
 | 2026-12-23 | tab-system, all parts | Passed: touch keyboard and shell, volume and Home buttons, card mounted, program started from it, log file written, Wi-Fi with web page and ping |
+| 2026-12-23 | tab-system with `--g2d` | Passed: fill, scaled copy of the whole screen and of a part, every pixel right |
+| 2026-12-23 | tab-system, desktop | Passed: desktop by touch, keyboard over it, log view, `ping` typed in a shell, Home, Volume Down and Power. Notepad could not save: only `/tmp` was writable |
