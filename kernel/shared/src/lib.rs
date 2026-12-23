@@ -13,6 +13,8 @@ pub mod filesystem;
 pub mod font;
 pub mod graphics;
 pub mod hid;
+pub mod hdmi_config;
+pub mod hdmi_text;
 pub mod keyboard_layout;
 pub mod lfn;
 pub mod log;
