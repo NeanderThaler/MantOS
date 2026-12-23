@@ -71,6 +71,7 @@ struct Service {
     name: [u8; 32],
     len: usize,
     owner: u32,
+    active: bool,
     first: *mut Request,
     last: *mut Request,
 }
@@ -250,6 +251,36 @@ impl Messages {
         (*next != 0).then_some(*next)
     }
 
+    fn service_any(&self, name: &[u8], owner: Option<u32>) -> Option<*mut Service> {
+        find(
+            self.services,
+            |place| unsafe { (*place).next },
+            |place| {
+                let service = unsafe { &*place };
+                service.len == name.len()
+                    && service.name[..name.len()] == *name
+                    && owner.is_none_or(|owner| service.owner == owner)
+            },
+        )
+    }
+
+    fn module_conflict(&self, name: &[u8], owner: u32, previous: u32) -> bool {
+        let mut place = self.services;
+        while !place.is_null() {
+            let service = unsafe { &*place };
+            if service.active
+                && service.owner != owner
+                && service.owner != previous
+                && service.len == name.len()
+                && service.name[..name.len()] == *name
+            {
+                return true;
+            }
+            place = service.next;
+        }
+        false
+    }
+
     fn service(&self, name: &[u8], owner: Option<u32>) -> Option<*mut Service> {
         find(
             self.services,
@@ -259,6 +290,7 @@ impl Messages {
                 service.len == name.len()
                     && service.name[..name.len()] == *name
                     && owner.is_none_or(|owner| service.owner == owner)
+                    && (owner.is_some() || service.active)
             },
         )
     }
@@ -977,7 +1009,9 @@ pub fn register<T: Target>(address: u64) -> i64 {
     };
     let owner = T::current_id();
     let result = locked::<T, _>(|messages| {
-        if messages.service(&Messages::name(&name)?, None).is_some() {
+        if crate::modules::configured(&name)
+            || messages.service_any(&Messages::name(&name)?, None).is_some()
+        {
             return Err(Error::NameTaken);
         }
         let mut bytes = [0; 32];
@@ -989,6 +1023,7 @@ pub fn register<T: Target>(address: u64) -> i64 {
             name: bytes,
             len,
             owner,
+            active: true,
             first: core::ptr::null_mut(),
             last: core::ptr::null_mut(),
         })
@@ -998,6 +1033,63 @@ pub fn register<T: Target>(address: u64) -> i64 {
             (*service).owned_next = p.message_services as *mut Service;
             p.message_services = service as usize;
         });
+        Ok(())
+    });
+    T::notify();
+    answer(result, |_| 0)
+}
+
+/// Registers one hidden module service.
+pub fn module_register_name<T: Target>(name: [u8; 32], previous: u32) -> i64 {
+    let owner = T::current_id();
+    let result = locked::<T, _>(|messages| {
+        let old = messages.service_any(&Messages::name(&name)?, None);
+        if old.is_some_and(|service| {
+            let service = unsafe { &*service };
+            !service.active || service.owner != previous
+        }) {
+            return Err(Error::NameTaken);
+        }
+        let service = Messages::allocate::<T, Service>(Service {
+            next: messages.services,
+            owned_next: core::ptr::null_mut(),
+            name,
+            len: Messages::name(&name)?.len(),
+            owner,
+            active: false,
+            first: core::ptr::null_mut(),
+            last: core::ptr::null_mut(),
+        }).ok_or(Error::NoMemory)?;
+        messages.services = service;
+        process::<T, _>(owner, |p| {
+            unsafe { (*service).owned_next = p.message_services as *mut Service };
+            p.message_services = service as usize;
+        });
+        Ok(())
+    });
+    T::notify();
+    answer(result, |_| 0)
+}
+
+/// Makes a hidden registration visible and ends the previous owner's service.
+pub fn module_ready<T: Target>(name: [u8; 32], owner: u32, previous: u32) -> i64 {
+    let result = locked::<T, _>(|messages| {
+        let service = messages.service_any(&Messages::name(&name)?, Some(owner))
+            .ok_or(Error::NoService)?;
+        let old = if previous != 0 {
+            messages.service_any(&Messages::name(&name)?, Some(previous))
+        } else {
+            None
+        };
+        if old.is_some_and(|old| unsafe { (*old).owner } != previous)
+            || messages.module_conflict(&Messages::name(&name)?, owner, previous)
+        {
+            return Err(Error::Busy);
+        }
+        unsafe { (*service).active = true };
+        if let Some(old) = old {
+            messages.retire_service::<T>(old);
+        }
         Ok(())
     });
     T::notify();

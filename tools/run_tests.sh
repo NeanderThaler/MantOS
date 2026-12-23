@@ -136,7 +136,7 @@ run_pc_build() {
     run_item pc-build/kernel64_image make kernel64_image
     local program
     for program in msh worker messages hello parent desktop calculator notepad top status load \
-        demo webserver telnetd passwd nslookup console ping fetch fileserver mrustc; do
+        demo webserver telnetd passwd nslookup console ping fetch fileserver mrustc testmodule; do
         run_item "pc-build/${program}_image" make "${program}_image"
     done
 }

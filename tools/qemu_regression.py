@@ -258,6 +258,47 @@ def _check_many_programs(telnet_port, count=300):
     if used[0] != used[1]:
         raise RuntimeError(f"memory was not freed: {used} KiB in use after each round")
 
+def _module_call(shell, request, expected, attempts=12):
+    for _ in range(attempts):
+        shell.sendall(b"messages module-call " + request + b"\r\n")
+        output = _read_until(shell, b"msh> ")
+        if expected in output:
+            return output
+        time.sleep(0.5)
+    raise RuntimeError(f"module did not answer {request!r}: {output!r}")
+
+
+def _check_modules(telnet_port, web_port):
+    with _telnet(telnet_port, 20) as shell:
+        shell.sendall(b"module\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"test-module" not in output or b"current" not in output:
+            raise RuntimeError(f"module did not start: {output!r}")
+        _module_call(shell, b"version", b"current")
+        shell.sendall(b"messages module-call crash\r\n")
+        _read_until(shell, b"msh> ")
+        _module_call(shell, b"version", b"fallback")
+        _check_web_server(web_port, "during module crash recovery")
+        shell.sendall(b"module replace test-module /bin/testmodule\r\n")
+        _read_until(shell, b"msh> ")
+        time.sleep(1)
+        _module_call(shell, b"version", b"current")
+        shell.sendall(b"messages module-call hang\r\n")
+        _read_until(shell, b"msh> ")
+        _module_call(shell, b"version", b"fallback")
+        _check_web_server(web_port, "during module hang recovery")
+        shell.sendall(b"module\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"fallback" not in output:
+            raise RuntimeError(f"fallback is not listed: {output!r}")
+        shell.sendall(b"log\r\n")
+        log = _read_until(shell, b"msh> ")
+        if b"module test-module" not in log:
+            raise RuntimeError(f"module failures missing from log: {log!r}")
+        print(log.decode("utf-8", "replace"))
+    print("PASS: module crash, hang, fallback, replacement, and web service")
+
+
 def _check_folders(telnet_port):
     """Create the folder for settings, and use it."""
     with _telnet(telnet_port, 20) as client:
@@ -288,6 +329,20 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
     ]
 
 
+def _prepare_modules(disk, run_dir):
+    root = Path(__file__).resolve().parents[1]
+    current = root / "programs/testmodule/target/x86_64-unknown-none/release/testmodule"
+    fallback = root / "programs/testmodule/target/fallback/x86_64-unknown-none/release/testmodule"
+    for folder in ("::/MantOS/kernel", "::/MantOS/kernel/current", "::/MantOS/kernel/fallback"):
+        subprocess.run(["mmd", "-D", "s", "-i", f"{disk}@@1048576", folder],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    config = run_dir / "modules.yml"
+    config.write_text("modules:\n  - test-module\n")
+    _mcopy(disk, str(config), "::/MantOS/conf/modules.yml")
+    _mcopy(disk, str(current), "::/MantOS/kernel/current/test-module")
+    _mcopy(disk, str(fallback), "::/MantOS/kernel/fallback/test-module")
+
+
 def run(disk, kernel, qemu, timeout, run_dir):
     global PASSWORD, OLD_PASSWORD, NEW_PASSWORD
     PASSWORD = secrets.token_hex(16).encode()
@@ -307,6 +362,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
         subprocess.run(["mmd", "-D", "s", "-i", f"{copy}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _mcopy(copy, str(_password_file(run_dir, PASSWORD)), "::/MantOS/conf/password.yml")
+    _prepare_modules(copy, run_dir)
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
@@ -344,6 +400,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
         print("PASS: a wrong telnet password gets no shell")
         _check_idle_clients(port, telnet_port)
         print("PASS: idle web and telnet clients do not block others")
+        _check_modules(telnet_port, port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")
         output = wait(start, prompt, "the file server to start")

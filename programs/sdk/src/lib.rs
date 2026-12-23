@@ -94,6 +94,10 @@ const SYS_SHARE_MAP: u64 = 76;
 const SYS_SHARE_UNMAP: u64 = 77;
 const SYS_LOG_READ: u64 = 78;
 const SYS_RESTART: u64 = 79;
+const SYS_MODULE_STATUS: u64 = 81;
+const SYS_MODULE_CONTROL: u64 = 82;
+const SYS_MODULE_LIST: u64 = 83;
+const SYS_RESERVED_80: u64 = 80;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -105,6 +109,7 @@ pub mod dns;
 #[cfg(any(test, feature = "alloc"))]
 pub mod http;
 pub mod service;
+pub mod module;
 pub mod tcp;
 pub mod raw;
 mod target;
@@ -292,6 +297,11 @@ pub fn read_log(cursor: &mut LogCursor, output: &mut [u8]) -> Option<usize> {
 }
 
 /// Ends MantOS. The target resets through its normal reset mechanism.
+/// Reserved for another subsystem; returns the kernel's unassigned-call result.
+pub fn reserved_80() -> i64 {
+    signed_result(syscall1(SYS_RESERVED_80, ZERO))
+}
+
 pub fn restart() -> ! {
     syscall1(SYS_RESTART, ZERO);
     loop {

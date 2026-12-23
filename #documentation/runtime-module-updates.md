@@ -1,6 +1,6 @@
 # Runtime kernel-module updates and rollback
 
-**Status:** design decided on 2026-12-22, not implemented.
+**Status:** phase 2 module manager implemented; later AI, journal, and signature phases are not implemented.
 
 ## Purpose and schedule
 
@@ -181,6 +181,8 @@ See the [service and shared-memory guide](messages.md) for the current interface
 **Exit criterion:** tests on both machines, and measured times for a request and for moving 1 MB, on QEMU and on the board.
 
 ### Phase 2 — Module manager and fallback
+
+Implemented in `kernel/shared/src/modules.rs`: fixed module records, boot-cached fallback pages, deadline polling in existing wait paths, service handoff in the message registry, and the `module` shell command. The manager uses no dedicated kernel thread. See [the module guide](modules.md) for the current interface.
 
 - Start, stop and replace a module; list modules with their state and version.
 - Detect crashes, failed starts and hanging modules. Then start its version from `/MantOS/kernel/fallback`, which is in memory.
