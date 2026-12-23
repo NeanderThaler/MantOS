@@ -73,7 +73,7 @@ fn search(
     None
 }
 
-fn find_range(tables: &mut impl PageTables, area: &Area, size: u64) -> Option<u64> {
+pub fn find_range(tables: &mut impl PageTables, area: &Area, size: u64) -> Option<u64> {
     let first = if area.next >= area.start && area.next < area.end {
         area.next
     } else {
