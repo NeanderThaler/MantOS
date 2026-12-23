@@ -32,9 +32,6 @@ def _tool(name, explicit=None):
     found = shutil.which(name)
     if found:
         return found
-    cached = Path.home() / ".cache/mantos-qa/root/usr/bin" / name
-    if cached.exists():
-        return str(cached)
     raise KernelSetError(f"{name} was not found on PATH")
 
 
