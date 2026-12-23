@@ -204,6 +204,8 @@ const MAX_PENDING: usize = 4;
 /// UDP descriptors follow those of TCP.
 pub const UDP_FD_BASE: u64 = MAX_SOCKETS as u64;
 const QUEUE_LENGTH: usize = 16;
+/// Frames that the machine sends to itself in one step.
+const LOCAL_BURST: usize = 2 * QUEUE_LENGTH;
 /// The most data that one call can send or receive.
 pub const MAX_IO: usize = 2048;
 
@@ -563,6 +565,12 @@ impl Queue {
         self.lengths[index] = length;
         self.count += 1;
         true
+    }
+
+    /// Removes the oldest frame. The queue must not be empty.
+    fn pop(&mut self) {
+        self.first = (self.first + 1) % QUEUE_LENGTH;
+        self.count -= 1;
     }
 
     fn clear(&mut self) {
@@ -996,30 +1004,56 @@ impl Stack {
         core::mem::take(&mut self.event)
     }
 
-    /// The next frame to send. Call [`frame_sent`](Self::frame_sent) afterwards.
-    pub fn frame_to_send(&self) -> Option<&[u8]> {
+    /// The next frame for the adapter. Call [`frame_sent`](Self::frame_sent)
+    /// afterwards. Frames for this machine itself are received here instead.
+    pub fn frame_to_send(&mut self) -> Option<&[u8]> {
+        self.deliver_local();
+        if self.next_is_local() {
+            return None;
+        }
         let queue = &self.queue;
         (queue.count != 0).then(|| &queue.frames[queue.first][..queue.lengths[queue.first]])
     }
 
     pub fn frame_sent(&mut self) {
         if self.queue.count != 0 {
-            self.queue.first = (self.queue.first + 1) % QUEUE_LENGTH;
-            self.queue.count -= 1;
+            self.queue.pop();
             self.sent += 1;
+        }
+    }
+
+    fn next_is_local(&self) -> bool {
+        self.queue.count != 0 && self.queue.frames[self.queue.first][..6] == self.config.mac
+    }
+
+    fn deliver_local(&mut self) {
+        // Answers are queued again, so limit how long both ends may go on.
+        for _ in 0..LOCAL_BURST {
+            if !self.next_is_local() {
+                return;
+            }
+            // A copy, because handling the frame queues others.
+            let mut frame = [0; MAX_FRAME];
+            let length = self.queue.lengths[self.queue.first];
+            frame[..length].copy_from_slice(&self.queue.frames[self.queue.first][..length]);
+            self.queue.pop();
+            self.handle_frame(&frame[..length], true);
         }
     }
 
     // --- Neighbors ------------------------------------------------------
 
     fn known_mac(&self, ip: u32) -> Option<[u8; 6]> {
+        if ip != 0 && ip == self.config.ip {
+            return Some(self.config.mac);
+        }
         let known = self.neighbors.iter().find(|neighbor| neighbor.ip == ip);
         known.filter(|_| ip != 0).map(|neighbor| neighbor.mac)
     }
 
     /// Remembers a neighbor that talks to this machine, in place of the oldest.
     fn learn(&mut self, ip: u32, mac: [u8; 6]) {
-        if ip == 0 || !self.config.is_neighbor(ip) {
+        if ip == 0 || ip == self.config.ip || !self.config.is_neighbor(ip) {
             return;
         }
         if let Some(neighbor) = self.neighbors.iter_mut().find(|neighbor| neighbor.ip == ip) {
@@ -1082,8 +1116,14 @@ impl Stack {
 
     // --- Received frames ------------------------------------------------
 
+    /// Handles a frame from the adapter.
     pub fn receive_frame(&mut self, frame: &[u8]) {
         self.received += 1;
+        self.handle_frame(frame, false);
+    }
+
+    /// `local` is set for frames that this stack has sent to itself.
+    fn handle_frame(&mut self, frame: &[u8], local: bool) {
         if frame.len() < ETHERNET_HEADER || frame[..6] != [0xff; 6] && frame[..6] != self.config.mac {
             return;
         }
@@ -1096,7 +1136,7 @@ impl Stack {
         }
         match get16(frame, 12) {
             0x0806 => self.handle_arp(packet, source_mac),
-            0x0800 => self.handle_ipv4(packet, source_mac),
+            0x0800 => self.handle_ipv4(packet, source_mac, local),
             _ => return,
         }
         self.event = true;
@@ -1133,7 +1173,7 @@ impl Stack {
         self.event = true;
     }
 
-    fn handle_ipv4(&mut self, packet: &[u8], source_mac: [u8; 6]) {
+    fn handle_ipv4(&mut self, packet: &[u8], source_mac: [u8; 6], local: bool) {
         let Some(ip) = parse_ipv4(packet) else {
             return;
         };
@@ -1145,7 +1185,9 @@ impl Stack {
                 }
             }
         }
-        if ip.destination_ip != self.config.ip {
+        // Nobody else may claim to be this machine.
+        let forged = ip.source_ip == self.config.ip && !local;
+        if ip.destination_ip != self.config.ip || forged {
             return;
         }
         self.learn(ip.source_ip, source_mac);
@@ -1811,8 +1853,7 @@ impl Stack {
         if socket.local_port != 0 {
             return ERROR;
         }
-        let no_route = ip == self.config.ip
-            || self.config.ip == 0
+        let no_route = self.config.ip == 0
             || self.link == Link::Missing
             || self.link == Link::Down
             || !self.config.is_neighbor(ip) && self.config.gateway == 0;
@@ -2488,11 +2529,52 @@ mod tests {
     }
 
     #[test]
+    fn connections_to_the_own_address_stay_inside() {
+        let mut stack = active_stack();
+        let listener = listen(&mut stack);
+        let client = stack.open(PID) as u64;
+        assert_eq!(stack.connect(PID, client, ME.ip, 80), WOULD_BLOCK);
+        assert!(sent(&mut stack).is_empty());
+        assert_eq!(stack.connect(PID, client, ME.ip, 80), 0);
+        let server = stack.accept(PID, listener) as u64;
+
+        let mut buffer = [0; 16];
+        for (from, to) in [(client, server), (server, client)] {
+            assert_eq!(stack.send(PID, from, b"hello"), 5);
+            stack.poll();
+            assert!(sent(&mut stack).is_empty());
+            assert_eq!(stack.receive(PID, to, &mut buffer), 5);
+            assert_eq!(&buffer[..5], b"hello");
+        }
+        assert_eq!(stack.close(PID, client), 0);
+        stack.poll();
+        assert!(sent(&mut stack).is_empty());
+        assert_eq!(stack.receive(PID, server, &mut buffer), 0);
+    }
+
+    #[test]
+    fn frames_from_outside_cannot_use_the_own_address() {
+        let mut stack = active_stack();
+        listen(&mut stack);
+        let mut segment = [0; TCP_HEADER];
+        put16(&mut segment, 0, 1000);
+        put16(&mut segment, 2, 80);
+        segment[12] = 5 << 4;
+        segment[13] = TCP_SYN;
+        let sum = checksum::tcp(ME.ip, ME.ip, &segment);
+        put16(&mut segment, 16, sum);
+        stack.receive_frame(&ip_frame(ME.ip, PROTOCOL_TCP, &segment));
+        assert!(sent(&mut stack).is_empty());
+        assert!(stack.sockets.iter().all(|socket| socket.state != TcpState::SynReceived));
+    }
+
+    #[test]
     fn active_route_errors_are_distinct_and_persistent() {
         let mut stack = active_stack();
+        stack.configure(Config { gateway: 0, ..ME });
         let fd = stack.open(PID) as u64;
-        assert_eq!(stack.connect(PID, fd, ME.ip, 80), CONNECT_NO_ROUTE);
-        assert_eq!(stack.connect(PID, fd, ME.ip, 80), CONNECT_NO_ROUTE);
+        assert_eq!(stack.connect(PID, fd, FAR, 80), CONNECT_NO_ROUTE);
+        assert_eq!(stack.connect(PID, fd, FAR, 80), CONNECT_NO_ROUTE);
         assert_eq!(stack.close(PID, fd), 0);
         let fd = stack.open(PID) as u64;
         assert_eq!(stack.connect(PID, fd, PEER, 80), WOULD_BLOCK);
@@ -2589,6 +2671,27 @@ mod tests {
 
         deliver(&mut stack, 1000, 501, NEXT + 1, TCP_ACK | TCP_FIN, b"");
         assert_eq!(segments(&mut stack), [(TCP_ACK, NEXT + 1, 502, Vec::new())]);
+    }
+
+    #[test]
+    fn closed_connections_to_the_own_address_leave_no_descriptor_in_use() {
+        for client_first in [true, false] {
+            let mut stack = active_stack();
+            let listener = listen(&mut stack);
+            let client = stack.open(PID) as u64;
+            assert_eq!(stack.connect(PID, client, ME.ip, 80), WOULD_BLOCK);
+            assert!(sent(&mut stack).is_empty());
+            assert_eq!(stack.connect(PID, client, ME.ip, 80), 0);
+            let server = stack.accept(PID, listener) as u64;
+
+            let order = if client_first { [client, server] } else { [server, client] };
+            for fd in order {
+                assert_eq!(stack.close(PID, fd), 0);
+                stack.poll();
+                assert!(sent(&mut stack).is_empty());
+            }
+            assert_eq!(stack.sockets.iter().filter(|socket| !socket.is_free()).count(), 1);
+        }
     }
 
     #[test]
