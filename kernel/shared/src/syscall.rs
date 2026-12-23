@@ -80,6 +80,7 @@ pub const SYS_PING_RECEIVE: u64 = 65;
 pub const SYS_FS_DELETE: u64 = 66;
 pub const SYS_NET_CONNECT: u64 = 67;
 pub const SYS_FS_MAKE_DIR: u64 = 68;
+pub const SYS_RANDOM: u64 = 69;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.

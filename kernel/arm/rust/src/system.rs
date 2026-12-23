@@ -15,7 +15,7 @@ use mantos_core::{runtime, settings};
 use mantos_arm_smoke::{
     board, console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
-    memory, network,
+    memory, network, random,
     native_card::{native_log_feed_watchdog, Report},
     process::{self, Pi},
     sched, screen, usb_thread,
@@ -78,6 +78,7 @@ static FILES: [RamEntry; 4] = [
             program!("msh"),
             program!("nslookup"),
             program!("parent"),
+            program!("passwd"),
             program!("ping"),
             program!("status"),
             program!("telnetd"),
@@ -96,10 +97,7 @@ static FILES: [RamEntry; 4] = [
     RamEntry::file("hello.txt", b"Hello\n"),
     RamEntry::directory(
         "MantOS",
-        &[RamEntry::directory(
-            "conf",
-            &[setting!("keyboard.yml"), setting!("network.yml"), setting!("startup.yml")],
-        )],
+        &[include!(concat!(env!("MANTOS_PROGRAMS"), "/settings.rs"))],
     ),
 ];
 const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.yml"));
@@ -251,6 +249,7 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
             fail(Stage::Board);
         }
         interrupts::initialize();
+        random::start();
         sched::spawn(first);
         sched::spawn(usb_thread::thread);
         sched::start()

@@ -9,14 +9,15 @@ import argparse
 import os
 from pathlib import Path
 import re
-import secrets
 import socket
 import subprocess
 import tempfile
 import time
 import urllib.request
 
-PAGE = (Path(__file__).resolve().parents[3] / "www/index.html").read_bytes()
+ROOT = Path(__file__).resolve().parents[3]
+PAGE = (ROOT / "www/index.html").read_bytes()
+PASSWORD = (ROOT / "target/board/password.txt").read_text()
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--host", default="192.168.178.36")
 parser.add_argument("--programs", type=int, default=200)
@@ -36,6 +37,8 @@ class Shell:
         self.socket = socket.create_connection((HOST, 23), 10)
         self.socket.settimeout(40)
         self.data = b""
+        self.until(b"Password: ")
+        self.socket.sendall(PASSWORD.encode() + b"\r\n")
         self.until(b"msh> ")
         # The size of the window, 100 columns and 30 rows.
         self.socket.sendall(b"\xff\xfb\x1f\xff\xfa\x1f\0\x64\0\x1e\xff\xf0")
@@ -80,8 +83,7 @@ while True:
     time.sleep(0.5)
 say(f"MantOS answers at {HOST}")
 shell = Shell()
-server = Shell()  # its messages go to a shell of its own
-password = secrets.token_hex(8)
+password = PASSWORD
 work = Path(tempfile.mkdtemp())
 files = f"http://{HOST}:8080"
 
@@ -102,6 +104,12 @@ def curl(*arguments):
     assert result.returncode == 0, result.stderr
     code, up, down = result.stdout.split()[-3:]
     return int(code), float(up) / 1000, float(down) / 1000
+
+
+def file_server():
+    code, _, _ = curl("-o", os.devnull, f"{files}/bin/hello")
+    assert code == 200, code
+    return "authenticated GET succeeded"
 
 
 def send_program():
@@ -140,7 +148,7 @@ check("ping to the internet", shows("ping -c 2 example.com", " received"))
 check("alloc", shows("worker heap 7 500", "heap ok"))
 check("settings", shows("ls /MantOS/conf", "startup.yml"))
 check("a page from the internet", shows("fetch http://example.com/", "Example Domain"))
-check("file server", lambda: server.run(f"spawn /bin/fileserver {password}").strip())
+check("file server", file_server)
 time.sleep(0.5)
 check("send a program and start it", send_program)
 check("1 MB there and back", there_and_back)
