@@ -27,6 +27,12 @@ fn source() -> Option<[u8; 32]> {
     Some(bytes)
 }
 
+pub fn random_word() -> Option<u32> {
+    let mut bytes = [0; 4];
+    random::fill(&mut bytes, &mut source, &mut time)
+        .then(|| u32::from_le_bytes(bytes))
+}
+
 pub fn call(address: u64, length: u64) -> u64 {
     random::call::<Pc>(address, length, &mut source, &mut time)
 }

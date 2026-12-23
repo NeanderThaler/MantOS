@@ -186,6 +186,15 @@ fn read(offset: u32) -> u32 {
     unsafe { core::ptr::read_volatile((MMIO_BASE + u64::from(offset)) as *const u32) }
 }
 
+#[cfg(test)]
+static mut TEST_WRITE_COUNT: usize = 0;
+
+#[cfg(test)]
+fn write(_offset: u32, _value: u32) {
+    unsafe { TEST_WRITE_COUNT += 1 };
+}
+
+#[cfg(not(test))]
 fn write(offset: u32, value: u32) {
     unsafe { core::ptr::write_volatile((MMIO_BASE + u64::from(offset)) as *mut u32, value) }
 }
@@ -209,7 +218,7 @@ fn map_mmio(physical: u64) -> Option<u64> {
             "mov rax, cr3",
             "mov cr3, rax",
             out("rax") _,
-            options(nomem, nostack)
+            options(nostack)
         );
     }
     Some(MMIO_VIRTUAL)
@@ -544,7 +553,8 @@ fn complete_transmits() {
         }
     }
     set_ring_state(state);
-    write(TDH, state.tx_tail as u32);
+    // The card advances TDH while sending. Software only queues with TDT and
+    // retires descriptors after their DD bit; writing TDH here can corrupt a run.
 }
 
 pub fn poll() {
@@ -580,6 +590,17 @@ mod tests {
         assert_eq!(state.tx_tail, 0);
         state.tx_head = 0;
         assert!(!advance_tx_tail(&mut state, true));
+    }
+
+    #[test]
+    fn completion_does_not_write_the_card_head_register() {
+        unsafe {
+            TX_HEAD = 0;
+            TX_TAIL = 0;
+            TEST_WRITE_COUNT = 0;
+        }
+        complete_transmits();
+        assert_eq!(unsafe { TEST_WRITE_COUNT }, 0);
     }
 
     #[test]

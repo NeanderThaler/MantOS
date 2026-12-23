@@ -73,7 +73,10 @@ shared [block allocator](../kernel/shared/src/blocks.rs) allocates blocks of one
 two, or four 4 KiB pages and coalesces freed neighbors.
 
 Programs, page tables, kernel stacks, and process-table chunks come from this
-allocator. The legacy C++ `MemoryManager` in
+allocator. ELF `PF_W` and `PF_X` flags protect PC user pages: code and read-only
+data are not writable, while data, stack, heap, and shared pages are not
+executable. The pre-kernel enables `EFER.NXE`; a forbidden access ends only the
+program. The legacy C++ `MemoryManager` in
 [pre-kernel.md](pre-kernel.md#memory-and-allocator-role) is separate and is not
 used by the Rust kernel.
 
@@ -132,7 +135,5 @@ For the whole system, see [Architecture](architecture.md).
 ## Known limits
 
 - The ATA/IDE driver is only tested in QEMU, not on a real PC.
-- x86-64 syscall pointer checks do not enforce ELF segment permissions. See
-  [process.md](process.md#known-limits).
 - Console and driver ownership is not a complete locking system. See
   [implementation.md](implementation.md#known-limits).

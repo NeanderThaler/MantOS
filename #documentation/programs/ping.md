@@ -19,7 +19,7 @@ last request, the program waits up to one second for remaining answers.
 
 The summary contains sent and received counts, lost percentage, and shortest,
 average, and longest round-trip times. The exit status is 0 if at least one
-reply arrived and 1 otherwise. Usage, DNS, missing-address, missing-cable, and
+reply arrived, 1 otherwise, and 130 after Ctrl+C. Usage, DNS, missing-address, missing-cable, and
 missing-route errors are reported on the console. Pinging the machine's own
 address is answered locally, even without a network adapter.
 
@@ -29,10 +29,9 @@ and code, identifier, source address, sequence, and payload all match. Duplicate
 replies are ignored, and process exit releases the entry. Destination
 unreachable messages are not implemented.
 
-Ctrl+C currently makes the kernel terminate the foreground process with status
-130; it does not deliver a signal to the program. Consequently an interrupted
-`ping -c 0` cannot print its summary. Adding a summary on Ctrl+C requires a
-separate signal/delivery design.
+Ctrl+C lets `ping` print its usual summary and then end with status 130. The
+first Ctrl+C asks the program to handle it; a second unanswered Ctrl+C still
+ends a program immediately so that a hung program can always be stopped.
 
 The program is built by `make ping_image` and installed as `/bin/ping` by
 `copystuff`. See [Networking](../network.md) and the [SDK guide](sdk.md).
