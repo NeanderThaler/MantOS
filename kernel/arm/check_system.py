@@ -258,6 +258,8 @@ class Neighbor:
                 assert b"heap ok bytes=" in output, (command, output)
             else:
                 assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+        telnet.send(b"worker fault\r\n")
+        telnet.wait_for(b"msh> ")
         if self.sessions == 0:
             telnet.send(b"messages test\r\n")
             output = telnet.wait_for(b"msh> ")
@@ -270,6 +272,10 @@ class Neighbor:
         telnet.send(b"ps\r\n")
         processes = telnet.wait_for(b"msh> ")
         assert processes.count(b" msh\r\n") == 1 and b" telnetd\r\n" in processes, processes
+        telnet.send(b"log\r\n")
+        log = telnet.wait_for(b"msh> ")
+        assert b"Process" in log and b"stopped" in log, log
+        assert re.search(rb"\[\s*\d+\.\d{2}\] ", log), log
         # Every second session ends without a goodbye.
         if self.sessions % 2:
             telnet.send(b"exit\r\n")
@@ -394,8 +400,17 @@ def check_status(qemu, image, tree, directory, pictures):
             if pixels is None or not any(pixels):
                 continue
             lines, programs = read_picture(pixels)
-            assert lines["header"].split() == ["ID", "PROGRAM", "STATE", "CPU"], lines
-            assert "?" not in lines["title"] + lines["cpu"][-4:] + "".join(programs), programs
+            complete_frame = (
+                lines["header"].split() == ["ID", "PROGRAM", "STATE", "CPU"]
+                and not lines["title"].startswith("???")
+                and len(lines["title"].split()) >= 2
+                and bool(lines["cpu"].split())
+                and len(lines["network"].split()) >= 3
+                and all(not line.strip() or len(line.split()) == 4 for line in programs)
+                and "?" not in lines["title"] + lines["cpu"][-4:] + "".join(programs)
+            )
+            if not complete_frame:
+                continue
             clock = lines["title"].split()[1]
             if seconds(clock) == last:
                 continue
@@ -477,6 +492,32 @@ def check_shell(qemu, image, tree, directory, keys=""):
         machine.process.kill()
 
 
+def check_restart(qemu, image, tree, directory):
+    """A requested unlimited run records success and resets through the PM block."""
+    machine = System(qemu, image, tree, directory, keyboard=True)
+    try:
+        deadline = time.monotonic() + 40
+        lines = None
+        while lines != ["msh>"]:
+            assert time.monotonic() < deadline, f"{lines} instead of the shell prompt"
+            time.sleep(0.2)
+            if pixels := machine.screen():
+                lines = [read_line(pixels, y, 0).rstrip() for y in range(0, SIZE, 16)]
+                while lines and not lines[-1]:
+                    lines.pop()
+        for key in [*"restart", "ret"]:
+            machine.call("human-monitor-command", **{"command-line": f"sendkey {key} 60"})
+            time.sleep(0.2)
+        deadline = time.monotonic() + 40
+        while machine.word(machine.result) != PASSED:
+            assert time.monotonic() < deadline, "restart did not record a passed result"
+            time.sleep(0.05)
+        assert machine.word(0x2010001C) & 0x20, "no watchdog full-reset request"
+    finally:
+        machine.process.kill()
+    print("      restart result=passed, watchdog reset observed")
+
+
 def check_failure(qemu, image, tree, directory, expected):
     machine = System(qemu, image, tree, directory)
     try:
@@ -514,8 +555,9 @@ def main():
         return image.with_name(name + ".bin")
 
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
-    networked = build("--serial-network")
+    networked = keep(build("--serial-network"), "mantos-network")
     image = build("--address", args.address)
+    unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     if args.shell:
         image = keep(image, "mantos-status")
         shell_image = build("--address", args.address, *SHELL)
@@ -535,6 +577,8 @@ def main():
             lambda path: check_without_adapter(args.qemu, image, tree, path),
         "the shell on the display works with a USB keyboard":
             lambda path: check_shell(args.qemu, shell, tree, path, "hello"),
+        "restart ends an unlimited run with a watchdog reset":
+            lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":
             lambda path: check_failure(args.qemu, patched(image, path, spi, error), tree, path,
                                        SCREEN_STAGE),

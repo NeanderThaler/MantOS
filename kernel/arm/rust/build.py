@@ -264,7 +264,7 @@ if __name__ == "__main__":
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--dns", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--seconds", type=int, default=60,
-                        help="with --system: time until the watchdog returns to Linux")
+                        help="with --system: time until restart; 0 waits for the restart command")
     parser.add_argument("--hid", action="store_true", help="build the isolated USB HID diagnostic image")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
@@ -285,8 +285,11 @@ if __name__ == "__main__":
             parser.error("--address must be 'dhcp' or an IPv4 address with a prefix")
     if kernel and args.check:
         parser.error("use kernel/arm/check_selftest.py or check_system.py")
-    if not 10 <= args.seconds <= 86400:
-        parser.error("--seconds must be from 10 to 86400")
+    if args.seconds == 0:
+        if not args.system:
+            parser.error("--seconds 0 requires --system")
+    elif not 10 <= args.seconds <= 86400:
+        parser.error("--seconds must be 0 with --system, or from 10 to 86400")
     if args.serial_network and not args.system:
         parser.error("--serial-network requires --system")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
