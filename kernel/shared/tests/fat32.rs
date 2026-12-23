@@ -1,19 +1,11 @@
 use std::vec::Vec;
 
 use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
-#[cfg(feature = "cached-tests")]
-use mantos_core::block_cache::Cached;
 use mantos_core::fat32::{DirectoryEntryInfo, Fat32, Fat32Error};
 use mantos_core::files::{FileError, ReadOnlyFileSystem};
 use mantos_core::filesystem::WritableFileSystem;
 use mantos_core::lfn::short_name_checksum;
-#[cfg(feature = "cached-tests")]
-use mantos_core::memory_files::PageAllocator;
-#[cfg(feature = "cached-tests")]
-use mantos_core::pages::PAGE_SIZE;
 use mantos_core::partition::{BpbError, PartitionError};
-#[cfg(feature = "cached-tests")]
-use std::ops::{Deref, DerefMut};
 
 const PARTITION_START: u64 = 8;
 const PARTITION_SECTORS: u64 = 256;
@@ -130,89 +122,7 @@ impl BlockDevice for Device {
     }
 }
 
-#[cfg(not(feature = "cached-tests"))]
 type FakeDevice = Device;
-
-#[cfg(feature = "cached-tests")]
-struct TestPages;
-
-#[cfg(feature = "cached-tests")]
-impl PageAllocator for TestPages {
-    fn allocate_page(&mut self) -> Option<*mut u8> {
-        let layout =
-            std::alloc::Layout::from_size_align(PAGE_SIZE as usize, PAGE_SIZE as usize).unwrap();
-        let page = unsafe { std::alloc::alloc(layout) };
-        (!page.is_null()).then_some(page)
-    }
-
-    fn free_page(&mut self, page: *mut u8) {
-        let layout =
-            std::alloc::Layout::from_size_align(PAGE_SIZE as usize, PAGE_SIZE as usize).unwrap();
-        unsafe { std::alloc::dealloc(page, layout) };
-    }
-
-    fn total_memory(&self) -> u64 {
-        64 * PAGE_SIZE
-    }
-}
-
-#[cfg(feature = "cached-tests")]
-struct FakeDevice(Cached<Device, TestPages>);
-
-#[cfg(feature = "cached-tests")]
-impl FakeDevice {
-    fn new(sector_count: u64) -> Self {
-        Self(Cached::new(Device::new(sector_count), TestPages))
-    }
-
-    fn set_sector(&mut self, lba: u64, sector: &Sector) {
-        self.0.inner_mut().set_sector(lba, sector);
-    }
-}
-
-#[cfg(feature = "cached-tests")]
-impl Deref for FakeDevice {
-    type Target = Device;
-    fn deref(&self) -> &Device {
-        self.0.inner()
-    }
-}
-
-#[cfg(feature = "cached-tests")]
-impl DerefMut for FakeDevice {
-    fn deref_mut(&mut self) -> &mut Device {
-        self.0.inner_mut()
-    }
-}
-
-#[cfg(feature = "cached-tests")]
-impl BlockDevice for FakeDevice {
-    fn sector_count(&self) -> u64 {
-        self.0.sector_count()
-    }
-    fn flush(&mut self) -> Result<(), BlockError> {
-        self.0.flush()
-    }
-    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
-        // Exact-call read failures must reach the device even when the sector
-        // is already cached; other reads exercise the cache normally.
-        if self.0.inner().fail_read_lba.is_some() || self.0.inner().fail_read_after_write.is_some()
-        {
-            self.0.inner_mut().read_sector_data(lba, buffer)
-        } else {
-            self.0.read_sector_data(lba, buffer)
-        }
-    }
-    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
-        self.0.write_sector_data(lba, buffer)
-    }
-    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
-        self.0.read_sectors(lba, buffer)
-    }
-    fn write_sectors(&mut self, lba: u64, buffer: &[u8]) -> Result<(), BlockError> {
-        self.0.write_sectors(lba, buffer)
-    }
-}
 
 fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
     bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
@@ -546,6 +456,29 @@ fn creates_a_zeroed_directory_with_dot_entries_and_mirrored_fat() {
     }
     assert!(directory[64..].iter().all(|byte| *byte == 0));
     assert!(fat.directory_exists("/projects"));
+}
+
+#[test]
+fn fat_writes_keep_active_reserved_bits_and_mirror_the_sector() {
+    let mut device = valid_device();
+    for (fat_lba, reserved) in [(FAT1_LBA, 0xbu32), (FAT2_LBA, 0x4)] {
+        set_fat(&mut device, fat_lba, 2, (reserved << 28) | FAT32_EOC);
+        set_fat(&mut device, fat_lba, 4, reserved << 28);
+    }
+    let mut fat = Fat32::mount(device).unwrap();
+
+    append(&mut fat, "/NEW.TXT", b"new").unwrap();
+
+    let active = get_u32(&fat.device().sectors[FAT1_LBA as usize], 16);
+    let inactive = get_u32(&fat.device().sectors[FAT2_LBA as usize], 16);
+    assert_eq!(active, 0xbfff_fff8);
+    assert_eq!(inactive, active);
+
+    fat.delete_file("/NEW.TXT").unwrap();
+    let active = get_u32(&fat.device().sectors[FAT1_LBA as usize], 16);
+    let inactive = get_u32(&fat.device().sectors[FAT2_LBA as usize], 16);
+    assert_eq!(active, 0xb000_0000);
+    assert_eq!(inactive, active);
 }
 
 #[test]
@@ -1228,6 +1161,20 @@ fn large_new_file_uses_sector_runs() {
     let mut fat = mounted();
     fat.write_file("/BIG.TXT", &vec![0x5a; 8 * SECTOR_SIZE])
         .unwrap();
+    assert!(fat.device().multi_writes > 0);
+}
+
+#[test]
+fn unaligned_append_uses_sector_runs() {
+    let mut fat = mounted();
+    fat.write_file("/APPEND.TXT", &vec![b'o'; 100]).unwrap();
+    fat.device_mut().multi_writes = 0;
+    let input = vec![b'n'; 1536];
+    fat.append_file("/APPEND.TXT", &input).unwrap();
+
+    let mut expected = vec![b'o'; 100];
+    expected.extend_from_slice(&input);
+    assert_eq!(read(&mut fat, "/APPEND.TXT"), expected);
     assert!(fat.device().multi_writes > 0);
 }
 

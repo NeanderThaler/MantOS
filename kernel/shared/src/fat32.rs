@@ -132,6 +132,18 @@ impl FatSector {
     };
 }
 
+/// Where the last ranged read ended, so that the next one need not walk the chain
+/// from its start. Every change of the file system forgets it.
+struct ReadPosition {
+    directory_lba: u64,
+    directory_offset: usize,
+    first_cluster: u32,
+    file_size: u32,
+    offset: u64,
+    cluster: u32,
+    sector: u64,
+}
+
 struct FileRun {
     lba: u64,
     sectors: usize,
@@ -160,6 +172,7 @@ pub struct Fat32<B: BlockDevice> {
     next_free_cluster: u32,
     fat: FatSector,
     fat_generation: u64,
+    read_position: Option<ReadPosition>,
     cleanup_error: Option<Fat32Error>,
 }
 
@@ -216,6 +229,7 @@ impl<B: BlockDevice> Fat32<B> {
                         next_free_cluster: 2,
                         fat: FatSector::EMPTY,
                         fat_generation: 0,
+                        read_position: None,
                         cleanup_error: None,
                     });
                 }
@@ -244,6 +258,7 @@ impl<B: BlockDevice> Fat32<B> {
             next_free_cluster: 2,
             fat: FatSector::EMPTY,
             fat_generation: 0,
+            read_position: None,
             cleanup_error: None,
         })
     }
@@ -296,6 +311,7 @@ impl<B: BlockDevice> Fat32<B> {
     /// Creates a directory with an 8.3 name in one that exists. It is complete on
     /// the disk before its entry is written.
     pub fn create_directory(&mut self, path: &str) -> Result<(), Fat32Error> {
+        self.read_position = None;
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         match self.find_entry(directory, component) {
@@ -338,6 +354,7 @@ impl<B: BlockDevice> Fat32<B> {
 
     /// Deletes a file, invalidating its directory entries before freeing clusters.
     pub fn delete_file(&mut self, path: &str) -> Result<(), Fat32Error> {
+        self.read_position = None;
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         let entry = self.find_entry(directory, component)?;
@@ -410,12 +427,14 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     fn read_result(&mut self, path: &str, output: &mut [u8]) -> Result<usize, Fat32Error> {
+        self.read_position = None;
         let entry = self.find_file(path)?;
         let file_size = usize::try_from(entry.file_size).map_err(|_| Fat32Error::Corrupt)?;
         if file_size > output.len() {
             return Err(Fat32Error::File(FileError::BufferTooSmall));
         }
-        self.read_entry_range(entry, 0, &mut output[..file_size])
+        self.validate_file_chain(entry.first_cluster, file_size)?;
+        self.read_entry_range(entry, 0, &mut output[..file_size], false, None)
     }
 
     fn find_file(&mut self, path: &str) -> Result<DirectoryEntry, Fat32Error> {
@@ -444,6 +463,7 @@ impl<B: BlockDevice> Fat32<B> {
         offset: u64,
         output: &mut [u8],
     ) -> Result<usize, Fat32Error> {
+        let previous = self.read_position.take();
         let entry = self.find_file(path)?;
         let file_size = u64::from(entry.file_size);
         if offset >= file_size || output.is_empty() {
@@ -451,7 +471,16 @@ impl<B: BlockDevice> Fat32<B> {
         }
         let end = file_size.min(offset.saturating_add(output.len() as u64));
         let count = usize::try_from(end - offset).map_err(|_| Fat32Error::Corrupt)?;
-        self.read_entry_range(entry, offset, &mut output[..count])
+        let initial = previous
+            .filter(|last| {
+                last.directory_lba == entry.directory_lba
+                    && last.directory_offset == entry.directory_offset
+                    && last.first_cluster == entry.first_cluster
+                    && last.file_size == entry.file_size
+                    && last.offset == offset
+            })
+            .map(|last| (last.cluster, last.sector));
+        self.read_entry_range(entry, offset, &mut output[..count], true, initial)
     }
 
     fn list_result(
@@ -518,6 +547,7 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     fn write_result(&mut self, path: &str, input: &[u8], replace: bool) -> Result<(), Fat32Error> {
+        self.read_position = None;
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         let existing = match self.find_entry(directory, component) {
@@ -946,25 +976,37 @@ impl<B: BlockDevice> Fat32<B> {
         entry: DirectoryEntry,
         offset: u64,
         output: &mut [u8],
+        track: bool,
+        initial: Option<(u32, u64)>,
     ) -> Result<usize, Fat32Error> {
         let file_size = u64::from(entry.file_size);
         if offset >= file_size || output.is_empty() {
             return Ok(0);
         }
         let end = file_size.min(offset.saturating_add(output.len() as u64));
-        self.validate_file_chain(entry.first_cluster, file_size as usize)?;
         let cluster_bytes = self.cluster_bytes()? as u64;
-        let mut cluster = entry.first_cluster;
-        for _ in 0..offset / cluster_bytes {
-            cluster = self.next_cluster(cluster)?;
-            if cluster >= FAT32_EOC || !self.is_valid_cluster(cluster) {
-                return Err(Fat32Error::Corrupt);
+        let (mut cluster, mut sector) = if let Some(position) = initial {
+            position
+        } else {
+            let mut cluster = entry.first_cluster;
+            let mut visited = 0u64;
+            for _ in 0..offset / cluster_bytes {
+                if visited >= self.geometry.cluster_count() {
+                    return Err(Fat32Error::Corrupt);
+                }
+                visited += 1;
+                cluster = self.next_cluster(cluster)?;
+                if cluster >= FAT32_EOC || !self.is_valid_cluster(cluster) {
+                    return Err(Fat32Error::Corrupt);
+                }
             }
-        }
-        let mut sector = (offset % cluster_bytes) / SECTOR_SIZE as u64;
+            (cluster, (offset % cluster_bytes) / SECTOR_SIZE as u64)
+        };
         let mut position = offset;
         let mut written = 0usize;
+        let mut advanced = false;
         while position < end {
+            advanced = false;
             let start = (position % SECTOR_SIZE as u64) as usize;
             let remaining = usize::try_from(end - position).map_err(|_| Fat32Error::Corrupt)?;
             if start != 0 || remaining < SECTOR_SIZE {
@@ -985,6 +1027,7 @@ impl<B: BlockDevice> Fat32<B> {
                     };
                     cluster = next_cluster;
                     sector = next_sector;
+                    advanced = true;
                 }
                 continue;
             }
@@ -1000,10 +1043,28 @@ impl<B: BlockDevice> Fat32<B> {
                 Some((next_cluster, next_sector)) => {
                     cluster = next_cluster;
                     sector = next_sector;
+                    advanced = true;
                 }
                 None if position < end => return Err(Fat32Error::Corrupt),
                 None => {}
             }
+        }
+        if track {
+            let (cluster, sector) = if !advanced && position < file_size && position % SECTOR_SIZE as u64 == 0 {
+                self.advance_position(cluster, sector)?
+                    .ok_or(Fat32Error::Corrupt)?
+            } else {
+                (cluster, sector)
+            };
+            self.read_position = Some(ReadPosition {
+                directory_lba: entry.directory_lba,
+                directory_offset: entry.directory_offset,
+                first_cluster: entry.first_cluster,
+                file_size: entry.file_size,
+                offset: position,
+                cluster,
+                sector,
+            });
         }
         Ok(written)
     }
@@ -1345,7 +1406,8 @@ impl<B: BlockDevice> Fat32<B> {
             self.validate_cluster(cluster)?;
             let next = self.next_cluster(cluster)?;
             if next == 0 {
-                return Ok(());
+                // A half-written rollback chain can already end in a free entry.
+                return self.write_fat_sector().map_err(|failure| failure.error);
             }
             if next < FAT32_EOC && !self.is_valid_cluster(next) {
                 return Err(Fat32Error::Corrupt);
@@ -1471,44 +1533,8 @@ impl<B: BlockDevice> Fat32<B> {
         let mut logical = 0usize;
         while logical < new_size {
             let count = core::cmp::min(new_size - logical, SECTOR_SIZE);
-            if logical < old_size {
-                let (source_cluster, source_sector) = source;
-                let lba = self.cluster_lba(source_cluster, source_sector)?;
-                let mut source_bytes = [0u8; SECTOR_SIZE];
-                let mut sector = [0u8; SECTOR_SIZE];
-                self.device
-                    .read_sector(lba, &mut source_bytes)
-                    .map_err(Fat32Error::Device)?;
-                let old_count = core::cmp::min(count, old_size - logical);
-                sector[..old_count].copy_from_slice(&source_bytes[..old_count]);
-                let end = logical + count;
-                if end > old_size {
-                    let destination_offset = old_size - logical;
-                    let input_offset = 0;
-                    let input_count = end - old_size;
-                    sector[destination_offset..destination_offset + input_count]
-                        .copy_from_slice(&input[input_offset..input_offset + input_count]);
-                }
-                let lba = self.cluster_lba(destination.0, destination.1)?;
-                self.device
-                    .write_sector(lba, &sector)
-                    .map_err(Fat32Error::Device)?;
-                logical = end;
-                if logical < old_size {
-                    source = self
-                        .advance_position(source_cluster, source_sector)?
-                        .ok_or(Fat32Error::Corrupt)?;
-                }
-                if logical < new_size {
-                    destination = self
-                        .advance_position(destination.0, destination.1)?
-                        .ok_or(Fat32Error::Corrupt)?;
-                }
-                continue;
-            }
-
-            let input_offset = logical - old_size;
-            if count == SECTOR_SIZE && input_offset % SECTOR_SIZE == 0 {
+            let input_offset = logical.saturating_sub(old_size);
+            if logical >= old_size && count == SECTOR_SIZE {
                 let maximum = ((new_size - logical) / SECTOR_SIZE).min(MAX_RUN_SECTORS);
                 let run = self.file_run(destination.0, destination.1, maximum)?;
                 let bytes = run.sectors * SECTOR_SIZE;
@@ -1519,19 +1545,44 @@ impl<B: BlockDevice> Fat32<B> {
                 if logical < new_size {
                     destination = run.next.ok_or(Fat32Error::Corrupt)?;
                 }
+                continue;
+            }
+
+            let old_count = if logical < old_size {
+                core::cmp::min(count, old_size - logical)
             } else {
-                let mut sector = [0u8; SECTOR_SIZE];
-                sector[..count].copy_from_slice(&input[input_offset..input_offset + count]);
-                let lba = self.cluster_lba(destination.0, destination.1)?;
+                0
+            };
+            let input_count = count - old_count;
+            let mut sector = [0u8; SECTOR_SIZE];
+            if old_count != 0 {
+                let (source_cluster, source_sector) = source;
+                let lba = self.cluster_lba(source_cluster, source_sector)?;
+                let mut source_bytes = [0u8; SECTOR_SIZE];
                 self.device
-                    .write_sector(lba, &sector)
+                    .read_sector(lba, &mut source_bytes)
                     .map_err(Fat32Error::Device)?;
-                logical += count;
-                if logical < new_size {
-                    destination = self
-                        .advance_position(destination.0, destination.1)?
-                        .ok_or(Fat32Error::Corrupt)?;
-                }
+                sector[..old_count].copy_from_slice(&source_bytes[..old_count]);
+            }
+            if input_count != 0 {
+                sector[old_count..count]
+                    .copy_from_slice(&input[input_offset..input_offset + input_count]);
+            }
+            let lba = self.cluster_lba(destination.0, destination.1)?;
+            self.device
+                .write_sector(lba, &sector)
+                .map_err(Fat32Error::Device)?;
+            logical += count;
+            if logical < old_size {
+                let (source_cluster, source_sector) = source;
+                source = self
+                    .advance_position(source_cluster, source_sector)?
+                    .ok_or(Fat32Error::Corrupt)?;
+            }
+            if logical < new_size {
+                destination = self
+                    .advance_position(destination.0, destination.1)?
+                    .ok_or(Fat32Error::Corrupt)?;
             }
         }
         if self.required_clusters(new_size)? != expected_clusters {

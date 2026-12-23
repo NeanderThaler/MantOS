@@ -97,31 +97,35 @@ old one. `/tmp` also works without a disk.
 
 ### FAT32 and ATA measurements
 
-The PC uses a write-through LRU sector cache (at most 64 KiB, and at most one
-sixteenth of RAM) for FAT and directory sectors. Neighbouring data sectors use
-bounded ATA run transfers; large runs bypass the cache and invalidate any cached
-copy. A write reaches the device before it returns, and `flush` is delegated.
-Data and FAT writes are flushed before the directory commit, and old clusters
-are freed after that commit. Thus a power loss still leaves the old or the new
-file, with at most leaked clusters; the cache does not postpone a write.
+The PC keeps one active FAT sector in memory and uses bounded ATA run transfers
+for neighbouring data sectors. A sequential-read cursor avoids walking the whole
+FAT chain again for each chunk. There is no block cache: it improved folder
+listing and desktop startup by less than 20% in the measurement.
 
-QEMU measurements used the check disk, 40 files of 100 bytes, and a verified 1 MiB
-file. Operations are QEMU block operations, not ATA commands:
+Only the active FAT is read. A dirty sector is written to every FAT copy; the
+active entry's reserved high four bits are preserved, while differing bits in
+inactive copies are overwritten. Data and FAT writes are flushed before the
+directory commit, and old clusters are freed afterward. Thus a power loss still
+leaves the old or the new file, with at most leaked clusters.
 
-| Workload | Before: time / read or write bytes / operations / flushes | After: time / read or write bytes / operations / flushes |
-| --- | --- | --- |
-| List 40 files | 0.017 s / 6,656 B / 13 reads | 0.007 s / 2,048 B / 4 reads |
-| Start `/bin/desktop` | 0.801 s / 524,800 B / 1,025 reads | 0.492 s / 166,912 B / 326 reads |
-| Read 1 MiB with checksum | 10.585 s / 6,986,752 B / 13,646 reads | 1.087 s / 1,108,480 B / 2,165 reads |
-| Write 1 MiB with checksum | 14.826 s / 3,146,240 B / 6,145 writes / 2 | 1.467 s / 1,081,856 B / 2,113 writes / 2 |
-| Write 40 × 100-byte files | 3.506 s / 89,600 B / 175 writes / 86 | 0.447 s / 89,600 B / 175 writes / 86 |
+QEMU measurements used the check disk, 40 files of 100 bytes, and verified 1 MiB
+files. Each cell gives seconds / transferred bytes / operations / flushes:
 
-The temporary command probe confirmed multi-sector ATA commands; it is not part
-of the kernel. A calibrated run measured the longest interrupt-disabled filesystem
-guard interval at about 14.38 s before and 2.11 s after. The existing guard still
-covers the whole filesystem operation, so per-sector interrupt latency is not yet
-improved; yielding requires a separate locking change. ATA remains QEMU-tested,
-not physically validated.
+| Workload | Before | Simplified + cache | Final, no cache |
+| --- | --- | --- | --- |
+| List 40 files | 0.017 / 6,656 B / 13 reads / 0 | 0.007 / 2,560 B / 5 reads / 0 | 0.008 / 3,584 B / 7 reads / 0 |
+| Start `/bin/desktop` | 0.801 / 524,800 B / 1,025 reads / 0 | 0.380 / 126,464 B / 247 reads / 0 | 0.431 / 187,904 B / 367 reads / 0 |
+| Read 1 MiB | 10.585 / 6,986,752 B / 13,646 reads / 0 | 1.151 / 1,108,480 B / 2,165 reads / 0 | 1.423 / 3,204,096 B / 6,258 reads / 0 |
+| Write 1 MiB | 14.826 / 3,146,240 B / 6,145 writes / 2 | 0.564 / 1,102,336 B / 2,153 writes / 2 | 0.614 / 1,105,408 B / 2,159 writes / 2 |
+| Write 40 × 100 bytes | 3.506 / 89,600 B / 175 writes / 86 | 0.405 / 89,600 B / 175 writes / 89 | 0.825 / 89,600 B / 175 writes / 89 |
+| Append 200 KiB to 100 bytes | 0.668 / — / 1,206 writes / — | Not measured | 0.100 / 217,088 B / 424 writes / 2 |
+
+The append time is its calibrated TSC guard, excluding simulated keyboard input;
+its 204,900-byte result passed `verify-ok`. A separate TSC probe measured the
+largest 1 MiB write interrupt guard at 1,608,031,118 cycles, about 0.405 s after
+calibration. Earlier calibrated guards were 14.4 s before and 2.1 s with the first
+version. The existing filesystem guard still disables interrupts for a whole
+operation. ATA remains QEMU-tested, not physically validated.
 
 For the boot sequence and disk layout, see [Boot process and disk layout](boot.md).
 For the whole system, see [Architecture](architecture.md).
