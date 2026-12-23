@@ -24,6 +24,8 @@ Use `mantos_sdk::service::Service::register_module("name")` instead of `Service:
 - `module stop NAME` stops it and prevents automatic restart.
 - `module replace NAME PATH` starts a candidate beside the running program. The old service remains visible until the candidate is ready, then the registry switches in one step and the old process is ended. A candidate that fails before readiness leaves the old program running.
 
-A crash, fault, end, missing readiness, or missing heartbeat ends the process and starts its fallback. Three failures within 60 seconds leave the module off. The manager uses existing kernel threads and bounded event waits; it has no dedicated thread. Program loading follows `runtime::start`, including its interrupt and address-space handling.
+A crash, fault, end, missing readiness, or missing heartbeat ends the process and starts its fallback. Three failures within 60 seconds leave the module off. The manager has no dedicated thread: the PC kernel shell and the ARM system loop poll deadlines and bound their own waits. Scheduler holds keep manager state consistent while allowing clock and driver interrupts; they never sleep or end the held thread. Disk reads and program loading use the same interrupt-on hold mechanism as `runtime::start`.
+
+A module cannot stop or replace itself through `module control`; those requests return `Busy`. Ordinary programs cannot register a name configured in `modules.yml`.
 
 The PC and the emulated Pi test image include `test-module`. The normal Pi image does not include the test files.

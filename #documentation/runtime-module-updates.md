@@ -72,7 +72,7 @@ On the PC the pre-kernel checks the file size and SHA-256 before entering long m
 
 Modules are ordinary programs in private address spaces. The existing process, address-space, user-transition, and syscall work in [Processes and multithreading](process.md) and [Syscalls](syscalls.md) provides the foundations for starting, isolating, and replacing them.
 
-Runtime updates still need a checked service interface, supervised module processes, and a recovery policy. The module manager must not retain direct code pointers into module memory.
+The phase-2 manager supervises ordinary programs in private address spaces and retains fallback images in kernel-owned pages, not direct code pointers into module memory. AI-requested updates, journals and signatures remain separate later phases.
 
 ## Control model
 
@@ -182,7 +182,7 @@ See the [service and shared-memory guide](messages.md) for the current interface
 
 ### Phase 2 — Module manager and fallback
 
-Implemented in `kernel/shared/src/modules.rs`: fixed module records, boot-cached fallback pages, deadline polling in existing wait paths, service handoff in the message registry, and the `module` shell command. The manager uses no dedicated kernel thread. See [the module guide](modules.md) for the current interface.
+Implemented in `kernel/shared/src/modules.rs`: fixed module records, boot-cached fallback pages, deadline polling in the permanent PC and ARM kernel loops, interrupt-on scheduler holds, service handoff in the message registry, and the `module` shell command. The manager uses no dedicated kernel thread. See [the module guide](modules.md) for the current interface.
 
 - Start, stop and replace a module; list modules with their state and version.
 - Detect crashes, failed starts and hanging modules. Then start its version from `/MantOS/kernel/fallback`, which is in memory.
