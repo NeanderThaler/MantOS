@@ -292,8 +292,10 @@ impl Dwc {
     /// Only a keyboard or mouse may be slower.
     #[allow(dead_code)]
     pub fn require_high_speed(self) -> Result<Self, Error> {
-        port()?;
-        Ok(self)
+        match root_port_speed()? {
+            Speed::High => Ok(self),
+            _ => Err(Error::Unsupported),
+        }
     }
 
     /// Starts the time for the next operations.
