@@ -134,6 +134,28 @@ def there_and_back():
     return f"up {up:.0f} KB/s, down {down:.0f} KB/s, same content"
 
 
+def save_records():
+    """Keeps what MantOS tells about itself, because it is lost after the run."""
+    lines = 0
+    for name, command in (("log.txt", "log"), ("usb.txt", "cat /tmp/usb.txt")):
+        text = shell.run(command)
+        (ROOT / "target/board" / name).write_text(text, encoding="utf-8")
+        lines += text.count("\n")
+    return f"{lines} lines in target/board/log.txt and usb.txt"
+
+
+def restart():
+    shell.socket.sendall(b"restart\r\n")
+    started = time.time()
+    while time.time() < started + 5:
+        try:
+            page()
+        except OSError:
+            return "MantOS has ended"
+        time.sleep(0.2)
+    raise AssertionError("MantOS still answers")
+
+
 def many_programs():
     for _ in range(options.programs):
         assert "pid=" in shell.run("spawn load 1 600")
@@ -142,7 +164,9 @@ def many_programs():
     return f"{count} at once"
 
 
+check("records", save_records)
 check("a program", shows("hello", "Hello from MantOS!"))
+check("messages between programs", shows("messages test", "messages-test ok"))
 check("name lookup", shows("nslookup example.com", "Address: "))
 check("ping to the internet", shows("ping -c 2 example.com", " received"))
 check("alloc", shows("worker heap 7 500", "heap ok"))
@@ -154,5 +178,7 @@ check("send a program and start it", send_program)
 check("1 MB there and back", there_and_back)
 check("many programs", many_programs)
 check("web page", page)
+check("records at the end", save_records)
+check("restart", restart)
 say("ALL CORRECT" if not failed else f"FAILED: {failed}")
 raise SystemExit(bool(failed))
