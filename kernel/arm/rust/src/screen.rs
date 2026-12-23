@@ -178,7 +178,38 @@ unsafe fn show_row(y: usize) -> Result<(), DriverError> {
     }
     let rect = Rect::new(first as u16, y as u16, last as u16, y as u16);
     let panel = (*addr_of_mut!(PANEL)).as_mut();
-    panel.ok_or(DriverError::InvalidState)?.write_rect(rect, changed)
+    panel
+        .ok_or(DriverError::InvalidState)?
+        .write_rect(rect, changed)
+}
+
+#[cfg(feature = "usb-diagnosis")]
+/// Shows the latest USB diagnostic lines without requiring a process to own the screen.
+pub fn usb_diagnosis(text: &[u8]) {
+    static FONT: &[u8; 3072] = include_bytes!("../../../shared/assets/spleen-8x16.dat");
+    let canvas = unsafe { &*addr_of!(CANVAS) };
+    canvas.fill(canvas.bounds(), 0);
+    let pixels = unsafe { &mut *addr_of_mut!(PIXELS) };
+    let mut lines = text.split(|byte| *byte == b'\n').rev();
+    for (row, line) in lines.by_ref().take(14).enumerate() {
+        let y0 = (13 - row) * 16;
+        for (column, byte) in line.iter().take(29).enumerate() {
+            if !(0x20..=0x7e).contains(byte) {
+                continue;
+            }
+            let glyph = (usize::from(*byte - 0x20)) * 16;
+            for y in 0..16 {
+                let bits = FONT[glyph + y];
+                for x in 0..8 {
+                    if bits & (0x80 >> x) != 0 {
+                        pixels[(y0 + y) * SIZE + 8 + column * 8 + x] = 0x00ff_ffff;
+                    }
+                }
+            }
+        }
+    }
+    canvas.mark_dirty(canvas.bounds());
+    present(canvas);
 }
 
 /// Sends the picture of the running process. The process may be interrupted, or

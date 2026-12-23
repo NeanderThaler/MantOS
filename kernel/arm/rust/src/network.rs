@@ -5,7 +5,7 @@
 
 use core::ptr::addr_of_mut;
 
-use mantos_core::net::stack::{NetworkConfig, Stack, MAX_FRAME};
+use mantos_core::net::stack::{NetworkConfig, Stack};
 #[cfg(feature = "serial-network")]
 use mantos_core::{Ethernet, EthernetError};
 
@@ -69,7 +69,7 @@ pub(crate) fn pause(micros: u32) {
 
 /// Copies the next queued frame, so that the adapter can send it while programs
 /// go on.
-pub(crate) fn take_frame(buffer: &mut [u8; MAX_FRAME]) -> Option<usize> {
+pub(crate) fn take_frame(buffer: &mut [u8]) -> Option<usize> {
     with_stack(|stack| {
         let frame = stack.frame_to_send()?;
         let length = frame.len();
