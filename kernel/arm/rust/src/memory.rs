@@ -753,6 +753,6 @@ mod tests {
         let mut ranges = Vec::new();
         let kernel = [(0, (TAB.ram_start + TAB.reserved * SECTION) as u64)];
         usable_ranges(map.regions(), &kernel, &mut |start, end| ranges.push((start, end)));
-        assert_eq!(ranges, [(0x20c0_0000, 0x25f0_0000), (0x2650_0000, 0x4000_0000)]);
+        assert_eq!(ranges, [(0x2180_0000, 0x25f0_0000), (0x2650_0000, 0x4000_0000)]);
     }
 }

@@ -31,6 +31,7 @@ mod usb_dwc3;
 mod usb_power;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod usb_serial;
+pub mod viewport;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod ui;
 pub mod watchdog;

@@ -267,6 +267,8 @@ fn read_mouse(address: u64) -> u64 {
 #[no_mangle]
 extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -> u32 {
     let (first, second, third) = (first.into(), second.into(), third.into());
+    #[cfg(feature = "tab")]
+    let started = crate::platform::now();
     let result = match number.into() {
         SYS_MEMORY_MAP => {
             current_record().map_or(NOT_USER, |process| memory::map(process, first)) as u64
@@ -294,6 +296,10 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         .into(),
         number => dispatch::<Pi>(number, first, second, third),
     };
+    #[cfg(feature = "tab")]
+    if matches!(u64::from(number), SYS_GFX_DRAW | SYS_GFX_IMAGE) {
+        screen::drawn(sched::current_id(), started);
+    }
     result as u32
 }
 

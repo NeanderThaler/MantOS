@@ -54,6 +54,20 @@ macro_rules! program {
     };
 }
 
+macro_rules! wallpaper {
+    ($size:literal) => {
+        RamEntry::file(
+            concat!($size, ".bmp"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../programs/desktop/wallpapers/",
+                $size,
+                ".bmp"
+            )),
+        )
+    };
+}
+
 static FILES: [RamEntry; 4] = [
     RamEntry::directory(
         "bin",
@@ -82,13 +96,13 @@ static FILES: [RamEntry; 4] = [
     ),
     RamEntry::directory(
         "wallpapers",
-        &[RamEntry::file(
-            "1280x800.bmp",
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../programs/desktop/wallpapers/1280x800.bmp"
-            )),
-        )],
+        &[
+            wallpaper!("1280x800"),
+            wallpaper!("1440x900"),
+            wallpaper!("1680x1050"),
+            wallpaper!("1920x1200"),
+            wallpaper!("2560x1600"),
+        ],
     ),
     RamEntry::directory(
         "www",
