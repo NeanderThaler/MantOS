@@ -1,0 +1,362 @@
+#![cfg(test)]
+
+extern crate std;
+
+use super::*;
+use crate::runtime::tests::{Machine, fail_map, kill_on_pause, message_blocks, reset_messages, set_available, set_current_id, set_running, set_ticks, user_memory, with_messages};
+use std::vec;
+use std::vec::Vec;
+
+fn memory<T>(value: &T, input: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0; 8192];
+    unsafe {
+        core::ptr::copy_nonoverlapping((value as *const T).cast::<u8>(), bytes.as_mut_ptr(), size_of::<T>());
+    }
+    bytes[1024..1024 + input.len()].copy_from_slice(input);
+    bytes
+}
+
+fn invoke(id: u32, function: fn(u64) -> i64, address: u64, bytes: &[u8]) -> i64 {
+    set_running(None, bytes);
+    set_current_id(id);
+    function(address)
+}
+
+fn register(id: u32, text: &str) {
+    let mut name = [0; 32];
+    name[..text.len()].copy_from_slice(text.as_bytes());
+    let bytes = memory(&name, &[]);
+    assert_eq!(invoke(id, |address| crate::messages::register::<Machine>(address), 0, &bytes), 0);
+}
+
+fn process() -> u32 {
+    crate::runtime::start::<Machine>("/bin/good", &[]).unwrap()
+}
+
+fn call(name: &str) -> Call {
+    Call {
+        name: {
+            let mut n = [0; 32];
+            n[..name.len()].copy_from_slice(name.as_bytes());
+            n
+        },
+        input: 1024,
+        output: 2048,
+        capacity: 4096,
+        length: 0,
+        timeout: u64::MAX,
+        info: 3072,
+        share: 0,
+        share_write: 0,
+    }
+}
+
+fn enqueue(id: u32, service: &str, input: &[u8]) -> u64 {
+    let mut call = call(service);
+    call.length = input.len() as u64;
+    let bytes = memory(&call, input);
+    set_running(None, &bytes);
+    set_current_id(id);
+    with_messages(|messages| {
+        let service = messages.service(b"echo", None).unwrap();
+        messages.enqueue::<Machine>(&call, id, service).unwrap()
+    })
+}
+
+fn receive(id: u32) -> i64 {
+    let call = Receive {
+        name: {
+            let mut n = [0; 32];
+            n[..4].copy_from_slice(b"echo");
+            n
+        },
+        output: 2048,
+        capacity: 4096,
+        timeout: 0,
+        info: 3072,
+    };
+    let bytes = memory(&call, &[]);
+    invoke(id, |address| receive_service::<Machine>(address), 0, &bytes)
+}
+
+fn reply(id: u32, number: u64, answer: &[u8]) -> i64 {
+    let call = Reply {
+        name: {
+            let mut n = [0; 32];
+            n[..4].copy_from_slice(b"echo");
+            n
+        },
+        request: number,
+        input: 1024,
+        length: answer.len() as u64,
+        share: 0,
+        share_write: 0,
+    };
+    let bytes = memory(&call, answer);
+    invoke(id, |address| reply_service::<Machine>(address), 0, &bytes)
+}
+
+fn collect(id: u32, number: u64) -> i64 {
+    set_running(None, &vec![0; 8192]);
+    set_current_id(id);
+    with_messages(|messages| {
+        let request = messages.caller_request::<Machine>(id, number).unwrap();
+        messages.collect::<Machine>(request).map_or_else(|error| error as i64, |length| length)
+    })
+}
+
+fn release(id: u32) {
+    release_process::<Machine>(id);
+}
+
+#[test]
+fn names_replies_and_memory_are_checked() {
+    reset_messages();
+    let server = process();
+    let caller = process();
+    register(server, "echo");
+    let mut bad = [0; 32];
+    bad[0] = b'A';
+    assert_eq!(
+        invoke(server, |address| crate::messages::register::<Machine>(address), 0, &memory(&bad, &[])),
+        Error::InvalidArgument as i64
+    );
+    assert_eq!(
+        invoke(
+            server,
+            |address| crate::messages::register::<Machine>(address),
+            0,
+            &memory(
+                &{
+                    let mut n = [0; 32];
+                    n[..4].copy_from_slice(b"echo");
+                    n
+                },
+                &[]
+            )
+        ),
+        Error::NameTaken as i64
+    );
+    let number = enqueue(caller, "echo", b"abc");
+    assert_eq!(receive(server), number as i64);
+    assert_eq!(&user_memory()[2048..2051], b"abc");
+    assert_eq!(reply(caller, number, b"no"), Error::NoService as i64);
+    assert_eq!(reply(server, number, b"yes"), 0);
+    assert_eq!(reply(server, number, b"again"), Error::InvalidArgument as i64);
+    assert_eq!(collect(caller, number), 3);
+    assert_eq!(&user_memory()[2048..2051], b"yes");
+    release(server);
+    release(caller);
+    assert_eq!(message_blocks(), 1);
+}
+
+#[test]
+fn either_side_can_end_without_leaking_requests() {
+    for service_first in [false, true] {
+        reset_messages();
+        let server = process();
+        let first = process();
+        let second = process();
+        register(server, "echo");
+        let a = enqueue(first, "echo", b"one");
+        let b = enqueue(second, "echo", b"two");
+        assert_eq!(receive(server), a as i64);
+        if service_first {
+            release(server);
+            assert_eq!(collect(first, a), Error::Ended as i64);
+            assert_eq!(collect(second, b), Error::Ended as i64);
+        } else {
+            release(first);
+            assert_eq!(reply(server, a, b"late"), Error::Ended as i64);
+            release(server);
+            assert_eq!(collect(second, b), Error::Ended as i64);
+        }
+        release(first);
+        release(second);
+        assert_eq!(message_blocks(), 1);
+    }
+}
+
+#[test]
+fn timeout_late_reply_and_numbers_are_not_reused() {
+    reset_messages();
+    set_ticks(0);
+    let server = process();
+    let caller = process();
+    register(server, "echo");
+    let number = enqueue(caller, "echo", b"x");
+    with_messages(|messages| unsafe {
+        (*messages.caller_request::<Machine>(caller, number).unwrap()).deadline = 1;
+    });
+    assert_eq!(receive(server), number as i64);
+    set_ticks(1);
+    assert_eq!(reply(server, number, b"late"), Error::Timeout as i64);
+    assert_eq!(collect(caller, number), Error::Timeout as i64);
+    let next = enqueue(caller, "echo", b"y");
+    assert!(next > number);
+    release(server);
+    release(caller);
+    assert_eq!(message_blocks(), 1);
+}
+
+#[test]
+fn one_caller_cannot_fill_a_service() {
+    reset_messages();
+    let server = process();
+    let caller = process();
+    register(server, "echo");
+    for _ in 0..MAX_PENDING {
+        enqueue(caller, "echo", b"x");
+    }
+    let mut call = call("echo");
+    call.length = 1;
+    let bytes = memory(&call, b"x");
+    set_running(None, &bytes);
+    set_current_id(caller);
+    let result = with_messages(|messages| {
+        let service = messages.service(b"echo", None).unwrap();
+        messages.enqueue::<Machine>(&call, caller, service).unwrap_err()
+    });
+    assert_eq!(result, Error::Busy);
+    release(server);
+    release(caller);
+    assert_eq!(message_blocks(), 1);
+}
+
+#[test]
+fn shared_pages_survive_creator_and_refuse_foreign_handles() {
+    reset_messages();
+    let creator = process();
+    let recipient = process();
+    set_running(None, &vec![0; 8192]);
+    set_current_id(creator);
+    assert_eq!(share_create::<Machine>(8192, 3072), 0);
+    let bytes = user_memory();
+    let info: SharedInfo = unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(3072).cast()) };
+    let handle = info.handle;
+    let passed = with_messages(|messages| messages.pass_share::<Machine>(creator, handle, recipient, true).unwrap());
+    let recipient_handle = unsafe { (*passed).number };
+    Messages::link_handle::<Machine>(passed);
+    set_current_id(recipient);
+    assert_eq!(share_map::<Machine>(handle), Error::InvalidHandle as i64);
+    release(creator);
+    assert!(message_blocks() >= 3);
+    set_current_id(recipient);
+    assert_eq!(share_unmap::<Machine>(recipient_handle), 0);
+    release(recipient);
+    assert_eq!(message_blocks(), 1);
+}
+
+#[test]
+fn shared_creation_failures_and_exit_during_a_step_leave_no_blocks() {
+    for mode in 0..3 {
+        reset_messages();
+        let creator = process();
+        set_running(None, &vec![0; 8192]);
+        set_current_id(creator);
+        let before = message_blocks();
+        match mode {
+            0 => set_available(3),
+            1 => fail_map(true),
+            _ => kill_on_pause(true),
+        }
+        assert!(share_create::<Machine>(8192, 3072) < 0);
+        set_available(usize::MAX);
+        fail_map(false);
+        kill_on_pause(false);
+        assert_eq!(message_blocks(), before);
+        release(creator);
+        assert_eq!(message_blocks(), before);
+    }
+}
+
+#[test]
+fn mapping_failure_rolls_back_and_unmap_releases_the_handle() {
+    reset_messages();
+    let creator = process();
+    let recipient = process();
+    set_running(None, &vec![0; 8192]);
+    set_current_id(creator);
+    let before = message_blocks();
+    assert_eq!(share_create::<Machine>(4096, 3072), 0);
+    let bytes = user_memory();
+    let info: SharedInfo = unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(3072).cast()) };
+    let passed = with_messages(|messages| messages.pass_share::<Machine>(creator, info.handle, recipient, true).unwrap());
+    let handle = unsafe { (*passed).number };
+    Messages::link_handle::<Machine>(passed);
+    set_current_id(recipient);
+    fail_map(true);
+    assert_eq!(share_map::<Machine>(handle), Error::NoMemory as i64);
+    fail_map(false);
+    assert_eq!(share_unmap::<Machine>(handle), 0);
+    release(creator);
+    release(recipient);
+    assert_eq!(message_blocks(), before);
+}
+
+#[test]
+fn many_callers_follow_a_simple_model_for_a_thousand_steps() {
+    reset_messages();
+    set_ticks(0);
+    let server = process();
+    let callers: Vec<u32> = (0..8).map(|_| process()).collect();
+    let before = message_blocks();
+    register(server, "echo");
+    let mut model: Vec<(u64, u32, u8)> = Vec::new();
+    let mut random = 0x4d59_4e44_5f52_4e44u64;
+    let mut next = || {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (random >> 32) as usize
+    };
+    for _ in 0..1000 {
+        match next() % 4 {
+            0 => {
+                let caller = callers[next() % callers.len()];
+                let pending = model.iter().filter(|(_, id, state)| *id == caller && *state != 2).count();
+                if pending < MAX_PENDING {
+                    let number = enqueue(caller, "echo", b"x");
+                    model.push((number, caller, 0));
+                }
+            }
+            1 => {
+                let result = receive(server);
+                if result >= 0 {
+                    let number = result as u64;
+                    let request = model.iter_mut().find(|(id, _, state)| *id == number && *state == 0).unwrap();
+                    request.2 = 1;
+                } else {
+                    assert_eq!(result, Error::Timeout as i64);
+                }
+            }
+            2 => {
+                let choices: Vec<usize> = model
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, (_, _, state))| (*state == 1).then_some(index))
+                    .collect();
+                if let Some(index) = choices.get(next() % choices.len().max(1)).copied() {
+                    let (number, _, _) = model[index];
+                    assert_eq!(reply(server, number, b"ok"), 0);
+                    model[index].2 = 2;
+                }
+            }
+            _ => {
+                let choices: Vec<usize> = model
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, (_, _, state))| (*state == 2).then_some(index))
+                    .collect();
+                if let Some(index) = choices.get(next() % choices.len().max(1)).copied() {
+                    let (number, caller, _) = model[index];
+                    assert!(collect(caller, number) >= 0);
+                    model.remove(index);
+                }
+            }
+        }
+    }
+    release(server);
+    for caller in callers {
+        release(caller);
+    }
+    assert_eq!(message_blocks(), before);
+}

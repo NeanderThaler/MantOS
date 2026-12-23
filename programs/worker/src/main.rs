@@ -11,6 +11,7 @@ use mantos_sdk as sdk;
 
 #[cfg(feature = "alloc")]
 mod heap;
+mod messages;
 
 const FILE_CAPACITY: usize = 65536;
 // Supervisor-only memory and the unmapped gap between the image and the stack.
@@ -259,6 +260,14 @@ pub extern "C" fn app_main() -> u64 {
     }
     let mut argument = [0u8; 16];
     if let Some(length) = sdk::argument(0, &mut argument) {
+        if length >= 8 && &argument[..8] == b"messages" {
+            let mut command = [0u8; 32];
+            if let Some(command_length) = sdk::argument(1, &mut command) {
+                let mut text = [0u8; 512];
+                let text_length = sdk::argument(2, &mut text).unwrap_or(0);
+                return messages::run(&command[..command_length], &text[..text_length]);
+            }
+        }
         if &argument[..length] == b"connect" {
             return connect_mode();
         }
