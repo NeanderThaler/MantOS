@@ -41,6 +41,8 @@ const NO_SLEEP: u8 = 1 << 2;
 const CONFIGURED: u8 = 1 << 7;
 /// Bytes of one object in an F12 report.
 const OBJECT_BYTES: usize = 8;
+/// Room for the longest report.
+pub type RawReport = [u8; MAX_FINGERS * OBJECT_BYTES];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -221,16 +223,22 @@ impl Touch {
         Ok(touch)
     }
 
-    /// Writes the fingers which are down now to `fingers` and returns their number.
-    pub fn read<I: I2c>(&self, bus: &mut I, fingers: &mut [Finger]) -> Result<usize, Error> {
-        let mut report = [0; MAX_FINGERS * OBJECT_BYTES];
-        // F11: two state bits per finger, then 5 bytes per finger.
-        let states = self.fingers.div_ceil(4);
+    /// Reads the report as the controller gives it and returns its length.
+    pub fn report<I: I2c>(&self, bus: &mut I, report: &mut RawReport) -> Result<usize, Error> {
         let length = match self.report {
-            Report::F11 => states + 5 * self.fingers,
+            // Two state bits per finger, then 5 bytes per finger.
+            Report::F11 => self.fingers.div_ceil(4) + 5 * self.fingers,
             Report::F12 => OBJECT_BYTES * self.fingers,
         };
         read(bus, self.data, &mut report[..length])?;
+        Ok(length)
+    }
+
+    /// Writes the fingers which are down now to `fingers` and returns their number.
+    pub fn read<I: I2c>(&self, bus: &mut I, fingers: &mut [Finger]) -> Result<usize, Error> {
+        let mut report = [0; MAX_FINGERS * OBJECT_BYTES];
+        self.report(bus, &mut report)?;
+        let states = self.fingers.div_ceil(4);
 
         let mut count = 0;
         for id in 0..self.fingers {

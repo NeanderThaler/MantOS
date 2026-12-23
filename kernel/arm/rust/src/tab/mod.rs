@@ -6,17 +6,20 @@
 //! while the MMU is off).
 
 #[cfg(all(target_arch = "arm", feature = "tab"))]
-mod board;
+pub(crate) mod board;
 pub mod buttons;
 pub mod cpu;
 pub mod gic;
 pub mod i2c;
+pub mod keyboard;
 pub mod mct;
 pub mod ram_console;
 pub mod screen;
 pub mod sdio;
 pub mod sdmmc;
 pub mod touch;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub mod ui;
 pub mod watchdog;
 pub mod wifi;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
