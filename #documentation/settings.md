@@ -9,6 +9,7 @@ The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optiona
 | `startup.yml` | Kernel | At the start |
 | `desktop.yml` | [Desktop](programs/desktop.md) | When it starts |
 | `password.yml` | [Telnetd](programs/telnetd.md), [fileserver](programs/fileserver.md), [passwd](programs/passwd.md) | At startup and for each new login |
+| `tunnel.yml`, `tunnel.key` | [Tunnel](programs/tunnel.md) | When it starts |
 
 On the PC the files are on the disk. `make copystuff` copies the examples from [config](../config/) there, but never over existing files. On the Raspberry Pi they are part of the image and cannot be changed while it runs; `kernel/arm/rust/build.py` writes them.
 
