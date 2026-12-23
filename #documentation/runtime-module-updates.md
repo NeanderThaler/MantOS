@@ -23,7 +23,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 
 - **Same interface in both places.** The logic of a module is a library without system calls or hardware access of its own. A thin layer connects it either to messages or directly to the kernel. The shared [network stack](../kernel/shared/src/net/stack.rs) already has this shape. A module can so move without a rewrite.
 - **Never a module:** scheduler, memory, processes, messages, the module manager, and the timer and watchdog that detect a hanging module.
-- **Program format:** modules are ordinary ELF programs with additional rights, built from one source for each machine. The present x86-64-only module format and its loader go away when the first real module works.
+- **Program format:** modules are ordinary ELF programs with additional rights, built from one source for each machine.
 - **Fallbacks are in memory from boot on.** A crashed disk driver cannot be loaded again from its own disk.
 - **Devices that write to memory by themselves** (DMA), such as USB and network adapters, can damage the kernel even from a separate program. The Pi has no hardware against that, and the PC would need its IOMMU. For these the kernel checks and sets the memory addresses itself, and they become modules last.
 
@@ -70,9 +70,9 @@ Loading from files also removes the limit of 512 KiB for the PC kernel. On the o
 
 ## Current starting point
 
-The current [Module ABI v1 guide](module-abi.md) documents trusted, position-independent x86-64 modules with a C ABI. The current [module loader](../kernel/x64/src/modules/loader.rs) copies images into fixed kernel slots and directly calls module entry points. The [module ABI](../kernel/x64/include/mantos/module_abi.h) exposes raw port I/O, placeholder allocation and memory-mapping functions, serial output, and driver registration, while the driver registry retains direct operation pointers.
+Modules are ordinary programs in private address spaces. The existing process, address-space, user-transition, and syscall work in [Processes and multithreading](process.md) and [Syscalls](syscalls.md) provides the foundations for starting, isolating, and replacing them.
 
-Those mechanisms are not sufficient for AI-controlled runtime updates. The existing process, address-space, user-transition, and syscall work in [Processes and multithreading](process.md) and [Syscalls](syscalls.md) provides reusable foundations, but the module ABI and driver callback model must be replaced before user-space modules can be safe.
+Runtime updates still need a checked service interface, supervised module processes, and a recovery policy. The module manager must not retain direct code pointers into module memory.
 
 ## Control model
 

@@ -78,7 +78,7 @@ page above the guard page. The lowest stack page stays unmapped. Anonymous
 pages are allocated and removed with system calls 49 and 50.
 
 The [PC physical allocator](../kernel/x64/src/process/physical.rs) uses the E820
-map and reserves boot, kernel, page-table, module, and graphics ranges. The
+map and reserves boot, kernel, page-table, and graphics ranges. The
 shared [block allocator](../kernel/shared/src/blocks.rs) hands out blocks of one,
 two, or four 4 KiB pages and joins freed neighbors. The PC kernel also has a
 supervisor direct map for usable physical memory below 64 GiB.
