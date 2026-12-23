@@ -471,7 +471,7 @@ def main():
     parser.add_argument("--shell", action="store_true",
                         help="the last image, for the board, shows a shell instead of the status")
     parser.add_argument("--usb-diagnosis", action="store_true",
-                        help="also build and check the USB diagnostic display image")
+                        help="the last image, for the board, shows USB diagnostics if the network fails")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
@@ -488,16 +488,11 @@ def main():
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
     networked = build("--serial-network")
     image = build("--address", args.address)
-    if args.shell:
+    # The image for the board must be the last one; board_build.sh takes it.
+    board = [*(["--usb-diagnosis"] if args.usb_diagnosis else []), *(SHELL if args.shell else [])]
+    if board:
         image = keep(image, "mantos-status")
-        shell_image = build("--address", args.address, *SHELL)
-    usb_diagnosis_image = None
-    if args.usb_diagnosis:
-        if not args.shell:
-            image = keep(image, "mantos-status")
-        usb_diagnosis_image = keep(
-            build("--address", args.address, "--usb-diagnosis"), "mantos-usb-diagnosis"
-        )
+        board_image = build("--address", args.address, *board)
     symbols = read_symbols(image.with_suffix(".elf"))
     present, spi = symbols["screen_present"], symbols["screen_initialize"]
     fail = struct.pack("<2I", 0xE3A00000, 0xE12FFF1E)  # return 0
@@ -518,10 +513,10 @@ def main():
     }
     if args.shell:
         cases["the image with the shell starts"] = lambda path: check_shell(
-            args.qemu, shell_image, tree, path)
-    if usb_diagnosis_image is not None:
+            args.qemu, board_image, tree, path)
+    if args.usb_diagnosis:
         cases["the USB diagnostic overlay starts"] = lambda path: check_usb_diagnosis(
-            args.qemu, usb_diagnosis_image, tree, path)
+            args.qemu, board_image, tree, path)
     failures = 0
     for name, check in cases.items():
         with tempfile.TemporaryDirectory(prefix="mantos-system-") as directory:

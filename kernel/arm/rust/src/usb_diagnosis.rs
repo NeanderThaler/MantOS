@@ -6,6 +6,14 @@ use core::ptr::addr_of_mut;
 pub const CAPACITY: usize = 4096;
 const LINE_CAPACITY: usize = 192;
 
+pub const fn speed_code(speed: crate::usb::Speed) -> u8 {
+    match speed {
+        crate::usb::Speed::Low => 1,
+        crate::usb::Speed::Full => 2,
+        crate::usb::Speed::High => 3,
+    }
+}
+
 pub struct Log {
     bytes: [u8; CAPACITY],
     len: usize,
@@ -14,6 +22,8 @@ pub struct Log {
     pub nyet: u32,
     pub errors: u32,
     keyboard_reported: bool,
+    #[cfg(all(feature = "usb-diagnosis", target_arch = "arm"))]
+    pending: Option<Line>,
 }
 
 impl Log {
@@ -26,6 +36,8 @@ impl Log {
             nyet: 0,
             errors: 0,
             keyboard_reported: false,
+            #[cfg(all(feature = "usb-diagnosis", target_arch = "arm"))]
+            pending: None,
         }
     }
 
@@ -72,10 +84,9 @@ impl Log {
         let _ = write!(line, "{time_ms}: ");
         let _ = line.write_fmt(arguments);
         self.append(line.as_bytes());
-        #[cfg(all(feature = "usb-thread", target_arch = "arm"))]
+        #[cfg(all(feature = "usb-diagnosis", target_arch = "arm"))]
         {
-            crate::console::write(line.as_bytes());
-            crate::console::write(b"\n");
+            self.pending = Some(line);
         }
     }
 
@@ -220,6 +231,8 @@ impl Write for Line {
 }
 
 static mut LOG: Log = Log::new();
+#[cfg(feature = "usb-thread")]
+static mut OUTPUT: [u8; CAPACITY] = [0; CAPACITY];
 
 #[cfg(feature = "usb-thread")]
 pub fn time_ms() -> u64 {
@@ -239,8 +252,16 @@ pub fn time_ms() -> u64 {
 #[cfg(feature = "usb-thread")]
 pub fn with_log<R>(operation: impl FnOnce(&mut Log) -> R) -> R {
     let status = crate::interrupts::interrupt_save();
-    let result = operation(unsafe { &mut *addr_of_mut!(LOG) });
+    let log = unsafe { &mut *addr_of_mut!(LOG) };
+    let result = operation(log);
+    #[cfg(all(feature = "usb-diagnosis", target_arch = "arm"))]
+    let pending = log.pending.take();
     crate::interrupts::interrupt_restore(status);
+    #[cfg(all(feature = "usb-diagnosis", target_arch = "arm"))]
+    if let Some(line) = pending {
+        crate::console::write(line.as_bytes());
+        crate::console::write(b"\n");
+    }
     result
 }
 
@@ -250,16 +271,23 @@ pub fn with_log<R>(operation: impl FnOnce(&mut Log) -> R) -> R {
 }
 
 #[cfg(feature = "usb-thread")]
+pub fn with_output<R>(operation: impl FnOnce(&[u8]) -> R) -> R {
+    let output = unsafe { &mut *addr_of_mut!(OUTPUT) };
+    let length = with_log(|log| log.render(output));
+    operation(&output[..length])
+}
+
+#[cfg(feature = "usb-thread")]
 pub fn publish() {
     #[cfg(not(feature = "serial-network"))]
     {
         use mantos_core::files::FileSystem;
         use mantos_core::runtime::Target;
 
-        let mut output = [0u8; CAPACITY];
-        let length = with_log(|log| log.render(&mut output));
-        let _ = crate::process::Pi::files(|files| {
-            files.write("/tmp/usb.txt", &output[..length]);
+        with_output(|output| {
+            let _ = crate::process::Pi::files(|files| {
+                files.write("/tmp/usb.txt", output);
+            });
         });
     }
 }

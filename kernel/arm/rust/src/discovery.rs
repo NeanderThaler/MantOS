@@ -170,11 +170,7 @@ pub fn enumerate_device(
         return Err(Error::Descriptor);
     }
     crate::usb_diagnosis::with_log(|log| {
-        let speed = match route.speed {
-            Speed::Low => 1,
-            Speed::Full => 2,
-            Speed::High => 3,
-        };
+        let speed = crate::usb_diagnosis::speed_code(route.speed);
         log.device(
             crate::usb_diagnosis::time_ms(),
             route.hub_port,
@@ -710,11 +706,7 @@ impl PortDiscovery {
                 )?;
                 let descriptor = DeviceDescriptor::from_bytes(&self.device, self.route.speed)?;
                 crate::usb_diagnosis::with_log(|log| {
-                    let speed = match self.route.speed {
-                        Speed::Low => 1,
-                        Speed::Full => 2,
-                        Speed::High => 3,
-                    };
+                    let speed = crate::usb_diagnosis::speed_code(self.route.speed);
                     log.device(
                         crate::usb_diagnosis::time_ms(),
                         self.port,
@@ -813,7 +805,7 @@ pub fn port_connection_state(
     port: u8,
 ) -> Result<PortState, Error> {
     let (status, changes) = port_status(host, hub.address, port)?;
-    clear_port_changes(host, hub.address, port, changes)?;
+    clear_port_changes(host, hub.address, port, changes & HUB_PORT_CONNECTION)?;
     Ok(PortState {
         connected: status & HUB_PORT_CONNECTION != 0 && status & HUB_PORT_OVER_CURRENT == 0,
         changed: changes & HUB_PORT_CONNECTION != 0,

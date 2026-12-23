@@ -83,6 +83,8 @@ pub fn run(
     let mut toggle = pid;
     let mut offset = 0usize;
     let mut out_packet = 0usize;
+    let mut control_naks = 0u8;
+    let mut nyets = 0u8;
     let mut packet = [0u8; 64];
 
     loop {
@@ -155,18 +157,31 @@ pub fn run(
                 if poll {
                     return Ok(0);
                 }
+                if endpoint == 0 {
+                    if control_naks >= super::split::MAX_CONTROL_NAKS {
+                        return Err(Error::Timeout);
+                    }
+                    control_naks += 1;
+                    io.delay_us(1_000)?;
+                    state.control_nak();
+                    continue;
+                }
                 match state.nak() {
                     Action::RetryStart => continue,
                     Action::Error(error) => return Err(error),
                     _ => return Err(Error::Transfer),
                 }
             }
-            PacketResult::Nyet if poll => return Ok(0),
-            PacketResult::Nyet => match state.nyet() {
-                Action::RetryStart | Action::RetryComplete => continue,
-                Action::Error(error) => return Err(error),
-                _ => return Err(Error::Transfer),
-            },
+            // Ask again for the same answer. To give up at once would lose a key, because
+            // the device already believes that its report has arrived.
+            PacketResult::Nyet if poll && nyets == super::split::MAX_REPORT_NYETS => return Ok(0),
+            PacketResult::Nyet if nyets == super::split::MAX_CONTROL_NYETS => {
+                return Err(Error::Timeout);
+            }
+            PacketResult::Nyet => {
+                nyets += 1;
+                io.delay_us(125)?;
+            }
             PacketResult::Complete(actual) => {
                 if phase != Phase::Complete {
                     return Err(Error::Transfer);
@@ -196,11 +211,14 @@ pub fn run(
                     return Ok(offset);
                 }
                 state = SplitState::new(route)?;
+                nyets = 0;
                 toggle ^= DATA1;
             }
         }
     }
 }
+
+const MAX_DIRECT_RETRIES: u8 = 8;
 
 fn run_direct(
     route: Route,
@@ -217,6 +235,7 @@ fn run_direct(
     let mut toggle = pid;
     let mut offset = 0usize;
     let mut retries = 0u8;
+    let mut control_naks = 0u8;
     let mut ping = false;
     let mut packet = [0u8; 64];
     loop {
@@ -268,14 +287,22 @@ fn run_direct(
             PacketResult::Stall => return Err(Error::Stall),
             PacketResult::Nak if poll => return Ok(0),
             PacketResult::Nak => {
-                if retries == 8 {
-                    return Err(Error::Timeout);
+                if endpoint == 0 {
+                    if control_naks >= super::split::MAX_CONTROL_NAKS {
+                        return Err(Error::Timeout);
+                    }
+                    control_naks += 1;
+                    io.delay_us(1_000)?;
+                } else {
+                    if retries == MAX_DIRECT_RETRIES {
+                        return Err(Error::Timeout);
+                    }
+                    retries += 1;
                 }
-                retries += 1;
             }
             PacketResult::Nyet => {
                 ping = !input && pid != SETUP;
-                if retries == 8 {
+                if retries == MAX_DIRECT_RETRIES {
                     return Err(Error::Timeout);
                 }
                 retries += 1;
@@ -312,6 +339,7 @@ mod tests {
         results: Vec<PacketResult>,
         commands: Vec<Command>,
         outgoing: Vec<Vec<u8>>,
+        delays: Vec<u32>,
     }
 
     impl Fake {
@@ -320,11 +348,17 @@ mod tests {
                 results: results.to_vec(),
                 commands: Vec::new(),
                 outgoing: Vec::new(),
+                delays: Vec::new(),
             }
         }
     }
 
     impl PacketIo for Fake {
+        fn delay_us(&mut self, us: u32) -> Result<(), Error> {
+            self.delays.push(us);
+            Ok(())
+        }
+
         fn submit(&mut self, command: Command, data: &mut [u8]) -> Result<PacketResult, Error> {
             self.commands.push(command);
             if !command.input {
@@ -524,24 +558,40 @@ mod tests {
             Ok(0)
         );
         assert_eq!(io.commands.len(), 1);
+    }
 
-        let mut io = Fake::new(&[PacketResult::Nyet]);
-        assert_eq!(
-            run(
-                route(Speed::Full),
-                2,
-                1,
-                3,
-                8,
-                0,
-                true,
-                &mut data,
-                true,
-                &mut io,
-            ),
-            Ok(0)
-        );
-        assert_eq!(io.commands.len(), 1);
+    #[test]
+    fn a_report_that_is_still_on_its_way_is_not_lost() {
+        let poll = |io: &mut Fake, data: &mut [u8]| {
+            run(route(Speed::Low), 2, 1, 3, 8, 0, true, data, true, io)
+        };
+        let mut data = [0; 8];
+        let mut results = vec![PacketResult::Ack];
+        results.extend([PacketResult::Nyet; 4]);
+        results.push(PacketResult::Complete(8));
+        let mut io = Fake::new(&results);
+        assert_eq!(poll(&mut io, &mut data), Ok(8));
+        assert_eq!(io.delays, [125; 5]);
+        let complete = super::super::split::HCSPLT_COMPSPLT;
+        assert!(io.commands[1..].iter().all(|command| command.hcsplt & complete != 0));
+
+        let mut results = vec![PacketResult::Ack];
+        results.extend([PacketResult::Nyet; 5]);
+        let mut io = Fake::new(&results);
+        assert_eq!(poll(&mut io, &mut data), Ok(0));
+    }
+
+    #[test]
+    fn a_control_answer_may_take_longer_than_a_frame() {
+        let mut data = [0; 8];
+        for (nyets, expected) in [(40, Ok(2)), (41, Err(Error::Timeout))] {
+            let mut results = vec![PacketResult::Ack];
+            results.extend(vec![PacketResult::Nyet; nyets]);
+            results.push(PacketResult::Complete(2));
+            let mut io = Fake::new(&results);
+            let result = run(route(Speed::Low), 2, 0, 0, 8, DATA1, true, &mut data, false, &mut io);
+            assert_eq!(result, expected);
+        }
     }
 
     #[test]
@@ -634,6 +684,45 @@ mod tests {
     }
 
     #[test]
+    fn control_nak_after_ack_restarts_start_split() {
+        let mut io = Fake::new(&[
+            PacketResult::Ack,
+            PacketResult::Nak,
+            PacketResult::Ack,
+            PacketResult::Complete(2),
+        ]);
+        let mut data = [0; 8];
+        let count = run(
+            route(Speed::Full),
+            2,
+            0,
+            0,
+            8,
+            DATA1,
+            true,
+            &mut data,
+            false,
+            &mut io,
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(io.commands.len(), 4);
+        assert_ne!(
+            io.commands[1].hcsplt & super::super::split::HCSPLT_COMPSPLT,
+            0
+        );
+        assert_eq!(
+            io.commands[2].hcsplt & super::super::split::HCSPLT_COMPSPLT,
+            0
+        );
+        assert_ne!(
+            io.commands[3].hcsplt & super::super::split::HCSPLT_COMPSPLT,
+            0
+        );
+        assert_eq!(io.delays.iter().filter(|&&us| us == 1_000).count(), 1);
+    }
+
+    #[test]
     fn complete_split_nyet_retries_without_restarting_start() {
         let mut io = Fake::new(&[
             PacketResult::Ack,
@@ -664,6 +753,50 @@ mod tests {
             io.commands[2].hcsplt & super::super::split::HCSPLT_COMPSPLT,
             0
         );
+    }
+
+    #[test]
+    fn control_answer_survives_more_than_eight_naks() {
+        let mut results = vec![PacketResult::Nak; 50];
+        results.extend([PacketResult::Ack, PacketResult::Complete(2)]);
+        let mut io = Fake::new(&results);
+        let mut data = [0; 8];
+        let count = run(
+            route(Speed::Full),
+            2,
+            0,
+            0,
+            8,
+            DATA1,
+            true,
+            &mut data,
+            false,
+            &mut io,
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(io.commands.len(), 52);
+        assert_eq!(io.delays.iter().filter(|&&us| us == 1_000).count(), 50);
+
+        let mut results = vec![PacketResult::Nak; 50];
+        results.push(PacketResult::Complete(2));
+        let mut io = Fake::new(&results);
+        let count = run(
+            Route::direct(Speed::Full),
+            2,
+            0,
+            0,
+            64,
+            DATA1,
+            true,
+            &mut data,
+            false,
+            &mut io,
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(io.commands.len(), 51);
+        assert_eq!(io.delays.iter().filter(|&&us| us == 1_000).count(), 50);
     }
 
     #[test]

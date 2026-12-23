@@ -115,10 +115,7 @@ impl usb_service::RoundStack for StackRound {
         network::with_stack(|stack| stack.receive_frame(frame));
     }
 
-    fn take_frame(
-        &mut self,
-        buffer: &mut [u8; mantos_core::net::stack::MAX_FRAME],
-    ) -> Option<usize> {
+    fn take_frame(&mut self, buffer: &mut [u8]) -> Option<usize> {
         let frame = network::take_frame(buffer);
         self.frames |= frame.is_some();
         frame
@@ -147,9 +144,7 @@ fn show_diagnosis() {
     if OVERLAY_SHOWN.swap(true, Ordering::Relaxed) {
         return;
     }
-    let mut text = [0u8; crate::usb_diagnosis::CAPACITY];
-    let length = crate::usb_diagnosis::with_log(|log| log.render(&mut text));
-    crate::screen::usb_diagnosis(&text[..length]);
+    crate::usb_diagnosis::with_output(crate::screen::usb_diagnosis);
 }
 
 #[cfg(not(feature = "serial-network"))]
@@ -161,12 +156,13 @@ fn connect_network<H: Host>(
     let Some(host) = host else {
         return Ok(None);
     };
-    host.renew();
     if let Some(device) = service.network() {
         crate::smsc95xx::prepare(host, device, mac)?;
         return Ok(Some(UsbNetwork { device }));
     }
-    let device = crate::enumerate::ethernet(host)?;
+    host.renew();
+    let (device, _) = crate::enumerate::ethernet_and_hub(host)?;
+    host.renew();
     service.set_network(device);
     crate::smsc95xx::prepare(host, device, mac)?;
     Ok(Some(UsbNetwork { device }))
@@ -200,7 +196,7 @@ fn initialize(host: &mut impl Host, service: &mut Service) -> Result<(), Error> 
             service.attach_hub(hub, 2);
         } else {
             let info = enumerate_device(host, route, 1)?;
-            service.attach_direct(host, &info)?;
+            service.attach_direct(&info)?;
         }
     }
     #[cfg(feature = "serial-network")]
@@ -212,7 +208,7 @@ fn initialize(host: &mut impl Host, service: &mut Service) -> Result<(), Error> 
             service.attach_hub(hub, 1);
             service.scan_step(host)?;
         } else {
-            service.attach_direct(host, &info)?;
+            service.attach_direct(&info)?;
         }
     }
     Ok(())
@@ -250,7 +246,7 @@ fn run_round<H: Host>(
 
 fn run(
     mac: Option<[u8; 6]>,
-    mut service: &mut Service,
+    service: &mut Service,
     started_ms: u64,
     last_publish_ms: &mut u64,
 ) -> Result<(), Error> {
@@ -267,11 +263,7 @@ fn run(
     if let Some(controller) = host.as_mut() {
         if let Ok(route) = controller.root_route() {
             crate::usb_diagnosis::with_log(|log| {
-                let speed = match route.speed {
-                    Speed::Low => 1,
-                    Speed::Full => 2,
-                    Speed::High => 3,
-                };
+                let speed = crate::usb_diagnosis::speed_code(route.speed);
                 log.event(
                     crate::usb_diagnosis::time_ms(),
                     format_args!("controller start speed={speed}"),
@@ -313,7 +305,7 @@ fn run(
         if let Some(controller) = host.as_mut() {
             controller.renew();
         }
-        let round_result = run_round(host.as_mut(), &mut service, &mut network, &mut state, mac);
+        let round_result = run_round(host.as_mut(), service, &mut network, &mut state, mac);
         let now = now_ms();
         let dirty = crate::usb_diagnosis::with_log(|log| log.dirty());
         if (now >= started_ms + 10_000 && *last_publish_ms == 0)
@@ -336,12 +328,13 @@ fn run(
 
 /// The single USB/network thread. A controller or hub failure restarts everything.
 pub extern "C" fn thread() {
+    static mut SERVICE: Service = Service::new();
     let mac = network::configured_mac();
-    let mut service = Service::new();
+    let service = unsafe { &mut *core::ptr::addr_of_mut!(SERVICE) };
     let started_ms = now_ms();
     let mut last_publish_ms = 0;
     loop {
-        let result = run(mac, &mut service, started_ms, &mut last_publish_ms);
+        let result = run(mac, service, started_ms, &mut last_publish_ms);
         if result.is_err() {
             crate::usb_diagnosis::with_log(|log| {
                 log.restart(

@@ -376,7 +376,7 @@ mod firmware {
         }
         let mut host = recorder.checkpoint(3, host, |_| 0)?;
 
-        let device = enumerate::ethernet(&mut host);
+        let device = enumerate::ethernet_and_hub(&mut host).map(|(device, _)| device);
         let device_word =
             |d: &Device| u32::from_le_bytes([d.address, d.bulk_in, d.bulk_out, 0]);
         #[cfg(feature = "ethernet-log")]
