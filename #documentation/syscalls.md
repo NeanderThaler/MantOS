@@ -143,14 +143,14 @@ Launch errors are `-1` for invalid input or other load failure, `-2` for a full 
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
-| 90 | `SYS_PIPE_CREATE` | `out: ptr`, `close: u32` | With `close=0`, writes read/write ends as two `u32` values and returns `0`. With nonzero `close`, closes that pipe end and returns `0`. |
+| 90 | `SYS_PIPE_CREATE` | `out: ptr`, `close: u32` | With `close=0`, writes read/write ends as two `u32` values and returns `0`. With nonzero `close`, closes that pipe end and returns `0`; only the owner of an untransferred end may close it. |
 | 91 | `SYS_RUN_STREAM` | `options: in ptr`, `result: out ptr` | Starts with explicit streams. The result record contains `pid: u32`, `error: i32`, and `group: u32`; launch errors are in `error`, separately from the PID. |
-| 92 | `SYS_READ_STDIN` | `out: ptr`, `capacity: word`, `wait: word` | Reads at most 2,048 bytes from standard input. Returns a byte count, `0` at end, `-2` when nonblocking input is empty, or a negative error. |
+| 92 | `SYS_READ_STDIN` | `out: ptr`, `capacity: word`, `wait: word` | Reads at most 1,024 bytes from standard input. Returns a byte count, `0` at end, `-2` when nonblocking input is empty, or a negative error. |
 | 93 | `SYS_WRITE_ERROR` | `in: ptr`, `length: word` | Writes to the error stream, normally the terminal rather than the data pipe; returns a byte count or `-1`. |
 
 Call 91 uses a fixed C layout made of `u64` fields: `path`, `argv`, `argc`, three `StreamSpec` values (`input`, `output`, `error`), and `group`. Each `StreamSpec` contains `kind`, `handle`, and `path`, all `u64`. Kind 0 is the console, 1 is a transferred pipe end, 2 is file input, 3 is truncating file output, and 4 is append output. File `path` points to a NUL-terminated UTF-8 path. `argv` follows call 32's pointer convention. A zero group asks the kernel to create a group; its ID is returned in the result. Programs in one group are all ended by Ctrl+C. For these newly started grouped processes, call 15 returns a nonnegative exit status; launch and wait errors remain negative. Old calls keep their existing behavior.
 
-A pipe holds one allocator page. A full pipe waits for a reader, an empty pipe waits for a writer, a closed reader makes writes fail, and the last closed writer gives end-of-input. File output uses a whole-file write for the first truncating chunk and atomic append for later chunks and `>>`, in chunks of at most 2,048 bytes. File input uses ranged reads and then returns end. All stream resources are released on exit, kill, and fault.
+A pipe holds one allocator page. A full pipe waits for a reader, an empty pipe waits for a writer, a closed reader makes writes fail, and the last closed writer gives end-of-input. File output uses a whole-file write for the first truncating chunk and atomic append for later chunks and `>>`, in large chunks. File input uses ranged reads and then returns end. Filesystem operations run with interrupts enabled. All stream resources are released on exit, kill, and fault. Diagnostics use call 93 and remain on the error stream, normally the terminal, rather than entering a data pipe or redirected output file.
 
 ## Graphics and mouse
 

@@ -29,13 +29,13 @@ fn write_terminal<T: Target>(id: u64, bytes: &[u8]) -> u64 {
 }
 
 pub fn write_char<T: Target>(byte: u8) -> u64 {
-    let handle = crate::io::current_streams::<T>().map_or(0, |streams| streams.output);
+    let (handle, terminal) = crate::runtime::current_output::<T>();
     if handle != 0 {
         if crate::io::write_handle::<T>(handle, &[byte]).is_err() {
             return STREAM_ERROR;
         }
     } else {
-        match current_terminal::<T>() {
+        match terminal {
             0 => T::Console::write_byte(byte),
             id => {
                 write_terminal::<T>(id, &[byte]);
@@ -93,7 +93,7 @@ pub fn write_unicode<T: Target>(scalar: u64) -> u64 {
     let Some(character) = u32::try_from(scalar).ok().and_then(char::from_u32) else {
         return INVALID;
     };
-    let handle = crate::io::current_streams::<T>().map_or(0, |streams| streams.output);
+    let (handle, terminal) = crate::runtime::current_output::<T>();
     if handle != 0 {
         if crate::io::write_handle::<T>(
             handle,
@@ -104,7 +104,7 @@ pub fn write_unicode<T: Target>(scalar: u64) -> u64 {
             return STREAM_ERROR;
         }
     } else {
-        match current_terminal::<T>() {
+        match terminal {
             0 => T::Console::write_character(character),
             id => {
                 write_terminal::<T>(id, character.encode_utf8(&mut [0; 4]).as_bytes());

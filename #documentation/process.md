@@ -32,8 +32,9 @@ event arrives. The running and idle threads are not in the ready list.
 
 The kernel can hold the current thread: no other thread runs, but interrupts still
 do, so the clock and the keyboard go on. Reading and writing files and starting a
-program work this way. The last `release` does a switch that was due meanwhile. A
-held thread must not wait or end itself; it may end others.
+program work this way; redirected file I/O also runs with interrupts enabled,
+outside the short stream-handle locks. The last `release` does a switch that was due
+meanwhile. A held thread must not wait or end itself; it may end others.
 
 The target calls scheduler methods with interrupts disabled. On the PC, the
 [PC scheduler](../kernel/x64/src/sched/mod.rs) switches `CR3`, updates the TSS,

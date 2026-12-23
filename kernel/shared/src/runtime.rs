@@ -119,6 +119,9 @@ pub trait Target: Sized {
     /// interrupt state is preserved. Returns `None` if there are none.
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
 
+    #[cfg(test)]
+    fn observe_file_operation() {}
+
     /// Like [`files`](Self::files), but enables interrupts for this operation.
     /// The switch before `files` takes its hold is harmless: no file access has
     /// started, and the next thread cannot still own the filesystem guard.
@@ -447,6 +450,13 @@ pub fn current_terminal<T: Target>() -> u64 {
     locked::<T, _>(|table| T::current_process().map_or(0, |index| table.get(index).terminal))
 }
 
+pub fn current_output<T: Target>() -> (u32, u64) {
+    locked::<T, _>(|table| T::current_process().map_or((0, 0), |index| {
+        let process = table.get(index);
+        (process.output, process.terminal)
+    }))
+}
+
 /// Ends the processes that use a closed terminal. They could no longer be seen
 /// or reached. The caller cannot end itself here; it is marked instead, and
 /// the kill syscall ends it.
@@ -623,6 +633,8 @@ pub(crate) mod tests {
         map_fails: bool,
         pause_kills: bool,
         module_files: bool,
+        interrupts_disabled: bool,
+        file_interrupts_enabled: bool,
         freed: Vec<u64>,
         woken: Vec<usize>,
         /// Memory of the running process, from address zero.
@@ -644,6 +656,8 @@ pub(crate) mod tests {
             map_fails: false,
             pause_kills: false,
             module_files: false,
+            interrupts_disabled: false,
+            file_interrupts_enabled: false,
             freed: Vec::new(),
             woken: Vec::new(),
             memory: Vec::new(),
@@ -685,6 +699,10 @@ pub(crate) mod tests {
 
     pub(crate) fn set_module_files(value: bool) {
         machine(|machine| machine.module_files = value);
+    }
+
+    pub(crate) fn file_interrupts_enabled() -> bool {
+        machine(|machine| machine.file_interrupts_enabled)
     }
 
     pub(crate) fn reset_processes() {
@@ -775,10 +793,18 @@ pub(crate) mod tests {
         type Console = Self;
 
         fn interrupt_save() -> usize {
-            0
+            machine(|machine| {
+                let saved = usize::from(machine.interrupts_disabled);
+                machine.interrupts_disabled = true;
+                saved
+            })
         }
-        fn interrupt_restore(_: usize) {}
-        fn enable_interrupts() {}
+        fn interrupt_restore(saved: usize) {
+            machine(|machine| machine.interrupts_disabled = saved != 0);
+        }
+        fn enable_interrupts() {
+            machine(|machine| machine.interrupts_disabled = false);
+        }
         fn log(text: &str) {
             machine(|machine| machine.printed.push_str(text));
         }
@@ -935,6 +961,10 @@ pub(crate) mod tests {
                 static TERMINALS: *mut Terminals = Box::into_raw(Box::new(Terminals::new()));
             }
             TERMINALS.with(|terminals| *terminals)
+        }
+        #[cfg(test)]
+        fn observe_file_operation() {
+            machine(|machine| machine.file_interrupts_enabled = !machine.interrupts_disabled);
         }
         fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
             if machine(|machine| machine.module_files) {
