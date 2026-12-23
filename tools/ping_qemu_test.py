@@ -8,6 +8,9 @@ import subprocess
 import sys
 import time
 
+from kernel_set import DiskSets
+from conformance import _install_stage1, _install_stage2
+
 import dns_qemu_test as dns
 
 
@@ -36,13 +39,12 @@ def main():
     run_dir.mkdir(parents=True, exist_ok=True)
     disk = run_dir / "disk.img"
     shutil.copyfile(args.disk, disk)
-    kernel = Path(args.kernel).read_bytes()
-    if not 0 < len(kernel) <= 524288:
+    if not Path(args.kernel).stat().st_size:
         raise ValueError("invalid kernel size")
-    with disk.open("r+b") as output:
-        output.seek(512)
-        output.write(kernel)
-        output.write(bytes(524288 - len(kernel)))
+    sets = DiskSets(disk, args.mcopy)
+    _install_stage1(disk, run_dir)
+    _install_stage2(run_dir, sets)
+    sets.install(args.kernel, "ping-test")
     subprocess.run(
         [args.mcopy, "-o", "-i", f"{disk}@@1048576", args.program, "::/bin/ping"],
         check=True,

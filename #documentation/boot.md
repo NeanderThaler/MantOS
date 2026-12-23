@@ -15,7 +15,7 @@ sequenceDiagram
     S2->>PM: Load KERNEL.SYS at 0xB000
     PM->>PM: Enter 32-bit protected mode
     PM->>PK: Call C++ kernel_main() at 0xB200
-    PK->>PK: Read 1,024 sectors from LBA 1 to 0x100000
+    PK->>PK: Read and verify current, then fallback, from FAT32
     PK->>PK: Prepare paging and enter long mode
     PK->>RK: Jump to Rust _start at 0x100000
     RK->>RK: Set RSP and call Rust kernel_main()
@@ -29,10 +29,11 @@ The current workflow expects a raw image named `mantoshdd.img` with this layout:
 - An active (bootable) primary partition.
 - The partition starts at sector 2048, which is byte offset 1,048,576.
 - The partition contains a FAT32 filesystem.
-- `BOOT2.SYS` and `KERNEL.SYS` are files in the FAT32 root directory.
+- `BOOT2.SYS` and `KERNEL.SYS` are files in the FAT32 root directory. `KERNEL.SYS` is the 32-bit pre-kernel, not the 64-bit kernel set.
+- `/MantOS/kernel/current` and `/MantOS/kernel/fallback` contain `kernel.sys` and `set.yml` for the 64-bit kernel.
 - The first sector contains the stage 1 bootloader while retaining the partition table.
 
-The Makefile's `copystuff` target mounts the partition using a loop-device offset of 1,048,576 bytes. `copyboot.py` then writes the assembled stage 1 bytes to sector 0.
+The Makefile's `copystuff` target mounts the partition using a loop-device offset of 1,048,576 bytes. `copyboot.py` then writes the assembled stage 1 bytes to sector 0. `tools/kernel_set.py` installs the 64-bit image and its list with mtools; it validates an old `current` before copying it to `fallback`.
 
 ## Stage 1: MBR loader
 
@@ -59,11 +60,13 @@ Stage 1 uses BIOS INT 13 CHS reads. Its partition LBA handling is limited to the
 5. Reads the file's cluster data into `0xB000`, with code intended to follow subsequent FAT clusters.
 6. Jumps to `0xB000`, where the protected-mode stub begins.
 
-The FAT32 loading path is experimental. In particular, CHS geometry, 16-bit values, directory scanning, and cluster-chain handling should be reviewed before using the bootloader with large or differently formatted images.
+Stage 2 uses a bounded LBA28 FAT32 root-file reader with a low bounce sector and segment-window copies. It checks partition geometry, cluster numbers, chain length, and the pre-kernel size. The C++ pre-kernel performs the full nested-path, long-name, fragmentation, size, and SHA-256 checks for the 64-bit kernel sets.
 
 ## Protected-mode stub
 
-`KERNEL.SYS` is the concatenation of `boot/stage2/bootkernel.bin` and the flat `kernel.bin`. The stub starts at `0xB000` and the 32-bit pre-kernel code starts at `0xB200`. The raw 64-bit Rust kernel image is written separately to LBA 1.
+`KERNEL.SYS` is the concatenation of `boot/stage2/bootkernel.bin` and the flat `kernel.bin`. The stub starts at `0xB000` and the 32-bit pre-kernel code starts at `0xB200`. The raw 64-bit Rust kernel image is stored in a kernel-set folder; LBA 1 is only the legacy recovery slot.
+
+The raw 64-bit Rust kernel is stored as `/MantOS/kernel/current/kernel.sys` (or `fallback`). The legacy fixed slot at LBA 1 is used only when neither set is valid and its image-end magic is valid.
 
 [bootkernel.asm](../boot/stage2/bootkernel.asm) and [switch_pm.asm](../boot/stage2/switch_pm.asm) perform the transition:
 
@@ -77,7 +80,7 @@ The stub prints a protected-mode message through VGA memory and calls the pre-ke
 
 ## Pre-kernel entry and one-way handoff
 
-[kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function in the [kernelCPP pre-kernel](pre-kernel.md). The current function reads the raw 64-bit Rust kernel from LBA 1, prepares identity mappings, enters long mode, and jumps to the Rust `_start` entry at `0x100000`. It is a one-way handoff: the pre-kernel is not the runtime kernel and does not resume after the jump.
+[kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function in the [kernelCPP pre-kernel](pre-kernel.md). The pre-kernel finds the first FAT32 partition, resolves long or short names case-insensitively, follows checked cluster chains, and verifies `set.yml`, file size, and SHA-256. It tries `current`, then `fallback`, then a valid legacy image. Loading uses a staging area at `0x2000000` and copies to `0x100000` only after validation. The E820 map must cover the reserved kernel window. The pre-kernel prepares identity mappings, enters long mode, and jumps to the Rust `_start` entry at `0x100000`; the selected set is passed in the boot word at `0x9004`.
 
 The Rust kernel later initializes its own 64-bit IDT and user-mode support. The legacy C++ GDT, IDT, drivers, shell, and allocator details are documented in the [pre-kernel guide](pre-kernel.md).
 

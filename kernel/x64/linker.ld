@@ -15,5 +15,5 @@ SECTIONS
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 
-/* The boot stack grows down from 0x300000 and holds a 64 KiB file buffer. */
-ASSERT(__bss_end <= 0x2e0000, "Kernel BSS leaves less than 128 KiB for the boot stack")
+/* The kernel occupies 0x100000..0x800000; its boot stack is at 0x900000. */
+ASSERT(__bss_end <= 0x800000, "Kernel image and BSS exceed the reserved 7 MiB window")

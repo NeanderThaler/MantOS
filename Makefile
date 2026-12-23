@@ -115,7 +115,7 @@ MRUSTC_ENTRY = $(MRUSTC_DIR)/target/entry.o
 MRUSTC_RS_SOURCES = $(wildcard $(MRUSTC_DIR)/src/*.rs $(MRUSTC_DIR)/../sdk/src/*.rs)
 
 # -g: Use debugging symbols in gcc
-CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
+CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie -ffunction-sections -fdata-sections
 
 # First rule is run by default
 boot_stage1: boot/stage1/boot_stage1.bin
@@ -198,9 +198,7 @@ $(KERNEL64_BIN): $(KERNEL64_ELF)
 	objcopy -O binary $< $@
 
 $(KERNEL64_SYS): $(KERNEL64_BIN)
-	@size=$$(stat -c %s $<); if [ $$size -gt 524288 ]; then echo "kernel64 image exceeds 512 KiB loader capacity" >&2; exit 1; fi
-	dd if=$< of=$@ bs=512 conv=sync status=none
-	truncate -s 524288 $@
+	cp $< $@
 
 $(MODULE_EXAMPLE): tools/make_example_module.py
 	python3 tools/make_example_module.py
@@ -440,7 +438,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo umount /dev/loop40
 	sudo losetup -d /dev/loop40
 	python copyboot.py
-	dd if=$(KERNEL64_SYS) of=mantoshdd.img bs=512 seek=1 conv=notrunc status=none
+	python3 tools/kernel_set.py install --disk mantoshdd.img --kernel $(KERNEL64_BIN) --version 1
 
 kernelhello.bin: boot/stage1/bootsect_hello.bin
 		cat $^ > kernelhello.bin
@@ -448,7 +446,7 @@ kernelhello.bin: boot/stage1/bootsect_hello.bin
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
 kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
-	${LD} -o $@ $^ -Ttext 0xB200 --oformat binary
+	${LD} -o $@ $^ -Ttext 0xB200 --gc-sections --oformat binary
 
 kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
 	${LD} -o $@ $^ -Ttext 0xB200
@@ -484,6 +482,8 @@ umountImage:
 
 %.o: %.asm
 	nasm $< -f elf -o $@
+
+boot/stage2/boot_stage2.bin: boot/stage2/root_loader.asm
 
 %.bin: %.asm
 	nasm $< -f bin -o $@
