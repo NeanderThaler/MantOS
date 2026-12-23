@@ -91,6 +91,7 @@ pub const SYS_SHARE_MAP: u64 = 76;
 pub const SYS_SHARE_UNMAP: u64 = 77;
 pub const SYS_LOG_READ: u64 = 78;
 pub const SYS_RESTART: u64 = 79;
+pub const SYS_INTERRUPTED: u64 = 80;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -116,6 +117,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_RUN_WITH_ARGS => run::<T>(first, second, third),
         SYS_WAIT => wait::<T>(first),
         SYS_KILL => kill::<T>(first),
+        SYS_INTERRUPTED => interrupted::<T>(),
         SYS_YIELD => {
             T::yield_now();
             0
@@ -226,11 +228,19 @@ fn wait<T: Target>(id: u64) -> u64 {
     if terminal_calls::take_interrupt::<T>() && runtime::interrupt::<T>(id as u32) {
         return negative(EXIT_INTERRUPT);
     }
+    // A marked program is still running; its parent keeps waiting for it.
     match runtime::wait::<T>(id as u32) {
         Ok(status) => negative(status),
         Err(ERROR_BUSY) => negative(ERROR_BUSY),
         Err(_) => negative(ERROR_NOT_FOUND),
     }
+}
+
+fn interrupted<T: Target>() -> u64 {
+    let Some(index) = T::current_process() else {
+        return 0;
+    };
+    u64::from(locked::<T, _>(|table| table.take_interrupted(index)))
 }
 
 fn kill<T: Target>(id: u64) -> u64 {

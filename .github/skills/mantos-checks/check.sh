@@ -73,7 +73,7 @@ prepare_disk() {
   run "pre-kernel" make bootkernel
   if [ -n "${MANTOS_DISK:-}" ] || [ -f "$base" ]; then
     # Reading it from the Windows disk takes long, so a copy stays in WSL.
-    cp -u "$base" "$W/base-disk.img" && cp "$W/base-disk.img" "$disk" || { echo "FAIL  no disk image; set MANTOS_DISK"; fail=1; finish; }
+    flock "$W/base-disk.lock" cp -u "$base" "$W/base-disk.img" && cp "$W/base-disk.img" "$disk" || { echo "FAIL  no disk image; set MANTOS_DISK"; fail=1; finish; }
     run "update PC disk" python3 tools/make_disk.py --update --output "$disk" --kernel kernel/x64/kernel64.bin --version ci
   else
     rm -f "$disk"
@@ -151,9 +151,14 @@ esac
 host_checks
 [ "$mode" = quick ] && finish
 
-# Several large checks at once overload the PC, and the emulators miss their time limits.
-exec 8> /tmp/mantos-heavy.lock
-flock -n 8 || { echo "waiting for another check"; flock 8; }
+# Too many large checks at once overload the PC, and the emulators miss their time limits.
+take_place() {
+  for lock in /tmp/mantos-heavy-2.lock /tmp/mantos-heavy.lock; do
+    exec 8> $lock && flock -n 8 && return
+  done
+  return 1
+}
+take_place || { echo "waiting for another check"; until take_place; do sleep 5; done; }
 artifacts=$W/artifacts/$(basename "$tree")
 
 case "$mode" in

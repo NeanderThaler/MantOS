@@ -10,7 +10,7 @@ The entry point in [main.rs](../../programs/parent/src/main.rs) performs these c
 2. Wait for the child and require exit status `42`.
 3. Verify that an invalid run pointer is rejected with `-1`.
 4. Verify that an invalid console-write buffer is rejected with `-1` and an empty write returns `0` through syscall 22.
-5. Start `/bin/worker fault`, which reads kernel memory, and require exit status `139`.
+5. Start `/bin/worker` with `fault`, `execute-data`, `execute-stack`, `execute-heap`, `write-code`, and `write-rodata`; require exit status `139` for each forbidden operation.
 6. Verify that waiting for an already-reaped PID returns `-4`.
 7. Verify that running a missing executable returns `-4`.
 8. Verify that attempting to run `/hello.txt` as an ELF returns `-1`.

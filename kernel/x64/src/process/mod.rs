@@ -51,7 +51,7 @@ pub fn restart() -> ! {
     unsafe {
         core::arch::asm!("cli");
         core::arch::asm!("lidt [{}]", in(reg) core::ptr::addr_of!(idt), options(nostack));
-        core::arch::asm!("int3", options(nomem, nostack));
+        core::arch::asm!("int3");
     }
     loop {}
 }
@@ -254,10 +254,6 @@ pub fn wait(pid: u32) -> Result<i32, i32> {
     runtime::wait::<Pc>(pid)
 }
 
-pub fn waitall() -> Result<(), i32> {
-    runtime::wait_all::<Pc>()
-}
-
 pub fn account_tick(index: usize) {
     locked(|table| table.account_tick(index));
 }
@@ -282,6 +278,5 @@ mod tests {
     fn unknown_processes_are_reported() {
         assert!(!is_running(1));
         assert_eq!(wait(0xffffffff), Err(ERROR_NOT_FOUND));
-        assert_eq!(waitall(), Ok(()));
     }
 }

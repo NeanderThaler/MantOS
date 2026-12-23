@@ -15,6 +15,14 @@ use crate::usb::{Setup, Speed};
 use std::collections::VecDeque;
 use std::vec::Vec;
 
+#[derive(Default)]
+struct Times {
+    frames: u64,
+    ports: u64,
+    keyboard: u64,
+    sleep: u64,
+}
+
 const DEVICE: [u8; 18] = [18, 1, 0x10, 1, 0, 0, 0, 8, 0x6d, 4, 0x1f, 0xc3, 0, 1, 1, 2, 0, 1];
 const CONFIGURATION: [u8; 59] = [
     9, 2, 59, 0, 2, 1, 0, 0xa0, 45, // configuration
@@ -47,6 +55,8 @@ struct Board {
     nyets_left: usize,
     // What the controller remembers between reports.
     host_toggle: u32,
+    port_reads: usize,
+    keyboard_polls: usize,
 }
 
 impl Board {
@@ -70,6 +80,8 @@ impl Board {
             waiting: None,
             nyets_left: 0,
             host_toggle: 0,
+            port_reads: 0,
+            keyboard_polls: 0,
         }
     }
 
@@ -103,6 +115,9 @@ impl Board {
 
     fn hub_request(&mut self, setup: Setup, data: &mut [u8]) -> usize {
         self.update_port();
+        if setup.request_type == 0xa3 {
+            self.port_reads += 1;
+        }
         let keyboard = setup.index == PORT;
         match (setup.request_type, setup.request, setup.value) {
             (0xa3, 0, 0) => {
@@ -136,6 +151,7 @@ impl Board {
             return Err(Error::Transfer);
         }
         if endpoint == 1 {
+            self.keyboard_polls += 1;
             assert!(self.configured && self.boot_protocol, "polled too early");
             let Some(report) = self.reports.front() else {
                 return Ok(PacketResult::Nak);
@@ -227,6 +243,8 @@ impl PacketIo for Board {
 impl Host for Board {
     fn control(&mut self, address: u8, setup: Setup, data: &mut [u8]) -> Result<usize, Error> {
         assert_eq!(address, 1, "only the hub is fast");
+        // Three high-speed packets, 20 us each, for one control transfer.
+        self.now_us += 60;
         Ok(self.hub_request(setup, data))
     }
 
@@ -288,11 +306,14 @@ fn service() -> Service {
 /// Rounds of the USB thread for some time. Returns the longest one in microseconds.
 fn rounds(board: &mut Board, service: &mut Service, milliseconds: u64) -> u64 {
     let end = board.now_us + milliseconds * 1000;
+    let mut state = RoundState::new();
     let mut longest = 0;
     while board.now_us < end {
         let start = board.now_us;
         service.poll(board, start / 1000).unwrap();
-        service.scan_step(board).unwrap();
+        if service.scan_due(&mut state, start / 1000) {
+            service.scan_step(board).unwrap();
+        }
         longest = longest.max(board.now_us - start);
         board.now_us = board.now_us.max(start + 10_000);
     }
@@ -312,6 +333,278 @@ fn type_and_read(board: &mut Board, service: &mut Service, keys: &[u8]) -> Vec<u
     core::iter::from_fn(input::read_key).collect()
 }
 
+#[derive(Clone, Copy)]
+struct LoadOptions {
+    burst_yield: bool,
+    slow_poll: bool,
+    idle_scan: bool,
+}
+
+const OLD_LOAD: LoadOptions = LoadOptions {
+    burst_yield: false,
+    slow_poll: false,
+    idle_scan: false,
+};
+const BURST_ONLY: LoadOptions = LoadOptions {
+    burst_yield: true,
+    ..OLD_LOAD
+};
+const SLOW_POLL_ONLY: LoadOptions = LoadOptions {
+    slow_poll: true,
+    ..OLD_LOAD
+};
+const IDLE_SCAN_ONLY: LoadOptions = LoadOptions {
+    idle_scan: true,
+    ..OLD_LOAD
+};
+const ALL_CHANGES: LoadOptions = LoadOptions {
+    burst_yield: true,
+    slow_poll: true,
+    idle_scan: true,
+};
+
+struct ModelNetwork {
+    now_us: u64,
+}
+
+impl NetworkIo for ModelNetwork {
+    fn receive<H: Host>(
+        &mut self,
+        _: Option<&mut H>,
+        buffer: &mut [u8],
+    ) -> Result<Option<usize>, mantos_core::EthernetError<Error>> {
+        // One 512-byte packet on the bus and 30 us of driver/stack work.
+        self.now_us += 50;
+        buffer[..512].fill(0);
+        Ok(Some(512))
+    }
+
+    fn transmit<H: Host>(
+        &mut self,
+        _: Option<&mut H>,
+        frame: &[u8],
+    ) -> Result<(), mantos_core::EthernetError<Error>> {
+        assert_eq!(frame.len(), 512);
+        self.now_us += 50;
+        Ok(())
+    }
+
+    fn check_link<H: Host>(&mut self, _: Option<&mut H>, _: bool) -> Result<bool, Error> {
+        Ok(true)
+    }
+}
+
+struct ModelStack {
+    outgoing: usize,
+    received: usize,
+    sent: usize,
+}
+
+impl RoundStack for ModelStack {
+    fn set_link(&mut self, _: Link) {}
+
+    fn receive_frame(&mut self, frame: &[u8]) {
+        assert_eq!(frame.len(), 512);
+        self.received += 1;
+    }
+
+    fn take_frame(&mut self, buffer: &mut [u8]) -> Option<usize> {
+        if self.outgoing == 0 {
+            return None;
+        }
+        self.outgoing -= 1;
+        self.sent += 1;
+        buffer[..512].fill(0);
+        Some(512)
+    }
+
+    fn poll(&mut self) {
+        self.outgoing = (self.outgoing + 32).min(64);
+    }
+}
+
+fn loaded_rounds(
+    board: &mut Board,
+    service: &mut Service,
+    milliseconds: u64,
+    key: Option<u8>,
+    options: LoadOptions,
+) -> (Times, Option<u8>) {
+    for input in service.inputs.iter_mut().flatten() {
+        input.interval_ms = if options.slow_poll { 20 } else { 10 };
+    }
+    if let Some(key) = key {
+        board.reports.push_back([0, 0, key, 0, 0, 0, 0, 0]);
+    }
+    let mut network = ModelNetwork {
+        now_us: board.now_us,
+    };
+    let mut stack = ModelStack {
+        outgoing: 64,
+        received: 0,
+        sent: 0,
+    };
+    let mut state = RoundState {
+        active: true,
+        last_link_ms: board.now_us / 1000,
+        ..RoundState::new()
+    };
+    let end = board.now_us + milliseconds * 1000;
+    let port_reads_start = board.port_reads;
+    let keyboard_polls_start = board.keyboard_polls;
+    let mut times = Times::default();
+    while board.now_us < end {
+        let start = board.now_us;
+        network.now_us = start;
+        let before = board.now_us;
+        assert!(serve_network(
+            Some(board),
+            &mut network,
+            &mut stack,
+            &mut state,
+            start / 1000,
+        ));
+        board.now_us = network.now_us;
+        times.frames += board.now_us - before;
+
+        let before = board.now_us;
+        service.poll(board, start / 1000).unwrap();
+        times.keyboard += board.now_us - before;
+
+        let before = board.now_us;
+        let scan = if options.idle_scan {
+            service.scan_due(&mut state, start / 1000)
+        } else if start / 1000 >= state.last_scan_ms + SCAN_MS {
+            state.last_scan_ms = start / 1000;
+            true
+        } else {
+            false
+        };
+        if scan {
+            service.scan_step(board).unwrap();
+        }
+        times.ports += board.now_us - before;
+
+        stack.poll();
+        let wake = if options.burst_yield && state.busy {
+            board.now_us
+        } else {
+            (start + 10_000).max(board.now_us)
+        };
+        times.sleep += wake - board.now_us;
+        board.now_us = wake;
+    }
+    let total = board.now_us - (end - milliseconds * 1000);
+    let accounted = times.frames + times.ports + times.keyboard + times.sleep;
+    std::println!(
+        "{} ms: frames={} us, ports={} us, keyboard={} us, sleep={} us, other={} us; port reads={}, keyboard polls={}, frames in/out={}/{}",
+        milliseconds,
+        times.frames,
+        times.ports,
+        times.keyboard,
+        times.sleep,
+        total - accounted,
+        board.port_reads - port_reads_start,
+        board.keyboard_polls - keyboard_polls_start,
+        stack.received,
+        stack.sent,
+    );
+    (times, core::iter::from_fn(input::read_key).next())
+}
+
+#[test]
+fn network_load_time_report() {
+    let _guard = crate::input::tests::TEST_LOCK.lock().unwrap();
+    for (name, options) in [
+        ("old", OLD_LOAD),
+        ("burst only", BURST_ONLY),
+        ("slow poll only", SLOW_POLL_ONLY),
+        ("idle scan only", IDLE_SCAN_ONLY),
+        ("all", ALL_CHANGES),
+    ] {
+        input::reset();
+        let (mut board, mut service) = (Board::new(0), service());
+        rounds(&mut board, &mut service, 3000);
+        std::println!("{name}");
+        let (times, _) = loaded_rounds(&mut board, &mut service, 1000, None, options);
+        if name == "all" {
+            assert!(times.ports + times.keyboard <= 30_000);
+        }
+    }
+}
+
+/// A peer that answers each frame after a millisecond, as acknowledgements do.
+#[derive(Default)]
+struct Answering {
+    now_us: u64,
+    answer_us: Option<u64>,
+}
+
+impl NetworkIo for Answering {
+    fn receive<H: Host>(
+        &mut self,
+        _: Option<&mut H>,
+        _: &mut [u8],
+    ) -> Result<Option<usize>, mantos_core::EthernetError<Error>> {
+        self.now_us += 50;
+        Ok(self.answer_us.take_if(|time| *time <= self.now_us).map(|_| 512))
+    }
+
+    fn transmit<H: Host>(
+        &mut self,
+        _: Option<&mut H>,
+        _: &[u8],
+    ) -> Result<(), mantos_core::EthernetError<Error>> {
+        self.now_us += 50;
+        self.answer_us = Some(self.now_us + 1000);
+        Ok(())
+    }
+
+    fn check_link<H: Host>(&mut self, _: Option<&mut H>, _: bool) -> Result<bool, Error> {
+        Ok(true)
+    }
+}
+
+#[test]
+fn an_answer_is_not_left_until_the_next_tick() {
+    let mut network = Answering::default();
+    let mut state = RoundState {
+        active: true,
+        ..RoundState::new()
+    };
+    let mut stack = ModelStack {
+        outgoing: 1,
+        received: 0,
+        sent: 0,
+    };
+    while network.now_us < 500_000 {
+        let now_ms = network.now_us / 1000;
+        assert!(serve_network(None::<&mut Board>, &mut network, &mut stack, &mut state, now_ms));
+        // One frame at a time, the next one after the answer.
+        stack.outgoing = usize::from(stack.received == stack.sent);
+        if !state.busy {
+            network.now_us = (network.now_us / 10_000 + 1) * 10_000;
+        }
+    }
+    assert!(stack.received > 300, "{} answers", stack.received);
+
+    let quiet = network.now_us / 1000 + 100;
+    (network.answer_us, stack.outgoing) = (None, 0);
+    assert!(serve_network(None::<&mut Board>, &mut network, &mut stack, &mut state, quiet));
+    assert!(!state.busy, "a quiet network keeps the thread awake");
+}
+
+#[test]
+fn a_key_is_seen_within_30_ms_under_network_load() {
+    let _guard = crate::input::tests::TEST_LOCK.lock().unwrap();
+    input::reset();
+    let (mut board, mut service) = (Board::new(0), service());
+    rounds(&mut board, &mut service, 3000);
+    assert!(ready(&service));
+    let (_, key) = loaded_rounds(&mut board, &mut service, 30, Some(0x04), ALL_CHANGES);
+    assert_eq!(key, Some(0x1e));
+}
+
 #[test]
 fn a_slow_keyboard_behind_the_hub_types_after_a_start_without_power() {
     let _guard = crate::input::tests::TEST_LOCK.lock().unwrap();
@@ -328,6 +621,36 @@ fn a_slow_keyboard_behind_the_hub_types_after_a_start_without_power() {
         let expected = [0x23, 0x12, 0x26, 0x26, 0x18].map(|key| [key, key | 0x80]).concat();
         assert_eq!(typed, expected);
     }
+}
+
+#[test]
+fn fast_scan_finds_startup_and_replug_within_their_bounds() {
+    let _guard = crate::input::tests::TEST_LOCK.lock().unwrap();
+    input::reset();
+    let (mut board, mut service) = (Board::new(0), service());
+    rounds(&mut board, &mut service, 2500);
+    assert!(ready(&service));
+    board.unplug();
+    rounds(&mut board, &mut service, 100);
+    assert!(!ready(&service));
+    board.plug_in();
+    rounds(&mut board, &mut service, 2000);
+    assert!(ready(&service));
+}
+
+#[test]
+fn idle_replug_is_found_within_two_seconds() {
+    let _guard = crate::input::tests::TEST_LOCK.lock().unwrap();
+    input::reset();
+    let (mut board, mut service) = (Board::new(0), service());
+    rounds(&mut board, &mut service, 4000);
+    assert!(ready(&service));
+    board.unplug();
+    rounds(&mut board, &mut service, 100);
+    assert!(!ready(&service));
+    board.plug_in();
+    rounds(&mut board, &mut service, 2000);
+    assert!(ready(&service));
 }
 
 #[test]

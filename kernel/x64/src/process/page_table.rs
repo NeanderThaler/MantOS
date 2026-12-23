@@ -1,9 +1,22 @@
 pub const PRESENT: u64 = 1;
-pub const PRESENT_USER: u64 = 0x07;
+pub const WRITE: u64 = 1 << 1;
+pub const USER: u64 = 1 << 2;
+pub const PRESENT_USER: u64 = PRESENT | WRITE | USER;
 pub const SHARED_PAGE: u64 = 1 << 9;
 pub const NOT_EXECUTE: u64 = 1 << 63;
 pub const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 pub const LARGE_PAGE: u64 = 1 << 7;
+
+pub const fn user_page(writable: bool, executable: bool) -> u64 {
+    let mut flags = PRESENT | USER;
+    if writable {
+        flags |= WRITE;
+    }
+    if !executable {
+        flags |= NOT_EXECUTE;
+    }
+    flags
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageState {
