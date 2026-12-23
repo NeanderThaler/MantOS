@@ -26,6 +26,10 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 - [Small display](st7789-display.md): wiring and findings.
 - [Images and tests](../kernel/arm/rust/README.md): how to build and check them.
 
+## Galaxy Tab S
+
+- [Galaxy Tab S](galaxy-tab.md): the start of a port, the rules that protect the tablet and all runs on it.
+
 ## Programs
 
 The [program guides](programs/index.md) cover all programs and the [SDK](programs/sdk.md).

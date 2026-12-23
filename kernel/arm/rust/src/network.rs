@@ -145,8 +145,13 @@ pub extern "C" fn thread() {
     let Some(mac) = (unsafe { MAC }) else {
         return;
     };
+    run(|| unsafe { connect(mac) })
+}
+
+/// Serves the adapter that `connect` starts, and starts it over when it fails.
+pub fn run<A: Adapter>(mut connect: impl FnMut() -> Result<A, Error>) -> ! {
     loop {
-        let result = unsafe { connect(mac) }.and_then(|mut adapter| serve(&mut adapter));
+        let result = connect().and_then(|mut adapter| serve(&mut adapter));
         let link = match result {
             Err(Error::Link) => Link::Down,
             _ => Link::Missing,

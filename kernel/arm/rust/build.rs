@@ -1,7 +1,20 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    if env::var("CARGO_CFG_TARGET_OS").unwrap() == "none" {
+    println!("cargo:rustc-check-cfg=cfg(armv7)");
+    // The folder of the tablet's Wi-Fi firmware, which is not in the repository.
+    println!("cargo:rustc-check-cfg=cfg(wifi_firmware)");
+    println!("cargo:rerun-if-env-changed=MANTOS_WIFI_FIRMWARE");
+    if env::var_os("MANTOS_WIFI_FIRMWARE").is_some() {
+        println!("cargo:rustc-cfg=wifi_firmware");
+    }
+    // The processor, for `src/cpu.rs`. The board is the feature `tab`.
+    if env::var("TARGET").unwrap().starts_with("armv7") {
+        println!("cargo:rustc-cfg=armv7");
+    }
+    if env::var_os("CARGO_FEATURE_TAB").is_some() {
+        link_for_the_tablet();
+    } else if env::var("CARGO_CFG_TARGET_OS").unwrap() == "none" {
         let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
         let entry = root.join("../start.S");
         let script = root.join("../kernel.ld");
@@ -32,5 +45,31 @@ fn main() {
             println!("cargo:rustc-link-arg-bin={bin}=--defsym=IMAGE_LIMIT={limit}");
             println!("cargo:rustc-link-arg-bin={bin}=-T{}", script.display());
         }
+    }
+}
+
+/// The tablet's images are the self-test and the system. Their `_start`, in the
+/// section `.text.entry`, comes from the object that `MANTOS_TAB_ENTRY` names, or
+/// from `src/tab`.
+fn link_for_the_tablet() {
+    println!("cargo:rerun-if-env-changed=MANTOS_TAB_ENTRY");
+    if env::var("CARGO_CFG_TARGET_OS").unwrap() != "none" {
+        return;
+    }
+    let script = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../native-log.ld");
+    println!("cargo:rerun-if-changed={}", script.display());
+    let entry = env::var("MANTOS_TAB_ENTRY").ok();
+    if let Some(entry) = &entry {
+        println!("cargo:rerun-if-changed={entry}");
+    }
+    for name in ["mantos-selftest", "mantos-tablet"] {
+        let bin = format!("cargo:rustc-link-arg-bin={name}");
+        if let Some(entry) = &entry {
+            println!("{bin}={entry}");
+        }
+        // Where the bootloader puts the kernel, and the end of its first four MiB.
+        println!("{bin}=--defsym=LOAD_ADDRESS=0x20008000");
+        println!("{bin}=--defsym=IMAGE_LIMIT=0x20400000");
+        println!("{bin}=-T{}", script.display());
     }
 }
