@@ -911,6 +911,13 @@ mod tests {
                 self.changes &= !(1 << (setup.value - 16));
                 return Ok(0);
             }
+            if setup.request_type == 0x23 && setup.request == 3 && setup.value == 8 {
+                // The device behind the port only appears once it has power.
+                self.status |= crate::discovery::HUB_PORT_POWER
+                    | crate::discovery::HUB_PORT_CONNECTION;
+                self.changes |= crate::discovery::HUB_PORT_CONNECTION;
+                return Ok(0);
+            }
             Ok(data.len())
         }
         fn bulk_out(&mut self, _: Device, _: &[u8]) -> Result<(), Error> {
@@ -968,6 +975,21 @@ mod tests {
         let mut host = ScanHost::new();
         service.scan_step(&mut host).unwrap();
         assert_eq!(host.reads, 1);
+    }
+
+    #[test]
+    fn a_port_without_power_is_switched_on_and_its_device_found() {
+        let mut service = scan_service();
+        let mut host = ScanHost::new();
+        host.status = 0;
+        // Off, then newly connected, then the search starts.
+        for _ in 0..3 {
+            assert!(service.discovery.is_none());
+            service.scan_port = 2;
+            service.scan_step(&mut host).unwrap();
+        }
+        assert!(service.discovery.is_some());
+        assert_eq!(service.discovery_port, 2);
     }
 
     #[test]

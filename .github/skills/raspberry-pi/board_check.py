@@ -147,11 +147,12 @@ def save_records():
 def restart():
     shell.socket.sendall(b"restart\r\n")
     started = time.time()
-    while time.time() < started + 5:
+    # The Pi stops when its watchdog ends, up to 12 seconds later.
+    while time.time() < started + 16:
         try:
             page()
         except OSError:
-            return "MantOS has ended"
+            return f"MantOS ended after {time.time() - started:.0f} s"
         time.sleep(0.2)
     raise AssertionError("MantOS still answers")
 

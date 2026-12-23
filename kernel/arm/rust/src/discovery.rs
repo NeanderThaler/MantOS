@@ -798,7 +798,8 @@ impl PortDiscovery {
     }
 }
 
-/// Reads a port without powering it or resetting a device.
+/// Reads a port without waiting or resetting a device. The ports are off after the
+/// start of the hub. One that is switched on here shows its device in a later call.
 pub fn port_connection_state(
     host: &mut impl Host,
     hub: &HubInfo,
@@ -806,6 +807,9 @@ pub fn port_connection_state(
 ) -> Result<PortState, Error> {
     let (status, changes) = port_status(host, hub.address, port)?;
     clear_port_changes(host, hub.address, port, changes & HUB_PORT_CONNECTION)?;
+    if status & (HUB_PORT_POWER | HUB_PORT_OVER_CURRENT) == 0 {
+        set_port_feature(host, hub.address, port, HUB_FEATURE_POWER)?;
+    }
     Ok(PortState {
         connected: status & HUB_PORT_CONNECTION != 0 && status & HUB_PORT_OVER_CURRENT == 0,
         changed: changes & HUB_PORT_CONNECTION != 0,
