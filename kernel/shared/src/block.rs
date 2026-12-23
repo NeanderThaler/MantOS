@@ -44,12 +44,41 @@ fn validate_sector(lba: u64, sector_count: u64, buffer_len: usize) -> Result<(),
     sector_byte_range(lba, sector_count).map(|_| ())
 }
 
+pub fn validate_sectors(
+    lba: u64,
+    sector_count: u64,
+    buffer_len: usize,
+) -> Result<usize, BlockError> {
+    if buffer_len % SECTOR_SIZE != 0 {
+        return Err(BlockError::InvalidBufferLength);
+    }
+    let count = buffer_len / SECTOR_SIZE;
+    if count == 0 {
+        return if lba > sector_count {
+            Err(BlockError::OutOfBounds)
+        } else {
+            Ok(0)
+        };
+    }
+    let count_u64 = u64::try_from(count).map_err(|_| BlockError::OffsetOverflow)?;
+    let end = lba
+        .checked_add(count_u64)
+        .ok_or(BlockError::OffsetOverflow)?;
+    if end > sector_count {
+        return Err(BlockError::OutOfBounds);
+    }
+    sector_byte_range(lba + count_u64 - 1, sector_count)?;
+    Ok(count)
+}
+
 /// A 512-byte block device with explicit support and failure semantics.
 ///
 /// Implementations provide the fixed-sector data hooks. The default hooks
 /// reject operations as unsupported. Implementations must leave the output
-/// buffer unchanged on a read error and storage unchanged on a write error.
-/// Written sectors may stay in a cache of the device until [`flush`](Self::flush).
+/// buffer unchanged on a single-sector read error and storage unchanged on a
+/// single-sector write error. A run may leave a read or write prefix when a
+/// later sector fails. Written sectors may stay in a device cache until
+/// [`flush`](Self::flush).
 pub trait BlockDevice {
     fn sector_count(&self) -> u64;
 
@@ -74,6 +103,31 @@ pub trait BlockDevice {
             .try_into()
             .map_err(|_| BlockError::InvalidBufferLength)?;
         self.write_sector_data(lba, buffer)
+    }
+
+    /// Reads a run of neighbouring sectors. The default preserves the
+    /// single-sector device contract.
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        let count = validate_sectors(lba, self.sector_count(), buffer.len())?;
+        for index in 0..count {
+            let offset = index * SECTOR_SIZE;
+            self.read_sector(
+                lba + index as u64,
+                &mut buffer[offset..offset + SECTOR_SIZE],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Writes a run of neighbouring sectors in order. The default preserves
+    /// the single-sector device contract.
+    fn write_sectors(&mut self, lba: u64, buffer: &[u8]) -> Result<(), BlockError> {
+        let count = validate_sectors(lba, self.sector_count(), buffer.len())?;
+        for index in 0..count {
+            let offset = index * SECTOR_SIZE;
+            self.write_sector(lba + index as u64, &buffer[offset..offset + SECTOR_SIZE])?;
+        }
+        Ok(())
     }
 
     /// Device-specific read hook called only with a validated sector slice.

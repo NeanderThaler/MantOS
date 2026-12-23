@@ -95,6 +95,34 @@ Programs and the kernel use one file system: the FAT32 disk, and
 are lost at a restart. A new version of a file is complete before it replaces the
 old one. `/tmp` also works without a disk.
 
+### FAT32 and ATA measurements
+
+The PC uses a write-through LRU sector cache (at most 64 KiB, and at most one
+sixteenth of RAM) for FAT and directory sectors. Neighbouring data sectors use
+bounded ATA run transfers; large runs bypass the cache and invalidate any cached
+copy. A write reaches the device before it returns, and `flush` is delegated.
+Data and FAT writes are flushed before the directory commit, and old clusters
+are freed after that commit. Thus a power loss still leaves the old or the new
+file, with at most leaked clusters; the cache does not postpone a write.
+
+QEMU measurements used the check disk, 40 files of 100 bytes, and a verified 1 MiB
+file. Operations are QEMU block operations, not ATA commands:
+
+| Workload | Before: time / read or write bytes / operations / flushes | After: time / read or write bytes / operations / flushes |
+| --- | --- | --- |
+| List 40 files | 0.017 s / 6,656 B / 13 reads | 0.007 s / 2,048 B / 4 reads |
+| Start `/bin/desktop` | 0.801 s / 524,800 B / 1,025 reads | 0.492 s / 166,912 B / 326 reads |
+| Read 1 MiB with checksum | 10.585 s / 6,986,752 B / 13,646 reads | 1.087 s / 1,108,480 B / 2,165 reads |
+| Write 1 MiB with checksum | 14.826 s / 3,146,240 B / 6,145 writes / 2 | 1.467 s / 1,081,856 B / 2,113 writes / 2 |
+| Write 40 × 100-byte files | 3.506 s / 89,600 B / 175 writes / 86 | 0.447 s / 89,600 B / 175 writes / 86 |
+
+The temporary command probe confirmed multi-sector ATA commands; it is not part
+of the kernel. A calibrated run measured the longest interrupt-disabled filesystem
+guard interval at about 14.38 s before and 2.11 s after. The existing guard still
+covers the whole filesystem operation, so per-sector interrupt latency is not yet
+improved; yielding requires a separate locking change. ATA remains QEMU-tested,
+not physically validated.
+
 For the boot sequence and disk layout, see [Boot process and disk layout](boot.md).
 For the whole system, see [Architecture](architecture.md).
 

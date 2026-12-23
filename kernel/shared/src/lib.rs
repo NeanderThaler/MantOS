@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod block;
+pub mod block_cache;
 pub mod blocks;
 pub mod boot;
 pub mod console;
