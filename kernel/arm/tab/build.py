@@ -97,7 +97,7 @@ def main():
                              "in this file; the image then holds its key")
     parser.add_argument("--mac", help="with --wifi: the tablet's Wi-Fi address")
     parser.add_argument("--seconds", type=int,
-                        help="with --system: restart into Android after this time (40)")
+                        help="with --system: restart into Android after this time (600)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out.resolve()

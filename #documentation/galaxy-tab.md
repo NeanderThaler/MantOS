@@ -2,9 +2,9 @@
 
 ## What runs on the tablet today
 
-The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (40 seconds unless set otherwise) and then restarts into LineageOS: kernel messages on the left of the screen, the picture of the `status` program on the right, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
+The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (10 minutes unless set otherwise) and then restarts into LineageOS: a shell above an on-screen keyboard, and in a second view the kernel messages and the picture of the `status` program, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
 
-Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). Touch and buttons are not read yet. MantOS also reports through the log that LineageOS shows after a restart.
+Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) are written but not yet tried on the tablet. MantOS also reports through the log that LineageOS shows after a restart.
 
 ## Hardware
 
@@ -18,8 +18,27 @@ Over the micro-USB cable, the PC sees the log and has a shell, see [USB console]
 | Screen | 2560×1600, the bootloader's picture at `0x67000000`; bit 4 of `0x144201a4` keeps it updating |
 | Wi-Fi | Broadcom BCM4354 on the SDIO controller `0x12210000`, enabled by pin GPY7(7), 32 kHz clock from the S2MPS11 power chip |
 | USB | DesignWare USB3 controller 2.00a at `0x12000000`, its PHY at `0x12100000`, powered by bit 0 of `0x10040704`; the data lines go through the switch of the MAX77803 (I²C `0x25` on GPB3.6 and 3.7) |
+| Buttons | Volume Up GPX0.2, Volume Down GPX0.3, Home GPX0.5, Power GPX2.2, low while pressed |
+| Touch | Synaptics (RMI4, function F12) at `0x20` on I2C0, reports 2560×1600, attention on GPX1.6; supplies LDO24 (3.3 V) and LDO32 (1.9 V) |
 
 The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it.
+
+## Buttons and touch
+
+The bottom 640 rows of the screen are a keyboard in the system's layout (German at first). It types the scancodes of a PC keyboard into the same queue as the Pi's USB keyboard, so the programs are the same binaries. Shift, Ctrl and AltGr count for the next key; Shift twice locks it. Backspace and the keys with arrows and pages repeat.
+
+Above it are two views:
+
+- **Shell view:** `console` with `msh`, 106 by 20 characters. It appears by itself. Keys go only to this program.
+- **Log view:** the kernel's messages, and the picture of `status` at the right. A crash switches here.
+
+| Button | Effect |
+| --- | --- |
+| Home | Restarts into LineageOS |
+| Power (short) | Switches the view, like the View key |
+| Volume Up, Down | Scroll the shell back and forth |
+
+MantOS returns to LineageOS after Home, after 5 minutes without a touch or button, and at the latest after the time set with `--seconds`. [ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
 
 ## Wi-Fi
 

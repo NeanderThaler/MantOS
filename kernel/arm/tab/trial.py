@@ -99,8 +99,9 @@ class Tablet:
             if time.monotonic() > deadline:
                 sys.exit("the tablet did not restart")
             time.sleep(1)
-        print("restarted; waiting for LineageOS (about a minute)")
-        deadline = time.monotonic() + 300
+        print("restarted; waiting for LineageOS (about a minute after MantOS ends)")
+        # MantOS runs for up to ten minutes by default.
+        deadline = time.monotonic() + 900
         while time.monotonic() < deadline:
             if self.adb("get-state", check=False).strip() == "device" and self.booted():
                 return
