@@ -35,11 +35,12 @@ Records and chained metadata pages come from the page allocator; there are no fi
 
 The program [messages](programs/messages.md) offers `messages serve`, `messages call TEXT`, and `messages speed`. The speed command measures a small request, a 4 KiB request, and 1 MiB moved through shared memory in 64 KiB requests. `messages test` checks both crash orders, a shared round trip, and memory balance.
 
-Measured in QEMU with 10 ms clock ticks (small and 4 KiB values are averages; shared values are per 64 KiB chunk and total per MiB):
+Measured in QEMU and on the board with 10 ms clock ticks (small and 4 KiB values are averages; shared values are per 64 KiB chunk and total per MiB):
 
 | Target | Small request | 4 KiB request | 64 KiB shared | 1 MiB shared total |
 | --- | ---: | ---: | ---: | ---: |
 | PC | 200 µs | 200 µs | 1,875 µs | 30,000 µs |
 | Emulated Pi | 23,240 µs | 22,100 µs | 936,250 µs | 14,980,000 µs |
+| Raspberry Pi 1 B+ | 800 µs | 800 µs | 6,250 µs | 100,000 µs |
 
-These are emulated timings, not hardware benchmarks.
+The first two rows are emulated and say nothing about real machines.

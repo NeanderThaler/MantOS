@@ -25,7 +25,8 @@ import threading
 import time
 import zlib
 
-from check_native_log import PASSED, RETURN, ROOT, Machine, device_tree
+from check_native_log import (PASSED, RETURN, ROOT, TIMER, WATCHDOG_SECONDS, Machine,
+                              device_tree)
 from check_probe import read_symbols
 from check_selftest import patched
 
@@ -261,6 +262,63 @@ class Neighbor:
         assert length == len(body), f"{path}: {len(body)} of {length} bytes"
         return int(head.split()[1]), body
 
+    def module_recovery(self, telnet):
+        """Exercise fallback while the neighbor continues HTTP requests."""
+        def call(request, expected):
+            for _ in range(30):
+                telnet.send(b"messages module-call " + request + b"\r\n")
+                output = telnet.wait_for(b"msh> ")
+                if expected in output:
+                    return output
+                time.sleep(0.2)
+            telnet.send(b"log\r\n")
+            log = telnet.wait_for(b"msh> ")
+            raise AssertionError((request, expected, output, log))
+
+        def listing():
+            telnet.send(b"module\r\n")
+            return telnet.wait_for(b"msh> ")
+
+        def wait_listing(fragment):
+            for _ in range(30):
+                output = listing()
+                if fragment in output:
+                    return output
+                time.sleep(0.2)
+            raise AssertionError((fragment, output))
+
+        call(b"version", b"current")
+        output = wait_listing(b"missing-module off")
+        print("PI MODULE initial:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"messages module-call crash\r\n")
+        telnet.wait_for(b"msh> ")
+        call(b"version", b"fallback")
+        telnet.send(b"module replace test-module /bin/testmodule\r\n")
+        telnet.wait_for(b"msh> ")
+        time.sleep(1)
+        call(b"version", b"current")
+        telnet.send(b"messages module-call hang\r\n")
+        telnet.wait_for(b"msh> ")
+        call(b"version", b"fallback")
+        telnet.send(b"messages module-call crash\r\n")
+        telnet.wait_for(b"msh> ")
+        output = wait_listing(b"test-module off")
+        assert b"failures=3" in output, output
+        print("PI MODULE off after three failures:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"module start test-module\r\n")
+        telnet.wait_for(b"msh> ")
+        call(b"version", b"current")
+        output = wait_listing(b"test-module running current")
+        print("PI MODULE after start:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"module stop test-module\r\n")
+        telnet.wait_for(b"msh> ")
+        output = wait_listing(b"test-module off")
+        print("PI MODULE after stop:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"log\r\n")
+        log = telnet.wait_for(b"msh> ")
+        assert b"module test-module" in log and b"missing-module" in log, log
+        print(log.decode("utf-8", "replace"))
+
     def shell(self):
         """Use the shell over telnet as somebody at a keyboard would."""
         telnet = Connection(self, 23)
@@ -291,6 +349,7 @@ class Neighbor:
             output = telnet.wait_for(b"msh> ")
             assert b"messages-test ok" in output, output
             print(output.decode("utf-8", "replace"))
+            self.module_recovery(telnet)
         telnet.send(b"load 1 100\r\n")
         telnet.wait_for(b"load 1 100\r\n")
         telnet.send(b"\x03")
@@ -575,6 +634,35 @@ def check_restart(qemu, image, tree, directory):
     print("      restart result=passed, watchdog reset observed")
 
 
+def check_hang(qemu, image, tree, directory):
+    """The watchdog is refreshed for ever, but not if the USB thread or the kernel hangs."""
+    step = r"\S*11usb_service5round\S*"
+    for name, code in (("healthy", ()), ("USB thread loops", (0xEAFFFFFE,)),
+                       ("kernel loops without interrupts", (0xF10C00C0, 0xEAFFFFFE))):
+        place = directory / name.replace(" ", "-")
+        place.mkdir()
+        changed = shutil.copy(image, place / image.name)
+        shutil.copy(image.with_suffix(".elf"), place)
+        machine = System(qemu, Path(changed), tree, place)
+        at = machine.symbol(step)
+        machine.process.kill()
+        raw = bytearray(image.read_bytes())
+        raw[at - 0x8000:at - 0x8000 + 4 * len(code)] = struct.pack(f"<{len(code)}I", *code)
+        Path(changed).write_bytes(raw)
+        machine = System(qemu, Path(changed), tree, place)
+        try:
+            deadline = time.monotonic() + 60
+            while (now := machine.word(TIMER)) < 30_000_000:
+                assert time.monotonic() < deadline, f"{name}: the clock stands still at {now}"
+                time.sleep(0.1)
+            fed = machine.word(machine.last_feed)
+        finally:
+            machine.process.kill()
+        expired = now - fed > WATCHDOG_SECONDS * 1_000_000
+        assert expired == bool(code), f"{name}: refreshed {(now - fed) / 1e6:.1f} s ago"
+        print(f"      {name}: at {now / 1e6:.0f} s last refreshed at {fed / 1e6:.1f} s")
+
+
 def check_failure(qemu, image, tree, directory, expected):
     machine = System(qemu, image, tree, directory)
     try:
@@ -600,6 +688,10 @@ def main():
                         help="the last image, for the board, shows a shell instead of the status")
     parser.add_argument("--usb-diagnosis", action="store_true",
                         help="the last image, for the board, shows USB diagnostics if the network fails")
+    parser.add_argument("--test-modules", action="store_true",
+                        help="the last image, for the board, has the test module")
+    parser.add_argument("--seconds", default="60",
+                        help="how long the last image, for the board, runs")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
@@ -614,11 +706,13 @@ def main():
         return image.with_name(name + ".bin")
 
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
-    networked = keep(build("--serial-network", "--startup", *STARTUP), "mantos-network")
+    networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
-    board = [*(["--usb-diagnosis"] if args.usb_diagnosis else []), *(SHELL if args.shell else [])]
+    board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
+             *(["--usb-diagnosis"] if args.usb_diagnosis else []),
+             *(["--test-modules"] if args.test_modules else []), *(SHELL if args.shell else [])]
     if board:
         image = keep(image, "mantos-status")
         board_image = build("--address", args.address, *board)
@@ -638,6 +732,8 @@ def main():
             lambda path: check_without_adapter(args.qemu, image, tree, path),
         "the shell on the display works with a USB keyboard":
             lambda path: check_shell(args.qemu, shell, tree, path, "hello"),
+        "a hanging kernel or USB thread is left to the watchdog":
+            lambda path: check_hang(args.qemu, unlimited, tree, path),
         "restart ends an unlimited run with a watchdog reset":
             lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":
