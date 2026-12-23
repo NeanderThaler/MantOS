@@ -7,7 +7,7 @@ Here, `kernel` means the 64-bit Rust runtime kernel in
 
 ## Entry and initialization
 
-The pre-kernel reads the raw Rust image from LBA 1, builds paging, and enters
+The pre-kernel reads the validated Rust image from the selected kernel set, builds paging, and enters
 long mode. The Rust [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) sets
 `RSP` to `0x300000`, clears BSS, and calls `kernel_main()` in
 [main.rs](../kernel/x64/src/main.rs). The pre-kernel does not return.
@@ -59,9 +59,10 @@ A user page fault can instead add a stack page when the fault is in the allowed
 stack range. Exit, fault, and kill release graphics ownership, sockets, and
 terminals immediately. Process memory is released after the thread stops.
 
-RAM can survive a warm reset. The loader fills only the raw 512 KiB image, so
+RAM can survive a warm reset. The loader fills the raw image and the kernel clears BSS, so
 `_start` clears BSS before Rust code runs. The [linker script](../kernel/x64/linker.ld)
-requires BSS to end at or below `0x2e0000`, leaving room for the boot stack.
+requires BSS to end at or below `0x2E0000`, below the user image;
+the boot stack reservation is `0x2E0000`–`0x300000`.
 
 ## Memory and allocation
 

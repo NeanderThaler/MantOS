@@ -1,6 +1,6 @@
 # Runtime kernel-module updates and rollback
 
-**Status:** design decided on 2026-12-22, not implemented.
+**Status:** PC kernel-set boot is implemented; module updates and `next` remain design work.
 
 ## Purpose and schedule
 
@@ -37,7 +37,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 ```
 
 - Each folder is a **complete set**: one kernel, its modules, and a list with version, size and checksum of each file. A module from one set never runs with the kernel of another one by accident, because the list names the version of the interface.
-- **Boot:** the loader reads the kernel and all modules of the chosen set into memory, and the modules of `fallback` too. The kernel can so start any module before the disk works, and again after the disk driver has crashed.
+- **Boot:** the PC loader reads and verifies the kernel of the chosen set. Loading all modules of both sets is future module work; it is not part of this boot step.
 - **A single module crashes:** its version from `fallback` starts. The files on the disk stay as they are.
 - **The kernel crashes or hangs at the start:** the next boot uses `fallback`.
 - **Update:** a new set goes to `next` and is checked. The next restart tries it once. If it reports success, `current` becomes `fallback` and `next` becomes `current`. If not, `next` is ignored and `current` starts again. Nothing ever writes to the files of the running set.
@@ -45,11 +45,11 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 
 | | PC | Raspberry Pi |
 | --- | --- | --- |
-| Who loads the set | the 32-bit pre-kernel, which reads fixed sectors today and must learn to read files | the firmware, from the first partition; it can take the kernel from a folder and load one more file with the modules |
+| Who loads the set | the 32-bit pre-kernel reads and validates the kernel and `set.yml` in the first FAT32 partition | the firmware, from the first partition; it can take the kernel from a folder and load one more file with the modules |
 | Trying a set once | a note on the disk, written before the start and removed after success | the one-time boot of the firmware (`tryboot`) |
 | A hanging kernel | needs a watchdog; without one, a person restarts the PC | the watchdog resets the board |
 
-Loading from files also removes the limit of 512 KiB for the PC kernel. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
+On the PC the pre-kernel checks the file size and SHA-256 before entering long mode. A bad or missing `current` selects `fallback`; if both are bad, a valid legacy image in the old fixed slot is tried. The old 512 KiB file limit is gone. The remaining limit is the kernel/BSS window below `0x2E0000`, with an E820 usability check; the boot stack is reserved at `0x2E0000..0x300000`. The 64-bit kernel reports the selected set on the serial port. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
 
 ## Goals
 
@@ -214,7 +214,7 @@ See the [service and shared-memory guide](messages.md) for the current interface
 
 This does not depend on the other phases. Loading from `/MantOS/kernel/current` can come first.
 
-- Load the kernel and its modules from `/MantOS/kernel/current` instead of fixed sectors, and from `/MantOS/kernel/fallback` after a failed start.
+- Load the kernel from `/MantOS/kernel/current` instead of fixed sectors, and from `/MantOS/kernel/fallback` after a failed start. Modules are not loaded by this PC boot step yet.
 - Try a new set once from `/MantOS/kernel/next`, then change the names.
 - Test every interruption: a missing, damaged or incomplete set, and a power loss at each step of an update.
 
