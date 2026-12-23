@@ -14,6 +14,7 @@ use core::panic::PanicInfo;
 use mantos_sdk as sdk;
 
 mod app;
+mod browser;
 mod document;
 mod editor;
 mod markdown;
