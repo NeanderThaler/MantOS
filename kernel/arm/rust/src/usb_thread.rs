@@ -306,6 +306,16 @@ fn run(
             controller.renew();
         }
         let round_result = run_round(host.as_mut(), service, &mut network, &mut state, mac);
+        if let Some(controller) = host.as_mut() {
+            let nak = core::mem::take(&mut controller.nak);
+            let nyet = core::mem::take(&mut controller.nyet);
+            if nak != 0 || nyet != 0 {
+                crate::usb_diagnosis::with_log(|log| {
+                    log.nak = log.nak.saturating_add(nak);
+                    log.nyet = log.nyet.saturating_add(nyet);
+                });
+            }
+        }
         let now = now_ms();
         let dirty = crate::usb_diagnosis::with_log(|log| log.dirty());
         if (now >= started_ms + 10_000 && *last_publish_ms == 0)
@@ -322,7 +332,12 @@ fn run(
             show_diagnosis();
         }
         round_result?;
-        sched::wait_event(1);
+        if state.busy {
+            // More frames are queued. Their readers run now, not at the next tick.
+            sched::yield_now();
+        } else {
+            sched::wait_event(1);
+        }
     }
 }
 
