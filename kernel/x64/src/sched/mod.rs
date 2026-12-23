@@ -318,7 +318,7 @@ pub fn exit_current() -> ! {
     scheduler().end(current);
     schedule();
     loop {
-        unsafe { asm!("sti; hlt", options(nomem, nostack)) };
+        unsafe { asm!("sti; hlt", options(nostack)) };
     }
 }
 
