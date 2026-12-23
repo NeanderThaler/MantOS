@@ -371,6 +371,17 @@ fn use_info(mode: DisplayMode) {
     }
 }
 
+/// Whether [`set_mode`] can be expected to accept the size.
+pub fn supports_mode(width: u32, height: u32) -> bool {
+    if !prepare() {
+        return false;
+    }
+    let Some(framebuffer) = get() else { return false };
+    framebuffer.mode.resized(width, height).is_some_and(|mode| {
+        mode.frame_size() <= u64::from(dispi_read(DISPI_MEMORY_64K)) * 0x10000
+    })
+}
+
 /// Changes the size of the screen. The caller must then draw all of it. If the
 /// display refuses the size, everything stays as it was.
 pub fn set_mode(width: u32, height: u32) -> bool {

@@ -170,15 +170,27 @@ fn diagnose(bus: &mut Bus) {
 }
 
 fn pointer() -> Pointer {
-    Pointer::new(
-        picture::DESKTOP_WIDTH as i32,
-        picture::DESKTOP_HEIGHT as i32,
-    )
+    Pointer::new(picture::viewport())
 }
 
 fn push_mouse(event: MouseEvent) {
     input::push(InputEvent::Mouse(event));
     sched::notify();
+}
+
+/// How long the desktop took to draw and the screen to show it.
+fn log_timing() {
+    let (drawing, showing) = picture::take_timing();
+    for (what, timing) in [("drawn", drawing), ("shown", showing)] {
+        if timing.calls != 0 {
+            log!(
+                "desktop {what}: {} times, {} ms in total, at most {} us",
+                timing.calls,
+                timing.total / 1000,
+                timing.longest
+            );
+        }
+    }
 }
 
 fn toggle_view() {
@@ -421,6 +433,7 @@ impl Ui {
         if leave || now >= self.next_counts {
             self.next_counts = now + 30 * SECOND;
             self.counts.log();
+            log_timing();
         }
         leave
     }
@@ -505,6 +518,7 @@ impl Ui {
         let Some((x, y)) = picture::cursor_position() else {
             return;
         };
+        self.pointer.set_viewport(picture::viewport());
         // Between gestures the desktop has taken all events, and its pointer
         // says where it really is.
         if self.pointer.is_idle() && !fingers.is_empty() && !input::has_mouse() {

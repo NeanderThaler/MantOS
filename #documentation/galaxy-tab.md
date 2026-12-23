@@ -23,11 +23,11 @@ Over the micro-USB cable, the PC sees the log and has a shell, see [USB console]
 | microSD | Controller `0x12220000`, card detect GPX2(4), GPY2(0) switches the card, supply LDO19 and signal lines LDO13 of the S2MPS11 |
 | 2D accelerator | FIMG2D 4.x at `0x10850000`, clocked with 333 MHz, memory management units at `0x10a60000` and `0x10a70000` |
 
-The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it. The 4 MiB from `0x20800000` are reserved for the picture of the desktop.
+The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it. The 16 MiB from `0x20800000` are reserved for the picture of the desktop.
 
 ## 2D accelerator
 
-[g2d.rs](../kernel/arm/rust/src/tab/g2d.rs) drives the 2D accelerator of the processor (FIMG2D 4.x), which fills rectangles and copies images, also scaled. The desktop draws a 1280×800 picture, which the accelerator shows at twice the size:
+[g2d.rs](../kernel/arm/rust/src/tab/g2d.rs) drives the 2D accelerator of the processor (FIMG2D 4.x), which fills rectangles and copies images, also scaled. The desktop draws a picture, 1280×800 without a saved choice, which the accelerator scales to the screen ([viewport.rs](../kernel/arm/rust/src/tab/viewport.rs)). Only sizes of the screen's shape are accepted, so there are no black bars; the desktop's menu offers 1280×800, 1440×900, 1680×1050, 1920×1200 and 2560×1600. 1280×800 is shown exactly twice as large and 2560×1600 is the screen's own size, with everything half as large. The other sizes repeat pixels unevenly, and every change copies the whole picture, because parts would not fit together.
 
 | 1280×800 to 2560×1600 | Time |
 | --- | --- |
@@ -40,13 +40,15 @@ The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware 
 
 `build.py --system --g2d` builds an image that fills the screen, copies a test picture scaled by two and a small part of it, checks every pixel and measures both ways.
 
+Every 30 seconds the log says how long the desktop's drawing calls and the copies to the screen took (`UI: desktop drawn` and `shown`). A first picture of the desktop takes about 6 ms to draw and 4 ms to show; small changes such as the status in the taskbar take well below 1 ms.
+
 ## Buttons and touch
 
 The bottom 640 rows of the screen are a keyboard in the system's layout (German at first). It types the scancodes of a PC keyboard into the same queue as the Pi's USB keyboard, so the programs are the same binaries. Shift, Ctrl and AltGr count for the next key; Shift twice locks it. Backspace and the keys with arrows and pages repeat.
 
 Two views share the screen:
 
-- **Desktop view:** the [desktop](programs/desktop.md) of the PC, at 1280×800 shown twice as large. It appears with its first picture and is started again if it ends. It starts shells, the calculator and notepad itself. The keyboard covers its lower part when asked for. There is no disk to save to: a file saved outside `/tmp`, for example by notepad as `demo`, is kept in memory until the restart (also as `/tmp/demo`).
+- **Desktop view:** the [desktop](programs/desktop.md) of the PC, scaled to the screen. It appears with its first picture and is started again if it ends. It starts shells, the calculator and notepad itself. The keyboard covers its lower part when asked for. There is no disk to save to: a file saved outside `/tmp`, for example by notepad as `demo`, is kept in memory until the restart (also as `/tmp/demo`).
 - **Log view:** the kernel's messages and the picture of `status`, above the keyboard. A crash switches here.
 
 In the desktop view a finger is the mouse ([pointer.rs](../kernel/arm/rust/src/tab/pointer.rs)):

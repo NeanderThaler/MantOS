@@ -715,6 +715,9 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
     let guis = unsafe { &mut *core::ptr::addr_of_mut!(GUI_SCREENS) };
     let clipboard = unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) };
     let mut desktop = Desktop::new(screen, sdk::getpid(), texts.each_mut(), guis, clipboard);
+    desktop.scene.offered = SIZES.map(|(width, height)| {
+        sdk::graphics_mode_fits(width as u32, height as u32)
+    });
     let saved = settings::load().is_some_and(|size| desktop.change_size(size, &mut info));
     if !saved {
         desktop.scene.wallpaper = Wallpaper::load(&info);

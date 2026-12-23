@@ -58,9 +58,14 @@ fn gfx_image(pointer: u64, pixels: u64, palette_pointer: u64) -> u64 {
 }
 
 fn gfx_mode(width: u64, height: u64) -> u64 {
-    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+    let check_only = width & GFX_MODE_CHECK != 0;
+    let (Ok(width), Ok(height)) = (u32::try_from(width & !GFX_MODE_CHECK), u32::try_from(height))
+    else {
         return 0;
     };
+    if check_only {
+        return u64::from(crate::drivers::framebuffer::supports_mode(width, height));
+    }
     let allowed = crate::drivers::framebuffer::owns_graphics(crate::sched::current_id());
     u64::from(allowed && crate::drivers::framebuffer::set_mode(width, height))
 }

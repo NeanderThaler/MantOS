@@ -42,7 +42,7 @@ pub const PI: MemoryLayout = MemoryLayout {
 /// addresses of the programs' extra memory: 0x6700_0000 and 0x4000_0000.
 pub const TAB_SCREEN: usize = 0x1800_0000;
 pub const TAB_LOG: usize = 0x1a00_0000;
-/// 4 MiB of cached RAM for the picture of the desktop, which the 2D accelerator
+/// 16 MiB of cached RAM for the picture of the desktop, which the 2D accelerator
 /// shows on the screen. The kernel sees it at its physical address.
 pub const TAB_PICTURE: usize = 0x2080_0000;
 
@@ -52,7 +52,7 @@ pub const TAB: MemoryLayout = MemoryLayout {
     // With the Wi-Fi firmware.
     kernel_sections: 4,
     // With the picture of the desktop at [`TAB_PICTURE`].
-    reserved: 12,
+    reserved: 24,
     ram_limit: 0x4000_0000,
     devices: (0x1000_0000, 0x1500_0000),
     // Holds other logs that survive a restart, from 0x25ff_0000 to 0x2644_0000.

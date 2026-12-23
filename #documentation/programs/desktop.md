@@ -83,7 +83,7 @@ Calculator-sized frames use the original 128-command payload. Applications can o
 
 ## Screen sizes
 
-The menu offers 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200 and 2560×1440. Without a saved choice, the desktop uses 1920×1080. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
+The menu offers those of 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200, 2560×1440 and 2560×1600 that fill the screen: all of them on the PC, those with the ratio 16:10 on the [Galaxy Tab S](../galaxy-tab.md). Without a saved choice, the desktop keeps the size the system starts with, 1920×1080 on the PC. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
 
 `/DESKTOP.CFG` contains one line, such as `resolution=1280x720`. You can edit it, also with other sizes from 800×600 to 2560×1600. Those have no wallpaper unless you add one.
 

@@ -61,6 +61,7 @@ const SYS_TERMINAL_INTERRUPT: u64 = 54;
 const SYS_FS_READ_RANGE: u64 = 55;
 const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
+const GFX_MODE_CHECK: u32 = 1 << 31;
 const SYS_PROCESS_NAME: u64 = 58;
 const SYS_NET_INFO: u64 = 59;
 const SYS_TICKS: u64 = 60;
@@ -500,6 +501,12 @@ pub fn graphics_image(image: &Image, pixels: &[u8], palette: &[u32; 256]) -> boo
 /// draw everything. If this returns `false`, nothing has changed.
 pub fn graphics_mode(width: u32, height: u32) -> bool {
     result_equals(syscall2(SYS_GFX_MODE, from_u32(width), from_u32(height)), 1)
+}
+
+/// Whether the screen can show this size filling it.
+pub fn graphics_mode_fits(width: u32, height: u32) -> bool {
+    let checked = width | GFX_MODE_CHECK;
+    result_equals(syscall2(SYS_GFX_MODE, from_u32(checked), from_u32(height)), 1)
 }
 
 pub fn graphics_present() -> bool {

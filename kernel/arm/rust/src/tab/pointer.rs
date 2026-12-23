@@ -2,24 +2,26 @@
 //! that moves drags, one that rests clicks right, and two fingers turn the
 //! wheel.
 //!
-//! Coordinates are those of the desktop's picture, half those of the screen.
+//! The desktop gets coordinates of its picture, as the `Viewport` places it on
+//! the screen. Distances are those on the screen.
 
 use mantos_core::hid::MouseEvent;
 
 use super::touch::Finger;
+use super::viewport::Viewport;
 
 /// A finger that moved less than this far is still where it came down.
-const SLOP: i32 = 12;
+const SLOP: i32 = 24;
 /// A resting finger clicks right after this time.
 const LONG_PRESS_MS: u64 = 600;
 /// Two fingers move this far for one step of the wheel.
-const WHEEL_STEP: i32 = 24;
+const WHEEL_STEP: i32 = 48;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum State {
     /// No finger is down.
     Up,
-    /// A finger came down at this place and time.
+    /// A finger came down at this place of the screen and time.
     Down { at: (i32, i32), since: u64, id: u8 },
     Dragging { id: u8 },
     Scrolling { last: i32 },
@@ -31,25 +33,34 @@ pub struct Pointer {
     /// Where the desktop has its pointer.
     x: i32,
     y: i32,
-    width: i32,
-    height: i32,
+    viewport: Viewport,
     state: State,
 }
 
-fn place(finger: &Finger) -> (i32, i32) {
-    (i32::from(finger.x) / 2, i32::from(finger.y) / 2)
+fn on_screen(finger: &Finger) -> (i32, i32) {
+    (i32::from(finger.x), i32::from(finger.y))
 }
 
 impl Pointer {
     /// The pointer starts in the middle, as the desktop's does.
-    pub fn new(width: i32, height: i32) -> Self {
+    pub fn new(viewport: Viewport) -> Self {
         Self {
-            x: width / 2,
-            y: height / 2,
-            width,
-            height,
+            x: viewport.width as i32 / 2,
+            y: viewport.height as i32 / 2,
+            viewport,
             state: State::Up,
         }
+    }
+
+    /// Takes over another size of the desktop's picture.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.viewport = viewport;
+        self.set_position(self.x, self.y);
+    }
+
+    fn in_picture(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        let (x, y) = self.viewport.to_picture(x as usize, y as usize);
+        (x as i32, y as i32)
     }
 
     pub fn is_idle(&self) -> bool {
@@ -58,8 +69,8 @@ impl Pointer {
 
     /// Takes over the pointer's place from the desktop.
     pub fn set_position(&mut self, x: i32, y: i32) {
-        self.x = x.clamp(0, self.width - 1);
-        self.y = y.clamp(0, self.height - 1);
+        self.x = x.clamp(0, self.viewport.width as i32 - 1);
+        self.y = y.clamp(0, self.viewport.height as i32 - 1);
     }
 
     /// Ends the gesture, as when the desktop goes out of sight.
@@ -80,8 +91,8 @@ impl Pointer {
         match self.state {
             State::Up => {
                 if let Some(finger) = finger {
-                    let at = place(finger);
-                    self.move_to(at, false, emit);
+                    let at = on_screen(finger);
+                    self.move_to(self.in_picture(at), false, emit);
                     self.state = State::Down {
                         at,
                         since: now,
@@ -91,10 +102,10 @@ impl Pointer {
             }
             State::Down { at, since, id } => match finger {
                 Some(finger) if finger.id == id => {
-                    let (x, y) = place(finger);
+                    let (x, y) = on_screen(finger);
                     if (x - at.0).abs() > SLOP || (y - at.1).abs() > SLOP {
                         self.button(true, false, emit);
-                        self.move_to((x, y), true, emit);
+                        self.move_to(self.in_picture((x, y)), true, emit);
                         self.state = State::Dragging { id };
                     } else if now.saturating_sub(since) >= LONG_PRESS_MS {
                         self.button(false, true, emit);
@@ -110,7 +121,7 @@ impl Pointer {
             },
             State::Dragging { id } => match finger {
                 Some(finger) if finger.id == id => {
-                    let at = place(finger);
+                    let at = self.in_picture(on_screen(finger));
                     if at != (self.x, self.y) {
                         self.move_to(at, true, emit);
                     }
@@ -131,13 +142,13 @@ impl Pointer {
     }
 
     fn scroll(&mut self, fingers: &[Finger], emit: &mut impl FnMut(MouseEvent)) {
-        let (first, second) = (place(&fingers[0]), place(&fingers[1]));
+        let (first, second) = (on_screen(&fingers[0]), on_screen(&fingers[1]));
         let middle = ((first.0 + second.0) / 2, (first.1 + second.1) / 2);
         let State::Scrolling { last } = self.state else {
             if matches!(self.state, State::Dragging { .. }) {
                 self.button(false, false, emit);
             }
-            self.move_to(middle, false, emit);
+            self.move_to(self.in_picture(middle), false, emit);
             self.state = State::Scrolling { last: middle.1 };
             return;
         };
@@ -155,7 +166,6 @@ impl Pointer {
     }
 
     fn move_to(&mut self, (x, y): (i32, i32), left: bool, emit: &mut impl FnMut(MouseEvent)) {
-        let (x, y) = (x.clamp(0, self.width - 1), y.clamp(0, self.height - 1));
         emit(MouseEvent {
             dx: (x - self.x) as i16,
             // Upward is positive.
@@ -183,6 +193,10 @@ mod tests {
 
     use super::*;
 
+    fn doubled() -> Pointer {
+        Pointer::new(Viewport::new(1280, 800).unwrap())
+    }
+
     fn finger(id: u8, x: u16, y: u16) -> Finger {
         Finger { id, x, y }
     }
@@ -200,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_tap_clicks_where_the_finger_is() {
-        let mut pointer = Pointer::new(1280, 800);
+        let mut pointer = doubled();
         let moved = feed(&mut pointer, &[finger(0, 200, 100)], 0);
         assert_eq!(moved, [(-540, 350, false, false, 0)]);
         assert_eq!(
@@ -212,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_moving_finger_drags_and_a_resting_one_clicks_right() {
-        let mut pointer = Pointer::new(1280, 800);
+        let mut pointer = doubled();
         feed(&mut pointer, &[finger(0, 1280, 800)], 0);
         assert!(feed(&mut pointer, &[finger(0, 1290, 800)], 20).is_empty());
         assert_eq!(
@@ -231,7 +245,7 @@ mod tests {
 
     #[test]
     fn two_fingers_turn_the_wheel() {
-        let mut pointer = Pointer::new(1280, 800);
+        let mut pointer = doubled();
         let two = |y| [finger(0, 1000, y), finger(1, 1200, y)];
         feed(&mut pointer, &two(400), 0);
         assert_eq!(feed(&mut pointer, &two(500), 20), [(0, 0, false, false, 2)]);
