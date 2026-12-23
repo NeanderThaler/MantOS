@@ -628,7 +628,10 @@ fn module_command(argument: &[u8], cwd: &[u8]) {
         sys_write_str("module: too many arguments\n");
         return;
     }
-    if sdk::module::control(operation, name, path) != 0 {
+    let result = sdk::module::control(operation, name, path);
+    if result == sdk::message_abi::Error::Busy as i64 {
+        sys_write_str("module: request busy; check state (self stop/replace is not allowed)\n");
+    } else if result != 0 {
         sys_write_str("module: request failed\n");
     }
 }
@@ -804,7 +807,7 @@ fn handle_command(
         return false;
     }
     if let Some(argument) = command_argument(command, b"module ") {
-        module_command(argument, cwd);
+        module_command(argument, &cwd[..*cwd_length]);
         return false;
     }
     if let Some(argument) = command_argument(command, b"kill ") {

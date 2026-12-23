@@ -286,16 +286,23 @@ def _module_call(shell, request, expected, attempts=12):
         if expected in output:
             return output
         time.sleep(0.5)
-    raise RuntimeError(f"module did not answer {request!r}: {output!r}")
+    shell.sendall(b"log\r\n")
+    log = _read_until(shell, b"msh> ")
+    raise RuntimeError(f"module did not answer {request!r}: {output!r}\n{log.decode('utf-8', 'replace')}")
 
 
 def _check_modules(telnet_port, web_port):
     with _telnet(telnet_port, 20) as shell:
-        shell.sendall(b"module\r\n")
-        output = _read_until(shell, b"msh> ")
-        if b"test-module" not in output or b"current" not in output:
-            raise RuntimeError(f"module did not start: {output!r}")
         _module_call(shell, b"version", b"current")
+        for _ in range(30):
+            shell.sendall(b"module\r\n")
+            output = _read_until(shell, b"msh> ")
+            if b"test-module running current" in output and b"missing-module off" in output:
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError(f"modules did not start or fail as expected: {output!r}")
+        print("MODULE initial:\n" + output.decode("utf-8", "replace"))
         shell.sendall(b"messages module-call crash\r\n")
         _read_until(shell, b"msh> ")
         _module_call(shell, b"version", b"fallback")
@@ -308,16 +315,40 @@ def _check_modules(telnet_port, web_port):
         _read_until(shell, b"msh> ")
         _module_call(shell, b"version", b"fallback")
         _check_web_server(web_port, "during module hang recovery")
+        shell.sendall(b"messages module-call crash\r\n")
+        _read_until(shell, b"msh> ")
+        for _ in range(30):
+            shell.sendall(b"module\r\n")
+            output = _read_until(shell, b"msh> ")
+            if b"test-module off" in output:
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError(f"module did not turn off after three failures: {output!r}")
+        if b"failures=3" not in output:
+            raise RuntimeError(f"wrong failure count: {output!r}")
+        print("MODULE off after three failures:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"module start test-module\r\n")
+        _read_until(shell, b"msh> ")
+        _module_call(shell, b"version", b"current")
         shell.sendall(b"module\r\n")
         output = _read_until(shell, b"msh> ")
-        if b"fallback" not in output:
-            raise RuntimeError(f"fallback is not listed: {output!r}")
+        if b"test-module running current" not in output:
+            raise RuntimeError(f"module start did not restart current: {output!r}")
+        print("MODULE after start:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"module stop test-module\r\n")
+        _read_until(shell, b"msh> ")
+        shell.sendall(b"module\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"test-module off" not in output:
+            raise RuntimeError(f"module stop did not stop it: {output!r}")
+        print("MODULE after stop:\n" + output.decode("utf-8", "replace"))
         shell.sendall(b"log\r\n")
         log = _read_until(shell, b"msh> ")
-        if b"module test-module" not in log:
+        if b"module test-module" not in log or b"missing-module" not in log:
             raise RuntimeError(f"module failures missing from log: {log!r}")
         print(log.decode("utf-8", "replace"))
-    print("PASS: module crash, hang, fallback, replacement, and web service")
+    print("PASS: module crash, hang, failed start, fallback, stop, replacement, and web service")
 
 
 def _check_folders(telnet_port):
@@ -358,7 +389,7 @@ def _prepare_modules(disk, run_dir):
         subprocess.run(["mmd", "-D", "s", "-i", f"{disk}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     config = run_dir / "modules.yml"
-    config.write_text("modules:\n  - test-module\n")
+    config.write_text("modules:\n  - test-module\n  - missing-module\n")
     _mcopy(disk, str(config), "::/MantOS/conf/modules.yml")
     _mcopy(disk, str(current), "::/MantOS/kernel/current/test-module")
     _mcopy(disk, str(fallback), "::/MantOS/kernel/fallback/test-module")
@@ -525,6 +556,9 @@ def run(disk, kernel, qemu, timeout, run_dir):
         print("PASS: telnet refuses to start without a password file")
         _monitor(process, "quit")
         process.wait(timeout=5)
+    except Exception:
+        print(serial.read_text(errors="replace")[-12000:])
+        raise
     finally:
         _stop_process(process)
         process.stdin.close()

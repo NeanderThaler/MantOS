@@ -133,7 +133,7 @@ def settings_files(address, gateway, dns, startup, test_modules=False):
         "startup.yml": "programs:\n" + "".join(f"  - {command}\n" for command in startup),
     }
     if test_modules:
-        files["modules.yml"] = "modules:\n  - test-module\n"
+        files["modules.yml"] = "modules:\n  - test-module\n  - missing-module\n"
     password = os.environ.get("MANTOS_PASSWORD")
     if password is not None:
         password_bytes = password.encode()

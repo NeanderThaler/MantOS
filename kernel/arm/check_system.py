@@ -244,21 +244,55 @@ class Neighbor:
                 telnet.send(b"messages module-call " + request + b"\r\n")
                 output = telnet.wait_for(b"msh> ")
                 if expected in output:
-                    return
+                    return output
                 time.sleep(0.2)
-            raise AssertionError((request, expected, output))
+            telnet.send(b"log\r\n")
+            log = telnet.wait_for(b"msh> ")
+            raise AssertionError((request, expected, output, log))
 
-        telnet.send(b"module\r\n")
-        assert b"test-module" in telnet.wait_for(b"msh> ")
+        def listing():
+            telnet.send(b"module\r\n")
+            return telnet.wait_for(b"msh> ")
+
+        def wait_listing(fragment):
+            for _ in range(30):
+                output = listing()
+                if fragment in output:
+                    return output
+                time.sleep(0.2)
+            raise AssertionError((fragment, output))
+
         call(b"version", b"current")
+        output = wait_listing(b"missing-module off")
+        print("PI MODULE initial:\n" + output.decode("utf-8", "replace"))
         telnet.send(b"messages module-call crash\r\n")
         telnet.wait_for(b"msh> ")
         call(b"version", b"fallback")
+        telnet.send(b"module replace test-module /bin/testmodule\r\n")
+        telnet.wait_for(b"msh> ")
+        time.sleep(1)
+        call(b"version", b"current")
         telnet.send(b"messages module-call hang\r\n")
         telnet.wait_for(b"msh> ")
         call(b"version", b"fallback")
+        telnet.send(b"messages module-call crash\r\n")
+        telnet.wait_for(b"msh> ")
+        output = wait_listing(b"test-module off")
+        assert b"failures=3" in output, output
+        print("PI MODULE off after three failures:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"module start test-module\r\n")
+        telnet.wait_for(b"msh> ")
+        call(b"version", b"current")
+        output = wait_listing(b"test-module running current")
+        print("PI MODULE after start:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"module stop test-module\r\n")
+        telnet.wait_for(b"msh> ")
+        output = wait_listing(b"test-module off")
+        print("PI MODULE after stop:\n" + output.decode("utf-8", "replace"))
         telnet.send(b"log\r\n")
-        assert b"module test-module" in telnet.wait_for(b"msh> ")
+        log = telnet.wait_for(b"msh> ")
+        assert b"module test-module" in log and b"missing-module" in log, log
+        print(log.decode("utf-8", "replace"))
 
     def shell(self):
         """Use the shell over telnet as somebody at a keyboard would."""

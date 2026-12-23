@@ -541,7 +541,7 @@ mod hardware {
     }
 
     /// Builds the address space of a process from an executable. Returns the record
-    /// of its memory and its first address. Interrupts must be disabled.
+    /// of its memory and its first address. No other thread may run meanwhile.
     pub fn load(file: &[u8]) -> Result<(Process, u64), LoadError> {
         const IMAGE_END: u64 = IMAGE_START as u64 + SECTION as u64;
         let program = parse_elf32(file)
@@ -588,7 +588,7 @@ mod hardware {
         Ok((process, program.entry))
     }
 
-    /// Frees the memory of an ended process. Interrupts must be disabled.
+    /// Frees the memory of an ended process. No other thread may run meanwhile.
     pub fn release(process: &Process) {
         let directory = process.page_directory as usize;
         // Its last switch has already activated another space.

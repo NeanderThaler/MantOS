@@ -195,7 +195,7 @@ fn read_fallback<T: Target>(module: &mut Module, prefix: &str) -> bool {
     let Some(path) = path(prefix, module, &mut storage) else {
         return false;
     };
-    if !T::files(|files| files.is_file(path)).unwrap_or(false) {
+    if !T::files_with_interrupts(|files| files.is_file(path)).unwrap_or(false) {
         return true;
     }
     let mut first = 0;
@@ -214,7 +214,7 @@ fn read_fallback<T: Target>(module: &mut Module, prefix: &str) -> bool {
         };
         unsafe { pointer.write_bytes(0, PAGE) };
         let count = DATA.min(MAX_IMAGE - total);
-        let read = T::files(|files| {
+        let read = T::files_with_interrupts(|files| {
             files.read_range(path, total as u64, unsafe {
                 core::slice::from_raw_parts_mut(pointer.add(HEADER), count)
             })
@@ -246,7 +246,8 @@ fn read_fallback<T: Target>(module: &mut Module, prefix: &str) -> bool {
     }
     if valid && total == MAX_IMAGE {
         let mut extra = [0];
-        valid = T::files(|files| files.read_range(path, total as u64, &mut extra)).unwrap_or(None)
+        valid = T::files_with_interrupts(|files| files.read_range(path, total as u64, &mut extra))
+            .unwrap_or(None)
             == Some(0);
     }
     if !valid || total == 0 {
@@ -359,14 +360,12 @@ fn end<T: Target>(pid: u32) {
     if pid == 0 || current_process_id::<T>() == Some(pid) {
         return;
     }
-    let saved = T::interrupt_save();
     if runtime::is_running::<T>(pid) {
         let _ = runtime::kill::<T>(pid);
     }
     if !runtime::is_running::<T>(pid) {
         let _ = runtime::wait::<T>(pid);
     }
-    T::interrupt_restore(saved);
 }
 
 fn failure<T: Target>(module: &mut Module, reason: &str) {
@@ -453,8 +452,9 @@ pub fn tick<T: Target>() {
             if module.state == OFF {
                 if module.enabled && module.started == 0 {
                     let mut storage = [0; 64];
-                    let has_current = current_path(module, &mut storage)
-                        .is_some_and(|path| T::files(|files| files.is_file(path)).unwrap_or(false));
+                    let has_current = current_path(module, &mut storage).is_some_and(|path| {
+                        T::files_with_interrupts(|files| files.is_file(path)).unwrap_or(false)
+                    });
                     let version = if has_current { CURRENT } else { FALLBACK };
                     if launch::<T>(module, version).is_err() {
                         failure::<T>(module, "cannot start module");
@@ -616,6 +616,10 @@ pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: 
             return Error::NoService as i64;
         };
         let module = &mut manager.slots[index];
+        let caller = T::current_id();
+        if matches!(operation, 2 | 3) && (module.pid == caller || module.candidate == caller) {
+            return Error::Busy as i64;
+        }
         match operation {
             1 => {
                 if module.state == OFF {
@@ -623,8 +627,9 @@ pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: 
                     module.failures = 0;
                     module.failure_first = 0;
                     let mut storage = [0; 64];
-                    let has_current = current_path(module, &mut storage)
-                        .is_some_and(|path| T::files(|files| files.is_file(path)).unwrap_or(false));
+                    let has_current = current_path(module, &mut storage).is_some_and(|path| {
+                        T::files_with_interrupts(|files| files.is_file(path)).unwrap_or(false)
+                    });
                     let version = if has_current { CURRENT } else { FALLBACK };
                     match launch::<T>(module, version) {
                         Ok(_) => 0,
@@ -957,6 +962,26 @@ mod tests {
         assert_eq!(block_count(), 0);
         set_available(usize::MAX);
         set_startable(true);
+    }
+
+    #[test]
+    fn module_cannot_stop_or_replace_itself() {
+        configure(true);
+        let pid = start_ready();
+        let call = |operation, path: &str| {
+            let mut bytes = memory("test-module");
+            bytes[512..512 + path.len()].copy_from_slice(path.as_bytes());
+            set_running(None, &bytes);
+            set_current_id(pid);
+            control_call::<Machine>(operation, 0, 512)
+        };
+        assert_eq!(call(2, ""), Error::Busy as i64);
+        assert_eq!(call(3, "/bin/good"), Error::Busy as i64);
+        assert_eq!(manager(|manager| manager.slots[0].pid), pid);
+        assert_eq!(manager(|manager| manager.slots[0].candidate), 0);
+        assert_eq!(process_count(), 1);
+        assert_eq!(control(2, ""), 0);
+        assert_eq!(process_count(), 0);
     }
 
     #[test]
