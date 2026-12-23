@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 78 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 80 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -71,6 +71,15 @@ The console of a process is either the VGA text screen with the keyboard, or a [
 | 11 | `SYS_WRITE_VGA` | `in: ptr`, `length: word` | Writes UTF-8 to the console but never to serial; returns byte count or `-1`. |
 | 22 | `SYS_WRITE_BYTES` | `in: ptr`, `length: word` | Writes UTF-8 to the console; returns byte count or `-1`. |
 | 52 | `SYS_CONSOLE_SIZE` | — | Visible size as `columns << 16 \| rows`; 80×25 for VGA. |
+| 78 | `SYS_LOG_READ` | `cursor: in/out ptr`, `out: ptr`, `capacity: word` | Copies formatted kernel log text and advances the cursor; returns its byte count or `-2` for a bad buffer. |
+
+Call 78 uses a 16-byte `LogCursor` with `position: u64`, `lost: u32`, and
+`reserved: u32` (alignment 8). The position counts stored bytes. The kernel
+returns a plain copy from that position, clamps it to the retained ring if
+necessary, sets `lost` when text was overwritten, and updates the position to
+the next unread byte. A new cursor starts at zero. Timestamps such as
+`[   12.34] ` are stored at each line beginning when the line is written. At
+most 4,096 bytes are returned per call; the SDK wrapper is `read_log`.
 
 Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero. Writing to a terminal waits while it is full, so no output is lost; writes return `-1` once the terminal is closed. For keyboard input, read a scancode first, track modifier state, then translate printable keys. See the [shell guide](programs/msh.md).
 
@@ -108,6 +117,7 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Kept for older programs: fills the legacy 16-entry `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least 552 bytes. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
+| 79 | `SYS_RESTART` | — | Ends MantOS and resets the machine; does not return. The PC flushes the disk and resets through the keyboard controller, with a triple fault as fallback. The Pi stops watchdog refreshes so its existing watchdog resets the board. |
 | 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains `count` little-endian pointers (up to four), 64-bit on x86-64 and 32-bit on ARMv6. |
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
 | 34 | `SYS_ARGUMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies zero-based argument including NUL; returns length excluding NUL, `-2` invalid index/buffer, or `-4` absent. |
@@ -240,7 +250,7 @@ The SDK wrappers are `memory_map(length)` and `memory_unmap(address, length)`. T
 
 ## Named services and shared memory
 
-Calls 69–76 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
+Calls 70–77 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -261,6 +271,7 @@ All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offse
 
 | Structure | Layout on both x86-64 and ARMv6 |
 | --- | --- |
+| `LogCursor` | `position:u64@0`, `lost:u32@8`, `reserved:u32@12`; size/alignment 16/8. Used by call 78. |
 | `ProcessInfo` | Four `u64` fields: `id@0`, `state@8`, `memory_bytes@16`, `cpu_ticks@24`; size/alignment 32/8. |
 | `SystemInfo` | Five `u64` fields at offsets 0, 8, 16, 24, 32 in declaration order (`process_count`, `memory_used_bytes`, `memory_total_bytes`, `total_ticks`, `idle_ticks`); size/alignment 40/8. |
 | `ProcessSnapshot` | Legacy call 23 only: sixteen `ProcessInfo` entries at offset 0 (512 bytes), then the five system fields at offset 512; size/alignment 552/8. |
@@ -290,7 +301,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 78 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 80 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 
