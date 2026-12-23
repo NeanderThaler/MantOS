@@ -132,15 +132,6 @@ pub fn run() -> ! {
                                 vga::write_str("Could not spawn process\n");
                             }
                         }
-                    } else if command_equals(&command[..length], b"waitall") {
-                        handled = true;
-                        if crate::process::waitall().is_ok() {
-                            serial::write_str("processes reaped\n");
-                            vga::write_str("processes reaped\n");
-                        } else {
-                            serial::write_str("Could not wait for processes\n");
-                            vga::write_str("Could not wait for processes\n");
-                        }
                     } else if let Some(path) = command_argument(&command[..length], b"run ") {
                         handled = true;
                         match crate::program::start(path) {

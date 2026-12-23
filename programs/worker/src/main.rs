@@ -27,6 +27,14 @@ fn panic(_: &PanicInfo) -> ! {
 static mut MARKER: [u8; 64] = [0; 64];
 static mut IO_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
 
+#[repr(align(4096))]
+struct DataPage([u8; 4096]);
+static mut DATA_PAGE: DataPage = DataPage([0; 4096]);
+#[repr(align(4096))]
+struct ReadOnlyPage([u8; 4096]);
+#[link_section = ".rodata"]
+static READ_ONLY: ReadOnlyPage = ReadOnlyPage([0x4d; 4096]);
+
 fn rejects_output(address: usize) -> bool {
     let path = b"/hello.txt\0";
     unsafe { sdk::raw::read_file(path.as_ptr(), address as *mut u8) == -2 }
@@ -243,6 +251,52 @@ fn overflow_stack() -> bool {
     result
 }
 
+#[inline(never)]
+fn code_target() {}
+
+fn jump(address: usize) {
+    let function: extern "C" fn() = unsafe { core::mem::transmute(address) };
+    function();
+}
+
+fn ignored(mode: &str) -> u64 {
+    sdk::write_str("worker ");
+    sdk::write_str(mode);
+    sdk::write_str(" was ignored\n");
+    1
+}
+
+fn execute_data_mode() -> u64 {
+    let address = unsafe { core::ptr::addr_of_mut!(DATA_PAGE.0) } as usize;
+    jump(address);
+    ignored("execute-data")
+}
+
+fn execute_stack_mode() -> u64 {
+    let stack_data = 0u32;
+    jump(&stack_data as *const u32 as usize);
+    ignored("execute-stack")
+}
+
+fn execute_heap_mode() -> u64 {
+    let address = sdk::memory_map(4096);
+    if address <= 0 {
+        return 1;
+    }
+    jump(address as usize);
+    ignored("execute-heap")
+}
+
+fn write_code_mode() -> u64 {
+    unsafe { core::ptr::write_volatile(code_target as *const () as usize as *mut u8, 0) };
+    ignored("write-code")
+}
+
+fn write_rodata_mode() -> u64 {
+    unsafe { core::ptr::write_volatile(READ_ONLY.0.as_ptr() as *mut u8, 0) };
+    ignored("write-rodata")
+}
+
 fn verify_mode() -> u64 {
     let mut path_buffer = [0u8; 512];
     let mut count_buffer = [0u8; 32];
@@ -306,6 +360,21 @@ pub extern "C" fn app_main() -> u64 {
             unsafe { core::ptr::read_volatile(KERNEL_ADDRESS as *const u8) };
             sdk::write_str("worker fault was ignored\n");
             return 1;
+        }
+        if &argument[..length] == b"execute-data" {
+            return execute_data_mode();
+        }
+        if &argument[..length] == b"execute-stack" {
+            return execute_stack_mode();
+        }
+        if &argument[..length] == b"execute-heap" {
+            return execute_heap_mode();
+        }
+        if &argument[..length] == b"write-code" {
+            return write_code_mode();
+        }
+        if &argument[..length] == b"write-rodata" {
+            return write_rodata_mode();
         }
         if &argument[..length] == b"overflow" {
             let _ = overflow_stack();

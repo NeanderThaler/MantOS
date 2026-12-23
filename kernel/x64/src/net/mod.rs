@@ -24,6 +24,7 @@ static mut INITIALIZED: bool = false;
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let flags = crate::sched::interrupt_save();
     let stack = unsafe { &mut *core::ptr::addr_of_mut!(STACK) };
+    stack.set_random_source(crate::random::random_word);
     stack.set_time(timer::ticks());
     let result = operation(stack);
     finish(stack);

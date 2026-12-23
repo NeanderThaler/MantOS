@@ -13,7 +13,7 @@ The legacy C++ pre-kernel code directly constructs driver objects and uses x86 p
 
 The 64-bit Rust kernel has independent Rust driver modules:
 
-- [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output. Human-readable serial text is also retained in the shared 16 KiB ring in [text_log.rs](../kernel/shared/src/text_log.rs); the Pi console feeds the same ring. Timestamps are written at line starts, UTF-8 characters stay intact, and overwritten text is reported to log readers.
+- [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output. It waits with a limit for line-status bit 5 before each byte and disables interrupts only for that write. Human-readable serial text is also retained in the shared 16 KiB ring in [text_log.rs](../kernel/shared/src/text_log.rs); the Pi console feeds the same ring. Timestamps are written at line starts, UTF-8 characters stay intact, and overwritten text is reported to log readers.
 - [vga.rs](../kernel/x64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
 - [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
 - [keyboard_layout.rs](../kernel/shared/src/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
@@ -22,13 +22,14 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [font.rs](../kernel/shared/src/font.rs): 8×16 bitmap font for the graphical desktop.
 - [text_mode.rs](../kernel/x64/src/drivers/text_mode.rs): saves and restores the VGA text console around graphics mode.
 - [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
-- [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads and writes.
+- [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads, writes, and flushes. Every wait treats status `ERR` or device fault `DF` as an error.
+- [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
 - [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
 The separate user-mode desktop window manager is described in the [desktop guide](programs/desktop.md); it is a user process, not a kernel driver.
 
-These Rust kernel drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending.
+These Rust kernel drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending. New TCP connections on both machines take 32 random bits from the same hashed hardware source as syscall 69; a connection is refused if that source is unavailable. Existing connections keep their sequence numbers.
 
 The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes three-byte packets, or four-byte ones if the mouse has a wheel, and queues relative movement, wheel steps and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
 

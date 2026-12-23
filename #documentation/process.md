@@ -53,11 +53,12 @@ target operations. Starting a program loads its image, reserves its records and
 arguments, and makes its thread ready. A failed start releases the partial
 allocations.
 
-`wait` blocks until the selected process ends and returns its status. `waitall`
-waits for the current processes. `kill` ends another process with status `-1`.
-Exiting releases graphics ownership, sockets, and terminals immediately. Memory
-is released after the process thread has stopped. Orphaned processes are reaped
-when the runtime checks them.
+`wait` blocks until the selected process ends and returns its status. The kernel
+shell has no wait-all command because permanent servers would keep it blocked.
+`kill` ends another process with status `-1`. Exiting releases graphics
+ownership, sockets, and terminals immediately. Memory is released after the
+process thread has stopped. Orphaned processes are reaped when the runtime checks
+them.
 
 The kernel shell commands are listed in [implementation.md](implementation.md).
 The system call numbers and data layouts are in [syscalls.md](syscalls.md).
@@ -73,9 +74,11 @@ Each PC process has its own page-table tree. Its fixed virtual ranges are:
 | `0x8000000000`–`0x800000000000` | Anonymous pages mapped by the program |
 
 The loader maps only pages used by load segments and starts with four stack
-pages at the top of the stack range. A user page fault can add another stack
-page above the guard page. The lowest stack page stays unmapped. Anonymous
-pages are allocated and removed with system calls 49 and 50.
+pages at the top of the stack range. ELF `PF_W` and `PF_X` flags make code and
+read-only data non-writable and data non-executable. Stack, heap, and shared
+pages are non-executable; `EFER.NXE` enables this on the PC. A user page fault
+can add another stack page above the guard page. The lowest stack page stays
+unmapped. Anonymous pages are allocated and removed with system calls 49 and 50.
 
 The [PC physical allocator](../kernel/x64/src/process/physical.rs) uses the E820
 map and reserves boot, kernel, page-table, and graphics ranges. The
@@ -92,15 +95,14 @@ lowest stack page is also a guard page here. Anonymous pages use the range from
 
 The Pi kernel reserves memory below `0x800000`. Its kernel mappings are closed
 to programs, and program pages carry read, write, and execute permissions from
-the ELF segment flags. Programs come from the kernel image or from `/tmp`; see
+the ELF segment flags. Stack, heap, and shared pages are non-executable.
+Programs come from the kernel image or from `/tmp`; see
 [process.rs](../kernel/arm/rust/src/process.rs).
 
 ## Known limits
 
 - The system is single-CPU. It has no SMP, `fork`, or POSIX signal model.
 - The 65,536-entry process limit is a table ceiling, not a memory guarantee.
-- On x86-64, syscall buffer checks verify mapped user ranges but do not enforce
-  ELF segment permissions. The ARM target does enforce those flags.
 - Console and driver ownership is not a complete locking system. See
   [implementation.md](implementation.md#known-limits) for the current limits.
 - For work after this state, see [roadmap.md](roadmap.md).
