@@ -47,12 +47,13 @@ fn timestamp(ticks: u64) -> (Timestamp, usize) {
     (output, length)
 }
 
-/// An allocation-free ring. The caller disables interrupts around access.
+/// An allocation-free ring. The caller disables interrupts around access. A new
+/// one is all zero, so it takes no space in the kernel image.
 pub struct Ring {
     bytes: [u8; CAPACITY],
     start: u64,
     end: u64,
-    at_line_start: bool,
+    in_line: bool,
 }
 
 impl Ring {
@@ -61,7 +62,7 @@ impl Ring {
             bytes: [0; CAPACITY],
             start: 0,
             end: 0,
-            at_line_start: true,
+            in_line: false,
         }
     }
 
@@ -94,14 +95,14 @@ impl Ring {
     /// Writes text, including the time at the start of every new line.
     pub fn write(&mut self, text: &str, ticks: u64) {
         for character in text.chars() {
-            if self.at_line_start {
+            if !self.in_line {
                 let (prefix, length) = timestamp(ticks);
                 self.push_bytes(&prefix.0[..length]);
-                self.at_line_start = false;
+                self.in_line = true;
             }
             let mut encoded = [0; 4];
             self.push_bytes(character.encode_utf8(&mut encoded).as_bytes());
-            self.at_line_start = character == '\n';
+            self.in_line = character != '\n';
         }
     }
 
