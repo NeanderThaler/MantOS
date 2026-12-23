@@ -24,8 +24,8 @@ extern exception_handler
 section .text.start
 _start:
     cld
-    mov rsp, 0x300000
-    ; An older pre-kernel reads only the first 128 KiB of the image.
+    mov rsp, 0x900000
+    ; The pre-kernel validates the complete image before entering long mode.
     mov rax, 0x444e45534f544e4d
     cmp [__image_end_mark], rax
     jne image_incomplete
@@ -63,7 +63,7 @@ image_incomplete:
     out dx, al
     jmp .next
 incomplete_message:
-    db "MantOS: the kernel was not loaded completely. Update KERNEL.SYS on the disk.", 0
+    db "MantOS: incomplete kernel set. Install current/kernel.sys and set.yml again.", 0
 
 %macro IRQ_STUB 1
 global irq%1_stub
