@@ -142,16 +142,16 @@ mod tests {
     #[test]
     fn resolves_relative_and_absolute_paths() {
         assert_path(b"/bin", b"msh", b"/bin/msh");
-        assert_path(b"/", b"modules/example.mod", b"/modules/example.mod");
-        assert_path(b"/bin", b"/modules/example.mod", b"/modules/example.mod");
+        assert_path(b"/", b"programs/example", b"/programs/example");
+        assert_path(b"/bin", b"/programs/example", b"/programs/example");
     }
 
     #[test]
     fn normalizes_dot_segments() {
         assert_path(
             b"/bin",
-            b"../modules/./example.mod",
-            b"/modules/example.mod",
+            b"../programs/./example",
+            b"/programs/example",
         );
         assert_path(b"/a/b", b"../../", b"/");
         assert_path(b"/a/b", b"./", b"/a/b");

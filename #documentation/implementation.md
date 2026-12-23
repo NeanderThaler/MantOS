@@ -15,7 +15,6 @@ This page describes the features and commands in the current source. The
 | Network | e1000, ARP, IPv4, TCP, UDP, DHCP, and DNS settings | USB Ethernet or serial link with the same shared stack |
 | Graphics | DISPI framebuffer and user-mode desktop | ST7789 status display |
 | Input | PS/2 keyboard and mouse | HID decoder and bounded input queues in diagnostic and self-test images |
-| Modules | Loadable modules and driver registry | No module manager in the system image |
 | Shells | `K>` kernel shell and user-mode `msh` | `msh` over telnet; no local keyboard shell in the system image |
 | Storage | ATA/IDE PIO | No storage in the system image; separate SD log images exist |
 | Compiler | `mrustc` sample program | Not included in the system image |
@@ -39,10 +38,6 @@ backspace, and Enter. An unrecognized nonempty command prints `Unknown command`.
 | `desktop` | Start the desktop program without blocking the shell; reject a duplicate |
 | `ps` | List process IDs and states |
 | `layout` | Reload the keyboard configuration and report the keyboard layout |
-| `modload <path>` | Load a kernel module |
-| `modunload <path>` | Unload a kernel module |
-| `modreload <path>` | Reload a kernel module |
-| `modscan <path>` | Load all modules in a directory |
 
 The [MantOS Shell guide](programs/msh.md) lists the user shell commands.
 `msh` provides file navigation, program execution, `spawn`, `wait`, `ps`,
@@ -52,7 +47,7 @@ path is `/bin`.
 ## Diagnostics and debugging
 
 The PC writes diagnostic text to COM1 and VGA. `runMant` redirects COM1 to a
-log file. The Rust kernel writes `K6` at startup. Boot, filesystem, module,
+log file. The Rust kernel writes `K6` at startup. Boot, filesystem, timer,
 and network checks also write short serial markers; see
 [main.rs](../kernel/x64/src/main.rs).
 
