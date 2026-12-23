@@ -49,6 +49,7 @@ Read the files that the task names, and how a similar thing was done before (`gi
 - Git does not work inside WSL in a worktree. Use Git from Windows, and build and test in WSL.
 - Keep the line endings of a file, and UTF-8 without a mark at the start.
 - Put temporary files outside of the repository, and remove them.
+- Start your own emulators with `flock /tmp/mantos-heavy.lock COMMAND`, so that only one runs at a time, and end them by their process ID.
 
 ## A new program or system call
 
