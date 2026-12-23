@@ -236,6 +236,29 @@ class Neighbor:
         assert length == len(body), f"{path}: {len(body)} of {length} bytes"
         return int(head.split()[1]), body
 
+    def module_recovery(self, telnet):
+        """Exercise fallback while the neighbor continues HTTP requests."""
+        def call(request, expected):
+            for _ in range(30):
+                telnet.send(b"messages module-call " + request + b"\r\n")
+                output = telnet.wait_for(b"msh> ")
+                if expected in output:
+                    return
+                time.sleep(0.2)
+            raise AssertionError((request, expected, output))
+
+        telnet.send(b"module\r\n")
+        assert b"test-module" in telnet.wait_for(b"msh> ")
+        call(b"version", b"current")
+        telnet.send(b"messages module-call crash\r\n")
+        telnet.wait_for(b"msh> ")
+        call(b"version", b"fallback")
+        telnet.send(b"messages module-call hang\r\n")
+        telnet.wait_for(b"msh> ")
+        call(b"version", b"fallback")
+        telnet.send(b"log\r\n")
+        assert b"module test-module" in telnet.wait_for(b"msh> ")
+
     def shell(self):
         """Use the shell over telnet as somebody at a keyboard would."""
         telnet = Connection(self, 23)
@@ -266,6 +289,7 @@ class Neighbor:
             output = telnet.wait_for(b"msh> ")
             assert b"messages-test ok" in output, output
             print(output.decode("utf-8", "replace"))
+            self.module_recovery(telnet)
         telnet.send(b"load 1 100\r\n")
         telnet.wait_for(b"load 1 100\r\n")
         telnet.send(b"\x03")
@@ -579,7 +603,7 @@ def main():
         return image.with_name(name + ".bin")
 
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
-    networked = keep(build("--serial-network"), "mantos-network")
+    networked = keep(build("--serial-network", "--test-modules"), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)

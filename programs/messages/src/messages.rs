@@ -185,6 +185,18 @@ fn call(text: &[u8]) -> u64 {
     }
 }
 
+fn module_call(text: &[u8]) -> u64 {
+    let mut answer = [0u8; 64];
+    match sdk::service::call("test-module", text, &mut answer, 1000) {
+        Ok(result) => {
+            sdk::write_bytes(&answer[..result.length.min(answer.len())]);
+            sdk::write_str("\n");
+            0
+        }
+        Err(_) => 1,
+    }
+}
+
 fn number(output: &mut [u8], mut value: u64) -> usize {
     let mut digits = [0u8; 20];
     let mut count = 0;
@@ -323,6 +335,7 @@ pub fn run(command: &[u8], text: &[u8]) -> u64 {
         b"hold" => hold(),
         b"share-serve" => serve(true),
         b"call" => call(text),
+        b"module-call" => module_call(text),
         b"speed" => speed(),
         b"test" => test(),
         b"shared-once" => shared_once(),
