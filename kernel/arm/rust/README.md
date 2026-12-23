@@ -51,7 +51,7 @@ make arm-check
 
 ## Firmware layout and code organization
 
-The firmware enters at physical address `0x8000` in ARM state. Both linker scripts reserve a 16 KiB stack. [kernel.ld](../kernel.ld) limits the early image, BSS and stack to 64 KiB. [native-log.ld](../native-log.ld) gives self-test and system images a 2 MiB limit; native-log, HID and logged-Ethernet images have a 256 KiB limit. [build.rs](build.rs) selects the script and limit.
+The firmware enters at physical address `0x8000` in ARM state. Both linker scripts reserve a 16 KiB stack. [kernel.ld](../kernel.ld) limits the early image, BSS and stack to 64 KiB. [native-log.ld](../native-log.ld) gives self-test and system images a 3 MiB limit; native-log, HID and logged-Ethernet images have a 256 KiB limit. [build.rs](build.rs) selects the script and limit.
 
 - [board.rs](src/board.rs) and [mmio.rs](src/mmio.rs): device tree, watchdog and registers.
 - [gpio.rs](src/gpio.rs), [spi.rs](src/spi.rs) and [st7789.rs](src/st7789.rs): display drivers.

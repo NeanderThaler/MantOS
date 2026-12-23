@@ -29,7 +29,7 @@ pub struct MemoryLayout {
 /// Raspberry Pi 1. The firmware's device tree says how much of the RAM is its own.
 pub const PI: MemoryLayout = MemoryLayout {
     ram_start: 0,
-    kernel_sections: 2,
+    kernel_sections: 3,
     reserved: 8,
     ram_limit: 0x2000_0000,
     devices: (0x2000_0000, 0x2100_0000),
