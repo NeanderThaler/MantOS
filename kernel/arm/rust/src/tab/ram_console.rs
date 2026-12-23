@@ -178,6 +178,47 @@ impl fmt::Write for RamConsole {
     }
 }
 
+/// Reads the text of a live log from its start on, for a copy elsewhere.
+pub struct Reader {
+    /// Index in the data of the next byte to read.
+    next: usize,
+}
+
+impl Reader {
+    pub const fn new() -> Self {
+        Self { next: 0 }
+    }
+
+    /// Copies the text that was appended since the last call, as much as fits,
+    /// and returns its length.
+    ///
+    /// # Safety
+    /// As for [`RamConsole::new`], but the buffer is only read.
+    pub unsafe fn read(&mut self, base: *const u8, output: &mut [u8]) -> usize {
+        // SAFETY: Header words inside the aligned buffer.
+        let word = |offset| unsafe {
+            core::ptr::read_volatile(base.add(offset).cast::<u32>()) as usize
+        };
+        let (start, size) = (word(START_OFFSET), word(SIZE_OFFSET));
+        if size > LIMIT || start > LIMIT {
+            return 0;
+        }
+        // While not wrapped, the text ends at `size`, else before `start`.
+        let available = if size < LIMIT {
+            size.saturating_sub(self.next)
+        } else {
+            (start + LIMIT - self.next) % LIMIT
+        };
+        let length = available.min(LIMIT - self.next).min(output.len());
+        for (position, byte) in output[..length].iter_mut().enumerate() {
+            // SAFETY: Below `LIMIT`, inside the data.
+            *byte = unsafe { core::ptr::read_volatile(base.add(DATA_OFFSET + self.next + position)) };
+        }
+        self.next = (self.next + length) % LIMIT;
+        length
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -258,6 +299,27 @@ mod tests {
         let mut console = unsafe { RamConsole::resume(words.as_mut_ptr().cast()) };
         console.append(b"kernel");
         assert_eq!(shown(&words), b"\nMANTOS kernel");
+    }
+
+    #[test]
+    fn a_reader_follows_the_log_across_the_limit() {
+        let mut words = memory();
+        let mut console = open(&mut words);
+        let mut reader = Reader::new();
+        let base = words.as_ptr().cast();
+        let mut output = std::vec![0; LIMIT];
+        let mut read = |reader: &mut Reader, most: usize| {
+            let length = unsafe { reader.read(base, &mut output[..most]) };
+            output[..length].to_vec()
+        };
+        assert_eq!(read(&mut reader, 8), b"");
+        console.append(&text(LIMIT - 3, 0));
+        assert_eq!(read(&mut reader, LIMIT - 5), text(LIMIT - 5, 0));
+        console.append(&text(8, LIMIT - 3));
+        // The end of the data first, then what wrapped to the start.
+        assert_eq!(read(&mut reader, 100), text(5, LIMIT - 5));
+        assert_eq!(read(&mut reader, 100), text(5, LIMIT));
+        assert_eq!(read(&mut reader, 100), b"");
     }
 
     #[test]
