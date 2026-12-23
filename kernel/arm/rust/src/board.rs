@@ -771,8 +771,15 @@ pub unsafe fn device_tree(address: usize) -> &'static [u8] {
 
 #[cfg(target_arch = "arm")]
 pub fn drain() {
+    // Not `cpu::drain`, because mantos-ethernet compiles this module on its own.
+    #[cfg(not(armv7))]
     unsafe {
         core::arch::asm!("mcr p15, 0, {}, c7, c10, 4", in(reg) 0u32, options(nostack, preserves_flags));
+    }
+    // Only Pi drivers call this, but they are part of the tablet's library too.
+    #[cfg(armv7)]
+    unsafe {
+        core::arch::asm!("dsb", options(nostack, preserves_flags));
     }
 }
 
