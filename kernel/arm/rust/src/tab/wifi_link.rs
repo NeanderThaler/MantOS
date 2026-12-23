@@ -58,6 +58,9 @@ impl<'a> Link<'a> {
         pmk: [u8; 32],
         tick: fn(),
     ) -> Result<Self, Error> {
+        // The firmware must not move to another access point by itself: its
+        // handshake would be lost. A lost link joins again instead.
+        device.set_int("roam_off", 1)?;
         device.set_int("wpa_auth", WPA2_PSK)?;
         device.set_int("wsec", AES)?;
         device.set_int("auth", 0)?;
