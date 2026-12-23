@@ -1,0 +1,311 @@
+//! MantOS on the Galaxy Tab S: a shell above an on-screen keyboard. The log view
+//! has the kernel's messages on the left and the `status` program's picture on
+//! the right, while other programs come and go. With the Wi-Fi firmware and a
+//! network in the build, also a web server and a telnet shell. The micro-USB
+//! port is a serial port with the log and a shell for the PC. A microSD card
+//! appears in `/sd` ([`storage`]).
+//!
+//! It restarts into LineageOS when Home is pressed, after a long time without
+//! input and at the latest after the run time. The watchdog does the same if the
+//! kernel stops or `status` stops drawing.
+#![no_std]
+#![no_main]
+
+use core::fmt::Write;
+
+use mantos_core::files::{RamEntry, RamFileSystem};
+use mantos_core::runtime;
+
+use mantos_arm_smoke::{
+    console::{self, Console},
+    interrupts::{self, interrupt_save, TICKS_PER_SECOND},
+    memory, network, platform,
+    process::{self, Pi},
+    sched, screen,
+    tab::{storage, ui},
+};
+
+const SECOND: u64 = TICKS_PER_SECOND as u64;
+/// Set with `build.py --system --seconds`.
+const RUN_TICKS: u64 = match option_env!("MANTOS_TAB_SECONDS") {
+    None => 600 * SECOND,
+    Some(text) => match u64::from_str_radix(text, 10) {
+        Ok(seconds) => seconds * SECOND,
+        Err(_) => panic!("MANTOS_TAB_SECONDS is not a number"),
+    },
+};
+/// `status` must draw a new picture at least this often.
+const ANSWER_TICKS: u64 = 5 * SECOND;
+
+/// The step that failed, as the log and the screen report it.
+#[derive(Clone, Copy)]
+enum Stage {
+    Memory = 1,
+    Screen = 2,
+    Status = 3,
+}
+
+macro_rules! program {
+    ($name:literal) => {
+        RamEntry::file(
+            $name,
+            include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/", $name)),
+        )
+    };
+}
+
+static FILES: [RamEntry; 3] = [
+    RamEntry::directory(
+        "bin",
+        &[
+            program!("console"),
+            program!("demo"),
+            program!("fileserver"),
+            program!("hello"),
+            program!("load"),
+            program!("msh"),
+            program!("nslookup"),
+            program!("parent"),
+            program!("ping"),
+            program!("status"),
+            program!("telnetd"),
+            program!("top"),
+            program!("webserver"),
+            program!("worker"),
+        ],
+    ),
+    RamEntry::directory(
+        "www",
+        &[RamEntry::file(
+            "index.html",
+            include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/index.html")),
+        )],
+    ),
+    RamEntry::file("hello.txt", b"Hello\n"),
+];
+
+/// Programs that come and go: the second at which they start, and how.
+const SCHEDULE: [(u64, &str, &[&str]); 4] = [
+    (3, "/bin/hello", &[]),
+    (8, "/bin/load", &["35", "20"]),
+    (15, "/bin/parent", &[]),
+    (30, "/bin/hello", &[]),
+];
+
+fn ticks() -> u64 {
+    sched::cpu_stats().0
+}
+
+/// `MANTOS_TAB_CRASH=fault` or `panic` builds an image that fails on purpose, to
+/// see that the crash is reported.
+fn crash_if_asked() {
+    match option_env!("MANTOS_TAB_CRASH") {
+        // Nothing is mapped there.
+        Some("fault") => unsafe {
+            core::ptr::read_volatile(0xf000_0000 as *const u32);
+        },
+        Some("panic") => panic!("on purpose"),
+        _ => {}
+    }
+}
+
+/// Wi-Fi with the chip's firmware, which is not part of the repository. The
+/// network's name and the key of its password are set with `build.py --env`;
+/// without them the chip only lists the networks around.
+#[cfg(wifi_firmware)]
+mod wireless {
+    use core::fmt::Write;
+    use core::ptr::addr_of_mut;
+    use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    use mantos_arm_smoke::{
+        console::Console,
+        network, platform, sched,
+        tab::{wifi, wifi_link::Link},
+        usb,
+    };
+
+    static FIRMWARE: &[u8] =
+        include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/bcmdhd_sta.bin"));
+    static NVRAM: &[u8] =
+        include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/nvram_net.txt_4354_a1"));
+    pub const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.conf"));
+    const SSID: Option<&str> = option_env!("MANTOS_WIFI_SSID");
+    const KEY: Option<&str> = option_env!("MANTOS_WIFI_PMK");
+
+    fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+        let mut digits = text.chars().filter(|&c| c != ':').map(|c| c.to_digit(16));
+        let mut bytes = [0; N];
+        for byte in &mut bytes {
+            *byte = (digits.next()?? << 4 | digits.next()??) as u8;
+        }
+        Some(bytes)
+    }
+
+    /// The address of the build settings, else the placeholder of the NVRAM.
+    pub fn mac() -> [u8; 6] {
+        option_env!("MANTOS_WIFI_MAC")
+            .and_then(hex)
+            .unwrap_or([0x00, 0x90, 0x4c, 0x16, 0x70, 0x01])
+    }
+
+    fn start() -> Result<wifi::Device<'static>, wifi::Error> {
+        static mut BUFFERS: wifi::Buffers = wifi::Buffers::new();
+        // SAFETY: Only the Wi-Fi thread starts the chip, and it drops the device
+        // before it starts it again.
+        let buffers = unsafe { &mut *addr_of_mut!(BUFFERS) };
+        let settings = wifi::Settings {
+            country: Some(*b"DE"),
+            mac: Some(mac()),
+            tick: || unsafe { platform::feed_watchdog() },
+        };
+        let mut device = wifi::start(&mut Console, FIRMWARE, NVRAM, &settings, buffers)?;
+        static SCANNED: AtomicBool = AtomicBool::new(false);
+        if !SCANNED.swap(true, Relaxed) {
+            device.scan(&mut Console)?;
+        }
+        Ok(device)
+    }
+
+    fn connect() -> Result<Link<'static>, usb::Error> {
+        let (Some(ssid), Some(key)) = (SSID, KEY.and_then(hex)) else {
+            unreachable!()
+        };
+        start()
+            .and_then(|device| {
+                Link::join(&mut Console, device, ssid.as_bytes(), key, || unsafe {
+                    platform::feed_watchdog()
+                })
+            })
+            .map_err(|error| {
+                let _ = writeln!(Console, "Wi-Fi: {error:?}");
+                usb::Error::Timeout
+            })
+    }
+
+    pub extern "C" fn thread() {
+        if SSID.is_some() && KEY.is_some() {
+            network::run(connect);
+        }
+        if let Err(error) = start() {
+            let _ = writeln!(Console, "Wi-Fi: {error:?}");
+        }
+        loop {
+            sched::wait_event(u32::MAX);
+        }
+    }
+}
+
+/// Without the firmware only finds the chip.
+#[cfg(not(wifi_firmware))]
+fn probe_wifi() {
+    if let Err(error) = mantos_arm_smoke::tab::wifi::probe(&mut Console) {
+        let _ = writeln!(Console, "Wi-Fi: {error:?}");
+    }
+}
+
+fn run() -> Result<(), Stage> {
+    unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
+    let _ = writeln!(
+        Console,
+        "Memory for programs: {} MiB. Starting status.",
+        memory::total() >> 20
+    );
+    #[cfg(not(wifi_firmware))]
+    probe_wifi();
+    unsafe { platform::feed_watchdog() };
+    let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
+    #[cfg(wifi_firmware)]
+    {
+        let _ = runtime::start::<Pi>("/bin/webserver", &[]);
+        let _ = runtime::start::<Pi>("/bin/telnetd", &[]);
+    }
+    let mut ui = ui::Ui::new(ticks());
+    let mut scheduled = SCHEDULE.iter().peekable();
+    let mut pictures = screen::pictures();
+    let mut answered = ticks();
+    let mut second = 0;
+    let mut address = 0;
+    loop {
+        let now = ticks();
+        if screen::pictures() != pictures {
+            pictures = screen::pictures();
+            answered = now;
+        }
+        if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
+            return Err(Stage::Status);
+        }
+        if now >= RUN_TICKS || ui.poll(now) {
+            return Ok(());
+        }
+        let ip = network::with_stack(|stack| stack.config().ip);
+        if ip != address {
+            address = ip;
+            let [a, b, c, d] = ip.to_be_bytes();
+            let _ = writeln!(Console, "Network: address {a}.{b}.{c}.{d}");
+        }
+        if now >= (second + 1) * SECOND {
+            second += 1;
+            unsafe { platform::feed_watchdog() };
+            if second % 5 == 0 {
+                let _ = writeln!(Console, "Running for {second} s of {} s", RUN_TICKS / SECOND);
+            }
+            if second == 5 {
+                crash_if_asked();
+            }
+            if second == 6 {
+                storage::start_program();
+            }
+            storage::flush_log(false);
+        }
+        if let Some(&(_, path, arguments)) = scheduled.next_if(|&&(start, ..)| now >= start * SECOND)
+        {
+            if runtime::start::<Pi>(path, arguments).is_err() {
+                let _ = writeln!(Console, "{path} did not start");
+            }
+        }
+        sched::wait_event(ui::POLL_TICKS);
+    }
+}
+
+fn finish(result: Result<(), Stage>) -> ! {
+    let _ = interrupt_save();
+    unsafe { platform::report_finish(result.err().map_or(0, |stage| stage as u32)) }
+}
+
+extern "C" fn first() {
+    finish(run())
+}
+
+#[no_mangle]
+pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
+    unsafe {
+        platform::report_start();
+        console::initialize();
+        process::mount(RamFileSystem::new(&FILES));
+        if !memory::initialize(atags) {
+            finish(Err(Stage::Memory));
+        }
+        #[cfg(wifi_firmware)]
+        network::configure(wireless::NETWORK, Some(wireless::mac()));
+        interrupts::initialize();
+        // Before any thread, which may use the power chip as well.
+        storage::start();
+        ui::power_on();
+        // A thread that does not start would only be missed much later.
+        let spawn = |thread: extern "C" fn()| {
+            assert!(sched::spawn(thread) != sched::SPAWN_ERROR, "no kernel thread");
+        };
+        spawn(first);
+        spawn(mantos_arm_smoke::tab::usb_serial::thread);
+        #[cfg(wifi_firmware)]
+        spawn(wireless::thread);
+        sched::start()
+    }
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    let _ = interrupt_save();
+    platform::panic(info)
+}

@@ -128,7 +128,7 @@ program_trampoline:
 
 .section .bss.fault_stack, "aw", %nobits
 .align 3
-    .skip 1024
+    .skip 4096                      @ enough to format a report
 fault_stack_top:
 
 .global exception_vectors
