@@ -3,10 +3,12 @@ HEADERS = $(wildcard boot/kernelCpp/*.h boot/kernelCpp/drivers/*.h boot/kernelCp
 # Nice syntax for file extension replacement
 OBJ = ${C_SOURCES:.cpp=.o}
 
-# Change this if your cross-compiler is somewhere else
-CC = /usr/local/i386elfgcc/bin/i386-elf-g++
-GDB = /usr/local/i386elfgcc/bin/i386-elf-gdb
-LD = /usr/local/i386elfgcc/bin/i386-elf-ld
+# Prefer the owner's i386-elf tools, with Ubuntu's tools as a fallback.
+I386ELF_BIN := /usr/local/i386elfgcc/bin
+CC := $(firstword $(wildcard $(I386ELF_BIN)/i386-elf-g++) $(wildcard /usr/bin/i686-linux-gnu-g++))
+LD := $(firstword $(wildcard $(I386ELF_BIN)/i386-elf-ld) $(wildcard /usr/bin/i686-linux-gnu-ld))
+GDB := $(firstword $(wildcard $(I386ELF_BIN)/i386-elf-gdb) $(wildcard /usr/bin/i686-linux-gnu-gdb))
+CC_SUPPORTS_SAFE_FLAGS := $(shell printf 'int main() { return 0; }\n' | $(CC) -x c++ - -fno-stack-protector -fcf-protection=none -fsyntax-only >/dev/null 2>&1 && echo 1)
 
 KERNEL64_DIR = kernel/x64
 KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
@@ -128,7 +130,7 @@ MRUSTC_ENTRY = $(MRUSTC_DIR)/target/entry.o
 MRUSTC_RS_SOURCES = $(wildcard $(MRUSTC_DIR)/src/*.rs $(MRUSTC_DIR)/../sdk/src/*.rs)
 
 # -g: Use debugging symbols in gcc
-CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie -ffunction-sections -fdata-sections
+CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie -ffunction-sections -fdata-sections $(if $(filter 1,$(CC_SUPPORTS_SAFE_FLAGS)),-fno-stack-protector -fcf-protection=none)
 
 # First rule is run by default
 boot_stage1: boot/stage1/boot_stage1.bin
@@ -184,7 +186,7 @@ arm-system:
 	python3 kernel/arm/rust/build.py --system
 
 arm-system-check:
-	python3 kernel/arm/check_system.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+	python3 kernel/arm/check_system.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)") $(if $(PICTURES),--pictures "$(PICTURES)")
 
 arm-ethernet:
 	python3 kernel/arm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"
@@ -438,51 +440,13 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fetch_image fileserver_image load_image messages_image testmodule_image demo_image webserver_image telnetd_image passwd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs config/keyboard.yml config/desktop.yml config/network.yml config/startup.yml
-	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
-	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
-	sudo sync
-	sudo cp boot_stage2.sys /mnt/mantosHD/BOOT2.SYS
-	sudo cp kernel.sys /mnt/mantosHD/KERNEL.SYS
-	sudo mkdir -p /mnt/mantosHD/bin
-	sudo cp $(MSH_ELF) /mnt/mantosHD/bin/msh
-	sudo cp $(WORKER_ELF) /mnt/mantosHD/bin/worker
-	sudo cp $(MESSAGES_ELF) /mnt/mantosHD/bin/messages
-	sudo cp $(TESTMODULE_CURRENT) /mnt/mantosHD/bin/testmodule
-	sudo mkdir -p /mnt/mantosHD/MantOS/kernel/current /mnt/mantosHD/MantOS/kernel/fallback
-	sudo cp $(TESTMODULE_CURRENT) /mnt/mantosHD/MantOS/kernel/current/test-module
-	sudo cp $(TESTMODULE_FALLBACK) /mnt/mantosHD/MantOS/kernel/fallback/test-module
-	sudo cp $(HELLO_ELF) /mnt/mantosHD/bin/hello
-	sudo cp $(PARENT_ELF) /mnt/mantosHD/bin/parent
-	sudo cp $(DESKTOP_ELF) /mnt/mantosHD/bin/desktop
-	sudo cp $(CALCULATOR_ELF) /mnt/mantosHD/bin/calc
-	sudo cp $(NOTEPAD_ELF) /mnt/mantosHD/bin/notepad
-	sudo cp $(TOP_ELF) /mnt/mantosHD/bin/top
-	sudo cp $(STATUS_ELF) /mnt/mantosHD/bin/status
-	sudo cp $(NSLOOKUP_ELF) /mnt/mantosHD/bin/nslookup
-	sudo cp $(CONSOLE_ELF) /mnt/mantosHD/bin/console
-	sudo cp $(PING_ELF) /mnt/mantosHD/bin/ping
-	sudo cp $(FETCH_ELF) /mnt/mantosHD/bin/fetch
-	sudo cp $(LOAD_ELF) /mnt/mantosHD/bin/load
-	sudo cp $(DEMO_ELF) /mnt/mantosHD/bin/demo
-	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver
-	sudo cp $(FILESERVER_ELF) /mnt/mantosHD/bin/fileserver
-	sudo cp $(TELNETD_ELF) /mnt/mantosHD/bin/telnetd
-	sudo cp $(PASSWD_ELF) /mnt/mantosHD/bin/passwd
-	sudo cp $(MRUSTC_ELF) /mnt/mantosHD/bin/mrustc
-	sudo mkdir -p /mnt/mantosHD/compiler
-	sudo cp compiler/hello.rs /mnt/mantosHD/compiler/hello.rs
-	sudo cp $(MSH_DIR)/hello.txt /mnt/mantosHD/hello.txt
-	sudo mkdir -p /mnt/mantosHD/www
-	sudo cp www/index.html /mnt/mantosHD/www/index.html
-	sudo mkdir -p /mnt/mantosHD/wallpapers
-	sudo cp $(DESKTOP_DIR)/wallpapers/*.bmp /mnt/mantosHD/wallpapers/
-	sudo mkdir -p /mnt/mantosHD/MantOS/conf
-	for file in keyboard desktop network startup; do if [ ! -e /mnt/mantosHD/MantOS/conf/$$file.yml ]; then sudo cp config/$$file.yml /mnt/mantosHD/MantOS/conf/$$file.yml; fi; done
-	sudo umount /dev/loop40
-	sudo losetup -d /dev/loop40
-	python copyboot.py
-	python3 tools/kernel_set.py install --disk mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1)
+PC_DISK_MANIFEST = tools/pc_disk_manifest.json
+PC_DISK_PROGRAM_TARGETS := $(shell python3 -c 'import json; print(" ".join(x["target"] for x in json.load(open("$(PC_DISK_MANIFEST)"))["programs"]))')
+PC_DISK_INPUTS := $(shell python3 -c 'import glob,json; m=json.load(open("$(PC_DISK_MANIFEST)")); print(" ".join(p for x in m["files"] for p in glob.glob(x["source"])))')
+
+.PHONY: copystuff
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image $(PC_DISK_PROGRAM_TARGETS) $(PC_DISK_INPUTS)
+	@if [ -f mantoshdd.img ]; then python3 tools/make_disk.py --update --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); else python3 tools/make_disk.py --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); fi
 
 kernelhello.bin: boot/stage1/bootsect_hello.bin
 		cat $^ > kernelhello.bin

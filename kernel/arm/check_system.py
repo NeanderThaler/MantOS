@@ -691,6 +691,10 @@ def main():
                 print(f"ok    {name}")
             except Exception as exc:
                 failures += 1
+                if args.pictures:
+                    for picture in Path(directory).glob("*.ppm"):
+                        target = args.pictures / (re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".ppm")
+                        shutil.copy(picture, target)
                 print(f"FAIL  {name}: {type(exc).__name__}: {exc}")
     print(f"{len(cases) - failures}/{len(cases)} emulated scenarios passed; not hardware evidence")
     return bool(failures)
