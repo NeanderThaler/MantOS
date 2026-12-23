@@ -46,22 +46,6 @@ class DocumentVersionTests(unittest.TestCase):
 
 
 class CuratedDocumentTests(unittest.TestCase):
-    def test_module_abi_follows_syscalls_in_its_own_section(self):
-        with temporary_directory() as directory, patch.multiple(
-            docs_service,
-            BASE_DIR=Path(directory).resolve(),
-            REPO_ROOT=Path(directory).resolve().parent,
-        ):
-            root = docs_service.BASE_DIR
-            (root / "syscalls.md").write_text("# Syscalls", encoding="utf-8")
-            (root / "module-abi.md").write_text("# Module ABI", encoding="utf-8")
-
-            pages = docs_service.documents()
-            self.assertEqual(list(pages), ["syscalls", "module-abi"])
-            self.assertEqual(pages["module-abi"]["file"], "module-abi.md")
-            self.assertEqual(pages["module-abi"]["title"], "Module ABI")
-            self.assertEqual(pages["module-abi"]["folders"], ["PC"])
-
     def test_pre_kernel_is_between_boot_and_kernel(self):
         with temporary_directory() as directory, patch.multiple(
             docs_service,

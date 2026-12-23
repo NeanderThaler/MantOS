@@ -218,46 +218,6 @@ pub fn run() -> ! {
                             serial::write_str("no processes\n");
                             vga::write_str("no processes\n");
                         }
-                    } else if let Some(path) = command_argument(&command[..length], b"modload ") {
-                        handled = true;
-                        let result = crate::modules::load(path);
-                        if result == 0 {
-                            serial::write_str("Module loaded\n");
-                            vga::write_str("Module loaded\n");
-                        } else {
-                            serial::write_str("Module load failed\n");
-                            vga::write_str("Module load failed\n");
-                        }
-                    } else if let Some(path) = command_argument(&command[..length], b"modunload ") {
-                        handled = true;
-                        let result = crate::modules::unload(path);
-                        if result == 0 {
-                            serial::write_str("Module unloaded\n");
-                            vga::write_str("Module unloaded\n");
-                        } else {
-                            serial::write_str("Module unload failed\n");
-                            vga::write_str("Module unload failed\n");
-                        }
-                    } else if let Some(path) = command_argument(&command[..length], b"modreload ") {
-                        handled = true;
-                        let result = crate::modules::reload(path);
-                        if result == 0 {
-                            serial::write_str("Module reloaded\n");
-                            vga::write_str("Module reloaded\n");
-                        } else {
-                            serial::write_str("Module reload failed\n");
-                            vga::write_str("Module reload failed\n");
-                        }
-                    } else if let Some(path) = command_argument(&command[..length], b"modscan ") {
-                        handled = true;
-                        let result = crate::modules::load_all(path);
-                        if result >= 0 {
-                            serial::write_str("Module scan completed\n");
-                            vga::write_str("Module scan completed\n");
-                        } else {
-                            serial::write_str("Module scan failed\n");
-                            vga::write_str("Module scan failed\n");
-                        }
                     }
                     if !handled && length != 0 {
                         serial::write_str("Unknown command\n");

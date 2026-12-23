@@ -75,3 +75,39 @@ pub fn endpoints(function: Function, mut descriptors: &[u8]) -> Result<(u8, u8),
     }
     Ok((bulk_in, bulk_out))
 }
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+
+    const HUB: [u8; 41] = [
+        9, 2, 41, 0, 1, 1, 0, 0xe0, 1, 9, 4, 0, 0, 1, 9, 0, 1, 0, 7, 5, 0x81, 3, 1, 0, 12, 9, 4, 0,
+        1, 1, 9, 0, 2, 0, 7, 5, 0x81, 3, 1, 0, 12,
+    ];
+    const NIC: [u8; 39] = [
+        9, 2, 39, 0, 1, 3, 0, 0x80, 1, 9, 4, 0, 0, 3, 0xff, 0, 0xff, 0, 7, 5, 0x83, 3, 16, 0, 4, 7,
+        5, 4, 2, 0, 2, 0, 7, 5, 0x85, 2, 0, 2, 0,
+    ];
+
+    #[test]
+    fn hub_alternate_settings_and_nic_endpoints_are_accepted() {
+        assert_eq!(endpoints(Function::Hub, &HUB[9..]), Ok((0, 0)));
+        assert_eq!(endpoints(Function::Ethernet, &NIC[9..]), Ok((5, 4)));
+    }
+
+    #[test]
+    fn truncated_or_wrong_alternate_is_rejected() {
+        let mut wrong = HUB;
+        wrong[28] = 0;
+        assert_eq!(
+            endpoints(Function::Hub, &wrong[9..]),
+            Err(Error::Descriptor)
+        );
+        assert_eq!(
+            endpoints(Function::Ethernet, &NIC[9..20]),
+            Err(Error::Descriptor)
+        );
+    }
+}

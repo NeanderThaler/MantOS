@@ -66,6 +66,7 @@ pub struct HidDevice {
     kind: Kind,
     keyboard: BootKeyboard,
     mouse: MouseEvent,
+    initialize_stage: u8,
 }
 
 impl HidDevice {
@@ -99,13 +100,25 @@ impl HidDevice {
             kind,
             keyboard: BootKeyboard::new(),
             mouse: MouseEvent::EMPTY,
+            initialize_stage: 0,
         })
+    }
+
+    /// Performs at most one of the two HID initialization requests.
+    pub fn initialize_step(&mut self, host: &mut impl Host) -> Result<bool, Error> {
+        let request = match self.initialize_stage {
+            0 => 0x0a,
+            1 => 0x0b,
+            _ => return Ok(true),
+        };
+        class_request(host, self.route, self.address, self.interface, request)?;
+        self.initialize_stage += 1;
+        Ok(self.initialize_stage == 2)
     }
 
     /// Selects the HID boot protocol and reports input only when it changes.
     pub fn initialize(&mut self, host: &mut impl Host) -> Result<(), Error> {
-        class_request(host, self.route, self.address, self.interface, 0x0a)?; // SET_IDLE
-        class_request(host, self.route, self.address, self.interface, 0x0b)?; // SET_PROTOCOL(boot)
+        while !self.initialize_step(host)? {}
         Ok(())
     }
 
@@ -131,6 +144,9 @@ impl HidDevice {
         }
         if count > buffer.len() {
             return Err(Error::Buffer);
+        }
+        if matches!(self.kind, Kind::Keyboard) {
+            crate::usb_diagnosis::with_log(|log| log.keyboard(now_ms, &buffer[..count]));
         }
         self.decode_report(&buffer[..count], now_ms)
             .map(Some)
@@ -254,7 +270,9 @@ mod tests {
             .unwrap();
         assert_eq!(events.len(), 2);
         assert!(matches!(events.as_slice()[0], InputEvent::Key(_)));
-        let released = device.decode_report(&keyboard_report(0, [0; 6]), 1001).unwrap();
+        let released = device
+            .decode_report(&keyboard_report(0, [0; 6]), 1001)
+            .unwrap();
         assert_eq!(released.len(), 2);
         assert!(device.disconnect().is_empty());
     }
@@ -340,9 +358,7 @@ mod tests {
                 return Ok(self.delays.remove(0));
             }
             let endpoint = ((command.hcchar >> 11) & 0x0f) as u8;
-            if endpoint == 0
-                || (command.route.is_split()
-                    && command.hcsplt & HCSPLT_COMPSPLT == 0)
+            if endpoint == 0 || (command.route.is_split() && command.hcsplt & HCSPLT_COMPSPLT == 0)
             {
                 return Ok(PacketResult::Ack);
             }
@@ -411,7 +427,8 @@ mod tests {
 
     fn split_keyboard() -> (HidDevice, FakeHost) {
         let route = Route::via_hub(1, 2, Speed::Low, 8);
-        let device = HidDevice::with_route(route, 2, configuration(HidInterface::Keyboard)).unwrap();
+        let device =
+            HidDevice::with_route(route, 2, configuration(HidInterface::Keyboard)).unwrap();
         let mut host = FakeHost::new(route, 2);
         host.report = keyboard_report(0, [0x04, 0, 0, 0, 0, 0]);
         host.report_len = 8;
@@ -431,15 +448,14 @@ mod tests {
     }
 
     #[test]
-    fn hub_poll_handles_delayed_nyet_and_next_report() {
+    fn hub_poll_waits_for_a_report_that_is_still_being_sent() {
         let (mut device, mut host) = split_keyboard();
         host.delays.extend([PacketResult::Ack, PacketResult::Nyet]);
-        assert!(device.poll(&mut host, &mut [0; 8], 1000).unwrap().is_none());
         let events = device.poll(&mut host, &mut [0; 8], 1000).unwrap().unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(host.packets.len(), 4);
+        assert_eq!(host.packets.len(), 3);
         assert!(host.packets[1].hcsplt & HCSPLT_COMPSPLT != 0);
-        assert!(host.packets[2].hcsplt & HCSPLT_COMPSPLT == 0);
+        assert!(host.packets[2].hcsplt & HCSPLT_COMPSPLT != 0);
     }
 
     #[test]

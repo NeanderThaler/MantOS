@@ -13,12 +13,9 @@ KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
-KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
+KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
 SHARED_RS_SOURCES = $(wildcard kernel/shared/src/*.rs kernel/shared/src/net/*.rs)
 SHARED_MANIFEST = kernel/shared/Cargo.toml kernel/shared/Cargo.lock
-
-MODULE_EXAMPLE = modules/example.mod
-MODULE_DRIVER = modules/driver.mod
 
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
@@ -209,12 +206,6 @@ $(KERNEL64_BIN): $(KERNEL64_ELF)
 
 $(KERNEL64_SYS): $(KERNEL64_BIN)
 	cp $< $@
-
-$(MODULE_EXAMPLE): tools/make_example_module.py
-	python3 tools/make_example_module.py
-
-$(MODULE_DRIVER): tools/make_driver_module.py
-	python3 tools/make_driver_module.py
 
 .PHONY: msh_image
 msh_image: $(MSH_ELF)
@@ -428,7 +419,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fetch_image fileserver_image load_image messages_image demo_image webserver_image telnetd_image passwd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs config/keyboard.yml config/desktop.yml config/network.yml config/startup.yml
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fetch_image fileserver_image load_image messages_image demo_image webserver_image telnetd_image passwd_image mrustc_image $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs config/keyboard.yml config/desktop.yml config/network.yml config/startup.yml
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -463,9 +454,6 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp www/index.html /mnt/mantosHD/www/index.html
 	sudo mkdir -p /mnt/mantosHD/wallpapers
 	sudo cp $(DESKTOP_DIR)/wallpapers/*.bmp /mnt/mantosHD/wallpapers/
-	sudo mkdir -p /mnt/mantosHD/modules
-	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod
-	sudo cp $(MODULE_DRIVER) /mnt/mantosHD/modules/driver.mod
 	sudo mkdir -p /mnt/mantosHD/MantOS/conf
 	for file in keyboard desktop network startup; do if [ ! -e /mnt/mantosHD/MantOS/conf/$$file.yml ]; then sudo cp config/$$file.yml /mnt/mantosHD/MantOS/conf/$$file.yml; fi; done
 	sudo umount /dev/loop40
@@ -527,7 +515,7 @@ clean:
 	cd $(KERNEL64_DIR) && cargo clean
 	rm -f $(KERNEL64_BIN) $(KERNEL64_SYS) $(KERNEL64_ENTRY)
 	cd $(MSH_DIR) && cargo clean
-	rm -f $(MSH_ENTRY) $(MODULE_EXAMPLE) $(MODULE_DRIVER)
+	rm -f $(MSH_ENTRY)
 	cd $(WORKER_DIR) && cargo clean
 	cd $(MESSAGES_DIR) && cargo clean
 	rm -f $(WORKER_ENTRY)

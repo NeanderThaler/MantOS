@@ -19,8 +19,7 @@ The Rust initialization performs these steps:
    physical allocator and direct map.
 3. Initializes the user TSS, IDT, timer, keyboard, mouse, and framebuffer.
 4. Initializes the e1000 network adapter when it is available.
-5. Checks ATA and FAT32, reloads the keyboard layout, and runs the module and
-   driver-registry startup checks.
+5. Checks ATA and FAT32 and reloads the keyboard layout.
 6. Starts the kernel shell thread and enters the shared scheduler.
 
 See [Processes and threads](process.md) for scheduling and address spaces, and
@@ -34,12 +33,11 @@ See [Processes and threads](process.md) for scheduling and address spaces, and
 | [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) | Boot stack, BSS clearing, interrupts, and context assembly |
 | [arch/x86_64/](../kernel/x64/src/arch/x86_64/) | IDT, exceptions, syscalls, and user-mode transitions |
 | [fault.rs](../kernel/x64/src/fault.rs) | Panic reporting and fatal halt |
-| [drivers/](../kernel/x64/src/drivers/) | PC hardware drivers and driver registry |
+| [drivers/](../kernel/x64/src/drivers/) | PC hardware drivers |
 | [fs/](../kernel/x64/src/fs/) and [fat32.rs](../kernel/shared/src/fat32.rs) | FAT32 mounting, files, and directories |
 | [process/](../kernel/x64/src/process/) | Process memory, allocation, and page mapping |
 | [sched/mod.rs](../kernel/x64/src/sched/mod.rs) | PC context switches for the shared scheduler |
 | [shared sched.rs](../kernel/shared/src/sched.rs) | Scheduler rules shared with the Pi |
-| [modules/](../kernel/x64/src/modules/) | Module validation, loading, and lifecycle |
 | [program/](../kernel/x64/src/program/) | Executable loading support |
 | [net/](../kernel/x64/src/net/) | PC network adapter and shared-stack integration |
 | [shell.rs](../kernel/x64/src/shell.rs) | Rust kernel shell and `K>` prompt |
@@ -70,7 +68,7 @@ the boot stack reservation is `0x2E0000`–`0x300000`.
 
 The [PC physical allocator](../kernel/x64/src/process/physical.rs) consumes the
 E820 map from stage 2. It reserves boot data, the kernel and its page tables,
-module slots, the graphics back buffer, and memory outside the direct map. The
+the graphics back buffer, and memory outside the direct map. The
 shared [block allocator](../kernel/shared/src/blocks.rs) allocates blocks of one,
 two, or four 4 KiB pages and coalesces freed neighbors.
 
@@ -82,7 +80,7 @@ used by the Rust kernel.
 ## Shell and timer
 
 The Rust [shell.rs](../kernel/x64/src/shell.rs) implements the `K>` prompt and
-its process, desktop, layout, and module commands. The current command list is
+its process, desktop, and layout commands. The current command list is
 in [implementation.md](implementation.md#kernel-shell). The
 [timer driver](../kernel/x64/src/drivers/timer.rs) configures a 100 Hz PIT tick.
 The older C++ shell and approximately 10 kHz busy-wait timer belong to the
@@ -95,6 +93,38 @@ Programs and the kernel use one file system: the FAT32 disk, and
 `/tmp` take single pages from the allocator, at most a quarter of all memory, and
 are lost at a restart. A new version of a file is complete before it replaces the
 old one. `/tmp` also works without a disk.
+
+### FAT32 and ATA measurements
+
+The PC keeps one active FAT sector in memory and uses bounded ATA run transfers
+for neighbouring data sectors. A sequential-read cursor avoids walking the whole
+FAT chain again for each chunk. There is no block cache: it improved folder
+listing and desktop startup by less than 20% in the measurement.
+
+Only the active FAT is read. A dirty sector is written to every FAT copy; the
+active entry's reserved high four bits are preserved, while differing bits in
+inactive copies are overwritten. Data and FAT writes are flushed before the
+directory commit, and old clusters are freed afterward. Thus a power loss still
+leaves the old or the new file, with at most leaked clusters.
+
+QEMU measurements used the check disk, 40 files of 100 bytes, and verified 1 MiB
+files. Each cell gives seconds / transferred bytes / operations / flushes:
+
+| Workload | Before | Simplified + cache | Final, no cache |
+| --- | --- | --- | --- |
+| List 40 files | 0.017 / 6,656 B / 13 reads / 0 | 0.007 / 2,560 B / 5 reads / 0 | 0.008 / 3,584 B / 7 reads / 0 |
+| Start `/bin/desktop` | 0.801 / 524,800 B / 1,025 reads / 0 | 0.380 / 126,464 B / 247 reads / 0 | 0.431 / 187,904 B / 367 reads / 0 |
+| Read 1 MiB | 10.585 / 6,986,752 B / 13,646 reads / 0 | 1.151 / 1,108,480 B / 2,165 reads / 0 | 1.423 / 3,204,096 B / 6,258 reads / 0 |
+| Write 1 MiB | 14.826 / 3,146,240 B / 6,145 writes / 2 | 0.564 / 1,102,336 B / 2,153 writes / 2 | 0.614 / 1,105,408 B / 2,159 writes / 2 |
+| Write 40 × 100 bytes | 3.506 / 89,600 B / 175 writes / 86 | 0.405 / 89,600 B / 175 writes / 89 | 0.825 / 89,600 B / 175 writes / 89 |
+| Append 200 KiB to 100 bytes | 0.668 / — / 1,206 writes / — | Not measured | 0.100 / 217,088 B / 424 writes / 2 |
+
+The append time is its calibrated TSC guard, excluding simulated keyboard input;
+its 204,900-byte result passed `verify-ok`. A separate TSC probe measured the
+largest 1 MiB write interrupt guard at 1,608,031,118 cycles, about 0.405 s after
+calibration. Earlier calibrated guards were 14.4 s before and 2.1 s with the first
+version. The existing filesystem guard still disables interrupts for a whole
+operation. ATA remains QEMU-tested, not physically validated.
 
 For the boot sequence and disk layout, see [Boot process and disk layout](boot.md).
 For the whole system, see [Architecture](architecture.md).
