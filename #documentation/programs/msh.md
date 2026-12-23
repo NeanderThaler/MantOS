@@ -31,8 +31,8 @@
 `log` starts at the oldest retained text. If the 16 KiB ring has overwritten
 text, it prints `[... text lost ...]` once for that gap. `log -f` waits for more
 text and accepts Ctrl+C to return to the prompt. `restart` flushes the PC disk
-and closes network connections where immediate; on the Pi it lets the existing
-watchdog reset the board. An unlimited Pi run can be built explicitly with
+and resets through the keyboard controller, with a triple-fault fallback; on the
+Pi it lets the existing watchdog reset the board. An unlimited Pi run can be built explicitly with
 `build.py --system --seconds 0`; the usual board scripts retain their 60-second
 limit.
 
