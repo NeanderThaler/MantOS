@@ -5,7 +5,7 @@
 The board is a Raspberry Pi 1 Model B+. Linux is its normal system, and MantOS runs for a limited time.
 Native MantOS has run the ST7789 status display, a web server and a telnet shell. Programs can use about 440 MiB of memory. The PC received six native UDP events and a verified reply. All these results are from 2026-12-22. See [Results on the board](#results-on-the-board).
 
-The [system image](../kernel/arm/rust/src/system.rs) normally stops after a time limit and lets the watchdog return to Linux. `restart` and `--seconds 0` use the same watchdog. With the USB thread, the main thread refreshes it once per second only while the USB round counter is fresh (at most 10 seconds old); a stopped USB thread therefore resets after about 12 seconds. Images without that thread keep the old behavior. User programs may loop without resetting the board. The [ARM README](../kernel/arm/rust/README.md) lists all images and build commands.
+The [system image](../kernel/arm/rust/src/system.rs) normally stops after a time limit and lets the watchdog return to Linux. `restart` and `--seconds 0` use the same watchdog. The main thread refreshes it once per second, but only if the USB thread has worked since the last time. So a kernel that hangs, or one that nobody can reach any more, ends in Linux after about 12 seconds. A user program that never ends does not reset the board. The [ARM README](../kernel/arm/rust/README.md) lists all images and build commands.
 
 There is no serial console. Tests use the ACT LED, packets and the SD log. Human-readable kernel text is retained in memory and can be read with `msh`'s `log` or `log -f` command; the display image is unchanged. Build and emulate first. A board run needs the rules and the manual procedure below.
 
