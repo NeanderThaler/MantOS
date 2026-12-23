@@ -1,4 +1,4 @@
-use crate::auth::{AuthResult, Login};
+use crate::auth::{self, AuthResult, Login};
 use crate::path::{self, PATH_CAPACITY};
 use crate::request::{self, Method};
 use crate::state::UploadProgress;
@@ -8,7 +8,7 @@ const MAX_CONNECTIONS: usize = 4;
 const MAX_IO: usize = 2048;
 const OUTPUT_CAPACITY: usize = 16 * 1024;
 const MAX_UPLOAD: u64 = 16 * 1024 * 1024;
-const PASSWORD_CAPACITY: usize = 512;
+const PASSWORD_CAPACITY: usize = 128;
 const HEADER_TIMEOUT: u64 = 1000;
 const IDLE_TIMEOUT: u64 = 3000;
 const WOULD_BLOCK: i64 = -2;
@@ -621,56 +621,55 @@ fn discover_length(path: &str, output: &mut [u8]) -> Option<u64> {
 struct Server {
     password: [u8; PASSWORD_CAPACITY],
     password_len: usize,
+    record: Option<sdk::password::Record>,
     login: Login,
     active: [bool; MAX_CONNECTIONS],
 }
 impl Server {
-    const fn new() -> Self {
+    fn new(record: sdk::password::Record) -> Self {
         Self {
             password: [0; PASSWORD_CAPACITY],
             password_len: 0,
+            record: Some(record),
             login: Login::new(),
             active: [false; MAX_CONNECTIONS],
         }
     }
     fn check(&mut self, header: Option<&[u8]>, now: u64) -> AuthResult {
-        self.login
-            .check(header, &self.password[..self.password_len], now)
+        if self.login.locked(now) { return AuthResult::Locked; }
+        let Some(record) = sdk::password::load() else { return AuthResult::Unauthorized; };
+        let Some(header) = header else { return AuthResult::Unauthorized; };
+        let mut decoded = [0u8; 512];
+        let Some(password) = auth::password(header, &mut decoded) else {
+            return self.login.wrong(now);
+        };
+        let changed = self.record != Some(record);
+        if changed {
+            self.password_len = 0;
+            self.record = Some(record);
+        }
+        if !changed && self.password_len != 0
+            && sdk::password::equal(password, &self.password[..self.password_len]) {
+            self.login.correct();
+            return AuthResult::Ok;
+        }
+        if record.check(password) {
+            self.password[..password.len()].copy_from_slice(password);
+            self.password_len = password.len();
+            self.record = Some(record);
+            self.login.correct();
+            AuthResult::Ok
+        } else {
+            self.login.wrong(now)
+        }
     }
-}
-fn read_password(server: &mut Server) -> bool {
-    let mut argument = [0u8; PASSWORD_CAPACITY];
-    if sdk::argument_count() > 0 {
-        if let Some(length) = sdk::argument(0, &mut argument) {
-            if (8..PASSWORD_CAPACITY).contains(&length) {
-                server.password[..length].copy_from_slice(&argument[..length]);
-                server.password_len = length;
-                return true;
-            }
-        }
-    } else if let Some(length) = sdk::read_file_range("/fileserver.conf", 0, &mut argument) {
-        let mut end = argument[..length]
-            .iter()
-            .position(|b| *b == b'\n')
-            .unwrap_or(length);
-        if end > 0 && argument[end - 1] == b'\r' {
-            end -= 1;
-        }
-        if (8..PASSWORD_CAPACITY).contains(&end) {
-            server.password[..end].copy_from_slice(&argument[..end]);
-            server.password_len = end;
-            return true;
-        }
-    }
-    sdk::write_str("fileserver: supply a password of at least 8 characters as argument 0 or the first line of /fileserver.conf\n");
-    false
 }
 fn read_port() -> Option<u16> {
-    if sdk::argument_count() < 2 {
+    if sdk::argument_count() < 1 {
         return Some(8080);
     }
     let mut argument = [0u8; 16];
-    let length = sdk::argument(1, &mut argument)?;
+    let length = sdk::argument(0, &mut argument)?;
     if length == 0 {
         return None;
     }
@@ -705,10 +704,15 @@ fn open_listener(port: u16) -> Option<u64> {
     }
 }
 pub fn main() -> u64 {
-    let mut server = Server::new();
-    if !read_password(&mut server) {
+    let Some(record) = sdk::password::load() else {
+        if sdk::password::missing() {
+            sdk::write_str("fileserver: no system password; set one with passwd\n");
+        } else {
+            sdk::write_str("fileserver: password.yml is invalid; delete it and set one with passwd\n");
+        }
         return 1;
-    }
+    };
+    let mut server = Server::new(record);
     let Some(port) = read_port() else {
         sdk::write_str("fileserver: port must be a number from 1 to 65535\n");
         return 1;

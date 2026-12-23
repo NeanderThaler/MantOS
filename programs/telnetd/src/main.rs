@@ -1,14 +1,17 @@
-//! A telnet server. Each client gets a terminal with its own `msh`.
+//! A telnet server. Each authenticated client gets a terminal with its own `msh`.
 //!
-//! There is no password and no encryption, so everyone on the network can use it.
+//! Password authentication is required; telnet does not encrypt the connection.
 #![no_std]
 #![cfg_attr(not(test), no_main)]
 
 use mantos_sdk as sdk;
 
 mod keys;
+mod login;
 
 use keys::{Decoder, Event, Key, Keymap, Scancodes};
+use login::Input;
+use sdk::password::{AuthResult, Login};
 
 const TELNET_PORT: u16 = 23;
 const WOULD_BLOCK: i64 = -2;
@@ -17,6 +20,8 @@ const TERMINAL_FULL: i64 = -3;
 const MAX_SESSIONS: usize = 2;
 /// Sessions without input and output are closed after 10 minutes.
 const IDLE_TICKS: u64 = 60_000;
+const LOGIN_TICKS: u64 = 3000;
+const MAX_LOGINS: usize = 4;
 const INPUT_CAPACITY: usize = 512;
 const READ_CAPACITY: usize = 1024;
 const ERASE: &[u8] = b"\x08 \x08";
@@ -234,20 +239,92 @@ impl Session {
     }
 }
 
-fn admit(sessions: &mut [Option<Session>], fd: u64, now: u64) {
-    let free = sessions.iter_mut().find(|session| session.is_none());
-    let message: &[u8] = match free {
-        Some(free) => {
-            *free = Session::start(fd, now);
-            if free.is_some() {
-                return;
-            }
-            b"Could not start a shell\r\n"
+enum LoginPoll { Open, Authenticated, Closed }
+
+struct LoginSession {
+    fd: u64,
+    decoder: Decoder,
+    input: [u8; INPUT_CAPACITY],
+    input_start: usize,
+    input_end: usize,
+    password: Input,
+    output: Output,
+    created: u64,
+    attempts: u8,
+}
+
+impl LoginSession {
+    fn new(fd: u64, now: u64) -> Self {
+        let mut output = Output::new(&NEGOTIATION);
+        output.append(b"Password: ");
+        Self {
+            fd, decoder: Decoder::new(),
+            input: [0; INPUT_CAPACITY], input_start: 0, input_end: 0,
+            password: Input::new(), output, created: now, attempts: 0,
         }
-        None => b"Too many sessions\r\n",
+    }
+
+    fn end(self) { let _ = sdk::close(self.fd); }
+
+    fn poll(&mut self, now: u64, lock: &mut Login) -> LoginPoll {
+        if now.wrapping_sub(self.created) >= LOGIN_TICKS { return LoginPoll::Closed; }
+        if !self.output.send(self.fd) { return LoginPoll::Closed; }
+        if !self.output.is_empty() { return LoginPoll::Open; }
+        loop {
+            while self.input_start < self.input_end {
+                let byte = self.input[self.input_start];
+                self.input_start += 1;
+                if let Some(event) = self.decoder.push(byte) {
+                    match event {
+                        Event::Size(..) => {}
+                        Event::Key(Key::Text(character)) => self.password.push(character),
+                        Event::Key(key) if key == keys::BACKSPACE => self.password.backspace(),
+                        Event::Key(key) if key == keys::ENTER => {
+                            let result = self.password.enter(lock, now);
+                            match result {
+                            Some(AuthResult::Ok) => return LoginPoll::Authenticated,
+                            Some(AuthResult::Unauthorized) => {
+                                self.attempts += 1;
+                                if self.attempts >= 3 { return LoginPoll::Closed; }
+                                self.output = Output::new(b"Wrong password\r\nPassword: ");
+                                if !self.output.send(self.fd) { return LoginPoll::Closed; }
+                                return LoginPoll::Open;
+                            }
+                            Some(AuthResult::Locked) => return LoginPoll::Closed,
+                            None => {}
+                            }
+                        },
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(event) = self.decoder.finish() {
+                if let Event::Key(Key::Text(character)) = event { self.password.push(character); }
+                continue;
+            }
+            match sdk::recv(self.fd, &mut self.input) {
+                received if received > 0 => {
+                    (self.input_start, self.input_end) = (0, received as usize);
+                }
+                WOULD_BLOCK => return LoginPoll::Open,
+                _ => return LoginPoll::Closed,
+            }
+        }
+    }
+}
+
+fn admit(logins: &mut [Option<LoginSession>], fd: u64, now: u64, lock: &mut Login) {
+    if lock.locked(now) {
+        let _ = sdk::send(fd, b"Too many wrong passwords; try again later\r\n");
+        let _ = sdk::close(fd);
+        return;
+    }
+    let Some(place) = logins.iter_mut().find(|place| place.is_none()) else {
+        let _ = sdk::send(fd, b"Too many sessions\r\n");
+        let _ = sdk::close(fd);
+        return;
     };
-    let _ = sdk::send(fd, message);
-    let _ = sdk::close(fd);
+    *place = Some(LoginSession::new(fd, now));
 }
 
 fn open_listener() -> Option<u64> {
@@ -269,8 +346,18 @@ fn open_listener() -> Option<u64> {
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
+    if sdk::password::load().is_none() {
+        if sdk::password::missing() {
+            sdk::write_str("telnetd: no system password; set one with passwd\n");
+        } else {
+            sdk::write_str("telnetd: password.yml is invalid; delete it and set one with passwd\n");
+        }
+        return 1;
+    }
     let mut announced = false;
     let mut sessions: [Option<Session>; MAX_SESSIONS] = [const { None }; MAX_SESSIONS];
+    let mut logins: [Option<LoginSession>; MAX_LOGINS] = [const { None }; MAX_LOGINS];
+    let mut lock = Login::new();
     loop {
         let Some(listener) = open_listener() else {
             sdk::write_str("telnetd: cannot listen on port 23; it may already be in use\n");
@@ -287,7 +374,7 @@ pub extern "C" fn app_main() -> u64 {
             let mut busy = false;
             match sdk::accept(listener) {
                 fd if fd >= 0 => {
-                    admit(&mut sessions, fd as u64, now);
+                    admit(&mut logins, fd as u64, now, &mut lock);
                     busy = true;
                 }
                 WOULD_BLOCK => {}
@@ -295,16 +382,37 @@ pub extern "C" fn app_main() -> u64 {
             }
             for place in &mut sessions {
                 if place.as_mut().is_some_and(|session| !session.poll(now)) {
-                    if let Some(session) = place.take() {
-                        session.end();
+                    if let Some(session) = place.take() { session.end(); }
+                }
+            }
+            for place in &mut logins {
+                let Some(login) = place.as_mut() else { continue; };
+                match login.poll(now, &mut lock) {
+                    LoginPoll::Open => {}
+                    LoginPoll::Closed => {
+                        if let Some(login) = place.take() { login.end(); }
+                        busy = true;
+                    }
+                    LoginPoll::Authenticated => {
+                        let login = place.take().unwrap();
+                        let fd = login.fd;
+                        let Some(free) = sessions.iter_mut().find(|place| place.is_none()) else {
+                            let _ = sdk::send(fd, b"Too many sessions\r\n");
+                            let _ = sdk::close(fd);
+                            busy = true;
+                            continue;
+                        };
+                        if let Some(session) = Session::start(fd, now) {
+                            *free = Some(session);
+                        } else {
+                            let _ = sdk::send(fd, b"Could not start a shell\r\n");
+                            let _ = sdk::close(fd);
+                        }
+                        busy = true;
                     }
                 }
             }
-            // Another client may be waiting after one was accepted. Otherwise only
-            // timeouts need attention without an event.
-            if !busy {
-                sdk::wait_event(100);
-            }
+            if !busy { sdk::wait_event(100); }
         }
         let _ = sdk::close(listener);
     }

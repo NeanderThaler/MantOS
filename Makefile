@@ -104,6 +104,11 @@ TELNETD_ELF = $(TELNETD_DIR)/target/x86_64-unknown-none/release/telnetd
 TELNETD_ENTRY = $(TELNETD_DIR)/target/entry.o
 TELNETD_RS_SOURCES = $(wildcard $(TELNETD_DIR)/src/*.rs $(TELNETD_DIR)/../sdk/src/*.rs)
 
+PASSWD_DIR = programs/passwd
+PASSWD_ELF = $(PASSWD_DIR)/target/x86_64-unknown-none/release/passwd
+PASSWD_ENTRY = $(PASSWD_DIR)/target/entry.o
+PASSWD_RS_SOURCES = $(wildcard $(PASSWD_DIR)/src/*.rs $(PASSWD_DIR)/../sdk/src/*.rs)
+
 MRUSTC_DIR = programs/mrustc
 MRUSTC_ELF = $(MRUSTC_DIR)/target/x86_64-unknown-none/release/mrustc
 MRUSTC_ENTRY = $(MRUSTC_DIR)/target/entry.o
@@ -374,6 +379,16 @@ $(TELNETD_ENTRY): $(TELNETD_DIR)/../sdk/src/entry.asm
 $(TELNETD_ELF): $(TELNETD_RS_SOURCES) $(TELNETD_ENTRY) $(TELNETD_DIR)/../sdk/linker.ld $(TELNETD_DIR)/Cargo.toml $(TELNETD_DIR)/.cargo/config.toml
 	cd $(TELNETD_DIR) && cargo build --release --locked
 
+.PHONY: passwd_image
+passwd_image: $(PASSWD_ELF)
+
+$(PASSWD_ENTRY): $(PASSWD_DIR)/../sdk/src/entry.asm
+	mkdir -p $(PASSWD_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(PASSWD_ELF): $(PASSWD_RS_SOURCES) $(PASSWD_ENTRY) $(PASSWD_DIR)/../sdk/linker.ld $(PASSWD_DIR)/Cargo.toml $(PASSWD_DIR)/.cargo/config.toml
+	cd $(PASSWD_DIR) && cargo build --release --locked
+
 .PHONY: mrustc_image
 mrustc_image: $(MRUSTC_ELF)
 
@@ -384,7 +399,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fileserver_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs config/keyboard.yml config/desktop.yml config/network.yml config/startup.yml
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fileserver_image load_image demo_image webserver_image telnetd_image passwd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs config/keyboard.yml config/desktop.yml config/network.yml config/startup.yml
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -408,6 +423,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp $(WEBSERVER_ELF) /mnt/mantosHD/bin/webserver
 	sudo cp $(FILESERVER_ELF) /mnt/mantosHD/bin/fileserver
 	sudo cp $(TELNETD_ELF) /mnt/mantosHD/bin/telnetd
+	sudo cp $(PASSWD_ELF) /mnt/mantosHD/bin/passwd
 	sudo cp $(MRUSTC_ELF) /mnt/mantosHD/bin/mrustc
 	sudo mkdir -p /mnt/mantosHD/compiler
 	sudo cp compiler/hello.rs /mnt/mantosHD/compiler/hello.rs
@@ -499,5 +515,7 @@ clean:
 	rm -f $(FILESERVER_ENTRY)
 	cd $(TELNETD_DIR) && cargo clean
 	rm -f $(TELNETD_ENTRY)
+	cd $(PASSWD_DIR) && cargo clean
+	rm -f $(PASSWD_ENTRY)
 	cd $(MRUSTC_DIR) && cargo clean
 	rm -f $(MRUSTC_ENTRY)

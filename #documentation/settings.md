@@ -8,6 +8,7 @@ The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optiona
 | `network.yml` | Kernel | At the start |
 | `startup.yml` | Kernel | At the start |
 | `desktop.yml` | [Desktop](programs/desktop.md) | When it starts |
+| `password.yml` | [Telnetd](programs/telnetd.md), [fileserver](programs/fileserver.md), [passwd](programs/passwd.md) | At startup and for each new login |
 
 On the PC the files are on the disk. `make copystuff` copies the examples from [config](../config/) there, but never over existing files. On the Raspberry Pi they are part of the image and cannot be changed while it runs; `kernel/arm/rust/build.py` writes them.
 
@@ -47,7 +48,7 @@ programs:
   - /bin/top 5
 ```
 
-These programs start in the background after boot, in this order. Each entry is the full path and up to four arguments, separated by spaces. If one cannot be started, the others still are. `programs:` with nothing below starts none. Without the file, the web server and telnet start, and on the Raspberry Pi also `status`.
+These programs start in the background after boot, in this order. Each entry is the full path and up to four arguments, separated by spaces. If one cannot be started, the others still are. `programs:` with nothing below starts none. Without the file, the web server starts and telnet starts only when a valid system password exists; on the Raspberry Pi `status` also starts.
 
 ## Desktop
 
@@ -58,6 +59,12 @@ screen:
 ```
 
 The desktop writes this file when you choose another **Screen size** in the menu. It changes only the two numbers. If the file has an error, it stays as it is, and the size is not saved. Without this file, the older `/DESKTOP.CFG` with `resolution=1920x1080` is still read.
+
+## System password
+
+`/MantOS/conf/password.yml` contains exactly four lines: `algorithm: pbkdf2-sha256`, `iterations: 20000`, a 32-hex-digit `salt`, and a 64-hex-digit `hash`. The password itself is never stored as text. Accepted iteration counts are 1000 through 1000000. A missing, malformed, or unreadable file never grants access; delete an invalid file before running [passwd](programs/passwd.md).
+
+On the PC and other writable filesystems, every program can read and replace this file. On the Raspberry Pi image it is read-only; use `MANTOS_PASSWORD` when building a new image. Telnet and HTTP Basic authentication do not encrypt the password or the connection. The web server and the local kernel shell do not use this password.
 
 ## Format
 

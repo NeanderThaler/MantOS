@@ -168,7 +168,9 @@ The check covers timer speed, preemption, registers, sleep, wake-ups, thread reu
 
 ## MantOS with the status display
 
-`mantos-system` starts the programs of its [startup list](../../../%23documentation/settings.md#startup-programs): [status](../../../%23documentation/programs/status.md) on the ST7789, [webserver](../../../%23documentation/programs/webserver.md) and [telnetd](../../../%23documentation/programs/telnetd.md), plus scheduled demonstration programs. Files, [settings](../../../%23documentation/settings.md) and the web page are part of the image; only `/tmp` in memory is writable. The image has no SD card code.
+`MANTOS_PASSWORD` optionally sets the system password for a `mantos-system` image. The builder hashes it with PBKDF2-HMAC-SHA256 and a random salt; only `password.yml` with the hash is included. Without the variable there is no password file and telnetd reports that no system password is set; rebuild with `MANTOS_PASSWORD` to enable it. The image builder never prints the value or writes it as text. The board helper separately writes it only to ignored `target/board/password.txt` for `board_check.py`.
+
+`mantos-system` starts the programs of its [startup list](../../../%23documentation/settings.md#startup-programs): [status](../../../%23documentation/programs/status.md) on the ST7789, [webserver](../../../%23documentation/programs/webserver.md), [telnetd](../../../%23documentation/programs/telnetd.md) and [fileserver](../../../%23documentation/programs/fileserver.md), plus scheduled demonstration programs. Files, [settings](../../../%23documentation/settings.md) and the web page are part of the image; only `/tmp` in memory is writable. The image has no SD card code.
 
 ```sh
 make arm-system
