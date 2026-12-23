@@ -127,6 +127,8 @@ def settings_files(address, gateway, dns, startup):
     network = f"address: {address}\n"
     if str(address) != "dhcp":
         network += f"gateway: {gateway}\ndns: {dns}\n"
+    if time_server := os.environ.get("MANTOS_TIME"):
+        network += f"time: {time_server}\n"
     files = {
         "keyboard.yml": "layout: de\n",
         "network.yml": network,

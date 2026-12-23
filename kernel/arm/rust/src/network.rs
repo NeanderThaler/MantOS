@@ -23,6 +23,7 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let stack = unsafe { &mut *addr_of_mut!(STACK) };
     stack.set_random_source(crate::random::random_word);
     stack.set_time(sched::cpu_stats().0);
+    stack.set_clock_us(crate::board::clock_us());
     let result = operation(stack);
     if stack.take_event() {
         sched::notify();
@@ -43,7 +44,11 @@ pub fn configured_mac() -> Option<[u8; 6]> {
 /// Call once, before threads run.
 pub unsafe fn configure(settings: &str, mac: Option<[u8; 6]>) {
     MAC = mac;
-    let config = mac.and_then(|mac| NetworkConfig::parse(settings, mac).ok());
+    let config = mac.and_then(|mac| {
+        NetworkConfig::parse(settings, mac)
+            .ok()
+            .map(NetworkConfig::with_default_time)
+    });
     match config {
         Some(config) => with_stack(|stack| stack.configure_network(config)),
         None => MAC = None,

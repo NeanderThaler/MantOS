@@ -784,6 +784,45 @@ pub fn now() -> u32 {
     time
 }
 
+#[cfg(target_arch = "arm")]
+static mut CLOCK: Option<mantos_core::time::Timer32> = None;
+
+#[cfg(target_arch = "arm")]
+pub fn clock_init() {
+    unsafe {
+        CLOCK = Some(mantos_core::time::Timer32::new(now()));
+    }
+}
+
+#[cfg(target_arch = "arm")]
+pub fn clock_tick() {
+    unsafe {
+        if let Some(clock) = CLOCK.as_mut() {
+            clock.tick(now());
+        }
+    }
+}
+
+#[cfg(target_arch = "arm")]
+pub fn clock_us() -> u64 {
+    let status: u32;
+    unsafe {
+        core::arch::asm!("mrs {}, cpsr", "cpsid i", out(reg) status, options(nostack));
+    }
+    let result = unsafe {
+        CLOCK.as_mut().map_or(0, |clock| clock.read(now()))
+    };
+    if status & 0x80 == 0 {
+        unsafe { core::arch::asm!("cpsie i", options(nostack)) };
+    }
+    result
+}
+
+#[cfg(not(target_arch = "arm"))]
+pub fn clock_us() -> u64 {
+    0
+}
+
 /// B+ ACT only. The watchdog stays armed even if the timer or USB has stopped.
 #[cfg(target_arch = "arm")]
 pub unsafe fn signal(stage: u8) {

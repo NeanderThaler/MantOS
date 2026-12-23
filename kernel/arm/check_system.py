@@ -45,6 +45,12 @@ PASSWORD = b""
 def build(*options):
     environment = os.environ.copy()
     environment["MANTOS_PASSWORD"] = PASSWORD.decode()
+    if "--serial-network" in options:
+        environment["MANTOS_TIME"] = (
+            ".".join(map(str, NEIGHBOR)) if "/bin/status" in options else "none"
+        )
+    else:
+        environment.pop("MANTOS_TIME", None)
     output = subprocess.run([sys.executable, ROOT / "kernel/arm/rust/build.py", "--system", *options],
                             check=True, stdout=subprocess.PIPE, text=True, env=environment).stdout
     print(output.splitlines()[-1])
@@ -151,7 +157,7 @@ class Neighbor:
         self.server.bind(str(self.path))
         self.server.listen()
         self.ports = itertools.count(50000)
-        self.pings = self.pages = self.sessions = 0
+        self.pings = self.pages = self.sessions = self.sntp_answers = 0
         self.received = b""
         self.error = None
         self.stopping = False
@@ -162,6 +168,8 @@ class Neighbor:
             self.link, _ = self.server.accept()
             self.link.settimeout(30)
             while not self.stopping:
+                if self.sntp_answers == 0:
+                    self.sntp()
                 self.resolve()
                 self.ping()
                 assert self.request("/") == (200, (ROOT / "www/index.html").read_bytes())
@@ -216,6 +224,22 @@ class Neighbor:
         self.send(0x806, ask, target=b"\xff" * 6)
         answer = self.receive(0x806)
         assert answer[6:18] == b"\0\2" + PI_MAC + PI, answer.hex()
+
+    def sntp(self):
+        self.resolve()
+        segment = self.receive_ip(17)
+        source, target, length, _ = struct.unpack(">HHHH", segment[:8])
+        assert (source, target, length) == (123, 123, 56), segment.hex()
+        request = segment[8:]
+        assert len(request) == 48 and request[0] & 7 == 3
+        answer = bytearray(48)
+        answer[0], answer[1] = 0x24, 2
+        answer[24:32] = request[40:48]
+        ntp = int(time.time()) + 2_208_988_800
+        answer[40:44] = struct.pack(">I", ntp)
+        reply = struct.pack(">HHHH", 123, source, 56, 0) + answer
+        self.send_ip(17, reply)
+        self.sntp_answers += 1
 
     def ping(self):
         body = struct.pack(">HH", 7, self.pings & 0xFFFF) + bytes(range(56))
@@ -277,7 +301,11 @@ class Neighbor:
             telnet.send(b"\x03")
             output = telnet.wait_for(b"msh> ")
             assert b"Summary:" in output and b"^C" in output, output
+            assert re.search(rb"\d+\.\d{2} ms", output), output
             print(output.decode("utf-8", "replace"))
+        telnet.send(b"date\r\n")
+        date_output = telnet.wait_for(b"msh> ")
+        assert re.search(rb"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", date_output), date_output
         telnet.send(b"ps\r\n")
         processes = telnet.wait_for(b"msh> ")
         assert processes.count(b" msh\r\n") == 1 and b" telnetd\r\n" in processes, processes

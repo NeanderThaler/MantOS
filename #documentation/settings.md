@@ -27,6 +27,7 @@ address: dhcp
 fallback: 10.0.2.15/24
 gateway: 10.0.2.2
 dns: 10.0.2.3
+time: pool.ntp.org
 ```
 
 With `dhcp`, the router gives the address, gateway and name server. The other lines are optional and only used if no router answers within ten seconds. A fixed address looks like this:
@@ -37,7 +38,7 @@ gateway: 192.168.178.1
 dns: 192.168.178.1
 ```
 
-The number after `/` is the length of the network part, from 1 to 30. The gateway must be in the same network. More about this is in the [network guide](network.md).
+The number after `/` is the length of the network part, from 1 to 30. The gateway must be in the same network. The optional `time:` line names the SNTP server; the default is `pool.ntp.org`. A numeric IPv4 address can be used instead of a name, and `time: none` disables SNTP. More about this is in the [network guide](network.md).
 
 ## Startup programs
 
