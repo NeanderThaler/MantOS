@@ -161,6 +161,17 @@ def _check_ping_interrupt(telnet_port):
     print("PASS: ping prints its summary after Ctrl+C over telnet")
 
 
+def _check_file_write(telnet_port):
+    """The clock must go on while a large file is written."""
+    with _telnet(telnet_port, 60) as client:
+        client.sendall(b"worker write\r\n")
+        output = _read_until(client, b"\r\nmsh> ")
+    match = re.search(rb"write-ticks=(\d+)", output)
+    if not match or int(match.group(1)) < 5:
+        raise RuntimeError(f"the clock stood still during a large write: {output!r}")
+    print(f"PASS: {match.group(1).decode()} clock ticks while a file of 4 MB was written")
+
+
 def _check_idle_clients(web_port, telnet_port):
     """Hold connections open and require that other clients are still served."""
     idle = [socket.create_connection(("127.0.0.1", web_port), 5) for _ in range(3)]
@@ -354,6 +365,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         _check_idle_clients(port, telnet_port)
         print("PASS: idle web and telnet clients do not block others")
         _check_ping_interrupt(telnet_port)
+        _check_file_write(telnet_port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")
         output = wait(start, prompt, "the file server to start")
