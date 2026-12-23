@@ -168,7 +168,9 @@ The check covers timer speed, preemption, registers, sleep, wake-ups, thread reu
 
 ## MantOS with the status display
 
-`mantos-system` starts the programs of its [startup list](../../../%23documentation/settings.md#startup-programs): [status](../../../%23documentation/programs/status.md) on the ST7789, [webserver](../../../%23documentation/programs/webserver.md) and [telnetd](../../../%23documentation/programs/telnetd.md), plus scheduled demonstration programs. Files, [settings](../../../%23documentation/settings.md) and the web page are part of the image; only `/tmp` in memory is writable. The image has no SD card code.
+The environment variable `MANTOS_PASSWORD` sets the [system password](../../../%23documentation/settings.md#system-password) of the image, which contains only its hash. Without it, `telnetd` and `fileserver` do not start. The script for the board takes the variable from the `.env` file of the main folder, or makes up a password for each image.
+
+`mantos-system` starts the programs of its [startup list](../../../%23documentation/settings.md#startup-programs): [status](../../../%23documentation/programs/status.md) on the ST7789, [webserver](../../../%23documentation/programs/webserver.md), [telnetd](../../../%23documentation/programs/telnetd.md) and [fileserver](../../../%23documentation/programs/fileserver.md), plus scheduled demonstration programs. Files, [settings](../../../%23documentation/settings.md) and the web page are part of the image; only `/tmp` in memory is writable. The image has no SD card code.
 
 ```sh
 make arm-system

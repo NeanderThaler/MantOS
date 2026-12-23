@@ -22,6 +22,7 @@ use crate::{memory, network, sched, screen};
 
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
+static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
 
 /// Pages for the files in `/tmp`.
 pub struct PiPages;
@@ -197,6 +198,38 @@ impl Target for Pi {
         addr_of_mut!(TERMINALS)
     }
 
+    fn messages() -> *mut mantos_core::messages::Messages {
+        addr_of_mut!(MESSAGES)
+    }
+
+    fn allocate_page() -> Option<u64> {
+        memory::allocate_block(0).map(|page| page as u64)
+    }
+
+    fn free_page(page: u64) {
+        memory::free_block(page as *mut u8, 0);
+    }
+
+    fn zero_page(page: u64) -> bool {
+        memory::zero_page(page)
+    }
+
+    fn pause() {
+        crate::interrupts::handle_pending();
+    }
+
+    fn shared_range(id: u32, pages: usize) -> Option<u64> {
+        record(id).and_then(|process| memory::shared_range(process, pages))
+    }
+
+    fn map_shared_page(id: u32, address: u64, page: *mut u8, writable: bool) -> bool {
+        record(id).is_some_and(|process| memory::map_shared(process, address, page, writable))
+    }
+
+    fn unmap_shared_page(id: u32, address: u64) -> bool {
+        record(id).is_some_and(|process| memory::unmap_shared(process, address))
+    }
+
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
         let status = interrupt_save();
         let result = operation(unsafe { &mut *addr_of_mut!(FILES) });
@@ -217,6 +250,10 @@ impl Target for Pi {
 fn current_record() -> Option<*mut Process> {
     let index = sched::current_process()?;
     Some(runtime::locked::<Pi, _>(|table| table.record(index)))
+}
+
+fn record(id: u32) -> Option<*mut Process> {
+    runtime::locked::<Pi, _>(|table| table.find(id).map(|index| table.record(index)))
 }
 
 /// Gives the running program one more page of stack, if the address is there.
@@ -273,6 +310,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
             screen::canvas_of(sched::current_id()).map_or(0, |canvas| screen::present(canvas).into())
         }
         SYS_GFX_MOUSE => read_mouse(first),
+        SYS_RANDOM => crate::random::call(first, second),
         SYS_RESTART => restart(),
         number => dispatch::<Pi>(number, first, second, third),
     };
