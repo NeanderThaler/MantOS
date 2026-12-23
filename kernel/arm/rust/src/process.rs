@@ -75,6 +75,10 @@ impl Target for Pi {
         interrupt_restore(saved as u32);
     }
 
+    fn enable_interrupts() {
+        crate::interrupts::enable_interrupts();
+    }
+
     fn current_thread() -> usize {
         sched::current_slot()
     }
@@ -93,6 +97,14 @@ impl Target for Pi {
 
     fn yield_now() {
         sched::yield_now();
+    }
+
+    fn hold() {
+        sched::hold();
+    }
+
+    fn release() {
+        sched::release();
     }
 
     fn block_current() {
@@ -142,21 +154,23 @@ impl Target for Pi {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files(|files| {
-            // The programs of the image are in memory already.
-            let program = match files.inner().open(path) {
-                Ok(program) => program,
-                Err(_) => {
-                    let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
-                    let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
-                    &buffer[..length]
-                }
-            };
-            memory::load(program).map_err(|error| match error {
-                memory::LoadError::Invalid => ERROR_INVALID,
-                memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-            })
-        })
+        Self::files_with_interrupts(
+            |files| {
+                // The programs of the image are in memory already.
+                let program = match files.inner().open(path) {
+                    Ok(program) => program,
+                    Err(_) => {
+                        let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
+                        let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
+                        &buffer[..length]
+                    }
+                };
+                memory::load(program).map_err(|error| match error {
+                    memory::LoadError::Invalid => ERROR_INVALID,
+                    memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+                })
+            },
+        )
         .unwrap_or(Err(ERROR_NOT_FOUND))
     }
 
@@ -231,9 +245,9 @@ impl Target for Pi {
     }
 
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
-        let status = interrupt_save();
+        sched::hold();
         let result = operation(unsafe { &mut *addr_of_mut!(FILES) });
-        interrupt_restore(status);
+        sched::release();
         Some(result)
     }
 
@@ -332,5 +346,6 @@ pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
         sched::current_id(),
         crate::interrupts::fault_address(),
     );
+    sched::clear_hold();
     runtime::exit::<Pi>(EXIT_FAULT)
 }

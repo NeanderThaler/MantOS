@@ -258,6 +258,27 @@ pub fn yield_now() {
     interrupt_restore(flags);
 }
 
+/// Prevents a thread switch without disabling interrupts.
+pub fn hold() {
+    locked(|scheduler| scheduler.hold());
+}
+
+/// Releases one hold and performs a switch that waited for it.
+pub fn release() {
+    let flags = interrupt_save();
+    if scheduler().release() && flags & (1 << 9) != 0 {
+        schedule();
+    }
+    interrupt_restore(flags);
+}
+
+/// Clears holds when a fault ends the running thread.
+pub fn clear_hold() {
+    let flags = interrupt_save();
+    scheduler().clear_hold();
+    interrupt_restore(flags);
+}
+
 pub fn block_current() {
     let flags = interrupt_save();
     scheduler().block_current();

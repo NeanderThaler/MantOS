@@ -84,6 +84,7 @@ extern "C" fn exception_handler(frame: &ExceptionFrame) {
     let _ = writeln!(Console);
 
     if process_fault {
+        crate::sched::clear_hold();
         crate::process::exit_active(crate::process::EXIT_FAULT);
     }
     halt()

@@ -29,6 +29,7 @@ pub trait Target: Sized {
     /// Disables interrupts and returns the previous state.
     fn interrupt_save() -> usize;
     fn interrupt_restore(saved: usize);
+    fn enable_interrupts();
 
     fn current_thread() -> usize;
     /// The number of the running process, or `None` in a kernel thread.
@@ -36,6 +37,10 @@ pub trait Target: Sized {
     fn current_id() -> u32;
     fn process_state(process: usize) -> State;
     fn yield_now();
+    /// Prevents a thread switch without disabling interrupts.
+    fn hold();
+    /// Releases one hold and performs a switch that waited for it.
+    fn release();
     fn block_current();
     fn wake(thread: usize);
     fn wait_event(ticks: u32) -> bool;
@@ -93,9 +98,21 @@ pub trait Target: Sized {
     fn map_shared_page(process: u32, address: u64, page: *mut u8, writable: bool) -> bool;
     fn unmap_shared_page(process: u32, address: u64) -> bool;
 
-    /// Lets an operation use the files, with interrupts disabled. Returns `None`
-    /// if there are none.
+    /// Lets an operation use the files without a thread switch. The caller's
+    /// interrupt state is preserved. Returns `None` if there are none.
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
+
+    /// Like [`files`](Self::files), but enables interrupts for this operation.
+    /// The switch before `files` takes its hold is harmless: no file access has
+    /// started, and the next thread cannot still own the filesystem guard.
+    fn files_with_interrupts<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+        let saved = Self::interrupt_save();
+        Self::enable_interrupts();
+        let result = Self::files(operation);
+        let _ = Self::interrupt_save();
+        Self::interrupt_restore(saved);
+        result
+    }
 
     /// Memory of the running process, if it may read it, or also write it. Memory
     /// of length zero is always allowed. Valid until the process changes it.
@@ -194,13 +211,13 @@ pub fn start<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
         return Err(ERROR_INVALID);
     }
     // No other start may choose the same place before this one has filled it.
-    let saved = T::interrupt_save();
-    let result = start_with_interrupts_disabled::<T>(path, arguments);
-    T::interrupt_restore(saved);
+    T::hold();
+    let result = start_held::<T>(path, arguments);
+    T::release();
     result
 }
 
-fn start_with_interrupts_disabled<T: Target>(
+fn start_held<T: Target>(
     path: &str,
     arguments: &[&str],
 ) -> Result<u32, i32> {
@@ -490,6 +507,7 @@ pub(crate) mod tests {
             0
         }
         fn interrupt_restore(_: usize) {}
+        fn enable_interrupts() {}
         fn current_thread() -> usize {
             0
         }
@@ -503,6 +521,8 @@ pub(crate) mod tests {
             machine(|machine| machine.states.get(process).copied().unwrap_or(State::Empty))
         }
         fn yield_now() {}
+        fn hold() {}
+        fn release() {}
         /// The other threads run, and process 0 ends meanwhile.
         fn block_current() {
             let waiter = locked::<Self, _>(|table| table.end(0, 42));

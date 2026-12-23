@@ -29,6 +29,7 @@ pub enum Pc {}
 
 #[cfg(all(not(test), target_os = "none"))]
 pub fn restart() -> ! {
+    crate::sched::hold();
     let mut disk = crate::drivers::ata::AtaDrive::new();
     let _ = mantos_core::block::BlockDevice::flush(&mut disk);
     let _flags = crate::sched::interrupt_save();
@@ -73,6 +74,10 @@ impl Target for Pc {
         crate::sched::interrupt_restore(saved as u64);
     }
 
+    fn enable_interrupts() {
+        crate::arch::x86_64::idt::enable_interrupts();
+    }
+
     fn current_thread() -> usize {
         crate::sched::current_slot()
     }
@@ -91,6 +96,14 @@ impl Target for Pc {
 
     fn yield_now() {
         crate::sched::yield_now();
+    }
+
+    fn hold() {
+        crate::sched::hold();
+    }
+
+    fn release() {
+        crate::sched::release();
     }
 
     fn block_current() {
@@ -135,7 +148,7 @@ impl Target for Pc {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files(|files| memory::load_process_image(files, path))
+        Self::files_with_interrupts(|files| memory::load_process_image(files, path))
             .map(|result| result.map_err(|error| match error {
                 memory::LoadError::NotFound => ERROR_NOT_FOUND,
                 memory::LoadError::NoMemory => ERROR_NO_MEMORY,
