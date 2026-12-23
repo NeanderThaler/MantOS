@@ -27,6 +27,37 @@ static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Me
 /// The PC, as the shared process rules see it.
 pub enum Pc {}
 
+#[cfg(all(not(test), target_os = "none"))]
+pub fn restart() -> ! {
+    let mut disk = crate::drivers::ata::AtaDrive::new();
+    let _ = mantos_core::block::BlockDevice::flush(&mut disk);
+    crate::net::with_stack(|stack| stack.abort_all());
+    let _flags = crate::arch::x86_64::idt::irq_save();
+    for _ in 0..100_000 {
+        if crate::drivers::port::inb(0x64) & 2 == 0 {
+            crate::drivers::port::outb(0x64, 0xfe);
+            break;
+        }
+    }
+    #[repr(C, packed)]
+    struct IdtPointer {
+        limit: u16,
+        base: u64,
+    }
+    let idt = IdtPointer { limit: 0, base: 0 };
+    unsafe {
+        core::arch::asm!("cli");
+        core::arch::asm!("lidt [{}]", in(reg) core::ptr::addr_of!(idt), options(nostack));
+        core::arch::asm!("int3", options(nomem, nostack));
+    }
+    loop {}
+}
+
+#[cfg(any(test, not(target_os = "none")))]
+pub fn restart() -> ! {
+    panic!("restart is unavailable in host tests")
+}
+
 impl Target for Pc {
     type Files = crate::fs::PcFiles;
     type Console = crate::console::Console;

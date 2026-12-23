@@ -17,8 +17,9 @@ use mantos_arm_smoke::hdmi;
 use mantos_arm_smoke::{
     board, console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
-    memory, network, random,
-    native_card::{native_log_feed_watchdog, Report},
+    memory, network,
+    native_card::{self, native_log_feed_watchdog, native_log_reset_watchdog, Report},
+    random,
     process::{self, Pi},
     sched, screen, usb_thread,
 };
@@ -188,6 +189,9 @@ fn run() -> Result<(), Stage> {
     let mut answered = ticks();
     let mut renewed = 0;
     loop {
+        if native_card::restart_requested() {
+            return Ok(());
+        }
         let now = ticks();
         if screen::pictures() != pictures {
             pictures = screen::pictures();
@@ -198,7 +202,7 @@ fn run() -> Result<(), Stage> {
                 return Err(Stage::Status);
             }
         }
-        if now >= RUN_TICKS {
+        if RUN_TICKS != 0 && now >= RUN_TICKS {
             return Ok(());
         }
         if now >= renewed + SECOND {
@@ -229,7 +233,12 @@ extern "C" fn first() {
     usb_thread::report_round_times();
     match result {
         // `status` goes on until the watchdog resets the board.
-        Ok(()) => set_result(RESULT_PASSED),
+        Ok(()) => {
+            set_result(RESULT_PASSED);
+            if native_card::restart_requested() {
+                unsafe { native_log_reset_watchdog() };
+            }
+        }
         Err(stage) => fail(stage),
     }
 }

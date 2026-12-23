@@ -3,7 +3,7 @@
 //! Selects the SD pins, starts the controller and card, and opens the log only
 //! at the location and marker built into the image. It never grants writes.
 
-use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use crate::{
     board,
@@ -40,6 +40,26 @@ const LOG_NAME: &str = "/MANTOS.LOG";
 /// Microseconds from entry to the latest refresh by [`Report`].
 #[no_mangle]
 pub static mut NATIVE_LOG_LAST_FEED: u32 = 0;
+static mut RESTART_REQUESTED: bool = false;
+
+pub fn restart_requested() -> bool {
+    unsafe { *addr_of!(RESTART_REQUESTED) }
+}
+
+/// Stops future refreshes without extending the watchdog's current deadline.
+pub fn request_restart() {
+    unsafe { *addr_of_mut!(RESTART_REQUESTED) = true };
+}
+
+/// Requests a reset with the watchdog's existing countdown. No new deadline
+/// is written, so this cannot extend the time left on a hung kernel.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern "C" fn native_log_reset_watchdog() {
+    let control = read_volatile(PM_RSTC) & 0x00ff_ffcf;
+    write_volatile(PM_RSTC, PM_PASSWORD | control | PM_FULL_RESET);
+    board::drain();
+}
 
 /// The step that failed, also the number of LED flashes that reports it.
 #[derive(Clone, Copy)]
@@ -124,6 +144,9 @@ fn delay_us(duration: u32) {
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern "C" fn native_log_feed_watchdog() {
+    if restart_requested() {
+        return;
+    }
     board::drain();
     write_volatile(PM_WDOG, PM_PASSWORD | (WATCHDOG_SECONDS << 16));
     let control = read_volatile(PM_RSTC) & 0x00ff_ffcf;
