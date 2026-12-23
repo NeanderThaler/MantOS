@@ -96,7 +96,9 @@ jobs:
         run: tools/run_tests.sh docs
 
   emulated:
-    runs-on: ubuntu-24.04
+    name: emulated ${{ matrix.group }}
+    # The QEMU of 24.04 does not have the bus of the small display.
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
