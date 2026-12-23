@@ -2,6 +2,7 @@
 //! this adds locking, waiting and the ending of programs.
 
 use crate::runtime::{self, Target};
+use crate::sched::EVENT_ALL;
 use crate::terminal::{Error, Terminals, MAX_TERMINALS};
 
 const MAX_IO: usize = 2048;
@@ -18,7 +19,7 @@ fn locked<T: Target, R>(operation: impl FnOnce(&mut Terminals, u32) -> R) -> R {
     let terminals = unsafe { &mut *T::terminals() };
     let result = operation(terminals, T::current_id());
     if terminals.take_changed() {
-        T::notify();
+        T::notify(crate::sched::EVENT_KEY);
     }
     T::interrupt_restore(saved);
     result
@@ -125,7 +126,7 @@ pub fn read_key<T: Target>(id: u64) -> Option<u8> {
 /// Returns `false` if the terminal was closed.
 pub fn write<T: Target>(id: u64, bytes: &[u8]) -> bool {
     let mut rest = bytes;
-    let mut event = false;
+    let mut event = 0;
     let active = loop {
         let (count, owned) = locked::<T, _>(|terminals, writer| {
             (terminals.write(id, rest), terminals.is_owner(id, writer))
@@ -138,10 +139,10 @@ pub fn write<T: Target>(id: u64, bytes: &[u8]) -> bool {
         if rest.is_empty() || owned {
             break true;
         }
-        event |= T::wait_event(u32::MAX);
+        event |= T::wait_event_mask(u32::MAX, EVENT_ALL);
     };
-    if event {
-        T::return_event();
+    if event != 0 {
+        T::return_event(event);
     }
     active
 }

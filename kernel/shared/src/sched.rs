@@ -18,8 +18,16 @@ pub const FIRST_PROCESS_THREAD: usize = IDLE_THREAD + 1;
 /// Memory usually ends before this.
 pub const MAX_PROCESSES: usize = 1 << 16;
 
-const CHUNK: usize = 128;
+const CHUNK: usize = 64;
 const CHUNKS: usize = (FIRST_PROCESS_THREAD + MAX_PROCESSES).div_ceil(CHUNK);
+
+pub const EVENT_KEY: u32 = 1;
+pub const EVENT_NETWORK: u32 = 2;
+pub const EVENT_PROCESS: u32 = 4;
+pub const EVENT_MESSAGE: u32 = 8;
+pub const EVENT_OTHER: u32 = 16;
+pub const EVENT_ALL: u32 = 31;
+const EVENT_KINDS: usize = 5;
 
 /// Memory for more threads. See [`Scheduler::grow`].
 pub type Threads<C> = [Thread<C>; CHUNK];
@@ -44,10 +52,12 @@ pub struct Thread<C> {
     /// Neighbors in the list.
     next: Link,
     previous: Link,
-    /// The number of events when the thread last looked for them, and when it
-    /// began to wait.
-    seen: u64,
-    waits_since: u64,
+    /// The number of events of each kind when the thread last looked for them.
+    seen: [u64; EVENT_KINDS],
+    /// The event lists this thread belongs to.
+    event_listed: u32,
+    event_next: [Link; EVENT_KINDS],
+    event_previous: [Link; EVENT_KINDS],
     /// The tick at which a listed, blocked thread continues without an event.
     deadline: u64,
 }
@@ -76,23 +86,29 @@ pub enum Wait {
     Reschedule,
 }
 
+#[derive(Clone, Copy)]
+struct EventList {
+    first: Link,
+    last: Link,
+}
+
 /// All zero at the start.
 ///
 /// One list holds first the threads that can run, in turn, and then those that
-/// wait for an event or a time, the earliest first. An event reaches all of them
-/// by moving the border between both parts. The running thread is not in it, and
-/// neither is idle.
+/// wait for a time. Separate lists hold the threads interested in each event
+/// kind. The running thread is not in any list, and neither is idle.
 pub struct Scheduler<C: 'static> {
     threads: Table<Thread<C>, CHUNK, CHUNKS>,
     first: Link,
     last_ready: Link,
     last: Link,
+    event_lists: [EventList; EVENT_KINDS],
     current: usize,
     started: bool,
     last_id: u32,
     ticks: u64,
     idle_ticks: u64,
-    events: u64,
+    events: [u64; EVENT_KINDS],
     /// While this is not zero, the current thread goes on.
     holds: u32,
     /// A switch was refused because of a hold.
@@ -106,12 +122,13 @@ impl<C: Copy> Scheduler<C> {
             first: 0,
             last_ready: 0,
             last: 0,
+            event_lists: [EventList { first: 0, last: 0 }; EVENT_KINDS],
             current: 0,
             started: false,
             last_id: 0,
             ticks: 0,
             idle_ticks: 0,
-            events: 0,
+            events: [0; EVENT_KINDS],
             holds: 0,
             switch_waits: false,
         }
@@ -133,8 +150,10 @@ impl<C: Copy> Scheduler<C> {
                 id: 0,
                 next: 0,
                 previous: 0,
-                seen: 0,
-                waits_since: 0,
+                seen: [0; EVENT_KINDS],
+                event_listed: 0,
+                event_next: [0; EVENT_KINDS],
+                event_previous: [0; EVENT_KINDS],
                 deadline: 0,
             };
             unsafe { places.add(index).write(empty) };
@@ -149,14 +168,6 @@ impl<C: Copy> Scheduler<C> {
     pub fn state(&self, thread: usize) -> State {
         match self.threads.get(thread) {
             None => State::Empty,
-            // An event has reached it, but it has not run since.
-            Some(thread)
-                if thread.state == State::Blocked
-                    && thread.listed
-                    && thread.waits_since != self.events =>
-            {
-                State::Ready
-            }
             Some(thread) => thread.state,
         }
     }
@@ -246,12 +257,62 @@ impl<C: Copy> Scheduler<C> {
         self.last_ready = link(thread);
     }
 
+    fn event_remove(&mut self, kind: usize, thread: usize) {
+        let bit = 1 << kind;
+        if self.threads[thread].event_listed & bit == 0 {
+            return;
+        }
+        let entry = &mut self.threads[thread];
+        entry.event_listed &= !bit;
+        let (previous, next) = (entry.event_previous[kind], entry.event_next[kind]);
+        match previous {
+            0 => self.event_lists[kind].first = next,
+            previous => self.threads[previous as usize - 1].event_next[kind] = next,
+        }
+        match next {
+            0 => self.event_lists[kind].last = previous,
+            next => self.threads[next as usize - 1].event_previous[kind] = previous,
+        }
+    }
+
+    fn event_remove_all(&mut self, thread: usize) {
+        for kind in 0..EVENT_KINDS {
+            self.event_remove(kind, thread);
+        }
+    }
+
+    fn event_insert_behind(&mut self, kind: usize, previous: Link, thread: usize) {
+        let next = match previous {
+            0 => self.event_lists[kind].first,
+            previous => self.threads[previous as usize - 1].event_next[kind],
+        };
+        let this = link(thread);
+        let entry = &mut self.threads[thread];
+        entry.event_listed |= 1 << kind;
+        entry.event_previous[kind] = previous;
+        entry.event_next[kind] = next;
+        match previous {
+            0 => self.event_lists[kind].first = this,
+            previous => self.threads[previous as usize - 1].event_next[kind] = this,
+        }
+        match next {
+            0 => self.event_lists[kind].last = this,
+            next => self.threads[next as usize - 1].event_previous[kind] = this,
+        }
+    }
+
+    fn wake_waiter(&mut self, thread: usize) {
+        self.event_remove_all(thread);
+        self.line_up(thread);
+    }
+
     // --------------------------------------------------------------------
 
     /// Makes a thread ready to run for the first time. Set its context first.
     pub fn make_ready(&mut self, thread: usize, id: u32) {
         let seen = self.events;
         let entry = &mut self.threads[thread];
+        assert_eq!(entry.event_listed, 0);
         (entry.id, entry.seen, entry.state) = (id, seen, State::Ready);
         if thread != IDLE_THREAD {
             self.line_up(thread);
@@ -353,6 +414,7 @@ impl<C: Copy> Scheduler<C> {
 
     pub fn wake(&mut self, thread: usize) {
         if self.state(thread) == State::Blocked {
+            self.event_remove_all(thread);
             self.line_up(thread);
         }
     }
@@ -364,58 +426,105 @@ impl<C: Copy> Scheduler<C> {
         }
         if self.state(thread) != State::Empty {
             self.remove(thread);
+            self.event_remove_all(thread);
             self.threads[thread].state = State::Exited;
         }
-        self.notify();
+        self.notify(EVENT_PROCESS);
     }
 
-    /// Tells every thread that something may have changed: input, output,
-    /// network traffic, or the start or end of a process. Threads look for
-    /// themselves.
-    pub fn notify(&mut self) {
-        self.events += 1;
-        self.last_ready = self.last;
+    /// Tells the threads interested in one event kind that it may have changed.
+    pub fn notify(&mut self, kind: u32) {
+        assert_ne!(kind, 0);
+        assert_eq!(kind & (kind - 1), 0, "notify one kind at a time");
+        let kind = kind.trailing_zeros() as usize;
+        self.events[kind] = self.events[kind].wrapping_add(1);
+        let mut place = self.event_lists[kind].first;
+        while place != 0 {
+            let thread = place as usize - 1;
+            let next = self.threads[thread].event_next[kind];
+            if self.threads[thread].state == State::Blocked {
+                self.wake_waiter(thread);
+            } else {
+                self.event_remove_all(thread);
+            }
+            place = next;
+        }
     }
 
-    /// Lets the current thread sleep until an event or for a number of ticks,
-    /// unless there was an event since it last waited. That way none is missed
-    /// between looking for work and waiting.
+    fn pending(&self, thread: usize, mask: u32) -> u32 {
+        let mut pending = 0;
+        for kind in 0..EVENT_KINDS {
+            let bit = 1 << kind;
+            if mask & bit != 0 && self.threads[thread].seen[kind] != self.events[kind] {
+                pending |= bit;
+            }
+        }
+        pending
+    }
+
+    /// Lets the current thread sleep until any event or for a number of ticks.
     pub fn wait_event(&mut self, ticks: u32) -> Wait {
-        let (current, events) = (self.current, self.events);
+        self.wait_event_kind(ticks, EVENT_ALL)
+    }
+
+    /// Lets the current thread sleep until one of `mask` or for a number of ticks.
+    pub fn wait_event_kind(&mut self, ticks: u32, mask: u32) -> Wait {
+        let current = self.current;
+        let mask = mask & EVENT_ALL;
         let deadline = self.ticks + u64::from(ticks);
+        let pending = self.pending(current, mask);
         let sleeping = ticks != 0
             && self.threads[current].state == State::Running
-            && self.threads[current].seen == events;
+            && pending == 0;
         if sleeping {
             self.check_not_held("sleep the current thread");
         }
-        let thread = &mut self.threads[current];
-        if thread.seen != events {
+        if pending != 0 {
             return Wait::Continue;
         }
-        if ticks != 0 && thread.state == State::Running {
+        if ticks != 0 && self.threads[current].state == State::Running {
+            let thread = &mut self.threads[current];
             thread.state = State::Blocked;
-            (thread.waits_since, thread.deadline) = (events, deadline);
+            thread.deadline = deadline;
             // Most waits are equally long, so the place is near the end.
             let mut place = self.last;
             while place != self.last_ready && self.thread(place).deadline > deadline {
                 place = self.thread(place).previous;
             }
             self.insert_behind(place, current);
+            for kind in 0..EVENT_KINDS {
+                if mask & (1 << kind) != 0 {
+                    self.event_insert_behind(kind, self.event_lists[kind].last, current);
+                }
+            }
         }
         Wait::Reschedule
     }
 
-    /// Reports and clears the event of the current thread.
-    pub fn take_event(&mut self) -> bool {
-        let events = self.events;
-        core::mem::replace(&mut self.threads[self.current].seen, events) != events
+    /// Reports and clears the events of the current thread in `mask`.
+    pub fn take_event(&mut self, mask: u32) -> u32 {
+        let current = self.current;
+        let mut happened = 0;
+        for kind in 0..EVENT_KINDS {
+            let bit = 1 << kind;
+            if mask & bit == 0 {
+                continue;
+            }
+            let seen = core::mem::replace(&mut self.threads[current].seen[kind], self.events[kind]);
+            if seen != self.events[kind] {
+                happened |= bit;
+            }
+        }
+        happened
     }
 
-    /// Hands an event back that a kernel function used up while waiting for
-    /// something else on behalf of the current process.
-    pub fn return_event(&mut self) {
-        self.threads[self.current].seen = self.events.wrapping_sub(1);
+    /// Hands back events that a kernel function used up for the current process.
+    pub fn return_event(&mut self, mask: u32) {
+        for kind in 0..EVENT_KINDS {
+            if mask & (1 << kind) != 0 {
+                self.threads[self.current].seen[kind] = self.events[kind].wrapping_sub(1);
+            }
+        }
     }
 
     /// Counts one tick and ends waits whose time is up. Returns the process that
@@ -431,6 +540,7 @@ impl<C: Copy> Scheduler<C> {
             if next == 0 || self.thread(next).deadline > now {
                 break;
             }
+            self.event_remove_all(next as usize - 1);
             self.thread(next).state = State::Ready;
             self.last_ready = next;
         }
@@ -482,7 +592,7 @@ mod tests {
 
     /// Lets the current thread wait, and returns the next one.
     fn wait(scheduler: &mut Scheduler<()>, ticks: u32) -> usize {
-        scheduler.take_event();
+        scheduler.take_event(EVENT_ALL);
         assert_eq!(scheduler.wait_event(ticks), Wait::Reschedule);
         scheduler.switch().map_or(scheduler.current(), |switch| switch.to)
     }
@@ -516,7 +626,7 @@ mod tests {
         let mut scheduler = Scheduler::<()>::new();
         assert_eq!((scheduler.current_id(), scheduler.current_process()), (0, None));
         assert_eq!(scheduler.state(MAX_PROCESSES), State::Empty);
-        scheduler.notify();
+        scheduler.notify(EVENT_OTHER);
         assert!(!scheduler.has(1) && scheduler.free_kernel_thread() == Some(0));
         scheduler = grown(1);
         scheduler.make_ready(1, 1);
@@ -552,8 +662,8 @@ mod tests {
         let states = [0, 1, process].map(|thread| scheduler.state(thread));
         assert_eq!(states, [State::Blocked, State::Ready, State::Blocked]);
         assert_eq!(scheduler.switch().unwrap().to, 1);
-        assert!(!scheduler.take_event(), "its time was up");
-        scheduler.notify();
+        assert_eq!(scheduler.take_event(EVENT_ALL), 0, "its time was up");
+        scheduler.notify(EVENT_OTHER);
         // This thread waits for the end of a process, not for events.
         assert_eq!(
             [0, process].map(|thread| scheduler.state(thread)),
@@ -562,33 +672,61 @@ mod tests {
         scheduler.wake(process);
         let order: [usize; 3] = core::array::from_fn(|_| scheduler.switch().unwrap().to);
         assert_eq!(order, [process + 1, 0, process]);
-        assert!(scheduler.take_event());
+        assert_ne!(scheduler.take_event(EVENT_ALL), 0);
+    }
+
+    #[test]
+    fn selective_waits_keep_other_event_kinds() {
+        let mut scheduler = running(&[]);
+        scheduler.notify(EVENT_NETWORK);
+        assert_eq!(scheduler.wait_event_kind(100, EVENT_KEY), Wait::Reschedule);
+        scheduler.notify(EVENT_PROCESS);
+        assert_eq!(scheduler.state(0), State::Blocked);
+        scheduler.notify(EVENT_KEY);
+        assert_eq!(scheduler.state(0), State::Ready);
+        assert_eq!(scheduler.switch(), None);
+        assert_eq!(scheduler.take_event(EVENT_KEY), EVENT_KEY);
+        assert_eq!(scheduler.take_event(EVENT_NETWORK), EVENT_NETWORK);
+        assert_eq!(scheduler.wait_event_kind(100, 0), Wait::Reschedule);
+        assert_eq!(scheduler.state(0), State::Blocked);
+    }
+
+    #[test]
+    fn repeated_events_of_one_kind_are_not_coalesced() {
+        let mut scheduler = running(&[]);
+        assert_eq!(scheduler.wait_event_kind(100, EVENT_KEY), Wait::Reschedule);
+        scheduler.notify(EVENT_KEY);
+        assert_eq!(scheduler.switch(), None);
+        assert_eq!(scheduler.take_event(EVENT_KEY), EVENT_KEY);
+        scheduler.notify(EVENT_KEY);
+        assert_eq!(scheduler.wait_event_kind(100, EVENT_KEY), Wait::Continue);
+        assert_eq!(scheduler.take_event(EVENT_KEY), EVENT_KEY);
     }
 
     #[test]
     fn an_event_before_the_wait_is_not_missed() {
         let mut scheduler = running(&[]);
-        scheduler.notify();
+        scheduler.notify(EVENT_OTHER);
         assert_eq!(scheduler.wait_event(100), Wait::Continue);
-        assert!(scheduler.take_event());
+        assert_ne!(scheduler.take_event(EVENT_ALL), 0);
         // Without a time it only lets others run.
         assert_eq!(scheduler.wait_event(0), Wait::Reschedule);
         assert_eq!(scheduler.state(0), State::Running);
-        scheduler.return_event();
+        scheduler.return_event(EVENT_ALL);
         assert_eq!(scheduler.wait_event(2), Wait::Continue);
         assert_eq!(wait(&mut scheduler, 2), IDLE_THREAD);
         scheduler.tick();
         assert_eq!(scheduler.state(0), State::Blocked);
         scheduler.tick();
         assert_eq!(scheduler.switch().unwrap().to, 0);
-        assert!(!scheduler.take_event());
+        assert_eq!(scheduler.take_event(EVENT_ALL), 0);
     }
 
     #[test]
     fn a_thread_that_is_woken_before_it_stops_goes_on() {
         let mut scheduler = running(&[]);
         assert_eq!(scheduler.wait_event(5), Wait::Reschedule);
-        scheduler.notify();
+        scheduler.notify(EVENT_OTHER);
         assert_eq!(scheduler.switch(), None);
         assert_eq!((scheduler.state(0), scheduler.first), (State::Running, 0));
         scheduler.block_current();
@@ -690,22 +828,43 @@ mod tests {
     }
 
     /// The same rules without any cleverness.
-    #[derive(Default)]
     struct Model {
         ready: Vec<usize>,
-        /// Threads with the end of their wait, in the order in which they began.
-        waiting: Vec<(u64, usize)>,
+        /// Deadline, thread, and event mask, in wait insertion order.
+        waiting: Vec<(u64, usize, u32)>,
         blocked: Vec<usize>,
-        unseen: Vec<usize>,
+        seen: Vec<[u64; EVENT_KINDS]>,
+        events: [u64; EVENT_KINDS],
         current: Option<usize>,
         ticks: u64,
     }
 
+    impl Default for Model {
+        fn default() -> Self {
+            Self {
+                ready: Vec::new(),
+                waiting: Vec::new(),
+                blocked: Vec::new(),
+                seen: std::vec![[0; EVENT_KINDS]; CHUNK],
+                events: [0; EVENT_KINDS],
+                current: None,
+                ticks: 0,
+            }
+        }
+    }
+
     impl Model {
         fn wake_all(&mut self, until: u64) {
-            self.waiting.sort_by_key(|wait| wait.0);
-            while self.waiting.first().is_some_and(|wait| wait.0 <= until) {
-                self.ready.push(self.waiting.remove(0).1);
+            let mut due: Vec<(u64, usize)> = self
+                .waiting
+                .iter()
+                .filter(|wait| wait.0 <= until)
+                .map(|wait| (wait.0, wait.1))
+                .collect();
+            due.sort_by_key(|wait| wait.0);
+            for (_, thread) in due {
+                let place = self.waiting.iter().position(|wait| wait.1 == thread).unwrap();
+                self.ready.push(self.waiting.remove(place).1);
             }
         }
 
@@ -721,9 +880,43 @@ mod tests {
             queued.chain(self.blocked.iter().copied()).chain(self.current).collect()
         }
 
-        fn notify(&mut self) {
-            self.wake_all(u64::MAX);
-            self.unseen = (0..CHUNK).collect();
+        fn notify(&mut self, kind: u32) {
+            let index = kind.trailing_zeros() as usize;
+            self.events[index] = self.events[index].wrapping_add(1);
+            let bit = 1 << index;
+            let mut index = 0;
+            while index < self.waiting.len() {
+                if self.waiting[index].2 & bit != 0 {
+                    self.ready.push(self.waiting.remove(index).1);
+                } else {
+                    index += 1;
+                }
+            }
+        }
+
+        fn pending(&self, thread: usize, mask: u32) -> u32 {
+            let mut pending = 0;
+            for kind in 0..EVENT_KINDS {
+                let bit = 1 << kind;
+                if mask & bit != 0 && self.seen[thread][kind] != self.events[kind] {
+                    pending |= bit;
+                }
+            }
+            pending
+        }
+
+        fn take(&mut self, thread: usize, mask: u32) -> u32 {
+            let mut happened = 0;
+            for kind in 0..EVENT_KINDS {
+                let bit = 1 << kind;
+                if mask & bit != 0 {
+                    if self.seen[thread][kind] != self.events[kind] {
+                        happened |= bit;
+                    }
+                    self.seen[thread][kind] = self.events[kind];
+                }
+            }
+            happened
         }
 
         fn switch(&mut self) {
@@ -747,14 +940,38 @@ mod tests {
             next = scheduler.behind(next);
         }
         assert_eq!(scheduler.last, previous);
-        model.waiting.sort_by_key(|wait| wait.0);
+        let mut waiting = model.waiting.clone();
+        waiting.sort_by_key(|wait| wait.0);
         assert_eq!(listed[..ready], model.ready);
-        assert!(listed[ready..].iter().eq(model.waiting.iter().map(|wait| &wait.1)));
+        assert!(listed[ready..].iter().eq(waiting.iter().map(|wait| &wait.1)));
         assert_eq!(scheduler.current(), model.current.unwrap_or(IDLE_THREAD));
         for (threads, state) in [(&model.ready, State::Ready), (&model.blocked, State::Blocked)] {
             assert!(threads.iter().all(|&thread| scheduler.state(thread) == state));
         }
         assert!(listed[ready..].iter().all(|&thread| scheduler.state(thread) == State::Blocked));
+        for kind in 0..EVENT_KINDS {
+            let bit = 1 << kind;
+            let mut actual = Vec::new();
+            let (mut previous, mut place) = (0, scheduler.event_lists[kind].first);
+            while place != 0 {
+                let thread = place as usize - 1;
+                assert_eq!(scheduler.threads[thread].event_previous[kind], previous);
+                assert_ne!(scheduler.threads[thread].event_listed & bit, 0);
+                actual.push(thread);
+                previous = place;
+                place = scheduler.threads[thread].event_next[kind];
+            }
+            assert_eq!(scheduler.event_lists[kind].last, previous);
+            let mut expected: Vec<usize> = model
+                .waiting
+                .iter()
+                .filter(|wait| wait.2 & bit != 0)
+                .map(|wait| wait.1)
+                .collect();
+            actual.sort();
+            expected.sort();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
@@ -771,20 +988,21 @@ mod tests {
             let mut model = Model { current: Some(0), ..Model::default() };
             for _ in 0..30_000 {
                 let thread = Some(choose(threads)).filter(|&thread| thread != IDLE_THREAD);
-                match choose(9) {
+                match choose(10) {
                     0 | 1 => {
                         scheduler.tick();
                         model.ticks += 1;
                         model.wake_all(model.ticks);
                     }
                     2 => {
-                        scheduler.notify();
-                        model.notify();
+                        let kind = 1 << choose(EVENT_KINDS);
+                        scheduler.notify(kind);
+                        model.notify(kind);
                     }
                     3 => {
                         if let Some(thread) = thread.filter(|thread| !model.threads().contains(thread)) {
                             scheduler.make_ready(thread, 1);
-                            model.unseen.retain(|&other| other != thread);
+                            model.seen[thread] = model.events;
                             model.ready.push(thread);
                         }
                     }
@@ -792,13 +1010,11 @@ mod tests {
                         if let Some(thread) = thread.filter(|thread| model.threads().contains(thread)) {
                             scheduler.end(thread);
                             model.forget(thread);
+                            model.notify(EVENT_PROCESS);
                             if model.current == Some(thread) {
                                 model.current = None;
-                                model.notify();
                                 scheduler.switch();
                                 model.switch();
-                            } else {
-                                model.notify();
                             }
                             assert!(scheduler.release(thread, ()));
                         }
@@ -818,23 +1034,41 @@ mod tests {
                         scheduler.switch();
                         model.switch();
                     }
+                    7 => {
+                        let Some(current) = model.current else { continue };
+                        scheduler.block_current();
+                        model.blocked.push(current);
+                        model.current = None;
+                        scheduler.switch();
+                        model.switch();
+                    }
                     choice => {
                         let Some(current) = model.current else { continue };
-                        if choice == 7 {
-                            scheduler.block_current();
-                            model.blocked.push(current);
+                        let ticks = 1 + choose(30) as u32;
+                        let mask = if choice == 8 {
+                            EVENT_ALL
                         } else {
-                            let ticks = 1 + choose(30) as u32;
-                            let unseen = model.unseen.contains(&current);
-                            let expected = if unseen { Wait::Continue } else { Wait::Reschedule };
-                            assert_eq!(scheduler.wait_event(ticks), expected);
-                            if unseen {
-                                assert!(scheduler.take_event());
-                                model.unseen.retain(|&other| other != current);
-                                continue;
-                            }
-                            model.waiting.push((model.ticks + u64::from(ticks), current));
+                            choose(EVENT_ALL as usize + 1) as u32
+                        };
+                        let pending = model.pending(current, mask);
+                        let expected = if pending != 0 { Wait::Continue } else { Wait::Reschedule };
+                        let result = if choice == 8 {
+                            scheduler.wait_event(ticks)
+                        } else {
+                            scheduler.wait_event_kind(ticks, mask)
+                        };
+                        assert_eq!(result, expected);
+                        if pending != 0 {
+                            let happened = if choice == 8 {
+                                scheduler.take_event(EVENT_ALL)
+                            } else {
+                                scheduler.take_event(mask)
+                            };
+                            assert_eq!(happened, pending);
+                            assert_eq!(model.take(current, mask), pending);
+                            continue;
                         }
+                        model.waiting.push((model.ticks + u64::from(ticks), current, mask));
                         model.current = None;
                         scheduler.switch();
                         model.switch();

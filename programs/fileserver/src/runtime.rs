@@ -705,7 +705,7 @@ fn open_listener(port: u16) -> Option<u64> {
         if fd != WOULD_BLOCK {
             return None;
         }
-        sdk::wait_event(10);
+        sdk::wait_event_kind(10, sdk::EVENT_NETWORK);
     }
 }
 pub fn main() -> u64 {
@@ -743,7 +743,7 @@ pub fn main() -> u64 {
                 }
                 WOULD_BLOCK => {}
                 _ => {
-                    sdk::wait_event(100);
+                    sdk::wait_event_kind(100, sdk::EVENT_NETWORK);
                 }
             }
         }
@@ -768,7 +768,7 @@ pub fn main() -> u64 {
             }
         }
         if !busy {
-            sdk::wait_event(100);
+            sdk::wait_event_kind(100, sdk::EVENT_NETWORK);
         }
     }
 }

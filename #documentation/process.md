@@ -25,8 +25,10 @@ stable addresses when it grows.
 ## Scheduling and context switches
 
 Ready threads take turns. A thread can block for an event or a deadline. The
-scheduler keeps waiting threads in deadline order and wakes all threads when an
-event arrives. The running and idle threads are not in the ready list.
+scheduler keeps waiting threads in deadline order and has a separate list for
+each event kind. An event wakes only the threads interested in that kind;
+syscall 53 remains interested in every kind. The running and idle threads are
+not in the ready list.
 
 The kernel can hold the current thread: no other thread runs, but interrupts still
 do, so the clock and the keyboard go on. Reading and writing files and starting a

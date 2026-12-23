@@ -9,7 +9,7 @@ use mantos_core::sched::{Scheduler, Switch, Threads, Wait};
 use crate::arch::x86_64::user::{self, UserStart};
 use crate::process::{physical, ProcessState};
 
-use mantos_core::sched::{FIRST_PROCESS_THREAD, IDLE_THREAD};
+use mantos_core::sched::{EVENT_ALL, EVENT_PROCESS, FIRST_PROCESS_THREAD, IDLE_THREAD};
 
 pub const SPAWN_ERROR: usize = usize::MAX;
 pub const STACK_SIZE: u64 = 16384;
@@ -181,7 +181,7 @@ pub fn spawn_user(process: usize, id: u32, start: UserStart, page_directory: u64
         let start = core::ptr::addr_of!(context.start) as u64;
         context.rsp = unsafe { prepare_stack(stack, user_mode_trampoline, start) };
         scheduler().make_ready(thread, id);
-        scheduler().notify();
+        scheduler().notify(EVENT_PROCESS);
     }
     interrupt_restore(flags);
     stack.is_some()
@@ -290,29 +290,35 @@ pub fn wake(index: usize) {
     locked(|scheduler| scheduler.wake(index));
 }
 
-/// Tells every thread that something may have changed: input, output, network
-/// traffic, or the start or end of a process. Threads look for themselves.
-pub fn notify() {
-    locked(|scheduler| scheduler.notify());
+/// Tells the threads interested in one event kind that it may have changed.
+pub fn notify(kind: u32) {
+    locked(|scheduler| scheduler.notify(kind));
 }
 
 /// Sleeps until an event or for a number of ticks. Returns at once if there
 /// was an event since the last call, so that none is missed between looking
 /// for work and waiting. Returns `false` if the time ran out.
 pub fn wait_event(ticks: u32) -> bool {
+    wait_event_kind(ticks, EVENT_ALL)
+}
+
+pub fn wait_event_kind(ticks: u32, mask: u32) -> bool {
+    wait_event_mask(ticks, mask) != 0
+}
+
+pub fn wait_event_mask(ticks: u32, mask: u32) -> u32 {
     let flags = interrupt_save();
-    if scheduler().wait_event(ticks) == Wait::Reschedule {
+    if scheduler().wait_event_kind(ticks, mask) == Wait::Reschedule {
         schedule();
     }
-    let happened = scheduler().take_event();
+    let happened = scheduler().take_event(mask);
     interrupt_restore(flags);
     happened
 }
 
-/// Hands an event back that a kernel function used up while waiting for
-/// something else on behalf of the current process.
-pub fn return_event() {
-    locked(|scheduler| scheduler.return_event());
+/// Hands back events that a kernel function used up for the current process.
+pub fn return_event(mask: u32) {
+    locked(|scheduler| scheduler.return_event(mask));
 }
 
 /// Runs in the timer interrupt, with interrupts disabled.

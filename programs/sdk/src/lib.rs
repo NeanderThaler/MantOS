@@ -98,6 +98,7 @@ const SYS_INTERRUPTED: u64 = 80;
 const SYS_MODULE_STATUS: u64 = 81;
 const SYS_MODULE_CONTROL: u64 = 82;
 const SYS_MODULE_LIST: u64 = 83;
+const SYS_WAIT_EVENT_KIND: u64 = 90;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -529,6 +530,23 @@ pub fn getpid() -> u32 {
 pub fn wait_event(ticks: u32) -> bool {
     result_equals(syscall1(SYS_WAIT_EVENT, from_u32(ticks)), 1)
 }
+
+/// Sleeps until one of `mask` or for at most `ticks` hundredths of a second.
+/// Event bits are `EVENT_KEY`, `EVENT_NETWORK`, `EVENT_PROCESS`,
+/// `EVENT_MESSAGE`, and `EVENT_OTHER`; zero waits only for the deadline.
+pub fn wait_event_kind(ticks: u32, mask: u32) -> bool {
+    result_equals(
+        syscall2(SYS_WAIT_EVENT_KIND, from_u32(ticks), from_u32(mask)),
+        1,
+    )
+}
+
+pub const EVENT_KEY: u32 = 1;
+pub const EVENT_NETWORK: u32 = 2;
+pub const EVENT_PROCESS: u32 = 4;
+pub const EVENT_MESSAGE: u32 = 8;
+pub const EVENT_OTHER: u32 = 16;
+pub const EVENT_ALL: u32 = 31;
 
 /// Takes an unanswered Ctrl+C. The first call enables Ctrl+C handling.
 pub fn interrupted() -> bool {

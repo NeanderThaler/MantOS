@@ -13,7 +13,7 @@ use crate::net::stack::Stack;
 use crate::process::{
     Arguments, Error, Process, ProcessTable, Processes, Wait, EXIT_INTERRUPT,
 };
-use crate::sched::{State, FIRST_PROCESS_THREAD};
+use crate::sched::{State, EVENT_KEY, FIRST_PROCESS_THREAD};
 use crate::terminal::Terminals;
 
 // Results of the system calls that start, wait for and stop processes.
@@ -48,10 +48,12 @@ pub trait Target: Sized {
     fn block_current();
     fn wake(thread: usize);
     fn wait_event(ticks: u32) -> bool;
-    /// Tells every thread that something may have changed.
-    fn notify();
-    /// Keeps an event for the next wait of the running thread.
-    fn return_event();
+    fn wait_event_kind(ticks: u32, mask: u32) -> bool;
+    fn wait_event_mask(ticks: u32, mask: u32) -> u32;
+    /// Tells the threads interested in one event kind that it may have changed.
+    fn notify(kind: u32);
+    /// Keeps events for the next wait of the running thread.
+    fn return_event(mask: u32);
     /// Makes the thread of a loaded process ready to run. Returns `false` if there
     /// is no memory for it.
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool;
@@ -420,7 +422,7 @@ fn interrupt_one<T: Target>(id: u32) -> InterruptResult {
     match action {
         Some(false) => {
             T::wake(FIRST_PROCESS_THREAD + index);
-            T::notify();
+            T::notify(EVENT_KEY);
             InterruptResult::Marked
         }
         Some(true) | None => {
@@ -711,11 +713,17 @@ pub(crate) mod tests {
             machine(|machine| machine.ticks = machine.ticks.saturating_add(u64::from(ticks)));
             ticks == 1
         }
+        fn wait_event_kind(ticks: u32, _mask: u32) -> bool {
+            Self::wait_event(ticks)
+        }
+        fn wait_event_mask(ticks: u32, _mask: u32) -> u32 {
+            u32::from(Self::wait_event(ticks))
+        }
         fn now() -> u64 {
             machine(|machine| machine.ticks)
         }
-        fn notify() {}
-        fn return_event() {}
+        fn notify(_kind: u32) {}
+        fn return_event(_mask: u32) {}
         fn start_thread(process: usize, _: u32, _: &Process, _: u64) -> bool {
             machine(|machine| {
                 if machine.startable {
