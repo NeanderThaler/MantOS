@@ -227,12 +227,12 @@ fn check_wake() -> Result<(), Stage> {
     let ended = |other| within(SECOND, || sched::state(other) == State::Exited);
 
     let other = waiting(wait_for_notify)?;
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
     require(ended(other) && WOKEN.load(SeqCst) == 1, Stage::Wake)?;
 
     // An event is not enough for a thread that waits for something else.
     let other = waiting(wait_for_wake)?;
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
     sched::wait_event(0);
     sched::wait_event(3);
     require(sched::state(other) == State::Blocked, Stage::Wake)?;

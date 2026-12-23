@@ -95,6 +95,7 @@ pub const SYS_INTERRUPTED: u64 = 80;
 pub const SYS_MODULE_STATUS: u64 = 81;
 pub const SYS_MODULE_CONTROL: u64 = 82;
 pub const SYS_MODULE_LIST: u64 = 83;
+pub const SYS_WAIT_EVENT_KIND: u64 = 90;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -128,6 +129,11 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_WAIT_EVENT => {
             let requested = u32::try_from(first).unwrap_or(u32::MAX);
             u64::from(T::wait_event(requested))
+        }
+        SYS_WAIT_EVENT_KIND => {
+            let requested = u32::try_from(first).unwrap_or(u32::MAX);
+            let mask = u32::try_from(second).unwrap_or(0);
+            u64::from(T::wait_event_kind(requested, mask))
         }
         SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,

@@ -312,7 +312,7 @@ fn open_listener() -> Option<u64> {
         if fd != WOULD_BLOCK {
             return None;
         }
-        sdk::wait_event(10);
+        sdk::wait_event_kind(10, sdk::EVENT_NETWORK | sdk::EVENT_KEY | sdk::EVENT_PROCESS);
     }
 }
 
@@ -365,7 +365,7 @@ pub extern "C" fn app_main() -> u64 {
             // Another client may be waiting after one was accepted. Otherwise only
             // timeouts need attention without an event.
             if !busy {
-                sdk::wait_event(100);
+                sdk::wait_event_kind(100, sdk::EVENT_NETWORK | sdk::EVENT_KEY | sdk::EVENT_PROCESS);
             }
         }
         let _ = sdk::close(listener);

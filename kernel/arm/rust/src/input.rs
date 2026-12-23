@@ -102,7 +102,7 @@ pub fn push(event: InputEvent) {
         InputEvent::Mouse(event) => push_mouse(event),
     }
     #[cfg(target_arch = "arm")]
-    crate::sched::notify();
+    crate::sched::notify(mantos_core::sched::EVENT_KEY);
 }
 
 pub fn read_key() -> Option<u8> {

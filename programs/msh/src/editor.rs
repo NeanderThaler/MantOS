@@ -542,7 +542,7 @@ fn wait_key(document: &mut Document) -> u8 {
         if fit_console(document) {
             return 0;
         }
-        mantos_sdk::wait_event(u32::MAX);
+        mantos_sdk::wait_event_kind(u32::MAX, mantos_sdk::EVENT_KEY);
     }
 }
 
@@ -745,7 +745,7 @@ pub fn run(
                 render_normal(&document, message);
                 changed = false;
             } else {
-                mantos_sdk::wait_event(u32::MAX);
+                mantos_sdk::wait_event_kind(u32::MAX, mantos_sdk::EVENT_KEY);
             }
             continue;
         }

@@ -11,7 +11,7 @@ use mantos_core::net::stack::Stack;
 use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
-use mantos_core::sched::State;
+use mantos_core::sched::{State, EVENT_OTHER};
 use mantos_core::syscall::*;
 use mantos_core::terminal::Terminals;
 use mantos_core::terminal_calls;
@@ -50,7 +50,7 @@ pub enum Pi {}
 
 pub fn restart() -> ! {
     crate::native_card::request_restart();
-    sched::notify();
+    sched::notify(EVENT_OTHER);
     runtime::exit::<Pi>(0)
 }
 
@@ -122,12 +122,20 @@ impl Target for Pi {
         sched::wait_event(ticks)
     }
 
-    fn notify() {
-        sched::notify();
+    fn wait_event_kind(ticks: u32, mask: u32) -> bool {
+        sched::wait_event_kind(ticks, mask)
     }
 
-    fn return_event() {
-        sched::return_event();
+    fn wait_event_mask(ticks: u32, mask: u32) -> u32 {
+        sched::wait_event_mask(ticks, mask)
+    }
+
+    fn notify(kind: u32) {
+        sched::notify(kind);
+    }
+
+    fn return_event(mask: u32) {
+        sched::return_event(mask);
     }
 
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
