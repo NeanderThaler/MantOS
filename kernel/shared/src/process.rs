@@ -53,6 +53,12 @@ pub struct Process {
     /// Pages that it got after its start, and where to look for the next ones.
     pub extra_pages: u64,
     pub extra_next: u64,
+    /// Pages owned by shared objects created by this process.
+    pub shared_pages: u64,
+    /// Opaque heads of this process's message handles, requests and services.
+    pub message_handles: usize,
+    pub message_requests: usize,
+    pub message_services: usize,
     /// See [`Process::name`]. Unused bytes at the end are zero.
     pub name: [u8; NAME_CAPACITY],
 }
@@ -71,6 +77,10 @@ impl Process {
         page_table_pages: 0,
         extra_pages: 0,
         extra_next: 0,
+        shared_pages: 0,
+        message_handles: 0,
+        message_requests: 0,
+        message_services: 0,
         name: [0; NAME_CAPACITY],
     };
 
@@ -83,7 +93,7 @@ impl Process {
     /// Memory of the program, its stack and its page tables.
     pub fn memory_bytes(&self) -> u64 {
         let start = self.image_pages + self.stack_pages + self.page_table_pages;
-        (u64::from(start) + self.extra_pages) * PAGE_SIZE
+        (u64::from(start) + self.extra_pages + self.shared_pages) * PAGE_SIZE
     }
 }
 

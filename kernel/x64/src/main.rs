@@ -16,6 +16,7 @@ mod modules;
 mod net;
 mod process;
 mod program;
+mod random;
 mod sched;
 mod shell;
 
