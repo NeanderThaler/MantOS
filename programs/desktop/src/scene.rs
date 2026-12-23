@@ -12,13 +12,19 @@ use crate::gui_screen::GuiScreen;
 use crate::label::Label;
 use crate::logo::{self, Scale};
 use crate::session_manager::{
-    Layout, Window, WindowKind, WindowManager, LAYOUTS, MAX_WINDOWS, SHADOW, TEXT_X, TEXT_Y,
+    Window, WindowKind, WindowManager, MAX_WINDOWS, SHADOW, TEXT_X, TEXT_Y, TITLE_BUTTON,
     TITLE_HEIGHT,
 };
 use mantos_sdk::terminal_screen::{TerminalScreen, Text};
 use crate::wallpaper::{self, Wallpaper};
 
+// The geometry of the Nightfall design (#74). Every control is painted and hit
+// with the same rectangle.
 const BAR_HEIGHT: i32 = 56;
+/// The buttons of the running windows in the taskbar.
+const TASK_HEIGHT: i32 = 44;
+const TASK_GAP: i32 = 6;
+const TASK_MAX_WIDTH: i32 = 180;
 const PANEL_WIDTH: i32 = 460;
 const PANEL_MARGIN: i32 = 20;
 const PANEL_ROW: i32 = 26;
@@ -29,6 +35,8 @@ const MENU_ROW: i32 = 44;
 const SIZE_ROW: i32 = 36;
 /// Narrower screens get a taskbar with shorter texts.
 const WIDE_SCREEN: i32 = 1200;
+/// Where the title of a window starts, after its icon.
+const TITLE_TEXT_X: i32 = 38;
 const TICKS_PER_SECOND: u64 = 100;
 const PROMPT: &[u8] = b"msh> ";
 pub const PROCESS_LIST_CAPACITY: usize = 16;
@@ -44,11 +52,9 @@ const RULE: Color = [0x24, 0x49, 0x3a];
 const NOTE: Color = [0x7f, 0xae, 0x8f];
 const NOTE_IDLE: Color = [0x4f, 0x75, 0x64];
 const PROMPT_IDLE: Color = [0x6b, 0x9a, 0x58];
-const KEY_ON_LIME: Color = [0x4d, 0x7a, 0x2c];
 const DISABLED: Color = [0x6f, 0x90, 0x80];
 const HIDDEN: Color = [0x5f, 0x85, 0x73];
 const HIDDEN_EDGE: Color = [0x1b, 0x3a, 0x2f];
-const LAYOUT_PART: Color = [0x5f, 0x9a, 0x78];
 const SELECTED: Color = [0x2b, 0x63, 0x49];
 
 static MARK: &[u8] = include_bytes!("../assets/mark.dat");
@@ -64,8 +70,8 @@ pub enum Command {
     NextWindow,
     Zoom,
     Close,
+    /// Arranges the windows once, without holding them there.
     NextLayout,
-    Arrange(Layout),
     System,
     Menu,
     /// Shows the screen sizes in the menu.
@@ -104,19 +110,18 @@ const MENU: &[(&str, &str, Command)] = &[
     ("Notepad", "F7", Command::Notepad),
     ("Text editor", "", Command::Program("edit")),
     ("Process list", "", Command::Program("top")),
-    ("Change layout", "F6", Command::NextLayout),
+    ("Wi-Fi", "", Command::WifiSettings),
     ("Screen size", "", Command::Sizes),
     ("System", "F1", Command::System),
     ("Leave desktop", "F10", Command::Leave),
-    ("Wi-Fi", "", Command::WifiSettings),
 ];
 
 /// What lies under a point of the screen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Target {
     Command(Command),
-    /// The taskbar button of a shell.
-    Shell(u64),
+    /// The taskbar button of a window.
+    Task(u64),
     /// Part of the desktop's own surfaces that does nothing.
     Nothing,
     /// A window or the wallpaper.
@@ -137,9 +142,9 @@ pub struct Scene {
     pub system: sdk::SystemInfo,
     pub processes: [sdk::ProcessInfo; PROCESS_LIST_CAPACITY],
     pub process_list_count: usize,
+    /// The Wi-Fi is logged in to a network.
+    pub online: bool,
 }
-
-/// The state that decides how the scene looks, except for terminal text.
 #[derive(Clone, Copy)]
 pub struct Summary {
     windows: [Option<Window>; MAX_WINDOWS],
@@ -149,6 +154,9 @@ pub struct Summary {
     panel: bool,
     processes: u64,
     process_list: u64,
+    /// Used memory in MiB.
+    memory: u64,
+    online: bool,
     second: u64,
 }
 
@@ -172,6 +180,7 @@ impl Scene {
             system: sdk::SystemInfo::EMPTY,
             processes: [sdk::ProcessInfo::EMPTY; PROCESS_LIST_CAPACITY],
             process_list_count: 0,
+            online: false,
         }
     }
 
@@ -197,32 +206,18 @@ impl Scene {
         Rect::new(0, self.bar().y, if self.wide() { 172 } else { 72 }, BAR_HEIGHT)
     }
 
-    fn new_button(&self) -> Rect {
-        let (x, width) = if self.wide() { (188, 148) } else { (84, 104) };
-        Rect::new(x, self.bar().y + 11, width, 36)
-    }
-
-    fn shell_button(&self, place: usize) -> Rect {
-        let gap = if self.wide() { 12 } else { 4 };
-        let left = self.new_button().right() + if self.wide() { 2 * gap } else { gap };
-        let space = self.layout_button(0).x - left;
-        let width = (space / MAX_WINDOWS as i32 - gap).min(172);
-        Rect::new(left + place as i32 * (width + gap), self.bar().y + 11, width, 36)
-    }
-
-    fn layout_button(&self, place: usize) -> Rect {
-        let gap = if self.wide() { 44 } else { 4 };
-        let left = self.status_button().x - gap - LAYOUTS.len() as i32 * 52;
-        Rect::new(left + place as i32 * 52, self.bar().y, 48, BAR_HEIGHT)
+    /// The button of the window at this place, counted from the left.
+    fn task_button(&self, place: usize) -> Rect {
+        let left = self.start_button().right() + TASK_GAP;
+        let space = self.status_button().x - TASK_GAP - left;
+        let width = (space / MAX_WINDOWS as i32 - TASK_GAP).min(TASK_MAX_WIDTH);
+        let top = self.bar().y + (BAR_HEIGHT - TASK_HEIGHT) / 2;
+        Rect::new(left + place as i32 * (width + TASK_GAP), top, width, TASK_HEIGHT)
     }
 
     fn status_button(&self) -> Rect {
         let width = if self.wide() { 250 } else { 160 };
         Rect::new(self.screen.width - width, self.bar().y, width, BAR_HEIGHT)
-    }
-
-    fn welcome_button(&self) -> Rect {
-        logo::button(self.area())
     }
 
     /// The offered screen sizes and their places in `SIZES`.
@@ -303,7 +298,8 @@ impl Scene {
         )
     }
 
-    fn shells(&self) -> impl Iterator<Item = &Window> {
+    /// The windows in the order of the taskbar, by their number.
+    fn tasks(&self) -> impl Iterator<Item = &Window> {
         (1..=MAX_WINDOWS as u64).filter_map(|id| self.windows.window(id))
     }
 
@@ -321,30 +317,19 @@ impl Scene {
             if self.start_button().contains(x, y) {
                 return Target::Command(Command::Menu);
             }
-            if self.new_button().contains(x, y) && self.can_open() {
-                return Target::Command(Command::NewShell);
-            }
             if self.status_button().contains(x, y) {
                 return Target::Command(Command::System);
             }
-            for (place, layout) in LAYOUTS.iter().enumerate() {
-                if self.layout_button(place).contains(x, y) {
-                    return Target::Command(Command::Arrange(*layout));
-                }
-            }
             return self
-                .shells()
+                .tasks()
                 .enumerate()
-                .find(|(place, _)| self.shell_button(*place).contains(x, y))
-                .map_or(Target::Nothing, |(_, window)| Target::Shell(window.id));
+                .find(|(place, _)| self.task_button(*place).contains(x, y))
+                .map_or(Target::Nothing, |(_, window)| Target::Task(window.id));
         }
         let panel = self.panel_rect();
         if self.panel && panel.contains(x, y) {
-            let close = y < panel.y + TITLE_HEIGHT && x >= panel.right() - 44;
+            let close = y < panel.y + TITLE_HEIGHT && x >= panel.right() - TITLE_BUTTON;
             return if close { Target::Command(Command::System) } else { Target::Nothing };
-        }
-        if self.windows.windows().is_empty() && self.welcome_button().contains(x, y) {
-            return Target::Command(Command::NewShell);
         }
         Target::Windows
     }
@@ -406,6 +391,8 @@ impl Scene {
 
     pub fn refresh_processes(&mut self, page: &mut [sdk::ProcessInfo; PROCESS_LIST_CAPACITY]) {
         self.system = sdk::system_info();
+        let mut wifi = sdk::WifiStatus::EMPTY;
+        self.online = sdk::wifi_status(&mut wifi) == 0 && wifi.state == sdk::WIFI_STATE_CONNECTED;
         self.process_list_count = 0;
         let mut after = 0;
         loop {
@@ -449,6 +436,8 @@ impl Scene {
             panel: self.panel,
             processes: self.system.process_count,
             process_list,
+            memory: self.system.memory_used_bytes >> 20,
+            online: self.online,
             second: self.system.total_ticks / TICKS_PER_SECOND,
         }
     }
@@ -463,7 +452,8 @@ impl Scene {
             return self.screen;
         }
         let mut damage = Rect::EMPTY;
-        let mut bar = (old.menu, old.panel, old.processes) != (new.menu, new.panel, new.processes);
+        let mut bar = (old.menu, old.panel, old.processes, old.memory, old.online)
+            != (new.menu, new.panel, new.processes, new.memory, new.online);
         for id in 1..=MAX_WINDOWS as u64 {
             let (before, after) = (old.appearance(id), new.appearance(id));
             if before == after {
@@ -487,7 +477,8 @@ impl Scene {
         if old.panel != new.panel
             || new.panel && (old.second != new.second
                 || old.process_list != new.process_list
-                || old.processes != new.processes)
+                || old.processes != new.processes
+                || old.memory != new.memory)
         {
             damage = damage.union(self.panel_rect());
         }
@@ -540,10 +531,9 @@ impl Scene {
 
     fn paint_welcome<S: Surface>(&self, canvas: &mut Canvas<S>) {
         logo::paint(canvas, self.area());
-        let button = self.welcome_button();
-        canvas.rounded(button, &CORNER_7, true, LIME);
-        canvas.centered_label(Rect::new(button.x, button.y, 190, button.height), "New shell", PAPER);
-        canvas.label(button.x + 198, button.y, button.height, "F2", KEY_ON_LIME);
+        let hint = logo::hint(self.area());
+        canvas.label(hint.x, hint.y, 20, "Open the MantOS menu to start a program.", INK);
+        canvas.label(hint.x, hint.y + 24, 20, "F2 opens a shell.", QUIET);
     }
 
     fn paint_window<S: Surface>(&self, canvas: &mut Canvas<S>, window: &Window, focused: bool) {
@@ -556,27 +546,37 @@ impl Scene {
         let icon = if focused { INK } else { QUIET };
         let note = if focused { NOTE } else { NOTE_IDLE };
         let head = y + 2;
-        let name = match window.kind {
-            WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
-            WindowKind::Calculator => Label::new(format_args!("Calculator")),
-            WindowKind::Notepad => Label::new(format_args!("Notepad")),
-            WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
-        };
+        paint_icon(canvas, x + 14, y + 11, window.kind, if focused { LIME } else { NOTE_IDLE });
+        let name = window_name(window);
         let pid = Label::new(format_args!("pid {}", window.pid));
         let (title, pid) = title_bar_layout(width, name.as_str(), pid.as_str());
-        canvas.label(x + 16, head, 36, title, icon);
+        canvas.label(x + TITLE_TEXT_X, head, 36, title, icon);
         if let Some(pid) = pid {
-            canvas.label(x + 16 + text_width(title) + 8, head, 36, pid, note);
+            canvas.label(x + TITLE_TEXT_X + text_width(title) + 8, head, 36, pid, note);
         }
-        canvas.rect(x + width - 112, y + 25, 13, 1, icon);
-        canvas.outline(Rect::new(x + width - 71, y + 14, 13, 12), 1, icon);
-        paint_cross(canvas, x + width - 29, y + 14, icon);
+        // The middles of the three buttons.
+        let close = x + width - TITLE_BUTTON / 2;
+        let zoom = close - TITLE_BUTTON;
+        let minimize = zoom - TITLE_BUTTON;
+        canvas.rect(minimize - 6, y + 23, 13, 2, icon);
+        if window.restore.is_some() {
+            let head = if focused { HEAD } else { HEAD_IDLE };
+            canvas.outline(Rect::new(zoom - 3, y + 12, 10, 9), 1, icon);
+            canvas.rect(zoom - 6, y + 15, 10, 9, head);
+            canvas.outline(Rect::new(zoom - 6, y + 15, 10, 9), 1, icon);
+        } else {
+            canvas.outline(Rect::new(zoom - 6, y + 13, 13, 12), 1, icon);
+        }
+        paint_cross(canvas, close - 5, y + 14, icon);
 
         match window.kind {
             WindowKind::Terminal => self.paint_text(canvas, window, focused),
             WindowKind::Calculator | WindowKind::Notepad | WindowKind::Wifi => self.paint_gui(canvas, window),
         }
 
+        if window.rect == self.area() {
+            return;
+        }
         let grip = if focused { LIME } else { NOTE_IDLE };
         for size in [4, 8, 12] {
             for step in 0..size {
@@ -709,66 +709,50 @@ impl Scene {
             canvas.label(68, bar.y + 2, BAR_HEIGHT - 2, "MantOS", INK);
         }
 
-        let button = self.new_button();
-        let (fill, text) = if self.can_open() { (LIME, PAPER) } else { (RULE, DISABLED) };
-        canvas.rounded(button, &CORNER_7, true, fill);
-        canvas.centered_label(button, "New shell", text);
-
         let focused = self.windows.focused().map_or(0, |window| window.id);
-        for (place, window) in self.shells().enumerate() {
-            let button = self.shell_button(place);
-            let active = window.id == focused;
-            let text = if window.hidden {
+        for (place, window) in self.tasks().enumerate() {
+            let button = self.task_button(place);
+            let (text, icon) = if window.hidden {
                 canvas.rounded(button, &CORNER_5, true, HIDDEN_EDGE);
                 let Rect { x, y, width, height } = button;
                 canvas.rounded(Rect::new(x + 1, y + 1, width - 2, height - 2), &CORNER_5, true, BAR);
-                HIDDEN
-            } else if active {
+                (HIDDEN, HIDDEN)
+            } else if window.id == focused {
                 canvas.rounded(button, &CORNER_5, true, HEAD);
                 canvas.rect(button.x + 5, button.y, button.width - 10, 2, LIME);
-                INK
+                (INK, LIME)
             } else {
                 canvas.rounded(button, &CORNER_5, true, HEAD_IDLE);
-                QUIET
+                (QUIET, QUIET)
             };
-            let name = match window.kind {
-                WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
-                WindowKind::Calculator => Label::new(format_args!("Calculator")),
-                WindowKind::Notepad => Label::new(format_args!("Notepad")),
-                WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
-            };
-            let inset = ((button.width - text_width(name.as_str())) / 2).min(16);
-            canvas.label(button.x + inset, button.y, button.height, name.as_str(), text);
+            paint_icon(canvas, button.x + 10, button.y + (button.height - 16) / 2, window.kind, icon);
+            let name = window_name(window);
+            let fits = ((button.width - 34 - 6) / CHARACTER_WIDTH).max(0) as usize;
+            let name = name.as_str().get(..fits).unwrap_or(name.as_str());
+            canvas.label(button.x + 34, button.y, button.height, name, text);
         }
 
-        for (place, layout) in LAYOUTS.iter().enumerate() {
-            let button = self.layout_button(place);
-            self.paint_layout_icon(canvas, button.x + 10, button.y + 18, *layout);
-        }
-
-        let count = self.system.process_count;
-        let status = Label::new(format_args!("{count} processes"));
-        let color = if self.panel { LIME } else { QUIET };
-        canvas.right_label(bar.right() - 24, bar.y + 2, BAR_HEIGHT - 2, status.as_str(), color);
+        self.paint_status(canvas);
     }
 
-    fn paint_layout_icon<S: Surface>(&self, canvas: &mut Canvas<S>, x: i32, y: i32, layout: Layout) {
-        let parts: &[(i32, i32, i32, i32)] = match layout {
-            Layout::Cascade => &[(0, 0, 18, 12), (5, 5, 18, 12), (10, 10, 18, 12)],
-            Layout::Grid => &[(0, 0, 13, 10), (15, 0, 13, 10), (0, 12, 13, 10), (15, 12, 13, 10)],
-            Layout::Main => &[(0, 0, 17, 22), (19, 0, 9, 6), (19, 8, 9, 6), (19, 16, 9, 6)],
-        };
-        let enabled = !self.windows.windows().is_empty();
-        for (index, &(dx, dy, width, height)) in parts.iter().enumerate() {
-            if layout == Layout::Cascade && index > 0 {
-                canvas.rect(x + dx - 2, y + dy - 2, width + 2, height + 2, BAR);
-            }
-            let color = match (enabled, index) {
-                (false, _) => RULE,
-                (true, 0) => LIME,
-                (true, _) => LAYOUT_PART,
-            };
-            canvas.rect(x + dx, y + dy, width, height, color);
+    fn paint_status<S: Surface>(&self, canvas: &mut Canvas<S>) {
+        let bar = self.bar();
+        let y = bar.y + 2;
+        let height = BAR_HEIGHT - 2;
+        let color = if self.panel { LIME } else { QUIET };
+        let count = self.system.process_count;
+        let processes = Label::new(format_args!("{count} processes"));
+        let mut right = bar.right() - 24;
+        canvas.right_label(right, y, height, processes.as_str(), color);
+        right -= text_width(processes.as_str()) + 16;
+        if self.wide() && self.system.memory_total_bytes != 0 {
+            let used = self.system.memory_used_bytes >> 20;
+            let memory = Label::new(format_args!("{used} MB"));
+            canvas.right_label(right, y, height, memory.as_str(), color);
+            right -= text_width(memory.as_str()) + 16;
+        }
+        if self.online {
+            paint_icon(canvas, right - 16, bar.y + (BAR_HEIGHT - 16) / 2, WindowKind::Wifi, LIME);
         }
     }
 
@@ -791,16 +775,20 @@ impl Scene {
         }
         for (index, (name, key, command)) in MENU.iter().enumerate() {
             let item = self.menu_item(index);
-            let opens = matches!(
-                command,
-                Command::NewShell
-                    | Command::Calculator
-                    | Command::Notepad
-                    | Command::WifiSettings
-                    | Command::Program(_)
-            );
-            let color = if opens && !self.can_open() { DISABLED } else { INK };
-            canvas.label(item.x + 20, item.y, item.height, name, color);
+            let kind = match command {
+                Command::NewShell | Command::Program(_) => Some(WindowKind::Terminal),
+                Command::Calculator => Some(WindowKind::Calculator),
+                Command::Notepad => Some(WindowKind::Notepad),
+                Command::WifiSettings => Some(WindowKind::Wifi),
+                _ => None,
+            };
+            let available = kind.is_none() || self.can_open();
+            let color = if available { INK } else { DISABLED };
+            if let Some(kind) = kind {
+                let icon = if available { LIME } else { DISABLED };
+                paint_icon(canvas, item.x + 16, item.y + (item.height - 16) / 2, kind, icon);
+            }
+            canvas.label(item.x + 44, item.y, item.height, name, color);
             canvas.right_label(item.right() - 20, item.y, item.height, key, NOTE);
         }
     }
@@ -815,6 +803,12 @@ impl Scene {
         let count = self.system.process_count;
         let processes = Label::new(format_args!("Processes  {count}"));
         canvas.label(x + 20, y + 56, 14, processes.as_str(), INK);
+        if self.system.memory_total_bytes != 0 {
+            let used = self.system.memory_used_bytes >> 20;
+            let total = self.system.memory_total_bytes >> 20;
+            let memory = Label::new(format_args!("Memory  {used} of {total} MB"));
+            canvas.right_label(x + width - 20, y + 56, 14, memory.as_str(), QUIET);
+        }
 
         const COLUMNS: [i32; 4] = [20, 92, 224, 344];
         for (column, title) in COLUMNS.iter().zip(["PID", "Name", "State", "CPU time"]) {
@@ -833,8 +827,8 @@ impl Scene {
             let name = if process.id == u64::from(self.desktop_pid) {
                 Label::new(format_args!("desktop"))
             } else {
-                match self.shells().find(|window| u64::from(window.pid) == process.id) {
-                    Some(window) => Label::new(format_args!("shell {}", window.id)),
+                match self.tasks().find(|window| u64::from(window.pid) == process.id) {
+                    Some(window) => window_name(window),
                     None => Label::new(format_args!("-")),
                 }
             };
@@ -889,6 +883,45 @@ fn state_name(state: u64) -> Option<&'static str> {
     }
 }
 
+fn window_name(window: &Window) -> Label {
+    match window.kind {
+        WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
+        WindowKind::Calculator => Label::new(format_args!("Calculator")),
+        WindowKind::Notepad => Label::new(format_args!("Notepad")),
+        WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
+    }
+}
+
+/// Paints a line icon of 16x16 pixels for a kind of window.
+fn paint_icon<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, kind: WindowKind, color: Color) {
+    let (frame, parts): (Option<Rect>, &[(i32, i32, i32, i32)]) = match kind {
+        // A prompt in a screen.
+        WindowKind::Terminal => (
+            Some(Rect::new(0, 1, 16, 14)),
+            &[(3, 5, 2, 1), (5, 6, 2, 1), (7, 7, 2, 1), (5, 8, 2, 1), (3, 9, 2, 1), (8, 11, 5, 1)],
+        ),
+        WindowKind::Calculator => (
+            Some(Rect::new(2, 0, 12, 16)),
+            &[(4, 2, 8, 3), (4, 7, 2, 2), (7, 7, 2, 2), (10, 7, 2, 2), (4, 11, 2, 2), (7, 11, 2, 2), (10, 11, 2, 2)],
+        ),
+        // A page with lines.
+        WindowKind::Notepad => (
+            Some(Rect::new(2, 0, 12, 16)),
+            &[(5, 4, 6, 1), (5, 7, 6, 1), (5, 10, 4, 1)],
+        ),
+        WindowKind::Wifi => (
+            None,
+            &[(3, 2, 10, 2), (1, 4, 2, 2), (13, 4, 2, 2), (5, 7, 6, 2), (3, 9, 2, 2), (11, 9, 2, 2), (7, 12, 2, 3)],
+        ),
+    };
+    if let Some(Rect { x: left, y: top, width, height }) = frame {
+        canvas.outline(Rect::new(x + left, y + top, width, height), 1, color);
+    }
+    for &(left, top, width, height) in parts {
+        canvas.rect(x + left, y + top, width, height, color);
+    }
+}
+
 /// The part of a window without its rounded corners.
 fn solid_part(rect: Rect) -> Rect {
     let corner = CORNER_7.len() as i32;
@@ -915,7 +948,8 @@ fn paint_cross<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, color: Color)
 
 /// Fits the title and pid before the title-bar buttons. Titles and pids are ASCII.
 fn title_bar_layout<'a>(width: i32, title: &'a str, pid: &'a str) -> (&'a str, Option<&'a str>) {
-    let available = (width.saturating_sub(112 + 16) / CHARACTER_WIDTH).max(0) as usize;
+    let available =
+        (width.saturating_sub(TITLE_TEXT_X + 3 * TITLE_BUTTON) / CHARACTER_WIDTH).max(0) as usize;
     if title.len() + 1 + pid.len() <= available {
         (title, Some(pid))
     } else {
@@ -927,6 +961,7 @@ fn title_bar_layout<'a>(width: i32, title: &'a str, pid: &'a str) -> (&'a str, O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_manager::LAYOUTS;
     use mantos_sdk::terminal_screen::{LINES, MAX_COLUMNS};
     use std::vec;
     use std::vec::Vec;
@@ -1026,10 +1061,14 @@ mod tests {
     fn check(scene: &mut Scene, picture: &mut Picture, old: &mut Option<Summary>, step: &str) -> Rect {
         scene.fit_terminals();
         let summary = scene.summary();
-        let damage = scene.damage(old.as_ref(), &summary).union(scene.take_text_damage());
+        let damage = scene
+            .damage(old.as_ref(), &summary)
+            .union(scene.take_text_damage())
+            .union(scene.take_gui_damage());
         *old = Some(summary);
         if !damage.is_empty() {
             paint(scene, picture, damage);
+            scene.gui_painted(damage);
         }
         let mut complete = self::picture();
         paint(scene, &mut complete, SCREEN);
@@ -1037,6 +1076,83 @@ mod tests {
         let wrong = wrong.map(|index| (index as i32 % SCREEN.width, index as i32 / SCREEN.width));
         assert_eq!(wrong, None, "after {step}, painted {damage:?}");
         damage
+    }
+
+    /// The review scene of the Nightfall design at 1280x800: windows by percent
+    /// of the work area, the shell in front.
+    fn reference_scene() -> std::boxed::Box<Scene> {
+        let mut scene = scene();
+        scene.set_screen(Rect::new(0, 0, 1280, 800));
+        let area = scene.area();
+        let percent = |x: i32, y: i32, width: i32, height: i32| {
+            let (w, h) = (area.width, area.height);
+            Rect::new(x * w / 100, y * h / 100, width * w / 100, height * h / 100)
+        };
+        assert!(scene.windows.open_gui_kind(1, 4, WindowKind::Notepad));
+        assert!(scene.windows.open_gui_kind(2, 5, WindowKind::Calculator));
+        assert!(scene.windows.open(3, 6));
+        scene.windows.set_rect(1, percent(1, 1, 58, 65));
+        scene.windows.set_rect(2, percent(67, 2, 32, 96));
+        scene.windows.set_rect(3, percent(10, 57, 54, 43));
+        scene.terminals[2].write(b"msh> ls\nbin/  www/  wallpapers/\nmsh> ");
+        scene.system = sdk::SystemInfo {
+            process_count: 9,
+            memory_used_bytes: 42 << 20,
+            memory_total_bytes: 481 << 20,
+            ..sdk::SystemInfo::EMPTY
+        };
+        scene.online = true;
+        scene.fit_terminals();
+        scene
+    }
+
+    #[test]
+    fn the_reference_scene_fits_and_repaints_completely() {
+        let mut scene = reference_scene();
+        let area = scene.area();
+        for window in scene.windows.windows() {
+            assert!(area.encloses(window.rect), "{window:?}");
+            if window.kind.is_gui() {
+                assert!(window.rect.width >= 384 && window.rect.height >= 480);
+            }
+        }
+        let mut picture = picture();
+        let mut old = None;
+        check(&mut scene, &mut picture, &mut old, "reference");
+        // Local changes repaint only part of the screen.
+        let screen = Rect::new(0, 0, 1280, 800);
+        let mut local = |scene: &mut Scene, step| {
+            let damage = check(scene, &mut picture, &mut old, step);
+            assert!(damage.width * damage.height < screen.width * screen.height, "{step}: {damage:?}");
+        };
+        scene.windows.focus(1);
+        local(&mut scene, "raise notepad");
+        scene.windows.hide(3);
+        local(&mut scene, "minimize shell");
+        scene.windows.set_rect(2, Rect::new(700, 20, 420, 600));
+        local(&mut scene, "move calculator");
+        // A new frame of the calculator.
+        let mut encoded = [0; mantos_gui::MAX_FRAME_SIZE];
+        let frame = [sdk::DrawCommand::rect(0, 0, 40, 40, 0x123456)];
+        let length = mantos_gui::encode_frame(&frame, &mut encoded).unwrap();
+        for &byte in &encoded[..length] {
+            scene.gui[1].push(byte);
+        }
+        local(&mut scene, "application content");
+        let title = scene.windows.window(1).unwrap().rect;
+        scene.windows.press(title.x + 60, title.y + 10);
+        scene.windows.drag_to(title.x + 100, title.y + 40);
+        scene.windows.release();
+        local(&mut scene, "drag notepad");
+        let corner = scene.windows.window(1).unwrap().rect;
+        scene.windows.press(corner.right() - 8, corner.bottom() - 8);
+        scene.windows.drag_to(corner.right() - 80, corner.bottom() - 8);
+        scene.windows.release();
+        local(&mut scene, "resize notepad");
+        scene.menu = Menu::Main;
+        local(&mut scene, "menu");
+        scene.windows.zoom(2);
+        check(&mut scene, &mut picture, &mut old, "maximize calculator");
     }
 
     #[test]
@@ -1129,6 +1245,10 @@ mod tests {
         scene.processes[0] =
             sdk::ProcessInfo { id: 3, state: sdk::PROCESS_RUNNING, memory_bytes: 0, cpu_ticks: 450 };
         check(&mut scene, &mut picture, &mut old, "processes");
+        scene.online = true;
+        scene.system.memory_used_bytes = 40 << 20;
+        scene.system.memory_total_bytes = 481 << 20;
+        check(&mut scene, &mut picture, &mut old, "status");
         for id in 1..=4 {
             scene.windows.close(id);
             check(&mut scene, &mut picture, &mut old, "close");
@@ -1139,30 +1259,42 @@ mod tests {
     fn clicks_find_what_is_visible() {
         let mut scene = scene();
         let new_shell = Target::Command(Command::NewShell);
-        assert_eq!(scene.target(200, 600), new_shell);
-        assert_eq!(scene.target(260, 1050), new_shell);
-        assert_eq!(scene.target(1000, 500), Target::Windows);
-        assert_eq!(scene.target(1530, 1050), Target::Command(Command::Arrange(Layout::Grid)));
+        // Nothing on the empty desktop or the empty taskbar starts a program.
+        for (x, y) in [(200, 600), (1000, 500)] {
+            assert_eq!(scene.target(x, y), Target::Windows);
+        }
+        for x in [200, 260, 1530] {
+            assert_eq!(scene.target(x, 1050), Target::Nothing);
+        }
+        assert_eq!(scene.target(20, 1050), Target::Command(Command::Menu));
+        assert_eq!(scene.target(1900, 1050), Target::Command(Command::System));
         for id in [4, 2] {
             scene.windows.open(id, 9);
         }
-        assert_eq!(scene.target(200, 600), Target::Windows);
-        assert_eq!(scene.target(370, 1050), Target::Shell(2));
-        assert_eq!(scene.target(560, 1050), Target::Shell(4));
-        assert_eq!(scene.target(740, 1050), Target::Nothing);
+        // The first task follows the menu button, in the order of the numbers.
+        assert_eq!(scene.target(178, 1030), Target::Task(2));
+        assert_eq!(scene.target(357, 1073), Target::Task(2));
+        assert_eq!(scene.target(360, 1050), Target::Nothing);
+        assert_eq!(scene.target(370, 1050), Target::Task(4));
+        assert_eq!(scene.target(560, 1050), Target::Nothing);
+        scene.windows.close(2);
+        assert_eq!(scene.target(200, 1050), Target::Task(4));
+        scene.windows.hide(4);
+        assert_eq!(scene.target(200, 1050), Target::Task(4));
+        scene.windows.open(2, 9);
 
         assert_eq!(scene.target(50, 1000), Target::Windows);
         scene.menu = Menu::Main;
-        assert_eq!(scene.target(50, 1000), Target::Command(Command::WifiSettings));
-        assert_eq!(scene.target(50, 600), new_shell);
-        assert_eq!(scene.target(50, 644), Target::Command(Command::Calculator));
-        assert_eq!(scene.target(50, 680), Target::Command(Command::Notepad));
-        assert_eq!(scene.target(50, 716), Target::Command(Command::Program("edit")));
-        assert_eq!(scene.target(50, 770), Target::Command(Command::Program("top")));
-        assert_eq!(scene.target(50, 806), Target::Command(Command::NextLayout));
-        assert_eq!(scene.target(50, 860), Target::Command(Command::Sizes));
-        assert_eq!(scene.target(50, 900), Target::Command(Command::System));
-        assert_eq!(scene.target(50, 950), Target::Command(Command::Leave));
+        assert_eq!(scene.target(50, 1000), Target::Command(Command::Leave));
+        assert_eq!(scene.target(50, 640), new_shell);
+        assert_eq!(scene.target(50, 680), Target::Command(Command::Calculator));
+        assert_eq!(scene.target(50, 730), Target::Command(Command::Notepad));
+        assert_eq!(scene.target(50, 770), Target::Command(Command::Program("edit")));
+        assert_eq!(scene.target(50, 820), Target::Command(Command::Program("top")));
+        assert_eq!(scene.target(50, 860), Target::Command(Command::WifiSettings));
+        assert_eq!(scene.target(50, 900), Target::Command(Command::Sizes));
+        assert_eq!(scene.target(50, 950), Target::Command(Command::System));
+        assert_eq!(scene.target(50, 600), Target::Windows);
         scene.menu = Menu::Sizes;
         assert_eq!(scene.target(50, 1000), Target::Command(Command::Size(SIZES.len() - 1)));
         assert_eq!(scene.target(50, 604), Target::Command(Command::Size(0)));
@@ -1366,17 +1498,17 @@ mod tests {
                 BAR_HEIGHT,
             );
             assert!(scene.status_button().encloses(status_rect));
-            let mut parts = std::vec![scene.start_button(), scene.new_button()];
-            parts.extend((0..MAX_WINDOWS).map(|place| scene.shell_button(place)));
-            parts.extend((0..LAYOUTS.len()).map(|place| scene.layout_button(place)));
+            let mut parts = std::vec![scene.start_button()];
+            parts.extend((0..MAX_WINDOWS).map(|place| scene.task_button(place)));
             parts.push(scene.status_button());
             assert!(parts.iter().all(|part| scene.bar().encloses(*part)));
             for pair in parts.windows(2) {
                 assert!(pair[0].right() < pair[1].x, "{width}x{height}: {pair:?}");
             }
-            assert!(scene.shell_button(0).width > text_width("Shell 1") + 8);
-            let button = scene.welcome_button();
-            assert!(scene.area().encloses(button) && scene.area().encloses(scene.panel_rect()));
+            // Room for the icon and the longest name.
+            assert!(scene.task_button(0).width >= 34 + text_width("Calculator") + 6);
+            let hint = logo::hint(scene.area());
+            assert!(scene.area().encloses(hint) && scene.area().encloses(scene.panel_rect()));
             for menu in [Menu::Main, Menu::Sizes] {
                 assert!(scene.area().encloses(scene.menu_rect(menu)));
             }

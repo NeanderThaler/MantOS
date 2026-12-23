@@ -172,11 +172,6 @@ impl<S: Surface> Canvas<S> {
         self.text(x, top, text.as_bytes(), color);
     }
 
-    pub fn centered_label(&mut self, area: Rect, text: &str, color: Color) {
-        let x = area.x + (area.width - text_width(text)) / 2;
-        self.label(x, area.y, area.height, text, color);
-    }
-
     pub fn right_label(&mut self, right: i32, y: i32, height: i32, text: &str, color: Color) {
         self.label(right - text_width(text), y, height, text, color);
     }
