@@ -28,7 +28,7 @@ fn with_path<T: Target>(
     let Some(path) = copy_path::<T>(address, &mut buffer) else {
         return ERROR_INVALID_PATH;
     };
-    match T::files(|files| operation(files, path)) {
+    match T::files_with_interrupts(|files| operation(files, path)) {
         Some(result) => result.unwrap_or(ERROR_FILESYSTEM),
         None => ERROR_NOT_MOUNTED,
     }

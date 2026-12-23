@@ -93,6 +93,10 @@ pub struct Scheduler<C: 'static> {
     ticks: u64,
     idle_ticks: u64,
     events: u64,
+    /// While this is not zero, the current thread goes on.
+    holds: u32,
+    /// A switch was refused because of a hold.
+    switch_waits: bool,
 }
 
 impl<C: Copy> Scheduler<C> {
@@ -108,6 +112,8 @@ impl<C: Copy> Scheduler<C> {
             ticks: 0,
             idle_ticks: 0,
             events: 0,
+            holds: 0,
+            switch_waits: false,
         }
     }
 
@@ -262,6 +268,29 @@ impl<C: Copy> Scheduler<C> {
         true
     }
 
+    /// Keeps this thread running without disabling timer interrupts.
+    pub fn hold(&mut self) {
+        self.holds += 1;
+    }
+
+    /// Ends one hold. Returns whether a switch has waited for the last one.
+    pub fn release(&mut self) -> bool {
+        self.holds = self.holds.checked_sub(1).expect("no hold to release");
+        self.holds == 0 && core::mem::take(&mut self.switch_waits)
+    }
+
+    /// Clears holds while containing a fault in the running thread.
+    pub fn clear_hold(&mut self) {
+        self.holds = 0;
+    }
+
+    fn check_not_held(&self, operation: &str) {
+        assert_eq!(
+            self.holds, 0,
+            "cannot {operation} while a no-switch hold is active"
+        );
+    }
+
     /// Selects the first thread and starts the clock.
     pub fn start(&mut self) -> usize {
         self.started = true;
@@ -284,6 +313,10 @@ impl<C: Copy> Scheduler<C> {
     /// runs only if no other can, because it sleeps until the next interrupt.
     /// Returns `None` if the current one goes on.
     pub fn switch(&mut self) -> Option<Switch> {
+        if self.holds != 0 {
+            self.switch_waits = true;
+            return None;
+        }
         if !self.started {
             return None;
         }
@@ -311,6 +344,7 @@ impl<C: Copy> Scheduler<C> {
 
     /// Stops the current thread until [`wake`](Self::wake). Reschedule next.
     pub fn block_current(&mut self) {
+        self.check_not_held("block the current thread");
         let thread = &mut self.threads[self.current];
         if thread.state == State::Running {
             thread.state = State::Blocked;
@@ -325,6 +359,9 @@ impl<C: Copy> Scheduler<C> {
 
     /// Ends a thread. Tells the others, which may wait for it.
     pub fn end(&mut self, thread: usize) {
+        if thread == self.current {
+            self.check_not_held("end the current thread");
+        }
         if self.state(thread) != State::Empty {
             self.remove(thread);
             self.threads[thread].state = State::Exited;
@@ -346,6 +383,12 @@ impl<C: Copy> Scheduler<C> {
     pub fn wait_event(&mut self, ticks: u32) -> Wait {
         let (current, events) = (self.current, self.events);
         let deadline = self.ticks + u64::from(ticks);
+        let sleeping = ticks != 0
+            && self.threads[current].state == State::Running
+            && self.threads[current].seen == events;
+        if sleeping {
+            self.check_not_held("sleep the current thread");
+        }
         let thread = &mut self.threads[current];
         if thread.seen != events {
             return Wait::Continue;
@@ -587,6 +630,63 @@ mod tests {
         assert_eq!(scheduler.free_kernel_thread(), Some(0));
         assert!(scheduler.release(0, ()));
         assert_eq!(scheduler.state(0), State::Empty);
+    }
+
+    #[test]
+    fn a_tick_wakes_a_waiter_while_holding_but_does_not_switch() {
+        let mut scheduler = running(&[1]);
+        assert_eq!(scheduler.wait_event(1), Wait::Reschedule);
+        scheduler.hold();
+        scheduler.tick();
+        assert_eq!(scheduler.state(0), State::Ready);
+        assert_eq!(scheduler.switch(), None);
+        assert!(scheduler.release());
+        assert_eq!(scheduler.switch(), Some(Switch { from: 0, to: 1 }));
+    }
+
+    #[test]
+    fn only_the_last_release_switches_and_only_if_a_switch_waits() {
+        let mut scheduler = running(&[1]);
+        scheduler.hold();
+        scheduler.hold();
+        assert_eq!(scheduler.switch(), None);
+        assert!(!scheduler.release());
+        assert!(scheduler.release());
+        scheduler.hold();
+        assert!(!scheduler.release(), "a short hold must not cost the rest of the time slice");
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot block the current thread while a no-switch hold is active")]
+    fn blocking_while_held_is_an_error() {
+        let mut scheduler = running(&[]);
+        scheduler.hold();
+        scheduler.block_current();
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot sleep the current thread while a no-switch hold is active")]
+    fn sleeping_while_held_is_an_error() {
+        let mut scheduler = running(&[]);
+        scheduler.hold();
+        let _ = scheduler.wait_event(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot end the current thread while a no-switch hold is active")]
+    fn ending_current_while_held_is_an_error() {
+        let mut scheduler = running(&[]);
+        scheduler.hold();
+        scheduler.end(0);
+    }
+
+    #[test]
+    fn ending_another_thread_is_allowed_while_held() {
+        let mut scheduler = running(&[1]);
+        scheduler.hold();
+        scheduler.end(1);
+        assert_eq!(scheduler.state(1), State::Exited);
+        scheduler.release();
     }
 
     /// The same rules without any cleverness.
