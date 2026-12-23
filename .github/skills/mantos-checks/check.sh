@@ -73,6 +73,8 @@ for name in $programs; do
 done
 mmd -D s -i "$disk@@1048576" ::/wallpapers > /dev/null 2>&1
 mcopy -o -i "$disk@@1048576" programs/desktop/wallpapers/*.bmp ::/wallpapers/ || fail=1
+run "start of the PC, host" python3 tools/pc_boot_test.py
+run "start of the PC in QEMU" python3 tools/pc_boot_qemu_test.py --disk "$disk" --kernel kernel/x64/kernel64.bin
 run "PC in QEMU" python3 tools/qemu_regression.py --disk "$disk" --kernel kernel/x64/kernel64.bin
 run "HTTP in QEMU" python3 tools/fetch_qemu_test.py --disk "$disk" --kernel kernel/x64/kernel64.bin --program programs/fetch/target/x86_64-unknown-none/release/fetch --mcopy mcopy
 [ "$mode" = pc ] && finish
