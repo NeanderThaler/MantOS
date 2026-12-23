@@ -43,6 +43,12 @@ pub struct Process {
     pub parent_id: u32,
     pub exit_status: i32,
     pub cpu_ticks: u64,
+    /// Whether this program takes Ctrl+C through `SYS_INTERRUPTED`.
+    pub interruptible: bool,
+    /// Whether an unanswered Ctrl+C is waiting for the program.
+    pub interrupted: bool,
+    /// The startup command and its start time, or `None` for a user program.
+    pub startup: Option<(&'static str, u64)>,
     /// The terminal used as console, or 0 for the text console.
     pub terminal: u64,
     /// Its page tables, as the target describes them.
@@ -70,6 +76,9 @@ impl Process {
         parent_id: 0,
         exit_status: 0,
         cpu_ticks: 0,
+        interruptible: false,
+        interrupted: false,
+        startup: None,
         terminal: 0,
         page_directory: 0,
         image_pages: 0,
@@ -356,6 +365,9 @@ impl ProcessTable {
                 terminal: parent.terminal,
                 exit_status: 0,
                 cpu_ticks: 0,
+                interruptible: false,
+                interrupted: false,
+                startup: None,
                 name: name_of(path),
                 ..memory
             },
@@ -403,7 +415,7 @@ impl ProcessTable {
         let orphan = self.used().find(|&index| {
             let entry = &self.entries[index];
             entry.process.state == State::Exited
-                && entry.process.parent_id != 0
+                && (entry.process.parent_id != 0 || entry.process.startup.is_some())
                 && entry.waiter.is_none()
                 && self
                     .find(entry.process.parent_id)
@@ -505,6 +517,30 @@ impl ProcessTable {
 
     pub fn attach(&mut self, index: usize, terminal: u64) {
         self.entries[index].process.terminal = terminal;
+    }
+
+    pub fn take_interrupted(&mut self, index: usize) -> bool {
+        let process = &mut self.entries[index].process;
+        if !process.interruptible {
+            process.interruptible = true;
+            false
+        } else {
+            core::mem::take(&mut process.interrupted)
+        }
+    }
+
+    /// Returns whether Ctrl+C was already marked, or `None` if the program does
+    /// not take interrupts itself.
+    pub fn interrupt(&mut self, index: usize) -> Option<bool> {
+        let process = &mut self.entries[index].process;
+        if !process.interruptible {
+            return None;
+        }
+        Some(core::mem::replace(&mut process.interrupted, true))
+    }
+
+    pub fn startup(&mut self, index: usize, command: &'static str, started: u64) {
+        self.entries[index].process.startup = Some((command, started));
     }
 
     /// Detaches the next process after `after` from a closed terminal. Returns its
