@@ -32,7 +32,6 @@ backspace, and Enter. An unrecognized nonempty command prints `Unknown command`.
 | Command | Behavior |
 | --- | --- |
 | `spawn <path>` | Start a program in the background and print its PID |
-| `waitall` | Wait for current processes and reap them |
 | `run <path>` | Run a program and wait for it to exit |
 | `msh` | Start the user-mode MantOS Shell and wait |
 | `desktop` | Start the desktop program without blocking the shell; reject a duplicate |
@@ -97,8 +96,8 @@ runs the same script.
 - **Compiler:** `mrustc` supports a small Rust subset and is not full `rustc`.
   It is not included in the Pi system image.
 - **Execution:** the system is single-CPU. Console and driver locking is not
-  complete. The PC does not enforce ELF segment permissions in syscall buffers;
-  the ARM target does.
+  complete. Both targets apply ELF segment permissions to user pages and
+  syscall buffer accesses.
 - **Pi input:** the HID decoder and queues are present, but the system image
   does not provide an end-to-end local USB keyboard service.
 - **Pi lifetime:** the system image uses a watchdog time limit, and

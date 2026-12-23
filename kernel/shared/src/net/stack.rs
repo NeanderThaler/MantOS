@@ -751,6 +751,7 @@ pub struct Stack {
     next_neighbor: usize,
     packet_id: u16,
     secret: u64,
+    random_source: Option<fn() -> Option<u32>>,
     next_port: u16,
     now: u64,
     event: bool,
@@ -778,6 +779,7 @@ impl Stack {
             next_neighbor: 0,
             packet_id: 0,
             secret: 0,
+            random_source: None,
             next_port: 0,
             now: 0,
             event: false,
@@ -1212,12 +1214,15 @@ impl Stack {
         None
     }
 
-    fn initial_sequence(&mut self, local_port: u16, peer_ip: u32, peer_port: u16) -> u32 {
-        self.seed();
-        let ports = u64::from(local_port) << 16 | u64::from(peer_port);
-        let addresses = u64::from(self.config.ip) << 32 | u64::from(peer_ip);
-        self.secret = Self::mix64(self.secret ^ self.received ^ self.now.rotate_left(23));
-        Self::mix64(self.secret ^ ports.rotate_left(11) ^ addresses.rotate_left(37)) as u32
+    /// Uses the target's random source for each new connection. Without it, a
+    /// handshake is refused instead of using a predictable sequence number.
+    fn initial_sequence(&mut self) -> Option<u32> {
+        let source = self.random_source?;
+        source()
+    }
+
+    pub fn set_random_source(&mut self, source: fn() -> Option<u32>) {
+        self.random_source = Some(source);
     }
 
     fn handle_ping(&mut self, source_ip: u32, message: &[u8], source_mac: [u8; 6]) {
@@ -1514,7 +1519,9 @@ impl Stack {
         sequence: u32,
         peer_mss: usize,
     ) {
-        let initial = self.initial_sequence(local_port, ip, port);
+        let Some(initial) = self.initial_sequence() else {
+            return;
+        };
         let Some(index) = claim_for_listener(&mut self.sockets, local_port) else {
             return;
         };
@@ -1786,7 +1793,9 @@ impl Stack {
         let Some(local_port) = self.allocate_port() else {
             return WOULD_BLOCK;
         };
-        let initial = self.initial_sequence(local_port, ip, port);
+        let Some(initial) = self.initial_sequence() else {
+            return ERROR;
+        };
         let socket = &mut self.sockets[index];
         socket.clear();
         socket.owner = Some(pid);
@@ -2156,9 +2165,18 @@ mod tests {
     const INITIAL_SEQUENCE: u32 = 0x1357_9bdf;
     const NEXT: u32 = INITIAL_SEQUENCE + 1;
 
+    fn fixed_random() -> Option<u32> {
+        Some(INITIAL_SEQUENCE)
+    }
+
+    fn no_random() -> Option<u32> {
+        None
+    }
+
     fn stack() -> std::boxed::Box<Stack> {
         let mut stack = std::boxed::Box::new(Stack::new());
         stack.configure(ME);
+        stack.set_random_source(fixed_random);
         stack
     }
 
@@ -2303,6 +2321,21 @@ mod tests {
         let connection = stack.accept(PID, listener);
         assert!(connection > 0);
         connection as u64
+    }
+
+    #[test]
+    fn new_connections_use_the_supplied_random_source() {
+        let mut stack = active_stack();
+        let (fd, initial, _) = start_active(&mut stack);
+        assert_eq!(initial, INITIAL_SEQUENCE);
+        assert_eq!(stack.connect(PID, fd, PEER, 80), WOULD_BLOCK);
+        assert_eq!(stack.sockets[fd as usize].send_unacked, INITIAL_SEQUENCE);
+
+        let mut unavailable = active_stack();
+        unavailable.set_random_source(no_random);
+        let fd = unavailable.open(PID) as u64;
+        assert_eq!(unavailable.connect(PID, fd, PEER, 80), ERROR);
+        assert!(sent(&mut unavailable).is_empty());
     }
 
     #[test]
@@ -3044,6 +3077,7 @@ mod tests {
         let settings = NetworkConfig::parse(text, ME.mac).unwrap();
         let mut stack = std::boxed::Box::new(Stack::new());
         stack.configure_network(settings);
+        stack.set_random_source(fixed_random);
         stack.set_link(Link::Up);
         stack
     }
