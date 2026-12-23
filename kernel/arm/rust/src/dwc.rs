@@ -305,10 +305,6 @@ impl Dwc {
         self.started = clock();
     }
 
-    fn restart_deadline(&mut self) {
-        self.renew();
-    }
-
     fn wait_reg(&self, reg: usize, mask: u32, value: u32) -> Result<(), Error> {
         poll(self.started, PACKET_US, clock, |_| {
             read(reg) & mask == value
@@ -378,7 +374,7 @@ impl Dwc {
             let irq = read(HCINT);
             self.activity.interrupts = irq;
             self.activity.transfer_size = read(HCTSIZ);
-            #[cfg(feature = "usb-diagnosis")]
+            #[cfg(feature = "usb-thread")]
             crate::usb_diagnosis::with_log(|log| {
                 if irq & NAK != 0 {
                     log.nak = log.nak.saturating_add(1);
@@ -507,7 +503,7 @@ impl Host for Dwc {
     }
 
     fn renew(&mut self) {
-        self.restart_deadline();
+        self.started = clock();
     }
 
     fn control(&mut self, address: u8, setup: Setup, data: &mut [u8]) -> Result<usize, Error> {
@@ -534,7 +530,7 @@ impl Host for Dwc {
             self.reset_toggles(address, setup);
             Ok(actual)
         })();
-        #[cfg(feature = "usb-diagnosis")]
+        #[cfg(feature = "usb-thread")]
         if let Err(error) = result {
             #[cfg(target_arch = "arm")]
             let (hcsplt, hprt) = (read(HCSPLT), read(HPRT));

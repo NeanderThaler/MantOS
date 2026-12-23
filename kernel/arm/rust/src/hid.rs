@@ -448,15 +448,14 @@ mod tests {
     }
 
     #[test]
-    fn hub_poll_handles_delayed_nyet_and_next_report() {
+    fn hub_poll_waits_for_a_report_that_is_still_being_sent() {
         let (mut device, mut host) = split_keyboard();
         host.delays.extend([PacketResult::Ack, PacketResult::Nyet]);
-        assert!(device.poll(&mut host, &mut [0; 8], 1000).unwrap().is_none());
         let events = device.poll(&mut host, &mut [0; 8], 1000).unwrap().unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(host.packets.len(), 4);
+        assert_eq!(host.packets.len(), 3);
         assert!(host.packets[1].hcsplt & HCSPLT_COMPSPLT != 0);
-        assert!(host.packets[2].hcsplt & HCSPLT_COMPSPLT == 0);
+        assert!(host.packets[2].hcsplt & HCSPLT_COMPSPLT != 0);
     }
 
     #[test]

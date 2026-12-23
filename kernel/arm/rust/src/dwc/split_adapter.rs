@@ -18,7 +18,62 @@ use core::ptr::copy_nonoverlapping;
 const CHANNEL_DISABLE: u32 = CHDIS;
 const INTERRUPT_CLEAR: u32 = 0x7ff;
 const ACK: u32 = 1 << 5;
+const FRMOVRUN: u32 = 1 << 9;
+const PERIODIC: u32 = 3 << 18;
 const PACKET_EVENTS: u32 = HALTED | AHB_ERROR | STALL | NAK | NYET | ACK | COMPLETE | FAULTS;
+
+fn interrupt_result(
+    command: Command,
+    irq: u32,
+    residual: u32,
+) -> Result<PacketResult, Error> {
+    if irq & STALL != 0 {
+        return Ok(PacketResult::Stall);
+    }
+    let periodic_split = command.route.is_split() && command.hcchar & PERIODIC == PERIODIC;
+    if periodic_split
+        && irq & FRMOVRUN != 0
+        && irq & COMPLETE == 0
+        && irq & (FAULTS & !FRMOVRUN) == 0
+    {
+        return Ok(PacketResult::Nyet);
+    }
+    if irq & FAULTS != 0 || irq & AHB_ERROR != 0 {
+        return Err(Error::Transfer);
+    }
+    let requested = (command.hctsiz & 0x7ffff) as usize;
+    let complete_split = command.hcsplt & HCSPLT_COMPSPLT != 0;
+    let completed = if irq & COMPLETE != 0 && (!command.route.is_split() || complete_split) {
+        let left = if command.input { residual & 0x7ffff } else { 0 };
+        let actual = if command.input {
+            let actual = (command.hctsiz & 0x7ffff)
+                .checked_sub(left)
+                .ok_or(Error::Transfer)? as usize;
+            if actual > requested {
+                return Err(Error::Buffer);
+            }
+            actual
+        } else {
+            0
+        };
+        Some(actual)
+    } else {
+        None
+    };
+    if let Some(actual) = completed {
+        return Ok(PacketResult::Complete(actual));
+    }
+    if irq & NYET != 0 {
+        return Ok(PacketResult::Nyet);
+    }
+    if irq & NAK != 0 {
+        return Ok(PacketResult::Nak);
+    }
+    if !complete_split && irq & ACK != 0 {
+        return Ok(PacketResult::Ack);
+    }
+    Err(Error::Transfer)
+}
 
 fn endpoint(command: Command) -> u8 {
     ((command.hcchar >> 11) & 0x0f) as u8
@@ -104,50 +159,18 @@ impl Dwc {
         port_for_route(command.route)?;
         result?;
 
-        if irq & STALL != 0 {
-            return Ok(PacketResult::Stall);
-        }
-        if irq & FAULTS != 0 || irq & AHB_ERROR != 0 {
-            return Err(Error::Transfer);
-        }
-        let complete_split = command.hcsplt & HCSPLT_COMPSPLT != 0;
-        let completed = if irq & COMPLETE != 0 && (!command.route.is_split() || complete_split) {
-            let left = if command.input { residual & 0x7ffff } else { 0 };
-            let actual = if command.input {
-                let actual = (command.hctsiz & 0x7ffff)
-                    .checked_sub(left)
-                    .ok_or(Error::Transfer)? as usize;
-                if actual > requested {
-                    return Err(Error::Buffer);
-                }
-                if actual != 0 {
-                    unsafe { copy_nonoverlapping(self.buffer, data.as_mut_ptr(), actual) };
-                }
-                actual
-            } else {
-                0
-            };
-            Some(actual)
-        } else {
-            None
-        };
-        if let Some(actual) = completed {
+        let result = interrupt_result(command, irq, residual)?;
+        if let PacketResult::Complete(actual) = result {
+            if command.input && actual != 0 {
+                unsafe { copy_nonoverlapping(self.buffer, data.as_mut_ptr(), actual) };
+            }
             return Ok(PacketResult::Complete(actual));
         }
-        if irq & NYET != 0 {
-            return Ok(PacketResult::Nyet);
-        }
-        if irq & NAK != 0 {
-            return Ok(PacketResult::Nak);
-        }
-        if !complete_split && irq & ACK != 0 {
-            return Ok(PacketResult::Ack);
-        }
-        Err(Error::Transfer)
+        Ok(result)
     }
     fn split_packet(&mut self, command: Command, data: &mut [u8]) -> Result<PacketResult, Error> {
         let result = self.split_packet_inner(command, data);
-        #[cfg(feature = "usb-diagnosis")]
+        #[cfg(feature = "usb-thread")]
         crate::usb_diagnosis::with_log(|log| match result {
             Ok(PacketResult::Nak) => log.nak = log.nak.saturating_add(1),
             Ok(PacketResult::Nyet) => log.nyet = log.nyet.saturating_add(1),
@@ -342,4 +365,35 @@ pub(super) fn interrupt_in(
         data,
         true,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(periodic: bool) -> Command {
+        Command {
+            route: Route::via_hub(1, 2, Speed::Low, 8),
+            hcchar: if periodic { PERIODIC } else { 1 << 18 },
+            hcsplt: HCSPLT_COMPSPLT,
+            hctsiz: 8,
+            input: true,
+        }
+    }
+
+    #[test]
+    fn periodic_frame_overrun_is_not_a_device_fault() {
+        assert_eq!(
+            interrupt_result(command(true), FRMOVRUN, 8),
+            Ok(PacketResult::Nyet)
+        );
+        assert_eq!(
+            interrupt_result(command(false), FRMOVRUN, 8),
+            Err(Error::Transfer)
+        );
+        assert_eq!(
+            interrupt_result(command(true), FRMOVRUN | AHB_ERROR, 8),
+            Err(Error::Transfer)
+        );
+    }
 }

@@ -7,7 +7,12 @@ pub const HCSPLT_SPLTENA: u32 = 1 << 31;
 pub const HCSPLT_COMPSPLT: u32 = 1 << 16;
 pub const HCSPLT_XACTPOS_ALL: u32 = 3 << 14;
 const HCSPLT_HUBADDR_SHIFT: u32 = 7;
-const MAX_RETRIES: u8 = 3;
+pub(crate) const MAX_RETRIES: u8 = 3;
+pub(crate) const MAX_CONTROL_NAKS: u8 = 50;
+/// The hub answers NYET while a slow device still sends. A control transfer may
+/// have to wait for the next frame; a report is there after a few microframes.
+pub(crate) const MAX_CONTROL_NYETS: u8 = 40;
+pub(crate) const MAX_REPORT_NYETS: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
@@ -21,7 +26,6 @@ pub enum Action {
     Complete,
     Done,
     RetryStart,
-    RetryComplete,
     Error(Error),
 }
 
@@ -105,18 +109,8 @@ impl SplitState {
         self.retry()
     }
 
-    pub fn nyet(&mut self) -> Action {
-        if self.phase == Phase::Complete {
-            if self.retries == MAX_RETRIES {
-                self.phase = Phase::Start;
-                Action::Error(Error::Timeout)
-            } else {
-                self.retries += 1;
-                Action::RetryComplete
-            }
-        } else {
-            self.retry()
-        }
+    pub fn control_nak(&mut self) {
+        self.phase = Phase::Start;
     }
 
     pub fn stall(&mut self) -> Action {
@@ -184,30 +178,15 @@ mod tests {
     }
 
     #[test]
-    fn nak_and_nyet_restart_with_a_bounded_retry_count() {
+    fn nak_restarts_with_a_bounded_retry_count() {
         let mut state = SplitState::new(route(Speed::Full)).unwrap();
         assert_eq!(state.ack(), Action::Complete);
-        assert_eq!(state.nak(), Action::RetryStart);
-        assert_eq!(state.phase(), Phase::Start);
-        for expected in 2..=MAX_RETRIES {
-            assert_eq!(state.nyet(), Action::RetryStart);
+        for _ in 0..MAX_RETRIES {
+            assert_eq!(state.nak(), Action::RetryStart);
             assert_eq!(state.phase(), Phase::Start);
-            assert!(expected <= MAX_RETRIES);
         }
         assert_eq!(state.nak(), Action::Error(Error::Timeout));
         assert_eq!(state.stall(), Action::Error(Error::Stall));
-    }
-
-    #[test]
-    fn complete_split_nyet_retries_complete_split() {
-        let mut state = SplitState::new(route(Speed::Full)).unwrap();
-        assert_eq!(state.ack(), Action::Complete);
-        assert_eq!(state.nyet(), Action::RetryComplete);
-        assert_eq!(state.phase(), Phase::Complete);
-        for _ in 1..MAX_RETRIES {
-            assert_eq!(state.nyet(), Action::RetryComplete);
-        }
-        assert_eq!(state.nyet(), Action::Error(Error::Timeout));
     }
 
     #[test]
