@@ -96,11 +96,11 @@ def main():
     assigned = SYSCALL_NUMBERS
     if len(kernel_names) != SYSCALL_COUNT or set(kernel_names.values()) != assigned:
         problems.append(
-            f"dispatcher does not contain the expected syscall numbers through {SYSCALL_COUNT - 1}"
+            f"dispatcher does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1}"
         )
     if len(documented_rows) != SYSCALL_COUNT or set(documented_names.values()) != assigned:
         problems.append(
-            f"documentation does not contain the expected syscall numbers through {SYSCALL_COUNT - 1}"
+            f"documentation does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1}"
         )
     if set(kernel_names) != set(documented_names):
         problems.append("documentation symbolic names differ from dispatcher names")
@@ -130,8 +130,7 @@ def main():
 
     print(
         f"PASS: {len(kernel_names)} dispatcher calls match "
-        f"{len(documented_rows)} documented rows through {SYSCALL_COUNT - 1} "
-        f"with reserved gap {sorted(SYSCALL_GAP)}"
+        f"{len(documented_rows)} documented rows numbered 0 through {SYSCALL_COUNT - 1}"
     )
     print(f"PASS: SDK covers all {len(sdk)} calls and no program bypasses it")
     return 0
