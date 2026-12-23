@@ -13,6 +13,8 @@ mod heap;
 pub mod yaml;
 #[path = "../../../kernel/shared/src/message_abi.rs"]
 pub mod message_abi;
+#[path = "../../../kernel/shared/src/time.rs"]
+pub mod time;
 
 pub mod password;
 
@@ -103,6 +105,8 @@ const SYS_WIFI_SCAN: u64 = 84;
 const SYS_WIFI_NETWORKS: u64 = 85;
 const SYS_WIFI_CONNECT: u64 = 86;
 const SYS_WIFI_STATUS: u64 = 87;
+const SYS_CLOCK: u64 = 88;
+const SYS_DATE: u64 = 89;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -298,6 +302,28 @@ pub fn ticks() -> u64 {
         value
     } else {
         0
+    }
+}
+
+/// Microseconds since the kernel started, without moving backwards.
+pub fn clock_us() -> u64 {
+    let mut value = 0u64;
+    if result_equals(
+        syscall1(SYS_CLOCK, mut_pointer(core::ptr::addr_of_mut!(value))),
+        0,
+    ) {
+        value
+    } else {
+        0
+    }
+}
+
+/// Seconds since 1970-01-01 UTC, or `None` while the date is unknown.
+pub fn date() -> Option<u64> {
+    let mut value = 0u64;
+    match signed_result(syscall1(SYS_DATE, mut_pointer(core::ptr::addr_of_mut!(value)))) {
+        0 => Some(value),
+        _ => None,
     }
 }
 

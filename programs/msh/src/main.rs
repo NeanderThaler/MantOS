@@ -177,6 +177,20 @@ fn command_equals(command: &[u8], expected: &[u8]) -> bool {
             .all(|(left, right)| left == right)
 }
 
+fn print_date() {
+    let Some(seconds) = sdk::date() else {
+        sys_write_str("The date is not known yet\n");
+        return;
+    };
+    let mut output = [0u8; 23];
+    if let Some(length) = sdk::time::format_utc(seconds, &mut output) {
+        sys_write_bytes(&output[..length]);
+        sys_write_char(b'\n');
+    } else {
+        sys_write_str("The date is not known yet\n");
+    }
+}
+
 fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     if command.len() <= prefix.len() || command[..prefix.len()] != prefix[..] {
         return None;
@@ -664,7 +678,11 @@ fn handle_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH]\n");
+        sys_write_str("Commands: help, exit, date, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH]\n");
+        return false;
+    }
+    if command_equals(command, b"date") {
+        print_date();
         return false;
     }
     if command_equals(command, b"restart") {

@@ -74,6 +74,7 @@ pub unsafe fn initialize() {
     cpu::drain();
     platform::interrupts_initialize();
     start_timer();
+    crate::clock::start();
     cpu::drain();
 }
 
@@ -103,6 +104,7 @@ unsafe extern "C" fn kernel_interrupt() {
     let tick = platform::tick_acknowledge();
     cpu::drain();
     if tick {
+        crate::clock::now_us();
         sched::on_timer_tick();
     }
 }

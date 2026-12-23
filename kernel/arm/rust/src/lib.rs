@@ -4,6 +4,8 @@ pub mod board;
 pub use mantos_core::{block, fat32, filesystem, partition};
 pub mod card;
 #[cfg(target_arch = "arm")]
+pub mod clock;
+#[cfg(target_arch = "arm")]
 pub mod console;
 #[cfg(target_arch = "arm")]
 pub mod cpu;
