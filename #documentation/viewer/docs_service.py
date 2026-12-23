@@ -24,6 +24,7 @@ SECTIONS = {
         "graphics": "Graphics",
         "syscalls": "System calls",
         "messages": "Services and shared memory",
+        "modules": "Program modules",
         "settings": "Settings",
         "implementation": "Features and limitations",
     },
@@ -36,6 +37,9 @@ SECTIONS = {
     "Raspberry Pi": {
         "raspberry-pi": "Hardware and board runs",
         "st7789-display": "Small display",
+    },
+    "Galaxy Tab S": {
+        "galaxy-tab": "Hardware and tablet runs",
     },
     "Programs": {
         "programs/index": "Program guides",
@@ -50,6 +54,7 @@ SECTIONS = {
         "programs/parent": "Parent process test",
         "programs/worker": "Worker process test",
         "programs/messages": "Messages and shared memory",
+        "programs/testmodule": "Test module",
     },
     "Programs/Network services": {
         "programs/webserver": "Webserver",

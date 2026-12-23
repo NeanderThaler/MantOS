@@ -73,12 +73,12 @@ fn start(arguments: &[&str]) -> Option<u32> {
     (id >= 0).then_some(id as u32)
 }
 
-/// Waits at most a second until a service has started. It answers or refuses an
-/// empty request.
+/// Waits at most a second until a service has started. Any other result than
+/// `NoService`, also a timeout, means that it is there.
 fn wait_for(service: &str) {
     let mut answer = [0u8; 1];
     for _ in 0..100 {
-        match sdk::service::call(service, &[], &mut answer, TIMEOUT) {
+        match sdk::service::call(service, &[], &mut answer, 1) {
             Err(Error::NoService) => sleep(1),
             _ => return,
         }
@@ -188,6 +188,18 @@ fn test() -> u64 {
 fn call(text: &[u8]) -> u64 {
     let mut answer = [0u8; 4096];
     match sdk::service::call("echo", text, &mut answer, u64::MAX) {
+        Ok(result) => {
+            sdk::write_bytes(&answer[..result.length.min(answer.len())]);
+            sdk::write_str("\n");
+            0
+        }
+        Err(_) => 1,
+    }
+}
+
+fn module_call(text: &[u8]) -> u64 {
+    let mut answer = [0u8; 64];
+    match sdk::service::call("test-module", text, &mut answer, 1000) {
         Ok(result) => {
             sdk::write_bytes(&answer[..result.length.min(answer.len())]);
             sdk::write_str("\n");
@@ -339,6 +351,7 @@ pub fn run(command: &[u8], text: &[u8]) -> u64 {
         b"hold" => hold(),
         b"share-serve" => serve(true),
         b"call" => call(text),
+        b"module-call" => module_call(text),
         b"speed" => speed(),
         b"test" => test(),
         b"shared-once" => shared_once(),

@@ -50,6 +50,7 @@ host_checks() {
   for image in --system --selftest --hid; do
     run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 kernel/arm/rust/build.py $image
   done
+  run "tablet kernel" python3 kernel/arm/tab/build.py --system
 }
 
 program_checks() {
@@ -153,7 +154,7 @@ host_checks
 
 # Too many large checks at once overload the PC, and the emulators miss their time limits.
 take_place() {
-  for lock in /tmp/mantos-heavy-2.lock /tmp/mantos-heavy.lock; do
+  for lock in /tmp/mantos-heavy-3.lock /tmp/mantos-heavy-2.lock /tmp/mantos-heavy.lock; do
     exec 8> $lock && flock -n 8 && return
   done
   return 1

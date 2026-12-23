@@ -116,7 +116,8 @@ impl Dwc {
             return Err(Error::Transfer);
         }
         let requested = (command.hctsiz & 0x7ffff) as usize;
-        if data.len() != requested || requested > 64 {
+        let bulk = command.hcchar & (3 << 18) == 2 << 18;
+        if data.len() != requested || requested > if bulk { 512 } else { 64 } {
             return Err(Error::Buffer);
         }
         if !command.input && !data.is_empty() {
@@ -137,12 +138,13 @@ impl Dwc {
         }
         write(HCCHAR, command.hcchar | CHENA);
 
-        let result = poll(self.started, PACKET_US, clock, |_| {
+        let packet_limit = if self.storage_packet { 2_000 } else { PACKET_US };
+        let result = poll(self.started, packet_limit, clock, |_| {
             read(HCINT) & PACKET_EVENTS != 0 || port_for_route(command.route).is_err()
         });
         if read(HCINT) & HALTED == 0 {
             write(HCCHAR, command.hcchar | CHENA | CHANNEL_DISABLE);
-            if super::poll(self.started, PACKET_US, clock, |_| {
+            if super::poll(self.started, packet_limit, clock, |_| {
                 read(HCINT) & HALTED != 0
             })
             .is_err()
@@ -269,6 +271,21 @@ pub(super) fn routed_control(
     let actual = engine::control(route, address, setup, data, &mut SplitIo { host })?;
     host.reset_toggles(address, setup);
     Ok(actual)
+}
+
+pub(super) fn bulk_step(
+    host: &mut Dwc,
+    transfer: &mut super::engine_run::Run,
+    data: &mut [u8],
+) -> Result<Option<usize>, Error> {
+    host.storage_packet = true;
+    let mut io = SplitIo { host };
+    let result = transfer.step(data, &mut io);
+    io.host.storage_packet = false;
+    match result? {
+        super::engine_run::Step::Pending => Ok(None),
+        super::engine_run::Step::Done(count) => Ok(Some(count)),
+    }
 }
 
 pub(super) fn root_route() -> Result<Route, Error> {
