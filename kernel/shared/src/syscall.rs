@@ -80,6 +80,14 @@ pub const SYS_PING_RECEIVE: u64 = 65;
 pub const SYS_FS_DELETE: u64 = 66;
 pub const SYS_NET_CONNECT: u64 = 67;
 pub const SYS_FS_MAKE_DIR: u64 = 68;
+pub const SYS_REGISTER: u64 = 69;
+pub const SYS_UNREGISTER: u64 = 70;
+pub const SYS_CALL: u64 = 71;
+pub const SYS_RECEIVE: u64 = 72;
+pub const SYS_REPLY: u64 = 73;
+pub const SYS_SHARE_CREATE: u64 = 74;
+pub const SYS_SHARE_MAP: u64 = 75;
+pub const SYS_SHARE_UNMAP: u64 = 76;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -118,6 +126,14 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_SYSTEM_INFO => system_info_call::<T>(first),
         SYS_PROCESS_LIST => process_list::<T>(first, second, third),
         SYS_PROCESS_NAME => process_name::<T>(first, second, third),
+        SYS_REGISTER => crate::messages::register::<T>(first) as u64,
+        SYS_UNREGISTER => crate::messages::unregister::<T>(first) as u64,
+        SYS_CALL => crate::messages::call_service::<T>(first) as u64,
+        SYS_RECEIVE => crate::messages::receive_service::<T>(first) as u64,
+        SYS_REPLY => crate::messages::reply_service::<T>(first) as u64,
+        SYS_SHARE_CREATE => crate::messages::share_create::<T>(first, second) as u64,
+        SYS_SHARE_MAP => crate::messages::share_map_call::<T>(first) as u64,
+        SYS_SHARE_UNMAP => crate::messages::share_unmap_call::<T>(first) as u64,
         SYS_DNS_SERVER => T::network(|stack| u64::from(stack.dns_server())),
         SYS_WRITE_CHAR => console::write_char::<T>(first as u8),
         SYS_WRITE_BYTES => console::write_bytes::<T>(first, second),

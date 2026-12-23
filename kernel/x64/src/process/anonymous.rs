@@ -2,6 +2,7 @@ use super::page_table::{self, PageState, ADDRESS_MASK, PRESENT, PRESENT_USER};
 use super::{physical, range};
 use mantos_core::extra_memory::{self, Area, PageTables, NOT_USER};
 use mantos_core::process::Process;
+use mantos_core::pages::PAGE_SIZE;
 
 const ENTRIES: usize = 512;
 const DYNAMIC_TABLE: u64 = 1 << 11;
@@ -120,39 +121,45 @@ fn prune_empty_tables(page_directory: u64, address: u64, process: *mut Process) 
     }
 }
 
-fn map_one(page_directory: u64, address: u64, process: *mut Process) -> bool {
+fn map_physical(
+    page_directory: u64,
+    address: u64,
+    data: u64,
+    flags: u64,
+    process: *mut Process,
+    anonymous: bool,
+) -> bool {
     if state(page_directory, address) != PageState::Free {
         return false;
     }
+    let index = indices(address);
+    let mapped = (|| {
+        let pdpt = ensure_table(page_directory, index[0], process)?;
+        let pd = ensure_table(pdpt, index[1], process)?;
+        let pt = ensure_table(pd, index[2], process)?;
+        write(pt, index[3], data | flags).then_some(())
+    })();
+    if mapped.is_none() {
+        prune_empty_tables(page_directory, address, process);
+        return false;
+    }
+    invalidate(address);
+    if anonymous {
+        unsafe { (*process).extra_pages += 1 };
+    }
+    true
+}
+
+fn map_one(page_directory: u64, address: u64, process: *mut Process) -> bool {
     let Some(data) = physical::allocate_page() else { return false };
     if !physical::zero_page(data) {
         physical::free_page(data);
         return false;
     }
-
-    let index = indices(address);
-    let Some(pdpt) = ensure_table(page_directory, index[0], process) else {
+    if !map_physical(page_directory, address, data, PRESENT_USER, process, true) {
         physical::free_page(data);
-        prune_empty_tables(page_directory, address, process);
-        return false;
-    };
-    let Some(pd) = ensure_table(pdpt, index[1], process) else {
-        physical::free_page(data);
-        prune_empty_tables(page_directory, address, process);
-        return false;
-    };
-    let Some(pt) = ensure_table(pd, index[2], process) else {
-        physical::free_page(data);
-        prune_empty_tables(page_directory, address, process);
-        return false;
-    };
-    if !write(pt, index[3], data | PRESENT_USER) {
-        physical::free_page(data);
-        prune_empty_tables(page_directory, address, process);
         return false;
     }
-    invalidate(address);
-    unsafe { (*process).extra_pages += 1 };
     true
 }
 
@@ -177,35 +184,34 @@ fn anonymous_data_page(page_directory: u64, address: u64) -> Option<u64> {
         .then_some(entry & ADDRESS_MASK)
 }
 
-fn unmap_one(page_directory: u64, address: u64, process: *mut Process) -> bool {
+fn unmap_entry(page_directory: u64, address: u64, process: *mut Process, shared: bool) -> bool {
     let index = indices(address);
-    let Some(pml4_entry) = read(page_directory, index[0]) else { return false };
-    if !is_dynamic_table(pml4_entry) {
+    let mut table = page_directory;
+    for level in 0..3 {
+        let Some(entry) = read(table, index[level]) else { return false };
+        if !is_dynamic_table(entry) { return false; }
+        table = entry & ADDRESS_MASK;
+    }
+    let Some(entry) = read(table, index[3]) else { return false };
+    let user = if shared { 0x04 } else { PRESENT_USER };
+    if entry & PRESENT == 0
+        || entry & user != user
+        || (entry & page_table::SHARED_PAGE != 0) != shared
+    {
         return false;
     }
-    let pdpt = pml4_entry & ADDRESS_MASK;
-    let Some(pdpt_entry) = read(pdpt, index[1]) else { return false };
-    if !is_dynamic_table(pdpt_entry) {
-        return false;
-    }
-    let pd = pdpt_entry & ADDRESS_MASK;
-    let Some(pd_entry) = read(pd, index[2]) else { return false };
-    if !is_dynamic_table(pd_entry) {
-        return false;
-    }
-    let pt = pd_entry & ADDRESS_MASK;
-    let Some(entry) = read(pt, index[3]) else { return false };
-    if entry & PRESENT_USER != PRESENT_USER || entry & PRESENT == 0 {
-        return false;
-    }
-    if !write(pt, index[3], 0) {
-        return false;
-    }
+    if !write(table, index[3], 0) { return false; }
     invalidate(address);
-    physical::free_page(entry & ADDRESS_MASK);
-    unsafe { (*process).extra_pages -= 1 };
+    if !shared {
+        physical::free_page(entry & ADDRESS_MASK);
+        unsafe { (*process).extra_pages -= 1 };
+    }
     prune_empty_tables(page_directory, address, process);
     true
+}
+
+fn unmap_one(page_directory: u64, address: u64, process: *mut Process) -> bool {
+    unmap_entry(page_directory, address, process, false)
 }
 
 struct Tables {
@@ -239,6 +245,50 @@ impl PageTables for Tables {
     fn pause(&mut self) {
         crate::sched::handle_pending();
     }
+}
+
+pub fn physical_address(page_directory: u64, address: u64, write: bool) -> Option<u64> {
+    if !range::valid_interval(address, 1) {
+        return None;
+    }
+    let index = indices(address);
+    let mut table = page_directory;
+    for level in 0..4 {
+        let entry = read(table, index[level])?;
+        if level == 3 {
+            if entry & PRESENT == 0
+                || entry & 0x04 == 0
+                || (write && entry & PRESENT_USER != PRESENT_USER)
+            {
+                return None;
+            }
+            return Some(entry & ADDRESS_MASK);
+        }
+        if entry & PRESENT == 0
+            || entry & PRESENT_USER != PRESENT_USER
+            || entry & page_table::LARGE_PAGE != 0
+        {
+            return None;
+        }
+        table = entry & ADDRESS_MASK;
+    }
+    None
+}
+
+pub fn shared_range(process: *mut Process, pages: usize) -> Option<u64> {
+    let size = (pages as u64).checked_mul(PAGE_SIZE as u64)?;
+    extra_memory::find_range(&mut Tables::new(process), &area(process), size)
+}
+
+pub fn map_shared(process: *mut Process, address: u64, page: u64, writable: bool) -> bool {
+    let flags = (if writable { PRESENT_USER } else { PRESENT | 0x04 })
+        | page_table::SHARED_PAGE
+        | page_table::NOT_EXECUTE;
+    map_physical(unsafe { (*process).page_directory }, address, page, flags, process, false)
+}
+
+pub fn unmap_shared(process: *mut Process, address: u64) -> bool {
+    unmap_entry(unsafe { (*process).page_directory }, address, process, true)
 }
 
 fn area(process: *mut Process) -> Area {
@@ -278,7 +328,9 @@ fn free_dynamic_table(table: u64, level: usize) {
             continue;
         }
         if level == 3 {
-            if entry & PRESENT_USER == PRESENT_USER {
+            if entry & PRESENT_USER == PRESENT_USER
+                && entry & page_table::SHARED_PAGE == 0
+            {
                 physical::free_page(entry & ADDRESS_MASK);
             }
         } else if is_dynamic_table(entry) {

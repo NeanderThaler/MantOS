@@ -17,6 +17,9 @@ pub mod keyboard_layout;
 pub mod lfn;
 pub mod log;
 pub mod memory_files;
+#[path = "message_abi.rs"]
+pub mod message_abi;
+pub mod messages;
 pub mod net;
 pub mod pages;
 pub mod partition;

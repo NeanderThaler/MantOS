@@ -30,6 +30,11 @@ WORKER_ELF = $(WORKER_DIR)/target/x86_64-unknown-none/release/worker
 WORKER_ENTRY = $(WORKER_DIR)/target/entry.o
 WORKER_RS_SOURCES = $(wildcard $(WORKER_DIR)/src/*.rs $(WORKER_DIR)/../sdk/src/*.rs)
 
+MESSAGES_DIR = programs/messages
+MESSAGES_ELF = $(MESSAGES_DIR)/target/x86_64-unknown-none/release/messages
+MESSAGES_ENTRY = $(MESSAGES_DIR)/target/entry.o
+MESSAGES_RS_SOURCES = $(wildcard $(MESSAGES_DIR)/src/*.rs $(MESSAGES_DIR)/../sdk/src/*.rs $(WORKER_DIR)/src/messages.rs)
+
 HELLO_DIR = programs/hello
 HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
 HELLO_ENTRY = $(HELLO_DIR)/target/entry.o
@@ -225,6 +230,17 @@ $(WORKER_ELF): $(WORKER_RS_SOURCES) $(WORKER_ENTRY) $(WORKER_DIR)/../sdk/linker.
 	rm -f $@
 	cd $(WORKER_DIR) && cargo build --release --locked --features alloc
 
+.PHONY: messages_image
+messages_image: $(MESSAGES_ELF)
+
+$(MESSAGES_ENTRY): $(MESSAGES_DIR)/../sdk/src/entry.asm
+	mkdir -p $(MESSAGES_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(MESSAGES_ELF): $(MESSAGES_RS_SOURCES) $(MESSAGES_ENTRY) $(MESSAGES_DIR)/../sdk/linker.ld $(MESSAGES_DIR)/Cargo.toml $(MESSAGES_DIR)/.cargo/config.toml
+	rm -f $@
+	cd $(MESSAGES_DIR) && cargo build --release --locked
+
 .PHONY: hello_image
 hello_image: $(HELLO_ELF)
 
@@ -384,7 +400,7 @@ $(MRUSTC_ENTRY): $(MRUSTC_DIR)/../sdk/src/entry.asm
 $(MRUSTC_ELF): $(MRUSTC_RS_SOURCES) $(MRUSTC_ENTRY) $(MRUSTC_DIR)/../sdk/linker.ld $(MRUSTC_DIR)/Cargo.toml $(MRUSTC_DIR)/.cargo/config.toml
 	cd $(MRUSTC_DIR) && cargo build --release --locked
 
-copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fileserver_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs config/keyboard.yml config/desktop.yml config/network.yml config/startup.yml
+copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_image messages_image hello_image parent_image desktop_image calculator_image notepad_image top_image status_image nslookup_image console_image ping_image fileserver_image load_image demo_image webserver_image telnetd_image mrustc_image $(MODULE_EXAMPLE) $(MODULE_DRIVER) $(MSH_DIR)/hello.txt www/index.html compiler/hello.rs config/keyboard.yml config/desktop.yml config/network.yml config/startup.yml
 	sudo losetup -o1048576 /dev/loop40 mantoshdd.img
 	sudo mount /dev/loop40 /mnt/mantosHD -t vfat
 	sudo sync
@@ -393,6 +409,7 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo mkdir -p /mnt/mantosHD/bin
 	sudo cp $(MSH_ELF) /mnt/mantosHD/bin/msh
 	sudo cp $(WORKER_ELF) /mnt/mantosHD/bin/worker
+	sudo cp $(MESSAGES_ELF) /mnt/mantosHD/bin/messages
 	sudo cp $(HELLO_ELF) /mnt/mantosHD/bin/hello
 	sudo cp $(PARENT_ELF) /mnt/mantosHD/bin/parent
 	sudo cp $(DESKTOP_ELF) /mnt/mantosHD/bin/desktop
@@ -480,7 +497,9 @@ clean:
 	cd $(MSH_DIR) && cargo clean
 	rm -f $(MSH_ENTRY) $(MODULE_EXAMPLE) $(MODULE_DRIVER)
 	cd $(WORKER_DIR) && cargo clean
+	cd $(MESSAGES_DIR) && cargo clean
 	rm -f $(WORKER_ENTRY)
+	rm -f $(MESSAGES_ENTRY)
 	cd $(HELLO_DIR) && cargo clean
 	cd $(PARENT_DIR) && cargo clean
 	cd $(TOP_DIR) && cargo clean

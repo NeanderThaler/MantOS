@@ -375,6 +375,16 @@ pub fn valid_user_range(address: u64, length: usize) -> bool {
         })
 }
 
+pub fn valid_user_range_write(address: u64, length: usize, write: bool) -> bool {
+    crate::arch::x86_64::user::is_active()
+        && range::mapped_range(address, length, |page| {
+            if stack_page_allowed(page) {
+                grow_stack(page);
+            }
+            super::anonymous::physical_address(current_cr3(), page, write).is_some()
+        })
+}
+
 pub fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
     if output.is_empty() {
         return true;
@@ -392,7 +402,7 @@ pub fn copy_to_user(address: u64, input: &[u8]) -> bool {
     if input.is_empty() {
         return true;
     }
-    if !valid_user_range(address, input.len()) {
+    if !valid_user_range_write(address, input.len(), true) {
         return false;
     }
     unsafe {

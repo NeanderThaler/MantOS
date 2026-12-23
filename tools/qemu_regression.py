@@ -117,6 +117,17 @@ def _check_idle_clients(web_port, telnet_port):
         output = _read_until(other, b"\r\nmsh> ")
         if b"heap ok bytes=" not in output:
             raise RuntimeError(f"the heap check failed: {output!r}")
+        other.sendall(b"messages test\r\n")
+        output = _read_until(other, b"\r\nmsh> ")
+        if b"messages-test ok" not in output:
+            raise RuntimeError(f"the message crash/shared check failed: {output!r}")
+        print(output.decode("utf-8", "replace"))
+        other.sendall(b"messages speed\r\n")
+        output = _read_until(other, b"\r\nmsh> ")
+        for label in (b"small-average=", b"4k-average=", b"1m-shared-total="):
+            if label not in output:
+                raise RuntimeError(f"missing message measurement {label!r}: {output!r}")
+        print(output.decode("utf-8", "replace"))
         other.sendall(b"exit\r\n")
         while other.recv(4096):
             pass
