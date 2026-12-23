@@ -19,7 +19,7 @@ impl fmt::Write for Console {
 /// Stops the CPU with interrupts disabled.
 pub fn halt() -> ! {
     loop {
-        unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+        unsafe { asm!("cli", "hlt", options(nostack)) };
     }
 }
 

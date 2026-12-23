@@ -46,9 +46,14 @@ for image in --system --selftest --hid; do
 done
 [ "$mode" = quick ] && finish
 
-# Several large checks at once overload the PC, and the emulators miss their time limits.
-exec 8> /tmp/mantos-heavy.lock
-flock -n 8 || { echo "waiting for another check"; flock 8; }
+# Too many large checks at once overload the PC, and the emulators miss their time limits.
+take_place() {
+  for lock in /tmp/mantos-heavy-2.lock /tmp/mantos-heavy.lock; do
+    exec 8> $lock && flock -n 8 && return
+  done
+  return 1
+}
+take_place || { echo "waiting for another check"; until take_place; do sleep 5; done; }
 
 run "Pi host tests" bash .github/skills/mantos-checks/pi_host_tests.sh "$C"
 programs=
@@ -64,7 +69,7 @@ disk=$C/target/disk.img
 base=${MANTOS_DISK:-$(dirname "$tree")/MantOS/mantoshdd.img}
 mkdir -p "$C/target"
 # Reading it from the Windows disk takes long, so a copy stays in WSL.
-cp -u "$base" "$W/base-disk.img" && cp "$W/base-disk.img" "$disk" || { echo "FAIL  no disk image; set MANTOS_DISK"; fail=1; finish; }
+flock "$W/base-disk.lock" cp -u "$base" "$W/base-disk.img" && cp "$W/base-disk.img" "$disk" || { echo "FAIL  no disk image; set MANTOS_DISK"; fail=1; finish; }
 run "pre-kernel" make bootkernel
 mcopy -o -i "$disk@@1048576" kernel.sys ::/KERNEL.SYS || fail=1
 for name in $programs; do
@@ -73,6 +78,8 @@ for name in $programs; do
 done
 mmd -D s -i "$disk@@1048576" ::/wallpapers > /dev/null 2>&1
 mcopy -o -i "$disk@@1048576" programs/desktop/wallpapers/*.bmp ::/wallpapers/ || fail=1
+run "start of the PC, host" python3 tools/pc_boot_test.py
+run "start of the PC in QEMU" python3 tools/pc_boot_qemu_test.py --disk "$disk" --kernel kernel/x64/kernel64.bin
 run "PC in QEMU" python3 tools/qemu_regression.py --disk "$disk" --kernel kernel/x64/kernel64.bin
 run "HTTP in QEMU" python3 tools/fetch_qemu_test.py --disk "$disk" --kernel kernel/x64/kernel64.bin --program programs/fetch/target/x86_64-unknown-none/release/fetch --mcopy mcopy
 [ "$mode" = pc ] && finish

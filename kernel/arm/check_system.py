@@ -37,7 +37,8 @@ LIST_Y = 127
 PI, NEIGHBOR = bytes((192, 168, 178, 36)), bytes((192, 168, 178, 27))
 PI_MAC, NEIGHBOR_MAC = bytes((2, 0, 0, 0, 0, 1)), bytes((2, 0, 0, 0, 0, 2))
 FIN, SYN, PUSH, ACK = 1, 2, 8, 16
-SHELL = "--startup", "/bin/console", "/bin/webserver", "/bin/telnetd", "/bin/fileserver"
+STARTUP = "/bin/status", "/bin/webserver", "/bin/telnetd", "/bin/fileserver", "/bin/hello"
+SHELL = "--startup", "/bin/console", *STARTUP[1:]
 PASSWORD = b""
 
 
@@ -294,16 +295,22 @@ class Neighbor:
         telnet.wait_for(b"load 1 100\r\n")
         telnet.send(b"\x03")
         assert telnet.wait_for(b"msh> ").startswith(b"^C"), "Ctrl+C did not end the program"
+        if self.sessions == 0:
+            telnet.send(b"ping -c 0 192.168.178.36\r\n")
+            telnet.wait_for(b"Reply from ")
+            telnet.send(b"\x03")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Summary:" in output and b"^C" in output, output
+            print(output.decode("utf-8", "replace"))
         telnet.send(b"ps\r\n")
         processes = telnet.wait_for(b"msh> ")
         assert processes.count(b" msh\r\n") == 1 and b" telnetd\r\n" in processes, processes
         telnet.send(b"log\r\n")
         log = telnet.wait_for(b"msh> ")
         assert b"Process" in log and b"stopped" in log, log
+        assert b"/MantOS/conf/startup.yml: /bin/hello ended after" in log, log
         assert re.search(rb"\[\s*\d+\.\d{2}\] ", log), log
         assert PASSWORD not in log, "a password reached the kernel log"
-        if self.sessions == 0:
-            print(log.decode("utf-8", "replace"))
         # Every second session ends without a goodbye.
         if self.sessions % 2:
             telnet.send(b"exit\r\n")
@@ -603,7 +610,7 @@ def main():
         return image.with_name(name + ".bin")
 
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
-    networked = keep(build("--serial-network", "--test-modules"), "mantos-network")
+    networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)

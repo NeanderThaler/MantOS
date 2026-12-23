@@ -149,8 +149,13 @@ pub extern "C" fn app_main() -> u64 {
     let mut send_due = sdk::ticks();
     let mut last_send = 0u64;
     let mut have_last = false;
+    sdk::interrupted();
 
     loop {
+        if sdk::interrupted() {
+            print(&summary.text());
+            return 130;
+        }
         let now = sdk::ticks();
         loop {
             let result = sdk::ping_receive();

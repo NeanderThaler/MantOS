@@ -22,7 +22,7 @@ const IRQ_DISABLE_1: *mut u32 = 0x2000_b21c as *mut u32;
 const IRQ_DISABLE_2: *mut u32 = 0x2000_b220 as *mut u32;
 const IRQ_DISABLE_BASIC: *mut u32 = 0x2000_b224 as *mut u32;
 
-const INTERRUPTS_DISABLED: u32 = 1 << 7;
+pub(crate) const INTERRUPTS_DISABLED: u32 = 1 << 7;
 const HIGH_VECTORS: u32 = 1 << 13;
 
 /// Why and where the kernel stopped. `kind` is zero until then; 1 to 5 are an
@@ -58,6 +58,10 @@ pub fn interrupt_restore(status: u32) {
     if status & INTERRUPTS_DISABLED == 0 {
         unsafe { asm!("cpsie i", options(nostack)) };
     }
+}
+
+pub fn enable_interrupts() {
+    unsafe { asm!("cpsie i", options(nostack)) };
 }
 
 /// Lets waiting interrupts happen in the middle of a long operation. Another

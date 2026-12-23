@@ -4,13 +4,14 @@
 import argparse
 import os
 from pathlib import Path
-import shutil
 import socket
 import struct
 import subprocess
 import sys
 import threading
 import time
+
+from conformance import _prepare_x86_disk
 
 
 PEER_MAC = bytes.fromhex("020000000002")
@@ -237,15 +238,8 @@ def main():
     root = Path.cwd()
     run_dir = root / args.run_dir
     run_dir.mkdir(parents=True, exist_ok=True)
-    disk = run_dir / "disk.img"
-    shutil.copyfile(args.disk, disk)
-    kernel = Path(args.kernel).read_bytes()
-    if not 0 < len(kernel) <= 524288:
-        raise ValueError("invalid kernel size")
-    with disk.open("r+b") as output:
-        output.seek(512)
-        output.write(kernel)
-        output.write(bytes(524288 - len(kernel)))
+    disk = _prepare_x86_disk(args.disk, args.kernel, run_dir, "dns-test",
+                             "disk.img", args.mcopy)
     subprocess.run([args.mcopy, "-o", "-i", f"{disk}@@1048576", args.program,
                     "::/bin/nslookup"], check=True)
     peer = None if args.user_network else DnsPeer()

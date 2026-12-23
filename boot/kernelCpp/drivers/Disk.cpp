@@ -206,13 +206,13 @@ void Disk::init(uint8_t devno){
   this->info.model[40] = 0;
 
   if (identify[83] & 0x0400) {
-    this->info.size = (uint64_t)identify[100] |
-                      ((uint64_t)identify[101] << 16) |
-                      ((uint64_t)identify[102] << 32) |
-                      ((uint64_t)identify[103] << 48);
+    this->info.size = ((uint64_t)identify[100] & 0xffff) |
+                      (((uint64_t)identify[101] & 0xffff) << 16) |
+                      (((uint64_t)identify[102] & 0xffff) << 32) |
+                      (((uint64_t)identify[103] & 0xffff) << 48);
   } else {
-    this->info.size = (uint64_t)identify[60] |
-                      ((uint64_t)identify[61] << 16);
+    this->info.size = ((uint64_t)identify[60] & 0xffff) |
+                      (((uint64_t)identify[61] & 0xffff) << 16);
   }
 }
 
@@ -243,18 +243,20 @@ bool Disk::transfer(uint64_t sector, const uint8_t* source,
 
     bool lba48 = (info.capabilities & 0x0400) != 0;
     uint64_t limit = lba48 ? 0x1000000000000ULL : 0x10000000ULL;
-    if (sector >= limit || sectors > limit - sector) {
+    if (sector >= limit || sectors > limit - sector || sector >= info.size ||
+        sectors > info.size - sector) {
         return false;
     }
 
     uint16_t port = channel_base(devno);
     uint8_t drive = devno % 2;
     uint32_t completed = 0;
+    const uint32_t max_chunk = lba48 ? ATA_MAX_SECTORS : 255;
 
     while (completed < sectors) {
         uint32_t remaining = sectors - completed;
-        uint16_t chunk = remaining > ATA_MAX_SECTORS
-                       ? ATA_MAX_SECTORS : (uint16_t)remaining;
+        uint16_t chunk = remaining > max_chunk
+                       ? (uint16_t)max_chunk : (uint16_t)remaining;
         if (!start_transfer(port, drive, chunk, sector + completed,
                             lba48, write)) {
             return false;
