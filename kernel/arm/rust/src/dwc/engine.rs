@@ -1,7 +1,6 @@
 //! Split-transfer command generation, independent of MMIO and DMA.
 
-use super::split::{Action, Phase, SplitState, HCCHAR_LSPDDEV};
-use crate::usb::{Error, Route, Setup, Speed};
+use crate::usb::{Error, Route, Setup};
 
 pub const ONE_PACKET: u32 = 1 << 19;
 pub const DATA1: u32 = 2 << 29;
@@ -52,169 +51,13 @@ pub fn run(
     poll: bool,
     io: &mut impl PacketIo,
 ) -> Result<usize, Error> {
-    if address >= 128
-        || route.hub_address >= 128
-        || (route.hub_address == 0 && route.hub_port != 0)
-        || endpoint > 15
-        || !(1..=64).contains(&max_packet)
-        || (endpoint == 0 && (endpoint_type != 0 || max_packet != route.ep0_max_packet))
-        || (endpoint != 0 && !matches!(endpoint_type, 2 | 3))
-        || (route.speed == Speed::Low && (endpoint_type == 2 || max_packet > 8))
-        || !(pid == 0 || pid == DATA1 || pid == SETUP)
-        || (endpoint != 0 && pid == SETUP)
-    {
-        return Err(Error::Descriptor);
-    }
-    if !route.is_split() {
-        return run_direct(
-            route,
-            address,
-            endpoint,
-            endpoint_type,
-            max_packet,
-            pid,
-            input,
-            data,
-            poll,
-            io,
-        );
-    }
-    let mut state = SplitState::new(route)?;
-    let mut toggle = pid;
-    let mut offset = 0usize;
-    let mut out_packet = 0usize;
-    let mut control_naks = 0u8;
-    let mut nyets = 0u8;
-    let mut packet = [0u8; 64];
-
+    let mut run = super::engine_run::Run::new(
+        route, address, endpoint, endpoint_type, max_packet, pid, input, poll,
+    )?;
     loop {
-        let phase = state.phase();
-        if phase == Phase::Done {
-            return Ok(offset);
-        }
-        let remaining = data.len() - offset;
-        let out_count = if input || phase == Phase::Complete {
-            0
-        } else {
-            remaining.min(max_packet)
-        };
-        let requested = if input {
-            max_packet.min(remaining)
-        } else {
-            out_count
-        };
-        if phase == Phase::Start && !input {
-            out_packet = out_count;
-        }
-        if !input && out_count != 0 {
-            packet[..out_count].copy_from_slice(&data[offset..offset + out_count]);
-        }
-        let mut base = ((address as u32) << 22)
-            | if route.is_split() && endpoint_type == 3 {
-                3 << 20
-            } else {
-                1 << 20
-            }
-            | (endpoint_type << 18)
-            | if input { 1 << 15 } else { 0 }
-            | ((endpoint as u32) << 11)
-            | max_packet as u32;
-        if route.is_split() && endpoint_type == 3 && io.odd_frame() {
-            base |= 1 << 29;
-        }
-        let command = Command {
-            route,
-            hcchar: state.hc_char(base),
-            hcsplt: state.hc_splt(),
-            hctsiz: toggle | requested as u32 | ONE_PACKET,
-            input,
-        };
-        let result = {
-            let bytes = if input {
-                &mut packet[..requested]
-            } else {
-                &mut packet[..out_count]
-            };
-            io.submit(command, bytes)?
-        };
-        match result {
-            PacketResult::Stall => return Err(Error::Stall),
-            PacketResult::Ack => {
-                if phase == Phase::Start && route.is_split() {
-                    io.delay_us(125)?;
-                }
-                if phase != Phase::Start {
-                    return Err(Error::Transfer);
-                }
-                match state.ack() {
-                    Action::Complete => continue,
-                    Action::Done => return Ok(offset),
-                    Action::Error(error) => return Err(error),
-                    _ => return Err(Error::Transfer),
-                }
-            }
-            PacketResult::Nak => {
-                if poll {
-                    return Ok(0);
-                }
-                nyets = 0;
-                if endpoint == 0 {
-                    if control_naks >= super::split::MAX_CONTROL_NAKS {
-                        return Err(Error::Timeout);
-                    }
-                    control_naks += 1;
-                    io.delay_us(1_000)?;
-                    state.control_nak();
-                    continue;
-                }
-                match state.nak() {
-                    Action::RetryStart => continue,
-                    Action::Error(error) => return Err(error),
-                    _ => return Err(Error::Transfer),
-                }
-            }
-            // Ask again for the same answer. To give up at once would lose a key, because
-            // the device already believes that its report has arrived.
-            PacketResult::Nyet if poll && nyets == super::split::MAX_REPORT_NYETS => return Ok(0),
-            PacketResult::Nyet if nyets == super::split::MAX_CONTROL_NYETS => {
-                return Err(Error::Timeout);
-            }
-            PacketResult::Nyet => {
-                nyets += 1;
-                io.delay_us(125)?;
-            }
-            PacketResult::Complete(actual) => {
-                if phase != Phase::Complete {
-                    return Err(Error::Transfer);
-                }
-                if !input && actual != 0 {
-                    return Err(Error::Buffer);
-                }
-                if input {
-                    if actual > requested || actual > remaining {
-                        return Err(Error::Buffer);
-                    }
-                    if actual != 0 {
-                        data[offset..offset + actual].copy_from_slice(&packet[..actual]);
-                    }
-                }
-                match state.complete() {
-                    Action::Done => {}
-                    Action::Error(error) => return Err(error),
-                    _ => return Err(Error::Transfer),
-                }
-                if !input {
-                    offset += out_packet;
-                } else {
-                    offset += actual;
-                }
-                if offset == data.len() || (input && actual < max_packet) {
-                    return Ok(offset);
-                }
-                state = SplitState::new(route)?;
-                nyets = 0;
-                toggle ^= DATA1;
-            }
+        match run.step(data, io)? {
+            super::engine_run::Step::Pending => {}
+            super::engine_run::Step::Done(count) => return Ok(count),
         }
     }
 }
@@ -243,120 +86,12 @@ pub fn control(
     Ok(actual)
 }
 
-const MAX_DIRECT_RETRIES: u8 = 8;
-
-fn run_direct(
-    route: Route,
-    address: u8,
-    endpoint: u8,
-    endpoint_type: u32,
-    max_packet: usize,
-    pid: u32,
-    input: bool,
-    data: &mut [u8],
-    poll: bool,
-    io: &mut impl PacketIo,
-) -> Result<usize, Error> {
-    let mut toggle = pid;
-    let mut offset = 0usize;
-    let mut retries = 0u8;
-    let mut control_naks = 0u8;
-    let mut ping = false;
-    let mut packet = [0u8; 64];
-    loop {
-        let remaining = data.len() - offset;
-        let count = remaining.min(max_packet);
-        let requested = count;
-        if !input && count != 0 {
-            packet[..count].copy_from_slice(&data[offset..offset + count]);
-        }
-        let mut hcchar = ((address as u32) << 22)
-            | if route.is_split() && endpoint_type == 3 {
-                3 << 20
-            } else {
-                1 << 20
-            }
-            | (endpoint_type << 18)
-            | if input { 1 << 15 } else { 0 }
-            | ((endpoint as u32) << 11)
-            | max_packet as u32;
-        if route.is_split() && endpoint_type == 3 && io.odd_frame() {
-            hcchar |= 1 << 29;
-        }
-        if route.speed == Speed::Low {
-            hcchar |= HCCHAR_LSPDDEV;
-        }
-        let command = Command {
-            route,
-            hcchar,
-            hcsplt: 0,
-            hctsiz: toggle
-                | requested as u32
-                | ONE_PACKET
-                | if ping && !input && pid != SETUP {
-                    PING
-                } else {
-                    0
-                },
-            input,
-        };
-        let result = {
-            let bytes = if input {
-                &mut packet[..requested]
-            } else {
-                &mut packet[..count]
-            };
-            io.submit(command, bytes)?
-        };
-        match result {
-            PacketResult::Stall => return Err(Error::Stall),
-            PacketResult::Nak if poll => return Ok(0),
-            PacketResult::Nak => {
-                if endpoint == 0 {
-                    if control_naks >= super::split::MAX_CONTROL_NAKS {
-                        return Err(Error::Timeout);
-                    }
-                    control_naks += 1;
-                    io.delay_us(1_000)?;
-                } else {
-                    if retries == MAX_DIRECT_RETRIES {
-                        return Err(Error::Timeout);
-                    }
-                    retries += 1;
-                }
-            }
-            PacketResult::Nyet => {
-                ping = !input && pid != SETUP;
-                if retries == MAX_DIRECT_RETRIES {
-                    return Err(Error::Timeout);
-                }
-                retries += 1;
-            }
-            PacketResult::Ack => return Err(Error::Transfer),
-            PacketResult::Complete(actual) => {
-                if actual > requested || (!input && actual != 0) {
-                    return Err(Error::Buffer);
-                }
-                if input && actual != 0 {
-                    data[offset..offset + actual].copy_from_slice(&packet[..actual]);
-                }
-                retries = 0;
-                ping = false;
-                offset += if input { actual } else { count };
-                if offset == data.len() || (input && actual < requested) {
-                    return Ok(offset);
-                }
-                toggle ^= DATA1;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use super::*;
+    use crate::dwc::split::HCCHAR_LSPDDEV;
     use crate::usb::Speed;
     use std::{vec, vec::Vec};
 

@@ -415,6 +415,7 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
 pub struct WithMemoryFiles<F, A: PageAllocator> {
     inner: F,
     memory: MemoryFiles<A>,
+    keeps_saves: bool,
 }
 
 impl<F, A: PageAllocator> WithMemoryFiles<F, A> {
@@ -422,7 +423,27 @@ impl<F, A: PageAllocator> WithMemoryFiles<F, A> {
         Self {
             inner,
             memory: MemoryFiles::new(allocator),
+            keeps_saves: false,
         }
+    }
+
+    /// With `keep`, a file saved at the root which the files below refuse is kept
+    /// in `/tmp` and also read under its name at the root. For boards without a
+    /// disk to write to.
+    pub const fn keeping_saves(mut self, keep: bool) -> Self {
+        self.keeps_saves = keep;
+        self
+    }
+
+    /// The name in memory of a file at the root, if saves are kept.
+    fn saved<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let name = path.strip_prefix('/').unwrap_or(path);
+        (self.keeps_saves && !name.is_empty() && !name.contains('/')).then_some(name)
+    }
+
+    /// The name of a file at the root which was saved in memory.
+    fn kept<'a>(&mut self, path: &'a str) -> Option<&'a str> {
+        self.saved(path).filter(|name| self.memory.is_file(name))
     }
 
     pub fn inner(&self) -> &F {
@@ -528,7 +549,10 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
         match memory_path(path) {
             Some(Some(relative)) => self.memory.read(relative, output),
             Some(None) => None,
-            None => self.inner.read(path, output),
+            None => match self.kept(path) {
+                Some(name) => self.memory.read(name, output),
+                None => self.inner.read(path, output),
+            },
         }
     }
 
@@ -536,7 +560,10 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
         match memory_path(path) {
             Some(Some(relative)) => self.memory.read_range(relative, offset, output),
             Some(None) => None,
-            None => self.inner.read_range(path, offset, output),
+            None => match self.kept(path) {
+                Some(name) => self.memory.read_range(name, offset, output),
+                None => self.inner.read_range(path, offset, output),
+            },
         }
     }
 
@@ -544,7 +571,12 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
         match memory_path(path) {
             Some(Some(relative)) => self.memory.write(relative, input),
             Some(None) => false,
-            None => self.inner.write(path, input),
+            None => {
+                self.inner.write(path, input)
+                    || self
+                        .saved(path)
+                        .is_some_and(|name| self.memory.write(name, input))
+            }
         }
     }
 
@@ -560,7 +592,7 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
         match memory_path(path) {
             Some(Some(relative)) => self.memory.is_file(relative),
             Some(None) => false,
-            None => self.inner.is_file(path),
+            None => self.kept(path).is_some() || self.inner.is_file(path),
         }
     }
 
@@ -771,5 +803,18 @@ mod tests {
         let mut names = Vec::new();
         assert!(no_disk.list("/", &mut |name, _| names.push(name.to_vec())));
         assert_eq!(names, [b"tmp".to_vec()]);
+    }
+
+    #[test]
+    fn saves_at_the_root_are_kept_in_memory_when_asked_for() {
+        let mut files = WithMemoryFiles::new(None::<Inner>, FakeAllocator::new(16))
+            .keeping_saves(true);
+        assert!(files.write("/note", b"saved"));
+        let mut output = [0; 5];
+        assert_eq!(files.read("note", &mut output), Some(5));
+        assert_eq!(&output, b"saved");
+        assert!(files.is_file("/tmp/note"));
+        assert!(!files.write("sd/note", b"x"));
+        assert!(!WithMemoryFiles::new(None::<Inner>, FakeAllocator::new(16)).write("/note", b"x"));
     }
 }

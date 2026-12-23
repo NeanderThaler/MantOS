@@ -196,6 +196,27 @@ fn connect_mode() -> u64 {
     u64::from(sent != amount || received != amount || send_sum != receive_sum)
 }
 
+fn clock_mode() -> u64 {
+    let mut buffer = [0u8; 16];
+    let seconds = argument_text(1, &mut buffer)
+        .and_then(|text| text.parse::<u64>().ok())
+        .unwrap_or(30);
+    let start_ticks = sdk::ticks();
+    let start = sdk::clock_us();
+    let end = start.saturating_add(seconds.saturating_mul(1_000_000));
+    while sdk::clock_us() < end {
+        sdk::wait_event(10);
+    }
+    let micros = sdk::clock_us().wrapping_sub(start);
+    let ticks = sdk::ticks().wrapping_sub(start_ticks);
+    sdk::write_str("clock-us=");
+    write_number(micros);
+    sdk::write_str(" ticks=");
+    write_number(ticks);
+    sdk::write_str("\n");
+    0
+}
+
 /// How far the clock gets while a large file is written.
 fn write_mode(keep: bool) -> u64 {
     const SIZE: usize = 4 * 1024 * 1024;
@@ -405,6 +426,9 @@ pub extern "C" fn app_main() -> u64 {
         }
         if &argument[..length] == b"write-keep" {
             return write_mode(true);
+        }
+        if &argument[..length] == b"clock" {
+            return clock_mode();
         }
     }
     if !check_stack_depth(75) {
