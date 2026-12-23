@@ -1,7 +1,8 @@
 #!/bin/bash
-# usage: board_build.sh WORKTREE [--address dhcp] [--shell] [--usb-diagnosis]
+# usage: board_build.sh WORKTREE [--address dhcp] [--shell] [--usb-diagnosis] [--test-modules]
 # --shell shows a shell for a USB keyboard on the display, instead of the status.
 # --usb-diagnosis shows what USB does on the display if the network does not start.
+# --test-modules adds the test module; board_check.py then makes it crash and replaces it.
 # Builds the image of MantOS for the board and tests it in the emulator. The image and
 # the result go to target/board of the worktree. board_run.ps1 only takes checked images.
 source "$(dirname "$0")/../mantos-checks/env.sh"

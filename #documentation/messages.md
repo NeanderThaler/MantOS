@@ -41,6 +41,6 @@ Measured in QEMU and on the board with 10 ms clock ticks (small and 4 KiB values
 | --- | ---: | ---: | ---: | ---: |
 | PC | 200 µs | 200 µs | 1,875 µs | 30,000 µs |
 | Emulated Pi | 23,240 µs | 22,100 µs | 936,250 µs | 14,980,000 µs |
-| Raspberry Pi 1 B+ | not recorded | 700 µs | 5,625 µs | 90,000 µs |
+| Raspberry Pi 1 B+ | 800 µs | 800 µs | 6,250 µs | 100,000 µs |
 
 The first two rows are emulated and say nothing about real machines.

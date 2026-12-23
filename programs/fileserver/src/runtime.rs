@@ -712,9 +712,7 @@ pub fn main() -> u64 {
     let record = match sdk::password::load() {
         Ok(record) => record,
         Err(error) => {
-            sdk::write_str("fileserver: ");
-            sdk::write_str(error.message());
-            sdk::write_str("\n");
+            sdk::write_line(&[b"fileserver: ", error.message().as_bytes()]);
             return 1;
         }
     };
