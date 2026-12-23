@@ -57,6 +57,12 @@ const DRAW_RECT: u32 = 0;
 const DRAW_PIXEL: u32 = 1;
 const DRAW_GLYPH: u32 = 2;
 const DRAW_CLIP: u32 = 3;
+/// A rectangle with smooth corners: the radius in bits 8..15, bit 16 to round only
+/// the upper corners.
+const DRAW_ROUNDED: u32 = 4;
+/// A soft shadow around a rectangle: the blur in bits 8..15, the strength in bits
+/// 16..23.
+const DRAW_SHADOW: u32 = 5;
 const DRAW_MAX_COMMANDS: u64 = 256;
 /// Commands copied from a program at a time, to save space on the kernel stack.
 const DRAW_BATCH: usize = 32;
@@ -210,7 +216,7 @@ pub fn draw<T: Target>(canvas: &Canvas, address: u64, count: u64) -> u64 {
     let count = count as usize;
     let mut valid = true;
     let readable = for_each_batch::<T>(address, count, |commands| {
-        valid &= commands.iter().all(|command| command.kind <= DRAW_CLIP);
+        valid &= commands.iter().all(|command| known(command.kind));
     });
     if !readable || !valid {
         return 0;
@@ -250,20 +256,66 @@ fn for_each_batch<T: Target>(
     true
 }
 
+fn known(kind: u32) -> bool {
+    match kind & 0xff {
+        DRAW_ROUNDED => kind >> 17 == 0,
+        DRAW_SHADOW => kind >> 24 == 0,
+        _ => kind <= DRAW_CLIP,
+    }
+}
+
 fn draw_one(canvas: &Canvas, clip: &mut DirtyRegion, command: &DrawCommand) {
     let scale = canvas.scale() as i32;
     let at = |value: i32| value.saturating_mul(scale);
     let (x, y) = (at(command.x), at(command.y));
-    let region = || canvas.region(x, y, at(command.width), at(command.height));
-    match command.kind {
+    let area = (x, y, at(command.width), at(command.height));
+    let region = || canvas.region(x, y, area.2, area.3);
+    let small = at((command.kind >> 8 & 0xff) as i32);
+    match command.kind & 0xff {
         DRAW_RECT => canvas.fill(region().intersect(*clip), command.color),
         DRAW_PIXEL if scale == 1 => canvas.set_pixel_clipped(*clip, x, y, command.color),
         DRAW_PIXEL => {
             canvas.fill(canvas.region(x, y, scale, scale).intersect(*clip), command.color)
         }
         DRAW_GLYPH => canvas.draw_glyph(*clip, x, y, command.width as u32, command.color),
+        DRAW_ROUNDED => {
+            let top_only = command.kind & 1 << 16 != 0;
+            canvas.fill_rounded(*clip, area, small, top_only, command.color)
+        }
+        DRAW_SHADOW => {
+            let strength = command.kind >> 16 & 0xff;
+            canvas.shadow(*clip, area, small, strength, command.color)
+        }
         _ => *clip = region(),
     }
+}
+
+/// Mixes `color` into each byte of a pixel: 0 leaves it, 256 replaces it.
+fn blend(pixel: u32, color: u32, part: u32) -> u32 {
+    let mix = |a: u32, b: u32| (a * (256 - part) + b * part) >> 8;
+    let even = mix(pixel & 0x00ff_00ff, color & 0x00ff_00ff) & 0x00ff_00ff;
+    let odd = mix(pixel >> 8 & 0x00ff_00ff, color >> 8 & 0x00ff_00ff) & 0x00ff_00ff;
+    even | odd << 8
+}
+
+/// How much of a pixel a quarter circle of `radius` covers, from 0 to 256. The
+/// pixel is `column` and `row` pixels from the sides of the corner.
+fn corner_cover(column: i64, row: i64, radius: i64) -> u32 {
+    // Sixteen samples, in eighths of a pixel.
+    let middle = 8 * radius;
+    let mut inside = 0;
+    for sample in 0..16 {
+        let across = middle - (8 * column + 2 * (sample % 4) + 1);
+        let down = middle - (8 * row + 2 * (sample / 4) + 1);
+        inside += u32::from(across * across + down * down <= middle * middle);
+    }
+    inside * 16
+}
+
+/// How dark a shadow is `from_edge` pixels inside its outer edge, from 0 to 256.
+fn fade(from_edge: i64, blur: i64) -> u32 {
+    let t = ((2 * from_edge + 1) * 256 / (4 * blur)).clamp(0, 256) as u32;
+    t * t * (768 - 2 * t) >> 16
 }
 
 fn clip_rect(
@@ -501,6 +553,95 @@ impl Canvas {
         }
     }
 
+    /// The pixels of a row from `from` to `to`, which must be on the picture.
+    fn span(&self, row: i64, from: i64, to: i64) -> &mut [u32] {
+        let start = self.offset(from as usize, row as usize) as *mut u32;
+        // SAFETY: As for `fill`; the caller keeps one span at a time.
+        unsafe { core::slice::from_raw_parts_mut(start, (to - from) as usize) }
+    }
+
+    /// Fills a rectangle with smooth corners, only the upper two if `top_only`.
+    pub fn fill_rounded(
+        &self,
+        clip: DirtyRegion,
+        (x, y, width, height): (i32, i32, i32, i32),
+        radius: i32,
+        top_only: bool,
+        color: u32,
+    ) {
+        let region = self.region(x, y, width, height).intersect(clip);
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        let (x, y, width, height) = (x as i64, y as i64, width as i64, height as i64);
+        let radius = i64::from(radius).min(width / 2).min(height / 2).max(0);
+        for row in region.y0..region.y1 {
+            let line = if top_only { row - y } else { (row - y).min(y + height - 1 - row) };
+            let pixels = self.span(row, region.x0, region.x1);
+            if line >= radius {
+                pixels.fill(color);
+                continue;
+            }
+            for (column, pixel) in (region.x0..).zip(pixels) {
+                let side = (column - x).min(x + width - 1 - column);
+                *pixel = if side >= radius {
+                    color
+                } else {
+                    blend(*pixel, color, corner_cover(side, line, radius))
+                };
+            }
+        }
+    }
+
+    /// Mixes `color` into the picture around a rectangle, fading out within
+    /// `blur` of its edges; further inside than that, it stays as it is, because
+    /// the window casting the shadow covers it. `strength` is at most 255.
+    pub fn shadow(
+        &self,
+        clip: DirtyRegion,
+        (x, y, width, height): (i32, i32, i32, i32),
+        blur: i32,
+        strength: u32,
+        color: u32,
+    ) {
+        if blur <= 0 || width <= 0 || height <= 0 {
+            return;
+        }
+        let grow = |start: i32, length: i32| {
+            (start.saturating_sub(blur), length.saturating_add(2 * blur))
+        };
+        let ((left, wide), (top, high)) = (grow(x, width), grow(y, height));
+        let region = self.region(left, top, wide, high).intersect(clip);
+        if region.is_empty() {
+            return;
+        }
+        self.mark_dirty(region);
+        let [left, top, wide, high] = [left, top, wide, high].map(i64::from);
+        let blur = i64::from(blur);
+        // The opposite edges add up, for narrow shadows.
+        let side = |place: i64, start: i64, length: i64| {
+            fade(place - start, blur) * fade(start + length - 1 - place, blur) >> 8
+        };
+        let inner = 2 * blur;
+        let skip = (left + inner, left + wide - inner);
+        for row in region.y0..region.y1 {
+            let across = side(row, top, high);
+            let covered = row >= top + inner && row < top + high - inner && skip.0 < skip.1;
+            let parts = if covered {
+                [(region.x0, skip.0.min(region.x1)), (skip.1.max(region.x0), region.x1)]
+            } else {
+                [(region.x0, region.x1), (0, 0)]
+            };
+            for (from, to) in parts.into_iter().filter(|&(from, to)| from < to) {
+                for (column, pixel) in (from..).zip(self.span(row, from, to)) {
+                    let part = across * side(column, left, wide) * strength >> 16;
+                    *pixel = blend(*pixel, color, part);
+                }
+            }
+        }
+    }
+
     /// Draws one character without a background. Unknown characters are skipped.
     pub fn draw_glyph(&self, clip: DirtyRegion, x: i32, y: i32, character: u32, color: u32) {
         let scale = self.scale() as i32;
@@ -725,6 +866,28 @@ mod tests {
     }
 
     #[test]
+    fn smooths_corners_and_fades_shadows() {
+        let mut pixels = [0u32; 40 * 40];
+        let canvas = canvas(40, 40, &mut pixels);
+        let clip = canvas.bounds();
+        canvas.fill_rounded(clip, (10, 10, 20, 20), 6, true, 0x00ff_ff00);
+        assert_eq!(canvas.pixel(10, 10), Some(0));
+        let edge = canvas.pixel(11, 11).unwrap() >> 8 & 0xff;
+        assert!((1..255).contains(&edge), "{edge}");
+        assert_eq!(canvas.pixel(20, 10), Some(0x00ff_ff00));
+        assert_eq!(canvas.pixel(29, 29), Some(0x00ff_ff00), "only the upper corners");
+
+        // Around a white rectangle, a black shadow darkens a white picture.
+        canvas.fill(clip, 0x00ff_ffff);
+        canvas.shadow(clip, (12, 12, 16, 16), 4, 255, 0);
+        let gray = |x, y| canvas.pixel(x, y).unwrap() & 0xff;
+        assert_eq!([gray(20, 7), gray(33, 20)], [0xff, 0xff]);
+        assert!(gray(20, 8) > gray(20, 11) && gray(20, 11) > gray(20, 13));
+        assert_eq!([gray(20, 20), gray(17, 20)], [0xff, 0xff], "inside stays");
+        assert_eq!(gray(8, 20), gray(31, 20));
+    }
+
+    #[test]
     fn draws_the_visible_part_of_an_image() {
         let mut pixels = [0u32; 12];
         let canvas = canvas(4, 3, &mut pixels);
@@ -762,7 +925,7 @@ mod tests {
         let mut pixels = [0u32; 64];
         let canvas = canvas(64, 1, &mut pixels);
         let mut commands = std::vec![[DRAW_RECT, 0, 0, 64, 1, 5]; 40];
-        commands[39][0] = 4;
+        commands[39][0] = DRAW_ROUNDED | 1 << 17;
         set_running(Some(0), &encode(&commands));
         assert_eq!(draw::<Machine>(&canvas, 0, 40), 0);
         assert_eq!(draw::<Machine>(&canvas, 0, 41), 0, "the last one is not readable");

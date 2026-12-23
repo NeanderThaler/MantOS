@@ -145,6 +145,8 @@ A batch with an unknown command kind is refused as a whole.
 | 1 | `PIXEL` | Sets one pixel; `width` and `height` are ignored. |
 | 2 | `GLYPH` | Draws one 8×16 character without a background. `width` is its Latin-1 code; `height` is ignored. Characters outside `0x20`–`0x7e` and `0xa0`–`0xff` draw nothing. |
 | 3 | `CLIP` | Limits the following commands of the same batch to a rectangle; `color` is ignored. |
+| 4 | `ROUNDED` | Fills a rectangle with smooth corners. Bits 8–15 of the kind hold the radius; with bit 16, only the upper corners are round. |
+| 5 | `SHADOW` | Mixes `color` into the picture around a rectangle, fading out within the blur (bits 8–15) of its edges, with the strength (bits 16–23, up to 255). Further inside the rectangle, nothing changes. |
 
 When the process that owns graphics ends, the kernel turns the graphics mode off and restores the text screen.
 

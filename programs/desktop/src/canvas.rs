@@ -176,20 +176,28 @@ impl<S: Surface> Canvas<S> {
         self.rect(x + width - thickness, y + thickness, thickness, height - 2 * thickness, color);
     }
 
-    /// Fills a rectangle whose top, and optionally bottom, corners are rounded.
-    /// `corner` holds how far each of the outermost rows is moved in.
-    pub fn rounded(&mut self, area: Rect, corner: &[i32], bottom: bool, color: Color) {
-        let Rect { x, y, width, height } = area;
-        for (row, inset) in corner.iter().enumerate() {
-            let row = row as i32;
-            self.rect(x + inset, y + row, width - 2 * inset, 1, color);
-            if bottom {
-                self.rect(x + inset, y + height - 1 - row, width - 2 * inset, 1, color);
-            }
+    /// Fills a rectangle with smooth corners of `radius` pixels, only the upper
+    /// two if `top_only`.
+    pub fn rounded(&mut self, area: Rect, radius: u8, top_only: bool, color: Color) {
+        if !area.intersects(self.clip) {
+            return;
         }
-        let rows = corner.len() as i32;
-        let below = if bottom { rows } else { 0 };
-        self.rect(x, y + rows, width, height - rows - below, color);
+        let Rect { x, y, width, height } = area;
+        let color = self.info.rgb(color[0], color[1], color[2]);
+        self.push(sdk::DrawCommand::rounded(x, y, width, height, radius, top_only, color));
+    }
+
+    /// Casts a soft black shadow around a rectangle, fading out within `blur` of
+    /// its edges.
+    pub fn shadow(&mut self, area: Rect, blur: u8, strength: u8) {
+        let reach = i32::from(blur);
+        let Rect { x, y, width, height } = area;
+        let whole = Rect::new(x - reach, y - reach, width + 2 * reach, height + 2 * reach);
+        if !whole.intersects(self.clip) {
+            return;
+        }
+        let black = self.info.rgb(0, 0, 0);
+        self.push(sdk::DrawCommand::shadow(x, y, width, height, blur, strength, black));
     }
 
     pub fn character(&mut self, x: i32, y: i32, character: u8, color: Color) {
@@ -224,10 +232,10 @@ pub fn text_width(text: &str) -> i32 {
     text.len() as i32 * CHARACTER_WIDTH
 }
 
-/// Row insets of a rounded corner with a radius of 7, 6 and 5 pixels.
-pub const CORNER_7: [i32; 4] = [4, 3, 2, 1];
-pub const CORNER_6: [i32; 4] = [4, 2, 1, 1];
-pub const CORNER_5: [i32; 3] = [3, 1, 1];
+/// Corner radii of windows, their insides and the buttons of the taskbar.
+pub const RADIUS_FRAME: u8 = 7;
+pub const RADIUS_INSIDE: u8 = 6;
+pub const RADIUS_BUTTON: u8 = 5;
 
 #[cfg(test)]
 mod tests {
