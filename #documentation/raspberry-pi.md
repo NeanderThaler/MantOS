@@ -9,6 +9,12 @@ The image in [system.rs](../kernel/arm/rust/src/system.rs) starts these programs
 
 There is no serial console. Tests use the ACT LED, packets and the SD log. Human-readable kernel text is retained in memory and can be read with `msh`'s `log` or `log -f` command; the display image is unchanged. Build and emulate first. A board run needs the rules and the manual procedure below.
 
+## HDMI kernel console
+
+The `mantos-system` image mirrors the shared 16 KiB kernel text log to HDMI: 120 columns and `height / 16` rows (at most 37) of the 8×16 Spleen font, light grey on black. Row 0 stays fixed and shows the MantOS version, available memory in MB and elapsed ticks; later rows wrap and scroll. The ST7789 status display continues to work independently. Other images do not enable HDMI. Firmware refusals are written to the log, and MantOS continues without an HDMI thread.
+
+QEMU's `raspi1ap` check takes a framebuffer screenshot and reads the header and web-server line with the same font. This checks the mailbox and renderer, not the physical monitor, real firmware pitch/depth, cache behavior or board timing. No board run is claimed here.
+
 ## Recovery rules for every phase
 
 - The only SD card cannot be replaced. It also starts Linux. Damage can make the Pi unusable.
