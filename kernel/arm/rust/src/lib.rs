@@ -25,6 +25,8 @@ pub mod preallocated_log;
 #[cfg(any(target_arch = "arm", feature = "usb-thread"))]
 pub mod process;
 #[cfg(target_arch = "arm")]
+pub mod random;
+#[cfg(target_arch = "arm")]
 pub mod sched;
 #[cfg(target_arch = "arm")]
 pub mod screen;

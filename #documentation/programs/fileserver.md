@@ -1,12 +1,12 @@
 # Fileserver process
 
-`fileserver` is an HTTP file server for the PC and, after the Pi image integration described below, the Raspberry Pi. It is started manually and is **not** started automatically. The default port is 8080. Start it with a password of at least eight characters:
+`fileserver` is an HTTP file server for the PC and the Raspberry Pi. It asks for the [system password](../settings.md#system-password):
 
 ```text
-fileserver testpassword
+fileserver
 ```
 
-The optional second argument selects another port. Alternatively, put the password on the first line of `/fileserver.conf` and start `fileserver` without arguments. The user name is always `mantos`. Never print or share the password.
+The optional first argument selects another port; the default is 8080. The user name is always `mantos`. Without a system password it does not start. After five wrong passwords it refuses everybody for ten seconds.
 
 > **Security:** HTTP Basic authentication does not encrypt the password or the file contents. Use this server only in your own trusted network, never on an untrusted network or the public internet.
 
@@ -15,15 +15,15 @@ The optional second argument selects another port. Alternatively, put the passwo
 On Windows, use `curl.exe` (or a current PowerShell with curl installed):
 
 ```bat
-curl.exe -u mantos:testpassword -T hello.txt http://192.168.1.50:8080/hello.txt
-curl.exe -u mantos:testpassword http://192.168.1.50:8080/hello.txt --output downloaded.txt
+curl.exe -u mantos:PASSWORD -T hello.txt http://192.168.1.50:8080/hello.txt
+curl.exe -u mantos:PASSWORD http://192.168.1.50:8080/hello.txt --output downloaded.txt
 ```
 
 On Linux or in WSL:
 
 ```sh
-curl -u mantos:testpassword -T hello.txt http://192.168.1.50:8080/hello.txt
-curl -u mantos:testpassword http://192.168.1.50:8080/hello.txt --output downloaded.txt
+curl -u mantos:PASSWORD -T hello.txt http://192.168.1.50:8080/hello.txt
+curl -u mantos:PASSWORD http://192.168.1.50:8080/hello.txt --output downloaded.txt
 ```
 
 A new upload returns `201 Created`; replacing an existing file returns `204 No Content`. `GET` downloads a file, `HEAD` returns its headers without its body, and `GET` on a folder returns its entries as plain text, one per line. Other methods return `405` with an `Allow` header. The server uses `Connection: close` and supports curl's `Expect: 100-continue` handshake.
@@ -50,6 +50,6 @@ Then use `http://127.0.0.1:18080/hello.txt` from the host. Choose a different fr
 
 ## Raspberry Pi image integration
 
-This branch already includes `"fileserver"` in the `build_programs` tuple in `kernel/arm/rust/build.py` and `program!("fileserver")` in the `bin` entries in `kernel/arm/rust/src/system.rs`. When porting to another Pi image, add those two entries. Do **not** add a `runtime::start` call for fileserver; it must remain manual. The PC Makefile does not modify the Pi kernel.
+The Pi system image includes `fileserver` in its startup list and in its `bin` directory. It uses the same `password.yml` as telnetd. The image builder adds that file only when `MANTOS_PASSWORD` is set; see [the ARM image guide](../../kernel/arm/rust/README.md).
 
 See also [Webserver](webserver.md) for the nonblocking socket template and [TCP sockets](../syscalls.md#tcp-sockets) for kernel socket limits.

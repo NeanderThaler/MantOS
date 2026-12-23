@@ -11,7 +11,9 @@ is checked by check_display.py and on the board. Passing is not hardware evidenc
 
 import argparse
 import itertools
+import os
 from pathlib import Path
+import secrets
 import re
 import shutil
 import socket
@@ -35,12 +37,15 @@ LIST_Y = 127
 PI, NEIGHBOR = bytes((192, 168, 178, 36)), bytes((192, 168, 178, 27))
 PI_MAC, NEIGHBOR_MAC = bytes((2, 0, 0, 0, 0, 1)), bytes((2, 0, 0, 0, 0, 2))
 FIN, SYN, PUSH, ACK = 1, 2, 8, 16
-SHELL = "--startup", "/bin/console", "/bin/webserver", "/bin/telnetd"
+SHELL = "--startup", "/bin/console", "/bin/webserver", "/bin/telnetd", "/bin/fileserver"
+PASSWORD = b""
 
 
 def build(*options):
+    environment = os.environ.copy()
+    environment["MANTOS_PASSWORD"] = PASSWORD.decode()
     output = subprocess.run([sys.executable, ROOT / "kernel/arm/rust/build.py", "--system", *options],
-                            check=True, stdout=subprocess.PIPE, text=True).stdout
+                            check=True, stdout=subprocess.PIPE, text=True, env=environment).stdout
     print(output.splitlines()[-1])
     return Path(re.search(r"^Trial image: (.*?) \(", output, re.M)[1])
 
@@ -186,6 +191,8 @@ class Neighbor:
     def shell(self):
         """Use the shell over telnet as somebody at a keyboard would."""
         telnet = Connection(self, 23)
+        telnet.wait_for(b"Password: ")
+        telnet.send(PASSWORD + b"\r\n")
         telnet.wait_for(b"msh> ")
         # The size of the window, 100 columns and 30 rows.
         telnet.send(b"\xff\xfb\x1f\xff\xfa\x1f\0\x64\0\x1e\xff\xf0")
@@ -203,6 +210,11 @@ class Neighbor:
                 assert b"heap ok bytes=" in output, (command, output)
             else:
                 assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+        if self.sessions == 0:
+            telnet.send(b"messages test\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"messages-test ok" in output, output
+            print(output.decode("utf-8", "replace"))
         telnet.send(b"load 1 100\r\n")
         telnet.wait_for(b"load 1 100\r\n")
         telnet.send(b"\x03")
@@ -296,9 +308,11 @@ class System(Machine):
         extra = ("-serial", f"unix:{neighbor.path}") if neighbor else ()
         if keyboard:
             extra += ("-device", "usb-kbd")
-        # The keyboard of QEMU follows the real time.
+        # The keyboard of QEMU follows the real time, and hashing a password would take
+        # too long in the slow virtual time.
+        real_time = real_time or keyboard or neighbor
         super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", extra=extra,
-                         icount=None if keyboard or real_time else "shift=8,sleep=off")
+                         icount=None if real_time else "shift=8,sleep=off")
         self.dump = directory / "screen.bin"
 
     def screen(self):
@@ -357,6 +371,7 @@ def check_status(qemu, image, tree, directory, pictures):
         machine.process.kill()
     print(f"      {neighbor.pings} pings, {neighbor.pages} pages, "
           f"{neighbor.sessions} shells, {complete} pictures")
+    assert neighbor.error is None, neighbor.error
     assert connected >= complete - 3, f"connected in {connected} of {complete} pictures"
     assert min(neighbor.pages, neighbor.sessions, busy_network) >= 4, "the network was too quiet"
     assert last >= 58, f"the last picture is from {clock}"
@@ -445,6 +460,8 @@ def check_failure(qemu, image, tree, directory, expected):
 
 
 def main():
+    global PASSWORD
+    PASSWORD = os.environ.get("MANTOS_PASSWORD", secrets.token_hex(16)).encode()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--qemu", default="qemu-system-arm")
     parser.add_argument("--dtb", type=Path, help="device tree captured from the board")
