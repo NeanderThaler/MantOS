@@ -14,9 +14,13 @@ pub mod i2c;
 pub mod mct;
 pub mod ram_console;
 pub mod screen;
+pub mod sdio;
 pub mod sdmmc;
 pub mod touch;
 pub mod watchdog;
+pub mod wifi;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub mod wifi_link;
 
 /// 32-bit device registers, addressed by their byte offset from a base.
 pub trait Registers {

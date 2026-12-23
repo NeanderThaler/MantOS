@@ -7,6 +7,7 @@ for a new one.
 """
 
 import argparse
+import hashlib
 import importlib.util
 import os
 import pathlib
@@ -62,6 +63,23 @@ def kernel_image(out, run, binary, name):
     return pack(out, name, run, target / TARGET / "release" / binary)
 
 
+def network_settings(path):
+    """The name of the Wi-Fi network and the WPA2 key of its password, for the kernel."""
+    values = {}
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        key, separator, value = line.partition("=")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if separator:
+            values[key.strip()] = value
+    name, password = values.get("WIFI_NAME"), values.get("WIFI_PASSWORD")
+    if not name or not password:
+        raise SystemExit(f"{path} needs WIFI_NAME and WIFI_PASSWORD")
+    key = hashlib.pbkdf2_hmac("sha1", password.encode(), name.encode(), 4096, 32)
+    return {"MANTOS_WIFI_SSID": name, "MANTOS_WIFI_PMK": key.hex()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=pathlib.Path, default=HERE.parents[2] / "target" / "tab")
@@ -72,9 +90,25 @@ def main():
     kind.add_argument("--system", action="store_true")
     parser.add_argument("--crash", choices=("fault", "panic"),
                         help="with --system: fail on purpose after 5 seconds")
+    parser.add_argument("--wifi", type=pathlib.Path,
+                        help="with --system: folder with the tablet's Wi-Fi firmware files")
+    parser.add_argument("--env", type=pathlib.Path,
+                        help="with --wifi: join the network of WIFI_NAME and WIFI_PASSWORD "
+                             "in this file; the image then holds its key")
+    parser.add_argument("--mac", help="with --wifi: the tablet's Wi-Fi address")
+    parser.add_argument("--seconds", type=int,
+                        help="with --system: restart into Android after this time (40)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out.resolve()
+    if args.wifi:
+        os.environ["MANTOS_WIFI_FIRMWARE"] = str(args.wifi.resolve())
+    if args.env:
+        os.environ.update(network_settings(args.env))
+    if args.mac:
+        os.environ["MANTOS_WIFI_MAC"] = args.mac
+    if args.seconds:
+        os.environ["MANTOS_TAB_SECONDS"] = str(args.seconds)
     if args.crash:
         if not args.system:
             parser.error("--crash needs --system")

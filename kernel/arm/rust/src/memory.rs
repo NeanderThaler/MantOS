@@ -23,10 +23,9 @@ const EXTRA_END: u64 = 0x8000_0000;
 pub const MEMORY_START: usize = LAYOUT.ram_start + 0x80_0000;
 
 const SECTION: usize = 1 << 20;
-/// The kernel's code and data. Its code must be in the first section.
-const KERNEL_SECTIONS: usize = 2;
-/// Memory that devices read and write by themselves, so it is never cached.
-pub const DEVICE_MEMORY: usize = LAYOUT.ram_start + KERNEL_SECTIONS * SECTION;
+/// Memory that devices read and write by themselves, so it is never cached. It
+/// follows the kernel's code and data, whose code must be in the first section.
+pub const DEVICE_MEMORY: usize = LAYOUT.ram_start + LAYOUT.kernel_sections * SECTION;
 pub const PAGE: usize = 4096;
 /// Pages in a section, and the pages of a stack.
 pub const SECTION_PAGES: usize = SECTION / PAGE;
@@ -66,7 +65,7 @@ pub struct Sections([u32; SECTIONS]);
 /// A section of RAM.
 fn kernel_section(layout: &MemoryLayout, number: usize) -> u32 {
     let address = number * SECTION;
-    let uncached = address == layout.ram_start + KERNEL_SECTIONS * SECTION
+    let uncached = address == layout.ram_start + layout.kernel_sections * SECTION
         || layout.kept.iter().any(|&(start, end)| (start..end).contains(&address));
     let kind = if uncached { SECTION_UNCACHED } else { CACHED };
     let entry = address as u32 | SECTION_ENTRY | SECTION_KERNEL_ONLY | kind;
@@ -740,7 +739,7 @@ mod tests {
         map_kernel(&mut table, &TAB, TAB.ram_limit);
         let entry = |address: usize| table[address / SECTION];
         assert_eq!(entry(0x2000_8000), 0x2000_040e);
-        assert_eq!(entry(0x2020_0000), 0x2020_1412);
+        assert_eq!(entry(0x2040_0000), 0x2040_1412);
         assert_eq!(entry(0x2600_0000), 0x2600_1412);
         assert_eq!(entry(0x2650_0000), 0x2650_041e);
         assert_eq!(entry(0x1000_0000), 0x1000_0416);

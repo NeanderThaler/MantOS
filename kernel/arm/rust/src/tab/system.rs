@@ -1,6 +1,7 @@
 //! MantOS on the Galaxy Tab S: kernel messages on the left of the screen and the
 //! `status` program's picture on the right, while other programs come and go.
-//! Uses no storage.
+//! With the Wi-Fi firmware and a network in the build, also a web server and a
+//! telnet shell. Uses no storage.
 //!
 //! There is no input yet, so after a while it restarts into LineageOS. The
 //! watchdog does the same if the kernel stops or `status` stops drawing.
@@ -15,13 +16,20 @@ use mantos_core::runtime;
 use mantos_arm_smoke::{
     console::{self, Console},
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
-    memory, platform,
+    memory, network, platform,
     process::{self, Pi},
     sched, screen,
 };
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
-const RUN_TICKS: u64 = 40 * SECOND;
+/// Set with `build.py --system --seconds`.
+const RUN_TICKS: u64 = match option_env!("MANTOS_TAB_SECONDS") {
+    None => 40 * SECOND,
+    Some(text) => match u64::from_str_radix(text, 10) {
+        Ok(seconds) => seconds * SECOND,
+        Err(_) => panic!("MANTOS_TAB_SECONDS is not a number"),
+    },
+};
 /// `status` must draw a new picture at least this often.
 const ANSWER_TICKS: u64 = 5 * SECOND;
 
@@ -42,17 +50,32 @@ macro_rules! program {
     };
 }
 
-static FILES: [RamEntry; 2] = [
+static FILES: [RamEntry; 3] = [
     RamEntry::directory(
         "bin",
         &[
+            program!("console"),
             program!("demo"),
+            program!("fileserver"),
             program!("hello"),
             program!("load"),
+            program!("msh"),
+            program!("nslookup"),
             program!("parent"),
+            program!("ping"),
             program!("status"),
+            program!("telnetd"),
+            program!("top"),
+            program!("webserver"),
             program!("worker"),
         ],
+    ),
+    RamEntry::directory(
+        "www",
+        &[RamEntry::file(
+            "index.html",
+            include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/index.html")),
+        )],
     ),
     RamEntry::file("hello.txt", b"Hello\n"),
 ];
@@ -82,6 +105,101 @@ fn crash_if_asked() {
     }
 }
 
+/// Wi-Fi with the chip's firmware, which is not part of the repository. The
+/// network's name and the key of its password are set with `build.py --env`;
+/// without them the chip only lists the networks around.
+#[cfg(wifi_firmware)]
+mod wireless {
+    use core::fmt::Write;
+    use core::ptr::addr_of_mut;
+    use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    use mantos_arm_smoke::{
+        console::Console,
+        network, platform, sched,
+        tab::{wifi, wifi_link::Link},
+        usb,
+    };
+
+    static FIRMWARE: &[u8] =
+        include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/bcmdhd_sta.bin"));
+    static NVRAM: &[u8] =
+        include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/nvram_net.txt_4354_a1"));
+    pub const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.conf"));
+    const SSID: Option<&str> = option_env!("MANTOS_WIFI_SSID");
+    const KEY: Option<&str> = option_env!("MANTOS_WIFI_PMK");
+
+    fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+        let mut digits = text.chars().filter(|&c| c != ':').map(|c| c.to_digit(16));
+        let mut bytes = [0; N];
+        for byte in &mut bytes {
+            *byte = (digits.next()?? << 4 | digits.next()??) as u8;
+        }
+        Some(bytes)
+    }
+
+    /// The address of the build settings, else the placeholder of the NVRAM.
+    pub fn mac() -> [u8; 6] {
+        option_env!("MANTOS_WIFI_MAC")
+            .and_then(hex)
+            .unwrap_or([0x00, 0x90, 0x4c, 0x16, 0x70, 0x01])
+    }
+
+    fn start() -> Result<wifi::Device<'static>, wifi::Error> {
+        static mut BUFFERS: wifi::Buffers = wifi::Buffers::new();
+        // SAFETY: Only the Wi-Fi thread starts the chip, and it drops the device
+        // before it starts it again.
+        let buffers = unsafe { &mut *addr_of_mut!(BUFFERS) };
+        let settings = wifi::Settings {
+            country: Some(*b"DE"),
+            mac: Some(mac()),
+            tick: || unsafe { platform::feed_watchdog() },
+        };
+        let mut device = wifi::start(&mut Console, FIRMWARE, NVRAM, &settings, buffers)?;
+        static SCANNED: AtomicBool = AtomicBool::new(false);
+        if !SCANNED.swap(true, Relaxed) {
+            device.scan(&mut Console)?;
+        }
+        Ok(device)
+    }
+
+    fn connect() -> Result<Link<'static>, usb::Error> {
+        let (Some(ssid), Some(key)) = (SSID, KEY.and_then(hex)) else {
+            unreachable!()
+        };
+        start()
+            .and_then(|device| {
+                Link::join(&mut Console, device, ssid.as_bytes(), key, || unsafe {
+                    platform::feed_watchdog()
+                })
+            })
+            .map_err(|error| {
+                let _ = writeln!(Console, "Wi-Fi: {error:?}");
+                usb::Error::Timeout
+            })
+    }
+
+    pub extern "C" fn thread() {
+        if SSID.is_some() && KEY.is_some() {
+            network::run(connect);
+        }
+        if let Err(error) = start() {
+            let _ = writeln!(Console, "Wi-Fi: {error:?}");
+        }
+        loop {
+            sched::wait_event(u32::MAX);
+        }
+    }
+}
+
+/// Without the firmware only finds the chip.
+#[cfg(not(wifi_firmware))]
+fn probe_wifi() {
+    if let Err(error) = mantos_arm_smoke::tab::wifi::probe(&mut Console) {
+        let _ = writeln!(Console, "Wi-Fi: {error:?}");
+    }
+}
+
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let _ = writeln!(
@@ -89,11 +207,20 @@ fn run() -> Result<(), Stage> {
         "Memory for programs: {} MiB. Starting status.",
         memory::total() >> 20
     );
+    #[cfg(not(wifi_firmware))]
+    probe_wifi();
+    unsafe { platform::feed_watchdog() };
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
+    #[cfg(wifi_firmware)]
+    {
+        let _ = runtime::start::<Pi>("/bin/webserver", &[]);
+        let _ = runtime::start::<Pi>("/bin/telnetd", &[]);
+    }
     let mut scheduled = SCHEDULE.iter().peekable();
     let mut pictures = screen::pictures();
     let mut answered = ticks();
     let mut second = 0;
+    let mut address = 0;
     loop {
         let now = ticks();
         if screen::pictures() != pictures {
@@ -105,6 +232,12 @@ fn run() -> Result<(), Stage> {
         }
         if now >= RUN_TICKS {
             return Ok(());
+        }
+        let ip = network::with_stack(|stack| stack.config().ip);
+        if ip != address {
+            address = ip;
+            let [a, b, c, d] = ip.to_be_bytes();
+            let _ = writeln!(Console, "Network: address {a}.{b}.{c}.{d}");
         }
         if now >= (second + 1) * SECOND {
             second += 1;
@@ -144,8 +277,12 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         if !memory::initialize(atags) {
             finish(Err(Stage::Memory));
         }
+        #[cfg(wifi_firmware)]
+        network::configure(wireless::NETWORK, Some(wireless::mac()));
         interrupts::initialize();
         sched::spawn(first);
+        #[cfg(wifi_firmware)]
+        sched::spawn(wireless::thread);
         sched::start()
     }
 }

@@ -9,7 +9,8 @@
 //!
 //! Nothing is expected from the bootloader: the controller is clocked from the
 //! 24 MHz crystal, halved in the controller, so the card clock is at most
-//! 12 MHz. Pins and power of the slot are the caller's business.
+//! 12 MHz. Only [`DwMmc::set_fast_clock`] uses the MPLL, if it is running. Pins
+//! and power of the slot are the caller's business.
 
 use super::super::{Mmio, Registers};
 
@@ -45,6 +46,12 @@ pub(super) const SRC_MASK_FSYS: usize = 0x1_0340;
 pub(super) const DIV_FSYS1: usize = 0x1_054c;
 pub(super) const GATE_TOP_SCLK_FSYS: usize = 0x1_0840;
 pub(super) const GATE_IP_FSYS: usize = 0x1_0944;
+const MPLL_CON0: usize = 0x1_0180;
+const SRC_TOP6: usize = 0x1_0218;
+/// The MPLL is switched on and locked.
+const PLL_RUNNING: u32 = 1 << 31 | 1 << 29;
+/// The clock source of MMC controllers in `SRC_FSYS` which is the MPLL.
+const SOURCE_MPLL: u32 = 3;
 
 pub(super) const CTRL: usize = 0x00;
 const PWREN: usize = 0x04;
@@ -61,6 +68,8 @@ pub(super) const CMD: usize = 0x2c;
 pub(super) const RESP0: usize = 0x30;
 pub(super) const RINTSTS: usize = 0x44;
 pub(super) const STATUS: usize = 0x48;
+const TCBCNT: usize = 0x5c;
+const TBBCNT: usize = 0x60;
 pub(super) const VERID: usize = 0x6c;
 pub(super) const HCON: usize = 0x70;
 const UHS_REG: usize = 0x74;
@@ -71,8 +80,8 @@ const CDTHRCTL: usize = 0x100;
 const MPSBEGIN0: usize = 0x1200;
 const MPSEND0: usize = 0x1204;
 const MPSCTRL0: usize = 0x120c;
-/// Valid; non-secure read and write, secure write.
-const MPSCTRL_OPEN: u32 = 0x71;
+/// Valid; secure and non-secure read and write, as Samsung's kernel sets it.
+const MPSCTRL_OPEN: u32 = 0xf1;
 
 /// Controller, FIFO and DMA reset.
 pub(super) const CTRL_RESETS: u32 = 7;
@@ -190,6 +199,33 @@ pub enum Data<'a> {
     Write(&'a [u8]),
 }
 
+impl<'a> Data<'a> {
+    pub fn len(&self) -> usize {
+        match self {
+            Data::Read(buffer) => buffer.len(),
+            Data::Write(buffer) => buffer.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The first `middle` bytes and the rest.
+    pub fn split_at(self, middle: usize) -> (Data<'a>, Data<'a>) {
+        match self {
+            Data::Read(buffer) => {
+                let (first, rest) = buffer.split_at_mut(middle);
+                (Data::Read(first), Data::Read(rest))
+            }
+            Data::Write(buffer) => {
+                let (first, rest) = buffer.split_at(middle);
+                (Data::Write(first), Data::Write(rest))
+            }
+        }
+    }
+}
+
 pub struct DwMmc<R, C> {
     host: R,
     cmu: R,
@@ -199,6 +235,8 @@ pub struct DwMmc<R, C> {
     /// Offset of the FIFO and the 32-bit words per FIFO entry.
     fifo: usize,
     lanes: usize,
+    /// The clock which the card clock divider gets.
+    input_hz: u32,
     /// The next command is preceded by the 80 initialization clocks.
     send_init: bool,
 }
@@ -226,6 +264,7 @@ impl<R: Registers, C: FnMut() -> u32> DwMmc<R, C> {
             slot,
             fifo: 0x200,
             lanes: 1,
+            input_hz: INPUT_HZ,
             send_init: false,
         }
     }
@@ -299,17 +338,45 @@ impl<R: Registers, C: FnMut() -> u32> DwMmc<R, C> {
 
     /// Sets the card clock to at most `hertz` and returns what it is now.
     pub fn set_clock(&mut self, hertz: u32) -> Result<u32, MmcError> {
-        let divider = if hertz >= INPUT_HZ {
+        let input = self.input_hz;
+        let divider = if hertz >= input {
             0
         } else {
-            INPUT_HZ.div_ceil(2 * hertz.max(1)).min(255)
+            input.div_ceil(2 * hertz.max(1)).min(255)
         };
         for (register, value) in [(CLKENA, 0), (CLKDIV, divider), (CLKENA, 1)] {
-            self.host.write(register, value);
-            self.host.write(CMDARG, 0);
-            self.start(CMD_UPDATE_CLOCK | CMD_WAIT_DATA)?;
+            self.update_clock(register, value)?;
         }
-        Ok(INPUT_HZ / (2 * divider).max(1))
+        Ok(input / (2 * divider).max(1))
+    }
+
+    /// Like [`set_clock`](Self::set_clock), but divides the MPLL instead of the
+    /// crystal. Without a running MPLL it stays with the crystal.
+    pub fn set_fast_clock(&mut self, hertz: u32) -> Result<u32, MmcError> {
+        let pll = self.cmu.read(MPLL_CON0);
+        let (m, p, s) = (pll >> 16 & 0x3ff, pll >> 8 & 0x3f, pll & 7);
+        if pll & PLL_RUNNING != PLL_RUNNING || p == 0 || self.cmu.read(SRC_TOP6) & 1 == 0 {
+            return self.set_clock(hertz);
+        }
+        let pll_hz = 24_000_000 * u64::from(m) / u64::from(p << s);
+        // CLKSEL halves the result once more.
+        let divider = pll_hz.div_ceil(2 * u64::from(hertz.max(1))).clamp(1, 1024) as u32;
+        self.update_clock(CLKENA, 0)?;
+        let channel = self.slot.channel();
+        let source = 8 + 4 * channel;
+        let shift = 10 * channel;
+        update(&mut self.cmu, DIV_FSYS1, 0x3ff << shift, (divider - 1) << shift);
+        update(&mut self.cmu, SRC_FSYS, 7 << source, SOURCE_MPLL << source);
+        self.cmu.sync();
+        self.delay(10);
+        self.input_hz = (pll_hz / u64::from(2 * divider)) as u32;
+        self.set_clock(hertz)
+    }
+
+    fn update_clock(&mut self, register: usize, value: u32) -> Result<(), MmcError> {
+        self.host.write(register, value);
+        self.host.write(CMDARG, 0);
+        self.start(CMD_UPDATE_CLOCK | CMD_WAIT_DATA)
     }
 
     /// Uses four data lines. Tell the card first.
@@ -346,6 +413,12 @@ impl<R: Registers, C: FnMut() -> u32> DwMmc<R, C> {
         [0, 4, 8, 12].map(|offset| self.host.read(RESP0 + offset))
     }
 
+    /// The raw interrupt status, the status and the data byte counts of the
+    /// card and of the FIFO, to see where a transfer stopped.
+    pub fn state(&self) -> [u32; 4] {
+        [RINTSTS, STATUS, TCBCNT, TBBCNT].map(|offset| self.host.read(offset))
+    }
+
     /// Sends a command with a 48-bit response and moves `data` in blocks of
     /// `block_size` bytes, of which the length must be a multiple. The data
     /// moves only if `accept` takes the response. Returns the response.
@@ -360,9 +433,10 @@ impl<R: Registers, C: FnMut() -> u32> DwMmc<R, C> {
         data: Data<'_>,
         accept: impl FnOnce(u32) -> bool,
     ) -> Result<u32, MmcError> {
-        let (length, direction) = match &data {
-            Data::Read(buffer) => (buffer.len(), 0),
-            Data::Write(buffer) => (buffer.len(), CMD_WRITE),
+        let length = data.len();
+        let direction = match data {
+            Data::Read(_) => 0,
+            Data::Write(_) => CMD_WRITE,
         };
         if block_size == 0 || block_size > 0xffff || length == 0 || length % block_size != 0 {
             return Err(MmcError::Unsupported);
@@ -395,6 +469,7 @@ impl<R: Registers, C: FnMut() -> u32> DwMmc<R, C> {
         update(cmu, SRC_FSYS, 7 << source, 0);
         update(cmu, DIV_FSYS1, 0x3ff << (10 * channel), 0);
         cmu.sync();
+        self.input_hz = INPUT_HZ;
         self.delay(10);
     }
 
@@ -584,6 +659,24 @@ mod tests {
         let data: Vec<_> = host.writes.iter().filter(|w| w.0 >= 0x200).collect();
         assert_eq!(data, [&(0x200, 0x0403_0201), &(0x204, 5)]);
         assert_eq!((host.value(BLKSIZ), host.value(BYTCNT)), (5, 5));
+    }
+
+    #[test]
+    fn divides_the_mpll_only_while_it_runs() {
+        // 24 MHz * 266 / 3 / 4 = 532 MHz.
+        let running = PLL_RUNNING | 266 << 16 | 3 << 8 | 2;
+        for (mpll, hertz, source, divider) in [(running, 24_181_818, 3, 10), (0, 12_000_000, 0, 0)] {
+            let mut mmc = controller(Slot::Wifi);
+            mmc.reset().unwrap();
+            let cmu = mmc.registers().1;
+            cmu.write(MPLL_CON0, mpll);
+            cmu.write(SRC_TOP6, 1);
+            assert_eq!(mmc.set_fast_clock(25_000_000), Ok(hertz));
+            let cmu = mmc.registers().1;
+            assert_eq!(cmu.value(SRC_FSYS) >> 12 & 7, source);
+            assert_eq!(cmu.value(DIV_FSYS1) >> 10 & 0x3ff, divider);
+            assert_eq!(mmc.registers().0.value(CLKDIV), 0);
+        }
     }
 
     #[test]
