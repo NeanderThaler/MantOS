@@ -1,0 +1,237 @@
+//! The one thing MantOS may write on a card: the sectors of a log file which was
+//! made there beforehand.
+//!
+//! [`LogOnly`] wraps the card and refuses every write until a log file is found,
+//! and then lets through only writes to the sectors of that file. Nothing of the
+//! file system changes: not its FAT or bitmap, its directories or the size and
+//! date of the file.
+//!
+//! The file holds one run: [`MAGIC`], then the text, then zeros. [`LogFile`]
+//! clears the text of the run before and accepts only a file which starts with
+//! zeros or [`MAGIC`].
+
+use crate::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
+use crate::volume::{Volume, VolumeError};
+
+/// The first bytes of a log file that MantOS has written.
+pub const MAGIC: &[u8] = b"MANTOS LOG\n";
+/// Separate parts of the card that a log file may be made of.
+pub const MAX_RUNS: usize = 64;
+/// The smallest log file, in sectors.
+const MIN_SECTORS: u64 = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogError {
+    Volume(VolumeError),
+    Device(BlockError),
+    TooSmall,
+    TooFragmented,
+    /// The file has other content.
+    NotALog,
+    /// A log file is in use already.
+    Busy,
+}
+
+/// The sectors of a file, as ranges of the card.
+#[derive(Clone, Copy)]
+pub struct Runs {
+    list: [(u64, u64); MAX_RUNS],
+    count: usize,
+}
+
+impl Runs {
+    pub const EMPTY: Self = Self {
+        list: [(0, 0); MAX_RUNS],
+        count: 0,
+    };
+
+    /// Appends a range. Returns `false` if there are too many or it overlaps.
+    pub fn add(&mut self, first: u64, sectors: u64) -> bool {
+        let overlaps = self.list[..self.count]
+            .iter()
+            .any(|&(start, length)| first < start + length && start < first + sectors);
+        if overlaps || sectors == 0 {
+            return false;
+        }
+        match self.list[..self.count].last_mut() {
+            Some(last) if last.0 + last.1 == first => last.1 += sectors,
+            _ if self.count < MAX_RUNS => {
+                self.list[self.count] = (first, sectors);
+                self.count += 1;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Keeps the first `sectors` sectors.
+    fn truncate(&mut self, mut sectors: u64) {
+        for index in 0..self.count {
+            let length = &mut self.list[index].1;
+            *length = (*length).min(sectors);
+            sectors -= *length;
+            if sectors == 0 {
+                self.count = index + 1;
+            }
+        }
+    }
+
+    pub fn ranges(&self) -> &[(u64, u64)] {
+        &self.list[..self.count]
+    }
+
+    pub fn sectors(&self) -> u64 {
+        self.ranges().iter().map(|run| run.1).sum()
+    }
+
+    pub fn contains(&self, lba: u64) -> bool {
+        self.ranges()
+            .iter()
+            .any(|&(start, length)| lba >= start && lba - start < length)
+    }
+
+    /// The sector of the card which holds sector `index` of the file.
+    pub fn sector(&self, mut index: u64) -> Option<u64> {
+        for &(start, length) in self.ranges() {
+            if index < length {
+                return Some(start + index);
+            }
+            index -= length;
+        }
+        None
+    }
+}
+
+/// A card which can be written only inside the log file.
+pub struct LogOnly<B> {
+    device: B,
+    allowed: Runs,
+}
+
+impl<B: BlockDevice> LogOnly<B> {
+    pub fn new(device: B) -> Self {
+        Self {
+            device,
+            allowed: Runs::EMPTY,
+        }
+    }
+
+    /// For messages; it cannot write.
+    pub fn device(&self) -> &B {
+        &self.device
+    }
+}
+
+impl<B: BlockDevice> BlockDevice for LogOnly<B> {
+    fn sector_count(&self) -> u64 {
+        self.device.sector_count()
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.device.flush()
+    }
+
+    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        self.device.read_sector(lba, buffer)
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        if !self.allowed.contains(lba) {
+            return Err(BlockError::WriteUnsupported);
+        }
+        self.device.write_sector(lba, buffer)
+    }
+}
+
+/// The sectors of a prepared log file: the whole sectors of its written size.
+pub fn find<B: BlockDevice>(volume: &mut Volume<B>, path: &str) -> Result<Runs, LogError> {
+    let mut runs = Runs::EMPTY;
+    let mut fits = true;
+    let size = volume
+        .file_runs(path, &mut |first, sectors| fits &= runs.add(first, sectors))
+        .map_err(LogError::Volume)?;
+    if !fits {
+        return Err(LogError::TooFragmented);
+    }
+    let sectors = size / SECTOR_SIZE as u64;
+    if sectors < MIN_SECTORS || sectors > runs.sectors() {
+        return Err(LogError::TooSmall);
+    }
+    runs.truncate(sectors);
+    Ok(runs)
+}
+
+/// The progress of writing the log.
+pub struct LogFile {
+    /// Bytes of [`MAGIC`] and text which are on the card.
+    written: usize,
+    /// The next sector which may still hold text of the run before.
+    clear: Option<u64>,
+}
+
+impl LogFile {
+    /// Allows writes to the file's sectors, if it is a log file.
+    pub fn open<B: BlockDevice>(card: &mut LogOnly<B>, runs: Runs) -> Result<Self, LogError> {
+        if card.allowed.count != 0 {
+            return Err(LogError::Busy);
+        }
+        let first = runs.sector(0).ok_or(LogError::TooSmall)?;
+        let mut sector = [0; SECTOR_SIZE];
+        card.read_sector(first, &mut sector)
+            .map_err(LogError::Device)?;
+        if !sector.starts_with(MAGIC) && sector != [0; SECTOR_SIZE] {
+            return Err(LogError::NotALog);
+        }
+        card.allowed = runs;
+        Ok(Self {
+            written: 0,
+            clear: Some(1),
+        })
+    }
+
+    /// Writes at most one sector: first clears the old log, then puts `text` there,
+    /// which only grows between calls. Returns whether more is to be done. What
+    /// does not fit into the file is left out.
+    pub fn step<B: BlockDevice>(
+        &mut self,
+        card: &mut LogOnly<B>,
+        text: &[u8],
+    ) -> Result<bool, LogError> {
+        let sectors = card.allowed.sectors();
+        let lba = |index| card.allowed.sector(index).ok_or(LogError::TooSmall);
+        let mut sector = [0; SECTOR_SIZE];
+        if let Some(index) = self.clear {
+            if index < sectors {
+                let lba = lba(index)?;
+                card.read_sector(lba, &mut sector)
+                    .map_err(LogError::Device)?;
+                if sector != [0; SECTOR_SIZE] {
+                    card.write_sector(lba, &[0; SECTOR_SIZE])
+                        .map_err(LogError::Device)?;
+                    self.clear = Some(index + 1);
+                    return Ok(true);
+                }
+            }
+            self.clear = None;
+        }
+        let length = (MAGIC.len() + text.len()).min(sectors as usize * SECTOR_SIZE);
+        if self.written >= length {
+            return Ok(false);
+        }
+        let index = self.written / SECTOR_SIZE;
+        let start = index * SECTOR_SIZE;
+        sector = [0; SECTOR_SIZE];
+        let bytes = MAGIC.iter().chain(text).skip(start).take(length - start);
+        for (to, &from) in sector.iter_mut().zip(bytes) {
+            // Zeros mark the end.
+            *to = if from == 0 { b' ' } else { from };
+        }
+        let lba = card
+            .allowed
+            .sector(index as u64)
+            .ok_or(LogError::TooSmall)?;
+        card.write_sector(lba, &sector).map_err(LogError::Device)?;
+        self.written = length.min(start + SECTOR_SIZE);
+        Ok(self.written < length)
+    }
+}

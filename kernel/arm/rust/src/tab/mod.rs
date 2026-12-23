@@ -17,6 +17,8 @@ pub mod ram_console;
 pub mod screen;
 pub mod sdio;
 pub mod sdmmc;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub mod storage;
 pub mod touch;
 pub mod usb_cdc;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
