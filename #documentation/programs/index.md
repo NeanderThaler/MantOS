@@ -21,7 +21,8 @@ This section documents the source directories in [programs/](../../programs/). T
 | `demo` | Standalone visual dynamic-memory and multitasking benchmark | [Memory Lab](demo.md) |
 | `webserver` | Static HTTP server process for the QEMU e1000 network path | [Webserver](webserver.md) |
 | `fileserver` | Authenticated HTTP upload/download server | [Fileserver](fileserver.md) |
-| `telnetd` | Basic remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
+| `telnetd` | Password-protected remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
+| `passwd` | Set or change the system network password | [Passwd](passwd.md) |
 | `nslookup` | DNS A-record lookup with an optional server address | [nslookup](nslookup.md) |
 | `ping` | ICMP echo requests with reply and loss statistics | [ping](ping.md) |
 | `mrustc` | Self-hosted Rust-subset compiler and ELF64 generator | [mrustc](mrustc.md) |

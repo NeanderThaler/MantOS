@@ -1,60 +1,8 @@
-pub const LOCK_TICKS: u64 = 1000;
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AuthResult {
-    Ok,
-    Unauthorized,
-    Locked,
-}
-pub struct Login {
-    failures: u8,
-    locked_since: u64,
-    locked: bool,
-}
-impl Login {
-    pub const fn new() -> Self {
-        Self {
-            failures: 0,
-            locked_since: 0,
-            locked: false,
-        }
-    }
-    pub fn retry_after(&self, now: u64) -> u64 {
-        if !self.locked {
-            return 0;
-        }
-        let elapsed = now.wrapping_sub(self.locked_since);
-        if elapsed >= LOCK_TICKS {
-            0
-        } else {
-            (LOCK_TICKS - elapsed + 99) / 100
-        }
-    }
-    pub fn check(&mut self, header: Option<&[u8]>, password: &[u8], now: u64) -> AuthResult {
-        if self.locked {
-            if now.wrapping_sub(self.locked_since) < LOCK_TICKS {
-                return AuthResult::Locked;
-            }
-            self.locked = false;
-            self.failures = 0;
-        }
-        let Some(header) = header else {
-            return AuthResult::Unauthorized;
-        };
-        let mut decoded = [0u8; 512];
-        if valid(header, password, &mut decoded) {
-            self.failures = 0;
-            return AuthResult::Ok;
-        }
-        self.failures = self.failures.saturating_add(1);
-        if self.failures >= 5 {
-            self.locked = true;
-            self.locked_since = now;
-            AuthResult::Locked
-        } else {
-            AuthResult::Unauthorized
-        }
-    }
-}
+use mantos_sdk as sdk;
+
+pub use sdk::password::AuthResult;
+pub use sdk::password::Login;
+
 fn eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
 }
@@ -119,37 +67,16 @@ fn decode(input: &[u8], output: &mut [u8]) -> Option<usize> {
     }
     Some(written)
 }
-fn equal(left: &[u8], right: &[u8]) -> bool {
-    let mut difference = left.len() ^ right.len();
-    for index in 0..left.len().max(right.len()) {
-        difference |= usize::from(
-            left.get(index).copied().unwrap_or(0) ^ right.get(index).copied().unwrap_or(0),
-        );
-    }
-    difference == 0
-}
-fn valid(header: &[u8], password: &[u8], output: &mut [u8]) -> bool {
-    let Some(space) = header.iter().position(|b| *b == b' ') else {
-        return false;
-    };
-    if !eq(&header[..space], b"Basic") {
-        return false;
-    }
+pub fn password<'a>(header: &[u8], output: &'a mut [u8]) -> Option<&'a [u8]> {
+    let space = header.iter().position(|b| *b == b' ')?;
+    if !eq(&header[..space], b"Basic") { return None; }
     let mut start = space + 1;
-    while start < header.len() && header[start] == b' ' {
-        start += 1;
-    }
-    if start == header.len() {
-        return false;
-    }
-    let Some(length) = decode(&header[start..], output) else {
-        return false;
-    };
+    while start < header.len() && header[start] == b' ' { start += 1; }
+    if start == header.len() { return None; }
+    let length = decode(&header[start..], output)?;
     let credentials = &output[..length];
-    let Some(colon) = credentials.iter().position(|b| *b == b':') else {
-        return false;
-    };
-    equal(&credentials[..colon], b"mantos") & equal(&credentials[colon + 1..], password)
+    let colon = credentials.iter().position(|b| *b == b':')?;
+    sdk::password::equal(&credentials[..colon], b"mantos").then_some(&credentials[colon + 1..])
 }
 #[cfg(test)]
 mod tests {
@@ -157,39 +84,26 @@ mod tests {
     const GOOD: &[u8] = b"Basic bWFudG9zOnRlc3RwYXNzd29yZA==";
     #[test]
     fn strict_base64_and_login_checks() {
-        let password = b"testpassword";
         let mut output = [0; 512];
-        assert!(valid(GOOD, password, &mut output));
+        assert_eq!(password(GOOD, &mut output), Some(b"testpassword".as_slice()));
         for bad in [
             b"Basic bWFudG9zOnRlc3RwYXNzd29yZA".as_slice(),
             b"Basic bWFudG9zOnRlc3RwYXNzd29yZB==",
             b"Basic!!!!",
-            b"Basic bWFudG9zOndyb25n",
             b"Bearer bWFudG9zOnRlc3RwYXNzd29yZA==",
         ] {
-            assert!(!valid(bad, password, &mut output));
+            assert_eq!(password(bad, &mut output), None);
         }
     }
     #[test]
     fn lockout_and_missing_credentials() {
-        let password = b"testpassword";
         let mut login = Login::new();
-        for _ in 0..5 {
-            assert_eq!(login.check(None, password, 0), AuthResult::Unauthorized);
-        }
-        assert_eq!(login.check(Some(GOOD), password, 0), AuthResult::Ok);
-        for _ in 0..4 {
-            assert_eq!(
-                login.check(Some(b"Basic invalid"), password, 0),
-                AuthResult::Unauthorized
-            );
-        }
-        assert_eq!(
-            login.check(Some(b"Basic invalid"), password, 0),
-            AuthResult::Locked
-        );
+        for _ in 0..4 { assert_eq!(login.wrong(0), AuthResult::Unauthorized); }
+        assert_eq!(login.wrong(0), AuthResult::Locked);
         assert_eq!(login.retry_after(0), 10);
-        assert_eq!(login.check(Some(GOOD), password, 999), AuthResult::Locked);
-        assert_eq!(login.check(Some(GOOD), password, 1000), AuthResult::Ok);
+        assert_eq!(login.wrong(999), AuthResult::Locked);
+        assert_eq!(login.wrong(1000), AuthResult::Unauthorized);
+        login.correct();
+        assert!(!login.locked(1000));
     }
 }

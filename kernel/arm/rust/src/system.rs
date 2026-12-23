@@ -77,6 +77,7 @@ static FILES: [RamEntry; 4] = [
             program!("msh"),
             program!("nslookup"),
             program!("parent"),
+            program!("passwd"),
             program!("ping"),
             program!("status"),
             program!("telnetd"),
@@ -95,10 +96,7 @@ static FILES: [RamEntry; 4] = [
     RamEntry::file("hello.txt", b"Hello\n"),
     RamEntry::directory(
         "MantOS",
-        &[RamEntry::directory(
-            "conf",
-            &[setting!("keyboard.yml"), setting!("network.yml"), setting!("startup.yml")],
-        )],
+        &[include!(env!("MANTOS_PASSWORD_SETTING"))],
     ),
 ];
 const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.yml"));

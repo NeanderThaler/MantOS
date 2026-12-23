@@ -8,6 +8,12 @@ shift
 out=$tree/target/board
 mkdir -p "$out"
 rm -f "$out"/*
+if [ -z "${MANTOS_PASSWORD+x}" ]; then
+  MANTOS_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_hex(16))') || exit 1
+fi
+export MANTOS_PASSWORD
+printf '%s' "$MANTOS_PASSWORD" > "$out/password.txt"
+chmod 600 "$out/password.txt"
 export CARGO_TARGET_DIR=$W/board/$(basename "$tree")
 # The device tree of the real board is optional; it contains its serial number.
 board_tree=()

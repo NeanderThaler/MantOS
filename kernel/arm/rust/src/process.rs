@@ -267,6 +267,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
             screen::canvas_of(sched::current_id()).map_or(0, |canvas| screen::present(canvas).into())
         }
         SYS_GFX_MOUSE => read_mouse(first),
+        SYS_RANDOM => crate::random::call(first, second),
         number => dispatch::<Pi>(number, first, second, third),
     };
     result as u32

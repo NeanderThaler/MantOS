@@ -125,11 +125,23 @@ def settings_files(address, gateway, dns):
     network = f"address: {address}\n"
     if str(address) != "dhcp":
         network += f"gateway: {gateway}\ndns: {dns}\n"
-    return {
+    files = {
         "keyboard.yml": "layout: de\n",
         "network.yml": network,
-        "startup.yml": "programs:\n  - /bin/status\n  - /bin/webserver\n  - /bin/telnetd\n",
+        "startup.yml": "programs:\n  - /bin/status\n  - /bin/webserver\n  - /bin/telnetd\n  - /bin/fileserver\n",
     }
+    password = os.environ.get("MANTOS_PASSWORD")
+    if password is not None:
+        password_bytes = password.encode()
+        if not 8 <= len(password_bytes) <= 128:
+            raise ValueError("MANTOS_PASSWORD must contain 8 to 128 bytes")
+        salt = os.urandom(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password_bytes, salt, 20000)
+        files["password.yml"] = (
+            "algorithm: pbkdf2-sha256\niterations: 20000\n"
+            f"salt: {salt.hex()}\nhash: {digest.hex()}\n"
+        )
+    return files
 
 
 def build_programs(directory, address, gateway, dns):
@@ -141,7 +153,7 @@ def build_programs(directory, address, gateway, dns):
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("console", "demo", "fileserver", "hello", "load", "msh", "nslookup", "parent", "ping", "status", "telnetd", "top", "webserver", "worker"):
+    for name in ("console", "demo", "fileserver", "hello", "load", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker"):
         features = ["--features", "alloc"] if name == "worker" else []
         build_std = "core,alloc" if name == "worker" else "core"
         subprocess.run([
@@ -151,9 +163,17 @@ def build_programs(directory, address, gateway, dns):
         ], check=True, env=environment)
         update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
-    for name, content in settings_files(address, gateway, dns).items():
+    settings = settings_files(address, gateway, dns)
+    for name, content in settings.items():
         update(programs / name, content.encode())
+    if "password.yml" not in settings:
+        (programs / "password.yml").unlink(missing_ok=True)
+    entries = "".join(f'            setting!("{name}"),\n' for name in settings)
+    (directory / "password_setting.rs").write_text(
+        'RamEntry::directory("conf", &[\n' + entries + '        ])'
+    )
     os.environ["MANTOS_PROGRAMS"] = str(programs)
+    os.environ["MANTOS_PASSWORD_SETTING"] = str(directory / "password_setting.rs")
 
 
 def ethernet_config(args, parser):
