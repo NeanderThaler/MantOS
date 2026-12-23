@@ -200,6 +200,8 @@ pub fn registers() -> [(&'static str, u32); 8] {
 
 pub struct Dwc {
     pub activity: Activity,
+    pub nak: u32,
+    pub nyet: u32,
     buffer: *mut u8,
     pause: Option<fn(u32)>,
     started: u32,
@@ -219,6 +221,8 @@ impl Dwc {
     pub unsafe fn init(buffer: *mut Bounce, pause: Option<fn(u32)>) -> Result<Self, Error> {
         let mut host = Self {
             activity: Activity::default(),
+            nak: 0,
+            nyet: 0,
             buffer: buffer.cast(),
             pause,
             started: clock(),
@@ -374,15 +378,12 @@ impl Dwc {
             let irq = read(HCINT);
             self.activity.interrupts = irq;
             self.activity.transfer_size = read(HCTSIZ);
-            #[cfg(feature = "usb-thread")]
-            crate::usb_diagnosis::with_log(|log| {
-                if irq & NAK != 0 {
-                    log.nak = log.nak.saturating_add(1);
-                }
-                if irq & NYET != 0 {
-                    log.nyet = log.nyet.saturating_add(1);
-                }
-            });
+            if irq & NAK != 0 {
+                self.nak = self.nak.saturating_add(1);
+            }
+            if irq & NYET != 0 {
+                self.nyet = self.nyet.saturating_add(1);
+            }
             port()?;
             result?;
             let input = channel & IN != 0;
@@ -678,6 +679,8 @@ mod tests {
             buffer: core::ptr::null_mut(),
             pause: None,
             activity: Activity::default(),
+            nak: 0,
+            nyet: 0,
             started: 0,
             poisoned: false,
             data1: [0x0002_0006; 128],
@@ -703,6 +706,8 @@ mod tests {
             buffer: core::ptr::null_mut(),
             pause: None,
             activity: Activity::default(),
+            nak: 0,
+            nyet: 0,
             started: 0,
             poisoned: false,
             data1: [0; 128],

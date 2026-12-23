@@ -88,16 +88,11 @@ def prepare(base, kernel, directory, scenario):
 def boot(disk, directory, scenario, timeout):
     serial = directory / f"{scenario}.serial"
     process = None
-    ready = directory / f"{scenario}.ready"
     try:
-        command = " ".join([
-            "printf ready >", str(ready), "; exec qemu-system-x86_64",
-            "-machine pc,accel=tcg -m 128M -display none -no-shutdown",
-            "-boot order=c,menu=off -net none -serial", f"file:{serial}",
-            "-drive", f"file={disk},format=raw,if=ide",
-        ])
         process = subprocess.Popen([
-            "flock", "-F", "/tmp/mantos-heavy.lock", "-c", command,
+            "qemu-system-x86_64", "-machine", "pc,accel=tcg", "-m", "128M",
+            "-display", "none", "-no-shutdown", "-boot", "order=c,menu=off", "-net", "none",
+            "-serial", f"file:{serial}", "-drive", f"file={disk},format=raw,if=ide",
         ], cwd=ROOT)
         expected = {
             "current": b"boot: kernel set=current",
@@ -106,10 +101,6 @@ def boot(disk, directory, scenario, timeout):
             "large": b"boot: kernel set=current",
             "clustered": b"boot: kernel set=current",
         }[scenario]
-        while not ready.exists() and process.poll() is None:
-            time.sleep(0.1)
-        if not ready.exists():
-            raise RuntimeError(f"{scenario}: QEMU did not start: {process.poll()}")
         deadline = time.monotonic() + timeout
         data = b""
         while time.monotonic() < deadline:
