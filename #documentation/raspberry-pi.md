@@ -166,6 +166,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-23 | Files with a running clock, protected program memory, random TCP numbers, answer to Ctrl+C | **Passed** | Messages between programs: 0.7 ms for 4 KiB, 90 ms for 1 MiB in shared memory; up 2,602 KB/s, down 3,745 KB/s; `0376463cd3a3…` |
 | 2026-12-23 | Module manager; the watchdog notices a USB thread that hangs | **Passed** | A module crashed on purpose, its fallback answered, and a new version replaced it, all in 1.2 s; up 1,937 KB/s, down 3,065 KB/s; `342b748f86f1…` |
 | 2026-12-23 | The same, merged with the code for the tablet | **Passed** | Up 2,698 to 2,778 KB/s, down 3,156 to 3,897 KB/s in three rounds; messages: 0.5 ms for a small one, 60 ms for 1 MiB; `ca82761e0ad8…` |
+| 2026-12-23 | Milestone 3 so far: clock and date from the internet, kernel of up to 3 MiB, driver for USB sticks (no stick connected) | **Passed** | The date was right to the second; up 2,426 to 2,869 KB/s, down 2,924 to 3,682 KB/s; messages were slower than before: 0.9 ms for a small one, 120 ms for 1 MiB; `6e41c135a219…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)
