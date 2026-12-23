@@ -112,6 +112,9 @@ fn consume(events: InputEvents) {
 }
 
 pub const BURST: usize = 16;
+/// An answer to a frame usually comes within a millisecond. A thread that slept
+/// until the next tick would find it only after ten.
+pub const BUSY_MS: u64 = 5;
 pub const LINK_CHECK_MS: u64 = 1000;
 pub const NEGOTIATION_CHECK_MS: u64 = 100;
 pub const NETWORK_RETRY_MS: u64 = 2000;
@@ -151,8 +154,9 @@ pub struct RoundState {
     pub errors: u32,
     /// The cable is connected, and the adapter is ready.
     pub active: bool,
-    /// A full receive burst has more work queued for the next round.
+    /// Frames passed a moment ago, so more are expected at once.
     pub busy: bool,
+    last_frame_ms: Option<u64>,
     pub(crate) link: Link,
 }
 
@@ -164,6 +168,7 @@ impl RoundState {
             errors: 0,
             active: false,
             busy: false,
+            last_frame_ms: None,
             link: Link::Missing,
         }
     }
@@ -268,8 +273,8 @@ fn serve_network<H: Host, S: RoundStack>(
             Err(_) => {}
         }
     }
-    state.busy = false;
     if !state.active {
+        state.last_frame_ms = None;
         return true;
     }
     #[cfg(target_arch = "arm")]
@@ -278,11 +283,10 @@ fn serve_network<H: Host, S: RoundStack>(
     let mut frame_storage = [0; MAX_FRAME + 4];
     #[cfg(not(target_arch = "arm"))]
     let frame = &mut frame_storage;
-    let mut received = 0;
     for _ in 0..BURST {
         match adapter.receive(host.as_deref_mut(), &mut *frame) {
             Ok(Some(length)) => {
-                received += 1;
+                state.last_frame_ms = Some(now_ms);
                 state.errors = 0;
                 stack.receive_frame(&frame[..length]);
             }
@@ -291,14 +295,17 @@ fn serve_network<H: Host, S: RoundStack>(
             Err(_) => {}
         }
     }
-    state.busy = received == BURST;
     let outgoing = &mut frame[..MAX_FRAME];
     while let Some(length) = stack.take_frame(&mut *outgoing) {
         let sent = adapter.transmit(host.as_deref_mut(), &outgoing[..length]);
         if sent.is_err() && state.has_failed() {
             return false;
         }
+        state.last_frame_ms = Some(now_ms);
     }
+    state.busy = state
+        .last_frame_ms
+        .is_some_and(|last| now_ms < last + BUSY_MS);
     true
 }
 
