@@ -97,7 +97,12 @@ fn interval_ms(route: Route, interval: u8) -> u64 {
     } else {
         u64::from(interval)
     };
-    ms.max(1)
+    if route.speed == crate::usb::Speed::Low {
+        // The keyboard keeps its report until asked; 20 ms still meets the 30 ms bound.
+        ms.max(20)
+    } else {
+        ms.max(1)
+    }
 }
 
 fn consume(events: InputEvents) {
@@ -111,6 +116,7 @@ pub const LINK_CHECK_MS: u64 = 1000;
 pub const NEGOTIATION_CHECK_MS: u64 = 100;
 pub const NETWORK_RETRY_MS: u64 = 2000;
 pub const SCAN_MS: u64 = 10;
+pub const IDLE_SCAN_MS: u64 = 250;
 pub const MAX_NETWORK_ERRORS: u32 = 8;
 
 #[cfg(target_arch = "arm")]
@@ -145,6 +151,8 @@ pub struct RoundState {
     pub errors: u32,
     /// The cable is connected, and the adapter is ready.
     pub active: bool,
+    /// A full receive burst has more work queued for the next round.
+    pub busy: bool,
     pub(crate) link: Link,
 }
 
@@ -155,6 +163,7 @@ impl RoundState {
             last_link_ms: 0,
             errors: 0,
             active: false,
+            busy: false,
             link: Link::Missing,
         }
     }
@@ -176,11 +185,11 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     state: &mut RoundState,
     now_ms: u64,
 ) -> Result<(), Error> {
+    state.busy = false;
     #[cfg(feature = "serial-network")]
     if let Some(host) = host.as_deref_mut() {
         let _ = service.poll(host, now_ms);
-        if now_ms >= state.last_scan_ms + SCAN_MS {
-            state.last_scan_ms = now_ms;
+        if service.scan_due(state, now_ms) {
             let _ = service.scan_step(host);
         }
     }
@@ -196,8 +205,7 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     #[cfg(not(feature = "serial-network"))]
     if let Some(host) = host.as_deref_mut() {
         service.poll(host, now_ms)?;
-        if now_ms >= state.last_scan_ms + SCAN_MS {
-            state.last_scan_ms = now_ms;
+        if service.scan_due(state, now_ms) {
             service.scan_step(host)?;
         }
     }
@@ -260,6 +268,7 @@ fn serve_network<H: Host, S: RoundStack>(
             Err(_) => {}
         }
     }
+    state.busy = false;
     if !state.active {
         return true;
     }
@@ -269,9 +278,11 @@ fn serve_network<H: Host, S: RoundStack>(
     let mut frame_storage = [0; MAX_FRAME + 4];
     #[cfg(not(target_arch = "arm"))]
     let frame = &mut frame_storage;
+    let mut received = 0;
     for _ in 0..BURST {
         match adapter.receive(host.as_deref_mut(), &mut *frame) {
             Ok(Some(length)) => {
+                received += 1;
                 state.errors = 0;
                 stack.receive_frame(&frame[..length]);
             }
@@ -280,6 +291,7 @@ fn serve_network<H: Host, S: RoundStack>(
             Err(_) => {}
         }
     }
+    state.busy = received == BURST;
     let outgoing = &mut frame[..MAX_FRAME];
     while let Some(length) = stack.take_frame(&mut *outgoing) {
         let sent = adapter.transmit(host.as_deref_mut(), &outgoing[..length]);
@@ -301,6 +313,7 @@ pub struct Service {
     discovery_port: u8,
     quarantine: u32,
     scan_port: u8,
+    fast_scan_steps: u16,
 }
 
 impl Service {
@@ -316,6 +329,7 @@ impl Service {
             discovery_port: 0,
             quarantine: 0,
             scan_port: 2,
+            fast_scan_steps: 0,
         }
     }
 
@@ -354,6 +368,7 @@ impl Service {
         self.attempts = [0; 6];
         self.first_port = 2;
         self.scan_port = 2;
+        self.fast_scan_steps = 300;
     }
 
     pub fn attach_hub(&mut self, hub: HubInfo, first_port: u8) {
@@ -362,6 +377,7 @@ impl Service {
         self.scan_port = first_port;
         self.discovery = None;
         self.discovery_port = 0;
+        self.fast_scan_steps = 300;
     }
 
     pub fn attach_direct(&mut self, info: &DeviceInfo) -> Result<(), Error> {
@@ -452,6 +468,20 @@ impl Service {
         self.scan_error(port, error)
     }
 
+    fn scan_due(&mut self, state: &mut RoundState, now_ms: u64) -> bool {
+        let interval = if self.discovery.is_some() || self.fast_scan_steps != 0 {
+            SCAN_MS
+        } else {
+            IDLE_SCAN_MS
+        };
+        if now_ms < state.last_scan_ms + interval {
+            return false;
+        }
+        state.last_scan_ms = now_ms;
+        self.fast_scan_steps = self.fast_scan_steps.saturating_sub(1);
+        true
+    }
+
     /// Performs one bounded discovery operation. Network rounds call this between
     /// transfers; no call scans a whole port or waits for a complete enumeration.
     pub fn scan_step(&mut self, host: &mut impl Host) -> Result<bool, Error> {
@@ -477,6 +507,9 @@ impl Service {
             }
         };
         if state.changed || !state.connected {
+            if state.changed {
+                self.fast_scan_steps = 300;
+            }
             self.port_changed(port);
             self.scan_port += 1;
             return Ok(false);

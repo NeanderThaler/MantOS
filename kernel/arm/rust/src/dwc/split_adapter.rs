@@ -170,22 +170,26 @@ impl Dwc {
     }
     fn split_packet(&mut self, command: Command, data: &mut [u8]) -> Result<PacketResult, Error> {
         let result = self.split_packet_inner(command, data);
-        #[cfg(feature = "usb-thread")]
-        crate::usb_diagnosis::with_log(|log| match result {
-            Ok(PacketResult::Nak) => log.nak = log.nak.saturating_add(1),
-            Ok(PacketResult::Nyet) => log.nyet = log.nyet.saturating_add(1),
-            Err(error) => log.failure(
-                crate::usb_diagnosis::time_ms(),
-                "split-packet",
-                self.activity.setup,
-                self.activity.interrupts,
-                self.activity.transfer_size,
-                read(HCSPLT),
-                read(HPRT),
-                error as u32,
-            ),
+        match result {
+            Ok(PacketResult::Nak) => self.nak = self.nak.saturating_add(1),
+            Ok(PacketResult::Nyet) => self.nyet = self.nyet.saturating_add(1),
+            Err(error) => {
+                #[cfg(feature = "usb-thread")]
+                crate::usb_diagnosis::with_log(|log| {
+                    log.failure(
+                        crate::usb_diagnosis::time_ms(),
+                        "split-packet",
+                        self.activity.setup,
+                        self.activity.interrupts,
+                        self.activity.transfer_size,
+                        read(HCSPLT),
+                        read(HPRT),
+                        error as u32,
+                    )
+                });
+            }
             _ => {}
-        });
+        }
         result
     }
 }
