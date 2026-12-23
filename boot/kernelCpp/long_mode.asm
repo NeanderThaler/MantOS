@@ -17,7 +17,7 @@ enter_long_mode:
 
     mov ecx, 0xC0000080
     rdmsr
-    or eax, 0x100
+    or eax, 0x900            ; LME and NXE: shared data pages are non-executable
     wrmsr
 
     mov eax, cr0

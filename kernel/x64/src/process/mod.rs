@@ -22,6 +22,7 @@ pub use mantos_core::sched::State as ProcessState;
 
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
+static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
 
 /// The PC, as the shared process rules see it.
 pub enum Pc {}
@@ -147,16 +148,48 @@ impl Target for Pc {
         core::ptr::addr_of_mut!(TERMINALS)
     }
 
+    fn messages() -> *mut mantos_core::messages::Messages {
+        core::ptr::addr_of_mut!(MESSAGES)
+    }
+
+    fn allocate_page() -> Option<u64> {
+        physical::allocate_page()
+    }
+
+    fn free_page(page: u64) {
+        physical::free_page(page);
+    }
+
+    fn zero_page(page: u64) -> bool {
+        physical::zero_page(page)
+    }
+
+    fn pause() {
+        crate::sched::handle_pending();
+    }
+
+    fn shared_range(id: u32, pages: usize) -> Option<u64> {
+        record(id).and_then(|process| anonymous::shared_range(process, pages))
+    }
+
+    fn map_shared_page(id: u32, address: u64, page: *mut u8, writable: bool) -> bool {
+        record(id).is_some_and(|process| anonymous::map_shared(process, address, page as u64, writable))
+    }
+
+    fn unmap_shared_page(id: u32, address: u64) -> bool {
+        record(id).is_some_and(|process| anonymous::unmap_shared(process, address))
+    }
+
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
         crate::fs::file_system().map(|mut files| operation(&mut files))
     }
 
     /// Programs can write everything that they can read.
-    fn user_memory(address: u64, length: usize, _: bool) -> Option<*mut [u8]> {
+    fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]> {
         if length == 0 {
             return Some(&mut []);
         }
-        memory::valid_user_range(address, length)
+        memory::valid_user_range_write(address, length, write)
             .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
     }
 }
@@ -169,6 +202,10 @@ fn locked<T>(operation: impl FnOnce(&mut ProcessTable) -> T) -> T {
 pub fn current_record() -> Option<*mut Process> {
     let index = crate::sched::current_process()?;
     Some(locked(|table| table.record(index)))
+}
+
+pub fn record(id: u32) -> Option<*mut Process> {
+    locked(|table| table.find(id).map(|index| table.record(index)))
 }
 
 pub fn start(path: &str) -> Result<u32, i32> {
