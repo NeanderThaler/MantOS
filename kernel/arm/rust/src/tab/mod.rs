@@ -17,6 +17,13 @@ pub mod screen;
 pub mod sdio;
 pub mod sdmmc;
 pub mod touch;
+pub mod usb_cdc;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+mod usb_dwc3;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+mod usb_power;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub mod usb_serial;
 pub mod watchdog;
 pub mod wifi;
 #[cfg(all(target_arch = "arm", feature = "tab"))]

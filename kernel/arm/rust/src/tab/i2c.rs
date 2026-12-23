@@ -262,29 +262,39 @@ impl<R: Registers, D: FnMut(u32)> I2c for Controller<R, D> {
     }
 }
 
-/// An I²C master on two GPIOs, by default those of the PMIC's bus.
+/// An I²C master on two GPIOs.
 pub struct BitBang<P, D> {
     pins: P,
     delay: D,
+    bank: usize,
+    sda: u32,
+    scl: u32,
 }
 
 impl<P: Registers, D: FnMut(u32)> BitBang<P, D> {
     /// The PMIC's bus. `pins` starts at [`PINS_BASE`].
     pub fn pmic(pins: P, delay: D) -> Self {
-        Self { pins, delay }
+        Self { pins, delay, bank: GPB2, sda: 2, scl: 3 }
+    }
+
+    /// The bus of the MAX77803, with the USB switch: SDA GPB3.6, SCL GPB3.7, as in
+    /// Samsung's kernel. `pins` starts at [`PINS_BASE`].
+    pub fn max77803(pins: P, delay: D) -> Self {
+        Self { pins, delay, bank: GPB3, sda: 6, scl: 7 }
     }
 }
 
 impl<P: Registers, D: FnMut(u32)> I2c for BitBang<P, D> {
     fn transfer(&mut self, address: u8, out: &[u8], input: &mut [u8]) -> Result<(), Error> {
-        let functions = self.pins.read(GPB2 + CON);
-        let pulls = self.pins.read(GPB2 + PUD);
+        let bank = self.bank;
+        let functions = self.pins.read(bank + CON);
+        let pulls = self.pins.read(bank + PUD);
         let mut wire = Wire {
             pins: &mut self.pins,
             delay: &mut self.delay,
-            bank: GPB2,
-            sda: 2,
-            scl: 3,
+            bank,
+            sda: self.sda,
+            scl: self.scl,
         };
         for pin in [wire.sda, wire.scl] {
             configure_pin(wire.pins, wire.bank, pin, INPUT, PULL_UP);
@@ -293,8 +303,8 @@ impl<P: Registers, D: FnMut(u32)> I2c for BitBang<P, D> {
             .recover()
             .and_then(|()| wire.message(address, out, input));
         let stopped = wire.stop();
-        self.pins.write(GPB2 + PUD, pulls);
-        self.pins.write(GPB2 + CON, functions);
+        self.pins.write(bank + PUD, pulls);
+        self.pins.write(bank + CON, functions);
         self.pins.sync();
         result.and(stopped)
     }

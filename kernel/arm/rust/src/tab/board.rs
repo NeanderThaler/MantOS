@@ -176,6 +176,8 @@ const CRASH_SECONDS: u32 = 10;
 
 #[no_mangle]
 pub extern "Rust" fn mantos_tab_crash_reset() -> ! {
+    // The crash message also goes to the PC.
+    super::usb_serial::flush();
     mantos_tab_watchdog_feed();
     let start = mantos_tab_now();
     while mantos_tab_now().wrapping_sub(start) < CRASH_SECONDS * 1_000_000 {}
@@ -190,5 +192,6 @@ pub extern "Rust" fn mantos_tab_report_finish(stage: u32) -> ! {
             _ => writeln!(log, "\nMANTOS failed at stage {stage}"),
         };
     });
+    super::usb_serial::flush();
     new_watchdog().reset()
 }
