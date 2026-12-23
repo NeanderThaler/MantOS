@@ -1,6 +1,6 @@
 # Pre-kernel and 32-bit intermediary
 
-`boot/kernelCpp` is a **32-bit C++ intermediary/pre-kernel** and **one-way loader** for the **64-bit Rust kernel** in `kernel/x64/`. It is **not the runtime kernel**. The pre-kernel prepares the CPU and loads the Rust image; after the handoff it does not return or provide the runtime kernel's scheduler, filesystem, module manager, or driver registry.
+`boot/kernelCpp` is a **32-bit C++ intermediary/pre-kernel** and **one-way loader** for the **64-bit Rust kernel** in `kernel/x64/`. It is **not the runtime kernel**. The pre-kernel prepares the CPU and loads the Rust image; after the handoff it does not return or provide the runtime kernel's scheduler or filesystem.
 
 ## Boot handoff
 
@@ -10,13 +10,13 @@ flowchart LR
     S1 -->|"loads BOOT2.SYS"| S2["BIOS stage 2<br/>0xA000"]
     S2 -->|"loads KERNEL.SYS"| PM["Protected-mode stub<br/>0xB000"]
     PM -->|"32-bit protected mode"| PK["kernelCPP pre-kernel<br/>0xB200"]
-    PK -->|"reads LBA 1; paging + long mode"| RK["64-bit Rust kernel<br/>_start at 0x100000"]
+    PK -->|"FAT32 + SHA-256; paging + long mode"| RK["64-bit Rust kernel<br/>_start at 0x100000"]
 ```
 
-1. Stage 1 loads stage 2. Stage 2 collects the BIOS E820 memory map and loads `KERNEL.SYS` at `0xB000`. That file contains the protected-mode stub and the flat 32-bit pre-kernel; the raw Rust kernel image is stored separately at LBA 1.
+1. Stage 1 loads stage 2. Stage 2 collects the BIOS E820 memory map and loads the root `KERNEL.SYS` at `0xB000`. That file contains the protected-mode stub and the flat 32-bit pre-kernel. The raw Rust kernel image is stored in `/MantOS/kernel/current` or `/MantOS/kernel/fallback`.
 2. The protected-mode stub enters 32-bit protected mode and transfers control to the pre-kernel entry at `0xB200`.
-3. [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function.
-4. The current C++ `kernel_main()` writes the serial diagnostic word `0xDDD0`, uses the legacy `Disk` driver to read 1,024 sectors (512 KiB) from LBA 1 into physical address `0x100000`, probes QEMU graphics, and calls `prepare_long_mode()` and `enter_long_mode()`. A disk read failure writes `0xDDD1` and enters an infinite loop.
+3. [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) clears the pre-kernel BSS, sets `ESP` to `0x00300000`, and calls the C++ `kernel_main()` function. The pre-kernel image and BSS must end below `0x70000`, before the initial page tables.
+4. The C++ `kernel_main()` writes the serial diagnostic word `0xDDD0`, mounts the first FAT32 partition, and reads `current` with its `set.yml`. It checks sizes, cluster bounds, loops, file size, SHA-256, and the image-end magic. A damaged or missing set selects `fallback` with a screen and serial message. If both fail, it tries the legacy LBA 1 image only when its magic is valid. The selected set is stored at `0x9004` and printed by the 64-bit kernel. The image is loaded directly at `0x100000`; the E820 map must cover its actual size and the boot stack reservation. Graphics, paging, and the long-mode handoff follow. A total failure writes `0xDDD1` and stops with a message.
 5. [Loader64.cpp](../boot/kernelCpp/Loader64.cpp) builds identity mappings for the first 64 MiB using page tables beginning at `0x70000`. [long_mode.asm](../boot/kernelCpp/long_mode.asm) installs a 64-bit GDT, enables PAE and paging, and jumps to the Rust `_start` entry at `0x100000`.
 6. The Rust [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) sets `RSP` to `0x300000` and calls the Rust `kernel_main()` in [main.rs](../kernel/x64/src/main.rs). The pre-kernel does not resume.
 
@@ -64,7 +64,7 @@ The legacy `Timer` registered an IRQ0 callback at approximately 10,000 ticks per
 
 ## Memory and allocator role
 
-Stage 2 saves the E820 records at `0x9100` and `0x9104`. The legacy `MemoryManager::printMemoryInfo()` reads and displays them. The legacy allocator starts its `freeaddress` counter at `0x200000`, rounds requests up to 4 KiB units, and advances the counter; `malloc()` and `calloc()` use it, while `free()` does not reclaim memory. It is not a general-purpose heap or page allocator.
+Stage 2 saves the E820 records at `0x94000` and `0x94004`. The legacy `MemoryManager::printMemoryInfo()` reads and displays them. The legacy allocator starts its `freeaddress` counter at `0x200000`, rounds requests up to 4 KiB units, and advances the counter; `malloc()` and `calloc()` use it, while `free()` does not reclaim memory. It is not a general-purpose heap or page allocator.
 
 The current loader does not initialize this legacy allocator. The Rust kernel has separate process-memory code in [process/allocator.rs](../kernel/x64/src/process/allocator.rs) and [shared pages](../kernel/shared/src/pages.rs), which consumes the E820 map for process slots and page mapping. See the [process plan](process.md) for the runtime memory model.
 

@@ -14,6 +14,8 @@ const KERNEL_PAGE_DIRECTORY: u64 = 0x70000;
 const KERNEL_PD: *const u64 = 0x72000 as *const u64;
 const KERNEL_PAGE_TABLES: *const u64 = 0x73000 as *const u64;
 const PROGRAM_BUFFER_SIZE: usize = 262144;
+const PF_X: u32 = 1;
+const PF_W: u32 = 2;
 
 static mut PROGRAM_BUFFER: [u8; PROGRAM_BUFFER_SIZE] = [0; PROGRAM_BUFFER_SIZE];
 
@@ -50,6 +52,10 @@ fn allocate_zeroed_page() -> Option<u64> {
 
 pub fn stack_page_allowed(address: u64) -> bool {
     address >= range::STACK_START + PAGE_SIZE && address < range::STACK_END
+}
+
+fn image_page_flags(flags: u32) -> u64 {
+    page_table::user_page(flags & PF_W != 0, flags & PF_X != 0)
 }
 
 fn allocate_tables() -> Option<Tables> {
@@ -133,11 +139,11 @@ fn allocate_user_pages(
     let mut image_pages = 0;
     for index in 0..IMAGE_PAGES {
         let address = USER_START + index as u64 * PAGE_SIZE;
-        if image.page_flags(address).is_none() {
+        let Some(flags) = image.page_flags(address) else {
             continue;
-        }
+        };
         let page = allocate_zeroed_page().ok_or(LoadError::NoMemory)?;
-        if !physical::write_entry_checked(tables.image, index, page | PRESENT_USER) {
+        if !physical::write_entry_checked(tables.image, index, page | image_page_flags(flags)) {
             physical::free_page(page);
             return Err(LoadError::NoMemory);
         }
@@ -156,7 +162,11 @@ fn allocate_user_pages(
         ..IMAGE_PAGES + STACK_PAGES
     {
         let page = allocate_zeroed_page().ok_or(LoadError::NoMemory)?;
-        if !physical::write_entry_checked(tables.stack, index, page | PRESENT_USER) {
+        if !physical::write_entry_checked(
+            tables.stack,
+            index,
+            page | page_table::user_page(true, false),
+        ) {
             physical::free_page(page);
             return Err(LoadError::NoMemory);
         }
@@ -298,7 +308,7 @@ pub fn release_process(page_directory: u64) {
     let flags = crate::sched::interrupt_save();
     if current_cr3() & ADDRESS_MASK == page_directory & ADDRESS_MASK {
         unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") KERNEL_PAGE_DIRECTORY, options(nomem, nostack));
+            core::arch::asm!("mov cr3, rax", in("rax") KERNEL_PAGE_DIRECTORY, options(nostack));
         }
     }
     super::anonymous::release(page_directory);
@@ -320,13 +330,13 @@ fn load_with_kernel_address_space<T>(load: impl FnOnce() -> T) -> T {
     let previous = current_cr3();
     if user_active {
         unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") 0x70000u64, options(nomem, nostack));
+            core::arch::asm!("mov cr3, rax", in("rax") 0x70000u64, options(nostack));
         }
     }
     let result = load();
     if user_active {
         unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") previous, options(nomem, nostack));
+            core::arch::asm!("mov cr3, rax", in("rax") previous, options(nostack));
         }
     }
     crate::sched::interrupt_restore(flags);
@@ -377,7 +387,11 @@ pub fn grow_stack(address: u64) -> bool {
         let Some(page) = allocate_zeroed_page() else {
             return false;
         };
-        if !physical::write_entry_checked(stack, index, page | PRESENT_USER) {
+        if !physical::write_entry_checked(
+            stack,
+            index,
+            page | page_table::user_page(true, false),
+        ) {
             physical::free_page(page);
             return false;
         }
@@ -449,6 +463,17 @@ pub fn copy_to_user(address: u64, input: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elf_flags_control_user_page_permissions() {
+        assert_eq!(image_page_flags(5), page_table::user_page(false, true));
+        assert_eq!(image_page_flags(4), page_table::user_page(false, false));
+        assert_eq!(image_page_flags(6), page_table::user_page(true, false));
+        assert_eq!(image_page_flags(7), page_table::user_page(true, true));
+        assert_eq!(image_page_flags(5) & page_table::WRITE, 0);
+        assert_eq!(image_page_flags(4) & page_table::NOT_EXECUTE, page_table::NOT_EXECUTE);
+        assert_eq!(image_page_flags(6) & page_table::NOT_EXECUTE, page_table::NOT_EXECUTE);
+    }
 
     #[test]
     fn user_ranges_match_page_table_indices() {

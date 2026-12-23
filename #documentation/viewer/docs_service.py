@@ -33,7 +33,6 @@ SECTIONS = {
         "pre-kernel": "Pre-kernel",
         "kernel": "64-bit kernel",
         "drivers": "Drivers",
-        "module-abi": "Module ABI",
     },
     "Raspberry Pi": {
         "raspberry-pi": "Hardware and board runs",

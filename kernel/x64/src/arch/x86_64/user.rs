@@ -205,7 +205,7 @@ pub fn init() {
             limit: (size_of::<Gdt64>() - 1) as u16,
             base: core::ptr::addr_of!(GDT) as u64,
         };
-        asm!("lgdt [{}]", in(reg) &pointer, options(readonly, nostack));
+        asm!("lgdt [{}]", in(reg) &pointer, options(nostack));
         asm!("ltr ax", in("ax") 0x28u16, options(nostack));
     }
 }

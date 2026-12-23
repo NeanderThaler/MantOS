@@ -21,7 +21,6 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 - [Pre-kernel](pre-kernel.md): the 32-bit C++ part that loads the 64-bit kernel.
 - [64-bit kernel](kernel.md): startup, memory, faults and the kernel shell.
 - [Drivers](drivers.md): hardware of the PC.
-- [Module ABI](module-abi.md): the present format of kernel modules, which milestone 2 replaces.
 
 ## Raspberry Pi
 

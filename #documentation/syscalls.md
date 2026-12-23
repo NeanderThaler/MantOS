@@ -5,10 +5,6 @@ Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on th
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
-## Module ABI boundary
-
-Trusted ring-0 kernel modules use the separate C ABI described in the [Module ABI guide](module-abi.md), not the syscall table below. Its export slots are function addresses, not syscall numbers, and its current format is x86-64-only. The ARMv6 system calls do not implement or redefine that module ABI; isolated or user-space modules require a separate checked interface and target-specific design.
-
 ## Calling convention and table notation
 
 Numbers and meaning are the same on both targets; only the registers differ.
@@ -117,8 +113,8 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Kept for older programs: fills the legacy 16-entry `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least 552 bytes. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
+| 80 | `SYS_INTERRUPTED` | — | Registers Ctrl+C handling on the first call. Returns `1` and clears the mark when Ctrl+C was pressed since the last call, otherwise `0`. The first unanswered Ctrl+C wakes the program; a second one ends it with status 130. |
 | 79 | `SYS_RESTART` | — | Ends MantOS and resets the machine; does not return. The PC flushes the disk and resets through the keyboard controller, with a triple fault as fallback. The Pi stops watchdog refreshes so its existing watchdog resets the board. |
-| 80 | `SYS_RESERVED_80` | — | Reserved placeholder for another subsystem; the coordinator assigns its implementation. |
 | 81 | `SYS_MODULE_STATUS` | `operation: word`, `name: in ptr` | `0=alive`, `1=ready`, `2=register`; called by the module process. Returns `0` or a negative service error. |
 | 82 | `SYS_MODULE_CONTROL` | `operation: word`, `name: in ptr`, `path: in ptr` | `1=start`, `2=stop`, `3=replace`; path is used only for replace. Returns `0` or a negative error. |
 | 83 | `SYS_MODULE_LIST` | `after: word`, `out: ptr`, `capacity: word` | Copies up to eight fixed-width `ModuleInfo` records after a configuration slot index; returns their count. |
@@ -178,7 +174,7 @@ The [terminal service](../kernel/shared/src/terminal.rs) connects an owner, norm
 | 51 | `SYS_TERMINAL_RESIZE` | `id: word`, `columns: word`, `rows: word` | Owner reports the visible size, 1 to 65,535 each; returns `0` on success. |
 | 54 | `SYS_TERMINAL_INTERRUPT` | `id: word` | Owner ends the foreground program, as Ctrl+C should, and drops the input it has not read; returns `0`, or `-1` if there is none. |
 
-The foreground program is the one the bound shell waits for with call 15, together with any program that this one waits for. After call 54 their exit status is 130. The shell itself keeps running.
+The foreground program is the one the bound shell waits for with call 15, together with any program that this one waits for. After call 54 their exit status is 130. The shell itself keeps running. A program that has registered call 80 instead receives the first Ctrl+C as a mark; if it is waiting for a child, the mark stops at that program and its parent keeps waiting until the child ends.
 
 Calls 9 and 10 reach the owner as ANSI sequences: `ESC[2J` followed by `ESC[H`, and `ESC[row;columnH` counting from one. Owners must interpret both.
 

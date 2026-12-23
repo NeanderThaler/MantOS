@@ -25,14 +25,12 @@ pub use mantos_core::sched::State as ProcessState;
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
 static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
-// Temporary hold implementation until the scheduler branch supplies it.
-static mut HOLD_FLAGS: u64 = 0;
-
 /// The PC, as the shared process rules see it.
 pub enum Pc {}
 
 #[cfg(all(not(test), target_os = "none"))]
 pub fn restart() -> ! {
+    crate::sched::hold();
     let mut disk = crate::drivers::ata::AtaDrive::new();
     let _ = mantos_core::block::BlockDevice::flush(&mut disk);
     let _flags = crate::sched::interrupt_save();
@@ -55,7 +53,7 @@ pub fn restart() -> ! {
     unsafe {
         core::arch::asm!("cli");
         core::arch::asm!("lidt [{}]", in(reg) core::ptr::addr_of!(idt), options(nostack));
-        core::arch::asm!("int3", options(nomem, nostack));
+        core::arch::asm!("int3");
     }
     loop {}
 }
@@ -77,17 +75,12 @@ impl Target for Pc {
         crate::sched::interrupt_restore(saved as u64);
     }
 
-    fn hold() {
-        let flags = crate::sched::interrupt_save();
-        unsafe { HOLD_FLAGS = flags };
-    }
-
-    fn release() {
-        crate::sched::interrupt_restore(unsafe { HOLD_FLAGS });
-    }
-
     fn log(text: &str) {
         let _ = crate::net::Serial.write_str(text);
+    }
+
+    fn enable_interrupts() {
+        crate::arch::x86_64::idt::enable_interrupts();
     }
 
     fn current_thread() -> usize {
@@ -108,6 +101,14 @@ impl Target for Pc {
 
     fn yield_now() {
         crate::sched::yield_now();
+    }
+
+    fn hold() {
+        crate::sched::hold();
+    }
+
+    fn release() {
+        crate::sched::release();
     }
 
     fn block_current() {
@@ -152,7 +153,7 @@ impl Target for Pc {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files(|files| memory::load_process_image(files, path))
+        Self::files_with_interrupts(|files| memory::load_process_image(files, path))
             .map(|result| result.map_err(|error| match error {
                 memory::LoadError::NotFound => ERROR_NOT_FOUND,
                 memory::LoadError::NoMemory => ERROR_NO_MEMORY,
@@ -283,10 +284,6 @@ pub fn wait(pid: u32) -> Result<i32, i32> {
     runtime::wait::<Pc>(pid)
 }
 
-pub fn waitall() -> Result<(), i32> {
-    runtime::wait_all::<Pc>()
-}
-
 pub fn account_tick(index: usize) {
     locked(|table| table.account_tick(index));
 }
@@ -311,6 +308,5 @@ mod tests {
     fn unknown_processes_are_reported() {
         assert!(!is_running(1));
         assert_eq!(wait(0xffffffff), Err(ERROR_NOT_FOUND));
-        assert_eq!(waitall(), Ok(()));
     }
 }

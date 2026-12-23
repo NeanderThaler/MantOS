@@ -3,12 +3,13 @@
 
 import argparse
 from pathlib import Path
-import shutil
 import socketserver
 import subprocess
 import sys
 import threading
 import time
+
+from conformance import _prepare_x86_disk
 
 from dns_qemu_test import type_command, wait_serial as helper_wait_serial
 
@@ -170,15 +171,8 @@ def main():
     root = Path.cwd()
     run_dir = root / args.run_dir
     run_dir.mkdir(parents=True, exist_ok=True)
-    disk = run_dir / "disk.img"
-    shutil.copyfile(args.disk, disk)
-    kernel = Path(args.kernel).read_bytes()
-    if not 0 < len(kernel) <= 524288:
-        raise ValueError("invalid kernel size")
-    with disk.open("r+b") as output:
-        output.seek(512)
-        output.write(kernel)
-        output.write(bytes(524288 - len(kernel)))
+    disk = _prepare_x86_disk(args.disk, args.kernel, run_dir, "fetch-test",
+                             "disk.img", args.mcopy)
     for program, destination in ((args.program, "/bin/fetch"), (args.worker, "/bin/worker")):
         subprocess.run(
             [args.mcopy, "-o", "-i", f"{disk}@@1048576", program, f"::{destination}"],

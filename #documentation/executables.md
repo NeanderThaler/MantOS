@@ -26,7 +26,8 @@ segments fit in the image range `0x400000`–`0x500000`.
 
 The loader allocates and zeroes physical pages and five page-table pages. It
 maps the image at `0x400000` and starts the user stack at `0x700000`–`0x800000`
-with four pages. The user entry trampoline in
+with four pages. ELF write and execute flags protect these pages; stack, heap,
+and shared pages are non-executable. The user entry trampoline in
 [user.rs](../kernel/x64/src/arch/x86_64/user.rs) enters ring 3 with the ELF entry
 point and stack top. Process memory and lifecycle are described in
 [process.md](process.md).
@@ -72,8 +73,6 @@ system call 0. The complete ABI is in [syscalls.md](syscalls.md).
   support.
 - The PC reads at most 256 KiB per program and accepts at most eight load
   segments.
-- The PC does not enforce ELF segment permissions for syscall buffer accesses.
-  The ARM target does.
 - The Pi system image starts programs from its image and from `/tmp`, there
   up to 256 KiB. It has no disk.
 - For later work, see [roadmap.md](roadmap.md).

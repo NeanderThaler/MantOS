@@ -4,7 +4,7 @@
 //! The controller has one polled channel in this driver; users must not submit
 //! another transfer while one of these operations is running.
 
-use super::engine::{self, Command, PacketIo, PacketResult, DATA1, SETUP};
+use super::engine::{self, Command, PacketIo, PacketResult, DATA1};
 use super::split::HCSPLT_COMPSPLT;
 use super::split::HCSPLT_SPLTENA;
 use super::{
@@ -170,22 +170,26 @@ impl Dwc {
     }
     fn split_packet(&mut self, command: Command, data: &mut [u8]) -> Result<PacketResult, Error> {
         let result = self.split_packet_inner(command, data);
-        #[cfg(feature = "usb-thread")]
-        crate::usb_diagnosis::with_log(|log| match result {
-            Ok(PacketResult::Nak) => log.nak = log.nak.saturating_add(1),
-            Ok(PacketResult::Nyet) => log.nyet = log.nyet.saturating_add(1),
-            Err(error) => log.failure(
-                crate::usb_diagnosis::time_ms(),
-                "split-packet",
-                self.activity.setup,
-                self.activity.interrupts,
-                self.activity.transfer_size,
-                read(HCSPLT),
-                read(HPRT),
-                error as u32,
-            ),
+        match result {
+            Ok(PacketResult::Nak) => self.nak = self.nak.saturating_add(1),
+            Ok(PacketResult::Nyet) => self.nyet = self.nyet.saturating_add(1),
+            Err(error) => {
+                #[cfg(feature = "usb-thread")]
+                crate::usb_diagnosis::with_log(|log| {
+                    log.failure(
+                        crate::usb_diagnosis::time_ms(),
+                        "split-packet",
+                        self.activity.setup,
+                        self.activity.interrupts,
+                        self.activity.transfer_size,
+                        read(HCSPLT),
+                        read(HPRT),
+                        error as u32,
+                    )
+                });
+            }
             _ => {}
-        });
+        }
         result
     }
 }
@@ -262,54 +266,7 @@ pub(super) fn routed_control(
     host.activity.setup = setup.bytes(length);
     host.activity.controls += 1;
 
-    let mut setup_data = setup.bytes(length);
-    let setup_actual = split_transfer(
-        host,
-        route,
-        address,
-        0,
-        0,
-        route.ep0_max_packet,
-        SETUP,
-        false,
-        &mut setup_data,
-        false,
-    )?;
-    if setup_actual != setup_data.len() {
-        return Err(Error::Transfer);
-    }
-
-    let data_input = length != 0 && setup.request_type & 0x80 != 0;
-    let actual = if length == 0 {
-        0
-    } else {
-        split_transfer(
-            host,
-            route,
-            address,
-            0,
-            0,
-            route.ep0_max_packet,
-            DATA1,
-            data_input,
-            data,
-            false,
-        )?
-    };
-    let mut empty = [];
-    let status_input = length == 0 || !data_input;
-    split_transfer(
-        host,
-        route,
-        address,
-        0,
-        0,
-        route.ep0_max_packet,
-        DATA1,
-        status_input,
-        &mut empty,
-        false,
-    )?;
+    let actual = engine::control(route, address, setup, data, &mut SplitIo { host })?;
     host.reset_toggles(address, setup);
     Ok(actual)
 }

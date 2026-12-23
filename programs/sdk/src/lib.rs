@@ -94,10 +94,10 @@ const SYS_SHARE_MAP: u64 = 76;
 const SYS_SHARE_UNMAP: u64 = 77;
 const SYS_LOG_READ: u64 = 78;
 const SYS_RESTART: u64 = 79;
+const SYS_INTERRUPTED: u64 = 80;
 const SYS_MODULE_STATUS: u64 = 81;
 const SYS_MODULE_CONTROL: u64 = 82;
 const SYS_MODULE_LIST: u64 = 83;
-const SYS_RESERVED_80: u64 = 80;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -297,11 +297,6 @@ pub fn read_log(cursor: &mut LogCursor, output: &mut [u8]) -> Option<usize> {
 }
 
 /// Ends MantOS. The target resets through its normal reset mechanism.
-/// Reserved for another subsystem; returns the kernel's unassigned-call result.
-pub fn reserved_80() -> i64 {
-    signed_result(syscall1(SYS_RESERVED_80, ZERO))
-}
-
 pub fn restart() -> ! {
     syscall1(SYS_RESTART, ZERO);
     loop {
@@ -533,6 +528,11 @@ pub fn getpid() -> u32 {
 /// Returns `false` if the time ran out.
 pub fn wait_event(ticks: u32) -> bool {
     result_equals(syscall1(SYS_WAIT_EVENT, from_u32(ticks)), 1)
+}
+
+/// Takes an unanswered Ctrl+C. The first call enables Ctrl+C handling.
+pub fn interrupted() -> bool {
+    result_equals(syscall1(SYS_INTERRUPTED, ZERO), 1)
 }
 
 pub fn yield_now() {

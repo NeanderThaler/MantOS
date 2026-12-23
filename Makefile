@@ -13,12 +13,9 @@ KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
-KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/modules/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
+KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
 SHARED_RS_SOURCES = $(wildcard kernel/shared/src/*.rs kernel/shared/src/net/*.rs)
 SHARED_MANIFEST = kernel/shared/Cargo.toml kernel/shared/Cargo.lock
-
-MODULE_EXAMPLE = modules/example.mod
-MODULE_DRIVER = modules/driver.mod
 
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
@@ -131,7 +128,7 @@ MRUSTC_ENTRY = $(MRUSTC_DIR)/target/entry.o
 MRUSTC_RS_SOURCES = $(wildcard $(MRUSTC_DIR)/src/*.rs $(MRUSTC_DIR)/../sdk/src/*.rs)
 
 # -g: Use debugging symbols in gcc
-CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie
+CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie -ffunction-sections -fdata-sections
 
 # First rule is run by default
 boot_stage1: boot/stage1/boot_stage1.bin
@@ -214,15 +211,7 @@ $(KERNEL64_BIN): $(KERNEL64_ELF)
 	objcopy -O binary $< $@
 
 $(KERNEL64_SYS): $(KERNEL64_BIN)
-	@size=$$(stat -c %s $<); if [ $$size -gt 524288 ]; then echo "kernel64 image exceeds 512 KiB loader capacity" >&2; exit 1; fi
-	dd if=$< of=$@ bs=512 conv=sync status=none
-	truncate -s 524288 $@
-
-$(MODULE_EXAMPLE): tools/make_example_module.py
-	python3 tools/make_example_module.py
-
-$(MODULE_DRIVER): tools/make_driver_module.py
-	python3 tools/make_driver_module.py
+	cp $< $@
 
 .PHONY: msh_image
 msh_image: $(MSH_ELF)
@@ -488,26 +477,23 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo cp www/index.html /mnt/mantosHD/www/index.html
 	sudo mkdir -p /mnt/mantosHD/wallpapers
 	sudo cp $(DESKTOP_DIR)/wallpapers/*.bmp /mnt/mantosHD/wallpapers/
-	sudo mkdir -p /mnt/mantosHD/modules
-	sudo cp $(MODULE_EXAMPLE) /mnt/mantosHD/modules/example.mod
-	sudo cp $(MODULE_DRIVER) /mnt/mantosHD/modules/driver.mod
 	sudo mkdir -p /mnt/mantosHD/MantOS/conf
 	for file in keyboard desktop network startup; do if [ ! -e /mnt/mantosHD/MantOS/conf/$$file.yml ]; then sudo cp config/$$file.yml /mnt/mantosHD/MantOS/conf/$$file.yml; fi; done
 	sudo umount /dev/loop40
 	sudo losetup -d /dev/loop40
 	python copyboot.py
-	dd if=$(KERNEL64_SYS) of=mantoshdd.img bs=512 seek=1 conv=notrunc status=none
+	python3 tools/kernel_set.py install --disk mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1)
 
 kernelhello.bin: boot/stage1/bootsect_hello.bin
 		cat $^ > kernelhello.bin
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
-	${LD} -o $@ $^ -Ttext 0xB200 --oformat binary
+kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --oformat binary
 
-kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
-	${LD} -o $@ $^ -Ttext 0xB200
+kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld
 
 
 run: os-image.bin
@@ -541,6 +527,8 @@ umountImage:
 %.o: %.asm
 	nasm $< -f elf -o $@
 
+boot/stage2/boot_stage2.bin: boot/stage2/root_loader.asm
+
 %.bin: %.asm
 	nasm $< -f bin -o $@
 
@@ -550,7 +538,7 @@ clean:
 	cd $(KERNEL64_DIR) && cargo clean
 	rm -f $(KERNEL64_BIN) $(KERNEL64_SYS) $(KERNEL64_ENTRY)
 	cd $(MSH_DIR) && cargo clean
-	rm -f $(MSH_ENTRY) $(MODULE_EXAMPLE) $(MODULE_DRIVER)
+	rm -f $(MSH_ENTRY)
 	cd $(WORKER_DIR) && cargo clean
 	cd $(MESSAGES_DIR) && cargo clean
 	rm -f $(WORKER_ENTRY)

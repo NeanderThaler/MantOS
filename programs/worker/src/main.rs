@@ -27,6 +27,14 @@ fn panic(_: &PanicInfo) -> ! {
 static mut MARKER: [u8; 64] = [0; 64];
 static mut IO_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
 
+#[repr(align(4096))]
+struct DataPage([u8; 4096]);
+static mut DATA_PAGE: DataPage = DataPage([0; 4096]);
+#[repr(align(4096))]
+struct ReadOnlyPage([u8; 4096]);
+#[link_section = ".rodata"]
+static READ_ONLY: ReadOnlyPage = ReadOnlyPage([0x4d; 4096]);
+
 fn rejects_output(address: usize) -> bool {
     let path = b"/hello.txt\0";
     unsafe { sdk::raw::read_file(path.as_ptr(), address as *mut u8) == -2 }
@@ -45,6 +53,20 @@ fn argument_text(index: usize, output: &mut [u8]) -> Option<&str> {
         return None;
     }
     core::str::from_utf8(&output[..length]).ok()
+}
+
+fn write_number(mut value: u64) {
+    let mut output = [0u8; 20];
+    let mut at = output.len();
+    loop {
+        at -= 1;
+        output[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    sdk::write_bytes(&output[at..]);
 }
 
 fn connect_mode() -> u64 {
@@ -158,30 +180,13 @@ fn connect_mode() -> u64 {
         sdk::wait_event(1);
     }
     sdk::write_str("sent=");
-    // Counts are small enough for the fixed test; print them in decimal.
-    fn decimal(mut value: usize, output: &mut [u8; 24]) -> usize {
-        let mut at = output.len();
-        loop {
-            at -= 1;
-            output[at] = b'0' + (value % 10) as u8;
-            value /= 10;
-            if value == 0 {
-                return at;
-            }
-        }
-    }
-    let mut numbers = [0u8; 24];
-    let at = decimal(sent, &mut numbers);
-    sdk::write_bytes(&numbers[at..]);
+    write_number(sent as u64);
     sdk::write_str(" received=");
-    let at = decimal(received, &mut numbers);
-    sdk::write_bytes(&numbers[at..]);
+    write_number(received as u64);
     sdk::write_str(" send-checksum=");
-    let at = decimal(send_sum as usize, &mut numbers);
-    sdk::write_bytes(&numbers[at..]);
+    write_number(u64::from(send_sum));
     sdk::write_str(" receive-checksum=");
-    let at = decimal(receive_sum as usize, &mut numbers);
-    sdk::write_bytes(&numbers[at..]);
+    write_number(u64::from(receive_sum));
     sdk::write_str(if sent == amount && received == amount && send_sum == receive_sum {
         " match=yes\n"
     } else {
@@ -189,6 +194,25 @@ fn connect_mode() -> u64 {
     });
     sdk::close(fd);
     u64::from(sent != amount || received != amount || send_sum != receive_sum)
+}
+
+/// How far the clock gets while a large file is written.
+fn write_mode() -> u64 {
+    const SIZE: usize = 4 * 1024 * 1024;
+    let base = sdk::memory_map(SIZE);
+    if base <= 0 {
+        return 1;
+    }
+    let data = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, SIZE) };
+    data.fill(37);
+    let start = sdk::ticks();
+    let written = sdk::write_file("/large.bin", data);
+    let ticks = sdk::ticks() - start;
+    let removed = sdk::delete_file("/large.bin");
+    sdk::write_str("write-ticks=");
+    write_number(ticks);
+    sdk::write_str("\n");
+    u64::from(!written || !removed)
 }
 
 fn write_worker_status(pid: u32, status: &str) {
@@ -241,6 +265,52 @@ fn overflow_stack() -> bool {
     let result = overflow_stack();
     unsafe { core::ptr::read_volatile(&byte) };
     result
+}
+
+#[inline(never)]
+fn code_target() {}
+
+fn jump(address: usize) {
+    let function: extern "C" fn() = unsafe { core::mem::transmute(address) };
+    function();
+}
+
+fn ignored(mode: &str) -> u64 {
+    sdk::write_str("worker ");
+    sdk::write_str(mode);
+    sdk::write_str(" was ignored\n");
+    1
+}
+
+fn execute_data_mode() -> u64 {
+    let address = unsafe { core::ptr::addr_of_mut!(DATA_PAGE.0) } as usize;
+    jump(address);
+    ignored("execute-data")
+}
+
+fn execute_stack_mode() -> u64 {
+    let stack_data = 0u32;
+    jump(&stack_data as *const u32 as usize);
+    ignored("execute-stack")
+}
+
+fn execute_heap_mode() -> u64 {
+    let address = sdk::memory_map(4096);
+    if address <= 0 {
+        return 1;
+    }
+    jump(address as usize);
+    ignored("execute-heap")
+}
+
+fn write_code_mode() -> u64 {
+    unsafe { core::ptr::write_volatile(code_target as *const () as usize as *mut u8, 0) };
+    ignored("write-code")
+}
+
+fn write_rodata_mode() -> u64 {
+    unsafe { core::ptr::write_volatile(READ_ONLY.0.as_ptr() as *mut u8, 0) };
+    ignored("write-rodata")
 }
 
 fn verify_mode() -> u64 {
@@ -307,12 +377,30 @@ pub extern "C" fn app_main() -> u64 {
             sdk::write_str("worker fault was ignored\n");
             return 1;
         }
+        if &argument[..length] == b"execute-data" {
+            return execute_data_mode();
+        }
+        if &argument[..length] == b"execute-stack" {
+            return execute_stack_mode();
+        }
+        if &argument[..length] == b"execute-heap" {
+            return execute_heap_mode();
+        }
+        if &argument[..length] == b"write-code" {
+            return write_code_mode();
+        }
+        if &argument[..length] == b"write-rodata" {
+            return write_rodata_mode();
+        }
         if &argument[..length] == b"overflow" {
             let _ = overflow_stack();
             return 1;
         }
         if &argument[..length] == b"verify" {
             return verify_mode();
+        }
+        if &argument[..length] == b"write" {
+            return write_mode();
         }
     }
     if !check_stack_depth(75) {
