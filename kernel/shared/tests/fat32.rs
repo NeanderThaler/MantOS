@@ -23,7 +23,7 @@ const SECOND_DATA_LBA: u64 = SECOND_PARTITION_START + 1 + 2 * 4;
 const FAT32_EOC: u32 = 0x0fff_fff8;
 const MAX_CLUSTER: u32 = 248;
 
-struct FakeDevice {
+struct Device {
     sectors: Vec<Sector>,
     fail_read_lba: Option<u64>,
     fail_read_after_write: Option<(usize, u64)>,
@@ -31,11 +31,12 @@ struct FakeDevice {
     fail_write_at: Option<usize>,
     fail_write_at_lba: Vec<(usize, u64)>,
     write_calls: usize,
+    multi_writes: usize,
     /// Writes since the start in groups; a flush ends a group.
     groups: Vec<Vec<(u64, Sector)>>,
 }
 
-impl FakeDevice {
+impl Device {
     fn new(sector_count: u64) -> Self {
         Self {
             sectors: vec![[0; SECTOR_SIZE]; sector_count as usize],
@@ -45,6 +46,7 @@ impl FakeDevice {
             fail_write_at: None,
             fail_write_at_lba: Vec::new(),
             write_calls: 0,
+            multi_writes: 0,
             groups: vec![Vec::new()],
         }
     }
@@ -54,7 +56,7 @@ impl FakeDevice {
     }
 }
 
-impl BlockDevice for FakeDevice {
+impl BlockDevice for Device {
     fn sector_count(&self) -> u64 {
         self.sectors.len() as u64
     }
@@ -79,6 +81,16 @@ impl BlockDevice for FakeDevice {
             .get(lba as usize)
             .ok_or(BlockError::OutOfBounds)?;
         buffer.copy_from_slice(source);
+        Ok(())
+    }
+
+    fn write_sectors(&mut self, lba: u64, buffer: &[u8]) -> Result<(), BlockError> {
+        if buffer.len() > SECTOR_SIZE {
+            self.multi_writes += 1;
+        }
+        for (index, sector) in buffer.chunks_exact(SECTOR_SIZE).enumerate() {
+            self.write_sector(lba + index as u64, sector)?;
+        }
         Ok(())
     }
 
@@ -109,6 +121,8 @@ impl BlockDevice for FakeDevice {
         Ok(())
     }
 }
+
+type FakeDevice = Device;
 
 fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
     bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
@@ -445,6 +459,29 @@ fn creates_a_zeroed_directory_with_dot_entries_and_mirrored_fat() {
 }
 
 #[test]
+fn fat_writes_keep_active_reserved_bits_and_mirror_the_sector() {
+    let mut device = valid_device();
+    for (fat_lba, reserved) in [(FAT1_LBA, 0xbu32), (FAT2_LBA, 0x4)] {
+        set_fat(&mut device, fat_lba, 2, (reserved << 28) | FAT32_EOC);
+        set_fat(&mut device, fat_lba, 4, reserved << 28);
+    }
+    let mut fat = Fat32::mount(device).unwrap();
+
+    append(&mut fat, "/NEW.TXT", b"new").unwrap();
+
+    let active = get_u32(&fat.device().sectors[FAT1_LBA as usize], 16);
+    let inactive = get_u32(&fat.device().sectors[FAT2_LBA as usize], 16);
+    assert_eq!(active, 0xbfff_fff8);
+    assert_eq!(inactive, active);
+
+    fat.delete_file("/NEW.TXT").unwrap();
+    let active = get_u32(&fat.device().sectors[FAT1_LBA as usize], 16);
+    let inactive = get_u32(&fat.device().sectors[FAT2_LBA as usize], 16);
+    assert_eq!(active, 0xb000_0000);
+    assert_eq!(inactive, active);
+}
+
+#[test]
 fn creates_one_directory_below_an_existing_parent() {
     let mut device = valid_device();
     add_directory(&mut device);
@@ -741,7 +778,9 @@ fn a_power_loss_leaves_the_old_or_the_new_file() {
     };
     let content = |fat: &mut Fat32<FakeDevice>, path: &str| {
         let mut output = vec![0; 4 * SECTOR_SIZE];
-        fat.read_file(path, &mut output).ok().map(|length| output[..length].to_vec())
+        fat.read_file(path, &mut output)
+            .ok()
+            .map(|length| output[..length].to_vec())
     };
 
     lose_power(
@@ -757,14 +796,16 @@ fn a_power_loss_leaves_the_old_or_the_new_file() {
         |fat| fat.write_file("/OTHER.TXT", &new).unwrap(),
         |fat| {
             assert_eq!(content(fat, "/HELLO.TXT").as_ref(), Some(&old));
-            assert!(!fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new));
+            assert!(
+                !fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new)
+            );
         },
     );
     let full = || {
         let mut fat = Fat32::mount(almost_full_root()).unwrap();
         fat.write_file("/LAST.TXT", &old).unwrap();
         let mut device = FakeDevice::new(DEVICE_SECTORS);
-        device.sectors = fat.into_inner().sectors;
+        device.sectors = fat.into_inner().sectors.clone();
         device
     };
     lose_power(
@@ -772,7 +813,9 @@ fn a_power_loss_leaves_the_old_or_the_new_file() {
         |fat| fat.write_file("/OTHER.TXT", &new).unwrap(),
         |fat| {
             assert_eq!(content(fat, "/LAST.TXT").as_ref(), Some(&old));
-            assert!(!fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new));
+            assert!(
+                !fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new)
+            );
             fat.write_file("/AFTER.TXT", &new).unwrap();
             assert_eq!(content(fat, "/AFTER.TXT").as_ref(), Some(&new));
         },
@@ -796,8 +839,12 @@ fn a_power_loss_leaves_the_old_or_the_new_file() {
             fat.write_file("/OTHER.TXT", &new).unwrap();
         },
         |fat| {
-            assert!(!fat.file_exists("/HELLO.TXT") || content(fat, "/HELLO.TXT").as_ref() == Some(&old));
-            assert!(!fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new));
+            assert!(
+                !fat.file_exists("/HELLO.TXT") || content(fat, "/HELLO.TXT").as_ref() == Some(&old)
+            );
+            assert!(
+                !fat.file_exists("/OTHER.TXT") || content(fat, "/OTHER.TXT").as_ref() == Some(&new)
+            );
         },
     );
 }
@@ -898,12 +945,17 @@ fn preexisting_zero_marker_skips_prepare_write() {
 fn mounts_selected_third_partition_with_absolute_lbas() {
     assert!(matches!(
         Fat32::mount(multiple_partition_device()),
-        Err(Fat32Error::Partition(PartitionError::MultipleFat32Partitions))
+        Err(Fat32Error::Partition(
+            PartitionError::MultipleFat32Partitions
+        ))
     ));
 
     let mut fat = Fat32::mount_partition_at(multiple_partition_device(), 2).unwrap();
     assert_eq!(fat.geometry().partition().index(), 2);
-    assert_eq!(fat.geometry().partition().start_lba(), SECOND_PARTITION_START);
+    assert_eq!(
+        fat.geometry().partition().start_lba(),
+        SECOND_PARTITION_START
+    );
     assert_eq!(
         fat.geometry().data_start_absolute_lba().unwrap(),
         SECOND_DATA_LBA
@@ -1087,22 +1139,100 @@ fn post_commit_cleanup_errors_are_not_overwritten() {
     let mut fat = mounted();
     let mut expected = b"hello".to_vec();
     expected.extend_from_slice(&vec![b'x'; 700]);
-    // The first old-chain cleanup read fails after the directory commit.
-    fat.device_mut().fail_read_after_write = Some((7, FAT1_LBA));
+    // The first old-chain cleanup write fails after the directory commit.
+    fat.device_mut().fail_write_at_lba.extend([(6, FAT1_LBA)]);
     assert_eq!(append(&mut fat, "/HELLO.TXT", &vec![b'x'; 700]), Ok(()));
     assert_eq!(read(&mut fat, "/HELLO.TXT"), expected);
 
-    // The second append commits at write seven of its own sequence and fails
-    // its first old-chain cleanup write at absolute write fifteen.
-    fat.device_mut().fail_write_at_lba.extend([(15, FAT1_LBA)]);
+    // The second append's first old-chain cleanup write fails at write thirteen.
+    fat.device_mut().fail_write_at_lba.extend([(13, FAT1_LBA)]);
     assert_eq!(append(&mut fat, "/HELLO.TXT", b"z"), Ok(()));
     expected.push(b'z');
     assert_eq!(read(&mut fat, "/HELLO.TXT"), expected);
     assert_eq!(
         fat.take_cleanup_error(),
-        Some(Fat32Error::Device(BlockError::ReadFailed))
+        Some(Fat32Error::Device(BlockError::WriteFailed))
     );
     assert_eq!(fat.take_cleanup_error(), None);
+}
+
+#[test]
+fn large_new_file_uses_sector_runs() {
+    let mut fat = mounted();
+    fat.write_file("/BIG.TXT", &vec![0x5a; 8 * SECTOR_SIZE])
+        .unwrap();
+    assert!(fat.device().multi_writes > 0);
+}
+
+#[test]
+fn unaligned_append_uses_sector_runs() {
+    let mut fat = mounted();
+    fat.write_file("/APPEND.TXT", &vec![b'o'; 100]).unwrap();
+    fat.device_mut().multi_writes = 0;
+    let input = vec![b'n'; 1536];
+    fat.append_file("/APPEND.TXT", &input).unwrap();
+
+    let mut expected = vec![b'o'; 100];
+    expected.extend_from_slice(&input);
+    assert_eq!(read(&mut fat, "/APPEND.TXT"), expected);
+    assert!(fat.device().multi_writes > 0);
+}
+
+#[test]
+fn ranged_reads_cross_sector_and_cluster_boundaries() {
+    let mut fat = mounted();
+    let input: Vec<u8> = (0..8 * SECTOR_SIZE).map(|index| index as u8).collect();
+    fat.write_file("/BIG.TXT", &input).unwrap();
+    for offset in [0usize, 1, 511, 512, 513, 4095, 4096, 4097] {
+        let mut output = [0u8; 37];
+        let length = fat
+            .read_file_range("/BIG.TXT", offset as u64, &mut output)
+            .unwrap();
+        let start = offset.min(input.len());
+        let end = (offset + output.len()).min(input.len());
+        assert_eq!(&output[..length], &input[start..end], "offset {offset}");
+    }
+}
+
+#[test]
+fn large_file_power_loss_keeps_old_or_complete_new_content() {
+    let input = vec![0x5a; 8 * SECTOR_SIZE];
+    lose_power(
+        valid_device(),
+        |fat| fat.write_file("/BIG.TXT", &input).unwrap(),
+        |fat| {
+            assert_eq!(read(fat, "/HELLO.TXT"), b"hello");
+            if fat.file_exists("/BIG.TXT") {
+                assert_eq!(read(fat, "/BIG.TXT"), input);
+            }
+        },
+    );
+}
+
+#[test]
+fn large_replacement_power_loss_keeps_old_or_new_content() {
+    let old = vec![0x11; 8 * SECTOR_SIZE];
+    let new = vec![0x22; 8 * SECTOR_SIZE];
+    let mut fat = mounted();
+    fat.write_file("/HELLO.TXT", &old).unwrap();
+    let mut device = fat.into_inner();
+    device.groups = vec![Vec::new()];
+    let sectors = device.sectors.clone();
+    let start = || {
+        let mut copy = FakeDevice::new(DEVICE_SECTORS);
+        copy.sectors = sectors.clone();
+        copy
+    };
+    lose_power(
+        start(),
+        |fat| fat.write_file("/HELLO.TXT", &new).unwrap(),
+        |fat| {
+            let mut output = vec![0; 8 * SECTOR_SIZE];
+            let length = fat.read_file("/HELLO.TXT", &mut output).unwrap();
+            let content = &output[..length];
+            assert!(content == old || content == new);
+        },
+    );
 }
 
 #[test]
@@ -1152,4 +1282,244 @@ fn delete_interruption_never_frees_a_linked_chain() {
         fat.take_cleanup_error(),
         Some(Fat32Error::Device(BlockError::WriteFailed))
     );
+}
+
+#[derive(Clone)]
+enum ModelOperation {
+    Write(String, Vec<u8>),
+    Append(String, Vec<u8>),
+    Delete(String),
+    MakeDirectory(String),
+}
+
+fn next_random(random: &mut u64) -> u64 {
+    *random ^= *random << 13;
+    *random ^= *random >> 7;
+    *random ^= *random << 17;
+    *random
+}
+
+fn random_operation(
+    files: &[(String, Vec<u8>)],
+    directories: &[String],
+    random: &mut u64,
+) -> ModelOperation {
+    let choice = next_random(random) % 4;
+    if choice == 2 && !files.is_empty() {
+        let index = next_random(random) as usize % files.len();
+        return ModelOperation::Delete(files[index].0.clone());
+    }
+    if choice == 3 {
+        for name in ["/D0", "/D1"] {
+            if !directories.iter().any(|directory| directory == name) {
+                return ModelOperation::MakeDirectory(name.to_string());
+            }
+        }
+    }
+    let path = format!("/F{}.TXT", next_random(random) % 4);
+    let length = (next_random(random) % 1200) as usize;
+    let mut data = vec![0u8; length];
+    for byte in &mut data {
+        *byte = next_random(random) as u8;
+    }
+    let append = choice == 1
+        && files
+            .iter()
+            .any(|(name, old)| name == &path && old.len().saturating_add(data.len()) <= 4000);
+    if append {
+        ModelOperation::Append(path, data)
+    } else {
+        ModelOperation::Write(path, data)
+    }
+}
+
+fn apply_operation(fat: &mut Fat32<FakeDevice>, operation: &ModelOperation) {
+    match operation {
+        ModelOperation::Write(path, data) => fat.write_file(path, data).unwrap(),
+        ModelOperation::Append(path, data) => fat.append_file(path, data).unwrap(),
+        ModelOperation::Delete(path) => fat.delete_file(path).unwrap(),
+        ModelOperation::MakeDirectory(path) => fat.create_directory(path).unwrap(),
+    }
+}
+
+fn model_apply(
+    files: &mut Vec<(String, Vec<u8>)>,
+    directories: &mut Vec<String>,
+    operation: &ModelOperation,
+) {
+    match operation {
+        ModelOperation::Write(path, data) => {
+            if let Some((_, old)) = files.iter_mut().find(|(name, _)| name == path) {
+                *old = data.clone();
+            } else {
+                files.push((path.clone(), data.clone()));
+            }
+        }
+        ModelOperation::Append(path, data) => {
+            if let Some((_, old)) = files.iter_mut().find(|(name, _)| name == path) {
+                old.extend_from_slice(data);
+            } else {
+                files.push((path.clone(), data.clone()));
+            }
+        }
+        ModelOperation::Delete(path) => files.retain(|(name, _)| name != path),
+        ModelOperation::MakeDirectory(path) => directories.push(path.clone()),
+    }
+}
+
+fn content_if_exists(fat: &mut Fat32<FakeDevice>, path: &str) -> Option<Vec<u8>> {
+    let mut output = vec![0u8; 8192];
+    match fat.read_file(path, &mut output) {
+        Ok(length) => Some(output[..length].to_vec()),
+        Err(FileError::NotFound) => None,
+        Err(error) => panic!("{path}: {error:?}"),
+    }
+}
+
+fn check_model_power(
+    fat: &mut Fat32<FakeDevice>,
+    before_files: &[(String, Vec<u8>)],
+    after_files: &[(String, Vec<u8>)],
+    before_directories: &[String],
+    after_directories: &[String],
+) {
+    for path in ["/HELLO.TXT", "/F0.TXT", "/F1.TXT", "/F2.TXT", "/F3.TXT"] {
+        let before = before_files
+            .iter()
+            .find(|(name, _)| name == path)
+            .map(|(_, data)| data.clone());
+        let after = after_files
+            .iter()
+            .find(|(name, _)| name == path)
+            .map(|(_, data)| data.clone());
+        let actual = content_if_exists(fat, path);
+        assert!(actual == before || actual == after, "{path}");
+    }
+    for path in ["/D0", "/D1"] {
+        let before = before_directories.iter().any(|directory| directory == path);
+        let after = after_directories.iter().any(|directory| directory == path);
+        assert!(fat.directory_exists(path) == before || fat.directory_exists(path) == after);
+    }
+}
+
+fn check_fat(fat: &mut Fat32<FakeDevice>) {
+    let mut owned = Vec::new();
+    let mut pending = vec![String::new()];
+    let mut visited = Vec::new();
+    while let Some(path) = pending.pop() {
+        if visited.contains(&path) {
+            continue;
+        }
+        visited.push(path.clone());
+        let list_path = if path.is_empty() {
+            "/".to_string()
+        } else {
+            path.clone()
+        };
+        let mut entries = [DirectoryEntryInfo::EMPTY; 256];
+        let count = fat.list_directory(&list_path, &mut entries).unwrap();
+        for info in &entries[..count] {
+            let name = String::from_utf8_lossy(&info.name[..info.name_len]);
+            if name == "." || name == ".." {
+                continue;
+            }
+            let child = if path.is_empty() {
+                format!("/{name}")
+            } else {
+                format!("{path}/{name}")
+            };
+            let required = (info.file_size as usize).div_ceil(SECTOR_SIZE);
+            if info.first_cluster == 0 {
+                assert_eq!(required, 0, "{child}");
+            } else {
+                let mut cluster = info.first_cluster;
+                let mut steps = 0usize;
+                loop {
+                    assert!((2..=MAX_CLUSTER).contains(&cluster), "{child}");
+                    assert!(
+                        !owned.contains(&cluster),
+                        "cluster {cluster} is in two chains"
+                    );
+                    owned.push(cluster);
+                    steps += 1;
+                    assert!(steps <= MAX_CLUSTER as usize, "cycle in {child}");
+                    let next = fat_entry(fat.device(), FAT1_LBA, cluster);
+                    assert_ne!(next, 0, "free cluster {cluster} in {child}");
+                    if next >= FAT32_EOC {
+                        break;
+                    }
+                    assert!((2..=MAX_CLUSTER).contains(&next), "{child}");
+                    cluster = next;
+                }
+                assert!(steps >= required, "short chain in {child}");
+            }
+            if info.attributes & 0x10 != 0 {
+                pending.push(child);
+            }
+        }
+    }
+}
+
+#[test]
+fn randomized_operations_match_model_and_survive_power_loss() {
+    for seed in 1..=4u64 {
+        let mut random = seed.wrapping_mul(0x9e3779b97f4a7c15);
+        let mut fat = mounted();
+        let mut files = vec![("/HELLO.TXT".to_string(), b"hello".to_vec())];
+        let mut directories = Vec::new();
+        let power_step = 20 + seed as usize % 50;
+        for step in 0..100 {
+            let operation = random_operation(&files, &directories, &mut random);
+            if step == power_step {
+                let before_files = files.clone();
+                let before_directories = directories.clone();
+                let mut after_files = files.clone();
+                let mut after_directories = directories.clone();
+                model_apply(&mut after_files, &mut after_directories, &operation);
+                let mut snapshot = FakeDevice::new(fat.device().sectors.len() as u64);
+                snapshot.sectors = fat.device().sectors.clone();
+                snapshot.groups = vec![Vec::new()];
+                let loss_operation = operation.clone();
+                let check_before_files = before_files.clone();
+                let check_after_files = after_files.clone();
+                let check_before_directories = before_directories.clone();
+                let check_after_directories = after_directories.clone();
+                lose_power(
+                    snapshot,
+                    move |fat| apply_operation(fat, &loss_operation),
+                    move |fat| {
+                        check_fat(fat);
+                        check_model_power(
+                            fat,
+                            &check_before_files,
+                            &check_after_files,
+                            &check_before_directories,
+                            &check_after_directories,
+                        );
+                    },
+                );
+                apply_operation(&mut fat, &operation);
+                files = after_files;
+                directories = after_directories;
+            } else {
+                apply_operation(&mut fat, &operation);
+                model_apply(&mut files, &mut directories, &operation);
+            }
+            for (path, expected) in &files {
+                assert_eq!(read(&mut fat, path), *expected, "seed {seed}, step {step}");
+            }
+            for path in ["/HELLO.TXT", "/F0.TXT", "/F1.TXT", "/F2.TXT", "/F3.TXT"] {
+                if !files.iter().any(|(name, _)| name == path) {
+                    assert!(!fat.file_exists(path), "seed {seed}, step {step}");
+                }
+            }
+            for path in ["/D0", "/D1"] {
+                assert_eq!(
+                    fat.directory_exists(path),
+                    directories.iter().any(|name| name == path)
+                );
+            }
+        }
+        check_fat(&mut fat);
+    }
 }
