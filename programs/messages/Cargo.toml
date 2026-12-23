@@ -1,0 +1,15 @@
+[package]
+name = "messages"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "messages"
+path = "src/main.rs"
+
+[dependencies]
+mantos-sdk = { path = "../sdk" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2

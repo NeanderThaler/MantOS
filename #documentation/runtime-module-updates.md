@@ -172,6 +172,8 @@ Updates that an AI agent requests, signatures and the journal come last. Until t
 
 ### Phase 1 — Messages and shared memory
 
+See the [service and shared-memory guide](messages.md) for the current interface, errors and limits.
+
 - Programs send requests to a named service and wait for the answer. The kernel tells a service who is asking.
 - Two programs can share pages, so that frames, pictures and file contents need no copy through the kernel.
 - When either side ends, the other one gets an error instead of waiting forever.

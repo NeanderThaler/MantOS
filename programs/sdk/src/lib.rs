@@ -11,6 +11,10 @@ mod heap;
 
 #[path = "../../../kernel/shared/src/yaml.rs"]
 pub mod yaml;
+#[path = "../../../kernel/shared/src/message_abi.rs"]
+pub mod message_abi;
+
+pub mod password;
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "arm")))]
 compile_error!("the MantOS SDK syscall runtime supports only x86-64 int 0x80 and ARM svc");
@@ -79,6 +83,15 @@ const SYS_PING_RECEIVE: u64 = 65;
 const SYS_FS_DELETE: u64 = 66;
 const SYS_NET_CONNECT: u64 = 67;
 const SYS_FS_MAKE_DIR: u64 = 68;
+const SYS_RANDOM: u64 = 69;
+const SYS_REGISTER: u64 = 70;
+const SYS_UNREGISTER: u64 = 71;
+const SYS_CALL: u64 = 72;
+const SYS_RECEIVE: u64 = 73;
+const SYS_REPLY: u64 = 74;
+const SYS_SHARE_CREATE: u64 = 75;
+const SYS_SHARE_MAP: u64 = 76;
+const SYS_SHARE_UNMAP: u64 = 77;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -89,6 +102,7 @@ mod abi;
 pub mod dns;
 #[cfg(any(test, feature = "alloc"))]
 pub mod http;
+pub mod service;
 pub mod tcp;
 pub mod raw;
 mod target;
@@ -104,6 +118,44 @@ use target::{
     mut_pointer, pointer, result_equals, signed_result, u32_result, u8_result, ZERO,
 };
 use target::{syscall1, syscall2, syscall3};
+
+pub(crate) fn register_raw(call: *const u8) -> i64 {
+    signed_result(syscall1(SYS_REGISTER, pointer(call)))
+}
+
+pub(crate) fn unregister_raw(call: *const u8) -> i64 {
+    signed_result(syscall1(SYS_UNREGISTER, pointer(call)))
+}
+
+pub(crate) fn call_raw(call: *const u8) -> i64 {
+    signed_result(syscall1(SYS_CALL, pointer(call)))
+}
+
+pub(crate) fn receive_raw(call: *const u8) -> i64 {
+    signed_result(syscall1(SYS_RECEIVE, pointer(call)))
+}
+
+pub(crate) fn reply_raw(call: *const u8) -> i64 {
+    signed_result(syscall1(SYS_REPLY, pointer(call)))
+}
+
+pub(crate) fn share_create_raw(length: usize, output: *mut message_abi::SharedInfo) -> i64 {
+    signed_result(syscall2(
+        SYS_SHARE_CREATE,
+        from_usize(length),
+        mut_pointer(output),
+    ))
+}
+
+pub(crate) fn share_map_raw(handle: u64) -> i64 {
+    let share = message_abi::Share { handle };
+    signed_result(syscall1(SYS_SHARE_MAP, pointer(&share)))
+}
+
+pub(crate) fn share_unmap_raw(handle: u64) -> i64 {
+    let share = message_abi::Share { handle };
+    signed_result(syscall1(SYS_SHARE_UNMAP, pointer(&share)))
+}
 
 pub fn write_char(byte: u8) {
     syscall1(SYS_WRITE_CHAR, from_u8(byte));
@@ -649,6 +701,16 @@ pub fn make_directory(path: &str) -> bool {
         return false;
     }
     result_equals(syscall1(SYS_FS_MAKE_DIR, pointer(buffer.as_ptr())), 1)
+}
+
+/// Fills at most 256 bytes with random numbers.
+pub fn random(output: &mut [u8]) -> bool {
+    result_equals(syscall3(
+        SYS_RANDOM,
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+        ZERO,
+    ), 1)
 }
 
 pub fn socket() -> i64 {
