@@ -33,7 +33,8 @@ an unused end, and `run_stream(path, args, input, output, group)` starts a progr
 with `Stream::Console`, `Stream::Pipe(end)`, or `Stream::File(path, mode)`. Its
 `StartInfo` contains the PID and pipeline group; launch errors are separate.
 `read_stdin(buffer, wait)` returns a byte count, zero at end, or `-2` for an empty
-nonblocking input. `write_error(bytes)` writes to the error stream. File modes are
+nonblocking input. `write_error(bytes)` writes to the error stream, normally the
+terminal rather than a data pipe or redirected output file. File modes are
 `STREAM_FILE_INPUT`, `STREAM_FILE_OUTPUT`, and `STREAM_FILE_APPEND`.
 
 `delete_file(path)` returns `true` only when the file was deleted. `/tmp` files are memory-only, are lost at restart, and are never written to the SD card.

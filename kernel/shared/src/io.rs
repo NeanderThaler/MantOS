@@ -18,7 +18,7 @@ extern crate std;
 use crate::pages::PAGE_SIZE;
 
 const PAGE: usize = PAGE_SIZE as usize;
-const IO_CHUNK: usize = 2048;
+const IO_CHUNK: usize = 1024;
 pub const FILE_CHUNK: usize = 1024 * 1024;
 const PIPE_FLAG: u32 = 0x8000_0000;
 const FILE_FLAG: u32 = 0x4000_0000;
@@ -121,10 +121,6 @@ impl File {
             path: stored,
         }
     }
-
-    fn path(&self) -> &str {
-        core::str::from_utf8(&self.path[..self.path_length as usize]).unwrap_or("")
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -183,20 +179,41 @@ fn locked<T: Target, R>(operation: impl FnOnce(&mut Io) -> R) -> R {
     result
 }
 
-fn next_id(io: &mut Io) -> Option<u32> {
-    io.next_id = io.next_id.checked_add(1)?;
-    (io.next_id != 0).then_some(io.next_id)
+fn id_in_use(io: &Io, id: u32) -> bool {
+    let mut pipe = io.pipes;
+    while !pipe.is_null() {
+        if unsafe { (*pipe).id } == id {
+            return true;
+        }
+        pipe = unsafe { (*pipe).next };
+    }
+    let mut file = io.files;
+    while !file.is_null() {
+        if unsafe { (*file).id } == id {
+            return true;
+        }
+        file = unsafe { (*file).next };
+    }
+    false
 }
 
-fn allocate<T: Target, V>(value: V) -> Option<*mut V> {
-    let page = T::allocate_page()?;
-    if !T::zero_page(page) {
-        T::free_page(page);
-        return None;
+fn next_id(io: &mut Io, mask: u32) -> Option<u32> {
+    let first = if io.next_id == 0 || io.next_id >= mask {
+        1
+    } else {
+        io.next_id + 1
+    };
+    let mut id = first;
+    loop {
+        if !id_in_use(io, id) {
+            io.next_id = id;
+            return Some(id);
+        }
+        id = if id >= mask { 1 } else { id + 1 };
+        if id == first {
+            return None;
+        }
     }
-    let memory = page as *mut V;
-    unsafe { memory.write(value) };
-    Some(memory)
 }
 
 fn pipe_handle(id: u32, end: u32) -> u32 {
@@ -284,28 +301,44 @@ fn create_pipe<T: Target>() -> Option<[u32; 2]> {
         T::free_page(page);
         return None;
     }
-    let Some(id) = locked::<T, _>(|io| next_id(io)) else {
-        T::free_page(page);
-        return None;
-    };
     let pipe = page as *mut Pipe;
-    unsafe { pipe.write(Pipe::new(id, owner)) };
-    locked::<T, _>(|io| {
-        unsafe { (*pipe).next = io.pipes };
-        io.pipes = pipe;
-        (*io).changed = true;
+    let handles = locked::<T, _>(|io| {
+        let id = next_id(io, PIPE_ID_MASK >> 1)?;
+        unsafe {
+            pipe.write(Pipe::new(id, owner));
+            (*pipe).next = io.pipes;
+            io.pipes = pipe;
+            (*io).changed = true;
+        }
+        Some([pipe_handle(id, 0), pipe_handle(id, WRITE_END)])
     });
-    Some([pipe_handle(id, 0), pipe_handle(id, WRITE_END)])
+    if handles.is_none() {
+        T::free_page(page);
+    }
+    handles
 }
 
 fn create_file<T: Target>(path: &str, mode: u32) -> Option<u32> {
-    let id = locked::<T, _>(|io| next_id(io))?;
-    let file = allocate::<T, _>(File::new(id, path, mode))?;
-    locked::<T, _>(|io| {
-        unsafe { (*file).next = io.files };
-        io.files = file;
+    let page = T::allocate_page()?;
+    if !T::zero_page(page) {
+        T::free_page(page);
+        return None;
+    }
+    let file = page as *mut File;
+    let handle = locked::<T, _>(|io| {
+        let id = next_id(io, FILE_ID_MASK)?;
+        unsafe {
+            file.write(File::new(id, path, mode));
+            (*file).next = io.files;
+            io.files = file;
+            (*io).changed = true;
+        }
+        Some(file_handle(id))
     });
-    Some(file_handle(id))
+    if handle.is_none() {
+        T::free_page(page);
+    }
+    handle
 }
 
 fn retain_handle(io: &mut Io, handle: u32) {
@@ -392,6 +425,8 @@ fn release_creators<T: Target>(io: &mut Io, owner: u32) {
 fn empty_file<T: Target>(empty: EmptyFile) {
     let path = core::str::from_utf8(&empty.path[..empty.path_length as usize]).unwrap_or("");
     let _ = T::files_with_interrupts(|files| {
+        #[cfg(test)]
+        T::observe_file_operation();
         if empty.mode == 3 {
             files.write(path, &[]);
         } else {
@@ -626,58 +661,80 @@ fn pipe_read<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64 {
     }
 }
 
+/// What a file operation needs, copied so that interrupts can stay on during it. The
+/// stream of the running program keeps the entry until the program ends.
+struct FilePlace {
+    path: [u8; PATH_CAPACITY],
+    path_length: usize,
+    mode: u32,
+    started: bool,
+    offset: u64,
+}
+
+impl FilePlace {
+    fn of<T: Target>(handle: u32) -> Option<Self> {
+        locked::<T, _>(|io| {
+            let file = unsafe { &*find_file(io, handle)? };
+            Some(Self {
+                path: file.path,
+                path_length: file.path_length as usize,
+                mode: file.mode,
+                started: file.started,
+                offset: file.offset,
+            })
+        })
+    }
+
+    fn path(&self) -> &str {
+        core::str::from_utf8(&self.path[..self.path_length]).unwrap_or("")
+    }
+}
+
 fn file_read<T: Target>(handle: u32, output: &mut [u8]) -> i64 {
     if output.is_empty() {
         return 0;
     }
-    let result = T::files_with_interrupts(|files| {
-        locked::<T, _>(|io| {
-            let Some(file) = find_file(io, handle) else {
-                return ERROR_IO;
-            };
-            if unsafe { (*file).mode != 2 || (*file).refs == 0 } {
-                return ERROR_IO;
-            }
-            let path = unsafe { (*file).path() };
-            let offset = unsafe { (*file).offset };
-            match files.read_range(path, offset, output) {
-                Some(count) => {
-                    unsafe { (*file).offset += count as u64 };
-                    count as i64
-                }
-                None => ERROR_IO,
-            }
-        })
+    let Some(place) = FilePlace::of::<T>(handle).filter(|place| place.mode == 2) else {
+        return ERROR_IO;
+    };
+    let count = T::files_with_interrupts(|files| {
+        #[cfg(test)]
+        T::observe_file_operation();
+        files.read_range(place.path(), place.offset, output)
     });
-    result.unwrap_or(ERROR_IO)
+    let Some(count) = count.flatten() else {
+        return ERROR_IO;
+    };
+    locked::<T, _>(|io| {
+        if let Some(file) = find_file(io, handle) {
+            unsafe { (*file).offset += count as u64 };
+        }
+    });
+    count as i64
 }
 
 fn file_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
-    let result = T::files_with_interrupts(|files| {
-        locked::<T, _>(|io| {
-            let Some(file) = find_file(io, handle) else {
-                return Err(ERROR_IO);
-            };
-            if unsafe { (*file).mode < 3 || (*file).refs == 0 } {
-                return Err(ERROR_IO);
-            }
-            let path = unsafe { (*file).path() };
-            let mode = unsafe { (*file).mode };
-            let started = unsafe { (*file).started };
-            let ok = if mode == 3 && !started {
-                files.write(path, bytes)
-            } else {
-                files.append(path, bytes)
-            };
-            if ok {
-                unsafe { (*file).started = true };
-                Ok(bytes.len())
-            } else {
-                Err(ERROR_IO)
-            }
-        })
+    let Some(place) = FilePlace::of::<T>(handle).filter(|place| place.mode >= 3) else {
+        return Err(ERROR_IO);
+    };
+    let written = T::files_with_interrupts(|files| {
+        #[cfg(test)]
+        T::observe_file_operation();
+        if place.mode == 3 && !place.started {
+            files.write(place.path(), bytes)
+        } else {
+            files.append(place.path(), bytes)
+        }
     });
-    result.unwrap_or(Err(ERROR_IO))
+    if written != Some(true) {
+        return Err(ERROR_IO);
+    }
+    locked::<T, _>(|io| {
+        if let Some(file) = find_file(io, handle) {
+            unsafe { (*file).started = true };
+        }
+    });
+    Ok(bytes.len())
 }
 
 fn read_console<T: Target>(wait: bool) -> i64 {
@@ -792,10 +849,21 @@ pub fn pipe_create_call<T: Target>(address: u64, close: u64) -> u64 {
             return u64::MAX;
         }
         let owner = T::current_id();
-        locked::<T, _>(|io| {
-            let _ = release_handle::<T>(io, handle, owner);
+        let closed = locked::<T, _>(|io| {
+            let Some(pipe) = find_pipe(io, handle) else {
+                return false;
+            };
+            let owned = if handle & WRITE_END != 0 {
+                unsafe { (*pipe).write_owner == owner && (*pipe).writers != 0 }
+            } else {
+                unsafe { (*pipe).read_owner == owner && (*pipe).readers != 0 }
+            };
+            if owned {
+                let _ = release_handle::<T>(io, handle, owner);
+            }
+            owned
         });
-        return 0;
+        return if closed { 0 } else { u64::MAX };
     }
     if !T::writable(address, 8) {
         return u64::MAX - 1;
@@ -1021,6 +1089,46 @@ mod tests {
         assert!(pipe_write::<Machine>(ends[1], b"x").is_err());
         close(ends[1]);
         assert!(unsafe { (*io()).pipes }.is_null());
+    }
+
+    #[test]
+    fn only_the_owner_can_close_an_untransferred_pipe_end() {
+        reset_processes();
+        set_running(None, b"");
+        let ends = create_pipe::<Machine>().unwrap();
+        set_current_id(99);
+        assert_eq!(pipe_create_call::<Machine>(0, u64::from(ends[0])), u64::MAX);
+        assert_eq!(pipe_create_call::<Machine>(0, u64::from(ends[1])), u64::MAX);
+        set_current_id(7);
+        assert_eq!(pipe_create_call::<Machine>(0, u64::from(ends[0])), 0);
+        assert_eq!(pipe_create_call::<Machine>(0, u64::from(ends[1])), 0);
+        assert!(unsafe { (*io()).pipes }.is_null());
+    }
+
+    #[test]
+    fn pipe_ids_wrap_and_skip_active_numbers() {
+        let mask = PIPE_ID_MASK >> 1;
+        let mut table = Io::new();
+        let mut active = Pipe::new(1, 7);
+        table.pipes = &mut active;
+        table.next_id = mask - 1;
+        assert_eq!(next_id(&mut table, mask), Some(mask));
+        assert_eq!(next_id(&mut table, mask), Some(2));
+    }
+
+    #[test]
+    fn file_operations_run_with_interrupts_enabled() {
+        reset_processes();
+        set_running(None, b"");
+        let input = create_file::<Machine>("/hello.txt", STREAM_FILE_INPUT as u32).unwrap();
+        let mut output = [0; 32];
+        assert!(file_read::<Machine>(input, &mut output) > 0);
+        assert!(runtime::tests::file_interrupts_enabled());
+        close(input);
+        let output_file = create_file::<Machine>("/hello.txt", 3).unwrap();
+        assert!(file_write::<Machine>(output_file, b"x").is_err());
+        assert!(runtime::tests::file_interrupts_enabled());
+        close(output_file);
     }
 
     fn process_pair() -> (u32, u32, [u32; 2]) {

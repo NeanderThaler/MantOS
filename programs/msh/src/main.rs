@@ -70,6 +70,10 @@ pub(crate) fn sys_write_str(text: &str) {
     sdk::write_str(text);
 }
 
+pub(crate) fn sys_write_error_str(text: &str) {
+    let _ = sdk::write_error(text.as_bytes());
+}
+
 fn sys_write_unicode(character: char) {
     sdk::write_unicode(character);
 }
@@ -185,7 +189,7 @@ fn command_equals(command: &[u8], expected: &[u8]) -> bool {
 
 fn print_date() {
     let Some(seconds) = sdk::date() else {
-        sys_write_str("The date is not known yet\n");
+        sys_write_error_str("The date is not known yet\n");
         return;
     };
     let mut output = [0u8; 23];
@@ -193,7 +197,7 @@ fn print_date() {
         sys_write_bytes(&output[..length]);
         sys_write_char(b'\n');
     } else {
-        sys_write_str("The date is not known yet\n");
+        sys_write_error_str("The date is not known yet\n");
     }
 }
 
@@ -209,14 +213,14 @@ fn list_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: 
     let _path_length = match path::resolve(&cwd[..cwd_length], argument, &mut resolved) {
         Some(length) => length,
         None => {
-            sys_write_str("Path too long\n");
+            sys_write_error_str("Path too long\n");
             return;
         }
     };
     let output = list_output();
     let Some(length) = path_text(&resolved).and_then(|path| sdk::list_directory(path, output))
     else {
-        sys_write_str("Could not list directory\n");
+        sys_write_error_str("Could not list directory\n");
         return;
     };
     sys_write_bytes(&output[..length]);
@@ -227,23 +231,23 @@ fn read_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize
     let _path_length = match path::resolve(&cwd[..cwd_length], argument, &mut resolved) {
         Some(length) => length,
         None => {
-            sys_write_str("Path too long\n");
+            sys_write_error_str("Path too long\n");
             return;
         }
     };
     let output = file_output();
     let Some(length) = sys_read_file(&resolved, output) else {
-        sys_write_str("Could not read file\n");
+        sys_write_error_str("Could not read file\n");
         return;
     };
     sys_write_bytes(&output[..length]);
 }
 
 fn path_error(command: &[u8], path: &[u8], message: &str) {
-    sys_write_bytes(command);
-    sys_write_str(": ");
-    sys_write_bytes(path);
-    sys_write_str(message);
+    let _ = sdk::write_error(command);
+    sys_write_error_str(": ");
+    let _ = sdk::write_error(path);
+    sys_write_error_str(message);
 }
 
 fn remove_files(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
@@ -251,7 +255,7 @@ fn remove_files(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: us
         .split(|byte| *byte == b' ')
         .filter(|part| !part.is_empty());
     let Some(first) = arguments.next() else {
-        sys_write_str("Usage: rm FILE...\n");
+        sys_write_error_str("Usage: rm FILE...\n");
         return;
     };
     for argument in core::iter::once(first).chain(arguments) {
@@ -269,7 +273,7 @@ fn remove_files(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: us
 fn make_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
     let mut parts = argument.split(|byte| *byte == b' ').filter(|part| !part.is_empty());
     let (Some(path), None) = (parts.next(), parts.next()) else {
-        sys_write_str("Usage: mkdir DIRECTORY\n");
+        sys_write_error_str("Usage: mkdir DIRECTORY\n");
         return;
     };
     let mut resolved = [0u8; path::PATH_CAPACITY];
@@ -289,7 +293,7 @@ fn copy_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize
     let (Some(source), Some(destination), None) =
         (arguments.next(), arguments.next(), arguments.next())
     else {
-        sys_write_str("Usage: cp FROM TO\n");
+        sys_write_error_str("Usage: cp FROM TO\n");
         return;
     };
 
@@ -319,12 +323,12 @@ fn change_directory(argument: &[u8], cwd: &mut [u8; path::PATH_CAPACITY], cwd_le
     let path_length = match path::resolve(&cwd[..*cwd_length], argument, &mut resolved) {
         Some(length) => length,
         None => {
-            sys_write_str("Path too long\n");
+            sys_write_error_str("Path too long\n");
             return;
         }
     };
     if !sys_path_is_directory(&resolved) {
-        sys_write_str("Not a directory\n");
+        sys_write_error_str("Not a directory\n");
         return;
     }
     cwd[..path_length].copy_from_slice(&resolved[..path_length]);
@@ -369,7 +373,7 @@ fn start_executable(
             continue;
         }
         if argument_count == MAX_ARGUMENTS {
-            sys_write_str("Too many arguments\n");
+            sys_write_error_str("Too many arguments\n");
             return None;
         }
         arguments[argument_count] = path_text(part)?;
@@ -386,7 +390,7 @@ fn start_executable(
     ) {
         Some(length) => length,
         None => {
-            sys_write_str("Executable not found\n");
+            sys_write_error_str("Executable not found\n");
             return None;
         }
     };
@@ -398,7 +402,7 @@ fn start_executable(
     };
     if pid <= 0 || pid > u32::MAX as i64 {
         const FULL: i64 = -2;
-        sys_write_str(if pid == FULL {
+        sys_write_error_str(if pid == FULL {
             "Too many programs are running\n"
         } else {
             "Could not run executable\n"
@@ -426,7 +430,7 @@ fn run_executable(
     if i64::from(status) == sdk::EXIT_INTERRUPT {
         sys_write_str("^C\n");
     } else if status != 0 {
-        sys_write_str("Executable exited with an error\n");
+        sys_write_error_str("Executable exited with an error\n");
     }
     status
 }
@@ -467,12 +471,12 @@ fn parse_pid(argument: &[u8]) -> Option<u32> {
 
 fn wait_executable(argument: &[u8]) {
     let Some(pid) = parse_pid(argument) else {
-        sys_write_str("Usage: wait <pid>\n");
+        sys_write_error_str("Usage: wait <pid>\n");
         return;
     };
     let status = sdk::wait(pid);
     if status < 0 {
-        sys_write_str("Could not wait for process\n");
+        sys_write_error_str("Could not wait for process\n");
     } else {
         let mut line = [0u8; 32];
         line[..12].copy_from_slice(b"exit status=");
@@ -536,11 +540,11 @@ fn print_log(follow: bool) {
     let mut control = false;
     loop {
         let Some(length) = sdk::read_log(&mut cursor, output) else {
-            sys_write_str("Could not read the kernel log\n");
+            sys_write_error_str("Could not read the kernel log\n");
             return;
         };
         if cursor.lost != 0 {
-            sys_write_str("[... text lost ...]\n");
+            sys_write_error_str("[... text lost ...]\n");
         }
         if length != 0 {
             if unsafe { LOG_TERMINAL } {
@@ -574,9 +578,9 @@ fn print_log(follow: bool) {
 
 fn kill_process(argument: &[u8]) {
     match parse_pid(argument) {
-        None => sys_write_str("Usage: kill <pid>\n"),
+        None => sys_write_error_str("Usage: kill <pid>\n"),
         Some(pid) if sdk::kill(pid) == 0 => {}
-        Some(_) => sys_write_str("Could not end the process\n"),
+        Some(_) => sys_write_error_str("Could not end the process\n"),
     }
 }
 
@@ -621,7 +625,7 @@ fn module_command(argument: &[u8], cwd: &[u8]) {
     let mut resolved = [0; path::PATH_CAPACITY];
     let Some(operation) = words.next() else { list_modules(); return };
     let Some(name) = words.next().and_then(path_text) else {
-        sys_write_str("Usage: module [start NAME|stop NAME|replace NAME PATH]\n");
+        sys_write_error_str("Usage: module [start NAME|stop NAME|replace NAME PATH]\n");
         return;
     };
     let (operation, path) = if operation == b"start" {
@@ -630,31 +634,31 @@ fn module_command(argument: &[u8], cwd: &[u8]) {
         (sdk::module::STOP, "")
     } else if operation == b"replace" {
         let Some(path) = words.next() else {
-            sys_write_str("Usage: module replace NAME PATH\n");
+            sys_write_error_str("Usage: module replace NAME PATH\n");
             return;
         };
         let Some(length) = path::resolve(cwd, path, &mut resolved) else {
-            sys_write_str("module: path too long\n");
+            sys_write_error_str("module: path too long\n");
             return;
         };
         let Some(path) = path_text(&resolved[..length]) else {
-            sys_write_str("module: invalid path\n");
+            sys_write_error_str("module: invalid path\n");
             return;
         };
         (sdk::module::REPLACE, path)
     } else {
-        sys_write_str("Usage: module [start NAME|stop NAME|replace NAME PATH]\n");
+        sys_write_error_str("Usage: module [start NAME|stop NAME|replace NAME PATH]\n");
         return;
     };
     if words.next().is_some() {
-        sys_write_str("module: too many arguments\n");
+        sys_write_error_str("module: too many arguments\n");
         return;
     }
     let result = sdk::module::control(operation, name, path);
     if result == sdk::message_abi::Error::Busy as i64 {
-        sys_write_str("module: request busy; check state (self stop/replace is not allowed)\n");
+        sys_write_error_str("module: request busy; check state (self stop/replace is not allowed)\n");
     } else if result != 0 {
-        sys_write_str("module: request failed\n");
+        sys_write_error_str("module: request failed\n");
     }
 }
 
@@ -664,7 +668,7 @@ fn set_search_path(
     search_path_length: &mut usize,
 ) {
     if argument.len() >= search_path.len() {
-        sys_write_str("PATH is too long\n");
+        sys_write_error_str("PATH is too long\n");
         return;
     }
     search_path[..argument.len()].copy_from_slice(argument);
@@ -677,7 +681,7 @@ fn copy_input_buffer(buffer: &mut [u8]) -> i32 {
     loop {
         let count = sdk::read_stdin(&mut buffer[length..], true);
         if count < 0 {
-            sys_write_str("Could not read standard input\n");
+            sys_write_error_str("Could not read standard input\n");
             return 1;
         }
         if count == 0 {
@@ -719,7 +723,7 @@ fn grep_input(text: &[u8]) -> i32 {
     loop {
         let count = sdk::read_stdin(&mut input, true);
         if count < 0 {
-            sys_write_str("Could not read standard input\n");
+            sys_write_error_str("Could not read standard input\n");
             return 1;
         }
         if count == 0 {
@@ -738,7 +742,7 @@ fn grep_input(text: &[u8]) -> i32 {
                 length = 0;
             } else {
                 if length == line.len() {
-                    sys_write_str("grep: line is too long\n");
+                    sys_write_error_str("grep: line is too long\n");
                     return 1;
                 }
                 line[length] = byte;
@@ -785,7 +789,7 @@ fn pipeline_error(error: pipeline::Error) {
         pipeline::Error::MultipleRedirection => "msh: repeated input or output redirection\n",
         pipeline::Error::UnclosedQuote => "msh: unclosed quote\n",
     };
-    sys_write_str(message);
+    sys_write_error_str(message);
 }
 
 fn run_pipeline(
@@ -807,7 +811,7 @@ fn run_pipeline(
     for index in 0..count {
         if index + 1 < count {
             let Some((read, write)) = sdk::pipe_create() else {
-                sys_write_str("msh: could not create pipe\n");
+                sys_write_error_str("msh: could not create pipe\n");
                 failed = true;
                 break;
             };
@@ -817,7 +821,7 @@ fn run_pipeline(
         let stage = &parsed.stages[index];
         let command_buffer = unsafe { &mut STAGE_COMMANDS[index] };
         if stage.command.len() >= command_buffer.len() {
-            sys_write_str("msh: command is too long\n");
+            sys_write_error_str("msh: command is too long\n");
             failed = true;
             break;
         }
@@ -832,7 +836,7 @@ fn run_pipeline(
             match path::resolve(&cwd[..*cwd_length], path, buffer) {
                 Some(length) => path_text(&buffer[..length]),
                 None => {
-                    sys_write_str("msh: input path is too long\n");
+                    sys_write_error_str("msh: input path is too long\n");
                     failed = true;
                     break;
                 }
@@ -845,7 +849,7 @@ fn run_pipeline(
             match path::resolve(&cwd[..*cwd_length], path, buffer) {
                 Some(length) => path_text(&buffer[..length]),
                 None => {
-                    sys_write_str("msh: output path is too long\n");
+                    sys_write_error_str("msh: output path is too long\n");
                     failed = true;
                     break;
                 }
@@ -890,7 +894,7 @@ fn run_pipeline(
                 group = info.group;
             }
             Err(_) => {
-                sys_write_str("msh: could not start pipeline stage\n");
+                sys_write_error_str("msh: could not start pipeline stage\n");
                 if index != 0 {
                     let _ = sdk::pipe_close(reads[index - 1]);
                     read_used[index - 1] = true;
@@ -1028,7 +1032,7 @@ fn handle_simple_command(
                 sys_write_str("Keyboard layout: English\n");
             }
         } else {
-            sys_write_str("Could not reload keyboard layout\n");
+            sys_write_error_str("Could not reload keyboard layout\n");
         }
         return false;
     }
@@ -1096,7 +1100,7 @@ fn handle_simple_command(
     }
     if let Some(argument) = command_argument(command, b"grep ") {
         if argument.is_empty() {
-            sys_write_str("Usage: grep TEXT\n");
+            sys_write_error_str("Usage: grep TEXT\n");
             unsafe { LAST_STATUS = 1 };
         } else {
             unsafe { LAST_STATUS = grep_input(argument) };

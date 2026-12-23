@@ -45,7 +45,7 @@ The default search path is `/bin`. A bare command is searched in each colon-sepa
 
 Use `|`, `>`, `>>`, and `<`, with or without spaces. Several pipeline stages can be connected in one line. Operators inside single or double quotes are ordinary text. Missing commands or file names are reported instead of starting a partial pipeline.
 
-`ls | grep txt` connects the built-in `ls` to `grep`. Built-ins run in a hidden stage of `msh`, so they work on either side of a pipe and with redirection too. `status > /tmp/a.txt` replaces the file, `status >> /tmp/a.txt` appends, and `cat < /tmp/a.txt` reads it. Output is written in chunks, not one disk write per byte. The pipeline status is the last stage's status. Ctrl+C ends the whole pipeline.
+`ls | grep txt` connects the built-in `ls` to `grep`. Built-ins run in a hidden stage of `msh`, so they work on either side of a pipe and with redirection too. `status > /tmp/a.txt` replaces the file, `status >> /tmp/a.txt` appends, and `cat < /tmp/a.txt` reads it. Output is written in chunks, not one disk write per byte. Usage, path, and I/O diagnostics go to the error stream, normally the terminal, not into a pipe or redirected file. The pipeline status is the last stage's status. Ctrl+C ends the whole pipeline.
 
 ## In a desktop window
 

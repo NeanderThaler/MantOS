@@ -299,6 +299,18 @@ def _check_pipes(telnet_port):
         output = command(shell, "cat < /tmp/a.txt")
         if output.count(b"Hello from MantOS!") != 2:
             raise RuntimeError(f"file redirection round trip failed: {output!r}")
+        output = command(shell, "cat /tmp/missing > /tmp/error.txt")
+        if b"Could not read file" not in output:
+            raise RuntimeError(f"missing-file diagnostic did not reach the terminal: {output!r}")
+        output = command(shell, "cat /tmp/error.txt")
+        if b"Could not read file" in output:
+            raise RuntimeError(f"missing-file diagnostic leaked into redirected output: {output!r}")
+        output = command(shell, "ls /missing | grep x > /tmp/ls-error.txt")
+        if b"Could not list directory" not in output:
+            raise RuntimeError(f"pipeline diagnostic did not reach the terminal: {output!r}")
+        output = command(shell, "cat /tmp/ls-error.txt")
+        if b"Could not list directory" in output:
+            raise RuntimeError(f"pipeline diagnostic leaked into redirected output: {output!r}")
         command(shell, "worker write-keep")
         checksum = 0x811C9DC5
         for _ in range(1024 * 1024):
@@ -330,7 +342,7 @@ def _check_pipes(telnet_port):
         processes = _read_until(shell, b"msh> ")
         if b" load\r\n" in processes or processes.count(b" msh\r\n") != 1:
             raise RuntimeError(f"Ctrl+C left pipeline processes: {processes!r}")
-        for path in ("/tmp/source", "/tmp/a.txt", "/tmp/large.bin", "/tmp/copy.bin"):
+        for path in ("/tmp/source", "/tmp/a.txt", "/tmp/error.txt", "/tmp/ls-error.txt", "/tmp/large.bin", "/tmp/copy.bin"):
             command(shell, f"rm {path}")
     print("PASS: pipes, large checksum, redirection, early reader, Ctrl+C, and 50 pipelines")
 

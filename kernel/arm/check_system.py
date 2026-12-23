@@ -357,6 +357,18 @@ class Neighbor:
             telnet.send(b"cat < /tmp/pipe.txt\r\n")
             output = telnet.wait_for(b"msh> ")
             assert output.count(b"Hello\r\n") == 2, output
+            telnet.send(b"cat /tmp/missing > /tmp/error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not read file" in output, output
+            telnet.send(b"cat /tmp/error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not read file" not in output, output
+            telnet.send(b"ls /missing | grep x > /tmp/ls-error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not list directory" in output, output
+            telnet.send(b"cat /tmp/ls-error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not list directory" not in output, output
             telnet.send(b"worker write-keep\r\n")
             telnet.wait_for(b"msh> ")
             telnet.send(b"cat < /tmp/large.bin | cat > /tmp/copy.bin\r\n")
@@ -377,7 +389,7 @@ class Neighbor:
             telnet.send(b"\x03")
             output = telnet.wait_for(b"msh> ")
             assert b"^C" in output, output
-            for path in ("/tmp/copy.bin", "/tmp/large.bin", "/tmp/pipe.txt"):
+            for path in ("/tmp/copy.bin", "/tmp/large.bin", "/tmp/pipe.txt", "/tmp/error.txt", "/tmp/ls-error.txt"):
                 telnet.send(f"rm {path}\r\n".encode())
                 telnet.wait_for(b"msh> ")
             telnet.send(b"messages test\r\n")
