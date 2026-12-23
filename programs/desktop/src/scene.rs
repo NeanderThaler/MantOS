@@ -4,8 +4,8 @@
 use mantos_sdk as sdk;
 
 use crate::canvas::{
-    text_width, Canvas, Color, Surface, CHARACTER_WIDTH, CORNER_5, CORNER_6, CORNER_7, INK, LIME, LINE_HEIGHT,
-    PAPER, QUIET,
+    text_width, Canvas, Color, Surface, CHARACTER_WIDTH, INK, LIME, LINE_HEIGHT, PAPER, QUIET,
+    RADIUS_BUTTON, RADIUS_FRAME, RADIUS_INSIDE,
 };
 use crate::geometry::Rect;
 use crate::gui_screen::GuiScreen;
@@ -13,8 +13,8 @@ use crate::icons;
 use crate::label::Label;
 use crate::logo::{self, Scale};
 use crate::session_manager::{
-    Window, WindowKind, WindowManager, MAX_WINDOWS, SHADOW, TEXT_X, TEXT_Y, TITLE_BUTTON,
-    TITLE_HEIGHT,
+    shadow_bounds, Window, WindowKind, WindowManager, MAX_WINDOWS, SHADOW_BLUR, SHADOW_DROP,
+    TEXT_X, TEXT_Y, TITLE_BUTTON, TITLE_HEIGHT,
 };
 use mantos_sdk::terminal_screen::{TerminalScreen, Text};
 use crate::wallpaper::{self, Wallpaper};
@@ -47,7 +47,6 @@ const EDGE_IDLE: Color = [0x1f, 0x40, 0x34];
 const HEAD: Color = [0x17, 0x45, 0x34];
 const HEAD_IDLE: Color = [0x0d, 0x25, 0x1e];
 const BODY: Color = [0x07, 0x11, 0x0f];
-const SHADE: Color = [0x04, 0x0a, 0x09];
 const BAR: Color = [0x07, 0x13, 0x0f];
 const RULE: Color = [0x24, 0x49, 0x3a];
 const NOTE: Color = [0x7f, 0xae, 0x8f];
@@ -493,10 +492,11 @@ impl Scene {
                 || old.processes != new.processes
                 || old.memory != new.memory)
         {
-            damage = damage.union(self.panel_rect());
+            damage = damage.union(shadow_bounds(self.panel_rect()));
         }
         if old.menu != new.menu {
-            damage = damage.union(self.menu_rect(old.menu)).union(self.menu_rect(new.menu));
+            let menus = [old.menu, new.menu].map(|menu| shadow_bounds(self.menu_rect(menu)));
+            damage = damage.union(menus[0]).union(menus[1]);
         }
         if bar {
             damage = damage.union(self.bar());
@@ -530,14 +530,14 @@ impl Scene {
             if let Some(Rect { x, y, width, height }) = self.windows.preview() {
                 canvas.outline(Rect::new(x + 8, y + 8, width - 16, height - 16), 2, LIME);
             }
-            if self.panel && self.panel_rect().intersects(region) {
+            if self.panel && shadow_bounds(self.panel_rect()).intersects(region) {
                 self.paint_panel(canvas);
             }
         }
         if self.bar().intersects(region) {
             self.paint_bar(canvas);
         }
-        if self.menu_rect(self.menu).intersects(region) {
+        if shadow_bounds(self.menu_rect(self.menu)).intersects(region) {
             self.paint_menu(canvas);
         }
     }
@@ -552,8 +552,9 @@ impl Scene {
     fn paint_window<S: Surface>(&self, canvas: &mut Canvas<S>, window: &Window, focused: bool) {
         let Rect { x, y, width, height } = window.rect;
         if window.restore.is_none() {
-            canvas.rect(x + width, y + 10, SHADOW, height - 2, SHADE);
-            canvas.rect(x + 10, y + height, width - 2, SHADOW, SHADE);
+            // The window in front stands out with a deeper shadow.
+            let strength = if focused { 190 } else { 120 };
+            paint_shadow(canvas, window.rect, strength);
         }
         paint_frame(canvas, window.rect, focused);
         let icon = if focused { INK } else { QUIET };
@@ -573,13 +574,12 @@ impl Scene {
         let close = x + width - TITLE_BUTTON / 2;
         let zoom = close - TITLE_BUTTON;
         let minimize = zoom - TITLE_BUTTON;
-        canvas.rect(minimize - 6, y + 23, 13, 2, icon);
+        canvas.rounded(Rect::new(minimize - 6, y + 23, 13, 2), 1, false, icon);
         if window.restore.is_some() {
-            canvas.outline(Rect::new(zoom - 3, y + 12, 10, 9), 1, icon);
-            canvas.rect(zoom - 6, y + 15, 10, 9, back);
-            canvas.outline(Rect::new(zoom - 6, y + 15, 10, 9), 1, icon);
+            paint_square(canvas, Rect::new(zoom - 3, y + 12, 10, 9), icon, back);
+            paint_square(canvas, Rect::new(zoom - 6, y + 15, 10, 9), icon, back);
         } else {
-            canvas.outline(Rect::new(zoom - 6, y + 13, 13, 12), 1, icon);
+            paint_square(canvas, Rect::new(zoom - 6, y + 13, 13, 12), icon, back);
         }
         paint_cross(canvas, close - 5, y + 14, icon, back);
 
@@ -591,10 +591,12 @@ impl Scene {
         if window.rect == self.area() {
             return;
         }
+        // Three rows of dots, widening towards the corner.
         let grip = if focused { LIME } else { NOTE_IDLE };
-        for size in [4, 8, 12] {
-            for step in 0..size {
-                canvas.rect(x + width - 6 - step, y + height - 5 - size + step, 1, 1, grip);
+        for row in 0..3 {
+            for column in 2 - row..3 {
+                let dot = Rect::new(x + width - 16 + 4 * column, y + height - 16 + 4 * row, 3, 3);
+                canvas.rounded(dot, 1, false, grip);
             }
         }
     }
@@ -733,16 +735,17 @@ impl Scene {
         for (place, window) in self.tasks().enumerate() {
             let button = self.task_button(place);
             let (text, icon, back) = if window.hidden {
-                canvas.rounded(button, &CORNER_5, true, HIDDEN_EDGE);
+                canvas.rounded(button, RADIUS_BUTTON, false, HIDDEN_EDGE);
                 let Rect { x, y, width, height } = button;
-                canvas.rounded(Rect::new(x + 1, y + 1, width - 2, height - 2), &CORNER_5, true, BAR);
+                let inside = Rect::new(x + 1, y + 1, width - 2, height - 2);
+                canvas.rounded(inside, RADIUS_BUTTON - 1, false, BAR);
                 (HIDDEN, HIDDEN, BAR)
             } else if window.id == focused {
-                canvas.rounded(button, &CORNER_5, true, HEAD);
+                canvas.rounded(button, RADIUS_BUTTON, false, HEAD);
                 canvas.rect(button.x + 5, button.y, button.width - 10, 2, LIME);
                 (INK, LIME, HEAD)
             } else {
-                canvas.rounded(button, &CORNER_5, true, HEAD_IDLE);
+                canvas.rounded(button, RADIUS_BUTTON, false, HEAD_IDLE);
                 (QUIET, QUIET, HEAD_IDLE)
             };
             let size = self.icon_size();
@@ -810,7 +813,9 @@ impl Scene {
     }
 
     fn paint_menu<S: Surface>(&self, canvas: &mut Canvas<S>) {
-        let Rect { x, y, width, height } = self.menu_rect(self.menu);
+        let area = self.menu_rect(self.menu);
+        paint_shadow(canvas, area, 160);
+        let Rect { x, y, width, height } = area;
         canvas.rect(x, y, width, height, EDGE);
         canvas.rect(x, y + 1, width - 1, height - 1, HEAD_IDLE);
         if self.menu == Menu::Sizes {
@@ -852,6 +857,7 @@ impl Scene {
     fn paint_panel<S: Surface>(&self, canvas: &mut Canvas<S>) {
         let panel = self.panel_rect();
         let Rect { x, y, width, .. } = panel;
+        paint_shadow(canvas, panel, 190);
         paint_frame(canvas, panel, true);
         canvas.label(x + 16, y + 2, 36, "System", INK);
         paint_cross(canvas, x + width - 29, y + 14, INK, HEAD);
@@ -1052,16 +1058,31 @@ fn paint_battery<S: Surface>(
 
 /// The part of a window without its rounded corners.
 fn solid_part(rect: Rect) -> Rect {
-    let corner = CORNER_7.len() as i32;
+    let corner = i32::from(RADIUS_FRAME);
     Rect::new(rect.x, rect.y + corner, rect.width, rect.height - 2 * corner)
+}
+
+/// Casts the shadow of `rect`, see `shadow_bounds`.
+fn paint_shadow<S: Surface>(canvas: &mut Canvas<S>, rect: Rect, strength: u8) {
+    let below = Rect::new(rect.x, rect.y + SHADOW_DROP, rect.width, rect.height);
+    canvas.shadow(below, SHADOW_BLUR as u8, strength);
+}
+
+/// The button to fill the screen: a square with smooth corners.
+fn paint_square<S: Surface>(canvas: &mut Canvas<S>, area: Rect, color: Color, back: Color) {
+    let Rect { x, y, width, height } = area;
+    canvas.rounded(area, 3, false, color);
+    canvas.rounded(Rect::new(x + 1, y + 1, width - 2, height - 2), 2, false, back);
 }
 
 fn paint_frame<S: Surface>(canvas: &mut Canvas<S>, rect: Rect, focused: bool) {
     let Rect { x, y, width, height } = rect;
     let (edge, head) = if focused { (EDGE, HEAD) } else { (EDGE_IDLE, HEAD_IDLE) };
-    canvas.rounded(rect, &CORNER_7, true, edge);
-    canvas.rounded(Rect::new(x + 1, y + 1, width - 2, height - 2), &CORNER_6, true, BODY);
-    canvas.rounded(Rect::new(x + 1, y + 1, width - 2, TITLE_HEIGHT - 1), &CORNER_6, false, head);
+    canvas.rounded(rect, RADIUS_FRAME, false, edge);
+    let inside = Rect::new(x + 1, y + 1, width - 2, height - 2);
+    canvas.rounded(inside, RADIUS_INSIDE, false, BODY);
+    let title = Rect::new(x + 1, y + 1, width - 2, TITLE_HEIGHT - 1);
+    canvas.rounded(title, RADIUS_INSIDE, true, head);
     if focused {
         canvas.rect(x + 5, y, width - 10, 2, LIME);
     }
@@ -1121,8 +1142,46 @@ mod tests {
             let mut clip = SCREEN;
             for command in commands {
                 let area = Rect::new(command.x, command.y, command.width, command.height);
-                match command.kind {
+                let radius = (command.kind >> 8 & 0xff) as i32;
+                match command.kind & 0xff {
                     sdk::DrawCommand::RECT => self.fill(area.intersect(clip), command.color),
+                    sdk::DrawCommand::ROUNDED => {
+                        // Without the smoothing of the corners.
+                        let top_only = command.kind & 1 << 16 != 0;
+                        for row in 0..area.height {
+                            let line = if top_only { row } else { row.min(area.height - 1 - row) };
+                            let inset = (radius - line).max(0) / 2;
+                            let strip = Rect::new(
+                                area.x + inset,
+                                area.y + row,
+                                area.width - 2 * inset,
+                                1,
+                            );
+                            self.fill(strip.intersect(clip), command.color);
+                        }
+                    }
+                    sdk::DrawCommand::SHADOW => {
+                        // Halves the brightness around the rectangle.
+                        let outer = Rect::new(
+                            area.x - radius,
+                            area.y - radius,
+                            area.width + 2 * radius,
+                            area.height + 2 * radius,
+                        )
+                        .intersect(clip);
+                        for y in outer.y..outer.bottom() {
+                            for x in outer.x..outer.right() {
+                                let inside = x >= area.x + radius
+                                    && x < area.right() - radius
+                                    && y >= area.y + radius
+                                    && y < area.bottom() - radius;
+                                if !inside {
+                                    let pixel = &mut self.pixels[(y * SCREEN.width + x) as usize];
+                                    *pixel = *pixel >> 1 & 0x7f7f7f;
+                                }
+                            }
+                        }
+                    }
                     sdk::DrawCommand::CLIP => clip = area.intersect(SCREEN),
                     sdk::DrawCommand::GLYPH => {
                         let code = command.width as usize;
@@ -1254,12 +1313,13 @@ mod tests {
         check(&mut scene, &mut picture, &mut old, "reference");
         // Local changes repaint only part of the screen.
         let screen = Rect::new(0, 0, 1280, 800);
+        scene.windows.focus(1);
+        // Raising reorders all windows, whose shadows reach to the screen's edges.
+        check(&mut scene, &mut picture, &mut old, "raise notepad");
         let mut local = |scene: &mut Scene, step| {
             let damage = check(scene, &mut picture, &mut old, step);
             assert!(damage.width * damage.height < screen.width * screen.height, "{step}: {damage:?}");
         };
-        scene.windows.focus(1);
-        local(&mut scene, "raise notepad");
         scene.windows.hide(3);
         local(&mut scene, "minimize shell");
         scene.windows.set_rect(2, Rect::new(700, 20, 420, 600));

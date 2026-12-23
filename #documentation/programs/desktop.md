@@ -22,6 +22,8 @@ The look is called Nightfall ([theme.rs](../../programs/gui/src/theme.rs)): a da
 
 One rectangle per control is used both for painting and for clicks. A test builds a reference scene at 1280×800 with Notepad at 1/1/58/65 percent of the space above the taskbar, Calculator at 67/2/32/96 and a shell in front at 10/57/54/43, and checks that it fits and that small changes repaint only part of the screen.
 
+Windows, the System panel, the menu and the taskbar's buttons have smooth corners, and windows, panel and menu cast a soft shadow, deeper for the window in front. The kernel mixes both into the picture at full resolution (draw commands `ROUNDED` and `SHADOW` of [call 19](../syscalls.md)). A window filling the screen or a half of it has no shadow.
+
 ## Controls
 
 | Key | Action |

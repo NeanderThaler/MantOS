@@ -16,8 +16,23 @@ pub const TEXT_X: i32 = 14;
 pub const TEXT_Y: i32 = 48;
 const TEXT_RIGHT: i32 = 14;
 const TEXT_BOTTOM: i32 = 12;
-/// The shadow lies outside the window, on the right and below.
-pub const SHADOW: i32 = 8;
+/// The shadow of a window fades out this far around it, shifted down.
+pub const SHADOW_BLUR: i32 = 12;
+pub const SHADOW_DROP: i32 = 5;
+
+/// Returns a rectangle together with the shadow it casts.
+pub fn shadow_bounds(rect: Rect) -> Rect {
+    if rect.is_empty() {
+        return rect;
+    }
+    let Rect { x, y, width, height } = rect;
+    Rect::new(
+        x - SHADOW_BLUR,
+        y - SHADOW_BLUR + SHADOW_DROP,
+        width + 2 * SHADOW_BLUR,
+        height + 2 * SHADOW_BLUR,
+    )
+}
 
 const MIN_WIDTH: i32 = 384;
 const MIN_HEIGHT: i32 = 200;
@@ -73,8 +88,7 @@ impl Window {
 
     /// The window with its shadow.
     pub fn outer(&self) -> Rect {
-        let Rect { x, y, width, height } = self.rect;
-        Rect::new(x, y, width + SHADOW, height + SHADOW)
+        shadow_bounds(self.rect)
     }
 
     pub fn columns(&self) -> usize {
