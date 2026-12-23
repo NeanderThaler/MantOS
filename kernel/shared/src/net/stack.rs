@@ -1308,6 +1308,32 @@ impl Stack {
         queued
     }
 
+    /// Queues the confirmation of an end for a connection that has no slot any more.
+    fn confirm_end(
+        &mut self,
+        ip: u32,
+        mac: [u8; 6],
+        ports: (u16, u16),
+        sequence: u32,
+        acknowledgment: u32,
+    ) {
+        let (config, id) = (self.config, self.next_packet_id());
+        self.queue.push(|frame| {
+            let start = write_headers(frame, &config, mac, ip, PROTOCOL_TCP, id, TCP_HEADER)?;
+            let segment = &mut frame[start..start + TCP_HEADER];
+            segment.fill(0);
+            put16(segment, 0, ports.0);
+            put16(segment, 2, ports.1);
+            put32(segment, 4, sequence);
+            put32(segment, 8, acknowledgment);
+            segment[12] = 5 << 4;
+            segment[13] = TCP_ACK;
+            let sum = checksum::tcp(config.ip, ip, segment);
+            put16(segment, 16, sum);
+            Some(start + TCP_HEADER)
+        });
+    }
+
     fn send_flags(&mut self, index: usize, flags: u8, sequence: u32) -> bool {
         self.send_segment(index, flags | TCP_ACK, sequence, 0..0)
     }
@@ -1562,7 +1588,8 @@ impl Stack {
                 && socket.peer_port == source_port
         });
         let Some(index) = connection else {
-            if flags & (TCP_SYN | TCP_ACK | TCP_RST) == TCP_SYN {
+            let kind = flags & (TCP_SYN | TCP_ACK | TCP_RST);
+            if kind == TCP_SYN {
                 self.open_connection(
                     source_ip,
                     source_mac,
@@ -1571,6 +1598,12 @@ impl Stack {
                     sequence,
                     peer_mss,
                 );
+            } else if kind == TCP_ACK && flags & TCP_FIN != 0 && payload.is_empty() {
+                // Our end was confirmed first, and the connection is forgotten. The
+                // peer keeps its own one until its end is confirmed too.
+                let ports = (destination_port, source_port);
+                let next = sequence.wrapping_add(1);
+                self.confirm_end(source_ip, source_mac, ports, acknowledgment, next);
             }
             return;
         };
@@ -2542,6 +2575,20 @@ mod tests {
         deliver(&mut stack, 1000, 504, NEXT + 2001, TCP_ACK | TCP_FIN, b"");
         assert!(stack.sockets[fd as usize].is_free());
         assert_eq!(stack.receive(PID, fd, &mut buffer), INVALID);
+    }
+
+    #[test]
+    fn an_end_that_follows_the_confirmation_of_ours_is_confirmed_too() {
+        let mut stack = stack();
+        let fd = connect(&mut stack);
+        assert_eq!(stack.close(PID, fd), 0);
+        stack.poll();
+        assert_eq!(segments(&mut stack), [(TCP_FIN | TCP_ACK, NEXT, 501, Vec::new())]);
+        deliver(&mut stack, 1000, 501, NEXT + 1, TCP_ACK, b"");
+        assert!(stack.sockets[fd as usize].is_free());
+
+        deliver(&mut stack, 1000, 501, NEXT + 1, TCP_ACK | TCP_FIN, b"");
+        assert_eq!(segments(&mut stack), [(TCP_ACK, NEXT + 1, 502, Vec::new())]);
     }
 
     #[test]
