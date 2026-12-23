@@ -14,7 +14,7 @@ MantOS is a hobby operating system for two machines: the PC (x86-64) and the Ras
 | Input | PS/2 keyboard and mouse | USB is in progress |
 | Tested | in QEMU | on the real board |
 
-Also on the PC: a text editor, a calculator, a small Rust compiler and kernel modules that can be loaded.
+Also on the PC: a text editor, a calculator, and a small Rust compiler.
 
 The [roadmap](%23documentation/roadmap.md) shows what comes next.
 
@@ -30,7 +30,6 @@ kernel/    One kernel for two machines
   shared/  Everything that does not depend on hardware
   x64/     PC: startup, page tables, drivers
   arm/     Raspberry Pi: startup, page tables, drivers, test images
-modules/   Example kernel modules for the PC
 programs/  User programs and their SDK
 tools/     Tests, image tools and tools for the board
 ```
@@ -52,7 +51,7 @@ Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is in
 make runMant
 ```
 
-This builds the boot files, the kernel and all programs, copies them into `mantoshdd.img`, which needs `sudo` to mount it, and starts QEMU. From WSL, `bash run.sh` does the same. The [ARM guide](kernel/arm/rust/README.md) describes the images for the Raspberry Pi.
+This builds the boot files, the kernel and all programs, copies them into `mantoshdd.img`, which needs `sudo` to mount it, and starts QEMU. `tools/kernel_set.py` then installs `/MantOS/kernel/current/kernel.sys` and `set.yml`, promoting a valid old `current` to `fallback`. From WSL, `bash run.sh` does the same. The [ARM guide](kernel/arm/rust/README.md) describes the images for the Raspberry Pi.
 
 Other targets:
 
@@ -93,5 +92,5 @@ On Windows, use `py ".\#documentation\viewer\docs_service.py" --port 8766`.
 
 ## Limits
 
-- The boot stages of the PC only handle disks and files as this build makes them. MantOS has not run on a real PC yet.
+- The PC pre-kernel supports FAT32 kernel sets, but not modules or the `next` set. Its remaining image limit is the kernel/BSS window below `0x2E0000`, checked against E820; the legacy fixed slot remains only a 512 KiB recovery path. MantOS has not run on a real PC yet.
 - The shell over telnet and the file server need the [system password](%23documentation/settings.md#system-password), but nothing is encrypted. Do not make them reachable from outside of your own network.

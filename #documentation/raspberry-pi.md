@@ -158,6 +158,11 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-22 | DHCP, DNS, `ping`, `/tmp` and files over the network | Passed twice | Up 733 KB/s, down 27 KB/s |
 | 2026-12-22 | Faster sending, `alloc` | Passed | Up 774 KB/s, down 799 KB/s |
 | 2026-12-23 | Shell on the display, USB keyboard, new USB thread | **Failed** | The shell appeared, the network did not |
+| 2026-12-23 | Network first, password, `fetch`, messages, kernel log, 960x600 picture from the firmware | Passed, except the USB keyboard | Network up after 2.3 s; up 775 KB/s, down 793 KB/s; 201 programs; ports of the keyboard had no power; `ec5054892c64…` |
+| 2026-12-23 | The same with powered USB ports, and `restart` | Passed, except the USB keyboard; HDMI text readable | Keyboard seen as a slow device, but asked with packets that are too large; up 763 KB/s, down 789 KB/s; `489be6b90f7f…` |
+| 2026-12-23 | USB keyboard (low speed, behind the hub) and shell on the display | **Passed** | Keyboard found after 1.6 s, programs started by typing; up 737 KB/s, but down 552 KB/s while it is polled; `2a04702a6ee3…` |
+| 2026-12-23 | Keyboard and empty ports asked less often | Passed | Up 829 KB/s, but still down 524 KB/s: the thread slept until the next clock tick after sending; `894968538598…` |
+| 2026-12-23 | Looking for answers at once instead of at the next clock tick | **Passed** | With the keyboard plugged in: up 3,872 KB/s, down 3,341 KB/s; 200 programs over the network in 1.7 s instead of 6.7 s; `f2c49f721d80…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)

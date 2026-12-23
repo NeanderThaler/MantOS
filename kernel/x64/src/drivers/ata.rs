@@ -15,6 +15,7 @@ const CONTROL: u16 = 0x3f6;
 
 const STATUS_ERR: u8 = 0x01;
 const STATUS_DRQ: u8 = 0x08;
+const STATUS_DF: u8 = 0x20;
 const STATUS_BSY: u8 = 0x80;
 
 const READ_SECTORS: u8 = 0x20;
@@ -32,6 +33,10 @@ const POLL_LIMIT: usize = 1_000_000;
 pub struct AtaDrive {
     sector_count: u64,
     lba48: bool,
+}
+
+fn status_failed(status: u8) -> bool {
+    status & (STATUS_ERR | STATUS_DF) != 0
 }
 
 impl AtaDrive {
@@ -137,7 +142,7 @@ impl AtaDrive {
             },
         );
         self.delay_400ns();
-        self.wait_not_busy() && inb(STATUS) & STATUS_ERR == 0
+        self.wait_not_busy() && !status_failed(inb(STATUS))
     }
 
     fn read_capacity(&mut self) -> Option<u64> {
@@ -213,7 +218,11 @@ impl AtaDrive {
 
     fn wait_not_busy(&mut self) -> bool {
         for _ in 0..POLL_LIMIT {
-            if inb(STATUS) & STATUS_BSY == 0 {
+            let status = inb(STATUS);
+            if status_failed(status) {
+                return false;
+            }
+            if status & STATUS_BSY == 0 {
                 return true;
             }
         }
@@ -225,11 +234,11 @@ impl AtaDrive {
         for _ in 0..POLL_LIMIT {
             let status = inb(STATUS);
 
+            if status_failed(status) {
+                return false;
+            }
             if status & STATUS_BSY != 0 {
                 continue;
-            }
-            if status & STATUS_ERR != 0 {
-                return false;
             }
             if status & STATUS_DRQ != 0 {
                 return true;
@@ -242,7 +251,7 @@ impl AtaDrive {
     fn wait_for_completion(&mut self) -> bool {
         for _ in 0..POLL_LIMIT {
             let status = inb(STATUS);
-            if status & STATUS_ERR != 0 {
+            if status_failed(status) {
                 return false;
             }
             if status & (STATUS_BSY | STATUS_DRQ) == 0 {
@@ -263,14 +272,29 @@ impl AtaDrive {
 fn inw(port: u16) -> u16 {
     let value: u16;
     unsafe {
-        asm!("in ax, dx", in("dx") port, out("ax") value, options(nomem, nostack));
+        asm!("in ax, dx", in("dx") port, out("ax") value, options(nostack));
     }
     value
 }
 
 fn outw(port: u16, value: u16) {
     unsafe {
-        asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack));
+        asm!("out dx, ax", in("dx") port, in("ax") value, options(nostack));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_fault_is_an_error_even_while_busy() {
+        for status in [STATUS_ERR, STATUS_DF, STATUS_ERR | STATUS_DF, STATUS_BSY | STATUS_DF] {
+            assert!(status_failed(status), "status {status:#x}");
+        }
+        assert!(!status_failed(0));
+        assert!(!status_failed(STATUS_DRQ));
+        assert!(!status_failed(STATUS_BSY));
     }
 }
 

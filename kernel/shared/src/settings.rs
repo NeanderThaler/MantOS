@@ -78,7 +78,7 @@ fn each_program<'a>(text: &'a str, command: &mut dyn FnMut(&'a str)) -> Result<(
 }
 
 /// A command is a path and its arguments, separated by spaces.
-fn start_program<T: Target>(command: &str) -> Option<u32> {
+fn start_program<T: Target>(command: &'static str) -> Option<u32> {
     let mut words = command.split(' ').filter(|word| !word.is_empty());
     let path = words.next()?;
     let mut arguments = [""; MAX_ARGUMENTS];
@@ -87,7 +87,7 @@ fn start_program<T: Target>(command: &str) -> Option<u32> {
         *arguments.get_mut(count)? = word;
         count += 1;
     }
-    runtime::start::<T>(path, &arguments[..count]).ok()
+    runtime::start_startup::<T>(command, path, &arguments[..count]).ok()
 }
 
 /// Starts the programs of the startup list, or of `defaults`, which has the same

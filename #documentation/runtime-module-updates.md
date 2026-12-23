@@ -1,6 +1,6 @@
 # Runtime kernel-module updates and rollback
 
-**Status:** design decided on 2026-12-22, not implemented.
+**Status:** PC kernel-set boot is implemented; module updates and `next` remain design work.
 
 ## Purpose and schedule
 
@@ -23,7 +23,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 
 - **Same interface in both places.** The logic of a module is a library without system calls or hardware access of its own. A thin layer connects it either to messages or directly to the kernel. The shared [network stack](../kernel/shared/src/net/stack.rs) already has this shape. A module can so move without a rewrite.
 - **Never a module:** scheduler, memory, processes, messages, the module manager, and the timer and watchdog that detect a hanging module.
-- **Program format:** modules are ordinary ELF programs with additional rights, built from one source for each machine. The present x86-64-only module format and its loader go away when the first real module works.
+- **Program format:** modules are ordinary ELF programs with additional rights, built from one source for each machine.
 - **Fallbacks are in memory from boot on.** A crashed disk driver cannot be loaded again from its own disk.
 - **Devices that write to memory by themselves** (DMA), such as USB and network adapters, can damage the kernel even from a separate program. The Pi has no hardware against that, and the PC would need its IOMMU. For these the kernel checks and sets the memory addresses itself, and they become modules last.
 
@@ -37,7 +37,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 ```
 
 - Each folder is a **complete set**: one kernel, its modules, and a list with version, size and checksum of each file. A module from one set never runs with the kernel of another one by accident, because the list names the version of the interface.
-- **Boot:** the loader reads the kernel and all modules of the chosen set into memory, and the modules of `fallback` too. The kernel can so start any module before the disk works, and again after the disk driver has crashed.
+- **Boot:** the PC loader reads and verifies the kernel of the chosen set. Loading all modules of both sets is future module work; it is not part of this boot step.
 - **A single module crashes:** its version from `fallback` starts. The files on the disk stay as they are.
 - **The kernel crashes or hangs at the start:** the next boot uses `fallback`.
 - **Update:** a new set goes to `next` and is checked. The next restart tries it once. If it reports success, `current` becomes `fallback` and `next` becomes `current`. If not, `next` is ignored and `current` starts again. Nothing ever writes to the files of the running set.
@@ -45,11 +45,11 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 
 | | PC | Raspberry Pi |
 | --- | --- | --- |
-| Who loads the set | the 32-bit pre-kernel, which reads fixed sectors today and must learn to read files | the firmware, from the first partition; it can take the kernel from a folder and load one more file with the modules |
+| Who loads the set | the 32-bit pre-kernel reads and validates the kernel and `set.yml` in the first FAT32 partition | the firmware, from the first partition; it can take the kernel from a folder and load one more file with the modules |
 | Trying a set once | a note on the disk, written before the start and removed after success | the one-time boot of the firmware (`tryboot`) |
 | A hanging kernel | needs a watchdog; without one, a person restarts the PC | the watchdog resets the board |
 
-Loading from files also removes the limit of 512 KiB for the PC kernel. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
+On the PC the pre-kernel checks the file size and SHA-256 before entering long mode. A bad or missing `current` selects `fallback`; if both are bad, a valid legacy image in the old fixed slot is tried. The old 512 KiB file limit is gone. The remaining limit is the kernel/BSS window below `0x2E0000`, with an E820 usability check; the boot stack is reserved at `0x2E0000..0x300000`. The 64-bit kernel reports the selected set on the serial port. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
 
 ## Goals
 
@@ -70,9 +70,9 @@ Loading from files also removes the limit of 512 KiB for the PC kernel. On the o
 
 ## Current starting point
 
-The current [Module ABI v1 guide](module-abi.md) documents trusted, position-independent x86-64 modules with a C ABI. The current [module loader](../kernel/x64/src/modules/loader.rs) copies images into fixed kernel slots and directly calls module entry points. The [module ABI](../kernel/x64/include/mantos/module_abi.h) exposes raw port I/O, placeholder allocation and memory-mapping functions, serial output, and driver registration, while the driver registry retains direct operation pointers.
+Modules are ordinary programs in private address spaces. The existing process, address-space, user-transition, and syscall work in [Processes and multithreading](process.md) and [Syscalls](syscalls.md) provides the foundations for starting, isolating, and replacing them.
 
-Those mechanisms are not sufficient for AI-controlled runtime updates. The existing process, address-space, user-transition, and syscall work in [Processes and multithreading](process.md) and [Syscalls](syscalls.md) provides reusable foundations, but the module ABI and driver callback model must be replaced before user-space modules can be safe.
+Runtime updates still need a checked service interface, supervised module processes, and a recovery policy. The module manager must not retain direct code pointers into module memory.
 
 ## Control model
 
@@ -214,7 +214,7 @@ See the [service and shared-memory guide](messages.md) for the current interface
 
 This does not depend on the other phases. Loading from `/MantOS/kernel/current` can come first.
 
-- Load the kernel and its modules from `/MantOS/kernel/current` instead of fixed sectors, and from `/MantOS/kernel/fallback` after a failed start.
+- Load the kernel from `/MantOS/kernel/current` instead of fixed sectors, and from `/MantOS/kernel/fallback` after a failed start. Modules are not loaded by this PC boot step yet.
 - Try a new set once from `/MantOS/kernel/next`, then change the names.
 - Test every interruption: a missing, damaged or incomplete set, and a power loss at each step of an update.
 
