@@ -182,7 +182,7 @@ The root target uses a 60-second limit and the default network settings. For exp
 python3 kernel/arm/rust/build.py --system --seconds 60 --address 192.168.178.36/24 --gateway 192.168.178.1 --dns 192.168.178.1
 ```
 
-Use `--address dhcp` for automatic configuration. The allowed run time is 10 to 86400 seconds.
+Use `--address dhcp` for automatic configuration. The allowed run time is 10 to 86400 seconds. Explicitly passing `--seconds 0` with `--system` removes the time limit and runs until `restart`; the watchdog is still refreshed only by working code, and a restart request does not extend its deadline. The board scripts keep the 60-second default.
 
 QEMU uses the `serial-network` feature to send frames over the second serial port. The normal image must also work without the network chip. QEMU has no ST7789, so it checks the drawing commands, not the physical panel.
 
