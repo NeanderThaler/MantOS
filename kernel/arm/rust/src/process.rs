@@ -243,6 +243,49 @@ fn graphics_draw(address: u64, count: u64) -> u64 {
         .map_or(0, |canvas| graphics::draw::<Pi>(canvas, address, count))
 }
 
+#[cfg(feature = "tab")]
+fn battery() -> u64 {
+    use crate::tab::i2c::{BitBang, PINS_BASE};
+    use crate::tab::{usb_power, Mmio};
+
+    const CACHE_MICROS: u32 = 3_000_000;
+    static mut LAST: Option<(u32, u64, Option<u8>)> = None;
+
+    let status = interrupt_save();
+    let now = crate::platform::now();
+    let cached = unsafe { *addr_of_mut!(LAST) };
+    let result = match cached {
+        Some((read, value, _)) if now.wrapping_sub(read) < CACHE_MICROS => value,
+        _ => {
+            // SAFETY: The pin controller's registers are mapped at their address.
+            let pins = || unsafe { Mmio::new(PINS_BASE) };
+            let mut gauge = BitBang::fuel_gauge(pins(), usb_power::delay);
+            let mut power = BitBang::max77803(pins(), usb_power::delay);
+            let battery = crate::tab::battery::read(&mut gauge, &mut power).ok();
+            let value = battery.map_or(u64::MAX, |battery| {
+                u64::from(battery.percent) | u64::from(battery.plugged) << 8
+            });
+            let charger = battery.and_then(|battery| battery.charger);
+            if cached.map(|(_, value, charger)| (value, charger)) != Some((value, charger)) {
+                let _ = match battery {
+                    None => writeln!(Console, "Battery: no answer"),
+                    Some(battery) => writeln!(
+                        Console,
+                        "Battery: {}%, {}, charger state {:?}",
+                        battery.percent,
+                        if battery.plugged { "cable" } else { "no cable" },
+                        battery.charger
+                    ),
+                };
+            }
+            unsafe { *addr_of_mut!(LAST) = Some((now, value, charger)) };
+            value
+        }
+    };
+    interrupt_restore(status);
+    result
+}
+
 /// Gives the next mouse event to the program that owns the screen.
 fn read_mouse(address: u64) -> u64 {
     if screen::canvas_of(sched::current_id()).is_none() {
@@ -285,6 +328,9 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_GFX_IMAGE => screen::canvas_of(sched::current_id())
             .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
         #[cfg(feature = "tab")]
+        SYS_GFX_MODE if first == GFX_MODE_SCALE => screen::canvas_of(sched::current_id())
+            .map_or(1, |canvas| canvas.scale().into()),
+        #[cfg(feature = "tab")]
         SYS_GFX_MODE => screen::set_mode(sched::current_id(), first, second).into(),
         #[cfg(feature = "tab")]
         SYS_GFX_CURSOR => screen::move_cursor(
@@ -302,6 +348,16 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_WIFI_CONNECT => crate::tab::wifi_control::connect(first),
         #[cfg(feature = "tab")]
         SYS_WIFI_STATUS => crate::tab::wifi_control::status(first),
+        SYS_BATTERY => {
+            #[cfg(feature = "tab")]
+            {
+                battery()
+            }
+            #[cfg(not(feature = "tab"))]
+            {
+                u64::MAX
+            }
+        }
         number => dispatch::<Pi>(number, first, second, third),
     };
     #[cfg(feature = "tab")]

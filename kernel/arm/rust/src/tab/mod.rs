@@ -7,6 +7,7 @@
 
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub(crate) mod board;
+pub mod battery;
 pub mod buttons;
 pub mod cpu;
 pub mod g2d;
@@ -28,10 +29,9 @@ pub mod usb_cdc;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 mod usb_dwc3;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
-mod usb_power;
+pub(crate) mod usb_power;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod usb_serial;
-pub mod viewport;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod ui;
 pub mod watchdog;

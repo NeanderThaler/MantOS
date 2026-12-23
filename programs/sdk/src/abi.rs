@@ -99,6 +99,50 @@ impl DrawCommand {
     pub const GLYPH: u32 = 2;
     /// Limits the following commands of the same batch to a rectangle.
     pub const CLIP: u32 = 3;
+    /// A rectangle with smooth corners: the radius in bits 8..15, bit 16 to round
+    /// only the upper corners.
+    pub const ROUNDED: u32 = 4;
+    /// A soft shadow around a rectangle: the blur in bits 8..15, the strength in
+    /// bits 16..23.
+    pub const SHADOW: u32 = 5;
+
+    pub const fn rounded(
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        radius: u8,
+        top_only: bool,
+        color: u32,
+    ) -> Self {
+        Self {
+            kind: Self::ROUNDED | (radius as u32) << 8 | (top_only as u32) << 16,
+            x,
+            y,
+            width,
+            height,
+            color,
+        }
+    }
+
+    pub const fn shadow(
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        blur: u8,
+        strength: u8,
+        color: u32,
+    ) -> Self {
+        Self {
+            kind: Self::SHADOW | (blur as u32) << 8 | (strength as u32) << 16,
+            x,
+            y,
+            width,
+            height,
+            color,
+        }
+    }
 
     pub const fn rect(x: i32, y: i32, width: i32, height: i32, color: u32) -> Self {
         Self {

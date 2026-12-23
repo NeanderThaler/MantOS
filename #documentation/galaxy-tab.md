@@ -4,7 +4,7 @@
 
 The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (10 minutes unless set otherwise) and then restarts into LineageOS: the desktop, operated by touch and an on-screen keyboard, and in a second view the kernel messages and the picture of the `status` program, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
 
-Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) operate the desktop, and a [microSD card](#microsd-card) appears in `/sd`. MantOS also reports through the log that LineageOS shows after a restart. Not yet tried on the tablet: exFAT and FAT16 cards, and starting MantOS with the key combination (Home + Volume Up + Power) instead of from the PC.
+Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) operate the desktop, and a [microSD card](#microsd-card) appears in `/sd`. The desktop shows the battery from the MAX17050 fuel gauge, scaled as Android does (99 % of the cell counts as full), with a bolt while the cable supplies power. MantOS also reports through the log that LineageOS shows after a restart. Not yet tried on the tablet: exFAT and FAT16 cards, and starting MantOS with the key combination (Home + Volume Up + Power) instead of from the PC.
 
 ## Hardware
 
@@ -27,7 +27,11 @@ The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware 
 
 ## 2D accelerator
 
-[g2d.rs](../kernel/arm/rust/src/tab/g2d.rs) drives the 2D accelerator of the processor (FIMG2D 4.x), which fills rectangles and copies images, also scaled. The desktop draws a picture, 1280×800 without a saved choice, which the accelerator scales to the screen ([viewport.rs](../kernel/arm/rust/src/tab/viewport.rs)). Only sizes of the screen's shape are accepted, so there are no black bars; the desktop's menu offers 1280×800, 1440×900, 1680×1050, 1920×1200 and 2560×1600. 1280×800 is shown exactly twice as large and 2560×1600 is the screen's own size, with everything half as large. The other sizes repeat pixels unevenly, and every change copies the whole picture, because parts would not fit together.
+[g2d.rs](../kernel/arm/rust/src/tab/g2d.rs) drives the 2D accelerator of the processor (FIMG2D 4.x), which fills rectangles and copies images, also scaled. The desktop draws a picture of the screen's size, 2560×1600, which the accelerator copies to the screen.
+
+The desktop itself works with 1280×800: the kernel draws each of its pixels 2×2 and its characters with the 16×32 version of the font, so windows and the taskbar stay large enough for fingers, and text is sharp. The wallpaper has the screen's own size. There is no choice of screen sizes on the tablet.
+
+The test image of the accelerator (below) measures a copy scaled by two:
 
 | 1280×800 to 2560×1600 | Time |
 | --- | --- |
