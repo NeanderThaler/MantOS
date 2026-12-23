@@ -38,6 +38,7 @@ BOARD, CARD, LOG, WRONG_MARKER = 1, 3, 4, 5
 STUB, DTB = 0x100000, 0x1BF00000
 ARMING_END = struct.pack("<2I", 0xE584301C, 0xEE070F9A)  # str r3, [r4, #PM_RSTC]; drain
 GPIO, ACT, EXTERNAL_LED = 0x20200000, 1 << 15, 1 << 13
+TIMER = 0x20003004
 PM_RSTC, PM_WDOG, WATCHDOG_SECONDS = 0x2010001C, 0x20100024, 12
 RETURN = struct.pack("<I", 0xE12FFF1E)  # bx lr
 
@@ -256,11 +257,10 @@ class Machine:
             assert self.word(GPIO + 0x10) >> 21 & 7 == 1, "ACT LED is not an output"
             assert self.word(GPIO + 0x04) >> 9 & 7 == 1, "GPIO13 is not an output"
             # The refreshes must stop so that the reset arrives at the coded time.
-            fed = -1
-            while (latest := self.word(self.last_feed)) != fed:
+            # Only the clock of the machine counts; on a busy PC it runs slowly.
+            while self.word(TIMER) - (fed := self.word(self.last_feed)) < 3_000_000:
                 assert time.monotonic() < deadline + 120, "the watchdog is refreshed forever"
-                fed = latest
-                time.sleep(1)
+                time.sleep(0.2)
             self.call("quit")
             self.process.wait(10)
         finally:
