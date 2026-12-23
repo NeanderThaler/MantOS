@@ -80,6 +80,116 @@ pub(crate) fn take_frame(buffer: &mut [u8]) -> Option<usize> {
     })
 }
 
+/// The network loop of the tablet. On the Pi, the USB thread does this work,
+/// because it also serves the keyboard.
+#[cfg(feature = "tab")]
+pub use tablet::{run, Adapter};
+
+#[cfg(feature = "tab")]
+mod tablet {
+    use mantos_core::net::stack::{Link, MAX_FRAME};
+    use mantos_core::{Ethernet, EthernetError};
+
+    use super::*;
+    use crate::usb::Error;
+
+    /// Pause after a failure before the adapter is started again.
+    const RESTART_TICKS: u32 = 2 * TICKS_PER_SECOND;
+    const LINK_CHECK_TICKS: u64 = TICKS_PER_SECOND as u64;
+    /// Frames received in a row before queued ones are sent.
+    const BURST: usize = 16;
+    /// A damaged frame is no reason to start over, but many in a row are.
+    const MAX_ERRORS: u32 = 8;
+
+    /// An adapter that is ready to work.
+    pub trait Adapter: Ethernet<Error = Error> {
+        /// Called before each round of work.
+        fn begin_round(&mut self) {}
+        fn link(&mut self) -> Result<bool, Error>;
+    }
+
+    fn count_error(errors: &mut u32, error: EthernetError<Error>) -> Result<(), Error> {
+        *errors += 1;
+        match error {
+            EthernetError::Device(error) if *errors > MAX_ERRORS => Err(error),
+            _ if *errors > MAX_ERRORS => Err(Error::Buffer),
+            _ => Ok(()),
+        }
+    }
+
+    /// Moves frames until the cable is pulled or the adapter fails.
+    fn serve(adapter: &mut impl Adapter) -> Result<(), Error> {
+        serve_with(adapter, || false)
+    }
+
+    /// Like [`serve`], but lets the owner interrupt the adapter loop for a command.
+    pub fn serve_with(
+        adapter: &mut impl Adapter,
+        mut interrupted: impl FnMut() -> bool,
+    ) -> Result<(), Error> {
+        // Used by this thread only, and too large for its stack.
+        static mut FRAME: [u8; MAX_FRAME + 4] = [0; MAX_FRAME + 4];
+        static mut OUTGOING: [u8; MAX_FRAME] = [0; MAX_FRAME];
+        let (frame, outgoing) = unsafe { (&mut *addr_of_mut!(FRAME), &mut *addr_of_mut!(OUTGOING)) };
+        let mut errors = 0;
+        let mut polled = 0;
+        let mut link_checked = sched::cpu_stats().0;
+        with_stack(|stack| stack.set_link(Link::Up));
+        loop {
+            if interrupted() {
+                return Err(Error::Link);
+            }
+            adapter.begin_round();
+            for _ in 0..BURST {
+                match adapter.receive(frame) {
+                    Ok(Some(length)) => {
+                        errors = 0;
+                        with_stack(|stack| stack.receive_frame(&frame[..length]));
+                    }
+                    Ok(None) => break,
+                    Err(error) => count_error(&mut errors, error)?,
+                }
+            }
+            let now = sched::cpu_stats().0;
+            if now != polled {
+                polled = now;
+                with_stack(Stack::poll);
+            }
+            while let Some(length) = take_frame(outgoing) {
+                if let Err(error) = adapter.transmit_frame(&outgoing[..length]) {
+                    count_error(&mut errors, error)?;
+                }
+            }
+            if now >= link_checked + LINK_CHECK_TICKS {
+                link_checked = now;
+                if !adapter.link()? {
+                    return Err(Error::Link);
+                }
+            }
+            sched::wait_event(1);
+        }
+    }
+
+    /// Serves the adapter that `connect` starts, and starts it over when it fails.
+    pub fn run<A: Adapter>(mut connect: impl FnMut() -> Result<A, Error>) -> ! {
+        loop {
+            let result = connect().and_then(|mut adapter| serve(&mut adapter));
+            let link = match result {
+                Err(Error::Link) => Link::Down,
+                _ => Link::Missing,
+            };
+            with_stack(|stack| {
+                stack.set_link(link);
+                // Nothing can be sent now, and it would be outdated later.
+                while stack.frame_to_send().is_some() {
+                    stack.frame_sent();
+                }
+            });
+            sleep(RESTART_TICKS);
+        }
+    }
+}
+
 /// Frames over the second serial port, each after its length in two bytes. This
 /// stands in for the network chip in QEMU, which has no such chip.
 #[cfg(feature = "serial-network")]
