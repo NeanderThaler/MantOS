@@ -12,10 +12,9 @@ not the runtime kernel.
 | --- | --- |
 | [boot/](../boot/) | BIOS stages and the 32-bit pre-kernel |
 | [kernel/shared/](../kernel/shared/) | Scheduler, processes, files, network, drawing, and other shared rules |
-| [kernel/x64/](../kernel/x64/) | PC entry, page tables, drivers, modules, and runtime kernel |
+| [kernel/x64/](../kernel/x64/) | PC entry, page tables, drivers, and runtime kernel |
 | [kernel/arm/rust/](../kernel/arm/rust/) | Pi entry, memory, scheduler, drivers, and firmware images |
 | [programs/](../programs/) | User programs and their shared SDK |
-| [modules/](../modules/) | Example loadable PC kernel module |
 | [tools/](../tools/) | Build, test, disk, and diagnostic utilities |
 
 ```mermaid
@@ -102,7 +101,7 @@ has its files in memory and uses no storage device; board details are in
 | --- | --- |
 | `make kernel64_image` | Build the PC Rust kernel and produce the padded kernel image |
 | `make runMant` | Build the PC disk contents and start QEMU with an e1000 NIC |
-| `make copystuff` | Copy boot files, programs, static content, and modules into the image |
+| `make copystuff` | Copy boot files, programs, and static content into the image |
 | `make arm-build` | Build the basic Pi firmware candidate |
 | `make arm-system` | Build the Pi status, network, and RAM-program system image |
 | `make arm-selftest` | Build the Pi scheduler and process self-test image |
