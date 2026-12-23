@@ -41,6 +41,7 @@ pub mod table;
 pub mod terminal;
 pub mod terminal_calls;
 pub mod text_log;
+pub mod time;
 pub mod volume;
 pub mod wifi;
 pub mod yaml;

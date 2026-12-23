@@ -11,8 +11,9 @@ ping -c 3 10.0.2.2
 ping -c 0 example.com
 ```
 
-A reply is printed as `Reply from 10.0.2.2: number 1, under 10 ms` when it
-arrives in the same 10 ms tick, or with the measured milliseconds otherwise.
+A reply is printed with two decimal places in milliseconds, for example
+`Reply from 10.0.2.2: number 1, 0.42 ms`. The shortest, average, and longest
+times in the summary use the same format.
 A request without an answer after one second prints `No answer to number N`.
 Late answers are counted if they arrive before the final summary. After the
 last request, the program waits up to one second for remaining answers.

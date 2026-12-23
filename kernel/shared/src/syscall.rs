@@ -102,6 +102,8 @@ pub const SYS_WIFI_SCAN: u64 = 84;
 pub const SYS_WIFI_NETWORKS: u64 = 85;
 pub const SYS_WIFI_CONNECT: u64 = 86;
 pub const SYS_WIFI_STATUS: u64 = 87;
+pub const SYS_CLOCK: u64 = 88;
+pub const SYS_DATE: u64 = 89;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -144,6 +146,8 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_ARGUMENT => argument::<T>(first, second, third),
         SYS_PS => processes::<T>(first, second),
         SYS_TICKS => ticks::<T>(first),
+        SYS_CLOCK => clock::<T>(first),
+        SYS_DATE => date::<T>(first),
         SYS_SYSTEM_INFO => system_info_call::<T>(first),
         SYS_LOG_READ => log_read::<T>(first, second, third),
         SYS_PROCESS_LIST => process_list::<T>(first, second, third),
@@ -380,6 +384,25 @@ fn ticks<T: Target>(address: u64) -> u64 {
         0
     } else {
         ERROR_INVALID_OUTPUT
+    }
+}
+
+fn clock<T: Target>(address: u64) -> u64 {
+    if T::copy_to_user(address, &T::clock_us().to_ne_bytes()) {
+        0
+    } else {
+        ERROR_INVALID_OUTPUT
+    }
+}
+
+fn date<T: Target>(address: u64) -> u64 {
+    if !T::writable(address, 8) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    match T::date() {
+        Some(seconds) if T::copy_to_user(address, &seconds.to_ne_bytes()) => 0,
+        Some(_) => ERROR_INVALID_OUTPUT,
+        None => negative(ERROR_NOT_FOUND),
     }
 }
 
@@ -623,6 +646,17 @@ mod tests {
         assert_eq!(words, [1, 5 * 4096, 1 << 24, 100, 25]);
         set_running(None, &std::vec![0xff; size_of::<SystemInfo>() - 1]);
         assert_eq!(call(SYS_SYSTEM_INFO, 0, 0, 0), -2);
+    }
+
+    #[test]
+    fn clock_and_date_use_fixed_width_outputs() {
+        set_running(None, &std::vec![0xff; 8]);
+        assert_eq!(call(SYS_CLOCK, 0, 0, 0), 0);
+        assert_eq!(call(SYS_CLOCK, 0, 0, 0), 0);
+        assert_eq!(call(SYS_DATE, 0, 0, 0), -4);
+        set_running(None, &[0xff; 7]);
+        assert_eq!(call(SYS_CLOCK, 0, 0, 0), -2);
+        assert_eq!(call(SYS_DATE, 0, 0, 0), -2);
     }
 
     #[test]
