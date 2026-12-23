@@ -100,8 +100,8 @@ PC QEMU runs, and `pi-display`, `pi-system`, `pi-storage`, and `pi-network` for
 the Pi checks. GitHub runs these as independent jobs with a 15-minute limit.
 If no image is supplied, the PC modes create one from the current build. Failure
 logs and available QEMU screenshots are retained as workflow artifacts for seven
-days. Ubuntu 24.04's QEMU packages provide the x86 and ARM emulators; the first
-GitHub run remains the compatibility test for the complete Pi scenarios.
+days. They run on Ubuntu 26.04, because the QEMU of 24.04 does not emulate the bus
+of the small display.
 
 ## Known limits
 
