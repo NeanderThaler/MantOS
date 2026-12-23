@@ -124,4 +124,10 @@ pub trait Host {
         Err(Error::Unsupported)
     }
     fn delay_us(&mut self, us: u32) -> Result<(), Error>;
+    /// Whether the controller itself, rather than one device, is unusable.
+    fn controller_failed(&self) -> bool {
+        false
+    }
+    /// Starts a fresh controller operation deadline.
+    fn renew(&mut self) {}
 }

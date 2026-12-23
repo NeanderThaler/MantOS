@@ -9,8 +9,8 @@ use super::split::HCSPLT_COMPSPLT;
 use super::split::HCSPLT_SPLTENA;
 use super::{
     barrier, clock, poll, port, read, write, Dwc, AHB_ERROR, CHDIS, CHENA, COMPLETE, CONNECTED,
-    ENABLED, FAULTS, HALTED, HCCHAR, HCDMA, HCINT, HCINTMSK, HCSPLT, HCTSIZ, HPRT, NAK, NYET,
-    OVERCURRENT, PACKET_US, SPEED, STALL,
+    ENABLED, FAULTS, HALTED, HCCHAR, HCDMA, HCINT, HCINTMSK, HCSPLT, HCTSIZ, HFNUM, HPRT, NAK,
+    NYET, OVERCURRENT, PACKET_US, SPEED, STALL,
 };
 use crate::usb::{Error, Host, Route, Setup, Speed};
 use core::ptr::copy_nonoverlapping;
@@ -52,7 +52,11 @@ fn port_for_route(route: Route) -> Result<(), Error> {
 }
 
 impl Dwc {
-    fn split_packet(&mut self, command: Command, data: &mut [u8]) -> Result<PacketResult, Error> {
+    fn split_packet_inner(
+        &mut self,
+        command: Command,
+        data: &mut [u8],
+    ) -> Result<PacketResult, Error> {
         if self.poisoned {
             return Err(Error::Transfer);
         }
@@ -141,6 +145,26 @@ impl Dwc {
         }
         Err(Error::Transfer)
     }
+    fn split_packet(&mut self, command: Command, data: &mut [u8]) -> Result<PacketResult, Error> {
+        let result = self.split_packet_inner(command, data);
+        #[cfg(feature = "usb-diagnosis")]
+        crate::usb_diagnosis::with_log(|log| match result {
+            Ok(PacketResult::Nak) => log.nak = log.nak.saturating_add(1),
+            Ok(PacketResult::Nyet) => log.nyet = log.nyet.saturating_add(1),
+            Err(error) => log.failure(
+                crate::usb_diagnosis::time_ms(),
+                "split-packet",
+                self.activity.setup,
+                self.activity.interrupts,
+                self.activity.transfer_size,
+                read(HCSPLT),
+                read(HPRT),
+                error as u32,
+            ),
+            _ => {}
+        });
+        result
+    }
 }
 
 struct SplitIo<'a> {
@@ -148,6 +172,14 @@ struct SplitIo<'a> {
 }
 
 impl PacketIo for SplitIo<'_> {
+    fn delay_us(&mut self, us: u32) -> Result<(), Error> {
+        Host::delay_us(self.host, us)
+    }
+
+    fn odd_frame(&self) -> bool {
+        read(HFNUM) & 1 != 0
+    }
+
     fn submit(&mut self, command: Command, data: &mut [u8]) -> Result<PacketResult, Error> {
         let result = self.host.split_packet(command, data)?;
         if matches!(result, PacketResult::Complete(_)) && endpoint(command) != 0 {

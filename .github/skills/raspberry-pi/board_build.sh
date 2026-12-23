@@ -1,6 +1,7 @@
 #!/bin/bash
-# usage: board_build.sh WORKTREE [--address dhcp] [--shell]
+# usage: board_build.sh WORKTREE [--address dhcp] [--shell] [--usb-diagnosis]
 # --shell shows a shell for a USB keyboard on the display, instead of the status.
+# --usb-diagnosis also builds an image that shows USB diagnostics if Ethernet fails.
 # Builds the image of MantOS for the board and tests it in the emulator. The image and
 # the result go to target/board of the worktree. board_run.ps1 only takes checked images.
 source "$(dirname "$0")/../mantos-checks/env.sh"
