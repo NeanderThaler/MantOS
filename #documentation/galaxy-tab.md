@@ -1,0 +1,169 @@
+# Galaxy Tab S
+
+## What runs on the tablet today
+
+The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (10 minutes unless set otherwise) and then restarts into LineageOS: a shell above an on-screen keyboard, and in a second view the kernel messages and the picture of the `status` program, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
+
+Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) operate the shell, and a [microSD card](#microsd-card) appears in `/sd`. MantOS also reports through the log that LineageOS shows after a restart. Not yet tried on the tablet: the Power button, exFAT and FAT16 cards, and starting MantOS with the key combination (Home + Volume Up + Power) instead of from the PC.
+
+## Hardware
+
+| Part | Finding |
+| --- | --- |
+| Processor | Exynos 5420, Cortex-A15, 32-bit ARMv7; MantOS starts in supervisor mode, non-secure |
+| Memory | 3 GB from `0x20000000` |
+| Start | The bootloader loads an Android boot image at `0x20008000` with MMU and caches on; `r2` points to ATAGs, not a device tree |
+| Log | Android's RAM console, 2 MB at `0x40000000`, survives restarts |
+| Watchdog | `0x101d0000`, unmasked in the power management unit at `0x10040000` |
+| Screen | 2560×1600, the bootloader's picture at `0x67000000`; bit 4 of `0x144201a4` keeps it updating |
+| Wi-Fi | Broadcom BCM4354 on the SDIO controller `0x12210000`, enabled by pin GPY7(7), 32 kHz clock from the S2MPS11 power chip |
+| USB | DesignWare USB3 controller 2.00a at `0x12000000`, its PHY at `0x12100000`, powered by bit 0 of `0x10040704`; the data lines go through the switch of the MAX77803 (I²C `0x25` on GPB3.6 and 3.7) |
+| Buttons | Volume Up GPX0.2, Volume Down GPX0.3, Home GPX0.5, Power GPX2.2, low while pressed |
+| Touch | Synaptics (RMI4, function F12) at `0x20` on I2C0, reports 2560×1600, attention on GPX1.6; supplies LDO24 (3.3 V) and LDO32 (1.9 V) |
+| microSD | Controller `0x12220000`, card detect GPX2(4), GPY2(0) switches the card, supply LDO19 and signal lines LDO13 of the S2MPS11 |
+
+The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it.
+
+## Buttons and touch
+
+The bottom 640 rows of the screen are a keyboard in the system's layout (German at first). It types the scancodes of a PC keyboard into the same queue as the Pi's USB keyboard, so the programs are the same binaries. Shift, Ctrl and AltGr count for the next key; Shift twice locks it. Backspace and the keys with arrows and pages repeat.
+
+Above it are two views:
+
+- **Shell view:** `console` with `msh`, 106 by 20 characters. It appears by itself. Keys go only to this program.
+- **Log view:** the kernel's messages, and the picture of `status` at the right. A crash switches here.
+
+| Button | Effect |
+| --- | --- |
+| Home | Restarts into LineageOS |
+| Power (short) | Switches the view, like the View key |
+| Volume Up, Down | Scroll the shell back and forth |
+
+MantOS returns to LineageOS after Home, after 5 minutes without a touch or button, and at the latest after the time set with `--seconds`. [ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
+
+## Wi-Fi
+
+The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does it. A lost link starts the chip over.
+
+```sh
+python3 kernel/arm/tab/build.py --system --wifi <folder with both files> \
+    --env <file with WIFI_NAME and WIFI_PASSWORD> --mac <tablet's address> --seconds 150
+```
+
+The image holds the network's name and the key derived from the password: keep it private, and restore TWRP after the test. `adb shell cat /sys/class/net/wlan0/address` gives the address, so that the router hands out the same IP as to LineageOS. Telnet and the file server only start if the file also has `MANTOS_PASSWORD` with 8 to 128 characters; the image holds only its hash. See [settings](settings.md).
+
+Two things to know about the chip:
+
+- Force its clock on (`0x21` to function 1, register `0x1000e`) before reading anything on its backplane, or it stops answering.
+- A scan does not always find every network, even a near one. Joining scans by itself.
+
+## USB console
+
+While MantOS runs, the tablet is a serial port on its micro-USB cable (CDC-ACM with the test IDs `1209:0001` of pid.codes), for which Windows uses its own `usbser.sys`. It shows the whole log from the start, and typed lines go to an `msh` of its own. Start this on the PC before or during the run:
+
+```powershell
+py kernel\arm\tab\usb_console.py        # --port COM5 if it does not find the port
+```
+
+[usb_console.py](../kernel/arm/tab/usb_console.py) needs only Python. It waits for the port, also again after each restart, and keeps what it shows in `target\tab\logs\usb-<time>.txt`. A line `^c` sends Ctrl+C to the running program; Ctrl+C ends the script.
+
+In MantOS a thread polls the controller, without interrupts:
+
+- [usb_power.rs](../kernel/arm/rust/src/tab/usb_power.rs) logs how the bootloader left the MUIC, power and clocks, then connects the data lines and powers the controller.
+- [usb_dwc3.rs](../kernel/arm/rust/src/tab/usb_dwc3.rs) runs the controller as a high speed device, [usb_cdc.rs](../kernel/arm/rust/src/tab/usb_cdc.rs) answers the requests.
+- [usb_serial.rs](../kernel/arm/rust/src/tab/usb_serial.rs) sends new text of the RAM console and the shell's output, and turns the PC's bytes into keys as [telnetd](programs/telnetd.md) does. Before a reset, also after a crash, it sends the rest of the log.
+
+The values for the registers are those that LineageOS has while adb works, read with `devmem` and `i2cget`. A good run logs `USB: controller ID 0x5533200a`, some `USB: setup` lines, then `USB: port open` and `USB: shell in terminal 1`. Problems show as `USB: not available`, `the soft reset did not finish` or `command … status`; until the port opens, the link state and MUIC registers follow every 3 seconds.
+
+## microSD card
+
+MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only one thing: the text of the kernel log into the sectors of an existing file `mantos/log.txt`. It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
+
+Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
+
+```powershell
+adb root
+adb shell mkdir -p /mnt/media_rw/XXXX-XXXX/mantos/bin
+adb push target\tab\programs\hello target\tab\programs\top /mnt/media_rw/XXXX-XXXX/mantos/bin/
+adb shell "dd if=/dev/zero of=/mnt/media_rw/XXXX-XXXX/mantos/log.txt bs=1048576 count=1; sync"
+```
+
+Programs can be at most 256 KiB, and on FAT32 and FAT16 long names must be written exactly as they are stored. `ls /sd`, `cat` and programs such as `/sd/mantos/bin/top` work in the telnet shell. Whoever has the system password can read the card over the network.
+
+After a run, read the log; it ends at the first zero byte:
+
+```powershell
+adb pull /mnt/media_rw/XXXX-XXXX/mantos/log.txt
+py -c "print(open('log.txt','rb').read().split(b'\0')[0].decode(errors='replace'))"
+```
+
+The log is written once a second and when MantOS finishes. A watchdog reset loses the last second, and a crash report is not written, as memory cannot be trusted then; LineageOS still shows it.
+
+
+## Rules
+
+- MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
+- MantOS does not touch the internal storage.
+- On the microSD card it writes only the sectors of the log file.
+- Keep the TWRP image that was in the recovery partition, and put it back after the tests.
+- Every image restarts the tablet itself or arms the watchdog, and follows the two rules below.
+
+**The recovery request is saved.** `adb reboot recovery` makes the bootloader note "recovery" in the `PARAM` partition. Only a software restart with the normal boot mode in the power management unit clears it. After a reset by the watchdog or the power button, the tablet starts MantOS again, forever. So an image first looks whether its own messages are still in the RAM console. If they are, Linux has not run in between, and it restarts through software at once. [entry.S](../kernel/arm/tab/entry.S) does this for every image. For the same reason the kernel stops logging program output before the log is full.
+
+**The RAM console corrects errors.** Linux protects it with Reed-Solomon codes and would undo small changes. MantOS takes the buffer over and spoils the check bytes. LineageOS then shows the text as written and counts "unrecoverable blocks", which is expected.
+
+The Samsung log at `0x26000000` is no use: LineageOS overwrites it within a minute of starting.
+
+## Debugging
+
+- **Live:** the screen shows the kernel's and programs' text while MantOS runs, and the [USB console](#usb-console) shows the whole log on the PC.
+- **Afterwards:** everything is also in the RAM console. `trial.py run` prints it and keeps a copy next to the image in `logs/`. `trial.py log` reads it again until the next restart of MantOS.
+- **Crashes:** a fault or panic of the kernel is written to both, stays on the screen for 10 seconds and restarts the tablet:
+
+```text
+MANTOS crashed: data access failed at 0x200089f8, address 0xf0000000, status 0x5, thread 0
+```
+
+The first address is the instruction. In WSL, `arm-linux-gnueabihf-addr2line -f -C -e target/tab/cargo/armv7a-none-eabi/release/mantos-tablet 0x200089f8` names its function. `python3 kernel/arm/tab/build.py --system --crash fault` (or `panic`) builds an image that crashes on purpose.
+
+## Running a test
+
+LineageOS needs "USB debugging" and "Rooted debugging". Build in WSL, run from Windows:
+
+```sh
+make tab-probe-check      # the entry code in an emulated Cortex-A15, needs Unicorn
+make tab-probe            # target/tab/probe.img and probe-hang.img
+make tab-selftest         # target/tab/tab-selftest.img
+make tab-system           # target/tab/tab-system.img
+```
+
+```powershell
+py kernel\arm\tab\trial.py run target\tab\tab-selftest.img --backup D:\Backup-TabS\partitions
+py kernel\arm\tab\trial.py restore D:\Backup-TabS\partitions\recovery-<hash>.img
+```
+
+[trial.py](../kernel/arm/tab/trial.py) keeps what was in the recovery partition, writes the image, restarts into it, waits for LineageOS and prints MantOS's part of `/proc/last_kmsg`.
+
+If the tablet keeps restarting or stays dark: hold Home + Volume Down + Power until the warning screen, press Volume Up, and only then plug in the cable. Flash TWRP from the PC with [samloader](https://github.com/topjohnwu/samloader-rs):
+
+```powershell
+samloader flash --partition RECOVERY twrp-3.7.0_9-0-chagalllte.img
+```
+
+## Runs on the tablet
+
+| Date | Image | Result |
+| --- | --- | --- |
+| 2026-12-23 | probe, log in the Samsung area | Back in LineageOS; no messages left, overwritten by Linux |
+| 2026-12-23 | probe, log in the RAM console | Passed |
+| 2026-12-23 | probe-hang | Restart loop: the watchdog worked, the saved request started the image again. TWRP restored from Download Mode |
+| 2026-12-23 | probe-hang, returns on a second start | Passed: back in LineageOS without a key press |
+| 2026-12-23 | tab-selftest | Passed: all stages of the ARM self-test, back in LineageOS |
+| 2026-12-23 | tab-system | Passed: text and `status` picture on the screen for 40 seconds, back in LineageOS |
+| 2026-12-23 | tab-system with a deliberate fault and panic | Passed: both reported in the log, back in LineageOS |
+| 2026-12-23 | tab-selftest, with crash reports | Passed |
+| 2026-12-23 | tab-system, Wi-Fi scan | Passed: firmware 7.26.22 started, networks listed |
+| 2026-12-23 | tab-system, Wi-Fi network | Passed: WPA2 login, address by DHCP; web page, ping and telnet shell from the PC |
+| 2026-12-23 | tab-system, USB serial port | Passed: whole log on the PC, shell commands from the PC, ping from the tablet |
+| 2026-12-23 | tab-system, all parts | Wi-Fi did not start: no kernel thread left for it. Touch, keyboard and card worked |
+| 2026-12-23 | tab-system, all parts | Passed: touch keyboard and shell, volume and Home buttons, card mounted, program started from it, log file written, Wi-Fi with web page and ping |

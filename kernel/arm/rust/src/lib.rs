@@ -5,6 +5,8 @@ pub use mantos_core::{block, fat32, filesystem, partition};
 pub mod card;
 #[cfg(target_arch = "arm")]
 pub mod console;
+#[cfg(target_arch = "arm")]
+pub mod cpu;
 pub mod driver;
 #[cfg(any(target_arch = "arm", test))]
 #[allow(dead_code)]
@@ -23,6 +25,7 @@ pub mod native_card;
 pub mod native_log;
 #[cfg(target_arch = "arm")]
 pub mod network;
+pub mod platform;
 pub mod preallocated_log;
 #[cfg(any(target_arch = "arm", feature = "usb-thread"))]
 pub mod process;
@@ -30,7 +33,10 @@ pub mod process;
 pub mod random;
 #[cfg(target_arch = "arm")]
 pub mod sched;
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", not(feature = "tab")))]
+pub mod screen;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+#[path = "tab/picture.rs"]
 pub mod screen;
 pub mod sd;
 pub mod sdhost;
@@ -46,6 +52,8 @@ pub mod usb_service;
 pub mod usb_watchdog;
 #[cfg(feature = "usb-thread")]
 pub mod usb_thread;
+/// Drivers of the Galaxy Tab S.
+pub mod tab;
 
 #[cfg(test)]
 mod driver_contracts;

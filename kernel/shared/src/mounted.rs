@@ -1,0 +1,122 @@
+//! Another file system in a folder of the root, such as the memory card at `sd`.
+
+use crate::files::FileSystem;
+
+/// Serves the folder `name` from a file system which is set at run time, and all
+/// other paths from `inner`. Without one, everything comes from `inner`.
+pub struct WithMount<F> {
+    pub inner: F,
+    name: &'static str,
+    mounted: Option<&'static mut dyn FileSystem>,
+}
+
+impl<F> WithMount<F> {
+    pub const fn new(inner: F, name: &'static str) -> Self {
+        Self {
+            inner,
+            name,
+            mounted: None,
+        }
+    }
+
+    pub fn mount(&mut self, files: &'static mut dyn FileSystem) {
+        self.mounted = Some(files);
+    }
+
+    /// The mounted file system and the path inside it, if `path` leads there.
+    fn route<'a>(&mut self, path: &'a str) -> Option<(&mut dyn FileSystem, &'a str)> {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+        if !first.eq_ignore_ascii_case(self.name) {
+            return None;
+        }
+        let files = self.mounted.as_deref_mut()?;
+        Some((files, rest))
+    }
+}
+
+impl<F: FileSystem> FileSystem for WithMount<F> {
+    fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
+        if let Some((files, rest)) = self.route(path) {
+            return files.list(rest, entry);
+        }
+        if matches!(path, "" | "/") && self.mounted.is_some() {
+            let name = self.name.as_bytes();
+            let listed = self.inner.list(path, &mut |other, is_directory| {
+                if !other.eq_ignore_ascii_case(name) {
+                    entry(other, is_directory);
+                }
+            });
+            entry(name, true);
+            return listed;
+        }
+        self.inner.list(path, entry)
+    }
+
+    fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
+        match self.route(path) {
+            Some((files, rest)) => files.read(rest, output),
+            None => self.inner.read(path, output),
+        }
+    }
+
+    fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+        match self.route(path) {
+            Some((files, rest)) => files.read_range(rest, offset, output),
+            None => self.inner.read_range(path, offset, output),
+        }
+    }
+
+    fn write(&mut self, path: &str, input: &[u8]) -> bool {
+        match self.route(path) {
+            Some((files, rest)) => files.write(rest, input),
+            None => self.inner.write(path, input),
+        }
+    }
+
+    fn is_file(&mut self, path: &str) -> bool {
+        match self.route(path) {
+            Some((files, rest)) => files.is_file(rest),
+            None => self.inner.is_file(path),
+        }
+    }
+
+    fn is_directory(&mut self, path: &str) -> bool {
+        match self.route(path) {
+            Some((files, rest)) => files.is_directory(rest),
+            None => self.inner.is_directory(path),
+        }
+    }
+
+    fn delete(&mut self, path: &str) -> bool {
+        match self.route(path) {
+            Some((files, rest)) => files.delete(rest),
+            None => self.inner.delete(path),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::boxed::Box;
+    use std::vec::Vec;
+
+    use super::*;
+    use crate::files::{example_image, RamEntry, RamFileSystem};
+
+    static CARD: [RamEntry; 1] = [RamEntry::file("card.txt", b"card")];
+
+    #[test]
+    fn the_folder_appears_once_it_is_mounted() {
+        let mut files = WithMount::new(example_image(), "sd");
+        assert!(!files.is_directory("/sd"));
+        files.mount(Box::leak(Box::new(RamFileSystem::new(&CARD))));
+        assert!(files.is_directory("/sd") && files.is_file("/SD/card.txt"));
+        assert!(!files.is_file("card.txt") && files.is_file("hello.txt"));
+        let mut names = Vec::new();
+        assert!(files.list("/", &mut |name, _| names.push(name.to_vec())));
+        assert_eq!(names.last(), Some(&b"sd".to_vec()));
+    }
+}

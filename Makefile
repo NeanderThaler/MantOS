@@ -158,6 +158,21 @@ QEMU_ARM ?= qemu-system-arm
 arm-native-log-check:
 	python3 kernel/arm/check_native_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
+# Galaxy Tab S: test images for the first start, and their check in an emulator.
+tab-probe:
+	python3 kernel/arm/tab/build.py
+
+tab-probe-check:
+	cd kernel/arm/tab && python3 check_probe.py
+
+# The ARM kernel's self-test for the tablet.
+tab-selftest:
+	python3 kernel/arm/tab/build.py --selftest
+
+# The tablet with the status program on its screen.
+tab-system:
+	python3 kernel/arm/tab/build.py --system
+
 arm-ethernet-log-check:
 	python3 kernel/arm/check_ethernet_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
