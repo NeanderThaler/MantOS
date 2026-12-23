@@ -50,6 +50,8 @@ pub mod st7789;
 pub mod usb_diagnosis;
 #[cfg(any(target_arch = "arm", test))]
 pub mod usb_service;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_storage;
 #[cfg(feature = "usb-thread")]
 pub mod usb_watchdog;
 #[cfg(feature = "usb-thread")]

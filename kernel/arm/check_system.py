@@ -456,15 +456,20 @@ class Connection:
 
 
 class System(Machine):
-    def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False, real_time=False):
+    def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False, real_time=False,
+                 storage=None):
         extra = ("-serial", f"unix:{neighbor.path}") if neighbor else ()
         if keyboard:
             extra += ("-device", "usb-kbd")
+        if storage:
+            extra += ("-drive", f"if=none,id=stick,format=raw,file={storage}",
+                      "-device", "usb-storage,drive=stick")
         # The keyboard of QEMU follows the real time, and hashing a password would take
         # too long in the slow virtual time.
-        real_time = real_time or keyboard or neighbor
+        real_time = real_time or keyboard or neighbor or storage
+        serial = f"file:{directory / 'usb-serial.log'}" if storage and not neighbor else "null"
         super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", extra=extra,
-                         icount=None if real_time else "shift=8,sleep=off")
+                         serial=serial, icount=None if real_time else "shift=8,sleep=off")
         self.dump = directory / "screen.bin"
 
     def screen(self):
@@ -580,6 +585,41 @@ def check_usb_diagnosis(qemu, image, tree, directory):
         raise AssertionError("USB diagnostic text did not appear")
     finally:
         machine.process.kill()
+
+
+def check_usb_storage(qemu, image, tree, directory):
+    """A diagnostic reads, replaces and reads back the middle USB-stick sector."""
+    stick = directory / "stick.img"
+    sectors = 16
+    with stick.open("wb") as stream:
+        stream.truncate(sectors * 512)
+        stream.seek(0)
+        stream.write(b"MANTOS USB STICK".ljust(512, b"\0"))
+    before = stick.read_bytes()
+    middle = sectors // 2
+    pattern = bytes((index * 37) & 0xff ^ 0xa5 for index in range(512))
+    expected = before[:middle * 512] + pattern + before[(middle + 1) * 512:]
+    machine = System(qemu, image, tree, directory, storage=stick)
+    try:
+        deadline = time.monotonic() + 30
+        while not (result := machine.word(machine.symbol("USB_STORAGE_DIAGNOSTIC"))):
+            if time.monotonic() >= deadline:
+                log = directory / "usb-serial.log"
+                text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
+                pixels = machine.screen()
+                lines = [] if pixels is None else [read_line(pixels, y, 0) for y in range(0, SIZE, 16)]
+                raise AssertionError(f"USB-storage diagnostic did not finish\n{text}\n{lines}")
+            time.sleep(0.1)
+        if result != 1:
+            log = directory / "usb-serial.log"
+            text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
+            raise AssertionError(f"USB-storage diagnostic result {result}\n{text}")
+    finally:
+        machine.process.kill()
+    after = stick.read_bytes()
+    assert len(before) == len(after) == sectors * 512
+    assert after == expected, "the USB image differs outside or inside the test sector"
+    print(f"      USB image {len(before)} -> {len(after)} bytes; middle sector {middle} changed")
 
 
 def check_shell(qemu, image, tree, directory, keys=""):
@@ -708,6 +748,7 @@ def main():
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
     networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
+    usb_storage = keep(build("--seconds", "0", "--serial-network", "--usb-storage-write"), "mantos-usb-storage")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
     board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
@@ -734,6 +775,8 @@ def main():
             lambda path: check_shell(args.qemu, shell, tree, path, "hello"),
         "a hanging kernel or USB thread is left to the watchdog":
             lambda path: check_hang(args.qemu, unlimited, tree, path),
+        "USB stick reads and writes its raw image": lambda path: check_usb_storage(
+            args.qemu, usb_storage, tree, path),
         "restart ends an unlimited run with a watchdog reset":
             lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":
