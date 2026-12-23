@@ -72,7 +72,7 @@ Fat32Reader::Fat32Reader()
     : context(0), read_sector(0), disk_sectors(0), partition_start(0),
       partition_sectors(0), sectors_per_cluster(0), reserved_sectors(0),
       fat_count(0), fat_sectors(0), root_cluster(0), cluster_count(0),
-      fat_start(0), data_start(0), sector{}, cached_sector(0), cache_valid(false) {}
+      data_sectors(0), fat_start(0), data_start(0), sector{}, cached_sector(0), cache_valid(false) {}
 
 bool Fat32Reader::absolute_read(uint64_t lba, uint8_t* output) {
     if (lba >= disk_sectors) return false;
@@ -123,9 +123,10 @@ bool Fat32Reader::mount(void* new_context, Fat32ReadSector read,
         uint32_t data_sectors = total - overhead;
         uint32_t clusters = data_sectors / spc;
         if (clusters == 0 || clusters >= 0x0ffffff0U || new_root < 2 ||
+            new_root >= 0x0ffffff0U ||
             (uint64_t)new_root > (uint64_t)clusters + 1) continue;
-        uint32_t fat_bytes = (clusters + 2) * 4;
-        uint32_t fat_needed = (fat_bytes + 511) / 512;
+        uint64_t fat_bytes = ((uint64_t)clusters + 2) * 4;
+        uint64_t fat_needed = (fat_bytes + 511) / 512;
         if (fat_needed > fat_size) continue;
 
         partition_start = start;
@@ -136,8 +137,9 @@ bool Fat32Reader::mount(void* new_context, Fat32ReadSector read,
         fat_sectors = fat_size;
         root_cluster = new_root;
         cluster_count = (uint32_t)clusters;
-        fat_start = start + reserved;
-        data_start = start + overhead;
+        this->data_sectors = data_sectors;
+        fat_start = (uint64_t)start + reserved;
+        data_start = (uint64_t)start + overhead;
         cache_valid = false;
         return true;
     }
@@ -145,23 +147,24 @@ bool Fat32Reader::mount(void* new_context, Fat32ReadSector read,
 }
 
 bool Fat32Reader::valid_cluster(uint32_t cluster) const {
-    return cluster >= 2 && (uint64_t)cluster <= (uint64_t)cluster_count + 1;
+    return cluster >= 2 && cluster < 0x0ffffff0U &&
+           (uint64_t)cluster <= (uint64_t)cluster_count + 1;
 }
 
 bool Fat32Reader::cluster_sector(uint32_t cluster, uint32_t index) {
     if (!valid_cluster(cluster) || index >= sectors_per_cluster) return false;
     uint64_t relative = (uint64_t)(cluster - 2) * sectors_per_cluster + index;
-    if (relative >= partition_sectors - (data_start - partition_start)) return false;
+    if (relative >= data_sectors) return false;
     return absolute_read(data_start + relative, sector);
 }
 
 bool Fat32Reader::next_cluster(uint32_t cluster, uint32_t& next, bool& end) {
     if (!valid_cluster(cluster)) return false;
-    uint32_t offset = cluster * 4;
+    uint64_t offset = (uint64_t)cluster * 4;
     uint64_t lba = fat_start + offset / SECTOR_SIZE;
-    if (lba >= data_start || lba >= partition_start + partition_sectors ||
-        !absolute_read(lba, sector)) return false;
-    uint32_t offset_in_sector = offset % SECTOR_SIZE;
+    if (lba < fat_start || lba >= fat_start + fat_sectors || lba >= data_start ||
+        lba >= partition_start + partition_sectors || !absolute_read(lba, sector)) return false;
+    uint32_t offset_in_sector = (uint32_t)(offset % SECTOR_SIZE);
     uint32_t value = dword(sector + offset_in_sector) & 0x0fffffff;
     end = value >= 0x0ffffff8;
     if (end) return true;
@@ -175,7 +178,7 @@ bool Fat32Reader::next_cluster(uint32_t cluster, uint32_t& next, bool& end) {
 bool Fat32Reader::find_in_directory(uint32_t directory, const char* name,
                                     uint32_t length, Fat32File& file) {
     if (!valid_cluster(directory) || length == 0 || length > MAX_LONG_NAME) return false;
-    uint16_t long_name[MAX_LONG_NAME + 1];
+    uint16_t long_name[MAX_LONG_NAME + 5] = {};
     uint32_t long_length = 0;
     uint32_t sequence = 0;
     uint8_t checksum = 0;

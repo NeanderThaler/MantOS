@@ -24,7 +24,7 @@ extern exception_handler
 section .text.start
 _start:
     cld
-    mov rsp, 0x900000
+    mov rsp, 0x300000
     ; The pre-kernel validates the complete image before entering long mode.
     mov rax, 0x444e45534f544e4d
     cmp [__image_end_mark], rax

@@ -15,5 +15,5 @@ SECTIONS
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 
-/* The kernel occupies 0x100000..0x800000; its boot stack is at 0x900000. */
-ASSERT(__bss_end <= 0x800000, "Kernel image and BSS exceed the reserved 7 MiB window")
+/* The kernel and BSS stay below the user image at 0x400000. */
+ASSERT(__bss_end <= 0x2E0000, "Kernel image and BSS exceed the reserved 1.875 MiB window")

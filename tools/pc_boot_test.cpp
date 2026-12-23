@@ -7,6 +7,7 @@
 #include "Fat32.h"
 #include "KernelSet.h"
 #include "Sha256.h"
+#include "BootMemory.h"
 
 namespace {
 
@@ -156,7 +157,7 @@ Image make_image(uint32_t spc, bool long_names = true) {
     named_entry(mantos, "kernel", 0x10, 4, 0, long_names);
     named_entry(kernel, "current", 0x10, 5, 0, long_names);
     named_entry(kernel, "fallback", 0x10, 6, 0, long_names);
-    std::vector<uint8_t> kernel_data(700);
+    std::vector<uint8_t> kernel_data(1400);
     for (uint32_t i = 0; i < kernel_data.size(); ++i) kernel_data[i] = i * 37;
     std::vector<uint8_t> list = make_set(kernel_data);
     named_entry(current, "set.yml", 0x20, 7, list.size(), long_names);
@@ -186,9 +187,9 @@ Image make_image(uint32_t spc, bool long_names = true) {
         }
     } else {
         image.chain({10, 12});
-        std::memcpy(image.sector(image.data_start + (10 - 2) * spc), kernel_data.data(), 700);
+        std::memcpy(image.sector(image.data_start + (10 - 2) * spc), kernel_data.data(), kernel_data.size());
         image.chain({11, 13});
-        std::memcpy(image.sector(image.data_start + (11 - 2) * spc), kernel_data.data(), 700);
+        std::memcpy(image.sector(image.data_start + (11 - 2) * spc), kernel_data.data(), kernel_data.size());
     }
     return image;
 }
@@ -219,12 +220,12 @@ void test_reader(uint32_t spc, bool long_names = true) {
     assert(fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
     Fat32File file;
     assert(fat.find("/mantos/kernel/current/kernel.sys", file));
-    assert(file.size == 700);
+    assert(file.size == 1400);
     std::vector<uint8_t> output(file.size);
     uint32_t size = 0;
     uint8_t digest[32];
     assert(fat.read(file, output.data(), output.size(), &size, digest));
-    assert(size == 700);
+    assert(size == 1400);
     for (uint32_t i = 0; i < size; ++i) assert(output[i] == (uint8_t)(i * 37));
     KernelSetInfo info;
     std::vector<uint8_t> list = make_set(output);
@@ -232,6 +233,51 @@ void test_reader(uint32_t spc, bool long_names = true) {
     assert(kernel_set_matches(info, size, digest));
     info.sha256[0] ^= 1;
     assert(!kernel_set_matches(info, size, digest));
+}
+
+void test_long_name_limit() {
+    Image image = make_image(1);
+    std::vector<uint8_t> root;
+    std::string long_name(255, 'x');
+    named_entry(root, long_name, 0x20, 20, 1, true);
+    named_entry(root, "wanted", 0x20, 21, 1);
+    image.chain({2, 3});
+    image.directory(2, std::vector<uint8_t>(root.begin(), root.begin() + SECTOR));
+    image.directory(3, std::vector<uint8_t>(root.begin() + SECTOR, root.end()));
+    Fat32Reader fat;
+    assert(fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
+    Fat32File file;
+    assert(fat.find("/wanted", file));
+    assert(file.first_cluster == 21);
+}
+
+void test_partition_overrun() {
+    Image image = make_image(1);
+    put32(image.bytes.data() + 446 + 12, 2);
+    Fat32Reader fat;
+    assert(!fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
+
+    image = make_image(1);
+    put32(image.bytes.data() + SECTOR + 44, 0x0ffffff0U);
+    assert(!fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
+}
+
+void put64(uint8_t* p, uint64_t value) {
+    for (uint32_t i = 0; i < 8; ++i) p[i] = (uint8_t)(value >> (i * 8));
+}
+
+void test_memory_map() {
+    std::vector<uint8_t> map(4 + 24, 0);
+    map[0] = 1;
+    put64(map.data() + 4, 0);
+    put64(map.data() + 12, 0x1000000);
+    map[20] = 1;
+    assert(memory_range_usable(map.data(), 0x100000, 0x1E0000));
+    map[20] = 2;
+    assert(!memory_range_usable(map.data(), 0x100000, 0x1E0000));
+    map[20] = 1;
+    put64(map.data() + 12, 0x100000);
+    assert(!memory_range_usable(map.data(), 0x100000, 1));
 }
 
 void test_kernel_paths() {
@@ -261,7 +307,11 @@ void test_set_validation() {
         "version: x\nkernel: kernel.sys\nsize: 32\nsha256: 00",
         "s: x\nversion: x\nkernel: kernel.sys\nsize: 32\nsha256: 00",
         "version: " + std::string(41, 'x') +
-            "\nkernel: kernel.sys\nsize: 32\nsha256: 00"};
+            "\nkernel: kernel.sys\nsize: 32\nsha256: 00",
+        "\nversion: x\nkernel: kernel.sys\nsize: 32\nsha256: 00",
+        "   \nversion: x\nkernel: kernel.sys\nsize: 32\nsha256: 00",
+        "# comment\nversion: x\nkernel: kernel.sys\nsize: 32\nsha256: 00",
+        "version: x\n\nkernel: kernel.sys\nsize: 32\nsha256: 00"};
     for (const std::string& candidate : invalid) {
         std::vector<uint8_t> bytes(candidate.begin(), candidate.end());
         assert(!parse_kernel_set(bytes.data(), bytes.size(), info));
@@ -290,7 +340,7 @@ void test_damage() {
     image = make_image(1);
     assert(fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
     assert(fat.find("/MantOS/kernel/current/kernel.sys", file));
-    file.size = 701;
+    file.size = 1401;
     assert(!fat.read(file, output.data(), output.size(), &size));
 }
 
@@ -304,6 +354,9 @@ int main() {
     test_reader(8, false);
     test_set_validation();
     test_damage();
+    test_long_name_limit();
+    test_partition_overrun();
+    test_memory_map();
     test_kernel_paths();
     std::puts("pc boot host tests passed");
     return 0;

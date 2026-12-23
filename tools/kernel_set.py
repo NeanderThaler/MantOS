@@ -59,11 +59,12 @@ def parse_list(data):
     except UnicodeDecodeError as error:
         raise KernelSetError("set.yml is not UTF-8") from error
     values = {}
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if ":" not in line:
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for raw in lines:
+        line = raw.strip(" \t\r")
+        if not line or line.startswith("#") or ":" not in line:
             raise KernelSetError("invalid set.yml line")
         key, value = line.split(":", 1)
         key = key.strip()
@@ -80,14 +81,17 @@ def parse_list(data):
         raise KernelSetError("version must contain 1..40 printable ASCII characters")
     if values["kernel"] != "kernel.sys":
         raise KernelSetError("kernel must be kernel.sys")
-    if not values["size"].isdigit() or int(values["size"]) == 0:
+    size = values["size"]
+    if not size or any(c < "0" or c > "9" for c in size):
         raise KernelSetError("size must be a positive decimal integer")
+    if not 0 < int(size) <= 0xFFFFFFFF:
+        raise KernelSetError("size must fit in 32 bits")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", values["sha256"]):
         raise KernelSetError("sha256 must contain 64 hexadecimal digits")
     return {
         "version": version,
         "kernel": values["kernel"],
-        "size": int(values["size"]),
+        "size": int(size),
         "sha256": values["sha256"].lower(),
     }
 

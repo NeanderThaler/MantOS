@@ -16,73 +16,33 @@
 #include "Graphics.h"
 #include "Fat32.h"
 #include "KernelSet.h"
+#include "BootMemory.h"
 
 
- extern "C" void prepare_long_mode();
+extern "C" void prepare_long_mode();
 extern "C" void enter_long_mode(uint32_t kernel_address);
 
 namespace {
 
 const uint32_t KERNEL64_ADDRESS = 0x100000;
-const uint32_t KERNEL64_CAPACITY = 0x700000;
-const uint32_t STAGING_ADDRESS = 0x2000000;
+const uint32_t KERNEL64_CAPACITY = 0x1E0000;
 const uint32_t LEGACY_CAPACITY = 512 * 1024;
 const uint16_t SET_CURRENT = 1;
 const uint16_t SET_FALLBACK = 2;
 const uint16_t SET_LEGACY = 0;
 const uint64_t IMAGE_MAGIC = 0x444e45534f544e4dULL;
 
-struct MemoryEntry {
-    uint64_t base;
-    uint64_t length;
-    uint32_t type;
-};
-
-uint64_t read64(const uint8_t* data) {
-    uint64_t value = 0;
-    for (uint32_t i = 0; i < 8; ++i) value |= (uint64_t)data[i] << (i * 8);
-    return value;
+const uint8_t* memory_map() {
+    return reinterpret_cast<const uint8_t*>(0x94000);
 }
 
-bool ranges_overlap(uint64_t left, uint64_t left_size,
-                    uint64_t right, uint64_t right_size) {
-    return left < right + right_size && right < left + left_size;
-}
-
-bool memory_range_usable(uint64_t start, uint64_t size) {
-    const uint8_t* count_pointer = reinterpret_cast<const uint8_t*>(0x9100);
-    uint32_t count = (uint32_t)count_pointer[0] | ((uint32_t)count_pointer[1] << 8);
-    if (count == 0 || count > 128 || size == 0 || start + size < start) return false;
-    uint64_t cursor = start;
-    const uint64_t end = start + size;
-    while (cursor < end) {
-        bool found = false;
-        uint64_t next = cursor;
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint8_t* raw = reinterpret_cast<const uint8_t*>(0x9104 + i * 24);
-            uint64_t base = read64(raw);
-            uint64_t length = read64(raw + 8);
-            uint32_t type = (uint32_t)raw[16] | ((uint32_t)raw[17] << 8) |
-                            ((uint32_t)raw[18] << 16) | ((uint32_t)raw[19] << 24);
-            if (length == 0 || base + length < base) return false;
-            if (type != 1 && ranges_overlap(start, size, base, length)) return false;
-            if (type == 1 && base <= cursor && base + length > cursor) {
-                if (base + length > next) next = base + length;
-                found = true;
-            }
-        }
-        if (!found || next <= cursor) return false;
-        cursor = next > end ? end : next;
-    }
-    return true;
+bool boot_layout_usable() {
+    return memory_range_usable(memory_map(), KERNEL64_ADDRESS, KERNEL64_CAPACITY) &&
+           memory_range_usable(memory_map(), 0x2E0000, 0x20000);
 }
 
 bool disk_read(void* context, uint64_t sector, uint8_t* output) {
     return static_cast<Disk*>(context)->read(sector, output, 512);
-}
-
-void copy_memory(uint8_t* destination, const uint8_t* source, uint32_t size) {
-    for (uint32_t i = 0; i < size; ++i) destination[i] = source[i];
 }
 
 bool valid_image(const uint8_t* image, uint32_t size) {
@@ -94,20 +54,19 @@ bool valid_image(const uint8_t* image, uint32_t size) {
     return magic == IMAGE_MAGIC;
 }
 
-bool load_legacy(Disk& disk, uint8_t* staging) {
-    if (!memory_range_usable(KERNEL64_ADDRESS, LEGACY_CAPACITY) ||
-        !memory_range_usable(STAGING_ADDRESS, LEGACY_CAPACITY) ||
+bool load_legacy(Disk& disk) {
+    uint8_t* image = reinterpret_cast<uint8_t*>(KERNEL64_ADDRESS);
+    if (!boot_layout_usable() ||
         disk.sector_count() < 1 + LEGACY_CAPACITY / 512 ||
-        !disk.read(1, staging, LEGACY_CAPACITY) || !valid_image(staging, LEGACY_CAPACITY)) {
+        !disk.read(1, image, LEGACY_CAPACITY) || !valid_image(image, LEGACY_CAPACITY)) {
         return false;
     }
-    copy_memory(reinterpret_cast<uint8_t*>(KERNEL64_ADDRESS), staging, LEGACY_CAPACITY);
     *reinterpret_cast<volatile uint16_t*>(0x9004) = SET_LEGACY;
     return true;
 }
 
 bool load_set(Fat32Reader& fat, const char* folder, uint16_t selection,
-              uint8_t* staging, char* version) {
+              char* version) {
     char list_path[64];
     char kernel_path[64];
     if (!kernel_set_paths(folder, list_path, sizeof list_path,
@@ -119,21 +78,32 @@ bool load_set(Fat32Reader& fat, const char* folder, uint16_t selection,
     if (!fat.read_path(list_path, list_data, sizeof list_data, &list_size) ||
         !parse_kernel_set(list_data, list_size, info) ||
         info.size > KERNEL64_CAPACITY ||
-        !memory_range_usable(STAGING_ADDRESS, info.size)) return false;
+        !memory_range_usable(memory_map(), KERNEL64_ADDRESS, info.size)) return false;
     uint8_t digest[32];
     uint32_t size = 0;
-    if (!fat.read_path(kernel_path, staging, KERNEL64_CAPACITY, &size, digest) ||
-        !kernel_set_matches(info, size, digest)) return false;
-    copy_memory(reinterpret_cast<uint8_t*>(KERNEL64_ADDRESS), staging, size);
+    uint8_t* image = reinterpret_cast<uint8_t*>(KERNEL64_ADDRESS);
+    if (!fat.read_path(kernel_path, image, info.size, &size, digest) ||
+        !kernel_set_matches(info, size, digest) || !valid_image(image, size)) return false;
     *reinterpret_cast<volatile uint16_t*>(0x9004) = selection;
     for (uint32_t i = 0; i < 40 && info.version[i]; ++i) version[i] = info.version[i];
     version[40] = 0;
     return true;
 }
 
-void report(Screen& screen, SerialPort& serial, char* text) {
-    serial.write(text);
+void report(Screen& screen, SerialPort& serial, const char* text) {
+    serial.write((char*)text);
     screen.printNewLine(text);
+}
+
+void report_set(Screen& screen, SerialPort& serial, const char* folder,
+                const char* version) {
+    char message[80] = "boot: ";
+    uint32_t at = 6;
+    for (uint32_t i = 0; folder[i] && at < 78; ++i) message[at++] = folder[i];
+    message[at++] = ' ';
+    for (uint32_t i = 0; version[i] && at < 79; ++i) message[at++] = version[i];
+    message[at] = 0;
+    report(screen, serial, message);
 }
 
 } // namespace
@@ -149,37 +119,32 @@ extern "C" void kernel_main() {
     Disk disk;
     disk.init(0);
     Fat32Reader fat;
-    uint8_t* staging = reinterpret_cast<uint8_t*>(STAGING_ADDRESS);
     bool selected = false;
     char version[41] = {0};
-    if (fat.mount(&disk, disk_read, disk.sector_count()) &&
-        memory_range_usable(KERNEL64_ADDRESS, KERNEL64_CAPACITY) &&
-        memory_range_usable(STAGING_ADDRESS, KERNEL64_CAPACITY) &&
-        memory_range_usable(0x900000, 0x10000)) {
-        if (load_set(fat, "current", SET_CURRENT, staging, version)) {
+    bool mounted = fat.mount(&disk, disk_read, disk.sector_count());
+    bool layout_ok = mounted && boot_layout_usable();
+    if (!mounted) {
+        report(screen, serial, "boot: FAT32 mount failed; trying legacy kernel");
+    } else if (!layout_ok) {
+        report(screen, serial, "boot: E820 layout unusable; trying legacy kernel");
+    }
+    if (layout_ok) {
+        if (load_set(fat, "current", SET_CURRENT, version)) {
             selected = true;
-            char message[80] = "boot: current ";
-            uint32_t at = 14;
-            for (uint32_t i = 0; version[i] && at < 79; ++i) message[at++] = version[i];
-            message[at] = 0;
-            report(screen, serial, message);
+            report_set(screen, serial, "current", version);
         } else {
-            report(screen, serial, (char*)"boot: current damaged; trying fallback");
-            if (load_set(fat, "fallback", SET_FALLBACK, staging, version)) {
+            report(screen, serial, "boot: current missing or damaged; trying fallback");
+            if (load_set(fat, "fallback", SET_FALLBACK, version)) {
                 selected = true;
-                char message[80] = "boot: fallback ";
-                uint32_t at = 15;
-                for (uint32_t i = 0; version[i] && at < 79; ++i) message[at++] = version[i];
-                message[at] = 0;
-                report(screen, serial, message);
+                report_set(screen, serial, "fallback", version);
             } else {
-                report(screen, serial, (char*)"boot: fallback damaged; trying legacy kernel");
+                report(screen, serial, "boot: fallback missing or damaged; trying legacy kernel");
             }
         }
     } else {
-        report(screen, serial, (char*)"boot: no usable kernel sets; trying legacy kernel");
+        report(screen, serial, "boot: no usable kernel sets; trying legacy kernel");
     }
-    if (!selected && !load_legacy(disk, staging)) {
+    if (!selected && !load_legacy(disk)) {
         serial.write_word(0xDDD1);
         report(screen, serial, (char*)"boot: no valid kernel; startup stopped");
         while (true) {}

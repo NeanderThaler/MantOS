@@ -2,22 +2,16 @@
 """Exercise PC kernel-set boot cases on disposable disk copies."""
 
 import argparse
-import fcntl
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import time
 
-from conformance import _install_stage1
+from conformance import _install_stage1, _install_stage2
 from kernel_set import DiskSets
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_PATHS = (Path(os.environ.get("MANTOS_HEAVY_LOCK",
-                                  "/home/martin/.cache/mantos-qa/mantos-heavy.lock")),)
-
-
 def tool(name):
     cached = Path.home() / ".cache/mantos-qa/root/usr/bin" / name
     return str(cached) if cached.exists() else name
@@ -47,10 +41,24 @@ def remove_kernel_folders(disk):
 def prepare(base, kernel, directory, scenario):
     disk = directory / f"{scenario}.img"
     shutil.copyfile(base, disk)
+    if scenario == "clustered":
+        run(["mkfs.fat", "--offset=2048", "-F", "32", "-s", "8", str(disk)])
     _install_stage1(disk, directory)
-    mcopy(disk, ROOT / "boot/stage2/boot_stage2.bin", "::/BOOT2.SYS")
-    mcopy(disk, ROOT / "kernel.sys", "::/KERNEL.SYS")
     sets = DiskSets(disk)
+    _install_stage2(directory, sets, prekernel=scenario != "clustered")
+    if scenario == "clustered":
+        for index in range(16):
+            source = directory / f"keep{index}"
+            source.write_bytes(bytes([index]))
+            mcopy(disk, source, f"::/keep{index}")
+        for name, clusters in (("fillA", 3), ("fillB", 3)):
+            source = directory / name
+            source.write_bytes(bytes(clusters * 8 * 512))
+            mcopy(disk, source, f"::/{name}")
+        run([tool("mdel"), "-i", f"{disk}@@1048576", "::/fillA"])
+        mcopy(disk, ROOT / "kernel.sys", "::/KERNEL.SYS")
+        sets.write("current", kernel, "clustered")
+        return disk
     if scenario == "missing":
         remove_kernel_folders(disk)
         legacy = directory / "legacy.bin"
@@ -77,40 +85,31 @@ def prepare(base, kernel, directory, scenario):
     return disk
 
 
-def acquire_locks():
-    handles = [path.open("a") for path in LOCK_PATHS]
-    while True:
-        acquired = []
-        for handle in handles:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                acquired.append(handle)
-            except BlockingIOError:
-                pass
-        if len(acquired) == len(handles):
-            return handles
-        for handle in acquired:
-            fcntl.flock(handle, fcntl.LOCK_UN)
-        time.sleep(1)
-
-
 def boot(disk, directory, scenario, timeout):
     serial = directory / f"{scenario}.serial"
-    locks = acquire_locks()
     process = None
+    ready = directory / f"{scenario}.ready"
     try:
-        process = subprocess.Popen([
-            "qemu-system-x86_64", "-machine", "pc,accel=tcg", "-m", "128M",
-            "-display", "none", "-no-shutdown", "-boot", "order=c,menu=off",
-            "-net", "none", "-serial", f"file:{serial}",
+        command = " ".join([
+            "printf ready >", str(ready), "; exec qemu-system-x86_64",
+            "-machine pc,accel=tcg -m 128M -display none -no-shutdown",
+            "-boot order=c,menu=off -net none -serial", f"file:{serial}",
             "-drive", f"file={disk},format=raw,if=ide",
+        ])
+        process = subprocess.Popen([
+            "flock", "-F", "/tmp/mantos-heavy.lock", "-c", command,
         ], cwd=ROOT)
         expected = {
             "current": b"boot: kernel set=current",
             "damaged": b"boot: kernel set=fallback",
             "missing": b"boot: kernel set=legacy",
             "large": b"boot: kernel set=current",
+            "clustered": b"boot: kernel set=current",
         }[scenario]
+        while not ready.exists() and process.poll() is None:
+            time.sleep(0.1)
+        if not ready.exists():
+            raise RuntimeError(f"{scenario}: QEMU did not start: {process.poll()}")
         deadline = time.monotonic() + timeout
         data = b""
         while time.monotonic() < deadline:
@@ -129,19 +128,17 @@ def boot(disk, directory, scenario, timeout):
         if process is not None and process.poll() is None:
             process.terminate()
             process.wait(timeout=5)
-        for handle in locks:
-            handle.close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--kernel", type=Path, required=True)
-    parser.add_argument("--scenario", choices=("current", "damaged", "missing", "large"),
+    parser.add_argument("--scenario", choices=("current", "damaged", "missing", "large", "clustered"),
                         action="append")
     parser.add_argument("--timeout", type=float, default=30)
     args = parser.parse_args()
-    scenarios = args.scenario or ["current", "damaged", "missing", "large"]
+    scenarios = args.scenario or ["current", "damaged", "missing", "large", "clustered"]
     with tempfile.TemporaryDirectory(prefix="pc-boot-qemu-", dir=ROOT / "target") as temporary:
         directory = Path(temporary)
         for scenario in scenarios:

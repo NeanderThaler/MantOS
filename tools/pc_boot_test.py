@@ -23,10 +23,11 @@ def main():
         print("g++ (or i686-linux-gnu-g++) is required", file=sys.stderr)
         return 2
     binary = BUILD / "pc_boot_test"
-    command = [compiler, "-std=c++11", "-Wall", "-Wextra", "-I", str(ROOT / "boot/kernelCpp"),
+    command = [compiler, "-std=c++11", "-Wall", "-Wextra",
+               "-I", str(ROOT / "boot/kernelCpp"),
                str(ROOT / "tools/pc_boot_test.cpp"), str(ROOT / "boot/kernelCpp/Fat32.cpp"),
                str(ROOT / "boot/kernelCpp/KernelSet.cpp"), str(ROOT / "boot/kernelCpp/Sha256.cpp"),
-               "-o", str(binary)]
+               str(ROOT / "boot/kernelCpp/BootMemory.cpp"), "-o", str(binary)]
     if static:
         command.insert(1, "-static")
     subprocess.run(command, check=True)

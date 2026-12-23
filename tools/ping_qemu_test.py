@@ -3,13 +3,11 @@
 
 import argparse
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
 
-from kernel_set import DiskSets
-from conformance import _install_stage1, _install_stage2
+from conformance import _prepare_x86_disk
 
 import dns_qemu_test as dns
 
@@ -37,14 +35,8 @@ def main():
 
     run_dir = Path.cwd() / args.run_dir
     run_dir.mkdir(parents=True, exist_ok=True)
-    disk = run_dir / "disk.img"
-    shutil.copyfile(args.disk, disk)
-    if not Path(args.kernel).stat().st_size:
-        raise ValueError("invalid kernel size")
-    sets = DiskSets(disk, args.mcopy)
-    _install_stage1(disk, run_dir)
-    _install_stage2(run_dir, sets)
-    sets.install(args.kernel, "ping-test")
+    disk = _prepare_x86_disk(args.disk, args.kernel, run_dir, "ping-test",
+                             "disk.img", args.mcopy)
     subprocess.run(
         [args.mcopy, "-o", "-i", f"{disk}@@1048576", args.program, "::/bin/ping"],
         check=True,

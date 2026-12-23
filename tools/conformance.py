@@ -148,31 +148,33 @@ def _install_stage1(disk, run_dir):
     disk.write_bytes(data)
 
 
-def _install_stage2(run_dir, sets):
+def _install_stage2(run_dir, sets, prekernel=True):
     root = Path(__file__).resolve().parents[1]
     stage = run_dir / "stage2.bin"
     subprocess.run(["nasm", "-f", "bin", "-o", str(stage),
                     "boot/stage2/boot_stage2.asm"], cwd=root, check=True,
                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     sets.copy_in(stage, "/BOOT2.SYS")
-    prekernel = root / "kernel.sys"
-    if not prekernel.is_file():
-        raise ValueError("build bootkernel before preparing the PC disk")
-    sets.copy_in(prekernel, "/KERNEL.SYS")
+    if prekernel:
+        prekernel = root / "kernel.sys"
+        if not prekernel.is_file():
+            raise ValueError("build bootkernel before preparing the PC disk")
+        sets.copy_in(prekernel, "/KERNEL.SYS")
 
 
-def _prepare_x86_disk(disk, kernel, run_dir):
+def _prepare_x86_disk(disk, kernel, run_dir, version="conformance",
+                      disk_name="boot-disk.raw", mcopy=None):
     disk = _regular(disk)
     kernel = _regular(kernel)
     if kernel.stat().st_size == 0:
         raise ValueError("kernel must not be empty")
-    copy = run_dir / "boot-disk.raw"
+    copy = run_dir / disk_name
     shutil.copyfile(disk, copy)
     try:
         _install_stage1(copy, run_dir)
-        sets = DiskSets(copy)
+        sets = DiskSets(copy, mcopy=mcopy)
         _install_stage2(run_dir, sets)
-        sets.install(kernel, "conformance")
+        sets.install(kernel, version)
     except (KernelSetError, OSError, subprocess.SubprocessError) as error:
         raise ValueError(f"cannot install boot files: {error}") from error
     return copy

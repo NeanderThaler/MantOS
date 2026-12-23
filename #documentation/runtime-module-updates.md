@@ -49,7 +49,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 | Trying a set once | a note on the disk, written before the start and removed after success | the one-time boot of the firmware (`tryboot`) |
 | A hanging kernel | needs a watchdog; without one, a person restarts the PC | the watchdog resets the board |
 
-On the PC the pre-kernel checks the file size and SHA-256 before entering long mode. A bad or missing `current` selects `fallback`; if both are bad, a valid legacy image in the old fixed slot is tried. The old 512 KiB file limit is gone. The remaining limit is the reserved 7 MiB kernel/BSS window at `0x100000..0x800000`, with a staging area and an E820 usability check. The 64-bit kernel reports the selected set on the serial port. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
+On the PC the pre-kernel checks the file size and SHA-256 before entering long mode. A bad or missing `current` selects `fallback`; if both are bad, a valid legacy image in the old fixed slot is tried. The old 512 KiB file limit is gone. The remaining limit is the kernel/BSS window below `0x2E0000`, with an E820 usability check; the boot stack is reserved at `0x2E0000..0x300000`. The 64-bit kernel reports the selected set on the serial port. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
 
 ## Goals
 

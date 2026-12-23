@@ -38,9 +38,9 @@ The boot sequence is:
 2. The protected-mode stub enters 32-bit protected mode and calls the
    pre-kernel at `0xB200`.
 3. [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets the pre-kernel
-   stack top to `0xE00000` and calls `kernel_main()` in
+   stack top to `0x300000` and calls `kernel_main()` in
    [Kernel.cpp](../boot/kernelCpp/Kernel.cpp).
-4. The pre-kernel reads and validates `/MantOS/kernel/current/kernel.sys` from the first FAT32 partition, falling back to `fallback` and then the legacy slot. It stages the image, loads it at
+4. The pre-kernel reads and validates `/MantOS/kernel/current/kernel.sys` from the first FAT32 partition, falling back to `fallback` and then the legacy slot. It loads the image at
    `0x100000` after the E820 check, probes graphics, calls `prepare_long_mode()`, and enters long
    mode. It does not call the legacy `Kernel::init()` object path.
 5. [Loader64.cpp](../boot/kernelCpp/Loader64.cpp) builds the initial identity
@@ -48,27 +48,26 @@ The boot sequence is:
    and `0x72000`; 32 initial page tables start at `0x73000`. The mappings
    cover the first 64 MiB.
 6. [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) sets the Rust boot
-   stack top to `0x900000`, clears BSS, and calls `kernel_main()` in
+   stack top to `0x300000`, clears BSS, and calls `kernel_main()` in
    [main.rs](../kernel/x64/src/main.rs).
 
 The [PC linker script](../kernel/x64/linker.ld) places the Rust image at
-`0x100000`. It requires BSS to end at or below `0x800000`, within the reserved
-7 MiB kernel window. The boot stack is at `0x900000`; the old fixed-slot limit
-no longer applies to file sets.
+`0x100000`. It requires BSS to end at or below `0x2E0000`, below the user image
+at `0x400000`. The boot stack reservation is `0x2E0000`–`0x300000`; the old
+fixed-slot limit no longer applies to file sets.
 
 | Address | Current use |
 | --- | --- |
 | `0x7C00` | Stage 1 entry |
-| `0x9100`, `0x9104` | E820 count and entries |
+| `0x94000`, `0x94004` | E820 count and entries |
 | `0xA000` | Stage 2 code |
 | `0xB000` | Protected-mode stub |
 | `0xB200` | 32-bit pre-kernel link address |
 | `0x70000`–`0x73000` | Initial PML4, PDPT, and page directory |
 | `0x100000` | Rust kernel image |
-| `0x800000` | Maximum kernel/BSS end from the linker assertion |
-| `0x900000` | Rust boot stack top |
+| `0x2E0000` | Maximum kernel/BSS end from the linker assertion |
+| `0x2E0000`–`0x300000` | Pre-kernel and Rust boot stack reservation |
 | `0x800000`–`0x841000` | Rust direct-map page tables |
-| `0x900000`–`0x910000` | Rust boot stack |
 | `0x1000000`–`0x2000000` | Graphics back-buffer reservation |
 
 The Rust physical allocator in [physical.rs](../kernel/x64/src/process/physical.rs)
@@ -113,7 +112,7 @@ has its files in memory and uses no storage device; board details are in
 The PC build uses Cargo for `x86_64-unknown-none`, then `objcopy` and the
 [Makefile](../Makefile). `copystuff` mounts the partition at offset 1,048,576
 bytes, copies the files, installs the Rust image as a kernel set, and runs
-[copyboot.py](../copyboot.py) for the MBR. The remaining kernel/BSS limit is the reserved 7 MiB window. The Pi build uses the pinned nightly
+[copyboot.py](../copyboot.py) for the MBR. The remaining kernel/BSS limit is the window below `0x2E0000`. The Pi build uses the pinned nightly
 toolchain and [build.py](../kernel/arm/rust/build.py). Host tests are described
 in [implementation.md](implementation.md#host-side-rust-tests).
 

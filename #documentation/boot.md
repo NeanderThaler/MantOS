@@ -54,13 +54,13 @@ Stage 1 uses BIOS INT 13 CHS reads. Its partition LBA handling is limited to the
 [Stage 2](../boot/stage2/boot_stage2.asm) is loaded at `0xA000`.
 
 1. Prints a BIOS text-mode message.
-2. Calls BIOS INT 15 E820 to collect memory regions. The 16-bit count is stored at `0x9100`; entries begin at `0x9104` and use 24-byte records. Pre-kernel and Rust kernel readers must load the count as `u16`; the following two bytes are padding, not part of the count.
+2. Calls BIOS INT 15 E820 to collect memory regions. The 16-bit count is stored at `0x94000`; entries begin at `0x94004` and use 24-byte records. Pre-kernel and Rust kernel readers must load the count as `u16`; the following two bytes are padding, not part of the count.
 3. Reads the MBR and partition boot sector again to recover the partition layout.
 4. Searches the FAT32 root directory for `KERNEL.SYS`.
 5. Reads the file's cluster data into `0xB000`, with code intended to follow subsequent FAT clusters.
 6. Jumps to `0xB000`, where the protected-mode stub begins.
 
-Stage 2 uses a bounded LBA28 FAT32 root-file reader with a low bounce sector and segment-window copies. It checks partition geometry, cluster numbers, chain length, and the pre-kernel size. The C++ pre-kernel performs the full nested-path, long-name, fragmentation, size, and SHA-256 checks for the 64-bit kernel sets.
+Stage 2 uses a bounded LBA28 FAT32 root-file reader with a low bounce sector and segment-window copies. It checks partition geometry, cluster numbers, chain length, and the pre-kernel size. The file and pre-kernel BSS must end below `0x70000`, before the initial page tables. The C++ pre-kernel performs the full nested-path, long-name, fragmentation, size, and SHA-256 checks for the 64-bit kernel sets.
 
 ## Protected-mode stub
 
@@ -80,7 +80,7 @@ The stub prints a protected-mode message through VGA memory and calls the pre-ke
 
 ## Pre-kernel entry and one-way handoff
 
-[kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function in the [kernelCPP pre-kernel](pre-kernel.md). The pre-kernel finds the first FAT32 partition, resolves long or short names case-insensitively, follows checked cluster chains, and verifies `set.yml`, file size, and SHA-256. It tries `current`, then `fallback`, then a valid legacy image. Loading uses a staging area at `0x2000000` and copies to `0x100000` only after validation. The E820 map must cover the reserved kernel window. The pre-kernel prepares identity mappings, enters long mode, and jumps to the Rust `_start` entry at `0x100000`; the selected set is passed in the boot word at `0x9004`.
+[kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00300000` and calls the C++ `kernel_main()` function in the [kernelCPP pre-kernel](pre-kernel.md). The pre-kernel finds the first FAT32 partition, resolves long or short names case-insensitively, follows checked cluster chains, and verifies `set.yml`, file size, and SHA-256. It tries `current`, then `fallback`, then a valid legacy image. The image is loaded directly at `0x100000` after validation. The E820 map must cover its actual size and the boot stack reservation. The pre-kernel prepares identity mappings, enters long mode, and jumps to the Rust `_start` entry at `0x100000`; the selected set is passed in the boot word at `0x9004`.
 
 The Rust kernel later initializes its own 64-bit IDT and user-mode support. The legacy C++ GDT, IDT, drivers, shell, and allocator details are documented in the [pre-kernel guide](pre-kernel.md).
 

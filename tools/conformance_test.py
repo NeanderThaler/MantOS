@@ -14,6 +14,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import conformance as conformance
+from kernel_set import KernelSetError, parse_list
 import pi_boot_trace as trace
 import pi_diagnostics as diagnostics
 
@@ -122,6 +123,15 @@ class ConformanceTests(unittest.TestCase):
             self.assertEqual(kernel.read_bytes(), original_kernel)
             self.assertEqual(copy.read_bytes(), original_disk)
             sets.return_value.install.assert_called_once_with(kernel, "conformance")
+
+    def test_kernel_set_parser_rejects_blank_and_comment_lines(self):
+        valid = (b"version: test\nkernel: kernel.sys\nsize: 1\n"
+                 b"sha256: " + b"0" * 64 + b"\n")
+        self.assertEqual(parse_list(valid)["version"], "test")
+        for invalid in (b"\n" + valid, b"# comment\n" + valid,
+                        valid.replace(b"kernel:", b"\nkernel:", 1)):
+            with self.assertRaises(KernelSetError):
+                parse_list(invalid)
 
     def test_serial_requires_exact_sdk_sequence(self):
         good = (conformance.HELLO_COMMAND + "\r\nHello from MantOS!\r\n"
