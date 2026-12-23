@@ -1,24 +1,24 @@
 //! The pictures of programs on the tablet, in place of the Pi's small display.
 //! It has the interface of the Pi's `screen` module.
 //!
-//! There are two views. The desktop view has the desktop's picture, which the 2D
-//! accelerator scales to the screen as its `Viewport` says, with the keyboard over
-//! its lower part when asked for. The desktop chooses the size of its picture. The
+//! There are two views. The desktop view has the desktop's picture of the screen's
+//! size, which the 2D accelerator copies to the screen, with the keyboard over its
+//! lower part when asked for. The desktop draws into it with half as many pixels
+//! in each direction, so its windows keep their size and its text is sharp. The
 //! log view has the kernel's text and, at its right, another program's picture of
 //! 240x240 pixels, the one of `status`, above the keyboard.
 
 use core::fmt::Write;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
+use mantos_core::font::LargeFont;
 use mantos_core::graphics::{self, Canvas, DirtyRegion, GraphicsInfo, CURSOR_SIZE};
-use mantos_core::syscall::GFX_MODE_CHECK;
 
 use crate::console::Console;
 use crate::driver::DriverError;
 use crate::interrupts::{self, interrupt_restore, interrupt_save};
 use crate::platform::{self, window_address, TAB_PICTURE};
 use crate::tab::g2d::{self, G2d, Image, Rect};
-use crate::tab::viewport::Viewport;
 use crate::tab::{board, cpu, keyboard, screen, Mmio};
 
 pub const SIZE: usize = 240;
@@ -28,11 +28,11 @@ pub const TOP_HEIGHT: usize = keyboard::TOP;
 /// The kernel's text ends here.
 pub const LEFT: usize = screen::WIDTH - SIZE * SCALE - 40;
 
-/// The size of the desktop's picture until the desktop chooses another one.
-const FIRST_SIZE: Viewport = match Viewport::new(screen::WIDTH / 2, screen::HEIGHT / 2) {
-    Some(viewport) => viewport,
-    None => panic!(),
-};
+/// The size of the screen as the desktop sees it.
+pub const DESKTOP_WIDTH: usize = screen::WIDTH / 2;
+pub const DESKTOP_HEIGHT: usize = screen::HEIGHT / 2;
+
+static LARGE_FONT: &LargeFont = include_bytes!("../../../../shared/assets/spleen-16x32.dat");
 
 /// The numbers of the two pictures.
 const DESKTOP: usize = 0;
@@ -45,12 +45,10 @@ static mut OWNERS: [u32; 2] = [0; 2];
 static mut LINE: [u32; SIZE * SCALE] = [0; SIZE * SCALE];
 /// The process which gets the desktop's picture.
 static mut DESKTOP_PROCESS: u32 = 0;
-/// The size of the desktop's picture and its place on the screen.
-static mut VIEWPORT: Viewport = FIRST_SIZE;
 static mut DESKTOP_SHOWN: bool = false;
 /// The desktop's view appears by itself with its first picture.
 static mut DESKTOP_DREW: bool = false;
-/// The pointer's place and color in the desktop's picture, once it has drawn.
+/// The pointer's place and color as the desktop gave them, once it has drawn.
 static mut CURSOR: Option<(i32, i32, u32)> = None;
 /// The keyboard covers the lower part of the desktop.
 static mut KEYBOARD_SHOWN: bool = false;
@@ -121,9 +119,10 @@ pub fn take_timing() -> (Timing, Timing) {
 /// # Safety
 /// Call once, with memory protection on.
 pub unsafe fn initialize() -> Result<(), DriverError> {
+    let desktop = GraphicsInfo::rgb(screen::WIDTH as u32, screen::HEIGHT as u32);
     let status = GraphicsInfo::rgb(SIZE as u32, SIZE as u32);
     CANVASES = [
-        desktop_canvas(FIRST_SIZE),
+        Canvas::new_doubled(desktop, TAB_PICTURE, LARGE_FONT),
         Canvas::new(status, addr_of!(STATUS_PIXELS) as usize),
     ];
     let mut accelerator: G2d<Mmio, fn() -> u32> = G2d::new(
@@ -141,18 +140,6 @@ pub unsafe fn initialize() -> Result<(), DriverError> {
     ACCELERATOR = Some(accelerator);
     READY = true;
     Ok(())
-}
-
-/// # Safety
-/// The canvas is the only one for the memory of the desktop's picture.
-unsafe fn desktop_canvas(viewport: Viewport) -> Canvas {
-    let format = GraphicsInfo::rgb(viewport.width as u32, viewport.height as u32);
-    Canvas::new(format, TAB_PICTURE)
-}
-
-/// The size of the desktop's picture and its place on the screen now.
-pub fn viewport() -> Viewport {
-    unsafe { read_volatile(addr_of!(VIEWPORT)) }
 }
 
 /// The desktop's picture is only for this process, the other one for the rest.
@@ -228,13 +215,19 @@ pub fn cursor_position() -> Option<(i32, i32)> {
 
 /// The part of the desktop's picture which is on the screen.
 fn visible(canvas: &Canvas) -> DirtyRegion {
-    let viewport = viewport();
     let height = if unsafe { KEYBOARD_SHOWN } {
-        viewport.rows_above(TOP_HEIGHT)
+        TOP_HEIGHT
     } else {
-        viewport.height
+        screen::HEIGHT
     };
-    canvas.region(0, 0, viewport.width as i32, height as i32)
+    canvas.region(0, 0, screen::WIDTH as i32, height as i32)
+}
+
+/// The part of the picture under the pointer at this place of the desktop.
+fn under_cursor(canvas: &Canvas, x: i32, y: i32) -> DirtyRegion {
+    let scale = canvas.scale() as i32;
+    let size = scale * CURSOR_SIZE as i32;
+    canvas.region(scale * x, scale * y, size, size)
 }
 
 /// Reports a failure of the accelerator, a few times.
@@ -249,47 +242,33 @@ fn check(result: Result<(), g2d::Error>) {
     }
 }
 
-/// Shows a part of the desktop's picture, scaled, and the pointer on it. A
-/// picture that is not scaled by a whole number is always shown completely, else
-/// its parts would not fit together. Interrupts must be disabled.
+/// Shows a part of the desktop's picture, and the pointer on it. Interrupts must
+/// be disabled.
 unsafe fn show_desktop(region: DirtyRegion) {
     let canvas = &(*addr_of!(CANVASES))[DESKTOP];
-    let mut region = region.intersect(visible(canvas));
+    let region = region.intersect(visible(canvas));
     let Some(accelerator) = (*addr_of_mut!(ACCELERATOR)).as_mut() else {
         return;
     };
     if region.is_empty() {
         return;
     }
-    let viewport = viewport();
-    if !viewport.whole_scale() {
-        region = visible(canvas);
-    }
     let (columns, rows) = (region.columns(), region.rows());
-    let from = Rect {
+    let area = Rect {
         x: columns.start as u32,
         y: rows.start as u32,
         width: columns.len() as u32,
         height: rows.len() as u32,
     };
-    let (left, top) = viewport.to_screen(columns.start, rows.start);
-    let (right, bottom) = viewport.to_screen(columns.end, rows.end);
-    let to = Rect {
-        x: left as u32,
-        y: top as u32,
-        width: (right - left) as u32,
-        height: (bottom - top) as u32,
-    };
     let picture = Image {
         base: TAB_PICTURE,
-        stride: viewport.width * 4,
+        stride: screen::WIDTH * 4,
     };
     let start = micros();
-    check(accelerator.copy(picture, from, SCREEN, to));
+    check(accelerator.copy(picture, area, SCREEN, area));
     (*addr_of_mut!(SHOWING)).add(micros().wrapping_sub(start));
     if let Some((x, y, _)) = CURSOR {
-        let size = CURSOR_SIZE as i32;
-        if !canvas.region(x, y, size, size).intersect(region).is_empty() {
+        if !under_cursor(canvas, x, y).intersect(region).is_empty() {
             draw_cursor();
         }
     }
@@ -302,19 +281,15 @@ unsafe fn draw_cursor() {
     };
     let canvas = &(*addr_of!(CANVASES))[DESKTOP];
     let shown = visible(canvas);
-    let viewport = viewport();
+    let scale = canvas.scale() as i32;
     let base = window_address(screen::FRAMEBUFFER_PHYSICAL);
     graphics::cursor_pixels(color, |column, row, color| {
-        let (x, y) = (x + column as i32, y + row as i32);
-        if canvas.region(x, y, 1, 1).intersect(shown).is_empty() {
-            return;
-        }
-        let (left, top) = viewport.to_screen(x as usize, y as usize);
-        let (right, bottom) = viewport.to_screen(x as usize + 1, y as usize + 1);
-        for y in top..bottom {
-            for x in left..right {
+        let (x, y) = (scale * (x + column as i32), scale * (y + row as i32));
+        let part = canvas.region(x, y, scale, scale).intersect(shown);
+        for row in part.rows() {
+            for column in part.columns() {
                 // SAFETY: Inside the screen.
-                write_volatile((base + y * screen::STRIDE + x * 4) as *mut u32, color);
+                write_volatile((base + row * screen::STRIDE + column * 4) as *mut u32, color);
             }
         }
     });
@@ -389,6 +364,18 @@ pub fn set_keyboard(shown: bool) {
     interrupt_restore(status);
 }
 
+/// Shows the whole desktop again, if it is the view.
+pub fn repaint() {
+    let status = interrupt_save();
+    if desktop_shown() {
+        unsafe {
+            let canvas = &(*addr_of!(CANVASES))[DESKTOP];
+            show_desktop(canvas.bounds());
+        }
+    }
+    interrupt_restore(status);
+}
+
 /// Makes the kernel's text visible, as for a crash. Interrupts must be disabled.
 pub fn show_log() {
     if desktop_shown() {
@@ -435,30 +422,9 @@ pub fn present(canvas: &Canvas) -> bool {
     true
 }
 
-/// Changes the size of the desktop's picture, or with `GFX_MODE_CHECK` in the
-/// width only says whether it could. The desktop must then draw all of it.
-pub fn set_mode(process: u32, width: u64, height: u64) -> bool {
-    let check_only = width & GFX_MODE_CHECK != 0;
-    let size = usize::try_from(width & !GFX_MODE_CHECK)
-        .ok()
-        .zip(usize::try_from(height).ok());
-    let Some(new) = size.and_then(|(width, height)| Viewport::new(width, height)) else {
-        return false;
-    };
-    if check_only {
-        return true;
-    }
-    if desktop_of(process).is_none() {
-        return false;
-    }
-    let status = interrupt_save();
-    unsafe {
-        VIEWPORT = new;
-        CANVASES[DESKTOP] = desktop_canvas(new);
-        CURSOR = None;
-    }
-    interrupt_restore(status);
-    true
+/// The desktop's picture always fills the screen, so no other size is offered.
+pub fn set_mode(_process: u32, _width: u64, _height: u64) -> bool {
+    false
 }
 
 /// Shows what changed and moves the pointer.
@@ -472,15 +438,9 @@ pub fn move_cursor(process: u32, x: i32, y: i32, color: u32) -> bool {
         CURSOR = Some((x, y, color));
         first_picture();
         if desktop_shown() {
-            if viewport().whole_scale() {
-                show_desktop(canvas.dirty_region());
-                if let Some((x, y, _)) = old {
-                    let size = CURSOR_SIZE as i32;
-                    show_desktop(canvas.region(x, y, size, size));
-                }
-            } else {
-                // All of the picture, once.
-                show_desktop(canvas.bounds());
+            show_desktop(canvas.dirty_region());
+            if let Some((x, y, _)) = old {
+                show_desktop(under_cursor(canvas, x, y));
             }
             draw_cursor();
         }

@@ -85,6 +85,9 @@ impl DrawCommand {
 
 /// The largest width, height and row length of an image of a program.
 const IMAGE_MAX_SIZE: i32 = 4096;
+/// Set in the stride of an image whose place and size are in pixels of a
+/// doubled picture, not in those of the program.
+pub const IMAGE_NATIVE: u32 = 1 << 31;
 
 /// Where a program wants an image. `stride` is the distance between its rows.
 #[repr(C)]
@@ -130,6 +133,10 @@ pub fn image<T: Target>(canvas: &Canvas, address: u64, pixels: u64, palette: u64
         stride,
     } = image;
     let sizes = 1..=IMAGE_MAX_SIZE;
+    let (scale, stride) = match stride & IMAGE_NATIVE {
+        0 => (canvas.scale(), stride),
+        _ => (1, stride & !IMAGE_NATIVE),
+    };
     if !sizes.contains(&width)
         || !sizes.contains(&height)
         || !(width as u32..=IMAGE_MAX_SIZE as u32).contains(&stride)
@@ -142,7 +149,7 @@ pub fn image<T: Target>(canvas: &Canvas, address: u64, pixels: u64, palette: u64
     };
     // SAFETY: The program may read all of it, and it does not run meanwhile.
     let source = unsafe { &*source };
-    canvas.draw_image((x, y, width, height), source, stride as usize, &colors);
+    canvas.draw_scaled((x, y, width, height), source, stride as usize, &colors, scale);
     1
 }
 
@@ -184,7 +191,7 @@ pub fn cursor_pixels(color: u32, mut plot: impl FnMut(usize, usize, u32)) {
 
 /// Tells a program about the picture. Returns `1`, or `0` for a bad address.
 pub fn info<T: Target>(canvas: &Canvas, address: u64) -> u64 {
-    let format = canvas.format();
+    let format = canvas.program_format();
     let bytes = unsafe {
         core::slice::from_raw_parts(
             core::ptr::addr_of!(format).cast::<u8>(),
@@ -244,13 +251,17 @@ fn for_each_batch<T: Target>(
 }
 
 fn draw_one(canvas: &Canvas, clip: &mut DirtyRegion, command: &DrawCommand) {
-    let region = || canvas.region(command.x, command.y, command.width, command.height);
+    let scale = canvas.scale() as i32;
+    let at = |value: i32| value.saturating_mul(scale);
+    let (x, y) = (at(command.x), at(command.y));
+    let region = || canvas.region(x, y, at(command.width), at(command.height));
     match command.kind {
         DRAW_RECT => canvas.fill(region().intersect(*clip), command.color),
-        DRAW_PIXEL => canvas.set_pixel_clipped(*clip, command.x, command.y, command.color),
-        DRAW_GLYPH => {
-            canvas.draw_glyph(*clip, command.x, command.y, command.width as u32, command.color)
+        DRAW_PIXEL if scale == 1 => canvas.set_pixel_clipped(*clip, x, y, command.color),
+        DRAW_PIXEL => {
+            canvas.fill(canvas.region(x, y, scale, scale).intersect(*clip), command.color)
         }
+        DRAW_GLYPH => canvas.draw_glyph(*clip, x, y, command.width as u32, command.color),
         _ => *clip = region(),
     }
 }
@@ -361,6 +372,9 @@ pub struct Canvas {
     format: GraphicsInfo,
     base: usize,
     dirty: Cell<DirtyRegion>,
+    /// Set if programs draw with half as many pixels in each direction; their
+    /// text then uses this font.
+    large: Option<&'static font::LargeFont>,
 }
 
 impl Canvas {
@@ -368,6 +382,7 @@ impl Canvas {
         format: GraphicsInfo::EMPTY,
         base: 0,
         dirty: Cell::new(DirtyRegion::EMPTY),
+        large: None,
     };
 
     /// The whole picture counts as changed at first.
@@ -380,6 +395,43 @@ impl Canvas {
             dirty: Cell::new(DirtyRegion::full(format.width, format.height)),
             format,
             base,
+            large: None,
+        }
+    }
+
+    /// A picture of which each pixel of a program covers 2x2, with sharp text.
+    /// The drawing calls take program coordinates; all else here takes pixels.
+    ///
+    /// # Safety
+    /// As for [`Canvas::new`].
+    pub unsafe fn new_doubled(
+        format: GraphicsInfo,
+        base: usize,
+        large: &'static font::LargeFont,
+    ) -> Self {
+        Self {
+            large: Some(large),
+            ..Self::new(format, base)
+        }
+    }
+
+    /// Pixels of the picture per pixel of a program, in each direction.
+    pub fn scale(&self) -> u32 {
+        if self.large.is_some() {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The size of the picture as programs see it.
+    pub fn program_format(&self) -> GraphicsInfo {
+        let scale = self.scale();
+        GraphicsInfo {
+            width: self.format.width / scale,
+            height: self.format.height / scale,
+            pitch: self.format.pitch / scale,
+            ..self.format
         }
     }
 
@@ -451,8 +503,11 @@ impl Canvas {
 
     /// Draws one character without a background. Unknown characters are skipped.
     pub fn draw_glyph(&self, clip: DirtyRegion, x: i32, y: i32, character: u32, color: u32) {
-        let region = self.region(x, y, font::WIDTH, font::HEIGHT).intersect(clip);
-        let Some(rows) = font::glyph(character) else {
+        let scale = self.scale() as i32;
+        let region = self
+            .region(x, y, scale * font::WIDTH, scale * font::HEIGHT)
+            .intersect(clip);
+        let Some(index) = font::index(character) else {
             return;
         };
         if region.is_empty() {
@@ -460,9 +515,17 @@ impl Canvas {
         }
         self.mark_dirty(region);
         for row in region.y0..region.y1 {
-            let bits = rows[(row - i64::from(y)) as usize];
+            let line = (row - i64::from(y)) as usize;
+            // The leftmost pixel in the highest bit.
+            let bits = match self.large {
+                Some(large) => {
+                    let start = (index * 32 + line) * 2;
+                    u16::from_be_bytes([large[start], large[start + 1]])
+                }
+                None => u16::from(font::glyph(character).map_or(0, |rows| rows[line])) << 8,
+            };
             for column in region.x0..region.x1 {
-                if bits & (0x80 >> (column - i64::from(x))) != 0 {
+                if bits & (0x8000 >> (column - i64::from(x))) != 0 {
                     self.write_pixel(column as u32, row as u32, color);
                 }
             }
@@ -473,23 +536,48 @@ impl Canvas {
     /// end of the last row.
     pub fn draw_image(
         &self,
-        (x, y, width, height): (i32, i32, i32, i32),
+        area: (i32, i32, i32, i32),
         pixels: &[u8],
         stride: usize,
         palette: &[u32; 256],
     ) {
-        let region = self.region(x, y, width, height);
+        self.draw_scaled(area, pixels, stride, palette, 1);
+    }
+
+    /// Draws an image with each of its pixels `scale` by `scale`, at its place
+    /// and size multiplied by `scale`.
+    fn draw_scaled(
+        &self,
+        (x, y, width, height): (i32, i32, i32, i32),
+        pixels: &[u8],
+        stride: usize,
+        palette: &[u32; 256],
+        scale: u32,
+    ) {
+        let at = |value: i32| value.saturating_mul(scale as i32);
+        let (x, y) = (at(x), at(y));
+        let region = self.region(x, y, at(width), at(height));
         if region.is_empty() {
             return;
         }
         self.mark_dirty(region);
+        let scale = i64::from(scale);
         for row in region.y0..region.y1 {
-            let start = (row - i64::from(y)) as usize * stride + (region.x0 - i64::from(x)) as usize;
-            let source = &pixels[start..start + (region.x1 - region.x0) as usize];
+            let start = ((row - i64::from(y)) / scale) as usize * stride;
             let target = self.offset(region.x0 as usize, row as usize) as *mut u32;
-            let target = unsafe { core::slice::from_raw_parts_mut(target, source.len()) };
-            for (target, &color) in target.iter_mut().zip(source) {
-                *target = palette[usize::from(color)];
+            let length = (region.x1 - region.x0) as usize;
+            let target = unsafe { core::slice::from_raw_parts_mut(target, length) };
+            let first = (region.x0 - i64::from(x)) as usize;
+            if scale == 1 {
+                let source = &pixels[start + first..start + first + length];
+                for (target, &color) in target.iter_mut().zip(source) {
+                    *target = palette[usize::from(color)];
+                }
+            } else {
+                for (column, target) in target.iter_mut().enumerate() {
+                    let color = pixels[start + (first + column) / scale as usize];
+                    *target = palette[usize::from(color)];
+                }
             }
         }
     }
@@ -596,6 +684,44 @@ mod tests {
         canvas.draw_glyph(canvas.bounds(), -100, i32::MAX, b'H'.into(), 1);
         canvas.draw_glyph(canvas.bounds(), 0, 0, u32::MAX, 1);
         assert_eq!(canvas.pixel(0, 0), Some(0));
+    }
+
+    #[test]
+    fn a_doubled_picture_takes_coordinates_of_the_program() {
+        static LARGE: font::LargeFont = *include_bytes!("../assets/spleen-16x32.dat");
+        let mut pixels = [0u32; 40 * 40];
+        let format = GraphicsInfo::rgb(40, 40);
+        // SAFETY: The array holds 40x40 pixels and lives longer than the canvas.
+        let canvas =
+            unsafe { Canvas::new_doubled(format, pixels.as_mut_ptr() as usize, &LARGE) };
+        assert_eq!((canvas.program_format().width, canvas.program_format().height), (20, 20));
+        set_running(Some(0), &encode(&[[DRAW_RECT, 1, 2, 3, 1, 5], [DRAW_PIXEL, 9, 9, 0, 0, 6]]));
+        assert_eq!(draw::<Machine>(&canvas, 0, 2), 1);
+        assert_eq!([canvas.pixel(2, 4), canvas.pixel(7, 5)], [Some(5), Some(5)]);
+        assert_eq!([canvas.pixel(1, 4), canvas.pixel(8, 4), canvas.pixel(2, 6)], [Some(0); 3]);
+        assert_eq!([canvas.pixel(18, 18), canvas.pixel(19, 19)], [Some(6), Some(6)]);
+
+        // Characters are 16x32 pixels of the large font.
+        canvas.fill(canvas.bounds(), 0);
+        set_running(Some(0), &encode(&[[DRAW_GLYPH, 1, 1, b'A'.into(), 0, 7]]));
+        assert_eq!(draw::<Machine>(&canvas, 0, 1), 1);
+        let start = font::index(b'A'.into()).unwrap() * 64;
+        for row in 0..32 {
+            let bits = u16::from_be_bytes([LARGE[start + 2 * row], LARGE[start + 2 * row + 1]]);
+            for column in 0..16 {
+                let lit = bits & (0x8000 >> column) != 0;
+                let pixel = canvas.pixel(2 + column, 2 + row as u32);
+                assert_eq!(pixel, Some(if lit { 7 } else { 0 }), "{column},{row}");
+            }
+        }
+
+        canvas.fill(canvas.bounds(), 0);
+        let mut palette = [0; 256];
+        palette[1] = 11;
+        palette[2] = 22;
+        canvas.draw_scaled((1, 0, 2, 1), &[1, 2], 2, &palette, 2);
+        assert_eq!([canvas.pixel(2, 0), canvas.pixel(3, 1), canvas.pixel(4, 0)], [Some(11), Some(11), Some(22)]);
+        assert_eq!([canvas.pixel(1, 0), canvas.pixel(2, 2)], [Some(0), Some(0)]);
     }
 
     #[test]
