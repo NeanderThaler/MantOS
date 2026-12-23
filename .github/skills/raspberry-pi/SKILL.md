@@ -56,7 +56,7 @@ wsl.exe bash -l /mnt/c/Projects/WORKTREE/.github/skills/raspberry-pi/board_build
 py .\.github\skills\raspberry-pi\board_check.py # at the same time
 ```
 
-1. `board_build.sh` builds the image and tests it in the emulator. `--shell` shows a shell for a USB keyboard on the small display. `--usb-diagnosis` shows there what USB did if the network is not up after 12 seconds. `--test-modules` adds the test module, which `board_check.py` then makes crash.
+1. `board_build.sh` builds the image and tests it in the emulator. `--shell` shows a shell for a USB keyboard on the small display. `--usb-diagnosis` shows there what USB did if the network is not up after 12 seconds. `--test-modules` adds the test module, which `board_check.py` then makes crash. `--seconds 300` gives the owner time to try things, together with `board_check.py --stay 270`; ask before a run of more than one minute.
 2. `board_run.ps1` pins exactly this image in [pi_launch.py](../../../tools/pi_launch.py), starts it once, waits for Linux, restores the boot files, and compares boot files, partition table and p3 with the state before. Only `BOARD OK` in the last line is a success.
 3. `board_check.py` waits for MantOS and uses it over the network. It saves the kernel log and the record of USB as `log.txt` and `usb.txt` in `target/board`, and ends the run with `restart`. Extend it when something new must be proven on the board.
 
