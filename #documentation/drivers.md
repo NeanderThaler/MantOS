@@ -5,9 +5,9 @@
 MantOS has two distinct driver layers:
 
 - The **64-bit Rust kernel** is the runtime kernel. Its Rust driver modules use the port-I/O helpers in [port.rs](../kernel/x64/src/drivers/port.rs).
-- The **32-bit C++ pre-kernel/intermediary** contains legacy drivers used during boot and the one-way handoff. These are not the runtime kernel's drivers. See the [pre-kernel guide](pre-kernel.md) for their role.
+- The **32-bit C++ pre-kernel** contains only the screen, serial, disk, graphics and port code that its one-way loader needs. See the [pre-kernel guide](pre-kernel.md) for their role.
 
-The legacy C++ pre-kernel code directly constructs driver objects and uses x86 port I/O through `inb`, `inw`, `outb`, and `outw` in [cpu/ports.cpp](../boot/kernelCpp/cpu/ports.cpp). Its interrupt-driven drivers register callbacks with `InterruptHandler::register_interrupt_handler()`; its disk driver is synchronous and incomplete.
+The pre-kernel uses x86 port I/O through the functions in [cpu/ports.cpp](../boot/kernelCpp/cpu/ports.cpp). It works without interrupts; its disk driver waits for every transfer.
 
 ## 64-bit Rust kernel drivers
 
@@ -73,65 +73,16 @@ With the German layout, AltGr types `{`, `[`, `]`, `}`, `\`, `@`, `~`, and `|` w
 
 The `layout` command in the Rust kernel shell or `msh` reloads `/MantOS/conf/keyboard.yml` and prints the active layout. After changing the file externally, run `layout` or reboot to apply it. A missing or invalid file leaves the current layout unchanged.
 
-## Legacy pre-kernel Screen driver
+## Pre-kernel drivers
 
-[drivers/Screen.cpp](../boot/kernelCpp/drivers/Screen.cpp) implements an 80×25 VGA text console.
+The one-way 32-bit loader has only what it needs. These files are independent of the Rust drivers above:
 
-- Video memory is at `0xB8000`.
-- The internal buffer contains 2,000 character bytes.
-- The default colors are black background and light-green foreground.
-- `printNewLine()` appends text and advances to another line.
-- `replaceCurrentLine()` redraws the current line, used by the shell prompt.
-- `ShiftLinesUp()` scrolls the buffer when the bottom is reached.
-- `clear()` fills the buffer with spaces and resets the cursor.
-- The hardware cursor is controlled through ports `0x3D4` and `0x3D5`.
+- [Screen.cpp](../boot/kernelCpp/drivers/Screen.cpp): 80×25 VGA text at `0xB8000`, for boot messages.
+- [Serialport.cpp](../boot/kernelCpp/drivers/Serialport.cpp): COM1 at `0x3F8`, 38400 baud, 8N1. The `runMant` target writes it to `serial.log`.
+- [Disk.cpp](../boot/kernelCpp/drivers/Disk.cpp): ATA/IDE PIO transfers with 28-bit and 48-bit sector numbers. All functions return `bool`; writes are whole sectors only. It does not reach USB or SATA (AHCI) disks and is not tested on a physical disk yet.
+- [Graphics.cpp](../boot/kernelCpp/Graphics.cpp): looks for the QEMU DISPI device and hands its data to the kernel.
 
-`Screen::init()` registers the static instance used by other subsystems. The driver renders text memory; it is not a graphical framebuffer driver.
-
-## Legacy pre-kernel Keyboard driver
-
-[Keyboard.cpp](../boot/kernelCpp/drivers/Keyboard.cpp) handles PS/2 keyboard IRQ1.
-
-- The callback reads the scancode from port `0x60`.
-- Scancodes with the high bit set are treated as key releases.
-- Enter is `0x1C`; backspace is `0x0E`.
-- Scancode values above `SC_MAX` are ignored.
-- Lowercase and uppercase German QWERTZ mapping tables provide characters.
-- Left Shift (`0x2A`) selects the uppercase table.
-- Characters are forwarded to an `IKeyHandler`, which is the legacy C++ shell; the runtime shell is implemented in Rust.
-
-The driver tracks key state in `key_pressed`. It does not implement a complete modifier-state model, all keyboard layouts, or a general input event system.
-
-## Legacy pre-kernel Serial port driver
-
-[Serialport.cpp](../boot/kernelCpp/drivers/Serialport.cpp) implements COM1 at port `0x3F8`.
-
-Initialization configures:
-
-- Baud-rate divisor 3, approximately 38400 baud.
-- 8 data bits, no parity, one stop bit (8N1).
-- FIFO enable and clear.
-- RTS/DSR-related modem control bits.
-
-The class provides `write()` for strings, `write_byte()`, `write_word()`, and `write_dword()`. Output waits for the transmitter-empty status before writing. The pre-kernel uses this interface for its boot marker and other diagnostics.
-
-QEMU's `runMant` target redirects COM1 to `serial.log`, making the serial output available as a boot log.
-
-## Legacy pre-kernel ATA/IDE disk driver
-
-[Disk.cpp](../boot/kernelCpp/drivers/Disk.cpp) implements ATA/IDE PIO transfers.
-
-- `DeviceInfo` stores drive type, channel, capabilities, 64-bit size, and model information.
-- `devno` selects drive and channel: drive is `devno % 2`, channel is `devno >> 1`.
-- The primary command port is derived from `0x1F0`.
-- Device identification uses the ATA IDENTIFY command `0xEC`.
-- `read()` supports 28-bit and 48-bit LBA transfers, multiple sectors, and partial buffers.
-- `write()` supports whole-sector writes and cache flushing.
-- Transfers poll for BSY/DRQ and report errors through `bool` return values.
-
-Reads copy all 256 words from each sector into the caller's buffer. The driver still requires QEMU and physical-hardware validation; it does not provide the Rust kernel's filesystem. The Rust kernel uses its separate `ata.rs` and `block.rs` drivers.
-
-The older `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/drivers/hdd.h`, and partition-related files are not part of the current Makefile source list.
+The [pre-kernel guide](pre-kernel.md) lists every linked source.
 
 ## Hardware port summary
 
@@ -161,7 +112,6 @@ The older `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/drivers/hdd.h`, and pa
 | File | Responsibility |
 | --- | --- |
 | [Screen.cpp](../boot/kernelCpp/drivers/Screen.cpp) | Legacy VGA text output, cursor, clearing, and scrolling |
-| [Keyboard.cpp](../boot/kernelCpp/drivers/Keyboard.cpp) | Legacy PS/2 scancode input and QWERTZ mapping |
 | [Serialport.cpp](../boot/kernelCpp/drivers/Serialport.cpp) | Legacy COM1 setup and diagnostic output |
 | [Disk.cpp](../boot/kernelCpp/drivers/Disk.cpp) | Legacy ATA identification and PIO read/write support used by the handoff |
 

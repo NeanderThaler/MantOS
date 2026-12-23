@@ -26,12 +26,14 @@ struct Image {
     uint32_t clusters;
 
     Image(uint32_t sectors_per_cluster = 1)
-        : bytes(300 * SECTOR, 0), spc(sectors_per_cluster), fat_start(2),
-          data_start(6), clusters((300 - 6) / spc) {
+        : bytes((sectors_per_cluster > 14 ? 20 * sectors_per_cluster + 6 : 300) * SECTOR, 0),
+          spc(sectors_per_cluster), fat_start(2), data_start(6),
+          clusters((bytes.size() / SECTOR - 6) / spc) {
+        const uint32_t total_sectors = bytes.size() / SECTOR;
         bytes[510] = 0x55; bytes[511] = 0xaa;
         bytes[446 + 4] = 0x0c;
         put32(bytes.data() + 446 + 8, 1);
-        put32(bytes.data() + 446 + 12, 299);
+        put32(bytes.data() + 446 + 12, total_sectors - 1);
         uint8_t* bpb = bytes.data() + SECTOR;
         bpb[510] = 0x55; bpb[511] = 0xaa;
         put16(bpb + 11, SECTOR);
@@ -39,7 +41,7 @@ struct Image {
         put16(bpb + 14, 1);
         bpb[16] = 1;
         put16(bpb + 17, 0);
-        put32(bpb + 32, 299);
+        put32(bpb + 32, total_sectors - 1);
         put32(bpb + 36, 4);
         put32(bpb + 44, 2);
         for (uint32_t cluster = 2; cluster < clusters + 2; ++cluster) set_fat(cluster, 0x0fffffff);
@@ -186,10 +188,23 @@ Image make_image(uint32_t spc, bool long_names = true) {
                         i == 2 ? 164 : SECTOR);
         }
     } else {
-        image.chain({10, 12});
-        std::memcpy(image.sector(image.data_start + (10 - 2) * spc), kernel_data.data(), kernel_data.size());
-        image.chain({11, 13});
-        std::memcpy(image.sector(image.data_start + (11 - 2) * spc), kernel_data.data(), kernel_data.size());
+        const uint32_t sectors_per_cluster = spc;
+        const uint32_t clusters[] = {10, 12};
+        for (uint32_t part = 0; part < 2; ++part) {
+            const uint32_t cluster = clusters[part];
+            image.chain(part == 0 ? std::vector<uint32_t>{10, 12}
+                                  : std::vector<uint32_t>{11, 13});
+            for (uint32_t sector = 0; sector < sectors_per_cluster; ++sector) {
+                const uint32_t offset = (part * 2 + sector) * SECTOR;
+                const uint32_t amount = offset < kernel_data.size()
+                    ? (kernel_data.size() - offset < SECTOR ? kernel_data.size() - offset : SECTOR)
+                    : 0;
+                if (amount != 0) {
+                    std::memcpy(image.sector(image.data_start + (cluster - 2) * spc + sector),
+                                kernel_data.data() + offset, amount);
+                }
+            }
+        }
     }
     return image;
 }
@@ -350,6 +365,7 @@ int main() {
     test_sha();
     test_reader(1);
     test_reader(8);
+    test_reader(64);
     test_reader(1, false);
     test_reader(8, false);
     test_set_validation();
