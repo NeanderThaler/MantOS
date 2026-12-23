@@ -108,6 +108,7 @@ pub unsafe fn initialize() {
     write_volatile(IRQ_DISABLE_2, u32::MAX);
     write_volatile(IRQ_DISABLE_BASIC, u32::MAX);
     start_timer();
+    board::clock_init();
     board::drain();
 }
 
@@ -139,6 +140,7 @@ unsafe extern "C" fn kernel_interrupt() {
     let tick = read_volatile(IRQ_PENDING_1) & TIMER_CHANNEL != 0;
     if tick {
         set_next_tick(read_volatile(TIMER_COMPARE_3));
+        board::clock_tick();
     }
     board::drain();
     if tick {

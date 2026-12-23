@@ -187,6 +187,10 @@ impl Target for Pc {
         crate::sched::cpu_stats()
     }
 
+    fn clock_us() -> u64 {
+        crate::drivers::timer::clock_us()
+    }
+
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
         crate::net::with_stack(operation)
     }

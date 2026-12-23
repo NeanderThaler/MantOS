@@ -161,6 +161,45 @@ def _check_ping_interrupt(telnet_port):
     print("PASS: ping prints its summary after Ctrl+C over telnet")
 
 
+def _check_clock(telnet_port):
+    with _telnet(telnet_port, 45) as client:
+        client.sendall(b"date\r\n")
+        output = _read_until(client, b"msh> ")
+        match = re.search(
+            rb"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) UTC", output
+        )
+        if not match:
+            raise RuntimeError(f"date did not print UTC time: {output!r}")
+        import datetime
+        values = [int(value) for value in match.groups()]
+        shown = datetime.datetime(*values, tzinfo=datetime.timezone.utc).timestamp()
+        if abs(time.time() - shown) > 120:
+            raise RuntimeError(f"date is more than two minutes away: {output!r}")
+        client.sendall(b"ping -c 1 10.0.2.15\r\n")
+        output = _read_until(client, b"msh> ")
+        if not re.search(rb"\d+\.\d{2} ms", output) or b"under 10 ms" in output:
+            raise RuntimeError(f"ping did not print decimal milliseconds: {output!r}")
+        client.sendall(b"worker clock 30\r\n")
+        host_start = time.monotonic()
+        output = _read_until(client, b"msh> ")
+        host_elapsed = time.monotonic() - host_start
+        match = re.search(rb"clock-us=(\d+) ticks=(\d+)", output)
+        if not match:
+            raise RuntimeError(f"clock comparison did not print both clocks: {output!r}")
+        clock_seconds = int(match.group(1)) / 1_000_000
+        tick_seconds = int(match.group(2)) / 100
+        if abs(clock_seconds - host_elapsed) > 2 or abs(clock_seconds - tick_seconds) > 2:
+            raise RuntimeError(
+                f"clock mismatch: guest={clock_seconds:.3f}s host={host_elapsed:.3f}s "
+                f"ticks={tick_seconds:.3f}s"
+            )
+        print(
+            f"PASS: 30 s clock={clock_seconds:.3f}s host={host_elapsed:.3f}s "
+            f"ticks={tick_seconds:.3f}s"
+        )
+    print("PASS: date is within two minutes of UTC and ping prints decimals")
+
+
 def _check_file_write(telnet_port):
     """The clock must go on while a large file is written."""
     with _telnet(telnet_port, 60) as client:
@@ -302,7 +341,7 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
     if fileserver_port is not None:
         forwarding += f",hostfwd=tcp:127.0.0.1:{fileserver_port}-:8080"
     return [
-        qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown",
+        qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown", "-rtc", "base=utc",
         "-serial", f"file:{serial}", "-drive", f"file={disk},format=raw",
         "-netdev", f"user,id=net0,restrict=on,{forwarding}", "-device", "e1000,netdev=net0",
     ]
@@ -327,6 +366,12 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         subprocess.run(["mmd", "-D", "s", "-i", f"{copy}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _mcopy(copy, str(_password_file(run_dir, PASSWORD)), "::/MantOS/conf/password.yml")
+    network = run_dir / "network.yml"
+    network.write_text(
+        "address: dhcp\nfallback: 10.0.2.15/24\n"
+        "gateway: 10.0.2.2\ndns: 10.0.2.3\ntime: 10.0.2.2\n"
+    )
+    _mcopy(copy, str(network), "::/MantOS/conf/network.yml")
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
@@ -365,6 +410,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         _check_idle_clients(port, telnet_port)
         print("PASS: idle web and telnet clients do not block others")
         _check_ping_interrupt(telnet_port)
+        _check_clock(telnet_port)
         _check_file_write(telnet_port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")

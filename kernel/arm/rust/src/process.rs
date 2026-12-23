@@ -204,6 +204,10 @@ impl Target for Pi {
         sched::cpu_stats()
     }
 
+    fn clock_us() -> u64 {
+        crate::board::clock_us()
+    }
+
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
         network::with_stack(operation)
     }

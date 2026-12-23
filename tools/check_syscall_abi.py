@@ -11,8 +11,10 @@ DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
-SYSCALL_COUNT = 81
-SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT))
+SYSCALL_COUNT = 86
+# Remove this gap when the merged branch claims 81, 82 and 83.
+SYSCALL_GAP = frozenset(range(81, 84))
+SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) - SYSCALL_GAP
 
 
 def read(relative):
@@ -93,13 +95,13 @@ def main():
         "documentation", [(name, number) for number, name in documented_rows], problems
     )
 
-    if len(kernel_names) != SYSCALL_COUNT or set(kernel_names.values()) != SYSCALL_NUMBERS:
+    if len(kernel_names) != len(SYSCALL_NUMBERS) or set(kernel_names.values()) != SYSCALL_NUMBERS:
         problems.append(
-            f"dispatcher does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1}"
+            f"dispatcher does not contain the expected syscall numbers through {SYSCALL_COUNT - 1}"
         )
-    if len(documented_rows) != SYSCALL_COUNT or set(documented_names.values()) != SYSCALL_NUMBERS:
+    if len(documented_rows) != len(SYSCALL_NUMBERS) or set(documented_names.values()) != SYSCALL_NUMBERS:
         problems.append(
-            f"documentation does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1}"
+            f"documentation does not contain the expected syscall numbers through {SYSCALL_COUNT - 1}"
         )
     if set(kernel_names) != set(documented_names):
         problems.append("documentation symbolic names differ from dispatcher names")
@@ -125,7 +127,8 @@ def main():
 
     print(
         f"PASS: {len(kernel_names)} dispatcher calls match "
-        f"{len(documented_rows)} documented rows numbered 0 through {SYSCALL_COUNT - 1}"
+        f"{len(documented_rows)} documented rows through {SYSCALL_COUNT - 1} "
+        f"with reserved gap {sorted(SYSCALL_GAP)}"
     )
     print(f"PASS: SDK covers all {len(sdk)} calls and no program bypasses it")
     return 0
