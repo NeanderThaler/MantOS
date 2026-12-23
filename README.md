@@ -14,7 +14,7 @@ MantOS is a hobby operating system for two machines: the PC (x86-64) and the Ras
 | Input | PS/2 keyboard and mouse | USB is in progress |
 | Tested | in QEMU | on the real board |
 
-Also on the PC: a text editor, a calculator, a small Rust compiler and kernel modules that can be loaded.
+Also on the PC: a text editor, a calculator, and a small Rust compiler.
 
 The [roadmap](%23documentation/roadmap.md) shows what comes next.
 
@@ -30,7 +30,6 @@ kernel/    One kernel for two machines
   shared/  Everything that does not depend on hardware
   x64/     PC: startup, page tables, drivers
   arm/     Raspberry Pi: startup, page tables, drivers, test images
-modules/   Example kernel modules for the PC
 programs/  User programs and their SDK
 tools/     Tests, image tools and tools for the board
 ```

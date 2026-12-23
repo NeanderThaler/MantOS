@@ -4,7 +4,7 @@
 
 MantOS has two distinct driver layers:
 
-- The **64-bit Rust kernel** is the runtime kernel. Its Rust driver modules use the port-I/O helpers in [port.rs](../kernel/x64/src/drivers/port.rs), and its driver registry manages module lifecycle.
+- The **64-bit Rust kernel** is the runtime kernel. Its Rust driver modules use the port-I/O helpers in [port.rs](../kernel/x64/src/drivers/port.rs).
 - The **32-bit C++ pre-kernel/intermediary** contains legacy drivers used during boot and the one-way handoff. These are not the runtime kernel's drivers. See the [pre-kernel guide](pre-kernel.md) for their role.
 
 The legacy C++ pre-kernel code directly constructs driver objects and uses x86 port I/O through `inb`, `inw`, `outb`, and `outw` in [cpu/ports.cpp](../boot/kernelCpp/cpu/ports.cpp). Its interrupt-driven drivers register callbacks with `InterruptHandler::register_interrupt_handler()`; its disk driver is synchronous and incomplete.
@@ -13,7 +13,7 @@ The legacy C++ pre-kernel code directly constructs driver objects and uses x86 p
 
 The 64-bit Rust kernel has independent Rust driver modules:
 
-- [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output.
+- [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output. Human-readable serial text is also retained in the shared 16 KiB ring in [text_log.rs](../kernel/shared/src/text_log.rs); the Pi console feeds the same ring. Timestamps are written at line starts, UTF-8 characters stay intact, and overwritten text is reported to log readers.
 - [vga.rs](../kernel/x64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
 - [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
 - [keyboard_layout.rs](../kernel/shared/src/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
@@ -38,9 +38,9 @@ The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as
 
 [kernel/shared/src/hid.rs](../kernel/shared/src/hid.rs) contains hardware-independent boot HID descriptor parsing, keyboard report diffing, USB-to-PS/2 key translation, signed boot mouse reports, and typematic repeat. The PC keyboard hardware repeats held keys; the Pi generates the same press scancodes after 500 ms, then every 40 ms. The ARM [HID class](../kernel/arm/rust/src/hid.rs), [discovery layer](../kernel/arm/rust/src/discovery.rs), and [DWC transport](../kernel/arm/rust/src/dwc.rs) implement boot protocol setup, direct and hub-routed control/interrupt transfers, EP0 negotiation, and hub-port enumeration.
 
-The `mantos-system` image has one USB thread (`usb_thread.rs`) owning the controller, optional LAN9514 network function, and up to four boot keyboards/mice. It scans hub ports 2–5 at startup and about once per second, polls each input once per round (10 ms or the endpoint's longer interval), and sleeps between rounds. NAK is an empty poll and resets the device error count. Failed enumeration or registration stops after three tries until a port connection change; a connection change also releases the old device before reconnecting it. A missing cable or a failed NIC does not stop HID; only controller/hub failure restarts the service. PHY negotiation is nonblocking, checked every 100 ms until complete and then once per second; a lost connection is set up again after two seconds. Disconnecting a keyboard releases its held keys. The `serial-network` QEMU image uses serial frames for networking and QEMU's USB keyboard for input; QEMU does not model the LAN9514 or board split transactions. At the end of a system run, the kernel UART prints the longest USB round in microseconds, separately for rounds with and without frames.
+The `mantos-system` image has one USB thread (`usb_thread.rs`) owning the controller, optional LAN9514 network function, and up to four boot keyboards/mice. It starts the network first. Then it gives hub ports 2–5 power and looks at one of them every 10 ms, one small step between two network rounds. It polls each input once per round (10 ms or the endpoint's longer interval), and sleeps between rounds. NAK is an empty poll and resets the device error count. Failed enumeration or registration stops after three tries until a port connection change; a connection change also releases the old device before reconnecting it. A missing cable or a failed NIC does not stop HID; only controller/hub failure restarts the service. PHY negotiation is nonblocking, checked every 100 ms until complete and then once per second; a lost connection is set up again after two seconds. Disconnecting a keyboard releases its held keys. The `serial-network` QEMU image uses serial frames for networking and QEMU's USB keyboard for input; QEMU does not model the LAN9514 or board split transactions. At the end of a system run, the kernel UART prints the longest USB round in microseconds, separately for rounds with and without frames.
 
-The [input queues](../kernel/arm/rust/src/input.rs) feed syscall 2 for the process owning the display and syscall 21 for mouse events. `sched::notify` wakes waiters. The standalone `mantos-hid` diagnostic remains available, but the normal system image no longer depends on it. Host tests cover repeat timing, NAK/disconnect handling, cable loss, hot-plug release/replug, and network progress with a stuck keyboard. Physical board validation remains required. Print Screen, Pause, report descriptors, and mouse wheel reports remain separate work.
+The [input queues](../kernel/arm/rust/src/input.rs) feed syscall 2 for the process owning the display and syscall 21 for mouse events. `sched::notify` wakes waiters. The standalone `mantos-hid` diagnostic remains available, but the normal system image no longer depends on it. Host tests cover repeat timing, NAK/disconnect handling, cable loss, hot-plug release/replug, and network progress with a stuck keyboard. A [model of the keyboard and hub of the board](../kernel/arm/rust/src/usb_service/keyboard_model.rs) runs through the real transfer code, because QEMU has no such hub. A low-speed Logitech keyboard works [on the board](raspberry-pi.md#results-on-the-board); unplugging it there and a mouse are not tested yet. `/tmp/usb.txt` tells what the thread found. Print Screen, Pause, report descriptors, and mouse wheel reports remain separate work.
 
 ## Keyboard layouts
 
@@ -144,7 +144,6 @@ The older `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/drivers/hdd.h`, and pa
 | [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs) | PS/2 scancode input and layout interface |
 | [timer.rs](../kernel/x64/src/drivers/timer.rs) | 100 Hz PIT tick counter |
 | [ata.rs](../kernel/x64/src/drivers/ata.rs) and [block.rs](../kernel/shared/src/block.rs) | ATA/IDE PIO transfers and block-device interface |
-| [registry.rs](../kernel/x64/src/drivers/registry.rs) | Driver operations, ownership, and interrupt-safe lifecycle |
 
 ### Legacy pre-kernel (32-bit C++)
 

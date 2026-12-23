@@ -45,6 +45,18 @@ fn configure(host: &mut impl Host, address: u8) -> Result<(u8, u8), Error> {
         return Err(Error::Descriptor);
     }
     let product = if address == HUB { 0x9514 } else { 0xec00 };
+    #[cfg(feature = "usb-thread")]
+    crate::usb_diagnosis::with_log(|log| {
+        log.device(
+            crate::usb_diagnosis::time_ms(),
+            if address == HUB { 1 } else { 0 },
+            word(&device, 8),
+            word(&device, 10),
+            device[4],
+            2,
+            address,
+        )
+    });
     if word(&device, 8) != 0x0424
         || word(&device, 10) != product
         || !(0x0200..0x0300).contains(&word(&device, 2))
@@ -137,8 +149,8 @@ fn wait_port(host: &mut impl Host, resetting: bool) -> Result<(), Error> {
     Err(Error::Timeout)
 }
 
-/// The host has already enabled and reset its high-speed root port.
-pub fn ethernet(host: &mut impl Host) -> Result<Device, Error> {
+/// Enumerates the LAN9514 and returns its hub descriptor for later port scans.
+pub fn ethernet_and_hub(host: &mut impl Host) -> Result<(Device, [u8; 9]), Error> {
     configure(host, HUB)?;
     let mut hub = [0; 9];
     transfer(host, HUB, 0xa0, 6, 0x2900, 0, &mut hub)?;
@@ -151,11 +163,14 @@ pub fn ethernet(host: &mut impl Host) -> Result<Device, Error> {
     transfer(host, HUB, 0x23, 3, 4, PORT, &mut [])?; // PORT_RESET
     wait_port(host, true)?;
     let (bulk_in, bulk_out) = configure(host, ETHERNET)?;
-    Ok(Device {
-        address: ETHERNET,
-        bulk_in,
-        bulk_out,
-    })
+    Ok((
+        Device {
+            address: ETHERNET,
+            bulk_in,
+            bulk_out,
+        },
+        hub,
+    ))
 }
 
 #[cfg(test)]
@@ -308,7 +323,7 @@ mod tests {
     fn enumerates_only_internal_port_and_uses_advertised_configuration_and_endpoints() {
         let mut host = Fake::new();
         assert_eq!(
-            ethernet(&mut host),
+            ethernet_and_hub(&mut host).map(|(device, _)| device),
             Ok(Device {
                 address: 2,
                 bulk_in: 5,
@@ -322,7 +337,10 @@ mod tests {
     fn absent_internal_function_times_out_without_reset_or_port_scan() {
         let mut host = Fake::new();
         host.attached = false;
-        assert_eq!(ethernet(&mut host), Err(Error::Timeout));
+        assert_eq!(
+            ethernet_and_hub(&mut host).map(|(device, _)| device),
+            Err(Error::Timeout)
+        );
         assert!(!host.reset);
     }
 
@@ -338,7 +356,10 @@ mod tests {
         for &(replies, error) in cases {
             let mut host = Fake::new();
             host.replies = replies;
-            assert_eq!(ethernet(&mut host), Err(error));
+            assert_eq!(
+                ethernet_and_hub(&mut host).map(|(device, _)| device),
+                Err(error)
+            );
             assert_eq!(host.addressed, 1);
         }
     }
@@ -348,13 +369,19 @@ mod tests {
         for offset in [6, 7, 8, 10] {
             let mut host = Fake::new();
             host.hub[offset] = 0;
-            assert_eq!(ethernet(&mut host), Err(Error::Unsupported));
+            assert_eq!(
+                ethernet_and_hub(&mut host).map(|(device, _)| device),
+                Err(Error::Unsupported)
+            );
             assert_eq!(host.addressed, 0);
         }
         for offset in [7, 8, 10, 17] {
             let mut host = Fake::new();
             host.nic[offset] ^= 1;
-            assert_eq!(ethernet(&mut host), Err(Error::Unsupported));
+            assert_eq!(
+                ethernet_and_hub(&mut host).map(|(device, _)| device),
+                Err(Error::Unsupported)
+            );
             assert_eq!(host.addressed, 1);
         }
     }
@@ -378,7 +405,10 @@ mod tests {
         ] {
             let mut host = Fake::new();
             host.config[offset] = value;
-            assert!(ethernet(&mut host).is_err(), "byte {offset} = {value}");
+            assert!(
+                ethernet_and_hub(&mut host).is_err(),
+                "byte {offset} = {value}"
+            );
             assert_eq!(host.configured, 1);
         }
     }

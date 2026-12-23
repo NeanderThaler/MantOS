@@ -423,6 +423,16 @@ mod tests {
     }
 
     #[test]
+    fn prepare_allows_a_link_that_never_arrives() {
+        let mut host = Fake::new();
+        host.cable = false;
+        prepare(&mut host, DEVICE, MAC).unwrap();
+        for _ in 0..3 {
+            assert_eq!(check_link(&mut host, DEVICE, false), Ok(false));
+        }
+    }
+
+    #[test]
     fn a_link_is_set_up_once_after_each_negotiation() {
         let mut host = Fake::new();
         prepare(&mut host, DEVICE, MAC).unwrap();

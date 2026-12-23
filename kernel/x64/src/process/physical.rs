@@ -15,8 +15,9 @@ const PAGE_TABLE_ENTRIES: usize = 512;
 const PRESENT_WRITE: u64 = 0x03;
 const DIRECT_PAGE_FLAGS: u64 = 0x83;
 const RESERVED_RANGES: &[(u64, u64)] = &[
-    // Boot data, the kernel with its page tables and stacks, and module slots.
-    (0, 0x80_0000),
+    // Boot data, the kernel with its page tables and stacks.
+    (0, 0x60_0000),
+    (0x64_0000, 0x80_0000),
     // The permanent direct-map page tables.
     (DIRECT_PDPT, DIRECT_TABLES_END),
     // The 64-bit kernel boot stack.
