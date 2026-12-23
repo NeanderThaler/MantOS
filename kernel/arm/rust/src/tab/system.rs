@@ -1,10 +1,11 @@
-//! MantOS on the Galaxy Tab S: kernel messages on the left of the screen and the
-//! `status` program's picture on the right, while other programs come and go.
-//! With the Wi-Fi firmware and a network in the build, also a web server and a
-//! telnet shell. The micro-USB port is a serial port with the log and a shell for
-//! the PC. Uses no storage.
+//! MantOS on the Galaxy Tab S: a shell above an on-screen keyboard. The log view
+//! has the kernel's messages on the left and the `status` program's picture on
+//! the right, while other programs come and go. With the Wi-Fi firmware and a
+//! network in the build, also a web server and a telnet shell. The micro-USB
+//! port is a serial port with the log and a shell for the PC. Uses no storage.
 //!
-//! After a while it restarts into LineageOS. The watchdog does the same if the
+//! It restarts into LineageOS when Home is pressed, after a long time without
+//! input and at the latest after the run time. The watchdog does the same if the
 //! kernel stops or `status` stops drawing.
 #![no_std]
 #![no_main]
@@ -20,12 +21,13 @@ use mantos_arm_smoke::{
     memory, network, platform,
     process::{self, Pi},
     sched, screen,
+    tab::ui,
 };
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
 /// Set with `build.py --system --seconds`.
 const RUN_TICKS: u64 = match option_env!("MANTOS_TAB_SECONDS") {
-    None => 40 * SECOND,
+    None => 600 * SECOND,
     Some(text) => match u64::from_str_radix(text, 10) {
         Ok(seconds) => seconds * SECOND,
         Err(_) => panic!("MANTOS_TAB_SECONDS is not a number"),
@@ -217,6 +219,7 @@ fn run() -> Result<(), Stage> {
         let _ = runtime::start::<Pi>("/bin/webserver", &[]);
         let _ = runtime::start::<Pi>("/bin/telnetd", &[]);
     }
+    let mut ui = ui::Ui::new(ticks());
     let mut scheduled = SCHEDULE.iter().peekable();
     let mut pictures = screen::pictures();
     let mut answered = ticks();
@@ -231,7 +234,7 @@ fn run() -> Result<(), Stage> {
         if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
             return Err(Stage::Status);
         }
-        if now >= RUN_TICKS {
+        if now >= RUN_TICKS || ui.poll(now) {
             return Ok(());
         }
         let ip = network::with_stack(|stack| stack.config().ip);
@@ -256,7 +259,7 @@ fn run() -> Result<(), Stage> {
                 let _ = writeln!(Console, "{path} did not start");
             }
         }
-        sched::wait_event(TICKS_PER_SECOND / 4);
+        sched::wait_event(ui::POLL_TICKS);
     }
 }
 
@@ -281,6 +284,7 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         #[cfg(wifi_firmware)]
         network::configure(wireless::NETWORK, Some(wireless::mac()));
         interrupts::initialize();
+        ui::power_on();
         sched::spawn(first);
         sched::spawn(mantos_arm_smoke::tab::usb_serial::thread);
         #[cfg(wifi_firmware)]

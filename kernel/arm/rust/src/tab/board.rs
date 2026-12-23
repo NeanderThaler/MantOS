@@ -74,10 +74,20 @@ fn show(bytes: &[u8]) {
 unsafe fn attach_screen() {
     let pixels = window_address(screen::FRAMEBUFFER_PHYSICAL) as *mut u8;
     let console = &mut *addr_of_mut!(SCREEN);
-    // Clear all of it once, then keep the text left of the picture.
+    // Clear all of it once, then keep the text left of the status picture and
+    // above the keyboard.
     console.attach_tab(pixels, 2);
-    console.attach(pixels, crate::screen::LEFT - 40, screen::HEIGHT, screen::STRIDE, 2);
+    let (width, height) = (crate::screen::LEFT - 40, crate::screen::TOP_HEIGHT);
+    console.attach(pixels, width, height, screen::STRIDE, 2);
     screen::keep_refreshing(&mut Mmio::new(screen::TRIGCON));
+}
+
+/// Keeps the kernel's text off the screen while the shell is there.
+///
+/// Call with interrupts disabled.
+pub(crate) fn set_log_hidden(hidden: bool) {
+    // SAFETY: Callers have interrupts disabled.
+    unsafe { (*addr_of_mut!(SCREEN)).set_hidden(hidden) };
 }
 
 #[no_mangle]
@@ -179,6 +189,7 @@ pub extern "Rust" fn mantos_tab_crash_reset() -> ! {
     // The crash message also goes to the PC.
     super::usb_serial::flush();
     mantos_tab_watchdog_feed();
+    crate::screen::show_log();
     let start = mantos_tab_now();
     while mantos_tab_now().wrapping_sub(start) < CRASH_SECONDS * 1_000_000 {}
     new_watchdog().reset()

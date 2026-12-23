@@ -61,8 +61,13 @@ impl mantos_core::console::Console for Console {
         Self::write_text(text);
     }
 
-    /// Reads the USB keyboard.
+    /// Reads the USB keyboard, or on the tablet the on-screen keyboard.
     fn read_key() -> Option<u8> {
+        // There it belongs to the shell; `status` must not take its keys.
+        #[cfg(feature = "tab")]
+        if !crate::screen::has_focus(crate::sched::current_id()) {
+            return None;
+        }
         crate::input::read_key()
     }
 

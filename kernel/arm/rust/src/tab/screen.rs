@@ -48,6 +48,8 @@ pub struct Console {
     rows: usize,
     column: usize,
     row: usize,
+    /// Keeps the text without drawing it.
+    hidden: bool,
     /// Latin-1 text as it is on the screen, `columns` to a row.
     text: [u8; MAX_COLUMNS * MAX_ROWS],
 }
@@ -68,6 +70,7 @@ impl Console {
         rows: 0,
         column: 0,
         row: 0,
+        hidden: false,
         text: [0; MAX_COLUMNS * MAX_ROWS],
     };
 
@@ -108,6 +111,17 @@ impl Console {
     /// Columns and rows of characters.
     pub fn size(&self) -> (usize, usize) {
         (self.columns, self.rows)
+    }
+
+    /// Leaves the picture to something else, or draws all the text again.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+        for row in 0..self.rows {
+            for column in 0..self.columns {
+                self.draw(column, row, self.text[row * self.columns + column]);
+            }
+        }
+        cpu::dsb();
     }
 
     /// Fills the whole picture, which takes a while.
@@ -191,7 +205,7 @@ impl Console {
     }
 
     fn draw(&mut self, column: usize, row: usize, code: u8) {
-        let Some(glyph) = font::glyph(code.into()) else {
+        let Some(glyph) = font::glyph(code.into()).filter(|_| !self.hidden) else {
             return;
         };
         let width = font::WIDTH as usize * self.scale;
@@ -299,6 +313,19 @@ mod tests {
         assert_eq!((pixels[16], pixels[32 * S]), (7, 7));
         let blank = expected(["x", "x", ""]);
         assert!((64..96).all(|y| pixels[y * S..y * S + W] == blank[y * S..y * S + W]));
+    }
+
+    #[test]
+    fn hidden_text_appears_when_shown_again() {
+        let mut pixels = picture();
+        let mut console = console(&mut pixels);
+        write!(console, "ab").unwrap();
+        console.set_hidden(true);
+        pixels.fill(PADDING);
+        write!(console, "\ncd").unwrap();
+        assert!(pixels.iter().all(|&pixel| pixel == PADDING));
+        console.set_hidden(false);
+        assert!(pixels == expected(["ab", "cd", ""]));
     }
 
     #[test]
