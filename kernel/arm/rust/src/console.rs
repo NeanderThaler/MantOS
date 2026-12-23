@@ -8,6 +8,7 @@ use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use crate::board::{drain, now};
 use crate::interrupts::{interrupt_restore, interrupt_save};
+use mantos_core::text_log;
 
 const UART: usize = 0x2020_1000;
 const DATA: *mut u32 = UART as *mut u32;
@@ -38,8 +39,16 @@ pub unsafe fn initialize() {
     drain();
 }
 
-/// Drops characters rather than wait forever for a port that does not send.
-pub fn write(bytes: &[u8]) {
+fn record(bytes: &[u8]) {
+    if let Ok(text) = core::str::from_utf8(bytes) {
+        let ticks = crate::sched::cpu_stats().0;
+        let status = interrupt_save();
+        text_log::write(text, ticks);
+        interrupt_restore(status);
+    }
+}
+
+fn write_unlogged(bytes: &[u8]) {
     let status = interrupt_save();
     unsafe {
         let free = &mut (&mut *addr_of_mut!(TEXT))[LENGTH..];
@@ -60,6 +69,12 @@ pub fn write(bytes: &[u8]) {
         drain();
     }
     interrupt_restore(status);
+}
+
+/// Drops characters rather than wait forever for a port that does not send.
+pub fn write(bytes: &[u8]) {
+    record(bytes);
+    write_unlogged(bytes);
 }
 
 /// The first text since the last call of [`forget`].
@@ -87,7 +102,7 @@ impl mantos_core::console::Console for Console {
     }
 
     fn write_screen(text: &str) {
-        Self::write_text(text);
+        write_unlogged(text.as_bytes());
     }
 
     /// Reads the USB keyboard only for the process that owns the display.

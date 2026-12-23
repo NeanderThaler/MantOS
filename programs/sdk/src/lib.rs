@@ -92,6 +92,8 @@ const SYS_REPLY: u64 = 74;
 const SYS_SHARE_CREATE: u64 = 75;
 const SYS_SHARE_MAP: u64 = 76;
 const SYS_SHARE_UNMAP: u64 = 77;
+const SYS_LOG_READ: u64 = 78;
+const SYS_RESTART: u64 = 79;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -271,6 +273,29 @@ pub fn ticks() -> u64 {
         value
     } else {
         0
+    }
+}
+
+/// Reads stored kernel log text and advances `cursor`. The returned text
+/// includes timestamps written at line starts; `cursor.lost` reports loss.
+pub fn read_log(cursor: &mut LogCursor, output: &mut [u8]) -> Option<usize> {
+    if output.len() > 4096 {
+        return None;
+    }
+    let length = length_result(syscall3(
+        SYS_LOG_READ,
+        mut_pointer(cursor),
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    ))?;
+    (length <= output.len()).then_some(length)
+}
+
+/// Ends MantOS. The target resets through its normal reset mechanism.
+pub fn restart() -> ! {
+    syscall1(SYS_RESTART, ZERO);
+    loop {
+        core::hint::spin_loop();
     }
 }
 
