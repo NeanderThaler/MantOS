@@ -59,6 +59,7 @@ serial-network = []
 usb-thread = []
 # Show USB diagnostics on the ST7789 if the network does not start.
 usb-diagnosis = []
+test-modules = []
 # Mirror the kernel console to the firmware framebuffer (system image only).
 hdmi = []
 

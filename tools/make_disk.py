@@ -5,7 +5,7 @@ import argparse
 import glob
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import struct
 import subprocess
@@ -73,7 +73,8 @@ def disk_inputs(root):
 
 def install_inputs(disk, inputs, preserve_config=False):
     sets = DiskSets(disk)
-    for folder in ("/bin", "/compiler", "/www", "/wallpapers", "/MantOS/conf"):
+    folders = {str(folder) for _, name in inputs for folder in PurePosixPath(name).parents}
+    for folder in sorted(folders - {"/"}):
         sets.mkdir(folder)
     for source, destination in inputs:
         if preserve_config and destination.startswith("/MantOS/conf/") and sets.exists(destination):
