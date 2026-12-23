@@ -51,7 +51,7 @@ pub fn restart() -> ! {
     unsafe {
         core::arch::asm!("cli");
         core::arch::asm!("lidt [{}]", in(reg) core::ptr::addr_of!(idt), options(nostack));
-        core::arch::asm!("int3", options(nomem, nostack));
+        core::arch::asm!("int3");
     }
     loop {}
 }

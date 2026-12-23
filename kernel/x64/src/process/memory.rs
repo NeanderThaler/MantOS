@@ -273,7 +273,7 @@ pub fn release_process(page_directory: u64) {
     let flags = crate::sched::interrupt_save();
     if current_cr3() & ADDRESS_MASK == page_directory & ADDRESS_MASK {
         unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") KERNEL_PAGE_DIRECTORY, options(nomem, nostack));
+            core::arch::asm!("mov cr3, rax", in("rax") KERNEL_PAGE_DIRECTORY, options(nostack));
         }
     }
     super::anonymous::release(page_directory);
@@ -295,13 +295,13 @@ fn load_with_kernel_address_space<T>(load: impl FnOnce() -> T) -> T {
     let previous = current_cr3();
     if user_active {
         unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") 0x70000u64, options(nomem, nostack));
+            core::arch::asm!("mov cr3, rax", in("rax") 0x70000u64, options(nostack));
         }
     }
     let result = load();
     if user_active {
         unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") previous, options(nomem, nostack));
+            core::arch::asm!("mov cr3, rax", in("rax") previous, options(nostack));
         }
     }
     crate::sched::interrupt_restore(flags);
