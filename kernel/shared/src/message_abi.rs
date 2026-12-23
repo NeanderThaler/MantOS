@@ -95,3 +95,14 @@ pub struct SharedInfo {
     pub address: u64,
     pub length: u64,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ModuleInfo {
+    pub name: [u8; 32],
+    pub state: u64,
+    pub version: u64,
+    pub process: u64,
+    pub failures: u64,
+    pub elapsed: u64,
+}

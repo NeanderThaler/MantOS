@@ -318,6 +318,78 @@ def _check_many_programs(telnet_port, count=300):
     if used[0] != used[1]:
         raise RuntimeError(f"memory was not freed: {used} KiB in use after each round")
 
+def _module_call(shell, request, expected, attempts=12):
+    for _ in range(attempts):
+        shell.sendall(b"messages module-call " + request + b"\r\n")
+        output = _read_until(shell, b"msh> ")
+        if expected in output:
+            return output
+        time.sleep(0.5)
+    shell.sendall(b"log\r\n")
+    log = _read_until(shell, b"msh> ")
+    raise RuntimeError(f"module did not answer {request!r}: {output!r}\n{log.decode('utf-8', 'replace')}")
+
+
+def _check_modules(telnet_port, web_port):
+    with _telnet(telnet_port, 20) as shell:
+        _module_call(shell, b"version", b"current")
+        for _ in range(30):
+            shell.sendall(b"module\r\n")
+            output = _read_until(shell, b"msh> ")
+            if b"test-module running current" in output and b"missing-module off" in output:
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError(f"modules did not start or fail as expected: {output!r}")
+        print("MODULE initial:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"messages module-call crash\r\n")
+        _read_until(shell, b"msh> ")
+        _module_call(shell, b"version", b"fallback")
+        _check_web_server(web_port, "during module crash recovery")
+        shell.sendall(b"module replace test-module /bin/testmodule\r\n")
+        _read_until(shell, b"msh> ")
+        time.sleep(1)
+        _module_call(shell, b"version", b"current")
+        shell.sendall(b"messages module-call hang\r\n")
+        _read_until(shell, b"msh> ")
+        _module_call(shell, b"version", b"fallback")
+        _check_web_server(web_port, "during module hang recovery")
+        shell.sendall(b"messages module-call crash\r\n")
+        _read_until(shell, b"msh> ")
+        for _ in range(30):
+            shell.sendall(b"module\r\n")
+            output = _read_until(shell, b"msh> ")
+            if b"test-module off" in output:
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError(f"module did not turn off after three failures: {output!r}")
+        if b"failures=3" not in output:
+            raise RuntimeError(f"wrong failure count: {output!r}")
+        print("MODULE off after three failures:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"module start test-module\r\n")
+        _read_until(shell, b"msh> ")
+        _module_call(shell, b"version", b"current")
+        shell.sendall(b"module\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"test-module running current" not in output:
+            raise RuntimeError(f"module start did not restart current: {output!r}")
+        print("MODULE after start:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"module stop test-module\r\n")
+        _read_until(shell, b"msh> ")
+        shell.sendall(b"module\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"test-module off" not in output:
+            raise RuntimeError(f"module stop did not stop it: {output!r}")
+        print("MODULE after stop:\n" + output.decode("utf-8", "replace"))
+        shell.sendall(b"log\r\n")
+        log = _read_until(shell, b"msh> ")
+        if b"module test-module" not in log or b"missing-module" not in log:
+            raise RuntimeError(f"module failures missing from log: {log!r}")
+        print(log.decode("utf-8", "replace"))
+    print("PASS: module crash, hang, failed start, fallback, stop, replacement, and web service")
+
+
 def _check_folders(telnet_port):
     """Create the folder for settings, and use it."""
     with _telnet(telnet_port, 20) as client:
@@ -347,6 +419,20 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
     ]
 
 
+def _prepare_modules(disk, run_dir):
+    root = Path(__file__).resolve().parents[1]
+    current = root / "programs/testmodule/target/x86_64-unknown-none/release/testmodule"
+    fallback = root / "programs/testmodule/target/fallback/x86_64-unknown-none/release/testmodule"
+    for folder in ("::/MantOS/kernel", "::/MantOS/kernel/current", "::/MantOS/kernel/fallback"):
+        subprocess.run(["mmd", "-D", "s", "-i", f"{disk}@@1048576", folder],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    config = run_dir / "modules.yml"
+    config.write_text("modules:\n  - test-module\n  - missing-module\n")
+    _mcopy(disk, str(config), "::/MantOS/conf/modules.yml")
+    _mcopy(disk, str(current), "::/MantOS/kernel/current/test-module")
+    _mcopy(disk, str(fallback), "::/MantOS/kernel/fallback/test-module")
+
+
 def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
     global PASSWORD, OLD_PASSWORD, NEW_PASSWORD
     PASSWORD = secrets.token_hex(16).encode()
@@ -372,6 +458,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         "gateway: 10.0.2.2\ndns: 10.0.2.3\ntime: 10.0.2.2\n"
     )
     _mcopy(copy, str(network), "::/MantOS/conf/network.yml")
+    _prepare_modules(copy, run_dir)
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
@@ -412,6 +499,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         _check_ping_interrupt(telnet_port)
         _check_clock(telnet_port)
         _check_file_write(telnet_port)
+        _check_modules(telnet_port, port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")
         output = wait(start, prompt, "the file server to start")
@@ -514,6 +602,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         _monitor(process, "quit")
         process.wait(timeout=5)
     except Exception:
+        print(serial.read_text(errors="replace")[-12000:])
         if artifact_dir is not None:
             artifact_dir.mkdir(parents=True, exist_ok=True)
             try:

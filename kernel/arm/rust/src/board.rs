@@ -771,8 +771,15 @@ pub unsafe fn device_tree(address: usize) -> &'static [u8] {
 
 #[cfg(target_arch = "arm")]
 pub fn drain() {
+    // Not `cpu::drain`, because mantos-ethernet compiles this module on its own.
+    #[cfg(not(armv7))]
     unsafe {
         core::arch::asm!("mcr p15, 0, {}, c7, c10, 4", in(reg) 0u32, options(nostack, preserves_flags));
+    }
+    // Only Pi drivers call this, but they are part of the tablet's library too.
+    #[cfg(armv7)]
+    unsafe {
+        core::arch::asm!("dsb", options(nostack, preserves_flags));
     }
 }
 
@@ -782,45 +789,6 @@ pub fn now() -> u32 {
     let time = unsafe { core::ptr::read_volatile(0x20003004 as *const u32) };
     drain();
     time
-}
-
-#[cfg(target_arch = "arm")]
-static mut CLOCK: Option<mantos_core::time::Timer32> = None;
-
-#[cfg(target_arch = "arm")]
-pub fn clock_init() {
-    unsafe {
-        CLOCK = Some(mantos_core::time::Timer32::new(now()));
-    }
-}
-
-#[cfg(target_arch = "arm")]
-pub fn clock_tick() {
-    unsafe {
-        if let Some(clock) = CLOCK.as_mut() {
-            clock.tick(now());
-        }
-    }
-}
-
-#[cfg(target_arch = "arm")]
-pub fn clock_us() -> u64 {
-    let status: u32;
-    unsafe {
-        core::arch::asm!("mrs {}, cpsr", "cpsid i", out(reg) status, options(nostack));
-    }
-    let result = unsafe {
-        CLOCK.as_mut().map_or(0, |clock| clock.read(now()))
-    };
-    if status & 0x80 == 0 {
-        unsafe { core::arch::asm!("cpsie i", options(nostack)) };
-    }
-    result
-}
-
-#[cfg(not(target_arch = "arm"))]
-pub fn clock_us() -> u64 {
-    0
 }
 
 /// B+ ACT only. The watchdog stays armed even if the timer or USB has stopped.

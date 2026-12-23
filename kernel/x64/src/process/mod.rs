@@ -1,6 +1,8 @@
 //! Processes on the PC. [`mantos_core::process`] keeps the table and its rules;
 //! this loads programs, frees their memory and blocks threads.
 
+use core::fmt::Write;
+
 pub mod allocator;
 pub mod anonymous;
 pub mod memory;
@@ -23,7 +25,6 @@ pub use mantos_core::sched::State as ProcessState;
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
 static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
-
 /// The PC, as the shared process rules see it.
 pub enum Pc {}
 
@@ -72,6 +73,10 @@ impl Target for Pc {
 
     fn interrupt_restore(saved: usize) {
         crate::sched::interrupt_restore(saved as u64);
+    }
+
+    fn log(text: &str) {
+        let _ = crate::net::Serial.write_str(text);
     }
 
     fn enable_interrupts() {
@@ -157,6 +162,15 @@ impl Target for Pc {
             .unwrap_or(Err(ERROR_NOT_FOUND))
     }
 
+    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
+        let _ = path;
+        memory::load_process_memory(first, length).map_err(|error| match error {
+            memory::LoadError::NotFound => ERROR_NOT_FOUND,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+            memory::LoadError::Invalid => ERROR_INVALID,
+        })
+    }
+
     fn free_memory(process: &Process) {
         memory::release_process(process.page_directory);
     }
@@ -207,6 +221,9 @@ impl Target for Pc {
         physical::allocate_page()
     }
 
+    fn page_pointer(page: u64) -> Option<*mut u8> {
+        physical::kernel_pointer(page)
+    }
     fn free_page(page: u64) {
         physical::free_page(page);
     }

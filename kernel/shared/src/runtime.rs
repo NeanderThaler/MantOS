@@ -34,6 +34,8 @@ pub trait Target: Sized {
     fn enable_interrupts();
 
     fn current_thread() -> usize;
+    /// Writes one kernel diagnostic line.
+    fn log(text: &str);
     /// The number of the running process, or `None` in a kernel thread.
     fn current_process() -> Option<usize>;
     fn current_id() -> u32;
@@ -64,6 +66,8 @@ pub trait Target: Sized {
     /// Loads a program. Returns the record of its memory and its first address,
     /// or one of the error codes above.
     fn load(path: &str) -> Result<(Process, u64), i32>;
+    /// Loads an ELF image retained in allocator-owned pages.
+    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32>;
     fn free_memory(process: &Process);
     /// Releases everything a process holds except its memory.
     fn release_resources(id: u32);
@@ -101,6 +105,7 @@ pub trait Target: Sized {
 
     /// Allocates one zeroable physical page and its kernel address.
     fn allocate_page() -> Option<u64>;
+    fn page_pointer(page: u64) -> Option<*mut u8>;
     fn free_page(page: u64);
     fn zero_page(page: u64) -> bool;
     /// Lets pending interrupts and thread switches happen between memory steps.
@@ -219,12 +224,36 @@ fn make_place<T: Target>() -> Result<(), i32> {
 
 /// Loads a program and starts it. Returns its process ID.
 pub fn start<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
+    start_inner::<T>(path, arguments, None, false)
+}
+
+/// Starts a kernel-owned program, not a child of the calling process.
+pub fn start_detached<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
+    start_inner::<T>(path, arguments, None, true)
+}
+
+/// Starts a saved fallback without accessing the file system.
+pub fn start_memory<T: Target>(
+    path: &str,
+    first: u64,
+    length: usize,
+    arguments: &[&str],
+) -> Result<u32, i32> {
+    start_inner::<T>(path, arguments, Some((first, length)), true)
+}
+
+fn start_inner<T: Target>(
+    path: &str,
+    arguments: &[&str],
+    saved: Option<(u64, usize)>,
+    detached: bool,
+) -> Result<u32, i32> {
     if !Arguments::fit(arguments) {
         return Err(ERROR_INVALID);
     }
     // No other start may choose the same place before this one has filled it.
     T::hold();
-    let result = start_held::<T>(path, arguments).map(|(id, _)| id);
+    let result = start_held::<T>(path, arguments, saved, detached).map(|(id, _)| id);
     T::release();
     result
 }
@@ -232,15 +261,20 @@ pub fn start<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
 fn start_held<T: Target>(
     path: &str,
     arguments: &[&str],
+    saved: Option<(u64, usize)>,
+    detached: bool,
 ) -> Result<(u32, usize), i32> {
     while let Some(orphan) = locked::<T, _>(|table| table.orphan()) {
         reap::<T>(orphan);
     }
     make_place::<T>()?;
-    let (memory, entry) = T::load(path)?;
+    let (memory, entry) = match saved {
+        Some((first, length)) => T::load_memory(path, first, length)?,
+        None => T::load(path)?,
+    };
     let arguments = store_arguments::<T>(arguments).inspect_err(|_| T::free_memory(&memory))?;
     // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
-    let parent = T::current_process();
+    let parent = (!detached).then(T::current_process).flatten();
     let (index, id) = locked::<T, _>(|table| table.add(memory, path, arguments, parent));
     if !T::start_thread(index, id, &memory, entry) {
         let (_, arguments) = locked::<T, _>(|table| table.remove(index));
@@ -258,7 +292,7 @@ pub fn start_startup<T: Target>(
     arguments: &[&str],
 ) -> Result<u32, i32> {
     T::hold();
-    let result = start_held::<T>(path, arguments).map(|(id, index)| {
+    let result = start_held::<T>(path, arguments, None, true).map(|(id, index)| {
         locked::<T, _>(|table| table.startup(index, command, T::now()));
         id
     });
@@ -270,7 +304,7 @@ struct KernelLog<T>(core::marker::PhantomData<T>);
 
 impl<T: Target> Write for KernelLog<T> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        T::Console::write_text(text);
+        T::log(text);
         Ok(())
     }
 }
@@ -458,11 +492,30 @@ pub(crate) mod tests {
     extern crate std;
 
     use super::*;
-    use crate::files::{example_image, RamFileSystem};
+    use crate::files::{RamEntry, RamFileSystem};
     use std::boxed::Box;
     use std::cell::RefCell;
     use std::string::String;
     use std::vec::Vec;
+
+    static FALLBACK_IMAGE: [u8; 5000] = [b'f'; 5000];
+
+    static TEST_ROOT: [RamEntry<'static>; 3] = [
+        RamEntry::file("hello.txt", crate::files::EXAMPLE_HELLO),
+        RamEntry::directory("docs", crate::files::EXAMPLE_DOCS),
+        RamEntry::directory("MantOS", &[
+        RamEntry::directory("conf", &[
+            RamEntry::file("modules.yml", b"modules:\n  - test-module\n"),
+        ]),
+        RamEntry::directory("kernel", &[
+            RamEntry::directory("current", &[
+                RamEntry::file("test-module", b"current"),
+            ]),
+            RamEntry::directory("fallback", &[
+                RamEntry::file("test-module", &FALLBACK_IMAGE),
+            ]),
+        ]),
+    ])];
 
     /// A target without real threads: each test plays them itself.
     pub(crate) struct Machine {
@@ -478,6 +531,7 @@ pub(crate) mod tests {
         available: usize,
         map_fails: bool,
         pause_kills: bool,
+        module_files: bool,
         freed: Vec<u64>,
         woken: Vec<usize>,
         /// Memory of the running process, from address zero.
@@ -498,6 +552,7 @@ pub(crate) mod tests {
             available: usize::MAX,
             map_fails: false,
             pause_kills: false,
+            module_files: false,
             freed: Vec::new(),
             woken: Vec::new(),
             memory: Vec::new(),
@@ -531,6 +586,45 @@ pub(crate) mod tests {
 
     pub(crate) fn set_available(available: usize) {
         machine(|machine| machine.available = available);
+    }
+
+    pub(crate) fn process_count() -> usize {
+        machine(|machine| machine.table.count())
+    }
+
+    pub(crate) fn set_module_files(value: bool) {
+        machine(|machine| machine.module_files = value);
+    }
+
+    pub(crate) fn reset_processes() {
+        let ids = locked::<Machine, _>(|table| {
+            table.used().map(|index| table.get(index).id).collect::<Vec<_>>()
+        });
+        for id in ids {
+            let _ = kill::<Machine>(id);
+            let _ = wait::<Machine>(id);
+        }
+        machine(|machine| machine.messages = Messages::new());
+    }
+
+    pub(crate) fn block_count() -> usize {
+        machine(|machine| machine.blocks)
+    }
+
+    pub(crate) fn set_startable(value: bool) {
+        machine(|machine| machine.startable = value);
+    }
+
+    pub(crate) fn crash_process(id: u32) {
+        crate::messages::release_process::<Machine>(id);
+        machine(|machine| {
+            if let Some(index) = machine.table.find(id) {
+                machine.table.end(index, crate::process::EXIT_FAULT);
+                let length = machine.states.len().max(index + 1);
+                machine.states.resize(length, State::Empty);
+                machine.states[index] = State::Exited;
+            }
+        });
     }
 
     pub(crate) fn fail_map(value: bool) {
@@ -594,6 +688,9 @@ pub(crate) mod tests {
         }
         fn interrupt_restore(_: usize) {}
         fn enable_interrupts() {}
+        fn log(text: &str) {
+            machine(|machine| machine.printed.push_str(text));
+        }
         fn current_thread() -> usize {
             0
         }
@@ -655,7 +752,14 @@ pub(crate) mod tests {
             machine(|machine| &mut machine.table as *mut ProcessTable)
         }
         fn load(path: &str) -> Result<(Process, u64), i32> {
-            if path != "/bin/good" {
+            if path != "/bin/good" && !path.starts_with("/MantOS/kernel/current/") {
+                return Err(ERROR_NOT_FOUND);
+            }
+            let pages = Process { image_pages: 3, stack_pages: 2, ..Process::EMPTY };
+            Ok((Process { page_directory: 0x7000, ..pages }, 0x400000))
+        }
+        fn load_memory(path: &str, _: u64, _: usize) -> Result<(Process, u64), i32> {
+            if !path.starts_with("/MantOS/kernel/fallback/") {
                 return Err(ERROR_NOT_FOUND);
             }
             let pages = Process { image_pages: 3, stack_pages: 2, ..Process::EMPTY };
@@ -709,6 +813,9 @@ pub(crate) mod tests {
         fn allocate_page() -> Option<u64> {
             Self::allocate_block(0).map(|page| page as u64)
         }
+        fn page_pointer(page: u64) -> Option<*mut u8> {
+            Some(page as *mut u8)
+        }
         fn free_page(page: u64) {
             Self::free_block(page as *mut u8, 0);
         }
@@ -739,7 +846,11 @@ pub(crate) mod tests {
             TERMINALS.with(|terminals| *terminals)
         }
         fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
-            Some(operation(&mut example_image()))
+            if machine(|machine| machine.module_files) {
+                Some(operation(&mut RamFileSystem::new(&TEST_ROOT)))
+            } else {
+                Some(operation(&mut crate::files::example_image()))
+            }
         }
         fn user_memory(address: u64, length: usize, _: bool) -> Option<*mut [u8]> {
             machine(|machine| {

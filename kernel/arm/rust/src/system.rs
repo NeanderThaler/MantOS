@@ -89,6 +89,8 @@ static FILES: [RamEntry; 4] = [
             program!("top"),
             program!("webserver"),
             program!("worker"),
+            #[cfg(feature = "test-modules")]
+            program!("testmodule"),
         ],
     ),
     RamEntry::directory(
@@ -101,7 +103,20 @@ static FILES: [RamEntry; 4] = [
     RamEntry::file("hello.txt", b"Hello\n"),
     RamEntry::directory(
         "MantOS",
-        &[include!(concat!(env!("MANTOS_PROGRAMS"), "/settings.rs"))],
+        &[
+            include!(concat!(env!("MANTOS_PROGRAMS"), "/settings.rs")),
+            #[cfg(feature = "test-modules")]
+            RamEntry::directory("kernel", &[
+                RamEntry::directory("current", &[RamEntry::file(
+                    "test-module",
+                    include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/testmodule-current")),
+                )]),
+                RamEntry::directory("fallback", &[RamEntry::file(
+                    "test-module",
+                    include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/testmodule-fallback")),
+                )]),
+            ]),
+        ],
     ),
 ];
 const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.yml"));
@@ -175,6 +190,7 @@ fn ticks() -> u64 {
 
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
+    mantos_core::modules::initialize::<Pi>();
     let mut status = None;
     // SAFETY: Only this thread reads settings.
     unsafe {
@@ -205,12 +221,19 @@ fn run() -> Result<(), Stage> {
         if RUN_TICKS != 0 && now >= RUN_TICKS {
             return Ok(());
         }
-        if now >= renewed + SECOND {
+        #[cfg(feature = "usb-thread")]
+        let alive = || mantos_arm_smoke::usb_watchdog::has_progressed();
+        #[cfg(not(feature = "usb-thread"))]
+        let alive = || true;
+        if now >= renewed + SECOND && alive() {
             renewed = now;
-            unsafe { native_log_feed_watchdog() };
+            unsafe {
+                native_log_feed_watchdog();
+                write_volatile(addr_of_mut!(native_card::NATIVE_LOG_LAST_FEED), board::now());
+            }
         }
         visitors.step(now);
-        sched::wait_event(TICKS_PER_SECOND / 4);
+        mantos_core::modules::kernel_wait::<Pi>(TICKS_PER_SECOND / 4);
     }
 }
 

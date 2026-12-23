@@ -69,6 +69,9 @@ pub const SYS_TERMINAL_INTERRUPT: u64 = 54;
 pub const SYS_FS_READ_RANGE: u64 = 55;
 pub const SYS_GFX_IMAGE: u64 = 56;
 pub const SYS_GFX_MODE: u64 = 57;
+/// Set in the width of [`SYS_GFX_MODE`] to only ask whether the size fills the
+/// screen.
+pub const GFX_MODE_CHECK: u64 = 1 << 31;
 pub const SYS_PROCESS_NAME: u64 = 58;
 pub const SYS_NET_INFO: u64 = 59;
 pub const SYS_TICKS: u64 = 60;
@@ -92,8 +95,15 @@ pub const SYS_SHARE_UNMAP: u64 = 77;
 pub const SYS_LOG_READ: u64 = 78;
 pub const SYS_RESTART: u64 = 79;
 pub const SYS_INTERRUPTED: u64 = 80;
-pub const SYS_CLOCK: u64 = 84;
-pub const SYS_DATE: u64 = 85;
+pub const SYS_MODULE_STATUS: u64 = 81;
+pub const SYS_MODULE_CONTROL: u64 = 82;
+pub const SYS_MODULE_LIST: u64 = 83;
+pub const SYS_WIFI_SCAN: u64 = 84;
+pub const SYS_WIFI_NETWORKS: u64 = 85;
+pub const SYS_WIFI_CONNECT: u64 = 86;
+pub const SYS_WIFI_STATUS: u64 = 87;
+pub const SYS_CLOCK: u64 = 88;
+pub const SYS_DATE: u64 = 89;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -124,7 +134,13 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
             T::yield_now();
             0
         }
-        SYS_WAIT_EVENT => u64::from(T::wait_event(u32::try_from(first).unwrap_or(u32::MAX))),
+        SYS_WAIT_EVENT => {
+            let requested = u32::try_from(first).unwrap_or(u32::MAX);
+            u64::from(T::wait_event(requested))
+        }
+        SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
+        SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
+        SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),
         SYS_GETPID => u64::from(T::current_id()),
         SYS_ARGUMENT_COUNT => argument_count::<T>(),
         SYS_ARGUMENT => argument::<T>(first, second, third),

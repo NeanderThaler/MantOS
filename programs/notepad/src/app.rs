@@ -4,6 +4,7 @@ use mantos_gui::{
     LARGE_COMMANDS, LARGE_FRAME_SIZE, Rect, TextBuffer, Theme,
 };
 
+use crate::browser::{self, Path};
 use crate::document::{load_into, Document, PATH_CAPACITY};
 use crate::editor;
 use crate::markdown::Renderer;
@@ -14,13 +15,14 @@ const MARGIN: i32 = 8;
 const GAP: i32 = 2;
 const TOOLBAR_HEIGHT: i32 = 36;
 const STATUS_HEIGHT: i32 = 24;
-const DIALOG_WIDTH: i32 = 360;
-const DIALOG_HEIGHT: i32 = 112;
+/// Height of a file in the list of a dialog, large enough for a finger.
+const ROW_HEIGHT: i32 = 28;
 const IO_CHUNK: usize = 2048;
+const LISTING_BYTES: usize = 4096;
 
 const CANVAS_BYTES: usize = core::mem::size_of::<Canvas<LARGE_COMMANDS>>();
 const FRAME_BYTES: usize = LARGE_FRAME_SIZE;
-const STORAGE_BYTES: usize = CANVAS_BYTES + FRAME_BYTES;
+const STORAGE_BYTES: usize = CANVAS_BYTES + FRAME_BYTES + LISTING_BYTES;
 
 struct Storage {
     base: usize,
@@ -33,6 +35,7 @@ struct StorageParts<'a> {
     document: &'a mut Document,
     canvas: &'a mut Canvas<LARGE_COMMANDS>,
     frame: &'a mut [u8],
+    listing: &'a mut [u8],
 }
 
 impl Storage {
@@ -54,6 +57,10 @@ impl Storage {
                 document: &mut self.document,
                 canvas: &mut *self.canvas,
                 frame: core::slice::from_raw_parts_mut(self.frame, FRAME_BYTES),
+                listing: core::slice::from_raw_parts_mut(
+                    self.frame.add(FRAME_BYTES),
+                    LISTING_BYTES,
+                ),
             }
         }
     }
@@ -98,6 +105,10 @@ enum MouseTarget {
     DialogOpen,
     DialogSave,
     DialogCancel,
+    /// The button to the folder above.
+    DialogUp,
+    /// A file or folder of the dialog's list, by its place there.
+    Entry(usize),
     Text,
 }
 
@@ -116,7 +127,13 @@ pub struct App {
     scroll_row: usize,
     first_column: usize,
     path: TextBuffer<PATH_CAPACITY>,
+    /// The name typed in a dialog.
     path_input: TextBuffer<PATH_CAPACITY>,
+    /// The folder shown in a dialog, ending with `/`.
+    folder: Path,
+    listing_length: usize,
+    /// The first file of the list which is shown.
+    list_top: usize,
     dialog: Option<Dialog>,
     message: TextBuffer<128>,
 }
@@ -139,6 +156,9 @@ impl App {
             first_column: 0,
             path: TextBuffer::with_capacity(),
             path_input: TextBuffer::with_capacity(),
+            folder: Path::with_capacity(),
+            listing_length: 0,
+            list_top: 0,
             dialog: None,
             message: TextBuffer::with_capacity(),
         };
@@ -176,38 +196,61 @@ impl App {
         }).map(|index| BUTTONS[index].0)
     }
 
-    fn dialog_rect(&self) -> Rect {
+    /// The dialog fills the window: the folder with a button to the one above,
+    /// the list, the name and two buttons.
+    fn up_button(&self) -> Rect {
+        Rect::new(self.width - MARGIN - 56, 28, 56, ROW_HEIGHT)
+    }
+
+    fn list_area(&self) -> Rect {
         Rect::new(
-            (self.width - DIALOG_WIDTH) / 2,
-            (self.height - DIALOG_HEIGHT) / 2,
-            DIALOG_WIDTH.min(self.width),
-            DIALOG_HEIGHT.min(self.height),
+            MARGIN,
+            60,
+            (self.width - 2 * MARGIN).max(0),
+            (self.height - STATUS_HEIGHT - 60 - 76).max(ROW_HEIGHT),
         )
     }
 
+    fn list_rows(&self) -> usize {
+        (self.list_area().height / ROW_HEIGHT) as usize
+    }
+
+    fn name_box(&self) -> Rect {
+        let area = self.list_area();
+        Rect::new(MARGIN + 48, area.bottom() + 8, area.width - 48, 24)
+    }
+
     fn dialog_button(&self, index: usize) -> Rect {
-        let area = self.dialog_rect();
-        let width = (area.width - 3 * MARGIN) / 2;
+        let width = (self.width - 3 * MARGIN) / 2;
         Rect::new(
-            area.x + MARGIN + index as i32 * (width + MARGIN),
-            area.bottom() - 36,
+            MARGIN + index as i32 * (width + MARGIN),
+            self.name_box().bottom() + 8,
             width,
-            28,
+            32,
         )
     }
 
     fn dialog_button_at(&self, x: i16, y: i16) -> Option<MouseTarget> {
-        if self.dialog_button(0).contains(i32::from(x), i32::from(y)) {
+        let (x, y) = (i32::from(x), i32::from(y));
+        if self.dialog_button(0).contains(x, y) {
             return Some(if self.dialog == Some(Dialog::Open) {
                 MouseTarget::DialogOpen
             } else {
                 MouseTarget::DialogSave
             });
         }
-        if self.dialog_button(1).contains(i32::from(x), i32::from(y)) {
+        if self.dialog_button(1).contains(x, y) {
             return Some(MouseTarget::DialogCancel);
         }
-        None
+        if self.up_button().contains(x, y) {
+            return Some(MouseTarget::DialogUp);
+        }
+        let area = self.list_area();
+        if !area.contains(x, y) {
+            return None;
+        }
+        let row = ((y - area.y) / ROW_HEIGHT) as usize;
+        (row < self.list_rows()).then_some(MouseTarget::Entry(self.list_top + row))
     }
 
     fn activate_dialog(&mut self, target: MouseTarget) {
@@ -215,40 +258,121 @@ impl App {
             MouseTarget::DialogCancel => {
                 self.dialog = None;
                 self.path_input.clear();
+                self.message("");
             }
             MouseTarget::DialogOpen => self.open_file(),
             MouseTarget::DialogSave => self.save_path(true),
+            MouseTarget::DialogUp => {
+                let mut above = Path::with_capacity();
+                let _ = above.insert(browser::parent(self.folder.as_str()));
+                self.show_folder(above);
+            }
+            MouseTarget::Entry(index) => self.pick(index),
             _ => {}
         }
     }
 
-    fn open_dialog(&mut self) {
-        self.dialog = Some(Dialog::Open);
+    /// Enters a folder of the list, opens a file, or takes over its name.
+    fn pick(&mut self, index: usize) {
+        let mut name = Path::with_capacity();
+        let mut folder = Path::with_capacity();
+        let is_folder = {
+            let parts = self.storage.parts();
+            let listing = core::str::from_utf8(&parts.listing[..self.listing_length]);
+            let Some((entry, is_folder)) =
+                browser::entries(listing.unwrap_or_default()).nth(index)
+            else {
+                return;
+            };
+            let _ = name.insert(entry);
+            is_folder
+        };
+        if is_folder {
+            if folder.insert(self.folder.as_str())
+                && folder.insert(name.as_str())
+                && folder.insert("/")
+            {
+                self.show_folder(folder);
+            }
+            return;
+        }
+        self.path_input = name;
+        if self.dialog == Some(Dialog::Open) {
+            self.open_file();
+        }
+    }
+
+    fn show_folder(&mut self, folder: Path) {
+        self.folder = folder;
+        self.list_top = 0;
+        let listing = self.storage.parts().listing;
+        let path = self.folder.as_str();
+        // The listing takes a folder without the final slash.
+        let path = path.strip_suffix('/').filter(|path| !path.is_empty()).unwrap_or(path);
+        match sdk::list_directory(path, listing) {
+            Some(length) => {
+                self.listing_length = length;
+                self.message("Tap a file or folder, or type a name");
+            }
+            None => {
+                self.listing_length = 0;
+                self.message("Could not list this folder");
+            }
+        }
+    }
+
+    /// Shows the folder of the current file, else `/tmp`, where files can be
+    /// saved on boards without a disk.
+    fn start_dialog(&mut self, dialog: Dialog) {
+        self.dialog = Some(dialog);
+        let mut folder = Path::with_capacity();
         self.path_input.clear();
-        let _ = self.path_input.insert(self.path.as_str());
-        self.message("Enter a file path");
+        if self.path.is_empty() {
+            let _ = folder.insert(if sdk::path_is_directory("/tmp") { "/tmp/" } else { "/" });
+        } else {
+            let (parent, name) = browser::split(self.path.as_str());
+            let _ = folder.insert(parent);
+            if dialog == Dialog::SaveAs {
+                let _ = self.path_input.insert(name);
+            }
+        }
+        self.show_folder(folder);
+    }
+
+    /// The path of the name in the dialog, with `.txt` for a new file without
+    /// an extension.
+    fn chosen_path(&self) -> Option<Path> {
+        let name = self.path_input.as_str();
+        if name.is_empty() {
+            return None;
+        }
+        let mut path = browser::join(self.folder.as_str(), name)?;
+        let new = self.dialog == Some(Dialog::SaveAs) && !sdk::file_exists(path.as_str());
+        (!new || !browser::needs_extension(name) || path.insert(".txt")).then_some(path)
+    }
+
+    fn open_dialog(&mut self) {
+        self.start_dialog(Dialog::Open);
     }
 
     fn save_dialog(&mut self) {
         if self.path.is_empty() {
-            self.dialog = Some(Dialog::SaveAs);
-            self.path_input.clear();
-            let _ = self.path_input.insert(".txt");
-            self.message("Enter a file path");
+            self.start_dialog(Dialog::SaveAs);
         } else {
             self.save_file();
         }
     }
 
     fn save_as_dialog(&mut self) {
-        self.dialog = Some(Dialog::SaveAs);
-        self.path_input.clear();
-        let _ = self.path_input.insert(self.path.as_str());
-        self.message("Enter a new file path");
+        self.start_dialog(Dialog::SaveAs);
     }
 
     fn open_file(&mut self) {
-        let path = self.path_input.as_str();
+        let Some(chosen) = self.chosen_path() else {
+            self.message("Choose a file");
+            return;
+        };
+        let path = chosen.as_str();
         let result = {
             let parts = self.storage.parts();
             load_into(path, parts.document, |path, offset, output| {
@@ -280,16 +404,19 @@ impl App {
 
     fn save_path(&mut self, from_dialog: bool) {
         if from_dialog {
+            let Some(chosen) = self.chosen_path() else {
+                self.message("Type a name");
+                return;
+            };
             let saved = {
                 let parts = self.storage.parts();
-                sdk::write_file(self.path_input.as_str(), parts.document.as_bytes())
+                sdk::write_file(chosen.as_str(), parts.document.as_bytes())
             };
             if saved {
-                let mut new_path = TextBuffer::<PATH_CAPACITY>::with_capacity();
-                let _ = new_path.insert(self.path_input.as_str());
-                self.path = new_path;
+                self.path = chosen;
                 self.dialog = None;
-                self.message("Saved");
+                self.message("Saved ");
+                let _ = self.message.insert(self.path.as_str());
             } else {
                 self.message("Could not save file");
             }
@@ -355,18 +482,14 @@ impl App {
                     MouseTarget::Button(button) => {
                         Self::button_at(self.width, i32::from(x), i32::from(y)) == Some(button)
                     }
-                    MouseTarget::DialogOpen | MouseTarget::DialogSave | MouseTarget::DialogCancel => {
-                        self.dialog_button_at(x, y) == Some(target)
-                    }
                     MouseTarget::Text => false,
+                    _ => self.dialog_button_at(x, y) == Some(target),
                 };
                 if same {
                     match target {
                         MouseTarget::Button(button) => self.activate(button),
-                        MouseTarget::DialogOpen | MouseTarget::DialogSave | MouseTarget::DialogCancel => {
-                            self.activate_dialog(target)
-                        }
                         MouseTarget::Text => {}
+                        _ => self.activate_dialog(target),
                     }
                 }
             }
@@ -588,7 +711,24 @@ impl App {
                 self.dirty = true;
             }
             Input::Wheel(steps) => {
-                self.scroll(i32::from(steps) * 3);
+                // Away from the user shows what is above, as in the shell.
+                if self.dialog.is_some() {
+                    let steps = i32::from(steps);
+                    self.list_top = if steps > 0 {
+                        self.list_top.saturating_sub(steps as usize)
+                    } else {
+                        let count = {
+                            let parts = self.storage.parts();
+                            let listing = &parts.listing[..self.listing_length];
+                            browser::entries(core::str::from_utf8(listing).unwrap_or_default())
+                                .count()
+                        };
+                        (self.list_top + (-steps) as usize)
+                            .min(count.saturating_sub(self.list_rows()))
+                    };
+                } else {
+                    self.scroll(-i32::from(steps) * 3);
+                }
                 self.dirty = true;
             }
         }
@@ -621,16 +761,38 @@ impl App {
 
     fn draw_dialog(&mut self) {
         let theme = Theme::NIGHTFALL;
-        let area = self.dialog_rect();
+        let (area, up, name) = (self.list_area(), self.up_button(), self.name_box());
         let confirm_button = self.dialog_button(0);
         let cancel_button = self.dialog_button(1);
-        let canvas = self.storage.parts().canvas;
-        canvas.rect(0, 0, self.width, self.height, theme.background);
-        canvas.rect(area.x, area.y, area.width, area.height, theme.surface_active);
+        let (rows, top, width) = (self.list_rows(), self.list_top, self.width);
+        let columns = ((area.width - 2 * MARGIN) / 8).max(1) as usize;
         let title = if self.dialog == Some(Dialog::Open) { "Open file" } else { "Save file as" };
-        let _ = mantos_gui::Label::new(Rect::new(area.x + MARGIN, area.y + 10, area.width - 2 * MARGIN, 16), title, theme.text).draw(canvas);
-        let _ = mantos_gui::Label::new(Rect::new(area.x + MARGIN, area.y + 34, area.width - 2 * MARGIN, 16), "Path:", theme.muted).draw(canvas);
-        let _ = mantos_gui::Label::new(Rect::new(area.x + MARGIN, area.y + 52, area.width - 2 * MARGIN, 16), self.path_input.as_str(), theme.text).draw(canvas);
+        let parts = self.storage.parts();
+        let listing = core::str::from_utf8(&parts.listing[..self.listing_length]);
+        let canvas = parts.canvas;
+        let mut label = |x: i32, y: i32, text: &str, color| {
+            let _ = mantos_gui::Label::new(Rect::new(x, y, width - x - MARGIN, 16), text, color)
+                .draw(canvas);
+        };
+        label(MARGIN, 8, title, theme.text);
+        label(MARGIN, 34, "In", theme.muted);
+        label(MARGIN + 24, 34, self.folder.as_str(), theme.text);
+        label(MARGIN, name.y + 4, "Name", theme.muted);
+        let _ = mantos_gui::Button::new(up, "Up").draw(canvas, &theme, false);
+        canvas.rect(area.x, area.y, area.width, area.height, theme.surface);
+        let entries = browser::entries(listing.unwrap_or_default());
+        for (row, (entry, is_folder)) in entries.skip(top).take(rows).enumerate() {
+            let y = area.y + row as i32 * ROW_HEIGHT;
+            let color = if is_folder { theme.accent } else { theme.text };
+            let _ = canvas.text_utf8(area.x + MARGIN, y + 6, shortened(entry, columns), color);
+            if is_folder {
+                let x = area.x + MARGIN + 8 * shortened(entry, columns).chars().count() as i32;
+                let _ = canvas.text_utf8(x, y + 6, "/", color);
+            }
+            canvas.rect(area.x, y + ROW_HEIGHT - 1, area.width, 1, theme.border);
+        }
+        canvas.rect(name.x, name.y, name.width, name.height, theme.surface_active);
+        let _ = canvas.text_utf8(name.x + 4, name.y + 4, self.path_input.as_str(), theme.text);
         let confirm = if self.dialog == Some(Dialog::Open) { "Open" } else { "Save" };
         let _ = mantos_gui::Button::new(confirm_button, confirm).draw(canvas, &theme, false);
         let _ = mantos_gui::Button::new(cancel_button, "Cancel").draw(canvas, &theme, false);
@@ -716,6 +878,12 @@ impl App {
         }
         true
     }
+}
+
+/// The first `columns` characters.
+fn shortened(text: &str, columns: usize) -> &str {
+    let end = text.char_indices().nth(columns).map_or(text.len(), |(end, _)| end);
+    &text[..end]
 }
 
 pub fn initialize_terminal() -> Option<u64> {

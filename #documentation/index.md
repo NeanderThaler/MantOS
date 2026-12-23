@@ -11,6 +11,7 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 - [Graphics](graphics.md): how pictures get on the screen, and the window system.
 - [System calls](syscalls.md): every call with its arguments and results.
 - [Named services and shared memory](messages.md): requests, replies, timeouts and shared pages.
+- [Program modules and fallback](modules.md): supervised services, recovery and replacement.
 - [Settings](settings.md): keyboard, desktop, network and startup files in `/MantOS/conf`.
 - [Features and limitations](implementation.md): what works, the commands of the shells, debugging and tests.
 
@@ -26,6 +27,10 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 - [Raspberry Pi](raspberry-pi.md): the hardware, the rules that protect the board, and all runs on it.
 - [Small display](st7789-display.md): wiring and findings.
 - [Images and tests](../kernel/arm/rust/README.md): how to build and check them.
+
+## Galaxy Tab S
+
+- [Galaxy Tab S](galaxy-tab.md): the start of a port, the rules that protect the tablet and all runs on it.
 
 ## Programs
 

@@ -1,6 +1,9 @@
-//! Which memory of the board the kernel may use, from the device tree of the firmware.
+//! Which memory of the board the kernel may use: from the device tree of the
+//! firmware, or fixed for a board without one.
 
 use mantos_core::pages::MemoryRegion;
+
+use crate::platform::MemoryLayout;
 
 pub const MAX_REGIONS: usize = 24;
 
@@ -44,6 +47,18 @@ impl MemoryMap {
         }
         *map.regions.get_mut(0)? = ram;
         map.count += 1;
+        Some(map)
+    }
+
+    /// All RAM of the layout, of which the kept ranges are reserved.
+    pub fn fixed(layout: &MemoryLayout) -> Option<Self> {
+        let mut map = Self::empty();
+        let ram = (layout.ram_limit - layout.ram_start) as u64;
+        *map.regions.get_mut(0)? = MemoryRegion::new(layout.ram_start as u64, ram, 1);
+        map.count = 1;
+        for &(start, end) in layout.kept {
+            map.push_reserved(start as u64, (end - start) as u64)?;
+        }
         Some(map)
     }
 

@@ -40,18 +40,11 @@ impl Timer32 {
         Self { last_raw: raw, elapsed: 0 }
     }
 
-    fn update(&mut self, raw: u32) -> u64 {
-        self.elapsed = self.elapsed.saturating_add(u64::from(raw.wrapping_sub(self.last_raw)));
+    /// Must be called at least once per wrap of the counter.
+    pub fn read(&mut self, raw: u32) -> u64 {
+        self.elapsed += u64::from(raw.wrapping_sub(self.last_raw));
         self.last_raw = raw;
         self.elapsed
-    }
-
-    pub fn tick(&mut self, raw: u32) -> u64 {
-        self.update(raw)
-    }
-
-    pub fn read(&mut self, raw: u32) -> u64 {
-        self.update(raw)
     }
 }
 
@@ -285,17 +278,17 @@ mod tests {
     #[test]
     fn pi_counter_extends_across_a_wrap() {
         let mut timer = Timer32::new(u32::MAX - 5_000);
-        assert_eq!(timer.tick(4_999), 10_000);
+        assert_eq!(timer.read(4_999), 10_000);
         assert_eq!(timer.read(9_999), 15_000);
         assert_eq!(timer.read(9_999), 15_000);
-        assert_eq!(timer.tick(14_999), 20_000);
+        assert_eq!(timer.read(14_999), 20_000);
     }
 
     #[test]
     fn pi_counter_keeps_time_after_a_late_tick() {
         let mut timer = Timer32::new(0);
         assert_eq!(timer.read(5_000), 5_000);
-        assert_eq!(timer.tick(25_000), 25_000);
+        assert_eq!(timer.read(25_000), 25_000);
         assert_eq!(timer.read(30_000), 30_000);
         assert_eq!(timer.read(30_000), 30_000);
     }

@@ -236,6 +236,7 @@ fn run_round<H: Host>(
     }
     let mut stack = StackRound { frames: false };
     let result = usb_service::round(host, service, network, &mut stack, state, now);
+    crate::usb_watchdog::progress();
     let longest = match stack.frames {
         true => &MAX_ROUND_WITH_FRAMES_US,
         false => &MAX_ROUND_WITHOUT_FRAMES_US,
@@ -349,6 +350,7 @@ pub extern "C" fn thread() {
     let started_ms = now_ms();
     let mut last_publish_ms = 0;
     loop {
+        crate::usb_watchdog::progress();
         let result = run(mac, service, started_ms, &mut last_publish_ms);
         if result.is_err() {
             crate::usb_diagnosis::with_log(|log| {

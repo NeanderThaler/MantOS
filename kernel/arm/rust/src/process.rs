@@ -10,6 +10,7 @@ use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
 use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
+use mantos_core::mounted::WithMount;
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
 use mantos_core::sched::State;
 use mantos_core::syscall::*;
@@ -41,11 +42,13 @@ impl PageAllocator for PiPages {
     }
 }
 
-pub type PiFiles = WithMemoryFiles<RamFileSystem<'static>, PiPages>;
-static mut FILES: PiFiles = WithMemoryFiles::new(RamFileSystem::new(&[]), PiPages);
+pub type PiFiles = WithMemoryFiles<WithMount<RamFileSystem<'static>>, PiPages>;
+/// The tablet has no disk to write to, so saved files stay in memory.
+static mut FILES: PiFiles =
+    WithMemoryFiles::new(WithMount::new(RamFileSystem::new(&[]), "sd"), PiPages)
+        .keeping_saves(cfg!(feature = "tab"));
 /// Holds a program from `/tmp` while it is loaded.
 static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
-
 /// The Raspberry Pi, as the shared process rules see it.
 pub enum Pi {}
 
@@ -60,7 +63,15 @@ pub fn restart() -> ! {
 /// # Safety
 /// Call once, before the first program starts.
 pub unsafe fn mount(files: RamFileSystem<'static>) {
-    *(*addr_of_mut!(FILES)).inner_mut() = files;
+    (*addr_of_mut!(FILES)).inner_mut().inner = files;
+}
+
+/// Shows the files of a memory card in `/sd`, where programs can also start.
+///
+/// # Safety
+/// As for [`mount`].
+pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
+    (*addr_of_mut!(FILES)).inner_mut().mount(files);
 }
 
 impl Target for Pi {
@@ -73,6 +84,10 @@ impl Target for Pi {
 
     fn interrupt_restore(saved: usize) {
         interrupt_restore(saved as u32);
+    }
+
+    fn log(text: &str) {
+        let _ = core::fmt::Write::write_str(&mut Console, text);
     }
 
     fn enable_interrupts() {
@@ -157,7 +172,7 @@ impl Target for Pi {
         Self::files_with_interrupts(
             |files| {
                 // The programs of the image are in memory already.
-                let program = match files.inner().open(path) {
+                let program = match files.inner().inner.open(path) {
                     Ok(program) => program,
                     Err(_) => {
                         let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
@@ -172,6 +187,35 @@ impl Target for Pi {
             },
         )
         .unwrap_or(Err(ERROR_NOT_FOUND))
+    }
+
+    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
+        let _ = path;
+        if length == 0 || length > 256 * 1024 { return Err(ERROR_INVALID); }
+        let mut page = first;
+        let mut copied = 0;
+        while copied < length {
+            let count = (length - copied).min(4080);
+            let output = unsafe {
+                core::slice::from_raw_parts_mut(
+                    addr_of_mut!(PROGRAM_BUFFER).cast::<u8>().add(copied),
+                    count,
+                )
+            };
+            unsafe { core::ptr::copy_nonoverlapping((page as *const u8).add(16), output.as_mut_ptr(), count) };
+            copied += count;
+            page = unsafe { *(page as *const u64) };
+        }
+        memory::load(unsafe {
+            core::slice::from_raw_parts(
+                addr_of_mut!(PROGRAM_BUFFER).cast::<u8>(),
+                length,
+            )
+        })
+        .map_err(|error| match error {
+            memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+        })
     }
 
     fn free_memory(process: &Process) {
@@ -205,7 +249,7 @@ impl Target for Pi {
     }
 
     fn clock_us() -> u64 {
-        crate::board::clock_us()
+        crate::clock::now_us()
     }
 
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
@@ -224,6 +268,9 @@ impl Target for Pi {
         memory::allocate_block(0).map(|page| page as u64)
     }
 
+    fn page_pointer(page: u64) -> Option<*mut u8> {
+        (page != 0).then_some(page as *mut u8)
+    }
     fn free_page(page: u64) {
         memory::free_block(page as *mut u8, 0);
     }
@@ -316,6 +363,8 @@ fn read_mouse(address: u64) -> u64 {
 #[no_mangle]
 extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -> u32 {
     let (first, second, third) = (first.into(), second.into(), third.into());
+    #[cfg(feature = "tab")]
+    let started = crate::platform::now();
     let result = match number.into() {
         SYS_MEMORY_MAP => {
             current_record().map_or(NOT_USER, |process| memory::map(process, first)) as u64
@@ -330,8 +379,33 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_GFX_MOUSE => read_mouse(first),
         SYS_RANDOM => crate::random::call(first, second),
         SYS_RESTART => restart(),
+        #[cfg(feature = "tab")]
+        SYS_GFX_IMAGE => screen::canvas_of(sched::current_id())
+            .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
+        #[cfg(feature = "tab")]
+        SYS_GFX_MODE => screen::set_mode(sched::current_id(), first, second).into(),
+        #[cfg(feature = "tab")]
+        SYS_GFX_CURSOR => screen::move_cursor(
+            sched::current_id(),
+            first as i32,
+            second as i32,
+            third as u32,
+        )
+        .into(),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_SCAN => crate::tab::wifi_control::scan(),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_NETWORKS => crate::tab::wifi_control::networks(first, second),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_CONNECT => crate::tab::wifi_control::connect(first),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_STATUS => crate::tab::wifi_control::status(first),
         number => dispatch::<Pi>(number, first, second, third),
     };
+    #[cfg(feature = "tab")]
+    if matches!(u64::from(number), SYS_GFX_DRAW | SYS_GFX_IMAGE) {
+        screen::drawn(sched::current_id(), started);
+    }
     result as u32
 }
 

@@ -23,7 +23,7 @@ def output(*args):
 
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
-          kernel=None, serial_network=False, hid=False, usb_diagnosis=False):
+          kernel=None, serial_network=False, hid=False, usb_diagnosis=False, test_modules=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -84,7 +84,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     selected = [name for name, enabled in (
         ("native-log-write", write), ("ethernet-log", sd_log), ("serial-network", serial_network),
         ("hdmi", kernel == "mantos-system"), ("usb-thread", kernel == "mantos-system"),
-        ("usb-diagnosis", usb_diagnosis)) if enabled]
+        ("usb-diagnosis", usb_diagnosis), ("test-modules", test_modules)) if enabled]
     features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
@@ -123,7 +123,7 @@ def update(path, content):
         path.write_bytes(content)
 
 
-def settings_files(address, gateway, dns, startup):
+def settings_files(address, gateway, dns, startup, test_modules=False):
     network = f"address: {address}\n"
     if str(address) != "dhcp":
         network += f"gateway: {gateway}\ndns: {dns}\n"
@@ -134,6 +134,8 @@ def settings_files(address, gateway, dns, startup):
         "network.yml": network,
         "startup.yml": "programs:\n" + "".join(f"  - {command}\n" for command in startup),
     }
+    if test_modules:
+        files["modules.yml"] = "modules:\n  - test-module\n  - missing-module\n"
     password = os.environ.get("MANTOS_PASSWORD")
     if password is not None:
         password_bytes = password.encode()
@@ -148,7 +150,7 @@ def settings_files(address, gateway, dns, startup):
     return files
 
 
-def build_programs(directory, address, gateway, dns, startup):
+def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=()):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
@@ -157,17 +159,31 @@ def build_programs(directory, address, gateway, dns, startup):
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker"):
+    names = ["console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker", *extra]
+    if test_modules:
+        names.append("testmodule")
+    for name in names:
         features = ["--features", "alloc"] if name in ("fetch", "worker") else []
-        build_std = "core,alloc" if name in ("fetch", "worker") else "core"
+        build_std = "core,alloc" if name in ("fetch", "notepad", "worker") else "core"
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
             "--target-dir", directory / "program-build", "-Zbuild-std=" + build_std, *features,
         ], check=True, env=environment)
         update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
+    if test_modules:
+        fallback_env = environment.copy()
+        subprocess.run([
+            "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
+            "--manifest-path", ROOT.parents[2] / "programs/testmodule/Cargo.toml",
+            "--target-dir", directory / "program-build-fallback", "-Zbuild-std=core",
+            "--features", "fallback",
+        ], check=True, env=fallback_env)
+        update(programs / "testmodule-fallback",
+               (directory / "program-build-fallback" / TARGET / "release/testmodule").read_bytes())
+        update(programs / "testmodule-current", (programs / "testmodule").read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
-    settings = settings_files(address, gateway, dns, startup)
+    settings = settings_files(address, gateway, dns, startup, test_modules)
     for name, content in settings.items():
         update(programs / name, content.encode())
     if "password.yml" not in settings:
@@ -257,6 +273,8 @@ if __name__ == "__main__":
                         help="build the kernel self-test with threads and programs")
     parser.add_argument("--system", action="store_true",
                         help="build MantOS with the status program on the ST7789 display")
+    parser.add_argument("--test-modules", action="store_true",
+                        help="with --system: include the current/fallback test module")
     parser.add_argument("--serial-network", action="store_true",
                         help="with --system: use the second serial port as network, for QEMU")
     parser.add_argument("--usb-diagnosis", action="store_true",
@@ -319,7 +337,7 @@ if __name__ == "__main__":
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     if kernel:
         directory /= "kernel"
-        build_programs(directory, args.address, args.gateway, args.dns, args.startup)
+        build_programs(directory, args.address, args.gateway, args.dns, args.startup, args.test_modules)
         os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)
     if args.hid:
         directory /= "hid"
@@ -345,7 +363,7 @@ if __name__ == "__main__":
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
                                         args.sd_log, args.display, kernel, args.serial_network,
-                                        args.hid, args.usb_diagnosis)
+                                        args.hid, args.usb_diagnosis, args.test_modules)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
