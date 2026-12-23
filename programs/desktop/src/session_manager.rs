@@ -36,11 +36,12 @@ pub enum WindowKind {
     Terminal,
     Calculator,
     Notepad,
+    Wifi,
 }
 
 impl WindowKind {
     pub const fn is_gui(self) -> bool {
-        matches!(self, Self::Calculator | Self::Notepad)
+        matches!(self, Self::Calculator | Self::Notepad | Self::Wifi)
     }
 }
 

@@ -13,6 +13,8 @@ mod heap;
 pub mod yaml;
 #[path = "../../../kernel/shared/src/message_abi.rs"]
 pub mod message_abi;
+#[path = "../../../kernel/shared/src/time.rs"]
+pub mod time;
 
 pub mod password;
 
@@ -72,6 +74,7 @@ const SYS_TERMINAL_INTERRUPT: u64 = 54;
 const SYS_FS_READ_RANGE: u64 = 55;
 const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
+const GFX_MODE_CHECK: u32 = 1 << 31;
 const SYS_PROCESS_NAME: u64 = 58;
 const SYS_NET_INFO: u64 = 59;
 const SYS_TICKS: u64 = 60;
@@ -95,6 +98,15 @@ const SYS_SHARE_UNMAP: u64 = 77;
 const SYS_LOG_READ: u64 = 78;
 const SYS_RESTART: u64 = 79;
 const SYS_INTERRUPTED: u64 = 80;
+const SYS_MODULE_STATUS: u64 = 81;
+const SYS_MODULE_CONTROL: u64 = 82;
+const SYS_MODULE_LIST: u64 = 83;
+const SYS_WIFI_SCAN: u64 = 84;
+const SYS_WIFI_NETWORKS: u64 = 85;
+const SYS_WIFI_CONNECT: u64 = 86;
+const SYS_WIFI_STATUS: u64 = 87;
+const SYS_CLOCK: u64 = 88;
+const SYS_DATE: u64 = 89;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -106,8 +118,11 @@ pub mod dns;
 #[cfg(any(test, feature = "alloc"))]
 pub mod http;
 pub mod service;
+pub mod module;
 pub mod tcp;
 pub mod raw;
+mod wifi;
+pub use wifi::*;
 mod target;
 pub use abi::*;
 
@@ -199,6 +214,19 @@ pub fn write_str(text: &str) {
     write_bytes(text.as_bytes());
 }
 
+/// Writes the parts of one line at once, so that no output of another program gets
+/// between them. What does not fit into 256 bytes is cut off.
+pub fn write_line(parts: &[&[u8]]) {
+    let mut line = [0u8; 256];
+    let mut length = 0;
+    for &byte in parts.iter().copied().flatten().take(line.len() - 1) {
+        line[length] = byte;
+        length += 1;
+    }
+    line[length] = b'\n';
+    write_bytes(&line[..=length]);
+}
+
 /// Writes one character to the console.
 pub fn write_unicode(character: char) {
     syscall1(SYS_WRITE_UNICODE, from_u32(character as u32));
@@ -274,6 +302,28 @@ pub fn ticks() -> u64 {
         value
     } else {
         0
+    }
+}
+
+/// Microseconds since the kernel started, without moving backwards.
+pub fn clock_us() -> u64 {
+    let mut value = 0u64;
+    if result_equals(
+        syscall1(SYS_CLOCK, mut_pointer(core::ptr::addr_of_mut!(value))),
+        0,
+    ) {
+        value
+    } else {
+        0
+    }
+}
+
+/// Seconds since 1970-01-01 UTC, or `None` while the date is unknown.
+pub fn date() -> Option<u64> {
+    let mut value = 0u64;
+    match signed_result(syscall1(SYS_DATE, mut_pointer(core::ptr::addr_of_mut!(value)))) {
+        0 => Some(value),
+        _ => None,
     }
 }
 
@@ -602,6 +652,12 @@ pub fn graphics_mode(width: u32, height: u32) -> bool {
     result_equals(syscall2(SYS_GFX_MODE, from_u32(width), from_u32(height)), 1)
 }
 
+/// Whether the screen can show this size filling it.
+pub fn graphics_mode_fits(width: u32, height: u32) -> bool {
+    let checked = width | GFX_MODE_CHECK;
+    result_equals(syscall2(SYS_GFX_MODE, from_u32(checked), from_u32(height)), 1)
+}
+
 pub fn graphics_present() -> bool {
     result_equals(syscall1(SYS_GFX_PRESENT, ZERO), 1)
 }
@@ -884,4 +940,35 @@ pub fn udp_close(fd: u64) -> i64 {
         None => return -1,
     };
     signed_result(syscall1(SYS_UDP_CLOSE, fd))
+}
+
+/// Starts a background scan. Returns 0 when the request was queued.
+pub fn wifi_scan() -> i64 {
+    signed_result(syscall1(SYS_WIFI_SCAN, ZERO))
+}
+
+/// Copies up to `output.len()` scanned networks and returns their count.
+pub fn wifi_networks(output: &mut [WifiNetwork]) -> i64 {
+    signed_result(syscall3(
+        SYS_WIFI_NETWORKS,
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+        ZERO,
+    ))
+}
+
+/// Queues a WPA2 connection request. The password is not retained by the SDK.
+pub fn wifi_connect(credentials: &WifiCredentials) -> i64 {
+    signed_result(syscall1(
+        SYS_WIFI_CONNECT,
+        pointer(core::ptr::addr_of!(*credentials)),
+    ))
+}
+
+/// Copies the current wireless state. Returns 0 on success.
+pub fn wifi_status(status: &mut WifiStatus) -> i64 {
+    signed_result(syscall1(
+        SYS_WIFI_STATUS,
+        mut_pointer(core::ptr::addr_of_mut!(*status)),
+    ))
 }

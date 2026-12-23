@@ -3,11 +3,13 @@
     {"name": "msh", "target": "msh_image", "output": "msh"},
     {"name": "worker", "target": "worker_image", "output": "worker"},
     {"name": "messages", "target": "messages_image", "output": "messages"},
+    {"name": "testmodule", "target": "testmodule_image", "output": "testmodule"},
     {"name": "hello", "target": "hello_image", "output": "hello"},
     {"name": "parent", "target": "parent_image", "output": "parent"},
     {"name": "desktop", "target": "desktop_image", "output": "desktop"},
     {"name": "calculator", "target": "calculator_image", "output": "calc"},
     {"name": "notepad", "target": "notepad_image", "output": "notepad"},
+    {"name": "wifi", "target": "wifi_image", "output": "wifi"},
     {"name": "top", "target": "top_image", "output": "top"},
     {"name": "status", "target": "status_image", "output": "status"},
     {"name": "nslookup", "target": "nslookup_image", "output": "nslookup"},
@@ -30,6 +32,8 @@
     {"source": "config/desktop.yml", "destination": "/MantOS/conf/desktop.yml"},
     {"source": "config/network.yml", "destination": "/MantOS/conf/network.yml"},
     {"source": "config/startup.yml", "destination": "/MantOS/conf/startup.yml"},
+    {"source": "programs/testmodule/target/x86_64-unknown-none/release/testmodule", "destination": "/MantOS/kernel/current/test-module"},
+    {"source": "programs/testmodule/target/fallback/x86_64-unknown-none/release/testmodule", "destination": "/MantOS/kernel/fallback/test-module"},
     {"source": "programs/desktop/wallpapers/*.bmp", "destination": "/wallpapers"}
   ]
 }

@@ -11,7 +11,9 @@
 | [boot.rs](src/boot.rs) | Validated boot memory windows and initialization stages |
 | [console.rs](src/console.rs) | Target-independent text console calls |
 | [elf.rs](src/elf.rs) | Parsing and loading 32-bit and 64-bit ELF programs |
+| [exfat.rs](src/exfat.rs) | Read-only exFAT |
 | [extra_memory.rs](src/extra_memory.rs) | Mapping and unmapping extra process memory |
+| [fat16.rs](src/fat16.rs) | Read-only FAT16 |
 | [file_calls.rs](src/file_calls.rs) | File system system calls |
 | [files.rs](src/files.rs) | Read-only file systems and RAM files |
 | [fat32.rs](src/fat32.rs) | FAT32 mounting, reading and appending over blocks |
@@ -22,6 +24,8 @@
 | [keyboard_layout.rs](src/keyboard_layout.rs) | English and German set-1 scancode translation |
 | [lfn.rs](src/lfn.rs) | FAT directory entries and long file names |
 | [log.rs](src/log.rs) | Bounded MLGR diagnostic records and streams |
+| [log_file.rs](src/log_file.rs) | A text log in the sectors of one prepared file, and nothing else |
+| [mounted.rs](src/mounted.rs) | Another file system in a folder such as `/sd` |
 | [net](src/net) | Checksums, frames, IPv4, UDP, DHCP, sockets and diagnostics |
 | [pages.rs](src/pages.rs) | Physical memory regions described by firmware |
 | [partition.rs](src/partition.rs) | MBR and FAT32 partition geometry |
@@ -32,6 +36,7 @@
 | [table.rs](src/table.rs) | Growing tables whose entries never move |
 | [terminal.rs](src/terminal.rs) | Terminal ownership, input and output queues |
 | [terminal_calls.rs](src/terminal_calls.rs) | Terminal system calls and shell lifecycle |
+| [volume.rs](src/volume.rs) | A memory card's FAT32, FAT16 or exFAT behind MBR, GPT or no table, read-only |
 
 The [network modules](src/net) are checksums, diagnostics, DHCP, frames, IPv4, system calls, the stack and UDP.
 

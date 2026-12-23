@@ -1,4 +1,5 @@
 pub mod ata;
+pub mod cmos;
 pub mod e1000;
 pub mod framebuffer;
 pub mod keyboard;

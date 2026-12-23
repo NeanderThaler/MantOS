@@ -235,7 +235,7 @@ pub fn run() -> ! {
                 }
             }
         } else {
-            crate::sched::wait_event(u32::MAX);
+            mantos_core::modules::kernel_wait::<crate::process::Pc>(u32::MAX);
         }
     }
 }
