@@ -115,7 +115,7 @@ pub fn init() {
         base: core::ptr::addr_of!(IDT) as u64,
     };
     unsafe {
-        asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack));
+        asm!("lidt [{}]", in(reg) &pointer, options(nostack));
     }
 }
 
@@ -164,14 +164,14 @@ pub fn configure_network_irq() {
 
 pub fn enable_interrupts() {
     unsafe {
-        asm!("sti", options(nomem, nostack));
+        asm!("sti", options(nostack));
     }
 }
 
 pub fn irq_save() -> u64 {
     let flags: u64;
     unsafe {
-        asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem));
+        asm!("pushfq", "pop {}", "cli", out(reg) flags);
     }
     flags
 }
@@ -184,7 +184,7 @@ pub fn irq_restore(flags: u64) {
 
 pub fn disable_interrupts() {
     unsafe {
-        asm!("cli", options(nomem, nostack));
+        asm!("cli", options(nostack));
     }
 }
 

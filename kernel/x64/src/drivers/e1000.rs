@@ -218,7 +218,7 @@ fn map_mmio(physical: u64) -> Option<u64> {
             "mov rax, cr3",
             "mov cr3, rax",
             out("rax") _,
-            options(nomem, nostack)
+            options(nostack)
         );
     }
     Some(MMIO_VIRTUAL)
