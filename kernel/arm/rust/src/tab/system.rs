@@ -234,7 +234,7 @@ mod wireless {
         }
     }
 
-    fn connect_build(ssid: &str, pmk: [u8; 32]) -> bool {
+    fn connect_build(ssid: &str, pmk: [u8; 32]) {
         wifi_control::connect_started();
         let active = wifi_control::find_network(ssid.as_bytes());
         let joined = start().and_then(|device| {
@@ -246,12 +246,11 @@ mod wireless {
             Ok(link) => link,
             Err(error) => {
                 wifi_control::connect_finished(Err(error_code(error)), None);
-                return true;
+                return;
             }
         };
         wifi_control::connect_finished(Ok(()), active);
         serve(&mut link);
-        !wifi_control::command_pending()
     }
 
     fn connect_runtime(mut credentials: WifiCredentials) {
@@ -281,30 +280,29 @@ mod wireless {
     }
 
     pub extern "C" fn thread() {
-        // Keep the original boot-time scan, now through the same command path
-        // as a desktop request.
-        let _ = wifi_control::scan();
+        // Lists the networks once, also without build settings.
+        if wifi_control::scan() == 0 {
+            let _ = wifi_control::take_command();
+            scan();
+        }
+        // The network of the build settings, until the desktop connects to
+        // another one.
         let mut automatic = match (SSID, KEY.and_then(hex)) {
             (Some(ssid), Some(pmk)) => Some((ssid, pmk)),
             _ => None,
         };
         loop {
             match wifi_control::take_command() {
-                Command::Scan => {
-                    automatic = None;
-                    scan();
-                }
+                Command::Scan => scan(),
                 Command::Connect(credentials) => {
                     automatic = None;
                     connect_runtime(credentials);
                 }
                 Command::None => {
-                    if let Some((ssid, pmk)) = automatic.take() {
-                        if connect_build(ssid, pmk) {
-                            automatic = Some((ssid, pmk));
-                            sched::wait_event(200);
-                        }
-                    } else {
+                    if let Some((ssid, pmk)) = automatic {
+                        connect_build(ssid, pmk);
+                    }
+                    if !wifi_control::command_pending() {
                         sched::wait_event(200);
                     }
                 }
