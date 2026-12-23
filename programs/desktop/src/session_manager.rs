@@ -4,6 +4,10 @@ use crate::geometry::Rect;
 
 pub const MAX_WINDOWS: usize = 4;
 pub const TITLE_HEIGHT: i32 = 38;
+/// The width of each of the three title bar buttons.
+pub const TITLE_BUTTON: i32 = 44;
+/// The corner of a window that resizes it.
+const RESIZE_GRIP: i32 = 32;
 pub const GUI_MIN_WIDTH: i32 = 384;
 pub const GUI_MIN_HEIGHT: i32 = 480;
 const GUI_DEFAULT_HEIGHT: i32 = 520;
@@ -12,8 +16,23 @@ pub const TEXT_X: i32 = 14;
 pub const TEXT_Y: i32 = 48;
 const TEXT_RIGHT: i32 = 14;
 const TEXT_BOTTOM: i32 = 12;
-/// The shadow lies outside the window, on the right and below.
-pub const SHADOW: i32 = 8;
+/// The shadow of a window fades out this far around it, shifted down.
+pub const SHADOW_BLUR: i32 = 12;
+pub const SHADOW_DROP: i32 = 5;
+
+/// Returns a rectangle together with the shadow it casts.
+pub fn shadow_bounds(rect: Rect) -> Rect {
+    if rect.is_empty() {
+        return rect;
+    }
+    let Rect { x, y, width, height } = rect;
+    Rect::new(
+        x - SHADOW_BLUR,
+        y - SHADOW_BLUR + SHADOW_DROP,
+        width + 2 * SHADOW_BLUR,
+        height + 2 * SHADOW_BLUR,
+    )
+}
 
 const MIN_WIDTH: i32 = 384;
 const MIN_HEIGHT: i32 = 200;
@@ -69,8 +88,7 @@ impl Window {
 
     /// The window with its shadow.
     pub fn outer(&self) -> Rect {
-        let Rect { x, y, width, height } = self.rect;
-        Rect::new(x, y, width + SHADOW, height + SHADOW)
+        shadow_bounds(self.rect)
     }
 
     pub fn columns(&self) -> usize {
@@ -189,6 +207,12 @@ impl WindowManager {
     #[cfg(test)]
     pub fn open_gui(&mut self, id: u64, pid: u32) -> bool {
         self.open_gui_kind(id, pid, WindowKind::Calculator)
+    }
+
+    #[cfg(test)]
+    pub fn set_rect(&mut self, id: u64, rect: Rect) {
+        let index = self.position(id).unwrap();
+        self.windows[index].rect = rect;
     }
 
     pub fn open_gui_kind(&mut self, id: u64, pid: u32, kind: WindowKind) -> bool {
@@ -394,14 +418,15 @@ impl WindowManager {
             return Press::Outside;
         };
         let from_right = rect.right() - x;
-        if y < rect.y + TITLE_HEIGHT && from_right <= 124 {
-            match from_right {
-                ..=44 => return self.close(id).map_or(Press::Inside, Press::Close),
-                45..=84 => {
-                    self.focus(id);
-                    self.zoom(id);
-                }
-                _ => self.hide(id),
+        if y < rect.y + TITLE_HEIGHT && from_right <= 3 * TITLE_BUTTON {
+            if from_right <= TITLE_BUTTON {
+                return self.close(id).map_or(Press::Inside, Press::Close);
+            }
+            if from_right <= 2 * TITLE_BUTTON {
+                self.focus(id);
+                self.zoom(id);
+            } else {
+                self.hide(id);
             }
             return Press::Inside;
         }
@@ -413,7 +438,10 @@ impl WindowManager {
                 offset_y: y - rect.y,
                 start: Some((x, y)),
             };
-        } else if from_right <= 24 && rect.bottom() - y <= 24 {
+        } else if rect != self.area
+            && from_right <= RESIZE_GRIP
+            && rect.bottom() - y <= RESIZE_GRIP
+        {
             self.drag = Drag::Resize {
                 id,
                 offset_x: from_right,
@@ -580,6 +608,37 @@ mod tests {
         manager.drag_to(9000, 9000);
         assert_eq!(rect(&manager, 1).right(), AREA.right());
         assert_eq!(rect(&manager, 1).bottom(), AREA.bottom());
+    }
+
+    #[test]
+    fn raising_a_window_keeps_the_others_in_place() {
+        let mut manager = manager(4);
+        let before = [1, 2, 3, 4].map(|id| rect(&manager, id));
+        let first = before[0];
+        manager.press(first.x + 20, first.y + 10);
+        manager.release();
+        assert_eq!(manager.focused().unwrap().id, 1);
+        assert_eq!([1, 2, 3, 4].map(|id| rect(&manager, id)), before);
+    }
+
+    #[test]
+    fn a_drag_ends_with_the_release_or_the_window() {
+        let mut manager = manager(2);
+        let before = rect(&manager, 2);
+        manager.press(before.x + 100, before.y + 10);
+        // Released below the work area, over the taskbar.
+        manager.drag_to(before.x + 100, AREA.bottom() + 40);
+        manager.release();
+        let dropped = rect(&manager, 2);
+        assert_eq!(dropped.bottom(), AREA.bottom());
+        manager.drag_to(10, 10);
+        assert_eq!(rect(&manager, 2), dropped);
+
+        manager.press(dropped.x + 100, dropped.y + 10);
+        manager.close(2).unwrap();
+        let first = rect(&manager, 1);
+        manager.drag_to(900, 500);
+        assert_eq!(rect(&manager, 1), first);
     }
 
     #[test]

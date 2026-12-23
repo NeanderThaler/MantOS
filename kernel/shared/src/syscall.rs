@@ -72,6 +72,9 @@ pub const SYS_GFX_MODE: u64 = 57;
 /// Set in the width of [`SYS_GFX_MODE`] to only ask whether the size fills the
 /// screen.
 pub const GFX_MODE_CHECK: u64 = 1 << 31;
+/// As the width of [`SYS_GFX_MODE`], only asks how many pixels of the screen one
+/// of the program covers in each direction.
+pub const GFX_MODE_SCALE: u64 = 1 << 30;
 pub const SYS_PROCESS_NAME: u64 = 58;
 pub const SYS_NET_INFO: u64 = 59;
 pub const SYS_TICKS: u64 = 60;
@@ -85,6 +88,9 @@ pub const SYS_WIFI_SCAN: u64 = 67;
 pub const SYS_WIFI_NETWORKS: u64 = 68;
 pub const SYS_WIFI_CONNECT: u64 = 69;
 pub const SYS_WIFI_STATUS: u64 = 70;
+/// Battery percent in bits 0..7 and whether a cable supplies power in bit 8, or -1
+/// if there is no battery.
+pub const SYS_BATTERY: u64 = 100;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.

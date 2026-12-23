@@ -11,7 +11,7 @@ const TAGLINE: &str = "Your system is ready.";
 const LEFT: i32 = 116;
 const LOGO_UP: i32 = 696;
 const TAGLINE_UP: i32 = 518;
-const BUTTON_UP: i32 = 448;
+const HINT_UP: i32 = 448;
 
 /// How much smaller or larger than the design to draw, as a fraction.
 #[derive(Clone, Copy)]
@@ -39,10 +39,10 @@ impl Scale {
     }
 }
 
-/// Returns the place of the button on the welcome screen.
-pub fn button(area: Rect) -> Rect {
+/// Returns the place of the hint on the welcome screen.
+pub fn hint(area: Rect) -> Rect {
     let scale = Scale::fitting(area);
-    Rect::new(scale.of(LEFT), area.bottom() - scale.of(BUTTON_UP), 246, 56)
+    Rect::new(scale.of(LEFT), area.bottom() - scale.of(HINT_UP), 336, 44)
 }
 
 fn number(bytes: &[u8], index: usize) -> i32 {
