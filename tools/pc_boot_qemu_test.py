@@ -85,15 +85,17 @@ def prepare(base, kernel, directory, scenario):
     return disk
 
 
-def boot(disk, directory, scenario, timeout):
+def boot(disk, directory, scenario, timeout, artifact_dir=None):
     serial = directory / f"{scenario}.serial"
     process = None
+    failed = True
     try:
         process = subprocess.Popen([
             "qemu-system-x86_64", "-machine", "pc,accel=tcg", "-m", "128M",
-            "-display", "none", "-no-shutdown", "-boot", "order=c,menu=off", "-net", "none",
+            "-display", "none", "-monitor", "stdio", "-no-shutdown",
+            "-boot", "order=c,menu=off", "-net", "none",
             "-serial", f"file:{serial}", "-drive", f"file={disk},format=raw,if=ide",
-        ], cwd=ROOT)
+        ], cwd=ROOT, stdin=subprocess.PIPE)
         expected = {
             "current": b"boot: kernel set=current",
             "damaged": b"boot: kernel set=fallback",
@@ -110,12 +112,23 @@ def boot(disk, directory, scenario, timeout):
                     time.sleep(0.5)
                     data = serial.read_bytes()
                     print(f"PASS {scenario}: {data.decode('utf-8', 'replace')}")
+                    failed = False
                     return data
             if process.poll() is not None:
                 raise RuntimeError(f"QEMU exited before {expected!r}: {data!r}")
             time.sleep(0.1)
         raise TimeoutError(f"{scenario}: missing {expected!r}: {data!r}")
     finally:
+        if failed and artifact_dir is not None and process is not None:
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                process.stdin.write(f"screendump {artifact_dir / (scenario + '.ppm')}\n".encode())
+                process.stdin.flush()
+                time.sleep(1)
+                if serial.exists():
+                    shutil.copy(serial, artifact_dir / (scenario + ".serial"))
+            except (OSError, ValueError):
+                pass
         if process is not None and process.poll() is None:
             process.terminate()
             process.wait(timeout=5)
@@ -128,13 +141,14 @@ def main():
     parser.add_argument("--scenario", choices=("current", "damaged", "missing", "large", "clustered"),
                         action="append")
     parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
     scenarios = args.scenario or ["current", "damaged", "missing", "large", "clustered"]
     with tempfile.TemporaryDirectory(prefix="pc-boot-qemu-", dir=ROOT / "target") as temporary:
         directory = Path(temporary)
         for scenario in scenarios:
             disk = prepare(args.disk, args.kernel, directory, scenario)
-            boot(disk, directory, scenario, args.timeout)
+            boot(disk, directory, scenario, args.timeout, args.artifacts)
     return 0
 
 
