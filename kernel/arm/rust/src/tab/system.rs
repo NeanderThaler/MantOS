@@ -1,9 +1,9 @@
-//! MantOS on the Galaxy Tab S: a shell above an on-screen keyboard. The log view
-//! has the kernel's messages on the left and the `status` program's picture on
-//! the right, while other programs come and go. With the Wi-Fi firmware and a
-//! network in the build, also a web server and a telnet shell. The micro-USB
-//! port is a serial port with the log and a shell for the PC. A microSD card
-//! appears in `/sd` ([`storage`]).
+//! MantOS on the Galaxy Tab S: the desktop, operated by touch and an on-screen
+//! keyboard. The log view has the kernel's messages on the left and the `status`
+//! program's picture on the right, while other programs come and go. With the
+//! Wi-Fi firmware and a network in the build, also a web server and a telnet
+//! shell. The micro-USB port is a serial port with the log and a shell for the
+//! PC. A microSD card appears in `/sd` ([`storage`]).
 //!
 //! It restarts into LineageOS when Home is pressed, after a long time without
 //! input and at the latest after the run time. The watchdog does the same if the
@@ -54,16 +54,22 @@ macro_rules! program {
     };
 }
 
-static FILES: [RamEntry; 3] = [
+static FILES: [RamEntry; 4] = [
     RamEntry::directory(
         "bin",
         &[
+            RamEntry::file(
+                "calc",
+                include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/calculator")),
+            ),
             program!("console"),
             program!("demo"),
+            program!("desktop"),
             program!("fileserver"),
             program!("hello"),
             program!("load"),
             program!("msh"),
+            program!("notepad"),
             program!("nslookup"),
             program!("parent"),
             program!("ping"),
@@ -73,6 +79,16 @@ static FILES: [RamEntry; 3] = [
             program!("webserver"),
             program!("worker"),
         ],
+    ),
+    RamEntry::directory(
+        "wallpapers",
+        &[RamEntry::file(
+            "1280x800.bmp",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../programs/desktop/wallpapers/1280x800.bmp"
+            )),
+        )],
     ),
     RamEntry::directory(
         "www",
@@ -214,6 +230,9 @@ fn run() -> Result<(), Stage> {
     #[cfg(not(wifi_firmware))]
     probe_wifi();
     unsafe { platform::feed_watchdog() };
+    if option_env!("MANTOS_TAB_G2D").is_some() {
+        mantos_arm_smoke::tab::g2d_test::run();
+    }
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
     #[cfg(wifi_firmware)]
     {

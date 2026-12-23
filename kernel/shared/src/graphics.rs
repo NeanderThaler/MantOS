@@ -83,6 +83,105 @@ impl DrawCommand {
     };
 }
 
+/// The largest width, height and row length of an image of a program.
+const IMAGE_MAX_SIZE: i32 = 4096;
+
+/// Where a program wants an image. `stride` is the distance between its rows.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Image {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    stride: u32,
+}
+
+/// Draws an image of palette numbers, described at `address`. The palette holds
+/// 256 colors in the format of the picture. Returns `1`, or `0` if something is
+/// wrong or cannot be read.
+pub fn image<T: Target>(canvas: &Canvas, address: u64, pixels: u64, palette: u64) -> u64 {
+    let mut image = Image {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        stride: 0,
+    };
+    let mut colors = [0u32; 256];
+    // SAFETY: Both are plain numbers.
+    let (image_bytes, palette_bytes) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(
+                core::ptr::addr_of_mut!(image).cast::<u8>(),
+                size_of::<Image>(),
+            ),
+            core::slice::from_raw_parts_mut(colors.as_mut_ptr().cast::<u8>(), size_of_val(&colors)),
+        )
+    };
+    if !T::copy_from_user(address, image_bytes) || !T::copy_from_user(palette, palette_bytes) {
+        return 0;
+    }
+    let Image {
+        x,
+        y,
+        width,
+        height,
+        stride,
+    } = image;
+    let sizes = 1..=IMAGE_MAX_SIZE;
+    if !sizes.contains(&width)
+        || !sizes.contains(&height)
+        || !(width as u32..=IMAGE_MAX_SIZE as u32).contains(&stride)
+    {
+        return 0;
+    }
+    let length = (height as usize - 1) * stride as usize + width as usize;
+    let Some(source) = T::user_memory(pixels, length, false) else {
+        return 0;
+    };
+    // SAFETY: The program may read all of it, and it does not run meanwhile.
+    let source = unsafe { &*source };
+    canvas.draw_image((x, y, width, height), source, stride as usize, &colors);
+    1
+}
+
+/// An arrow of 16x16 pixels: the black outline and the colored inside of each
+/// row.
+const CURSOR_SHAPE: [(u16, u16); CURSOR_SIZE] = [
+    (0x8000, 0x0000),
+    (0xc000, 0x0000),
+    (0xa000, 0x4000),
+    (0x9000, 0x6000),
+    (0x8800, 0x7000),
+    (0x8400, 0x7800),
+    (0x8200, 0x7c00),
+    (0x8100, 0x7e00),
+    (0x8080, 0x7f00),
+    (0x83c0, 0x7c00),
+    (0x9200, 0x6c00),
+    (0xa900, 0x4600),
+    (0xc900, 0x0600),
+    (0x8480, 0x0300),
+    (0x0480, 0x0300),
+    (0x0300, 0x0000),
+];
+pub const CURSOR_SIZE: usize = 16;
+
+/// Gives each pixel of the pointer: its place in the arrow and its color.
+pub fn cursor_pixels(color: u32, mut plot: impl FnMut(usize, usize, u32)) {
+    for (row, (outline, fill)) in CURSOR_SHAPE.iter().enumerate() {
+        for column in 0..CURSOR_SIZE {
+            let bit = 0x8000u16 >> column;
+            match (outline & bit != 0, fill & bit != 0) {
+                (true, _) => plot(column, row, 0),
+                (_, true) => plot(column, row, color),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Tells a program about the picture. Returns `1`, or `0` for a bad address.
 pub fn info<T: Target>(canvas: &Canvas, address: u64) -> u64 {
     let format = canvas.format();

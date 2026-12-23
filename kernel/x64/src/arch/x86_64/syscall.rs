@@ -5,19 +5,6 @@ use mantos_core::syscall::*;
 
 use crate::process::Pc;
 
-const IMAGE_MAX_SIZE: i32 = 4096;
-
-/// Where to draw an image. `stride` is the distance between its rows.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Image {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub stride: u32,
-}
-
 #[repr(C)]
 pub struct MouseEvent {
     pub dx: i16,
@@ -67,42 +54,7 @@ fn gfx_image(pointer: u64, pixels: u64, palette_pointer: u64) -> u64 {
     let Some(framebuffer) = crate::drivers::framebuffer::get() else {
         return 0;
     };
-    let mut image = Image { x: 0, y: 0, width: 0, height: 0, stride: 0 };
-    let mut palette = [0u32; 256];
-    let (image_bytes, palette_bytes) = unsafe {
-        (
-            core::slice::from_raw_parts_mut(
-                core::ptr::addr_of_mut!(image) as *mut u8,
-                core::mem::size_of::<Image>(),
-            ),
-            core::slice::from_raw_parts_mut(
-                palette.as_mut_ptr() as *mut u8,
-                core::mem::size_of_val(&palette),
-            ),
-        )
-    };
-    if !crate::process::memory::copy_from_user(pointer, image_bytes)
-        || !crate::process::memory::copy_from_user(palette_pointer, palette_bytes)
-    {
-        return 0;
-    }
-    let Image { x, y, width, height, stride } = image;
-    let sizes = 1..=IMAGE_MAX_SIZE;
-    if !sizes.contains(&width)
-        || !sizes.contains(&height)
-        || !(width as u32..=IMAGE_MAX_SIZE as u32).contains(&stride)
-    {
-        return 0;
-    }
-    let length = (height as usize - 1) * stride as usize + width as usize;
-    if !crate::process::memory::valid_user_range(pixels, length) {
-        return 0;
-    }
-    let pixels = unsafe { core::slice::from_raw_parts(pixels as *const u8, length) };
-    framebuffer
-        .back_buffer()
-        .draw_image((x, y, width, height), pixels, stride as usize, &palette);
-    1
+    graphics::image::<Pc>(framebuffer.back_buffer(), pointer, pixels, palette_pointer)
 }
 
 fn gfx_mode(width: u64, height: u64) -> u64 {
