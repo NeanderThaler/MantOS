@@ -8,6 +8,7 @@ The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optiona
 | `network.yml` | Kernel | At the start |
 | `startup.yml` | Kernel | At the start |
 | `desktop.yml` | [Desktop](programs/desktop.md) | When it starts |
+| `password.yml` | [Telnetd](programs/telnetd.md), [fileserver](programs/fileserver.md), [passwd](programs/passwd.md) | At startup and for each new login |
 
 On the PC the files are on the disk. `make copystuff` copies the examples from [config](../config/) there, but never over existing files. On the Raspberry Pi they are part of the image and cannot be changed while it runs; `kernel/arm/rust/build.py` writes them.
 
@@ -47,7 +48,7 @@ programs:
   - /bin/top 5
 ```
 
-These programs start in the background after boot, in this order. Each entry is the full path and up to four arguments, separated by spaces. If one cannot be started, the others still are. `programs:` with nothing below starts none. Without the file, the web server and telnet start, and on the Raspberry Pi also `status`.
+These programs start in the background after boot, in this order. Each entry is the full path and up to four arguments, separated by spaces. If one cannot be started, the others still are. `programs:` with nothing below starts none. Without the file, the web server starts and telnet starts only when a valid system password exists; on the Raspberry Pi `status` also starts.
 
 ## Desktop
 
@@ -58,6 +59,26 @@ screen:
 ```
 
 The desktop writes this file when you choose another **Screen size** in the menu. It changes only the two numbers. If the file has an error, it stays as it is, and the size is not saved. Without this file, the older `/DESKTOP.CFG` with `resolution=1920x1080` is still read.
+
+## System password
+
+One password protects every way into MantOS over the network: the shell with [telnetd](programs/telnetd.md) and the files with [fileserver](programs/fileserver.md). Without it, both do not start. The web server and the keyboard need no password.
+
+- **PC:** set or change it with [passwd](programs/passwd.md).
+- **Raspberry Pi:** the password is part of the image. Set `MANTOS_PASSWORD` when you [build it](../kernel/arm/rust/README.md#mantos-with-the-status-display).
+
+`password.yml` contains only a hash, from which nobody can read the password:
+
+```yaml
+algorithm: pbkdf2-sha256
+iterations: 20000
+salt: 32 hexadecimal digits
+hash: 64 hexadecimal digits
+```
+
+If the file is damaged, nobody gets in. Delete it and set a new password.
+
+**What it does not protect:** telnet and HTTP send the password without encryption, so use them only in your own network. MantOS has no users, so every program on the machine can read and replace the file.
 
 ## Format
 

@@ -9,6 +9,15 @@ shift
 out=$tree/target/board
 mkdir -p "$out"
 rm -f "$out"/*
+# The owner can choose the password with MANTOS_PASSWORD=... in the .env file of the main
+# folder. Otherwise each image gets a random one, which board_check.py reads.
+settings=$(dirname "$tree")/MantOS/.env
+if [ -z "$MANTOS_PASSWORD" ] && [ -f "$settings" ]; then
+  MANTOS_PASSWORD=$(tr -d '\r' < "$settings" | sed -n 's/^MANTOS_PASSWORD=//p' | head -1)
+fi
+[ -n "$MANTOS_PASSWORD" ] || MANTOS_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+export MANTOS_PASSWORD
+printf '%s' "$MANTOS_PASSWORD" > "$out/password.txt"
 export CARGO_TARGET_DIR=$W/board/$(basename "$tree")
 # The device tree of the real board is optional; it contains its serial number.
 board_tree=()

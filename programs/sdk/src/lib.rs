@@ -12,6 +12,8 @@ mod heap;
 #[path = "../../../kernel/shared/src/yaml.rs"]
 pub mod yaml;
 
+pub mod password;
+
 #[cfg(not(any(target_arch = "x86_64", target_arch = "arm")))]
 compile_error!("the MantOS SDK syscall runtime supports only x86-64 int 0x80 and ARM svc");
 
@@ -79,6 +81,7 @@ const SYS_PING_RECEIVE: u64 = 65;
 const SYS_FS_DELETE: u64 = 66;
 const SYS_NET_CONNECT: u64 = 67;
 const SYS_FS_MAKE_DIR: u64 = 68;
+const SYS_RANDOM: u64 = 69;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -649,6 +652,16 @@ pub fn make_directory(path: &str) -> bool {
         return false;
     }
     result_equals(syscall1(SYS_FS_MAKE_DIR, pointer(buffer.as_ptr())), 1)
+}
+
+/// Fills at most 256 bytes with random numbers.
+pub fn random(output: &mut [u8]) -> bool {
+    result_equals(syscall3(
+        SYS_RANDOM,
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+        ZERO,
+    ), 1)
 }
 
 pub fn socket() -> i64 {
