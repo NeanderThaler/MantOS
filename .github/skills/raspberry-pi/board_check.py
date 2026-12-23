@@ -99,6 +99,21 @@ def shows(command, wanted):
     return action
 
 
+def modules():
+    """The fallback answers after a crash, and a new version replaces it."""
+    def version():
+        return shell.run("messages module-call version").strip()
+
+    before = version()
+    shell.run("messages module-call crash")
+    fallback = version()
+    shell.run("module replace test-module /bin/testmodule")
+    time.sleep(1)
+    after = version()
+    assert (before, fallback, after) == ("current", "fallback", "current"), (before, fallback, after)
+    return " | ".join(shell.run("module").strip().splitlines())
+
+
 def curl(*arguments):
     result = subprocess.run(
         ["curl", "-sS", "-m", "20", "-u", f"mantos:{password}", "-w",
@@ -184,6 +199,8 @@ check("1 MB there and back", there_and_back)
 check("many programs", many_programs)
 check("web page", page)
 time.sleep(max(0, appeared + min(options.stay, 40) - time.time()))
+if "test-module" in shell.run("module"):
+    check("crash and replacement of a module", modules)
 check("records at the end", save_records)
 check("restart", restart)
 say("ALL CORRECT" if not failed else f"FAILED: {failed}")
