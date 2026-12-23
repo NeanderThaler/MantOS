@@ -59,6 +59,8 @@ serial-network = []
 usb-thread = []
 # Show USB diagnostics on the ST7789 if the network does not start.
 usb-diagnosis = []
+# Allows the USB-storage diagnostic to write one sector. Never enable in the normal image.
+usb-storage-write = []
 # Mirror the kernel console to the firmware framebuffer (system image only).
 hdmi = []
 

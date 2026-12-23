@@ -229,6 +229,8 @@ fn fail(stage: Stage) -> ! {
 }
 
 extern "C" fn first() {
+    #[cfg(feature = "usb-storage-write")]
+    usb_thread::storage_diagnostic();
     let result = run();
     usb_thread::report_round_times();
     match result {
