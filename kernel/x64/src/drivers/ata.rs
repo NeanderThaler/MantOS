@@ -67,7 +67,7 @@ impl AtaDrive {
         };
         let mut offset = 0usize;
         while offset < buffer.len() {
-            let maximum = if self.lba48 { MAX_RUN } else { 255 };
+            let maximum = self.run_limit();
             let count = ((buffer.len() - offset) / SECTOR_SIZE).min(maximum);
             if !self.begin_transfer(lba + (offset / SECTOR_SIZE) as u64, count, command) {
                 return false;
@@ -102,7 +102,7 @@ impl AtaDrive {
         };
         let mut offset = 0usize;
         while offset < buffer.len() {
-            let maximum = if self.lba48 { MAX_RUN } else { 255 };
+            let maximum = self.run_limit();
             let count = ((buffer.len() - offset) / SECTOR_SIZE).min(maximum);
             if !self.begin_transfer(lba + (offset / SECTOR_SIZE) as u64, count, command) {
                 return false;
@@ -169,19 +169,26 @@ impl AtaDrive {
         (count != 0).then_some(count)
     }
 
+    fn run_limit(&self) -> usize {
+        if self.lba48 { MAX_RUN } else { 255 }
+    }
+
     fn begin_transfer(&mut self, lba: u64, count: usize, command: u8) -> bool {
         let Some(end) = lba.checked_add(count as u64) else {
             return false;
         };
-        if (!self.lba48 && (lba > MAX_LBA_28BIT || end > (1u64 << 28) || count > 255))
-            || (self.lba48 && (end > (1u64 << 48) || count > MAX_RUN))
-            || !self.wait_not_busy()
-        {
+        let within_limit = if self.lba48 {
+            end <= (1u64 << 48) && count <= self.run_limit()
+        } else {
+            lba <= MAX_LBA_28BIT && end <= (1u64 << 28) && count <= self.run_limit()
+        };
+        if !within_limit || !self.wait_not_busy() {
             return false;
         }
 
         if self.lba48 {
             outb(DRIVE_HEAD, 0x40);
+            self.delay_400ns();
             outb(SECTOR_COUNT, (count >> 8) as u8);
             outb(LBA_LOW, (lba >> 24) as u8);
             outb(LBA_MID, (lba >> 32) as u8);
@@ -192,12 +199,12 @@ impl AtaDrive {
             outb(LBA_HIGH, (lba >> 16) as u8);
         } else {
             outb(DRIVE_HEAD, 0xe0 | ((lba >> 24) as u8 & 0x0f));
+            self.delay_400ns();
             outb(SECTOR_COUNT, count as u8);
             outb(LBA_LOW, lba as u8);
             outb(LBA_MID, (lba >> 8) as u8);
             outb(LBA_HIGH, (lba >> 16) as u8);
         }
-        self.delay_400ns();
         outb(COMMAND, command);
         self.delay_400ns();
 

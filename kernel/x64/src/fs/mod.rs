@@ -85,12 +85,11 @@ impl PageAllocator for PcPages {
     }
 }
 
-pub type PcDevice = AtaDrive;
-pub type PcFiles = WithMemoryFiles<Option<Fat32<PcDevice>>, PcPages>;
+pub type PcFiles = WithMemoryFiles<Option<Fat32<AtaDrive>>, PcPages>;
 static mut FILE_SYSTEM: PcFiles = WithMemoryFiles::new(None, PcPages);
 
 /// Used through [`file_system`], so that only one thread needs the list of entries.
-impl FileSystem for Fat32<PcDevice> {
+impl FileSystem for Fat32<AtaDrive> {
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
         const DIRECTORY: u8 = 0x10;
         let entries = unsafe { &mut *core::ptr::addr_of_mut!(DIRECTORY_ENTRIES) };
@@ -139,7 +138,7 @@ pub struct FileSystemGuard {
 }
 
 impl FileSystemGuard {
-    fn disk(&mut self) -> Option<&mut Fat32<PcDevice>> {
+    fn disk(&mut self) -> Option<&mut Fat32<AtaDrive>> {
         self.file_system.inner_mut().as_mut()
     }
 

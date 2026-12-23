@@ -9,6 +9,3 @@ name = "mantos_core"
 path = "src/lib.rs"
 
 [dependencies]
-
-[features]
-cached-tests = []

@@ -705,6 +705,35 @@ fn mount_rejects_multiple_partitions_and_first_valid_skips_invalid_ones() {
 }
 
 #[test]
+fn ranged_reads_do_not_rescan_the_whole_chain() {
+    let mut fat = mounted();
+    fat.write_file("/BIG.BIN", &vec![7; 100 * SECTOR_SIZE])
+        .unwrap();
+    let before = fat.device().read_count;
+    let mut output = [0; SECTOR_SIZE];
+    fat.read_file_range("/BIG.BIN", 0, &mut output).unwrap();
+
+    let reads = fat.device().read_count - before;
+    assert!(reads < 20, "{reads} reads for one sector");
+}
+
+#[test]
+fn sequential_ranged_reads_do_not_rescan_previous_clusters() {
+    let mut fat = mounted();
+    fat.write_file("/BIG.BIN", &vec![7; 100 * SECTOR_SIZE])
+        .unwrap();
+    let before = fat.device().read_count;
+    for offset in (0..100 * SECTOR_SIZE).step_by(4 * SECTOR_SIZE) {
+        let mut output = [0; 4 * SECTOR_SIZE];
+        fat.read_file_range("/BIG.BIN", offset as u64, &mut output)
+            .unwrap();
+    }
+
+    let reads = fat.device().read_count - before;
+    assert!(reads < 200, "{reads} reads for sequential ranges");
+}
+
+#[test]
 fn the_work_for_a_file_grows_only_with_its_size() {
     let mut fat = mounted();
     let mut reads = |clusters: usize| {
