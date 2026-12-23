@@ -6,6 +6,7 @@ use crate::syscall::WRITE_CAPACITY;
 use crate::terminal_calls as terminal;
 
 const INVALID: u64 = u64::MAX;
+pub const STREAM_ERROR: u64 = u64::MAX - 1;
 
 /// The screen and keyboard of a target.
 pub trait Console {
@@ -28,34 +29,55 @@ fn write_terminal<T: Target>(id: u64, bytes: &[u8]) -> u64 {
 }
 
 pub fn write_char<T: Target>(byte: u8) -> u64 {
-    match current_terminal::<T>() {
-        0 => T::Console::write_byte(byte),
-        id => {
-            write_terminal::<T>(id, &[byte]);
+    let handle = crate::io::current_streams::<T>().map_or(0, |streams| streams.output);
+    if handle != 0 {
+        if crate::io::write_handle::<T>(handle, &[byte]).is_err() {
+            return STREAM_ERROR;
+        }
+    } else {
+        match current_terminal::<T>() {
+            0 => T::Console::write_byte(byte),
+            id => {
+                write_terminal::<T>(id, &[byte]);
+            }
         }
     }
     byte.into()
 }
 
 pub fn write_bytes<T: Target>(address: u64, length: u64) -> u64 {
-    write::<T>(address, length, T::Console::write_text)
+    write_stream::<T>(address, length, T::Console::write_text, false)
 }
 
 pub fn write_screen<T: Target>(address: u64, length: u64) -> u64 {
-    write::<T>(address, length, T::Console::write_screen)
+    write_stream::<T>(address, length, T::Console::write_screen, false)
 }
 
-fn write<T: Target>(address: u64, length: u64, output: fn(&str)) -> u64 {
+pub fn write_error_bytes<T: Target>(address: u64, length: u64) -> u64 {
+    write_stream::<T>(address, length, T::Console::write_text, true)
+}
+
+fn write_stream<T: Target>(address: u64, length: u64, output: fn(&str), error: bool) -> u64 {
     if length == 0 {
         return 0;
     }
-    let bytes = (length <= WRITE_CAPACITY)
+    let handle = crate::io::current_streams::<T>().map_or(0, |streams| {
+        if error { streams.error } else { streams.output }
+    });
+    let capacity = if handle == 0 { WRITE_CAPACITY } else { crate::io::FILE_CHUNK as u64 };
+    let bytes = (length <= capacity)
         .then(|| T::user_memory(address, length as usize, false))
         .flatten();
     let Some(bytes) = bytes else {
         return INVALID;
     };
     let bytes = unsafe { &*bytes };
+    if handle != 0 {
+        return match crate::io::write_handle::<T>(handle, bytes) {
+            Ok(count) => count as u64,
+            Err(_) => STREAM_ERROR,
+        };
+    }
     let id = current_terminal::<T>();
     if id != 0 {
         return write_terminal::<T>(id, bytes);
@@ -71,16 +93,37 @@ pub fn write_unicode<T: Target>(scalar: u64) -> u64 {
     let Some(character) = u32::try_from(scalar).ok().and_then(char::from_u32) else {
         return INVALID;
     };
-    match current_terminal::<T>() {
-        0 => T::Console::write_character(character),
-        id => {
-            write_terminal::<T>(id, character.encode_utf8(&mut [0; 4]).as_bytes());
+    let handle = crate::io::current_streams::<T>().map_or(0, |streams| streams.output);
+    if handle != 0 {
+        if crate::io::write_handle::<T>(
+            handle,
+            character.encode_utf8(&mut [0; 4]).as_bytes(),
+        )
+        .is_err()
+        {
+            return STREAM_ERROR;
+        }
+    } else {
+        match current_terminal::<T>() {
+            0 => T::Console::write_character(character),
+            id => {
+                write_terminal::<T>(id, character.encode_utf8(&mut [0; 4]).as_bytes());
+            }
         }
     }
     scalar
 }
 
 pub fn read_char<T: Target>() -> u64 {
+    let handle = crate::io::current_streams::<T>().map_or(0, |streams| streams.input);
+    if handle != 0 {
+        let mut byte = [0];
+        return if crate::io::read_handle::<T>(handle, &mut byte, false) > 0 {
+            u64::from(byte[0])
+        } else {
+            0
+        };
+    }
     match current_terminal::<T>() {
         0 => T::Console::read_key(),
         id => terminal::read_key::<T>(id),

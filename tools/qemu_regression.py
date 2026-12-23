@@ -110,7 +110,10 @@ def _password_file(directory, password):
 def _read_until(client, needle):
     data = b""
     while needle not in data:
-        received = client.recv(4096)
+        try:
+            received = client.recv(4096)
+        except OSError as error:
+            raise RuntimeError(f"read before {needle!r} stopped with {data!r}") from error
         if not received:
             raise RuntimeError(f"connection closed before {needle!r}: {data!r}")
         data += received
@@ -233,6 +236,64 @@ def _check_idle_clients(web_port, telnet_port):
         shells = _read_until(client, b"msh> ").count(b" msh\r\n")
         if shells != 1:
             raise RuntimeError(f"{shells} shells are running for one client")
+
+
+def _check_pipes(telnet_port):
+    def command(shell, text):
+        shell.sendall(text.encode() + b"\r\n")
+        return _read_until(shell, b"msh> ")
+
+    def memory(shell):
+        shell.sendall(b"top\r\n")
+        output = _read_until(shell, b"top> ")
+        shell.sendall(b"quit\r\n")
+        _read_until(shell, b"msh> ")
+        return int(re.search(rb"Mem pool: (\d+)", output)[1])
+
+    with _telnet(telnet_port, 90) as shell:
+        output = command(shell, "ls | grep txt")
+        if b"hello.txt" not in output.lower() or b"bin/" in output.lower():
+            raise RuntimeError(f"ls | grep txt failed: {output!r}")
+        command(shell, "cp /bin/hello /tmp/source")
+        command(shell, "cat /tmp/source > /tmp/a.txt")
+        command(shell, "cat /tmp/a.txt >> /tmp/a.txt")
+        output = command(shell, "cat < /tmp/a.txt")
+        if output.count(b"Hello from MantOS!") != 2:
+            raise RuntimeError(f"file redirection round trip failed: {output!r}")
+        command(shell, "worker write-keep")
+        checksum = 0x811C9DC5
+        for _ in range(1024 * 1024):
+            checksum = ((checksum ^ 37) * 0x01000193) & 0xFFFFFFFF
+        command(shell, "cat < /tmp/large.bin | cat > /tmp/copy.bin")
+        output = command(shell, f"worker verify /tmp/copy.bin 1048576 {checksum}")
+        if b"verify-ok" not in output:
+            raise RuntimeError(f"large pipeline checksum failed: {output!r}")
+        output = command(shell, "cat < /tmp/large.bin | grep x")
+        if b"grep: line is too long" not in output:
+            raise RuntimeError(f"early reader did not end the pipeline: {output!r}")
+        before = memory(shell)
+        for _ in range(50):
+            command(shell, "ls|grep txt")
+        after = memory(shell)
+        if before != after:
+            raise RuntimeError(f"pipelines leaked memory: {before} != {after}")
+        shell.sendall(b"ps\r\n")
+        processes = _read_until(shell, b"msh> ")
+        if b" load\r\n" in processes or processes.count(b" msh\r\n") != 1:
+            raise RuntimeError(f"pipelines left processes: {processes!r}")
+        shell.sendall(b"load 1 100 | cat\r\n")
+        time.sleep(0.2)
+        shell.sendall(b"\x03")
+        output = _read_until(shell, b"msh> ")
+        if b"^C" not in output:
+            raise RuntimeError(f"Ctrl+C did not end the pipeline: {output!r}")
+        shell.sendall(b"ps\r\n")
+        processes = _read_until(shell, b"msh> ")
+        if b" load\r\n" in processes or processes.count(b" msh\r\n") != 1:
+            raise RuntimeError(f"Ctrl+C left pipeline processes: {processes!r}")
+        for path in ("/tmp/source", "/tmp/a.txt", "/tmp/large.bin", "/tmp/copy.bin"):
+            command(shell, f"rm {path}")
+    print("PASS: pipes, large checksum, redirection, early reader, Ctrl+C, and 50 pipelines")
 
 
 def _check_memory_files(telnet_port):
@@ -453,6 +514,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         print("PASS: idle web and telnet clients do not block others")
         _check_ping_interrupt(telnet_port)
         _check_file_write(telnet_port)
+        _check_pipes(telnet_port)
         _check_modules(telnet_port, port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")

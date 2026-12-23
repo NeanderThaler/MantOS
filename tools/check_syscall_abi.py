@@ -11,8 +11,10 @@ DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
-SYSCALL_COUNT = 84
-SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT))
+SYSCALL_COUNT = 90
+# Reserved for another branch. Remove this set when calls 84 and 85 are added.
+SYSCALL_GAPS = frozenset({84, 85})
+SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) - SYSCALL_GAPS
 
 
 def read(relative):
@@ -94,14 +96,10 @@ def main():
     )
 
     assigned = SYSCALL_NUMBERS
-    if len(kernel_names) != SYSCALL_COUNT or set(kernel_names.values()) != assigned:
-        problems.append(
-            f"dispatcher does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1}"
-        )
-    if len(documented_rows) != SYSCALL_COUNT or set(documented_names.values()) != assigned:
-        problems.append(
-            f"documentation does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1}"
-        )
+    if len(kernel_names) != len(assigned) or set(kernel_names.values()) != assigned:
+        problems.append("dispatcher syscall numbers do not match the assigned set")
+    if len(documented_rows) != len(assigned) or set(documented_names.values()) != assigned:
+        problems.append("documentation syscall numbers do not match the assigned set")
     if set(kernel_names) != set(documented_names):
         problems.append("documentation symbolic names differ from dispatcher names")
     for name, number in kernel_names.items():
@@ -130,7 +128,7 @@ def main():
 
     print(
         f"PASS: {len(kernel_names)} dispatcher calls match "
-        f"{len(documented_rows)} documented rows numbered 0 through {SYSCALL_COUNT - 1}"
+        f"{len(documented_rows)} documented rows in the assigned syscall set"
     )
     print(f"PASS: SDK covers all {len(sdk)} calls and no program bypasses it")
     return 0
