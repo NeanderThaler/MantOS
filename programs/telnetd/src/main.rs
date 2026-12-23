@@ -319,9 +319,7 @@ fn open_listener() -> Option<u64> {
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
     if let Err(error) = sdk::password::load() {
-        sdk::write_str("telnetd: ");
-        sdk::write_str(error.message());
-        sdk::write_str("\n");
+        sdk::write_line(&[b"telnetd: ", error.message().as_bytes()]);
         return 1;
     }
     let mut announced = false;
@@ -335,9 +333,8 @@ pub extern "C" fn app_main() -> u64 {
             return 1;
         };
         if !announced {
-            sdk::write_str("telnetd: listening on ");
-            sdk::write_bytes(sdk::AddressText::new(sdk::network_info().ip).as_bytes());
-            sdk::write_str(":23\n");
+            let address = sdk::AddressText::new(sdk::network_info().ip);
+            sdk::write_line(&[b"telnetd: listening on ", address.as_bytes(), b":23"]);
             announced = true;
         }
         loop {

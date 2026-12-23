@@ -203,6 +203,19 @@ pub fn write_str(text: &str) {
     write_bytes(text.as_bytes());
 }
 
+/// Writes the parts of one line at once, so that no output of another program gets
+/// between them. What does not fit into 256 bytes is cut off.
+pub fn write_line(parts: &[&[u8]]) {
+    let mut line = [0u8; 256];
+    let mut length = 0;
+    for &byte in parts.iter().copied().flatten().take(line.len() - 1) {
+        line[length] = byte;
+        length += 1;
+    }
+    line[length] = b'\n';
+    write_bytes(&line[..=length]);
+}
+
 /// Writes one character to the console.
 pub fn write_unicode(character: char) {
     syscall1(SYS_WRITE_UNICODE, from_u32(character as u32));
