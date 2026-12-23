@@ -73,6 +73,18 @@ fn start(arguments: &[&str]) -> Option<u32> {
     (id >= 0).then_some(id as u32)
 }
 
+/// Waits at most a second until a service has started. Any other result than
+/// `NoService`, also a timeout, means that it is there.
+fn wait_for(service: &str) {
+    let mut answer = [0u8; 1];
+    for _ in 0..100 {
+        match sdk::service::call(service, &[], &mut answer, 1) {
+            Err(Error::NoService) => sleep(1),
+            _ => return,
+        }
+    }
+}
+
 fn stop(id: u32) {
     let _ = sdk::kill(id);
     let _ = sdk::wait(id);
@@ -233,7 +245,8 @@ fn speed() -> u64 {
         sdk::write_str("speed: service start failed\n");
         return 1;
     }
-    sdk::wait_event(2);
+    wait_for("echo");
+    wait_for("share");
     let small = [0u8; 1];
     let mut answer = [0u8; 4096];
     let start = sdk::ticks();

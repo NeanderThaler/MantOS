@@ -95,7 +95,7 @@ def shows(command, wanted):
     def action():
         output = shell.run(command)
         assert wanted in output, repr(output)
-        return " | ".join(output.strip().splitlines()[-4:])
+        return " | ".join(output.strip().splitlines()[-5:])
     return action
 
 

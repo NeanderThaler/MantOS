@@ -48,7 +48,7 @@ cd /mnt/c/Projects/MantOS
 bash run.sh
 ```
 
-[run.sh](../run.sh) checks for `mantoshdd.img` and executes `make runMant`. The Makefile mounts the partition to copy the boot files, so WSL root access or an interactive `sudo` password may be required. See [the repository README](../README.md) for toolchain details.
+[run.sh](../run.sh) checks for `mantoshdd.img` and executes `make runMant`. The Makefile creates or updates the image with mtools, without mounting it or requiring root. See [the repository README](../README.md) for toolchain details.
 
 ## Source map
 

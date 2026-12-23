@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -30,7 +31,7 @@ KEYS = {"/": "shift-7", " ": "spc", "\n": "ret"}
 PASSWORD = b""
 OLD_PASSWORD = b""
 NEW_PASSWORD = b""
-MCOPY = Path.home() / ".cache/mantos-qa/root/usr/bin/mcopy"
+MCOPY = "mcopy"
 
 
 def _monitor(process, command):
@@ -92,8 +93,7 @@ def _login_fails(port, password):
 
 
 def _mcopy(disk, source, destination):
-    mcopy = MCOPY if MCOPY.exists() else "mcopy"
-    subprocess.run([mcopy, "-o", "-i", f"{disk}@@1048576", source, destination], check=True)
+    subprocess.run([MCOPY, "-o", "-i", f"{disk}@@1048576", source, destination], check=True)
 
 
 def _password_file(directory, password):
@@ -365,8 +365,7 @@ def _write_startup_list(disk, run_dir):
     """Another implementation of FAT32 must accept the folders made by MantOS."""
     startup = run_dir / "startup.yml"
     startup.write_text("programs:\n  - /bin/hello\n  - /bin/telnetd\n")
-    mcopy = Path.home() / ".cache/mantos-qa/root/usr/bin/mcopy"
-    subprocess.run([mcopy if mcopy.exists() else "mcopy", "-o", "-i", f"{disk}@@1048576",
+    subprocess.run([MCOPY, "-o", "-i", f"{disk}@@1048576",
                     startup, "::/MantOS/conf/startup.yml"], check=True)
 
 
@@ -395,7 +394,7 @@ def _prepare_modules(disk, run_dir):
     _mcopy(disk, str(fallback), "::/MantOS/kernel/fallback/test-module")
 
 
-def run(disk, kernel, qemu, timeout, run_dir):
+def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
     global PASSWORD, OLD_PASSWORD, NEW_PASSWORD
     PASSWORD = secrets.token_hex(16).encode()
     OLD_PASSWORD = PASSWORD
@@ -558,6 +557,15 @@ def run(disk, kernel, qemu, timeout, run_dir):
         process.wait(timeout=5)
     except Exception:
         print(serial.read_text(errors="replace")[-12000:])
+        if artifact_dir is not None:
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                _monitor(process, f"screendump {artifact_dir / 'regression.ppm'}")
+                time.sleep(1)
+                for log in run_dir.glob("serial*.log"):
+                    shutil.copy(log, artifact_dir / log.name)
+            except (OSError, ValueError):
+                pass
         raise
     finally:
         _stop_process(process)
@@ -570,10 +578,11 @@ def main():
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per step")
+    parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
         try:
-            run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory))
+            run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory), args.artifacts)
         except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.TimeoutExpired) as error:
             print(f"FAIL: {error}", file=sys.stderr)
             return 1
