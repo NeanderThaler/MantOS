@@ -272,14 +272,14 @@ impl AtaDrive {
 fn inw(port: u16) -> u16 {
     let value: u16;
     unsafe {
-        asm!("in ax, dx", in("dx") port, out("ax") value, options(nomem, nostack));
+        asm!("in ax, dx", in("dx") port, out("ax") value, options(nostack));
     }
     value
 }
 
 fn outw(port: u16, value: u16) {
     unsafe {
-        asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack));
+        asm!("out dx, ax", in("dx") port, in("ax") value, options(nostack));
     }
 }
 
