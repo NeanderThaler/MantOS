@@ -14,6 +14,7 @@ This section documents the source directories in [programs/](../../programs/). T
 | `msh` | User-mode shell, filesystem commands, process launching, and console editor | [MantOS Shell](msh.md) |
 | `parent` | Process creation, waiting, and error-handling test application | [Parent process test](parent.md) |
 | `worker` | Private-memory, filesystem, scheduling, and exit-status test process | [Worker process test](worker.md) |
+| `messages` | Named-service echo, crash checks, shared pages, and measurements | [Messages](messages.md) |
 | `top` | Process list, termination, memory, and CPU monitor | [Process monitor](top.md) |
 | `status` | System status on a small display, for the Raspberry Pi and the PC | [Status display](status.md) |
 | `console` | Full-screen shell terminal for the Raspberry Pi and the PC | [Console](console.md) |

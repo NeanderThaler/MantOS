@@ -19,6 +19,7 @@ wsl.exe bash -l /mnt/c/Projects/WORKTREE/.github/skills/mantos-checks/check.sh /
 
 - The last line is `ALL OK` or `SOME CHECKS FAILED` with the path of the log. Anything else means that the script itself stopped.
 - Start `pc` and `full` in the background. You can change files again as soon as `copied` is shown.
+- Never build in `/mnt/c`: it is many times slower, and several builds there at once have frozen WSL. For a single command use `dev.sh WORKTREE COMMAND...`, which runs it in a copy inside of WSL.
 - Only one `pc` or `full` check runs at a time on this PC; the others wait. Wrap an emulator that you start yourself in `flock /tmp/mantos-heavy.lock COMMAND`, but not `check.sh`, which would then wait for itself.
 - If no WSL command answers any more, WSL is frozen. Make sure that nobody else uses it, then `wsl --shutdown`. Commands from that time say nothing about the code.
 - For a push, commit first and test exactly that state. Report what was not tested.

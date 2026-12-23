@@ -14,7 +14,7 @@ mkdir -p "$C"
 # Two checks of the same worktree would disturb each other.
 exec 9> "$C.lock"
 flock -n 9 || { echo "a check of this worktree is still running"; exit 1; }
-rsync -a --delete --checksum --exclude .git --exclude target/ --exclude build/ \
+rsync -a --delete --exclude .git --exclude target/ --exclude build/ \
   --exclude entry.o --exclude '*.bin' --exclude '*.elf' --exclude '*.img' "$tree/" "$C/" || exit 1
 echo "copied $(basename "$tree")"
 cd "$C" || exit 1
@@ -63,7 +63,8 @@ run "documentation" python3 '#documentation/validate_docs.py'
 disk=$C/target/disk.img
 base=${MANTOS_DISK:-$(dirname "$tree")/MantOS/mantoshdd.img}
 mkdir -p "$C/target"
-cp "$base" "$disk" || { echo "FAIL  no disk image; set MANTOS_DISK"; fail=1; finish; }
+# Reading it from the Windows disk takes long, so a copy stays in WSL.
+cp -u "$base" "$W/base-disk.img" && cp "$W/base-disk.img" "$disk" || { echo "FAIL  no disk image; set MANTOS_DISK"; fail=1; finish; }
 run "pre-kernel" make bootkernel
 mcopy -o -i "$disk@@1048576" kernel.sys ::/KERNEL.SYS || fail=1
 for name in $programs; do
