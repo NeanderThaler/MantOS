@@ -44,6 +44,8 @@ pub struct Canvas<S: Surface> {
     failed: bool,
     region: Rect,
     clip: Rect,
+    /// How many pixels the screen has for each one of the program.
+    pub scale: u32,
 }
 
 impl<S: Surface> Canvas<S> {
@@ -56,6 +58,7 @@ impl<S: Surface> Canvas<S> {
             failed: false,
             region: Rect::EMPTY,
             clip: Rect::EMPTY,
+            scale: 1,
         }
     }
 
@@ -112,16 +115,56 @@ impl<S: Surface> Canvas<S> {
         self.push(sdk::DrawCommand::rect(x, y, width, height, color));
     }
 
-    /// Paints the region with the same part of a picture that covers the screen.
-    pub fn image(&mut self, pixels: &[u8], width: usize, palette: &[u32; 256]) {
+    /// Paints a picture with `scale()` pixels for each one of the program in each
+    /// direction, as far as the clip allows. Its bytes pick colors of the palette.
+    pub fn picture(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        pixels: &[u8],
+        palette: &[Color; 256],
+    ) {
+        let visible = Rect::new(x, y, width, height).intersect(self.clip);
+        if visible.is_empty() {
+            return;
+        }
+        let palette = palette.map(|[red, green, blue]| self.info.rgb(red, green, blue));
+        // Commands collected so far come first.
+        self.finish();
+        let factor = self.scale as i32;
+        let stride = width * factor;
+        let start = (visible.y - y) * factor * stride + (visible.x - x) * factor;
+        let image = sdk::Image {
+            x: visible.x * factor,
+            y: visible.y * factor,
+            width: visible.width * factor,
+            height: visible.height * factor,
+            stride: stride as u32 | if factor > 1 { sdk::IMAGE_NATIVE } else { 0 },
+        };
+        self.failed |= !self.surface.image(&image, &pixels[start as usize..], &palette);
+    }
+
+    /// Paints the region with the same part of a picture that covers the screen,
+    /// which has `scale` pixels for each one of the program in each direction.
+    pub fn image(&mut self, pixels: &[u8], width: usize, palette: &[u32; 256], scale: u32) {
         let Rect { x, y, width: columns, height: rows } = self.region;
-        let start = y as usize * width + x as usize;
+        let start = (y as usize * width + x as usize) * scale as usize;
         if self.region.is_empty() || start >= pixels.len() {
             return;
         }
         // Commands collected so far come first.
         self.finish();
-        let image = sdk::Image { x, y, width: columns, height: rows, stride: width as u32 };
+        let factor = scale as i32;
+        let stride = width as u32 | if scale > 1 { sdk::IMAGE_NATIVE } else { 0 };
+        let image = sdk::Image {
+            x: x * factor,
+            y: y * factor,
+            width: columns * factor,
+            height: rows * factor,
+            stride,
+        };
         self.failed |= !self.surface.image(&image, &pixels[start..], palette);
     }
 
@@ -185,3 +228,37 @@ pub fn text_width(text: &str) -> i32 {
 pub const CORNER_7: [i32; 4] = [4, 3, 2, 1];
 pub const CORNER_6: [i32; 4] = [4, 2, 1, 1];
 pub const CORNER_5: [i32; 3] = [3, 1, 1];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Recorder(std::vec::Vec<(sdk::Image, u8)>);
+
+    impl Surface for &mut Recorder {
+        fn submit(&mut self, _: &[sdk::DrawCommand]) -> bool {
+            true
+        }
+
+        fn image(&mut self, image: &sdk::Image, pixels: &[u8], _: &[u32; 256]) -> bool {
+            self.0.push((*image, pixels[0]));
+            true
+        }
+    }
+
+    #[test]
+    fn a_picture_is_cut_to_the_clip_in_screen_pixels() {
+        let mut recorder = Recorder(std::vec::Vec::new());
+        let info = sdk::GraphicsInfo { width: 100, height: 100, ..sdk::GraphicsInfo::EMPTY };
+        let mut canvas = Canvas::new(info, &mut recorder);
+        canvas.scale = 2;
+        canvas.begin(Rect::new(12, 21, 50, 50));
+        // Each byte tells its place in the 8x8 screen pixels of the picture.
+        let pixels: [u8; 64] = core::array::from_fn(|place| place as u8);
+        canvas.picture(10, 20, 4, 4, &pixels, &[[0; 3]; 256]);
+        assert!(canvas.finish());
+        let (image, first) = recorder.0[0];
+        assert_eq!((image.x, image.y, image.width, image.height), (24, 42, 4, 6));
+        assert_eq!((image.stride, first), (8 | sdk::IMAGE_NATIVE, 2 * 8 + 4));
+    }
+}

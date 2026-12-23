@@ -57,6 +57,8 @@ struct Desktop {
     /// A screen size chosen in the menu.
     new_size: Option<(u32, u32)>,
     large_gui: [usize; MAX_WINDOWS],
+    /// Pixels of the screen per pixel of the desktop, in each direction.
+    scale: u32,
 }
 
 /// Returns the command of a function key, given its scancode without the
@@ -109,6 +111,7 @@ impl Desktop {
             last_focused: None,
             new_size: None,
             large_gui: [0; MAX_WINDOWS],
+            scale: 1,
         }
     }
 
@@ -616,7 +619,7 @@ impl Desktop {
         }
         let screen = Rect::new(0, 0, size.0 as i32, size.1 as i32);
         self.scene.set_screen(screen);
-        self.scene.wallpaper = Wallpaper::load(info);
+        self.scene.wallpaper = Wallpaper::load(info, self.scale);
         self.cursor_x = self.cursor_x.min(screen.width - 1);
         self.cursor_y = self.cursor_y.min(screen.height - 1);
         true
@@ -741,14 +744,16 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
     let guis = unsafe { &mut *core::ptr::addr_of_mut!(GUI_SCREENS) };
     let clipboard = unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) };
     let mut desktop = Desktop::new(screen, sdk::getpid(), texts.each_mut(), guis, clipboard);
+    desktop.scale = sdk::graphics_scale();
     desktop.scene.offered = SIZES.map(|(width, height)| {
         sdk::graphics_mode_fits(width as u32, height as u32)
     });
     let saved = settings::load().is_some_and(|size| desktop.change_size(size, &mut info));
     if !saved {
-        desktop.scene.wallpaper = Wallpaper::load(&info);
+        desktop.scene.wallpaper = Wallpaper::load(&info, desktop.scale);
     }
     let mut canvas = Canvas::new(info, Kernel);
+    canvas.scale = desktop.scale;
     let mut painted: Option<Summary> = None;
     let mut event = sdk::MouseEvent::EMPTY;
     while sdk::mouse_event(&mut event) {}
@@ -772,6 +777,7 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
                 // Without a disk to write to, the size lasts until the end.
                 let _ = settings::save(size);
                 canvas = Canvas::new(info, Kernel);
+                canvas.scale = desktop.scale;
                 painted = None;
             }
         }

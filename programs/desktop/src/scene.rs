@@ -9,6 +9,7 @@ use crate::canvas::{
 };
 use crate::geometry::Rect;
 use crate::gui_screen::GuiScreen;
+use crate::icons;
 use crate::label::Label;
 use crate::logo::{self, Scale};
 use crate::session_manager::{
@@ -56,6 +57,7 @@ const DISABLED: Color = [0x6f, 0x90, 0x80];
 const HIDDEN: Color = [0x5f, 0x85, 0x73];
 const HIDDEN_EDGE: Color = [0x1b, 0x3a, 0x2f];
 const SELECTED: Color = [0x2b, 0x63, 0x49];
+const LOW_BATTERY: Color = [0xd0, 0x70, 0x40];
 
 static MARK: &[u8] = include_bytes!("../assets/mark.dat");
 
@@ -144,6 +146,7 @@ pub struct Scene {
     pub process_list_count: usize,
     /// The Wi-Fi is logged in to a network.
     pub online: bool,
+    pub battery: Option<sdk::Battery>,
 }
 #[derive(Clone, Copy)]
 pub struct Summary {
@@ -157,6 +160,7 @@ pub struct Summary {
     /// Used memory in MiB.
     memory: u64,
     online: bool,
+    battery: Option<sdk::Battery>,
     second: u64,
 }
 
@@ -181,6 +185,7 @@ impl Scene {
             processes: [sdk::ProcessInfo::EMPTY; PROCESS_LIST_CAPACITY],
             process_list_count: 0,
             online: false,
+            battery: None,
         }
     }
 
@@ -216,7 +221,7 @@ impl Scene {
     }
 
     fn status_button(&self) -> Rect {
-        let width = if self.wide() { 250 } else { 160 };
+        let width = if self.wide() { 340 } else { 184 };
         Rect::new(self.screen.width - width, self.bar().y, width, BAR_HEIGHT)
     }
 
@@ -229,11 +234,17 @@ impl Scene {
             .filter(|&(index, _)| self.offered[index])
     }
 
+    /// The entries of the main menu. The screen sizes only if there is a choice.
+    fn main_menu(&self) -> impl Iterator<Item = &'static (&'static str, &'static str, Command)> + '_ {
+        let sizes = self.offered.contains(&true);
+        MENU.iter().filter(move |(_, _, command)| sizes || *command != Command::Sizes)
+    }
+
     /// Returns the number of rows in a menu and their height.
     fn menu_rows(&self, menu: Menu) -> (usize, i32) {
         match menu {
             Menu::Closed => (0, 0),
-            Menu::Main => (MENU.len(), MENU_ROW),
+            Menu::Main => (self.main_menu().count(), MENU_ROW),
             Menu::Sizes => (self.offered_sizes().count(), SIZE_ROW),
         }
     }
@@ -258,7 +269,7 @@ impl Scene {
             let size = self.offered_sizes().nth(index).map_or(0, |(size, _)| size);
             Command::Size(size)
         } else {
-            MENU[index].2
+            self.main_menu().nth(index).map_or(Command::Menu, |entry| entry.2)
         }
     }
 
@@ -393,6 +404,7 @@ impl Scene {
         self.system = sdk::system_info();
         let mut wifi = sdk::WifiStatus::EMPTY;
         self.online = sdk::wifi_status(&mut wifi) == 0 && wifi.state == sdk::WIFI_STATE_CONNECTED;
+        self.battery = sdk::battery();
         self.process_list_count = 0;
         let mut after = 0;
         loop {
@@ -438,6 +450,7 @@ impl Scene {
             process_list,
             memory: self.system.memory_used_bytes >> 20,
             online: self.online,
+            battery: self.battery,
             second: self.system.total_ticks / TICKS_PER_SECOND,
         }
     }
@@ -452,8 +465,8 @@ impl Scene {
             return self.screen;
         }
         let mut damage = Rect::EMPTY;
-        let mut bar = (old.menu, old.panel, old.processes, old.memory, old.online)
-            != (new.menu, new.panel, new.processes, new.memory, new.online);
+        let mut bar = (old.menu, old.panel, old.processes, old.memory, old.online, old.battery)
+            != (new.menu, new.panel, new.processes, new.memory, new.online, new.battery);
         for id in 1..=MAX_WINDOWS as u64 {
             let (before, after) = (old.appearance(id), new.appearance(id));
             if before == after {
@@ -546,7 +559,9 @@ impl Scene {
         let icon = if focused { INK } else { QUIET };
         let note = if focused { NOTE } else { NOTE_IDLE };
         let head = y + 2;
-        paint_icon(canvas, x + 14, y + 11, window.kind, if focused { LIME } else { NOTE_IDLE });
+        let back = if focused { HEAD } else { HEAD_IDLE };
+        let color = if focused { LIME } else { NOTE_IDLE };
+        paint_icon(canvas, x + 14, y + 11, window.kind, color, back, 16);
         let name = window_name(window);
         let pid = Label::new(format_args!("pid {}", window.pid));
         let (title, pid) = title_bar_layout(width, name.as_str(), pid.as_str());
@@ -560,14 +575,13 @@ impl Scene {
         let minimize = zoom - TITLE_BUTTON;
         canvas.rect(minimize - 6, y + 23, 13, 2, icon);
         if window.restore.is_some() {
-            let head = if focused { HEAD } else { HEAD_IDLE };
             canvas.outline(Rect::new(zoom - 3, y + 12, 10, 9), 1, icon);
-            canvas.rect(zoom - 6, y + 15, 10, 9, head);
+            canvas.rect(zoom - 6, y + 15, 10, 9, back);
             canvas.outline(Rect::new(zoom - 6, y + 15, 10, 9), 1, icon);
         } else {
             canvas.outline(Rect::new(zoom - 6, y + 13, 13, 12), 1, icon);
         }
-        paint_cross(canvas, close - 5, y + 14, icon);
+        paint_cross(canvas, close - 5, y + 14, icon, back);
 
         match window.kind {
             WindowKind::Terminal => self.paint_text(canvas, window, focused),
@@ -700,11 +714,17 @@ impl Scene {
         let bar = self.bar();
         canvas.rect(bar.x, bar.y, bar.width, bar.height, BAR);
         canvas.rect(bar.x, bar.y, bar.width, 1, RULE);
+        let mut back = BAR;
         if self.menu != Menu::Closed {
             let start = self.start_button();
             canvas.rect(start.x, start.y + 1, start.width, start.height - 1, HEAD);
+            back = HEAD;
         }
-        logo::shape(canvas, (16, bar.y + 11), MARK, Scale::FULL, LIME);
+        if canvas.scale == icons::SCALE {
+            icons::paint(canvas, 16, bar.y + 11, icons::MARK, LIME, back);
+        } else {
+            logo::shape(canvas, (16, bar.y + 11), MARK, Scale::FULL, LIME);
+        }
         if self.wide() {
             canvas.label(68, bar.y + 2, BAR_HEIGHT - 2, "MantOS", INK);
         }
@@ -712,24 +732,34 @@ impl Scene {
         let focused = self.windows.focused().map_or(0, |window| window.id);
         for (place, window) in self.tasks().enumerate() {
             let button = self.task_button(place);
-            let (text, icon) = if window.hidden {
+            let (text, icon, back) = if window.hidden {
                 canvas.rounded(button, &CORNER_5, true, HIDDEN_EDGE);
                 let Rect { x, y, width, height } = button;
                 canvas.rounded(Rect::new(x + 1, y + 1, width - 2, height - 2), &CORNER_5, true, BAR);
-                (HIDDEN, HIDDEN)
+                (HIDDEN, HIDDEN, BAR)
             } else if window.id == focused {
                 canvas.rounded(button, &CORNER_5, true, HEAD);
                 canvas.rect(button.x + 5, button.y, button.width - 10, 2, LIME);
-                (INK, LIME)
+                (INK, LIME, HEAD)
             } else {
                 canvas.rounded(button, &CORNER_5, true, HEAD_IDLE);
-                (QUIET, QUIET)
+                (QUIET, QUIET, HEAD_IDLE)
             };
-            paint_icon(canvas, button.x + 10, button.y + (button.height - 16) / 2, window.kind, icon);
+            let size = self.icon_size();
+            paint_icon(
+                canvas,
+                button.x + 10,
+                button.y + (button.height - size) / 2,
+                window.kind,
+                icon,
+                back,
+                size,
+            );
             let name = window_name(window);
-            let fits = ((button.width - 34 - 6) / CHARACTER_WIDTH).max(0) as usize;
+            let start = 18 + size;
+            let fits = ((button.width - start - 6) / CHARACTER_WIDTH).max(0) as usize;
             let name = name.as_str().get(..fits).unwrap_or(name.as_str());
-            canvas.label(button.x + 34, button.y, button.height, name, text);
+            canvas.label(button.x + start, button.y, button.height, name, text);
         }
 
         self.paint_status(canvas);
@@ -751,8 +781,31 @@ impl Scene {
             canvas.right_label(right, y, height, memory.as_str(), color);
             right -= text_width(memory.as_str()) + 16;
         }
+        let large = self.wide();
+        let size = self.icon_size();
+        let middle = |height: i32| bar.y + (BAR_HEIGHT - height) / 2;
         if self.online {
-            paint_icon(canvas, right - 16, bar.y + (BAR_HEIGHT - 16) / 2, WindowKind::Wifi, LIME);
+            paint_icon(canvas, right - size, middle(size), WindowKind::Wifi, LIME, BAR, size);
+            right -= size + 14;
+        }
+        if let Some(battery) = self.battery {
+            let tint = if battery.percent < 20 && !battery.charging { LOW_BATTERY } else { color };
+            if large {
+                let percent = Label::new(format_args!("{}%", battery.percent));
+                canvas.right_label(right, y, height, percent.as_str(), tint);
+                right -= text_width(percent.as_str()) + 8;
+            }
+            let (width, tall) = if large { (35, 18) } else { (20, 12) };
+            paint_battery(canvas, right - width, middle(tall), battery, tint, large);
+        }
+    }
+
+    /// The size of the icons in the taskbar and the menu.
+    fn icon_size(&self) -> i32 {
+        if self.wide() {
+            24
+        } else {
+            16
         }
     }
 
@@ -773,7 +826,7 @@ impl Scene {
             }
             return;
         }
-        for (index, (name, key, command)) in MENU.iter().enumerate() {
+        for (index, (name, key, command)) in self.main_menu().enumerate() {
             let item = self.menu_item(index);
             let kind = match command {
                 Command::NewShell | Command::Program(_) => Some(WindowKind::Terminal),
@@ -786,7 +839,10 @@ impl Scene {
             let color = if available { INK } else { DISABLED };
             if let Some(kind) = kind {
                 let icon = if available { LIME } else { DISABLED };
-                paint_icon(canvas, item.x + 16, item.y + (item.height - 16) / 2, kind, icon);
+                let size = self.icon_size();
+                let left = item.x + 28 - size / 2 - 4;
+                let top = item.y + (item.height - size) / 2;
+                paint_icon(canvas, left, top, kind, icon, HEAD_IDLE, size);
             }
             canvas.label(item.x + 44, item.y, item.height, name, color);
             canvas.right_label(item.right() - 20, item.y, item.height, key, NOTE);
@@ -798,7 +854,7 @@ impl Scene {
         let Rect { x, y, width, .. } = panel;
         paint_frame(canvas, panel, true);
         canvas.label(x + 16, y + 2, 36, "System", INK);
-        paint_cross(canvas, x + width - 29, y + 14, INK);
+        paint_cross(canvas, x + width - 29, y + 14, INK, HEAD);
 
         let count = self.system.process_count;
         let processes = Label::new(format_args!("Processes  {count}"));
@@ -892,8 +948,32 @@ fn window_name(window: &Window) -> Label {
     }
 }
 
-/// Paints a line icon of 16x16 pixels for a kind of window.
-fn paint_icon<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, kind: WindowKind, color: Color) {
+/// Paints a line icon for a kind of window over `back`, `size` pixels wide and
+/// high. Without a smooth one, its shape of 16x16 pixels is scaled.
+fn paint_icon<S: Surface>(
+    canvas: &mut Canvas<S>,
+    x: i32,
+    y: i32,
+    kind: WindowKind,
+    color: Color,
+    back: Color,
+    size: i32,
+) {
+    if canvas.scale == icons::SCALE {
+        let small = size == 16;
+        let icon = match kind {
+            WindowKind::Terminal if small => icons::TERMINAL_16,
+            WindowKind::Terminal => icons::TERMINAL_24,
+            WindowKind::Calculator if small => icons::CALCULATOR_16,
+            WindowKind::Calculator => icons::CALCULATOR_24,
+            WindowKind::Notepad if small => icons::NOTEPAD_16,
+            WindowKind::Notepad => icons::NOTEPAD_24,
+            WindowKind::Wifi if small => icons::WIFI_16,
+            WindowKind::Wifi => icons::WIFI_24,
+        };
+        icons::paint(canvas, x, y, icon, color, back);
+        return;
+    }
     let (frame, parts): (Option<Rect>, &[(i32, i32, i32, i32)]) = match kind {
         // A prompt in a screen.
         WindowKind::Terminal => (
@@ -914,11 +994,59 @@ fn paint_icon<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, kind: WindowKi
             &[(3, 2, 10, 2), (1, 4, 2, 2), (13, 4, 2, 2), (5, 7, 6, 2), (3, 9, 2, 2), (11, 9, 2, 2), (7, 12, 2, 3)],
         ),
     };
+    let scaled = |value: i32| value * size / 16;
+    let place = |left: i32, top: i32, width: i32, height: i32| {
+        let (left, top, right, bottom) =
+            (scaled(left), scaled(top), scaled(left + width), scaled(top + height));
+        Rect::new(x + left, y + top, right - left, bottom - top)
+    };
     if let Some(Rect { x: left, y: top, width, height }) = frame {
-        canvas.outline(Rect::new(x + left, y + top, width, height), 1, color);
+        canvas.outline(place(left, top, width, height), size / 12, color);
     }
     for &(left, top, width, height) in parts {
-        canvas.rect(x + left, y + top, width, height, color);
+        let Rect { x, y, width, height } = place(left, top, width, height);
+        canvas.rect(x, y, width, height, color);
+    }
+}
+
+/// Paints a battery, filled as far as it is charged, with a bolt in it while a
+/// cable supplies power. It is 35x18 pixels if `large`, else 20x12.
+fn paint_battery<S: Surface>(
+    canvas: &mut Canvas<S>,
+    x: i32,
+    y: i32,
+    battery: sdk::Battery,
+    color: Color,
+    large: bool,
+) {
+    if large && canvas.scale == icons::SCALE {
+        let (percent, plugged) = (battery.percent, battery.charging);
+        icons::paint_battery(canvas, (x, y), percent, plugged, color, BAR);
+        return;
+    }
+    let (width, height, edge, inset) = if large { (32, 18, 2, 3) } else { (18, 12, 1, 2) };
+    canvas.outline(Rect::new(x, y, width, height), edge, color);
+    canvas.rect(x + width, y + height / 4, width / 10, height / 2, color);
+    let full = width - 2 * inset;
+    let filled = full * i32::from(battery.percent.min(100)) / 100;
+    canvas.rect(x + inset, y + inset, filled, height - 2 * inset, color);
+    if !battery.charging {
+        return;
+    }
+    // The rows of a bolt, two pixels high each, in the middle of the battery.
+    let (bolt, bolt_width): (&[(i32, i32)], i32) = if large {
+        (&[(5, 4), (4, 4), (2, 4), (0, 10), (4, 4), (3, 4), (2, 3)], 10)
+    } else {
+        (&[(2, 3), (1, 3), (0, 6), (2, 3), (1, 3)], 6)
+    };
+    let left = x + (width - bolt_width) / 2;
+    let top = y + (height - 2 * bolt.len() as i32) / 2;
+    // A dark rim sets it off from the filling.
+    for (row, &(from, length)) in bolt.iter().enumerate() {
+        canvas.rect(left + from - 2, top + 2 * row as i32, length + 4, 2, BAR);
+    }
+    for (row, &(from, length)) in bolt.iter().enumerate() {
+        canvas.rect(left + from, top + 2 * row as i32, length, 2, INK);
     }
 }
 
@@ -939,7 +1067,11 @@ fn paint_frame<S: Surface>(canvas: &mut Canvas<S>, rect: Rect, focused: bool) {
     }
 }
 
-fn paint_cross<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, color: Color) {
+fn paint_cross<S: Surface>(canvas: &mut Canvas<S>, x: i32, y: i32, color: Color, back: Color) {
+    if canvas.scale == icons::SCALE {
+        icons::paint(canvas, x, y, icons::CROSS, color, back);
+        return;
+    }
     for step in 0..11 {
         canvas.rect(x + step, y + step, 2, 1, color);
         canvas.rect(x + 10 - step, y + step, 2, 1, color);
@@ -1102,6 +1234,7 @@ mod tests {
             ..sdk::SystemInfo::EMPTY
         };
         scene.online = true;
+        scene.battery = Some(sdk::Battery { percent: 87, charging: true });
         scene.fit_terminals();
         scene
     }
@@ -1160,6 +1293,7 @@ mod tests {
         let mut scene = scene();
         let pixels = (0..SCREEN.width * SCREEN.height).map(|index| (index % 251) as u8);
         scene.wallpaper = Some(Wallpaper {
+            scale: 1,
             pixels: pixels.collect::<Vec<u8>>().leak(),
             width: SCREEN.width as usize,
             palette: core::array::from_fn(|index| index as u32 * 0x010203),
@@ -1168,6 +1302,10 @@ mod tests {
         let mut old = None;
         assert_eq!(check(&mut scene, &mut picture, &mut old, "start"), SCREEN);
         assert_eq!(check(&mut scene, &mut picture, &mut old, "no change"), Rect::EMPTY);
+        scene.battery = Some(sdk::Battery { percent: 42, charging: false });
+        check(&mut scene, &mut picture, &mut old, "battery");
+        scene.battery = Some(sdk::Battery { percent: 12, charging: true });
+        check(&mut scene, &mut picture, &mut old, "low charging battery");
 
         for id in 1..=4 {
             assert!(scene.windows.open(id, 3 + id as u32));
@@ -1305,6 +1443,12 @@ mod tests {
         assert_eq!(scene.target(50, 1000), Target::Command(Command::Size(11)));
         assert_eq!(scene.target(50, 850), Target::Command(Command::Size(2)));
         assert_eq!(scene.target(50, 820), Target::Windows);
+        // Without a choice of sizes, as on the tablet, the menu offers none.
+        scene.offered = [false; SIZES.len()];
+        scene.menu = Menu::Main;
+        assert_eq!(scene.target(50, 900), Target::Command(Command::WifiSettings));
+        assert_eq!(scene.target(50, 950), Target::Command(Command::System));
+        scene.menu = Menu::Sizes;
         scene.offered = [true; SIZES.len()];
         scene.panel = true;
         let panel = scene.panel_rect();
@@ -1506,7 +1650,7 @@ mod tests {
                 assert!(pair[0].right() < pair[1].x, "{width}x{height}: {pair:?}");
             }
             // Room for the icon and the longest name.
-            assert!(scene.task_button(0).width >= 34 + text_width("Calculator") + 6);
+            assert!(scene.task_button(0).width >= 18 + scene.icon_size() + text_width("Calculator") + 6);
             let hint = logo::hint(scene.area());
             assert!(scene.area().encloses(hint) && scene.area().encloses(scene.panel_rect()));
             for menu in [Menu::Main, Menu::Sizes] {
