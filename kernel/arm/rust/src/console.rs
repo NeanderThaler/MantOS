@@ -40,6 +40,8 @@ pub unsafe fn initialize() {
 
 /// Drops characters rather than wait forever for a port that does not send.
 pub fn write(bytes: &[u8]) {
+    #[cfg(feature = "hdmi")]
+    crate::hdmi::write(bytes);
     let status = interrupt_save();
     unsafe {
         let free = &mut (&mut *addr_of_mut!(TEXT))[LENGTH..];

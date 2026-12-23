@@ -23,7 +23,7 @@ def output(*args):
 
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
-          kernel=None, serial_network=False, hid=False):
+          kernel=None, serial_network=False, hid=False, hdmi=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -81,9 +81,10 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         name = "mantos-hid"
     else:
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
-    feature = ("native-log-write" if write else "ethernet-log" if sd_log
-               else "serial-network" if serial_network else None)
-    features = ["--features", feature] if feature else []
+    selected = [name for name, enabled in (
+        ("native-log-write", write), ("ethernet-log", sd_log),
+        ("serial-network", serial_network), ("hdmi", hdmi)) if enabled]
+    features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
         Path(item["executable"]) for item in map(json.loads, messages.splitlines())
@@ -332,7 +333,7 @@ if __name__ == "__main__":
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
                                         args.sd_log, args.display, kernel, args.serial_network,
-                                        args.hid)
+                                        args.hid, kernel == "mantos-system")
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,

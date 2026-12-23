@@ -828,16 +828,16 @@ pub struct Mailbox {
     pub elapsed: u32,
 }
 
-/// Sends one property tag with an eight-byte value and waits for its reply.
+/// Sends an initialized property buffer and waits for its reply.
 /// `bus` selects the VideoCore alias of the buffer.
 #[cfg(target_arch = "arm")]
-unsafe fn property(
+pub unsafe fn property_buffer(
     tag: u32,
-    value: [u32; 2],
+    buffer: *mut u32,
     bus: u32,
     limit: u32,
-) -> (Result<[u32; 2], Error>, Mailbox) {
-    use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+) -> (Result<(), Error>, Mailbox) {
+    use core::ptr::{read_volatile, write_volatile};
     const MBOX: usize = 0x2000b880;
     const REPLY: *const u32 = MBOX as *const u32;
     const REPLY_STATUS: *const u32 = (MBOX + 0x18) as *const u32;
@@ -847,12 +847,6 @@ unsafe fn property(
     const EMPTY: u32 = 1 << 30;
     const DONE: u32 = 1 << 31;
     const PROPERTY_CHANNEL: u32 = 8;
-    #[repr(align(64))]
-    #[derive(Clone, Copy)]
-    struct Buffer([u32; 8]);
-    // One buffer per request: after a timeout the firmware may still own it.
-    static mut BUFFERS: [Buffer; 5] = [Buffer([0; 8]); 5];
-    static mut USED: usize = 0;
 
     let mut mailbox = Mailbox {
         sent: 0,
@@ -863,18 +857,6 @@ unsafe fn property(
         tag: 0,
         elapsed: 0,
     };
-    let index = USED;
-    if index >= 5 {
-        return (Err(Error::Buffer), mailbox);
-    }
-    USED = index + 1;
-    let buffer = addr_of_mut!(BUFFERS).cast::<u32>().add(index * 16);
-    for (i, word) in [32, 0, tag, 8, 0, value[0], value[1], 0]
-        .into_iter()
-        .enumerate()
-    {
-        write_volatile(buffer.add(i), word);
-    }
     let message = buffer as u32 | bus | PROPERTY_CHANNEL;
     let start = now();
     let mut done = false;
@@ -906,12 +888,81 @@ unsafe fn property(
     mailbox.tag = read_volatile(buffer.add(4));
     let result = if !done {
         Err(Error::Timeout)
-    } else if mailbox.code != DONE || mailbox.tag & DONE == 0 {
+    } else if mailbox.code != DONE
+        || mailbox.tag & DONE == 0
+        || read_volatile(buffer.add(2)) != tag
+    {
         Err(Error::Transfer)
     } else {
-        Ok([read_volatile(buffer.add(5)), read_volatile(buffer.add(6))])
+        Ok(())
     };
     (result, mailbox)
+}
+
+/// Sends one property tag with an eight-byte value and waits for its reply.
+#[cfg(target_arch = "arm")]
+unsafe fn property(
+    tag: u32,
+    value: [u32; 2],
+    bus: u32,
+    limit: u32,
+) -> (Result<[u32; 2], Error>, Mailbox) {
+    use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+    #[repr(align(64))]
+    #[derive(Clone, Copy)]
+    struct Buffer([u32; 8]);
+    // One buffer per request: after a timeout the firmware may still own it.
+    static mut BUFFERS: [Buffer; 5] = [Buffer([0; 8]); 5];
+    static mut USED: usize = 0;
+
+    let index = USED;
+    if index >= 5 {
+        return (
+            Err(Error::Buffer),
+            Mailbox {
+                sent: 0,
+                reply: 0,
+                replies: 0,
+                status: 0,
+                code: 0,
+                tag: 0,
+                elapsed: 0,
+            },
+        );
+    }
+    USED = index + 1;
+    let buffer = addr_of_mut!(BUFFERS).cast::<u32>().add(index * 16);
+    for (i, word) in [32, 0, tag, 8, 0, value[0], value[1], 0]
+        .into_iter()
+        .enumerate()
+    {
+        write_volatile(buffer.add(i), word);
+    }
+    let (result, mailbox) = property_buffer(tag, buffer, bus, limit);
+    let values = [
+        read_volatile(buffer.add(5)),
+        read_volatile(buffer.add(6)),
+    ];
+    (result.map(|_| values), mailbox)
+}
+
+#[cfg(target_arch = "arm")]
+static mut BUS_ALIAS: u32 = 0;
+
+/// The VideoCore alias selected by the firmware questions, if one answered.
+#[cfg(target_arch = "arm")]
+pub unsafe fn mailbox_bus() -> Option<u32> {
+    if BUS_ALIAS != 0 {
+        return Some(BUS_ALIAS);
+    }
+    for alias in [0x8000_0000, 0xc000_0000, 0x4000_0000] {
+        let (result, _) = property(0x0000_0001, [0; 2], alias, 1_000_000);
+        if result.is_ok() {
+            BUS_ALIAS = alias;
+            return Some(alias);
+        }
+    }
+    None
 }
 
 /// Reads the board MAC and powers the USB block. `report` receives every
@@ -938,6 +989,7 @@ pub unsafe fn power_and_mac(
         bus = alias;
         answer = request("firmware", REVISION, [0; 2], bus, 1_000_000);
         if answer.is_ok() {
+            BUS_ALIAS = bus;
             break;
         }
     }

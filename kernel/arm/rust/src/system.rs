@@ -12,6 +12,8 @@ use core::ptr::{addr_of_mut, write_volatile};
 use mantos_core::files::{RamEntry, RamFileSystem};
 use mantos_core::{runtime, settings};
 
+#[cfg(feature = "hdmi")]
+use mantos_arm_smoke::hdmi;
 use mantos_arm_smoke::{
     board, console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
@@ -216,6 +218,8 @@ fn fail(stage: Stage) -> ! {
     // Show the failure without depending on what has just failed.
     let _ = interrupt_save();
     set_result(stage as u32);
+    #[cfg(feature = "hdmi")]
+    hdmi::flush();
     unsafe { (*addr_of_mut!(REPORT)).take().unwrap().finish(stage as u32) }
 }
 
@@ -244,13 +248,21 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         let mac = board::power_and_mac(|_, _, _| {}).ok();
         #[cfg(feature = "serial-network")]
         let mac = Some([2, 0, 0, 0, 0, 1]);
+        #[cfg(feature = "hdmi")]
+        hdmi::initialize(dtb);
         network::configure(NETWORK, mac);
         if !memory::initialize(dtb) {
             fail(Stage::Board);
         }
+        #[cfg(feature = "hdmi")]
+        hdmi::flush();
         interrupts::initialize();
         random::start();
         sched::spawn(first);
+        #[cfg(feature = "hdmi")]
+        if hdmi::ready() {
+            sched::spawn(hdmi::thread);
+        }
         sched::spawn(usb_thread::thread);
         sched::start()
     }
@@ -259,5 +271,8 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     let _ = interrupt_save();
+    console::write(b"Kernel panic\n");
+    #[cfg(feature = "hdmi")]
+    hdmi::flush();
     loop {}
 }
