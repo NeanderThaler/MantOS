@@ -151,6 +151,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-22 | Dynamic process tables | Passed twice | 1,000 programs in 23.4 s |
 | 2026-12-22 | DHCP, DNS, `ping`, `/tmp` and files over the network | Passed twice | Up 733 KB/s, down 27 KB/s |
 | 2026-12-22 | Faster sending, `alloc` | Passed | Up 774 KB/s, down 799 KB/s |
+| 2026-12-23 | Shell on the display, USB keyboard, new USB thread | **Failed** | The shell appeared, the network did not |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)
@@ -203,12 +204,17 @@ Sending from the board was slow, because MantOS waited for the confirmation of e
 
 One run of one minute with the image `854db463e3e1` (551,236 bytes), made with the scripts of the [raspberry-pi skill](../.github/skills/raspberry-pi/SKILL.md#run-mantos-on-the-board). MantOS now sends several segments before it waits. 1 MB went to the board with 774 KB/s and came back unchanged with 799 KB/s, instead of 27 KB/s before. The program `worker` used a heap with `alloc`. Name lookup, `ping` to the internet, a program sent over the network and 200 more programs worked too. Linux answered after 245 seconds; its own start takes about 165 of them. Boot files, partition table and p3 were unchanged.
 
+### Shell on the display and the new USB thread (2026-12-23; failed)
+
+One run of one minute with the image `154adce1087b` (642,860 bytes). The shell appeared on the display. MantOS did not appear in the network, although the emulated Pi had passed all checks. The new USB thread serves the network chip and the keyboard, so the keyboard probably did not work either; nobody typed. Linux came back after 246 seconds as usual, and the card was unchanged. The image with the hash `854db463e3e1` is the last one with a working network.
+
 ## Lessons
 
 - A GPIO register error selected GPIO49 instead of ACT GPIO47 and used the wrong watchdog clear masks. Check both register address and value.
 - USB power took 0.528 seconds. The old 0.5-second limit was too short. The fixed image sends requests separately and allows three seconds.
 - kexec did not return in the old tests. It is no longer part of recovery.
 - A boot ID change and SSH return prove recovery, not MantOS entry. Use an observed LED, packets or the SD log.
+- QEMU has neither the USB hub with the network chip nor transactions through a hub. A change to the USB code is not finished before a run on the board.
 - QEMU does not model all watchdog, cache, card timing or real network behavior. Keep a board check for those claims.
 - RAM diagnostic buffers do not survive reset. Use the SD log or another independent observation.
 

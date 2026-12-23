@@ -37,6 +37,7 @@ Give every part to the agent `mantos-worker` that has clear limits and its own f
 - One worktree and branch for each worker: `git worktree add C:\Projects\MantOS-PART -b agent/PART HEAD`. Commit your own state first, because workers start from it.
 - Start workers in the background and at the same time if their files do not overlap. Up to five have worked well.
 - The owner wants workers to run on the model `customendpoint/BMID LLM/nemochonk-nano`. Use another one only if it is not available or the owner says so.
+- Some workers end their turn with a plan instead of a result. Look at the real state of the worktree, and send them on with a clear end: the checks and the report.
 - Do not wait for workers and do not ask for their state again and again. Do your own part, and read the report when the message comes.
 
 If your list of agents does not offer mantos-worker, start a general agent and tell it to read [its rules](./mantos-worker.agent.md) first.
