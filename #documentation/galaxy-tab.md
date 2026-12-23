@@ -4,7 +4,7 @@
 
 The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (10 minutes unless set otherwise) and then restarts into LineageOS: a shell above an on-screen keyboard, and in a second view the kernel messages and the picture of the `status` program, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
 
-Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) and the [microSD card](#microsd-card) are written but not yet tried on the tablet. MantOS also reports through the log that LineageOS shows after a restart.
+Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) operate the shell, and a [microSD card](#microsd-card) appears in `/sd`. MantOS also reports through the log that LineageOS shows after a restart. Not yet tried on the tablet: the Power button, exFAT and FAT16 cards, and starting MantOS with the key combination (Home + Volume Up + Power) instead of from the PC.
 
 ## Hardware
 
@@ -65,7 +65,7 @@ While MantOS runs, the tablet is a serial port on its micro-USB cable (CDC-ACM w
 py kernel\arm\tab\usb_console.py        # --port COM5 if it does not find the port
 ```
 
-[usb_console.py](../kernel/arm/tab/usb_console.py) needs only Python. It waits for the port, also again after each restart, and keeps what it shows in `target\tab\logs\usb-<time>.txt`. A line `^c` sends Ctrl+C to the running program; Ctrl+C ends the script. Use `--seconds` in the build to get more than 40 seconds for typing.
+[usb_console.py](../kernel/arm/tab/usb_console.py) needs only Python. It waits for the port, also again after each restart, and keeps what it shows in `target\tab\logs\usb-<time>.txt`. A line `^c` sends Ctrl+C to the running program; Ctrl+C ends the script.
 
 In MantOS a thread polls the controller, without interrupts:
 
@@ -79,13 +79,13 @@ The values for the registers are those that LineageOS has while adb works, read 
 
 MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only one thing: the text of the kernel log into the sectors of an existing file `mantos/log.txt`. It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
 
-Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart; `2070-6C41` is this card's folder:
+Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
 
 ```powershell
 adb root
-adb shell mkdir -p /mnt/media_rw/2070-6C41/mantos/bin
-adb push target\tab\programs\hello target\tab\programs\top /mnt/media_rw/2070-6C41/mantos/bin/
-adb shell "dd if=/dev/zero of=/mnt/media_rw/2070-6C41/mantos/log.txt bs=1048576 count=1; sync"
+adb shell mkdir -p /mnt/media_rw/XXXX-XXXX/mantos/bin
+adb push target\tab\programs\hello target\tab\programs\top /mnt/media_rw/XXXX-XXXX/mantos/bin/
+adb shell "dd if=/dev/zero of=/mnt/media_rw/XXXX-XXXX/mantos/log.txt bs=1048576 count=1; sync"
 ```
 
 Programs can be at most 256 KiB, and on FAT32 and FAT16 long names must be written exactly as they are stored. `ls /sd`, `cat` and programs such as `/sd/mantos/bin/top` work in the telnet shell, which has no password: whoever is on the network can then read the card.
@@ -93,7 +93,7 @@ Programs can be at most 256 KiB, and on FAT32 and FAT16 long names must be writt
 After a run, read the log; it ends at the first zero byte:
 
 ```powershell
-adb pull /mnt/media_rw/2070-6C41/mantos/log.txt
+adb pull /mnt/media_rw/XXXX-XXXX/mantos/log.txt
 py -c "print(open('log.txt','rb').read().split(b'\0')[0].decode(errors='replace'))"
 ```
 
@@ -164,3 +164,6 @@ samloader flash --partition RECOVERY twrp-3.7.0_9-0-chagalllte.img
 | 2026-12-23 | tab-selftest, with crash reports | Passed |
 | 2026-12-23 | tab-system, Wi-Fi scan | Passed: firmware 7.26.22 started, networks listed |
 | 2026-12-23 | tab-system, Wi-Fi network | Passed: WPA2 login, address by DHCP; web page, ping and telnet shell from the PC |
+| 2026-12-23 | tab-system, USB serial port | Passed: whole log on the PC, shell commands from the PC, ping from the tablet |
+| 2026-12-23 | tab-system, all parts | Wi-Fi did not start: no kernel thread left for it. Touch, keyboard and card worked |
+| 2026-12-23 | tab-system, all parts | Passed: touch keyboard and shell, volume and Home buttons, card mounted, program started from it, log file written, Wi-Fi with web page and ping |

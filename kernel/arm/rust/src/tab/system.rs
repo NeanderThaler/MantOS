@@ -292,10 +292,14 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         // Before any thread, which may use the power chip as well.
         storage::start();
         ui::power_on();
-        sched::spawn(first);
-        sched::spawn(mantos_arm_smoke::tab::usb_serial::thread);
+        // A thread that does not start would only be missed much later.
+        let spawn = |thread: extern "C" fn()| {
+            assert!(sched::spawn(thread) != sched::SPAWN_ERROR, "no kernel thread");
+        };
+        spawn(first);
+        spawn(mantos_arm_smoke::tab::usb_serial::thread);
         #[cfg(wifi_firmware)]
-        sched::spawn(wireless::thread);
+        spawn(wireless::thread);
         sched::start()
     }
 }
