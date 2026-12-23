@@ -232,7 +232,7 @@ pub fn hold() {
 /// Releases one hold and performs a switch that waited for it.
 pub fn release() {
     let status = interrupt_save();
-    if scheduler().release() && status & crate::interrupts::INTERRUPTS_DISABLED == 0 {
+    if scheduler().release_hold() && status & crate::interrupts::INTERRUPTS_DISABLED == 0 {
         schedule();
     }
     interrupt_restore(status);

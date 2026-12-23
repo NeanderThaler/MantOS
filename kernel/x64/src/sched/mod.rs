@@ -266,7 +266,7 @@ pub fn hold() {
 /// Releases one hold and performs a switch that waited for it.
 pub fn release() {
     let flags = interrupt_save();
-    if scheduler().release() && flags & (1 << 9) != 0 {
+    if scheduler().release_hold() && flags & (1 << 9) != 0 {
         schedule();
     }
     interrupt_restore(flags);
