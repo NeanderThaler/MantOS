@@ -100,6 +100,14 @@ fn take_frame(buffer: &mut [u8; MAX_FRAME]) -> Option<usize> {
 
 /// Moves frames until the cable is pulled or the adapter fails.
 fn serve(adapter: &mut impl Adapter) -> Result<(), Error> {
+    serve_with(adapter, || false)
+}
+
+/// Like [`serve`], but lets the owner interrupt the adapter loop for a command.
+pub fn serve_with(
+    adapter: &mut impl Adapter,
+    mut interrupted: impl FnMut() -> bool,
+) -> Result<(), Error> {
     // Used by this thread only, and too large for its stack.
     static mut FRAME: [u8; MAX_FRAME + 4] = [0; MAX_FRAME + 4];
     static mut OUTGOING: [u8; MAX_FRAME] = [0; MAX_FRAME];
@@ -109,6 +117,9 @@ fn serve(adapter: &mut impl Adapter) -> Result<(), Error> {
     let mut link_checked = sched::cpu_stats().0;
     with_stack(|stack| stack.set_link(Link::Up));
     loop {
+        if interrupted() {
+            return Err(Error::Link);
+        }
         adapter.begin_round();
         for _ in 0..BURST {
             match adapter.receive(frame) {

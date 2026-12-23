@@ -46,7 +46,7 @@ The bottom 640 rows of the screen are a keyboard in the system's layout (German 
 
 Two views share the screen:
 
-- **Desktop view:** the [desktop](programs/desktop.md) of the PC, at 1280×800 shown twice as large. It appears with its first picture and is started again if it ends. It starts shells, the calculator and notepad itself. The keyboard covers its lower part when asked for. There is no disk to save to: a file saved outside `/tmp`, for example by notepad as `demo`, is kept in memory until the restart (also as `/tmp/demo`).
+- **Desktop view:** the [desktop](programs/desktop.md) of the PC, at 1280×800 shown twice as large. It appears with its first picture and is started again if it ends. It starts shells, the calculator, notepad and Wi-Fi settings itself. The keyboard covers its lower part when asked for. There is no disk to save to: a file saved outside `/tmp`, for example by notepad as `demo`, is kept in memory until the restart (also as `/tmp/demo`).
 - **Log view:** the kernel's messages and the picture of `status`, above the keyboard. A crash switches here.
 
 In the desktop view a finger is the mouse ([pointer.rs](../kernel/arm/rust/src/tab/pointer.rs)):
@@ -70,14 +70,14 @@ MantOS returns to LineageOS after Home is held, after 5 minutes without a touch 
 
 ## Wi-Fi
 
-The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does it. A lost link starts the chip over.
+The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The desktop's **Wi-Fi** window can also scan at runtime, show RSSI/channel/security, and connect to a WPA2-PSK network after password entry. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does the handshake and runtime PMK derivation. A lost link starts the chip over.
 
 ```sh
 python3 kernel/arm/tab/build.py --system --wifi <folder with both files> \
     --env <file with WIFI_NAME and WIFI_PASSWORD> --mac <tablet's address> --seconds 150
 ```
 
-The image holds the network's name and the key derived from the password: keep it private, and restore TWRP after the test. `adb shell cat /sys/class/net/wlan0/address` gives the address, so that the router hands out the same IP as to LineageOS. The telnet shell has no password yet ([#36](https://github.com/NeanderThaler/MantOS/issues/36)).
+The optional build-time autostart holds the network's name and the key derived from the password: keep it private. Runtime passwords are used only for the connection request. In **Wi-Fi**, **Scan** or F5 lists networks with RSSI, channel and security; select a WPA2-PSK network, enter its 8–63 byte password and choose **Connect**. Other security types are shown but not accepted yet. Restore TWRP after the test. `adb shell cat /sys/class/net/wlan0/address` gives the address, so that the router hands out the same IP as to LineageOS. The telnet shell has no password yet ([#36](https://github.com/NeanderThaler/MantOS/issues/36)).
 
 Two things to know about the chip:
 
