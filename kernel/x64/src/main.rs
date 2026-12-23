@@ -48,6 +48,16 @@ fn log_boot_checkpoint(checkpoint: &mantos_core::boot::Checkpoint) {
 #[no_mangle]
 extern "C" fn kernel_main() -> ! {
     serial::init();
+    let selected_set = unsafe { core::ptr::read_volatile(0x9004 as *const u16) };
+    arch::x86_64::boot::set_kernel_set(selected_set);
+    serial::write_str("boot: kernel set=");
+    serial::write_str(match selected_set {
+        1 => "current",
+        2 => "fallback",
+        0 => "legacy",
+        _ => "unknown",
+    });
+    serial::write_str("\n");
     serial::write_str("K6\n");
 
     vga::clear();

@@ -1,6 +1,8 @@
-mmap_ent equ 0x9100             ; the number of entries will be stored at 0x8000
 do_e820:
-    mov di, 0x9104          ; Set di to 0x8004. Otherwise this code will get stuck in `int 0x15` after some entries are fetched
+    mov ax, 0x9400          ; E820 map at 0x94000, above the page tables.
+    mov es, ax
+    mov word [es:0], 0      ; No usable map unless BIOS supplies one.
+    mov di, 4               ; Count at ES:0, entries at ES:4.
 	xor ebx, ebx		; ebx must be 0 to start
 	xor bp, bp		; keep an entry count in bp
 	mov edx, 0x0534D4150	; Place "SMAP" into edx
@@ -16,6 +18,8 @@ do_e820:
 	je short .failed
 	jmp short .jmpin
 .e820lp:
+	cmp bp, 128
+	jae .finished
 	mov eax, 0xe820		; eax, ecx get trashed on every int 0x15 call
 	mov [es:di + 20], dword 1	; force a valid ACPI 3.X entry
 	mov ecx, 24		; ask for 24 bytes again
@@ -33,15 +37,22 @@ do_e820:
 	or ecx, [es:di + 12]	; "or" it with upper uint32_t to test for zero
 	jz .skipent		; if length uint64_t is 0, skip entry
 	inc bp			; got a good entry: ++count, move to next storage spot
-	mov [mmap_ent], bp	; store the entry count
+	cmp bp, 128
+	jb .store_count
+	mov bp, 128
+.store_count:
+	mov [es:0], bp	; the count always lives at physical 0x94000
+	cmp bp, 128
+	jae .skipent
 	add di, 24
 .skipent:
 	test ebx, ebx		; if ebx resets to 0, list is complete
 	jne short .e820lp
+.finished:
 	jmp after_memorymap
 .e820f:
-	clc			; there is "jc" on end of list to this point, so the carry must be cleared
-	ret
+	clc
+	jmp after_memorymap
 .failed:
-	stc			; "function unsupported" error exit
-	ret
+	stc
+	jmp after_memorymap

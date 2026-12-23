@@ -91,6 +91,19 @@ MantOS understands a small part of YAML:
 
 Everything else is an error. The kernel writes the file and the line to its log, which is the serial port, and does not use any part of the file. A name that is not known is an error too, so that typing mistakes are noticed. A file can have 4096 bytes, and `keyboard.yml` 512.
 
+## Kernel sets
+
+`/MantOS/kernel/current` and `/MantOS/kernel/fallback` each contain `kernel.sys` and a `set.yml`:
+
+```yaml
+version: 1
+kernel: kernel.sys
+size: 140336
+sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+The version is at most 40 printable characters. The pre-kernel checks the size and SHA-256 before starting the kernel. `tools/kernel_set.py` writes and verifies these lists; `make copystuff` promotes a valid old `current` to `fallback` before installing the new `current`.
+
 ## Folders
 
 `mkdir` in the [shell](programs/msh.md) creates a folder. New names have at most eight characters, and three after a dot. `/tmp` has no folders.
