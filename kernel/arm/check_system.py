@@ -25,7 +25,8 @@ import threading
 import time
 import zlib
 
-from check_native_log import PASSED, RETURN, ROOT, Machine, device_tree
+from check_native_log import (PASSED, RETURN, ROOT, TIMER, WATCHDOG_SECONDS, Machine,
+                              device_tree)
 from check_probe import read_symbols
 from check_selftest import patched
 
@@ -605,6 +606,35 @@ def check_restart(qemu, image, tree, directory):
     print("      restart result=passed, watchdog reset observed")
 
 
+def check_hang(qemu, image, tree, directory):
+    """The watchdog is refreshed for ever, but not if the USB thread or the kernel hangs."""
+    step = r"\S*11usb_service5round\S*"
+    for name, code in (("healthy", ()), ("USB thread loops", (0xEAFFFFFE,)),
+                       ("kernel loops without interrupts", (0xF10C00C0, 0xEAFFFFFE))):
+        place = directory / name.replace(" ", "-")
+        place.mkdir()
+        changed = shutil.copy(image, place / image.name)
+        shutil.copy(image.with_suffix(".elf"), place)
+        machine = System(qemu, Path(changed), tree, place)
+        at = machine.symbol(step)
+        machine.process.kill()
+        raw = bytearray(image.read_bytes())
+        raw[at - 0x8000:at - 0x8000 + 4 * len(code)] = struct.pack(f"<{len(code)}I", *code)
+        Path(changed).write_bytes(raw)
+        machine = System(qemu, Path(changed), tree, place)
+        try:
+            deadline = time.monotonic() + 60
+            while (now := machine.word(TIMER)) < 30_000_000:
+                assert time.monotonic() < deadline, f"{name}: the clock stands still at {now}"
+                time.sleep(0.1)
+            fed = machine.word(machine.last_feed)
+        finally:
+            machine.process.kill()
+        expired = now - fed > WATCHDOG_SECONDS * 1_000_000
+        assert expired == bool(code), f"{name}: refreshed {(now - fed) / 1e6:.1f} s ago"
+        print(f"      {name}: at {now / 1e6:.0f} s last refreshed at {fed / 1e6:.1f} s")
+
+
 def check_failure(qemu, image, tree, directory, expected):
     machine = System(qemu, image, tree, directory)
     try:
@@ -668,6 +698,8 @@ def main():
             lambda path: check_without_adapter(args.qemu, image, tree, path),
         "the shell on the display works with a USB keyboard":
             lambda path: check_shell(args.qemu, shell, tree, path, "hello"),
+        "a hanging kernel or USB thread is left to the watchdog":
+            lambda path: check_hang(args.qemu, unlimited, tree, path),
         "restart ends an unlimited run with a watchdog reset":
             lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":

@@ -14,8 +14,6 @@ use mantos_core::{runtime, settings};
 
 #[cfg(feature = "hdmi")]
 use mantos_arm_smoke::hdmi;
-#[cfg(feature = "usb-thread")]
-use mantos_arm_smoke::usb_watchdog;
 use mantos_arm_smoke::{
     board, console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
@@ -206,8 +204,6 @@ fn run() -> Result<(), Stage> {
     let mut pictures = screen::pictures();
     let mut answered = ticks();
     let mut renewed = 0;
-    #[cfg(feature = "usb-thread")]
-    let (mut usb_value, mut usb_changed) = (usb_watchdog::rounds(), ticks());
     loop {
         if native_card::restart_requested() {
             return Ok(());
@@ -225,24 +221,16 @@ fn run() -> Result<(), Stage> {
         if RUN_TICKS != 0 && now >= RUN_TICKS {
             return Ok(());
         }
-        if now >= renewed + SECOND {
+        #[cfg(feature = "usb-thread")]
+        let alive = || mantos_arm_smoke::usb_watchdog::has_progressed();
+        #[cfg(not(feature = "usb-thread"))]
+        let alive = || true;
+        if now >= renewed + SECOND && alive() {
             renewed = now;
-            #[cfg(feature = "usb-thread")]
-            {
-                let (value, changed, feed) = usb_watchdog::refresh(
-                    usb_value,
-                    usb_changed,
-                    now,
-                    usb_watchdog::rounds(),
-                );
-                usb_value = value;
-                usb_changed = changed;
-                if feed {
-                    unsafe { native_log_feed_watchdog() };
-                }
+            unsafe {
+                native_log_feed_watchdog();
+                write_volatile(addr_of_mut!(native_card::NATIVE_LOG_LAST_FEED), board::now());
             }
-            #[cfg(not(feature = "usb-thread"))]
-            unsafe { native_log_feed_watchdog() };
         }
         visitors.step(now);
         mantos_core::modules::kernel_wait::<Pi>(TICKS_PER_SECOND / 4);
