@@ -258,6 +258,11 @@ class Neighbor:
                 assert b"heap ok bytes=" in output, (command, output)
             else:
                 assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+        if self.sessions == 0:
+            telnet.send(b"messages test\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"messages-test ok" in output, output
+            print(output.decode("utf-8", "replace"))
         telnet.send(b"load 1 100\r\n")
         telnet.wait_for(b"load 1 100\r\n")
         telnet.send(b"\x03")

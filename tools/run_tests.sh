@@ -137,6 +137,8 @@ run_pc_build() {
     local program
     for program in msh worker hello parent desktop calculator notepad top status load \
         demo webserver telnetd passwd nslookup console ping fetch fileserver mrustc; do
+    for program in msh worker messages hello parent desktop calculator notepad top status load \
+        demo webserver telnetd nslookup console ping fileserver mrustc; do
         run_item "pc-build/${program}_image" make "${program}_image"
     done
 }

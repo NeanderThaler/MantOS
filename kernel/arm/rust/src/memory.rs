@@ -49,6 +49,14 @@ const PAGE_ACCESS: u32 = 0b11 << 4;
 const PAGE_NOT_GLOBAL: u32 = 1 << 11;
 const CACHED: u32 = 0b11 << 2;
 const DEVICE: u32 = 0b01 << 2;
+/// Marks a page that belongs to several programs. Together with [`CACHED`] this TEX bit
+/// means "write-back" too, so such a page is as fast as others. The hardware has a real
+/// bit for shared pages, but the ARM1176 does not cache those.
+///
+/// A page can be at different addresses in different programs. This is safe because one
+/// way of the data cache is 4 KB (16 KB in 4 ways), so its place in the cache depends only
+/// on the address within the page.
+const SHARED: u32 = 1 << 6;
 const SECTION_UNCACHED: u32 = 0b001 << 12;
 
 const TABLE_SIZE: u32 = 1024;
@@ -146,44 +154,65 @@ impl<P: Pages> AddressSpace<'_, P> {
         self.pages.publish(sections);
     }
 
-    /// Maps a new page of zeros and returns it. Changes nothing if there is no
-    /// memory.
-    fn map_page(&mut self, address: u32, writable: bool, executable: bool) -> Option<u32> {
-        let physical = self.pages.allocate()?;
+    fn map_entry(&mut self, address: u32, entry: u32) -> bool {
         let table = match self.table(address) {
             Some(table) => table,
             None => {
-                let Some(table) = self.pages.allocate() else {
-                    self.pages.free(physical);
-                    return None;
-                };
+                let Some(table) = self.pages.allocate() else { return false };
                 self.connect(address, Some(table));
                 table
             }
         };
-        let entry = page(physical as usize, writable, executable);
         self.pages.write(table, entry_index(address), entry);
+        true
+    }
+
+    /// Maps a new page of zeros and returns it. Changes nothing if there is no
+    /// memory.
+    fn map_page(&mut self, address: u32, writable: bool, executable: bool) -> Option<u32> {
+        let physical = self.pages.allocate()?;
+        if !self.map_entry(address, page(physical as usize, writable, executable)) {
+            self.pages.free(physical);
+            return None;
+        }
         Some(physical)
     }
 
-    fn unmap_page(&mut self, address: u32) -> bool {
-        let Some(table) = self.table(address) else {
-            return false;
-        };
-        let entry = self.pages.read(table, entry_index(address));
-        if entry == 0 {
+    fn unmap_entry(&mut self, address: u32, shared: bool) -> bool {
+        let Some(table) = self.table(address) else { return false };
+        let index = entry_index(address);
+        let entry = self.pages.read(table, index);
+        if entry == 0 || (entry & SHARED != 0) != shared {
             return false;
         }
-        self.pages.write(table, entry_index(address), 0);
+        self.pages.write(table, index, 0);
         // Large ranges are removed from the end, so this mostly stops at once.
         if (0..ENTRIES).all(|index| self.pages.read(table, index) == 0) {
             self.connect(address, None);
             self.pages.free(table);
         }
         self.pages.forget();
-        self.pages.free(entry & ADDRESS);
+        if !shared {
+            self.pages.free(entry & ADDRESS);
+        }
         true
     }
+
+    fn unmap_page(&mut self, address: u32) -> bool { self.unmap_entry(address, false) }
+
+    /// Maps a page that this address space does not own. See [`SHARED`].
+    fn map_shared(&mut self, address: u32, physical: u32, writable: bool) -> bool {
+        if self.entry(address) != 0
+            || !self.map_entry(address, page(physical as usize, writable, false) | SHARED)
+        {
+            return false;
+        }
+        self.pages.forget();
+        true
+    }
+
+    /// Removes a shared mapping without freeing its physical page.
+    fn unmap_shared(&mut self, address: u32) -> bool { self.unmap_entry(address, true) }
 
     /// Adds the page of stack at this address. Returns `false` if there is one
     /// already, if none may be there, or if there is no memory.
@@ -209,7 +238,7 @@ impl<P: Pages> AddressSpace<'_, P> {
             let Some(table) = self.table(address) else { continue };
             for index in 0..ENTRIES {
                 let entry = self.pages.read(table, index);
-                if entry != 0 {
+                if entry != 0 && entry & SHARED == 0 {
                     self.pages.free(entry & ADDRESS);
                 }
             }
@@ -474,6 +503,12 @@ mod hardware {
         drain();
     }
 
+    pub fn zero_page(page: u64) -> bool {
+        unsafe { core::ptr::write_bytes(page as *mut u8, 0, PAGE) };
+        write_back(page as usize, PAGE);
+        true
+    }
+
     /// The address space of kernel threads.
     pub fn kernel_space() -> usize {
         addr_of!(KERNEL) as usize
@@ -566,6 +601,25 @@ mod hardware {
     fn area(process: *mut Process) -> Area {
         let next = unsafe { (*process).extra_next };
         Area { start: EXTRA_START, end: EXTRA_END, next, memory: total() }
+    }
+
+    pub fn shared_range(process: *mut Process, pages: usize) -> Option<u64> {
+        let size = (pages as u64).checked_mul(PAGE as u64)?;
+        extra_memory::find_range(&mut space_of(process), &area(process), size)
+    }
+
+    pub fn map_shared(process: *mut Process, address: u64, page: *mut u8, writable: bool) -> bool {
+        if address > u32::MAX as u64 {
+            return false;
+        }
+        space_of(process).map_shared(address as u32, page as u32, writable)
+    }
+
+    pub fn unmap_shared(process: *mut Process, address: u64) -> bool {
+        if address > u32::MAX as u64 {
+            return false;
+        }
+        space_of(process).unmap_shared(address as u32)
     }
 
     /// Lets the running process have more memory. See [`extra_memory::map`].
