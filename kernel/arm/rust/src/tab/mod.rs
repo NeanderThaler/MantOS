@@ -38,6 +38,8 @@ pub mod watchdog;
 pub mod wifi;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod wifi_link;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub mod wifi_control;
 
 /// 32-bit device registers, addressed by their byte offset from a base.
 pub trait Registers {
