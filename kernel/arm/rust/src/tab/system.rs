@@ -1,10 +1,11 @@
 //! MantOS on the Galaxy Tab S: kernel messages on the left of the screen and the
 //! `status` program's picture on the right, while other programs come and go.
 //! With the Wi-Fi firmware and a network in the build, also a web server and a
-//! telnet shell. Uses no storage.
+//! telnet shell. The micro-USB port is a serial port with the log and a shell for
+//! the PC. Uses no storage.
 //!
-//! There is no input yet, so after a while it restarts into LineageOS. The
-//! watchdog does the same if the kernel stops or `status` stops drawing.
+//! After a while it restarts into LineageOS. The watchdog does the same if the
+//! kernel stops or `status` stops drawing.
 #![no_std]
 #![no_main]
 
@@ -281,6 +282,7 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         network::configure(wireless::NETWORK, Some(wireless::mac()));
         interrupts::initialize();
         sched::spawn(first);
+        sched::spawn(mantos_arm_smoke::tab::usb_serial::thread);
         #[cfg(wifi_firmware)]
         sched::spawn(wireless::thread);
         sched::start()

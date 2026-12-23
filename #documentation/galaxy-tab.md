@@ -4,7 +4,7 @@
 
 The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (40 seconds unless set otherwise) and then restarts into LineageOS: kernel messages on the left of the screen, the picture of the `status` program on the right, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
 
-There is no input and no serial cable yet. MantOS also reports through the log that LineageOS shows after a restart.
+Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). Touch and buttons are not read yet. MantOS also reports through the log that LineageOS shows after a restart.
 
 ## Hardware
 
@@ -17,6 +17,7 @@ There is no input and no serial cable yet. MantOS also reports through the log t
 | Watchdog | `0x101d0000`, unmasked in the power management unit at `0x10040000` |
 | Screen | 2560×1600, the bootloader's picture at `0x67000000`; bit 4 of `0x144201a4` keeps it updating |
 | Wi-Fi | Broadcom BCM4354 on the SDIO controller `0x12210000`, enabled by pin GPY7(7), 32 kHz clock from the S2MPS11 power chip |
+| USB | DesignWare USB3 controller 2.00a at `0x12000000`, its PHY at `0x12100000`, powered by bit 0 of `0x10040704`; the data lines go through the switch of the MAX77803 (I²C `0x25` on GPB3.6 and 3.7) |
 
 The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it.
 
@@ -36,6 +37,24 @@ Two things to know about the chip:
 - Force its clock on (`0x21` to function 1, register `0x1000e`) before reading anything on its backplane, or it stops answering.
 - A scan does not always find every network, even a near one. Joining scans by itself.
 
+## USB console
+
+While MantOS runs, the tablet is a serial port on its micro-USB cable (CDC-ACM with the test IDs `1209:0001` of pid.codes), for which Windows uses its own `usbser.sys`. It shows the whole log from the start, and typed lines go to an `msh` of its own. Start this on the PC before or during the run:
+
+```powershell
+py kernel\arm\tab\usb_console.py        # --port COM5 if it does not find the port
+```
+
+[usb_console.py](../kernel/arm/tab/usb_console.py) needs only Python. It waits for the port, also again after each restart, and keeps what it shows in `target\tab\logs\usb-<time>.txt`. A line `^c` sends Ctrl+C to the running program; Ctrl+C ends the script. Use `--seconds` in the build to get more than 40 seconds for typing.
+
+In MantOS a thread polls the controller, without interrupts:
+
+- [usb_power.rs](../kernel/arm/rust/src/tab/usb_power.rs) logs how the bootloader left the MUIC, power and clocks, then connects the data lines and powers the controller.
+- [usb_dwc3.rs](../kernel/arm/rust/src/tab/usb_dwc3.rs) runs the controller as a high speed device, [usb_cdc.rs](../kernel/arm/rust/src/tab/usb_cdc.rs) answers the requests.
+- [usb_serial.rs](../kernel/arm/rust/src/tab/usb_serial.rs) sends new text of the RAM console and the shell's output, and turns the PC's bytes into keys as [telnetd](programs/telnetd.md) does. Before a reset, also after a crash, it sends the rest of the log.
+
+The values for the registers are those that LineageOS has while adb works, read with `devmem` and `i2cget`. A good run logs `USB: controller ID 0x5533200a`, some `USB: setup` lines, then `USB: port open` and `USB: shell in terminal 1`. Problems show as `USB: not available`, `the soft reset did not finish` or `command … status`; until the port opens, the link state and MUIC registers follow every 3 seconds.
+
 ## Rules
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
@@ -51,7 +70,7 @@ The Samsung log at `0x26000000` is no use: LineageOS overwrites it within a minu
 
 ## Debugging
 
-- **Live:** the screen shows the kernel's and programs' text while MantOS runs.
+- **Live:** the screen shows the kernel's and programs' text while MantOS runs, and the [USB console](#usb-console) shows the whole log on the PC.
 - **Afterwards:** everything is also in the RAM console. `trial.py run` prints it and keeps a copy next to the image in `logs/`. `trial.py log` reads it again until the next restart of MantOS.
 - **Crashes:** a fault or panic of the kernel is written to both, stays on the screen for 10 seconds and restarts the tablet:
 
