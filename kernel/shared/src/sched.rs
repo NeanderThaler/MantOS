@@ -274,7 +274,7 @@ impl<C: Copy> Scheduler<C> {
     }
 
     /// Ends one hold. Returns whether a switch has waited for the last one.
-    pub fn release(&mut self) -> bool {
+    pub fn release_hold(&mut self) -> bool {
         self.holds = self.holds.checked_sub(1).expect("no hold to release");
         self.holds == 0 && core::mem::take(&mut self.switch_waits)
     }
@@ -640,7 +640,7 @@ mod tests {
         scheduler.tick();
         assert_eq!(scheduler.state(0), State::Ready);
         assert_eq!(scheduler.switch(), None);
-        assert!(scheduler.release());
+        assert!(scheduler.release_hold());
         assert_eq!(scheduler.switch(), Some(Switch { from: 0, to: 1 }));
     }
 
@@ -650,10 +650,10 @@ mod tests {
         scheduler.hold();
         scheduler.hold();
         assert_eq!(scheduler.switch(), None);
-        assert!(!scheduler.release());
-        assert!(scheduler.release());
+        assert!(!scheduler.release_hold());
+        assert!(scheduler.release_hold());
         scheduler.hold();
-        assert!(!scheduler.release(), "a short hold must not cost the rest of the time slice");
+        assert!(!scheduler.release_hold(), "a short hold must not cost the rest of the time slice");
     }
 
     #[test]
@@ -686,7 +686,7 @@ mod tests {
         scheduler.hold();
         scheduler.end(1);
         assert_eq!(scheduler.state(1), State::Exited);
-        scheduler.release();
+        scheduler.release_hold();
     }
 
     /// The same rules without any cleverness.
