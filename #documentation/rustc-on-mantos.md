@@ -1,0 +1,120 @@
+# Rustc on MantOS: static build and routes
+
+## Scope and evidence
+
+Issue [#50](https://github.com/NeanderThaler/MantOS/issues/50) asks how to run rustc inside MantOS. MantOS currently loads static, fixed-address `ET_EXEC` files, rejects dynamic loading, and limits a PC image to 256 KiB ([executables.md](executables.md)). This was a Linux/WSL study; no MantOS source was changed.
+
+Facts, measurements and estimates are labelled separately. The stock nightly has separate `rustc_driver` and Cranelift shared objects and uses `dlopen` ([driver manifest](https://github.com/rust-lang/rust/blob/7e1da703d5746375a7ec01669c778dc0e2246c35/compiler/rustc_driver/Cargo.toml), [backend loader](https://github.com/rust-lang/rust/blob/7e1da703d5746375a7ec01669c778dc0e2246c35/compiler/rustc_interface/src/util.rs)).
+
+[bjorn3's pinned WebAssembly work](https://github.com/bjorn3/rust/commit/29fc7ad5e5af675b0d1746dcf4bbe45701d70461) adds `lib` beside `dylib`, links Cranelift through a feature, and supplies a non-Unix loading error ([main patch](https://github.com/bjorn3/rust/commit/295aca58b83a.patch), 22 files, +325/-21). Its synchronous-Cranelift patch is [+13/-13](https://github.com/bjorn3/rust/commit/8a78561a6feb.patch). This proves a single-program Wasm design, not a native static build by itself.
+
+Redox built Cargo Hello World inside the OS in [July 2024](https://www.redox-os.org/news/this-month-240731/) and reports working rustc/Cargo in [January 2026](https://www.redox-os.org/news/this-month-260131/). Its [dynamic loader](https://www.redox-os.org/news/02_rsoc2024_dynamic_linker/) handles `PT_INTERP`, `PT_LOAD`, relocations and lazy binding. No comparable self-hosted rustc demonstration was found for [SerenityOS](https://github.com/SerenityOS/serenity/tree/master/Toolchain), [Managarm](https://doc.rust-lang.org/beta/rustc/platform-support/managarm.html), or [Hermit](https://dev-doc.rust-lang.org/rustc/platform-support/hermit.html).
+
+`rust-lld` previously linked a MantOS hello into an accepted static `ET_EXEC` and it ran in QEMU. Wild linked after line-ending normalization but placed its first segment below MantOS's image range. External procedural macros still need a loader, Wasm runtime or IPC service; built-in macros and `macro_rules!` do not.
+
+## Build results
+
+- The first per-target bootstrap used GNU `llvm,cranelift`, musl `cranelift`, `build=gnu`, `host=musl`, and stage 2. It found CI LLVM commit `08273780d84816d85f002f4385c342fc7eaba58b`, but the old `rust-dev` artifact returned HTTP 404. Alternate CI/static URLs also returned 404; system LLVM installation required unavailable root permission.
+- Direct Cargo attempt 1 failed in `rustc_interface` because `RUSTC_INSTALL_BINDIR` was undefined. Attempt 2 added it and linked a static PIE, but compilation panicked in `filesearch.rs` with `dladdr failed`. An experimental `current_exe()` fallback fixed that lookup.
+- The next test reached metadata loading and rejected the dated nightly sysroot with E0514: `aa067fb98` versus pinned `29fc7ad5e5af`. Building pinned `core` directly with Cranelift also failed on the unrecognized `simd_from_exposed_addr` intrinsic.
+- A second worktree pinned upstream `79424056b05eaa9563d16dfab9b9a0c8f033f220`, which has a matching rustup sysroot. Compatible bjorn3 driver/Cranelift hunks, synchronous codegen, and the `current_exe()` fallback were applied. Direct release Cargo with target musl and feature `cranelift` finished in **14m39s**.
+- The resulting static PIE was 91,889,960 bytes unstripped. A second link with `-C relocation-model=static -C link-arg=-no-pie` produced a statically linked `ET_EXEC`; `strip --strip-all` produced **68,597,504 bytes**. `file` and `ldd` confirmed a static executable, and `--version` matched the April 13 nightly sysroot.
+- The original desktop build failed in Cranelift while assembling inline `int 0x80`; an explicit `-Zcodegen-backend=cranelift` retry failed identically. Hello and alloc succeeded. External SDK tests below show two assembly alternatives that compile and link desktop.
+
+## Measurements with the static `ET_EXEC` compiler
+
+Each timed command invoked rustc directly, without Cargo or a linker, using `-Zthreads=1 -Ccodegen-units=1` and the matching April 13 sysroot. File bytes are distinct successfully opened regular files still present at the end, including outputs; they are not bytes transferred. Thread/process values are creation calls, not simultaneous objects.
+
+| Program / result | Peak RSS KiB | Wall s | Files / bytes | Open calls | Thread / process calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| hello / object produced | 84,396 | 0.06 | 7 / 51,750,294 | 15 | 2 / 0 |
+| alloc / object produced | 100,252 | 0.32 | 9 / 57,706,913 | 17 | 2 / 0 |
+| desktop / inline-asm failure | 133,612 | 1.26 | 21 / 52,120,187 | 28 | 4 / 1 |
+
+With `clone` and `clone3` refused from the third call onward, both hello and alloc still produced objects. The first two calls are required at startup: one `ctrlc` helper thread and one rustc compilation thread. Refusing all calls fails first in `ctrlc`, then in `rustc_interface`; `-Zthreads=1` does not remove those two threads.
+
+## Linux calls needed by option C
+
+The three `ET_EXEC` traces contain **41 distinct calls and 28,071 calls total**. Labels: **exists** means a MantOS call is sufficient; **small** means an adapter or limited extension; **large** means a substantial subsystem. This is an estimate of work, not a claim that the compatibility layer is implemented.
+
+| Call | Count | What MantOS needs |
+| --- | ---: | --- |
+| mmap | 8,965 | **large**: general/file mappings; call 49 covers only anonymous pages |
+| munmap | 8,919 | **small**: adapt complete anonymous ranges to call 50 |
+| madvise | 8,741 | **small**: observed `MADV_FREE` is only a hint |
+| write | 438 | **small**: descriptor/console adapter over calls 1/22/13 |
+| readlink | 231 | **small**: `/proc/self/exe` and required symlink subset |
+| stat | 86 | **small**: metadata adapter over calls 5/12 |
+| fcntl | 76 | **small**: descriptor-flag adapter |
+| read | 68 | **small**: descriptor adapter over calls 4/55 |
+| close | 65 | **small**: descriptor table and close operation |
+| brk | 58 | **small**: heap adapter over calls 49/50 |
+| open | 57 | **small**: path-to-descriptor adapter over file calls |
+| fstat | 48 | **small**: metadata adapter |
+| rt_sigprocmask | 47 | **large**: POSIX signal-mask ABI |
+| ioctl | 37 | **small**: observed `TIOCGWINSZ` via call 52 |
+| sigaltstack | 32 | **large**: alternate signal stacks |
+| rt_sigaction | 30 | **large**: signal handlers and ABI |
+| getdents64 | 24 | **small**: directory iterator over call 3 |
+| mprotect | 20 | **small**: page-permission update |
+| futex | 17 | **large**: synchronization primitive |
+| getcwd | 11 | **small**: path adapter |
+| pipe2 | 10 | **large**: milestone-4 pipes and descriptors |
+| mremap | 10 | **large**: move/resize mappings |
+| clone | 9 | **large**: user threads and process creation |
+| prctl | 8 | **small**: observed `PR_SET_NAME` adapter |
+| getrandom | 7 | **exists**: call 69 |
+| lstat | 7 | **small**: metadata adapter |
+| unlinkat | 6 | **small**: delete adapter; directory removal is needed |
+| execve | 4 | **small** for observed spawn/wait use; general exec is larger |
+| arch_prctl | 4 | **large**: TLS and CPU state |
+| set_tid_address | 4 | **small**: TID bookkeeping after threads exist |
+| poll | 4 | **small**: event-wait adapter over call 53 |
+| getpid | 4 | **exists**: call 17 |
+| copy_file_range | 4 | **small**: read/write loop; no zero-copy needed |
+| exit | 4 | **exists**: call 0 |
+| exit_group | 4 | **small**: process exit after threads exist |
+| mkdir | 3 | **exists**: call 68 |
+| openat | 3 | **small**: path-to-descriptor adapter |
+| fchmod | 2 | **small**: metadata-permission adapter |
+| unlink | 2 | **exists**: call 66 |
+| dup2 | 1 | **small**: descriptor duplication |
+| wait4 | 1 | **small**: adapter over call 15 |
+
+FreeBSD's [Linuxulator](https://wiki.freebsd.org/Linuxulator) and [gVisor](https://gvisor.dev/docs/) show that this is a real compatibility layer, not a few trivial calls. Their scale does not make a MantOS implementation small.
+
+## How to repeat it
+
+- Commit `79424056b05eaa9563d16dfab9b9a0c8f033f220`; patch `tools/rustc-static.patch` is **595 lines in 12 files**.
+- The patch links Cranelift statically, makes code generation synchronous, and uses `current_exe()` for sysroot lookup.
+- `tools/build_static_rustc.sh` fetches the source, sets the environment, builds musl `ET_EXEC`, strips it, and checks hello/alloc.
+- Verified from an empty directory in **12m25s**; output was 68,679,424 bytes with SHA-256 `131ba8bfd57483fed1b5fff2d017715914078a632810374267ed86071517a748` (the delivered binary).
+- The repeatable files are in `~/rustc-study/static`; its README has 10 lines. The measurement table above refers to the first static build; this run proves repeatability.
+
+## Desktop assembly test
+
+The refused form is the SDK's `#[inline] asm!("int 0x80", ...)` syscall wrappers, inlined into desktop.
+With a copy outside the repository, C-callable stubs added to `entry.asm` compiled and linked desktop.
+A `global_asm!` version also compiled and linked after using one SDK copy, so either avoids the inline-asm obstacle. Both variants also produced desktop objects with the final repeat-built compiler.
+
+## Options
+
+| Way | Needs from MantOS | Main risk | Rough work (estimate) |
+| --- | --- | --- | --- |
+| **A: own MantOS-target build, static** | Milestone-4 `std`; MantOS target specification; static driver/Cranelift; no Linux syscall shim | `std` is a prerequisite; Cranelift inline assembly needs work | Very large, but aligned with milestone 4 |
+| **B: same build with a loader** | A plus PIE/shared objects, `PT_INTERP`/`PT_LOAD`, relocations, `dlopen` and TLS | A loader does not make a Linux program's syscalls work; dominated by A | Very large |
+| **C: static musl build on Linux plus Linux-call layer** | Static `ET_EXEC` rustc, matching sysroot files, and the 41-call ABI above | Not a small shim: memory, threads, signals, pipes and process execution are large subsets; original inline assembly needs a workaround | Large compatibility project; hello smoke test is cheap |
+
+## Recommendation
+
+**Choose A after milestone 4: build rustc for a MantOS target in static form.** Do not choose stock rustc plus a loader: that solves libraries but not Linux syscalls. B is dominated by A because a static MantOS build needs no loader. C is a bounded fallback experiment, not the recommended main route, because its compatibility layer contains large subsystems.
+
+The first cheap proof/kill step for A is to build only milestone-4 `core` and `alloc` for `x86_64-unknown-none`, link the existing hello with `rust-lld`, and run it in QEMU. This tests the prerequisite and supplies the sysroot needed for a later native rustc; if it fails, A is blocked. A separate optional C smoke test can run the static `ET_EXEC` compiler's `--version` and hello under a minimal shim before committing to the full ABI.
+
+## Remaining gaps and open questions
+
+- Milestone 4 explicitly includes `alloc`, `std`, large programs, open files, threads, pipes, time and random numbers ([roadmap.md](roadmap.md)); those are prerequisites for A, not completed features.
+- The static compiler is 68.6 MB stripped, far above the current 256 KiB image buffer. A larger static-image loader and enough physical/page-table memory are required even without dynamic loading.
+- General `mmap`/`mremap`, descriptor files, directory metadata, TLS, signals, futexes, pipes and user threads remain unimplemented. The measured peaks were 84,396–133,612 KiB.
+- The original desktop inline assembly fails in Cranelift; external `entry.asm` and `global_asm!` variants compiled and linked successfully. A full native MantOS rustc build and a complete Linux compatibility layer were not built or measured here.
+- External procedural macros need a loader, Wasm runtime or IPC service; the first milestone should avoid them.
