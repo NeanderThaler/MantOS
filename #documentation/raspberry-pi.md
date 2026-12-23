@@ -164,6 +164,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-23 | Keyboard and empty ports asked less often | Passed | Up 829 KB/s, but still down 524 KB/s: the thread slept until the next clock tick after sending; `894968538598…` |
 | 2026-12-23 | Looking for answers at once instead of at the next clock tick | **Passed** | With the keyboard plugged in: up 3,872 KB/s, down 3,341 KB/s; 200 programs over the network in 1.7 s instead of 6.7 s; `f2c49f721d80…` |
 | 2026-12-23 | Files with a running clock, protected program memory, random TCP numbers, answer to Ctrl+C | **Passed** | Messages between programs: 0.7 ms for 4 KiB, 90 ms for 1 MiB in shared memory; up 2,602 KB/s, down 3,745 KB/s; `0376463cd3a3…` |
+| 2026-12-23 | Module manager; the watchdog notices a USB thread that hangs | **Passed** | A module crashed on purpose, its fallback answered, and a new version replaced it, all in 1.2 s; up 1,937 KB/s, down 3,065 KB/s; `342b748f86f1…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)

@@ -143,13 +143,18 @@ def there_and_back():
     data = os.urandom(1 << 20)
     sent, received = work / "sent", work / "received"
     sent.write_bytes(data)
-    code, up, _ = curl("-T", str(sent), "-o", os.devnull, f"{files}/tmp/large")
-    assert code == 201, code
-    code, _, down = curl("-o", str(received), f"{files}/tmp/large")
-    assert code == 200, code
-    assert received.read_bytes() == data, "the content is different"
-    shell.run("rm /tmp/large /tmp/uploaded")
-    return f"up {up:.0f} KB/s, down {down:.0f} KB/s, same content"
+    ups, downs = [], []
+    for _ in range(3):
+        code, up, _ = curl("-T", str(sent), "-o", os.devnull, f"{files}/tmp/large")
+        assert code == 201, code
+        code, _, down = curl("-o", str(received), f"{files}/tmp/large")
+        assert code == 200, code
+        assert received.read_bytes() == data, "the content is different"
+        shell.run("rm /tmp/large")
+        ups.append(f"{up:.0f}")
+        downs.append(f"{down:.0f}")
+    shell.run("rm /tmp/uploaded")
+    return f"up {', '.join(ups)} KB/s, down {', '.join(downs)} KB/s, same content"
 
 
 def save_records():
