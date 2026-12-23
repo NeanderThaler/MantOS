@@ -11,7 +11,6 @@ KERNEL_OFFSET equ 0xB200 ; Same when linking boot_stage2
 
 %include "boot/stage1/print.asm"
 %include "boot/stage1/print_hex.asm"
-%include "boot/stage1/disk.asm"
 %include "boot/stage2/gdt.asm"
 %include "boot/stage2/32bit_print.asm"
 %include "boot/stage2/switch_pm.asm"

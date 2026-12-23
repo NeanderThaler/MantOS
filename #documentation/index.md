@@ -57,12 +57,11 @@ bash run.sh
 | [boot/stage1/](../boot/stage1/) | MBR loader and real-mode helpers |
 | [boot/stage2/](../boot/stage2/) | FAT32 loader, GDT, and protected-mode switch |
 | [boot/kernelCpp/](../boot/kernelCpp/) | 32-bit C++ pre-kernel/intermediary and one-way loader, with legacy CPU, drivers, libc, and entry assembly; not the runtime kernel |
-| [boot/kernelCpp/cpu/](../boot/kernelCpp/cpu/) | Legacy pre-kernel GDT/IDT, interrupt stubs and dispatch, and port I/O |
-| [boot/kernelCpp/drivers/](../boot/kernelCpp/drivers/) | Legacy pre-kernel VGA screen, PS/2 keyboard, serial port, and ATA/IDE disk support |
-| [boot/kernelCpp/libc/](../boot/kernelCpp/libc/) | Legacy pre-kernel freestanding memory, string, formatting, and C++ helpers |
+| [boot/kernelCpp/cpu/](../boot/kernelCpp/cpu/) | Port I/O used by the pre-kernel |
+| [boot/kernelCpp/drivers/](../boot/kernelCpp/drivers/) | Pre-kernel VGA screen, serial port, and ATA/IDE disk support |
 | [programs/](../programs/) | User-mode desktop, shell, examples, process tests, `top` monitor, and SDK; see [program guides](programs/index.md) |
 
-Files such as `boot/stage1/bootsect.asm`, `boot/stage1/bootsect_hello.asm`, `boot/kernelCpp/cpu/interrupt.asm`, `boot/kernelCpp/kernelold.c`, and `boot/kernelCpp/drivers/hdd.c` are legacy or unused by the current Makefile build.
+The Makefile links only the pre-kernel sources it lists. `kernel.map` shows the retained code; the old runtime object model and unused boot examples were removed.
 
 ## Documentation viewer
 

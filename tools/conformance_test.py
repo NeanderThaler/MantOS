@@ -124,6 +124,24 @@ class ConformanceTests(unittest.TestCase):
             self.assertEqual(copy.read_bytes(), original_disk)
             sets.return_value.install.assert_called_once_with(kernel, "conformance")
 
+    def test_stage1_rejects_partition_over_legacy_slot(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            disk = root / "early.img"
+            data = bytearray(2048 * 512)
+            data[510:512] = b"\x55\xaa"
+            data[446 + 4] = 0x0c
+            struct.pack_into("<I", data, 446 + 8, 9)
+            disk.write_bytes(data)
+
+            def fake_nasm(command, **kwargs):
+                output = Path(command[command.index("-o") + 1])
+                output.write_bytes(bytes(512 if command[1].endswith("boot_stage1.asm") else 4096))
+
+            with mock.patch.object(conformance.subprocess, "run", side_effect=fake_nasm):
+                with self.assertRaises(ValueError):
+                    conformance._install_stage1(disk, root)
+
     def test_kernel_set_parser_rejects_blank_and_comment_lines(self):
         valid = (b"version: test\nkernel: kernel.sys\nsize: 1\n"
                  b"sha256: " + b"0" * 64 + b"\n")
