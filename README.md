@@ -36,14 +36,11 @@ tools/     Tests, image tools and tools for the board
 
 ## Requirements
 
-- Linux (or WSL) with `make`, `sudo`, `losetup`, and `mount`
-- `i386-elf` cross-compiler toolchain (`g++`, `ld`, `gdb`), by default in `/usr/local/i386elfgcc/bin`
-- `nasm`
-- `qemu-system-x86_64`
-- Python 3
-- A FAT32-formatted disk image `mantoshdd.img` with the partition starting at sector 2048, and a mount point at `/mnt/mantosHD`
+- Linux (or WSL) with `make`, `nasm`, Python 3, mtools, and dosfstools
+- The owner's `i386-elf` tools in `/usr/local/i386elfgcc/bin`, or Ubuntu `i686-linux-gnu` tools as fallback
+- `qemu-system-x86_64` for emulated tests
 
-Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is installed elsewhere.
+`make copystuff` creates a missing `mantoshdd.img` without mounting it. An existing image is updated on a copy and atomically replaced; existing `/MantOS/conf` files and owner files are preserved. Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is installed elsewhere.
 
 ## Building and running
 
@@ -51,7 +48,7 @@ Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is in
 make runMant
 ```
 
-This builds the boot files, the kernel and all programs, copies them into `mantoshdd.img`, which needs `sudo` to mount it, and starts QEMU. `tools/kernel_set.py` then installs `/MantOS/kernel/current/kernel.sys` and `set.yml`, promoting a valid old `current` to `fallback`. From WSL, `bash run.sh` does the same. The [ARM guide](kernel/arm/rust/README.md) describes the images for the Raspberry Pi.
+This builds the boot files, the kernel and all programs, updates `mantoshdd.img` without mounting it, and starts QEMU. `tools/kernel_set.py` installs `/MantOS/kernel/current/kernel.sys` and `set.yml`, promoting a valid old `current` to `fallback`. From WSL, `bash run.sh` does the same. The [ARM guide](kernel/arm/rust/README.md) describes the images for the Raspberry Pi.
 
 Other targets:
 

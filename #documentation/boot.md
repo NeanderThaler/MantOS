@@ -33,7 +33,7 @@ The current workflow expects a raw image named `mantoshdd.img` with this layout:
 - `/MantOS/kernel/current` and `/MantOS/kernel/fallback` contain `kernel.sys` and `set.yml` for the 64-bit kernel.
 - The first sector contains the stage 1 bootloader while retaining the partition table.
 
-The Makefile's `copystuff` target mounts the partition using a loop-device offset of 1,048,576 bytes. `copyboot.py` then writes the assembled stage 1 bytes to sector 0. `tools/kernel_set.py` installs the 64-bit image and its list with mtools; it validates an old `current` before copying it to `fallback`.
+The Makefile's `copystuff` target creates or updates the partition with mtools and writes the assembled stage 1 bytes to sector 0 without mounting it. `tools/kernel_set.py` installs the 64-bit image and its list with mtools; it validates an old `current` before copying it to `fallback`.
 
 ## Stage 1: MBR loader
 
