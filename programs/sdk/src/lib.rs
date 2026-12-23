@@ -61,6 +61,7 @@ const SYS_TERMINAL_INTERRUPT: u64 = 54;
 const SYS_FS_READ_RANGE: u64 = 55;
 const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
+const GFX_MODE_CHECK: u32 = 1 << 31;
 const SYS_PROCESS_NAME: u64 = 58;
 const SYS_NET_INFO: u64 = 59;
 const SYS_TICKS: u64 = 60;
@@ -70,6 +71,10 @@ const SYS_DNS_SERVER: u64 = 63;
 const SYS_PING_SEND: u64 = 64;
 const SYS_PING_RECEIVE: u64 = 65;
 const SYS_FS_DELETE: u64 = 66;
+const SYS_WIFI_SCAN: u64 = 67;
+const SYS_WIFI_NETWORKS: u64 = 68;
+const SYS_WIFI_CONNECT: u64 = 69;
+const SYS_WIFI_STATUS: u64 = 70;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -79,6 +84,8 @@ const LIST_DIRECTORY_CAPACITY: usize = 4096;
 mod abi;
 pub mod dns;
 pub mod raw;
+mod wifi;
+pub use wifi::*;
 mod target;
 pub use abi::*;
 
@@ -502,6 +509,12 @@ pub fn graphics_mode(width: u32, height: u32) -> bool {
     result_equals(syscall2(SYS_GFX_MODE, from_u32(width), from_u32(height)), 1)
 }
 
+/// Whether the screen can show this size filling it.
+pub fn graphics_mode_fits(width: u32, height: u32) -> bool {
+    let checked = width | GFX_MODE_CHECK;
+    result_equals(syscall2(SYS_GFX_MODE, from_u32(checked), from_u32(height)), 1)
+}
+
 pub fn graphics_present() -> bool {
     result_equals(syscall1(SYS_GFX_PRESENT, ZERO), 1)
 }
@@ -746,4 +759,35 @@ pub fn udp_close(fd: u64) -> i64 {
         None => return -1,
     };
     signed_result(syscall1(SYS_UDP_CLOSE, fd))
+}
+
+/// Starts a background scan. Returns 0 when the request was queued.
+pub fn wifi_scan() -> i64 {
+    signed_result(syscall1(SYS_WIFI_SCAN, ZERO))
+}
+
+/// Copies up to `output.len()` scanned networks and returns their count.
+pub fn wifi_networks(output: &mut [WifiNetwork]) -> i64 {
+    signed_result(syscall3(
+        SYS_WIFI_NETWORKS,
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+        ZERO,
+    ))
+}
+
+/// Queues a WPA2 connection request. The password is not retained by the SDK.
+pub fn wifi_connect(credentials: &WifiCredentials) -> i64 {
+    signed_result(syscall1(
+        SYS_WIFI_CONNECT,
+        pointer(core::ptr::addr_of!(*credentials)),
+    ))
+}
+
+/// Copies the current wireless state. Returns 0 on success.
+pub fn wifi_status(status: &mut WifiStatus) -> i64 {
+    signed_result(syscall1(
+        SYS_WIFI_STATUS,
+        mut_pointer(core::ptr::addr_of_mut!(*status)),
+    ))
 }

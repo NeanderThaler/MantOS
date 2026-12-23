@@ -69,6 +69,9 @@ pub const SYS_TERMINAL_INTERRUPT: u64 = 54;
 pub const SYS_FS_READ_RANGE: u64 = 55;
 pub const SYS_GFX_IMAGE: u64 = 56;
 pub const SYS_GFX_MODE: u64 = 57;
+/// Set in the width of [`SYS_GFX_MODE`] to only ask whether the size fills the
+/// screen.
+pub const GFX_MODE_CHECK: u64 = 1 << 31;
 pub const SYS_PROCESS_NAME: u64 = 58;
 pub const SYS_NET_INFO: u64 = 59;
 pub const SYS_TICKS: u64 = 60;
@@ -78,6 +81,10 @@ pub const SYS_DNS_SERVER: u64 = 63;
 pub const SYS_PING_SEND: u64 = 64;
 pub const SYS_PING_RECEIVE: u64 = 65;
 pub const SYS_FS_DELETE: u64 = 66;
+pub const SYS_WIFI_SCAN: u64 = 67;
+pub const SYS_WIFI_NETWORKS: u64 = 68;
+pub const SYS_WIFI_CONNECT: u64 = 69;
+pub const SYS_WIFI_STATUS: u64 = 70;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.

@@ -114,6 +114,10 @@ pub fn read_key() -> Option<u8> {
     Some(byte)
 }
 
+pub fn has_mouse() -> bool {
+    MOUSE_HEAD.load(Ordering::Acquire) != MOUSE_TAIL.load(Ordering::Acquire)
+}
+
 pub fn read_mouse() -> Option<MouseEvent> {
     let tail = MOUSE_TAIL.load(Ordering::Relaxed);
     let head = MOUSE_HEAD.load(Ordering::Acquire);
