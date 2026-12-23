@@ -2,25 +2,26 @@
 
 #[cfg(target_arch = "arm")]
 mod hardware {
-    use core::fmt;
+    use core::fmt::Write;
     use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
     use mantos_core::hdmi_config::{
         check_response, display_size, tag_response_ok, Framebuffer, Response,
     };
-    use mantos_core::hdmi_text::{Change, Text, CELLS, COLUMNS, ROWS};
+    use mantos_core::hdmi_text::{rows_for_height, Message, Text, CELLS, COLUMNS};
+    use mantos_core::text_log::{LogCursor, TICK_HZ};
 
     use crate::board;
     use crate::interrupts::{interrupt_restore, interrupt_save};
     use crate::memory;
-    use crate::memory_map::MemoryMap;
+    use crate::memory_map::{self, MemoryMap};
     use crate::sched;
+    use crate::usb::Error;
 
     const GET_SIZE: u32 = 0x0004_0003;
     const SET_PHYSICAL: u32 = 0x0004_8003;
     const SET_VIRTUAL: u32 = 0x0004_8004;
     const SET_DEPTH: u32 = 0x0004_8005;
-    const SET_ORDER: u32 = 0x0004_8006;
     const SET_OFFSET: u32 = 0x0004_8009;
     const GET_PITCH: u32 = 0x0004_0008;
     const ALLOCATE: u32 = 0x0004_0001;
@@ -30,69 +31,73 @@ mod hardware {
     const BLACK: u16 = 0;
 
     #[repr(align(16))]
-    struct Buffer([u32; 35]);
-    static mut BUFFER: Buffer = Buffer([0; 35]);
+    struct Buffer([u32; 31]);
+    static mut BUFFER: Buffer = Buffer([0; 31]);
     static mut FRAMEBUFFER: Option<Framebuffer> = None;
-    static mut TEXT: Text = Text::new();
-    static mut SHOWN: [u8; CELLS] = [b' '; CELLS];
-    static mut LAST_HEADER: u32 = 0;
+    static mut TEXT: Text = Text::new(0);
+    static mut SHOWN: [u8; CELLS] = [0; CELLS];
+    static mut CURSOR: LogCursor = LogCursor::new();
+    static mut LAST_HEADER: Option<u64> = None;
 
-    struct Reply([u32; 2]);
-
-    unsafe fn request(tag: u32, values: [u32; 2], count: usize, bus: u32) -> Option<Reply> {
-        let buffer = &mut *addr_of_mut!(BUFFER);
-        for (index, word) in [
-            (24 + count * 4) as u32,
-            0,
-            tag,
-            (count * 4) as u32,
-            0,
-            values[0],
-            values[1],
-            0,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            write_volatile(buffer.0.as_mut_ptr().add(index), word);
-        }
-        let (result, _) = board::property_buffer(tag, buffer.0.as_mut_ptr(), bus, LIMIT);
-        if result.is_err() {
-            return None;
-        }
-        let response = read_volatile(buffer.0.as_ptr().add(4));
-        if !tag_response_ok(response, count * 4) {
-            return None;
-        }
-        Some(Reply([
-            read_volatile(buffer.0.as_ptr().add(5)),
-            read_volatile(buffer.0.as_ptr().add(6)),
-        ]))
+    unsafe fn request(tag: u32, values: [u32; 2], count: usize, bus: u32) -> Option<[u32; 2]> {
+        let (result, mailbox) = board::property(tag, values, bus, LIMIT);
+        let values = result.ok();
+        values.filter(|_| tag_response_ok(mailbox.tag, count * 4))
     }
 
-    unsafe fn release(address: u32, bus: u32) {
+    unsafe fn response(buffer: &Buffer) -> Response {
+        Response {
+            address: read_volatile(buffer.0.as_ptr().add(24)),
+            size: read_volatile(buffer.0.as_ptr().add(25)),
+            pitch: read_volatile(buffer.0.as_ptr().add(29)),
+            width: read_volatile(buffer.0.as_ptr().add(5)),
+            height: read_volatile(buffer.0.as_ptr().add(6)),
+            depth: read_volatile(buffer.0.as_ptr().add(15)),
+            offset_x: read_volatile(buffer.0.as_ptr().add(19)),
+            offset_y: read_volatile(buffer.0.as_ptr().add(20)),
+        }
+    }
+
+    unsafe fn release_allocated(buffer: &Buffer, bus: u32) {
+        let address = read_volatile(buffer.0.as_ptr().add(24));
+        let size = read_volatile(buffer.0.as_ptr().add(25));
         let physical = address & 0x3fff_ffff;
-        if physical != 0 && physical & 4095 == 0 && physical < 0x2000_0000 {
+        if tag_response_ok(read_volatile(buffer.0.as_ptr().add(23)), 8)
+            && size != 0
+            && physical != 0
+            && physical & 4095 == 0
+            && physical < 0x2000_0000
+        {
             let _ = request(RELEASE, [address, 0], 1, bus);
         }
     }
 
+    fn log(arguments: core::fmt::Arguments) {
+        let mut message = Message::new();
+        let _ = message.write_fmt(arguments);
+        crate::console::write(message.as_bytes());
+    }
+
+    fn refused(response: Response) {
+        log(format_args!(
+            "hdmi: refused address={:#x} size={} pitch={} depth={}\n",
+            response.address, response.size, response.pitch, response.depth
+        ));
+    }
+
     unsafe fn configure(width: u32, height: u32, bus: u32) -> Option<Response> {
         let buffer = &mut *addr_of_mut!(BUFFER);
-        for word in buffer.0.iter_mut() {
-            *word = 0;
-        }
-        write_volatile(buffer.0.as_mut_ptr(), 140);
+        buffer.0.fill(0);
+        write_volatile(buffer.0.as_mut_ptr(), 124);
         write_volatile(buffer.0.as_mut_ptr().add(1), 0);
         let mut at = 2;
         for (tag, values) in [
             (SET_PHYSICAL, &[width, height][..]),
             (SET_VIRTUAL, &[width, height][..]),
             (SET_DEPTH, &[16][..]),
-            (SET_ORDER, &[1][..]),
             (SET_OFFSET, &[0, 0][..]),
-            (GET_PITCH, &[0][..]),
             (ALLOCATE, &[4096, 0][..]),
+            (GET_PITCH, &[0][..]),
         ] {
             write_volatile(buffer.0.as_mut_ptr().add(at), tag);
             write_volatile(buffer.0.as_mut_ptr().add(at + 1), (values.len() * 4) as u32);
@@ -104,49 +109,51 @@ mod hardware {
         }
         write_volatile(buffer.0.as_mut_ptr().add(at), 0);
         let (result, _) = board::property_buffer(SET_PHYSICAL, buffer.0.as_mut_ptr(), bus, LIMIT);
-        if result.is_err() {
+        if result == Err(Error::Timeout) {
+            crate::console::write(b"hdmi: the firmware gave no picture memory in time\n");
             return None;
         }
-        for (index, length) in [(4, 8), (9, 8), (14, 4), (18, 4), (22, 8), (27, 4), (31, 8)] {
-            let response = read_volatile(buffer.0.as_ptr().add(index));
-            if !tag_response_ok(response, length) {
-                return None;
-            }
-        }
-        let response = Response {
-            address: read_volatile(buffer.0.as_ptr().add(32)),
-            size: read_volatile(buffer.0.as_ptr().add(33)),
-            pitch: read_volatile(buffer.0.as_ptr().add(28)),
-            width: read_volatile(buffer.0.as_ptr().add(5)),
-            height: read_volatile(buffer.0.as_ptr().add(6)),
-            depth: read_volatile(buffer.0.as_ptr().add(15)),
-            order: read_volatile(buffer.0.as_ptr().add(19)),
-            offset_x: read_volatile(buffer.0.as_ptr().add(23)),
-            offset_y: read_volatile(buffer.0.as_ptr().add(24)),
-        };
-        if response.width != width
+        let response = response(buffer);
+        let tags_ok = [(4, 8), (9, 8), (14, 4), (18, 8), (23, 8), (28, 4)]
+            .into_iter()
+            .all(|(index, length)| {
+                tag_response_ok(read_volatile(buffer.0.as_ptr().add(index)), length)
+            });
+        if result.is_err()
+            || !tags_ok
+            || response.width != width
             || response.height != height
             || read_volatile(buffer.0.as_ptr().add(10)) != width
             || read_volatile(buffer.0.as_ptr().add(11)) != height
-            || response.depth != 16
-            || response.order != 1
             || response.offset_x != 0
             || response.offset_y != 0
         {
-            release(response.address, bus);
+            release_allocated(buffer, bus);
+            refused(response);
             return None;
         }
         Some(response)
     }
 
     unsafe fn negotiate(bus: u32, ram: &[(u64, u64)]) -> Option<Framebuffer> {
-        let display = request(GET_SIZE, [0, 0], 2, bus)?;
-        let (width, height) = display_size(display.0[0], display.0[1])?;
-        let response = configure(width, height, bus)?;
-        let Some(framebuffer) = check_response(response, width, height, ram) else {
-            release(response.address, bus);
+        let Some(display) = request(GET_SIZE, [0, 0], 2, bus) else {
+            crate::console::write(b"hdmi: the firmware did not tell the size of the monitor\n");
             return None;
         };
+        let Some((width, height)) = display_size(display[0], display[1]) else {
+            crate::console::write(b"hdmi: no monitor\n");
+            return None;
+        };
+        let response = configure(width, height, bus)?;
+        let Some(framebuffer) = check_response(response, ram) else {
+            release_allocated(&*addr_of_mut!(BUFFER), bus);
+            refused(response);
+            return None;
+        };
+        log(format_args!(
+            "hdmi: {}x{} pitch={}\n",
+            framebuffer.width, framebuffer.height, framebuffer.pitch
+        ));
         Some(framebuffer)
     }
 
@@ -156,12 +163,14 @@ mod hardware {
     #[inline(never)]
     pub unsafe fn initialize(tree: usize) -> bool {
         let Some(bus) = board::mailbox_bus() else {
+            crate::console::write(b"hdmi: the firmware does not answer\n");
             return false;
         };
         let Some(map) = MemoryMap::read(board::device_tree(tree), tree as u64) else {
+            crate::console::write(b"hdmi: no memory map\n");
             return false;
         };
-        let mut ranges = [(0, 0); 24];
+        let mut ranges = [(0, 0); memory_map::MAX_REGIONS];
         let mut count = 0;
         for region in map.regions() {
             if region.kind == 1 {
@@ -172,8 +181,12 @@ mod hardware {
         let Some(framebuffer) = negotiate(bus, &ranges[..count]) else {
             return false;
         };
+        // The text does not cover the whole picture, and the memory may hold anything.
+        core::ptr::write_bytes(framebuffer.address as *mut u8, 0, framebuffer.size);
+        TEXT = Text::new(rows_for_height(framebuffer.height));
+        CURSOR = LogCursor::new();
+        LAST_HEADER = None;
         FRAMEBUFFER = Some(framebuffer);
-        flush();
         true
     }
 
@@ -185,207 +198,96 @@ mod hardware {
         }
     }
 
-    pub fn ready() -> bool {
-        mapping().is_some()
-    }
-
-    pub fn write(bytes: &[u8]) {
-        for chunk in bytes.chunks(32) {
+    fn read_log() {
+        let mut output = [0; 512];
+        loop {
             let status = interrupt_save();
-            unsafe { (*addr_of_mut!(TEXT)).write(chunk) };
+            let (length, lost) = unsafe {
+                let cursor = &mut *addr_of_mut!(CURSOR);
+                let length = mantos_core::text_log::read(cursor, &mut output);
+                (length, cursor.lost)
+            };
             interrupt_restore(status);
-        }
-    }
-
-    unsafe fn take_locked() -> Option<u8> {
-        (*addr_of_mut!(TEXT)).take()
-    }
-
-    unsafe fn cell(index: usize) -> u8 {
-        (*addr_of!(TEXT)).cell(index)
-    }
-
-    unsafe fn draw_cell(index: usize) {
-        let character = cell(index);
-        let old = (*addr_of_mut!(SHOWN))[index];
-        if old == character {
-            return;
-        }
-        let Some(framebuffer) = (*addr_of!(FRAMEBUFFER)).as_ref() else {
-            return;
-        };
-        let glyph = mantos_core::font::glyph(character as u32)
-            .or_else(|| mantos_core::font::glyph('?' as u32))
-            .unwrap();
-        let old_glyph = mantos_core::font::glyph(old as u32).unwrap();
-        let row = index / COLUMNS;
-        let column = index % COLUMNS;
-        let stride = framebuffer.pitch / 2;
-        let base = framebuffer.address as *mut u16;
-        for y in 0..16 {
-            if row * 16 + y >= framebuffer.height {
+            if lost != 0 {
+                for &byte in b"\n[oldest text lost]\n" {
+                    unsafe { (*addr_of_mut!(TEXT)).feed(byte) };
+                }
+            }
+            if length == 0 {
                 break;
             }
-            for x in 0..8 {
-                let new_bit = glyph[y] & (0x80 >> x) != 0;
-                let old_bit = old_glyph[y] & (0x80 >> x) != 0;
-                if new_bit != old_bit && column * 8 + x < framebuffer.width {
-                    write_volatile(
-                        base.add((row * 16 + y) * stride + column * 8 + x),
-                        if new_bit { GREY } else { BLACK },
-                    );
-                }
+            for &byte in &output[..length] {
+                unsafe { (*addr_of_mut!(TEXT)).feed(byte) };
             }
         }
-        (*addr_of_mut!(SHOWN))[index] = character;
     }
 
-    unsafe fn draw_row(row: usize) {
-        for column in 0..COLUMNS {
-            draw_cell(row * COLUMNS + column);
-        }
-    }
-
-    unsafe fn clear() {
+    unsafe fn draw() {
         let Some(framebuffer) = (*addr_of!(FRAMEBUFFER)).as_ref() else {
             return;
         };
-        (&mut *addr_of_mut!(SHOWN)).fill(b' ');
-        let stride = framebuffer.pitch / 2;
-        core::ptr::write_bytes(
-            framebuffer.address as *mut u16,
-            0,
-            framebuffer.height * stride,
-        );
-    }
-
-    unsafe fn draw_all() {
-        clear();
-        for row in 0..ROWS {
-            draw_row(row);
-        }
-    }
-
-    unsafe fn scroll_pixels() {
-        let Some(framebuffer) = (*addr_of!(FRAMEBUFFER)).as_ref() else {
-            return;
-        };
-        (&mut *addr_of_mut!(SHOWN)).copy_within(COLUMNS * 2.., COLUMNS);
-        (&mut *addr_of_mut!(SHOWN))[(ROWS - 1) * COLUMNS..].fill(b' ');
         let stride = framebuffer.pitch / 2;
         let base = framebuffer.address as *mut u16;
-        for y in 0..(ROWS - 2) * 16 {
-            if 32 + y >= framebuffer.height || 16 + y >= framebuffer.height {
+        let rows = (*addr_of!(TEXT)).rows();
+        for index in 0..rows * COLUMNS {
+            let character = (*addr_of!(TEXT)).cell(index);
+            if (*addr_of!(SHOWN))[index] == character {
                 continue;
             }
-            core::ptr::copy(
-                base.add((32 + y) * stride),
-                base.add((16 + y) * stride),
-                (COLUMNS * 8).min(framebuffer.width),
-            );
-        }
-    }
-
-    /// Draws everything queued without waiting, locks, or scheduler calls.
-    pub fn flush() {
-        let status = interrupt_save();
-        unsafe {
-            while let Some(byte) = take_locked() {
-                let _ = (*addr_of_mut!(TEXT)).feed(byte);
-            }
-            if ready() {
-                draw_all();
-                board::drain();
-            }
-        }
-        interrupt_restore(status);
-    }
-
-    fn step() -> Option<Change> {
-        let status = interrupt_save();
-        let Some(byte) = (unsafe { take_locked() }) else {
-            interrupt_restore(status);
-            return None;
-        };
-        let change = unsafe { (*addr_of_mut!(TEXT)).feed(byte) };
-        unsafe {
-            match change {
-                Change::None => {}
-                Change::Cell(index) => draw_cell(index),
-                Change::Row(row) => draw_row(row),
-                Change::Scroll => {
-                    scroll_pixels();
-                    draw_row(ROWS - 1);
+            let glyph = mantos_core::font::glyph(character as u32).unwrap();
+            let row = index / COLUMNS;
+            let column = index % COLUMNS;
+            for y in 0..16 {
+                for x in 0..8 {
+                    let bit = glyph[y] & (0x80 >> x) != 0;
+                    let value = if bit { GREY } else { BLACK };
+                    write_volatile(base.add((row * 16 + y) * stride + column * 8 + x), value);
                 }
-                Change::Redraw => draw_all(),
             }
+            (*addr_of_mut!(SHOWN))[index] = character;
         }
-        interrupt_restore(status);
-        Some(change)
+        board::drain();
     }
 
-    struct Header([u8; 128], usize);
-
-    impl fmt::Write for Header {
-        fn write_str(&mut self, text: &str) -> fmt::Result {
-            let count = text.len().min(self.0.len() - self.1);
-            self.0[self.1..self.1 + count].copy_from_slice(&text.as_bytes()[..count]);
-            self.1 += count;
-            Ok(())
+    fn update_header(now: u64) {
+        let due = unsafe { LAST_HEADER }.map_or(true, |last| now.wrapping_sub(last) >= TICK_HZ);
+        if !due {
+            return;
         }
-    }
-
-    fn update_header() {
-        let now = board::now();
-        let memory = memory::total();
-        let mut header = Header([0; 128], 0);
-        use fmt::Write;
+        unsafe { LAST_HEADER = Some(now) };
+        let memory = memory::total() / (1024 * 1024);
+        let mut header = Message::new();
         let _ = write!(
             header,
-            "MantOS {}  {} bytes  {} s",
+            "MantOS {}  {} MB  {} s",
             env!("CARGO_PKG_VERSION"),
             memory,
-            now / 1_000_000
+            now / TICK_HZ
         );
-        let status = interrupt_save();
-        unsafe {
-            let bytes = &header.0[..header.1];
-            if (*addr_of_mut!(TEXT)).set_header(bytes) {
-                draw_row(0);
-                board::drain();
-            }
+        unsafe { (*addr_of_mut!(TEXT)).set_header(header.as_bytes()) };
+    }
+
+    fn update() {
+        read_log();
+        update_header(sched::cpu_stats().0);
+        unsafe { draw() };
+    }
+
+    /// Draws the rest of the log for a failure. Interrupts stay as they are, so
+    /// that no other thread runs then.
+    pub fn flush() {
+        if mapping().is_some() {
+            update();
         }
-        interrupt_restore(status);
     }
 
     pub extern "C" fn thread() {
         loop {
-            if !ready() {
+            if mapping().is_none() {
                 sched::wait_event(100);
                 continue;
             }
-            let mut changed = false;
-            let mut expensive = 0;
-            for _ in 0..512 {
-                let Some(change) = step() else {
-                    break;
-                };
-                changed = true;
-                expensive += usize::from(matches!(change, Change::Scroll | Change::Redraw));
-                if expensive == 4 {
-                    break;
-                }
-            }
-            if changed {
-                board::drain();
-            }
-            let now = board::now();
-            unsafe {
-                if now.wrapping_sub(LAST_HEADER) >= 1_000_000 {
-                    LAST_HEADER = now;
-                    update_header();
-                }
-            }
+            update();
             sched::wait_event(1);
         }
     }

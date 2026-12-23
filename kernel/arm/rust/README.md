@@ -57,7 +57,7 @@ The firmware enters at physical address `0x8000` in ARM state. Both linker scrip
 - [gpio.rs](src/gpio.rs), [spi.rs](src/spi.rs) and [st7789.rs](src/st7789.rs): display drivers.
 - [card.rs](src/card.rs), [sdhost.rs](src/sdhost.rs), [native_card.rs](src/native_card.rs), [native_log.rs](src/native_log.rs) and [preallocated_log.rs](src/preallocated_log.rs): verified SD log access.
 - [dwc.rs](src/dwc.rs), [usb.rs](src/usb.rs), [discovery.rs](src/discovery.rs), [enumerate.rs](src/enumerate.rs) and [smsc95xx.rs](src/smsc95xx.rs): USB and Ethernet.
-- [interrupts.rs](src/interrupts.rs), [sched.rs](src/sched.rs), [memory.rs](src/memory.rs), [memory_map.rs](src/memory_map.rs), [process.rs](src/process.rs), [network.rs](src/network.rs), [screen.rs](src/screen.rs) and [hdmi.rs](src/hdmi.rs): kernel runtime and target devices. The system image alone enables the HDMI feature; the hardware-independent text ring and renderer tests are in `kernel/shared/src/hdmi_text.rs`.
+- [interrupts.rs](src/interrupts.rs), [sched.rs](src/sched.rs), [memory.rs](src/memory.rs), [memory_map.rs](src/memory_map.rs), [process.rs](src/process.rs), [network.rs](src/network.rs), [screen.rs](src/screen.rs) and [hdmi.rs](src/hdmi.rs): kernel runtime and target devices. The system image alone enables the HDMI feature; the hardware-independent text cells and tests are in `kernel/shared/src/hdmi_text.rs`, and the shared kernel log is in `kernel/shared/src/text_log.rs`.
 
 The assembly preserves the firmware arguments, sets the stack, clears BSS and calls Rust. The device-tree pointer arrives in `r0`. The MMU and data cache are off at entry. Do not remove the ARMv6 write-buffer drain before peripheral changes.
 

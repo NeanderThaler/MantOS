@@ -264,13 +264,11 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         if !memory::initialize(dtb) {
             fail(Stage::Board);
         }
-        #[cfg(feature = "hdmi")]
-        hdmi::flush();
         interrupts::initialize();
         random::start();
         sched::spawn(first);
         #[cfg(feature = "hdmi")]
-        if hdmi::ready() {
+        if hdmi::mapping().is_some() {
             sched::spawn(hdmi::thread);
         }
         sched::spawn(usb_thread::thread);

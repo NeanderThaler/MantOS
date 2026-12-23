@@ -11,7 +11,7 @@ There is no serial console. Tests use the ACT LED, packets and the SD log. Human
 
 ## HDMI kernel console
 
-The `mantos-system` image mirrors kernel and program console text to HDMI: 120 columns and 37 rows of the 8×16 Spleen font, light grey on black. Row 0 stays fixed and shows the MantOS version, available memory and elapsed time; later rows wrap and scroll. The ST7789 status display continues to work independently. Other images do not enable HDMI. If the firmware refuses the framebuffer negotiation, MantOS continues with its existing output and no HDMI thread.
+The `mantos-system` image mirrors the shared 16 KiB kernel text log to HDMI: 120 columns and `height / 16` rows (at most 37) of the 8×16 Spleen font, light grey on black. Row 0 stays fixed and shows the MantOS version, available memory in MB and elapsed ticks; later rows wrap and scroll. The ST7789 status display continues to work independently. Other images do not enable HDMI. Firmware refusals are written to the log, and MantOS continues without an HDMI thread.
 
 QEMU's `raspi1ap` check takes a framebuffer screenshot and reads the header and web-server line with the same font. This checks the mailbox and renderer, not the physical monitor, real firmware pitch/depth, cache behavior or board timing. No board run is claimed here.
 
