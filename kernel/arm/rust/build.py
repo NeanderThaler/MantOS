@@ -23,7 +23,7 @@ def output(*args):
 
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
-          kernel=None, serial_network=False, hid=False, hdmi=False):
+          kernel=None, serial_network=False, hid=False, usb_diagnosis=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -82,8 +82,9 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     else:
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
     selected = [name for name, enabled in (
-        ("native-log-write", write), ("ethernet-log", sd_log),
-        ("serial-network", serial_network), ("hdmi", hdmi)) if enabled]
+        ("native-log-write", write), ("ethernet-log", sd_log), ("serial-network", serial_network),
+        ("hdmi", kernel == "mantos-system"), ("usb-thread", kernel == "mantos-system"),
+        ("usb-diagnosis", usb_diagnosis)) if enabled]
     features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
@@ -256,6 +257,8 @@ if __name__ == "__main__":
                         help="build MantOS with the status program on the ST7789 display")
     parser.add_argument("--serial-network", action="store_true",
                         help="with --system: use the second serial port as network, for QEMU")
+    parser.add_argument("--usb-diagnosis", action="store_true",
+                        help="with --system: show USB diagnostics if the network does not start")
     parser.add_argument("--startup", nargs="+", metavar="COMMAND",
                         default=["/bin/status", "/bin/webserver", "/bin/telnetd", "/bin/fileserver"],
                         help="with --system: programs that start after boot")
@@ -292,6 +295,10 @@ if __name__ == "__main__":
         parser.error("--seconds must be 0 with --system, or from 10 to 86400")
     if args.serial_network and not args.system:
         parser.error("--serial-network requires --system")
+    if args.usb_diagnosis and not args.system:
+        parser.error("--usb-diagnosis requires --system")
+    if args.usb_diagnosis and args.serial_network:
+        parser.error("choose --usb-diagnosis or --serial-network")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
     if args.write and not args.native_log or args.sd_log and not args.ethernet:
         parser.error("--write requires --native-log, and --sd-log requires --ethernet")
@@ -336,7 +343,7 @@ if __name__ == "__main__":
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
                                         args.sd_log, args.display, kernel, args.serial_network,
-                                        args.hid, kernel == "mantos-system")
+                                        args.hid, args.usb_diagnosis)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
