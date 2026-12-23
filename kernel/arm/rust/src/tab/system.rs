@@ -2,7 +2,8 @@
 //! has the kernel's messages on the left and the `status` program's picture on
 //! the right, while other programs come and go. With the Wi-Fi firmware and a
 //! network in the build, also a web server and a telnet shell. The micro-USB
-//! port is a serial port with the log and a shell for the PC. Uses no storage.
+//! port is a serial port with the log and a shell for the PC. A microSD card
+//! appears in `/sd` ([`storage`]).
 //!
 //! It restarts into LineageOS when Home is pressed, after a long time without
 //! input and at the latest after the run time. The watchdog does the same if the
@@ -21,7 +22,7 @@ use mantos_arm_smoke::{
     memory, network, platform,
     process::{self, Pi},
     sched, screen,
-    tab::ui,
+    tab::{storage, ui},
 };
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
@@ -252,6 +253,10 @@ fn run() -> Result<(), Stage> {
             if second == 5 {
                 crash_if_asked();
             }
+            if second == 6 {
+                storage::start_program();
+            }
+            storage::flush_log(false);
         }
         if let Some(&(_, path, arguments)) = scheduled.next_if(|&&(start, ..)| now >= start * SECOND)
         {
@@ -284,6 +289,8 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         #[cfg(wifi_firmware)]
         network::configure(wireless::NETWORK, Some(wireless::mac()));
         interrupts::initialize();
+        // Before any thread, which may use the power chip as well.
+        storage::start();
         ui::power_on();
         sched::spawn(first);
         sched::spawn(mantos_arm_smoke::tab::usb_serial::thread);

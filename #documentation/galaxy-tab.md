@@ -4,7 +4,7 @@
 
 The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (10 minutes unless set otherwise) and then restarts into LineageOS: a shell above an on-screen keyboard, and in a second view the kernel messages and the picture of the `status` program, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
 
-Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) are written but not yet tried on the tablet. MantOS also reports through the log that LineageOS shows after a restart.
+Over the micro-USB cable, the PC sees the log and has a shell, see [USB console](#usb-console). [Buttons and touch](#buttons-and-touch) and the [microSD card](#microsd-card) are written but not yet tried on the tablet. MantOS also reports through the log that LineageOS shows after a restart.
 
 ## Hardware
 
@@ -20,6 +20,7 @@ Over the micro-USB cable, the PC sees the log and has a shell, see [USB console]
 | USB | DesignWare USB3 controller 2.00a at `0x12000000`, its PHY at `0x12100000`, powered by bit 0 of `0x10040704`; the data lines go through the switch of the MAX77803 (I²C `0x25` on GPB3.6 and 3.7) |
 | Buttons | Volume Up GPX0.2, Volume Down GPX0.3, Home GPX0.5, Power GPX2.2, low while pressed |
 | Touch | Synaptics (RMI4, function F12) at `0x20` on I2C0, reports 2560×1600, attention on GPX1.6; supplies LDO24 (3.3 V) and LDO32 (1.9 V) |
+| microSD | Controller `0x12220000`, card detect GPX2(4), GPY2(0) switches the card, supply LDO19 and signal lines LDO13 of the S2MPS11 |
 
 The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it.
 
@@ -74,10 +75,36 @@ In MantOS a thread polls the controller, without interrupts:
 
 The values for the registers are those that LineageOS has while adb works, read with `devmem` and `i2cget`. A good run logs `USB: controller ID 0x5533200a`, some `USB: setup` lines, then `USB: port open` and `USB: shell in terminal 1`. Problems show as `USB: not available`, `the soft reset did not finish` or `command … status`; until the port opens, the link state and MUIC registers follow every 3 seconds.
 
+## microSD card
+
+MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only one thing: the text of the kernel log into the sectors of an existing file `mantos/log.txt`. It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
+
+Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart; `2070-6C41` is this card's folder:
+
+```powershell
+adb root
+adb shell mkdir -p /mnt/media_rw/2070-6C41/mantos/bin
+adb push target\tab\programs\hello target\tab\programs\top /mnt/media_rw/2070-6C41/mantos/bin/
+adb shell "dd if=/dev/zero of=/mnt/media_rw/2070-6C41/mantos/log.txt bs=1048576 count=1; sync"
+```
+
+Programs can be at most 256 KiB, and on FAT32 and FAT16 long names must be written exactly as they are stored. `ls /sd`, `cat` and programs such as `/sd/mantos/bin/top` work in the telnet shell, which has no password: whoever is on the network can then read the card.
+
+After a run, read the log; it ends at the first zero byte:
+
+```powershell
+adb pull /mnt/media_rw/2070-6C41/mantos/log.txt
+py -c "print(open('log.txt','rb').read().split(b'\0')[0].decode(errors='replace'))"
+```
+
+The log is written once a second and when MantOS finishes. A watchdog reset loses the last second, and a crash report is not written, as memory cannot be trusted then; LineageOS still shows it.
+
+
 ## Rules
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
 - MantOS does not touch the internal storage.
+- On the microSD card it writes only the sectors of the log file.
 - Keep the TWRP image that was in the recovery partition, and put it back after the tests.
 - Every image restarts the tablet itself or arms the watchdog, and follows the two rules below.
 

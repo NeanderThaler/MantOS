@@ -38,6 +38,20 @@ const HEADER_PARITY_OFFSET: usize = SIZE - PARITY;
 const HEADER_JUNK: u8 = 0x3c;
 const BLOCK_JUNK: u8 = 0x5a;
 
+/// The log at `base` from its beginning, while it has not wrapped. Later text is
+/// appended behind what this returns.
+///
+/// # Safety
+/// As for [`RamConsole::new`], with a log opened there, which must not reach
+/// [`LIMIT`] while the text is used.
+pub unsafe fn text<'a>(base: *const u8) -> &'a [u8] {
+    // SAFETY: Promised by the caller.
+    unsafe {
+        let size = core::ptr::read_volatile(base.add(SIZE_OFFSET).cast::<u32>()) as usize;
+        core::slice::from_raw_parts(base.add(DATA_OFFSET), size.min(LIMIT))
+    }
+}
+
 pub struct RamConsole {
     base: *mut u8,
     /// Index in the data of the next byte.

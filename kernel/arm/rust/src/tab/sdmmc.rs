@@ -32,6 +32,22 @@ pub fn enable_card_rails<I: I2c>(pmic: &mut I) -> Result<(), i2c::Error> {
     Ok(())
 }
 
+/// Switches LDO19 off. A card which Linux left signaling at 1.8 V only returns
+/// to 3.3 V without its supply.
+pub fn disable_card_supply<I: I2c>(pmic: &mut I) -> Result<(), i2c::Error> {
+    pmic_update(pmic, PMIC_CARD_RAILS[1].0, |old| old & 0x3f)?;
+    Ok(())
+}
+
+/// The registers of LDO13 and LDO19, for messages.
+pub fn card_rails<I: I2c>(pmic: &mut I) -> Result<[u8; 2], i2c::Error> {
+    let mut values = [0; 2];
+    for ((register, _), value) in PMIC_CARD_RAILS.iter().zip(&mut values) {
+        pmic.transfer(i2c::PMIC_ADDRESS, &[*register], core::slice::from_mut(value))?;
+    }
+    Ok(values)
+}
+
 // GPIO banks: configuration, then data, pull and drive strength.
 const GPX2: usize = 0x0_0c40;
 const GPC2: usize = 0x1_0040;
@@ -97,6 +113,27 @@ impl From<MmcError> for SdError {
     }
 }
 
+/// The last read or write which failed, for messages.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Failure {
+    pub command: u8,
+    pub lba: u64,
+    pub error: SdError,
+    /// [`DwMmc::state`] before the transfer was ended.
+    pub state: [u32; 4],
+    /// Failures so far, this one included.
+    pub count: u32,
+}
+
+/// What the card said about itself.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Identity {
+    /// Lowest bits first.
+    pub cid: [u32; 4],
+    pub ocr: u32,
+    pub clock_hz: u32,
+}
+
 /// The card in the slot. It can only be read; see [`SdCard::allow_writes`].
 pub struct SdCard<R, C> {
     mmc: DwMmc<R, C>,
@@ -106,6 +143,8 @@ pub struct SdCard<R, C> {
     block_addressing: bool,
     /// The card's relative address, in bits 31:16.
     rca: u32,
+    identity: Identity,
+    failure: Option<Failure>,
 }
 
 impl<C: FnMut() -> u32> SdCard<Mmio, C> {
@@ -129,7 +168,34 @@ impl<R: Registers, C: FnMut() -> u32> SdCard<R, C> {
             sectors: 0,
             block_addressing: false,
             rca: 0,
+            identity: Identity::default(),
+            failure: None,
         }
+    }
+
+    pub fn identity(&self) -> Identity {
+        self.identity
+    }
+
+    pub fn failure(&self) -> Option<Failure> {
+        self.failure
+    }
+
+    /// [`DwMmc::state`], after a failed [`SdCard::init`].
+    pub fn controller_state(&self) -> [u32; 4] {
+        self.mmc.state()
+    }
+
+    /// Releases the lines and switches the card off with GPY2[0]. Switch its
+    /// supply off after this, not before, or the lines feed the card.
+    pub fn power_off(&mut self) {
+        let gpio = &mut self.gpio;
+        update(gpio, GPC2 + CON, PINS_4, 0);
+        update(gpio, GPC2 + PUD, PINS_2, PINS_PULL_DOWN);
+        update(gpio, GPY2 + DAT, 1, 0);
+        update(gpio, GPY2 + CON, 0xf, 1);
+        update(gpio, GPY2 + PUD, 3, 0);
+        gpio.sync();
     }
 
     /// Reads the card detect switch, GPX2[4], which a card pulls low.
@@ -163,6 +229,8 @@ impl<R: Registers, C: FnMut() -> u32> SdCard<R, C> {
         };
         let ocr = self.power_up(version_2)?;
         self.mmc.command(2, 0, Response::Long)?;
+        self.identity.cid = self.mmc.long_response();
+        self.identity.ocr = ocr;
         let response = self.mmc.command(3, 0, Response::Short)?;
         if response & R6_ERRORS != 0 {
             return Err(SdError::Card {
@@ -182,7 +250,7 @@ impl<R: Registers, C: FnMut() -> u32> SdCard<R, C> {
         if !self.block_addressing {
             self.checked(16, SECTOR_SIZE as u32)?;
         }
-        self.mmc.set_clock(25_000_000)?;
+        self.identity.clock_hz = self.mmc.set_clock(25_000_000)?;
         self.sectors = sectors;
         Ok(())
     }
@@ -232,7 +300,14 @@ impl<R: Registers, C: FnMut() -> u32> SdCard<R, C> {
             .transfer(command, address, SECTOR_SIZE, data, |status| {
                 status & CARD_ERRORS == 0
             });
-        if result.is_err() {
+        if let Err(error) = result {
+            self.failure = Some(Failure {
+                command,
+                lba,
+                error: error.into(),
+                state: self.mmc.state(),
+                count: self.failure.map_or(1, |failure| failure.count + 1),
+            });
             // End the transfer, so that the next one can work. CMD13 takes the
             // "illegal command" which CMD12 may have left behind.
             let _ = self.mmc.abort(12, 0, Response::Short);
@@ -306,6 +381,10 @@ impl<R: Registers, C: FnMut() -> u32> BlockDevice for SdCard<R, C> {
 pub struct WritableSdCard<R, C>(SdCard<R, C>);
 
 impl<R: Registers, C: FnMut() -> u32> WritableSdCard<R, C> {
+    pub fn card(&self) -> &SdCard<R, C> {
+        &self.0
+    }
+
     /// Writes one sector. After an error the sector's content is unknown.
     pub fn write_block(&mut self, lba: u64, buffer: &Sector) -> Result<(), SdError> {
         self.0.write_block(lba, buffer)

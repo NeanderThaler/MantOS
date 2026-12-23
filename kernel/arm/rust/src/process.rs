@@ -10,6 +10,7 @@ use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
 use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
+use mantos_core::mounted::WithMount;
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
 use mantos_core::sched::State;
 use mantos_core::syscall::*;
@@ -40,8 +41,9 @@ impl PageAllocator for PiPages {
     }
 }
 
-pub type PiFiles = WithMemoryFiles<RamFileSystem<'static>, PiPages>;
-static mut FILES: PiFiles = WithMemoryFiles::new(RamFileSystem::new(&[]), PiPages);
+pub type PiFiles = WithMemoryFiles<WithMount<RamFileSystem<'static>>, PiPages>;
+static mut FILES: PiFiles =
+    WithMemoryFiles::new(WithMount::new(RamFileSystem::new(&[]), "sd"), PiPages);
 /// Holds a program from `/tmp` while it is loaded.
 static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 
@@ -53,7 +55,15 @@ pub enum Pi {}
 /// # Safety
 /// Call once, before the first program starts.
 pub unsafe fn mount(files: RamFileSystem<'static>) {
-    *(*addr_of_mut!(FILES)).inner_mut() = files;
+    (*addr_of_mut!(FILES)).inner_mut().inner = files;
+}
+
+/// Shows the files of a memory card in `/sd`, where programs can also start.
+///
+/// # Safety
+/// As for [`mount`].
+pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
+    (*addr_of_mut!(FILES)).inner_mut().mount(files);
 }
 
 impl Target for Pi {
@@ -137,7 +147,7 @@ impl Target for Pi {
     fn load(path: &str) -> Result<(Process, u64), i32> {
         Self::files(|files| {
             // The programs of the image are in memory already.
-            let program = match files.inner().open(path) {
+            let program = match files.inner().inner.open(path) {
                 Ok(program) => program,
                 Err(_) => {
                     let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
