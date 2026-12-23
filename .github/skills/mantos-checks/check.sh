@@ -44,6 +44,10 @@ for image in --system --selftest --hid; do
 done
 [ "$mode" = quick ] && finish
 
+# Several large checks at once overload the PC, and the emulators miss their time limits.
+exec 8> /tmp/mantos-heavy.lock
+flock -n 8 || { echo "waiting for another check"; flock 8; }
+
 run "Pi host tests" bash .github/skills/mantos-checks/pi_host_tests.sh "$C"
 programs=
 for folder in programs/*/; do
