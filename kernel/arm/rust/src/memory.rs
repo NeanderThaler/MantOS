@@ -86,6 +86,15 @@ fn device_section(number: usize) -> u32 {
         | DEVICE
 }
 
+#[cfg(feature = "hdmi")]
+fn framebuffer_section(number: usize) -> u32 {
+    (number * SECTION) as u32
+        | SECTION_ENTRY
+        | SECTION_KERNEL_ONLY
+        | SECTION_NOT_EXECUTABLE
+        | SECTION_UNCACHED
+}
+
 fn page(physical: usize, writable: bool, executable: bool) -> u32 {
     physical as u32
         | PAGE_ENTRY
@@ -423,6 +432,12 @@ mod hardware {
         }
         for number in DEVICES / SECTION..DEVICES / SECTION + DEVICE_SECTIONS {
             kernel[number] = device_section(number);
+        }
+        #[cfg(feature = "hdmi")]
+        if let Some((start, end)) = crate::hdmi::mapping() {
+            for number in start / SECTION..=(end - 1) / SECTION {
+                kernel[number] = framebuffer_section(number);
+            }
         }
         ACTIVE = kernel_space();
 

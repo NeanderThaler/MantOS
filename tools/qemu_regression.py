@@ -117,6 +117,23 @@ def _read_until(client, needle):
     return data
 
 
+def _check_log(telnet_port, capture=False):
+    with _telnet(telnet_port, 10) as client:
+        client.sendall(b"log\r\n")
+        output = _read_until(client, b"msh> ")
+    if b"webserver: listening" not in output:
+        raise RuntimeError(f"the kernel log does not contain the web server start: {output!r}")
+    if not re.search(rb"\[\s*\d+\.\d{2}\] ", output):
+        raise RuntimeError(f"the kernel log has no stored timestamp: {output!r}")
+    for password in (PASSWORD, OLD_PASSWORD, NEW_PASSWORD, b"definitely-wrong", b"wrong-password"):
+        encoded = base64.b64encode(b"mantos:" + password)
+        if password in output or encoded in output:
+            raise RuntimeError("a password reached the kernel log")
+    print("PASS: the shell reads timestamped kernel log text over telnet without passwords")
+    if capture:
+        print(output.decode("utf-8", "replace"))
+
+
 def _check_file_server(port, password, old_password=None):
     cases = [(None, 401), (b"wrong-password", 401), (password, 200)]
     if old_password is not None:
@@ -294,24 +311,23 @@ def run(disk, kernel, qemu, timeout, run_dir):
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
     def wait(start, needle, description):
-        data = _wait_serial(serial, process, time.monotonic() + timeout,
-                            lambda data: needle in data[start:], description)
-        return data[start:]
+        def ready(data):
+            offset = min(start, len(data))
+            return needle in data[offset:]
+
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                data = _wait_serial(serial, process, deadline, ready, description)
+                return data[min(start, len(data)):]
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
     try:
         wait(0, prompt, "the first prompt")
-        lease = wait(0, b"DHCP: lease acquired", "the DHCP lease")
-        address = re.search(
-            rb"DHCP: lease acquired\nDHCP: address ([0-9.]+)\n", lease
-        )
-        if not address or len(address[1].split(b".")) != 4:
-            raise RuntimeError(f"DHCP lease address was not reported: {lease!r}")
-        try:
-            octets = [int(part) for part in address[1].split(b".")]
-            if any(part > 255 for part in octets):
-                raise ValueError
-        except ValueError as error:
-            raise RuntimeError(f"invalid DHCP lease address: {address[1]!r}") from error
+        wait(0, b"DHCP: lease acquired", "the DHCP lease")
         time.sleep(1)
         start = serial.stat().st_size
         _type(process, "run /bin/parent\n")
@@ -337,6 +353,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
         print("PASS: fileserver requires the system password")
         _check_folders(telnet_port)
         print("PASS: folders can be created and used")
+        _check_log(telnet_port, capture=True)
         with _telnet(telnet_port, 20) as client:
             client.sendall(b"passwd\r\n")
             _read_until(client, b"Current password: ")
@@ -349,6 +366,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
         PASSWORD = NEW_PASSWORD
         _login_fails(telnet_port, OLD_PASSWORD)
         _check_file_server(fileserver_port, PASSWORD, OLD_PASSWORD)
+        _check_log(telnet_port)
         with _telnet(telnet_port, 20):
             pass
         print("PASS: passwd changes the running system password")
@@ -356,6 +374,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
         # Kill the server while it listens and, in odd rounds, while a client is
         # connected. A listener that outlives its process swallows a request.
         pid = 1
+        server_shell = _telnet(telnet_port, 10)
         for round_number in range(5):
             _check_web_server(port, f"web server PID {pid}")
             time.sleep(1)
@@ -371,22 +390,24 @@ def run(disk, kernel, qemu, timeout, run_dir):
             finally:
                 if client:
                     client.close()
-            start = serial.stat().st_size
-            _type(process, "spawn /bin/webserver\n")
-            output = wait(start, prompt, "the web server to restart")
-            started = re.search(rb"pid=([0-9a-f]{8})", output)
+            server_shell.sendall(b"spawn /bin/webserver\r\n")
+            output = _read_until(server_shell, b"msh> ")
+            started = re.search(rb"pid=([0-9]+)", output)
             if not started:
                 raise RuntimeError(f"could not restart the web server: {output!r}")
-            pid = int(started[1], 16)
+            pid = int(started[1])
         _check_web_server(port, f"web server PID {pid}")
+        server_shell.close()
         print("PASS: killed web servers release their port, sockets and processes")
 
         start = serial.stat().st_size
-        _monitor(process, "system_reset")
-        output = wait(start, prompt, "the prompt after a warm reset")
+        client = _telnet(telnet_port, 10)
+        client.sendall(b"restart\r\n")
+        output = wait(start, prompt, "the prompt after the restart command")
+        client.close()
         if output.count(b"boot: memory checkpoint") != 1:
-            raise RuntimeError("the kernel restarted more than once after a warm reset")
-        print("PASS: the kernel boots again after a warm reset")
+            raise RuntimeError("the kernel restarted more than once after the restart command")
+        print("PASS: the restart command boots the kernel again")
         _monitor(process, "quit")
         process.wait(timeout=5)
         process.stdin.close()

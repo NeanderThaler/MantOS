@@ -1,6 +1,13 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=MANTOS_RUN_SECONDS");
+    println!("cargo:rerun-if-env-changed=MANTOS_PROGRAMS");
+    if let Some(programs) = env::var_os("MANTOS_PROGRAMS") {
+        for name in ["startup.yml", "network.yml"] {
+            println!("cargo:rerun-if-changed={}", PathBuf::from(&programs).join(name).display());
+        }
+    }
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "none" {
         let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
         let entry = root.join("../start.S");

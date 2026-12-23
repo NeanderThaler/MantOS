@@ -23,7 +23,7 @@ def output(*args):
 
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
-          kernel=None, serial_network=False, hid=False):
+          kernel=None, serial_network=False, hid=False, hdmi=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -81,9 +81,10 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         name = "mantos-hid"
     else:
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
-    feature = ("native-log-write" if write else "ethernet-log" if sd_log
-               else "serial-network" if serial_network else None)
-    features = ["--features", feature] if feature else []
+    selected = [name for name, enabled in (
+        ("native-log-write", write), ("ethernet-log", sd_log),
+        ("serial-network", serial_network), ("hdmi", hdmi)) if enabled]
+    features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
         Path(item["executable"]) for item in map(json.loads, messages.splitlines())
@@ -263,7 +264,7 @@ if __name__ == "__main__":
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--dns", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--seconds", type=int, default=60,
-                        help="with --system: time until the watchdog returns to Linux")
+                        help="with --system: time until restart; 0 waits for the restart command")
     parser.add_argument("--hid", action="store_true", help="build the isolated USB HID diagnostic image")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
@@ -284,8 +285,11 @@ if __name__ == "__main__":
             parser.error("--address must be 'dhcp' or an IPv4 address with a prefix")
     if kernel and args.check:
         parser.error("use kernel/arm/check_selftest.py or check_system.py")
-    if not 10 <= args.seconds <= 86400:
-        parser.error("--seconds must be from 10 to 86400")
+    if args.seconds == 0:
+        if not args.system:
+            parser.error("--seconds 0 requires --system")
+    elif not 10 <= args.seconds <= 86400:
+        parser.error("--seconds must be 0 with --system, or from 10 to 86400")
     if args.serial_network and not args.system:
         parser.error("--serial-network requires --system")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
@@ -332,7 +336,7 @@ if __name__ == "__main__":
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
                                         args.sd_log, args.display, kernel, args.serial_network,
-                                        args.hid)
+                                        args.hid, kernel == "mantos-system")
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,

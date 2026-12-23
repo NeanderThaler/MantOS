@@ -11,6 +11,8 @@ pub mod driver;
 pub mod dwc;
 pub use mantos_core::elf as elf32;
 pub mod gpio;
+#[cfg(any(test, all(target_arch = "arm", feature = "hdmi")))]
+pub mod hdmi;
 #[cfg(target_arch = "arm")]
 pub mod interrupts;
 pub mod memory;

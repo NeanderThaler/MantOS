@@ -13,7 +13,7 @@ The legacy C++ pre-kernel code directly constructs driver objects and uses x86 p
 
 The 64-bit Rust kernel has independent Rust driver modules:
 
-- [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output.
+- [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output. Human-readable serial text is also retained in the shared 16 KiB ring in [text_log.rs](../kernel/shared/src/text_log.rs); the Pi console feeds the same ring. Timestamps are written at line starts, UTF-8 characters stay intact, and overwritten text is reported to log readers.
 - [vga.rs](../kernel/x64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
 - [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
 - [keyboard_layout.rs](../kernel/shared/src/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
