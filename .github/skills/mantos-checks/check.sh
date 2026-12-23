@@ -46,9 +46,14 @@ for image in --system --selftest --hid; do
 done
 [ "$mode" = quick ] && finish
 
-# Several large checks at once overload the PC, and the emulators miss their time limits.
-exec 8> /tmp/mantos-heavy.lock
-flock -n 8 || { echo "waiting for another check"; flock 8; }
+# Too many large checks at once overload the PC, and the emulators miss their time limits.
+take_place() {
+  for lock in /tmp/mantos-heavy-2.lock /tmp/mantos-heavy.lock; do
+    exec 8> $lock && flock -n 8 && return
+  done
+  return 1
+}
+take_place || { echo "waiting for another check"; until take_place; do sleep 5; done; }
 
 run "Pi host tests" bash .github/skills/mantos-checks/pi_host_tests.sh "$C"
 programs=
@@ -64,7 +69,7 @@ disk=$C/target/disk.img
 base=${MANTOS_DISK:-$(dirname "$tree")/MantOS/mantoshdd.img}
 mkdir -p "$C/target"
 # Reading it from the Windows disk takes long, so a copy stays in WSL.
-cp -u "$base" "$W/base-disk.img" && cp "$W/base-disk.img" "$disk" || { echo "FAIL  no disk image; set MANTOS_DISK"; fail=1; finish; }
+flock "$W/base-disk.lock" cp -u "$base" "$W/base-disk.img" && cp "$W/base-disk.img" "$disk" || { echo "FAIL  no disk image; set MANTOS_DISK"; fail=1; finish; }
 run "pre-kernel" make bootkernel
 mcopy -o -i "$disk@@1048576" kernel.sys ::/KERNEL.SYS || fail=1
 for name in $programs; do
