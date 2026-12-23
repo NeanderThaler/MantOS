@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -167,6 +168,7 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--run-dir", default="target/fetch-qemu")
     parser.add_argument("--real", action="store_true")
+    parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
     root = Path.cwd()
     run_dir = root / args.run_dir
@@ -200,6 +202,7 @@ def main():
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
+    failed = True
     try:
         wait_serial(serial, process, lambda data: b"DHCP: lease acquired" in data,
                     "the network address", 90)
@@ -255,7 +258,17 @@ def main():
             expect(output, "Example Domain")
             print("REAL EXAMPLE.COM OUTPUT ABOVE", flush=True)
         print("ALL FETCH QEMU CASES PASSED", flush=True)
+        failed = False
     finally:
+        if failed and args.artifacts:
+            args.artifacts.mkdir(parents=True, exist_ok=True)
+            try:
+                process.stdin.write(f"screendump {args.artifacts / 'http.ppm'}\n".encode())
+                process.stdin.flush()
+                time.sleep(1)
+                shutil.copy(serial, args.artifacts / "serial.log")
+            except (OSError, ValueError):
+                pass
         process.terminate()
         try:
             process.wait(5)
