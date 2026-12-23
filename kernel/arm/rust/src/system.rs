@@ -12,12 +12,15 @@ use core::ptr::{addr_of_mut, write_volatile};
 use mantos_core::files::{RamEntry, RamFileSystem};
 use mantos_core::{runtime, settings};
 
+#[cfg(feature = "hdmi")]
+use mantos_arm_smoke::hdmi;
 use mantos_arm_smoke::{
     board, console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
-    memory, network, random,
-    native_card::{native_log_feed_watchdog, Report},
+    memory, network,
+    native_card::{self, native_log_feed_watchdog, native_log_reset_watchdog, Report},
     process::{self, Pi},
+    random,
     sched, screen, usb_thread,
 };
 
@@ -186,6 +189,9 @@ fn run() -> Result<(), Stage> {
     let mut answered = ticks();
     let mut renewed = 0;
     loop {
+        if native_card::restart_requested() {
+            return Ok(());
+        }
         let now = ticks();
         if screen::pictures() != pictures {
             pictures = screen::pictures();
@@ -196,7 +202,7 @@ fn run() -> Result<(), Stage> {
                 return Err(Stage::Status);
             }
         }
-        if now >= RUN_TICKS {
+        if RUN_TICKS != 0 && now >= RUN_TICKS {
             return Ok(());
         }
         if now >= renewed + SECOND {
@@ -217,6 +223,8 @@ fn fail(stage: Stage) -> ! {
     // Show the failure without depending on what has just failed.
     let _ = interrupt_save();
     set_result(stage as u32);
+    #[cfg(feature = "hdmi")]
+    hdmi::flush();
     unsafe { (*addr_of_mut!(REPORT)).take().unwrap().finish(stage as u32) }
 }
 
@@ -225,7 +233,12 @@ extern "C" fn first() {
     usb_thread::report_round_times();
     match result {
         // `status` goes on until the watchdog resets the board.
-        Ok(()) => set_result(RESULT_PASSED),
+        Ok(()) => {
+            set_result(RESULT_PASSED);
+            if native_card::restart_requested() {
+                unsafe { native_log_reset_watchdog() };
+            }
+        }
         Err(stage) => fail(stage),
     }
 }
@@ -245,6 +258,8 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         let mac = board::power_and_mac(|_, _, _| {}).ok();
         #[cfg(feature = "serial-network")]
         let mac = Some([2, 0, 0, 0, 0, 1]);
+        #[cfg(feature = "hdmi")]
+        hdmi::initialize(dtb);
         network::configure(NETWORK, mac);
         if !memory::initialize(dtb) {
             fail(Stage::Board);
@@ -252,6 +267,10 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         interrupts::initialize();
         random::start();
         sched::spawn(first);
+        #[cfg(feature = "hdmi")]
+        if hdmi::mapping().is_some() {
+            sched::spawn(hdmi::thread);
+        }
         sched::spawn(usb_thread::thread);
         sched::start()
     }
@@ -260,5 +279,8 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     let _ = interrupt_save();
+    console::write(b"Kernel panic\n");
+    #[cfg(feature = "hdmi")]
+    hdmi::flush();
     loop {}
 }

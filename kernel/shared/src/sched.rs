@@ -12,7 +12,7 @@ use core::mem::MaybeUninit;
 use crate::table::Table;
 
 /// Kernel threads come first, then idle, then one thread for each process.
-pub const KERNEL_THREADS: usize = 2;
+pub const KERNEL_THREADS: usize = 3;
 pub const IDLE_THREAD: usize = KERNEL_THREADS;
 pub const FIRST_PROCESS_THREAD: usize = IDLE_THREAD + 1;
 /// Memory usually ends before this.
@@ -499,22 +499,26 @@ mod tests {
 
     #[test]
     fn events_and_deadlines_wake_only_threads_that_wait_for_them() {
-        let mut scheduler = running(&[1, 3, 4]);
+        let process = FIRST_PROCESS_THREAD;
+        let mut scheduler = running(&[1, process, process + 1]);
         assert_eq!(wait(&mut scheduler, 9), 1);
-        assert_eq!(wait(&mut scheduler, 1), 3);
+        assert_eq!(wait(&mut scheduler, 1), process);
         scheduler.block_current();
-        assert_eq!(scheduler.switch().unwrap().to, 4);
+        assert_eq!(scheduler.switch().unwrap().to, process + 1);
         scheduler.tick();
-        let states = [0, 1, 3].map(|thread| scheduler.state(thread));
+        let states = [0, 1, process].map(|thread| scheduler.state(thread));
         assert_eq!(states, [State::Blocked, State::Ready, State::Blocked]);
         assert_eq!(scheduler.switch().unwrap().to, 1);
         assert!(!scheduler.take_event(), "its time was up");
         scheduler.notify();
-        // Thread 3 waits for the end of a process, not for events.
-        assert_eq!([0, 3].map(|thread| scheduler.state(thread)), [State::Ready, State::Blocked]);
-        scheduler.wake(3);
+        // This thread waits for the end of a process, not for events.
+        assert_eq!(
+            [0, process].map(|thread| scheduler.state(thread)),
+            [State::Ready, State::Blocked]
+        );
+        scheduler.wake(process);
         let order: [usize; 3] = core::array::from_fn(|_| scheduler.switch().unwrap().to);
-        assert_eq!(order, [4, 0, 3]);
+        assert_eq!(order, [process + 1, 0, process]);
         assert!(scheduler.take_event());
     }
 
@@ -569,7 +573,8 @@ mod tests {
 
     #[test]
     fn threads_are_reused_only_after_they_ended() {
-        let mut scheduler = running(&[1]);
+        let others: Vec<usize> = (1..KERNEL_THREADS).collect();
+        let mut scheduler = running(&others);
         assert_eq!(scheduler.free_kernel_thread(), None);
         assert!(!scheduler.release(1, ()));
         scheduler.end(1);
