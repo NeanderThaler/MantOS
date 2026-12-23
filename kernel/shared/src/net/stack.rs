@@ -1892,6 +1892,14 @@ impl Stack {
         }
     }
 
+    /// Drops every connection immediately, for a machine restart.
+    pub fn abort_all(&mut self) {
+        self.sockets = [Socket::EMPTY; MAX_SOCKETS];
+        self.udp_sockets = [udp::Socket::EMPTY; udp::MAX_SOCKETS];
+        self.pings = [PingEntry::EMPTY; MAX_PING];
+        self.queue = Queue::EMPTY;
+    }
+
     // --- Ping -----------------------------------------------------------
 
     fn ping_entry(&mut self, pid: u32, address: u32) -> Option<usize> {

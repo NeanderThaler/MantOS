@@ -3,7 +3,7 @@
 //! Each target reads the number and arguments from its registers, answers the
 //! calls that need its own drivers, and passes the others to [`dispatch`].
 
-use crate::{console, file_calls, keyboard_layout, net, terminal_calls};
+use crate::{console, file_calls, keyboard_layout, net, terminal_calls, text_log};
 use crate::process::{ProcessTable, EXIT_INTERRUPT, MAX_ARGUMENTS, TERMINAL_CLOSED};
 use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
 
@@ -80,6 +80,8 @@ pub const SYS_PING_RECEIVE: u64 = 65;
 pub const SYS_FS_DELETE: u64 = 66;
 pub const SYS_NET_CONNECT: u64 = 67;
 pub const SYS_FS_MAKE_DIR: u64 = 68;
+pub const SYS_LOG_READ: u64 = 69;
+pub const SYS_RESTART: u64 = 70;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -116,6 +118,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_PS => processes::<T>(first, second),
         SYS_TICKS => ticks::<T>(first),
         SYS_SYSTEM_INFO => system_info_call::<T>(first),
+        SYS_LOG_READ => log_read::<T>(first, second, third),
         SYS_PROCESS_LIST => process_list::<T>(first, second, third),
         SYS_PROCESS_NAME => process_name::<T>(first, second, third),
         SYS_DNS_SERVER => T::network(|stack| u64::from(stack.dns_server())),
@@ -335,6 +338,39 @@ fn ticks<T: Target>(address: u64) -> u64 {
     } else {
         ERROR_INVALID_OUTPUT
     }
+}
+
+fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 {
+    if capacity > text_log::READ_CAPACITY as u64 {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let mut cursor = text_log::LogCursor::new();
+    let cursor_bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(cursor).cast::<u8>(),
+            size_of::<text_log::LogCursor>(),
+        )
+    };
+    if !T::copy_from_user(cursor_address, cursor_bytes) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let mut output = [0; text_log::READ_CAPACITY];
+    let saved = T::interrupt_save();
+    let length = text_log::read(&mut cursor, &mut output[..capacity as usize]);
+    T::interrupt_restore(saved);
+    if !T::copy_to_user(address, &output[..length]) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let cursor_bytes = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::addr_of!(cursor).cast::<u8>(),
+            size_of::<text_log::LogCursor>(),
+        )
+    };
+    if !T::copy_to_user(cursor_address, cursor_bytes) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    length as u64
 }
 
 fn system_info_call<T: Target>(address: u64) -> u64 {
