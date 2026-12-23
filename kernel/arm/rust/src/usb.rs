@@ -56,14 +56,14 @@ pub struct Route {
 
 impl Route {
     pub const fn direct(speed: Speed) -> Self {
-        Self {
-            speed,
-            hub_address: 0,
-            hub_port: 0,
-            ep0_max_packet: match speed {
-                Speed::Low => 8,
-                Speed::Full | Speed::High => 64,
-            },
+        Self::via_hub(0, 0, speed, Self::first_ep0_max_packet(speed))
+    }
+
+    /// The packet size for a device that has not told its own yet.
+    pub const fn first_ep0_max_packet(speed: Speed) -> usize {
+        match speed {
+            Speed::Low => 8,
+            Speed::Full | Speed::High => 64,
         }
     }
 

@@ -4,7 +4,7 @@
 //! The controller has one polled channel in this driver; users must not submit
 //! another transfer while one of these operations is running.
 
-use super::engine::{self, Command, PacketIo, PacketResult, DATA1, SETUP};
+use super::engine::{self, Command, PacketIo, PacketResult, DATA1};
 use super::split::HCSPLT_COMPSPLT;
 use super::split::HCSPLT_SPLTENA;
 use super::{
@@ -262,54 +262,7 @@ pub(super) fn routed_control(
     host.activity.setup = setup.bytes(length);
     host.activity.controls += 1;
 
-    let mut setup_data = setup.bytes(length);
-    let setup_actual = split_transfer(
-        host,
-        route,
-        address,
-        0,
-        0,
-        route.ep0_max_packet,
-        SETUP,
-        false,
-        &mut setup_data,
-        false,
-    )?;
-    if setup_actual != setup_data.len() {
-        return Err(Error::Transfer);
-    }
-
-    let data_input = length != 0 && setup.request_type & 0x80 != 0;
-    let actual = if length == 0 {
-        0
-    } else {
-        split_transfer(
-            host,
-            route,
-            address,
-            0,
-            0,
-            route.ep0_max_packet,
-            DATA1,
-            data_input,
-            data,
-            false,
-        )?
-    };
-    let mut empty = [];
-    let status_input = length == 0 || !data_input;
-    split_transfer(
-        host,
-        route,
-        address,
-        0,
-        0,
-        route.ep0_max_packet,
-        DATA1,
-        status_input,
-        &mut empty,
-        false,
-    )?;
+    let actual = engine::control(route, address, setup, data, &mut SplitIo { host })?;
     host.reset_toggles(address, setup);
     Ok(actual)
 }
