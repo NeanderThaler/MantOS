@@ -221,9 +221,16 @@ fn run() -> Result<(), Stage> {
         if RUN_TICKS != 0 && now >= RUN_TICKS {
             return Ok(());
         }
-        if now >= renewed + SECOND {
+        #[cfg(feature = "usb-thread")]
+        let alive = || mantos_arm_smoke::usb_watchdog::has_progressed();
+        #[cfg(not(feature = "usb-thread"))]
+        let alive = || true;
+        if now >= renewed + SECOND && alive() {
             renewed = now;
-            unsafe { native_log_feed_watchdog() };
+            unsafe {
+                native_log_feed_watchdog();
+                write_volatile(addr_of_mut!(native_card::NATIVE_LOG_LAST_FEED), board::now());
+            }
         }
         visitors.step(now);
         mantos_core::modules::kernel_wait::<Pi>(TICKS_PER_SECOND / 4);

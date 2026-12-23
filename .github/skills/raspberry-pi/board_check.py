@@ -99,6 +99,21 @@ def shows(command, wanted):
     return action
 
 
+def modules():
+    """The fallback answers after a crash, and a new version replaces it."""
+    def version():
+        return shell.run("messages module-call version").strip()
+
+    before = version()
+    shell.run("messages module-call crash")
+    fallback = version()
+    shell.run("module replace test-module /bin/testmodule")
+    time.sleep(1)
+    after = version()
+    assert (before, fallback, after) == ("current", "fallback", "current"), (before, fallback, after)
+    return " | ".join(shell.run("module").strip().splitlines())
+
+
 def curl(*arguments):
     result = subprocess.run(
         ["curl", "-sS", "-m", "20", "-u", f"mantos:{password}", "-w",
@@ -128,13 +143,18 @@ def there_and_back():
     data = os.urandom(1 << 20)
     sent, received = work / "sent", work / "received"
     sent.write_bytes(data)
-    code, up, _ = curl("-T", str(sent), "-o", os.devnull, f"{files}/tmp/large")
-    assert code == 201, code
-    code, _, down = curl("-o", str(received), f"{files}/tmp/large")
-    assert code == 200, code
-    assert received.read_bytes() == data, "the content is different"
-    shell.run("rm /tmp/large /tmp/uploaded")
-    return f"up {up:.0f} KB/s, down {down:.0f} KB/s, same content"
+    ups, downs = [], []
+    for _ in range(3):
+        code, up, _ = curl("-T", str(sent), "-o", os.devnull, f"{files}/tmp/large")
+        assert code == 201, code
+        code, _, down = curl("-o", str(received), f"{files}/tmp/large")
+        assert code == 200, code
+        assert received.read_bytes() == data, "the content is different"
+        shell.run("rm /tmp/large")
+        ups.append(f"{up:.0f}")
+        downs.append(f"{down:.0f}")
+    shell.run("rm /tmp/uploaded")
+    return f"up {', '.join(ups)} KB/s, down {', '.join(downs)} KB/s, same content"
 
 
 def save_records():
@@ -184,6 +204,8 @@ check("1 MB there and back", there_and_back)
 check("many programs", many_programs)
 check("web page", page)
 time.sleep(max(0, appeared + min(options.stay, 40) - time.time()))
+if "test-module" in shell.run("module"):
+    check("crash and replacement of a module", modules)
 check("records at the end", save_records)
 check("restart", restart)
 say("ALL CORRECT" if not failed else f"FAILED: {failed}")

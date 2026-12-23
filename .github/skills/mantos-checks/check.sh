@@ -153,7 +153,7 @@ host_checks
 
 # Too many large checks at once overload the PC, and the emulators miss their time limits.
 take_place() {
-  for lock in /tmp/mantos-heavy-2.lock /tmp/mantos-heavy.lock; do
+  for lock in /tmp/mantos-heavy-3.lock /tmp/mantos-heavy-2.lock /tmp/mantos-heavy.lock; do
     exec 8> $lock && flock -n 8 && return
   done
   return 1

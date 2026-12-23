@@ -389,7 +389,11 @@ impl Dwc {
             let input = channel & IN != 0;
             *ping = !input && size & SETUP != SETUP && irq & NYET != 0;
             match completion(irq, size, read(HCTSIZ), input)? {
-                Some(bytes) => return Ok(Some(bytes)),
+                Some(bytes) => {
+                    #[cfg(feature = "usb-thread")]
+                    crate::usb_watchdog::progress();
+                    return Ok(Some(bytes));
+                }
                 None if poll_in => return Ok(None),
                 None => {
                     *ping = !input && size & SETUP != SETUP;
@@ -599,9 +603,14 @@ impl Host for Dwc {
         if let Some(pause) = self.pause.filter(|_| us >= 10_000) {
             pause(us);
         }
-        poll(self.started, u32::MAX, clock, |_| {
+        let result = poll(self.started, u32::MAX, clock, |_| {
             clock().wrapping_sub(start) >= us
-        })
+        });
+        #[cfg(feature = "usb-thread")]
+        if result.is_ok() {
+            crate::usb_watchdog::progress();
+        }
+        result
     }
 }
 
