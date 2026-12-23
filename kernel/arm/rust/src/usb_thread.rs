@@ -333,7 +333,7 @@ fn run(
         }
         round_result?;
         if state.busy {
-            // More frames are queued. Their readers run now, not at the next tick.
+            // The readers of the frames run now, not at the next tick.
             sched::yield_now();
         } else {
             sched::wait_event(1);
