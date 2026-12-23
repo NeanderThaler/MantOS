@@ -5,9 +5,9 @@
 ## Controls
 
 - Press F8 in the desktop, or choose **Calculator** from its menu, to open the application.
-- Click a button to press it. The display supports decimal values with up to three fractional digits.
-- Use **C** to clear, **DEL** to erase a digit, **+/-** to change sign, and **%** to divide the displayed value by 100.
-- The four operator buttons provide addition, subtraction, multiplication, and division. **=** evaluates the pending operation.
+- Click a button to press it. The display shows the last calculation above the number or result, and supports decimal values with up to three fractional digits.
+- Use **C** to clear, **DEL** to erase a digit, **±** to change sign, and **%** to divide the displayed value by 100.
+- The operator keys **+**, **−**, **×** and **÷** provide the four operations. **=** evaluates the pending operation.
 - The keyboard supports digits, `.` or `,`, `+`, `-`, `*`, `/`, `%`, `=` or Enter for equals, Backspace, and Escape to clear.
 - The window title bar provides the usual hide, fill, close, move, and resize controls.
 
