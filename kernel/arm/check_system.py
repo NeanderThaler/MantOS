@@ -660,6 +660,8 @@ def main():
                         help="the last image, for the board, shows a shell instead of the status")
     parser.add_argument("--usb-diagnosis", action="store_true",
                         help="the last image, for the board, shows USB diagnostics if the network fails")
+    parser.add_argument("--test-modules", action="store_true",
+                        help="the last image, for the board, has the test module")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
@@ -678,7 +680,8 @@ def main():
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
-    board = [*(["--usb-diagnosis"] if args.usb_diagnosis else []), *(SHELL if args.shell else [])]
+    board = [*(["--usb-diagnosis"] if args.usb_diagnosis else []),
+             *(["--test-modules"] if args.test_modules else []), *(SHELL if args.shell else [])]
     if board:
         image = keep(image, "mantos-status")
         board_image = build("--address", args.address, *board)
