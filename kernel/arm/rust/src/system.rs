@@ -17,8 +17,8 @@ use mantos_arm_smoke::{
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
     memory, network,
     native_card::{self, native_log_feed_watchdog, native_log_reset_watchdog, Report},
-    random,
     process::{self, Pi},
+    random,
     sched, screen, usb_thread,
 };
 
