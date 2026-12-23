@@ -67,6 +67,13 @@ pub fn random_word() -> Option<u32> {
         .then(|| u32::from_le_bytes(bytes))
 }
 
-pub fn call(address: u64, length: u64) -> u64 {
-    random::call::<Pi>(address, length, &mut source, &mut || now().into())
+/// The system call. With `hardware_only` it fails instead of using the time.
+pub fn call(address: u64, length: u64, hardware_only: u64) -> u64 {
+    // The source of the Pi is its generator; the tablet only has the time.
+    let mut chosen = if hardware_only != 0 && cfg!(feature = "tab") {
+        || None
+    } else {
+        source
+    };
+    random::call::<Pi>(address, length, &mut chosen, &mut || now().into())
 }
