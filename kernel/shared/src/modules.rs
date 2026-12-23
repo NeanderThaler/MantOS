@@ -8,7 +8,7 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use crate::files::FileSystem;
-use crate::message_abi::ModuleInfo;
+use crate::message_abi::{Error, ModuleInfo};
 use crate::messages;
 use crate::runtime::{self, Target};
 use crate::settings;
@@ -397,6 +397,19 @@ fn failure<T: Target>(module: &mut Module, reason: &str) {
     }
 }
 
+/// Starts the current version, or the fallback if there is no current one.
+fn start_module<T: Target>(module: &mut Module) -> bool {
+    let mut storage = [0; 64];
+    let has_current = current_path(module, &mut storage).is_some_and(|path| {
+        T::files_with_interrupts(|files| files.is_file(path)).unwrap_or(false)
+    });
+    let started = launch::<T>(module, if has_current { CURRENT } else { FALLBACK }).is_ok();
+    if !started {
+        failure::<T>(module, "cannot start module");
+    }
+    started
+}
+
 fn fail_active<T: Target>(module: &mut Module, reason: &str) {
     let pid = module.pid;
     let candidate = module.candidate;
@@ -451,14 +464,7 @@ pub fn tick<T: Target>() {
             }
             if module.state == OFF {
                 if module.enabled && module.started == 0 {
-                    let mut storage = [0; 64];
-                    let has_current = current_path(module, &mut storage).is_some_and(|path| {
-                        T::files_with_interrupts(|files| files.is_file(path)).unwrap_or(false)
-                    });
-                    let version = if has_current { CURRENT } else { FALLBACK };
-                    if launch::<T>(module, version).is_err() {
-                        failure::<T>(module, "cannot start module");
-                    }
+                    start_module::<T>(module);
                 }
                 continue;
             }
@@ -536,7 +542,7 @@ pub fn status_call<T: Target>(operation: u64, address: u64) -> i64 {
     };
     let Some(name) = name(text) else { return -1 };
     let pid = T::current_id();
-    let result = locked::<T, _>(|manager| {
+    locked::<T, _>(|manager| {
         let Some(index) = find(manager, pid) else {
             return Error::NoService as i64;
         };
@@ -587,8 +593,7 @@ pub fn status_call<T: Target>(operation: u64, address: u64) -> i64 {
             }
             _ => Error::InvalidArgument as i64,
         }
-    });
-    result
+    })
 }
 
 /// Syscall 82: start, stop, or replace a module.
@@ -610,7 +615,7 @@ pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: 
     } else {
         None
     };
-    let result = locked::<T, _>(|manager| {
+    locked::<T, _>(|manager| {
         let index = manager.slots.iter().position(|module| module.name == name);
         let Some(index) = index else {
             return Error::NoService as i64;
@@ -626,17 +631,10 @@ pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: 
                     module.enabled = true;
                     module.failures = 0;
                     module.failure_first = 0;
-                    let mut storage = [0; 64];
-                    let has_current = current_path(module, &mut storage).is_some_and(|path| {
-                        T::files_with_interrupts(|files| files.is_file(path)).unwrap_or(false)
-                    });
-                    let version = if has_current { CURRENT } else { FALLBACK };
-                    match launch::<T>(module, version) {
-                        Ok(_) => 0,
-                        Err(_) => {
-                            failure::<T>(module, "cannot start module");
-                            Error::NoMemory as i64
-                        }
+                    if start_module::<T>(module) {
+                        0
+                    } else {
+                        Error::NoMemory as i64
                     }
                 } else {
                     Error::Busy as i64
@@ -673,8 +671,7 @@ pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: 
             }
             _ => Error::InvalidArgument as i64,
         }
-    });
-    result
+    })
 }
 
 /// Syscall 83: copies records after a record index, in configuration order.
@@ -740,9 +737,6 @@ pub fn list_call<T: Target>(after: u64, address: u64, capacity: u64) -> u64 {
 pub fn reset() {
     manager(|manager| *manager = Manager::new());
 }
-
-// Kept private: this import makes the error names used by the syscall layer explicit.
-use crate::message_abi::Error;
 
 #[cfg(test)]
 mod tests {
