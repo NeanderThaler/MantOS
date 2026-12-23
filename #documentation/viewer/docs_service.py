@@ -36,6 +36,9 @@ SECTIONS = {
         "raspberry-pi": "Hardware and board runs",
         "st7789-display": "Small display",
     },
+    "Galaxy Tab S": {
+        "galaxy-tab": "Hardware and tablet runs",
+    },
     "Programs": {
         "programs/index": "Program guides",
         "programs/desktop": "Desktop",
