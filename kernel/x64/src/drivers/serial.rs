@@ -1,5 +1,6 @@
-use super::port::outb;
-use crate::arch::x86_64::idt::{irq_restore, irq_save};
+use super::{port::outb, timer};
+use crate::sched;
+use mantos_core::text_log;
 
 pub fn init() {
     outb(0x3f9, 0x00);
@@ -15,10 +16,20 @@ fn write_unlocked(value: u8) {
     outb(0x3f8, value);
 }
 
+fn record(text: &str) {
+    let flags = sched::interrupt_save();
+    text_log::write(text, timer::ticks());
+    sched::interrupt_restore(flags);
+}
+
 pub fn write(value: u8) {
-    let flags = irq_save();
+    if value.is_ascii() {
+        let bytes = [value];
+        record(unsafe { core::str::from_utf8_unchecked(&bytes) });
+    }
+    let flags = sched::interrupt_save();
     write_unlocked(value);
-    irq_restore(flags);
+    sched::interrupt_restore(flags);
 }
 
 fn write_str_unlocked(text: &str) {
@@ -28,9 +39,10 @@ fn write_str_unlocked(text: &str) {
 }
 
 pub fn write_str(text: &str) {
-    let flags = irq_save();
+    record(text);
+    let flags = sched::interrupt_save();
     write_str_unlocked(text);
-    irq_restore(flags);
+    sched::interrupt_restore(flags);
 }
 
 pub fn write_unicode(character: char) {

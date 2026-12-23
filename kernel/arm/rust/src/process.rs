@@ -49,6 +49,12 @@ static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 /// The Raspberry Pi, as the shared process rules see it.
 pub enum Pi {}
 
+pub fn restart() -> ! {
+    crate::native_card::request_restart();
+    sched::notify();
+    runtime::exit::<Pi>(0)
+}
+
 /// Sets the files that programs can read, including the programs themselves.
 ///
 /// # Safety
@@ -305,6 +311,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         }
         SYS_GFX_MOUSE => read_mouse(first),
         SYS_RANDOM => crate::random::call(first, second),
+        SYS_RESTART => restart(),
         number => dispatch::<Pi>(number, first, second, third),
     };
     result as u32

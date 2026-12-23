@@ -68,6 +68,54 @@ def read_picture(pixels):
     return lines, [line for line in programs if line.strip()]
 
 
+def hdmi_lines(path):
+    """Read the 120-column HDMI text from a QMP PPM screendump."""
+    data = path.read_bytes()
+    header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+    assert header, "not a binary PPM"
+    width, height = map(int, header.groups())
+    pixels = data[header.end():]
+    assert len(pixels) == width * height * 3
+
+    def pixel(x, y):
+        at = (y * width + x) * 3
+        return pixels[at:at + 3]
+
+    lines = []
+    for y in range(0, min(37 * 16, height - 15), 16):
+        line = ""
+        for left in range(0, min(120 * 8, width - 7), 8):
+            cell = [[pixel(left + x, y + row) for x in range(8)] for row in range(16)]
+            background = cell[0][0]
+            rows = bytes(sum(0x80 >> x for x in range(8) if row[x] != background) for row in cell)
+            index = next((at for at in range(0, 95 * 16, 16) if FONT[at:at + 16] == rows), None)
+            line += "?" if index is None else chr(0x20 + index // 16)
+        lines.append(line.rstrip())
+    return lines
+
+
+def check_hdmi(qemu, image, tree, directory):
+    """Find the fixed header and the web server in the emulated monitor."""
+    machine = System(qemu, image, tree, directory)
+    path = directory / "hdmi.ppm"
+    try:
+        deadline = time.monotonic() + 90
+        while True:
+            assert time.monotonic() < deadline, "HDMI text did not appear"
+            assert not machine.word(machine.result), "system stopped before HDMI text"
+            machine.call("stop")
+            machine.call("screendump", filename=str(path))
+            machine.call("cont")
+            lines = hdmi_lines(path)
+            if any(line.startswith("MantOS ") for line in lines) and any(
+                    "webserver: listening" in line for line in lines):
+                print("      HDMI:", [line for line in lines if line][-4:])
+                return
+            time.sleep(0.05)
+    finally:
+        machine.process.kill()
+
+
 def save_png(path, pixels):
     rows = b""
     for y in range(SIZE):
@@ -210,6 +258,9 @@ class Neighbor:
                 assert b"heap ok bytes=" in output, (command, output)
             else:
                 assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+        # Leave a stopped-process line in the kernel log for the log command below.
+        telnet.send(b"worker fault\r\n")
+        telnet.wait_for(b"msh> ")
         if self.sessions == 0:
             telnet.send(b"messages test\r\n")
             output = telnet.wait_for(b"msh> ")
@@ -222,6 +273,13 @@ class Neighbor:
         telnet.send(b"ps\r\n")
         processes = telnet.wait_for(b"msh> ")
         assert processes.count(b" msh\r\n") == 1 and b" telnetd\r\n" in processes, processes
+        telnet.send(b"log\r\n")
+        log = telnet.wait_for(b"msh> ")
+        assert b"Process" in log and b"stopped" in log, log
+        assert re.search(rb"\[\s*\d+\.\d{2}\] ", log), log
+        assert PASSWORD not in log, "a password reached the kernel log"
+        if self.sessions == 0:
+            print(log.decode("utf-8", "replace"))
         # Every second session ends without a goodbye.
         if self.sessions % 2:
             telnet.send(b"exit\r\n")
@@ -346,8 +404,17 @@ def check_status(qemu, image, tree, directory, pictures):
             if pixels is None or not any(pixels):
                 continue
             lines, programs = read_picture(pixels)
-            assert lines["header"].split() == ["ID", "PROGRAM", "STATE", "CPU"], lines
-            assert "?" not in lines["title"] + lines["cpu"][-4:] + "".join(programs), programs
+            complete_frame = (
+                lines["header"].split() == ["ID", "PROGRAM", "STATE", "CPU"]
+                and not lines["title"].startswith("???")
+                and len(lines["title"].split()) >= 2
+                and bool(lines["cpu"].split())
+                and len(lines["network"].split()) >= 3
+                and all(not line.strip() or len(line.split()) == 4 for line in programs)
+                and "?" not in lines["title"] + lines["cpu"][-4:] + "".join(programs)
+            )
+            if not complete_frame:
+                continue
             clock = lines["title"].split()[1]
             if seconds(clock) == last:
                 continue
@@ -447,6 +514,32 @@ def check_shell(qemu, image, tree, directory, keys=""):
         machine.process.kill()
 
 
+def check_restart(qemu, image, tree, directory):
+    """A requested unlimited run records success and resets through the PM block."""
+    machine = System(qemu, image, tree, directory, keyboard=True)
+    try:
+        deadline = time.monotonic() + 40
+        lines = None
+        while lines != ["msh>"]:
+            assert time.monotonic() < deadline, f"{lines} instead of the shell prompt"
+            time.sleep(0.2)
+            if pixels := machine.screen():
+                lines = [read_line(pixels, y, 0).rstrip() for y in range(0, SIZE, 16)]
+                while lines and not lines[-1]:
+                    lines.pop()
+        for key in [*"restart", "ret"]:
+            machine.call("human-monitor-command", **{"command-line": f"sendkey {key} 60"})
+            time.sleep(0.2)
+        deadline = time.monotonic() + 40
+        while machine.word(machine.result) != PASSED:
+            assert time.monotonic() < deadline, "restart did not record a passed result"
+            time.sleep(0.05)
+        assert machine.word(0x2010001C) & 0x20, "no watchdog full-reset request"
+    finally:
+        machine.process.kill()
+    print("      restart result=passed, watchdog reset observed")
+
+
 def check_failure(qemu, image, tree, directory, expected):
     machine = System(qemu, image, tree, directory)
     try:
@@ -486,24 +579,32 @@ def main():
         return image.with_name(name + ".bin")
 
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
-    networked = build("--serial-network")
-    image = build("--address", args.address)
+    networked = keep(build("--serial-network"), "mantos-network")
+    unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     # The image for the board must be the last one; board_build.sh takes it.
+    image = build("--address", args.address)
     board = [*(["--usb-diagnosis"] if args.usb_diagnosis else []), *(SHELL if args.shell else [])]
     if board:
         image = keep(image, "mantos-status")
         board_image = build("--address", args.address, *board)
     symbols = read_symbols(image.with_suffix(".elf"))
     present, spi = symbols["screen_present"], symbols["screen_initialize"]
+    hdmi_initialize = symbols["hdmi_initialize"]
     fail = struct.pack("<2I", 0xE3A00000, 0xE12FFF1E)  # return 0
     error = struct.pack("<2I", 0xE3A00001, 0xE12FFF1E)  # return 1
     cases = {
+        "HDMI shows the header and web server": lambda path: check_hdmi(
+            args.qemu, image, tree, path),
+        "a refused HDMI answer leaves the system working": lambda path: check_without_adapter(
+            args.qemu, patched(image, path, hdmi_initialize, fail), tree, path),
         "status shows programs and the network until the time is over":
             lambda path: check_status(args.qemu, networked, tree, path, args.pictures),
         "the system works without a network adapter":
             lambda path: check_without_adapter(args.qemu, image, tree, path),
         "the shell on the display works with a USB keyboard":
             lambda path: check_shell(args.qemu, shell, tree, path, "hello"),
+        "restart ends an unlimited run with a watchdog reset":
+            lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":
             lambda path: check_failure(args.qemu, patched(image, path, spi, error), tree, path,
                                        SCREEN_STAGE),

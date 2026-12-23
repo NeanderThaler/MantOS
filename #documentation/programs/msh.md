@@ -24,6 +24,17 @@
 | `wait <pid>` | Wait for a process and print its exit status |
 | `ps` | List the running programs with their numbers |
 | `kill <pid>` | End a program |
+| `log` | Print the retained kernel log with its stored timestamps |
+| `log -f` | Follow new kernel log text until Ctrl+C |
+| `restart` | End MantOS and reset the machine |
+
+`log` starts at the oldest retained text. If the 16 KiB ring has overwritten
+text, it prints `[... text lost ...]` once for that gap. `log -f` waits for more
+text and accepts Ctrl+C to return to the prompt. `restart` flushes the PC disk
+and resets through the keyboard controller, with a triple-fault fallback; on the
+Pi it lets the existing watchdog reset the board. An unlimited Pi run can be built explicitly with
+`build.py --system --seconds 0`; the usual board scripts retain their 60-second
+limit.
 
 Use `cp /bin/hello /tmp/hello` and then `/tmp/hello` to run a program from the memory filesystem. `/tmp` is lost at restart and is never written to the SD card. `rm` cannot delete directories.
 

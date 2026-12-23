@@ -81,20 +81,12 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         name = "mantos-hid"
     else:
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
-    features = []
-    if write:
-        features.append("native-log-write")
-    if sd_log:
-        features.append("ethernet-log")
-    if usb_diagnosis:
-        features.extend(("usb-thread", "usb-diagnosis"))
-    if serial_network:
-        features.append("serial-network")
-    if kernel == "mantos-system":
-        features.append("usb-thread")
-    features = list(dict.fromkeys(features))
-    feature_args = ["--features", ",".join(features)] if features else []
-    messages = output(*cargo, "--bin", name, *feature_args, *cpu)
+    selected = [name for name, enabled in (
+        ("native-log-write", write), ("ethernet-log", sd_log), ("serial-network", serial_network),
+        ("hdmi", kernel == "mantos-system"), ("usb-thread", kernel == "mantos-system"),
+        ("usb-diagnosis", usb_diagnosis)) if enabled]
+    features = ["--features", ",".join(selected)] if selected else []
+    messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
         Path(item["executable"]) for item in map(json.loads, messages.splitlines())
         if item["reason"] == "compiler-artifact" and item["target"]["name"] == name
@@ -275,7 +267,7 @@ if __name__ == "__main__":
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--dns", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--seconds", type=int, default=60,
-                        help="with --system: time until the watchdog returns to Linux")
+                        help="with --system: time until restart; 0 waits for the restart command")
     parser.add_argument("--hid", action="store_true", help="build the isolated USB HID diagnostic image")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
@@ -296,8 +288,11 @@ if __name__ == "__main__":
             parser.error("--address must be 'dhcp' or an IPv4 address with a prefix")
     if kernel and args.check:
         parser.error("use kernel/arm/check_selftest.py or check_system.py")
-    if not 10 <= args.seconds <= 86400:
-        parser.error("--seconds must be from 10 to 86400")
+    if args.seconds == 0:
+        if not args.system:
+            parser.error("--seconds 0 requires --system")
+    elif not 10 <= args.seconds <= 86400:
+        parser.error("--seconds must be 0 with --system, or from 10 to 86400")
     if args.serial_network and not args.system:
         parser.error("--serial-network requires --system")
     if args.usb_diagnosis and not args.system:
