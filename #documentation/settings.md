@@ -50,6 +50,12 @@ programs:
 
 These programs start in the background after boot, in this order. Each entry is the full path and up to four arguments, separated by spaces. If one cannot be started, the others still are. `programs:` with nothing below starts none. Without the file, the web server starts and telnet starts only when a valid system password exists; on the Raspberry Pi `status` also starts.
 
+If a startup program ends within 10 seconds of its start, the kernel writes one
+line to its log, including the command, elapsed seconds, and exit status. A CPU
+fault is reported the same way. Programs started later by a user are not
+reported. An ended startup process may remain visible in `ps` until the next
+program starts, when the existing orphan reaper removes it.
+
 ## Desktop
 
 ```yaml
