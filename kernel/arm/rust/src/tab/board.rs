@@ -190,5 +190,6 @@ pub extern "Rust" fn mantos_tab_report_finish(stage: u32) -> ! {
             _ => writeln!(log, "\nMANTOS failed at stage {stage}"),
         };
     });
+    super::storage::flush_log(true);
     new_watchdog().reset()
 }

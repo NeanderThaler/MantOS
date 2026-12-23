@@ -4,7 +4,7 @@
 
 The tablet is a Samsung Galaxy Tab S 10.5 LTE (SM-T805, codename `chagalllte`). LineageOS is its normal system. MantOS runs for a while (40 seconds unless set otherwise) and then restarts into LineageOS: kernel messages on the left of the screen, the picture of the `status` program on the right, while other programs come and go. With the chip's firmware it joins a WPA2 Wi-Fi network and serves the web page and a telnet shell there. The self-test of the ARM kernel also passes. The plan is in [issue #56](https://github.com/NeanderThaler/MantOS/issues/56).
 
-There is no input and no serial cable yet. MantOS also reports through the log that LineageOS shows after a restart.
+There is no input and no serial cable yet. MantOS also reports through the log that LineageOS shows after a restart. The microSD card support below is built and tested on the PC, but not yet run on the tablet ([issue #60](https://github.com/NeanderThaler/MantOS/issues/60)).
 
 ## Hardware
 
@@ -17,6 +17,7 @@ There is no input and no serial cable yet. MantOS also reports through the log t
 | Watchdog | `0x101d0000`, unmasked in the power management unit at `0x10040000` |
 | Screen | 2560×1600, the bootloader's picture at `0x67000000`; bit 4 of `0x144201a4` keeps it updating |
 | Wi-Fi | Broadcom BCM4354 on the SDIO controller `0x12210000`, enabled by pin GPY7(7), 32 kHz clock from the S2MPS11 power chip |
+| microSD | Controller `0x12220000`, card detect GPX2(4), GPY2(0) switches the card, supply LDO19 and signal lines LDO13 of the S2MPS11 |
 
 The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it.
 
@@ -36,10 +37,35 @@ Two things to know about the chip:
 - Force its clock on (`0x21` to function 1, register `0x1000e`) before reading anything on its backplane, or it stops answering.
 - A scan does not always find every network, even a near one. Joining scans by itself.
 
+## microSD card
+
+MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only one thing: the text of the kernel log into the sectors of an existing file `mantos/log.txt`. It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
+
+Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart; `2070-6C41` is this card's folder:
+
+```powershell
+adb root
+adb shell mkdir -p /mnt/media_rw/2070-6C41/mantos/bin
+adb push target\tab\programs\hello target\tab\programs\top /mnt/media_rw/2070-6C41/mantos/bin/
+adb shell "dd if=/dev/zero of=/mnt/media_rw/2070-6C41/mantos/log.txt bs=1048576 count=1; sync"
+```
+
+Programs can be at most 256 KiB, and on FAT32 and FAT16 long names must be written exactly as they are stored. `ls /sd`, `cat` and programs such as `/sd/mantos/bin/top` work in the telnet shell, which has no password: whoever is on the network can then read the card.
+
+After a run, read the log; it ends at the first zero byte:
+
+```powershell
+adb pull /mnt/media_rw/2070-6C41/mantos/log.txt
+py -c "print(open('log.txt','rb').read().split(b'\0')[0].decode(errors='replace'))"
+```
+
+The log is written once a second and when MantOS finishes. A watchdog reset loses the last second, and a crash report is not written, as memory cannot be trusted then; LineageOS still shows it.
+
 ## Rules
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
 - MantOS does not touch the internal storage.
+- On the microSD card it writes only the sectors of the log file.
 - Keep the TWRP image that was in the recovery partition, and put it back after the tests.
 - Every image restarts the tablet itself or arms the watchdog, and follows the two rules below.
 
