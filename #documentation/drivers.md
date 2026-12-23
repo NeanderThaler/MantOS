@@ -43,6 +43,16 @@ The `mantos-system` image has one USB thread (`usb_thread.rs`) owning the contro
 
 The [input queues](../kernel/arm/rust/src/input.rs) feed syscall 2 for the process owning the display and syscall 21 for mouse events. `sched::notify` wakes waiters. The standalone `mantos-hid` diagnostic remains available, but the normal system image no longer depends on it. Host tests cover repeat timing, NAK/disconnect handling, cable loss, hot-plug release/replug, and network progress with a stuck keyboard. A [model of the keyboard and hub of the board](../kernel/arm/rust/src/usb_service/keyboard_model.rs) runs through the real transfer code, because QEMU has no such hub. A low-speed Logitech keyboard works [on the board](raspberry-pi.md#results-on-the-board); unplugging it there and a mouse are not tested yet. `/tmp/usb.txt` tells what the thread found. Print Screen, Pause, report descriptors, and mouse wheel reports remain separate work.
 
+## USB mass storage
+
+The ARM USB thread can find one USB stick directly or on a hub port. It accepts only bulk-only transport devices with class 8, subclass 6, protocol 80 (hexadecimal `50`). High-speed devices use 512-byte bulk packets. Full-speed devices behind a hub use the same split-transaction code as keyboards, with packets of at most 64 bytes.
+
+The driver supports inquiry, readiness, sense, capacity, read, write and cache synchronization. It accepts only 512-byte sectors and capacities up to 2 TiB, and uses only LUN 0. Command, data and status lengths, tags, residues and status bytes are checked. A stall causes endpoint-halt clearing and a bulk-only transport reset; a failed or disconnected device is removed. Every packet and request has a time limit.
+
+Other kernel threads can request up to 16 sectors at a time through the USB thread. Each SCSI command handles one sector, and each USB round submits at most one packet with a 2 ms storage-packet limit. The controller's uncached bounce buffer is used for DMA. A removed stick finishes the waiting request with an error.
+
+The normal system image can read a stick but cannot write one. The `--usb-storage-write` diagnostic build alone can write a test sector. No filesystem is mounted yet. Host model tests cover reads, writes, short answers, stalls, wrong tags, bad capacity and removal. QEMU can run the same diagnostic with `usb-storage` and a raw image.
+
 ## Keyboard layouts
 
 The 64-bit Rust kernel and `msh` share the same layout translator. The built-in default is German QWERTZ. `/MantOS/conf/keyboard.yml` overrides it with either:
