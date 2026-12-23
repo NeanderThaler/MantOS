@@ -51,7 +51,8 @@ def kernel_image(out, run, binary, name):
     spec = importlib.util.spec_from_file_location("pi_build", RUST / "build.py")
     pi = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pi)
-    pi.build_programs(out, "dhcp", None, None, [])
+    pi.build_programs(out, "dhcp", None, None, [],
+                      extra=("desktop", "calculator", "notepad", "wifi"))
     entry = out / "entry.o"
     assemble_object(entry, run, KERNEL=1)
     target = out / "cargo"
@@ -102,6 +103,8 @@ def main():
     parser.add_argument("--mac", help="with --wifi: the tablet's Wi-Fi address")
     parser.add_argument("--seconds", type=int,
                         help="with --system: restart into Android after this time (600)")
+    parser.add_argument("--g2d", action="store_true",
+                        help="with --system: try the 2D accelerator first")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out.resolve()
@@ -113,6 +116,8 @@ def main():
         os.environ["MANTOS_WIFI_MAC"] = args.mac
     if args.seconds:
         os.environ["MANTOS_TAB_SECONDS"] = str(args.seconds)
+    if args.g2d:
+        os.environ["MANTOS_TAB_G2D"] = "1"
     if args.crash:
         if not args.system:
             parser.error("--crash needs --system")

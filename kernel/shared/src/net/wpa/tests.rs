@@ -387,3 +387,12 @@ fn takes_only_a_whole_rsn_element() {
         assert!(Supplicant::new(PMK, STATION, AP, element, |_: &mut [u8]| {}).is_none());
     }
 }
+
+#[test]
+fn derives_the_wpa2_pmk_at_runtime() {
+    let pmk = derive_pmk(b"password", b"IEEE").unwrap();
+    let expected = hex("f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e");
+    assert_eq!(pmk.as_slice(), expected.as_slice());
+    assert!(derive_pmk(b"short", b"IEEE").is_none());
+    assert!(derive_pmk(b"password", b"").is_none());
+}

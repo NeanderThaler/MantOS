@@ -148,7 +148,7 @@ def settings_files(address, gateway, dns, startup, test_modules=False):
     return files
 
 
-def build_programs(directory, address, gateway, dns, startup, test_modules=False):
+def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=()):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
@@ -157,12 +157,12 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
              "-Clink-arg=-zmax-page-size=4096"]
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    names = ["console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker"]
+    names = ["console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker", *extra]
     if test_modules:
         names.append("testmodule")
     for name in names:
         features = ["--features", "alloc"] if name in ("fetch", "worker") else []
-        build_std = "core,alloc" if name in ("fetch", "worker") else "core"
+        build_std = "core,alloc" if name in ("fetch", "notepad", "worker") else "core"
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",

@@ -3,7 +3,8 @@
 //! (IEEE 802.11i, EAPOL-Key descriptor version 2).
 //!
 //! The pairwise master key is PBKDF2-HMAC-SHA1(passphrase, SSID, 4096 rounds,
-//! 32 bytes) and is computed when the kernel is built.
+//! 32 bytes), derived at build time for the original autostart or at runtime
+//! by [`derive_pmk`] for a desktop connection request.
 //!
 //! Create one `Supplicant` per association and give it every frame with
 //! ethertype 0x888e that comes from the access point, starting at the EAPOL
@@ -19,6 +20,41 @@ mod tests;
 pub const MAX_RSNE: usize = 64;
 /// A reply buffer of this size is always big enough.
 pub const MAX_REPLY: usize = HEADER + MAX_RSNE;
+
+/// Derives the WPA2 pairwise master key from a passphrase and SSID.
+///
+/// PBKDF2-HMAC-SHA1 uses 4096 rounds and two 20-byte blocks for a 32-byte PMK.
+pub fn derive_pmk(password: &[u8], ssid: &[u8]) -> Option<[u8; 32]> {
+    derive_pmk_with_tick(password, ssid, || {})
+}
+
+/// As [`derive_pmk`], with a callback for long-running tablet derivations.
+pub fn derive_pmk_with_tick(
+    password: &[u8],
+    ssid: &[u8],
+    mut tick: impl FnMut(),
+) -> Option<[u8; 32]> {
+    if !(8..=63).contains(&password.len()) || ssid.is_empty() || ssid.len() > 32 {
+        return None;
+    }
+    let mut pmk = [0; 32];
+    for (block, output) in (1u32..=2).zip(pmk.chunks_mut(20)) {
+        let mut initial = crypto::hmac_sha1(password, &[ssid, &block.to_be_bytes()]);
+        let mut accumulated = initial;
+        for round in 1..4096 {
+            if round % 64 == 0 {
+                tick();
+            }
+            initial = crypto::hmac_sha1(password, &[&initial]);
+            for (sum, byte) in accumulated.iter_mut().zip(initial) {
+                *sum ^= byte;
+            }
+        }
+        output.copy_from_slice(&accumulated[..output.len()]);
+        tick();
+    }
+    Some(pmk)
+}
 
 /// EAPOL header and key descriptor, up to the key data.
 const HEADER: usize = 99;

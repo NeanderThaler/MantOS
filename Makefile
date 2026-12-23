@@ -65,6 +65,11 @@ NOTEPAD_ELF = $(NOTEPAD_DIR)/target/x86_64-unknown-none/release/notepad
 NOTEPAD_ENTRY = $(NOTEPAD_DIR)/target/entry.o
 NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs)
 
+WIFI_DIR = programs/wifi
+WIFI_ELF = $(WIFI_DIR)/target/x86_64-unknown-none/release/wifi
+WIFI_ENTRY = $(WIFI_DIR)/target/entry.o
+WIFI_RS_SOURCES = $(wildcard $(WIFI_DIR)/src/*.rs $(WIFI_DIR)/../sdk/src/*.rs $(WIFI_DIR)/../gui/src/*.rs)
+
 TOP_DIR = programs/top
 TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
 TOP_ENTRY = $(TOP_DIR)/target/entry.o
@@ -325,6 +330,16 @@ $(NOTEPAD_ENTRY): $(NOTEPAD_DIR)/../sdk/src/entry.asm
 
 $(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/.cargo/config.toml
 	cd $(NOTEPAD_DIR) && cargo build --release --locked
+
+.PHONY: wifi_image
+wifi_image: $(WIFI_ELF)
+
+$(WIFI_ENTRY): $(WIFI_DIR)/../sdk/src/entry.asm
+	mkdir -p $(WIFI_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(WIFI_ELF): $(WIFI_RS_SOURCES) $(WIFI_ENTRY) $(WIFI_DIR)/../sdk/linker.ld $(WIFI_DIR)/Cargo.toml $(WIFI_DIR)/.cargo/config.toml
+	cd $(WIFI_DIR) && cargo build --release --locked
 
 .PHONY: top_image
 top_image: $(TOP_ELF)

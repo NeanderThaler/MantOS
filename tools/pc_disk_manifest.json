@@ -9,6 +9,7 @@
     {"name": "desktop", "target": "desktop_image", "output": "desktop"},
     {"name": "calculator", "target": "calculator_image", "output": "calc"},
     {"name": "notepad", "target": "notepad_image", "output": "notepad"},
+    {"name": "wifi", "target": "wifi_image", "output": "wifi"},
     {"name": "top", "target": "top_image", "output": "top"},
     {"name": "status", "target": "status_image", "output": "status"},
     {"name": "nslookup", "target": "nslookup_image", "output": "nslookup"},

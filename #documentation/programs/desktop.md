@@ -2,7 +2,7 @@
 
 `desktop` is a separate user-mode graphical process. It uses the [MantOS SDK](sdk.md) to query the framebuffer, draw through kernel syscalls, and consume keyboard and mouse events. The kernel shell starts `/bin/desktop`; the process is not part of the text-mode `msh` shell.
 
-It opens with a welcome screen. Click **New shell** or press F2 to open a terminal window with its own `msh`. The menu can also open the graphical **Calculator**, **Notepad**, the text editor, or the process list. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
+It opens with a welcome screen. Click **New shell** or press F2 to open a terminal window with its own `msh`. The menu can also open the graphical **Calculator**, **Notepad**, **Wi-Fi**, the text editor, or the process list. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
 
 ## Controls
 
@@ -77,13 +77,13 @@ The desktop reports each terminal window's columns and rows to the kernel, so th
 
 ## Graphical applications
 
-The **Calculator** menu starts `/bin/calc` directly, without a shell. **Notepad** starts `/bin/notepad` the same way. The desktop paints their frames and routes mouse and keyboard events through the existing terminal byte channels. The shared `mantos-gui` toolkit defines the drawing and framing format; see the [calculator guide](calculator.md#gui-toolkit-and-ipc) and [notepad guide](notepad.md). The desktop remains the exclusive framebuffer owner, and closing the window ends the application.
+The **Calculator** menu starts `/bin/calc` directly, without a shell. **Notepad** starts `/bin/notepad` the same way. On the Galaxy Tab, **Wi-Fi** starts `/bin/wifi`, where nearby networks, signal strength, a password and connection status can be used. The desktop paints their frames and routes mouse and keyboard events through the existing terminal byte channels. The shared `mantos-gui` toolkit defines the drawing and framing format; see the [calculator guide](calculator.md#gui-toolkit-and-ipc) and [notepad guide](notepad.md). The desktop remains the exclusive framebuffer owner, and closing the window ends the application.
 
 Calculator-sized frames use the original 128-command payload. Applications can opt into larger frames with dynamically mapped desktop storage and GUI text-run commands. The desktop expands UTF-8 text runs into clipped glyph commands, so the notepad can render a full text window without a second framebuffer owner or a new kernel ABI.
 
 ## Screen sizes
 
-The menu offers 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200 and 2560×1440. Without a saved choice, the desktop uses 1920×1080. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
+The menu offers those of 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200, 2560×1440 and 2560×1600 that fill the screen: all of them on the PC, those with the ratio 16:10 on the [Galaxy Tab S](../galaxy-tab.md). Without a saved choice, the desktop keeps the size the system starts with, 1920×1080 on the PC. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
 
 `/MantOS/conf/desktop.yml` contains the size of the screen:
 
