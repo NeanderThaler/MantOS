@@ -258,6 +258,7 @@ class Neighbor:
                 assert b"heap ok bytes=" in output, (command, output)
             else:
                 assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+        # Leave a stopped-process line in the kernel log for the log command below.
         telnet.send(b"worker fault\r\n")
         telnet.wait_for(b"msh> ")
         if self.sessions == 0:
@@ -276,6 +277,9 @@ class Neighbor:
         log = telnet.wait_for(b"msh> ")
         assert b"Process" in log and b"stopped" in log, log
         assert re.search(rb"\[\s*\d+\.\d{2}\] ", log), log
+        assert PASSWORD not in log, "a password reached the kernel log"
+        if self.sessions == 0:
+            print(log.decode("utf-8", "replace"))
         # Every second session ends without a goodbye.
         if self.sessions % 2:
             telnet.send(b"exit\r\n")

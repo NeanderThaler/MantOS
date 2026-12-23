@@ -39,6 +39,8 @@ finish() { [ $fail = 0 ] && echo "ALL OK" || echo "SOME CHECKS FAILED (log: $C.f
 tests kernel/shared
 tests kernel/x64
 run "PC kernel" make kernel64_image
+# The script that GitHub runs; its other parts repeat what is checked here.
+run "documentation and system calls" bash tools/run_tests.sh docs
 for image in --system --selftest --hid; do
   run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 kernel/arm/rust/build.py $image
 done
@@ -56,8 +58,6 @@ for folder in programs/*/; do
   grep -rqs '#\[test\]' "$folder/src" && tests "programs/$name"
 done
 run "all programs" make $(printf '%s_image ' $programs)
-run "system calls" python3 tools/check_syscall_abi.py
-run "documentation" python3 '#documentation/validate_docs.py'
 
 # The regression test needs a disk image that already has a partition and the basic files.
 disk=$C/target/disk.img

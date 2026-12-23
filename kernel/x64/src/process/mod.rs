@@ -31,11 +31,14 @@ pub enum Pc {}
 pub fn restart() -> ! {
     let mut disk = crate::drivers::ata::AtaDrive::new();
     let _ = mantos_core::block::BlockDevice::flush(&mut disk);
-    crate::net::with_stack(|stack| stack.abort_all());
-    let _flags = crate::arch::x86_64::idt::irq_save();
+    let _flags = crate::sched::interrupt_save();
     for _ in 0..100_000 {
         if crate::drivers::port::inb(0x64) & 2 == 0 {
             crate::drivers::port::outb(0x64, 0xfe);
+            // Give the keyboard controller time to reset before the fallback.
+            for _ in 0..1_000_000 {
+                core::hint::spin_loop();
+            }
             break;
         }
     }

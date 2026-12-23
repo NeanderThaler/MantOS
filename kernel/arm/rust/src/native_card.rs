@@ -3,7 +3,8 @@
 //! Selects the SD pins, starts the controller and card, and opens the log only
 //! at the location and marker built into the image. It never grants writes.
 
-use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use crate::{
     board,
@@ -40,15 +41,15 @@ const LOG_NAME: &str = "/MANTOS.LOG";
 /// Microseconds from entry to the latest refresh by [`Report`].
 #[no_mangle]
 pub static mut NATIVE_LOG_LAST_FEED: u32 = 0;
-static mut RESTART_REQUESTED: bool = false;
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 pub fn restart_requested() -> bool {
-    unsafe { *addr_of!(RESTART_REQUESTED) }
+    RESTART_REQUESTED.load(Ordering::Relaxed)
 }
 
 /// Stops future refreshes without extending the watchdog's current deadline.
 pub fn request_restart() {
-    unsafe { *addr_of_mut!(RESTART_REQUESTED) = true };
+    RESTART_REQUESTED.store(true, Ordering::Relaxed);
 }
 
 /// Requests a reset with the watchdog's existing countdown. No new deadline

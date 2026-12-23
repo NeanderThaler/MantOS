@@ -117,7 +117,7 @@ def _read_until(client, needle):
     return data
 
 
-def _check_log(telnet_port):
+def _check_log(telnet_port, capture=False):
     with _telnet(telnet_port, 10) as client:
         client.sendall(b"log\r\n")
         output = _read_until(client, b"msh> ")
@@ -125,7 +125,13 @@ def _check_log(telnet_port):
         raise RuntimeError(f"the kernel log does not contain the web server start: {output!r}")
     if not re.search(rb"\[\s*\d+\.\d{2}\] ", output):
         raise RuntimeError(f"the kernel log has no stored timestamp: {output!r}")
-    print("PASS: the shell reads timestamped kernel log text over telnet")
+    for password in (PASSWORD, OLD_PASSWORD, NEW_PASSWORD, b"definitely-wrong", b"wrong-password"):
+        encoded = base64.b64encode(b"mantos:" + password)
+        if password in output or encoded in output:
+            raise RuntimeError("a password reached the kernel log")
+    print("PASS: the shell reads timestamped kernel log text over telnet without passwords")
+    if capture:
+        print(output.decode("utf-8", "replace"))
 
 
 def _check_file_server(port, password, old_password=None):
@@ -347,7 +353,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
         print("PASS: fileserver requires the system password")
         _check_folders(telnet_port)
         print("PASS: folders can be created and used")
-        _check_log(telnet_port)
+        _check_log(telnet_port, capture=True)
         with _telnet(telnet_port, 20) as client:
             client.sendall(b"passwd\r\n")
             _read_until(client, b"Current password: ")
@@ -360,6 +366,7 @@ def run(disk, kernel, qemu, timeout, run_dir):
         PASSWORD = NEW_PASSWORD
         _login_fails(telnet_port, OLD_PASSWORD)
         _check_file_server(fileserver_port, PASSWORD, OLD_PASSWORD)
+        _check_log(telnet_port)
         with _telnet(telnet_port, 20):
             pass
         print("PASS: passwd changes the running system password")
