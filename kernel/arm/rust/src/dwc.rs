@@ -4,6 +4,7 @@ use crate::usb::{Device, Error, Host, Route, Setup, Speed};
 use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
 
 pub mod engine;
+pub mod engine_run;
 pub mod split;
 #[cfg(any(target_arch = "arm", test))]
 mod split_adapter;
@@ -206,6 +207,7 @@ pub struct Dwc {
     pause: Option<fn(u32)>,
     started: u32,
     poisoned: bool,
+    storage_packet: bool,
     // Per address, OUT in bits 0..15, IN in bits 16..31.
     data1: [u32; 128],
     ping: [u16; 128],
@@ -227,6 +229,7 @@ impl Dwc {
             pause,
             started: clock(),
             poisoned: false,
+            storage_packet: false,
             data1: [0; 128],
             ping: [0; 128],
         };
@@ -563,6 +566,14 @@ impl Host for Dwc {
         split_adapter::routed_control(self, route, address, setup, data)
     }
 
+    fn bulk_step(
+        &mut self,
+        transfer: &mut engine_run::Run,
+        data: &mut [u8],
+    ) -> Result<Option<usize>, Error> {
+        split_adapter::bulk_step(self, transfer, data)
+    }
+
     fn root_route(&mut self) -> Result<Route, Error> {
         split_adapter::root_route()
     }
@@ -683,6 +694,7 @@ mod tests {
             nyet: 0,
             started: 0,
             poisoned: false,
+            storage_packet: false,
             data1: [0x0002_0006; 128],
             ping: [6; 128],
         };
@@ -710,6 +722,7 @@ mod tests {
             nyet: 0,
             started: 0,
             poisoned: false,
+            storage_packet: false,
             data1: [0; 128],
             ping: [0; 128],
         };
