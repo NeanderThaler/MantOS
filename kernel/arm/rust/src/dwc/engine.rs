@@ -6,6 +6,7 @@ use crate::usb::{Error, Route, Speed};
 pub const ONE_PACKET: u32 = 1 << 19;
 pub const DATA1: u32 = 2 << 29;
 pub const SETUP: u32 = 3 << 29;
+pub const PING: u32 = 1 << 31;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Command {
@@ -28,6 +29,13 @@ pub enum PacketResult {
 pub trait PacketIo {
     /// Submits one packet. OUT data is in `data`; IN data is written into it.
     fn submit(&mut self, command: Command, data: &mut [u8]) -> Result<PacketResult, Error>;
+    /// Lets a complete split wait for a later high-speed microframe.
+    fn delay_us(&mut self, _: u32) -> Result<(), Error> {
+        Ok(())
+    }
+    fn odd_frame(&self) -> bool {
+        false
+    }
 }
 
 /// Runs one direct or split packet sequence. `poll` makes a NAK return zero
@@ -99,20 +107,19 @@ pub fn run(
         if !input && out_count != 0 {
             packet[..out_count].copy_from_slice(&data[offset..offset + out_count]);
         }
-        // The BCM DWC buffer-DMA path uses control-type channels for split
-        // interrupt IN transfers. Linux applies the same workaround so the
-        // hub does not discard complete-split data after a late IRQ.
-        let wire_type = if route.is_split() && input && endpoint != 0 && endpoint_type == 3 {
-            0
-        } else {
-            endpoint_type
-        };
-        let base = ((address as u32) << 22)
-            | (1 << 20)
-            | (wire_type << 18)
+        let mut base = ((address as u32) << 22)
+            | if route.is_split() && endpoint_type == 3 {
+                3 << 20
+            } else {
+                1 << 20
+            }
+            | (endpoint_type << 18)
             | if input { 1 << 15 } else { 0 }
             | ((endpoint as u32) << 11)
             | max_packet as u32;
+        if route.is_split() && endpoint_type == 3 && io.odd_frame() {
+            base |= 1 << 29;
+        }
         let command = Command {
             route,
             hcchar: state.hc_char(base),
@@ -131,6 +138,9 @@ pub fn run(
         match result {
             PacketResult::Stall => return Err(Error::Stall),
             PacketResult::Ack => {
+                if phase == Phase::Start && route.is_split() {
+                    io.delay_us(125)?;
+                }
                 if phase != Phase::Start {
                     return Err(Error::Transfer);
                 }
@@ -207,6 +217,7 @@ fn run_direct(
     let mut toggle = pid;
     let mut offset = 0usize;
     let mut retries = 0u8;
+    let mut ping = false;
     let mut packet = [0u8; 64];
     loop {
         let remaining = data.len() - offset;
@@ -215,17 +226,19 @@ fn run_direct(
         if !input && count != 0 {
             packet[..count].copy_from_slice(&data[offset..offset + count]);
         }
-        let wire_type = if route.is_split() && input && endpoint != 0 && endpoint_type == 3 {
-            0
-        } else {
-            endpoint_type
-        };
         let mut hcchar = ((address as u32) << 22)
-            | (1 << 20)
-            | (wire_type << 18)
+            | if route.is_split() && endpoint_type == 3 {
+                3 << 20
+            } else {
+                1 << 20
+            }
+            | (endpoint_type << 18)
             | if input { 1 << 15 } else { 0 }
             | ((endpoint as u32) << 11)
             | max_packet as u32;
+        if route.is_split() && endpoint_type == 3 && io.odd_frame() {
+            hcchar |= 1 << 29;
+        }
         if route.speed == Speed::Low {
             hcchar |= HCCHAR_LSPDDEV;
         }
@@ -233,7 +246,14 @@ fn run_direct(
             route,
             hcchar,
             hcsplt: 0,
-            hctsiz: toggle | requested as u32 | ONE_PACKET,
+            hctsiz: toggle
+                | requested as u32
+                | ONE_PACKET
+                | if ping && !input && pid != SETUP {
+                    PING
+                } else {
+                    0
+                },
             input,
         };
         let result = {
@@ -247,7 +267,14 @@ fn run_direct(
         match result {
             PacketResult::Stall => return Err(Error::Stall),
             PacketResult::Nak if poll => return Ok(0),
-            PacketResult::Nak | PacketResult::Nyet => {
+            PacketResult::Nak => {
+                if retries == 8 {
+                    return Err(Error::Timeout);
+                }
+                retries += 1;
+            }
+            PacketResult::Nyet => {
+                ping = !input && pid != SETUP;
                 if retries == 8 {
                     return Err(Error::Timeout);
                 }
@@ -262,6 +289,7 @@ fn run_direct(
                     data[offset..offset + actual].copy_from_slice(&packet[..actual]);
                 }
                 retries = 0;
+                ping = false;
                 offset += if input { actual } else { count };
                 if offset == data.len() || (input && actual < requested) {
                     return Ok(offset);
@@ -435,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn split_interrupt_in_uses_the_dwc_control_channel_quirk() {
+    fn split_interrupt_in_uses_periodic_channel_type() {
         let mut io = Fake::new(&[PacketResult::Ack, PacketResult::Complete(3)]);
         let mut data = [0; 8];
         run(
@@ -451,7 +479,7 @@ mod tests {
             &mut io,
         )
         .unwrap();
-        assert_eq!((io.commands[0].hcchar >> 18) & 3, 0);
+        assert_eq!((io.commands[0].hcchar >> 18) & 3, 3);
         assert_ne!(io.commands[0].hcchar & (1 << 15), 0);
     }
 
@@ -514,6 +542,29 @@ mod tests {
             Ok(0)
         );
         assert_eq!(io.commands.len(), 1);
+    }
+
+    #[test]
+    fn direct_high_speed_out_uses_ping_after_nyet() {
+        let mut io = Fake::new(&[PacketResult::Nyet, PacketResult::Complete(0)]);
+        let mut data = [0x5a; 8];
+        let count = run(
+            Route::direct(Speed::High),
+            2,
+            0,
+            0,
+            64,
+            DATA1,
+            false,
+            &mut data,
+            false,
+            &mut io,
+        )
+        .unwrap();
+        assert_eq!(count, 8);
+        assert_eq!(io.commands.len(), 2);
+        assert_eq!(io.commands[0].hctsiz & PING, 0);
+        assert_ne!(io.commands[1].hctsiz & PING, 0);
     }
 
     #[test]

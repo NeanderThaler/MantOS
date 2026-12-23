@@ -3,10 +3,10 @@
 use mantos_core::hid::HidConfiguration;
 use mantos_core::net::stack::{Link, MAX_FRAME};
 
-use crate::discovery::{enumerate_hub_port, port_connected, read_hub, DeviceInfo, HubInfo};
+use crate::discovery::{DeviceInfo, HubInfo};
 use crate::hid::{HidDevice, InputEvents};
 use crate::input;
-use crate::usb::{Error, Host, Route};
+use crate::usb::{Device, Error, Host, Route};
 
 pub const MAX_INPUTS: usize = 4;
 
@@ -23,6 +23,7 @@ pub struct InputDevice {
     interval_ms: u64,
     next_poll_ms: u64,
     errors: u32,
+    ready: bool,
 }
 
 impl InputDevice {
@@ -36,6 +37,7 @@ impl InputDevice {
             interval_ms,
             next_poll_ms: 0,
             errors: 0,
+            ready: true,
         })
     }
 
@@ -45,6 +47,28 @@ impl InputDevice {
         buffer: &mut [u8],
         now_ms: u64,
     ) -> Result<(), Error> {
+        if !self.ready {
+            match self.device.initialize_step(host) {
+                Ok(true) => {
+                    self.ready = true;
+                    self.next_poll_ms = now_ms + 1;
+                    return Ok(());
+                }
+                Ok(false) => {
+                    self.next_poll_ms = now_ms + 1;
+                    return Ok(());
+                }
+                Err(error) => {
+                    self.errors = self.errors.saturating_add(1);
+                    if error == Error::Disconnected || self.errors >= MAX_ERRORS {
+                        consume(self.device.disconnect());
+                        return Err(error);
+                    }
+                    self.next_poll_ms = now_ms + self.interval_ms;
+                    return Ok(());
+                }
+            }
+        }
         match self.device.poll(host, buffer, now_ms) {
             Ok(Some(events)) => {
                 self.errors = 0;
@@ -86,7 +110,7 @@ pub const BURST: usize = 16;
 pub const LINK_CHECK_MS: u64 = 1000;
 pub const NEGOTIATION_CHECK_MS: u64 = 100;
 pub const NETWORK_RETRY_MS: u64 = 2000;
-pub const SCAN_MS: u64 = 1000;
+pub const SCAN_MS: u64 = 10;
 pub const MAX_NETWORK_ERRORS: u32 = 8;
 
 pub trait NetworkIo {
@@ -118,6 +142,7 @@ pub struct RoundState {
     pub errors: u32,
     /// The cable is connected, and the adapter is ready.
     pub active: bool,
+    pub(crate) link: Link,
 }
 
 impl RoundState {
@@ -127,6 +152,7 @@ impl RoundState {
             last_link_ms: 0,
             errors: 0,
             active: false,
+            link: Link::Missing,
         }
     }
 
@@ -137,8 +163,8 @@ impl RoundState {
     }
 }
 
-/// Serves the keyboard and mouse, then the network. An error means that the whole USB
-/// must start over. A failed adapter is removed from `network`.
+/// Serves the network first, then one bounded downstream discovery step. An error
+/// means that the controller itself must start over; a failed adapter is removed.
 pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     mut host: Option<&mut H>,
     service: &mut Service,
@@ -147,26 +173,55 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     state: &mut RoundState,
     now_ms: u64,
 ) -> Result<(), Error> {
+    #[cfg(feature = "serial-network")]
     if let Some(host) = host.as_deref_mut() {
-        service.poll(host, now_ms);
+        let _ = service.poll(host, now_ms);
         if now_ms >= state.last_scan_ms + SCAN_MS {
             state.last_scan_ms = now_ms;
-            service.check_hub(host)?;
-            service.scan(host)?;
+            let _ = service.scan_step(host);
         }
     }
     if let Some(adapter) = network.as_mut() {
-        if !serve_network(host, adapter, stack, state, now_ms) {
+        if !serve_network(host.as_deref_mut(), adapter, stack, state, now_ms) {
             *network = None;
+            service.clear_network();
             state.active = false;
             state.last_link_ms = now_ms;
+            return Err(Error::Transfer);
         }
     }
-    stack.set_link(match network {
+    #[cfg(not(feature = "serial-network"))]
+    if let Some(host) = host.as_deref_mut() {
+        service.poll(host, now_ms)?;
+        if now_ms >= state.last_scan_ms + SCAN_MS {
+            state.last_scan_ms = now_ms;
+            service.scan_step(host)?;
+        }
+    }
+    #[cfg(not(feature = "serial-network"))]
+    if host.as_ref().is_some_and(|host| host.controller_failed()) {
+        return Err(Error::Transfer);
+    }
+    let link = match network {
         None => Link::Missing,
         Some(_) if state.active => Link::Up,
         Some(_) => Link::Down,
-    });
+    };
+    if link != state.link {
+        state.link = link;
+        let name = match link {
+            Link::Missing => "missing",
+            Link::Down => "down",
+            Link::Up => "up",
+        };
+        crate::usb_diagnosis::with_log(|log| {
+            log.event(
+                crate::usb_diagnosis::time_ms(),
+                format_args!("network {name}"),
+            )
+        });
+    }
+    stack.set_link(link);
     if !state.active {
         // Nothing can be sent now, and it would be outdated later.
         let mut frame = [0; MAX_FRAME];
@@ -224,20 +279,28 @@ fn serve_network<H: Host, S: RoundStack>(
 
 pub struct Service {
     hub: Option<HubInfo>,
+    network: Option<Device>,
     inputs: [Option<InputDevice>; MAX_INPUTS],
     ports: [u8; 6],
     attempts: [u8; 6],
     first_port: u8,
+    discovery: [Option<crate::discovery::PortDiscovery>; 6],
+    quarantine: u32,
+    scan_port: u8,
 }
 
 impl Service {
     pub const fn new() -> Self {
         Self {
             hub: None,
+            network: None,
             inputs: [None, None, None, None],
             ports: [EMPTY; 6],
             attempts: [0; 6],
             first_port: 2,
+            discovery: [None, None, None, None, None, None],
+            quarantine: 0,
+            scan_port: 2,
         }
     }
 
@@ -245,16 +308,50 @@ impl Service {
         self.hub
     }
 
+    pub fn network(&self) -> Option<Device> {
+        self.network
+    }
+
+    pub fn set_network(&mut self, device: Device) {
+        self.network = Some(device);
+    }
+
+    pub fn clear_network(&mut self) {
+        self.network = None;
+    }
+
+    /// Drops per-controller state but keeps the quarantine set across restarts.
+    pub fn controller_restart(&mut self) {
+        self.hub = None;
+        self.network = None;
+        for input in &mut self.inputs {
+            if let Some(mut device) = input.take() {
+                consume(device.device.disconnect());
+            }
+        }
+        for port in 0..=5 {
+            if !self.quarantined(port) {
+                self.ports[usize::from(port)] = EMPTY;
+            }
+        }
+        self.discovery = [None, None, None, None, None, None];
+        self.attempts = [0; 6];
+        self.first_port = 2;
+        self.scan_port = 2;
+    }
+
     pub fn attach_hub(&mut self, hub: HubInfo, first_port: u8) {
         self.hub = Some(hub);
         self.first_port = first_port;
+        self.scan_port = first_port;
+        self.discovery = [None, None, None, None, None, None];
     }
 
     pub fn attach_direct(&mut self, host: &mut impl Host, info: &DeviceInfo) -> Result<(), Error> {
         self.register(host, info, 0)
     }
 
-    fn register(&mut self, host: &mut impl Host, info: &DeviceInfo, port: u8) -> Result<(), Error> {
+    fn register(&mut self, _host: &mut impl Host, info: &DeviceInfo, port: u8) -> Result<(), Error> {
         let Some(configuration) = (0..info.hid.len()).find_map(|index| info.hid.get(index)) else {
             return Ok(());
         };
@@ -264,41 +361,103 @@ impl Service {
             .find(|slot| slot.is_none())
             .ok_or(Error::Buffer)?;
         let mut device = InputDevice::new(info, port, configuration)?;
-        device.device.initialize(host)?;
+        device.ready = false;
         *slot = Some(device);
         Ok(())
     }
 
-    /// Checks the hub itself. A downstream port error is local to that port.
-    pub fn check_hub(&mut self, host: &mut impl Host) -> Result<(), Error> {
-        let Some(hub) = self.hub else {
-            return Ok(());
-        };
-        read_hub(host, hub.address).map(|_| ())
+    fn quarantined(&self, port: u8) -> bool {
+        self.quarantine & (1 << port) != 0
     }
 
-    /// Scans downstream ports without restarting the other USB functions.
-    pub fn scan(&mut self, host: &mut impl Host) -> Result<(), Error> {
-        let Some(hub) = self.hub else {
-            return Ok(());
+    fn quarantine(&mut self, port: u8) {
+        if !(2..=5).contains(&port) {
+            return;
+        }
+        self.quarantine |= 1 << port;
+        let index = usize::from(port);
+        self.ports[index] = FAILED;
+        self.discovery[index] = None;
+        self.remove(port);
+    }
+
+    fn port_changed(&mut self, port: u8) {
+        self.remove(port);
+        let index = usize::from(port);
+        self.quarantine &= !(1 << port);
+        self.ports[index] = EMPTY;
+        self.attempts[index] = 0;
+        self.discovery[index] = None;
+    }
+
+    fn enumeration_failed(&mut self, index: usize) {
+        self.attempts[index] = self.attempts[index].saturating_add(1);
+        self.ports[index] = if self.attempts[index] >= MAX_ENUMERATION_TRIES {
+            FAILED
+        } else {
+            EMPTY
         };
-        for port in self.first_port..=hub.ports.min(5) {
+    }
+
+    fn scan_error(&mut self, host: &impl Host, port: u8, error: Error) -> Result<(), Error> {
+        if self.quarantined(port) {
+            return Ok(());
+        }
+        if error == Error::Disconnected {
+            self.port_changed(port);
+        } else {
+            self.enumeration_failed(usize::from(port));
+        }
+        let _ = host;
+        Ok(())
+    }
+
+    fn status_error(&mut self, host: &impl Host, port: u8, error: Error) -> Result<(), Error> {
+        crate::usb_diagnosis::with_log(|log| {
+            log.event(
+                crate::usb_diagnosis::time_ms(),
+                format_args!("fail port-status port {port} error={error:?}"),
+            )
+        });
+        if self.quarantined(port) {
+            return Ok(());
+        }
+        if matches!(error, Error::Timeout | Error::Transfer) {
+            self.quarantine(port);
+            return Err(error);
+        }
+        self.scan_error(host, port, error)
+    }
+
+    /// Performs one bounded discovery operation. Network rounds call this between
+    /// transfers; no call scans a whole port or waits for a complete enumeration.
+    pub fn scan_step(&mut self, host: &mut impl Host) -> Result<bool, Error> {
+        let Some(hub) = self.hub else {
+            return Ok(false);
+        };
+        let last = hub.ports.min(5);
+        if self.scan_port < self.first_port || self.scan_port > last {
+            self.scan_port = self.first_port;
+        }
+        // At most one port operation is allowed between network rounds.
+        for _ in 0..1 {
+            let port = self.scan_port;
             let index = usize::from(port);
-            let state = match port_connected(host, &hub, port) {
-                Ok(state) => state,
-                Err(_) => {
-                    self.remove(port);
-                    if self.ports[index] != FAILED {
-                        self.ports[index] = EMPTY;
-                    }
-                    continue;
-                }
-            };
-            if state.changed {
-                self.port_changed(port);
+            if port > last {
+                self.scan_port = self.first_port;
+                return Ok(false);
             }
-            if !state.connected {
-                self.port_changed(port);
+            if self.quarantined(port) {
+                match crate::discovery::port_connection_state(host, &hub, port) {
+                    Ok(state) if !state.connected || state.changed => self.port_changed(port),
+                    Ok(_) => {}
+                    Err(error) => {
+                        let _ = error;
+                        self.scan_port += 1;
+                        continue;
+                    }
+                }
+                self.scan_port += 1;
                 continue;
             }
             if self.ports[index] == FAILED
@@ -309,11 +468,39 @@ impl Service {
                     .iter()
                     .any(|slot| slot.as_ref().is_some_and(|input| input.port == port))
             {
+                self.scan_port += 1;
                 continue;
             }
-            let address = port + 2;
-            match enumerate_hub_port(host, &hub, port, address) {
-                Ok(Some(info)) => {
+            if self.discovery[index].is_none() {
+                let state = match crate::discovery::port_connection_state(host, &hub, port) {
+                    Ok(state) => state,
+                    Err(error) => {
+                        self.status_error(host, port, error)?;
+                        self.scan_port += 1;
+                        continue;
+                    }
+                };
+                if state.changed || !state.connected {
+                    self.port_changed(port);
+                    self.scan_port += 1;
+                    continue;
+                }
+                self.discovery[index] =
+                    Some(crate::discovery::PortDiscovery::new(hub, port, port + 2)?);
+                return Ok(true);
+            }
+            let stage = self.discovery[index].as_ref().unwrap().stage_name();
+            let result = self.discovery[index].as_mut().unwrap().step(host);
+            match result {
+                Ok(crate::discovery::PortStep::Pending) => return Ok(true),
+                Ok(crate::discovery::PortStep::Empty) => {
+                    self.discovery[index] = None;
+                    self.ports[index] = EMPTY;
+                    self.scan_port += 1;
+                    return Ok(true);
+                }
+                Ok(crate::discovery::PortStep::Device(info)) => {
+                    self.discovery[index] = None;
                     if info.hid.is_empty() {
                         self.ports[index] = IGNORED;
                         self.attempts[index] = 0;
@@ -327,35 +514,35 @@ impl Service {
                                 self.ports[index] = IGNORED;
                                 self.attempts[index] = 0;
                             }
-                            Err(_) => self.enumeration_failed(index),
+                            Err(error) => self.scan_error(host, port, error)?,
                         }
                     }
+                    self.scan_port += 1;
+                    return Ok(true);
                 }
-                Ok(None) => self.enumeration_failed(index),
-                Err(_) => self.enumeration_failed(index),
+                Err(error) => {
+                    crate::usb_diagnosis::with_log(|log| {
+                        log.event(
+                            crate::usb_diagnosis::time_ms(),
+                            format_args!("fail {stage} port {port} error={error:?}"),
+                        )
+                    });
+                    if host.controller_failed() {
+                        self.quarantine(port);
+                        return Err(error);
+                    }
+                    self.scan_error(host, port, error)?;
+                    self.discovery[index] = None;
+                    self.scan_port += 1;
+                    return Ok(true);
+                }
             }
         }
-        Ok(())
-    }
-
-    fn port_changed(&mut self, port: u8) {
-        self.remove(port);
-        let index = usize::from(port);
-        self.ports[index] = EMPTY;
-        self.attempts[index] = 0;
-    }
-
-    fn enumeration_failed(&mut self, index: usize) {
-        self.attempts[index] = self.attempts[index].saturating_add(1);
-        self.ports[index] = if self.attempts[index] >= MAX_ENUMERATION_TRIES {
-            FAILED
-        } else {
-            EMPTY
-        };
+        Ok(false)
     }
 
     /// Polls each due input once. Device errors never escape to the network.
-    pub fn poll(&mut self, host: &mut impl Host, now_ms: u64) {
+    pub fn poll(&mut self, host: &mut impl Host, now_ms: u64) -> Result<(), Error> {
         let mut report = [0u8; 64];
         for slot in &mut self.inputs {
             let Some(device) = slot.as_mut() else {
@@ -364,17 +551,23 @@ impl Service {
             if now_ms < device.next_poll_ms {
                 continue;
             }
+            let port = device.port;
             let result = device.poll(host, &mut report, now_ms);
+            if host.controller_failed() {
+                self.quarantine(port);
+                return Err(Error::Transfer);
+            }
             let remove = matches!(result, Err(Error::Disconnected)) || device.errors >= MAX_ERRORS;
             if remove {
-                let port = device.port;
                 *slot = None;
                 if port != 0 {
                     self.ports[usize::from(port)] = EMPTY;
                     self.attempts[usize::from(port)] = 0;
                 }
             }
+            break;
         }
+        Ok(())
     }
 
     fn remove(&mut self, port: u8) {
@@ -675,6 +868,86 @@ mod tests {
         assert_eq!(stack.link, mantos_core::net::stack::Link::Down);
         assert_eq!(network.as_ref().unwrap().received, 0);
         assert_eq!(input::read_key(), Some(0x1e));
+    }
+
+    struct PoisonHost {
+        failed: bool,
+    }
+
+    impl Host for PoisonHost {
+        fn control(&mut self, _: u8, _: Setup, _: &mut [u8]) -> Result<usize, Error> {
+            Ok(0)
+        }
+        fn bulk_out(&mut self, _: Device, _: &[u8]) -> Result<(), Error> {
+            Ok(())
+        }
+        fn bulk_in(&mut self, _: Device, _: &mut [u8]) -> Result<usize, Error> {
+            Ok(0)
+        }
+        fn interrupt_in(
+            &mut self,
+            _: Route,
+            _: u8,
+            _: u8,
+            _: usize,
+            _: &mut [u8],
+        ) -> Result<usize, Error> {
+            Err(Error::Transfer)
+        }
+        fn delay_us(&mut self, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn controller_failed(&self) -> bool {
+            self.failed
+        }
+    }
+
+    #[test]
+    fn poisoned_second_port_is_quarantined_across_restart() {
+        let _guard = crate::input::tests::TEST_LOCK.lock().unwrap();
+        input::reset();
+        let mut host = PoisonHost { failed: true };
+        let mut service = Service::new();
+        service.inputs[0] = Some(input_device());
+        let mut network = Some(MockNetwork {
+            up: true,
+            received: 0,
+        });
+        let mut stack = MockStack {
+            link: Link::Missing,
+            received: 0,
+        };
+        let mut state = RoundState::new();
+        state.active = true;
+        assert_eq!(
+            round(
+                Some(&mut host),
+                &mut service,
+                &mut network,
+                &mut stack,
+                &mut state,
+                1000
+            ),
+            Err(Error::Transfer)
+        );
+        assert!(service.quarantined(2));
+        assert!(network.is_some());
+        service.controller_restart();
+        assert!(service.quarantined(2));
+        host.failed = false;
+        round(
+            Some(&mut host),
+            &mut service,
+            &mut network,
+            &mut stack,
+            &mut state,
+            2000,
+        )
+        .unwrap();
+        assert!(network.as_ref().unwrap().received > 0);
+        assert!(service.quarantined(2));
+        service.port_changed(2);
+        assert!(!service.quarantined(2));
     }
 
     #[test]

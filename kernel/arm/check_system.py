@@ -292,13 +292,13 @@ class Connection:
 
 
 class System(Machine):
-    def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False):
+    def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False, real_time=False):
         extra = ("-serial", f"unix:{neighbor.path}") if neighbor else ()
         if keyboard:
             extra += ("-device", "usb-kbd")
         # The keyboard of QEMU follows the real time.
         super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", extra=extra,
-                         icount=None if keyboard else "shift=8,sleep=off")
+                         icount=None if keyboard or real_time else "shift=8,sleep=off")
         self.dump = directory / "screen.bin"
 
     def screen(self):
@@ -388,6 +388,24 @@ def check_without_adapter(qemu, image, tree, directory):
     assert {"status", "webserver", "load", "worker"} <= programs, programs
 
 
+def check_usb_diagnosis(qemu, image, tree, directory):
+    """The board-only overlay becomes readable when no USB network starts."""
+    machine = System(qemu, image, tree, directory, real_time=True)
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            assert not machine.word(machine.result), "the diagnostic image stopped"
+            pixels = machine.screen()
+            if pixels and any(pixels):
+                lines = [read_line(pixels, y) for y in range(0, SIZE, 16)]
+                if any("controller" in line or "restart" in line for line in lines):
+                    return
+            time.sleep(0.2)
+        raise AssertionError("USB diagnostic text did not appear")
+    finally:
+        machine.process.kill()
+
+
 def check_shell(qemu, image, tree, directory, keys=""):
     """The shell on the display takes what is typed on a USB keyboard."""
     machine = System(qemu, image, tree, directory, keyboard=True)
@@ -435,6 +453,8 @@ def main():
                         help="address or 'dhcp' in the image for the board; the emulated network keeps its own")
     parser.add_argument("--shell", action="store_true",
                         help="the last image, for the board, shows a shell instead of the status")
+    parser.add_argument("--usb-diagnosis", action="store_true",
+                        help="also build and check the USB diagnostic display image")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
@@ -454,6 +474,13 @@ def main():
     if args.shell:
         image = keep(image, "mantos-status")
         shell_image = build("--address", args.address, *SHELL)
+    usb_diagnosis_image = None
+    if args.usb_diagnosis:
+        if not args.shell:
+            image = keep(image, "mantos-status")
+        usb_diagnosis_image = keep(
+            build("--address", args.address, "--usb-diagnosis"), "mantos-usb-diagnosis"
+        )
     symbols = read_symbols(image.with_suffix(".elf"))
     present, spi = symbols["screen_present"], symbols["screen_initialize"]
     fail = struct.pack("<2I", 0xE3A00000, 0xE12FFF1E)  # return 0
@@ -475,6 +502,9 @@ def main():
     if args.shell:
         cases["the image with the shell starts"] = lambda path: check_shell(
             args.qemu, shell_image, tree, path)
+    if usb_diagnosis_image is not None:
+        cases["the USB diagnostic overlay starts"] = lambda path: check_usb_diagnosis(
+            args.qemu, usb_diagnosis_image, tree, path)
     failures = 0
     for name, check in cases.items():
         with tempfile.TemporaryDirectory(prefix="mantos-system-") as directory:

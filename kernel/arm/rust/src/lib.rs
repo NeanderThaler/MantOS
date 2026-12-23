@@ -21,12 +21,8 @@ pub mod native_card;
 pub mod native_log;
 #[cfg(target_arch = "arm")]
 pub mod network;
-#[cfg(any(target_arch = "arm", test))]
-pub mod usb_service;
-#[cfg(target_arch = "arm")]
-pub mod usb_thread;
 pub mod preallocated_log;
-#[cfg(target_arch = "arm")]
+#[cfg(any(target_arch = "arm", feature = "usb-thread"))]
 pub mod process;
 #[cfg(target_arch = "arm")]
 pub mod sched;
@@ -38,16 +34,24 @@ pub mod sdhost;
 mod smsc95xx;
 pub mod spi;
 pub mod st7789;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_diagnosis;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_service;
+#[cfg(feature = "usb-thread")]
+pub mod usb_thread;
 
 #[cfg(test)]
 mod driver_contracts;
 
 #[cfg(any(target_arch = "arm", test))]
+pub mod discovery;
+#[cfg(any(target_arch = "arm", test))]
+pub mod enumerate;
+#[cfg(any(target_arch = "arm", test))]
 pub mod hid;
 #[cfg(any(target_arch = "arm", test))]
 pub mod input;
-#[cfg(any(target_arch = "arm", test))]
-pub mod discovery;
 #[cfg(any(target_arch = "arm", test))]
 #[allow(dead_code)]
 pub mod usb;

@@ -716,6 +716,20 @@ mod tests {
     }
 
     #[test]
+    fn consumer_control_interface_does_not_hide_boot_keyboard() {
+        let mut composite = [0u8; 59];
+        composite[..34].copy_from_slice(&KEYBOARD_CONFIGURATION);
+        composite[34..43].copy_from_slice(&[9, 4, 1, 0, 1, 3, 0, 0, 0]);
+        composite[43..52].copy_from_slice(&[9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0]);
+        composite[52..59].copy_from_slice(&[7, 5, 0x82, 3, 3, 0, 10]);
+        composite[..9].copy_from_slice(&[9, 2, 59, 0, 2, 1, 0, 0x80, 50]);
+        let found = find_boot_hids(&composite).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found.get(0).unwrap().interface, 0);
+        assert_eq!(found.get(0).unwrap().hid, HidInterface::Keyboard);
+    }
+
+    #[test]
     fn descriptor_parser_rejects_truncation_and_unsupported_interfaces() {
         assert_eq!(
             find_boot_hid(&KEYBOARD_CONFIGURATION[..20]),

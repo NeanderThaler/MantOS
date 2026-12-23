@@ -45,6 +45,18 @@ fn configure(host: &mut impl Host, address: u8) -> Result<(u8, u8), Error> {
         return Err(Error::Descriptor);
     }
     let product = if address == HUB { 0x9514 } else { 0xec00 };
+    #[cfg(feature = "usb-diagnosis")]
+    crate::usb_diagnosis::with_log(|log| {
+        log.device(
+            crate::usb_diagnosis::time_ms(),
+            if address == HUB { 1 } else { 0 },
+            word(&device, 8),
+            word(&device, 10),
+            device[4],
+            2,
+            address,
+        )
+    });
     if word(&device, 8) != 0x0424
         || word(&device, 10) != product
         || !(0x0200..0x0300).contains(&word(&device, 2))
@@ -137,8 +149,7 @@ fn wait_port(host: &mut impl Host, resetting: bool) -> Result<(), Error> {
     Err(Error::Timeout)
 }
 
-/// The host has already enabled and reset its high-speed root port.
-pub fn ethernet(host: &mut impl Host) -> Result<Device, Error> {
+fn ethernet_with_descriptor(host: &mut impl Host) -> Result<(Device, [u8; 9]), Error> {
     configure(host, HUB)?;
     let mut hub = [0; 9];
     transfer(host, HUB, 0xa0, 6, 0x2900, 0, &mut hub)?;
@@ -151,11 +162,24 @@ pub fn ethernet(host: &mut impl Host) -> Result<Device, Error> {
     transfer(host, HUB, 0x23, 3, 4, PORT, &mut [])?; // PORT_RESET
     wait_port(host, true)?;
     let (bulk_in, bulk_out) = configure(host, ETHERNET)?;
-    Ok(Device {
-        address: ETHERNET,
-        bulk_in,
-        bulk_out,
-    })
+    Ok((
+        Device {
+            address: ETHERNET,
+            bulk_in,
+            bulk_out,
+        },
+        hub,
+    ))
+}
+
+/// The host has already enabled and reset its high-speed root port.
+pub fn ethernet(host: &mut impl Host) -> Result<Device, Error> {
+    Ok(ethernet_with_descriptor(host)?.0)
+}
+
+/// Enumerates the LAN9514 and returns its hub descriptor for later port scans.
+pub fn ethernet_and_hub(host: &mut impl Host) -> Result<(Device, [u8; 9]), Error> {
+    ethernet_with_descriptor(host)
 }
 
 #[cfg(test)]

@@ -162,13 +162,29 @@ pub fn enumerate_device(
     route.ep0_max_packet = usize::from(ep0);
 
     control(host, route, 0, 0, 5, u16::from(address), 0, &mut [])?;
-    host.delay_us(2_000)?;
+    host.delay_us(5_000)?;
     let mut device_bytes = [0u8; 18];
     control(host, route, address, 0x80, 6, 0x0100, 0, &mut device_bytes)?;
     let descriptor = DeviceDescriptor::from_bytes(&device_bytes, route.speed)?;
     if descriptor.ep0_max_packet != ep0 {
         return Err(Error::Descriptor);
     }
+    crate::usb_diagnosis::with_log(|log| {
+        let speed = match route.speed {
+            Speed::Low => 1,
+            Speed::Full => 2,
+            Speed::High => 3,
+        };
+        log.device(
+            crate::usb_diagnosis::time_ms(),
+            route.hub_port,
+            descriptor.vendor,
+            descriptor.product,
+            descriptor.class,
+            speed,
+            address,
+        )
+    });
 
     let mut header = [0u8; 9];
     control(host, route, address, 0x80, 6, 0x0200, 0, &mut header)?;
@@ -248,11 +264,7 @@ impl HubInfo {
 }
 
 /// Returns the current connection and whether a connection change was latched.
-pub fn port_connected(
-    host: &mut impl Host,
-    hub: &HubInfo,
-    port: u8,
-) -> Result<PortState, Error> {
+pub fn port_connected(host: &mut impl Host, hub: &HubInfo, port: u8) -> Result<PortState, Error> {
     if port == 0 || port > hub.ports {
         return Err(Error::Descriptor);
     }
@@ -342,16 +354,7 @@ fn clear_port_changes(host: &mut impl Host, hub: u8, port: u8, changes: u16) -> 
 
 fn set_port_feature(host: &mut impl Host, hub: u8, port: u8, feature: u16) -> Result<(), Error> {
     let route = hub_route(host);
-    control(
-        host,
-        route,
-        hub,
-        0x23,
-        3,
-        feature,
-        u16::from(port),
-        &mut [],
-    )
+    control(host, route, hub, 0x23, 3, feature, u16::from(port), &mut [])
 }
 
 fn reset_hub_port(host: &mut impl Host, hub: u8, port: u8) -> Result<Speed, Error> {
@@ -424,6 +427,397 @@ pub fn enumerate_hub_port(
         Route::direct(speed)
     };
     enumerate_device(host, route, address).map(Some)
+}
+
+#[derive(Clone, Copy)]
+enum PortStage {
+    Status,
+    ClearStable(u16, u8),
+    ClearReset(u16, u16),
+    ClearResetPoll(u16, u16, u8),
+    PowerWait(u32),
+    Stable(u8),
+    ResetStart,
+    ResetPoll(u8),
+    ResetDone(u16),
+    FirstDescriptor,
+    Address,
+    AddressWait(u32),
+    Descriptor,
+    ConfigHeader,
+    Config,
+    Configure,
+    ConfigWait(u32),
+    Done,
+    Empty,
+}
+
+/// One step of downstream-port discovery. No step waits longer than a delay
+/// chunk or one host transfer, so the caller can serve the network between steps.
+pub enum PortStep {
+    Pending,
+    Empty,
+    Device(DeviceInfo),
+}
+
+pub struct PortDiscovery {
+    hub: HubInfo,
+    port: u8,
+    address: u8,
+    stage: PortStage,
+    route: Route,
+    first: [u8; 8],
+    device: [u8; 18],
+    header: [u8; 9],
+    info: Option<DeviceInfo>,
+}
+
+impl PortDiscovery {
+    pub fn new(hub: HubInfo, port: u8, address: u8) -> Result<Self, Error> {
+        if port == 0 || port > hub.ports || address == 0 || address >= 128 {
+            return Err(Error::Descriptor);
+        }
+        Ok(Self {
+            hub,
+            port,
+            address,
+            stage: PortStage::Status,
+            route: Route::via_hub(hub.address, port, Speed::Full, 64),
+            first: [0; 8],
+            device: [0; 18],
+            header: [0; 9],
+            info: None,
+        })
+    }
+
+    pub fn port(&self) -> u8 {
+        self.port
+    }
+
+    pub fn stage_name(&self) -> &'static str {
+        match self.stage {
+            PortStage::Status => "port-status",
+            PortStage::ClearStable(_, _) => "clear-stable-changes",
+            PortStage::ClearReset(_, _) => "clear-reset-changes",
+            PortStage::ClearResetPoll(_, _, _) => "clear-reset-poll-changes",
+            PortStage::PowerWait(_) => "power-wait",
+            PortStage::Stable(_) => "stable-wait",
+            PortStage::ResetStart => "port-reset",
+            PortStage::ResetPoll(_) => "reset-poll",
+            PortStage::ResetDone(_) => "reset-done",
+            PortStage::FirstDescriptor => "first-descriptor",
+            PortStage::Address => "set-address",
+            PortStage::AddressWait(_) => "address-wait",
+            PortStage::Descriptor => "descriptor",
+            PortStage::ConfigHeader => "config-header",
+            PortStage::Config => "config",
+            PortStage::Configure => "set-configuration",
+            PortStage::ConfigWait(_) => "config-wait",
+            PortStage::Done => "done",
+            PortStage::Empty => "empty",
+        }
+    }
+
+    fn delay(host: &mut impl Host, remaining: &mut u32) -> Result<bool, Error> {
+        if *remaining == 0 {
+            return Ok(true);
+        }
+        let chunk = (*remaining).min(10_000);
+        host.delay_us(chunk)?;
+        *remaining -= chunk;
+        Ok(*remaining == 0)
+    }
+
+    pub fn step(&mut self, host: &mut impl Host) -> Result<PortStep, Error> {
+        match self.stage {
+            PortStage::Status => {
+                let (status, changes) = port_status(host, self.hub.address, self.port)?;
+                crate::usb_diagnosis::with_log(|log| {
+                    log.port(crate::usb_diagnosis::time_ms(), self.port, status, changes)
+                });
+                if status & HUB_PORT_OVER_CURRENT != 0 {
+                    self.stage = PortStage::Empty;
+                } else if status & HUB_PORT_POWER == 0 {
+                    set_port_feature(host, self.hub.address, self.port, HUB_FEATURE_POWER)?;
+                    self.stage = PortStage::PowerWait(
+                        (u32::from(self.hub.power_on_to_power_good) * 2_000).max(100_000),
+                    );
+                } else if status & HUB_PORT_CONNECTION == 0 {
+                    self.stage = PortStage::Empty;
+                } else {
+                    self.stage = PortStage::ClearStable(changes, 0);
+                }
+                Ok(PortStep::Pending)
+            }
+            PortStage::ClearReset(status, changes) => {
+                clear_port_changes(
+                    host,
+                    self.hub.address,
+                    self.port,
+                    changes & !HUB_PORT_CONNECTION,
+                )?;
+                if status & HUB_PORT_OVER_CURRENT != 0
+                    || status & (HUB_PORT_POWER | HUB_PORT_CONNECTION)
+                        != (HUB_PORT_POWER | HUB_PORT_CONNECTION)
+                {
+                    self.stage = PortStage::Empty;
+                } else {
+                    self.stage = PortStage::ResetStart;
+                }
+                Ok(PortStep::Pending)
+            }
+            PortStage::ClearResetPoll(status, changes, count) => {
+                clear_port_changes(
+                    host,
+                    self.hub.address,
+                    self.port,
+                    changes & !HUB_PORT_CONNECTION,
+                )?;
+                if status & HUB_PORT_CONNECTION == 0 {
+                    self.stage = PortStage::Empty;
+                } else {
+                    self.stage = PortStage::ResetPoll(count + 1);
+                }
+                Ok(PortStep::Pending)
+            }
+            PortStage::PowerWait(mut remaining) => {
+                if Self::delay(host, &mut remaining)? {
+                    self.stage = PortStage::Stable(0);
+                } else {
+                    self.stage = PortStage::PowerWait(remaining);
+                }
+                Ok(PortStep::Pending)
+            }
+            PortStage::Stable(count) => {
+                let (status, changes) = port_status(host, self.hub.address, self.port)?;
+                if status & HUB_PORT_OVER_CURRENT != 0 || status & HUB_PORT_CONNECTION == 0 {
+                    self.stage = PortStage::Empty;
+                } else if changes & HUB_PORT_CONNECTION != 0 {
+                    self.stage = PortStage::Status;
+                } else if count == 10 {
+                    self.stage = PortStage::ClearReset(status, changes);
+                } else {
+                    self.stage = PortStage::ClearStable(changes, count);
+                }
+                Ok(PortStep::Pending)
+            }
+            PortStage::ClearStable(changes, count) => {
+                clear_port_changes(host, self.hub.address, self.port, changes)?;
+                let mut remaining = 10_000;
+                Self::delay(host, &mut remaining)?;
+                self.stage = PortStage::Stable(count + 1);
+                Ok(PortStep::Pending)
+            }
+            PortStage::ResetStart => {
+                set_port_feature(host, self.hub.address, self.port, HUB_FEATURE_RESET)?;
+                self.stage = PortStage::ResetPoll(0);
+                Ok(PortStep::Pending)
+            }
+            PortStage::ResetPoll(count) => {
+                if count >= 100 {
+                    return Err(Error::Timeout);
+                }
+                let (status, changes) = port_status(host, self.hub.address, self.port)?;
+                if status & HUB_PORT_CONNECTION == 0 || changes & HUB_PORT_CONNECTION != 0 {
+                    self.stage = PortStage::Empty;
+                } else if changes & HUB_PORT_RESET != 0 {
+                    if status & (HUB_PORT_ENABLE | HUB_PORT_RESET | HUB_PORT_SUSPEND)
+                        != HUB_PORT_ENABLE
+                    {
+                        return Err(Error::Transfer);
+                    }
+                    let speed = match status & (HUB_PORT_LOW_SPEED | HUB_PORT_HIGH_SPEED) {
+                        HUB_PORT_LOW_SPEED => Speed::Low,
+                        HUB_PORT_HIGH_SPEED => Speed::High,
+                        0 => Speed::Full,
+                        _ => return Err(Error::Descriptor),
+                    };
+                    self.route = if host.root_route().map(|route| route.speed) == Ok(Speed::High) {
+                        Route::via_hub(self.hub.address, self.port, speed, 64)
+                    } else {
+                        Route::direct(speed)
+                    };
+                    self.stage = PortStage::ResetDone(changes);
+                } else {
+                    let mut remaining = 10_000;
+                    Self::delay(host, &mut remaining)?;
+                    self.stage = PortStage::ClearResetPoll(status, changes, count);
+                }
+                Ok(PortStep::Pending)
+            }
+            PortStage::ResetDone(changes) => {
+                clear_port_changes(
+                    host,
+                    self.hub.address,
+                    self.port,
+                    changes & !HUB_PORT_CONNECTION,
+                )?;
+                let mut remaining = 10_000;
+                Self::delay(host, &mut remaining)?;
+                self.stage = PortStage::FirstDescriptor;
+                Ok(PortStep::Pending)
+            }
+            PortStage::FirstDescriptor => {
+                control_raw(host, self.route, 0, 0x80, 6, 0x0100, 0, &mut self.first)?;
+                if self.first[0] != 18 || self.first[1] != 1 {
+                    return Err(Error::Descriptor);
+                }
+                let ep0 = self.first[7];
+                let valid = match self.route.speed {
+                    Speed::Low => ep0 == 8,
+                    Speed::Full => matches!(ep0, 8 | 16 | 32 | 64),
+                    Speed::High => ep0 == 64,
+                };
+                if !valid {
+                    return Err(Error::Unsupported);
+                }
+                self.route.ep0_max_packet = usize::from(ep0);
+                self.stage = PortStage::Address;
+                Ok(PortStep::Pending)
+            }
+            PortStage::Address => {
+                control_raw(
+                    host,
+                    self.route,
+                    0,
+                    0,
+                    5,
+                    u16::from(self.address),
+                    0,
+                    &mut [],
+                )?;
+                self.stage = PortStage::AddressWait(5_000);
+                Ok(PortStep::Pending)
+            }
+            PortStage::AddressWait(mut remaining) => {
+                if Self::delay(host, &mut remaining)? {
+                    self.stage = PortStage::Descriptor;
+                } else {
+                    self.stage = PortStage::AddressWait(remaining);
+                }
+                Ok(PortStep::Pending)
+            }
+            PortStage::Descriptor => {
+                control_raw(
+                    host,
+                    self.route,
+                    self.address,
+                    0x80,
+                    6,
+                    0x0100,
+                    0,
+                    &mut self.device,
+                )?;
+                let descriptor = DeviceDescriptor::from_bytes(&self.device, self.route.speed)?;
+                crate::usb_diagnosis::with_log(|log| {
+                    let speed = match self.route.speed {
+                        Speed::Low => 1,
+                        Speed::Full => 2,
+                        Speed::High => 3,
+                    };
+                    log.device(
+                        crate::usb_diagnosis::time_ms(),
+                        self.port,
+                        descriptor.vendor,
+                        descriptor.product,
+                        descriptor.class,
+                        speed,
+                        self.address,
+                    )
+                });
+                if descriptor.ep0_max_packet as usize != self.route.ep0_max_packet {
+                    return Err(Error::Descriptor);
+                }
+                self.info = Some(DeviceInfo::empty(self.address, self.route, descriptor));
+                self.stage = PortStage::ConfigHeader;
+                Ok(PortStep::Pending)
+            }
+            PortStage::ConfigHeader => {
+                control_raw(
+                    host,
+                    self.route,
+                    self.address,
+                    0x80,
+                    6,
+                    0x0200,
+                    0,
+                    &mut self.header,
+                )?;
+                if self.header[0] != 9
+                    || self.header[1] != 2
+                    || self.header[4] == 0
+                    || !(9..=MAX_CONFIGURATION_SIZE).contains(&usize::from(word(&self.header, 2)))
+                {
+                    return Err(Error::Descriptor);
+                }
+                self.stage = PortStage::Config;
+                Ok(PortStep::Pending)
+            }
+            PortStage::Config => {
+                let total = usize::from(word(&self.header, 2));
+                let info = self.info.as_mut().ok_or(Error::Descriptor)?;
+                control_raw(
+                    host,
+                    self.route,
+                    self.address,
+                    0x80,
+                    6,
+                    0x0200,
+                    0,
+                    &mut info.configuration[..total],
+                )?;
+                if info.configuration[..9] != self.header {
+                    return Err(Error::Descriptor);
+                }
+                info.configuration_len = total;
+                info.hid = match find_boot_hids(&info.configuration[..total]) {
+                    Ok(configurations) => configurations,
+                    Err(HidError::Unsupported) => HidConfigurations::new(),
+                    Err(error) => return Err(hid_error(error)),
+                };
+                self.stage = PortStage::Configure;
+                Ok(PortStep::Pending)
+            }
+            PortStage::Configure => {
+                control_raw(
+                    host,
+                    self.route,
+                    self.address,
+                    0,
+                    9,
+                    u16::from(self.header[5]),
+                    0,
+                    &mut [],
+                )?;
+                self.stage = PortStage::ConfigWait(2_000);
+                Ok(PortStep::Pending)
+            }
+            PortStage::ConfigWait(mut remaining) => {
+                if Self::delay(host, &mut remaining)? {
+                    self.stage = PortStage::Done;
+                } else {
+                    self.stage = PortStage::ConfigWait(remaining);
+                }
+                Ok(PortStep::Pending)
+            }
+            PortStage::Done => Ok(PortStep::Device(self.info.take().ok_or(Error::Descriptor)?)),
+            PortStage::Empty => Ok(PortStep::Empty),
+        }
+    }
+}
+
+/// Reads a port without powering it or resetting a device.
+pub fn port_connection_state(
+    host: &mut impl Host,
+    hub: &HubInfo,
+    port: u8,
+) -> Result<PortState, Error> {
+    let (status, changes) = port_status(host, hub.address, port)?;
+    clear_port_changes(host, hub.address, port, changes)?;
+    Ok(PortState {
+        connected: status & HUB_PORT_CONNECTION != 0 && status & HUB_PORT_OVER_CURRENT == 0,
+        changed: changes & HUB_PORT_CONNECTION != 0,
+    })
 }
 
 #[cfg(test)]

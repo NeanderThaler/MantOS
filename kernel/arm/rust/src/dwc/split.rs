@@ -7,7 +7,7 @@ pub const HCSPLT_SPLTENA: u32 = 1 << 31;
 pub const HCSPLT_COMPSPLT: u32 = 1 << 16;
 pub const HCSPLT_XACTPOS_ALL: u32 = 3 << 14;
 const HCSPLT_HUBADDR_SHIFT: u32 = 7;
-const MAX_RETRIES: u8 = 8;
+const MAX_RETRIES: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
