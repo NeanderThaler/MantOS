@@ -239,10 +239,10 @@ impl Desktop {
             Command::Program(command) => self.open_shell(Some(command)),
             Command::NextWindow => windows.focus_next(),
             Command::NextLayout => windows.arrange_next(),
-            Command::Arrange(layout) => windows.arrange(layout),
             Command::System => self.scene.panel = !self.scene.panel,
             Command::Menu if self.scene.menu == Menu::Closed => {
                 self.scene.menu = Menu::Main;
+                self.scene.panel = false;
                 return;
             }
             Command::Sizes => {
@@ -278,22 +278,28 @@ impl Desktop {
         sdk::exit(0)
     }
 
-    fn press(&mut self) {
+    /// Returns `false` if the click only closed a menu, so that the window
+    /// below must not get it.
+    fn press(&mut self) -> bool {
         let (x, y) = (self.cursor_x, self.cursor_y);
         let target = self.scene.target(x, y);
         if let Target::Command(command) = target {
             self.run(command);
-            return;
+            return true;
         }
+        let dismisses = self.scene.menu != Menu::Closed && target == Target::Windows;
         self.scene.menu = Menu::Closed;
+        if dismisses {
+            return false;
+        }
         let windows = &mut self.scene.windows;
         let mut closed = None;
         match target {
-            // Clicking the button of the active shell hides it.
-            Target::Shell(id) if windows.focused().is_some_and(|window| window.id == id) => {
+            // Clicking the button of the active window hides it.
+            Target::Task(id) if windows.focused().is_some_and(|window| window.id == id) => {
                 windows.hide(id);
             }
-            Target::Shell(id) => windows.focus(id),
+            Target::Task(id) => windows.focus(id),
             Target::Windows => match windows.press(x, y) {
                 Press::Close(window) => closed = Some(window),
                 Press::Text(id) => {
@@ -312,6 +318,7 @@ impl Desktop {
         if let Some(window) = closed {
             self.end_window(window);
         }
+        true
     }
 
     fn start_selecting(&mut self, id: u64) {
@@ -346,7 +353,10 @@ impl Desktop {
         if self.scene.target(x, y) != Target::Windows {
             return;
         }
-        self.scene.menu = Menu::Closed;
+        if self.scene.menu != Menu::Closed {
+            self.scene.menu = Menu::Closed;
+            return;
+        }
         let Some(Window { id, rect, kind, .. }) = self.scene.windows.window_at(x, y).copied() else {
             return;
         };
@@ -428,6 +438,10 @@ impl Desktop {
 
     fn route_gui_mouse(&self, left: bool, right: bool, wheel: Option<i8>) {
         let id = self.gui_press.or_else(|| {
+            // Not through the taskbar, the menu or the System panel.
+            if self.scene.target(self.cursor_x, self.cursor_y) != Target::Windows {
+                return None;
+            }
             self.scene.windows.window_at(self.cursor_x, self.cursor_y).and_then(|window| {
                 (window.kind.is_gui()).then_some(window.id)
             })
@@ -458,6 +472,8 @@ impl Desktop {
         self.cursor_y = (self.cursor_y - i32::from(event.dy)).clamp(0, screen.height - 1);
         let pressed = event.left != 0;
         let right = event.right != 0;
+        // A press that closed a menu is not for the window below.
+        let mut consumed = false;
         if self.left_pressed {
             self.scene.windows.drag_to(self.cursor_x, self.cursor_y);
             self.select();
@@ -467,8 +483,9 @@ impl Desktop {
             }
         } else if pressed {
             self.gui_press = None;
-            self.press();
+            consumed = !self.press();
         } else if right && !self.right_pressed {
+            consumed = self.scene.menu != Menu::Closed;
             self.right_press();
         }
         if event.wheel != 0 {
@@ -476,7 +493,9 @@ impl Desktop {
             self.select();
         }
         let wheel = (event.wheel != 0).then(|| event.wheel.clamp(-128, 127) as i8);
-        if wheel.is_some() || self.gui_press.is_some() || !pressed || !self.left_pressed {
+        if !consumed
+            && (wheel.is_some() || self.gui_press.is_some() || !pressed || !self.left_pressed)
+        {
             self.route_gui_mouse(pressed, right, wheel);
         }
         if !pressed {
