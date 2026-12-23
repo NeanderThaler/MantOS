@@ -294,6 +294,14 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
             third as u32,
         )
         .into(),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_SCAN => crate::tab::wifi_control::scan(),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_NETWORKS => crate::tab::wifi_control::networks(first, second),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_CONNECT => crate::tab::wifi_control::connect(first),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_STATUS => crate::tab::wifi_control::status(first),
         number => dispatch::<Pi>(number, first, second, third),
     };
     #[cfg(feature = "tab")]

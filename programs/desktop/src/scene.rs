@@ -58,6 +58,7 @@ pub enum Command {
     NewShell,
     Calculator,
     Notepad,
+    WifiSettings,
     /// Opens a shell that starts with this command.
     Program(&'static str),
     NextWindow,
@@ -97,7 +98,7 @@ pub const SIZES: [(i32, i32); 12] = [
     (2560, 1600),
 ];
 
-const MENU: [(&str, &str, Command); 9] = [
+const MENU: &[(&str, &str, Command)] = &[
     ("New shell", "F2", Command::NewShell),
     ("Calculator", "", Command::Calculator),
     ("Notepad", "F7", Command::Notepad),
@@ -107,6 +108,7 @@ const MENU: [(&str, &str, Command); 9] = [
     ("Screen size", "", Command::Sizes),
     ("System", "F1", Command::System),
     ("Leave desktop", "F10", Command::Leave),
+    ("Wi-Fi", "", Command::WifiSettings),
 ];
 
 /// What lies under a point of the screen.
@@ -558,6 +560,7 @@ impl Scene {
             WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
             WindowKind::Calculator => Label::new(format_args!("Calculator")),
             WindowKind::Notepad => Label::new(format_args!("Notepad")),
+            WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
         };
         let pid = Label::new(format_args!("pid {}", window.pid));
         let (title, pid) = title_bar_layout(width, name.as_str(), pid.as_str());
@@ -571,7 +574,7 @@ impl Scene {
 
         match window.kind {
             WindowKind::Terminal => self.paint_text(canvas, window, focused),
-            WindowKind::Calculator | WindowKind::Notepad => self.paint_gui(canvas, window),
+            WindowKind::Calculator | WindowKind::Notepad | WindowKind::Wifi => self.paint_gui(canvas, window),
         }
 
         let grip = if focused { LIME } else { NOTE_IDLE };
@@ -732,6 +735,7 @@ impl Scene {
                 WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
                 WindowKind::Calculator => Label::new(format_args!("Calculator")),
                 WindowKind::Notepad => Label::new(format_args!("Notepad")),
+                WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
             };
             let inset = ((button.width - text_width(name.as_str())) / 2).min(16);
             canvas.label(button.x + inset, button.y, button.height, name.as_str(), text);
@@ -789,7 +793,11 @@ impl Scene {
             let item = self.menu_item(index);
             let opens = matches!(
                 command,
-                Command::NewShell | Command::Calculator | Command::Notepad | Command::Program(_)
+                Command::NewShell
+                    | Command::Calculator
+                    | Command::Notepad
+                    | Command::WifiSettings
+                    | Command::Program(_)
             );
             let color = if opens && !self.can_open() { DISABLED } else { INK };
             canvas.label(item.x + 20, item.y, item.height, name, color);
@@ -1145,12 +1153,16 @@ mod tests {
 
         assert_eq!(scene.target(50, 1000), Target::Windows);
         scene.menu = Menu::Main;
-        assert_eq!(scene.target(50, 1000), Target::Command(Command::Leave));
-        assert_eq!(scene.target(50, 644), new_shell);
-        assert_eq!(scene.target(50, 680), Target::Command(Command::Calculator));
-        assert_eq!(scene.target(50, 716), Target::Command(Command::Notepad));
-        assert_eq!(scene.target(50, 806), Target::Command(Command::Program("top")));
-        assert_eq!(scene.target(50, 900), Target::Command(Command::Sizes));
+        assert_eq!(scene.target(50, 1000), Target::Command(Command::WifiSettings));
+        assert_eq!(scene.target(50, 600), new_shell);
+        assert_eq!(scene.target(50, 644), Target::Command(Command::Calculator));
+        assert_eq!(scene.target(50, 680), Target::Command(Command::Notepad));
+        assert_eq!(scene.target(50, 716), Target::Command(Command::Program("edit")));
+        assert_eq!(scene.target(50, 770), Target::Command(Command::Program("top")));
+        assert_eq!(scene.target(50, 806), Target::Command(Command::NextLayout));
+        assert_eq!(scene.target(50, 860), Target::Command(Command::Sizes));
+        assert_eq!(scene.target(50, 900), Target::Command(Command::System));
+        assert_eq!(scene.target(50, 950), Target::Command(Command::Leave));
         scene.menu = Menu::Sizes;
         assert_eq!(scene.target(50, 1000), Target::Command(Command::Size(SIZES.len() - 1)));
         assert_eq!(scene.target(50, 604), Target::Command(Command::Size(0)));
@@ -1288,7 +1300,7 @@ mod tests {
             (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
         };
         for width in crate::session_manager::GUI_MIN_WIDTH..=2560 {
-            for kind in [WindowKind::Terminal, WindowKind::Calculator, WindowKind::Notepad] {
+            for kind in [WindowKind::Terminal, WindowKind::Calculator, WindowKind::Notepad, WindowKind::Wifi] {
                 for pid in [1, 99999, u32::MAX] {
                     let window = Window {
                         id: 1,

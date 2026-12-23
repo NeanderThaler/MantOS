@@ -190,7 +190,9 @@ impl Desktop {
             _ => return,
         };
         let id = terminal as u64;
-        if kind == WindowKind::Notepad && !self.ensure_large_gui_storage(id) {
+        if matches!(kind, WindowKind::Notepad | WindowKind::Wifi)
+            && !self.ensure_large_gui_storage(id)
+        {
             let _ = sdk::terminal_close(id);
             return;
         }
@@ -198,7 +200,7 @@ impl Desktop {
         let pid = sdk::run_with_args(path, &arguments);
         if pid <= 0 {
             let _ = sdk::terminal_close(id);
-            if kind == WindowKind::Notepad {
+            if matches!(kind, WindowKind::Notepad | WindowKind::Wifi) {
                 self.release_large_gui(id);
             }
             return;
@@ -208,7 +210,7 @@ impl Desktop {
         self.gui_press = None;
         if !self.scene.windows.open_gui_kind(id, pid as u32, kind) {
             end_shell(id, pid as u32);
-            if kind.is_gui() {
+            if matches!(kind, WindowKind::Notepad | WindowKind::Wifi) {
                 self.release_large_gui(id);
             }
         }
@@ -222,6 +224,10 @@ impl Desktop {
         self.open_gui_application("/bin/notepad", WindowKind::Notepad);
     }
 
+    fn open_wifi_settings(&mut self) {
+        self.open_gui_application("/bin/wifi", WindowKind::Wifi);
+    }
+
     fn run(&mut self, command: Command) {
         let windows = &mut self.scene.windows;
         let focused = windows.focused().map(|window| window.id);
@@ -229,6 +235,7 @@ impl Desktop {
             Command::NewShell => self.open_shell(None),
             Command::Calculator => self.open_calculator(),
             Command::Notepad => self.open_notepad(),
+            Command::WifiSettings => self.open_wifi_settings(),
             Command::Program(command) => self.open_shell(Some(command)),
             Command::NextWindow => windows.focus_next(),
             Command::NextLayout => windows.arrange_next(),
@@ -618,7 +625,7 @@ impl Desktop {
                         let _ = sdk::terminal_resize(window.id, size.0, size.1);
                     }
                 }
-                WindowKind::Calculator | WindowKind::Notepad => {
+                WindowKind::Calculator | WindowKind::Notepad | WindowKind::Wifi => {
                     let content = gui_content(window.rect);
                     let size = (
                         content.width.max(1) as usize,
@@ -676,7 +683,7 @@ impl Desktop {
             let pid = window.pid;
             match window.kind {
                 WindowKind::Terminal => self.read_terminal(id),
-                WindowKind::Calculator | WindowKind::Notepad => self.read_gui(id),
+                WindowKind::Calculator | WindowKind::Notepad | WindowKind::Wifi => self.read_gui(id),
             }
             let running = sdk::find_process(u64::from(pid)).is_some_and(|process| {
                 matches!(
