@@ -471,18 +471,18 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image msh_image worker_im
 	sudo umount /dev/loop40
 	sudo losetup -d /dev/loop40
 	python copyboot.py
-	python3 tools/kernel_set.py install --disk mantoshdd.img --kernel $(KERNEL64_BIN) --version 1
+	python3 tools/kernel_set.py install --disk mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1)
 
 kernelhello.bin: boot/stage1/bootsect_hello.bin
 		cat $^ > kernelhello.bin
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
-	${LD} -o $@ $^ -Ttext 0xB200 --gc-sections --oformat binary
+kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --oformat binary
 
-kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ}
-	${LD} -o $@ $^ -Ttext 0xB200
+kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld
 
 
 run: os-image.bin

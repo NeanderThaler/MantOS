@@ -23,7 +23,7 @@ bool text_equal(const char* left, const char* right) {
     return left[i] == right[i];
 }
 
-bool unquote(char*& value) {
+void unquote(char*& value) {
     uint32_t length = 0;
     while (value[length]) {
         ++length;
@@ -33,7 +33,23 @@ bool unquote(char*& value) {
         value[length - 1] = 0;
         ++value;
     }
-    return true;
+}
+
+bool valid_lines(const uint8_t* data, uint32_t size) {
+    uint32_t start = 0;
+    while (start < size) {
+        uint32_t end = start;
+        while (end < size && data[end] != '\n') ++end;
+        uint32_t first = start;
+        uint32_t last = end;
+        while (first < last && (data[first] == ' ' || data[first] == '\t' || data[first] == '\r')) ++first;
+        while (last > first && (data[last - 1] == ' ' || data[last - 1] == '\t' || data[last - 1] == '\r')) --last;
+        if (first == last || data[first] == '#') return false;
+        if (end == size) return true;
+        start = end + 1;
+        if (start == size) return true;
+    }
+    return false;
 }
 
 bool append_text(char* output, uint32_t capacity, uint32_t& at, const char* text) {
@@ -73,7 +89,7 @@ bool kernel_set_paths(const char* folder, char* list_path, uint32_t list_capacit
 }
 
 bool parse_kernel_set(const uint8_t* data, uint32_t size, KernelSetInfo& info) {
-    if (!data || size == 0 || size > 512) return false;
+    if (!data || size == 0 || size > 512 || !valid_lines(data, size)) return false;
     char text[513];
     for (uint32_t i = 0; i < size; ++i) {
         if (data[i] == 0) return false;

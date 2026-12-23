@@ -20,7 +20,7 @@ const RESERVED_RANGES: &[(u64, u64)] = &[
     // The permanent direct-map page tables.
     (DIRECT_PDPT, DIRECT_TABLES_END),
     // The 64-bit kernel boot stack.
-    (0x90_0000, 0x91_0000),
+    (0x2E_0000, 0x30_0000),
     // The graphics back buffer.
     (0x100_0000, 0x200_0000),
     // Memory which has no direct-map entries.

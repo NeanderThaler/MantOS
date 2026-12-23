@@ -33,6 +33,7 @@ class Fat32Reader {
     uint32_t fat_sectors;
     uint32_t root_cluster;
     uint32_t cluster_count;
+    uint32_t data_sectors;
     uint64_t fat_start;
     uint64_t data_start;
     uint8_t sector[512];

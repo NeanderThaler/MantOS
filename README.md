@@ -93,5 +93,5 @@ On Windows, use `py ".\#documentation\viewer\docs_service.py" --port 8766`.
 
 ## Limits
 
-- The PC pre-kernel supports FAT32 kernel sets, but not modules or the `next` set. Its remaining image limit is the reserved 7 MiB kernel/BSS window, checked against E820; the legacy fixed slot remains only a 512 KiB recovery path. MantOS has not run on a real PC yet.
+- The PC pre-kernel supports FAT32 kernel sets, but not modules or the `next` set. Its remaining image limit is the kernel/BSS window below `0x2E0000`, checked against E820; the legacy fixed slot remains only a 512 KiB recovery path. MantOS has not run on a real PC yet.
 - The shell over telnet and the file server need the [system password](%23documentation/settings.md#system-password), but nothing is encrypted. Do not make them reachable from outside of your own network.

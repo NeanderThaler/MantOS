@@ -9,7 +9,7 @@ Here, `kernel` means the 64-bit Rust runtime kernel in
 
 The pre-kernel reads the validated Rust image from the selected kernel set, builds paging, and enters
 long mode. The Rust [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm) sets
-`RSP` to `0x900000`, clears BSS, and calls `kernel_main()` in
+`RSP` to `0x300000`, clears BSS, and calls `kernel_main()` in
 [main.rs](../kernel/x64/src/main.rs). The pre-kernel does not return.
 
 The Rust initialization performs these steps:
@@ -63,8 +63,8 @@ terminals immediately. Process memory is released after the thread stops.
 
 RAM can survive a warm reset. The loader fills the raw image and the kernel clears BSS, so
 `_start` clears BSS before Rust code runs. The [linker script](../kernel/x64/linker.ld)
-requires BSS to end at or below `0x800000`, within the reserved kernel window;
-the boot stack is separate at `0x900000`.
+requires BSS to end at or below `0x2E0000`, below the user image;
+the boot stack reservation is `0x2E0000`–`0x300000`.
 
 ## Memory and allocation
 

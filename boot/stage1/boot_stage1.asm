@@ -159,7 +159,7 @@ print_hex:
   %include "boot/stage1/disk.asm"
 
 CURRPOINTER dw 0xA000
-CURRSECTOR db 0x0000;
+CURRSECTOR dw 0x0000;
 BOOT_DRIVE db 0;  store which drive was used to boot
 
 

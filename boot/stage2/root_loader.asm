@@ -1,6 +1,8 @@
 ; Load the root file named in SI (11 bytes) to a linear address in EDX.
 ; DS must be zero. The file size and chain are checked before entry.
 root_read_sector:
+    cmp eax, 0x10000000
+    jae loader_error
     push eax
     push bx
     push cx
@@ -11,6 +13,7 @@ root_read_sector:
     push es
     push ds
     mov [loader_lba], eax
+    mov dword [loader_lba+4], 0
     xor ax, ax
     mov ds, ax
     mov es, ax
@@ -18,8 +21,6 @@ root_read_sector:
     mov word [loader_packet+6], 0
     mov eax, [loader_lba]
     mov [loader_packet+8], eax
-    mov eax, [loader_lba+4]
-    mov [loader_packet+12], eax
     mov si, loader_packet
     mov ah, 0x42
     mov dl, [0x9002]
@@ -45,7 +46,6 @@ root_dir_cluster:
     mov eax, [loader_steps]
     cmp eax, [loader_clusters]
     jae loader_error
-    inc dword [loader_steps]
     call root_cluster_lba
     mov eax, [loader_lba]
     call root_read_sector
@@ -78,6 +78,7 @@ root_dir_next:
     jb root_dir_cluster
     call root_next_cluster
     jc loader_error
+    inc dword [loader_steps]
     jmp root_dir_cluster
 root_found:
     movzx eax, word [bx+26]
@@ -88,18 +89,25 @@ root_found:
     jb loader_error
     mov [loader_current], eax
     mov eax, [bx+28]
+    test eax, eax
+    jz loader_error
     mov [loader_size], eax
     ret
 
 root_next_cluster:
     mov eax, [loader_current]
-    shl eax, 2
     mov ecx, eax
-    shr ecx, 9
+    shr ecx, 7
+    cmp ecx, [loader_fat_size]
+    jae loader_error
     mov edx, [loader_part]
     movzx ebx, word [loader_reserved]
     add edx, ebx
+    jc loader_error
     add edx, ecx
+    jc loader_error
+    cmp edx, [loader_part_end]
+    jae loader_error
     mov [loader_lba], edx
     mov eax, edx
     call root_read_sector
@@ -121,6 +129,7 @@ root_next_cluster:
     cmp eax, ecx
     ja loader_error
     mov [loader_current], eax
+    mov word [loader_index], 0
     clc
     ret
 root_chain_end:
@@ -132,20 +141,38 @@ root_cluster_lba:
     mov ecx, [loader_clusters]
     inc ecx
     cmp eax, ecx
-    jb root_cluster_valid
-    jmp loader_error
-root_cluster_valid:
+    ja loader_error
     cmp eax, 2
     jb loader_error
+    cmp eax, 0x0ffffff0
+    jae loader_error
     sub eax, 2
     movzx ecx, byte [loader_spc]
-    imul eax, ecx
+    xor edx, edx
+    mul ecx
+    test edx, edx
+    jnz loader_error
+    mov ecx, [loader_total]
+    sub ecx, [loader_overhead]
+    movzx edx, word [loader_index]
+    add eax, edx
+    jc loader_error
+    cmp eax, ecx
+    jae loader_error
     add eax, [loader_data]
+    jc loader_error
+    cmp eax, [loader_part_end]
+    jae loader_error
     mov [loader_lba], eax
     ret
 
 root_load_file:
     mov [loader_dest], edx
+    mov eax, edx
+    add eax, [loader_size]
+    jc loader_error
+    cmp eax, 0x70000
+    ja loader_error
     mov dword [loader_steps], 0
     mov dword [loader_done], 0
     mov word [loader_index], 0
@@ -153,7 +180,6 @@ root_file_cluster:
     mov eax, [loader_steps]
     cmp eax, [loader_clusters]
     jae loader_error
-    inc dword [loader_steps]
     mov eax, [loader_done]
     cmp eax, [loader_size]
     jae root_file_done
@@ -195,6 +221,7 @@ root_amount_ready:
     jb root_file_cluster
     call root_next_cluster
     jc loader_error
+    inc dword [loader_steps]
     jmp root_file_cluster
 root_file_done:
     ret
@@ -214,6 +241,8 @@ loader_halt:
 
 loader_name: dw 0
 loader_part: dd 0
+loader_part_count: dd 0
+loader_part_end: dd 0
 loader_spc: db 0
 loader_reserved: dw 0
 loader_fats: db 0
