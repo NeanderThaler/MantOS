@@ -195,6 +195,82 @@ fn valid_name(path: &str) -> Option<&str> {
     Some(name)
 }
 
+impl<A: PageAllocator> MemoryFiles<A> {
+    fn append_to_record(
+        &mut self,
+        record: *mut FileRecord,
+        replacement_pages: u64,
+        mut source: &[u8],
+    ) -> bool {
+        while !source.is_empty() {
+            let needs_page = unsafe { (*record).last_data.is_null() }
+                || unsafe { (*(*record).last_data).length == DATA_CAPACITY };
+            if needs_page {
+                let Some(page) = self.allocate_page(replacement_pages) else {
+                    return false;
+                };
+                let data = page.cast::<DataPage>();
+                unsafe {
+                    data.write(DataPage { next: core::ptr::null_mut(), length: 0 });
+                    if (*record).last_data.is_null() {
+                        (*record).first_data = data;
+                    } else {
+                        (*(*record).last_data).next = data;
+                    }
+                    (*record).last_data = data;
+                }
+            }
+            let data = unsafe { (*record).last_data };
+            let available = DATA_CAPACITY - unsafe { (*data).length };
+            let count = available.min(source.len());
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source.as_ptr(),
+                    data.cast::<u8>().add(size_of::<DataPage>()).add((*data).length),
+                    count,
+                );
+                (*data).length += count;
+                (*record).length += count;
+            }
+            source = &source[count..];
+        }
+        true
+    }
+
+    fn append_record(
+        &mut self,
+        name: &str,
+        input: &[u8],
+        replacement_pages: u64,
+    ) -> Option<*mut FileRecord> {
+        let old = self.find(name);
+        let record = self.make_record(name, &[], replacement_pages)?;
+        if let Some(old) = old {
+            let mut data = unsafe { (*old).first_data };
+            while !data.is_null() {
+                let page = unsafe { &*data };
+                let next = page.next;
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        data.cast::<u8>().add(size_of::<DataPage>()),
+                        page.length,
+                    )
+                };
+                if !self.append_to_record(record, replacement_pages, bytes) {
+                    self.free_record(record);
+                    return None;
+                }
+                data = next;
+            }
+        }
+        if !self.append_to_record(record, replacement_pages, input) {
+            self.free_record(record);
+            return None;
+        }
+        Some(record)
+    }
+}
+
 impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
         let path = path.strip_prefix('/').unwrap_or(path);
@@ -271,6 +347,30 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
         let old = self.find_link(name).map(|link| unsafe { *link });
         let replacement_pages = old.map_or(0, Self::record_pages);
         let Some(new) = self.make_record(name, input, replacement_pages) else {
+            return false;
+        };
+        if let Some(link) = self.find_link(name) {
+            let old = unsafe { *link };
+            unsafe {
+                (*new).next = (*old).next;
+                *link = new;
+            }
+            self.free_record(old);
+        } else {
+            unsafe {
+                (*new).next = self.first;
+                self.first = new;
+            }
+        }
+        true
+    }
+
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        let Some(name) = valid_name(path) else {
+            return false;
+        };
+        let replacement_pages = self.find(name).map_or(0, Self::record_pages);
+        let Some(new) = self.append_record(name, input, replacement_pages) else {
             return false;
         };
         if let Some(link) = self.find_link(name) {
@@ -383,6 +483,9 @@ impl<F: FileSystem> FileSystem for Option<F> {
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         self.as_mut().is_some_and(|files| files.write(path, input))
     }
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        self.as_mut().is_some_and(|files| files.append(path, input))
+    }
     fn is_file(&mut self, path: &str) -> bool {
         self.as_mut().is_some_and(|files| files.is_file(path))
     }
@@ -442,6 +545,14 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
             Some(Some(relative)) => self.memory.write(relative, input),
             Some(None) => false,
             None => self.inner.write(path, input),
+        }
+    }
+
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.append(relative, input),
+            Some(None) => false,
+            None => self.inner.append(path, input),
         }
     }
 
@@ -555,6 +666,19 @@ mod tests {
         assert!(files.delete("/TEST.BIN"));
         assert_eq!(files.allocator.pages.len(), 0);
         assert_eq!(files.used_memory(), 0);
+    }
+
+    #[test]
+    fn append_preserves_old_bytes_and_spans_pages() {
+        let mut files = files(32);
+        let old = vec![0x11; DATA_CAPACITY + 17];
+        let extra = vec![0x22; DATA_CAPACITY + 3];
+        assert!(files.write("/log", &old));
+        assert!(files.append("/LOG", &extra));
+        let mut output = vec![0; old.len() + extra.len()];
+        assert_eq!(files.read("/log", &mut output), Some(output.len()));
+        assert_eq!(&output[..old.len()], old);
+        assert_eq!(&output[old.len()..], extra);
     }
 
     #[test]

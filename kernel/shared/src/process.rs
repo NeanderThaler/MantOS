@@ -51,6 +51,12 @@ pub struct Process {
     pub startup: Option<(&'static str, u64)>,
     /// The terminal used as console, or 0 for the text console.
     pub terminal: u64,
+    /// Standard streams: 0 is the console, other values are pipe or file ends.
+    pub input: u32,
+    pub output: u32,
+    pub error: u32,
+    /// Nonzero for all programs in one pipeline.
+    pub pipeline: u32,
     /// Its page tables, as the target describes them.
     pub page_directory: u64,
     pub image_pages: u32,
@@ -80,6 +86,10 @@ impl Process {
         interrupted: false,
         startup: None,
         terminal: 0,
+        input: 0,
+        output: 0,
+        error: 0,
+        pipeline: 0,
         page_directory: 0,
         image_pages: 0,
         stack_pages: 0,
@@ -113,6 +123,14 @@ fn name_of(path: &str) -> [u8; NAME_CAPACITY] {
         *target = byte.to_ascii_lowercase();
     }
     name
+}
+
+#[derive(Clone, Copy)]
+pub struct Streams {
+    pub input: u32,
+    pub output: u32,
+    pub error: u32,
+    pub pipeline: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -342,6 +360,28 @@ impl ProcessTable {
         arguments: Option<&'static mut Arguments>,
         parent: Option<usize>,
     ) -> (usize, u32) {
+        self.add_inner(memory, path, arguments, parent, None)
+    }
+
+    pub fn add_with_streams(
+        &mut self,
+        memory: Process,
+        path: &str,
+        arguments: Option<&'static mut Arguments>,
+        parent: Option<usize>,
+        streams: Streams,
+    ) -> (usize, u32) {
+        self.add_inner(memory, path, arguments, parent, Some(streams))
+    }
+
+    fn add_inner(
+        &mut self,
+        memory: Process,
+        path: &str,
+        arguments: Option<&'static mut Arguments>,
+        parent: Option<usize>,
+        streams: Option<Streams>,
+    ) -> (usize, u32) {
         let index = self.free_index().expect("a free place");
         let mut id = self.last_id;
         loop {
@@ -353,6 +393,10 @@ impl ProcessTable {
         }
         self.last_id = id;
         let parent = parent.map_or(Process::EMPTY, |parent| *self.get(parent));
+        let (input, output, error, pipeline) = streams.map_or(
+            (parent.input, parent.output, parent.error, parent.pipeline),
+            |streams| (streams.input, streams.output, streams.error, streams.pipeline),
+        );
         let previous = self.seek(id);
         let (this, next) = (link(index), self.behind(previous));
         let entry = &mut self.entries[index];
@@ -363,6 +407,10 @@ impl ProcessTable {
                 state: State::Ready,
                 parent_id: parent.id,
                 terminal: parent.terminal,
+                input,
+                output,
+                error,
+                pipeline,
                 exit_status: 0,
                 cpu_ticks: 0,
                 interruptible: false,

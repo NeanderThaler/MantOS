@@ -197,7 +197,7 @@ fn connect_mode() -> u64 {
 }
 
 /// How far the clock gets while a large file is written.
-fn write_mode() -> u64 {
+fn write_mode(keep: bool) -> u64 {
     const SIZE: usize = 4 * 1024 * 1024;
     let base = sdk::memory_map(SIZE);
     if base <= 0 {
@@ -206,9 +206,10 @@ fn write_mode() -> u64 {
     let data = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, SIZE) };
     data.fill(37);
     let start = sdk::ticks();
-    let written = sdk::write_file("/large.bin", data);
+    let path = if keep { "/tmp/large.bin" } else { "/large.bin" };
+    let written = sdk::write_file(path, data);
     let ticks = sdk::ticks() - start;
-    let removed = sdk::delete_file("/large.bin");
+    let removed = keep || sdk::delete_file(path);
     sdk::write_str("write-ticks=");
     write_number(ticks);
     sdk::write_str("\n");
@@ -400,7 +401,10 @@ pub extern "C" fn app_main() -> u64 {
             return verify_mode();
         }
         if &argument[..length] == b"write" {
-            return write_mode();
+            return write_mode(false);
+        }
+        if &argument[..length] == b"write-keep" {
+            return write_mode(true);
         }
     }
     if !check_stack_depth(75) {

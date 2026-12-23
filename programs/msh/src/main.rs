@@ -13,6 +13,7 @@ use core::panic::PanicInfo;
 
 mod editor;
 mod path;
+mod pipeline;
 
 #[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
@@ -35,6 +36,11 @@ static mut FILE_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
 static mut LOG_BUFFER: [u8; 4096] = [0; 4096];
 static mut LOG_TERMINAL: bool = false;
 static mut SAVE_BUFFER: [u8; SAVE_CAPACITY] = [0; SAVE_CAPACITY];
+static mut LAST_STATUS: i32 = 0;
+static mut STAGE_COMMANDS: [[u8; path::PATH_CAPACITY]; pipeline::MAX_STAGES] =
+    [[0; path::PATH_CAPACITY]; pipeline::MAX_STAGES];
+static mut REDIRECT_PATHS: [[u8; path::PATH_CAPACITY]; pipeline::MAX_STAGES * 2] =
+    [[0; path::PATH_CAPACITY]; pipeline::MAX_STAGES * 2];
 
 /// The desktop starts a shell with its terminal number and, optionally, a
 /// command to run first.
@@ -394,19 +400,21 @@ fn run_executable(
     cwd_length: usize,
     search_path: &[u8],
     search_path_length: usize,
-) {
+) -> i32 {
     let Some(pid) = start_executable(command, cwd, cwd_length, search_path, search_path_length)
     else {
-        return;
+        unsafe { LAST_STATUS = 1 };
+        return 1;
     };
     let status = sdk::wait(pid);
-    if status < 0 {
-        sys_write_str("Could not wait for executable\n");
-    } else if status == sdk::EXIT_INTERRUPT {
+    let status = if status < 0 { 1 } else { status as i32 };
+    unsafe { LAST_STATUS = status };
+    if i64::from(status) == sdk::EXIT_INTERRUPT {
         sys_write_str("^C\n");
     } else if status != 0 {
         sys_write_str("Executable exited with an error\n");
     }
+    status
 }
 
 fn spawn_executable(
@@ -650,6 +658,259 @@ fn set_search_path(
     *search_path_length = argument.len();
 }
 
+fn copy_input_buffer(buffer: &mut [u8]) -> i32 {
+    let mut length = 0usize;
+    loop {
+        let count = sdk::read_stdin(&mut buffer[length..], true);
+        if count < 0 {
+            sys_write_str("Could not read standard input\n");
+            return 1;
+        }
+        if count == 0 {
+            if length != 0 {
+                sdk::write_bytes(&buffer[..length]);
+            }
+            return 0;
+        }
+        length += count as usize;
+        if length == buffer.len() {
+            sdk::write_bytes(buffer);
+            length = 0;
+        }
+    }
+}
+
+fn copy_input() -> i32 {
+    const SIZE: usize = 1024 * 1024;
+    let base = sdk::memory_map(SIZE);
+    if base <= 0 {
+        return copy_input_buffer(file_output());
+    }
+    let buffer = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, SIZE) };
+    let status = copy_input_buffer(buffer);
+    let _ = sdk::memory_unmap(base as usize, SIZE);
+    status
+}
+
+fn grep_line(line: &[u8], text: &[u8]) -> bool {
+    text.is_empty() || line.windows(text.len()).any(|window| {
+        window.iter().zip(text).all(|(left, right)| left.eq_ignore_ascii_case(right))
+    })
+}
+
+fn grep_input(text: &[u8]) -> i32 {
+    let line = file_output();
+    let mut length = 0usize;
+    let mut input = [0u8; 2048];
+    loop {
+        let count = sdk::read_stdin(&mut input, true);
+        if count < 0 {
+            sys_write_str("Could not read standard input\n");
+            return 1;
+        }
+        if count == 0 {
+            if length != 0 && grep_line(&line[..length], text) {
+                sdk::write_bytes(&line[..length]);
+                sdk::write_char(b'\n');
+            }
+            return 0;
+        }
+        for &byte in &input[..count as usize] {
+            if byte == b'\n' {
+                if grep_line(&line[..length], text) {
+                    sdk::write_bytes(&line[..length]);
+                    sdk::write_char(b'\n');
+                }
+                length = 0;
+            } else {
+                if length == line.len() {
+                    sys_write_str("grep: line is too long\n");
+                    return 1;
+                }
+                line[length] = byte;
+                length += 1;
+            }
+        }
+    }
+}
+
+fn reap_pipeline(pids: &[u32; pipeline::MAX_STAGES], started: usize, kill: bool) {
+    if kill {
+        for &pid in &pids[..started] {
+            let _ = sdk::kill(pid);
+        }
+    }
+    for &pid in &pids[..started] {
+        let _ = sdk::wait(pid);
+    }
+}
+
+fn close_unused_pipes(
+    reads: &[u32; pipeline::MAX_STAGES - 1],
+    writes: &[u32; pipeline::MAX_STAGES - 1],
+    read_used: &[bool; pipeline::MAX_STAGES - 1],
+    write_used: &[bool; pipeline::MAX_STAGES - 1],
+    count: usize,
+) {
+    for index in 0..count.saturating_sub(1) {
+        if !read_used[index] && reads[index] != 0 {
+            let _ = sdk::pipe_close(reads[index]);
+        }
+        if !write_used[index] && writes[index] != 0 {
+            let _ = sdk::pipe_close(writes[index]);
+        }
+    }
+}
+
+fn pipeline_error(error: pipeline::Error) {
+    let message = match error {
+        pipeline::Error::MissingCommand => "msh: missing command around |\n",
+        pipeline::Error::MissingPath => "msh: missing file name after redirection\n",
+        pipeline::Error::TooManyStages => "msh: too many pipeline stages\n",
+        pipeline::Error::UnexpectedOperator => "msh: unexpected redirection operator\n",
+        pipeline::Error::MultipleRedirection => "msh: repeated input or output redirection\n",
+        pipeline::Error::UnclosedQuote => "msh: unclosed quote\n",
+    };
+    sys_write_str(message);
+}
+
+fn run_pipeline(
+    parsed: &pipeline::Pipeline<'_>,
+    cwd: &mut [u8; path::PATH_CAPACITY],
+    cwd_length: &mut usize,
+    search_path: &mut [u8; path::PATH_CAPACITY],
+    search_path_length: &mut usize,
+) -> i32 {
+    let count = parsed.count;
+    let mut reads = [0u32; pipeline::MAX_STAGES - 1];
+    let mut writes = [0u32; pipeline::MAX_STAGES - 1];
+    let mut read_used = [false; pipeline::MAX_STAGES - 1];
+    let mut write_used = [false; pipeline::MAX_STAGES - 1];
+    let mut pids = [0u32; pipeline::MAX_STAGES];
+    let mut started = 0usize;
+    let mut group = 0u32;
+    let mut failed = false;
+    for index in 0..count {
+        if index + 1 < count {
+            let Some((read, write)) = sdk::pipe_create() else {
+                sys_write_str("msh: could not create pipe\n");
+                failed = true;
+                break;
+            };
+            reads[index] = read;
+            writes[index] = write;
+        }
+        let stage = &parsed.stages[index];
+        let command_buffer = unsafe { &mut STAGE_COMMANDS[index] };
+        if stage.command.len() >= command_buffer.len() {
+            sys_write_str("msh: command is too long\n");
+            failed = true;
+            break;
+        }
+        command_buffer[..stage.command.len()].copy_from_slice(stage.command);
+        command_buffer[stage.command.len()] = 0;
+        let Some(command) = path_text(command_buffer) else {
+            failed = true;
+            break;
+        };
+        let input_file = if let Some(path) = stage.input {
+            let buffer = unsafe { &mut REDIRECT_PATHS[index * 2] };
+            match path::resolve(&cwd[..*cwd_length], path, buffer) {
+                Some(length) => path_text(&buffer[..length]),
+                None => {
+                    sys_write_str("msh: input path is too long\n");
+                    failed = true;
+                    break;
+                }
+            }
+        } else {
+            None
+        };
+        let output_file = if let Some(path) = stage.output {
+            let buffer = unsafe { &mut REDIRECT_PATHS[index * 2 + 1] };
+            match path::resolve(&cwd[..*cwd_length], path, buffer) {
+                Some(length) => path_text(&buffer[..length]),
+                None => {
+                    sys_write_str("msh: output path is too long\n");
+                    failed = true;
+                    break;
+                }
+            }
+        } else {
+            None
+        };
+        let Some(cwd_text) = path_text(&cwd[..*cwd_length]) else {
+            failed = true;
+            break;
+        };
+        let Some(search_text) = path_text(&search_path[..*search_path_length]) else {
+            failed = true;
+            break;
+        };
+        let input = if index != 0 {
+            sdk::Stream::Pipe(reads[index - 1])
+        } else if let Some(path) = input_file {
+            sdk::Stream::File(path, sdk::STREAM_FILE_INPUT)
+        } else {
+            sdk::Stream::Console
+        };
+        let output = if index + 1 < count {
+            sdk::Stream::Pipe(writes[index])
+        } else if let Some(path) = output_file {
+            let mode = if stage.append { sdk::STREAM_FILE_APPEND } else { sdk::STREAM_FILE_OUTPUT };
+            sdk::Stream::File(path, mode)
+        } else {
+            sdk::Stream::Console
+        };
+        let args = ["__msh_stage__", command, cwd_text, search_text];
+        match sdk::run_stream("/bin/msh", &args, input, output, group) {
+            Ok(info) => {
+                if index != 0 {
+                    read_used[index - 1] = true;
+                }
+                if index + 1 < count {
+                    write_used[index] = true;
+                }
+                pids[started] = info.pid;
+                started += 1;
+                group = info.group;
+            }
+            Err(_) => {
+                sys_write_str("msh: could not start pipeline stage\n");
+                if index != 0 {
+                    let _ = sdk::pipe_close(reads[index - 1]);
+                    read_used[index - 1] = true;
+                }
+                if index + 1 < count {
+                    let _ = sdk::pipe_close(writes[index]);
+                    write_used[index] = true;
+                }
+                failed = true;
+                break;
+            }
+        }
+    }
+    if failed || started != count {
+        reap_pipeline(&pids, started, true);
+        close_unused_pipes(&reads, &writes, &read_used, &write_used, count);
+        return 1;
+    }
+    let last = started - 1;
+    let status = sdk::wait(pids[last]);
+    let status = if status < 0 { 1 } else { status as i32 };
+    // If the last program stops reading, upstream writers must not remain blocked.
+    for &pid in &pids[..last] {
+        let _ = sdk::kill(pid);
+    }
+    for &pid in &pids[..last] {
+        let _ = sdk::wait(pid);
+    }
+    if i64::from(status) == sdk::EXIT_INTERRUPT {
+        sys_write_str("^C\n");
+    }
+    status
+}
+
 fn handle_command(
     command: &[u8],
     cwd: &mut [u8; path::PATH_CAPACITY],
@@ -657,6 +918,57 @@ fn handle_command(
     search_path: &mut [u8; path::PATH_CAPACITY],
     search_path_length: &mut usize,
 ) -> bool {
+    let parsed = match pipeline::parse(command) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            pipeline_error(error);
+            unsafe { LAST_STATUS = 1 };
+            return false;
+        }
+    };
+    if parsed.count == 0 {
+        return false;
+    }
+    if !parsed.operators {
+        return handle_simple_command(command, cwd, cwd_length, search_path, search_path_length);
+    }
+    let status = run_pipeline(&parsed, cwd, cwd_length, search_path, search_path_length);
+    unsafe { LAST_STATUS = status };
+    false
+}
+
+fn run_stage() -> Option<u64> {
+    let mut mode = [0u8; 32];
+    let length = sdk::argument(0, &mut mode)?;
+    if length != 13 || &mode[..length] != b"__msh_stage__" {
+        return None;
+    }
+    let mut command = [0u8; path::PATH_CAPACITY];
+    let command_length = sdk::argument(1, &mut command)?;
+    let mut cwd = [0u8; path::PATH_CAPACITY];
+    let cwd_length = sdk::argument(2, &mut cwd)?;
+    let mut search_path = [0u8; path::PATH_CAPACITY];
+    let search_length = sdk::argument(3, &mut search_path)?;
+    let mut cwd_length = cwd_length;
+    let mut search_length = search_length;
+    let exit = handle_simple_command(
+        &command[..command_length],
+        &mut cwd,
+        &mut cwd_length,
+        &mut search_path,
+        &mut search_length,
+    );
+    Some(if exit { 0 } else { unsafe { LAST_STATUS as u64 } })
+}
+
+fn handle_simple_command(
+    command: &[u8],
+    cwd: &mut [u8; path::PATH_CAPACITY],
+    cwd_length: &mut usize,
+    search_path: &mut [u8; path::PATH_CAPACITY],
+    search_path_length: &mut usize,
+) -> bool {
+    unsafe { LAST_STATUS = 0 };
     if command.is_empty() {
         return false;
     }
@@ -756,8 +1068,21 @@ fn handle_command(
         change_directory(argument, cwd, cwd_length);
         return false;
     }
+    if command_equals(command, b"cat") {
+        unsafe { LAST_STATUS = copy_input() };
+        return false;
+    }
     if let Some(argument) = command_argument(command, b"cat ") {
         read_file(argument, cwd, *cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"grep ") {
+        if argument.is_empty() {
+            sys_write_str("Usage: grep TEXT\n");
+            unsafe { LAST_STATUS = 1 };
+        } else {
+            unsafe { LAST_STATUS = grep_input(argument) };
+        }
         return false;
     }
     if command_equals(command, b"rm") {
@@ -826,6 +1151,9 @@ fn handle_command(
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
+    if let Some(status) = run_stage() {
+        return status;
+    }
     if !initialize_terminal() {
         return 0;
     }

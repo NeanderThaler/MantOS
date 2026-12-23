@@ -13,7 +13,9 @@ memory, interrupt, and driver operations through [runtime.rs](../kernel/shared/s
   128 entries. The table limit is 65,536 processes, but available RAM normally
   ends first.
 - A process has a nonzero ID, a parent ID, a state, an exit status, CPU ticks, a
-  terminal, a page directory, and counts of its memory pages.
+  terminal, three standard-stream handles (input, output, and error), a pipeline
+  group, a page directory, and counts of its memory pages. Handle zero means the
+  existing console; other handles identify a pipe end or redirected file.
 - A process name is at most 16 bytes. A process can have four arguments, each
   shorter than 512 bytes.
 - States are `Empty`, `Ready`, `Running`, `Blocked`, and `Exited`.
@@ -60,9 +62,10 @@ allocations.
 
 `wait` blocks until the selected process ends and returns its status. The kernel
 shell has no wait-all command because permanent servers would keep it blocked.
-`kill` ends another process with status `-1`. Exiting releases graphics
-ownership, sockets, and terminals immediately. Memory is released after the
-process thread has stopped. Orphaned processes are reaped when the runtime checks
+`kill` ends another process with status `-1`. Ctrl+C ends every member of a
+foreground pipeline group. Exiting releases graphics ownership, sockets,
+terminals, pipe ends, and redirected files immediately. Memory is released after
+the process thread has stopped. Orphaned processes are reaped when the runtime checks
 them.
 
 The kernel shell commands are listed in [implementation.md](implementation.md).

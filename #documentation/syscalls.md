@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 84 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 88 assigned calls below have the same numbers on both; these are MantOS numbers, not Linux ones. Numbers 84 and 85 are reserved for another branch. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -129,6 +129,19 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 A process that the kernel stops after a CPU fault has exit status `139`, exposed as `EXIT_FAULT` in the SDK. Programs can also return this value themselves, so the console report is the authoritative record.
 
 Launch errors are `-1` for invalid input or other load failure, `-2` for a full process table, and `-4` for not found. For call 34, capacity must include the terminator and cannot exceed 512 bytes. See [processes and scheduling](process.md) and the [parent process example](programs/parent.md).
+
+## Pipes and redirection
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 86 | `SYS_PIPE_CREATE` | `out: ptr`, `close: u32` | With `close=0`, writes read/write ends as two `u32` values and returns `0`. With nonzero `close`, closes that pipe end and returns `0`. |
+| 87 | `SYS_RUN_STREAM` | `options: in ptr`, `result: out ptr` | Starts with explicit streams. The result record contains `pid: u32`, `error: i32`, and `group: u32`; launch errors are in `error`, separately from the PID. |
+| 88 | `SYS_READ_STDIN` | `out: ptr`, `capacity: word`, `wait: word` | Reads at most 2,048 bytes from standard input. Returns a byte count, `0` at end, `-2` when nonblocking input is empty, or a negative error. |
+| 89 | `SYS_WRITE_ERROR` | `in: ptr`, `length: word` | Writes to the error stream, normally the terminal rather than the data pipe; returns a byte count or `-1`. |
+
+Call 87 uses a fixed C layout made of `u64` fields: `path`, `argv`, `argc`, three `StreamSpec` values (`input`, `output`, `error`), and `group`. Each `StreamSpec` contains `kind`, `handle`, and `path`, all `u64`. Kind 0 is the console, 1 is a transferred pipe end, 2 is file input, 3 is truncating file output, and 4 is append output. File `path` points to a NUL-terminated UTF-8 path. `argv` follows call 32's pointer convention. A zero group asks the kernel to create a group; its ID is returned in the result. Programs in one group are all ended by Ctrl+C. For these newly started grouped processes, call 15 returns a nonnegative exit status; launch and wait errors remain negative. Old calls keep their existing behavior.
+
+A pipe holds one allocator page. A full pipe waits for a reader, an empty pipe waits for a writer, a closed reader makes writes fail, and the last closed writer gives end-of-input. File output uses a whole-file write for the first truncating chunk and atomic append for later chunks and `>>`, in chunks of at most 2,048 bytes. File input uses ranged reads and then returns end. All stream resources are released on exit, kill, and fault.
 
 ## Graphics and mouse
 

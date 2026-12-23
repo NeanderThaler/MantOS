@@ -28,6 +28,14 @@ See [Syscalls](../syscalls.md) for the complete kernel interface, including regi
 
 The library exposes console input/output, filesystem reads, writes, deletion, directory listing, existence and directory checks, `run`, `run_with_args`, `argument_count`, `argument`, `wait`, `kill`, `processes_after`, `find_process`, `system_info`, `getpid`, `ticks`, `yield_now`, `memory_map`, `memory_unmap`, and `exit`. `write_bytes` and `write_str` use syscall 22 for atomic string output, falling back to individual `write_char` calls when the kernel returns `u64::MAX`. `processes_after` pages through `ProcessInfo` entries through syscall 62, `find_process` looks up one PID, and `system_info` uses syscall 61; `ticks` uses syscall 60. The raw `processes` wrapper retains syscall 23 for older programs. `kill` terminates a PID through syscall 24. `write_unicode`, `write_vga`, `clear_screen`, `set_cursor`, and `reload_layout` cover the text console and keyboard layout (syscalls 7–11). Graphics wrappers provide `graphics_info`, `graphics_draw`, `graphics_present`, `graphics_cursor`, and `mouse_event`. Drawing accepts at most 256 commands per call. Terminal wrappers provide `terminal_create`, `terminal_bind`, `terminal_send`, `terminal_read`, `terminal_write`, `terminal_recv`, and `terminal_close` (syscalls 35–41); cursor movement uses syscall 42.
 
+`pipe_create()` returns the read and write ends of a pipe, `pipe_close(end)` closes
+an unused end, and `run_stream(path, args, input, output, group)` starts a program
+with `Stream::Console`, `Stream::Pipe(end)`, or `Stream::File(path, mode)`. Its
+`StartInfo` contains the PID and pipeline group; launch errors are separate.
+`read_stdin(buffer, wait)` returns a byte count, zero at end, or `-2` for an empty
+nonblocking input. `write_error(bytes)` writes to the error stream. File modes are
+`STREAM_FILE_INPUT`, `STREAM_FILE_OUTPUT`, and `STREAM_FILE_APPEND`.
+
 `delete_file(path)` returns `true` only when the file was deleted. `/tmp` files are memory-only, are lost at restart, and are never written to the SD card.
 
 `dns_server()` returns the configured DNS server as a numeric IPv4 address, or
