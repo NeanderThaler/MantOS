@@ -593,6 +593,9 @@ impl Service {
 }
 
 #[cfg(test)]
+mod keyboard_model;
+
+#[cfg(test)]
 mod tests {
     extern crate std;
 
