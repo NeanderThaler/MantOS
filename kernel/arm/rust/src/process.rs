@@ -45,7 +45,6 @@ pub type PiFiles = WithMemoryFiles<RamFileSystem<'static>, PiPages>;
 static mut FILES: PiFiles = WithMemoryFiles::new(RamFileSystem::new(&[]), PiPages);
 /// Holds a program from `/tmp` while it is loaded.
 static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
-
 /// The Raspberry Pi, as the shared process rules see it.
 pub enum Pi {}
 
@@ -73,6 +72,10 @@ impl Target for Pi {
 
     fn interrupt_restore(saved: usize) {
         interrupt_restore(saved as u32);
+    }
+
+    fn log(text: &str) {
+        let _ = core::fmt::Write::write_str(&mut Console, text);
     }
 
     fn enable_interrupts() {
@@ -174,6 +177,35 @@ impl Target for Pi {
         .unwrap_or(Err(ERROR_NOT_FOUND))
     }
 
+    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
+        let _ = path;
+        if length == 0 || length > 256 * 1024 { return Err(ERROR_INVALID); }
+        let mut page = first;
+        let mut copied = 0;
+        while copied < length {
+            let count = (length - copied).min(4080);
+            let output = unsafe {
+                core::slice::from_raw_parts_mut(
+                    addr_of_mut!(PROGRAM_BUFFER).cast::<u8>().add(copied),
+                    count,
+                )
+            };
+            unsafe { core::ptr::copy_nonoverlapping((page as *const u8).add(16), output.as_mut_ptr(), count) };
+            copied += count;
+            page = unsafe { *(page as *const u64) };
+        }
+        memory::load(unsafe {
+            core::slice::from_raw_parts(
+                addr_of_mut!(PROGRAM_BUFFER).cast::<u8>(),
+                length,
+            )
+        })
+        .map_err(|error| match error {
+            memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+        })
+    }
+
     fn free_memory(process: &Process) {
         memory::release(process);
     }
@@ -220,6 +252,9 @@ impl Target for Pi {
         memory::allocate_block(0).map(|page| page as u64)
     }
 
+    fn page_pointer(page: u64) -> Option<*mut u8> {
+        (page != 0).then_some(page as *mut u8)
+    }
     fn free_page(page: u64) {
         memory::free_block(page as *mut u8, 0);
     }

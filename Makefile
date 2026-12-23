@@ -34,6 +34,12 @@ MESSAGES_ELF = $(MESSAGES_DIR)/target/x86_64-unknown-none/release/messages
 MESSAGES_ENTRY = $(MESSAGES_DIR)/target/entry.o
 MESSAGES_RS_SOURCES = $(wildcard $(MESSAGES_DIR)/src/*.rs $(MESSAGES_DIR)/../sdk/src/*.rs)
 
+TESTMODULE_DIR = programs/testmodule
+TESTMODULE_ENTRY = $(TESTMODULE_DIR)/target/entry.o
+TESTMODULE_CURRENT = $(TESTMODULE_DIR)/target/x86_64-unknown-none/release/testmodule
+TESTMODULE_FALLBACK = $(TESTMODULE_DIR)/target/fallback/x86_64-unknown-none/release/testmodule
+TESTMODULE_RS_SOURCES = $(wildcard $(TESTMODULE_DIR)/src/*.rs $(TESTMODULE_DIR)/../sdk/src/*.rs)
+
 HELLO_DIR = programs/hello
 HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
 HELLO_ENTRY = $(HELLO_DIR)/target/entry.o
@@ -241,6 +247,19 @@ $(MESSAGES_ENTRY): $(MESSAGES_DIR)/../sdk/src/entry.asm
 $(MESSAGES_ELF): $(MESSAGES_RS_SOURCES) $(MESSAGES_ENTRY) $(MESSAGES_DIR)/../sdk/linker.ld $(MESSAGES_DIR)/Cargo.toml $(MESSAGES_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(MESSAGES_DIR) && cargo build --release --locked
+
+.PHONY: testmodule_image
+testmodule_image: $(TESTMODULE_CURRENT) $(TESTMODULE_FALLBACK)
+
+$(TESTMODULE_ENTRY): $(TESTMODULE_DIR)/../sdk/src/entry.asm
+	mkdir -p $(TESTMODULE_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(TESTMODULE_CURRENT): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE_DIR)/../sdk/linker.ld $(TESTMODULE_DIR)/Cargo.toml $(TESTMODULE_DIR)/.cargo/config.toml
+	cd $(TESTMODULE_DIR) && cargo build --release --locked
+
+$(TESTMODULE_FALLBACK): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE_DIR)/../sdk/linker.ld $(TESTMODULE_DIR)/Cargo.toml $(TESTMODULE_DIR)/.cargo/config.toml
+	cd $(TESTMODULE_DIR) && CARGO_TARGET_DIR=target/fallback cargo build --release --locked --features fallback
 
 .PHONY: hello_image
 hello_image: $(HELLO_ELF)
@@ -487,7 +506,8 @@ clean:
 	cd $(WORKER_DIR) && cargo clean
 	cd $(MESSAGES_DIR) && cargo clean
 	rm -f $(WORKER_ENTRY)
-	rm -f $(MESSAGES_ENTRY)
+	rm -f $(MESSAGES_ENTRY) $(TESTMODULE_ENTRY)
+	rm -rf $(TESTMODULE_DIR)/target/current $(TESTMODULE_DIR)/target/fallback
 	cd $(HELLO_DIR) && cargo clean
 	cd $(PARENT_DIR) && cargo clean
 	cd $(TOP_DIR) && cargo clean

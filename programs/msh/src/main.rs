@@ -558,6 +558,84 @@ fn kill_process(argument: &[u8]) {
     }
 }
 
+fn module_number(value: u64, output: &mut [u8]) -> Option<usize> {
+    format_decimal(value.min(u32::MAX as u64) as u32, output)
+}
+
+fn list_modules() {
+    let mut records = [sdk::module::Record::default(); 8];
+    let mut after = 0;
+    loop {
+        let count = sdk::module::list(after, &mut records);
+        if count == 0 { break; }
+        for record in &records[..count] {
+            if record.name[0] == 0 { continue; }
+            let length = record.name.iter().position(|byte| *byte == 0).unwrap_or(32);
+            sys_write_bytes(&record.name[..length]);
+            sys_write_char(b' ');
+            sys_write_str(match record.state {
+                0 => "off", 1 => "starting", 2 => "running", _ => "?",
+            });
+            sys_write_str(if record.version == 2 { " fallback" } else { " current" });
+            let mut digits = [0; 16];
+            let Some(pid) = module_number(record.process, &mut digits) else { continue };
+            sys_write_str(" pid=");
+            sys_write_bytes(&digits[..pid]);
+            let Some(failures) = module_number(record.failures, &mut digits) else { continue };
+            sys_write_str(" failures=");
+            sys_write_bytes(&digits[..failures]);
+            let Some(elapsed) = module_number(record.elapsed, &mut digits) else { continue };
+            sys_write_str(" elapsed=");
+            sys_write_bytes(&digits[..elapsed]);
+            sys_write_char(b'\n');
+        }
+        after += count as u64;
+        if count < records.len() { break; }
+    }
+}
+
+fn module_command(argument: &[u8], cwd: &[u8]) {
+    let mut words = argument.split(|byte| *byte == b' ').filter(|word| !word.is_empty());
+    let mut resolved = [0; path::PATH_CAPACITY];
+    let Some(operation) = words.next() else { list_modules(); return };
+    let Some(name) = words.next().and_then(path_text) else {
+        sys_write_str("Usage: module [start NAME|stop NAME|replace NAME PATH]\n");
+        return;
+    };
+    let (operation, path) = if operation == b"start" {
+        (sdk::module::START, "")
+    } else if operation == b"stop" {
+        (sdk::module::STOP, "")
+    } else if operation == b"replace" {
+        let Some(path) = words.next() else {
+            sys_write_str("Usage: module replace NAME PATH\n");
+            return;
+        };
+        let Some(length) = path::resolve(cwd, path, &mut resolved) else {
+            sys_write_str("module: path too long\n");
+            return;
+        };
+        let Some(path) = path_text(&resolved[..length]) else {
+            sys_write_str("module: invalid path\n");
+            return;
+        };
+        (sdk::module::REPLACE, path)
+    } else {
+        sys_write_str("Usage: module [start NAME|stop NAME|replace NAME PATH]\n");
+        return;
+    };
+    if words.next().is_some() {
+        sys_write_str("module: too many arguments\n");
+        return;
+    }
+    let result = sdk::module::control(operation, name, path);
+    if result == sdk::message_abi::Error::Busy as i64 {
+        sys_write_str("module: request busy; check state (self stop/replace is not allowed)\n");
+    } else if result != 0 {
+        sys_write_str("module: request failed\n");
+    }
+}
+
 fn set_search_path(
     argument: &[u8],
     search_path: &mut [u8; path::PATH_CAPACITY],
@@ -586,7 +664,7 @@ fn handle_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>\n");
+        sys_write_str("Commands: help, exit, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH]\n");
         return false;
     }
     if command_equals(command, b"restart") {
@@ -722,6 +800,14 @@ fn handle_command(
     }
     if command_equals(command, b"ps") {
         list_processes();
+        return false;
+    }
+    if command_equals(command, b"module") {
+        list_modules();
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"module ") {
+        module_command(argument, &cwd[..*cwd_length]);
         return false;
     }
     if let Some(argument) = command_argument(command, b"kill ") {

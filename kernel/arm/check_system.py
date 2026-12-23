@@ -237,6 +237,63 @@ class Neighbor:
         assert length == len(body), f"{path}: {len(body)} of {length} bytes"
         return int(head.split()[1]), body
 
+    def module_recovery(self, telnet):
+        """Exercise fallback while the neighbor continues HTTP requests."""
+        def call(request, expected):
+            for _ in range(30):
+                telnet.send(b"messages module-call " + request + b"\r\n")
+                output = telnet.wait_for(b"msh> ")
+                if expected in output:
+                    return output
+                time.sleep(0.2)
+            telnet.send(b"log\r\n")
+            log = telnet.wait_for(b"msh> ")
+            raise AssertionError((request, expected, output, log))
+
+        def listing():
+            telnet.send(b"module\r\n")
+            return telnet.wait_for(b"msh> ")
+
+        def wait_listing(fragment):
+            for _ in range(30):
+                output = listing()
+                if fragment in output:
+                    return output
+                time.sleep(0.2)
+            raise AssertionError((fragment, output))
+
+        call(b"version", b"current")
+        output = wait_listing(b"missing-module off")
+        print("PI MODULE initial:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"messages module-call crash\r\n")
+        telnet.wait_for(b"msh> ")
+        call(b"version", b"fallback")
+        telnet.send(b"module replace test-module /bin/testmodule\r\n")
+        telnet.wait_for(b"msh> ")
+        time.sleep(1)
+        call(b"version", b"current")
+        telnet.send(b"messages module-call hang\r\n")
+        telnet.wait_for(b"msh> ")
+        call(b"version", b"fallback")
+        telnet.send(b"messages module-call crash\r\n")
+        telnet.wait_for(b"msh> ")
+        output = wait_listing(b"test-module off")
+        assert b"failures=3" in output, output
+        print("PI MODULE off after three failures:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"module start test-module\r\n")
+        telnet.wait_for(b"msh> ")
+        call(b"version", b"current")
+        output = wait_listing(b"test-module running current")
+        print("PI MODULE after start:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"module stop test-module\r\n")
+        telnet.wait_for(b"msh> ")
+        output = wait_listing(b"test-module off")
+        print("PI MODULE after stop:\n" + output.decode("utf-8", "replace"))
+        telnet.send(b"log\r\n")
+        log = telnet.wait_for(b"msh> ")
+        assert b"module test-module" in log and b"missing-module" in log, log
+        print(log.decode("utf-8", "replace"))
+
     def shell(self):
         """Use the shell over telnet as somebody at a keyboard would."""
         telnet = Connection(self, 23)
@@ -267,6 +324,7 @@ class Neighbor:
             output = telnet.wait_for(b"msh> ")
             assert b"messages-test ok" in output, output
             print(output.decode("utf-8", "replace"))
+            self.module_recovery(telnet)
         telnet.send(b"load 1 100\r\n")
         telnet.wait_for(b"load 1 100\r\n")
         telnet.send(b"\x03")
@@ -586,7 +644,7 @@ def main():
         return image.with_name(name + ".bin")
 
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
-    networked = keep(build("--serial-network", "--startup", *STARTUP), "mantos-network")
+    networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
