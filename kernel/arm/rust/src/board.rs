@@ -901,7 +901,7 @@ pub unsafe fn property_buffer(
 
 /// Sends one property tag with an eight-byte value and waits for its reply.
 #[cfg(target_arch = "arm")]
-unsafe fn property(
+pub unsafe fn property(
     tag: u32,
     value: [u32; 2],
     bus: u32,
@@ -912,11 +912,11 @@ unsafe fn property(
     #[derive(Clone, Copy)]
     struct Buffer([u32; 8]);
     // One buffer per request: after a timeout the firmware may still own it.
-    static mut BUFFERS: [Buffer; 5] = [Buffer([0; 8]); 5];
+    static mut BUFFERS: [Buffer; 8] = [Buffer([0; 8]); 8];
     static mut USED: usize = 0;
 
     let index = USED;
-    if index >= 5 {
+    if index >= 8 {
         return (
             Err(Error::Buffer),
             Mailbox {
