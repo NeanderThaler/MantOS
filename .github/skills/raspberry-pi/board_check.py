@@ -95,7 +95,7 @@ def shows(command, wanted):
     def action():
         output = shell.run(command)
         assert wanted in output, repr(output)
-        return " | ".join(output.strip().splitlines()[-3:])
+        return " | ".join(output.strip().splitlines()[-4:])
     return action
 
 
@@ -171,6 +171,7 @@ def many_programs():
 check("records", save_records)
 check("a program", shows("hello", "Hello from MantOS!"))
 check("messages between programs", shows("messages test", "messages-test ok"))
+check("speed of messages", shows("messages speed", " us"))
 check("name lookup", shows("nslookup example.com", "Address: "))
 check("ping to the internet", shows("ping -c 2 example.com", " received"))
 check("alloc", shows("worker heap 7 500", "heap ok"))

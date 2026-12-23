@@ -226,7 +226,10 @@ fn speed() -> u64 {
     let mut answer = [0u8; 4096];
     let start = sdk::ticks();
     let mut iterations = 0u64;
-    while sdk::ticks().saturating_sub(start) < 20 || iterations < 1000 {
+    // Enough for an average, and at most two seconds on a slow machine.
+    while sdk::ticks().saturating_sub(start) < 20
+        || iterations < 1000 && sdk::ticks().saturating_sub(start) < 200
+    {
         if sdk::service::call("echo", &small, &mut answer, TIMEOUT).is_err() {
             return 1;
         }
