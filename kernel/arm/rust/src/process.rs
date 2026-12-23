@@ -43,8 +43,10 @@ impl PageAllocator for PiPages {
 }
 
 pub type PiFiles = WithMemoryFiles<WithMount<RamFileSystem<'static>>, PiPages>;
+/// The tablet has no disk to write to, so saved files stay in memory.
 static mut FILES: PiFiles =
-    WithMemoryFiles::new(WithMount::new(RamFileSystem::new(&[]), "sd"), PiPages);
+    WithMemoryFiles::new(WithMount::new(RamFileSystem::new(&[]), "sd"), PiPages)
+        .keeping_saves(cfg!(feature = "tab"));
 /// Holds a program from `/tmp` while it is loaded.
 static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 /// The Raspberry Pi, as the shared process rules see it.
@@ -357,6 +359,8 @@ fn read_mouse(address: u64) -> u64 {
 #[no_mangle]
 extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -> u32 {
     let (first, second, third) = (first.into(), second.into(), third.into());
+    #[cfg(feature = "tab")]
+    let started = crate::platform::now();
     let result = match number.into() {
         SYS_MEMORY_MAP => {
             current_record().map_or(NOT_USER, |process| memory::map(process, first)) as u64
@@ -371,8 +375,33 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_GFX_MOUSE => read_mouse(first),
         SYS_RANDOM => crate::random::call(first, second),
         SYS_RESTART => restart(),
+        #[cfg(feature = "tab")]
+        SYS_GFX_IMAGE => screen::canvas_of(sched::current_id())
+            .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
+        #[cfg(feature = "tab")]
+        SYS_GFX_MODE => screen::set_mode(sched::current_id(), first, second).into(),
+        #[cfg(feature = "tab")]
+        SYS_GFX_CURSOR => screen::move_cursor(
+            sched::current_id(),
+            first as i32,
+            second as i32,
+            third as u32,
+        )
+        .into(),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_SCAN => crate::tab::wifi_control::scan(),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_NETWORKS => crate::tab::wifi_control::networks(first, second),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_CONNECT => crate::tab::wifi_control::connect(first),
+        #[cfg(feature = "tab")]
+        SYS_WIFI_STATUS => crate::tab::wifi_control::status(first),
         number => dispatch::<Pi>(number, first, second, third),
     };
+    #[cfg(feature = "tab")]
+    if matches!(u64::from(number), SYS_GFX_DRAW | SYS_GFX_IMAGE) {
+        screen::drawn(sched::current_id(), started);
+    }
     result as u32
 }
 

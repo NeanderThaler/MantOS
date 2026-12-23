@@ -4,12 +4,14 @@
 
 ## Editing and files
 
-The **Plain** view edits UTF-8 text up to 64 KiB. Use the arrow keys, Home/End, PageUp/PageDown, Enter, Tab, Backspace, and Delete. Ctrl+Home and Ctrl+End move to the document boundaries. The mouse wheel scrolls; clicking in the text places the cursor.
+The **Plain** view edits UTF-8 text up to 64 KiB. Use the arrow keys, Home/End, PageUp/PageDown, Enter, Tab, Backspace, and Delete. Ctrl+Home and Ctrl+End move to the document boundaries. The mouse wheel scrolls, away from you towards the start; clicking in the text places the cursor.
 
 - **New** clears the document and path.
-- **Open** or Ctrl+O opens a path entered in the path dialog.
-- **Save** or Ctrl+S saves to the current path, opening a path dialog for a new document.
-- **Save As** saves to a newly entered path.
+- **Open** or Ctrl+O shows the open dialog.
+- **Save** or Ctrl+S saves to the current path, or shows the save dialog for a new document.
+- **Save As** shows the save dialog.
+
+Both dialogs list the folder of the current file, else `/tmp` if there is one. A click or tap on a folder enters it, **Up** leads out, and a file is opened or, when saving, its name is taken over. A typed name is in the shown folder unless it starts with `/`; a new file without an extension gets `.txt`. The wheel scrolls the list.
 - **Preview** or F5 switches to a read-only formatted Markdown view. **Plain** or F5 returns to editing. Formatted view never changes the document.
 
 Files must be valid UTF-8 and no larger than 64 KiB. Invalid UTF-8, oversized files, and failed reads or writes are reported in the status bar without replacing the current document on a failed load.

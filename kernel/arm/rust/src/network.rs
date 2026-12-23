@@ -83,7 +83,7 @@ pub(crate) fn take_frame(buffer: &mut [u8]) -> Option<usize> {
 /// The network loop of the tablet. On the Pi, the USB thread does this work,
 /// because it also serves the keyboard.
 #[cfg(feature = "tab")]
-pub use tablet::{run, Adapter};
+pub use tablet::{serve_with, Adapter};
 
 #[cfg(feature = "tab")]
 mod tablet {
@@ -93,8 +93,6 @@ mod tablet {
     use super::*;
     use crate::usb::Error;
 
-    /// Pause after a failure before the adapter is started again.
-    const RESTART_TICKS: u32 = 2 * TICKS_PER_SECOND;
     const LINK_CHECK_TICKS: u64 = TICKS_PER_SECOND as u64;
     /// Frames received in a row before queued ones are sent.
     const BURST: usize = 16;
@@ -117,12 +115,8 @@ mod tablet {
         }
     }
 
-    /// Moves frames until the cable is pulled or the adapter fails.
-    fn serve(adapter: &mut impl Adapter) -> Result<(), Error> {
-        serve_with(adapter, || false)
-    }
-
-    /// Like [`serve`], but lets the owner interrupt the adapter loop for a command.
+    /// Moves frames until the link is lost, the adapter fails, or `interrupted` says
+    /// that the owner has a command.
     pub fn serve_with(
         adapter: &mut impl Adapter,
         mut interrupted: impl FnMut() -> bool,
@@ -167,25 +161,6 @@ mod tablet {
                 }
             }
             sched::wait_event(1);
-        }
-    }
-
-    /// Serves the adapter that `connect` starts, and starts it over when it fails.
-    pub fn run<A: Adapter>(mut connect: impl FnMut() -> Result<A, Error>) -> ! {
-        loop {
-            let result = connect().and_then(|mut adapter| serve(&mut adapter));
-            let link = match result {
-                Err(Error::Link) => Link::Down,
-                _ => Link::Missing,
-            };
-            with_stack(|stack| {
-                stack.set_link(link);
-                // Nothing can be sent now, and it would be outdated later.
-                while stack.frame_to_send().is_some() {
-                    stack.frame_sent();
-                }
-            });
-            sleep(RESTART_TICKS);
         }
     }
 }

@@ -1,0 +1,20 @@
+[package]
+name = "mantos-wifi"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "mantos_wifi"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wifi"
+path = "src/main.rs"
+
+[dependencies]
+mantos-sdk = { path = "../sdk" }
+mantos-gui = { path = "../gui" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2

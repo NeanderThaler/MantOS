@@ -42,6 +42,7 @@ pub mod terminal;
 pub mod terminal_calls;
 pub mod text_log;
 pub mod volume;
+pub mod wifi;
 pub mod yaml;
 
 /// A physical-memory range whose start and end addresses are inclusive.

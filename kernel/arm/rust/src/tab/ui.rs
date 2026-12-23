@@ -1,22 +1,24 @@
 //! Buttons, touch screen and on-screen keyboard of the tablet, polled. What is
-//! typed goes into the system's keyboard queue, so the programs are the same as
-//! on the Pi. The shell is `/bin/console` in the shell view.
+//! typed goes into the system's keyboard queue and, in the desktop view, fingers
+//! into its mouse queue, so the programs are the same as on the Pi and the PC.
 //!
-//! Home returns to LineageOS, Power switches between the shell and the log view,
-//! and the volume buttons scroll the shell. So does a long time without input.
+//! A short press of Home shows or hides the keyboard over the desktop; held for
+//! a while it returns to LineageOS, as does a long time without input. Volume
+//! Down and Power switch between the desktop and the log view.
 //!
 //! All lines in the log start with `UI:`. A device which does not answer is
 //! reported there and left alone; the rest goes on.
 
 use core::fmt::Write;
 
-use mantos_core::hid::KeyEvent;
+use mantos_core::hid::MouseEvent;
 use mantos_core::keyboard_layout::layout_name;
 use mantos_core::runtime;
 
 use super::buttons::{self, Buttons};
 use super::i2c::{self, BitBang, Controller, I2c};
-use super::keyboard::{Keyboard, Output};
+use super::keyboard::{self, Keyboard, Output};
+use super::pointer::Pointer;
 use super::touch::{self, Finger, RawReport, Touch, MAX_FINGERS};
 use super::{screen, Mmio, Registers};
 use crate::console::Console;
@@ -32,7 +34,9 @@ const SECOND: u64 = TICKS_PER_SECOND as u64;
 pub const POLL_TICKS: u32 = 2;
 /// Without a touch or a button for this long, the tablet returns to LineageOS.
 const IDLE_TICKS: u64 = 300 * SECOND;
-const SHELL_STARTS: u32 = 5;
+/// Home held this long returns to LineageOS.
+const HOME_LONG_TICKS: u64 = 3 * SECOND / 2;
+const DESKTOP_STARTS: u32 = 5;
 const DETECT_TRIES: u32 = 10;
 /// Failed reports in a row before the controller is looked for again.
 const READ_FAILURES: u32 = 25;
@@ -165,47 +169,66 @@ fn diagnose(bus: &mut Bus) {
     }
 }
 
-fn type_extended(code: u8) {
-    for pressed in [true, false] {
-        input::push(InputEvent::Key(KeyEvent::new(code, true, pressed)));
-    }
+fn pointer() -> Pointer {
+    Pointer::new(picture::viewport())
+}
+
+fn push_mouse(event: MouseEvent) {
+    input::push(InputEvent::Mouse(event));
     sched::notify();
 }
 
-fn toggle_view() {
-    let shell = picture::toggle_view();
-    log!("view: {}", if shell { "shell" } else { "log" });
+/// How long the desktop took to draw and the screen to show it.
+fn log_timing() {
+    let (drawing, showing) = picture::take_timing();
+    for (what, timing) in [("drawn", drawing), ("shown", showing)] {
+        if timing.calls != 0 {
+            log!(
+                "desktop {what}: {} times, {} ms in total, at most {} us",
+                timing.calls,
+                timing.total / 1000,
+                timing.longest
+            );
+        }
+    }
 }
 
-/// The console in the shell view, started again if it ends.
-struct Shell {
+fn toggle_view() {
+    let desktop = picture::toggle_view();
+    log!("view: {}", if desktop { "desktop" } else { "log" });
+}
+
+/// The desktop, started again if it ends.
+struct Desktop {
     id: u32,
     starts: u32,
     next: u64,
 }
 
-impl Shell {
-    fn keep(&mut self, now: u64) {
+impl Desktop {
+    /// Returns whether a new desktop started.
+    fn keep(&mut self, now: u64) -> bool {
         if self.id != 0 && !runtime::is_running::<Pi>(self.id) {
             let status = runtime::wait::<Pi>(self.id);
-            log!("console ended: {status:?}");
+            log!("desktop ended: {status:?}");
             self.id = 0;
             self.next = now + SECOND;
         }
-        if self.id != 0 || self.starts == SHELL_STARTS || now < self.next {
-            return;
+        if self.id != 0 || self.starts == DESKTOP_STARTS || now < self.next {
+            return false;
         }
         self.starts += 1;
-        // It must not run before it is known as the shell.
+        // It must not run before it is known as the desktop.
         let status = interrupt_save();
-        let started = runtime::start::<Pi>("/bin/console", &[]);
+        let started = runtime::start::<Pi>("/bin/desktop", &[]);
         if let Ok(id) = started {
-            picture::reserve_shell(id);
+            picture::reserve_desktop(id);
             self.id = id;
         }
         interrupt_restore(status);
-        log!("console started: {started:?}");
+        log!("desktop started: {started:?}");
         self.next = now + SECOND;
+        started.is_ok()
     }
 }
 
@@ -318,13 +341,24 @@ impl TouchScreen {
 }
 
 pub struct Ui {
-    shell: Shell,
+    desktop: Desktop,
     touch_screen: TouchScreen,
     keyboard: Keyboard,
+    pointer: Pointer,
+    /// The keyboard covers the lower part of the desktop.
+    keyboard_shown: bool,
+    /// The view when the keyboard was last drawn.
+    desktop_view: bool,
+    /// The fingers which are down, one bit per ID, and those which came down on
+    /// the keyboard.
+    fingers_down: u32,
+    keyboard_fingers: u32,
     counts: Counts,
     /// The last sample of the buttons, and the state after debouncing.
     sample: u8,
     held: u8,
+    /// Since when Home has been held.
+    home_since: Option<u64>,
     /// When the tablet was last used.
     used: u64,
     next_poll: u64,
@@ -338,11 +372,12 @@ impl Ui {
     /// Call after the screen was initialized, `now` in ticks.
     pub fn new(now: u64) -> Self {
         log!(
-            "keyboard layout {}; Home returns, Power switches the view, volume scrolls",
+            "keyboard layout {}; Home shows the keyboard, held returns to LineageOS, \
+             Volume Down switches the view",
             layout_name()
         );
         Self {
-            shell: Shell {
+            desktop: Desktop {
                 id: 0,
                 starts: 0,
                 next: 0,
@@ -355,11 +390,17 @@ impl Ui {
                 failures: 0,
             },
             keyboard: Keyboard::new(),
+            pointer: pointer(),
+            keyboard_shown: false,
+            desktop_view: false,
+            fingers_down: 0,
+            keyboard_fingers: 0,
             counts: Counts::default(),
             // Everything counts as pressed at first, so that a button which is
             // held from the start does nothing.
             sample: 0xf,
             held: 0xf,
+            home_since: None,
             used: now,
             next_poll: now,
             next_counts: now + 10 * SECOND,
@@ -376,12 +417,12 @@ impl Ui {
         }
         self.next_poll = now + u64::from(POLL_TICKS);
         self.counts.polls += 1;
-        self.shell.keep(now);
+        if self.desktop.keep(now) {
+            self.pointer = pointer();
+        }
         let mut leave = self.poll_buttons(now);
         self.poll_touch(now);
-        let pixels = window_address(screen::FRAMEBUFFER_PHYSICAL) as *mut u32;
-        // SAFETY: Only this draws below the views.
-        unsafe { self.keyboard.draw(pixels, screen::STRIDE / 4) };
+        self.draw_keyboard();
         if now - self.used >= IDLE_TICKS {
             log!(
                 "no input for {} s: returning to LineageOS",
@@ -392,6 +433,7 @@ impl Ui {
         if leave || now >= self.next_counts {
             self.next_counts = now + 30 * SECOND;
             self.counts.log();
+            log_timing();
         }
         leave
     }
@@ -411,36 +453,78 @@ impl Ui {
         // Two equal samples make a change, against bouncing.
         let stable = next == self.sample;
         self.sample = next;
-        if !stable || next == self.held {
-            return false;
+        if stable && next != self.held {
+            let (down, up) = (next & !self.held, self.held & !next);
+            self.held = next;
+            self.used = now;
+            let bit = |button| u8::from(next & button != 0);
+            log!(
+                "buttons vol+={} vol-={} home={} power={} (GPX0={:#04x} GPX2={:#04x})",
+                bit(VOLUME_UP),
+                bit(VOLUME_DOWN),
+                bit(HOME),
+                bit(POWER),
+                alive_pins().read(GPX0_DAT),
+                alive_pins().read(GPX2_DAT)
+            );
+            if down & HOME != 0 {
+                self.home_since = Some(now);
+            }
+            // A short press of Home shows or hides the keyboard over the desktop,
+            // and leads there from the log.
+            if up & HOME != 0 && self.home_since.take().is_some() {
+                if picture::desktop_shown() {
+                    self.keyboard_shown = !self.keyboard_shown;
+                    picture::set_keyboard(self.keyboard_shown);
+                    self.keyboard.redraw_all();
+                    log!("keyboard shown: {}", self.keyboard_shown);
+                } else {
+                    toggle_view();
+                }
+            }
+            if down & (VOLUME_DOWN | POWER) != 0 {
+                toggle_view();
+            }
         }
-        let down = next & !self.held;
-        self.held = next;
-        self.used = now;
-        let bit = |button| u8::from(next & button != 0);
-        log!(
-            "buttons vol+={} vol-={} home={} power={} (GPX0={:#04x} GPX2={:#04x})",
-            bit(VOLUME_UP),
-            bit(VOLUME_DOWN),
-            bit(HOME),
-            bit(POWER),
-            alive_pins().read(GPX0_DAT),
-            alive_pins().read(GPX2_DAT)
-        );
-        // Page Up and Page Down, which the console scrolls with.
-        if down & VOLUME_UP != 0 {
-            type_extended(0x49);
+        // A long one returns to LineageOS.
+        let leave = self
+            .home_since
+            .is_some_and(|since| now - since >= HOME_LONG_TICKS);
+        if leave {
+            log!("Home held: returning to LineageOS");
         }
-        if down & VOLUME_DOWN != 0 {
-            type_extended(0x51);
+        leave
+    }
+
+    /// Draws the keyboard where it is visible.
+    fn draw_keyboard(&mut self) {
+        let desktop = picture::desktop_shown();
+        if desktop != self.desktop_view {
+            self.desktop_view = desktop;
+            self.keyboard.redraw_all();
+            self.pointer.cancel(&mut push_mouse);
         }
-        if down & POWER != 0 {
-            toggle_view();
+        if desktop && !self.keyboard_shown {
+            return;
         }
-        if down & HOME != 0 {
-            log!("Home: returning to LineageOS");
+        let pixels = window_address(screen::FRAMEBUFFER_PHYSICAL) as *mut u32;
+        // SAFETY: Only this draws the keyboard's part of the screen.
+        unsafe { self.keyboard.draw(pixels, screen::STRIDE / 4) };
+    }
+
+    /// Turns the fingers on the desktop into mouse events.
+    fn poll_pointer(&mut self, fingers: &[Finger], millis: u64) {
+        // Before the desktop drew its pointer, it throws events away.
+        let Some((x, y)) = picture::cursor_position() else {
+            return;
+        };
+        self.pointer.set_viewport(picture::viewport());
+        // Between gestures the desktop has taken all events, and its pointer
+        // says where it really is.
+        if self.pointer.is_idle() && !fingers.is_empty() && !input::has_mouse() {
+            self.pointer.set_position(x, y);
         }
-        down & HOME != 0
+        self.pointer.update(fingers, millis, &mut push_mouse);
     }
 
     fn poll_touch(&mut self, now: u64) {
@@ -457,11 +541,40 @@ impl Ui {
             self.next_report = now + SECOND / 2;
             self.reports += u32::from(self.touch_screen.log_unread_report());
         }
+        // Where a finger came down decides until it lifts, so that dragging over
+        // the keyboard types nothing and the key which changes the view does not
+        // click.
+        let desktop = picture::desktop_shown();
+        let mut keys = [Finger::default(); MAX_FINGERS];
+        let mut mouse = [Finger::default(); MAX_FINGERS];
+        let (mut key_count, mut mouse_count) = (0, 0);
+        let mut down_now = 0;
+        for &finger in &fingers[..count] {
+            let bit = 1u32 << (finger.id % 32);
+            down_now |= bit;
+            if self.fingers_down & bit == 0 {
+                let on_keyboard =
+                    !desktop || self.keyboard_shown && usize::from(finger.y) >= keyboard::TOP;
+                self.keyboard_fingers &= !bit;
+                self.keyboard_fingers |= if on_keyboard { bit } else { 0 };
+            }
+            if self.keyboard_fingers & bit != 0 {
+                keys[key_count] = finger;
+                key_count += 1;
+            } else {
+                mouse[mouse_count] = finger;
+                mouse_count += 1;
+            }
+        }
+        self.fingers_down = down_now;
+        if desktop {
+            self.poll_pointer(&mouse[..mouse_count], now * 1000 / SECOND);
+        }
         let counts = &mut self.counts;
         let (mut typed, mut view, mut down) = (false, false, None);
         let millis = now * 1000 / SECOND;
         self.keyboard
-            .update(&fingers[..count], millis, &mut |output| match output {
+            .update(&keys[..key_count], millis, &mut |output| match output {
                 Output::Down(finger, key) => {
                     counts.touches += 1;
                     down = Some((finger, key));
@@ -473,7 +586,7 @@ impl Ui {
                 }
                 Output::View => view = true,
             });
-        // The console waits for events.
+        // The desktop waits for events.
         if typed {
             sched::notify();
         }
