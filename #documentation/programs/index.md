@@ -25,6 +25,7 @@ This section documents the source directories in [programs/](../../programs/). T
 | `fileserver` | Authenticated HTTP upload/download server | [Fileserver](fileserver.md) |
 | `telnetd` | Password-protected remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
 | `passwd` | Set or change the system network password | [Passwd](passwd.md) |
+| `tunnel` | Offers a port of MantOS on an SSH server | [Tunnel](tunnel.md) |
 | `nslookup` | DNS A-record lookup with an optional server address | [nslookup](nslookup.md) |
 | `ping` | ICMP echo requests with reply and loss statistics | [ping](ping.md) |
 | `fetch` | HTTP downloads to the console or a file | [fetch](fetch.md) |
