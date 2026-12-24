@@ -150,7 +150,7 @@ pub fn image<T: Target>(canvas: &Canvas, address: u64, pixels: u64, palette: u64
         return 0;
     }
     let length = (height as usize - 1) * stride as usize + width as usize;
-    let Some(source) = T::user_memory(pixels, length, false) else {
+    let Some(source) = T::user_buffer(pixels, length, false) else {
         return 0;
     };
     // SAFETY: The program may read all of it, and it does not run meanwhile.

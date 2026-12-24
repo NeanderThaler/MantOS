@@ -578,26 +578,36 @@ pub fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
     if output.is_empty() {
         return true;
     }
-    if !valid_user_range(address, output.len()) {
-        return false;
-    }
-    unsafe {
-        core::ptr::copy_nonoverlapping(address as *const u8, output.as_mut_ptr(), output.len());
-    }
-    true
+    crate::sched::hold();
+    let result = (|| {
+        if !valid_user_range(address, output.len()) {
+            return false;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(address as *const u8, output.as_mut_ptr(), output.len());
+        }
+        true
+    })();
+    crate::sched::release();
+    result
 }
 
 pub fn copy_to_user(address: u64, input: &[u8]) -> bool {
     if input.is_empty() {
         return true;
     }
-    if !valid_user_range_write(address, input.len(), true) {
-        return false;
-    }
-    unsafe {
-        core::ptr::copy_nonoverlapping(input.as_ptr(), address as *mut u8, input.len());
-    }
-    true
+    crate::sched::hold();
+    let result = (|| {
+        if !valid_user_range_write(address, input.len(), true) {
+            return false;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(input.as_ptr(), address as *mut u8, input.len());
+        }
+        true
+    })();
+    crate::sched::release();
+    result
 }
 
 #[cfg(test)]

@@ -353,6 +353,7 @@ mod hardware {
     use mantos_core::blocks::{order_for, BlockAccess, BlockAllocator};
     use mantos_core::extra_memory::{self, Area};
     use mantos_core::pages::MemoryRegion;
+    use mantos_core::runtime::{self, ERROR_BUSY};
     use mantos_core::process::Process;
 
     use super::*;
@@ -699,13 +700,14 @@ mod hardware {
         mapped
     }
 
-    pub fn unmap_shared(process: *mut Process, address: u64) -> bool {
+    pub fn unmap_shared(process: *mut Process, owner: u32, address: u64) -> bool {
         if address > u32::MAX as u64 {
             return false;
         }
         crate::sched::hold();
         let status = interrupt_save();
-        let unmapped = space_of(process).unmap_shared(address as u32);
+        let unmapped = !runtime::user_range_busy::<crate::process::Pi>(owner, address, PAGE as u64)
+            && space_of(process).unmap_shared(address as u32);
         interrupt_restore(status);
         crate::sched::release();
         unmapped
@@ -732,8 +734,16 @@ mod hardware {
     pub fn unmap(process: *mut Process, address: u64, length: u64) -> i64 {
         crate::sched::hold();
         let status = interrupt_save();
-        let area = area(process);
-        let result = extra_memory::unmap(&mut space_of(process), &area, address, length);
+        let result = if runtime::user_range_busy::<crate::process::Pi>(
+            crate::process::current_id(),
+            address,
+            length,
+        ) {
+            i64::from(ERROR_BUSY)
+        } else {
+            let area = area(process);
+            extra_memory::unmap(&mut space_of(process), &area, address, length)
+        };
         if result == 0 {
             unsafe { (*process).extra_pages -= length.div_ceil(PAGE as u64) };
         }

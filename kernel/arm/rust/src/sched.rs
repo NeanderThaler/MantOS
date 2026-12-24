@@ -161,6 +161,8 @@ pub fn spawn_user(
 ) -> bool {
     spawn_user_at(
         process,
+        process,
+        id,
         id,
         entry,
         stack_end,
@@ -173,6 +175,8 @@ pub fn spawn_user(
 /// Makes an additional thread of a program ready to enter its program.
 pub fn spawn_user_at(
     process: usize,
+    program: usize,
+    program_id: u32,
     id: u32,
     entry: usize,
     stack_end: usize,
@@ -205,6 +209,7 @@ pub fn spawn_user_at(
             };
             *scheduler().context(thread) = context;
         }
+        scheduler().set_program(thread, program, program_id);
         scheduler().make_ready(thread, id);
         scheduler().notify(EVENT_PROCESS);
     }
@@ -237,6 +242,24 @@ pub fn kill_user(process: usize) {
 
 pub fn current_process() -> Option<usize> {
     locked(|scheduler| scheduler.current_process())
+}
+
+#[cfg(not(test))]
+pub fn current_program() -> Option<usize> {
+    mantos_core::sched::current_program()
+}
+#[cfg(test)]
+pub fn current_program() -> Option<usize> {
+    locked(|scheduler| scheduler.current_program())
+}
+
+#[cfg(not(test))]
+pub fn current_program_id() -> Option<u32> {
+    mantos_core::sched::current_program_id()
+}
+#[cfg(test)]
+pub fn current_program_id() -> Option<u32> {
+    locked(|scheduler| scheduler.current_program_id())
 }
 
 pub fn state(thread: usize) -> State {

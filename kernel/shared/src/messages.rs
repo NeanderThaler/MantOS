@@ -777,9 +777,7 @@ impl Messages {
                     if unsafe { (*handle).step } != 0 {
                         let address = unsafe { (*handle).address }
                             + (unsafe { (*handle).step } - 1) as u64 * PAGE_SIZE;
-                        if !T::unmap_shared_page(unsafe { (*handle).owner }, address) {
-                            return Err(Error::InvalidHandle);
-                        }
+                        unmap_shared::<T>(unsafe { (*handle).owner }, address)?;
                         unsafe { (*handle).step -= 1 };
                     } else if unsafe { (*shared).allocated } != 0 {
                         let index = unsafe { (*shared).allocated } - 1;
@@ -813,7 +811,7 @@ impl Messages {
                     return Ok(false);
                 }
                 if !append_page::<T>(shared, page) {
-                    T::unmap_shared_page(unsafe { (*handle).owner }, address);
+                    unmap_shared::<T>(unsafe { (*handle).owner }, address)?;
                     T::free_page(page);
                     failed = true;
                     return Ok(false);
@@ -848,9 +846,7 @@ impl Messages {
                     if unsafe { (*handle).step } != 0 {
                         let address = unsafe { (*handle).address }
                             + (unsafe { (*handle).step } - 1) as u64 * PAGE_SIZE;
-                        if !T::unmap_shared_page(unsafe { (*handle).owner }, address) {
-                            return Err(Error::InvalidHandle);
-                        }
+                        unmap_shared::<T>(unsafe { (*handle).owner }, address)?;
                         unsafe { (*handle).step -= 1 };
                         return Ok(None);
                     }
@@ -934,9 +930,7 @@ impl Messages {
                 }
                 let address =
                     unsafe { (*handle).address } + unsafe { (*handle).step } as u64 * PAGE_SIZE;
-                if !T::unmap_shared_page(owner, address) {
-                    return Err(Error::InvalidHandle);
-                }
+                unmap_shared::<T>(owner, address)?;
                 unsafe { (*handle).step += 1 };
                 Ok(false)
             })?;
@@ -945,6 +939,17 @@ impl Messages {
             }
             T::pause();
         }
+    }
+}
+
+fn unmap_shared<T: Target>(owner: u32, address: u64) -> Result<()> {
+    if runtime::user_range_busy::<T>(owner, address, PAGE_SIZE as u64) {
+        return Err(Error::Busy);
+    }
+    if T::unmap_shared_page(owner, address) {
+        Ok(())
+    } else {
+        Err(Error::InvalidHandle)
     }
 }
 

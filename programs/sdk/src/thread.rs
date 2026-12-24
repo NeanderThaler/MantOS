@@ -131,11 +131,15 @@ pub fn current() -> usize {
 /// The PC reads the pointer through `fs:0`; ARM reads TPIDRURO directly.
 pub fn pointer() -> usize {
     #[cfg(target_arch = "x86_64")]
-    let pointer: usize;
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        core::arch::asm!("mov {}, qword ptr fs:[0]", out(reg) pointer, options(nomem, nostack));
-    }
+    let pointer: usize = if current() < 0x4000_0000 {
+        0
+    } else {
+        let pointer: usize;
+        unsafe {
+            core::arch::asm!("mov {}, qword ptr fs:[0]", out(reg) pointer, options(nomem, nostack));
+        }
+        pointer
+    };
     #[cfg(target_arch = "arm")]
     let pointer: usize;
     #[cfg(target_arch = "arm")]
@@ -190,7 +194,10 @@ impl<T> Mutex<T> {
             }
             let expected = self.state.load(Ordering::Acquire);
             if expected == 1 {
-                let _ = futex_wait(&self.state as *const AtomicU32 as usize, 1, 0);
+                let _ = self.state.compare_exchange(1, 2, Ordering::Acquire, Ordering::Relaxed);
+            }
+            if self.state.load(Ordering::Acquire) == 2 {
+                let _ = futex_wait(&self.state as *const AtomicU32 as usize, 2, 0);
             }
         }
         MutexGuard { mutex: self }
@@ -217,8 +224,9 @@ impl<T> DerefMut for MutexGuard<'_, T> {
 
 impl<T> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
-        self.mutex.state.store(0, Ordering::Release);
-        futex_wake(&self.mutex.state as *const AtomicU32 as usize, 1);
+        if self.mutex.state.swap(0, Ordering::AcqRel) == 2 {
+            futex_wake(&self.mutex.state as *const AtomicU32 as usize, u32::MAX);
+        }
     }
 }
 
