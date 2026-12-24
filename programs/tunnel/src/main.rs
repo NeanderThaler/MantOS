@@ -19,6 +19,7 @@ use sunset::ed25519_dalek::SigningKey;
 
 const FIRST_RETRY_TICKS: u64 = 500;
 const LAST_RETRY_TICKS: u64 = 6_000;
+const RANDOM_WAIT_SECONDS: u32 = 30;
 
 #[cfg(not(test))]
 #[panic_handler]
@@ -119,8 +120,16 @@ fn run() -> Result<(), &'static str> {
         config::Error::Line(_) => "tunnel.yml has a wrong line",
         config::Error::Missing => "tunnel.yml needs server, user and host_key",
     })?;
-    if !sdk::secure_random(&mut [0]) {
-        return Err("this machine has no hardware random numbers, so it cannot use SSH safely");
+    // The generator of the Raspberry Pi gives nothing for a moment after the start.
+    let mut waits = 0;
+    while !sdk::secure_random(&mut [0]) {
+        if waits == RANDOM_WAIT_SECONDS {
+            return Err("this machine has no hardware random numbers, so it cannot use SSH safely");
+        }
+        if !pause(100) {
+            return Ok(());
+        }
+        waits += 1;
     }
     let seed = load_seed().map_err(|error| match error {
         KeyError::Missing => "there is no key; run: tunnel key",
