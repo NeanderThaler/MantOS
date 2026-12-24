@@ -91,7 +91,10 @@ fn stop(id: u32) {
 }
 
 fn shared_once() -> u64 {
-    let before = sdk::system_info().memory_used_bytes;
+    let Some(before) = quiet_memory() else {
+        sdk::write_str("shared-once: memory did not become quiet\n");
+        return 1;
+    };
     let Some(service) = start(&["share-serve"]) else {
         return 1;
     };
@@ -116,7 +119,10 @@ fn shared_once() -> u64 {
         return 1;
     }
     stop(service);
-    let after = sdk::system_info().memory_used_bytes;
+    let Some(after) = quiet_memory() else {
+        sdk::write_str("shared-once: memory did not become quiet\n");
+        return 1;
+    };
     if before != after {
         sdk::write_str("shared-once: memory leaked\n");
         return 1;
@@ -124,8 +130,24 @@ fn shared_once() -> u64 {
     0
 }
 
+fn quiet_memory() -> Option<u64> {
+    let mut previous = sdk::system_info().memory_used_bytes;
+    for _ in 0..20 {
+        sleep(5);
+        let current = sdk::system_info().memory_used_bytes;
+        if current == previous {
+            return Some(current);
+        }
+        previous = current;
+    }
+    None
+}
+
 fn test() -> u64 {
-    let before = sdk::system_info().memory_used_bytes;
+    let Some(before) = quiet_memory() else {
+        sdk::write_str("messages-test: memory did not become quiet\n");
+        return 1;
+    };
     let Some(service) = start(&["hold"]) else {
         return 1;
     };
@@ -167,7 +189,10 @@ fn test() -> u64 {
         sdk::write_str("messages-test: shared round trip failed\n");
         return 1;
     }
-    let after = sdk::system_info().memory_used_bytes;
+    let Some(after) = quiet_memory() else {
+        sdk::write_str("messages-test: memory did not become quiet\n");
+        return 1;
+    };
     let mut output = [0u8; 64];
     let length = number(&mut output, before);
     sdk::write_str("messages-test memory-before=");
