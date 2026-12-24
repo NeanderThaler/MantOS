@@ -199,7 +199,7 @@ The [network interface](../kernel/shared/src/net/calls.rs) is nonblocking. For T
 | 31 | `SYS_NET_CLOSE` | `fd: word` | Releases the descriptor; returns `0`. The connection finishes in the background and is reset after 10 seconds if the peer does not respond. |
 | 67 | `SYS_NET_CONNECT` | `fd: word`, `ipv4: u32`, `port: u16` | Starts a TCP connection from a socket descriptor, or reports its state. Returns `-2` while connecting, `0` when connected, `-4` refused, `-5` timeout, or `-6` for no route, cable, or address; invalid descriptors return `-3`. |
 | 68 | `SYS_FS_MAKE_DIR` | `path: ptr` | `1` if a directory was created, `0` otherwise. |
-| 69 | `SYS_RANDOM` | `out: ptr`, `length: word` | Fills at most 256 bytes with random bytes mixed from the target entropy source and time; returns `1` on success or `0` on failure. |
+| 69 | `SYS_RANDOM` | `out: ptr`, `length: word`, `hardware_only: word` | Fills at most 256 bytes with random bytes mixed from the target entropy source and time; returns `1` on success or `0` on failure. Without a generator (tablet, PC without RDRAND) only the time differs, which is not enough for secret keys; a nonzero `hardware_only` makes the call fail there instead. |
 
 A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. Closing a listener resets connections that nobody accepted yet. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.
 

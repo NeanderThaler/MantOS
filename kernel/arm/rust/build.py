@@ -1,6 +1,7 @@
 """Cross-build the ARMv6 smoke object and check its linked calling convention."""
 
 import argparse
+import base64
 import hashlib
 import ipaddress
 import json
@@ -145,7 +146,51 @@ def settings_files(address, gateway, dns, startup, test_modules=False):
             "algorithm: pbkdf2-sha256\niterations: 20000\n"
             f"salt: {salt.hex()}\nhash: {digest.hex()}\n"
         )
+    tunnel = os.environ.get("MANTOS_TUNNEL")
+    if tunnel:
+        key = os.environ.get("MANTOS_TUNNEL_KEY")
+        if not key:
+            raise ValueError("MANTOS_TUNNEL needs MANTOS_TUNNEL_KEY")
+        files["tunnel.yml"] = Path(tunnel).read_text(encoding="utf-8")
+        files["tunnel.key"] = ssh_key_seed(key).hex() + "\n"
+        if "/bin/tunnel" not in startup:
+            files["startup.yml"] += "  - /bin/tunnel\n"
     return files
+
+
+def ssh_key_seed(path):
+    """The secret of an Ed25519 key without passphrase, as ssh-keygen writes it."""
+    error = ValueError(f"{path} is not an Ed25519 key without passphrase")
+    lines = Path(path).read_text(encoding="ascii").splitlines()
+    data = base64.b64decode("".join(line for line in lines if not line.startswith("-")))
+    magic = b"openssh-key-v1\0"
+    if not data.startswith(magic):
+        raise error
+    offset = len(magic)
+
+    def number():
+        nonlocal offset
+        offset += 4
+        return int.from_bytes(data[offset - 4:offset], "big")
+
+    def string():
+        nonlocal offset
+        length = number()
+        offset += length
+        return data[offset - length:offset]
+
+    if (string(), string(), string(), number()) != (b"none", b"none", b"", 1):
+        raise error
+    string()  # the public key
+    data, offset = string(), 0
+    number(), number()  # check numbers
+    if string() != b"ssh-ed25519":
+        raise error
+    string()  # the public key again
+    secret = string()
+    if len(secret) != 64:
+        raise error
+    return secret[:32]
 
 
 def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=()):
@@ -154,10 +199,10 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
     programs.mkdir(parents=True, exist_ok=True)
     script = ROOT.parents[2] / "programs/sdk/linker_arm.ld"
     flags = ["-Ctarget-cpu=arm1176jzf-s", "-Crelocation-model=static", f"-Clink-arg=-T{script}",
-             "-Clink-arg=-zmax-page-size=4096"]
+             "-Clink-arg=-zmax-page-size=4096", '--cfg=getrandom_backend="custom"']
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    names = ["console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker", *extra]
+    names = ["console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "tunnel", "webserver", "worker", *extra]
     if test_modules:
         names.append("testmodule")
     for name in names:
@@ -184,9 +229,10 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
     settings = settings_files(address, gateway, dns, startup, test_modules)
     for name, content in settings.items():
         update(programs / name, content.encode())
-    if "password.yml" not in settings:
-        (programs / "password.yml").unlink(missing_ok=True)
-    # Without a password there is no such file, so the list is not fixed.
+    for name in ("password.yml", "tunnel.yml", "tunnel.key"):
+        if name not in settings:
+            (programs / name).unlink(missing_ok=True)
+    # Without a password or tunnel there are no such files, so the list is not fixed.
     entries = "".join(f'setting!("{name}"),\n' for name in settings)
     (programs / "settings.rs").write_text(f"RamEntry::directory(\"conf\", &[\n{entries}])\n")
     os.environ["MANTOS_PROGRAMS"] = str(programs)
