@@ -46,6 +46,7 @@ def main():
         print(output)
         user.expect("/tmp/stdtest env-test", "Hello from std: {}\r\nsum 385\r\nenv var-ok cwd-ok 1\r\n")
         user.expect("/tmp/stdtest files-test", "Hello from std: {}\r\nsum 385\r\nfiles ok\r\n")
+        user.expect("/tmp/stdtest folder-test", "folder ok 3\r\n")
         output = user.command("/tmp/stdtest process-test")
         assert "process ok" in output, output
         print(output)

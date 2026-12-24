@@ -1,6 +1,6 @@
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/build.rs library/std/build.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/build.rs library/std/build.rs
 --- library-original/std/build.rs	2026-12-21 11:45:55.812232976 +0100
-+++ library/std/build.rs	2026-12-24 16:04:41.975001240 +0100
++++ library/std/build.rs	2026-12-24 16:57:50.711307876 +0100
 @@ -58,6 +58,7 @@
          || target_os == "nuttx"
          || target_os == "cygwin"
@@ -9,9 +9,30 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/build.rs library/std/b
  
          // See src/bootstrap/src/core/build_steps/synthetic_targets.rs
          || env::var("RUSTC_BOOTSTRAP_SYNTHETIC_TARGET").is_ok()
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/alloc/mantos.rs library/std/src/sys/alloc/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/process.rs library/std/src/process.rs
+--- library-original/std/src/process.rs	2026-12-21 11:45:56.116232875 +0100
++++ library/std/src/process.rs	2026-12-24 16:57:50.711705130 +0100
+@@ -2486,6 +2486,9 @@
+     pub fn wait_with_output(mut self) -> io::Result<Output> {
+         drop(self.stdin.take());
+ 
++        #[cfg(target_os = "mantos")]
++        let status = self.wait()?;
++
+         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+         match (self.stdout.take(), self.stderr.take()) {
+             (None, None) => {}
+@@ -2503,6 +2506,7 @@
+             }
+         }
+ 
++        #[cfg(not(target_os = "mantos"))]
+         let status = self.wait()?;
+         Ok(Output { status, stdout, stderr })
+     }
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/alloc/mantos.rs library/std/src/sys/alloc/mantos.rs
 --- library-original/std/src/sys/alloc/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/alloc/mantos.rs	2026-12-24 16:04:41.975329676 +0100
++++ library/std/src/sys/alloc/mantos.rs	2026-12-24 16:57:50.713120219 +0100
 @@ -0,0 +1,44 @@
 +mod mantos_heap;
 +
@@ -57,9 +78,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/alloc/mantos.r
 +pub unsafe fn realloc(pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
 +    heap().reallocate(pointer, &layout, new_size)
 +}
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/alloc/mod.rs library/std/src/sys/alloc/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/alloc/mod.rs library/std/src/sys/alloc/mod.rs
 --- library-original/std/src/sys/alloc/mod.rs	2026-12-21 11:45:55.828232970 +0100
-+++ library/std/src/sys/alloc/mod.rs	2026-12-24 16:04:41.975421944 +0100
++++ library/std/src/sys/alloc/mod.rs	2026-12-24 16:57:50.713266067 +0100
 @@ -108,6 +108,10 @@
          mod zkvm;
          use zkvm as imp;
@@ -71,9 +92,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/alloc/mod.rs l
  }
  
  pub use imp::{alloc, dealloc, realloc};
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/args/mantos.rs library/std/src/sys/args/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/args/mantos.rs library/std/src/sys/args/mantos.rs
 --- library-original/std/src/sys/args/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/args/mantos.rs	2026-12-24 16:04:41.975966045 +0100
++++ library/std/src/sys/args/mantos.rs	2026-12-24 16:57:50.713881618 +0100
 @@ -0,0 +1,44 @@
 +pub use super::common::Args;
 +use crate::ffi::OsString;
@@ -119,9 +140,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/args/mantos.rs
 +    }
 +    Args::new(values)
 +}
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/args/mod.rs library/std/src/sys/args/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/args/mod.rs library/std/src/sys/args/mod.rs
 --- library-original/std/src/sys/args/mod.rs	2026-12-21 11:45:55.869932636 +0100
-+++ library/std/src/sys/args/mod.rs	2026-12-24 16:04:41.976118323 +0100
++++ library/std/src/sys/args/mod.rs	2026-12-24 16:57:50.714088775 +0100
 @@ -10,6 +10,7 @@
      target_os = "uefi",
      target_os = "wasi",
@@ -141,9 +162,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/args/mod.rs li
      _ => {
          mod unsupported;
          pub use unsupported::*;
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/env/mantos.rs library/std/src/sys/env/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/env/mantos.rs library/std/src/sys/env/mantos.rs
 --- library-original/std/src/sys/env/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/env/mantos.rs	2026-12-24 16:04:41.976272490 +0100
++++ library/std/src/sys/env/mantos.rs	2026-12-24 16:57:50.714367921 +0100
 @@ -0,0 +1,60 @@
 +pub use super::common::Env;
 +use crate::ffi::{OsStr, OsString};
@@ -205,9 +226,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/env/mantos.rs 
 +pub unsafe fn unsetenv(_: &OsStr) -> io::Result<()> {
 +    Err(io::Error::from(io::ErrorKind::Unsupported))
 +}
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/env/mod.rs library/std/src/sys/env/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/env/mod.rs library/std/src/sys/env/mod.rs
 --- library-original/std/src/sys/env/mod.rs	2026-12-21 11:45:55.876232954 +0100
-+++ library/std/src/sys/env/mod.rs	2026-12-24 16:04:41.976396868 +0100
++++ library/std/src/sys/env/mod.rs	2026-12-24 16:57:50.714868673 +0100
 @@ -11,6 +11,7 @@
      target_os = "uefi",
      target_os = "wasi",
@@ -227,9 +248,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/env/mod.rs lib
      _ => {
          mod unsupported;
          pub use unsupported::*;
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/exit.rs library/std/src/sys/exit.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/exit.rs library/std/src/sys/exit.rs
 --- library-original/std/src/sys/exit.rs	2026-12-21 11:45:56.176232855 +0100
-+++ library/std/src/sys/exit.rs	2026-12-24 16:04:41.976554556 +0100
++++ library/std/src/sys/exit.rs	2026-12-24 16:57:50.715099469 +0100
 @@ -145,6 +145,7 @@
          }
          target_os = "windows" => unsafe { crate::sys::pal::c::ExitProcess(code as u32) },
@@ -238,10 +259,10 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/exit.rs librar
          _ => {
              let _ = code;
              crate::intrinsics::abort_immediate()
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs library/std/src/sys/fs/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/fs/mantos.rs library/std/src/sys/fs/mantos.rs
 --- library-original/std/src/sys/fs/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/fs/mantos.rs	2026-12-24 16:04:41.978163993 +0100
-@@ -0,0 +1,621 @@
++++ library/std/src/sys/fs/mantos.rs	2026-12-24 16:57:50.715332420 +0100
+@@ -0,0 +1,724 @@
 +use crate::ffi::OsString;
 +use crate::fmt;
 +use crate::fs::TryLockError;
@@ -263,6 +284,13 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs l
 +struct FileRequest {
 +    position: u64,
 +    length: u64,
++}
++
++#[repr(C)]
++struct FolderRequest {
++    cursor: u64,
++    capacity: u64,
++    returned: u64,
 +}
 +
 +#[repr(C)]
@@ -299,6 +327,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs l
 +fn path_exists(path: &Path) -> io::Result<bool> {
 +    let buffer = path_buffer(path)?;
 +    let file = crate::sys::mantos::call1(12, buffer.as_ptr() as usize);
++    if file == -4 {
++        return Ok(false);
++    }
 +    if file < 0 {
 +        return Err(error(file));
 +    }
@@ -306,6 +337,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs l
 +        return Ok(true);
 +    }
 +    let directory = crate::sys::mantos::call1(5, buffer.as_ptr() as usize);
++    if directory == -4 {
++        return Ok(false);
++    }
 +    if directory < 0 {
 +        return Err(error(directory));
 +    }
@@ -315,7 +349,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs l
 +fn directory(path: &Path) -> io::Result<bool> {
 +    let buffer = path_buffer(path)?;
 +    let result = crate::sys::mantos::call1(5, buffer.as_ptr() as usize);
-+    if result < 0 {
++    if result == -4 {
++        Ok(false)
++    } else if result < 0 {
 +        Err(error(result))
 +    } else {
 +        Ok(result == 1)
@@ -481,6 +517,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs l
 +    handle: u32,
 +    position: core::cell::UnsafeCell<u64>,
 +    path: PathBuf,
++    readable: bool,
++    writable: bool,
++    append: bool,
 +}
 +
 +// MantOS currently has one thread. The kernel also serializes handle operations.
@@ -533,7 +572,26 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs l
 +            handle: handle as u32,
 +            position: core::cell::UnsafeCell::new(0),
 +            path: absolute,
++            readable: options.read,
++            writable: options.write || options.append,
++            append: options.append,
 +        })
++    }
++
++    pub fn stream_path(&self) -> &Path {
++        &self.path
++    }
++
++    pub fn stream_readable(&self) -> bool {
++        self.readable
++    }
++
++    pub fn stream_writable(&self) -> bool {
++        self.writable
++    }
++
++    pub fn stream_append(&self) -> bool {
++        self.append
 +    }
 +
 +    fn position(&self) -> u64 {
@@ -736,21 +794,30 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs l
 +            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
 +        }
 +        let buffer = path_buffer(path)?;
-+        boolean(crate::sys::mantos::call1(68, buffer.as_ptr() as usize))
++        let result = crate::sys::mantos::call1(68, buffer.as_ptr() as usize);
++        if result == 0 {
++            Err(io::Error::from(io::ErrorKind::NotFound))
++        } else {
++            boolean(result)
++        }
 +    }
 +}
 +
-+pub struct ReadDir;
++pub struct ReadDir {
++    path: PathBuf,
++    entries: Vec<DirEntry>,
++    index: usize,
++}
 +
 +impl ReadDir {
 +    pub fn dir(&self) -> io::Result<Dir> {
-+        Err(unsupported())
++        Dir::open_for_traversal(&self.path)
 +    }
 +}
 +
 +impl fmt::Debug for ReadDir {
 +    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-+        formatter.write_str("ReadDir")
++        formatter.debug_struct("ReadDir").field("path", &self.path).finish()
 +    }
 +}
 +
@@ -758,40 +825,96 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs l
 +    type Item = io::Result<DirEntry>;
 +
 +    fn next(&mut self) -> Option<Self::Item> {
-+        None
++        let entry = self.entries.get(self.index)?;
++        self.index += 1;
++        Some(Ok(entry.clone()))
 +    }
 +}
 +
-+impl Drop for ReadDir {
-+    fn drop(&mut self) {}
++#[derive(Clone)]
++pub struct DirEntry {
++    path: PathBuf,
++    name: OsString,
++    attr: FileAttr,
 +}
-+
-+pub struct DirEntry;
 +
 +impl DirEntry {
 +    pub fn path(&self) -> PathBuf {
-+        PathBuf::new()
++        self.path.clone()
 +    }
 +
 +    pub fn file_name(&self) -> OsString {
-+        OsString::new()
++        self.name.clone()
 +    }
 +
 +    pub fn metadata(&self) -> io::Result<FileAttr> {
-+        Err(unsupported())
++        Ok(self.attr)
 +    }
 +
 +    pub fn file_type(&self) -> io::Result<FileType> {
-+        Err(unsupported())
++        Ok(self.attr.file_type())
 +    }
 +}
 +
-+impl Drop for DirEntry {
-+    fn drop(&mut self) {}
++fn read_u64(bytes: &[u8], offset: usize) -> u64 {
++    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 +}
 +
-+pub fn readdir(_path: &Path) -> io::Result<ReadDir> {
-+    Err(unsupported())
++fn read_u32(bytes: &[u8], offset: usize) -> u32 {
++    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
++}
++
++pub fn readdir(path: &Path) -> io::Result<ReadDir> {
++    let path = absolute_path(path)?;
++    let buffer = path_buffer(&path)?;
++    let mut output = vec![0u8; 4096];
++    let mut request = FolderRequest { cursor: 0, capacity: output.len() as u64, returned: 0 };
++    let mut entries = Vec::new();
++    loop {
++        let previous_cursor = request.cursor;
++        let result = crate::sys::mantos::call3(
++            124,
++            buffer.as_ptr() as usize,
++            &mut request as *mut FolderRequest as usize,
++            output.as_mut_ptr() as usize,
++        );
++        if result != 0 {
++            return Err(error(result));
++        }
++        if request.returned == 0 {
++            break;
++        }
++        if request.cursor == previous_cursor {
++            return Err(io::Error::from(io::ErrorKind::Other));
++        }
++        let count = request.returned as usize;
++        let mut offset = 0usize;
++        for _ in 0..count {
++            if output.len().saturating_sub(offset) < 24 {
++                return Err(io::Error::from(io::ErrorKind::Other));
++            }
++            let size = read_u64(&output, offset);
++            let time = read_u64(&output, offset + 8);
++            let kind = read_u32(&output, offset + 16) as u64;
++            let name_length = read_u32(&output, offset + 20) as usize;
++            let length = 24usize.checked_add(name_length).and_then(|value| value.checked_add(7))
++                .map(|value| value / 8 * 8)
++                .ok_or_else(|| io::Error::from(io::ErrorKind::Other))?;
++            if name_length == 0 || length > output.len().saturating_sub(offset) {
++                return Err(io::Error::from(io::ErrorKind::Other));
++            }
++            let name_bytes = output[offset + 24..offset + 24 + name_length].to_vec();
++            let name = unsafe { OsString::from_encoded_bytes_unchecked(name_bytes) };
++            let entry_path = path.join(&name);
++            entries.push(DirEntry {
++                path: entry_path,
++                name,
++                attr: FileAttr { size, kind, time },
++            });
++            offset += length;
++        }
++    }
++    Ok(ReadDir { path, entries, index: 0 })
 +}
 +
 +pub fn unlink(path: &Path) -> io::Result<()> {
@@ -860,12 +983,13 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs l
 +    Err(unsupported())
 +}
 +
++pub use super::common::remove_dir_all;
 +pub use super::unsupported::{
-+    canonicalize, copy, link, readlink, remove_dir_all, rename_noreplace, symlink,
++    canonicalize, copy, link, readlink, rename_noreplace, symlink,
 +};
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mod.rs library/std/src/sys/fs/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/fs/mod.rs library/std/src/sys/fs/mod.rs
 --- library-original/std/src/sys/fs/mod.rs	2026-12-21 11:45:55.869932636 +0100
-+++ library/std/src/sys/fs/mod.rs	2026-12-24 16:04:41.978350050 +0100
++++ library/std/src/sys/fs/mod.rs	2026-12-24 16:57:50.717047052 +0100
 @@ -47,6 +47,12 @@
          mod vexos;
          use vexos as imp;
@@ -879,9 +1003,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mod.rs libr
      _ => {
          mod unsupported;
          use unsupported as imp;
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/io/error/mod.rs library/std/src/sys/io/error/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/io/error/mod.rs library/std/src/sys/io/error/mod.rs
 --- library-original/std/src/sys/io/error/mod.rs	2026-12-21 11:45:55.864232960 +0100
-+++ library/std/src/sys/io/error/mod.rs	2026-12-24 16:04:41.978598816 +0100
++++ library/std/src/sys/io/error/mod.rs	2026-12-24 16:57:50.717230349 +0100
 @@ -31,7 +31,7 @@
          mod xous;
          pub use xous::*;
@@ -891,10 +1015,10 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/io/error/mod.r
          mod generic;
          pub use generic::*;
      }
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/mantos.rs library/std/src/sys/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/mantos.rs library/std/src/sys/mantos.rs
 --- library-original/std/src/sys/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/mantos.rs	2026-12-24 16:04:41.979168518 +0100
-@@ -0,0 +1,133 @@
++++ library/std/src/sys/mantos.rs	2026-12-24 16:57:50.717814169 +0100
+@@ -0,0 +1,134 @@
 +use core::arch::asm;
 +
 +#[inline]
@@ -1000,8 +1124,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/mantos.rs libr
 +pub fn write_bytes(bytes: &[u8], error: bool) -> (usize, bool) {
 +    let number = if error { 93 } else { 22 };
 +    let mut written = 0usize;
++    let chunk = if error { 1024 } else { 4096 };
 +    while written < bytes.len() {
-+        let part = &bytes[written..bytes.len().min(written + 4096)];
++        let part = &bytes[written..bytes.len().min(written + chunk)];
 +        let result = call2(number, part.as_ptr() as usize, part.len());
 +        if result <= 0 || result as usize > part.len() {
 +            return (written, true);
@@ -1028,9 +1153,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/mantos.rs libr
 +    }
 +    true
 +}
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/mod.rs library/std/src/sys/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/mod.rs library/std/src/sys/mod.rs
 --- library-original/std/src/sys/mod.rs	2026-12-21 11:45:55.872232957 +0100
-+++ library/std/src/sys/mod.rs	2026-12-24 16:04:41.979464403 +0100
++++ library/std/src/sys/mod.rs	2026-12-24 16:57:50.717943127 +0100
 @@ -5,6 +5,9 @@
  mod pal;
  mod personality;
@@ -1041,9 +1166,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/mod.rs library
  pub mod alloc;
  pub mod args;
  pub mod backtrace;
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/net/connection/mantos/mantos_dns.rs library/std/src/sys/net/connection/mantos/mantos_dns.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/net/connection/mantos/mantos_dns.rs library/std/src/sys/net/connection/mantos/mantos_dns.rs
 --- library-original/std/src/sys/net/connection/mantos/mantos_dns.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/net/connection/mantos/mantos_dns.rs	2026-12-24 16:04:41.980804405 +0100
++++ library/std/src/sys/net/connection/mantos/mantos_dns.rs	2026-12-24 16:57:50.719122770 +0100
 @@ -0,0 +1,220 @@
 +use crate::sys::mantos;
 +
@@ -1265,350 +1390,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/net/connection
 +    Err(last)
 +}
 +
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/net/connection/mantos/mantos_dns_codec.rs library/std/src/sys/net/connection/mantos/mantos_dns_codec.rs
---- library-original/std/src/sys/net/connection/mantos/mantos_dns_codec.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/net/connection/mantos/mantos_dns_codec.rs	2026-12-24 16:04:41.980923793 +0100
-@@ -0,0 +1,337 @@
-+//! Allocation-free DNS A-record wire codec shared by the SDK and kernel.
-+
-+pub const MAX_ADDRESSES: usize = 8;
-+pub const PACKET_CAPACITY: usize = 512;
-+const MAX_CNAME_STEPS: usize = 8;
-+const MAX_POINTER_JUMPS: usize = 16;
-+
-+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-+pub enum DnsError {
-+    InvalidName,
-+    NoServer,
-+    NoNetwork,
-+    NotFound,
-+    NoAddress,
-+    Refused,
-+    Timeout,
-+    BadAnswer,
-+}
-+
-+impl DnsError {
-+    pub const fn message(self) -> &'static str {
-+        match self {
-+            Self::InvalidName => "invalid name",
-+            Self::NoServer => "no DNS server is configured",
-+            Self::NoNetwork => "no network address or connection",
-+            Self::NotFound => "name does not exist",
-+            Self::NoAddress => "name has no IPv4 address",
-+            Self::Refused => "DNS server refused the query",
-+            Self::Timeout => "DNS server did not answer",
-+            Self::BadAnswer => "DNS server returned a bad answer",
-+        }
-+    }
-+}
-+
-+#[derive(Clone, Copy)]
-+struct Name {
-+    bytes: [u8; 255],
-+    length: usize,
-+}
-+
-+impl Name {
-+    const EMPTY: Self = Self { bytes: [0; 255], length: 0 };
-+
-+    fn from_query(query: &[u8]) -> Option<Self> {
-+        let mut name = Self::EMPTY;
-+        let mut at = 12usize;
-+        loop {
-+            let length = usize::from(*query.get(at)?);
-+            at += 1;
-+            if length == 0 {
-+                if at - 12 > 255 {
-+                    return None;
-+                }
-+                name.bytes[..at - 12].copy_from_slice(query.get(12..at)?);
-+                name.length = at - 12;
-+                return Some(name);
-+            }
-+            if length > 63 || name.length + 1 + length + 1 > 255 {
-+                return None;
-+            }
-+            let end = at.checked_add(length)?;
-+            name.bytes[name.length] = length as u8;
-+            name.bytes[name.length + 1..name.length + 1 + length]
-+                .copy_from_slice(query.get(at..end)?);
-+            name.length += 1 + length;
-+            at = end;
-+        }
-+    }
-+
-+    fn equal(&self, other: &Self) -> bool {
-+        self.length == other.length && self.bytes[..self.length]
-+            .iter()
-+            .zip(&other.bytes[..other.length])
-+            .all(|(left, right)| ascii_lower(*left) == ascii_lower(*right))
-+    }
-+}
-+
-+fn ascii_lower(byte: u8) -> u8 {
-+    if byte.is_ascii_uppercase() { byte + (b'a' - b'A') } else { byte }
-+}
-+
-+/// Reads one dotted-quad address without accepting trailing text.
-+pub fn parse_ipv4(text: &str) -> Option<u32> {
-+    let mut parts = text.split('.');
-+    let mut address = 0u32;
-+    for _ in 0..4 {
-+        address = address << 8 | u32::from(parts.next()?.parse::<u8>().ok()?);
-+    }
-+    parts.next().is_none().then_some(address)
-+}
-+
-+pub fn valid_name(name: &str) -> bool {
-+    let bytes = name.as_bytes();
-+    let without_dot = bytes.strip_suffix(b".").unwrap_or(bytes);
-+    if without_dot.is_empty() || without_dot.len() > 253 {
-+        return false;
-+    }
-+    let mut label = 0usize;
-+    for &byte in without_dot {
-+        if byte == b'.' {
-+            if label == 0 {
-+                return false;
-+            }
-+            label = 0;
-+        } else {
-+            if !(byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-+                || label == 63
-+            {
-+                return false;
-+            }
-+            label += 1;
-+        }
-+    }
-+    label != 0
-+}
-+
-+/// Builds one recursive A question. The returned slice is the query bytes.
-+pub fn build_query(name: &str, id: u16, output: &mut [u8; PACKET_CAPACITY]) -> Result<usize, DnsError> {
-+    if !valid_name(name) {
-+        return Err(DnsError::InvalidName);
-+    }
-+    let name = name.strip_suffix('.').unwrap_or(name);
-+    if output.len() < 12 {
-+        return Err(DnsError::BadAnswer);
-+    }
-+    output[..12].fill(0);
-+    output[..2].copy_from_slice(&id.to_be_bytes());
-+    output[2..4].copy_from_slice(&0x0100u16.to_be_bytes());
-+    output[4..6].copy_from_slice(&1u16.to_be_bytes());
-+    let mut at = 12usize;
-+    for label in name.split('.') {
-+        let bytes = label.as_bytes();
-+        let Some(slot) = output.get_mut(at) else { return Err(DnsError::BadAnswer) };
-+        *slot = bytes.len() as u8;
-+        at += 1;
-+        let Some(end) = at.checked_add(bytes.len()) else { return Err(DnsError::BadAnswer) };
-+        let Some(destination) = output.get_mut(at..end) else { return Err(DnsError::BadAnswer) };
-+        destination.copy_from_slice(bytes);
-+        at = end;
-+    }
-+    let Some(end) = at.checked_add(5) else { return Err(DnsError::BadAnswer) };
-+    let Some(question) = output.get_mut(at..end) else { return Err(DnsError::BadAnswer) };
-+    question[0] = 0;
-+    question[1..3].copy_from_slice(&1u16.to_be_bytes());
-+    question[3..5].copy_from_slice(&1u16.to_be_bytes());
-+    Ok(end)
-+}
-+
-+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-+pub enum PacketError {
-+    Mismatch,
-+    Malformed,
-+    Dns(DnsError),
-+}
-+
-+impl From<DnsError> for PacketError {
-+    fn from(error: DnsError) -> Self { Self::Dns(error) }
-+}
-+
-+fn get16(bytes: &[u8], at: usize) -> Result<u16, PacketError> {
-+    let end = at.checked_add(2).ok_or(PacketError::Malformed)?;
-+    let bytes = bytes.get(at..end).ok_or(PacketError::Malformed)?;
-+    Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
-+}
-+
-+fn get32(bytes: &[u8], at: usize) -> Result<u32, PacketError> {
-+    let end = at.checked_add(4).ok_or(PacketError::Malformed)?;
-+    let bytes = bytes.get(at..end).ok_or(PacketError::Malformed)?;
-+    Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-+}
-+
-+/// Decodes a possibly compressed name into DNS wire format. Pointers must go
-+/// backwards into the message body, never into its header.
-+fn decode_name<'a>(packet: &'a [u8], start: usize) -> Result<(Name, usize), PacketError> {
-+    let mut name = Name::EMPTY;
-+    let mut at = start;
-+    let mut consumed = None;
-+    let mut jumps = 0usize;
-+    loop {
-+        let length = usize::from(*packet.get(at).ok_or(PacketError::Malformed)?);
-+        if length & 0xc0 == 0xc0 {
-+            let second = usize::from(*packet.get(at + 1).ok_or(PacketError::Malformed)?);
-+            let pointer = (length & 0x3f) << 8 | second;
-+            if pointer < 12 || pointer >= at || jumps == MAX_POINTER_JUMPS {
-+                return Err(PacketError::Malformed);
-+            }
-+            if consumed.is_none() {
-+                consumed = Some(at + 2 - start);
-+            }
-+            jumps += 1;
-+            at = pointer;
-+            continue;
-+        }
-+        if length & 0xc0 != 0 || length > 63 {
-+            return Err(PacketError::Malformed);
-+        }
-+        at += 1;
-+        if length == 0 {
-+            if name.length > 254 {
-+                return Err(PacketError::Malformed);
-+            }
-+            name.bytes[name.length] = 0;
-+            name.length += 1;
-+            return Ok((name, consumed.unwrap_or_else(|| at - start)));
-+        }
-+        let end = at.checked_add(length).ok_or(PacketError::Malformed)?;
-+        let label = packet.get(at..end).ok_or(PacketError::Malformed)?;
-+        if name.length + 1 + length + 1 > 255 {
-+            return Err(PacketError::Malformed);
-+        }
-+        name.bytes[name.length] = length as u8;
-+        name.bytes[name.length + 1..name.length + 1 + length].copy_from_slice(label);
-+        name.length += 1 + length;
-+        at = end;
-+    }
-+}
-+
-+pub fn parse(packet: &[u8], query: &[u8], output: &mut [u32]) -> Result<usize, PacketError> {
-+    if packet.len() < 2 || query.len() < 12 {
-+        return Err(PacketError::Malformed);
-+    }
-+    let id = get16(packet, 0)?;
-+    if id != get16(query, 0)? {
-+        return Err(PacketError::Mismatch);
-+    }
-+    if packet.len() < 12 || query.len() < 17 {
-+        return Err(PacketError::Malformed);
-+    }
-+    if packet[2] & 0x80 == 0 {
-+        return Err(PacketError::Mismatch);
-+    }
-+    let flags = get16(packet, 2)?;
-+    if get16(packet, 4)? != 1 || get16(query, 4)? != 1 {
-+        return Err(PacketError::Mismatch);
-+    }
-+    let (question, used) = decode_name(packet, 12).map_err(|_| PacketError::Mismatch)?;
-+    let wanted = Name::from_query(query).ok_or(PacketError::Malformed)?;
-+    if !question.equal(&wanted) {
-+        return Err(PacketError::Mismatch);
-+    }
-+    let question_end = 12usize.checked_add(used).ok_or(PacketError::Malformed)?;
-+    if get16(packet, question_end)? != 1 || get16(packet, question_end + 2)? != 1
-+        || get16(query, question_end)? != 1 || get16(query, question_end + 2)? != 1
-+    {
-+        return Err(PacketError::Mismatch);
-+    }
-+    let rcode = flags & 0x000f;
-+    if rcode == 3 {
-+        return Err(PacketError::Dns(DnsError::NotFound));
-+    }
-+    if rcode != 0 {
-+        return Err(PacketError::Dns(DnsError::Refused));
-+    }
-+    let truncated = flags & 0x0200 != 0;
-+    let answers = usize::from(get16(packet, 6)?);
-+    let authority = usize::from(get16(packet, 8)?);
-+    let additional = usize::from(get16(packet, 10)?);
-+    let mut at = question_end + 4;
-+    let mut current = wanted;
-+    let mut found = 0usize;
-+    let mut cnames = 0usize;
-+    let mut record = 0usize;
-+    let total = answers.checked_add(authority).and_then(|n| n.checked_add(additional))
-+        .ok_or(PacketError::Malformed)?;
-+    while record < total {
-+        let in_answers = record < answers;
-+        let start = at;
-+        let parsed = (|| {
-+            let (owner, used) = decode_name(packet, at)?;
-+            at += used;
-+            let kind = get16(packet, at)?;
-+            let class = get16(packet, at + 2)?;
-+            let _ttl = get32(packet, at + 4)?;
-+            let length = usize::from(get16(packet, at + 8)?);
-+            let data = at + 10;
-+            let end = data.checked_add(length).ok_or(PacketError::Malformed)?;
-+            if end > packet.len() {
-+                return Err(PacketError::Malformed);
-+            }
-+            if in_answers && owner.equal(&current) && class == 1 {
-+                if kind == 5 {
-+                    let (target, target_used) = decode_name(packet, data)?;
-+                    if target_used != length {
-+                        return Err(PacketError::Malformed);
-+                    }
-+                    cnames += 1;
-+                    if cnames > MAX_CNAME_STEPS {
-+                        return Err(PacketError::Malformed);
-+                    }
-+                    current = target;
-+                } else if kind == 1 && length == 4 && found < output.len().min(MAX_ADDRESSES) {
-+                    output[found] = get32(packet, data)?;
-+                    found += 1;
-+                }
-+            }
-+            at = end;
-+            Ok(())
-+        })();
-+        if let Err(error) = parsed {
-+            if truncated && found != 0 {
-+                break;
-+            }
-+            return Err(error);
-+        }
-+        if at <= start {
-+            return Err(PacketError::Malformed);
-+        }
-+        record += 1;
-+    }
-+    // Records outside the answer section are not used, but their bounds still
-+    // have to be sane. A truncated packet may end in the middle of one.
-+    if truncated {
-+        if found != 0 {
-+            return Ok(found);
-+        }
-+        return Err(PacketError::Malformed);
-+    }
-+    if at != packet.len() {
-+        return Err(PacketError::Malformed);
-+    }
-+    if found == 0 {
-+        Err(PacketError::Dns(DnsError::NoAddress))
-+    } else {
-+        Ok(found)
-+    }
-+}
-+
-+/// Parses an answer and writes at most eight IPv4 addresses. `query` is the
-+/// exact query for which this answer is expected.
-+pub fn parse_answer(packet: &[u8], query: &[u8], output: &mut [u32]) -> Result<usize, DnsError> {
-+    match parse(packet, query, output) {
-+        Ok(count) => Ok(count),
-+        Err(PacketError::Dns(error)) => Err(error),
-+        Err(PacketError::Mismatch | PacketError::Malformed) => Err(DnsError::BadAnswer),
-+    }
-+}
-+
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/net/connection/mantos.rs library/std/src/sys/net/connection/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/net/connection/mantos.rs library/std/src/sys/net/connection/mantos.rs
 --- library-original/std/src/sys/net/connection/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/net/connection/mantos.rs	2026-12-24 16:05:39.218652440 +0100
++++ library/std/src/sys/net/connection/mantos.rs	2026-12-24 16:57:50.719332421 +0100
 @@ -0,0 +1,736 @@
 +mod mantos_dns;
 +
@@ -2346,9 +2130,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/net/connection
 +        .collect::<crate::vec::Vec<_>>();
 +    Ok(LookupHost { addresses, index: 0 })
 +}
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/net/connection/mod.rs library/std/src/sys/net/connection/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/net/connection/mod.rs library/std/src/sys/net/connection/mod.rs
 --- library-original/std/src/sys/net/connection/mod.rs	2026-12-21 11:45:55.856232962 +0100
-+++ library/std/src/sys/net/connection/mod.rs	2026-12-24 16:04:41.983408066 +0100
++++ library/std/src/sys/net/connection/mod.rs	2026-12-24 16:57:50.721712948 +0100
 @@ -29,6 +29,10 @@
          mod uefi;
          pub use uefi::*;
@@ -2360,9 +2144,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/net/connection
      _ => {
          mod unsupported;
          pub use unsupported::*;
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/pal/mantos/mod.rs library/std/src/sys/pal/mantos/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/pal/mantos/mod.rs library/std/src/sys/pal/mantos/mod.rs
 --- library-original/std/src/sys/pal/mantos/mod.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/pal/mantos/mod.rs	2026-12-24 16:04:41.984277763 +0100
++++ library/std/src/sys/pal/mantos/mod.rs	2026-12-24 16:57:50.722768932 +0100
 @@ -0,0 +1,37 @@
 +#[path = "../unsupported/common.rs"]
 +mod common;
@@ -2401,9 +2185,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/pal/mantos/mod
 +    "svc #0",
 +    "b .",
 +);
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/pal/mod.rs library/std/src/sys/pal/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/pal/mod.rs library/std/src/sys/pal/mod.rs
 --- library-original/std/src/sys/pal/mod.rs	2026-12-21 11:45:55.852232963 +0100
-+++ library/std/src/sys/pal/mod.rs	2026-12-24 16:04:41.984359002 +0100
++++ library/std/src/sys/pal/mod.rs	2026-12-24 16:57:50.722883651 +0100
 @@ -60,6 +60,10 @@
          mod zkvm;
          pub use self::zkvm::*;
@@ -2415,9 +2199,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/pal/mod.rs lib
      _ => {
          mod unsupported;
          pub use self::unsupported::*;
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/paths/unsupported.rs library/std/src/sys/paths/unsupported.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/paths/unsupported.rs library/std/src/sys/paths/unsupported.rs
 --- library-original/std/src/sys/paths/unsupported.rs	2026-12-21 11:45:55.812173511 +0100
-+++ library/std/src/sys/paths/unsupported.rs	2026-12-24 16:04:41.984484730 +0100
++++ library/std/src/sys/paths/unsupported.rs	2026-12-24 16:57:50.723127717 +0100
 @@ -5,11 +5,47 @@
  use crate::{fmt, io};
  
@@ -2468,10 +2252,10 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/paths/unsuppor
  }
  
  pub struct SplitPaths<'a>(!, PhantomData<&'a ()>);
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mantos.rs library/std/src/sys/process/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/process/mantos.rs library/std/src/sys/process/mantos.rs
 --- library-original/std/src/sys/process/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/process/mantos.rs	2026-12-24 16:04:41.985224078 +0100
-@@ -0,0 +1,396 @@
++++ library/std/src/sys/process/mantos.rs	2026-12-24 17:02:34.215337281 +0100
+@@ -0,0 +1,796 @@
 +use super::env::{CommandEnv, CommandEnvs, CommandResolvedEnvs};
 +pub use crate::ffi::OsString as EnvKey;
 +use crate::ffi::{OsStr, OsString};
@@ -2506,6 +2290,145 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mantos
 +    ParentStderr,
 +    #[allow(dead_code)] // This variant exists only for the Debug impl
 +    InheritFile(File),
++}
++
++#[repr(C)]
++struct StreamSpec {
++    kind: u64,
++    handle: u64,
++    path: u64,
++}
++
++#[repr(C)]
++struct StartOptions {
++    path: u64,
++    argv: u64,
++    argc: u64,
++    input: StreamSpec,
++    output: StreamSpec,
++    error: StreamSpec,
++    group: u64,
++}
++
++#[repr(C)]
++struct StartResult {
++    pid: u32,
++    error: i32,
++    group: u32,
++}
++
++#[derive(Clone, Copy)]
++enum DefaultStream {
++    Inherit,
++    MakePipe,
++}
++
++struct StreamSetup {
++    spec: StreamSpec,
++    path: Option<Vec<u8>>,
++    temporary: Option<crate::path::PathBuf>,
++    child: Option<ChildPipe>,
++}
++
++impl Drop for StreamSetup {
++    fn drop(&mut self) {
++        if let Some(path) = self.temporary.take() {
++            let _ = crate::fs::remove_file(path);
++        }
++    }
++}
++
++fn console_setup() -> StreamSetup {
++    StreamSetup {
++        spec: StreamSpec { kind: 0, handle: 0, path: 0 },
++        path: None,
++        temporary: None,
++        child: None,
++    }
++}
++
++fn temporary_path() -> io::Result<crate::path::PathBuf> {
++    let mut random = [0u8; 8];
++    if !crate::sys::mantos::random(&mut random) {
++        return Err(io::Error::from(io::ErrorKind::Other));
++    }
++    let value = u64::from_le_bytes(random);
++    Ok(crate::path::PathBuf::from(format!(
++        "/tmp/mantos-std-{}-{value:x}.tmp",
++        getpid()
++    )))
++}
++
++fn file_setup(child: bool) -> io::Result<StreamSetup> {
++    let path = temporary_path()?;
++    crate::fs::write(&path, b"")?;
++    let mut bytes = path.as_os_str().as_encoded_bytes().to_vec();
++    if bytes.len() >= 511 || core::str::from_utf8(&bytes).is_err() {
++        return Err(io::Error::from(io::ErrorKind::InvalidInput));
++    }
++    bytes.push(0);
++    let child_pipe = if child { Some(ChildPipe::new(&path)?) } else { None };
++    Ok(StreamSetup {
++        spec: StreamSpec { kind: 3, handle: 0, path: 0 },
++        path: Some(bytes),
++        temporary: if child { None } else { Some(path) },
++        child: child_pipe,
++    })
++}
++
++fn prepare_stream(
++    stream: Option<Stdio>,
++    default: DefaultStream,
++    input: bool,
++) -> io::Result<StreamSetup> {
++    let stream = match stream {
++        Some(stream) => stream,
++        None => match (default, input) {
++            (DefaultStream::Inherit, _) => Stdio::Inherit,
++            (DefaultStream::MakePipe, true) => Stdio::Null,
++            (DefaultStream::MakePipe, false) => Stdio::MakePipe,
++        },
++    };
++    match stream {
++        Stdio::Inherit | Stdio::ParentStdout | Stdio::ParentStderr => Ok(console_setup()),
++        Stdio::Null => {
++            let mut setup = file_setup(false)?;
++            if input {
++                setup.spec.kind = 2;
++            }
++            Ok(setup)
++        }
++        Stdio::MakePipe => {
++            if input {
++                return unsupported();
++            }
++            file_setup(true)
++        }
++        Stdio::InheritFile(file) => {
++            if (input && !file.stream_readable()) || (!input && !file.stream_writable()) {
++                return Err(io::Error::from(io::ErrorKind::InvalidInput));
++            }
++            let bytes = file.stream_path().as_os_str().as_encoded_bytes();
++            if bytes.len() >= 511 || core::str::from_utf8(bytes).is_err() {
++                return Err(io::Error::from(io::ErrorKind::InvalidInput));
++            }
++            let mut bytes = bytes.to_vec();
++            bytes.push(0);
++            let kind = if input {
++                2
++            } else if file.stream_append() {
++                4
++            } else {
++                3
++            };
++            Ok(StreamSetup {
++                spec: StreamSpec { kind, handle: 0, path: 0 },
++                path: Some(bytes),
++                temporary: None,
++                child: None,
++            })
++        }
++    }
 +}
 +
 +impl Command {
@@ -2574,6 +2497,87 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mantos
 +    pub fn spawn(
 +        &mut self,
 +        default: Stdio,
++        needs_stdin: bool,
++    ) -> io::Result<(Process, StdioPipes)> {
++        let redirected = matches!(&default, Stdio::MakePipe)
++            || self.stdin.as_ref().is_some_and(|stream| !matches!(stream, Stdio::Inherit))
++            || self.stdout.as_ref().is_some_and(|stream| !matches!(stream, Stdio::Inherit))
++            || self.stderr.as_ref().is_some_and(|stream| !matches!(stream, Stdio::Inherit));
++        if !redirected {
++            return self.spawn_context(default, needs_stdin);
++        }
++        if !self.env.is_unchanged() || self.cwd.is_some() {
++            return unsupported();
++        }
++        let default = if matches!(&default, Stdio::MakePipe) {
++            DefaultStream::MakePipe
++        } else {
++            DefaultStream::Inherit
++        };
++        let mut input = prepare_stream(self.stdin.take(), default, true)?;
++        let mut output = prepare_stream(self.stdout.take(), default, false)?;
++        let mut error = prepare_stream(self.stderr.take(), default, false)?;
++
++        let mut argument_strings = Vec::new();
++        for argument in self.args.iter().skip(1) {
++            let mut bytes = argument.as_encoded_bytes().to_vec();
++            bytes.push(0);
++            argument_strings.push(bytes);
++        }
++        let mut argument_pointers = Vec::new();
++        for argument in &argument_strings {
++            argument_pointers.push(argument.as_ptr() as usize);
++        }
++        let mut program = self.program.as_encoded_bytes().to_vec();
++        program.push(0);
++        if argument_pointers.len() > 128 || program.len() >= 512 {
++            return Err(io::Error::from(io::ErrorKind::InvalidInput));
++        }
++        input.spec.path = input.path.as_ref().map_or(0, |path| path.as_ptr() as u64);
++        output.spec.path = output.path.as_ref().map_or(0, |path| path.as_ptr() as u64);
++        error.spec.path = error.path.as_ref().map_or(0, |path| path.as_ptr() as u64);
++        let options = StartOptions {
++            path: program.as_ptr() as u64,
++            argv: argument_pointers.as_ptr() as u64,
++            argc: argument_pointers.len() as u64,
++            input: StreamSpec { kind: input.spec.kind, handle: 0, path: input.spec.path },
++            output: StreamSpec { kind: output.spec.kind, handle: 0, path: output.spec.path },
++            error: StreamSpec { kind: error.spec.kind, handle: 0, path: error.spec.path },
++            group: 0,
++        };
++        let mut result = StartResult { pid: 0, error: 0, group: 0 };
++        let call = crate::sys::mantos::call2(
++            91,
++            &options as *const StartOptions as usize,
++            &mut result as *mut StartResult as usize,
++        );
++        if call != 0 || result.error != 0 {
++            return Err(if result.error == -4 {
++                io::Error::from(io::ErrorKind::NotFound)
++            } else {
++                io::Error::from(io::ErrorKind::Other)
++            });
++        }
++        let mut process = Process {
++            id: result.pid,
++            status: None,
++            temporary_paths: Vec::new(),
++        };
++        for setup in [&mut input, &mut output, &mut error] {
++            if let Some(path) = setup.temporary.take() {
++                process.temporary_paths.push(path);
++            }
++        }
++        Ok((process, StdioPipes {
++            stdin: input.child.take(),
++            stdout: output.child.take(),
++            stderr: error.child.take(),
++        }))
++    }
++
++    fn spawn_context(
++        &mut self,
++        default: Stdio,
 +        _needs_stdin: bool,
 +    ) -> io::Result<(Process, StdioPipes)> {
 +        if matches!(default, Stdio::MakePipe)
@@ -2636,20 +2640,42 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mantos
 +                _ => io::Error::from(io::ErrorKind::Other),
 +            });
 +        }
-+        Ok((Process { id: result as u32, status: None }, StdioPipes {
++        Ok((Process {
++            id: result as u32,
++            status: None,
++            temporary_paths: Vec::new(),
++        }, StdioPipes {
 +            stdin: None,
 +            stdout: None,
 +            stderr: None,
 +        }))
 +    }
++
 +}
 +
-+pub fn output(_cmd: &mut Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
-+    unsupported()
++pub fn output(cmd: &mut Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
++    let (mut process, mut pipes) = cmd.spawn(Stdio::MakePipe, false)?;
++    drop(pipes.stdin.take());
++    let status = process.wait()?;
++    let mut stdout = Vec::new();
++    let mut stderr = Vec::new();
++    if let Some(out) = pipes.stdout.take() {
++        out.read_to_end(&mut stdout)?;
++    }
++    if let Some(err) = pipes.stderr.take() {
++        err.read_to_end(&mut stderr)?;
++    }
++    Ok((status, stdout, stderr))
 +}
 +
 +impl From<ChildPipe> for Stdio {
 +    fn from(pipe: ChildPipe) -> Stdio {
++        pipe.diverge()
++    }
++}
++
++impl From<crate::sys::pipe::Pipe> for Stdio {
++    fn from(pipe: crate::sys::pipe::Pipe) -> Stdio {
 +        pipe.diverge()
 +    }
 +}
@@ -2736,37 +2762,60 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mantos
 +    }
 +}
 +
-+#[derive(PartialEq, Eq, Clone, Copy, Debug, Default)]
-+pub struct ExitStatus(pub i32);
++#[derive(PartialEq, Eq, Clone, Copy, Debug)]
++pub struct ExitStatus {
++    status: i32,
++    reason: u32,
++}
++
++impl Default for ExitStatus {
++    fn default() -> Self {
++        Self { status: 0, reason: 1 }
++    }
++}
 +
 +impl ExitStatus {
 +    pub fn exit_ok(&self) -> Result<(), ExitStatusError> {
-+        if self.0 == 0 { Ok(()) } else { Err(ExitStatusError(self.0)) }
++        if self.reason == 1 && self.status == 0 {
++            Ok(())
++        } else {
++            Err(ExitStatusError(self.status, self.reason))
++        }
 +    }
 +
 +    pub fn code(&self) -> Option<i32> {
-+        Some(self.0)
++        (self.reason == 1).then_some(self.status)
 +    }
 +}
 +
 +impl fmt::Display for ExitStatus {
 +    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-+        write!(f, "exit status: {}", self.0)
++        if self.reason == 1 {
++            write!(f, "exit status: {}", self.status)
++        } else {
++            let reason = match self.reason {
++                2 => "killed",
++                3 => "stopped by a fault",
++                4 => "stopped with Ctrl+C",
++                _ => "stopped",
++            };
++            write!(f, "{reason}")
++        }
 +    }
 +}
 +
 +#[derive(PartialEq, Eq, Clone, Copy, Debug)]
-+pub struct ExitStatusError(i32);
++pub struct ExitStatusError(i32, u32);
 +
 +impl Into<ExitStatus> for ExitStatusError {
 +    fn into(self) -> ExitStatus {
-+        ExitStatus(self.0)
++        ExitStatus { status: self.0, reason: self.1 }
 +    }
 +}
 +
 +impl ExitStatusError {
 +    pub fn code(self) -> Option<NonZero<i32>> {
-+        NonZero::new(self.0)
++        (self.1 == 1).then(|| NonZero::new(self.0)).flatten()
 +    }
 +}
 +
@@ -2791,6 +2840,7 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mantos
 +pub struct Process {
 +    id: u32,
 +    status: Option<ExitStatus>,
++    temporary_paths: Vec<crate::path::PathBuf>,
 +}
 +
 +impl Process {
@@ -2803,25 +2853,75 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mantos
 +        if result == 0 { Ok(()) } else { Err(io::Error::from(io::ErrorKind::Other)) }
 +    }
 +
-+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
-+        if let Some(status) = self.status {
-+            return Ok(status);
++    fn wait_status(&self) -> io::Result<ExitStatus> {
++        #[repr(C)]
++        struct WaitStatus {
++            reason: u32,
++            status: i32,
 +        }
-+        let result = crate::sys::mantos::call1(15, self.id as usize);
-+        if result < 0 {
++        let mut value = WaitStatus { reason: 0, status: 0 };
++        let result = crate::sys::mantos::call2(
++            126,
++            self.id as usize,
++            &mut value as *mut WaitStatus as usize,
++        );
++        if result != 0 {
 +            return Err(if result == -4 {
 +                io::Error::from(io::ErrorKind::NotFound)
 +            } else {
 +                io::Error::from(io::ErrorKind::Other)
 +            });
 +        }
-+        let status = ExitStatus(result as i32);
++        Ok(ExitStatus { status: value.status, reason: value.reason })
++    }
++
++    pub fn wait(&mut self) -> io::Result<ExitStatus> {
++        if let Some(status) = self.status {
++            return Ok(status);
++        }
++        let status = self.wait_status()?;
 +        self.status = Some(status);
++        for path in self.temporary_paths.drain(..) {
++            let _ = crate::fs::remove_file(path);
++        }
 +        Ok(status)
 +    }
 +
 +    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-+        unsupported()
++        if let Some(status) = self.status {
++            return Ok(Some(status));
++        }
++        #[repr(C)]
++        #[derive(Clone, Copy)]
++        struct ProcessRecord {
++            id: u64,
++            state: u64,
++            memory_bytes: u64,
++            cpu_ticks: u64,
++        }
++        let mut after = 0u32;
++        loop {
++            let mut records = [ProcessRecord { id: 0, state: 0, memory_bytes: 0, cpu_ticks: 0 }; 32];
++            let result = crate::sys::mantos::call3(
++                62,
++                after as usize,
++                records.as_mut_ptr() as usize,
++                records.len() as usize,
++            );
++            if result < 0 {
++                return Err(io::Error::from(io::ErrorKind::Other));
++            }
++            let count = (result as usize).min(records.len());
++            if count == 0 {
++                return Ok(None);
++            }
++            if records[..count].iter().any(|record| {
++                record.id == self.id as u64 && record.state == 4
++            }) {
++                return self.wait().map(Some);
++            }
++            after = after.max(records[count - 1].id as u32);
++        }
 +    }
 +}
 +
@@ -2854,23 +2954,107 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mantos
 +    }
 +}
 +
-+pub type ChildPipe = crate::sys::pipe::Pipe;
++pub struct ChildPipe {
++    file: Option<File>,
++    path: Option<crate::path::PathBuf>,
++    remove: bool,
++}
++
++impl ChildPipe {
++    fn new(path: &crate::path::Path) -> io::Result<ChildPipe> {
++        let mut options = crate::sys::fs::OpenOptions::new();
++        options.read(true);
++        Ok(ChildPipe {
++            file: Some(File::open(path, &options)?),
++            path: Some(path.to_path_buf()),
++            remove: true,
++        })
++    }
++
++    fn file(&self) -> &File {
++        self.file.as_ref().unwrap()
++    }
++
++    pub fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
++        self.file().read(buffer)
++    }
++
++    pub fn read_buf(&self, cursor: crate::io::BorrowedCursor<'_, u8>) -> io::Result<()> {
++        self.file().read_buf(cursor)
++    }
++
++    pub fn read_vectored(&self, buffers: &mut [crate::io::IoSliceMut<'_>]) -> io::Result<usize> {
++        self.file().read_vectored(buffers)
++    }
++
++    pub fn is_read_vectored(&self) -> bool {
++        false
++    }
++
++    pub fn read_to_end(&self, output: &mut Vec<u8>) -> io::Result<usize> {
++        let initial = output.len();
++        let mut buffer = vec![0u8; 64 * 1024];
++        loop {
++            let count = self.read(&mut buffer)?;
++            if count == 0 {
++                break;
++            }
++            output.extend_from_slice(&buffer[..count]);
++        }
++        Ok(output.len() - initial)
++    }
++
++    pub fn write(&self, buffer: &[u8]) -> io::Result<usize> {
++        self.file().write(buffer)
++    }
++
++    pub fn write_vectored(&self, buffers: &[crate::io::IoSlice<'_>]) -> io::Result<usize> {
++        self.file().write_vectored(buffers)
++    }
++
++    pub fn is_write_vectored(&self) -> bool {
++        false
++    }
++
++    pub fn diverge(mut self) -> Stdio {
++        self.remove = false;
++        Stdio::InheritFile(self.file.take().unwrap())
++    }
++}
++
++impl Drop for ChildPipe {
++    fn drop(&mut self) {
++        if self.remove {
++            if let Some(path) = &self.path {
++                let _ = crate::fs::remove_file(path);
++            }
++        }
++    }
++}
++
++impl fmt::Debug for ChildPipe {
++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++        formatter.debug_struct("ChildPipe").field("path", &self.path).finish()
++    }
++}
 +
 +pub fn read_output(
 +    out: ChildPipe,
-+    _stdout: &mut Vec<u8>,
-+    _err: ChildPipe,
-+    _stderr: &mut Vec<u8>,
++    stdout: &mut Vec<u8>,
++    err: ChildPipe,
++    stderr: &mut Vec<u8>,
 +) -> io::Result<()> {
-+    match out.diverge() {}
++    out.read_to_end(stdout)?;
++    err.read_to_end(stderr)?;
++    Ok(())
 +}
 +
 +pub fn getpid() -> u32 {
 +    crate::sys::mantos::call1(17, 0) as u32
 +}
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mod.rs library/std/src/sys/process/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/process/mod.rs library/std/src/sys/process/mod.rs
 --- library-original/std/src/sys/process/mod.rs	2026-12-21 11:45:55.872232957 +0100
-+++ library/std/src/sys/process/mod.rs	2026-12-24 16:04:41.985334797 +0100
++++ library/std/src/sys/process/mod.rs	2026-12-24 16:57:50.725532847 +0100
 @@ -11,6 +11,10 @@
          mod uefi;
          use uefi as imp;
@@ -2882,18 +3066,18 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/process/mod.rs
      target_os = "motor" => {
          mod motor;
          use motor as imp;
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/random/mantos.rs library/std/src/sys/random/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/random/mantos.rs library/std/src/sys/random/mantos.rs
 --- library-original/std/src/sys/random/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/random/mantos.rs	2026-12-24 16:04:41.985484825 +0100
++++ library/std/src/sys/random/mantos.rs	2026-12-24 16:57:50.725947650 +0100
 @@ -0,0 +1,5 @@
 +pub fn fill_bytes(bytes: &mut [u8]) {
 +    if !crate::sys::mantos::random(bytes) {
 +        panic!("random data generation failed");
 +    }
 +}
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/random/mod.rs library/std/src/sys/random/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/random/mod.rs library/std/src/sys/random/mod.rs
 --- library-original/std/src/sys/random/mod.rs	2026-12-21 11:45:55.852232963 +0100
-+++ library/std/src/sys/random/mod.rs	2026-12-24 16:04:41.985729551 +0100
++++ library/std/src/sys/random/mod.rs	2026-12-24 16:57:50.726109228 +0100
 @@ -93,6 +93,10 @@
          mod zkvm;
          pub use zkvm::fill_bytes;
@@ -2905,9 +3089,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/random/mod.rs 
      any(
          all(target_family = "wasm", target_os = "unknown"),
          target_os = "xous",
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/stdio/mantos.rs library/std/src/sys/stdio/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/stdio/mantos.rs library/std/src/sys/stdio/mantos.rs
 --- library-original/std/src/sys/stdio/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/stdio/mantos.rs	2026-12-24 16:04:41.985894399 +0100
++++ library/std/src/sys/stdio/mantos.rs	2026-12-24 16:57:50.726408994 +0100
 @@ -0,0 +1,78 @@
 +#[path = "unsupported.rs"]
 +mod unsupported;
@@ -2987,9 +3171,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/stdio/mantos.r
 +pub fn panic_output() -> Option<Stderr> {
 +    Some(Stderr::new())
 +}
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/stdio/mod.rs library/std/src/sys/stdio/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/stdio/mod.rs library/std/src/sys/stdio/mod.rs
 --- library-original/std/src/sys/stdio/mod.rs	2026-12-21 11:45:55.860232962 +0100
-+++ library/std/src/sys/stdio/mod.rs	2026-12-24 16:04:41.985981687 +0100
++++ library/std/src/sys/stdio/mod.rs	2026-12-24 16:57:50.726565381 +0100
 @@ -45,6 +45,10 @@
          mod zkvm;
          pub use zkvm::*;
@@ -3001,9 +3185,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/stdio/mod.rs l
      _ => {
          mod unsupported;
          pub use unsupported::*;
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/thread/mantos.rs library/std/src/sys/thread/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/thread/mantos.rs library/std/src/sys/thread/mantos.rs
 --- library-original/std/src/sys/thread/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/thread/mantos.rs	2026-12-24 16:04:41.986437890 +0100
++++ library/std/src/sys/thread/mantos.rs	2026-12-24 16:57:50.727369954 +0100
 @@ -0,0 +1,27 @@
 +#[path = "unsupported.rs"]
 +mod unsupported;
@@ -3032,9 +3216,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/thread/mantos.
 +pub fn yield_now() {
 +    let _ = crate::sys::mantos::call1(16, 0);
 +}
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/thread/mod.rs library/std/src/sys/thread/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/thread/mod.rs library/std/src/sys/thread/mod.rs
 --- library-original/std/src/sys/thread/mod.rs	2026-12-21 11:45:55.832232969 +0100
-+++ library/std/src/sys/thread/mod.rs	2026-12-24 16:04:41.986533429 +0100
++++ library/std/src/sys/thread/mod.rs	2026-12-24 16:57:50.727498793 +0100
 @@ -126,6 +126,10 @@
          mod unsupported;
          pub use unsupported::{current_os_id, set_name};
@@ -3046,9 +3230,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/thread/mod.rs 
      _ => {
          mod unsupported;
          pub use unsupported::{
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/thread_local/mod.rs library/std/src/sys/thread_local/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/thread_local/mod.rs library/std/src/sys/thread_local/mod.rs
 --- library-original/std/src/sys/thread_local/mod.rs	2026-12-21 11:45:55.852232963 +0100
-+++ library/std/src/sys/thread_local/mod.rs	2026-12-24 16:04:41.986709026 +0100
++++ library/std/src/sys/thread_local/mod.rs	2026-12-24 16:57:50.727750559 +0100
 @@ -40,6 +40,7 @@
          target_os = "zkvm",
          target_os = "trusty",
@@ -3065,9 +3249,9 @@ diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/thread_local/m
          ) => {
              pub(crate) fn enable() {
                  // FIXME: Right now there is no concept of "thread exit" on
-diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/time/unsupported.rs library/std/src/sys/time/unsupported.rs
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/time/unsupported.rs library/std/src/sys/time/unsupported.rs
 --- library-original/std/src/sys/time/unsupported.rs	2026-12-21 11:45:55.812173511 +0100
-+++ library/std/src/sys/time/unsupported.rs	2026-12-24 16:04:41.987168440 +0100
++++ library/std/src/sys/time/unsupported.rs	2026-12-24 16:57:50.728514461 +0100
 @@ -10,6 +10,19 @@
  
  impl Instant {
