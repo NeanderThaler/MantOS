@@ -539,6 +539,35 @@ def _check_folders(telnet_port, disk):
             raise RuntimeError(f"mdir did not show the written timestamp: {info!r}")
 
 
+def _check_settings(telnet_port):
+    """Change settings from the shell, and check that wrong ones are not saved."""
+    with _telnet(telnet_port, 20) as client:
+        def answer(command):
+            client.sendall(command.encode() + b"\r\n")
+            return _read_until(client, b"\r\nmsh> ").split(b"\r\n", 1)[1]
+
+        before = answer("cat /MantOS/conf/network.yml")
+        for command, expected in (
+            ("settings set network.time none", b"Saved. This applies after a restart."),
+            ("settings get network.time", b"none\r\n"),
+            ("settings list network.t", b"network.time = none\r\n"),
+            ("cat /MantOS/conf/network.yml", b"time: none"),
+            ("settings set network.gateway 1.2.3", b"settings: network.gateway: use an address"),
+            ("settings set network.address 192.168.1.5/24", b"does not fit to the others"),
+            ("settings get network.address", b"dhcp\r\n"),
+            ("settings get password", b"password is secret"),
+            ("settings list password", b"password = (secret)\r\n"),
+            ("settings reset network.time", b"Saved."),
+            ("settings get network.time", b"pool.ntp.org\r\n"),
+        ):
+            output = answer(command)
+            if expected not in output:
+                raise RuntimeError(f"{command!r} answered {output!r}")
+        after = answer("cat /MantOS/conf/network.yml")
+        if before != after and b"address: dhcp" in before:
+            raise RuntimeError(f"network.yml changed from {before!r} to {after!r}")
+
+
 def _check_large_program(telnet_port):
     """A program of several MiB with much stack, 100 arguments and an environment."""
     with _telnet(telnet_port, 60) as shell, _telnet(telnet_port, 60) as other:
@@ -677,6 +706,8 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         print("PASS: fileserver requires the system password")
         _check_folders(telnet_port, copy)
         print("PASS: folders can be created and used")
+        _check_settings(telnet_port)
+        print("PASS: settings are checked, saved and reset in the shell")
         _check_log(telnet_port)
         with _telnet(telnet_port, 20) as client:
             client.sendall(b"passwd\r\n")

@@ -260,6 +260,16 @@ fn read_fallback<T: Target>(module: &mut Module, prefix: &str) -> bool {
     true
 }
 
+/// Whether a module can have this name.
+pub fn is_name(text: &str) -> bool {
+    name(text).is_some()
+}
+
+/// Checks the text of [`CONFIG`]. An error is the number of the line.
+pub fn check(text: &str) -> Result<(), usize> {
+    parse(text, &mut Manager::new())
+}
+
 fn parse(text: &str, manager: &mut Manager) -> Result<(), usize> {
     let mut count = 0;
     yaml::read(text, &mut |path, value| match (path, value) {
