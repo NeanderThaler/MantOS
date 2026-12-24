@@ -787,7 +787,7 @@ mod tests {
         assert_eq!(scheduler.wait_event_kind(100, EVENT_MESSAGE), Wait::Reschedule);
         assert_eq!(scheduler.switch().unwrap().to, second);
         assert_eq!(scheduler.wait_event_kind(100, EVENT_MESSAGE), Wait::Reschedule);
-        assert_eq!(scheduler.switch().unwrap().to, IDLE_THREAD);
+        assert_eq!(scheduler.switch().unwrap().to, 0);
         scheduler.notify(EVENT_MESSAGE);
         assert_eq!(scheduler.state(first), State::Ready);
         assert_eq!(scheduler.state(second), State::Ready);

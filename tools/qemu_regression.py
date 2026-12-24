@@ -172,6 +172,22 @@ def _check_threads(telnet_port):
             if b"threads-ok" not in output or b"threads-failed" in output:
                 raise RuntimeError(output.decode("utf-8", "replace"))
             print(f"PASS: {count} threads share memory and join exactly")
+        client.sendall(b"worker race\r\n")
+        output = _read_until(client, b"msh> ")
+        if b"race-ok" not in output or b"race-failed" in output:
+            raise RuntimeError(output.decode("utf-8", "replace"))
+        print("PASS: 1 MiB file buffers survive concurrent unmap and remap")
+        for command, expected in (
+            (b"worker pipe", b"pipe-threads-ok"),
+            (b"worker wait-threads", b"wait-threads-ok"),
+            (b"worker message-threads", b"message-threads-ok"),
+            (b"worker udp-threads", b"udp-threads-ok"),
+        ):
+            client.sendall(command + b"\r\n")
+            output = _read_until(client, b"msh> ")
+            if expected not in output:
+                raise RuntimeError(output.decode("utf-8", "replace"))
+        print("PASS: pipe readers and child waiters work in the same program")
 
 
 def _check_thread_ends(telnet_port):

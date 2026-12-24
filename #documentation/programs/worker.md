@@ -26,6 +26,12 @@ main thread joins all of them and prints `threads-ok` only when the result is
 exact. `worker threads-fault` faults in a second thread and ends the program with
 status 139; `worker threads-exit` exits from a second thread with status 7 and ends all threads.
 
+The regression commands `worker race`, `worker pipe`, `worker wait-threads`,
+`worker message-threads`, and `worker udp-threads` check concurrent file I/O with
+unmapping, two pipe readers, independent child waits, message receivers and callers,
+and two threads waiting on program-owned sockets. They print a scenario-specific
+`-ok` line only when all operations succeed.
+
 With the argument `fault`, it instead reads supervisor-only memory immediately. `execute-data`, `execute-stack`, and `execute-heap` jump into non-executable memory; `write-code` and `write-rodata` write read-only pages. The kernel must stop each with status `139`; `parent` uses these to check that one crashing process does not affect another. With the argument `overflow`, it recurses until the demand-grown stack reaches its guard page, and the kernel stops it with status `139`.
 
 ## Build and install

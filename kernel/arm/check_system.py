@@ -357,6 +357,21 @@ class Neighbor:
             output = telnet.wait_for(b"msh> ")
             assert b"threads-ok" in output and b"threads-failed" not in output, output
             print(f"PI THREADS {count}: ok")
+        if self.sessions == 0:
+            telnet.send(b"worker race\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"race-ok" in output and b"race-failed" not in output, output
+            print("PI RACE: ok")
+            for command, expected in (
+                (b"worker pipe", b"pipe-threads-ok"),
+                (b"worker wait-threads", b"wait-threads-ok"),
+                (b"worker message-threads", b"message-threads-ok"),
+                (b"worker udp-threads", b"udp-threads-ok"),
+            ):
+                telnet.send(command + b"\r\n")
+                output = telnet.wait_for(b"msh> ")
+                assert expected in output, output
+            print("PI PIPE/WAIT THREADS: ok")
         for command, expected in (
             (b"threads-fault", b"Program stopped by a fault"),
             (b"threads-exit", b"Program ended with status 7"),

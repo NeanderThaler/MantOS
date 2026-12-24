@@ -8,6 +8,7 @@ extern crate alloc;
 use core::panic::PanicInfo;
 
 use mantos_sdk as sdk;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(feature = "alloc")]
 mod heap;
@@ -379,6 +380,22 @@ fn verify_mode() -> u64 {
 
 static THREAD_COUNTER: sdk::thread::Mutex<usize> = sdk::thread::Mutex::new(0);
 
+static RACE_ADDRESS: AtomicUsize = AtomicUsize::new(0);
+static RACE_STATE: AtomicUsize = AtomicUsize::new(0);
+static RACE_STOP: AtomicUsize = AtomicUsize::new(0);
+static RACE_SUCCESS: AtomicUsize = AtomicUsize::new(0);
+static PIPE_RESULTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static WAIT_RESULTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static WAIT_PIDS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static MESSAGE_RESULTS: [AtomicUsize; 4] = [
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+];
+static UDP_FDS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static UDP_WAITING: AtomicUsize = AtomicUsize::new(0);
+
 extern "C" fn thread_worker(_: usize) {
     #[cfg(feature = "alloc")]
     {
@@ -403,6 +420,394 @@ extern "C" fn fault_worker(_: usize) {
 
 extern "C" fn exit_worker(_: usize) {
     sdk::exit(7);
+}
+
+extern "C" fn pipe_reader(argument: usize) {
+    let index = argument;
+    let mut byte = [0u8; 1];
+    let result = sdk::read_stdin(&mut byte, true);
+    let value = if result == 1 && byte[0] == b'x' {
+        1
+    } else if result == 0 {
+        2
+    } else {
+        3
+    };
+    PIPE_RESULTS[index].store(value, Ordering::SeqCst);
+}
+
+extern "C" fn pipe_writer(_: usize) {
+    sdk::wait_event(20);
+    sdk::write_bytes(b"x");
+}
+
+fn pipe_reader_mode() -> u64 {
+    let first = match sdk::thread::spawn(pipe_reader, 0, 4096) {
+        Ok(thread) => thread,
+        Err(_) => return 1,
+    };
+    let second = match sdk::thread::spawn(pipe_reader, 1, 4096) {
+        Ok(thread) => thread,
+        Err(_) => return 1,
+    };
+    let first_result = first.join();
+    let second_result = second.join();
+    let mut results = [
+        PIPE_RESULTS[0].load(Ordering::SeqCst),
+        PIPE_RESULTS[1].load(Ordering::SeqCst),
+    ];
+    results.sort();
+    if first_result.is_ok() && second_result.is_ok() && results == [1, 2] {
+        0
+    } else {
+        1
+    }
+}
+
+fn pipe_mode() -> u64 {
+    let Some((read, write)) = sdk::pipe_create() else { return 1 };
+    let reader = match sdk::run_stream(
+        "/bin/worker",
+        &["pipe-reader"],
+        sdk::Stream::Pipe(read),
+        sdk::Stream::Console,
+        0,
+    ) {
+        Ok(info) => info,
+        Err(_) => return 1,
+    };
+    let writer = match sdk::run_stream(
+        "/bin/worker",
+        &["pipe-writer"],
+        sdk::Stream::Console,
+        sdk::Stream::Pipe(write),
+        0,
+    ) {
+        Ok(info) => info,
+        Err(_) => {
+            let _ = sdk::pipe_close(write);
+            let _ = sdk::pipe_close(read);
+            let _ = sdk::wait(reader.pid);
+            return 1;
+        }
+    };
+    let writer_status = sdk::wait(writer.pid);
+    let reader_status = sdk::wait(reader.pid);
+    if writer_status == 0 && reader_status == 0 {
+        sdk::write_str("pipe-threads-ok\n");
+        0
+    } else {
+        sdk::write_str("pipe-threads-failed\n");
+        1
+    }
+}
+
+extern "C" fn wait_child(argument: usize) {
+    let index = argument;
+    let pid = WAIT_PIDS[index].load(Ordering::SeqCst) as u32;
+    let status = sdk::wait(pid);
+    WAIT_RESULTS[index].store((status + 100) as usize, Ordering::SeqCst);
+}
+
+fn wait_threads_mode() -> u64 {
+    let first = sdk::run("/bin/worker");
+    let second = sdk::run("/bin/worker");
+    if first <= 0 || second <= 0 {
+        return 1;
+    }
+    WAIT_PIDS[0].store(first as usize, Ordering::SeqCst);
+    WAIT_PIDS[1].store(second as usize, Ordering::SeqCst);
+    let one = match sdk::thread::spawn(wait_child, 0, 4096) {
+        Ok(thread) => thread,
+        Err(_) => return 1,
+    };
+    let two = match sdk::thread::spawn(wait_child, 1, 4096) {
+        Ok(thread) => thread,
+        Err(_) => {
+            let _ = one.join();
+            return 1;
+        }
+    };
+    let first_result = one.join();
+    let second_result = two.join();
+    let statuses = [
+        WAIT_RESULTS[0].load(Ordering::SeqCst),
+        WAIT_RESULTS[1].load(Ordering::SeqCst),
+    ];
+    if first_result.is_ok() && second_result.is_ok() && statuses == [142, 142] {
+        sdk::write_str("wait-threads-ok\n");
+        0
+    } else {
+        sdk::write_str("wait-threads-failed\n");
+        1
+    }
+}
+
+extern "C" fn message_receiver(argument: usize) {
+    let index = argument;
+    let service = match sdk::service::Service::open("thread-test") {
+        Ok(service) => service,
+        Err(_) => {
+            MESSAGE_RESULTS[index].store(0, Ordering::SeqCst);
+            return;
+        }
+    };
+    let mut buffer = [0u8; 64];
+    match service.receive(&mut buffer, 1000) {
+        Ok(request) => {
+            let answer = if index == 0 { b"one" } else { b"two" };
+            MESSAGE_RESULTS[index].store(
+                u64::from(request.reply(answer).is_ok()) as usize,
+                Ordering::SeqCst,
+            );
+        }
+        Err(_) => MESSAGE_RESULTS[index].store(0, Ordering::SeqCst),
+    }
+}
+
+extern "C" fn message_caller(argument: usize) {
+    let index = 2 + argument;
+    let request = if argument == 0 { b"a" } else { b"b" };
+    let expected = if argument == 0 { b"one" } else { b"two" };
+    let mut answer = [0u8; 64];
+    let result = sdk::service::call("thread-test", request, &mut answer, 1000);
+    let ok = result.is_ok_and(|result| {
+        result.length == expected.len() && answer[..result.length] == *expected
+    });
+    MESSAGE_RESULTS[index].store(u64::from(ok) as usize, Ordering::SeqCst);
+}
+
+fn message_threads_mode() -> u64 {
+    let _service = match sdk::service::Service::register("thread-test") {
+        Ok(service) => service,
+        Err(_) => return 1,
+    };
+    let mut threads = [const { None }; 4];
+    for (index, function) in [
+        message_receiver as extern "C" fn(usize),
+        message_receiver,
+        message_caller,
+        message_caller,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let argument = index % 2;
+        match sdk::thread::spawn(function, argument, 4096) {
+            Ok(thread) => threads[index] = Some(thread),
+            Err(_) => break,
+        }
+    }
+    let mut ok = threads.iter().all(Option::is_some);
+    for thread in threads.into_iter().flatten() {
+        ok &= thread.join().is_ok();
+    }
+    let results: [usize; 4] =
+        core::array::from_fn(|index| MESSAGE_RESULTS[index].load(Ordering::SeqCst));
+    if ok && results == [1, 1, 1, 1] {
+        sdk::write_str("message-threads-ok\n");
+        0
+    } else {
+        sdk::write_str("message-threads-failed\n");
+        1
+    }
+}
+
+extern "C" fn udp_receiver(argument: usize) {
+    let fd = UDP_FDS[argument].load(Ordering::SeqCst) as u64;
+    let mut buffer = [0u8; 16];
+    UDP_WAITING.fetch_add(1, Ordering::SeqCst);
+    for _ in 0..1000 {
+        let result = sdk::udp_recv(fd, &mut buffer);
+        if result != sdk::CONNECT_WOULD_BLOCK {
+            MESSAGE_RESULTS[argument].store(result as usize, Ordering::SeqCst);
+            return;
+        }
+        sdk::wait_event_kind(10, sdk::EVENT_NETWORK);
+    }
+    MESSAGE_RESULTS[argument].store((-2i64) as usize, Ordering::SeqCst);
+}
+
+extern "C" fn udp_closer(_: usize) {
+    while UDP_WAITING.load(Ordering::SeqCst) != 2 {
+        sdk::yield_now();
+    }
+    sdk::wait_event(10);
+    for fd in UDP_FDS.each_ref() {
+        let _ = sdk::udp_close(fd.load(Ordering::SeqCst) as u64);
+    }
+}
+
+fn udp_threads_mode() -> u64 {
+    let mut fds = [0; 2];
+    for (index, fd) in fds.iter_mut().enumerate() {
+        *fd = sdk::udp_socket();
+        if *fd < 0 || sdk::udp_bind(*fd as u64, 45678 + index as u16) < 0 {
+            for open in fds {
+                if open >= 0 {
+                    let _ = sdk::udp_close(open as u64);
+                }
+            }
+            return 1;
+        }
+        UDP_FDS[index].store(*fd as usize, Ordering::SeqCst);
+    }
+    UDP_WAITING.store(0, Ordering::SeqCst);
+    let mut threads = [const { None }; 3];
+    for (index, function) in [
+        udp_receiver as extern "C" fn(usize),
+        udp_receiver,
+        udp_closer,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match sdk::thread::spawn(function, index, 4096) {
+            Ok(thread) => threads[index] = Some(thread),
+            Err(_) => break,
+        }
+    }
+    let mut ok = threads.iter().all(Option::is_some);
+    for thread in threads.into_iter().flatten() {
+        ok &= thread.join().is_ok();
+    }
+    let results: [usize; 2] =
+        core::array::from_fn(|index| MESSAGE_RESULTS[index].load(Ordering::SeqCst));
+    if ok && results == [(-3i64) as usize, (-3i64) as usize] {
+        sdk::write_str("udp-threads-ok\n");
+        0
+    } else {
+        sdk::write_str("udp-threads-failed\n");
+        1
+    }
+}
+
+const RACE_SIZE: usize = 1024 * 1024;
+const RACE_CHUNK: usize = 64 * 1024;
+
+extern "C" fn race_file(_: usize) {
+    let input = unsafe { sdk::raw::open_file(b"/tmp/thread-race-read.bin\0".as_ptr(), 1) };
+    let output = unsafe {
+        sdk::raw::open_file(b"/tmp/thread-race-write.bin\0".as_ptr(), 1 | 2 | 4 | 16)
+    };
+    if input < 0 || output < 0 {
+        if input >= 0 {
+            unsafe { sdk::raw::close_file(input as u32) };
+        }
+        if output >= 0 {
+            unsafe { sdk::raw::close_file(output as u32) };
+        }
+        RACE_STOP.store(1, Ordering::SeqCst);
+        return;
+    }
+    for _ in 0..1 {
+        for chunk in 0..RACE_SIZE / RACE_CHUNK {
+            if RACE_STOP.load(Ordering::SeqCst) != 0 {
+                break;
+            }
+            let address = RACE_ADDRESS.load(Ordering::SeqCst);
+            let offset = chunk * RACE_CHUNK;
+            let request = sdk::raw::FileRequest {
+                position: offset as u64,
+                length: RACE_CHUNK as u64,
+            };
+            let read = unsafe {
+                sdk::raw::read_file_handle(
+                    input as u32,
+                    (address + offset) as *mut u8,
+                    &request,
+                )
+            };
+            let written = unsafe {
+                sdk::raw::write_file_handle(
+                    output as u32,
+                    (address + offset) as *const u8,
+                    &request,
+                )
+            };
+            if read == RACE_CHUNK as i64 && written == RACE_CHUNK as i64 {
+                RACE_SUCCESS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    unsafe {
+        sdk::raw::close_file(input as u32);
+        sdk::raw::close_file(output as u32);
+    }
+    RACE_STOP.store(1, Ordering::SeqCst);
+}
+
+extern "C" fn race_unmap(_: usize) {
+    while RACE_SUCCESS.load(Ordering::SeqCst) == 0 && RACE_STOP.load(Ordering::SeqCst) == 0 {
+        sdk::yield_now();
+    }
+    while RACE_STOP.load(Ordering::SeqCst) == 0 {
+        if RACE_STATE.load(Ordering::SeqCst) != 0 {
+            let address = RACE_ADDRESS.load(Ordering::SeqCst);
+            if sdk::memory_unmap(address, RACE_SIZE) == 0 {
+                RACE_STATE.store(0, Ordering::SeqCst);
+            }
+        } else {
+            let address = sdk::memory_map(RACE_SIZE);
+            if address > 0 {
+                RACE_ADDRESS.store(address as usize, Ordering::SeqCst);
+                RACE_STATE.store(1, Ordering::SeqCst);
+            }
+        }
+        sdk::yield_now();
+    }
+}
+
+fn race_mode() -> u64 {
+    let address = sdk::memory_map(RACE_SIZE);
+    if address <= 0 {
+        return 1;
+    }
+    let address = address as usize;
+    let data = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, RACE_SIZE) };
+    data.fill(0x5a);
+    if !sdk::write_file("/tmp/thread-race-read.bin", data) {
+        let _ = sdk::memory_unmap(address, RACE_SIZE);
+        return 1;
+    }
+    RACE_ADDRESS.store(address, Ordering::SeqCst);
+    RACE_STATE.store(1, Ordering::SeqCst);
+    RACE_STOP.store(0, Ordering::SeqCst);
+    RACE_SUCCESS.store(0, Ordering::SeqCst);
+    let file = match sdk::thread::spawn(race_file, 0, 4096) {
+        Ok(thread) => thread,
+        Err(_) => {
+            let _ = sdk::memory_unmap(address, RACE_SIZE);
+            let _ = sdk::delete_file("/tmp/thread-race-read.bin");
+            let _ = sdk::delete_file("/tmp/thread-race-write.bin");
+            return 1;
+        }
+    };
+    let unmap = match sdk::thread::spawn(race_unmap, 0, 4096) {
+        Ok(thread) => thread,
+        Err(_) => {
+            let _ = file.join();
+            let _ = sdk::memory_unmap(address, RACE_SIZE);
+            let _ = sdk::delete_file("/tmp/thread-race-read.bin");
+            let _ = sdk::delete_file("/tmp/thread-race-write.bin");
+            return 1;
+        }
+    };
+    let file_result = file.join();
+    let unmap_result = unmap.join();
+    let succeeded = RACE_SUCCESS.load(Ordering::SeqCst);
+    if RACE_STATE.load(Ordering::SeqCst) != 0 {
+        let _ = sdk::memory_unmap(RACE_ADDRESS.load(Ordering::SeqCst), RACE_SIZE);
+    }
+    let _ = sdk::delete_file("/tmp/thread-race-read.bin");
+    let _ = sdk::delete_file("/tmp/thread-race-write.bin");
+    if file_result.is_ok() && unmap_result.is_ok() && succeeded >= 1 {
+        sdk::write_str("race-ok\n");
+        0
+    } else {
+        sdk::write_str("race-failed\n");
+        1
+    }
 }
 
 fn single_thread_mode(function: extern "C" fn(usize)) -> u64 {
@@ -479,6 +884,31 @@ pub extern "C" fn app_main() -> u64 {
     if let Some(length) = sdk::argument(0, &mut argument) {
         if &argument[..length] == b"connect" {
             return connect_mode();
+        }
+        if &argument[..length] == b"pipe-reader" {
+            return pipe_reader_mode();
+        }
+        if &argument[..length] == b"pipe-writer" {
+            let thread = match sdk::thread::spawn(pipe_writer, 0, 4096) {
+                Ok(thread) => thread,
+                Err(_) => return 1,
+            };
+            return u64::from(thread.join().is_err());
+        }
+        if &argument[..length] == b"pipe" {
+            return pipe_mode();
+        }
+        if &argument[..length] == b"wait-threads" {
+            return wait_threads_mode();
+        }
+        if &argument[..length] == b"message-threads" {
+            return message_threads_mode();
+        }
+        if &argument[..length] == b"udp-threads" {
+            return udp_threads_mode();
+        }
+        if &argument[..length] == b"race" {
+            return race_mode();
         }
         if &argument[..length] == b"threads-fault" {
             return single_thread_mode(fault_worker);

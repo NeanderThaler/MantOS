@@ -34,6 +34,7 @@ fn attached(info: &MessageInfo) -> Option<SharedMemory> {
 
 pub struct Service {
     name: [u8; 32],
+    registered: bool,
 }
 
 impl Service {
@@ -41,14 +42,20 @@ impl Service {
         let name = name(text)?;
         let value = register_raw(name.as_ptr());
         result(value)?;
-        Ok(Self { name })
+        Ok(Self { name, registered: true })
     }
 
     /// Registers a managed service and marks it ready to the module manager.
     pub fn register_module(text: &str) -> Result<Self, Error> {
         let name = name(text)?;
         result(crate::module::register(&name))?;
-        Ok(Self { name })
+        Ok(Self { name, registered: true })
+    }
+
+    /// Opens an existing service without taking ownership of its registration.
+    pub fn open(text: &str) -> Result<Self, Error> {
+        let name = name(text)?;
+        Ok(Self { name, registered: false })
     }
 
     /// Reports that this managed service is still alive.
@@ -81,7 +88,9 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
-        let _ = unregister_raw(self.name.as_ptr());
+        if self.registered {
+            let _ = unregister_raw(self.name.as_ptr());
+        }
     }
 }
 
