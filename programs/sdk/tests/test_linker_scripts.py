@@ -7,16 +7,11 @@ ROOT = Path(__file__).resolve().parents[3]
 SDK = ROOT / "programs" / "sdk"
 
 
-def constant(path, name, feature=None):
+def constant(path, name, condition=""):
     text = path.read_text(encoding="utf-8")
-    if feature is not None:
-        text = re.search(
-            r"#\[cfg\(feature = \"" + feature + r"\"\)\]\s*"
-            r"pub const " + name + r"[^=]*=\s*([^;]+);",
-            text,
-        ).group(1)
-    else:
-        text = re.search(r"pub const " + name + r"[^=]*=\s*([^;]+);", text).group(1)
+    if condition:
+        condition = re.escape(f"#[cfg({condition})]") + r"\s*"
+    text = re.search(condition + r"pub const " + name + r"[^=]*=\s*([^;]+);", text).group(1)
     return int(text.replace("_", ""), 0)
 
 
@@ -31,8 +26,8 @@ class LargeLinkerScriptTests(unittest.TestCase):
         arm = ROOT / "kernel" / "arm" / "rust" / "src" / "memory.rs"
         cases = (
             ("linker_large.ld", constant(pc, "LARGE_IMAGE_START")),
-            ("linker_arm_large.ld", constant(arm, "LARGE_IMAGE_START")),
-            ("linker_arm_tablet_large.ld", constant(arm, "LARGE_IMAGE_START", "tab")),
+            ("linker_arm_large.ld", constant(arm, "LARGE_IMAGE_START", 'not(feature = "tab")')),
+            ("linker_arm_tablet_large.ld", constant(arm, "LARGE_IMAGE_START", 'feature = "tab"')),
         )
         for script, expected in cases:
             with self.subTest(script=script):

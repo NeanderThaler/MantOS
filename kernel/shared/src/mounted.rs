@@ -1,6 +1,6 @@
 //! Another file system in a folder of the root, such as the memory card at `sd`.
 
-use crate::files::FileSystem;
+use crate::files::{FileError, FileSystem};
 
 /// Serves the folder `name` from a file system which is set at run time, and all
 /// other paths from `inner`. Without one, everything comes from `inner`.
@@ -61,6 +61,84 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
         self.inner.list(path, entry)
     }
 
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        if let Some((files, rest)) = self.route(path) {
+            return files.list_metadata(rest, entry);
+        }
+        if matches!(path, "" | "/")
+            && self.mounted.as_ref().is_some_and(|files| files.is_mounted())
+        {
+            let name = self.name.as_bytes();
+            let listed = self.inner.list_metadata(path, &mut |other, is_directory, size, time| {
+                if !other.eq_ignore_ascii_case(name) {
+                    entry(other, is_directory, size, time);
+                }
+            });
+            entry(name, true, 0, 0);
+            return listed;
+        }
+        self.inner.list_metadata(path, entry)
+    }
+
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), FileError> {
+        if let Some((files, rest)) = self.route(path) {
+            return files.folder_read(rest, cursor, entry);
+        }
+        let mounted = matches!(path, "" | "/")
+            && self.mounted.as_ref().is_some_and(|files| files.is_mounted());
+        if !mounted {
+            return self.inner.folder_read(path, cursor, entry);
+        }
+        if *cursor == crate::files::FOLDER_END {
+            return Ok((0, false));
+        }
+        let name = self.name.as_bytes();
+        if *cursor == crate::files::folder_mount_cursor(name[0]) {
+            return if entry(name, true, 0, 0) {
+                *cursor = crate::files::FOLDER_END;
+                Ok((1, false))
+            } else {
+                Err(FileError::OutputTooSmall)
+            };
+        }
+        let mut count = 0usize;
+        let result = self.inner.folder_read(path, cursor, &mut |other, is_dir, size, time| {
+            if other.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            if entry(other, is_dir, size, time) {
+                count += 1;
+                true
+            } else {
+                false
+            }
+        });
+        let (_, full) = result?;
+        if full {
+            return Ok((count, true));
+        }
+        if entry(name, true, 0, 0) {
+            *cursor = crate::files::FOLDER_END;
+            Ok((count + 1, false))
+        } else {
+            *cursor = crate::files::folder_mount_cursor(name[0]);
+            if count == 0 {
+                Err(FileError::OutputTooSmall)
+            } else {
+                Ok((count, true))
+            }
+        }
+    }
+
     fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
         match self.route(path) {
             Some((files, rest)) => files.read(rest, output),
@@ -79,6 +157,20 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
         match self.route(path) {
             Some((files, rest)) => files.file_size(rest),
             None => self.inner.file_size(path),
+        }
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        match self.route(path) {
+            Some((files, rest)) => files.file_time(rest),
+            None => self.inner.file_time(path),
+        }
+    }
+
+    fn set_time(&mut self, time: u64) {
+        self.inner.set_time(time);
+        if let Some(files) = self.mounted.as_deref_mut() {
+            files.set_time(time);
         }
     }
 

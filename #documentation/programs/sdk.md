@@ -38,7 +38,7 @@ nonblocking input. `write_error(bytes)` writes to the error stream, normally the
 terminal rather than a data pipe or redirected output file. File modes are
 `STREAM_FILE_INPUT`, `STREAM_FILE_OUTPUT`, and `STREAM_FILE_APPEND`.
 
-`File::open(path)` opens a readable file and `File::create(path)` creates or truncates a readable/writable file. `File::open_with_flags` accepts the `FILE_FLAG_*` values. `read`, `write`, and absolute `seek` use 64-bit positions through the kernel request record; `close` is also called by `Drop`. `file_status` returns size and file/directory kind. Handles are program-owned and are closed automatically at process exit.
+`File::open(path)` opens a readable file and `File::create(path)` creates or truncates a readable/writable file. `File::open_with_flags` accepts the `FILE_FLAG_*` values. `read`, `write`, and absolute `seek` use 64-bit positions through the kernel request record; `close` is also called by `Drop`. `file_status` returns size, file/directory kind, and modification time in seconds since 1970-01-01 UTC (zero if unknown). `folder_entries(path, output, visit)` pages through a folder and calls `visit(name, is_directory, size, time)` for every entry; the caller supplies the reusable byte buffer. Handles are program-owned and are closed automatically at process exit.
 
 `delete_file(path)` returns `true` only when the file was deleted. `/tmp` files are memory-only, are lost at restart, and are never written to the SD card.
 

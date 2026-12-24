@@ -93,6 +93,15 @@ fn append_character(buffer: &mut [u8], length: &mut usize, character: char) -> b
     true
 }
 
+fn append_bytes(buffer: &mut [u8], length: &mut usize, bytes: &[u8]) -> bool {
+    if bytes.len() > buffer.len() - *length {
+        return false;
+    }
+    buffer[*length..*length + bytes.len()].copy_from_slice(bytes);
+    *length += bytes.len();
+    true
+}
+
 fn remove_last_character(buffer: &[u8], length: &mut usize) {
     let mut start = *length - 1;
     while start > 0 && buffer[start] & 0xc0 == 0x80 {
@@ -216,21 +225,79 @@ fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
 }
 
 fn list_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
-    let mut resolved = [0u8; path::PATH_CAPACITY];
-    let _path_length = match path::resolve(&cwd[..cwd_length], argument, &mut resolved) {
-        Some(length) => length,
-        None => {
-            sys_write_error_str("Path too long\n");
-            return;
-        }
+    let (argument, long) = if argument == b"-l" {
+        (b"".as_slice(), true)
+    } else if let Some(rest) = argument.strip_prefix(b"-l ") {
+        (rest, true)
+    } else {
+        (argument, false)
     };
-    let output = list_output();
-    let Some(length) = path_text(&resolved).and_then(|path| sdk::list_directory(path, output))
-    else {
+    let mut resolved = [0u8; path::PATH_CAPACITY];
+    if path::resolve(&cwd[..cwd_length], argument, &mut resolved).is_none() {
+        sys_write_error_str("Path too long\n");
+        return;
+    }
+    let Some(path) = path_text(&resolved) else {
         sys_write_error_str("Could not list directory\n");
         return;
     };
-    sys_write_bytes(&output[..length]);
+    let page = file_output();
+    let output = list_output();
+    let mut output_length = 0usize;
+    let listed = sdk::folder_entries(path, page, |name, is_directory, size, time| {
+        let mut line = [0u8; 600];
+        let mut line_length = 0usize;
+        if long {
+            let mut digits = [b' '; 20];
+            let mut at = digits.len();
+            let mut value = size;
+            loop {
+                at -= 1;
+                digits[at] = b'0' + (value % 10) as u8;
+                value /= 10;
+                if value == 0 {
+                    break;
+                }
+            }
+            let at = at.min(digits.len() - 10);
+            if !append_bytes(&mut line, &mut line_length, &digits[at..])
+                || !append_bytes(&mut line, &mut line_length, b" ")
+            {
+                return;
+            }
+            if time == 0 {
+                if !append_bytes(&mut line, &mut line_length, b"unknown") {
+                    return;
+                }
+            } else {
+                let mut text = [0u8; 23];
+                let Some(length) = sdk::time::format_utc(time, &mut text) else {
+                    return;
+                };
+                if !append_bytes(&mut line, &mut line_length, &text[..16.min(length)]) {
+                    return;
+                }
+            }
+            if !append_bytes(&mut line, &mut line_length, b" ") {
+                return;
+            }
+        }
+        if !append_bytes(&mut line, &mut line_length, name)
+            || (is_directory && !append_bytes(&mut line, &mut line_length, b"/"))
+            || !append_bytes(&mut line, &mut line_length, b"\n")
+        {
+            return;
+        }
+        if line_length > output.len() - output_length {
+            sys_write_bytes(&output[..output_length]);
+            output_length = 0;
+        }
+        let _ = append_bytes(output, &mut output_length, &line[..line_length]);
+    });
+    sys_write_bytes(&output[..output_length]);
+    if !listed {
+        sys_write_error_str("Could not list directory\n");
+    }
 }
 
 fn read_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {

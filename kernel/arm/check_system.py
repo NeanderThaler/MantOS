@@ -771,6 +771,8 @@ def check_usb_files(qemu, image, tree, directory):
         user.expect("cat /HELLO.txt > /usb/dir/hello.txt", "")
         user.expect("cat /HELLO.txt >> /usb/dir/hello.txt", "")
         user.expect("cat < /usb/dir/hello.txt", "Hello\r\nHello\r\n")
+        detailed = user.command("ls -l /usb/dir")
+        assert re.search(r"(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}|unknown) hello\.txt", detailed), detailed
         user.expect("cat /HELLO.txt > /usb/gone.txt", "")
         user.expect("rm /usb/gone.txt", "")
         # A program of several MiB, with 100 arguments.
