@@ -84,6 +84,200 @@ impl ElfImage {
     }
 }
 
+pub const LOAD_CHUNK: usize = 512;
+
+/// Scratch storage for the streaming parser. It is large enough for one page.
+#[repr(C)]
+pub struct StreamBuffers {
+    header: [u8; ELF64_HEADER_SIZE],
+    table: [u8; MAX_LOAD_SEGMENTS * ELF64_PROGRAM_HEADER_SIZE as usize],
+    program: [u8; ELF64_PROGRAM_HEADER_SIZE as usize],
+    chunk: [u8; LOAD_CHUNK],
+}
+
+impl StreamBuffers {
+    pub const fn new() -> Self {
+        Self {
+            header: [0; ELF64_HEADER_SIZE],
+            table: [0; MAX_LOAD_SEGMENTS * ELF64_PROGRAM_HEADER_SIZE as usize],
+            program: [0; ELF64_PROGRAM_HEADER_SIZE as usize],
+            chunk: [0; LOAD_CHUNK],
+        }
+    }
+}
+
+/// Reads an ELF image in bounded chunks and calls `write` for each destination page.
+/// The caller supplies the file length, or a ceiling known to be at least the length.
+pub fn load_stream(
+    read: impl FnMut(u64, &mut [u8]) -> Option<usize>,
+    image_start: u64,
+    image_end: u64,
+    large_start: u64,
+    max_image_bytes: u64,
+    prepare: impl FnMut(u64, u32) -> bool,
+    write: impl FnMut(u64, Option<&[u8]>, usize) -> bool,
+) -> Option<ElfImage> {
+    load_stream_with_length(
+        read,
+        max_image_bytes,
+        image_start,
+        image_end,
+        large_start,
+        max_image_bytes,
+        prepare,
+        write,
+    )
+}
+
+/// As [`load_stream`], but also rejects files larger than the image limit.
+#[inline(never)]
+pub fn load_stream_with_length(
+    read: impl FnMut(u64, &mut [u8]) -> Option<usize>,
+    file_length: u64,
+    image_start: u64,
+    image_end: u64,
+    large_start: u64,
+    max_image_bytes: u64,
+    prepare: impl FnMut(u64, u32) -> bool,
+    write: impl FnMut(u64, Option<&[u8]>, usize) -> bool,
+) -> Option<ElfImage> {
+    let mut buffers = StreamBuffers::new();
+    load_stream_with_length_scratch(
+        read, file_length, image_start, image_end, large_start, max_image_bytes,
+        prepare, write, &mut buffers,
+    )
+}
+
+/// Streaming parser with caller-owned scratch storage.
+#[inline(never)]
+pub fn load_stream_with_length_scratch(
+    mut read: impl FnMut(u64, &mut [u8]) -> Option<usize>,
+    file_length: u64,
+    image_start: u64,
+    image_end: u64,
+    large_start: u64,
+    max_image_bytes: u64,
+    mut prepare: impl FnMut(u64, u32) -> bool,
+    mut write: impl FnMut(u64, Option<&[u8]>, usize) -> bool,
+    buffers: &mut StreamBuffers,
+) -> Option<ElfImage> {
+    if file_length > max_image_bytes {
+        return None;
+    }
+    let header = &mut buffers.header;
+    let length = read(0, header)?;
+    let class = *header.get(4)?;
+    let layout = match class {
+        ELF_CLASS_64 => &ELF64_LAYOUT,
+        ELF_CLASS_32 => &ELF32_LAYOUT,
+        _ => return None,
+    };
+    if length < layout.header_size {
+        return None;
+    }
+    let program_offset = read_word(header, layout.program_offset, class)?;
+    let entry_size = u16_at(header, layout.program_entry_size_offset)? as usize;
+    let count = u16_at(header, layout.program_count_offset)? as usize;
+    if entry_size < usize::from(layout.program_header_size) {
+        return None;
+    }
+    let table_size = entry_size.checked_mul(count)?;
+    let table_end = usize::try_from(program_offset).ok()?.checked_add(table_size)?;
+    if table_end > 4096 || table_end < layout.header_size {
+        return None;
+    }
+    let program_header_size = usize::from(layout.program_header_size);
+    let table_bytes = &mut buffers.table;
+    let mut load_count = 0usize;
+    for index in 0..count {
+        let relative = u64::try_from(index.checked_mul(entry_size)?).ok()?;
+        let offset = program_offset.checked_add(relative)?;
+        if offset > file_length {
+            return None;
+        }
+        let program_header = &mut buffers.program;
+        let header_length = read(offset, &mut program_header[..program_header_size])?;
+        if header_length != program_header_size {
+            return None;
+        }
+        let segment_type = u32_at(program_header, 0)?;
+        if segment_type == PT_DYNAMIC || segment_type == PT_INTERP {
+            return None;
+        }
+        if segment_type == PT_LOAD {
+            if load_count == MAX_LOAD_SEGMENTS {
+                return None;
+            }
+            let start = load_count * program_header_size;
+            table_bytes[start..start + program_header_size]
+                .copy_from_slice(&program_header[..program_header_size]);
+            load_count += 1;
+        }
+    }
+    header[layout.program_entry_size_offset..layout.program_entry_size_offset + 2]
+        .copy_from_slice(&layout.program_header_size.to_le_bytes());
+    header[layout.program_count_offset..layout.program_count_offset + 2]
+        .copy_from_slice(&(load_count as u16).to_le_bytes());
+    let table_size = load_count * usize::from(layout.program_header_size);
+    let image = match class {
+        ELF_CLASS_64 => parse_elf64_header(header, &table_bytes[..table_size], file_length),
+        ELF_CLASS_32 => parse_elf32_header(header, &table_bytes[..table_size], file_length),
+        _ => None,
+    }?;
+    let memory_bytes = image.used_segments().try_fold(0u64, |total, segment| {
+        total.checked_add(segment.mem_size)
+    })?;
+    if memory_bytes > max_image_bytes {
+        return None;
+    }
+    let small = image.lies_within(image_start, image_end);
+    let large = image.lies_within(large_start, large_start + max_image_bytes);
+    if !small && !large {
+        return None;
+    }
+    let _ = small;
+    for segment in image.used_segments() {
+        let segment_end = segment.vaddr + segment.mem_size;
+        let mut page = segment.vaddr & !(PAGE_SIZE - 1);
+        while page < segment_end {
+            if !prepare(page, image.page_flags(page).unwrap_or(segment.flags)) {
+                return None;
+            }
+            page += PAGE_SIZE;
+        }
+    }
+    let buffer = &mut buffers.chunk;
+    for segment in image.used_segments() {
+        let segment_end = segment.vaddr + segment.mem_size;
+        let first = segment.vaddr & !(PAGE_SIZE - 1);
+        let mut page = first;
+        while page < segment_end {
+            let page_end = page + PAGE_SIZE;
+            let file_start = segment.vaddr.max(page);
+            let file_end = (segment.vaddr + segment.file_size).min(page_end);
+            if file_start < file_end {
+                let mut destination = (file_start - page) as usize;
+                let mut offset = segment.file_offset + file_start - segment.vaddr;
+                let mut remaining = (file_end - file_start) as usize;
+                while remaining != 0 {
+                    let count = remaining.min(buffer.len());
+                    let read = read(offset, &mut buffer[..count])?;
+                    if read != count || !write(page, Some(&buffer[..count]), destination) {
+                        return None;
+                    }
+                    destination += count;
+                    offset += count as u64;
+                    remaining -= count;
+                }
+            } else if !write(page, None, 0) {
+                return None;
+            }
+            page = page_end;
+        }
+    }
+    Some(image)
+}
+
 #[derive(Clone, Copy)]
 struct ElfLayout {
     class: u8,
@@ -137,14 +331,47 @@ const ELF32_LAYOUT: ElfLayout = ElfLayout {
 };
 
 pub fn parse_elf64(bytes: &[u8]) -> Option<ElfImage> {
-    parse(bytes, &ELF64_LAYOUT)
+    parse(bytes, &ELF64_LAYOUT, bytes.len() as u64)
 }
 
 pub fn parse_elf32(bytes: &[u8]) -> Option<ElfImage> {
-    parse(bytes, &ELF32_LAYOUT)
+    parse(bytes, &ELF32_LAYOUT, bytes.len() as u64)
 }
 
-fn parse(bytes: &[u8], layout: &ElfLayout) -> Option<ElfImage> {
+/// Parses an ELF header and its program-header table without the file body.
+pub fn parse_elf64_header(
+    header: &[u8],
+    table: &[u8],
+    file_length: u64,
+) -> Option<ElfImage> {
+    parse_parts(header, table, &ELF64_LAYOUT, file_length)
+}
+
+/// Parses an ELF32 header and its program-header table without the file body.
+pub fn parse_elf32_header(
+    header: &[u8],
+    table: &[u8],
+    file_length: u64,
+) -> Option<ElfImage> {
+    parse_parts(header, table, &ELF32_LAYOUT, file_length)
+}
+
+fn parse(bytes: &[u8], layout: &ElfLayout, file_size: u64) -> Option<ElfImage> {
+    let program_offset = read_word(bytes, layout.program_offset, layout.class)? as usize;
+    let entry_size = usize::from(u16_at(bytes, layout.program_entry_size_offset)?);
+    let count = usize::from(u16_at(bytes, layout.program_count_offset)?);
+    let table_size = entry_size.checked_mul(count)?;
+    let table_end = program_offset.checked_add(table_size)?;
+    let table = bytes.get(program_offset..table_end)?;
+    parse_parts(bytes, table, layout, file_size)
+}
+
+fn parse_parts(
+    bytes: &[u8],
+    table: &[u8],
+    layout: &ElfLayout,
+    file_length: u64,
+) -> Option<ElfImage> {
     if bytes.len() < layout.header_size || bytes.get(0..4)? != b"\x7fELF" {
         return None;
     }
@@ -165,7 +392,6 @@ fn parse(bytes: &[u8], layout: &ElfLayout) -> Option<ElfImage> {
     }
 
     let entry = read_word(bytes, layout.entry_offset, layout.class)?;
-    let program_offset = read_word(bytes, layout.program_offset, layout.class)?;
     let program_entry_size = u16_at(bytes, layout.program_entry_size_offset)?;
     let program_count = u16_at(bytes, layout.program_count_offset)?;
     if program_entry_size < layout.program_header_size {
@@ -174,20 +400,18 @@ fn parse(bytes: &[u8], layout: &ElfLayout) -> Option<ElfImage> {
 
     let table_size = u64::from(program_entry_size)
         .checked_mul(u64::from(program_count))?;
-    let table_end = checked_add(program_offset, table_size, layout.class)?;
-    if table_end > u64::try_from(bytes.len()).ok()? {
+    if table.len() < table_size as usize {
         return None;
     }
-    let table_start = usize::try_from(program_offset).ok()?;
     let entry_size = usize::from(program_entry_size);
 
     let mut segments = [ProgramSegment::EMPTY; MAX_LOAD_SEGMENTS];
     let mut segment_count = 0;
     for index in 0..usize::from(program_count) {
         let relative_offset = index.checked_mul(entry_size)?;
-        let header_offset = table_start.checked_add(relative_offset)?;
+        let header_offset = relative_offset.checked_add(0)?;
         let header_end = header_offset.checked_add(usize::from(layout.program_header_size))?;
-        let header = bytes.get(header_offset..header_end)?;
+        let header = table.get(header_offset..header_end)?;
 
         let segment_type = u32_at(header, 0)?;
         if segment_type == PT_DYNAMIC || segment_type == PT_INTERP {
@@ -205,7 +429,7 @@ fn parse(bytes: &[u8], layout: &ElfLayout) -> Option<ElfImage> {
         let file_size = read_word(header, layout.file_size_offset, layout.class)?;
         let mem_size = read_word(header, layout.mem_size_offset, layout.class)?;
         let file_end = checked_add(file_offset, file_size, layout.class)?;
-        if file_end > u64::try_from(bytes.len()).ok()? || mem_size < file_size {
+        if file_end > file_length || mem_size < file_size {
             return None;
         }
         let segment_end = checked_add(vaddr, mem_size, layout.class)?;
@@ -403,6 +627,7 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::files::FileSystem;
 
     const IMAGE_SIZE: usize = 1024;
     const PROGRAM_OFFSET: usize = ELF64_HEADER_SIZE;
@@ -439,6 +664,75 @@ mod tests {
             put_u64(&mut bytes, header + 48, 0x1000);
         }
         bytes
+    }
+
+    #[test]
+    fn streams_segments_without_a_file_buffer() {
+        let bytes = image(2);
+        let entries = [crate::files::RamEntry::file("program", &bytes)];
+        let mut fs = crate::files::RamFileSystem::new(&entries);
+        let mut prepared = 0;
+        let mut copied = 0;
+        let loaded = load_stream(
+            |offset, output| fs.read_range("program", offset, output),
+            0x400000,
+            0x500000,
+            0x1000000,
+            0x100000,
+            |_, _| { prepared += 1; true },
+            |_, data, _| { copied += data.map_or(0, |data| data.len()); true },
+        ).unwrap();
+        assert_eq!(loaded.segment_count, 2);
+        assert_eq!(prepared, 2);
+        assert_eq!(copied, 8);
+    }
+
+    #[test]
+    fn streaming_refuses_truncation_overlap_and_huge_sizes() {
+        let bytes = image(1);
+        let entries = [crate::files::RamEntry::file("program", &bytes[..200])];
+        let mut fs = crate::files::RamFileSystem::new(&entries);
+        assert!(load_stream(
+            |offset, output| fs.read_range("program", offset, output),
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| true,
+        ).is_none());
+
+        let mut overlap = image(2);
+        put_u64(&mut overlap, PROGRAM_OFFSET + 56 + 16, 0x400004);
+        let entries = [crate::files::RamEntry::file("program", &overlap)];
+        let mut fs = crate::files::RamFileSystem::new(&entries);
+        assert!(load_stream(
+            |offset, output| fs.read_range("program", offset, output),
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| true,
+        ).is_none());
+
+        let mut huge = image(1);
+        put_u64(&mut huge, PROGRAM_OFFSET + 40, u64::MAX);
+        let entries = [crate::files::RamEntry::file("program", &huge)];
+        let mut fs = crate::files::RamFileSystem::new(&entries);
+        assert!(load_stream(
+            |offset, output| fs.read_range("program", offset, output),
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| true,
+        ).is_none());
+    }
+
+    #[test]
+    fn streaming_refuses_short_reads_and_write_failures() {
+        let bytes = image(1);
+        let entries = [crate::files::RamEntry::file("program", &bytes)];
+        let mut fs = crate::files::RamFileSystem::new(&entries);
+        assert!(load_stream(
+            |offset, output| fs.read_range("program", offset, output).map(|length| {
+                if offset >= 256 { length.saturating_sub(1) } else { length }
+            }),
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| true,
+        ).is_none());
+
+        let mut fs = crate::files::RamFileSystem::new(&entries);
+        assert!(load_stream(
+            |offset, output| fs.read_range("program", offset, output),
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| false,
+        ).is_none());
     }
 
     #[test]

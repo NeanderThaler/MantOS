@@ -22,7 +22,7 @@ fn panic(_: &PanicInfo) -> ! {
     sdk::exit(1)
 }
 
-const MAX_ARGUMENTS: usize = 4;
+const MAX_ARGUMENTS: usize = 128;
 const DEFAULT_SEARCH_PATH: &[u8] = b"/bin";
 const LIST_CAPACITY: usize = 4096;
 const FILE_CAPACITY: usize = 65536;
@@ -334,6 +334,9 @@ fn change_directory(argument: &[u8], cwd: &mut [u8; path::PATH_CAPACITY], cwd_le
     cwd[..path_length].copy_from_slice(&resolved[..path_length]);
     cwd[path_length] = 0;
     *cwd_length = path_length;
+    if let Some(path) = path_text(&resolved[..path_length]) {
+        let _ = sdk::set_current_dir(path);
+    }
 }
 
 fn format_decimal(mut value: u32, output: &mut [u8]) -> Option<usize> {
@@ -395,11 +398,12 @@ fn start_executable(
         }
     };
     let path = path_text(&resolved[..length])?;
-    let pid = if argument_count == 0 {
-        sdk::run(path)
-    } else {
-        sdk::run_with_args(path, &arguments[..argument_count])
-    };
+    let directory = path_text(&cwd[..cwd_length])?;
+    let mut environment = [0u8; path::PATH_CAPACITY + 5];
+    environment[..4].copy_from_slice(b"PWD=");
+    environment[4..4 + directory.len()].copy_from_slice(directory.as_bytes());
+    let environment_text = core::str::from_utf8(&environment[..4 + directory.len()]).ok()?;
+    let pid = sdk::run_context(path, &arguments[..argument_count], &[environment_text]);
     if pid <= 0 || pid > u32::MAX as i64 {
         const FULL: i64 = -2;
         sys_write_error_str(if pid == FULL {

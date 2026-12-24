@@ -4,7 +4,9 @@
 //! calls that need its own drivers, and passes the others to [`dispatch`].
 
 use crate::{console, file_calls, keyboard_layout, net, terminal_calls, text_log};
-use crate::process::{ProcessTable, EXIT_INTERRUPT, MAX_ARGUMENTS, TERMINAL_CLOSED};
+use crate::process::{
+    ProcessTable, ARGUMENT_BYTES, EXIT_INTERRUPT, TERMINAL_CLOSED, WORKING_DIRECTORY_CAPACITY,
+};
 use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
 
 /// Entries in the snapshot retained for older programs.
@@ -109,6 +111,11 @@ pub const SYS_RUN_STREAM: u64 = 91;
 pub const SYS_READ_STDIN: u64 = 92;
 pub const SYS_WRITE_ERROR: u64 = 93;
 pub const SYS_WAIT_EVENT_KIND: u64 = 94;
+pub const SYS_RUN_CONTEXT: u64 = 101;
+pub const SYS_ENVIRONMENT_COUNT: u64 = 102;
+pub const SYS_ENVIRONMENT: u64 = 103;
+pub const SYS_CURRENT_DIR: u64 = 104;
+pub const SYS_SET_CURRENT_DIR: u64 = 105;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -143,6 +150,11 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
             let requested = u32::try_from(first).unwrap_or(u32::MAX);
             u64::from(T::wait_event(requested))
         }
+        SYS_RUN_CONTEXT => run_context::<T>(first),
+        SYS_ENVIRONMENT_COUNT => environment_count::<T>(),
+        SYS_ENVIRONMENT => environment::<T>(first, second, third),
+        SYS_CURRENT_DIR => current_dir::<T>(first, second),
+        SYS_SET_CURRENT_DIR => set_current_dir::<T>(first),
         SYS_WAIT_EVENT_KIND => {
             let requested = u32::try_from(first).unwrap_or(u32::MAX);
             let mask = u32::try_from(second).unwrap_or(0);
@@ -204,8 +216,13 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_TERMINAL_RESIZE => terminal_calls::resize::<T>(first, second, third) as u64,
         SYS_TERMINAL_INTERRUPT => terminal_calls::interrupt::<T>(first) as u64,
         SYS_TERMINAL_CLOSE => terminal_calls::close::<T>(first) as u64,
-        _ => net::calls::dispatch::<T>(number, first, second, third),
+        _ => network_call::<T>(number, first, second, third),
     }
+}
+
+#[inline(never)]
+fn network_call<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
+    net::calls::dispatch::<T>(number, first, second, third)
 }
 
 /// Copies a path that ends with a zero byte. Returns `None` if the program may
@@ -224,48 +241,370 @@ pub fn copy_path<T: Target>(address: u64, output: &mut [u8; PATH_CAPACITY]) -> O
     None
 }
 
-pub(crate) fn copy_run<'a, T: Target>(
-    path: u64,
-    arguments: u64,
-    count: u64,
-    path_buffer: &mut [u8; PATH_CAPACITY],
-    buffers: &'a mut [[u8; PATH_CAPACITY]; MAX_ARGUMENTS],
-    texts: &mut [&'a str; MAX_ARGUMENTS],
-) -> Option<usize> {
-    if count > MAX_ARGUMENTS as u64 {
-        return None;
-    }
-    copy_path::<T>(path, path_buffer)?;
-    let count = count as usize;
-    for (index, buffer) in buffers[..count].iter_mut().enumerate() {
-        // Programs and kernel have the same pointer width on every target.
-        let mut pointer = [0; size_of::<usize>()];
-        let text = arguments
-            .checked_add((index * size_of::<usize>()) as u64)
-            .filter(|&address| T::copy_from_user(address, &mut pointer))
-            .and_then(|_| copy_path::<T>(usize::from_le_bytes(pointer) as u64, buffer))?;
-        texts[index] = text;
-    }
-    Some(count)
+const LAUNCH_PAGES: usize = ARGUMENT_BYTES / crate::pages::PAGE_SIZE as usize;
+
+struct Utf8 {
+    remaining: u8,
+    codepoint: u32,
+    minimum: u32,
 }
 
+impl Utf8 {
+    const fn new() -> Self {
+        Self { remaining: 0, codepoint: 0, minimum: 0 }
+    }
+
+    fn push(&mut self, byte: u8) -> bool {
+        if self.remaining == 0 {
+            match byte {
+                0..=0x7f => true,
+                0xc2..=0xdf => {
+                    self.remaining = 1;
+                    self.codepoint = u32::from(byte & 0x1f);
+                    self.minimum = 0x80;
+                    true
+                }
+                0xe0..=0xef => {
+                    self.remaining = 2;
+                    self.codepoint = u32::from(byte & 0x0f);
+                    self.minimum = 0x800;
+                    true
+                }
+                0xf0..=0xf4 => {
+                    self.remaining = 3;
+                    self.codepoint = u32::from(byte & 0x07);
+                    self.minimum = 0x10000;
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            if byte & 0xc0 != 0x80 {
+                return false;
+            }
+            self.codepoint = (self.codepoint << 6) | u32::from(byte & 0x3f);
+            self.remaining -= 1;
+            self.remaining == 0
+                && self.codepoint >= self.minimum
+                && self.codepoint <= 0x10ffff
+                && !(0xd800..=0xdfff).contains(&self.codepoint)
+        }
+    }
+}
+
+struct RunInputData {
+    pages: [u64; LAUNCH_PAGES],
+    path: [u8; PATH_CAPACITY],
+    used: usize,
+    length: usize,
+    count: u32,
+}
+
+pub struct RunInput<T: Target> {
+    page: u64,
+    marker: core::marker::PhantomData<T>,
+}
+
+impl<T: Target> RunInput<T> {
+    fn new() -> Option<Self> {
+        let page = T::allocate_page()?;
+        if !T::zero_page(page) {
+            T::free_page(page);
+            return None;
+        }
+        // All-zero RunInputData is valid; zero_page initializes it in place.
+        Some(Self {
+            page,
+            marker: core::marker::PhantomData,
+        })
+    }
+
+    fn data(&self) -> &RunInputData {
+        let pointer = T::page_pointer(self.page).unwrap() as *const RunInputData;
+        unsafe { &*pointer }
+    }
+
+    fn data_mut(&mut self) -> &mut RunInputData {
+        let pointer = T::page_pointer(self.page).unwrap() as *mut RunInputData;
+        unsafe { &mut *pointer }
+    }
+
+    fn push_user(&mut self, address: u64) -> Option<u64> {
+        let data = self.data_mut();
+        let mut utf8 = Utf8::new();
+        let mut offset = 0u64;
+        loop {
+            if data.length == ARGUMENT_BYTES {
+                return None;
+            }
+            let page_index = data.length / crate::pages::PAGE_SIZE as usize;
+            let within = data.length % crate::pages::PAGE_SIZE as usize;
+            if within == 0 {
+                let page = T::allocate_page()?;
+                if !T::zero_page(page) {
+                    T::free_page(page);
+                    return None;
+                }
+                data.pages[page_index] = page;
+                data.used += 1;
+            }
+            let mut byte = [0];
+            if !T::copy_from_user(address.checked_add(offset)?, &mut byte)
+                || !utf8.push(byte[0])
+            {
+                return None;
+            }
+            let pointer = T::page_pointer(data.pages[page_index])?;
+            unsafe { pointer.add(within).write(byte[0]) };
+            data.length += 1;
+            offset += 1;
+            if byte[0] == 0 {
+                data.count = data.count.checked_add(1)?;
+                return Some(offset);
+            }
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        let data = self.data();
+        let length = data.path.iter().position(|byte| *byte == 0).unwrap_or(PATH_CAPACITY);
+        core::str::from_utf8(&data.path[..length]).unwrap_or("")
+    }
+}
+
+impl<T: Target> runtime::TextSource for RunInput<T> {
+    fn count(&self) -> u32 {
+        self.data().count
+    }
+
+    fn len(&self) -> usize {
+        self.data().length
+    }
+
+    fn read(&self, offset: usize, output: &mut [u8]) -> bool {
+        let data = self.data();
+        let Some(end) = offset.checked_add(output.len()) else { return false };
+        if end > data.length {
+            return false;
+        }
+        let mut copied = 0;
+        while copied < output.len() {
+            let position = offset + copied;
+            let page = data.pages[position / crate::pages::PAGE_SIZE as usize];
+            if page == 0 {
+                return false;
+            }
+            let Some(pointer) = T::page_pointer(page) else { return false };
+            let within = position % crate::pages::PAGE_SIZE as usize;
+            let count = (output.len() - copied)
+                .min(crate::pages::PAGE_SIZE as usize - within);
+            unsafe {
+                core::ptr::copy_nonoverlapping(pointer.add(within), output.as_mut_ptr().add(copied), count);
+            }
+            copied += count;
+        }
+        true
+    }
+}
+
+impl<T: Target> Drop for RunInput<T> {
+    fn drop(&mut self) {
+        let data = self.data();
+        for page in data.pages.iter().take(data.used) {
+            T::free_page(*page);
+        }
+        T::free_page(self.page);
+    }
+}
+
+fn copy_texts<T: Target>(input: &mut RunInput<T>, arguments: u64, count: u64) -> Option<()> {
+    if count > ARGUMENT_BYTES as u64 {
+        return None;
+    }
+    for index in 0..count {
+        let mut pointer = [0; size_of::<usize>()];
+        let address = arguments.checked_add((index as usize * size_of::<usize>()) as u64)?;
+        if !T::copy_from_user(address, &mut pointer) {
+            return None;
+        }
+        input.push_user(usize::from_le_bytes(pointer) as u64)?;
+    }
+    Some(())
+}
+
+fn copy_packed<T: Target>(input: &mut RunInput<T>, mut address: u64, count: u64) -> Option<()> {
+    if count > ARGUMENT_BYTES as u64 {
+        return None;
+    }
+    for _ in 0..count {
+        let used = input.push_user(address)?;
+        address = address.checked_add(used)?;
+    }
+    Some(())
+}
+
+fn copy_path_input<T: Target>(input: &mut RunInput<T>, path: u64) -> Option<()> {
+    for length in 0..PATH_CAPACITY {
+        let mut byte = [0];
+        if !T::copy_from_user(path.checked_add(length as u64)?, &mut byte) {
+            return None;
+        }
+        input.data_mut().path[length] = byte[0];
+        if byte[0] == 0 {
+            return Some(());
+        }
+        if length + 1 == PATH_CAPACITY {
+            return None;
+        }
+    }
+    None
+}
+
+pub(crate) fn copy_run<T: Target>(path: u64, arguments: u64, count: u64) -> Option<RunInput<T>> {
+    let mut input = RunInput::new()?;
+    copy_path_input(&mut input, path)?;
+    copy_texts(&mut input, arguments, count)?;
+    Some(input)
+}
+
+fn copy_run_packed<T: Target>(path: u64, arguments: u64, count: u64) -> Option<RunInput<T>> {
+    let mut input = RunInput::new()?;
+    copy_path_input(&mut input, path)?;
+    copy_packed(&mut input, arguments, count)?;
+    Some(input)
+}
+
+#[inline(never)]
+#[inline(never)]
 fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
-    let mut path_buffer = [0; PATH_CAPACITY];
-    let mut buffers = [[0; PATH_CAPACITY]; MAX_ARGUMENTS];
-    let mut texts = [""; MAX_ARGUMENTS];
-    let Some(count) = copy_run::<T>(path, arguments, count, &mut path_buffer, &mut buffers, &mut texts)
-    else {
-        return ERROR_INVALID_PATH;
-    };
-    let path = core::str::from_utf8(
-        &path_buffer[..path_buffer.iter().position(|byte| *byte == 0).unwrap_or(PATH_CAPACITY)],
-    )
-    .unwrap_or("");
-    match runtime::start::<T>(path, &texts[..count]) {
+    let Some(input) = copy_run::<T>(path, arguments, count) else { return ERROR_INVALID_PATH; };
+    match runtime::start_packed::<T>(input.path(), &input) {
         Ok(id) => u64::from(id),
         Err(error @ (ERROR_FULL | ERROR_NOT_FOUND)) => negative(error),
         Err(_) => ERROR_INVALID_PATH,
     }
+}
+
+#[repr(C)]
+struct RunContext {
+    path: u64,
+    argv: u64,
+    argc: u64,
+    envp: u64,
+    envc: u64,
+}
+
+#[inline(never)]
+fn run_context<T: Target>(address: u64) -> u64 {
+    let mut options = RunContext { path: 0, argv: 0, argc: 0, envp: 0, envc: 0 };
+    if !T::copy_from_user(address, unsafe {
+        core::slice::from_raw_parts_mut((&mut options as *mut RunContext).cast::<u8>(), size_of::<RunContext>())
+    }) {
+        return ERROR_INVALID_PATH;
+    }
+    let Some(input) = copy_run_packed::<T>(options.path, options.argv, options.argc) else {
+        return ERROR_INVALID_PATH;
+    };
+    let Some(mut environment_input) = RunInput::<T>::new() else {
+        return ERROR_INVALID_PATH;
+    };
+    if copy_packed(&mut environment_input, options.envp, options.envc).is_none() {
+        return ERROR_INVALID_PATH;
+    }
+    match runtime::start_context::<T>(input.path(), &input, &environment_input) {
+        Ok(id) => u64::from(id),
+        Err(error @ (ERROR_FULL | ERROR_NOT_FOUND)) => negative(error),
+        Err(_) => ERROR_INVALID_PATH,
+    }
+}
+
+fn environment_count<T: Target>() -> u64 {
+    locked::<T, _>(|table| {
+        T::current_process().and_then(|index| table.arguments(index))
+            .map_or(0, |arguments| u64::from(arguments.environment_count))
+    })
+}
+
+fn environment<T: Target>(index: u64, address: u64, capacity: u64) -> u64 {
+    if capacity > ARGUMENT_BYTES as u64 {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let Ok(index) = usize::try_from(index) else { return negative(ERROR_NOT_FOUND) };
+    let length = locked::<T, _>(|table| {
+        let process_index = T::current_process()?;
+        let process = table.get(process_index);
+        let arguments = *table.arguments(process_index)?;
+        arguments.length::<T>(
+            process,
+            arguments.environment_address,
+            arguments.environment_count as usize,
+            index,
+        )
+    });
+    let Some(length) = length else { return negative(ERROR_NOT_FOUND) };
+    if capacity <= length as u64 {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let copied = locked::<T, _>(|table| {
+        let process_index = T::current_process()?;
+        let process = table.get(process_index);
+        let arguments = *table.arguments(process_index)?;
+        arguments.copy::<T>(
+            process,
+            arguments.environment_address,
+            arguments.environment_count as usize,
+            index,
+            address,
+            capacity,
+        )
+    });
+    if copied.is_none() {
+        return ERROR_INVALID_OUTPUT;
+    }
+    length as u64
+}
+
+#[inline(never)]
+fn current_dir<T: Target>(address: u64, capacity: u64) -> u64 {
+    if capacity > WORKING_DIRECTORY_CAPACITY as u64 { return ERROR_INVALID_OUTPUT; }
+    let mut bytes = [0; WORKING_DIRECTORY_CAPACITY];
+    let length = locked::<T, _>(|table| {
+        let process_index = T::current_process()?;
+        let process = table.get(process_index);
+        table.arguments(process_index)?;
+        let address = process.context_address + 2 * ARGUMENT_BYTES as u64;
+        if !T::read_context(process, address, &mut bytes) { return None; }
+        Some(bytes.iter().position(|byte| *byte == 0)?)
+    });
+    let Some(length) = length else { return negative(ERROR_NOT_FOUND); };
+    if capacity <= length as u64 || !T::copy_to_user(address, &bytes[..=length]) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    length as u64
+}
+
+#[inline(never)]
+fn set_current_dir<T: Target>(address: u64) -> u64 {
+    let mut path = [0; WORKING_DIRECTORY_CAPACITY];
+    let Some(path_text) = copy_path::<T>(address, &mut path) else { return ERROR_INVALID_PATH; };
+    if !T::files_at(path_text, |files| files.is_directory(path_text)).unwrap_or(false) {
+        return ERROR_INVALID_PATH;
+    }
+    let length = path_text.len();
+    let written = locked::<T, _>(|table| {
+        let process_index = T::current_process()?;
+        let process = table.get(process_index);
+        table.arguments(process_index)?;
+        let directory = process.context_address + 2 * ARGUMENT_BYTES as u64;
+        T::write_process_context(process, directory, &path[..=length]).then_some(())
+    });
+    if written.is_none() { return ERROR_INVALID_OUTPUT; }
+    locked::<T, _>(|table| {
+        if let Some(index) = T::current_process() {
+            unsafe { (*table.record(index)).directory_length = length };
+        }
+    });
+    0
 }
 
 fn wait<T: Target>(id: u64) -> u64 {
@@ -315,21 +654,36 @@ fn argument_count<T: Target>() -> u64 {
     })
 }
 
+#[inline(never)]
 fn argument<T: Target>(index: u64, address: u64, capacity: u64) -> u64 {
-    if index >= MAX_ARGUMENTS as u64 || capacity > PATH_CAPACITY as u64 {
+    if capacity > ARGUMENT_BYTES as u64 {
         return ERROR_INVALID_OUTPUT;
     }
-    let mut bytes = [0; PATH_CAPACITY];
+    let Ok(index) = usize::try_from(index) else { return negative(ERROR_NOT_FOUND) };
     let length = locked::<T, _>(|table| {
-        let argument = table.arguments(T::current_process()?)?.get(index as usize)?;
-        bytes[..argument.len()].copy_from_slice(argument);
-        Some(argument.len())
+        let process_index = T::current_process()?;
+        let arguments = *table.arguments(process_index)?;
+        arguments.length::<T>(table.get(process_index), arguments.address, arguments.count(), index)
     });
     let Some(length) = length else {
         return negative(ERROR_NOT_FOUND);
     };
-    // The byte after the argument stays zero.
-    if capacity <= length as u64 || !T::copy_to_user(address, &bytes[..=length]) {
+    if capacity <= length as u64 {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let copied = locked::<T, _>(|table| {
+        let process_index = T::current_process()?;
+        let arguments = *table.arguments(process_index)?;
+        arguments.copy::<T>(
+            table.get(process_index),
+            arguments.address,
+            arguments.count(),
+            index,
+            address,
+            capacity,
+        )
+    });
+    if copied.is_none() {
         return ERROR_INVALID_OUTPUT;
     }
     length as u64
@@ -386,6 +740,7 @@ fn system_info<T: Target>() -> SystemInfo {
     }
 }
 
+#[inline(never)]
 fn snapshot<T: Target>() -> ProcessSnapshot {
     let processes = locked::<T, _>(|table| {
         let mut used = table.used();
@@ -396,6 +751,7 @@ fn snapshot<T: Target>() -> ProcessSnapshot {
     ProcessSnapshot { processes, system: system_info::<T>() }
 }
 
+#[inline(never)]
 fn processes<T: Target>(address: u64, capacity: u64) -> u64 {
     if capacity < size_of::<ProcessSnapshot>() as u64 {
         return 0;
@@ -438,6 +794,7 @@ fn date<T: Target>(address: u64) -> u64 {
     }
 }
 
+#[inline(never)]
 fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 {
     if capacity > text_log::READ_CAPACITY as u64 {
         return ERROR_INVALID_OUTPUT;
@@ -452,12 +809,26 @@ fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 
     if !T::copy_from_user(cursor_address, cursor_bytes) {
         return ERROR_INVALID_OUTPUT;
     }
-    let mut output = [0; text_log::READ_CAPACITY];
-    let saved = T::interrupt_save();
-    let length = text_log::read(&mut cursor, &mut output[..capacity as usize]);
-    T::interrupt_restore(saved);
-    if !T::copy_to_user(address, &output[..length]) {
-        return ERROR_INVALID_OUTPUT;
+    let mut output = [0; 512];
+    let mut total = 0usize;
+    while total < capacity as usize {
+        let count = (capacity as usize - total).min(output.len());
+        let saved = T::interrupt_save();
+        let length = text_log::read(&mut cursor, &mut output[..count]);
+        T::interrupt_restore(saved);
+        if length == 0 {
+            break;
+        }
+        let Some(destination) = address.checked_add(total as u64) else {
+            return ERROR_INVALID_OUTPUT;
+        };
+        if !T::copy_to_user(destination, &output[..length]) {
+            return ERROR_INVALID_OUTPUT;
+        }
+        total += length;
+        if length < count {
+            break;
+        }
     }
     let cursor_bytes = unsafe {
         core::slice::from_raw_parts(
@@ -468,9 +839,10 @@ fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 
     if !T::copy_to_user(cursor_address, cursor_bytes) {
         return ERROR_INVALID_OUTPUT;
     }
-    length as u64
+    total as u64
 }
 
+#[inline(never)]
 fn system_info_call<T: Target>(address: u64) -> u64 {
     let info = system_info::<T>();
     let bytes = unsafe {
@@ -486,6 +858,7 @@ fn system_info_call<T: Target>(address: u64) -> u64 {
     }
 }
 
+#[inline(never)]
 fn process_list<T: Target>(after: u64, address: u64, capacity: u64) -> u64 {
     let capacity = usize::try_from(capacity)
         .unwrap_or(usize::MAX)
@@ -525,6 +898,7 @@ fn process_list<T: Target>(after: u64, address: u64, capacity: u64) -> u64 {
 }
 
 /// Copies the name of a process and returns its length.
+#[inline(never)]
 fn process_name<T: Target>(id: u64, address: u64, capacity: u64) -> u64 {
     let process = locked::<T, _>(|table| {
         let index = table.find(u32::try_from(id).ok()?)?;
@@ -586,7 +960,7 @@ mod tests {
         assert_eq!(call(SYS_RUN, 0, 0, 0), -4);
         assert_eq!(call(SYS_RUN, 0x1000, 0, 0), -1);
         assert_eq!(call(SYS_RUN_WITH_ARGS, 0, 0x1000, 1), -1);
-        assert_eq!(call(SYS_RUN_WITH_ARGS, 0, 32, MAX_ARGUMENTS + 1), -1);
+        assert_eq!(call(SYS_RUN_WITH_ARGS, 0, 32, ARGUMENT_BYTES + 1), -1);
         set_running(None, &[b'a'; PATH_CAPACITY + 1]);
         assert_eq!(call(SYS_RUN, 0, 0, 0), -1);
         assert_eq!(call(1000, 0, 0, 0), -1);
@@ -604,11 +978,12 @@ mod tests {
             .chunks(size_of::<u64>())
             .map(|word| u64::from_ne_bytes(word.try_into().unwrap()))
             .collect();
-        // One ready process of five pages, then places without one.
+        // One ready process of image, stack, and context pages, then empty places.
+        let process_memory = u64::from(5 + crate::process::PROCESS_CONTEXT_PAGES) * 4096;
         let system_word = SNAPSHOT_PROCESSES * size_of::<ProcessInfo>() / size_of::<u64>();
-        assert_eq!(words[..4], [1, State::Ready as u64, 5 * 4096, 0]);
+        assert_eq!(words[..4], [1, State::Ready as u64, process_memory, 0]);
         assert!(words[4..system_word].iter().all(|&word| word == 0));
-        assert_eq!(words[system_word..], [1, 5 * 4096, 1 << 24, 100, 25]);
+        assert_eq!(words[system_word..], [1, process_memory, 1 << 24, 100, 25]);
 
         assert_eq!(call(SYS_PROCESS_NAME, 1, 0, 4), 4);
         assert_eq!(user_memory()[..4], *b"good");
@@ -675,7 +1050,8 @@ mod tests {
             .chunks(size_of::<u64>())
             .map(|word| u64::from_ne_bytes(word.try_into().unwrap()))
             .collect();
-        assert_eq!(words, [1, 5 * 4096, 1 << 24, 100, 25]);
+        let process_memory = u64::from(5 + crate::process::PROCESS_CONTEXT_PAGES) * 4096;
+        assert_eq!(words, [1, process_memory, 1 << 24, 100, 25]);
         set_running(None, &std::vec![0xff; size_of::<SystemInfo>() - 1]);
         assert_eq!(call(SYS_SYSTEM_INFO, 0, 0, 0), -2);
     }

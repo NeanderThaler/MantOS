@@ -140,6 +140,10 @@ impl FileSystem for Files {
         with(|storage| storage.volume.read_range(path, offset, output))?
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        with(|storage| storage.volume.file_size(path))?
+    }
+
     fn write(&mut self, _: &str, _: &[u8]) -> bool {
         false
     }

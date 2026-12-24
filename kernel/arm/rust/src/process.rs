@@ -50,8 +50,6 @@ static mut FILES: PiFiles = WithMemoryFiles::new(
     PiPages,
 )
 .keeping_saves(cfg!(feature = "tab"));
-/// Holds a program from `/tmp` while it is loaded.
-static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 /// The Raspberry Pi, as the shared process rules see it.
 pub enum Pi {}
 
@@ -169,7 +167,7 @@ impl Target for Pi {
             process,
             id,
             entry as usize,
-            memory::STACK_END as usize,
+            if memory.stack_top == 0 { memory::STACK_END as usize } else { memory.stack_top as usize },
             memory.page_directory as usize,
         )
     }
@@ -194,16 +192,16 @@ impl Target for Pi {
         Self::files_with_interrupts(
             |files| {
                 // The programs of the image are in memory already.
-                let program = match files.inner().inner.inner.open(path) {
-                    Ok(program) => program,
-                    Err(_) => {
-                        let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
-                        let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
-                        &buffer[..length]
-                    }
-                };
-                memory::load(program).map_err(|error| match error {
+                if let Ok(program) = files.inner().inner.inner.open(path) {
+                    return memory::load(program).map_err(|error| match error {
+                        memory::LoadError::Invalid => ERROR_INVALID,
+                        memory::LoadError::NotFound => ERROR_NOT_FOUND,
+                        memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+                    });
+                }
+                memory::load_file_stream(files, path).map_err(|error| match error {
                     memory::LoadError::Invalid => ERROR_INVALID,
+                    memory::LoadError::NotFound => ERROR_NOT_FOUND,
                     memory::LoadError::NoMemory => ERROR_NO_MEMORY,
                 })
             },
@@ -213,31 +211,45 @@ impl Target for Pi {
 
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
         let _ = path;
-        if length == 0 || length > 256 * 1024 { return Err(ERROR_INVALID); }
-        let mut page = first;
-        let mut copied = 0;
-        while copied < length {
-            let count = (length - copied).min(4080);
-            let output = unsafe {
-                core::slice::from_raw_parts_mut(
-                    addr_of_mut!(PROGRAM_BUFFER).cast::<u8>().add(copied),
-                    count,
-                )
-            };
-            unsafe { core::ptr::copy_nonoverlapping((page as *const u8).add(16), output.as_mut_ptr(), count) };
-            copied += count;
-            page = unsafe { *(page as *const u64) };
-        }
-        memory::load(unsafe {
-            core::slice::from_raw_parts(
-                addr_of_mut!(PROGRAM_BUFFER).cast::<u8>(),
-                length,
-            )
-        })
+        if length == 0 || length as u64 > memory::IMAGE_LIMIT { return Err(ERROR_INVALID); }
+        memory::load_reader(|offset, output| {
+            let mut page = first;
+            for _ in 0..offset / 4080 {
+                if page == 0 { return None; }
+                page = unsafe { *(page as *const u64) };
+            }
+            let mut within = (offset % 4080) as usize;
+            let count = output.len().min(length.saturating_sub(offset as usize));
+            let mut copied = 0;
+            while copied < count {
+                if within == 4080 {
+                    if page == 0 { return None; }
+                    page = unsafe { *(page as *const u64) };
+                    within = 0;
+                }
+                if page == 0 { return None; }
+                let amount = (count - copied).min(4080 - within);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        (page as *const u8).add(16 + within),
+                        output.as_mut_ptr().add(copied),
+                        amount,
+                    );
+                }
+                copied += amount;
+                within += amount;
+            }
+            Some(copied)
+        }, length as u64)
         .map_err(|error| match error {
             memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NotFound => ERROR_NOT_FOUND,
             memory::LoadError::NoMemory => ERROR_NO_MEMORY,
         })
+    }
+
+    fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
+        memory::context_pointer(process as *const Process as *mut Process, address)
     }
 
     fn free_memory(process: &Process) {

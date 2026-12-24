@@ -69,6 +69,13 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
         }
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        match self.route(path) {
+            Some((files, rest)) => files.file_size(rest),
+            None => self.inner.file_size(path),
+        }
+    }
+
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         match self.route(path) {
             Some((files, rest)) => files.write(rest, input),

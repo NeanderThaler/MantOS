@@ -535,6 +535,7 @@ fn find(module_manager: &mut Manager, pid: u32) -> Option<usize> {
 }
 
 /// Syscall 81: register, ready, or alive for the calling module process.
+#[inline(never)]
 pub fn status_call<T: Target>(operation: u64, address: u64) -> i64 {
     let mut storage = [0; 512];
     let Some(text) = crate::syscall::copy_path::<T>(address, &mut storage) else {
@@ -597,6 +598,7 @@ pub fn status_call<T: Target>(operation: u64, address: u64) -> i64 {
 }
 
 /// Syscall 82: start, stop, or replace a module.
+#[inline(never)]
 pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: u64) -> i64 {
     let mut name_storage = [0; 512];
     let Some(text) = crate::syscall::copy_path::<T>(name_address, &mut name_storage) else {
@@ -675,6 +677,7 @@ pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: 
 }
 
 /// Syscall 83: copies records after a record index, in configuration order.
+#[inline(never)]
 pub fn list_call<T: Target>(after: u64, address: u64, capacity: u64) -> u64 {
     let capacity = usize::try_from(capacity)
         .unwrap_or(usize::MAX)

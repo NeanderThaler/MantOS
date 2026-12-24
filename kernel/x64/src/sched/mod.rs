@@ -12,7 +12,7 @@ use crate::process::{physical, ProcessState};
 use mantos_core::sched::{EVENT_ALL, EVENT_PROCESS, FIRST_PROCESS_THREAD, IDLE_THREAD};
 
 pub const SPAWN_ERROR: usize = usize::MAX;
-pub const STACK_SIZE: u64 = 16384;
+pub const STACK_SIZE: u64 = 32768;
 const STACK_ORDER: usize = order_for(STACK_SIZE as usize);
 /// The lowest word of each stack. A thread that overwrites it used too much.
 const STACK_GUARD: u64 = 0x5afe_57ac_5afe_57ac;

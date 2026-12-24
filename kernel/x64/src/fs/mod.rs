@@ -163,6 +163,10 @@ impl FileSystem for Fat32<PcDisk> {
         self.read_file_range(path, offset, output)
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        self.0.file_size(path).ok()
+    }
+
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         self.write_file(path, input)
     }

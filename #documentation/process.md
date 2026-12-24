@@ -110,6 +110,26 @@ the ELF segment flags. Stack, heap, and shared pages are non-executable.
 Programs come from the kernel image or from `/tmp`; see
 [process.rs](../kernel/arm/rust/src/process.rs).
 
+## Large program design
+
+- Small ELF images stay at `0x400000`–`0x500000`; large images are linked at
+  `0x10000000` and may use 128 MiB on the PC or 64 MiB on ARM, subject to free memory.
+- The legacy stack stays at `0x700000`–`0x800000` for old entry stubs. New images
+  also get an 8 MiB stack ending at `0x30800000`, with one guard page below it.
+  The SDK keeps the kernel-provided stack pointer. Existing anonymous mappings
+  keep their current ranges.
+- The loader reads only ELF headers, then streams each segment in page-sized
+  pieces with `FileSystem::read_range`. It never needs a whole-file buffer.
+- All ranges and overlaps are checked before pages are allocated. Every failure
+  releases partial mappings; changed or truncated segment reads fail the load.
+- BSS-only pages start zeroed. ARM programs embedded in its kernel image retain
+  the existing no-file-read path.
+- Arguments and `KEY=VALUE` environment entries share at most 64 KiB in the new
+  process's own mapped memory. Syscalls 33 and 34 retain their legacy interface;
+  calls 101–105 expose launch, environment, and the inherited working directory.
+- Children inherit arguments-independent environment and working directory.
+  `msh` passes its directory and arbitrary command arguments through the SDK.
+
 ## Known limits
 
 - The system is single-CPU. It has no SMP, `fork`, or POSIX signal model.
