@@ -30,10 +30,19 @@ TCP/IP stack; the kernel fallback uses the same `mantos-core` sources.
 
 ## Validation status
 
-The kernel network is the default and passes the PC regression. The experimental module
-path is not yet validated: the module-enabled PC regression still fails `messages test`
-with a 16 KiB memory-accounting difference, and the forced-crash recovery check has not
-passed. The three-round kernel-versus-module measurements (1 MiB up/down, web, UDP/DNS,
-CPU, PC and emulated Pi) are not complete, so no performance comparison is claimed yet.
-The next improvement is to fix request/shared-page ownership and memory accounting before
-running those measurements.
+The kernel network remains the default. `tools/qemu_regression.py` passes in both
+kernel and module modes, including forced module recovery with open connections.
+The emulated Pi scenario `status shows programs and the network` also passes with
+`--network-module`; these are emulator results, not physical-Pi evidence.
+
+The following are wall-clock measurements from three QEMU rounds per mode, in the
+order round 1, round 2, round 3. They are emulator values, not hardware benchmarks.
+The ping column is the host time for 200 pings through telnet.
+
+| Network path | 1 MiB down (s) | 1 MiB up (s) | Small web page (s) | 200 pings (s) |
+| --- | --- | --- | --- | --- |
+| Kernel | 1.153, 1.051, 1.030 | 0.091, 0.101, 0.091 | 0.010, 0.010, 0.010 | 202.636, 202.666, 202.666 |
+| Module | 10.736, 10.699, 10.709 | 7.359, 7.359, 7.389 | 0.070, 0.080, 0.070 | 206.746, 207.736, 207.766 |
+
+The module works in these checks, but the file-transfer and web timings are substantially
+slower. Keep the network in the kernel unless a later optimization justifies the module.
