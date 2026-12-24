@@ -966,6 +966,7 @@ mod tests {
     fn sections_are_closed_to_programs() {
         assert_eq!(kernel_section(&PI, 0), 0x40e);
         assert_eq!(kernel_section(&PI, 16), 0x100_041e);
+        assert_eq!(kernel_section(&PI, 2), 0x20_041e);
         assert_eq!(kernel_section(&PI, 3), 0x30_1412);
         assert_eq!(device_section(0x202), 0x2020_0416);
     }

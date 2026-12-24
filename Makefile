@@ -135,6 +135,11 @@ PASSWD_ELF = $(PASSWD_DIR)/target/x86_64-unknown-none/release/passwd
 PASSWD_ENTRY = $(PASSWD_DIR)/target/entry.o
 PASSWD_RS_SOURCES = $(wildcard $(PASSWD_DIR)/src/*.rs $(PASSWD_DIR)/../sdk/src/*.rs)
 
+TUNNEL_DIR = programs/tunnel
+TUNNEL_ELF = $(TUNNEL_DIR)/target/x86_64-unknown-none/release/tunnel
+TUNNEL_ENTRY = $(TUNNEL_DIR)/target/entry.o
+TUNNEL_RS_SOURCES = $(wildcard $(TUNNEL_DIR)/src/*.rs $(TUNNEL_DIR)/../sdk/src/*.rs)
+
 MRUSTC_DIR = programs/mrustc
 MRUSTC_ELF = $(MRUSTC_DIR)/target/x86_64-unknown-none/release/mrustc
 MRUSTC_ENTRY = $(MRUSTC_DIR)/target/entry.o
@@ -476,6 +481,16 @@ $(PASSWD_ENTRY): $(PASSWD_DIR)/../sdk/src/entry.asm
 $(PASSWD_ELF): $(PASSWD_RS_SOURCES) $(PASSWD_ENTRY) $(PASSWD_DIR)/../sdk/linker.ld $(PASSWD_DIR)/Cargo.toml $(PASSWD_DIR)/.cargo/config.toml
 	cd $(PASSWD_DIR) && cargo build --release --locked
 
+.PHONY: tunnel_image
+tunnel_image: $(TUNNEL_ELF)
+
+$(TUNNEL_ENTRY): $(TUNNEL_DIR)/../sdk/src/entry.asm
+	mkdir -p $(TUNNEL_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(TUNNEL_ELF): $(TUNNEL_RS_SOURCES) $(TUNNEL_ENTRY) $(TUNNEL_DIR)/../sdk/linker.ld $(TUNNEL_DIR)/Cargo.toml $(TUNNEL_DIR)/.cargo/config.toml
+	cd $(TUNNEL_DIR) && cargo build --release --locked
+
 .PHONY: mrustc_image
 mrustc_image: $(MRUSTC_ELF)
 
@@ -576,5 +591,7 @@ clean:
 	rm -f $(TELNETD_ENTRY)
 	cd $(PASSWD_DIR) && cargo clean
 	rm -f $(PASSWD_ENTRY)
+	cd $(TUNNEL_DIR) && cargo clean
+	rm -f $(TUNNEL_ENTRY)
 	cd $(MRUSTC_DIR) && cargo clean
 	rm -f $(MRUSTC_ENTRY)

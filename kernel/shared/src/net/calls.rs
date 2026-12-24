@@ -124,9 +124,7 @@ mod tests {
         assert_eq!(call(SYS_UDP_BIND, fd, 7, 0), 0);
         assert_eq!(call(SYS_UDP_CONNECT, fd, 1 << 32, 7), INVALID);
         assert_eq!(call(SYS_UDP_CONNECT, fd, LOCAL.into(), 7), 0);
-        assert_eq!(call(SYS_UDP_SEND, fd, 0, 4), WOULD_BLOCK, "asks for the address");
-        // The mock returns every frame to its sender, including that question.
-        assert_eq!(call(SYS_UDP_SEND, fd, 0, 4), 4);
+        assert_eq!(call(SYS_UDP_SEND, fd, 0, 4), 4, "its own address needs no question");
 
         assert_eq!(call(SYS_UDP_RECV, fd, 6, 4), BAD_ADDRESS);
         assert_eq!(call(SYS_UDP_RECV, fd, 4, 4), 4, "not lost");
@@ -162,7 +160,7 @@ mod tests {
         let fd = call(SYS_NET_SOCKET, 0, 0, 0);
         assert_eq!(call(SYS_NET_CONNECT, fd, 1 << 32, 7), INVALID);
         assert_eq!(call(SYS_NET_CONNECT, fd, LOCAL.into(), 0), INVALID);
-        assert_eq!(call(SYS_NET_CONNECT, fd, LOCAL.into(), 7), CONNECT_NO_ROUTE);
+        assert_eq!(call(SYS_NET_CONNECT, fd, (LOCAL + 1).into(), 7), CONNECT_NO_ROUTE);
         assert_eq!(call(SYS_NET_CONNECT, fd + 1, LOCAL.into(), 7), INVALID);
         assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), 0);
     }
