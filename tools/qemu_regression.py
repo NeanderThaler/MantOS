@@ -403,7 +403,9 @@ def _check_many_programs(telnet_port, count=300):
             used.append(int(re.search(rb"Mem pool: (\d+)", output)[1]))
             shell.sendall(b"quit\r\n")
             _read_until(shell, b"msh> ")
-    if used[0] != used[1]:
+    # One page lost by each program would be more than 1 MiB. The services themselves
+    # do not always hold the same few pages.
+    if used[1] > used[0] + 64:
         raise RuntimeError(f"memory was not freed: {used} KiB in use after each round")
 
 def _module_call(shell, request, expected, attempts=12):
