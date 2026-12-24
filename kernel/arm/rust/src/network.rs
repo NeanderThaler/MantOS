@@ -28,6 +28,10 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     if stack.take_event() {
         sched::notify(mantos_core::sched::EVENT_NETWORK);
     }
+    // The thread of the adapter sends it now, and not at the next tick.
+    if stack.frame_to_send().is_some() && sched::current_process().is_some() {
+        sched::notify(mantos_core::sched::EVENT_OTHER);
+    }
     interrupt_restore(status);
     result
 }

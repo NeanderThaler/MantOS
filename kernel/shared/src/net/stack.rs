@@ -1437,9 +1437,8 @@ impl Stack {
         self.event = true;
     }
 
-    /// Sends what the peer has space for, or the end of the connection once all is
-    /// received.
-    fn send_next(&mut self, index: usize) {
+    /// Sends segments of at least this length that the peer has space for.
+    fn send_segments(&mut self, index: usize, shortest: usize) {
         let now = self.now;
         loop {
             let socket = &self.sockets[index];
@@ -1447,8 +1446,8 @@ impl Stack {
                 return;
             }
             let length = socket.sendable(now);
-            if length == 0 {
-                break;
+            if length < shortest {
+                return;
             }
             let (start, sequence) = (socket.in_flight, socket.send_next);
             if !self.send_segment(index, TCP_PSH | TCP_ACK, sequence, start..start + length) {
@@ -1461,9 +1460,20 @@ impl Stack {
                 socket.expect_answer(LastPacket::Data, now);
             }
         }
+    }
+
+    /// Sends what the peer has space for, or the end of the connection once all is
+    /// received.
+    fn send_next(&mut self, index: usize) {
+        self.send_segments(index, 1);
+        let now = self.now;
         let socket = &self.sockets[index];
         let sequence = socket.send_next;
-        if socket.close_pending && socket.has_sent_all() && self.send_flags(index, TCP_FIN, sequence) {
+        if socket.state == TcpState::Established
+            && socket.close_pending
+            && socket.has_sent_all()
+            && self.send_flags(index, TCP_FIN, sequence)
+        {
             let socket = &mut self.sockets[index];
             socket.send_next = sequence.wrapping_add(1);
             socket.state = if socket.peer_closed {
@@ -1922,10 +1932,11 @@ impl Stack {
         WOULD_BLOCK
     }
 
-    /// Stores data for the next [`poll`](Self::poll). Small pieces are collected
-    /// until then, because peers often delay the confirmation of single segments.
+    /// Stores data, and sends it at once if it fills a segment or if the peer has
+    /// confirmed everything before. Other small pieces are collected until the next
+    /// [`poll`](Self::poll) or confirmation.
     pub fn send(&mut self, pid: u32, fd: u64, bytes: &[u8]) -> i64 {
-        let Some((_, socket)) = self.socket(pid, fd).filter(|_| bytes.len() <= MAX_IO) else {
+        let Some((index, socket)) = self.socket(pid, fd).filter(|_| bytes.len() <= MAX_IO) else {
             return INVALID;
         };
         if socket.state != TcpState::Established {
@@ -1937,6 +1948,9 @@ impl Stack {
         }
         socket.send_buffer[socket.send_len..end].copy_from_slice(bytes);
         socket.send_len = end;
+        // The rest of a longer piece can still grow to a full segment.
+        let shortest = if socket.in_flight == 0 && end < socket.mss() { 1 } else { socket.mss() };
+        self.send_segments(index, shortest);
         bytes.len() as i64
     }
 
@@ -1971,9 +1985,7 @@ impl Stack {
         match socket.state {
             TcpState::Established => {
                 socket.close_pending = true;
-                if socket.has_sent_all() {
-                    self.send_next(index);
-                }
+                self.send_next(index);
             }
             TcpState::Listening => {
                 self.abort(index);
@@ -2769,12 +2781,35 @@ mod tests {
     }
 
     #[test]
+    fn full_segments_leave_at_once_and_small_pieces_are_collected() {
+        let mut stack = stack();
+        let fd = connect(&mut stack);
+        let lengths = |stack: &mut Stack| -> Vec<_> {
+            segments(stack).iter().map(|segment| segment.3.len()).collect()
+        };
+        stack.send(PID, fd, b"abc");
+        assert_eq!(lengths(&mut stack), [3], "nothing else is on its way");
+        stack.send(PID, fd, b"def");
+        stack.send(PID, fd, b"ghi");
+        assert_eq!(lengths(&mut stack), []);
+        stack.poll();
+        assert_eq!(lengths(&mut stack), [6], "at the next tick at the latest");
+        stack.send(PID, fd, b"jkl");
+        deliver(&mut stack, 1000, 501, NEXT + 9, TCP_ACK, b"");
+        assert_eq!(lengths(&mut stack), [3], "or after a confirmation");
+        stack.send(PID, fd, &[1; 2000]);
+        assert_eq!(lengths(&mut stack), [1460]);
+        assert_eq!(stack.close(PID, fd), 0);
+        assert_eq!(lengths(&mut stack), [540], "the rest");
+        deliver(&mut stack, 1000, 501, NEXT + 2012, TCP_ACK, b"");
+        assert_eq!(lengths(&mut stack), [0], "and the end");
+    }
+
+    #[test]
     fn a_partly_received_segment_continues_where_the_peer_is() {
         let mut stack = stack();
         let fd = connect(&mut stack);
-        stack.send(PID, fd, b"abc");
-        stack.send(PID, fd, b"def");
-        stack.poll();
+        stack.send(PID, fd, b"abcdef");
         assert_eq!(segments(&mut stack), [(TCP_PSH | TCP_ACK, NEXT, 501, b"abcdef".to_vec())]);
         deliver(&mut stack, 1000, 501, NEXT + 2, TCP_ACK, b"");
         stack.set_time(RETRANSMIT_TICKS);
@@ -2811,8 +2846,8 @@ mod tests {
     fn several_segments_are_on_their_way_but_not_more_than_the_peer_takes() {
         let mut stack = stack();
         let fd = connect(&mut stack);
+        confirm(&mut stack, NEXT, 4000);
         let start = fill(&mut stack, fd);
-        confirm(&mut stack, start, 4000);
         let sizes: Vec<usize> = segments(&mut stack).iter().map(|segment| segment.3.len()).collect();
         assert_eq!(sizes, [1460, 1460], "a rest of 1080 bytes waits");
         confirm(&mut stack, start + 1460, 0);
