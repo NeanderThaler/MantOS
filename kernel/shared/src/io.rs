@@ -7,7 +7,9 @@
 use crate::console;
 use crate::console::Console;
 use crate::process::Streams;
-use crate::runtime::{self, Target, ERROR_INVALID, ERROR_NO_MEMORY};
+use crate::runtime::{
+    self, Target, ERROR_FULL, ERROR_INVALID, ERROR_NO_MEMORY, ERROR_NOT_FOUND,
+};
 use crate::sched::EVENT_KEY;
 use crate::syscall::{self, PATH_CAPACITY};
 use crate::terminal_calls;
@@ -26,6 +28,18 @@ const FLAG_MASK: u32 = 0xf000_0000;
 const PIPE_ID_MASK: u32 = 0x00ff_ffff;
 const FILE_ID_MASK: u32 = 0x0fff_ffff;
 const WRITE_END: u32 = 1;
+const MAX_OPEN_FILES: usize = 64;
+
+pub const FILE_OPEN_READ: u64 = 1;
+pub const FILE_OPEN_WRITE: u64 = 2;
+pub const FILE_OPEN_CREATE: u64 = 4;
+pub const FILE_OPEN_EXCLUSIVE: u64 = 8;
+pub const FILE_OPEN_TRUNCATE: u64 = 16;
+pub const FILE_OPEN_APPEND: u64 = 32;
+const FILE_OPEN_FLAGS: u64 = FILE_OPEN_READ | FILE_OPEN_WRITE | FILE_OPEN_CREATE
+    | FILE_OPEN_EXCLUSIVE | FILE_OPEN_TRUNCATE | FILE_OPEN_APPEND;
+pub const FILE_STATUS_FILE: u64 = 1;
+pub const FILE_STATUS_DIRECTORY: u64 = 2;
 
 pub const STREAM_CONSOLE: u64 = 0;
 pub const STREAM_PIPE: u64 = 1;
@@ -61,6 +75,19 @@ pub struct StartResult {
     pub pid: u32,
     pub error: i32,
     pub group: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FileRequest {
+    pub position: u64,
+    pub length: u64,
+}
+
+#[repr(C)]
+pub struct FileStatus {
+    pub size: u64,
+    pub kind: u64,
 }
 
 #[repr(C)]
@@ -102,7 +129,11 @@ struct File {
     refs: u32,
     owner: u32,
     mode: u32,
+    access: u32,
     offset: u64,
+    identity: u64,
+    opened: bool,
+    valid: bool,
     path_length: u32,
     path: [u8; PATH_CAPACITY],
 }
@@ -118,7 +149,11 @@ impl File {
             refs: 1,
             owner: 0,
             mode,
+            access: 0,
             offset: 0,
+            identity: 0,
+            opened: false,
+            valid: true,
             path_length: path.len() as u32,
             path: stored,
         }
@@ -448,6 +483,19 @@ pub fn release_process<T: Target>(pid: u32) {
             }
         }
         release_creators::<T>(io, pid);
+        loop {
+            let mut place = io.files;
+            let mut found = None;
+            while !place.is_null() {
+                if unsafe { (*place).opened && (*place).owner == pid } {
+                    found = Some(unsafe { (*place).id });
+                    break;
+                }
+                place = unsafe { (*place).next };
+            }
+            let Some(id) = found else { break };
+            release_handle::<T>(io, file_handle(id), pid);
+        }
     });
 }
 
@@ -653,7 +701,12 @@ struct FilePlace {
     path: [u8; PATH_CAPACITY],
     path_length: usize,
     mode: u32,
+    access: u32,
     offset: u64,
+    identity: u64,
+    opened: bool,
+    valid: bool,
+    owner: u32,
 }
 
 impl FilePlace {
@@ -664,7 +717,12 @@ impl FilePlace {
                 path: file.path,
                 path_length: file.path_length as usize,
                 mode: file.mode,
+                access: file.access,
                 offset: file.offset,
+                identity: file.identity,
+                opened: file.opened,
+                valid: file.valid,
+                owner: file.owner,
             })
         })
     }
@@ -674,16 +732,101 @@ impl FilePlace {
     }
 }
 
+#[inline(never)]
+fn normalize_path(path: &str, output: &mut [u8]) -> Option<usize> {
+    let mut length = 0usize;
+    for component in path.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                length = output[..length].iter().rposition(|byte| *byte == b'/').unwrap_or(0);
+            }
+            _ => {
+                if length != 0 {
+                    output[length] = b'/';
+                    length += 1;
+                }
+                let end = length.checked_add(component.len())?;
+                if end > output.len() {
+                    return None;
+                }
+                output[length..end].copy_from_slice(component.as_bytes());
+                length = end;
+            }
+        }
+    }
+    Some(length)
+}
+
+#[inline(never)]
+fn same_or_below(
+    path: &str,
+    changed: &str,
+    path_buffer: &mut [u8],
+    changed_buffer: &mut [u8],
+) -> bool {
+    let Some(path_length) = normalize_path(path, path_buffer) else {
+        return false;
+    };
+    let Some(changed_length) = normalize_path(changed, changed_buffer) else {
+        return false;
+    };
+    let path = &path_buffer[..path_length];
+    let changed = &changed_buffer[..changed_length];
+    changed.is_empty()
+        || (path.len() >= changed.len()
+        && path[..changed.len()].eq_ignore_ascii_case(changed)
+        && (path.len() == changed.len() || path[changed.len()] == b'/'))
+}
+
+pub fn invalidate_paths<T: Target>(paths: &[&str]) {
+    let mut path_buffer = [0; PATH_CAPACITY];
+    let mut changed_buffer = [0; PATH_CAPACITY];
+    locked::<T, _>(|io| {
+        let mut file = io.files;
+        while !file.is_null() {
+            if unsafe { (*file).opened && (*file).valid } {
+                let stored = unsafe {
+                    core::str::from_utf8(&(&(*file).path)[..(*file).path_length as usize])
+                };
+                if let Ok(stored) = stored {
+                    if paths.iter().any(|path| {
+                        same_or_below(stored, path, &mut path_buffer, &mut changed_buffer)
+                    }) {
+                        unsafe { (*file).valid = false };
+                        (*io).changed = true;
+                    }
+                }
+            }
+            file = unsafe { (*file).next };
+        }
+    });
+}
+
+fn opened_place<T: Target>(handle: u32) -> Option<FilePlace> {
+    let place = FilePlace::of::<T>(handle)?;
+    (place.opened && place.valid && place.owner == T::current_id()).then_some(place)
+}
+
 fn file_read<T: Target>(handle: u32, output: &mut [u8]) -> i64 {
     if output.is_empty() {
         return 0;
     }
-    let Some(place) = FilePlace::of::<T>(handle).filter(|place| place.mode == 2) else {
+    let Some(place) = FilePlace::of::<T>(handle).filter(|place| {
+        if place.opened {
+            place.valid && place.access & FILE_OPEN_READ as u32 != 0
+        } else {
+            place.mode == 2
+        }
+    }) else {
         return ERROR_IO;
     };
     let count = T::files_at(place.path(), |files| {
         #[cfg(test)]
         T::observe_file_operation();
+        if place.opened && files.identity(place.path()) != Some(place.identity) {
+            return None;
+        }
         files.read_range(place.path(), place.offset, output)
     });
     let Some(count) = count.flatten() else {
@@ -698,7 +841,13 @@ fn file_read<T: Target>(handle: u32, output: &mut [u8]) -> i64 {
 }
 
 fn file_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
-    let Some(place) = FilePlace::of::<T>(handle).filter(|place| place.mode >= 3) else {
+    let Some(place) = FilePlace::of::<T>(handle).filter(|place| {
+        if place.opened {
+            place.valid && place.access & FILE_OPEN_WRITE as u32 != 0
+        } else {
+            place.mode >= 3
+        }
+    }) else {
         return Err(ERROR_IO);
     };
     // The start of the program has emptied or created the file.
@@ -708,6 +857,333 @@ fn file_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
         files.append(place.path(), bytes)
     });
     if written == Some(true) { Ok(bytes.len()) } else { Err(ERROR_IO) }
+}
+
+fn create_open_file<T: Target>(
+    path: &str,
+    access: u64,
+    identity: u64,
+    offset: u64,
+) -> Result<u32, i64> {
+    let owner = T::current_id();
+    let page = T::allocate_page().ok_or(i64::from(ERROR_NO_MEMORY))?;
+    if !T::zero_page(page) {
+        T::free_page(page);
+        return Err(i64::from(ERROR_NO_MEMORY));
+    }
+    let Some(file) = T::page_pointer(page).map(|pointer| pointer as *mut File) else {
+        T::free_page(page);
+        return Err(i64::from(ERROR_NO_MEMORY));
+    };
+    let result = locked::<T, _>(|io| {
+        let count = {
+            let mut place = io.files;
+            let mut count = 0;
+            while !place.is_null() {
+                if unsafe { (*place).opened && (*place).owner == owner } {
+                    count += 1;
+                }
+                place = unsafe { (*place).next };
+            }
+            count
+        };
+        if count >= MAX_OPEN_FILES {
+            return Err(i64::from(ERROR_FULL));
+        }
+        let Some(id) = next_id(io, FILE_ID_MASK) else {
+            return Err(i64::from(ERROR_FULL));
+        };
+        unsafe {
+            file.write(File::new(id, path, 0));
+            (*file).page = page;
+            (*file).owner = owner;
+            (*file).access = access as u32;
+            (*file).offset = offset;
+            (*file).identity = identity;
+            (*file).opened = true;
+            (*file).next = io.files;
+            io.files = file;
+            (*io).changed = true;
+        }
+        Ok(file_handle(id))
+    });
+    if result.is_err() {
+        T::free_page(page);
+    }
+    result
+}
+
+fn copy_file_request<T: Target>(address: u64) -> Option<FileRequest> {
+    let mut request = FileRequest { position: 0, length: 0 };
+    T::copy_from_user(address, unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut request as *mut FileRequest).cast::<u8>(),
+            size_of::<FileRequest>(),
+        )
+    })
+    .then_some(request)
+}
+
+fn file_read_at<T: Target>(handle: u32, position: u64, output: &mut [u8]) -> i64 {
+    if position.checked_add(output.len() as u64).is_none() {
+        return ERROR_INVALID as i64;
+    }
+    let Some(place) = opened_place::<T>(handle).filter(|place| {
+        place.access & FILE_OPEN_READ as u32 != 0
+    }) else {
+        return ERROR_IO;
+    };
+    let count = T::files_at(place.path(), |files| {
+        if files.identity(place.path()) != Some(place.identity) {
+            return None;
+        }
+        #[cfg(test)]
+        T::observe_file_operation();
+        files.read_range(place.path(), position, output)
+    });
+    let Some(count) = count.flatten() else {
+        return ERROR_IO;
+    };
+    locked::<T, _>(|io| {
+        if let Some(file) = find_file(io, handle) {
+            if unsafe { (*file).opened && (*file).owner == T::current_id() } {
+                unsafe { (*file).offset = position + count as u64 };
+            }
+        }
+    });
+    count as i64
+}
+
+fn file_write_at<T: Target>(handle: u32, position: u64, input: &[u8]) -> Result<usize, i64> {
+    if position.checked_add(input.len() as u64).is_none() {
+        return Err(ERROR_INVALID as i64);
+    }
+    let Some(place) = opened_place::<T>(handle).filter(|place| {
+        place.access & FILE_OPEN_WRITE as u32 != 0
+    }) else {
+        return Err(ERROR_IO);
+    };
+    let append = place.access & FILE_OPEN_APPEND as u32 != 0;
+    let result = T::files_at(place.path(), |files| {
+        if files.identity(place.path()) != Some(place.identity) {
+            return None;
+        }
+        #[cfg(test)]
+        T::observe_file_operation();
+        let position = if append {
+            files.file_size(place.path())?
+        } else {
+            position
+        };
+        Some((files.write_at(place.path(), position, input), position))
+    });
+    let Some(Some((true, position))) = result else {
+        return Err(ERROR_IO);
+    };
+    locked::<T, _>(|io| {
+        if let Some(file) = find_file(io, handle) {
+            if unsafe { (*file).opened && (*file).owner == T::current_id() } {
+                unsafe { (*file).offset = position + input.len() as u64 };
+            }
+        }
+    });
+    Ok(input.len())
+}
+
+#[inline(never)]
+pub fn open_file_call<T: Target>(path_address: u64, flags: u64) -> u64 {
+    if flags & !FILE_OPEN_FLAGS != 0
+        || flags & (FILE_OPEN_READ | FILE_OPEN_WRITE) == 0
+        || flags & (FILE_OPEN_CREATE | FILE_OPEN_TRUNCATE) != 0
+            && flags & FILE_OPEN_WRITE == 0
+        || flags & FILE_OPEN_EXCLUSIVE != 0 && flags & FILE_OPEN_CREATE == 0
+        || flags & FILE_OPEN_APPEND != 0 && flags & FILE_OPEN_WRITE == 0
+    {
+        return i64::from(ERROR_INVALID) as u64;
+    }
+    let mut path_buffer = [0; PATH_CAPACITY];
+    let Some(path) = syscall::copy_path::<T>(path_address, &mut path_buffer) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    let prepared = T::files_at(path, |files| {
+        if files.is_directory(path) {
+            return None;
+        }
+        let exists = files.is_file(path);
+        if !exists {
+            if flags & FILE_OPEN_CREATE == 0 || !files.write(path, &[]) {
+                return None;
+            }
+        } else if flags & (FILE_OPEN_CREATE | FILE_OPEN_EXCLUSIVE)
+            == (FILE_OPEN_CREATE | FILE_OPEN_EXCLUSIVE)
+        {
+            return None;
+        }
+        if flags & FILE_OPEN_TRUNCATE != 0 && !files.write(path, &[]) {
+            return None;
+        }
+        let identity = files.identity(path)?;
+        let offset = if flags & FILE_OPEN_APPEND != 0 {
+            files.file_size(path)?
+        } else {
+            0
+        };
+        Some((identity, offset))
+    });
+    let Some(Some((identity, offset))) = prepared else {
+        return i64::from(ERROR_NOT_FOUND) as u64;
+    };
+    match create_open_file::<T>(path, flags, identity, offset) {
+        Ok(handle) => u64::from(handle),
+        Err(error) => error as u64,
+    }
+}
+
+#[inline(never)]
+pub fn read_file_call<T: Target>(handle: u64, output: u64, request: u64) -> u64 {
+    let Ok(handle) = u32::try_from(handle) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    let Some(request) = copy_file_request::<T>(request) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    if request.length > crate::syscall::READ_CAPACITY as u64 {
+        return i64::from(ERROR_INVALID) as u64;
+    }
+    if request.length == 0 {
+        let valid = opened_place::<T>(handle)
+            .is_some_and(|place| place.access & FILE_OPEN_READ as u32 != 0);
+        return if valid { 0 } else { i64::from(ERROR_INVALID) as u64 };
+    }
+    let Some(output) = T::user_memory(output, request.length as usize, true) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    file_read_at::<T>(handle, request.position, unsafe { &mut *output }) as u64
+}
+
+#[inline(never)]
+pub fn write_file_call<T: Target>(handle: u64, input: u64, request: u64) -> u64 {
+    let Ok(handle) = u32::try_from(handle) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    let Some(request) = copy_file_request::<T>(request) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    if request.length > crate::syscall::READ_CAPACITY as u64
+        || request.position.checked_add(request.length).is_none()
+    {
+        return i64::from(ERROR_INVALID) as u64;
+    }
+    if request.length == 0 {
+        let valid = opened_place::<T>(handle)
+            .is_some_and(|place| place.access & FILE_OPEN_WRITE as u32 != 0);
+        return if valid { 0 } else { i64::from(ERROR_INVALID) as u64 };
+    }
+    let Some(input) = T::user_memory(input, request.length as usize, false) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    match file_write_at::<T>(handle, request.position, unsafe { &*input }) {
+        Ok(count) => count as u64,
+        Err(error) => error as u64,
+    }
+}
+
+#[inline(never)]
+pub fn seek_file_call<T: Target>(handle: u64, request_address: u64) -> u64 {
+    let Ok(handle) = u32::try_from(handle) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    let Some(request) = copy_file_request::<T>(request_address) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    let Some(place) = opened_place::<T>(handle) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    let base = match request.length {
+        0 => 0,
+        1 => place.offset,
+        2 => {
+            let size = T::files_at(place.path(), |files| {
+                (files.identity(place.path()) == Some(place.identity))
+                    .then(|| files.file_size(place.path()))
+                    .flatten()
+            });
+            let Some(Some(size)) = size else {
+                return i64::from(ERROR_NOT_FOUND) as u64;
+            };
+            size
+        }
+        _ => return i64::from(ERROR_INVALID) as u64,
+    };
+    let position = base
+        .checked_add_signed(request.position as i64)
+        .filter(|&position| position <= i64::MAX as u64);
+    let Some(position) = position else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    // The result of a call has only 32 bits on ARM.
+    if !T::copy_to_user(request_address, &position.to_ne_bytes()) {
+        return i64::from(ERROR_INVALID) as u64;
+    }
+    let changed = locked::<T, _>(|io| {
+        let Some(file) = find_file(io, handle) else {
+            return false;
+        };
+        if !unsafe { (*file).opened } || unsafe { (*file).owner } != T::current_id() {
+            return false;
+        }
+        unsafe { (*file).offset = position };
+        true
+    });
+    if changed { 0 } else { i64::from(ERROR_INVALID) as u64 }
+}
+
+#[inline(never)]
+pub fn close_file_call<T: Target>(handle: u64) -> u64 {
+    let Ok(handle) = u32::try_from(handle) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    let owner = T::current_id();
+    let closed = locked::<T, _>(|io| {
+        let Some(file) = find_file(io, handle) else {
+            return false;
+        };
+        if !unsafe { (*file).opened } || unsafe { (*file).owner } != owner {
+            return false;
+        }
+        release_handle::<T>(io, handle, owner);
+        true
+    });
+    if closed { 0 } else { i64::from(ERROR_INVALID) as u64 }
+}
+
+#[inline(never)]
+pub fn file_status_call<T: Target>(path: u64, output: u64) -> u64 {
+    let mut path_buffer = [0; PATH_CAPACITY];
+    let Some(path) = syscall::copy_path::<T>(path, &mut path_buffer) else {
+        return i64::from(ERROR_INVALID) as u64;
+    };
+    let status = T::files_at(path, |files| {
+        if files.is_file(path) {
+            Some(FileStatus { size: files.file_size(path)?, kind: FILE_STATUS_FILE })
+        } else if files.is_directory(path) {
+            Some(FileStatus { size: 0, kind: FILE_STATUS_DIRECTORY })
+        } else {
+            None
+        }
+    });
+    let Some(Some(status)) = status else {
+        return i64::from(ERROR_NOT_FOUND) as u64;
+    };
+    if !T::copy_to_user(output, unsafe {
+        core::slice::from_raw_parts(
+            (&status as *const FileStatus).cast::<u8>(),
+            size_of::<FileStatus>(),
+        )
+    }) {
+        return i64::from(ERROR_INVALID) as u64;
+    }
+    0
 }
 
 fn read_console<T: Target>(wait: bool) -> i64 {
@@ -999,7 +1475,7 @@ pub fn write_error_call<T: Target>(address: u64, length: u64) -> u64 {
 mod tests {
     use super::*;
     use crate::runtime::tests::{
-        reset_processes, set_current_id, set_running, user_memory, Machine,
+        block_count, reset_processes, set_current_id, set_running, user_memory, Machine,
     };
     use std::vec;
     use std::vec::Vec;
@@ -1104,6 +1580,98 @@ mod tests {
         table.next_id = mask - 1;
         assert_eq!(next_id(&mut table, mask), Some(mask));
         assert_eq!(next_id(&mut table, mask), Some(2));
+    }
+
+    #[test]
+    fn opened_handles_reject_foreign_close_and_exit_releases_them() {
+        reset_processes();
+        set_running(None, b"");
+        let handle = create_open_file::<Machine>("/hello.txt", FILE_OPEN_READ, 1, 0).unwrap();
+        set_current_id(99);
+        assert_eq!(close_file_call::<Machine>(u64::from(handle)), i64::from(ERROR_INVALID) as u64);
+        set_current_id(7);
+        assert_eq!(close_file_call::<Machine>(u64::from(handle)), 0);
+        assert!(unsafe { (*io()).files }.is_null());
+        let handle = create_open_file::<Machine>("/hello.txt", FILE_OPEN_READ, 1, 0).unwrap();
+        release_process::<Machine>(7);
+        assert!(unsafe { (*io()).files }.is_null());
+        assert_ne!(handle, 0);
+    }
+
+    #[test]
+    fn renamed_or_deleted_paths_invalidate_open_handles() {
+        reset_processes();
+        set_running(None, b"");
+        let handle = create_open_file::<Machine>("/hello.txt", FILE_OPEN_READ, 1, 0).unwrap();
+        assert!(opened_place::<Machine>(handle).is_some());
+        invalidate_paths::<Machine>(&["/HELLO.TXT"]);
+        assert!(opened_place::<Machine>(handle).is_none());
+        assert_eq!(close_file_call::<Machine>(u64::from(handle)), 0);
+    }
+
+    #[test]
+    fn path_invalidation_normalizes_spelling_and_parent_folders() {
+        let mut path = [0; PATH_CAPACITY];
+        let mut changed = [0; PATH_CAPACITY];
+        for (file, entry, expected) in [
+            ("/a.txt", "a.txt", true),
+            ("a.txt", "//A.TXT", true),
+            ("/tmp/a.txt", "/TMP//a.txt", true),
+            ("/usb/a.txt", "/USB/a.txt", true),
+            ("/parent/file", "/PARENT", true),
+            ("/parent/file", "/other", false),
+            ("/a/b/../file", "/a/file", true),
+        ] {
+            assert_eq!(same_or_below(file, entry, &mut path, &mut changed), expected, "{file} {entry}");
+        }
+    }
+
+    #[test]
+    fn positions_move_in_both_directions_and_come_back_in_the_record() {
+        reset_processes();
+        set_running(None, b"");
+        let handle = create_open_file::<Machine>("/hello.txt", FILE_OPEN_READ, 1, 100).unwrap();
+        let seek = |displacement: i64, from: u64| {
+            set_running(None, &[displacement.to_ne_bytes(), from.to_ne_bytes()].concat());
+            let result = seek_file_call::<Machine>(u64::from(handle), 0) as i64;
+            (result, i64::from_ne_bytes(user_memory()[..8].try_into().unwrap()))
+        };
+        assert_eq!(seek(-40, 1), (0, 60));
+        assert_eq!(seek(5 << 32, 0), (0, 5 << 32), "more than 32 bits");
+        assert_eq!(seek(-1, 0).0, i64::from(ERROR_INVALID));
+        assert_eq!(seek(i64::MAX, 1).0, i64::from(ERROR_INVALID));
+        assert_eq!(seek(0, 1), (0, 5 << 32), "a refused one changes nothing");
+        assert_eq!(close_file_call::<Machine>(u64::from(handle)), 0);
+    }
+
+    #[test]
+    fn open_file_limit_recovers_after_close() {
+        reset_processes();
+        set_running(None, b"");
+        let mut handles = Vec::new();
+        for _ in 0..MAX_OPEN_FILES {
+            handles.push(create_open_file::<Machine>("/hello.txt", FILE_OPEN_READ, 1, 0).unwrap());
+        }
+        assert_eq!(
+            create_open_file::<Machine>("/hello.txt", FILE_OPEN_READ, 1, 0).unwrap_err(),
+            i64::from(ERROR_FULL)
+        );
+        assert_eq!(close_file_call::<Machine>(u64::from(handles[0])), 0);
+        assert!(create_open_file::<Machine>("/hello.txt", FILE_OPEN_READ, 1, 0).is_ok());
+        release_process::<Machine>(7);
+    }
+
+    #[test]
+    fn killed_program_releases_open_file_pages() {
+        reset_processes();
+        set_running(None, b"");
+        let pid = runtime::start::<Machine>("/bin/good", &[]).unwrap();
+        let before = block_count();
+        set_current_id(pid);
+        assert!(create_open_file::<Machine>("/hello.txt", FILE_OPEN_READ, 1, 0).is_ok());
+        assert_eq!(block_count(), before + 1);
+        assert_eq!(runtime::kill::<Machine>(pid), Ok(()));
+        assert_eq!(block_count(), before);
     }
 
     #[test]

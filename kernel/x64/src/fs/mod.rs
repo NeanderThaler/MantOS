@@ -195,6 +195,14 @@ impl FileSystem for Fat32<PcDisk> {
         Fat32::append_file(self, path, input)
     }
 
+    fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
+        self.0.write_at(path, offset, input).is_ok()
+    }
+
+    fn identity(&mut self, path: &str) -> Option<u64> {
+        self.0.identity(path)
+    }
+
     fn is_file(&mut self, path: &str) -> bool {
         self.file_exists(path)
     }

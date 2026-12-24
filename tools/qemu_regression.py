@@ -319,6 +319,16 @@ def _check_pipes(telnet_port):
         output = command(shell, f"worker verify /tmp/copy.bin 1048576 {checksum}")
         if b"verify-ok" not in output:
             raise RuntimeError(f"large pipeline checksum failed: {output!r}")
+        command(shell, "cp /tmp/large.bin /tmp/cp.bin")
+        output = command(shell, f"worker verify /tmp/cp.bin 1048576 {checksum}")
+        if b"verify-ok" not in output:
+            raise RuntimeError(f"large cp checksum failed: {output!r}")
+        output = command(shell, "cp /tmp/cp.bin /TMP/../tmp/CP.bin")
+        if b"same file" not in output:
+            raise RuntimeError(f"cp of a file to itself was not refused: {output!r}")
+        output = command(shell, f"worker verify /tmp/cp.bin 1048576 {checksum}")
+        if b"verify-ok" not in output:
+            raise RuntimeError(f"cp of a file to itself damaged it: {output!r}")
         output = command(shell, "cat < /tmp/large.bin | grep x")
         if b"grep: line is too long" not in output:
             raise RuntimeError(f"early reader did not end the pipeline: {output!r}")
@@ -342,7 +352,7 @@ def _check_pipes(telnet_port):
         processes = _read_until(shell, b"msh> ")
         if b" load\r\n" in processes or processes.count(b" msh\r\n") != 1:
             raise RuntimeError(f"Ctrl+C left pipeline processes: {processes!r}")
-        for path in ("/tmp/source", "/tmp/a.txt", "/tmp/error.txt", "/tmp/ls-error.txt", "/tmp/large.bin", "/tmp/copy.bin"):
+        for path in ("/tmp/source", "/tmp/a.txt", "/tmp/error.txt", "/tmp/ls-error.txt", "/tmp/large.bin", "/tmp/copy.bin", "/tmp/cp.bin"):
             command(shell, f"rm {path}")
     print("PASS: pipes, large checksum, redirection, early reader, Ctrl+C, and 50 pipelines")
 

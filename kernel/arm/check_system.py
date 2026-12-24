@@ -775,7 +775,8 @@ def check_usb_files(qemu, image, tree, directory):
         times["write"] = time.monotonic() - started
         # Both ends use the stick, and the later programs start while the first one reads it.
         user.expect("cat < /usb/large.bin | cat | cat | cat > /usb/copy.bin", "")
-        for name in "large", "copy":
+        user.expect("cp /usb/large.bin /usb/cp.bin", "")
+        for name in "large", "copy", "cp":
             user.expect(f"worker verify /usb/{name}.bin {size} {total}", "verify-ok\r\n")
         # Ctrl+C in the middle of a copy leaves the volume usable.
         user.telnet.send(b"cat < /usb/large.bin | cat > /usb/cut.bin\r\n")
@@ -784,6 +785,7 @@ def check_usb_files(qemu, image, tree, directory):
         assert b"^C" in user.telnet.wait_for(b"msh> "), "Ctrl+C did not end the copy"
         user.expect("rm /usb/cut.bin", "")
         user.expect("rm /usb/copy.bin", "")
+        user.expect("rm /usb/cp.bin", "")
         user.expect("ls /usb/dir", "hello.txt\r\n")
         # Its record is freed when the next program starts. The display has a shell, too.
         user.expect("hello", "Hello from MantOS!\r\n")

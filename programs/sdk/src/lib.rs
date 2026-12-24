@@ -125,6 +125,12 @@ const SYS_KERNEL_INSTALL: u64 = 95;
 const SYS_BATTERY: u64 = 100;
 const SYS_FS_RENAME: u64 = 106;
 const SYS_FS_SET_LENGTH: u64 = 107;
+const SYS_FILE_OPEN: u64 = 108;
+const SYS_FILE_READ: u64 = 109;
+const SYS_FILE_WRITE: u64 = 120;
+const SYS_FILE_SEEK: u64 = 121;
+const SYS_FILE_CLOSE: u64 = 122;
+const SYS_FILE_STATUS: u64 = 123;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const FILE_PATH_CAPACITY: usize = 514;
@@ -137,6 +143,25 @@ const LIST_DIRECTORY_CAPACITY: usize = 4096;
 pub const STREAM_FILE_INPUT: u32 = 2;
 pub const STREAM_FILE_OUTPUT: u32 = 3;
 pub const STREAM_FILE_APPEND: u32 = 4;
+
+pub const FILE_FLAG_READ: u64 = 1;
+pub const FILE_FLAG_WRITE: u64 = 2;
+pub const FILE_FLAG_CREATE: u64 = 4;
+pub const FILE_FLAG_EXCLUSIVE: u64 = 8;
+pub const FILE_FLAG_TRUNCATE: u64 = 16;
+pub const FILE_FLAG_APPEND: u64 = 32;
+
+#[repr(C)]
+struct FileRequest {
+    position: u64,
+    length: u64,
+}
+
+#[repr(C)]
+pub struct FileStatus {
+    pub size: u64,
+    pub kind: u64,
+}
 
 /// One standard stream of a newly started program.
 pub enum Stream<'a> {
@@ -1113,6 +1138,147 @@ pub fn path_is_directory(path: &str) -> bool {
         return false;
     }
     result_equals(syscall1(SYS_FS_IS_DIR, pointer(buffer.as_ptr())), 1)
+}
+
+/// A program-owned open file. The operating system closes it on process exit;
+/// dropping this value closes it earlier.
+pub struct File {
+    handle: u32,
+    position: u64,
+}
+
+impl File {
+    pub fn open(path: &str) -> Option<Self> {
+        Self::open_with_flags(path, FILE_FLAG_READ)
+    }
+
+    pub fn create(path: &str) -> Option<Self> {
+        Self::open_with_flags(
+            path,
+            FILE_FLAG_READ | FILE_FLAG_WRITE | FILE_FLAG_CREATE | FILE_FLAG_TRUNCATE,
+        )
+    }
+
+    pub fn open_with_flags(path: &str, flags: u64) -> Option<Self> {
+        let mut buffer = [0u8; FILE_PATH_CAPACITY];
+        if !path_buffer(path, &mut buffer) {
+            return None;
+        }
+        let handle = length_result(syscall2(
+            SYS_FILE_OPEN,
+            pointer(buffer.as_ptr()),
+            flags as usize,
+        ))?;
+        let handle = u32::try_from(handle).ok()?;
+        Some(Self { handle, position: 0 })
+    }
+
+    pub fn read(&mut self, output: &mut [u8]) -> Option<usize> {
+        if self.handle == 0 {
+            return None;
+        }
+        if output.is_empty() {
+            return Some(0);
+        }
+        let length = output.len().min(FILE_READ_CAPACITY);
+        let request = FileRequest { position: self.position, length: length as u64 };
+        let result = length_result(syscall3(
+            SYS_FILE_READ,
+            from_u32(self.handle),
+            mut_pointer(output.as_mut_ptr()),
+            pointer(core::ptr::addr_of!(request)),
+        ))?;
+        if result > length {
+            return None;
+        }
+        self.position += result as u64;
+        Some(result)
+    }
+
+    pub fn write(&mut self, data: &[u8]) -> Option<usize> {
+        if self.handle == 0 {
+            return None;
+        }
+        let mut written = 0;
+        while written < data.len() {
+            let count = (data.len() - written).min(FILE_READ_CAPACITY);
+            let request = FileRequest {
+                position: self.position,
+                length: count as u64,
+            };
+            let result = length_result(syscall3(
+                SYS_FILE_WRITE,
+                from_u32(self.handle),
+                pointer(data[written..].as_ptr()),
+                pointer(core::ptr::addr_of!(request)),
+            ))?;
+            if result > count {
+                return None;
+            }
+            written += result;
+            self.position += result as u64;
+            if result != count {
+                return Some(written);
+            }
+        }
+        Some(written)
+    }
+
+    /// Sets the absolute byte position for the next read or write.
+    pub fn seek(&mut self, position: u64) -> Option<u64> {
+        if self.handle == 0 {
+            return None;
+        }
+        let mut request = FileRequest { position, length: 0 };
+        let result = syscall2(
+            SYS_FILE_SEEK,
+            from_u32(self.handle),
+            mut_pointer(core::ptr::addr_of_mut!(request)),
+        );
+        if !result_equals(result, 0) {
+            return None;
+        }
+        self.position = request.position;
+        Some(self.position)
+    }
+
+    pub fn close(&mut self) -> bool {
+        if self.handle == 0 {
+            return true;
+        }
+        let result = syscall1(SYS_FILE_CLOSE, from_u32(self.handle));
+        if result_equals(result, 0) {
+            self.handle = 0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+pub fn file_status(path: &str) -> Option<FileStatus> {
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return None;
+    }
+    let mut status = FileStatus { size: 0, kind: 0 };
+    if !result_equals(
+        syscall2(
+            SYS_FILE_STATUS,
+            pointer(buffer.as_ptr()),
+            mut_pointer(core::ptr::addr_of_mut!(status)),
+        ),
+        0,
+    ) {
+        return None;
+    }
+    Some(status)
 }
 
 pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
