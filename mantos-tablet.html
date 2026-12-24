@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MantOS · Window Manager</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;height:100dvh;overflow:hidden;display:flex;flex-direction:column;
+ font:clamp(14px,1.2vw,24px)/1.4 "Segoe UI",system-ui,sans-serif;color:var(--ink);
+ --ink:#f1f7ee;--muted:#a4b8af;--panel:#07110f;--bar:#07130f;--line:#24493a;
+ --soft:#0d251e;--tint:#174534;--accent:#bcfa73;--base:#060e0d;--height:4.35em;
+ background:linear-gradient(#050d0d,#0e3629);color-scheme:dark;
+}
+button,input,textarea{font:inherit;color:inherit;border:0;background:none}
+button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:.55em;padding:0 .85em;min-height:2.8em;min-width:2.8em;border-radius:.75em;font-weight:550;touch-action:manipulation}
+button:hover{background:var(--soft)}
+button:active{transform:scale(.97)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+svg{width:1.35em;height:1.35em;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#bar,nav,.title,.tools,footer,.row{display:flex;align-items:center}
+#bar{order:1;height:var(--height);padding:0 1em;background:var(--bar);border-top:1px solid var(--line);gap:.75em;flex:none}
+#bar button{border-radius:.45em;min-height:2.9em;white-space:nowrap}
+#brand{font-size:1.18em;letter-spacing:-.04em;font-weight:700;padding:0 .4em}
+#brand svg{color:var(--accent);width:1.65em;height:1.65em}
+#status{gap:.7em;color:var(--muted)}
+time{font-variant-numeric:tabular-nums;padding-left:1em;border-left:1px solid var(--line)}
+main{position:relative;flex:1;margin:1.3em 2vw 1.6em;min-height:0}
+article,aside{border:1px solid var(--line);background:var(--panel);border-radius:.65em;box-shadow:0 .6em 1.5em #0005}
+article{position:absolute;display:flex;flex-direction:column;overflow:hidden;min-width:0;min-height:0}
+#note{left:1%;top:1%;width:58%;height:65%}
+#calc{left:67%;top:2%;width:32%;height:96%}
+#shell{left:10%;top:57%;width:54%;height:43%;background:var(--base)}
+article.active{border-color:#4b7f56;box-shadow:0 1em 2em #0006}
+.title{background:var(--soft);border-bottom:1px solid var(--line);color:var(--muted);padding:.12em .35em .12em 1em;flex:none;cursor:move;user-select:none;touch-action:none}
+.title strong{font-weight:600;margin:0 .7em}
+.title small{font: .84em Consolas,monospace;color:#7fae8f}
+.title button{padding:0;border-radius:.35em}
+.title button:first-of-type{margin-left:auto}
+.title button:hover{background:#ffffff14}
+.title button svg{width:1.15em;height:1.15em}
+.title button:last-child:hover{background:#ffe1df;color:#ba2626}
+.active .title{background:var(--tint);color:var(--ink)}
+.active .title .icon{color:var(--accent)}
+.grip{position:absolute;right:0;bottom:0;cursor:nwse-resize;width:1.55em;height:1.55em;touch-action:none;background:linear-gradient(135deg,transparent 57%,#7fae8f 58% 62%,transparent 63% 70%,#7fae8f 71% 75%,transparent 76%)}
+article.full{inset:0!important;width:100%!important;height:100%!important}
+.full .grip{display:none}
+.tools{padding:.45em 1em;border-bottom:1px solid var(--line);gap:.3em;color:var(--muted);font-size:.9em}
+.tools span{margin-right:auto;display:flex;gap:.5em;align-items:center}
+.tools button[aria-pressed=true]{background:var(--tint);color:var(--accent)}
+#paper,textarea{overflow:auto;padding:1.15em 2em;flex:1;min-height:0;line-height:1.65;resize:none}
+h1{font-size:1.85em;font-weight:650;line-height:1.25;letter-spacing:-.04em;margin:0 0 .4em}
+#paper p{margin:.4em 0 .75em;color:var(--muted)}
+#paper label{display:flex;align-items:center;gap:.6em;cursor:pointer;min-height:2em}
+input[type=checkbox]{accent-color:var(--accent);width:1.2em;height:1.2em;margin:0}
+label:has(:checked){text-decoration:line-through;color:var(--muted)}
+footer{justify-content:space-between;font-size:.82em;padding:.55em 1.5em;border-top:1px solid var(--line);color:var(--muted)}
+.terminal{font:1em/1.55 Consolas,monospace;padding:1em 1.4em;overflow:auto;flex:1}
+.terminal b{color:var(--accent);font-weight:500}
+.terminal em{color:#89d6af;font-style:normal}
+#log{white-space:pre-wrap;overflow-wrap:anywhere}
+#command{flex:1;min-width:0;outline:0;padding:0 .6em;caret-color:var(--accent)}
+#screen{text-align:right;padding:1.2em 1.5em .8em;flex:none}
+#expr{color:var(--muted);height:1.5em;overflow:auto;white-space:nowrap}
+output{display:block;overflow:auto;font-size:clamp(1.9em,min(7vh,4vw),4em);font-weight:500;letter-spacing:-.04em;line-height:1.3}
+#keys{display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(5,1fr);gap:.6em;flex:1;padding:0 1em 1em;overflow:auto}
+#keys button{background:var(--soft);border-radius:.35em;font-size:1.35em;min-width:0;min-height:2em;padding:0;font-weight:500}
+#keys button:hover{filter:brightness(1.35)}
+#keys button.op{background:var(--tint);color:var(--accent)}
+#keys button:last-child{background:var(--accent);color:var(--panel)}
+nav{flex:1;justify-content:flex-start;gap:.45em}
+nav button{background:var(--soft);color:var(--muted);min-width:8.2em}
+nav .minimized{background:none;box-shadow:inset 0 0 0 1px var(--line)}
+nav .active{background:var(--tint);color:var(--ink);box-shadow:inset 0 2px var(--accent)}
+nav button:hover{background:var(--tint)}
+.icon{display:grid;place-items:center}
+aside{position:absolute;bottom:calc(var(--height) + .6em);left:1em;padding:.7em;z-index:100;width:min(21em,94vw);max-height:80vh;overflow:auto}
+aside button{width:100%;justify-content:flex-start;min-height:3.5em}
+aside small{margin-left:auto;color:var(--muted)}
+#info{left:auto;right:1em;padding:1.5em}
+#info p{display:flex;justify-content:space-between;gap:.7em}
+#info small{color:var(--muted)}
+#empty{position:absolute;inset:0;display:grid;place-content:center;color:var(--muted)}
+[hidden]{display:none!important}
+@media(max-width:1150px){
+ .title small{display:none}
+ nav button{min-width:0}
+}
+@media(max-width:960px){
+ main{margin:1em}
+ nav button{padding:0 .7em}
+ #bar{padding:0 .5em;gap:.45em}
+ #keys{padding:0 .6em .6em;gap:.4em}
+ .tools span{font-size:.9em}
+ #paper{padding:1em}
+}
+@media(max-width:740px){
+ #status svg,#status span,nav button>span:not(.icon){display:none}
+ #bar{padding:0 .25em}
+ #bar button{min-width:2.7em;padding:0 .45em}
+ #status{font-size:.9em}
+ time{padding:0;border:0}
+ main{margin:.6em}
+ #note{width:90%;height:72%}
+ #calc{left:9%;top:10%;width:90%;height:74%}
+ #shell{left:5%;top:54%;width:90%;height:44%}
+ .tools{padding:.3em}
+ .tools span{font-size:0}
+ #screen{padding:.35em 1em}
+}
+@media(max-width:380px){#brand span{display:none}}
+</style>
+<div id="bar">
+ <button id="brand" aria-label="MantOS-Menü"><svg viewBox="0 0 40 40" stroke-width="2.5"><path d="M17 14Q13 4 3 3M23 14Q27 4 37 3M5 18Q4 10 14 13L20 15 26 13Q36 10 35 18L24 33Q20 37 16 33Z"/><path d="M10 18l6 5-4-1zm20 0-6 5 4-1z" fill="currentColor"/></svg><span>MantOS</span></button>
+ <nav aria-label="Taskleiste"></nav>
+ <button id="status" aria-label="System"><svg viewBox="0 0 24 24"><path d="M2 8Q12 0 22 8M5 12Q12 6 19 12M8 16Q12 12 16 16M12 19v1"/></svg><span>86 %</span><svg viewBox="0 0 26 24"><rect x="1" y="6" width="21" height="12" rx="3"/><path d="M25 10v4"/><rect x="4" y="9" width="13" height="6" rx="1" fill="currentColor" stroke="none"/></svg><time></time></button>
+</div>
+<main>
+ <div id="empty" hidden><button>Programme öffnen</button></div>
+ <article id="note">
+  <div class="tools"><span><svg viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 13h6m-6 4h4"/></svg>ausflug.md</span><button id="edit" aria-pressed="false">Bearbeiten</button><button id="preview" aria-pressed="true">Vorschau</button></div>
+  <textarea hidden aria-label="Notiz" spellcheck="false"># Wochenende am See
+Samstag, 08:30 Uhr · Treffpunkt am Bahnhof
+- [x] Zugtickets buchen
+- [ ] Route zur Hütte herunterladen
+- [ ] Kamera und Fernglas einpacken</textarea>
+  <div id="paper"></div>
+  <footer><span>Markdown</span><span>Lokaler Entwurf · UTF-8</span></footer>
+ </article>
+ <article id="shell">
+  <div class="terminal"><div id="log"><b>mantos</b>:<em>~</em> $ uname -a
+MantOS  ARMv7  Galaxy Tab S 10.5
+<b>mantos</b>:<em>~</em> $ ls
+<em>bin    home    wallpapers</em>    DESKTOP.CFG
+</div><div class="row"><b>mantos</b>:<em>~</em> $<input id="command" aria-label="Shell-Befehl" autocomplete="off" spellcheck="false"></div></div>
+ </article>
+ <article id="calc">
+  <div id="screen"><div id="expr">1280 × 2 =</div><output>2.560</output></div>
+  <div id="keys"></div>
+ </article>
+</main>
+<aside id="menu" hidden></aside>
+<aside id="info" hidden>
+ <strong>Galaxy Tab S 10.5 LTE · SM-T805</strong>
+ <p>AMOLED <b>2560 × 1600</b></p><p>MantOS-Desktop <b>1280 × 800</b></p>
+ <p>Ausgabe <b>2×</b></p><p>Browserfläche <b id="viewport"></b></p>
+ <small>HTML-Vorschau · Akku und WLAN simuliert</small>
+</aside>
+<script>
+const $=s=>document.querySelector(s);
+const main=$('main'), nav=$('nav'), menu=$('#menu'), info=$('#info');
+const icons={
+ shell:'<path d="m4 6 6 6-6 6m8 0h8"/>',
+ note:'<rect x="4" y="4" width="16" height="18" rx="3"/><path d="M8 2v4m8-4v4M8 11h8m-8 4h6"/>',
+ calc:'<path d="M3 6h6M6 3v6m6-3h7M4 15l5 5m-5 0 5-5m5 1h7m-7 3h7"/>',
+ system:'<path d="M3 6h5m4 0h9M3 12h11m4 0h3M3 18h4m4 0h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',
+ min:'<path d="M5 17h14"/>',max:'<rect x="5" y="5" width="14" height="14" rx="2"/>',
+ restore:'<path d="M9 8V4h11v11h-4"/><rect x="4" y="8" width="12" height="12" rx="1"/>',
+ close:'<path d="M5 5l14 14M5 19 19 5"/>'
+};
+const svg=id=>`<svg viewBox="0 0 24 24">${icons[id]}</svg>`;
+const icon=id=>`<span class="icon ${id}">${svg(id)}</span>`;
+const apps={note:['Notizblock','F7'],shell:['Shell','F2'],calc:['Rechner','F8']};
+const tasks={}, wins={};
+let order=['note','calc','shell'], full=null;
+function clock(){ $('time').textContent=new Date().toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}) }
+clock();setInterval(clock,1000);
+function popup(panel){
+ const show=panel.hidden;
+ menu.hidden=info.hidden=true;
+ panel.hidden=!show;
+}
+function addButton(parent,html,action){
+ const button=document.createElement('button');
+ button.innerHTML=html;button.onclick=action;parent.append(button);return button;
+}
+function render(){
+ const active=order.at(-1);
+ $('#empty').hidden=!!active;
+ for(const [id,win] of Object.entries(wins)){
+  win.hidden=!order.includes(id)||!!full&&full!==id;
+  win.style.zIndex=order.indexOf(id)+1;
+  win.classList.toggle('full',full===id);
+  win.classList.toggle('active',active===id);
+  tasks[id].classList.toggle('active',active===id);
+  tasks[id].classList.toggle('minimized',!order.includes(id));
+  tasks[id].setAttribute('aria-pressed',active===id);
+  const zoom=win.querySelector('.zoom');
+  const symbol=full===id?'restore':'max';
+  if(zoom.dataset.symbol!==symbol){
+   zoom.dataset.symbol=symbol;
+   zoom.innerHTML=svg(symbol);
+  }
+  zoom.setAttribute('aria-label',full===id?'Wiederherstellen':'Maximieren');
+ }
+}
+function focusApp(id){
+ if(full!==id)full=null;
+ order=order.filter(k=>k!==id);order.push(id);
+ tasks[id].hidden=false;render();
+}
+function hide(id,close=false){
+ order=order.filter(k=>k!==id);full=null;
+ if(close){
+  tasks[id].hidden=true;
+  wins[id].removeAttribute('style');
+ }
+ render();
+}
+function maximize(id){
+ focusApp(id);full=full?null:id;render();
+}
+function move(win,handle,resize){
+ handle.onpointerdown=e=>{
+  if(full||e.target.closest('button')||e.button!==0)return;
+  const x=e.clientX,y=e.clientY,l=win.offsetLeft,t=win.offsetTop,w=win.offsetWidth,h=win.offsetHeight;
+  const W=main.clientWidth,H=main.clientHeight;
+  handle.setPointerCapture(e.pointerId);
+  handle.onpointermove=p=>{
+   const dx=p.clientX-x,dy=p.clientY-y;
+   if(resize){
+    win.style.width=100*Math.min(W-l,Math.max(300,w+dx))/W+'%';
+    win.style.height=100*Math.min(H-t,Math.max(win.id==='calc'?400:180,h+dy))/H+'%';
+   }else{
+    win.style.left=100*Math.max(0,Math.min(W-w,l+dx))/W+'%';
+    win.style.top=100*Math.max(0,Math.min(H-h,t+dy))/H+'%';
+   }
+  };
+  handle.onlostpointercapture=()=>handle.onpointermove=null;
+ };
+}
+$('#brand').onclick=$('#empty button').onclick=()=>popup(menu);
+$('#status').onclick=()=>popup(info);
+for(const [id,[name,key]] of Object.entries(apps)){
+ const win=wins[id]=$('#'+id);
+ const task=tasks[id]=addButton(nav,icon(id)+`<span>${name}</span>`,()=>order.at(-1)===id?hide(id):focusApp(id));
+ task.setAttribute('aria-label',name);
+ addButton(menu,`${icon(id)}${name}<small>${key}</small>`,()=>{
+  focusApp(id);
+  if(id==='shell')$('#command').focus();
+ });
+ win.insertAdjacentHTML('afterbegin',`<div class="title">${icon(id)}<strong>${name}</strong><small>pid ${12+order.indexOf(id)}</small></div>`);
+ win.insertAdjacentHTML('beforeend','<div class="grip"></div>');
+ const title=win.firstElementChild;
+ addButton(title,svg('min'),()=>hide(id)).setAttribute('aria-label','Minimieren');
+ addButton(title,'',()=>maximize(id)).className='zoom';
+ addButton(title,svg('close'),()=>hide(id,true)).setAttribute('aria-label','Schließen');
+ win.onpointerdown=()=>{if(order.at(-1)!==id)focusApp(id)};
+ title.ondblclick=e=>{if(!e.target.closest('button'))maximize(id)};
+ move(win,title,false);move(win,win.lastElementChild,true);
+}
+addButton(menu,`${icon('system')}System<small>F1</small>`,()=>popup(info));
+addButton(menu,'Fenster anordnen<small>Standard</small>',()=>{
+ for(const win of Object.values(wins))win.removeAttribute('style');
+ full=null;render();
+});
+document.addEventListener('click',e=>{
+ if(!e.target.closest('#brand,#empty'))menu.hidden=true;
+ if(!e.target.closest('#status,#info,#menu'))info.hidden=true;
+});
+document.addEventListener('keydown',e=>{
+ const id=Object.keys(apps).find(k=>apps[k][1]===e.key);
+ if(id)focusApp(id);
+ else if(e.key==='F1')popup(info);
+ else if(e.key==='F4'&&order.length)maximize(order.at(-1));
+ else if(e.key==='Escape'){info.hidden=menu.hidden=true;full=null;render()}
+ else return;
+ e.preventDefault();
+});
+function viewport(){$('#viewport').textContent=`${innerWidth} × ${innerHeight}`}
+window.addEventListener('resize',viewport);viewport();render();
+
+const text=$('textarea'),paper=$('#paper');
+function preview(show){
+ text.hidden=show;paper.hidden=!show;
+ $('#edit').setAttribute('aria-pressed',!show);$('#preview').setAttribute('aria-pressed',show);
+ if(!show){text.focus();return}
+ paper.replaceChildren();
+ text.value.split('\n').forEach((line,i)=>{
+  const check=/^- \[([ x])\] /.exec(line);
+  const el=document.createElement(check?'label':line.startsWith('# ')?'h1':'p');
+  if(check){
+   const box=document.createElement('input');box.type='checkbox';box.checked=check[1]==='x';
+   box.onchange=()=>{
+    const lines=text.value.split('\n');
+    lines[i]=`- [${box.checked?'x':' '}] `+line.slice(6);text.value=lines.join('\n');
+   };
+   el.append(box,line.slice(6));
+  }else el.textContent=line.replace(/^# /,'');
+  paper.append(el);
+ });
+}
+$('#edit').onclick=()=>preview(false);$('#preview').onclick=()=>preview(true);preview(true);
+$('.terminal').onclick=()=>$('#command').focus();
+$('#command').onkeydown=e=>{
+ if(e.key!=='Enter')return;
+ const cmd=e.target.value.trim(),log=$('#log');
+ const commands=new Map([['help','help, date, ls, uname -a, clear'],['date',new Date().toLocaleString('de-DE')],['ls','bin    home    wallpapers    DESKTOP.CFG'],['uname -a','MantOS  ARMv7  Galaxy Tab S 10.5']]);
+ if(cmd==='clear')log.textContent='';
+ else log.append(`mantos:~ $ ${cmd}\n${commands.get(cmd)??'Vorschau: help zeigt die Befehle.'}\n`);
+ e.target.value='';log.parentNode.scrollTop=log.parentNode.scrollHeight;
+};
+let value='2560',left=0,op='',replace=true;
+const ops={'+':(a,b)=>a+b,'−':(a,b)=>a-b,'×':(a,b)=>a*b,'÷':(a,b)=>a/b};
+function calculate(key){
+ const expr=$('#expr');
+ if(key==='C'){value='0';replace=true;op='';expr.textContent=''}
+ else if(/[0-9,]/.test(key)){
+  if(replace){value='0';replace=false;if(!op)expr.textContent=''}
+  if(key===','&&!value.includes('.'))value+='.';
+  if(key!==','&&value.length<12)value=value==='0'?key:value+key;
+ }else if(key==='⌫'){value=value.slice(0,-1)||'0';if(!Number.isFinite(+value))value='0'}
+ else if(key==='±')value=String(-Number(value));
+ else if(key==='%')value=String(Number(value)/100);
+ else{
+  if(op&&!replace){
+   expr.textContent=`${left} ${op} ${value} =`.replaceAll('.',',');
+   value=String(Number(ops[op](left,Number(value)).toPrecision(12)));
+  }
+  left=Number(value);op=key==='='?'':key;replace=true;
+  if(op)expr.textContent=value.replace('.',',')+' '+op;
+ }
+ if(!Number.isFinite(Number(value))){$('output').textContent='Fehler';value='0';op='';replace=true}
+ else $('output').textContent=value.replace('.',',');
+}
+for(const key of ['C','±','%','÷','7','8','9','×','4','5','6','−','1','2','3','+','⌫','0',',','=']){
+ const button=addButton($('#keys'),key,()=>calculate(key));
+ if(key in ops)button.className='op';
+}
+</script>
+</html>

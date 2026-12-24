@@ -1,4 +1,4 @@
-//! Hands out blocks of one through eight pages of physical memory, and joins freed neighbors again.
+//! Hands out blocks of one to eight pages of physical memory, and joins freed neighbors again.
 
 use crate::pages::{MemoryRegion, PAGE_SIZE};
 

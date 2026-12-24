@@ -99,6 +99,8 @@ impl TextSource for SliceText<'_> {
 pub trait Target: Sized {
     type Files: FileSystem;
     type Console: Console;
+    /// The size of the kernel stack of each thread.
+    const STACK_SIZE: usize;
 
     /// Disables interrupts and returns the previous state.
     fn interrupt_save() -> usize;
@@ -132,7 +134,8 @@ pub trait Target: Sized {
     /// Stops the thread of another process.
     fn stop_thread(process: usize);
     /// Makes the thread of an ended process available again.
-    fn release_thread(process: usize);
+    /// Returns how many bytes of its kernel stack the thread used at most.
+    fn release_thread(process: usize) -> usize;
     fn exit_thread() -> !;
 
     /// Used with interrupts disabled, and not kept across a switch.
@@ -368,9 +371,19 @@ fn stopped<T: Target>(process: usize) -> bool {
 fn reap<T: Target>(index: usize) -> i32 {
     let saved = T::interrupt_save();
     let (process, _) = locked::<T, _>(|table| table.remove(index));
-    T::release_thread(index);
+    let used = T::release_thread(index);
     T::free_memory(&process);
     T::interrupt_restore(saved);
+    // Too late for a stack that overflowed, but in time for the next change.
+    if used > T::STACK_SIZE / 4 * 3 {
+        let length = process.name.iter().position(|byte| *byte == 0).unwrap_or(process.name.len());
+        let name = core::str::from_utf8(&process.name[..length]).unwrap_or("?");
+        let _ = writeln!(
+            KernelLog::<T>(core::marker::PhantomData),
+            "kernel stack nearly full: {used} of {} bytes used by {name}",
+            T::STACK_SIZE
+        );
+    }
     process.exit_status
 }
 
@@ -1073,11 +1086,13 @@ pub(crate) mod tests {
         fn stop_thread(process: usize) {
             machine(|machine| machine.states[process] = State::Exited);
         }
-        fn release_thread(process: usize) {
+        const STACK_SIZE: usize = 16384;
+        fn release_thread(process: usize) -> usize {
             machine(|machine| {
                 assert_eq!(machine.states[process], State::Exited, "still uses its stack");
                 machine.states[process] = State::Empty;
             });
+            0
         }
         fn exit_thread() -> ! {
             panic!("thread ended")

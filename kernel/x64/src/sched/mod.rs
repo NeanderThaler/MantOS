@@ -4,7 +4,7 @@
 use core::arch::asm;
 
 use mantos_core::blocks::order_for;
-use mantos_core::sched::{Scheduler, Switch, Threads, Wait};
+use mantos_core::sched::{used_stack, Scheduler, Switch, Threads, Wait};
 
 use crate::arch::x86_64::user::{self, UserStart};
 use crate::process::{physical, ProcessState};
@@ -191,16 +191,19 @@ pub fn process_state(process: usize) -> ProcessState {
     locked(|scheduler| scheduler.state(FIRST_PROCESS_THREAD + process))
 }
 
-/// Frees the thread of an ended process and its stack.
-pub fn reap_user(process: usize) {
+/// Frees the thread of an ended process and its stack. Returns how much of it was used.
+pub fn reap_user(process: usize) -> usize {
     let thread = FIRST_PROCESS_THREAD + process;
     locked(|scheduler| {
         if scheduler.state(thread) == ProcessState::Exited {
             let stack = scheduler.context(thread).stack;
+            let used = unsafe { used_stack(stack as *const usize, STACK_SIZE as usize) };
             scheduler.release(thread, Context::EMPTY);
             physical::free_block(stack as *mut u8, STACK_ORDER);
+            return used;
         }
-    });
+        0
+    })
 }
 
 pub fn kill_user(process: usize) {

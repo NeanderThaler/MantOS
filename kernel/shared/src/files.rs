@@ -83,6 +83,14 @@ pub trait FileSystem {
         let _ = path;
         false
     }
+    /// Moves an entry without replacing an existing destination.
+    fn rename(&mut self, _from: &str, _to: &str) -> bool {
+        false
+    }
+    /// Changes a file length, zero-filling an extension. Read-only systems refuse.
+    fn set_length(&mut self, _path: &str, _length: u64) -> bool {
+        false
+    }
 }
 
 /// The contents of one entry in a [`RamFileSystem`].
