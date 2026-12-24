@@ -30,6 +30,9 @@ const SYS_SET_CURSOR: u64 = 10;
 const SYS_WRITE_VGA: u64 = 11;
 const SYS_RUN: u64 = 14;
 const SYS_WAIT_STATUS: u64 = 126;
+const SYS_PIPE_READ: u64 = 132;
+const SYS_PIPE_WRITE: u64 = 133;
+const SYS_START: u64 = 134;
 const SYS_WRITE_BYTES: u64 = 22;
 const SYS_PS: u64 = 23;
 const SYS_KILL: u64 = 24;
@@ -145,6 +148,7 @@ const LIST_DIRECTORY_CAPACITY: usize = 4096;
 pub const STREAM_FILE_INPUT: u32 = 2;
 pub const STREAM_FILE_OUTPUT: u32 = 3;
 pub const STREAM_FILE_APPEND: u32 = 4;
+pub const STREAM_NULL: u32 = 5;
 
 pub const FILE_FLAG_READ: u64 = 1;
 pub const FILE_FLAG_WRITE: u64 = 2;
@@ -176,6 +180,7 @@ struct FolderRequest {
 /// One standard stream of a newly started program.
 pub enum Stream<'a> {
     Console,
+    Null,
     Pipe(u32),
     File(&'a str, u32),
 }
@@ -199,10 +204,24 @@ pub struct StartOptions {
 }
 
 #[repr(C)]
-struct StartResult {
-    pid: u32,
-    error: i32,
-    group: u32,
+pub struct StartResult {
+    pub pid: u32,
+    pub error: i32,
+    pub group: u32,
+}
+
+#[repr(C)]
+pub struct StartContextOptions {
+    pub options: StartOptions,
+    pub envp: u64,
+    pub envc: u64,
+    pub directory: u64,
+}
+
+#[repr(C)]
+pub struct PipeRequest {
+    pub length: u64,
+    pub wait: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -615,6 +634,7 @@ pub fn run_with_args(path: &str, args: &[&str]) -> i64 {
 fn stream_spec(stream: Stream<'_>, path: &mut [u8; PATH_CAPACITY]) -> Result<StreamSpec, i32> {
     match stream {
         Stream::Console => Ok(StreamSpec { kind: 0, handle: 0, path: 0 }),
+        Stream::Null => Ok(StreamSpec { kind: u64::from(STREAM_NULL), handle: 0, path: 0 }),
         Stream::Pipe(handle) => Ok(StreamSpec { kind: 1, handle: u64::from(handle), path: 0 }),
         Stream::File(path_text, mode) if (STREAM_FILE_INPUT..=STREAM_FILE_APPEND).contains(&mode) => {
             if !path_buffer(path_text, path) {
@@ -640,6 +660,37 @@ pub fn pipe_create() -> Option<(u32, u32)> {
 /// Closes one untransferred pipe end. Closing an already closed end is harmless.
 pub fn pipe_close(handle: u32) -> i64 {
     signed_result(syscall2(SYS_PIPE_CREATE, ZERO, from_u32(handle)))
+}
+
+/// Reads from an owned pipe end. `wait=false` returns `-2` when empty.
+pub fn pipe_read(handle: u32, output: &mut [u8], wait: bool) -> i64 {
+    let request = PipeRequest { length: output.len() as u64, wait: u64::from(wait) };
+    signed_result(syscall3(
+        SYS_PIPE_READ,
+        from_u32(handle),
+        mut_pointer(output.as_mut_ptr()),
+        pointer(core::ptr::addr_of!(request)),
+    ))
+}
+
+/// Writes to an owned pipe end. A partial write is allowed.
+pub fn pipe_write(handle: u32, input: &[u8], wait: bool) -> i64 {
+    let request = PipeRequest { length: input.len() as u64, wait: u64::from(wait) };
+    signed_result(syscall3(
+        SYS_PIPE_WRITE,
+        from_u32(handle),
+        pointer(input.as_ptr()),
+        pointer(core::ptr::addr_of!(request)),
+    ))
+}
+
+/// Starts with streams, environment and an optional working directory.
+pub fn run_start(options: &StartContextOptions, mut result: &mut StartResult) -> i64 {
+    signed_result(syscall2(
+        SYS_START,
+        pointer(core::ptr::addr_of!(options.options)),
+        mut_pointer(core::ptr::addr_of_mut!(result)),
+    ))
 }
 
 /// Starts a program with explicit standard streams. Launch errors are returned

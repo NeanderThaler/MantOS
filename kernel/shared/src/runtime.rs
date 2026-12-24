@@ -194,9 +194,11 @@ pub trait Target: Sized {
         parent: Option<&Process>,
         arguments: &dyn TextSource,
         environment: &dyn TextSource,
+        working_directory: Option<&str>,
     ) -> Result<crate::process::Arguments, i32> {
         if arguments.len() > crate::process::ARGUMENT_BYTES
             || environment.len() > crate::process::ARGUMENT_BYTES
+            || working_directory.is_some_and(|path| path.len() >= crate::process::WORKING_DIRECTORY_CAPACITY)
         {
             return Err(ERROR_INVALID);
         }
@@ -230,7 +232,15 @@ pub trait Target: Sized {
         copy_source(arguments, base)?;
         let environment_base = base + arguments.len() as u64;
         copy_source(environment, environment_base)?;
-        let directory_length = if let Some(parent) = parent {
+        let directory_length = if let Some(path) = working_directory {
+            let length = path.len();
+            let mut bytes = [0; crate::process::WORKING_DIRECTORY_CAPACITY];
+            bytes[..length].copy_from_slice(path.as_bytes());
+            if !Self::write_process_context(process, directory, &bytes[..length + 1]) {
+                return Err(ERROR_NO_MEMORY);
+            }
+            length
+        } else if let Some(parent) = parent {
             let source = parent.context_address;
             let length = parent.directory_length.min(crate::process::WORKING_DIRECTORY_CAPACITY - 1);
             let mut copied = 0;
@@ -438,7 +448,38 @@ pub fn start_with_streams<T: Target>(
     streams: Streams,
 ) -> Result<(u32, u32), i32> {
     load_and_start::<T, _>(path, None, false, |program| {
-        let (id, index) = start_held::<T>(path, program, arguments, false, Some(streams), &[])?;
+        let (id, index) = start_held::<T>(path, program, arguments, false, Some(streams), &[], None)?;
+        Ok((id, locked::<T, _>(|table| table.get(index).pipeline)))
+    })
+}
+
+pub fn start_with_streams_context<T: Target>(
+    path: &str,
+    arguments: &dyn TextSource,
+    environment: &dyn TextSource,
+    streams: Streams,
+    working_directory: Option<&str>,
+) -> Result<(u32, u32), i32> {
+    if arguments.len() > crate::process::ARGUMENT_BYTES
+        || environment.len() > crate::process::ARGUMENT_BYTES
+    {
+        return Err(ERROR_INVALID);
+    }
+    if let Some(directory) = working_directory {
+        if !T::files_at(directory, |files| files.is_directory(directory)).unwrap_or(false) {
+            return Err(ERROR_NOT_FOUND);
+        }
+    }
+    load_and_start::<T, _>(path, None, false, |program| {
+        let (id, index) = start_held::<T>(
+            path,
+            program,
+            arguments,
+            false,
+            Some(streams),
+            environment,
+            working_directory,
+        )?;
         Ok((id, locked::<T, _>(|table| table.get(index).pipeline)))
     })
 }
@@ -461,7 +502,7 @@ fn start_inner<T: Target>(
         return Err(ERROR_INVALID);
     }
     load_and_start::<T, _>(path, saved, detached, |program| {
-        start_held::<T>(path, program, arguments, detached, streams, &[]).map(|(id, _)| id)
+        start_held::<T>(path, program, arguments, detached, streams, &[], None).map(|(id, _)| id)
     })
 }
 
@@ -476,7 +517,7 @@ pub fn start_context<T: Target>(
         return Err(ERROR_INVALID);
     }
     load_and_start::<T, _>(path, None, false, |program| {
-        start_held::<T>(path, program, arguments, false, None, environment).map(|(id, _)| id)
+        start_held::<T>(path, program, arguments, false, None, environment, None).map(|(id, _)| id)
     })
 }
 
@@ -521,11 +562,18 @@ fn start_held<T: Target>(
     detached: bool,
     streams: Option<Streams>,
     environment: &dyn TextSource,
+    working_directory: Option<&str>,
 ) -> Result<(u32, usize), i32> {
     make_place::<T>().inspect_err(|_| T::free_memory(&memory))?;
     let parent_record = (!detached).then(T::current_process).flatten()
         .map(|index| locked::<T, _>(|table| *table.get(index)));
-    let arguments = T::write_context(&mut memory, parent_record.as_ref(), arguments, environment);
+    let arguments = T::write_context(
+        &mut memory,
+        parent_record.as_ref(),
+        arguments,
+        environment,
+        working_directory,
+    );
     let arguments = arguments.inspect_err(|_| T::free_memory(&memory))?;
     memory.directory_length = arguments.directory_length;
     let arguments = Some(arguments);
@@ -543,6 +591,9 @@ fn start_held<T: Target>(
         }
     }
     if !T::start_thread(index, id, &memory, entry) {
+        if streams.is_some() {
+            crate::io::release_process::<T>(id);
+        }
         locked::<T, _>(|table| table.remove(index));
         T::free_memory(&memory);
         return Err(ERROR_NO_MEMORY);
@@ -561,7 +612,7 @@ pub fn start_startup<T: Target>(
 ) -> Result<u32, i32> {
     load_and_start::<T, _>(path, None, true, |program| {
         let (id, index) =
-            start_held::<T>(path, program, &SliceText(arguments), true, None, &[])?;
+            start_held::<T>(path, program, &SliceText(arguments), true, None, &[], None)?;
         locked::<T, _>(|table| table.startup(index, command, T::now()));
         Ok(id)
     })
@@ -924,6 +975,7 @@ pub(crate) mod tests {
         available: usize,
         map_fails: bool,
         pause_kills: bool,
+        kill_on_wait: bool,
         /// Another thread kills this process while a program is loaded.
         load_kills: Option<u32>,
         module_files: bool,
@@ -950,6 +1002,7 @@ pub(crate) mod tests {
             available: usize::MAX,
             map_fails: false,
             pause_kills: false,
+            kill_on_wait: false,
             load_kills: None,
             module_files: false,
             interrupts_disabled: false,
@@ -1043,6 +1096,10 @@ pub(crate) mod tests {
 
     pub(crate) fn kill_on_pause(value: bool) {
         machine(|machine| machine.pause_kills = value);
+    }
+
+    pub(crate) fn kill_on_wait(value: bool) {
+        machine(|machine| machine.kill_on_wait = value);
     }
 
     pub(crate) fn with_messages<R>(operation: impl FnOnce(&mut Messages) -> R) -> R {
@@ -1140,6 +1197,13 @@ pub(crate) mod tests {
             ticks == 1
         }
         fn wait_event_kind(ticks: u32, _mask: u32) -> bool {
+            let kill = machine(|machine| core::mem::take(&mut machine.kill_on_wait));
+            if kill {
+                let (index, id) = machine(|machine| (machine.current, machine.current_id));
+                machine(|machine| machine.current = None);
+                let _ = crate::runtime::kill::<Machine>(id);
+                machine(|machine| machine.current = index);
+            }
             Self::wait_event(ticks)
         }
         fn now() -> u64 {
