@@ -569,7 +569,7 @@ fn print_log(follow: bool) {
                 return;
             }
             0 => {
-                sdk::wait_event(1);
+                sdk::wait_event_kind(1, sdk::EVENT_KEY);
             }
             _ => {}
         }
@@ -1208,7 +1208,7 @@ pub extern "C" fn app_main() -> u64 {
     loop {
         let scancode = sys_read_char();
         if scancode == 0 {
-            sdk::wait_event(u32::MAX);
+            sdk::wait_event_kind(u32::MAX, sdk::EVENT_KEY);
             continue;
         }
 

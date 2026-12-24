@@ -240,7 +240,7 @@ pub extern "C" fn app_main() -> u64 {
                 break;
             }
         }
-        sdk::wait_event(10);
+        sdk::wait_event_kind(10, sdk::EVENT_NETWORK);
     }
 
     print(&summary.text());

@@ -9,6 +9,7 @@ use crate::console::Console;
 use crate::files::FileSystem;
 use crate::process::{Streams, MAX_ARGUMENTS};
 use crate::runtime::{self, Target, ERROR_INVALID, ERROR_NO_MEMORY};
+use crate::sched::EVENT_KEY;
 use crate::syscall::{self, PATH_CAPACITY};
 use crate::terminal_calls;
 
@@ -173,7 +174,7 @@ fn locked<T: Target, R>(operation: impl FnOnce(&mut Io) -> R) -> R {
     let changed = unsafe { (*io()).changed };
     unsafe { (*io()).changed = false };
     if changed {
-        T::notify();
+        T::notify(EVENT_KEY);
     }
     T::interrupt_restore(saved);
     result
@@ -589,7 +590,7 @@ fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
         });
         match result {
             Ok(0) => {
-                event |= T::wait_event(u32::MAX);
+                event |= T::wait_event_kind(u32::MAX, EVENT_KEY);
             }
             Ok(count) => {
                 written += count;
@@ -597,14 +598,14 @@ fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
             }
             Err(error) => {
                 if event {
-                    T::return_event();
+                    T::return_event(EVENT_KEY);
                 }
                 return if written == 0 { Err(error) } else { Ok(written) };
             }
         }
     }
     if event {
-        T::return_event();
+        T::return_event(EVENT_KEY);
     }
     Ok(written)
 }
@@ -644,16 +645,16 @@ fn pipe_read<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64 {
         match result {
             Ok(count) => {
                 if event {
-                    T::return_event();
+                    T::return_event(EVENT_KEY);
                 }
                 return count as i64;
             }
             Err(0) => {
-                event |= T::wait_event(u32::MAX);
+                event |= T::wait_event_kind(u32::MAX, EVENT_KEY);
             }
             Err(error) => {
                 if event {
-                    T::return_event();
+                    T::return_event(EVENT_KEY);
                 }
                 return error;
             }
@@ -748,14 +749,14 @@ fn read_console<T: Target>(wait: bool) -> i64 {
         };
         if let Some(key) = key {
             if event {
-                T::return_event();
+                T::return_event(EVENT_KEY);
             }
             return key as i64;
         }
         if !wait {
             return ERROR_WOULD_BLOCK;
         }
-        event |= T::wait_event(u32::MAX);
+        event |= T::wait_event_kind(u32::MAX, EVENT_KEY);
     }
 }
 
