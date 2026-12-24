@@ -33,7 +33,7 @@ that region to the framebuffer.
 The [desktop program](../programs/desktop/) is a separate user process. It owns
 the framebuffer and provides up to four windows. Windows can be terminal
 shells, the calculator, or notepad. The desktop supports focus and z-order,
-title-bar dragging, resizing, hiding, edge snapping, three layouts, a taskbar,
+title-bar dragging, resizing, hiding, edge snapping, a one-time arrangement with F6, a taskbar,
 wallpapers, and a 16×16 kernel cursor overlay. Each terminal has its own `msh`
 process and input and output queues.
 

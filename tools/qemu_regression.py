@@ -472,6 +472,20 @@ def _check_folders(telnet_port):
         client.sendall(b"/MantOS/conf/hello\r\n")
         _read_until(client, b"Hello from MantOS!\r\nmsh> ")
 
+        def answer(command):
+            client.sendall(command.encode() + b"\r\n")
+            return _read_until(client, b"\r\nmsh> ") if command.startswith("/") else _read_until(client, b"msh> ")
+
+        long_name = "/MantOS/A-rather-long-name.text"
+        if b"could not" in answer(f"mv /MantOS/conf/hello {long_name}"):
+            raise RuntimeError("a file could not move to another folder")
+        if b"Hello from MantOS!" not in answer(long_name):
+            raise RuntimeError("the moved file does not run")
+        if b"could not rename" not in answer(f"mv {long_name} /tmp/moved"):
+            raise RuntimeError("a file moved from the disk to the memory")
+        if b"could not" in answer(f"mv {long_name} /MantOS/conf/hello"):
+            raise RuntimeError("the file could not move back")
+
 
 def _write_startup_list(disk, run_dir):
     """Another implementation of FAT32 must accept the folders made by MantOS."""
@@ -675,6 +689,10 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         print("PASS: telnet refuses to start without a password file")
         _monitor(process, "quit")
         process.wait(timeout=5)
+        for log in run_dir.glob("serial*.log"):
+            warning = re.search(r"kernel stack nearly full.*", log.read_text(errors="replace"))
+            if warning:
+                raise RuntimeError(f"{log.name}: {warning[0]}")
     except Exception:
         print(serial.read_text(errors="replace")[-12000:])
         if artifact_dir is not None:

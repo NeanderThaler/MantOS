@@ -542,6 +542,7 @@ fn around(position: usize, capacity: usize) -> u32 {
     (if position >= capacity { position - capacity } else { position }) as u32
 }
 
+#[inline(never)]
 fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
     let mut rest = bytes;
     let mut written = 0;

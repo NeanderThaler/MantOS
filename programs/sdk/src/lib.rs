@@ -75,6 +75,10 @@ const SYS_FS_READ_RANGE: u64 = 55;
 const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
 const GFX_MODE_CHECK: u32 = 1 << 31;
+const GFX_MODE_SCALE: u32 = 1 << 30;
+/// Set in [`Image::stride`] if the image's place and size are in pixels of the
+/// screen, when that has more of them than the program.
+pub const IMAGE_NATIVE: u32 = 1 << 31;
 const SYS_PROCESS_NAME: u64 = 58;
 const SYS_NET_INFO: u64 = 59;
 const SYS_TICKS: u64 = 60;
@@ -117,8 +121,13 @@ const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
 const SYS_CURRENT_DIR: u64 = 104;
 const SYS_SET_CURRENT_DIR: u64 = 105;
+const SYS_KERNEL_INSTALL: u64 = 95;
+const SYS_BATTERY: u64 = 100;
+const SYS_FS_RENAME: u64 = 106;
+const SYS_FS_SET_LENGTH: u64 = 107;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
+const FILE_PATH_CAPACITY: usize = 514;
 pub const PROCESS_TEXT_BYTES: usize = 64 * 1024;
 /// Maximum pointer entries accepted by the legacy run/stream calls.
 pub const MAX_PROCESS_ARGS: usize = 128;
@@ -199,7 +208,8 @@ pub fn heap_stats() -> (usize, usize) {
 }
 
 use target::{
-    from_bool, from_i32, from_u16, from_u32, from_u8, from_usize, is_minus_one, length_result,
+    from_bool, from_i32, from_u16, from_u32, from_u64, from_u8, from_usize, is_minus_one,
+    length_result,
     mut_pointer, pointer, result_equals, signed_result, u32_result, u8_result, ZERO,
 };
 use target::{syscall1, syscall2, syscall3};
@@ -963,12 +973,18 @@ pub fn graphics_draw(commands: &[DrawCommand]) -> bool {
     )
 }
 
+/// Whether all rows of the image lie within `length` bytes.
+fn image_fits(image: &Image, length: usize) -> bool {
+    let rows = usize::try_from(image.height).unwrap_or(0);
+    let width = usize::try_from(image.width).unwrap_or(0);
+    let stride = (image.stride & !IMAGE_NATIVE) as usize;
+    rows != 0 && length >= (rows - 1) * stride + width
+}
+
 /// Draws an image of palette numbers. The palette holds colors made with
 /// `GraphicsInfo::rgb`.
 pub fn graphics_image(image: &Image, pixels: &[u8], palette: &[u32; 256]) -> bool {
-    let rows = usize::try_from(image.height).unwrap_or(0);
-    let width = usize::try_from(image.width).unwrap_or(0);
-    if rows == 0 || pixels.len() < (rows - 1) * image.stride as usize + width {
+    if !image_fits(image, pixels.len()) {
         return false;
     }
     result_equals(
@@ -988,10 +1004,39 @@ pub fn graphics_mode(width: u32, height: u32) -> bool {
     result_equals(syscall2(SYS_GFX_MODE, from_u32(width), from_u32(height)), 1)
 }
 
+/// How many pixels of the screen one of the program covers in each direction.
+pub fn graphics_scale() -> u32 {
+    let scale = syscall2(SYS_GFX_MODE, from_u32(GFX_MODE_SCALE), from_u32(0));
+    if result_equals(scale, 2) {
+        2
+    } else {
+        1
+    }
+}
+
 /// Whether the screen can show this size filling it.
 pub fn graphics_mode_fits(width: u32, height: u32) -> bool {
     let checked = width | GFX_MODE_CHECK;
     result_equals(syscall2(SYS_GFX_MODE, from_u32(checked), from_u32(height)), 1)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    /// A cable supplies power, whether the battery is filling or full.
+    pub charging: bool,
+}
+
+/// Returns the battery level, or `None` if there is no battery.
+pub fn battery() -> Option<Battery> {
+    let result = signed_result(syscall1(SYS_BATTERY, ZERO));
+    if result < 0 {
+        return None;
+    }
+    Some(Battery {
+        percent: (result & 0xff) as u8,
+        charging: result & (1 << 8) != 0,
+    })
 }
 
 pub fn graphics_present() -> bool {
@@ -1012,9 +1057,9 @@ pub fn mouse_event(event: &mut MouseEvent) -> bool {
     )
 }
 
-fn path_buffer(path: &str, output: &mut [u8; PATH_CAPACITY]) -> bool {
+fn path_buffer(path: &str, output: &mut [u8]) -> bool {
     let bytes = path.as_bytes();
-    if bytes.len() >= output.len() {
+    if bytes.len() >= output.len() - 1 {
         return false;
     }
     output[..bytes.len()].copy_from_slice(bytes);
@@ -1023,7 +1068,7 @@ fn path_buffer(path: &str, output: &mut [u8; PATH_CAPACITY]) -> bool {
 }
 
 pub fn file_exists(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -1034,7 +1079,7 @@ pub fn list_directory(path: &str, output: &mut [u8]) -> Option<usize> {
     if output.len() < LIST_DIRECTORY_CAPACITY {
         return None;
     }
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return None;
     }
@@ -1050,7 +1095,7 @@ pub fn list_directory(path: &str, output: &mut [u8]) -> Option<usize> {
 }
 
 pub fn path_is_directory(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -1061,7 +1106,7 @@ pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
     if output.len() < FILE_READ_CAPACITY {
         return None;
     }
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return None;
     }
@@ -1079,7 +1124,7 @@ pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
 /// Reads a part of a file, at most 64 KiB at once. Returns the number of bytes,
 /// which is smaller than the output only at the end of the file.
 pub fn read_file_range(path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return None;
     }
@@ -1094,8 +1139,17 @@ pub fn read_file_range(path: &str, offset: u64, output: &mut [u8]) -> Option<usi
     result.filter(|read| *read <= length)
 }
 
-pub fn write_file(path: &str, data: &[u8]) -> bool {
+/// Installs a kernel image as the next PC kernel. Returns zero on success.
+pub fn kernel_install(path: &str) -> i64 {
     let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return -1;
+    }
+    signed_result(syscall1(SYS_KERNEL_INSTALL, pointer(buffer.as_ptr())))
+}
+
+pub fn write_file(path: &str, data: &[u8]) -> bool {
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -1111,7 +1165,7 @@ pub fn write_file(path: &str, data: &[u8]) -> bool {
 }
 
 pub fn delete_file(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -1119,11 +1173,41 @@ pub fn delete_file(path: &str) -> bool {
 }
 
 pub fn make_directory(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
     result_equals(syscall1(SYS_FS_MAKE_DIR, pointer(buffer.as_ptr())), 1)
+}
+
+pub fn rename(from: &str, to: &str) -> bool {
+    let mut source = [0u8; FILE_PATH_CAPACITY];
+    let mut destination = [0u8; FILE_PATH_CAPACITY];
+    if !path_buffer(from, &mut source) || !path_buffer(to, &mut destination) {
+        return false;
+    }
+    result_equals(
+        syscall2(
+            SYS_FS_RENAME,
+            pointer(source.as_ptr()),
+            pointer(destination.as_ptr()),
+        ),
+        1,
+    )
+}
+
+pub fn set_length(path: &str, length: u64) -> bool {
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
+    let Some(length) = from_u64(length) else {
+        return false;
+    };
+    if !path_buffer(path, &mut buffer) {
+        return false;
+    }
+    result_equals(
+        syscall3(SYS_FS_SET_LENGTH, pointer(buffer.as_ptr()), length, ZERO),
+        1,
+    )
 }
 
 /// Fills at most 256 bytes with random numbers.
@@ -1307,4 +1391,16 @@ pub fn wifi_status(status: &mut WifiStatus) -> i64 {
         SYS_WIFI_STATUS,
         mut_pointer(core::ptr::addr_of_mut!(*status)),
     ))
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn the_native_bit_is_not_part_of_the_stride() {
+        let image = Image { x: 0, y: 0, width: 4, height: 3, stride: 8 | IMAGE_NATIVE };
+        assert!(image_fits(&image, 2 * 8 + 4));
+        assert!(!image_fits(&image, 2 * 8 + 3));
+    }
 }

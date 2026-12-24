@@ -1,19 +1,27 @@
-//! The 8x16 bitmap font for graphics (Spleen, BSD 2-Clause).
+//! The 8x16 bitmap font for graphics, and the 16x32 one for pictures with
+//! doubled pixels (Spleen, BSD 2-Clause).
 
 pub const WIDTH: i32 = 8;
 pub const HEIGHT: i32 = 16;
 
 static TABLE: &[u8; 3072] = include_bytes!("../assets/spleen-8x16.dat");
 
+/// A 16x32 table as `tools/make_font.py` writes it, two bytes per row.
+pub type LargeFont = [u8; 12288];
+
+/// The place of a character in a table, or `None` outside printable Latin-1.
+pub fn index(character: u32) -> Option<usize> {
+    match character {
+        0x20..=0x7e => Some(character as usize - 0x20),
+        0xa0..=0xff => Some(character as usize - 0xa0 + 96),
+        _ => None,
+    }
+}
+
 /// Returns one byte per row, or `None` outside printable Latin-1.
 pub fn glyph(character: u32) -> Option<&'static [u8]> {
-    let index = match character {
-        0x20..=0x7e => character - 0x20,
-        0xa0..=0xff => character - 0xa0 + 96,
-        _ => return None,
-    } as usize
-        * HEIGHT as usize;
-    Some(&TABLE[index..index + HEIGHT as usize])
+    let start = index(character)? * HEIGHT as usize;
+    Some(&TABLE[start..start + HEIGHT as usize])
 }
 
 #[cfg(test)]

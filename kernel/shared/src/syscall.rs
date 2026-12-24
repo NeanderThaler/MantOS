@@ -74,6 +74,9 @@ pub const SYS_GFX_MODE: u64 = 57;
 /// Set in the width of [`SYS_GFX_MODE`] to only ask whether the size fills the
 /// screen.
 pub const GFX_MODE_CHECK: u64 = 1 << 31;
+/// As the width of [`SYS_GFX_MODE`], only asks how many pixels of the screen one
+/// of the program covers in each direction.
+pub const GFX_MODE_SCALE: u64 = 1 << 30;
 pub const SYS_PROCESS_NAME: u64 = 58;
 pub const SYS_NET_INFO: u64 = 59;
 pub const SYS_TICKS: u64 = 60;
@@ -116,6 +119,12 @@ pub const SYS_ENVIRONMENT_COUNT: u64 = 102;
 pub const SYS_ENVIRONMENT: u64 = 103;
 pub const SYS_CURRENT_DIR: u64 = 104;
 pub const SYS_SET_CURRENT_DIR: u64 = 105;
+pub const SYS_KERNEL_INSTALL: u64 = 95;
+/// Battery percent in bits 0..7 and whether a cable supplies power in bit 8, or -1
+/// if there is no battery.
+pub const SYS_BATTERY: u64 = 100;
+pub const SYS_FS_RENAME: u64 = 106;
+pub const SYS_FS_SET_LENGTH: u64 = 107;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -205,8 +214,11 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_FS_WRITE => file_calls::write::<T>(first, second, third),
         SYS_FS_DELETE => file_calls::delete::<T>(first),
         SYS_FS_MAKE_DIR => file_calls::make_directory::<T>(first),
+        SYS_FS_RENAME => file_calls::rename::<T>(first, second),
+        SYS_FS_SET_LENGTH => file_calls::set_length::<T>(first, second),
         SYS_FS_EXISTS => file_calls::exists::<T>(first),
         SYS_FS_IS_DIR => file_calls::is_directory::<T>(first),
+        SYS_KERNEL_INSTALL => u64::MAX,
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
         SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,
         SYS_TERMINAL_SEND => terminal_calls::send::<T>(first, second) as u64,
@@ -227,8 +239,11 @@ fn network_call<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
 
 /// Copies a path that ends with a zero byte. Returns `None` if the program may
 /// not read it, or if it is too long or not UTF-8.
-pub fn copy_path<T: Target>(address: u64, output: &mut [u8; PATH_CAPACITY]) -> Option<&str> {
-    for length in 0..PATH_CAPACITY - 1 {
+pub fn copy_path<T: Target>(address: u64, output: &mut [u8]) -> Option<&str> {
+    if output.is_empty() {
+        return None;
+    }
+    for length in 0..output.len() - 1 {
         let mut byte = [0];
         if !T::copy_from_user(address.checked_add(length as u64)?, &mut byte) {
             return None;
@@ -474,7 +489,6 @@ fn copy_run_packed<T: Target>(path: u64, arguments: u64, count: u64) -> Option<R
     Some(input)
 }
 
-#[inline(never)]
 #[inline(never)]
 fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
     let Some(input) = copy_run::<T>(path, arguments, count) else { return ERROR_INVALID_PATH; };
@@ -794,6 +808,7 @@ fn date<T: Target>(address: u64) -> u64 {
     }
 }
 
+/// Large buffers stay out of `dispatch`: its stack is below every other call.
 #[inline(never)]
 fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 {
     if capacity > text_log::READ_CAPACITY as u64 {
@@ -964,6 +979,17 @@ mod tests {
         set_running(None, &[b'a'; PATH_CAPACITY + 1]);
         assert_eq!(call(SYS_RUN, 0, 0, 0), -1);
         assert_eq!(call(1000, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn filesystem_paths_accept_the_maximum_utf8_name() {
+        let path = std::format!("/{}{}", "ü".repeat(254), "€");
+        assert_eq!(path.len(), 512);
+        let mut memory = path.into_bytes();
+        memory.push(0);
+        set_running(None, &memory);
+        let mut output = [0; 514];
+        assert_eq!(copy_path::<Machine>(0, &mut output).unwrap().len(), 512);
     }
 
     #[test]

@@ -1,11 +1,12 @@
 //! Allocation-free FAT directory-entry and long-file-name decoding.
 
-pub const NAME_CAPACITY: usize = 256;
+/// Enough for 255 two-byte UTF-8 characters plus a terminator.
+pub const NAME_CAPACITY: usize = 512;
+pub const LFN_MAX_ENTRIES: usize = 20;
+pub const LFN_CHARS_PER_ENTRY: usize = 13;
 
 const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_LONG_NAME: u8 = 0x0f;
-const LFN_MAX_ENTRIES: usize = 20;
-const LFN_CHARS_PER_ENTRY: usize = 13;
 const LFN_MAX_CHARS: usize = LFN_MAX_ENTRIES * LFN_CHARS_PER_ENTRY;
 const LFN_OFFSETS: [usize; LFN_CHARS_PER_ENTRY] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 
@@ -94,6 +95,7 @@ impl DirectoryDecoder {
 
         if sequence & 0x40 != 0 {
             self.reset();
+            self.chars.fill(0);
             self.active = true;
             self.expected_sequence = ordinal;
             self.checksum = entry[13];
@@ -160,7 +162,7 @@ impl DirectoryDecoder {
             let character = core::char::from_u32(codepoint)?;
             let mut encoded = [0u8; 4];
             let bytes = character.encode_utf8(&mut encoded).as_bytes();
-            if output_length + bytes.len() >= NAME_CAPACITY {
+            if output_length + bytes.len() > NAME_CAPACITY {
                 return None;
             }
             output[output_length..output_length + bytes.len()].copy_from_slice(bytes);
@@ -194,6 +196,18 @@ fn short_name_info(entry: &[u8]) -> ([u8; NAME_CAPACITY], usize) {
         for index in 0..extension_length {
             name[length] = entry[8 + index];
             length += 1;
+        }
+    }
+    let nt = entry[12];
+    for index in 0..base_length {
+        if nt & 0x08 != 0 {
+            name[index] = name[index].to_ascii_lowercase();
+        }
+    }
+    if extension_length != 0 && nt & 0x10 != 0 {
+        for index in 0..extension_length {
+            let at = base_length + 1 + index;
+            name[at] = name[at].to_ascii_lowercase();
         }
     }
     (name, length)
@@ -248,6 +262,100 @@ pub fn short_name(component: &str) -> Option<[u8; 11]> {
     Some(result)
 }
 
+/// Returns the number of on-disk long-name entries needed by `name`.
+pub fn long_entry_count(name: &str) -> Option<usize> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.ends_with('.')
+        || name.ends_with(' ')
+    {
+        return None;
+    }
+    let units = name.encode_utf16().count();
+    let entries = units / LFN_CHARS_PER_ENTRY + 1;
+    if units == 0
+        || units > 255
+        || entries > LFN_MAX_ENTRIES
+        || name.len() >= NAME_CAPACITY
+    {
+        return None;
+    }
+    if name.chars().any(|character| {
+        character <= '\u{1f}'
+            || matches!(character, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '\\' | '|')
+    }) {
+        return None;
+    }
+    Some(entries)
+}
+
+/// Writes one long-name slot without keeping a UCS-2 copy of the name.
+pub fn write_long_entry(
+    name: &str,
+    sequence: usize,
+    total: usize,
+    checksum: u8,
+    entry: &mut [u8; 32],
+) -> bool {
+    if sequence == 0 || sequence > total || total > LFN_MAX_ENTRIES || entry.len() != 32 {
+        return false;
+    }
+    entry.fill(0);
+    entry[0] = sequence as u8 | if sequence == total { 0x40 } else { 0 };
+    entry[11] = ATTR_LONG_NAME;
+    entry[13] = checksum;
+    let start = (sequence - 1) * LFN_CHARS_PER_ENTRY;
+    let length = name.encode_utf16().count();
+    let mut units = name.encode_utf16().skip(start);
+    for (index, offset) in LFN_OFFSETS.iter().enumerate() {
+        let value = units.next().unwrap_or(if start + index == length {
+            0
+        } else {
+            0xffff
+        });
+        entry[*offset..*offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    true
+}
+
+/// Uppercases an 8.3 name and returns the NT case flags for all-lower names.
+pub fn short_name_for_write(component: &str) -> Option<([u8; 11], u8)> {
+    if !component.is_ascii() {
+        return None;
+    }
+    let mut base_case = None;
+    let mut extension_case = None;
+    let mut dot = false;
+    for byte in component.bytes() {
+        if byte == b'.' {
+            dot = true;
+            continue;
+        }
+        let case = if byte.is_ascii_uppercase() {
+            Some(false)
+        } else if byte.is_ascii_lowercase() {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(case) = case {
+            let current = if dot { &mut extension_case } else { &mut base_case };
+            if current.is_some_and(|old| old != case) {
+                return None;
+            }
+            *current = Some(case);
+        }
+    }
+    let mut name = short_name(component)?;
+    for byte in &mut name {
+        *byte = byte.to_ascii_uppercase();
+    }
+    let flags = (if base_case == Some(true) { 0x08 } else { 0 })
+        | (if extension_case == Some(true) { 0x10 } else { 0 });
+    Some((name, flags))
+}
+
 fn valid_short_name_byte(byte: u8) -> Option<u8> {
     if byte < 0x21 || byte > 0x7e {
         return None;
@@ -267,11 +375,20 @@ pub fn short_name_matches(entry_name: &[u8], wanted_name: &[u8; 11]) -> bool {
             .all(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
+pub fn case_insensitive_eq(left: &str, right: &str) -> bool {
+    left.chars()
+        .flat_map(|character| character.to_lowercase())
+        .eq(right.chars().flat_map(|character| character.to_lowercase()))
+}
+
 pub fn entry_matches(info: &DirectoryEntryInfo, component: &str, short_entry: &[u8]) -> bool {
-    let name_matches =
-        info.name_len == component.len() && info.name[..info.name_len] == component.as_bytes()[..];
+    let name_matches = core::str::from_utf8(&info.name[..info.name_len])
+        .map(|stored| case_insensitive_eq(stored, component))
+        .unwrap_or(false);
     if info.has_long_name {
-        return name_matches;
+        // Its short name is taken as well, or two entries could get the same one.
+        return name_matches
+            || short_name(component).is_some_and(|wanted| short_name_matches(short_entry, &wanted));
     }
 
     name_matches
@@ -335,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_case_sensitive_long_name() {
+    fn decodes_long_name_case_insensitively() {
         let short = short_entry(b"HELLO   TXT");
         let checksum = short_name_checksum(&short[..11]);
         let mut decoder = DirectoryDecoder::new();
@@ -346,7 +463,7 @@ mod tests {
         assert_eq!(&info.name[..info.name_len], b"hello.txt");
         assert!(info.has_long_name);
         assert!(entry_matches(&info, "hello.txt", &short[..11]));
-        assert!(!entry_matches(&info, "HELLO.TXT", &short[..11]));
+        assert!(entry_matches(&info, "HELLO.TXT", &short[..11]));
     }
 
     #[test]

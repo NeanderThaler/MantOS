@@ -3,10 +3,11 @@
 use core::ptr;
 
 use crate::files::FileSystem;
+use crate::lfn::{case_insensitive_eq, long_entry_count, NAME_CAPACITY};
 use crate::pages::PAGE_SIZE;
 
 const PAGE: usize = PAGE_SIZE as usize;
-const MAX_NAME: usize = 255;
+const MAX_NAME: usize = NAME_CAPACITY - 1;
 
 /// The page allocator used by [`MemoryFiles`].
 pub trait PageAllocator {
@@ -113,7 +114,8 @@ impl<A: PageAllocator> MemoryFiles<A> {
         while !unsafe { (*link).is_null() } {
             let record = unsafe { *link };
             let stored = unsafe { &(&(*record).name)[..(*record).name_length] };
-            if stored.eq_ignore_ascii_case(name.as_bytes()) {
+            let stored = core::str::from_utf8(stored).ok()?;
+            if case_insensitive_eq(stored, name) {
                 return Some(link);
             }
             link = unsafe { &mut (*record).next };
@@ -182,13 +184,10 @@ impl<A: PageAllocator> MemoryFiles<A> {
 fn valid_name(path: &str) -> Option<&str> {
     let name = path.strip_prefix('/').unwrap_or(path);
     let bytes = name.as_bytes();
-    if name.is_empty()
-        || bytes.len() > MAX_NAME
-        || name == "."
-        || name == ".."
+    if bytes.len() > MAX_NAME
         || name.contains('/')
         || name.contains('\\')
-        || name.chars().any(|character| character.is_control())
+        || long_entry_count(name).is_none()
     {
         return None;
     }
@@ -267,6 +266,128 @@ impl<A: PageAllocator> MemoryFiles<A> {
             data = unsafe { (*data).next };
         }
         unsafe { (*record).length += input.len() };
+        true
+    }
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        let Some(source_name) = valid_name(from) else {
+            return false;
+        };
+        let Some(destination_name) = valid_name(to) else {
+            return false;
+        };
+        let Some(source_link) = self.find_link(source_name) else {
+            return false;
+        };
+        let source = unsafe { *source_link };
+        if let Some(target_link) = self.find_link(destination_name) {
+            if unsafe { *target_link } != source {
+                return false;
+            }
+        }
+        let mut stored_name = [0; MAX_NAME + 1];
+        stored_name[..destination_name.len()].copy_from_slice(destination_name.as_bytes());
+        unsafe {
+            (*source).name = stored_name;
+            (*source).name_length = destination_name.len();
+        }
+        true
+    }
+
+    fn resize(&mut self, path: &str, length: usize) -> bool {
+        let Some(name) = valid_name(path) else {
+            return false;
+        };
+        let Some(link) = self.find_link(name) else {
+            return false;
+        };
+        let old = unsafe { *link };
+        let old_length = unsafe { (*old).length };
+        let old_pages = Self::record_pages(old);
+        let data_pages = length.div_ceil(DATA_CAPACITY);
+        let Some(record_page) = self.allocate_page(old_pages) else {
+            return false;
+        };
+        let record = record_page.cast::<FileRecord>();
+        let mut stored_name = [0; MAX_NAME + 1];
+        stored_name[..name.len()].copy_from_slice(name.as_bytes());
+        unsafe {
+            record.write(FileRecord {
+                next: ptr::null_mut(),
+                first_data: ptr::null_mut(),
+                last_data: ptr::null_mut(),
+                length,
+                name_length: name.len(),
+                name: stored_name,
+            });
+        }
+        let mut first_new: *mut DataPage = ptr::null_mut();
+        let mut last_new: *mut DataPage = ptr::null_mut();
+        for _ in 0..data_pages {
+            let Some(page) = self.allocate_page(old_pages) else {
+                self.free_record(record);
+                return false;
+            };
+            let data = page.cast::<DataPage>();
+            unsafe { data.write(DataPage { next: ptr::null_mut(), length: 0 }) };
+            if first_new.is_null() {
+                first_new = data;
+                unsafe { (*record).first_data = data };
+            } else {
+                unsafe { (*last_new).next = data };
+            }
+            last_new = data;
+            unsafe { (*record).last_data = data };
+        }
+
+        let mut destination = first_new;
+        let mut logical = 0usize;
+        let mut source = unsafe { (*old).first_data };
+        let mut source_offset = 0usize;
+        while !destination.is_null() {
+            let count = (length - logical).min(DATA_CAPACITY);
+            let mut copied = 0usize;
+            while copied < count {
+                let at = logical + copied;
+                let amount = if at < old_length {
+                    while source_offset >= unsafe { (*source).length } {
+                        source = unsafe { (*source).next };
+                        source_offset = 0;
+                    }
+                    let available = unsafe { (*source).length } - source_offset;
+                    available.min(count - copied)
+                } else {
+                    count - copied
+                };
+                unsafe {
+                    let output = destination
+                        .cast::<u8>()
+                        .add(size_of::<DataPage>())
+                        .add(copied);
+                    if at < old_length {
+                        ptr::copy_nonoverlapping(
+                            source.cast::<u8>().add(size_of::<DataPage>()).add(source_offset),
+                            output,
+                            amount,
+                        );
+                        source_offset += amount;
+                    } else {
+                        ptr::write_bytes(output, 0, amount);
+                    }
+                }
+                copied += amount;
+            }
+            unsafe { (*destination).length = count };
+            logical += count;
+            destination = unsafe { (*destination).next };
+        }
+        if let Some(link) = self.find_link(name) {
+            let previous = unsafe { *link };
+            unsafe {
+                (*record).next = (*previous).next;
+                *link = record;
+            }
+            self.free_record(previous);
+        }
         true
     }
 }
@@ -406,6 +527,17 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
         self.free_record(record);
         true
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        MemoryFiles::rename(self, from, to)
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        let Ok(length) = usize::try_from(length) else {
+            return false;
+        };
+        self.resize(path, length)
+    }
 }
 
 /// Routes the flat memory filesystem at `tmp` and delegates all other paths.
@@ -520,6 +652,15 @@ impl<F: FileSystem> FileSystem for Option<F> {
         self.as_mut()
             .is_some_and(|files| files.create_directory(path))
     }
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        match self.as_mut() {
+            Some(files) => files.rename(from, to),
+            None => false,
+        }
+    }
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        self.as_mut().is_some_and(|files| files.set_length(path, length))
+    }
 }
 
 impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
@@ -632,6 +773,24 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
             None => self.inner.create_directory(path),
         }
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        match (memory_path(from), memory_path(to)) {
+            (Some(Some(source)), Some(Some(destination))) => {
+                self.memory.rename(source, destination)
+            }
+            (None, None) => self.inner.rename(from, to),
+            _ => false,
+        }
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.set_length(relative, length),
+            Some(None) => false,
+            None => self.inner.set_length(path, length),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -709,6 +868,39 @@ mod tests {
         assert!(files.delete("/TEST.BIN"));
         assert_eq!(files.allocator.pages.len(), 0);
         assert_eq!(files.used_memory(), 0);
+    }
+
+    #[test]
+    fn rename_and_resize_preserve_contents_and_refuse_collisions() {
+        let mut files = files(32);
+        let input = vec![0x33; DATA_CAPACITY + 19];
+        assert!(files.write("/old name", &input));
+        assert!(files.write("/other", b"other"));
+        assert!(!files.rename("/old name", "/other"));
+        assert!(files.rename("/old name", "/new name"));
+        assert!(!files.is_file("/old name"));
+        assert!(files.set_length("/new name", 3));
+        let mut output = vec![0; input.len() + 20];
+        assert_eq!(files.read("/new name", &mut output), Some(3));
+        assert_eq!(&output[..3], &input[..3]);
+        assert!(files.set_length("/new name", (input.len() + 20) as u64));
+        let expected = output.len();
+        assert_eq!(files.read("/new name", &mut output), Some(expected));
+        assert_eq!(&output[..3], &input[..3]);
+        assert!(output[3..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn failed_resize_keeps_the_old_file_and_releases_pages() {
+        let mut files = files(32);
+        assert!(files.write("/file", b"old contents"));
+        let before = files.used_memory();
+        files.allocator_mut().fail_at = Some(files.allocator.allocations + 2);
+        assert!(!files.set_length("/file", (DATA_CAPACITY * 2) as u64));
+        assert_eq!(files.used_memory(), before);
+        let mut output = [0; 32];
+        assert_eq!(files.read("/file", &mut output), Some(12));
+        assert_eq!(&output[..12], b"old contents");
     }
 
     #[test]

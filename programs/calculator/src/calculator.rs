@@ -1,4 +1,6 @@
 pub const ENTRY_CAPACITY: usize = 32;
+/// Two formatted values, an operator, `=` and the spaces between them.
+pub const EXPRESSION_CAPACITY: usize = 64;
 const SCALE: i64 = 1000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,6 +20,8 @@ pub struct Calculator {
     pending: Option<Operation>,
     waiting: bool,
     error: bool,
+    /// The evaluation shown above the result; it does not affect arithmetic.
+    evaluated: Option<(i64, Operation, i64)>,
 }
 
 impl Calculator {
@@ -31,6 +35,7 @@ impl Calculator {
             pending: None,
             waiting: false,
             error: false,
+            evaluated: None,
         }
     }
 
@@ -40,6 +45,30 @@ impl Calculator {
 
     pub fn display(&self) -> &[u8] {
         &self.entry[..self.entry_len]
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.error
+    }
+
+    /// Writes the pending or last evaluated operation as Latin-1 text and
+    /// returns its length.
+    pub fn expression(&self, output: &mut [u8; EXPRESSION_CAPACITY]) -> usize {
+        let (left, operation, right) = match (self.pending, self.evaluated) {
+            (Some(operation), _) => (self.accumulator, operation, None),
+            (None, Some((left, operation, right))) => (left, operation, Some(right)),
+            (None, None) => return 0,
+        };
+        let mut len = format_scaled(left, output);
+        output[len..len + 3].copy_from_slice(&[b' ', operation.symbol(), b' ']);
+        len += 2;
+        if let Some(right) = right {
+            len += 1;
+            len += format_scaled(right, &mut output[len..]);
+            output[len..len + 2].copy_from_slice(b" =");
+            len += 2;
+        }
+        len
     }
 
     fn clear_entry(&mut self) {
@@ -59,6 +88,7 @@ impl Calculator {
     fn fail(&mut self) {
         self.error = true;
         self.pending = None;
+        self.evaluated = None;
         self.waiting = true;
         self.entry = [0; ENTRY_CAPACITY];
         self.entry[..5].copy_from_slice(b"Error");
@@ -69,6 +99,7 @@ impl Calculator {
         if self.error {
             self.clear();
         }
+        self.evaluated = None;
         if self.waiting {
             self.clear_entry();
             self.waiting = false;
@@ -100,6 +131,7 @@ impl Calculator {
         if self.error {
             self.clear();
         }
+        self.evaluated = None;
         if self.waiting {
             self.clear_entry();
             self.waiting = false;
@@ -116,6 +148,7 @@ impl Calculator {
             self.clear();
             return;
         }
+        self.evaluated = None;
         self.waiting = false;
         if self.entry_len > 1 {
             self.entry_len -= 1;
@@ -129,6 +162,7 @@ impl Calculator {
         if self.error {
             self.clear();
         }
+        self.evaluated = None;
         self.waiting = false;
         if self.entry[0] == b'-' {
             self.entry.copy_within(1..self.entry_len, 0);
@@ -148,6 +182,7 @@ impl Calculator {
             self.fail();
             return;
         };
+        self.evaluated = None;
         self.waiting = false;
         self.set_scaled(value / 100);
     }
@@ -164,9 +199,11 @@ impl Calculator {
             self.fail();
             return;
         };
+        self.evaluated = None;
         if let Some(previous) = self.pending.take() {
             let Some(result) = apply(previous, self.accumulator, value) else {
                 self.fail();
+                self.evaluated = Some((self.accumulator, previous, value));
                 return;
             };
             self.accumulator = result;
@@ -195,13 +232,28 @@ impl Calculator {
             };
             value
         };
+        let evaluated = (self.accumulator, operation, value);
         let Some(result) = apply(operation, self.accumulator, value) else {
             self.fail();
+            self.evaluated = Some(evaluated);
             return;
         };
+        self.evaluated = Some(evaluated);
         self.accumulator = result;
         self.set_scaled(result);
         self.waiting = true;
+    }
+}
+
+impl Operation {
+    /// The Latin-1 code of the sign shown on the key and in the expression.
+    pub fn symbol(self) -> u8 {
+        match self {
+            Self::Add => b'+',
+            Self::Subtract => b'-',
+            Self::Multiply => 0xd7,
+            Self::Divide => 0xf7,
+        }
     }
 }
 
@@ -376,6 +428,30 @@ mod tests {
             digit(&mut calculator, number);
         }
         assert_eq!(calculator.display(), b"1.234");
+    }
+
+    fn expression(calculator: &Calculator) -> std::vec::Vec<u8> {
+        let mut output = [0; EXPRESSION_CAPACITY];
+        let len = calculator.expression(&mut output);
+        output[..len].to_vec()
+    }
+
+    #[test]
+    fn expression_follows_pending_and_evaluated_operations() {
+        let mut calculator = Calculator::new();
+        digit(&mut calculator, 8);
+        assert_eq!(expression(&calculator), b"");
+        calculator.operator(Operation::Divide);
+        assert_eq!(expression(&calculator), b"8 \xf7");
+        digit(&mut calculator, 0);
+        calculator.equals();
+        assert_eq!(expression(&calculator), b"8 \xf7 0 =");
+        digit(&mut calculator, 4);
+        assert_eq!(expression(&calculator), b"");
+
+        // The longest possible values still fit the buffer.
+        calculator.evaluated = Some((i64::MIN, Operation::Subtract, i64::MIN));
+        assert_eq!(expression(&calculator).len(), 47);
     }
 
     #[test]
