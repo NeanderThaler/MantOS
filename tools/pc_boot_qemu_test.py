@@ -14,6 +14,7 @@ import time
 
 from conformance import _install_stage1, _install_stage2
 from kernel_set import DiskSets
+from make_disk import disk_inputs, install_inputs
 
 ROOT = Path(__file__).resolve().parents[1]
 PARTITION = 1048576
@@ -147,6 +148,7 @@ def prepare(base, kernel, directory, scenario):
     if scenario in cluster_sizes:
         run(["mkfs.fat", "--offset=2048", "-F", "32", "-s", str(cluster_sizes[scenario]),
              str(disk)])
+        install_inputs(disk, disk_inputs(ROOT))
     _install_stage1(disk, directory)
     sets = DiskSets(disk)
     defines = ["-DTEST_A20_OFF", f"-DTEST_A20_WAY={A20_WAYS[scenario]}"] if scenario in A20_WAYS else []
@@ -202,9 +204,54 @@ def vga_text(output):
     return text.rstrip(b" \0")
 
 
+def type_command(process, text):
+    keys = {".": "dot", "-": "slash", "/": "shift-7", " ": "spc", "\n": "ret"}
+    for character in text:
+        key = keys.get(character, character)
+        if character.isupper():
+            key = "shift-" + character.lower()
+        if character in "yz":
+            key = "z" if character == "y" else "y"
+        elif character in "YZ":
+            key = "shift-" + ("z" if character == "Y" else "y")
+        process.stdin.write(f"sendkey {key} 50\n".encode("ascii"))
+        process.stdin.flush()
+        time.sleep(0.08)
+
+
+def wait_for_serial(serial, process, predicate, description, timeout, copy_timing=None):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if serial.exists():
+            data = serial.read_bytes()
+            if copy_timing is not None:
+                if b"boot: copying BIOS disk to RAM" in data:
+                    copy_timing.setdefault("start", time.monotonic())
+                if b"boot: BIOS disk copied to RAM" in data:
+                    copy_timing.setdefault("end", time.monotonic())
+            if predicate(data):
+                return data
+        if process.poll() is not None:
+            raise RuntimeError(f"QEMU exited before {description}")
+        time.sleep(0.1)
+    raise TimeoutError(f"timeout waiting for {description}")
+
+
+def shell_command(process, serial, text, timeout):
+    start = serial.stat().st_size if serial.exists() else 0
+    type_command(process, text + "\n")
+    data = wait_for_serial(
+        serial, process, lambda value: value[start:].count(b"msh> ") >= 1,
+        f"the prompt after {text}", timeout)
+    output = data[start:]
+    if b"could not" in output.lower() or b"Usage:" in output or b"not found" in output:
+        raise RuntimeError(f"shell command failed: {text}: {output!r}")
+    return output
+
+
 def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
          disk_mode="ide", memory="128M"):
-    serial = directory / f"{scenario}.serial"
+    serial = directory / f"{scenario}-{machine}-{disk_mode}.serial"
     process = None
     failed = True
     try:
@@ -216,39 +263,15 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
                    "-serial", f"file:{serial}"]
         if disk_mode == "ide":
             command += ["-drive", drive]
+        elif disk_mode == "sata":
+            command += ["-drive", drive, "-device", "ich9-ahci,id=ahci",
+                        "-device", "ide-hd,drive=bootdisk,bus=ahci.0"]
         else:
             command += ["-drive", drive, "-usb", "-device", "usb-storage,drive=bootdisk"]
         process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE)
-        bios_only = (disk_mode == "usb" or machine == "q35") and scenario != "damaged-chain"
-        expected = b"boot: no valid kernel; startup stopped" if bios_only else {
-            "current": b"boot: kernel set=current",
-            "damaged": b"boot: kernel set=fallback",
-            "missing": b"boot: kernel set=legacy",
-            "large": b"boot: kernel set=current",
-            "cluster1": b"boot: kernel set=current",
-            "cluster8": b"boot: kernel set=current",
-            "clustered": b"boot: kernel set=current",
-            "cluster64": b"boot: kernel set=current",
-            "fragmented": b"boot: kernel set=current",
-            **{name: b"boot: kernel set=current" for name in A20_WAYS},
-        }.get(scenario)
-        deadline = time.monotonic() + timeout
-        data = b""
-        while time.monotonic() < deadline:
-            if serial.exists():
-                data = serial.read_bytes()
-                complete = expected in data if bios_only else (
-                    expected and expected in data and b"boot: memory checkpoint" in data)
-                if complete:
-                    suffix = "; pre-kernel ATA driver cannot access this disk" if bios_only else ""
-                    print(f"PASS {scenario}{suffix}: {data.decode('utf-8', 'replace')}")
-                    failed = False
-                    return data
-            if process.poll() is not None:
-                raise RuntimeError(f"QEMU exited before {expected!r}: {data!r}")
-            time.sleep(0.1)
         if scenario == "damaged-chain":
+            time.sleep(2)
             process.stdin.write(b"xp /80hx 0xb8000\n")
             process.stdin.flush()
             time.sleep(0.5)
@@ -261,7 +284,55 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
                 failed = False
                 return message
             raise TimeoutError(f"damaged-chain: missing VGA error: {message!r}; {output!r}")
-        raise TimeoutError(f"{scenario}: missing {expected!r}: {data!r}")
+        expected = {
+            "current": b"boot: kernel set=current",
+            "damaged": b"boot: kernel set=fallback",
+            "missing": b"boot: kernel set=legacy",
+            "large": b"boot: kernel set=current",
+            "cluster1": b"boot: kernel set=current",
+            "cluster8": b"boot: kernel set=current",
+            "clustered": b"boot: kernel set=current",
+            "cluster64": b"boot: kernel set=current",
+            "fragmented": b"boot: kernel set=current",
+            **{name: b"boot: kernel set=current" for name in A20_WAYS},
+        }.get(scenario)
+        no_kernel = scenario == "missing" and (disk_mode != "ide" or machine == "q35")
+        if no_kernel:
+            expected = b"boot: no valid kernel; startup stopped"
+        copy_timing = {}
+        data = wait_for_serial(
+            serial, process,
+            lambda value: expected in value and (
+                no_kernel or (b"boot: memory checkpoint" in value and b"K> " in value)),
+            f"the {scenario} boot", timeout, copy_timing)
+        if "start" in copy_timing and "end" in copy_timing:
+            print(f"BIOS RAM copy time: {copy_timing['end'] - copy_timing['start']:.3f} s")
+        if no_kernel:
+            print(f"PASS {scenario}: {data.decode('utf-8', 'replace')}")
+            failed = False
+            return data
+        type_command(process, "msh\n")
+        wait_for_serial(serial, process, lambda value: b"msh> " in value,
+                        "the msh prompt", timeout)
+        time.sleep(1)
+        source = ("/MantOS/conf/startup.yml" if scenario == "missing" else
+                  "/MantOS/kernel/current/set.yml")
+        shell_command(process, serial, f"cat {source}", timeout)
+        shell_command(process, serial, f"cp {source} /boottest", timeout)
+        readback = shell_command(process, serial, "cat /boottest", timeout)
+        if scenario == "missing":
+            valid_readback = bool(readback.strip())
+        else:
+            valid_readback = b"version:" in readback and b"kernel: kernel.sys" in readback
+        if not valid_readback:
+            raise RuntimeError(f"{scenario}: file readback failed: {readback!r}")
+        if disk_mode != "ide":
+            # More than fits into gaps, so the RAM disk needs room of its own.
+            shell_command(process, serial, "cp /KERNEL.SYS /copy1", timeout)
+            shell_command(process, serial, "cp /copy1 /copy2", timeout)
+        print(f"PASS {scenario}: {data.decode('utf-8', 'replace')}")
+        failed = False
+        return data
     finally:
         if failed and artifact_dir is not None and process is not None:
             artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -286,7 +357,7 @@ def main():
                         "cluster1", "cluster8", "clustered", "cluster64", "fragmented", "damaged-chain", *A20_WAYS),
                         action="append")
     parser.add_argument("--machine", choices=("pc", "q35"), default="pc")
-    parser.add_argument("--disk-mode", choices=("ide", "usb"), default="ide")
+    parser.add_argument("--disk-mode", choices=("ide", "sata", "usb"), default="ide")
     parser.add_argument("--memory", choices=("64M", "128M", "3G"), default="128M")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--artifacts", type=Path)
@@ -300,6 +371,11 @@ def main():
             disk = prepare(args.disk, args.kernel, directory, scenario)
             boot(disk, directory, scenario, args.timeout, args.artifacts,
                  args.machine, args.disk_mode, args.memory)
+        if not args.scenario:
+            disk = prepare(args.disk, args.kernel, directory, "current")
+            for machine, disk_mode in (("q35", "sata"), ("pc", "usb"), ("q35", "usb")):
+                boot(disk, directory, "current", args.timeout, args.artifacts,
+                     machine, disk_mode, args.memory)
     return 0
 
 
