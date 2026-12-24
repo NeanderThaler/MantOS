@@ -17,6 +17,7 @@ pub struct DirectoryEntryInfo {
     pub attributes: u8,
     pub first_cluster: u32,
     pub file_size: u32,
+    pub modified_time: u64,
     pub has_long_name: bool,
 }
 
@@ -27,10 +28,12 @@ impl DirectoryEntryInfo {
         attributes: 0,
         first_cluster: 0,
         file_size: 0,
+        modified_time: 0,
         has_long_name: false,
     };
 }
 
+#[derive(Clone, Copy)]
 pub struct DirectoryDecoder {
     chars: [u16; LFN_MAX_CHARS],
     checksum: u8,
@@ -81,6 +84,7 @@ impl DirectoryDecoder {
             attributes,
             first_cluster: directory_entry_cluster(entry),
             file_size: u32_at(entry, 28),
+            modified_time: crate::time::fat_time(u16_at(entry, 24), u16_at(entry, 22)),
             has_long_name,
         })
     }

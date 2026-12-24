@@ -86,13 +86,44 @@ struct DirectoryEntry {
     attributes: u8,
     first_cluster: u32,
     file_size: u32,
+    modified_time: u64,
     directory_lba: u64,
     directory_offset: usize,
     long_slots: [DirectorySlot; 20],
     long_count: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct FolderPosition {
+    cluster: u32,
+    sector: u64,
+    slot: usize,
+}
+
+impl FolderPosition {
+    fn cursor(self) -> u64 {
+        ((u64::from(self.cluster) + 1) << 17)
+            | (self.sector << 9)
+            | (self.slot as u64) << 5
+    }
+
+    fn decode(cursor: u64) -> Option<Self> {
+        if cursor & 31 != 0 || cursor >> 47 != 0 {
+            return None;
+        }
+        let slot = ((cursor >> 5) & 15) as usize;
+        let sector = (cursor >> 9) & 255;
+        let cluster = (cursor >> 17).checked_sub(1)? as u32;
+        Some(Self { cluster, sector, slot })
+    }
+}
+
+struct FolderCache {
+    directory: u32,
+    position: FolderPosition,
+    decoder: DirectoryDecoder,
+}
+
 struct DirectoryRun {
     slots: [DirectorySlot; LFN_MAX_ENTRIES + 1],
     count: usize,
@@ -191,6 +222,8 @@ pub struct Fat32<B: BlockDevice> {
     fat: FatSector,
     fat_generation: u64,
     read_position: Option<ReadPosition>,
+    folder_cache: Option<FolderCache>,
+    timestamp: u64,
     cleanup_error: Option<Fat32Error>,
     fsinfo: Option<Sector>,
     free_clusters: Option<u32>,
@@ -207,6 +240,8 @@ impl<B: BlockDevice> Fat32<B> {
             fat: FatSector::EMPTY,
             fat_generation: 0,
             read_position: None,
+            folder_cache: None,
+            timestamp: 0,
             cleanup_error: None,
             fsinfo,
             free_clusters,
@@ -360,6 +395,140 @@ impl<B: BlockDevice> Fat32<B> {
         .map_err(FileError::from)
     }
 
+    /// Reads a directory from a raw slot. A full output leaves the cursor at
+    /// the first entry that did not fit.
+    #[inline(never)]
+    pub fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        visit: &mut dyn FnMut(&DirectoryEntryInfo) -> bool,
+    ) -> Result<(usize, bool), Fat32Error> {
+        let path = directory_path(path).map_err(Fat32Error::File)?;
+        let directory = self.find_directory(path)?;
+        if *cursor == u64::MAX {
+            self.folder_cache = None;
+            return Ok((0, false));
+        }
+        let cached = self.folder_cache.as_ref().and_then(|cache| {
+            (cache.directory == directory && cache.position.cursor() == *cursor)
+                .then_some((cache.position, cache.decoder))
+        });
+        let (mut cluster, mut sector_index, mut entry_index, mut decoder) =
+            if *cursor == 0 {
+                (directory, 0, 0, DirectoryDecoder::new())
+            } else if let Some((position, decoder)) = cached {
+                (position.cluster, position.sector, position.slot, decoder)
+            } else {
+                let position = FolderPosition::decode(*cursor)
+                    .ok_or(Fat32Error::File(FileError::InvalidPath))?;
+                let decoder = self.restore_folder_position(directory, position)?;
+                (position.cluster, position.sector, position.slot, decoder)
+            };
+        let mut count = 0usize;
+        let mut chain_length = 0u64;
+        loop {
+            if chain_length >= self.geometry.cluster_count() {
+                return Err(Fat32Error::Corrupt);
+            }
+            chain_length += 1;
+            self.validate_cluster(cluster)?;
+            if sector_index >= self.geometry.sectors_per_cluster() || entry_index >= 16 {
+                return Err(Fat32Error::Corrupt);
+            }
+            let lba = self.cluster_lba(cluster, sector_index)?;
+            let mut sector = [0u8; SECTOR_SIZE];
+            self.device.read_sector(lba, &mut sector)?;
+            while entry_index < 16 {
+                let offset = entry_index * 32;
+                let bytes = &sector[offset..offset + 32];
+                if bytes[0] == 0 {
+                    self.folder_cache = None;
+                    *cursor = u64::MAX;
+                    return Ok((count, false));
+                }
+                let position = FolderPosition { cluster, sector: sector_index, slot: entry_index };
+                let before = decoder;
+                if let Some(info) = decoder.decode_entry(bytes) {
+                    let name = &info.name[..info.name_len];
+                    if name != b"." && name != b".." && !visit(&info) {
+                        self.folder_cache = Some(FolderCache {
+                            directory,
+                            position,
+                            decoder: before,
+                        });
+                        if count == 0 {
+                            return Err(Fat32Error::File(FileError::OutputTooSmall));
+                        }
+                        *cursor = position.cursor();
+                        return Ok((count, true));
+                    }
+                    if name != b"." && name != b".." {
+                        count += 1;
+                    }
+                }
+                entry_index += 1;
+            }
+            let Some((next_cluster, next_sector)) =
+                self.advance_position(cluster, sector_index)?
+            else {
+                self.folder_cache = None;
+                *cursor = u64::MAX;
+                return Ok((count, false));
+            };
+            cluster = next_cluster;
+            sector_index = next_sector;
+            entry_index = 0;
+        }
+    }
+
+    #[inline(never)]
+    fn restore_folder_position(
+        &mut self,
+        directory: u32,
+        wanted: FolderPosition,
+    ) -> Result<DirectoryDecoder, Fat32Error> {
+        if wanted.sector >= self.geometry.sectors_per_cluster() || wanted.slot >= 16 {
+            return Err(Fat32Error::File(FileError::InvalidPath));
+        }
+        let mut decoder = DirectoryDecoder::new();
+        let mut cluster = directory;
+        let mut chain_length = 0u64;
+        loop {
+            if chain_length >= self.geometry.cluster_count() {
+                return Err(Fat32Error::Corrupt);
+            }
+            chain_length += 1;
+            self.validate_cluster(cluster)?;
+            for sector_index in 0..self.geometry.sectors_per_cluster() {
+                let lba = self.cluster_lba(cluster, sector_index)?;
+                let mut sector = [0u8; SECTOR_SIZE];
+                self.device.read_sector(lba, &mut sector)?;
+                for entry_index in 0..16 {
+                    let bytes = &sector[entry_index * 32..entry_index * 32 + 32];
+                    if bytes[0] == 0 {
+                        return Err(Fat32Error::File(FileError::InvalidPath));
+                    }
+                    if cluster == wanted.cluster
+                        && sector_index == wanted.sector
+                        && entry_index == wanted.slot
+                    {
+                        if bytes[0] != 0xe5 && bytes[11] == 0x0f {
+                            return Err(Fat32Error::File(FileError::InvalidPath));
+                        }
+                        return Ok(decoder);
+                    }
+                    let _ = decoder.decode_entry(bytes);
+                }
+            }
+            let next = self.next_cluster(cluster)?;
+            if next >= FAT32_EOC || !self.is_valid_cluster(next) {
+                return Err(Fat32Error::File(FileError::InvalidPath));
+            }
+            cluster = next;
+        }
+    }
+
     /// Calls `run` with the first sector and the number of sectors of each cluster
     /// of a file, in order. Returns the size of the file.
     pub fn file_runs(
@@ -394,6 +563,7 @@ impl<B: BlockDevice> Fat32<B> {
         self.validate_file_chain(entry.first_cluster, SECTOR_SIZE)?;
         let lba = self.cluster_lba(entry.first_cluster, 0)?;
         self.device.write_sector(lba, input)?;
+        self.update_directory_entry(&entry, entry.first_cluster, entry.file_size)?;
         self.flush()
     }
 
@@ -612,6 +782,7 @@ impl<B: BlockDevice> Fat32<B> {
                 sector = next_sector;
             }
         }
+        self.update_directory_entry(&entry, entry.first_cluster, entry.file_size)?;
         self.flush()
     }
 
@@ -624,6 +795,7 @@ impl<B: BlockDevice> Fat32<B> {
     /// the disk before its entry is written.
     pub fn create_directory(&mut self, path: &str) -> Result<(), Fat32Error> {
         self.read_position = None;
+        self.folder_cache = None;
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         match self.find_entry(directory, component) {
@@ -718,6 +890,7 @@ impl<B: BlockDevice> Fat32<B> {
     /// Deletes a file or an empty directory, invalidating entries before freeing clusters.
     pub fn delete_file(&mut self, path: &str) -> Result<(), Fat32Error> {
         self.read_position = None;
+        self.folder_cache = None;
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         let entry = self.find_entry(directory, component)?;
@@ -754,6 +927,7 @@ impl<B: BlockDevice> Fat32<B> {
     /// Moves an entry without overwriting an existing destination.
     pub fn rename(&mut self, from: &str, to: &str) -> Result<(), Fat32Error> {
         self.read_position = None;
+        self.folder_cache = None;
         let (source_parent, source_name) = split_parent(from)?;
         let (destination_parent, destination_name) = split_parent(to)?;
         long_entry_count(source_name).ok_or(Fat32Error::InvalidName)?;
@@ -1382,6 +1556,7 @@ impl<B: BlockDevice> Fat32<B> {
                                 attributes: info.attributes,
                                 first_cluster: info.first_cluster,
                                 file_size: info.file_size,
+                                modified_time: info.modified_time,
                                 directory_lba: lba,
                                 directory_offset: entry_index * 32,
                                 long_slots,
@@ -1846,6 +2021,7 @@ impl<B: BlockDevice> Fat32<B> {
         size: u32,
         attributes: u8,
     ) -> Result<(), Fat32Error> {
+        self.folder_cache = None;
         self.flush_if_dirty()?;
         let mut sector = [0u8; SECTOR_SIZE];
         self.device
@@ -1858,6 +2034,9 @@ impl<B: BlockDevice> Fat32<B> {
         entry[20..22].copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
         entry[26..28].copy_from_slice(&(first_cluster as u16).to_le_bytes());
         entry[28..32].copy_from_slice(&size.to_le_bytes());
+        let (date, time) = crate::time::fat_datetime(self.timestamp).unwrap_or((0, 0));
+        entry[22..24].copy_from_slice(&time.to_le_bytes());
+        entry[24..26].copy_from_slice(&date.to_le_bytes());
         sector[slot.offset..slot.offset + 32].copy_from_slice(&entry);
 
         if !slot.end_of_directory {
@@ -1927,6 +2106,7 @@ impl<B: BlockDevice> Fat32<B> {
         first_cluster: u32,
         size: u32,
     ) -> Result<(), Fat32Error> {
+        self.folder_cache = None;
         self.flush_if_dirty()?;
         if entry.directory_offset + 32 > SECTOR_SIZE {
             return Err(Fat32Error::Corrupt);
@@ -1940,6 +2120,11 @@ impl<B: BlockDevice> Fat32<B> {
             .copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
         sector[offset + 26..offset + 28].copy_from_slice(&(first_cluster as u16).to_le_bytes());
         sector[offset + 28..offset + 32].copy_from_slice(&size.to_le_bytes());
+        if self.timestamp != 0 {
+            let (date, time) = crate::time::fat_datetime(self.timestamp).unwrap_or((0, 0));
+            sector[offset + 22..offset + 24].copy_from_slice(&time.to_le_bytes());
+            sector[offset + 24..offset + 26].copy_from_slice(&date.to_le_bytes());
+        }
         self.device
             .write_sector(entry.directory_lba, &sector)
             .map_err(Fat32Error::Device)
@@ -2604,6 +2789,42 @@ impl<B: BlockDevice> WritableFileSystem for Fat32<B> {
 }
 
 impl<B: BlockDevice> FileSystem for Fat32<B> {
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        self.visit_directory(path, &mut |info| {
+            let name = &info.name[..info.name_len];
+            if name != b"." && name != b".." {
+                entry(
+                    name,
+                    info.attributes & ATTR_DIRECTORY != 0,
+                    u64::from(info.file_size),
+                    info.modified_time,
+                );
+            }
+        })
+        .is_ok()
+    }
+
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), FileError> {
+        Fat32::folder_read(self, path, cursor, &mut |info| {
+            entry(
+                &info.name[..info.name_len],
+                info.attributes & ATTR_DIRECTORY != 0,
+                u64::from(info.file_size),
+                info.modified_time,
+            )
+        })
+        .map_err(FileError::from)
+    }
+
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
         self.visit_directory(path, &mut |info| {
             let name = &info.name[..info.name_len];
@@ -2624,6 +2845,22 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
         Fat32::file_size(self, path).ok()
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        if matches!(path, "" | "/") {
+            return Some(0);
+        }
+        let path = path.strip_suffix('/').unwrap_or(path);
+        let path = file_path(path).ok()?;
+        let (parent, component) = split_parent(path).ok()?;
+        let directory = self.find_directory(parent).ok()?;
+        Some(self.find_entry(directory, component).ok()?.modified_time)
+    }
+
+    fn set_time(&mut self, time: u64) {
+        self.timestamp = time;
+        self.folder_cache = None;
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {

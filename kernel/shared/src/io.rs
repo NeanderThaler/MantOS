@@ -88,6 +88,7 @@ pub struct FileRequest {
 pub struct FileStatus {
     pub size: u64,
     pub kind: u64,
+    pub time: u64,
 }
 
 #[repr(C)]
@@ -840,7 +841,7 @@ fn file_read<T: Target>(handle: u32, output: &mut [u8]) -> i64 {
     count as i64
 }
 
-fn file_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
+fn file_write<T: Target>(handle: u32, bytes: &[u8], time: u64) -> Result<usize, i64> {
     let Some(place) = FilePlace::of::<T>(handle).filter(|place| {
         if place.opened {
             place.valid && place.access & FILE_OPEN_WRITE as u32 != 0
@@ -854,6 +855,7 @@ fn file_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
     let written = T::files_at(place.path(), |files| {
         #[cfg(test)]
         T::observe_file_operation();
+        files.set_time(time);
         files.append(place.path(), bytes)
     });
     if written == Some(true) { Ok(bytes.len()) } else { Err(ERROR_IO) }
@@ -954,7 +956,7 @@ fn file_read_at<T: Target>(handle: u32, position: u64, output: &mut [u8]) -> i64
     count as i64
 }
 
-fn file_write_at<T: Target>(handle: u32, position: u64, input: &[u8]) -> Result<usize, i64> {
+fn file_write_at<T: Target>(handle: u32, position: u64, input: &[u8], time: u64) -> Result<usize, i64> {
     if position.checked_add(input.len() as u64).is_none() {
         return Err(ERROR_INVALID as i64);
     }
@@ -975,6 +977,7 @@ fn file_write_at<T: Target>(handle: u32, position: u64, input: &[u8]) -> Result<
         } else {
             position
         };
+        files.set_time(time);
         Some((files.write_at(place.path(), position, input), position))
     });
     let Some(Some((true, position))) = result else {
@@ -1005,11 +1008,17 @@ pub fn open_file_call<T: Target>(path_address: u64, flags: u64) -> u64 {
     let Some(path) = syscall::copy_path::<T>(path_address, &mut path_buffer) else {
         return i64::from(ERROR_INVALID) as u64;
     };
+    let time = if flags & FILE_OPEN_WRITE != 0 {
+        T::date().unwrap_or(0)
+    } else {
+        0
+    };
     let prepared = T::files_at(path, |files| {
         if files.is_directory(path) {
             return None;
         }
         let exists = files.is_file(path);
+        files.set_time(time);
         if !exists {
             if flags & FILE_OPEN_CREATE == 0 || !files.write(path, &[]) {
                 return None;
@@ -1082,7 +1091,8 @@ pub fn write_file_call<T: Target>(handle: u64, input: u64, request: u64) -> u64 
     let Some(input) = T::user_memory(input, request.length as usize, false) else {
         return i64::from(ERROR_INVALID) as u64;
     };
-    match file_write_at::<T>(handle, request.position, unsafe { &*input }) {
+    let time = T::date().unwrap_or(0);
+    match file_write_at::<T>(handle, request.position, unsafe { &*input }, time) {
         Ok(count) => count as u64,
         Err(error) => error as u64,
     }
@@ -1165,9 +1175,17 @@ pub fn file_status_call<T: Target>(path: u64, output: u64) -> u64 {
     };
     let status = T::files_at(path, |files| {
         if files.is_file(path) {
-            Some(FileStatus { size: files.file_size(path)?, kind: FILE_STATUS_FILE })
+            Some(FileStatus {
+                size: files.file_size(path)?,
+                kind: FILE_STATUS_FILE,
+                time: files.file_time(path).unwrap_or(0),
+            })
         } else if files.is_directory(path) {
-            Some(FileStatus { size: 0, kind: FILE_STATUS_DIRECTORY })
+            Some(FileStatus {
+                size: 0,
+                kind: FILE_STATUS_DIRECTORY,
+                time: files.file_time(path).unwrap_or(0),
+            })
         } else {
             None
         }
@@ -1228,11 +1246,12 @@ pub fn write_handle<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> 
     if pipe_id(handle).is_some() {
         return pipe_write::<T>(handle, bytes);
     }
+    let time = T::date().unwrap_or(0);
     let mut rest = bytes;
     let mut written = 0;
     while !rest.is_empty() {
         let count = rest.len().min(FILE_CHUNK);
-        match file_write::<T>(handle, &rest[..count]) {
+        match file_write::<T>(handle, &rest[..count], time) {
             Ok(count) => {
                 written += count;
                 rest = &rest[count..];
@@ -1259,7 +1278,7 @@ pub(crate) fn current_streams<T: Target>() -> Option<Streams> {
     })
 }
 
-fn prepare_stream<T: Target>(spec: StreamSpec) -> Result<u32, i32> {
+fn prepare_stream<T: Target>(spec: StreamSpec, time: u64) -> Result<u32, i32> {
     match spec.kind {
         STREAM_CONSOLE => Ok(0),
         STREAM_PIPE => {
@@ -1274,8 +1293,14 @@ fn prepare_stream<T: Target>(spec: StreamSpec) -> Result<u32, i32> {
             let path = syscall::copy_path::<T>(spec.path, &mut path).ok_or(ERROR_INVALID)?;
             let mode = spec.kind as u32;
             let ready = match spec.kind {
-                STREAM_FILE_OUTPUT => T::files_at(path, |files| files.write(path, &[])),
-                STREAM_FILE_APPEND => T::files_at(path, |files| files.append(path, &[])),
+                STREAM_FILE_OUTPUT => T::files_at(path, |files| {
+                    files.set_time(time);
+                    files.write(path, &[])
+                }),
+                STREAM_FILE_APPEND => T::files_at(path, |files| {
+                    files.set_time(time);
+                    files.append(path, &[])
+                }),
                 _ => Some(true),
             };
             if ready != Some(true) {
@@ -1371,18 +1396,26 @@ pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> 
         return 0;
     };
     let path = launch.path();
+    let time = if [options.input, options.output, options.error]
+        .iter()
+        .any(|spec| matches!(spec.kind, STREAM_FILE_OUTPUT | STREAM_FILE_APPEND))
+    {
+        T::date().unwrap_or(0)
+    } else {
+        0
+    };
     if options.group > u64::from(u32::MAX) {
         write_start_result::<T>(result_address, 0, ERROR_INVALID, 0);
         return 0;
     }
-    let input = match prepare_stream::<T>(options.input) {
+    let input = match prepare_stream::<T>(options.input, time) {
         Ok(handle) => handle,
         Err(error) => {
             write_start_result::<T>(result_address, 0, error, 0);
             return 0;
         }
     };
-    let output = match prepare_stream::<T>(options.output) {
+    let output = match prepare_stream::<T>(options.output, time) {
         Ok(handle) => handle,
         Err(error) => {
             abort_streams::<T>(Streams { input, output: 0, error: 0, pipeline: 0 });
@@ -1390,7 +1423,7 @@ pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> 
             return 0;
         }
     };
-    let error = match prepare_stream::<T>(options.error) {
+    let error = match prepare_stream::<T>(options.error, time) {
         Ok(handle) => handle,
         Err(error) => {
             abort_streams::<T>(Streams { input, output, error: 0, pipeline: 0 });
@@ -1684,7 +1717,7 @@ mod tests {
         assert!(runtime::tests::file_interrupts_enabled());
         close(input);
         let output_file = create_file::<Machine>("/hello.txt", 3).unwrap();
-        assert!(file_write::<Machine>(output_file, b"x").is_err());
+        assert!(file_write::<Machine>(output_file, b"x", 0).is_err());
         assert!(runtime::tests::file_interrupts_enabled());
         close(output_file);
     }
