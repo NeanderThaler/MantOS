@@ -129,10 +129,13 @@ void named_entry(std::vector<uint8_t>& out, const std::string& name, uint8_t att
     }
 }
 
-bool read_sector(void* context, uint64_t lba, uint8_t* output) {
+bool read_sector(void* context, uint64_t lba, uint8_t* output, uint32_t count) {
     Image* image = static_cast<Image*>(context);
-    if (lba >= image->bytes.size() / SECTOR) return false;
-    std::memcpy(output, image->sector(lba), SECTOR);
+    if (count == 0 || lba >= image->bytes.size() / SECTOR ||
+        count > image->bytes.size() / SECTOR - lba) return false;
+    for (uint32_t index = 0; index < count; ++index) {
+        std::memcpy(output + index * SECTOR, image->sector(lba + index), SECTOR);
+    }
     return true;
 }
 
@@ -266,6 +269,24 @@ void test_long_name_limit() {
     assert(file.first_cluster == 21);
 }
 
+void test_used_sectors() {
+    Image image = make_image(8);
+    for (uint32_t cluster = 13; cluster < image.clusters + 2; ++cluster) {
+        image.set_fat(cluster, 0);
+    }
+    Fat32Reader fat;
+    assert(fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
+    uint64_t used = 0;
+    assert(fat.used_sectors(used));
+    assert(used == 5 + 11 * 8);
+
+    for (uint32_t cluster = 2; cluster < image.clusters + 2; ++cluster) {
+        image.set_fat(cluster, 0);
+    }
+    assert(fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
+    assert(!fat.used_sectors(used));
+}
+
 void test_partition_overrun() {
     Image image = make_image(1);
     put32(image.bytes.data() + 446 + 12, 2);
@@ -370,6 +391,7 @@ int main() {
     test_reader(8, false);
     test_set_validation();
     test_damage();
+    test_used_sectors();
     test_long_name_limit();
     test_partition_overrun();
     test_memory_map();

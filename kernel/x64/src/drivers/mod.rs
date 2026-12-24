@@ -6,6 +6,7 @@ pub mod keyboard;
 pub mod mouse;
 pub mod pci;
 pub mod port;
+pub mod ram;
 pub mod serial;
 pub mod text_mode;
 pub mod timer;

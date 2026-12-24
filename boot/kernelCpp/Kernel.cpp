@@ -12,6 +12,8 @@
 
 extern "C" void prepare_long_mode();
 extern "C" void enter_long_mode(uint32_t kernel_address);
+extern "C" bool bios_disk_read(uint64_t sector, uint8_t* output, uint32_t count);
+extern "C" uint8_t bios_disk_error();
 
 namespace {
 
@@ -24,6 +26,20 @@ const uint16_t SET_CURRENT = 1;
 const uint16_t SET_FALLBACK = 2;
 const uint16_t SET_LEGACY = 0;
 const uint64_t IMAGE_MAGIC = 0x444e45534f544e4dULL;
+const uint64_t RAM_HANDOFF_ADDRESS = 0x9010;
+const uint64_t RAM_HANDOFF_SIZE = 56;
+const uint64_t RAM_HANDOFF_MAGIC = 0x4d414e534f424952ULL;
+const uint32_t RAM_HANDOFF_FLAG = 1;
+const uint64_t MAX_RAM_COPY = 256ULL * 1024 * 1024;
+/// For files that programs write to the RAM disk.
+const uint64_t RAM_DISK_ROOM = 64ULL * 1024 * 1024;
+const uint64_t PAGE_ALIGNMENT = 4096;
+const uint64_t RESERVED_RANGES[][2] = {
+    {0, 0x600000},
+    {0x640000, 0x850000},
+    {KERNEL64_ADDRESS, KERNEL64_ADDRESS + KERNEL64_CAPACITY},
+    {0x2fe0000, 0x3000000}
+};
 
 const uint8_t* memory_map() {
     return reinterpret_cast<const uint8_t*>(0x94000);
@@ -34,8 +50,100 @@ bool boot_layout_usable() {
            memory_range_usable(memory_map(), STACK_TOP - STACK_SIZE, STACK_SIZE);
 }
 
-bool disk_read(void* context, uint64_t sector, uint8_t* output) {
-    return static_cast<Disk*>(context)->read(sector, output, 512);
+bool ranges_overlap(uint64_t left, uint64_t left_size,
+                    uint64_t right, uint64_t right_size) {
+    return left < right + right_size && right < left + left_size;
+}
+
+uint64_t align_up(uint64_t value) {
+    return (value + PAGE_ALIGNMENT - 1) & ~(PAGE_ALIGNMENT - 1);
+}
+
+uint64_t ram_size() {
+    uint32_t count = (uint32_t)memory_map()[0] | ((uint32_t)memory_map()[1] << 8);
+    if (count == 0 || count > 128) return 0;
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint8_t* raw = memory_map() + 4 + i * 24;
+        uint64_t length = 0;
+        for (uint32_t j = 0; j < 8; ++j) length |= (uint64_t)raw[8 + j] << (j * 8);
+        uint32_t type = (uint32_t)raw[16] | ((uint32_t)raw[17] << 8) |
+                        ((uint32_t)raw[18] << 16) | ((uint32_t)raw[19] << 24);
+        if (type == 1) {
+            if (length > ~0ULL - total) return 0;
+            total += length;
+        }
+    }
+    return total;
+}
+
+bool find_ram(uint64_t bytes, uint64_t& address) {
+    address = align_up(KERNEL64_ADDRESS + KERNEL64_CAPACITY);
+    for (uint32_t attempt = 0; attempt < 16; ++attempt) {
+        if (address + bytes < address || address + bytes > 0x100000000ULL) return false;
+        bool reserved = false;
+        uint64_t next = address;
+        for (uint32_t i = 0; i < sizeof RESERVED_RANGES / sizeof RESERVED_RANGES[0]; ++i) {
+            uint64_t start = RESERVED_RANGES[i][0];
+            uint64_t end = RESERVED_RANGES[i][1];
+            if (ranges_overlap(address, bytes, start, end - start)) {
+                reserved = true;
+                if (align_up(end) > next) next = align_up(end);
+            }
+        }
+        if (!reserved && memory_range_usable(memory_map(), address, bytes)) return true;
+        if (next <= address) return false;
+        address = next;
+    }
+    return false;
+}
+
+/// `used` bytes must be copied; the RAM disk gets `bytes`.
+bool ram_copy_layout(Fat32Reader& fat, uint64_t& address, uint64_t& used, uint64_t& bytes) {
+    uint64_t sectors = 0;
+    if (!fat.used_sectors(sectors) || sectors > ~0ULL / 512) return false;
+    used = sectors * 512;
+    uint64_t limit = ram_size() / 2;
+    if (limit > MAX_RAM_COPY) limit = MAX_RAM_COPY;
+    if (used == 0 || used > limit) return false;
+    uint64_t partition = fat.partition_sector_count() * 512;
+    for (uint64_t room = RAM_DISK_ROOM; room != 0; room /= 2) {
+        bytes = used + room < partition ? used + room : partition;
+        if (bytes <= limit && find_ram(bytes, address)) return true;
+    }
+    bytes = used;
+    return find_ram(bytes, address);
+}
+
+bool disk_read(void* context, uint64_t sector, uint8_t* output, uint32_t count) {
+    return static_cast<Disk*>(context)->read(sector, output, count * 512);
+}
+
+bool bios_read(void*, uint64_t sector, uint8_t* output, uint32_t count) {
+    while (count != 0) {
+        uint32_t chunk = count < 127 ? count : 127;
+        if (sector + chunk < sector || !bios_disk_read(sector, output, chunk)) return false;
+        sector += chunk;
+        output += chunk * 512;
+        count -= chunk;
+    }
+    return true;
+}
+
+uint64_t bios_partition_sectors() {
+    uint8_t sector[512];
+    if (!bios_read(0, 0, sector, 1)) return 0;
+    if (sector[510] != 0x55 || sector[511] != 0xaa) return 0;
+    for (uint32_t index = 0; index < 4; ++index) {
+        const uint8_t* entry = sector + 446 + index * 16;
+        if (entry[4] != 0x0b && entry[4] != 0x0c) continue;
+        uint32_t start = (uint32_t)entry[8] | ((uint32_t)entry[9] << 8) |
+                         ((uint32_t)entry[10] << 16) | ((uint32_t)entry[11] << 24);
+        uint32_t count = (uint32_t)entry[12] | ((uint32_t)entry[13] << 8) |
+                         ((uint32_t)entry[14] << 16) | ((uint32_t)entry[15] << 24);
+        if (start != 0 && count != 0) return (uint64_t)start + count;
+    }
+    return 0;
 }
 
 bool valid_image(const uint8_t* image, uint32_t size) {
@@ -83,9 +191,78 @@ bool load_set(Fat32Reader& fat, const char* folder, uint16_t selection,
     return true;
 }
 
+void report(Screen& screen, SerialPort& serial, const char* text);
+
+void store32(uint8_t* output, uint32_t value) {
+    for (uint32_t i = 0; i < 4; ++i) output[i] = (uint8_t)(value >> (i * 8));
+}
+
+void store64(uint8_t* output, uint64_t value) {
+    for (uint32_t i = 0; i < 8; ++i) output[i] = (uint8_t)(value >> (i * 8));
+}
+
+void clear_handoff() {
+    uint8_t* handoff = reinterpret_cast<uint8_t*>(RAM_HANDOFF_ADDRESS);
+    for (uint32_t i = 0; i < RAM_HANDOFF_SIZE; ++i) handoff[i] = 0;
+}
+
+bool copy_bios_partition(Fat32Reader& fat, Screen& screen, SerialPort& serial) {
+    uint64_t address = 0;
+    uint64_t used = 0;
+    uint64_t bytes = 0;
+    uint64_t first_sector = fat.partition_first_sector();
+    if (!ram_copy_layout(fat, address, used, bytes)) {
+        report(screen, serial, "boot: BIOS disk is too large or has no safe RAM");
+        return false;
+    }
+    uint64_t sectors = used / 512;
+    if (address > 0xffffffffULL || sectors > 0xffffffffULL) return false;
+    clear_handoff();
+    report(screen, serial, "boot: copying BIOS disk to RAM");
+    uint8_t* destination = reinterpret_cast<uint8_t*>(address);
+    uint32_t done = 0;
+    uint32_t calls = 0;
+    while (done < sectors) {
+        uint32_t remaining = (uint32_t)sectors - done;
+        uint32_t chunk = remaining < 127 ? remaining : 127;
+        if (!bios_read(0, first_sector + done, destination + (uint64_t)done * 512, chunk)) {
+            clear_handoff();
+            report(screen, serial, "boot: BIOS disk copy failed");
+            return false;
+        }
+        done += chunk;
+        if (++calls % 32 == 0) serial.write_byte('.');
+    }
+    for (uint64_t place = used; place < bytes; place += 4) {
+        *reinterpret_cast<uint32_t*>((uint32_t)(address + place)) = 0;
+    }
+    uint8_t* handoff = reinterpret_cast<uint8_t*>(RAM_HANDOFF_ADDRESS);
+    store64(handoff + 16, address);
+    store64(handoff + 24, bytes);
+    store64(handoff + 32, first_sector);
+    store64(handoff + 40, bytes / 512);
+    store64(handoff + 48, fat.partition_sector_count());
+    store32(handoff + 8, RAM_HANDOFF_FLAG);
+    store64(handoff, RAM_HANDOFF_MAGIC);
+    serial.write_byte('\n');
+    report(screen, serial, "boot: BIOS disk copied to RAM");
+    return true;
+}
+
 void report(Screen& screen, SerialPort& serial, const char* text) {
     serial.write((char*)text);
     screen.printNewLine(text);
+}
+
+void report_bios_error(Screen& screen, SerialPort& serial) {
+    uint8_t error = bios_disk_error();
+    if (error == 2) {
+        report(screen, serial, "boot: BIOS extended disk calls missing");
+    } else if (error == 3) {
+        report(screen, serial, "boot: BIOS disk read failed");
+    } else if (error == 4) {
+        report(screen, serial, "boot: invalid BIOS disk transfer");
+    }
 }
 
 void report_set(Screen& screen, SerialPort& serial, const char* folder,
@@ -108,11 +285,14 @@ extern "C" void kernel_main() {
     Screen screen;
     screen.init();
     screen.clear();
+    clear_handoff();
 
     Disk disk;
     disk.init(0);
     Fat32Reader fat;
+    Fat32Reader bios_fat;
     bool selected = false;
+    bool ram_copy_needed = false;
     char version[41] = {0};
     bool mounted = fat.mount(&disk, disk_read, disk.sector_count());
     bool layout_ok = mounted && boot_layout_usable();
@@ -136,6 +316,29 @@ extern "C" void kernel_main() {
         }
     } else {
         report(screen, serial, "boot: no usable kernel sets; trying legacy kernel");
+    }
+    if (!selected) {
+        uint64_t bios_sectors = bios_partition_sectors();
+        if (bios_sectors == 0) report_bios_error(screen, serial);
+        bool bios_mounted = bios_sectors != 0 &&
+                            bios_fat.mount(0, bios_read, bios_sectors);
+        if (!bios_mounted) report_bios_error(screen, serial);
+        if (bios_mounted && boot_layout_usable()) {
+            if (load_set(bios_fat, "current", SET_CURRENT, version)) {
+                selected = true;
+                ram_copy_needed = true;
+                report_set(screen, serial, "current", version);
+            } else if (load_set(bios_fat, "fallback", SET_FALLBACK, version)) {
+                selected = true;
+                ram_copy_needed = true;
+                report_set(screen, serial, "fallback", version);
+            }
+        }
+    }
+    if (selected && ram_copy_needed && !copy_bios_partition(bios_fat, screen, serial)) {
+        serial.write_word(0xDDD1);
+        report(screen, serial, (char*)"boot: RAM disk unavailable; startup stopped");
+        while (true) {}
     }
     if (!selected && !load_legacy(disk)) {
         serial.write_word(0xDDD1);
