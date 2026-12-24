@@ -2,7 +2,7 @@
 
 use core::ptr;
 
-use crate::files::FileSystem;
+use crate::files::{FileError, FileSystem};
 use crate::lfn::{case_insensitive_eq, long_entry_count, NAME_CAPACITY};
 use crate::pages::PAGE_SIZE;
 
@@ -31,6 +31,7 @@ struct FileRecord {
     last_data: *mut DataPage,
     length: usize,
     identity: u64,
+    modified_time: u64,
     name_length: usize,
     name: [u8; MAX_NAME + 1],
 }
@@ -46,6 +47,7 @@ pub struct MemoryFiles<A: PageAllocator> {
     first: *mut FileRecord,
     used: u64,
     next_identity: u64,
+    timestamp: u64,
 }
 
 impl<A: PageAllocator> MemoryFiles<A> {
@@ -55,6 +57,7 @@ impl<A: PageAllocator> MemoryFiles<A> {
             first: ptr::null_mut(),
             used: 0,
             next_identity: 1,
+            timestamp: 0,
         }
     }
 
@@ -149,6 +152,7 @@ impl<A: PageAllocator> MemoryFiles<A> {
                 last_data: ptr::null_mut(),
                 length: input.len(),
                 identity: self.next_identity,
+                modified_time: self.timestamp,
                 name_length: name.len(),
                 name: stored_name,
             });
@@ -322,6 +326,7 @@ impl<A: PageAllocator> MemoryFiles<A> {
                 last_data: ptr::null_mut(),
                 length,
                 identity: (&*old).identity,
+                modified_time: self.timestamp,
                 name_length: name.len(),
                 name: stored_name,
             });
@@ -473,6 +478,29 @@ fn extend_record<A: PageAllocator>(
     }
 
 impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        if !path.is_empty() {
+            return false;
+        }
+        let mut record = self.first;
+        while !record.is_null() {
+            let item = unsafe { &*record };
+            entry(
+                &item.name[..item.name_length],
+                false,
+                item.length as u64,
+                item.modified_time,
+            );
+            record = item.next;
+        }
+        true
+    }
+
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
         let path = path.strip_prefix('/').unwrap_or(path);
         if !path.is_empty() {
@@ -543,6 +571,14 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
         Some(unsafe { &*self.find(path)? }.length as u64)
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        Some(unsafe { &*self.find(path)? }.modified_time)
+    }
+
+    fn set_time(&mut self, time: u64) {
+        self.timestamp = time;
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
@@ -617,7 +653,12 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
             skip = 0;
             data = page.next;
         }
-        rest.is_empty()
+        if rest.is_empty() {
+            unsafe { (*record).modified_time = self.timestamp };
+            true
+        } else {
+            false
+        }
     }
 
     fn identity(&mut self, path: &str) -> Option<u64> {
@@ -629,7 +670,11 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
             return false;
         };
         if let Some(record) = self.find(name) {
-            return self.append_existing(record, input);
+            let appended = self.append_existing(record, input);
+            if appended {
+                unsafe { (*record).modified_time = self.timestamp };
+            }
+            return appended;
         }
         let Some(record) = self.make_record(name, input, 0) else {
             return false;
@@ -758,6 +803,32 @@ impl<F: FileSystem> FileSystem for Option<F> {
             }
         }
     }
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        match self {
+            Some(files) => files.list_metadata(path, entry),
+            None => root_path(path),
+        }
+    }
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), FileError> {
+        match self {
+            Some(files) => files.folder_read(path, cursor, entry),
+            None if root_path(path) => {
+                *cursor = crate::files::FOLDER_END;
+                Ok((0, false))
+            }
+            None => Err(FileError::InvalidPath),
+        }
+    }
+
     fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
         self.as_mut()?.read(path, output)
     }
@@ -766,6 +837,14 @@ impl<F: FileSystem> FileSystem for Option<F> {
     }
     fn file_size(&mut self, path: &str) -> Option<u64> {
         self.as_mut()?.file_size(path)
+    }
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        self.as_mut()?.file_time(path)
+    }
+    fn set_time(&mut self, time: u64) {
+        if let Some(files) = self.as_mut() {
+            files.set_time(time);
+        }
     }
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         self.as_mut().is_some_and(|files| files.write(path, input))
@@ -826,6 +905,85 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
         self.inner.list(path, entry)
     }
 
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        if let Some(relative) = memory_path(path) {
+            let Some(relative) = relative else {
+                return false;
+            };
+            return self.memory.list_metadata(relative, entry);
+        }
+        if root_path(path) {
+            let result = self.inner.list_metadata(path, &mut |name, is_directory, size, time| {
+                if !name.eq_ignore_ascii_case(b"tmp") {
+                    entry(name, is_directory, size, time);
+                }
+            });
+            entry(b"tmp", true, 0, 0);
+            return result;
+        }
+        self.inner.list_metadata(path, entry)
+    }
+
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), FileError> {
+        if let Some(relative) = memory_path(path) {
+            let Some(relative) = relative else {
+                return Err(FileError::InvalidPath);
+            };
+            return self.memory.folder_read(relative, cursor, entry);
+        }
+        if root_path(path) {
+            if *cursor == crate::files::FOLDER_END {
+                return Ok((0, false));
+            }
+            if *cursor == crate::files::folder_mount_cursor(b't') {
+                return if entry(b"tmp", true, 0, 0) {
+                    *cursor = crate::files::FOLDER_END;
+                    Ok((1, false))
+                } else {
+                    Err(FileError::OutputTooSmall)
+                };
+            }
+            let mut count = 0usize;
+            let result = self.inner.folder_read(path, cursor, &mut |name, is_dir, size, time| {
+                if name.eq_ignore_ascii_case(b"tmp") {
+                    return true;
+                }
+                if entry(name, is_dir, size, time) {
+                    count += 1;
+                    true
+                } else {
+                    false
+                }
+            });
+            let (_, full) = result?;
+            if full {
+                return Ok((count, true));
+            }
+            if entry(b"tmp", true, 0, 0) {
+                *cursor = crate::files::FOLDER_END;
+                Ok((count + 1, false))
+            } else {
+                *cursor = crate::files::folder_mount_cursor(b't');
+                if count == 0 {
+                    Err(FileError::OutputTooSmall)
+                } else {
+                    Ok((count, true))
+                }
+            }
+        } else {
+            self.inner.folder_read(path, cursor, entry)
+        }
+    }
+
     fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
         match memory_path(path) {
             Some(Some(relative)) => self.memory.read(relative, output),
@@ -857,6 +1015,22 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
                 None => self.inner.file_size(path),
             },
         }
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.file_time(relative),
+            Some(None) => None,
+            None => match self.kept(path) {
+                Some(name) => self.memory.file_time(name),
+                None => self.inner.file_time(path),
+            },
+        }
+    }
+
+    fn set_time(&mut self, time: u64) {
+        self.memory.set_time(time);
+        self.inner.set_time(time);
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
@@ -1030,6 +1204,36 @@ mod tests {
         assert!(files.delete("/TEST.BIN"));
         assert_eq!(files.allocator.pages.len(), 0);
         assert_eq!(files.used_memory(), 0);
+    }
+
+    #[test]
+    fn memory_folder_pages_keep_sizes_and_times() {
+        let mut files = files(16);
+        files.set_time(123456);
+        assert!(files.write("/a", b"abc"));
+        assert!(files.write("/b", b"12345"));
+        let mut cursor = 0;
+        let mut names = Vec::new();
+        let mut first_page = true;
+        loop {
+            let result = files.folder_read("", &mut cursor, &mut |name, _, size, time| {
+                assert_eq!(time, 123456);
+                assert_eq!(size, if name == b"a" { 3 } else { 5 });
+                let accept = !first_page || names.is_empty();
+                if accept {
+                    names.push(name.to_vec());
+                }
+                accept
+            }).unwrap();
+            first_page = false;
+            if !result.1 {
+                break;
+            }
+        }
+        assert_eq!(names.len(), 2);
+        assert_eq!(cursor, crate::files::FOLDER_END);
+        let mut wrong = 99;
+        assert!(files.folder_read("", &mut wrong, &mut |_, _, _, _| true).is_err());
     }
 
     #[test]
