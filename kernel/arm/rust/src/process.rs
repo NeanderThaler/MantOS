@@ -3,7 +3,6 @@
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicI32, Ordering};
 
 use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::graphics;
@@ -13,7 +12,7 @@ use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
 use mantos_core::mounted::WithMount;
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
-use mantos_core::sched::State;
+use mantos_core::sched::{State, EVENT_OTHER};
 use mantos_core::syscall::*;
 use mantos_core::terminal::Terminals;
 use mantos_core::terminal_calls;
@@ -25,7 +24,6 @@ use crate::{memory, network, sched, screen};
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
 static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
-static CANCEL_STATUS: AtomicI32 = AtomicI32::new(-1);
 
 /// Pages for the files in `/tmp`.
 pub struct PiPages;
@@ -59,7 +57,7 @@ pub enum Pi {}
 
 pub fn restart() -> ! {
     crate::native_card::request_restart();
-    sched::notify();
+    sched::notify(EVENT_OTHER);
     runtime::exit::<Pi>(0)
 }
 
@@ -79,18 +77,13 @@ pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().inner.mount(files);
 }
 
-/// Installs the hidden USB mount before threads start.
+/// Shows `/usb` in the list of `/` while there is a stick.
 ///
 /// # Safety
 /// Call once, before the first program starts.
 #[cfg(feature = "usb-thread")]
 pub unsafe fn mount_usb(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().mount(files);
-}
-
-/// Ends a process whose deferred USB operation has finished.
-pub fn exit_cancelled() -> ! {
-    runtime::exit::<Pi>(CANCEL_STATUS.load(Ordering::Acquire))
 }
 
 fn is_usb_path(path: &str) -> bool {
@@ -159,12 +152,16 @@ impl Target for Pi {
         sched::wait_event(ticks)
     }
 
-    fn notify() {
-        sched::notify();
+    fn wait_event_kind(ticks: u32, mask: u32) -> bool {
+        sched::wait_event_kind(ticks, mask)
     }
 
-    fn return_event() {
-        sched::return_event();
+    fn notify(kind: u32) {
+        sched::notify(kind);
+    }
+
+    fn return_event(mask: u32) {
+        sched::return_event(mask);
     }
 
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
@@ -181,17 +178,6 @@ impl Target for Pi {
         sched::kill_user(process);
     }
 
-    #[cfg(feature = "usb-thread")]
-    fn defer_stop(process: usize, status: i32) -> bool {
-        let owner = sched::process_owner(process);
-        if crate::usb_files::cancel(owner) {
-            CANCEL_STATUS.store(status, Ordering::Release);
-            true
-        } else {
-            false
-        }
-    }
-
     fn release_thread(process: usize) {
         sched::reap_user(process);
     }
@@ -205,18 +191,6 @@ impl Target for Pi {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        #[cfg(feature = "usb-thread")]
-        if is_usb_path(path) {
-            return Self::files_at(path, |files| {
-                let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
-                let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
-                memory::load(&buffer[..length]).map_err(|error| match error {
-                    memory::LoadError::Invalid => ERROR_INVALID,
-                    memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-                })
-            })
-            .unwrap_or(Err(ERROR_NOT_FOUND));
-        }
         Self::files_with_interrupts(
             |files| {
                 // The programs of the image are in memory already.
@@ -344,34 +318,8 @@ impl Target for Pi {
     }
 
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
-        #[cfg(feature = "usb-thread")]
-        let owner = sched::current_owner();
-        #[cfg(feature = "usb-thread")]
-        loop {
-            let saved = interrupt_save();
-            if crate::usb_files::memory_acquire(owner) {
-                // Do not let a kill or a switch between lock and hold.
-                sched::hold();
-                interrupt_restore(saved);
-                break;
-            }
-            interrupt_restore(saved);
-            if saved & crate::interrupts::INTERRUPTS_DISABLED != 0 || sched::is_held() {
-                return None;
-            }
-            sched::wait_event(1);
-        }
-        #[cfg(not(feature = "usb-thread"))]
         sched::hold();
         let result = operation(unsafe { &mut *addr_of_mut!(FILES) });
-        #[cfg(feature = "usb-thread")]
-        {
-            let saved = interrupt_save();
-            crate::usb_files::memory_release(owner);
-            sched::release();
-            interrupt_restore(saved);
-        }
-        #[cfg(not(feature = "usb-thread"))]
         sched::release();
         Some(result)
     }

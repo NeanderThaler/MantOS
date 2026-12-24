@@ -26,7 +26,7 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     stack.set_clock_us(crate::clock::now_us());
     let result = operation(stack);
     if stack.take_event() {
-        sched::notify();
+        sched::notify(mantos_core::sched::EVENT_NETWORK);
     }
     interrupt_restore(status);
     result

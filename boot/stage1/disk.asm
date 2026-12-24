@@ -1,96 +1,92 @@
-; load data from disk
-; dh    number of sectors
-; dl    which drive
-; cl    which sector
-; ES:BX where to store data
-
-    SectorsPerTrack       dw 		0x0000
-    SectorsPerHead        dw 		0x0000
-
-    FAT32_SECTORSPERCLUSTER dw 0x00
-    FAT32_PARTSTART dw 0x0000
-    FAT32_RESERVEDSECTORS dw 0x0000
-    FAT32_FATNUMS dw 0x00
-    FAT32_FATSECTORS dw 0x0000
-    FAT32_BYTEPERSECTOR dw 0x0000
-    FAT32_DATASTART dw 0x0000
-
-disk_init:
-    mov ah, 0x08
+; Extended BIOS reads use this image's packet and the BIOS drive at 0x9002.
+; Input to disk_read_lba: EDX:EAX = LBA. Packet count/buffer select the transfer.
+disk_check:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ah, 0x41
+    mov bx, 0x55aa
+    mov dl, [0x9002]
     int 0x13
-    add dh, 0x01
-    mov [SectorsPerHead], dh
-    and cl, 0x3f
-    mov [SectorsPerTrack], cl
+    jc disk_unsupported
+    cmp bx, 0xaa55
+    jne disk_unsupported
+    test cl, 1
+    jz disk_unsupported
+    ret
+disk_unsupported:
+    xor ax, ax
+    mov ds, ax
+    mov si, msg_ext
+    jmp print_halt
 
+disk_read_lba:
+    mov [packet+8], eax
+    mov [packet+12], edx
+disk_read:
+    movzx eax, word [packet+2]
+    test eax, eax
+    jz disk_bad_transfer
+    cmp eax, 127
+    ja disk_bad_transfer
+    mov ecx, eax
+    shl ecx, 9
+    movzx eax, word [packet+4]
+    movzx edx, word [packet+6]
+    shl edx, 4
+    add eax, edx
+    and eax, 0xffff
+    add eax, ecx
+    cmp eax, 0x10000
+    ja disk_bad_transfer
+disk_transfer_ok:
+    mov byte [retries], 3
+disk_retry:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov si, packet
+    mov ah, 0x42
+    mov dl, [0x9002]
+    int 0x13
+    jnc disk_ok
+    xor ax, ax
+    mov ds, ax
+    mov dl, [0x9002]
+    int 0x13
+    dec byte [retries]
+    jnz disk_retry
+    xor ax, ax
+    mov ds, ax
+    mov si, msg_disk
+    jmp print_halt
+disk_bad_transfer:
+    xor ax, ax
+    mov ds, ax
+    mov si, msg_transfer
+    jmp print_halt
+disk_ok:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
     ret
 
-disk_load:
-
-    pusha
-    push dx
-    push cx
-
-
-
-
-    mov ah, 0x02   ; command to read
-    mov al, 0x01   ; read 1 sectors
-    mov ch, BYTE[HDD_TRACK];
-    mov cl, BYTE[HDD_SECTOR];
-
-    mov dl, BYTE[0x9002]; dl <- drive number. Our caller sets it as a parameter and gets it from BIOS
-    ; (0 = floppy, 1 = floppy2, 0x80 = hdd, 0x81 = hdd2)
-    mov dh, BYTE[HDD_HEAD] ; dh <- head number (0x0 .. 0xF)
-
-
-
-    ; [es:bx] <- pointer to buffer where the data will be stored
-    int 0x13
-
-
-    jc disk_error ; if error (stored in the carry bit)
-
-    pop cx
-    pop dx
-    cmp al, 0x01    ; BIOS also sets 'al' to the # of sectors read. Compare it.
-    jne sectors_error
-    popa
-    ret
-
-  ;*************************************************************************
-  ; ax                              * Sectors per Track 0x3f   per head  0x0E
-  ; absolute sector = (logical sector / sectors per track) + 1                 (0x21)  |
-  ; absolute head   = (logical sector / sectors per track) MOD number of heads (0x04)  |
-  ; absolute track  = logical sector / (sectors per track * number of heads)   (0x02)  |
-  ;*************************************************************************
-  ParseSector:
-
-
-       xor     dx, dx                 ; clear dx
-       div     WORD [SectorsPerTrack]              ; calculate
-       inc     dl                                  ; adjust for sector 0
-       mov     BYTE [HDD_SECTOR], dl
-       xor     dx, dx
-                      ; prepare dx:ax for operation
-       div     WORD [SectorsPerHead]               ; calculate
-       mov     BYTE [HDD_HEAD], dl
-
-       mov     BYTE [HDD_TRACK], al
-
-
-
-       ret
-   ;*********
-
-   HDD_SECTOR db 0x0000
-   HDD_HEAD db 0x0000
-   HDD_TRACK db 0x0000
-
-disk_error:
-    mov WORD[bx], 0xEED1
+print_halt:
+    xor ax, ax
+    mov ds, ax
+    mov ax, 0xb800
+    mov es, ax
+    xor di, di
+    mov ah, 7
+print_character:
+    lodsb
+    test al, al
+    jz disk_halt
+    stosw
+    jmp print_character
+disk_halt:
     jmp $
 
-sectors_error:
-    mov WORD[bx], 0xEED2
-    jmp $
+msg_ext: db "extended disk calls missing", 0
+msg_disk: db "disk read failed", 0
+msg_transfer: db "bad disk transfer", 0

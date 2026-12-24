@@ -345,6 +345,53 @@ class Neighbor:
         telnet.send(b"worker fault\r\n")
         telnet.wait_for(b"msh> ")
         if self.sessions == 0:
+            telnet.send(b"cd /\r\n")
+            telnet.wait_for(b"msh> ")
+            telnet.send(b"ls | grep txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"hello.txt" in output.lower() and b"bin/" not in output.lower(), output
+            telnet.send(b"cat /HELLO.txt > /tmp/pipe.txt\r\n")
+            telnet.wait_for(b"msh> ")
+            telnet.send(b"cat /tmp/pipe.txt >> /tmp/pipe.txt\r\n")
+            telnet.wait_for(b"msh> ")
+            telnet.send(b"cat < /tmp/pipe.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert output.count(b"Hello\r\n") == 2, output
+            telnet.send(b"cat /tmp/missing > /tmp/error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not read file" in output, output
+            telnet.send(b"cat /tmp/error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not read file" not in output, output
+            telnet.send(b"ls /missing | grep x > /tmp/ls-error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not list directory" in output, output
+            telnet.send(b"cat /tmp/ls-error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not list directory" not in output, output
+            telnet.send(b"worker write-keep\r\n")
+            telnet.wait_for(b"msh> ")
+            telnet.send(b"cat < /tmp/large.bin | cat > /tmp/copy.bin\r\n")
+            telnet.wait_for(b"msh> ")
+            checksum = 0x811C9DC5
+            for _ in range(1024 * 1024):
+                checksum = ((checksum ^ 37) * 0x01000193) & 0xFFFFFFFF
+            telnet.send(f"worker verify /tmp/copy.bin 1048576 {checksum}\r\n".encode())
+            output = telnet.wait_for(b"msh> ")
+            assert b"verify-ok" in output, output
+            telnet.send(b"cat < /tmp/large.bin | grep x\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"grep: line is too long" in output, output
+            for _ in range(50):
+                telnet.send(b"ls|grep txt\r\n")
+                telnet.wait_for(b"msh> ")
+            telnet.send(b"load 1 100 | cat\r\n")
+            telnet.send(b"\x03")
+            output = telnet.wait_for(b"msh> ")
+            assert b"^C" in output, output
+            for path in ("/tmp/copy.bin", "/tmp/large.bin", "/tmp/pipe.txt", "/tmp/error.txt", "/tmp/ls-error.txt"):
+                telnet.send(f"rm {path}\r\n".encode())
+                telnet.wait_for(b"msh> ")
             telnet.send(b"messages test\r\n")
             output = telnet.wait_for(b"msh> ")
             assert b"messages-test ok" in output, output

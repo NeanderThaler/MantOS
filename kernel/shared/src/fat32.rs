@@ -1760,6 +1760,10 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
         self.write_file(path, input).is_ok()
     }
 
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        self.append_file(path, input).is_ok()
+    }
+
     fn is_file(&mut self, path: &str) -> bool {
         self.file_exists(path)
     }

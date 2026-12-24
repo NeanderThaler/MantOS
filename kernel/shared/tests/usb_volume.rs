@@ -1,7 +1,7 @@
 use std::vec::Vec;
 
 use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
-use mantos_core::usb_volume::{Generation, UsbVolume, UsbVolumeError, VolumeLock};
+use mantos_core::usb_volume::{Generation, UsbVolume, UsbVolumeError};
 
 const START: u64 = 8;
 const PARTITION_SECTORS: u64 = 256;
@@ -94,25 +94,6 @@ fn disk() -> Disk {
         disk.set(fat, &sector);
     }
     disk
-}
-
-#[test]
-fn the_volume_lock_excludes_and_cancels_only_its_owner() {
-    let lock = VolumeLock::new();
-    assert!(lock.acquire(7));
-    assert!(!lock.acquire(8));
-    assert!(!lock.acquire_usb(8));
-    assert!(!lock.cancel(8));
-    assert!(lock.is_owned_by(7));
-    lock.release(7);
-    assert!(lock.acquire_usb(7));
-    assert!(!lock.acquire(8));
-    assert!(!lock.cancel(8));
-    assert!(lock.is_usb_owned_by(7));
-    assert!(lock.cancel(7));
-    assert!(lock.acquire(8));
-    lock.release(8);
-    assert!(lock.acquire(7));
 }
 
 #[test]

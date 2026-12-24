@@ -37,7 +37,7 @@ The boot sequence is:
 2. The protected-mode stub enters 32-bit protected mode and calls the
    pre-kernel at `0xB200`.
 3. [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets the pre-kernel
-   stack top to `0x300000` and calls `kernel_main()` in
+   stack top to `0x03000000` and calls `kernel_main()` in
    [Kernel.cpp](../boot/kernelCpp/Kernel.cpp).
 4. The pre-kernel reads and validates `/MantOS/kernel/current/kernel.sys` from the first FAT32 partition, falling back to `fallback` and then the legacy slot. It loads the image at
    `0x100000` after the E820 check, probes graphics, calls `prepare_long_mode()`, and enters long
@@ -65,7 +65,8 @@ fixed-slot limit no longer applies to file sets.
 | `0x70000`–`0x73000` | Initial PML4, PDPT, and page directory |
 | `0x100000` | Rust kernel image |
 | `0x2E0000` | Maximum kernel/BSS end from the linker assertion |
-| `0x2E0000`–`0x300000` | Pre-kernel and Rust boot stack reservation |
+| `0x02FE0000`–`0x03000000` | Pre-kernel boot stack reservation |
+| `0x2E0000`–`0x300000` | Rust boot stack reservation |
 | `0x800000`–`0x841000` | Rust direct-map page tables |
 | `0x1000000`–`0x2000000` | Graphics back-buffer reservation |
 
@@ -117,8 +118,7 @@ in [implementation.md](implementation.md#host-side-rust-tests).
 
 ## Known limits
 
-- Stage 1 uses CHS reads and a fixed load size. Stage 2 FAT32 cluster handling
-  is experimental.
+- Stage 1 and stage 2 use extended BIOS disk reads and checked FAT32 chains.
 - The ATA/IDE driver is only tested in QEMU, not on a real PC.
 - The Pi system image has a watchdog time limit. Only `/tmp` in memory is writable.
 - Physical PC and Pi results are separate records in
