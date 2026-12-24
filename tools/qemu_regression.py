@@ -475,7 +475,22 @@ def _check_netstack_recovery(telnet_port, web_port):
     pid = int(match.group(1))
     old_web = socket.create_connection(("127.0.0.1", web_port), 5)
     old_web.settimeout(10)
-    old_web.sendall(b"GET / HTTP/1.1\r\n")
+    old_web.sendall(b"GET / HTTP/1.1\r\n\r\n")
+    response = _read_until(old_web, b"\r\n\r\n")
+    if not response.startswith(b"HTTP/1.1 200 OK"):
+        raise RuntimeError(f"web page did not load before netstack was killed: {response!r}")
+    head, _, body = response.partition(b"\r\n\r\n")
+    length = int(re.search(rb"Content-Length: (\d+)", head)[1])
+    while len(body) < length:
+        part = old_web.recv(4096)
+        if not part:
+            break
+        body += part
+    if len(body) != length:
+        raise RuntimeError(f"web page was incomplete: {len(body)} of {length} bytes")
+    old_web_pending = socket.create_connection(("127.0.0.1", web_port), 5)
+    old_web_pending.settimeout(10)
+    old_web_pending.sendall(b"GET / HTTP/1.1\r\n")
     old_telnet = _telnet(telnet_port, 10)
     try:
         shell.sendall(f"kill {pid}\r\n".encode())
@@ -503,7 +518,7 @@ def _check_netstack_recovery(telnet_port, web_port):
             status = _read_until(shell, b"msh> ")
         if not re.search(rb"netstack running (?:current|fallback) pid=\d+", status):
             raise RuntimeError(f"netstack is not running after recovery: {status!r}")
-        for name, client in (("web", old_web), ("telnet", old_telnet)):
+        for name, client in (("pending web", old_web_pending), ("telnet", old_telnet)):
             client.settimeout(10)
             try:
                 data = client.recv(4096)
@@ -512,11 +527,17 @@ def _check_netstack_recovery(telnet_port, web_port):
             except (ConnectionError, OSError) as error:
                 if isinstance(error, socket.timeout):
                     raise RuntimeError(f"old {name} connection hung after netstack died") from error
-            except socket.timeout as error:
-                raise RuntimeError(f"old {name} connection hung after netstack died") from error
+        old_web.settimeout(10)
+        try:
+            while old_web.recv(4096):
+                pass
+        except (ConnectionError, OSError) as error:
+            if isinstance(error, socket.timeout):
+                raise RuntimeError("loaded web connection hung after netstack died") from error
         _check_web_server(web_port, "after netstack recovery")
     finally:
         old_web.close()
+        old_web_pending.close()
         old_telnet.close()
     print("PASS: netstack crash resets old connections and restores web and telnet listeners")
 

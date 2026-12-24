@@ -935,6 +935,8 @@ def main():
                         help="the last image, for the board, shows USB diagnostics if the network fails")
     parser.add_argument("--test-modules", action="store_true",
                         help="the last image, for the board, has the test module")
+    parser.add_argument("--network-module", action="store_true",
+                        help="use netstack in the emulated network scenario")
     parser.add_argument("--seconds", default="60",
                         help="how long the last image, for the board, runs")
     parser.add_argument("--only", help="run only scenarios containing this text")
@@ -952,7 +954,9 @@ def main():
         return image.with_name(name + ".bin")
 
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
-    networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
+    network_options = ["--network-module"] if args.network_module else []
+    networked = keep(build("--serial-network", "--test-modules", *network_options,
+                           "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     usb_storage = keep(build("--seconds", "0", "--serial-network", "--usb-storage-write"), "mantos-usb-storage")
     # The image for the board must be the last one; board_build.sh takes it.

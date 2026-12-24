@@ -7,16 +7,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import socket
 import subprocess
 import sys
-import threading
 import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from conformance import PROMPT, _prepare_x86_disk, _stop_process, _wait_serial
+from conformance import _prepare_x86_disk, _stop_process, _wait_serial
 
 PASSWORD = b"measure-password"
 KEYS = {"/": "shift-7", " ": "spc", "\n": "ret", ".": "dot", ":": "shift-dot"}
@@ -97,38 +95,6 @@ def http(port, method, path, body=None):
     return elapsed, len(response)
 
 
-class DnsServer:
-    def __init__(self):
-        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.socket.bind(("0.0.0.0", 53))
-        self.socket.settimeout(0.2)
-        self.running = True
-        self.thread = threading.Thread(target=self.run, daemon=True)
-        self.thread.start()
-
-    def run(self):
-        while self.running:
-            try:
-                query, peer = self.socket.recvfrom(2048)
-            except socket.timeout:
-                continue
-            except OSError:
-                return
-            if len(query) < 12:
-                continue
-            answer = bytearray(query)
-            answer[2:4] = b"\x81\x80"
-            answer[6:8] = b"\x00\x01"
-            answer += b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x0a\x00\x02\x02"
-            self.socket.sendto(answer, peer)
-
-    def close(self):
-        self.running = False
-        self.socket.close()
-        self.thread.join(1)
-
-
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -164,18 +130,16 @@ def main():
     network = args.run_dir / "network.yml"
     network.write_text("address: dhcp\nfallback: 10.0.2.15/24\ngateway: 10.0.2.2\n"
                        "dns: 10.0.2.2\ntime: none\n")
+    modules = args.run_dir / "modules.yml"
+    modules.write_text("modules:\n" if args.kernel_network else "modules:\n  - netstack\n")
     payload = bytes((index * 37) & 255 for index in range(1024 * 1024))
     payload_file = args.run_dir / "payload.bin"
     payload_file.write_bytes(payload)
     mcopy(disk, password, "::/MantOS/conf/password.yml")
     mcopy(disk, network, "::/MantOS/conf/network.yml")
-    if args.kernel_network:
-        modules = args.run_dir / "modules.yml"
-        modules.write_text("modules:\n")
-        mcopy(disk, modules, "::/MantOS/conf/modules.yml")
+    mcopy(disk, modules, "::/MantOS/conf/modules.yml")
     mcopy(disk, payload_file, "::/measure.bin")
     web_port, file_port, telnet_port = free_port(), free_port(), free_port()
-    dns = None
     forwarding = (f"hostfwd=tcp:127.0.0.1:{web_port}-:80,"
                   f"hostfwd=tcp:127.0.0.1:{file_port}-:8080,"
                   f"hostfwd=tcp:127.0.0.1:{telnet_port}-:23")
@@ -184,46 +148,45 @@ def main():
         "-serial", f"file:{serial}", "-drive", f"file={disk},format=raw,snapshot=on",
         "-netdev", f"user,id=net0,restrict=on,{forwarding}", "-device", "e1000,netdev=net0",
     ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    results = {}
+    results = []
     try:
         wait_serial(serial, process, lambda data: b"DHCP: lease acquired" in data, "DHCP", 90)
+        wait_serial(serial, process, lambda data: b"webserver: listening" in data
+                    and b"telnetd: listening" in data, "network servers", 30)
         wait_serial(serial, process, lambda data: b"K> " in data, "boot shell", 30)
         type_text(process, "msh\n")
         wait_serial(serial, process, lambda data: b"msh> " in data, "program shell", 30)
-        command(process, serial, "mkdir /tmp")
         command(process, serial, "spawn /bin/fileserver")
         time.sleep(1)
-        results["file-down"], results["file-down-bytes"] = http(file_port, "GET", "/measure.bin")
-        try:
-            results["file-up"], results["file-up-bytes"] = http(file_port, "PUT", "/tmp/measure-up.bin", payload)
-        except Exception:
-            command(process, serial, "module")
-            command(process, serial, "ps")
-            diagnostic = telnet(telnet_port)
-            diagnostic.sendall(b"log\r\n")
-            print(read_until(diagnostic, b"msh> ").decode("utf-8", "replace"), flush=True)
-            diagnostic.close()
-            raise
-        results["web"], results["web-bytes"] = http(web_port, "GET", "/")
-        client = telnet(telnet_port)
-        client.sendall(b"top\r\n")
-        first = read_until(client, b"top> ")
-        time.sleep(3)
-        client.sendall(b"refresh\r\n")
-        second = read_until(client, b"top> ")
-        matches = re.findall(rb"CPU: (\d+)%", first + second)
-        if len(matches) < 2:
-            raise RuntimeError(f"could not read CPU from top: {first + second!r}")
-        results["cpu-before"] = int(matches[-2])
-        results["cpu-after"] = int(matches[-1])
-        client.sendall(b"quit\r\n")
-        client.close()
-        print(json.dumps(results, sort_keys=True))
+        for round_number in range(1, 4):
+            down, down_bytes = http(file_port, "GET", "/measure.bin")
+            up, up_bytes = http(file_port, "PUT", "/tmp/measure-up.bin", payload)
+            web, web_bytes = http(web_port, "GET", "/")
+            client = telnet(telnet_port)
+            started = time.monotonic()
+            client.sendall(b"ping -c 200 10.0.2.15\r\n")
+            output = read_until(client, b"msh> ", 120)
+            ping_elapsed = time.monotonic() - started
+            client.close()
+            if b"Summary:" not in output or b"200 sent, 200 received" not in output:
+                raise RuntimeError(f"200 pings failed: {output!r}")
+            result = {
+                "round": round_number,
+                "file_down_s": round(down, 6),
+                "file_up_s": round(up, 6),
+                "web_s": round(web, 6),
+                "ping_200_s": round(ping_elapsed, 6),
+                "file_down_bytes": down_bytes,
+                "file_up_bytes": up_bytes,
+                "web_bytes": web_bytes,
+            }
+            results.append(result)
+            print(json.dumps(result, sort_keys=True), flush=True)
+        print(json.dumps({"mode": "kernel" if args.kernel_network else "module",
+                          "rounds": results}, sort_keys=True), flush=True)
     finally:
         _stop_process(process)
         process.stdin.close()
-        if dns is not None:
-            dns.close()
 
 
 if __name__ == "__main__":
