@@ -10,6 +10,7 @@ pub mod page_table;
 pub mod physical;
 pub mod range;
 
+use mantos_core::files::FileSystem;
 use mantos_core::net::stack::Stack;
 use mantos_core::process::ProcessTable;
 use mantos_core::runtime::{self, Target};
@@ -174,13 +175,25 @@ impl Target for Pc {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files_with_interrupts(|files| memory::load_process_image(files, path))
-            .map(|result| result.map_err(|error| match error {
+        let length = Self::files_with_interrupts(|files| memory::program_length(files, path));
+        length
+            .unwrap_or(Err(memory::LoadError::NotFound))
+            .and_then(|length| {
+                memory::load_reader(
+                    |offset, output| {
+                        let read = |files: &mut Self::Files| {
+                            FileSystem::read_range(files, path, offset, output)
+                        };
+                        Self::files_with_interrupts(read).flatten()
+                    },
+                    length,
+                )
+            })
+            .map_err(|error| match error {
                 memory::LoadError::NotFound => ERROR_NOT_FOUND,
                 memory::LoadError::NoMemory => ERROR_NO_MEMORY,
                 memory::LoadError::Invalid => ERROR_INVALID,
-            }))
-            .unwrap_or(Err(ERROR_NOT_FOUND))
+            })
     }
 
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
