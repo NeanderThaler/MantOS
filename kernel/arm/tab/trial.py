@@ -92,13 +92,15 @@ class Tablet:
         first = next((number for number, line in enumerate(lines) if prefix in line), None)
         return [] if first is None else [line for line in lines[first:] if line.strip()]
 
-    def restart_into_recovery(self):
+    def restart_into_recovery(self, wait=True):
         self.adb("reboot", "recovery")
         deadline = time.monotonic() + 60
         while self.adb("get-state", check=False).strip() == "device":
             if time.monotonic() > deadline:
                 sys.exit("the tablet did not restart")
             time.sleep(1)
+        if not wait:
+            return
         print("restarted; waiting for LineageOS (about a minute after MantOS ends)")
         # MantOS runs for up to ten minutes by default.
         deadline = time.monotonic() + 900
@@ -133,7 +135,11 @@ def run(args):
     if saved:
         print(f"recovery kept in {saved}")
     tablet.write_partition(data, args.image)
-    tablet.restart_into_recovery()
+    tablet.restart_into_recovery(wait=not args.stay)
+    if args.stay:
+        print("MantOS stays until Home is held; afterwards read its log with 'trial.py log' "
+              "and restore the recovery")
+        return
     tablet.become_root()
     run_name = name.removeprefix("mantos-")
     lines = tablet.messages(run_name)
@@ -171,6 +177,8 @@ def main(argv=None):
     command = commands.add_parser("run")
     command.add_argument("image", type=pathlib.Path)
     command.add_argument("--backup", type=pathlib.Path, required=True)
+    command.add_argument("--stay", action="store_true",
+                         help="do not wait for LineageOS, for images without a time limit")
     command.set_defaults(action=run)
     command = commands.add_parser("restore")
     command.add_argument("image", type=pathlib.Path)

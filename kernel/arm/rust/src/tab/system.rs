@@ -26,10 +26,11 @@ use mantos_arm_smoke::{
 };
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
-/// Set with `build.py --system --seconds`.
+/// Set with `build.py --system --seconds`; 0 means no limit.
 const RUN_TICKS: u64 = match option_env!("MANTOS_TAB_SECONDS") {
     None => 600 * SECOND,
     Some(text) => match u64::from_str_radix(text, 10) {
+        Ok(0) => u64::MAX,
         Ok(seconds) => seconds * SECOND,
         Err(_) => panic!("MANTOS_TAB_SECONDS is not a number"),
     },
@@ -372,8 +373,13 @@ fn run() -> Result<(), Stage> {
         if now >= (second + 1) * SECOND {
             second += 1;
             unsafe { platform::feed_watchdog() };
-            if second % 5 == 0 {
-                let _ = writeln!(Console, "Running for {second} s of {} s", RUN_TICKS / SECOND);
+            if RUN_TICKS != u64::MAX {
+                if second % 5 == 0 {
+                    let _ = writeln!(Console, "Running for {second} s of {} s", RUN_TICKS / SECOND);
+                }
+            } else if second % 300 == 0 {
+                // Rarely, so that a long run does not soon fill the log.
+                let _ = writeln!(Console, "Running for {second} s");
             }
             if second == 5 {
                 crash_if_asked();
