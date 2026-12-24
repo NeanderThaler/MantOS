@@ -49,7 +49,7 @@ The ARM USB thread can find one USB stick directly or on a hub port. It accepts 
 
 The driver supports inquiry, readiness, sense, capacity, read, write and cache synchronization. It accepts only 512-byte sectors and capacities up to 2 TiB, and uses only LUN 0. Command, data and status lengths, tags, residues and status bytes are checked. A stall causes endpoint-halt clearing and a bulk-only transport reset; a failed or disconnected device is removed. Every packet and request has a time limit.
 
-Other kernel threads can request up to 16 sectors at a time through the USB thread. Each SCSI command handles one sector, and each USB round submits at most one packet with a 2 ms storage-packet limit. The controller's uncached bounce buffer is used for DMA. A removed stick finishes the waiting request with an error.
+Other kernel threads can request up to 16 sectors at a time through the USB thread. They are one SCSI command. A USB round goes on with it for up to 2 ms, so that busy programs do not slow it down much. A packet without an answer within 400 ms is sent again, until the command has taken 5 seconds. The controller's uncached bounce buffer is used for DMA. A removed stick finishes the waiting request with an error.
 
 A stick with exactly one FAT32 partition in its MBR appears at `/usb`. Programs can list, read, write, append, create folders and delete files there. The first use mounts it; another layout is refused with a line in the log. A program on the stick must be copied to `/tmp` before it can start, because no other thread may run while a program is loaded.
 
@@ -57,7 +57,7 @@ The files of the kernel image and `/tmp` are used without a switch to another th
 
 Writes go through FAT32 inside the checked partition; every other sector is refused. A successful write is on the stick when the call returns. Removal ends current and later operations with an error and hides `/usb`. A stick that is plugged in again is mounted afresh, without cached sectors.
 
-Host tests cover the partition limits, removal, and killing busy programs. In QEMU, files are written, read after a restart with the same image, and checked with `fsck.fat` and mtools. `--usb-storage-write` tests raw sectors, `--usb-files-test` the file system. A physical stick is not tested yet.
+Host tests cover the partition limits, removal, and killing busy programs. In QEMU, `msh` writes files, reads them after a restart with the same image, uses the stick with several programs at once, and loses and regains the stick; `fsck.fat` checks the image. `--usb-storage-write` tests raw sectors. A physical stick is not tested yet.
 
 ## Keyboard layouts
 

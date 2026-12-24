@@ -5,7 +5,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::block::{BlockDevice, BlockError, Sector};
+use crate::block::{validate_sectors, BlockDevice, BlockError, Sector};
 use crate::fat32::{Fat32, Fat32Error};
 use crate::partition::{read_mbr, Partition, PartitionError};
 
@@ -161,38 +161,42 @@ impl<'a, B: BlockDevice> UsbVolume<'a, B> {
         })
     }
 
-    fn inside(&self, lba: u64) -> bool {
+    fn check_range(&self, lba: u64, length: usize) -> Result<(), BlockError> {
+        let sectors = validate_sectors(lba, self.device.sector_count(), length)? as u64;
         let range = self.partition.range();
-        lba >= range.start && lba < range.end
+        if lba < range.start || lba + sectors > range.end {
+            return Err(BlockError::OutOfBounds);
+        }
+        Ok(())
     }
 }
 
 impl<B: BlockDevice> BlockDevice for UsbVolume<'_, B> {
-    /// The raw device size is needed for absolute-LBA validation.
-    /// The partition hook below rejects every other LBA.
+    /// The raw device size, because FAT32 uses absolute places. Every sector outside
+    /// of the partition is refused.
     fn sector_count(&self) -> u64 {
         self.device.sector_count()
     }
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
-        self.check(false)?;
-        if !self.inside(lba) {
-            return Err(BlockError::OutOfBounds);
-        }
-        // Do not expose data if removal happens during the transfer.
-        let mut temporary = [0; crate::block::SECTOR_SIZE];
-        self.device.read_sector(lba, &mut temporary)?;
-        self.check(false)?;
-        buffer.copy_from_slice(&temporary);
-        Ok(())
+        self.read_sectors(lba, buffer)
     }
 
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        self.write_sectors(lba, buffer)
+    }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        self.check(false)?;
+        self.check_range(lba, buffer.len())?;
+        self.device.read_sectors(lba, buffer)?;
+        self.check(false)
+    }
+
+    fn write_sectors(&mut self, lba: u64, buffer: &[u8]) -> Result<(), BlockError> {
         self.check(true)?;
-        if !self.inside(lba) {
-            return Err(BlockError::OutOfBounds);
-        }
-        self.device.write_sector(lba, buffer)?;
+        self.check_range(lba, buffer.len())?;
+        self.device.write_sectors(lba, buffer)?;
         self.check(true)
     }
 

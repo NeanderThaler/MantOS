@@ -7,6 +7,8 @@ use crate::usb::{Device, Error, Host, Route, Setup, Speed};
 const CBW_SIGNATURE: u32 = 0x4342_5355;
 const CSW_SIGNATURE: u32 = 0x5342_5355;
 const MAX_SECTORS: u64 = 1 << 32; // 2 TiB with 512-byte sectors.
+/// Sectors of one command.
+pub const MAX_TRANSFER: usize = 16;
 const COMMAND_TIMEOUT_MS: u64 = 5_000;
 const READY_TIMEOUT_MS: u64 = 5_000;
 const READY_RETRY_MS: u64 = 100;
@@ -84,6 +86,7 @@ impl Operation {
     fn new(
         kind: Kind,
         lba: u64,
+        length: usize,
         request: Option<Request>,
         tag: u32,
         route: Route,
@@ -91,7 +94,7 @@ impl Operation {
         packet_in: usize,
         packet_out: usize,
     ) -> Result<Self, Error> {
-        let (command, expected, input) = command(kind, lba);
+        let (command, expected, input) = command(kind, lba, length);
         let mut cbw = [0u8; 31];
         cbw[..4].copy_from_slice(&CBW_SIGNATURE.to_le_bytes());
         cbw[4..8].copy_from_slice(&tag.to_le_bytes());
@@ -265,7 +268,7 @@ impl Operation {
         let status_retried = self.status_retried;
         let request_failed = self.request_failed;
         *self = Operation::new(
-            Kind::Sense, 0, request, tag, route, device, packet_in, packet_out,
+            Kind::Sense, 0, 0, request, tag, route, device, packet_in, packet_out,
         )?;
         self.started_ms = started_ms;
         self.lba = lba;
@@ -278,7 +281,8 @@ impl Operation {
     }
 }
 
-fn command(kind: Kind, lba: u64) -> ([u8; 16], usize, Input) {
+/// `length` is the number of bytes to read or write.
+fn command(kind: Kind, lba: u64, length: usize) -> ([u8; 16], usize, Input) {
     let mut command = [0u8; 16];
     let (expected, input) = match kind {
         Kind::Inquiry => {
@@ -299,19 +303,19 @@ fn command(kind: Kind, lba: u64) -> ([u8; 16], usize, Input) {
         Kind::Read => {
             command[0] = 0x28;
             command[2..6].copy_from_slice(&(lba as u32).to_be_bytes());
-            command[7..9].copy_from_slice(&1u16.to_be_bytes());
-            (512, Input::External)
+            command[7..9].copy_from_slice(&((length / 512) as u16).to_be_bytes());
+            (length, Input::External)
         }
         Kind::Write | Kind::Sync => {
             command[0] = if kind == Kind::Write { 0x2a } else { 0x35 };
             command[2..6].copy_from_slice(&(lba as u32).to_be_bytes());
-            command[7..9].copy_from_slice(&1u16.to_be_bytes());
+            command[7..9].copy_from_slice(&((length / 512) as u16).to_be_bytes());
             if kind == Kind::Sync {
                 command[2..6].fill(0);
                 command[7..9].fill(0);
                 (0, Input::External)
             } else {
-                (512, Input::External)
+                (length, Input::External)
             }
         }
     };
@@ -373,10 +377,13 @@ impl Storage {
             return Err(Error::Unsupported);
         }
         let valid_length = match request {
-            Request::Read | Request::Write => buffer_len == 512,
+            Request::Read | Request::Write => {
+                buffer_len % 512 == 0 && (1..=MAX_TRANSFER).contains(&(buffer_len / 512))
+            }
             Request::Sync => buffer_len == 0,
         };
-        if !valid_length || lba >= self.sectors || lba >= MAX_SECTORS {
+        let end = lba.checked_add((buffer_len / 512).max(1) as u64);
+        if !valid_length || end.is_none_or(|end| end > self.sectors) {
             return Err(Error::Buffer);
         }
         let kind = match request {
@@ -384,13 +391,14 @@ impl Storage {
             Request::Write => Kind::Write,
             Request::Sync => Kind::Sync,
         };
-        self.start_kind(kind, lba, Some(request))
+        self.start_kind(kind, lba, buffer_len, Some(request))
     }
 
     fn start_kind(
         &mut self,
         kind: Kind,
         lba: u64,
+        length: usize,
         request: Option<Request>,
     ) -> Result<(), Error> {
         let tag = self.next_tag;
@@ -398,6 +406,7 @@ impl Storage {
         self.operation = Some(Operation::new(
             kind,
             lba,
+            length,
             request,
             tag,
             self.route,
@@ -440,7 +449,7 @@ impl Storage {
             if kind == Kind::TestReady && self.ready_started_ms.is_none() {
                 self.ready_started_ms = Some(now_ms);
             }
-            self.start_kind(kind, 0, None)?;
+            self.start_kind(kind, 0, 0, None)?;
         }
         let mut operation = self.operation.take().ok_or(Error::Transfer)?;
         let result = operation.step(host, external, now_ms);

@@ -661,6 +661,12 @@ impl<B: BlockDevice> Fat32<B> {
                 self.validate_chain(entry.first_cluster)?;
             }
 
+            if !replace && previous_size != 0 {
+                if let Some(last) = self.last_cluster(entry.first_cluster, previous_size)? {
+                    return self.append_behind(&entry, last, input, new_size_u32);
+                }
+            }
+
             let required = self.required_clusters(new_size)?;
             let allocation = self.allocate_chain(required)?;
             if let Err(error) = self
@@ -720,6 +726,104 @@ impl<B: BlockDevice> Fat32<B> {
             return self.rollback_append(allocation.first, error);
         }
         self.flush()
+    }
+
+    /// The last cluster of a file, or `None` if its chain is longer than the file.
+    fn last_cluster(&mut self, first: u32, size: usize) -> Result<Option<u32>, Fat32Error> {
+        let mut cluster = first;
+        for _ in 1..self.required_clusters(size)? {
+            cluster = self.next_cluster(cluster)?;
+        }
+        Ok((self.next_cluster(cluster)? >= FAT32_EOC).then_some(cluster))
+    }
+
+    /// Appends without copying the file. The new data goes behind its end and into new
+    /// clusters, which are then linked, and at last the entry gets the new size. So the
+    /// file has its old content until everything else is on the disk.
+    fn append_behind(
+        &mut self,
+        entry: &DirectoryEntry,
+        last: u32,
+        input: &[u8],
+        new_size: u32,
+    ) -> Result<(), Fat32Error> {
+        let cluster_bytes = self.cluster_bytes()?;
+        let used = match entry.file_size as usize % cluster_bytes {
+            0 => cluster_bytes,
+            used => used,
+        };
+        let (inside, behind) = input.split_at(input.len().min(cluster_bytes - used));
+        let required = self.required_clusters(behind.len())?;
+        let allocation = self.allocate_chain(required)?;
+        let staged = self
+            .fill_cluster(last, used, inside)
+            .and_then(|()| {
+                let count = behind.len();
+                self.stage_file_data(0, 0, allocation.first, behind, allocation.count, count)
+            })
+            .and_then(|()| self.flush());
+        if let Err(error) = staged {
+            return self.rollback_append(allocation.first, error);
+        }
+        if allocation.count != 0 {
+            let end = self.next_cluster(last)?;
+            if let Err(failure) = self.set_fat_entry(last, end, allocation.first) {
+                return self.rollback_append(allocation.first, failure.error);
+            }
+            if let Err(error) = self.flush() {
+                return self.unlink_append(last, end, allocation.first, error);
+            }
+            if let Err(error) = self.update_directory_entry(entry, entry.first_cluster, new_size) {
+                return self.unlink_append(last, end, allocation.first, error);
+            }
+        } else {
+            self.update_directory_entry(entry, entry.first_cluster, new_size)?;
+        }
+        // If this fails, nobody knows which size a power loss would leave. Both are right.
+        self.flush()
+    }
+
+    /// Takes new clusters off a file again whose entry still has the old size.
+    fn unlink_append(
+        &mut self,
+        last: u32,
+        end: u32,
+        first: u32,
+        error: Fat32Error,
+    ) -> Result<(), Fat32Error> {
+        let linked = self.next_cluster(last).map_err(|_| Fat32Error::RollbackFailed)?;
+        if linked == first {
+            self.set_fat_entry(last, first, end)
+                .map_err(|_| Fat32Error::RollbackFailed)?;
+        }
+        // The clusters may only be reused once nothing on the disk points to them.
+        self.flush().map_err(|_| Fat32Error::RollbackFailed)?;
+        self.rollback_append(first, error)
+    }
+
+    /// Writes data into the unused end of a cluster.
+    fn fill_cluster(&mut self, cluster: u32, used: usize, data: &[u8]) -> Result<(), Fat32Error> {
+        let mut at = used;
+        let mut rest = data;
+        while !rest.is_empty() {
+            let lba = self.cluster_lba(cluster, (at / SECTOR_SIZE) as u64)?;
+            let offset = at % SECTOR_SIZE;
+            let count = rest.len().min(SECTOR_SIZE - offset);
+            let mut sector = [0u8; SECTOR_SIZE];
+            if offset != 0 {
+                self.device
+                    .read_sector(lba, &mut sector)
+                    .map_err(Fat32Error::Device)?;
+                sector[offset..].fill(0);
+            }
+            sector[offset..offset + count].copy_from_slice(&rest[..count]);
+            self.device
+                .write_sector(lba, &sector)
+                .map_err(Fat32Error::Device)?;
+            at += count;
+            rest = &rest[count..];
+        }
+        Ok(())
     }
 
     /// Everything written before is on the disk before anything that follows. A

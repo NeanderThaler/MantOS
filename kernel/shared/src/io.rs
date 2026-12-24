@@ -524,6 +524,12 @@ pub fn abort_streams<T: Target>(streams: Streams) {
     });
 }
 
+/// A place in the ring, for a position less than one round too far. The ARM1176 cannot
+/// divide, so this is no remainder.
+fn around(position: usize, capacity: usize) -> u32 {
+    (if position >= capacity { position - capacity } else { position }) as u32
+}
+
 fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
     let mut rest = bytes;
     let mut written = 0;
@@ -542,10 +548,12 @@ fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
             let capacity = pipe_capacity();
             let free = capacity - unsafe { (*pipe).len } as usize;
             let count = count.min(free);
-            for byte in &buffer[..count] {
-                unsafe { *pipe_data(pipe).add((*pipe).head as usize) = *byte };
-                unsafe { (*pipe).head = (((*pipe).head as usize + 1) % capacity) as u32 };
-            }
+            let ring = unsafe { core::slice::from_raw_parts_mut(pipe_data(pipe), capacity) };
+            let head = unsafe { (*pipe).head } as usize;
+            let (before, behind) = buffer[..count].split_at(count.min(capacity - head));
+            ring[head..head + before.len()].copy_from_slice(before);
+            ring[..behind.len()].copy_from_slice(behind);
+            unsafe { (*pipe).head = around(head + count, capacity) };
             unsafe { (*pipe).len += count as u32 };
             io.changed |= count != 0;
             Ok(count)
@@ -596,10 +604,12 @@ fn pipe_read<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64 {
             }
             let capacity = pipe_capacity();
             let count = output.len().min(unsafe { (*pipe).len } as usize);
-            for target in &mut output[..count] {
-                *target = unsafe { *pipe_data(pipe).add((*pipe).tail as usize) };
-                unsafe { (*pipe).tail = (((*pipe).tail as usize + 1) % capacity) as u32 };
-            }
+            let ring = unsafe { core::slice::from_raw_parts(pipe_data(pipe), capacity) };
+            let tail = unsafe { (*pipe).tail } as usize;
+            let (before, behind) = output[..count].split_at_mut(count.min(capacity - tail));
+            before.copy_from_slice(&ring[tail..tail + before.len()]);
+            behind.copy_from_slice(&ring[..behind.len()]);
+            unsafe { (*pipe).tail = around(tail + count, capacity) };
             unsafe { (*pipe).len -= count as u32 };
             io.changed = true;
             Ok(count)
@@ -1025,6 +1035,25 @@ mod tests {
         close(ends[0]);
         close(ends[1]);
         assert!(unsafe { (*io()).pipes }.is_null());
+    }
+
+    #[test]
+    fn bytes_stay_in_order_around_the_end_of_the_ring() {
+        reset_processes();
+        let ends = create_pipe::<Machine>().unwrap();
+        let (mut next, mut expected) = (0u8, 0u8);
+        for length in [1000, 3000, 7, 2048, 4000, 1, 3999].repeat(3) {
+            let input: Vec<u8> = (0..length).map(|_| { next = next.wrapping_add(1); next }).collect();
+            assert_eq!(pipe_write::<Machine>(ends[1], &input), Ok(length));
+            let mut output = vec![0; length];
+            assert_eq!(pipe_read::<Machine>(ends[0], &mut output, false), length as i64);
+            for byte in output {
+                expected = expected.wrapping_add(1);
+                assert_eq!(byte, expected);
+            }
+        }
+        close(ends[0]);
+        close(ends[1]);
     }
 
     #[test]
