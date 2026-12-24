@@ -275,9 +275,8 @@ pub extern "C" fn app_main() -> u64 {
             return 1;
         };
         if !announced {
-            sdk::write_str("webserver: listening on ");
-            sdk::write_bytes(sdk::AddressText::new(sdk::network_info().ip).as_bytes());
-            sdk::write_str(":80\n");
+            let address = sdk::AddressText::new(sdk::network_info().ip);
+            sdk::write_line(&[b"webserver: listening on ", address.as_bytes(), b":80"]);
             announced = true;
         }
         loop {

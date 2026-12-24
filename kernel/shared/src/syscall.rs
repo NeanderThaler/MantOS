@@ -69,6 +69,9 @@ pub const SYS_TERMINAL_INTERRUPT: u64 = 54;
 pub const SYS_FS_READ_RANGE: u64 = 55;
 pub const SYS_GFX_IMAGE: u64 = 56;
 pub const SYS_GFX_MODE: u64 = 57;
+/// Set in the width of [`SYS_GFX_MODE`] to only ask whether the size fills the
+/// screen.
+pub const GFX_MODE_CHECK: u64 = 1 << 31;
 pub const SYS_PROCESS_NAME: u64 = 58;
 pub const SYS_NET_INFO: u64 = 59;
 pub const SYS_TICKS: u64 = 60;
@@ -95,7 +98,17 @@ pub const SYS_INTERRUPTED: u64 = 80;
 pub const SYS_MODULE_STATUS: u64 = 81;
 pub const SYS_MODULE_CONTROL: u64 = 82;
 pub const SYS_MODULE_LIST: u64 = 83;
-pub const SYS_WAIT_EVENT_KIND: u64 = 90;
+pub const SYS_WIFI_SCAN: u64 = 84;
+pub const SYS_WIFI_NETWORKS: u64 = 85;
+pub const SYS_WIFI_CONNECT: u64 = 86;
+pub const SYS_WIFI_STATUS: u64 = 87;
+pub const SYS_CLOCK: u64 = 88;
+pub const SYS_DATE: u64 = 89;
+pub const SYS_PIPE_CREATE: u64 = 90;
+pub const SYS_RUN_STREAM: u64 = 91;
+pub const SYS_READ_STDIN: u64 = 92;
+pub const SYS_WRITE_ERROR: u64 = 93;
+pub const SYS_WAIT_EVENT_KIND: u64 = 94;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -138,11 +151,17 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
         SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),
+        SYS_PIPE_CREATE => crate::io::pipe_create_call::<T>(first, second),
+        SYS_RUN_STREAM => crate::io::run_stream_call::<T>(first, second),
+        SYS_READ_STDIN => crate::io::read_stdin_call::<T>(first, second, third),
+        SYS_WRITE_ERROR => crate::io::write_error_call::<T>(first, second),
         SYS_GETPID => u64::from(T::current_id()),
         SYS_ARGUMENT_COUNT => argument_count::<T>(),
         SYS_ARGUMENT => argument::<T>(first, second, third),
         SYS_PS => processes::<T>(first, second),
         SYS_TICKS => ticks::<T>(first),
+        SYS_CLOCK => clock::<T>(first),
+        SYS_DATE => date::<T>(first),
         SYS_SYSTEM_INFO => system_info_call::<T>(first),
         SYS_LOG_READ => log_read::<T>(first, second, third),
         SYS_PROCESS_LIST => process_list::<T>(first, second, third),
@@ -205,16 +224,18 @@ pub fn copy_path<T: Target>(address: u64, output: &mut [u8; PATH_CAPACITY]) -> O
     None
 }
 
-fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
+pub(crate) fn copy_run<'a, T: Target>(
+    path: u64,
+    arguments: u64,
+    count: u64,
+    path_buffer: &mut [u8; PATH_CAPACITY],
+    buffers: &'a mut [[u8; PATH_CAPACITY]; MAX_ARGUMENTS],
+    texts: &mut [&'a str; MAX_ARGUMENTS],
+) -> Option<usize> {
     if count > MAX_ARGUMENTS as u64 {
-        return ERROR_INVALID_PATH;
+        return None;
     }
-    let mut path_buffer = [0; PATH_CAPACITY];
-    let Some(path) = copy_path::<T>(path, &mut path_buffer) else {
-        return ERROR_INVALID_PATH;
-    };
-    let mut buffers = [[0; PATH_CAPACITY]; MAX_ARGUMENTS];
-    let mut texts = [""; MAX_ARGUMENTS];
+    copy_path::<T>(path, path_buffer)?;
     let count = count as usize;
     for (index, buffer) in buffers[..count].iter_mut().enumerate() {
         // Programs and kernel have the same pointer width on every target.
@@ -222,12 +243,24 @@ fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
         let text = arguments
             .checked_add((index * size_of::<usize>()) as u64)
             .filter(|&address| T::copy_from_user(address, &mut pointer))
-            .and_then(|_| copy_path::<T>(usize::from_le_bytes(pointer) as u64, buffer));
-        let Some(text) = text else {
-            return ERROR_INVALID_PATH;
-        };
+            .and_then(|_| copy_path::<T>(usize::from_le_bytes(pointer) as u64, buffer))?;
         texts[index] = text;
     }
+    Some(count)
+}
+
+fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
+    let mut path_buffer = [0; PATH_CAPACITY];
+    let mut buffers = [[0; PATH_CAPACITY]; MAX_ARGUMENTS];
+    let mut texts = [""; MAX_ARGUMENTS];
+    let Some(count) = copy_run::<T>(path, arguments, count, &mut path_buffer, &mut buffers, &mut texts)
+    else {
+        return ERROR_INVALID_PATH;
+    };
+    let path = core::str::from_utf8(
+        &path_buffer[..path_buffer.iter().position(|byte| *byte == 0).unwrap_or(PATH_CAPACITY)],
+    )
+    .unwrap_or("");
     match runtime::start::<T>(path, &texts[..count]) {
         Ok(id) => u64::from(id),
         Err(error @ (ERROR_FULL | ERROR_NOT_FOUND)) => negative(error),
@@ -239,12 +272,16 @@ fn wait<T: Target>(id: u64) -> u64 {
     if id > i32::MAX as u64 {
         return negative(ERROR_NOT_FOUND);
     }
+    let pipeline = locked::<T, _>(|table| {
+        table.find(id as u32).is_some_and(|index| table.get(index).pipeline != 0)
+    });
     // A Ctrl+C right after the start of a program came before anyone waited for it.
     if terminal_calls::take_interrupt::<T>() && runtime::interrupt::<T>(id as u32) {
-        return negative(EXIT_INTERRUPT);
+        return if pipeline { EXIT_INTERRUPT as u64 } else { negative(EXIT_INTERRUPT) };
     }
     // A marked program is still running; its parent keeps waiting for it.
     match runtime::wait::<T>(id as u32) {
+        Ok(status) if pipeline => status as i64 as u64,
         Ok(status) => negative(status),
         Err(ERROR_BUSY) => negative(ERROR_BUSY),
         Err(_) => negative(ERROR_NOT_FOUND),
@@ -379,6 +416,25 @@ fn ticks<T: Target>(address: u64) -> u64 {
         0
     } else {
         ERROR_INVALID_OUTPUT
+    }
+}
+
+fn clock<T: Target>(address: u64) -> u64 {
+    if T::copy_to_user(address, &T::clock_us().to_ne_bytes()) {
+        0
+    } else {
+        ERROR_INVALID_OUTPUT
+    }
+}
+
+fn date<T: Target>(address: u64) -> u64 {
+    if !T::writable(address, 8) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    match T::date() {
+        Some(seconds) if T::copy_to_user(address, &seconds.to_ne_bytes()) => 0,
+        Some(_) => ERROR_INVALID_OUTPUT,
+        None => negative(ERROR_NOT_FOUND),
     }
 }
 
@@ -622,6 +678,17 @@ mod tests {
         assert_eq!(words, [1, 5 * 4096, 1 << 24, 100, 25]);
         set_running(None, &std::vec![0xff; size_of::<SystemInfo>() - 1]);
         assert_eq!(call(SYS_SYSTEM_INFO, 0, 0, 0), -2);
+    }
+
+    #[test]
+    fn clock_and_date_use_fixed_width_outputs() {
+        set_running(None, &std::vec![0xff; 8]);
+        assert_eq!(call(SYS_CLOCK, 0, 0, 0), 0);
+        assert_eq!(call(SYS_CLOCK, 0, 0, 0), 0);
+        assert_eq!(call(SYS_DATE, 0, 0, 0), -4);
+        set_running(None, &[0xff; 7]);
+        assert_eq!(call(SYS_CLOCK, 0, 0, 0), -2);
+        assert_eq!(call(SYS_DATE, 0, 0, 0), -2);
     }
 
     #[test]

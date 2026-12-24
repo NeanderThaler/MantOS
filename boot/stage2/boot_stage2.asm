@@ -7,9 +7,18 @@ MSG_STARTED db "Stage 2 loaded",0
 
 init:
 
-    ; init stack
-    mov bp, 0x9000 ; set stack; grows downwards
-    mov sp, bp     ; set stack pointer
+    cli
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov fs, ax
+    mov gs, ax
+    mov sp, 0x9000
+    sti
+    cld
+    call disk_check
+    call a20_enable
 
     ; welcome to stage 2
     mov  bx, MSG_STARTED
@@ -18,19 +27,11 @@ init:
 
 
     ; get memory map
-    push es
-    push di
-    push bp
-    push sp
     jmp do_e820
 after_memorymap:
     mov dx, 0xFEEA
     call print_hex
     call print_nl
-    pop sp
-    pop bp
-    pop di
-    pop es
 
 
 
@@ -41,6 +42,7 @@ stage2_load:
     mov ds, ax
     mov es, ax
     xor eax, eax
+    xor edx, edx
     call root_read_sector
     cmp word [0x8000+510], 0xaa55
     jne loader_error
@@ -63,6 +65,7 @@ stage2_partition_found:
     test eax, eax
     jz loader_error
     mov eax, [loader_part]
+    xor edx, edx
     call root_read_sector
     cmp word [0x8000+510], 0xaa55
     jne loader_error
@@ -139,6 +142,8 @@ stage2_partition_found:
   %include "boot/stage1/print_hex.asm"
   %include "boot/stage2/detect_memory.asm"
   %include "boot/stage2/root_loader.asm"
+  %include "boot/stage1/disk.asm"
+  %include "boot/stage2/a20.asm"
 loader_kernel_name: db "KERNEL  SYS"
 ; padding
 ;times 510 - ($-$$) db 0

@@ -58,6 +58,7 @@ pub enum Command {
     NewShell,
     Calculator,
     Notepad,
+    WifiSettings,
     /// Opens a shell that starts with this command.
     Program(&'static str),
     NextWindow,
@@ -82,7 +83,7 @@ pub enum Menu {
 }
 
 /// Common screen sizes. Each has a picture from tools/make_wallpapers.py.
-pub const SIZES: [(i32, i32); 11] = [
+pub const SIZES: [(i32, i32); 12] = [
     (1024, 768),
     (1280, 720),
     (1280, 800),
@@ -94,9 +95,10 @@ pub const SIZES: [(i32, i32); 11] = [
     (1920, 1080),
     (1920, 1200),
     (2560, 1440),
+    (2560, 1600),
 ];
 
-const MENU: [(&str, &str, Command); 9] = [
+const MENU: &[(&str, &str, Command)] = &[
     ("New shell", "F2", Command::NewShell),
     ("Calculator", "", Command::Calculator),
     ("Notepad", "F7", Command::Notepad),
@@ -106,6 +108,7 @@ const MENU: [(&str, &str, Command); 9] = [
     ("Screen size", "", Command::Sizes),
     ("System", "F1", Command::System),
     ("Leave desktop", "F10", Command::Leave),
+    ("Wi-Fi", "", Command::WifiSettings),
 ];
 
 /// What lies under a point of the screen.
@@ -128,6 +131,8 @@ pub struct Scene {
     pub terminals: [TerminalScreen; MAX_WINDOWS],
     pub gui: &'static mut [GuiScreen; MAX_WINDOWS],
     pub menu: Menu,
+    /// Which of `SIZES` the screen size menu shows.
+    pub offered: [bool; SIZES.len()],
     pub panel: bool,
     pub system: sdk::SystemInfo,
     pub processes: [sdk::ProcessInfo; PROCESS_LIST_CAPACITY],
@@ -162,6 +167,7 @@ impl Scene {
             terminals: texts.map(TerminalScreen::new),
             gui,
             menu: Menu::Closed,
+            offered: [true; SIZES.len()],
             panel: false,
             system: sdk::SystemInfo::EMPTY,
             processes: [sdk::ProcessInfo::EMPTY; PROCESS_LIST_CAPACITY],
@@ -219,17 +225,26 @@ impl Scene {
         logo::button(self.area())
     }
 
+    /// The offered screen sizes and their places in `SIZES`.
+    fn offered_sizes(&self) -> impl Iterator<Item = (usize, (i32, i32))> + '_ {
+        SIZES
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(index, _)| self.offered[index])
+    }
+
     /// Returns the number of rows in a menu and their height.
-    fn menu_rows(menu: Menu) -> (usize, i32) {
+    fn menu_rows(&self, menu: Menu) -> (usize, i32) {
         match menu {
             Menu::Closed => (0, 0),
             Menu::Main => (MENU.len(), MENU_ROW),
-            Menu::Sizes => (SIZES.len(), SIZE_ROW),
+            Menu::Sizes => (self.offered_sizes().count(), SIZE_ROW),
         }
     }
 
     fn menu_rect(&self, menu: Menu) -> Rect {
-        let (count, row) = Self::menu_rows(menu);
+        let (count, row) = self.menu_rows(menu);
         if count == 0 {
             return Rect::EMPTY;
         }
@@ -239,13 +254,14 @@ impl Scene {
 
     fn menu_item(&self, index: usize) -> Rect {
         let menu = self.menu_rect(self.menu);
-        let (_, row) = Self::menu_rows(self.menu);
+        let (_, row) = self.menu_rows(self.menu);
         Rect::new(menu.x, menu.y + 6 + index as i32 * row, menu.width, row)
     }
 
     fn menu_command(&self, index: usize) -> Command {
         if self.menu == Menu::Sizes {
-            Command::Size(index)
+            let size = self.offered_sizes().nth(index).map_or(0, |(size, _)| size);
+            Command::Size(size)
         } else {
             MENU[index].2
         }
@@ -297,7 +313,7 @@ impl Scene {
 
     pub fn target(&self, x: i32, y: i32) -> Target {
         if self.menu_rect(self.menu).contains(x, y) {
-            return (0..Self::menu_rows(self.menu).0)
+            return (0..self.menu_rows(self.menu).0)
                 .find(|index| self.menu_item(*index).contains(x, y))
                 .map_or(Target::Nothing, |index| Target::Command(self.menu_command(index)));
         }
@@ -544,6 +560,7 @@ impl Scene {
             WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
             WindowKind::Calculator => Label::new(format_args!("Calculator")),
             WindowKind::Notepad => Label::new(format_args!("Notepad")),
+            WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
         };
         let pid = Label::new(format_args!("pid {}", window.pid));
         let (title, pid) = title_bar_layout(width, name.as_str(), pid.as_str());
@@ -557,7 +574,7 @@ impl Scene {
 
         match window.kind {
             WindowKind::Terminal => self.paint_text(canvas, window, focused),
-            WindowKind::Calculator | WindowKind::Notepad => self.paint_gui(canvas, window),
+            WindowKind::Calculator | WindowKind::Notepad | WindowKind::Wifi => self.paint_gui(canvas, window),
         }
 
         let grip = if focused { LIME } else { NOTE_IDLE };
@@ -718,6 +735,7 @@ impl Scene {
                 WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
                 WindowKind::Calculator => Label::new(format_args!("Calculator")),
                 WindowKind::Notepad => Label::new(format_args!("Notepad")),
+                WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
             };
             let inset = ((button.width - text_width(name.as_str())) / 2).min(16);
             canvas.label(button.x + inset, button.y, button.height, name.as_str(), text);
@@ -759,8 +777,8 @@ impl Scene {
         canvas.rect(x, y, width, height, EDGE);
         canvas.rect(x, y + 1, width - 1, height - 1, HEAD_IDLE);
         if self.menu == Menu::Sizes {
-            for (index, &(columns, rows)) in SIZES.iter().enumerate() {
-                let item = self.menu_item(index);
+            for (row, (_, (columns, rows))) in self.offered_sizes().enumerate() {
+                let item = self.menu_item(row);
                 let current = (columns, rows) == (self.screen.width, self.screen.height);
                 let color = if current { LIME } else { INK };
                 let name = Label::new(format_args!("{columns} x {rows}"));
@@ -775,7 +793,11 @@ impl Scene {
             let item = self.menu_item(index);
             let opens = matches!(
                 command,
-                Command::NewShell | Command::Calculator | Command::Notepad | Command::Program(_)
+                Command::NewShell
+                    | Command::Calculator
+                    | Command::Notepad
+                    | Command::WifiSettings
+                    | Command::Program(_)
             );
             let color = if opens && !self.can_open() { DISABLED } else { INK };
             canvas.label(item.x + 20, item.y, item.height, name, color);
@@ -1131,17 +1153,27 @@ mod tests {
 
         assert_eq!(scene.target(50, 1000), Target::Windows);
         scene.menu = Menu::Main;
-        assert_eq!(scene.target(50, 1000), Target::Command(Command::Leave));
-        assert_eq!(scene.target(50, 644), new_shell);
-        assert_eq!(scene.target(50, 680), Target::Command(Command::Calculator));
-        assert_eq!(scene.target(50, 716), Target::Command(Command::Notepad));
-        assert_eq!(scene.target(50, 806), Target::Command(Command::Program("top")));
-        assert_eq!(scene.target(50, 900), Target::Command(Command::Sizes));
+        assert_eq!(scene.target(50, 1000), Target::Command(Command::WifiSettings));
+        assert_eq!(scene.target(50, 600), new_shell);
+        assert_eq!(scene.target(50, 644), Target::Command(Command::Calculator));
+        assert_eq!(scene.target(50, 680), Target::Command(Command::Notepad));
+        assert_eq!(scene.target(50, 716), Target::Command(Command::Program("edit")));
+        assert_eq!(scene.target(50, 770), Target::Command(Command::Program("top")));
+        assert_eq!(scene.target(50, 806), Target::Command(Command::NextLayout));
+        assert_eq!(scene.target(50, 860), Target::Command(Command::Sizes));
+        assert_eq!(scene.target(50, 900), Target::Command(Command::System));
+        assert_eq!(scene.target(50, 950), Target::Command(Command::Leave));
         scene.menu = Menu::Sizes;
         assert_eq!(scene.target(50, 1000), Target::Command(Command::Size(SIZES.len() - 1)));
-        assert_eq!(scene.target(50, 640), Target::Command(Command::Size(0)));
-        assert_eq!(scene.target(50, 610), Target::Windows);
+        assert_eq!(scene.target(50, 604), Target::Command(Command::Size(0)));
+        assert_eq!(scene.target(50, 570), Target::Windows);
         assert_eq!(scene.target(1870, 660), Target::Windows);
+        // Sizes that do not fit are left out.
+        scene.offered = SIZES.map(|(width, height)| width * 10 == height * 16);
+        assert_eq!(scene.target(50, 1000), Target::Command(Command::Size(11)));
+        assert_eq!(scene.target(50, 850), Target::Command(Command::Size(2)));
+        assert_eq!(scene.target(50, 820), Target::Windows);
+        scene.offered = [true; SIZES.len()];
         scene.panel = true;
         let panel = scene.panel_rect();
         assert_eq!(scene.target(panel.right() - 30, panel.y + 10), Target::Command(Command::System));
@@ -1268,7 +1300,7 @@ mod tests {
             (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
         };
         for width in crate::session_manager::GUI_MIN_WIDTH..=2560 {
-            for kind in [WindowKind::Terminal, WindowKind::Calculator, WindowKind::Notepad] {
+            for kind in [WindowKind::Terminal, WindowKind::Calculator, WindowKind::Notepad, WindowKind::Wifi] {
                 for pid in [1, 99999, u32::MAX] {
                     let window = Window {
                         id: 1,

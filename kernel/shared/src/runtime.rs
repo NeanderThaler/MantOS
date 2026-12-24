@@ -11,7 +11,7 @@ use crate::files::FileSystem;
 use crate::messages::Messages;
 use crate::net::stack::Stack;
 use crate::process::{
-    Arguments, Error, Process, ProcessTable, Processes, Wait, EXIT_INTERRUPT,
+    Arguments, Error, Process, ProcessTable, Processes, Streams, Wait, EXIT_INTERRUPT,
 };
 use crate::sched::{State, EVENT_KEY, FIRST_PROCESS_THREAD};
 use crate::terminal::Terminals;
@@ -48,8 +48,8 @@ pub trait Target: Sized {
     fn block_current();
     fn wake(thread: usize);
     fn wait_event(ticks: u32) -> bool;
+    /// Like [`wait_event`](Self::wait_event), but only for the kinds in `mask`.
     fn wait_event_kind(ticks: u32, mask: u32) -> bool;
-    fn wait_event_mask(ticks: u32, mask: u32) -> u32;
     /// Tells the threads interested in one event kind that it may have changed.
     fn notify(kind: u32);
     /// Keeps events for the next wait of the running thread.
@@ -87,6 +87,16 @@ pub trait Target: Sized {
         Self::cpu_stats().0
     }
 
+    /// Microseconds since the kernel started, without moving backwards.
+    fn clock_us() -> u64 {
+        crate::time::scale(Self::now(), 10_000, 1)
+    }
+
+    /// Seconds since 1970-01-01 UTC, if a clock source is known.
+    fn date() -> Option<u64> {
+        Self::network(|stack| stack.date())
+    }
+
     /// Lets an operation use the network, with interrupts disabled. Afterwards the
     /// target sends the queued frames and passes on events.
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R;
@@ -110,6 +120,9 @@ pub trait Target: Sized {
     /// Lets an operation use the files without a thread switch. The caller's
     /// interrupt state is preserved. Returns `None` if there are none.
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
+
+    #[cfg(test)]
+    fn observe_file_operation() {}
 
     /// Like [`files`](Self::files), but enables interrupts for this operation.
     /// The switch before `files` takes its hold is harmless: no file access has
@@ -216,12 +229,12 @@ fn make_place<T: Target>() -> Result<(), i32> {
 
 /// Loads a program and starts it. Returns its process ID.
 pub fn start<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
-    start_inner::<T>(path, arguments, None, false)
+    start_inner::<T>(path, arguments, None, false, None)
 }
 
 /// Starts a kernel-owned program, not a child of the calling process.
 pub fn start_detached<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
-    start_inner::<T>(path, arguments, None, true)
+    start_inner::<T>(path, arguments, None, true, None)
 }
 
 /// Starts a saved fallback without accessing the file system.
@@ -231,7 +244,24 @@ pub fn start_memory<T: Target>(
     length: usize,
     arguments: &[&str],
 ) -> Result<u32, i32> {
-    start_inner::<T>(path, arguments, Some((first, length)), true)
+    start_inner::<T>(path, arguments, Some((first, length)), true, None)
+}
+
+pub fn start_with_streams<T: Target>(
+    path: &str,
+    arguments: &[&str],
+    streams: Streams,
+) -> Result<(u32, u32), i32> {
+    if !Arguments::fit(arguments) {
+        return Err(ERROR_INVALID);
+    }
+    T::hold();
+    let result = start_held::<T>(path, arguments, None, false, Some(streams)).map(|(id, index)| {
+        let group = locked::<T, _>(|table| table.get(index).pipeline);
+        (id, group)
+    });
+    T::release();
+    result
 }
 
 fn start_inner<T: Target>(
@@ -239,13 +269,14 @@ fn start_inner<T: Target>(
     arguments: &[&str],
     saved: Option<(u64, usize)>,
     detached: bool,
+    streams: Option<Streams>,
 ) -> Result<u32, i32> {
     if !Arguments::fit(arguments) {
         return Err(ERROR_INVALID);
     }
     // No other start may choose the same place before this one has filled it.
     T::hold();
-    let result = start_held::<T>(path, arguments, saved, detached).map(|(id, _)| id);
+    let result = start_held::<T>(path, arguments, saved, detached, streams).map(|(id, _)| id);
     T::release();
     result
 }
@@ -255,6 +286,7 @@ fn start_held<T: Target>(
     arguments: &[&str],
     saved: Option<(u64, usize)>,
     detached: bool,
+    streams: Option<Streams>,
 ) -> Result<(u32, usize), i32> {
     while let Some(orphan) = locked::<T, _>(|table| table.orphan()) {
         reap::<T>(orphan);
@@ -267,12 +299,26 @@ fn start_held<T: Target>(
     let arguments = store_arguments::<T>(arguments).inspect_err(|_| T::free_memory(&memory))?;
     // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
     let parent = (!detached).then(T::current_process).flatten();
-    let (index, id) = locked::<T, _>(|table| table.add(memory, path, arguments, parent));
+    let (index, id) = locked::<T, _>(|table| match streams {
+        Some(streams) => table.add_with_streams(memory, path, arguments, parent, streams),
+        None => table.add(memory, path, arguments, parent),
+    });
+    if streams.is_some() {
+        if let Err(error) = crate::io::attach_process::<T>(index, id, streams.unwrap()) {
+            let (_, arguments) = locked::<T, _>(|table| table.remove(index));
+            T::free_memory(&memory);
+            free_arguments::<T>(arguments);
+            return Err(error);
+        }
+    }
     if !T::start_thread(index, id, &memory, entry) {
         let (_, arguments) = locked::<T, _>(|table| table.remove(index));
         T::free_memory(&memory);
         free_arguments::<T>(arguments);
         return Err(ERROR_NO_MEMORY);
+    }
+    if streams.is_none() {
+        crate::io::retain_process::<T>(id);
     }
     Ok((id, index))
 }
@@ -284,7 +330,7 @@ pub fn start_startup<T: Target>(
     arguments: &[&str],
 ) -> Result<u32, i32> {
     T::hold();
-    let result = start_held::<T>(path, arguments, None, true).map(|(id, index)| {
+    let result = start_held::<T>(path, arguments, None, true, None).map(|(id, index)| {
         locked::<T, _>(|table| table.startup(index, command, T::now()));
         id
     });
@@ -323,6 +369,7 @@ fn report_startup_exit<T: Target>(index: usize, status: i32) {
 /// Ends the running process, or the running kernel thread.
 pub fn exit<T: Target>(status: i32) -> ! {
     if let Some(index) = T::current_process() {
+        crate::io::release_process::<T>(T::current_id());
         crate::messages::release_process::<T>(T::current_id());
         T::release_resources(T::current_id());
         // No other thread may run until this one has stopped.
@@ -358,6 +405,24 @@ pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
 }
 
 pub fn kill<T: Target>(id: u32) -> Result<(), i32> {
+    if let Some(group) = pipeline_of::<T>(id) {
+        let current = T::current_process();
+        loop {
+            let next = locked::<T, _>(|table| {
+                table.used().find(|&index| {
+                    Some(index) != current
+                        && table.get(index).pipeline == group
+                        && table.get(index).state != State::Exited
+                }).map(|index| table.get(index).id)
+            });
+            let Some(next) = next else {
+                return Ok(());
+            };
+            if let Err(error) = kill_with_status::<T>(next, -1) {
+                return Err(error);
+            }
+        }
+    }
     kill_with_status::<T>(id, -1)
 }
 
@@ -366,6 +431,7 @@ fn kill_with_status<T: Target>(id: u32, status: i32) -> Result<(), i32> {
     let result =
         locked::<T, _>(|table| table.prepare_kill(id, T::current_process(), stopped::<T>));
     if let Ok(index) = result {
+        crate::io::release_process::<T>(id);
         crate::messages::release_process::<T>(id);
         T::release_resources(id);
         T::stop_thread(index);
@@ -384,6 +450,13 @@ fn kill_with_status<T: Target>(id: u32, status: i32) -> Result<(), i32> {
 /// Returns the terminal of the running process, or 0 if it uses the text console.
 pub fn current_terminal<T: Target>() -> u64 {
     locked::<T, _>(|table| T::current_process().map_or(0, |index| table.get(index).terminal))
+}
+
+pub fn current_output<T: Target>() -> (u32, u64) {
+    locked::<T, _>(|table| T::current_process().map_or((0, 0), |index| {
+        let process = table.get(index);
+        (process.output, process.terminal)
+    }))
 }
 
 /// Ends the processes that use a closed terminal. They could no longer be seen
@@ -437,11 +510,49 @@ fn interrupt_one<T: Target>(id: u32) -> InterruptResult {
 
 /// Handles the foreground chain from its innermost program outwards. A program
 /// that takes Ctrl+C itself stops the chain, leaving its waiting parent alive.
+fn pipeline_of<T: Target>(id: u32) -> Option<u32> {
+    locked::<T, _>(|table| {
+        table.find(id).and_then(|index| {
+            (table.get(index).pipeline != 0).then_some(table.get(index).pipeline)
+        })
+    })
+}
+
+fn interrupt_pipeline<T: Target>(group: u32) -> InterruptResult {
+    let current = T::current_process();
+    let mut ended = false;
+    loop {
+        let next = locked::<T, _>(|table| {
+            table.used().find(|&index| {
+                Some(index) != current
+                    && table.get(index).pipeline == group
+                    && table.get(index).state != State::Exited
+            }).map(|index| table.get(index).id)
+        });
+        let Some(id) = next else {
+            break;
+        };
+        if kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok() {
+            ended = true;
+        } else {
+            break;
+        }
+    }
+    if ended { InterruptResult::Ended } else { InterruptResult::Missing }
+}
+
 fn interrupt_chain<T: Target>(shell: u32, target: Option<u32>) -> InterruptResult {
+    if let Some(group) = target.and_then(pipeline_of::<T>) {
+        return interrupt_pipeline::<T>(group);
+    }
     let saved = T::interrupt_save();
     let mut spared = None;
     let mut result = InterruptResult::Missing;
     while let Some(id) = locked::<T, _>(|table| table.foreground(shell, spared)) {
+        if let Some(group) = pipeline_of::<T>(id) {
+            T::interrupt_restore(saved);
+            return interrupt_pipeline::<T>(group);
+        }
         result = interrupt_one::<T>(id);
         match result {
             InterruptResult::Ended => {}
@@ -524,6 +635,8 @@ pub(crate) mod tests {
         map_fails: bool,
         pause_kills: bool,
         module_files: bool,
+        interrupts_disabled: bool,
+        file_interrupts_enabled: bool,
         freed: Vec<u64>,
         woken: Vec<usize>,
         /// Memory of the running process, from address zero.
@@ -545,6 +658,8 @@ pub(crate) mod tests {
             map_fails: false,
             pause_kills: false,
             module_files: false,
+            interrupts_disabled: false,
+            file_interrupts_enabled: false,
             freed: Vec::new(),
             woken: Vec::new(),
             memory: Vec::new(),
@@ -586,6 +701,10 @@ pub(crate) mod tests {
 
     pub(crate) fn set_module_files(value: bool) {
         machine(|machine| machine.module_files = value);
+    }
+
+    pub(crate) fn file_interrupts_enabled() -> bool {
+        machine(|machine| machine.file_interrupts_enabled)
     }
 
     pub(crate) fn reset_processes() {
@@ -676,10 +795,18 @@ pub(crate) mod tests {
         type Console = Self;
 
         fn interrupt_save() -> usize {
-            0
+            machine(|machine| {
+                let saved = usize::from(machine.interrupts_disabled);
+                machine.interrupts_disabled = true;
+                saved
+            })
         }
-        fn interrupt_restore(_: usize) {}
-        fn enable_interrupts() {}
+        fn interrupt_restore(saved: usize) {
+            machine(|machine| machine.interrupts_disabled = saved != 0);
+        }
+        fn enable_interrupts() {
+            machine(|machine| machine.interrupts_disabled = false);
+        }
         fn log(text: &str) {
             machine(|machine| machine.printed.push_str(text));
         }
@@ -715,9 +842,6 @@ pub(crate) mod tests {
         }
         fn wait_event_kind(ticks: u32, _mask: u32) -> bool {
             Self::wait_event(ticks)
-        }
-        fn wait_event_mask(ticks: u32, _mask: u32) -> u32 {
-            u32::from(Self::wait_event(ticks))
         }
         fn now() -> u64 {
             machine(|machine| machine.ticks)
@@ -842,6 +966,10 @@ pub(crate) mod tests {
                 static TERMINALS: *mut Terminals = Box::into_raw(Box::new(Terminals::new()));
             }
             TERMINALS.with(|terminals| *terminals)
+        }
+        #[cfg(test)]
+        fn observe_file_operation() {
+            machine(|machine| machine.file_interrupts_enabled = !machine.interrupts_disabled);
         }
         fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
             if machine(|machine| machine.module_files) {
