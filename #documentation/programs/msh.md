@@ -30,6 +30,11 @@
 | `log -f` | Follow new kernel log text until Ctrl+C |
 | `kernel status` | Show active, fallback, candidate, and incoming kernel manifests |
 | `kernel install FILE` | Copy a kernel to `next` with SHA-256 and size, then stage one trial (PC only) |
+| `settings [list [START]]` | List all [settings](../settings.md#change-settings), or those whose names begin with `START` |
+| `settings info NAME` | Explain a setting: value, allowed values, default and when it applies |
+| `settings get NAME` | Print only the value |
+| `settings set NAME VALUE...` | Check and save one or more settings of the same file |
+| `settings reset NAME...` | Go back to the defaults |
 | `restart` | End MantOS and reset the machine |
 
 `log` starts at the oldest retained text. If the 16 KiB ring has overwritten
@@ -78,6 +83,7 @@ The editor in [editor.rs](../../programs/msh/src/editor.rs) provides a UTF-8 con
 | --- | --- |
 | [main.rs](../../programs/msh/src/main.rs) | Console wrappers, command dispatch, process execution, and shell input loop |
 | [editor.rs](../../programs/msh/src/editor.rs) | UTF-8 document editing, rendering, navigation, and saving |
+| [settings.rs](../../programs/msh/src/settings.rs) | The command `settings` |
 | [path.rs](../../programs/msh/src/path.rs) | Path normalization and executable search-path resolution |
 | [SDK entry.asm](../../programs/sdk/src/entry.asm), [linker.ld](../../programs/sdk/linker.ld) | Shared startup stub and static ELF layout |
 

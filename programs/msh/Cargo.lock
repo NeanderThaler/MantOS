@@ -3,12 +3,25 @@
 version = 4
 
 [[package]]
+name = "mantos-core"
+version = "0.1.0"
+
+[[package]]
 name = "mantos-sdk"
 version = "0.1.0"
+
+[[package]]
+name = "mantos-settings"
+version = "0.1.0"
+dependencies = [
+ "mantos-core",
+ "mantos-sdk",
+]
 
 [[package]]
 name = "msh"
 version = "0.1.0"
 dependencies = [
  "mantos-sdk",
+ "mantos-settings",
 ]
