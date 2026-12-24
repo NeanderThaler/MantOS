@@ -10,6 +10,7 @@ is checked by check_display.py and on the board. Passing is not hardware evidenc
 """
 
 import argparse
+import importlib.util
 import itertools
 import os
 from pathlib import Path
@@ -46,10 +47,24 @@ PASSWORD = b""
 def build(*options):
     environment = os.environ.copy()
     environment["MANTOS_PASSWORD"] = PASSWORD.decode()
+    if "--serial-network" in options:
+        environment["MANTOS_TIME"] = (
+            ".".join(map(str, NEIGHBOR)) if "/bin/status" in options else "none"
+        )
+    else:
+        environment.pop("MANTOS_TIME", None)
     output = subprocess.run([sys.executable, ROOT / "kernel/arm/rust/build.py", "--system", *options],
                             check=True, stdout=subprocess.PIPE, text=True, env=environment).stdout
     print(output.splitlines()[-1])
     return Path(re.search(r"^Trial image: (.*?) \(", output, re.M)[1])
+
+
+def build_large_program(name):
+    spec = importlib.util.spec_from_file_location("pi_build", ROOT / "kernel/arm/rust/build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target/arm")).resolve()
+    return module.build_large_program(directory, name)
 
 
 def read_line(pixels, y, margin=8):
@@ -152,7 +167,7 @@ class Neighbor:
         self.server.bind(str(self.path))
         self.server.listen()
         self.ports = itertools.count(50000)
-        self.pings = self.pages = self.sessions = 0
+        self.pings = self.pages = self.sessions = self.sntp_answers = 0
         self.received = b""
         self.error = None
         self.stopping = False
@@ -163,6 +178,8 @@ class Neighbor:
             self.link, _ = self.server.accept()
             self.link.settimeout(30)
             while not self.stopping:
+                if self.sntp_answers == 0:
+                    self.sntp()
                 self.resolve()
                 self.ping()
                 assert self.request("/") == (200, (ROOT / "www/index.html").read_bytes())
@@ -217,6 +234,22 @@ class Neighbor:
         self.send(0x806, ask, target=b"\xff" * 6)
         answer = self.receive(0x806)
         assert answer[6:18] == b"\0\2" + PI_MAC + PI, answer.hex()
+
+    def sntp(self):
+        self.resolve()
+        segment = self.receive_ip(17)
+        source, target, length, _ = struct.unpack(">HHHH", segment[:8])
+        assert (source, target, length) == (123, 123, 56), segment.hex()
+        request = segment[8:]
+        assert len(request) == 48 and request[0] & 7 == 3
+        answer = bytearray(48)
+        answer[0], answer[1] = 0x24, 2
+        answer[24:32] = request[40:48]
+        ntp = int(time.time()) + 2_208_988_800
+        answer[40:44] = struct.pack(">I", ntp)
+        reply = struct.pack(">HHHH", 123, source, 56, 0) + answer
+        self.send_ip(17, reply)
+        self.sntp_answers += 1
 
     def ping(self):
         body = struct.pack(">HH", 7, self.pings & 0xFFFF) + bytes(range(56))
@@ -315,12 +348,66 @@ class Neighbor:
             output = telnet.wait_for(b"msh> ")
             if command.startswith("worker heap"):
                 assert b"heap ok bytes=" in output, (command, output)
+            elif command.startswith("worker pack"):
+                assert b"pack ok 102400 -> " in output, (command, output)
             else:
                 assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+        for _ in range(2):
+            telnet.send(b"worker pack 102400\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"pack ok 102400 -> " in output, output
         # Leave a stopped-process line in the kernel log for the log command below.
         telnet.send(b"worker fault\r\n")
-        telnet.wait_for(b"msh> ")
+        output = telnet.wait_for(b"msh> ")
+        assert b"Program stopped by a fault" in output, output
         if self.sessions == 0:
+            telnet.send(b"cd /\r\n")
+            telnet.wait_for(b"msh> ")
+            telnet.send(b"ls | grep txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"hello.txt" in output.lower() and b"bin/" not in output.lower(), output
+            telnet.send(b"cat /HELLO.txt > /tmp/pipe.txt\r\n")
+            telnet.wait_for(b"msh> ")
+            telnet.send(b"cat /tmp/pipe.txt >> /tmp/pipe.txt\r\n")
+            telnet.wait_for(b"msh> ")
+            telnet.send(b"cat < /tmp/pipe.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert output.count(b"Hello\r\n") == 2, output
+            telnet.send(b"cat /tmp/missing > /tmp/error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not read file" in output, output
+            telnet.send(b"cat /tmp/error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not read file" not in output, output
+            telnet.send(b"ls /missing | grep x > /tmp/ls-error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not list directory" in output, output
+            telnet.send(b"cat /tmp/ls-error.txt\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"Could not list directory" not in output, output
+            telnet.send(b"worker write-keep\r\n")
+            telnet.wait_for(b"msh> ")
+            telnet.send(b"cat < /tmp/large.bin | cat > /tmp/copy.bin\r\n")
+            telnet.wait_for(b"msh> ")
+            checksum = 0x811C9DC5
+            for _ in range(1024 * 1024):
+                checksum = ((checksum ^ 37) * 0x01000193) & 0xFFFFFFFF
+            telnet.send(f"worker verify /tmp/copy.bin 1048576 {checksum}\r\n".encode())
+            output = telnet.wait_for(b"msh> ")
+            assert b"verify-ok" in output, output
+            telnet.send(b"cat < /tmp/large.bin | grep x\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"grep: line is too long" in output, output
+            for _ in range(50):
+                telnet.send(b"ls|grep txt\r\n")
+                telnet.wait_for(b"msh> ")
+            telnet.send(b"load 1 100 | cat\r\n")
+            telnet.send(b"\x03")
+            output = telnet.wait_for(b"msh> ")
+            assert b"^C" in output, output
+            for path in ("/tmp/copy.bin", "/tmp/large.bin", "/tmp/pipe.txt", "/tmp/error.txt", "/tmp/ls-error.txt"):
+                telnet.send(f"rm {path}\r\n".encode())
+                telnet.wait_for(b"msh> ")
             telnet.send(b"messages test\r\n")
             output = telnet.wait_for(b"msh> ")
             assert b"messages-test ok" in output, output
@@ -336,7 +423,11 @@ class Neighbor:
             telnet.send(b"\x03")
             output = telnet.wait_for(b"msh> ")
             assert b"Summary:" in output and b"^C" in output, output
+            assert re.search(rb"\d+\.\d{2} ms", output), output
             print(output.decode("utf-8", "replace"))
+        telnet.send(b"date\r\n")
+        date_output = telnet.wait_for(b"msh> ")
+        assert re.search(rb"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", date_output), date_output
         telnet.send(b"ps\r\n")
         processes = telnet.wait_for(b"msh> ")
         assert processes.count(b" msh\r\n") == 1 and b" telnetd\r\n" in processes, processes
@@ -429,15 +520,20 @@ class Connection:
 
 
 class System(Machine):
-    def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False, real_time=False):
+    def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False, real_time=False,
+                 storage=None):
         extra = ("-serial", f"unix:{neighbor.path}") if neighbor else ()
         if keyboard:
             extra += ("-device", "usb-kbd")
+        if storage:
+            extra += ("-drive", f"if=none,id=stick,format=raw,file={storage}",
+                      "-device", "usb-storage,id=stick,drive=stick")
         # The keyboard of QEMU follows the real time, and hashing a password would take
         # too long in the slow virtual time.
-        real_time = real_time or keyboard or neighbor
+        real_time = real_time or keyboard or neighbor or storage
+        serial = f"file:{directory / 'usb-serial.log'}" if storage and not neighbor else "null"
         super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", extra=extra,
-                         icount=None if real_time else "shift=8,sleep=off")
+                         serial=serial, icount=None if real_time else "shift=8,sleep=off")
         self.dump = directory / "screen.bin"
 
     def screen(self):
@@ -467,6 +563,8 @@ def check_status(qemu, image, tree, directory, pictures):
         while not (result := machine.word(machine.result)):
             assert time.monotonic() < deadline, f"stuck at {clock}"
             assert not neighbor.error, f"{neighbor.error} at {clock}"
+            # Each picture stops the machine. Without a pause it runs at a third of its speed.
+            time.sleep(0.1)
             pixels = machine.screen()
             if pixels is None or not any(pixels):
                 continue
@@ -553,6 +651,191 @@ def check_usb_diagnosis(qemu, image, tree, directory):
         raise AssertionError("USB diagnostic text did not appear")
     finally:
         machine.process.kill()
+
+
+def check_usb_storage(qemu, image, tree, directory):
+    """A diagnostic reads, replaces and reads back the middle USB-stick sector."""
+    stick = directory / "stick.img"
+    sectors = 16
+    with stick.open("wb") as stream:
+        stream.truncate(sectors * 512)
+        stream.seek(0)
+        stream.write(b"MANTOS USB STICK".ljust(512, b"\0"))
+    before = stick.read_bytes()
+    middle = sectors // 2
+    pattern = bytes((index * 37) & 0xff ^ 0xa5 for index in range(512))
+    expected = before[:middle * 512] + pattern + before[(middle + 1) * 512:]
+    machine = System(qemu, image, tree, directory, storage=stick)
+    try:
+        deadline = time.monotonic() + 30
+        while not (result := machine.word(machine.symbol("USB_STORAGE_DIAGNOSTIC"))):
+            if time.monotonic() >= deadline:
+                log = directory / "usb-serial.log"
+                text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
+                pixels = machine.screen()
+                lines = [] if pixels is None else [read_line(pixels, y, 0) for y in range(0, SIZE, 16)]
+                raise AssertionError(f"USB-storage diagnostic did not finish\n{text}\n{lines}")
+            time.sleep(0.1)
+        if result != 1:
+            log = directory / "usb-serial.log"
+            text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
+            raise AssertionError(f"USB-storage diagnostic result {result}\n{text}")
+    finally:
+        machine.process.kill()
+    after = stick.read_bytes()
+    assert len(before) == len(after) == sectors * 512
+    assert after == expected, "the USB image differs outside or inside the test sector"
+    print(f"      USB image {len(before)} -> {len(after)} bytes; middle sector {middle} changed")
+
+
+def make_usb_fat32(path):
+    """A disposable 64 MiB stick with exactly one FAT32 MBR partition."""
+    size = 64 * 1024 * 1024
+    start = 8
+    with path.open("wb") as stream:
+        stream.truncate(size)
+    mbr = bytearray(512)
+    mbr[446 + 4] = 0x0c
+    struct.pack_into("<I", mbr, 446 + 8, start)
+    struct.pack_into("<I", mbr, 446 + 12, size // 512 - start)
+    mbr[510:512] = b"\x55\xaa"
+    with path.open("r+b") as stream:
+        stream.write(mbr)
+    subprocess.run(["mkfs.fat", "--mbr=n", "-F", "32", "--offset=8", "-S", "512", str(path)],
+                   check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+class StickUser(Neighbor):
+    """Uses `/usb` through msh, once per start of the machine."""
+
+    def __init__(self, directory, session):
+        super().__init__(directory)
+        self.session = session
+
+    def run(self):
+        try:
+            self.link, _ = self.server.accept()
+            self.link.settimeout(60)
+            self.resolve()
+            self.telnet = Connection(self, 23)
+            self.telnet.wait_for(b"Password: ")
+            self.telnet.send(PASSWORD + b"\r\n")
+            self.telnet.wait_for(b"msh> ")
+            self.wait_for_stick(True)
+            self.session(self)
+        except Exception as error:
+            self.error = f"{type(error).__name__}: {error}"
+
+    def command(self, text):
+        self.telnet.send(text.encode() + b"\r\n")
+        output = self.telnet.wait_for(b"msh> ").decode("utf-8", "replace")
+        return output.removeprefix(text + "\r\n").removesuffix("msh> ")
+
+    def expect(self, text, answer):
+        output = self.command(text)
+        assert output == answer, f"{text}: {output!r} instead of {answer!r}"
+
+    def wait_for_stick(self, present):
+        deadline = time.monotonic() + 40
+        while ("usb/\r\n" in self.command("ls /")) != present:
+            assert time.monotonic() < deadline, f"the stick is not {'there' if present else 'gone'}"
+            time.sleep(0.3)
+
+
+def check_usb_files(qemu, image, tree, directory):
+    """Files on a stick: several users at once, Ctrl+C, a restart, and pulling it out."""
+    stick = directory / "stick.img"
+    make_usb_fat32(stick)
+    subprocess.run(["mcopy", "-i", f"{stick}@@4096", build_large_program("largetest"), "::/largetest"],
+                   check=True)
+    size = 1024 * 1024
+    total = 0x811C9DC5
+    for _ in range(size):
+        total = ((total ^ 37) * 0x01000193) & 0xFFFFFFFF
+    times = {}
+
+    def first(user):
+        user.expect("mkdir /usb/dir", "")
+        user.expect("cat /HELLO.txt > /usb/dir/hello.txt", "")
+        user.expect("cat /HELLO.txt >> /usb/dir/hello.txt", "")
+        user.expect("cat < /usb/dir/hello.txt", "Hello\r\nHello\r\n")
+        detailed = user.command("ls -l /usb/dir")
+        assert re.search(r"(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}|unknown) hello\.txt", detailed), detailed
+        user.expect("cat /HELLO.txt > /usb/gone.txt", "")
+        user.expect("rm /usb/gone.txt", "")
+        # A program of several MiB, with 100 arguments.
+        started = time.monotonic()
+        user.expect("cat < /usb/largetest > /tmp/largetest", "")
+        user.expect("/tmp/largetest /tmp/largetest", "largetest ok\r\n")
+        times["large program"] = time.monotonic() - started
+        user.expect("rm /tmp/largetest", "")
+        user.command("worker write-keep")
+        long_name = "/usb/A-rather-long-name.text"
+        user.expect(f"mv /usb/dir/hello.txt {long_name}", "")
+        user.expect("ls /usb/dir", "")
+        user.expect(f"cat {long_name}", "Hello\r\nHello\r\n")
+        # Only within the stick: neither file may move or vanish.
+        assert "could not rename" in user.command(f"mv {long_name} /tmp/moved")
+        assert "could not rename" in user.command("mv /tmp/large.bin /usb/moved")
+        assert "moved" not in user.command("ls /usb") + user.command("ls /tmp")
+        user.expect(f"mv {long_name} /usb/dir/hello.txt", "")
+        started = time.monotonic()
+        user.expect("cat < /tmp/large.bin > /usb/large.bin", "")
+        times["write"] = time.monotonic() - started
+        # Both ends use the stick, and the later programs start while the first one reads it.
+        user.expect("cat < /usb/large.bin | cat | cat | cat > /usb/copy.bin", "")
+        user.expect("cp /usb/large.bin /usb/cp.bin", "")
+        for name in "large", "copy", "cp":
+            user.expect(f"worker verify /usb/{name}.bin {size} {total}", "verify-ok\r\n")
+        # Ctrl+C in the middle of a copy leaves the volume usable.
+        user.telnet.send(b"cat < /usb/large.bin | cat > /usb/cut.bin\r\n")
+        time.sleep(0.4)
+        user.telnet.send(b"\x03")
+        assert b"^C" in user.telnet.wait_for(b"msh> "), "Ctrl+C did not end the copy"
+        user.expect("rm /usb/cut.bin", "")
+        user.expect("rm /usb/copy.bin", "")
+        user.expect("rm /usb/cp.bin", "")
+        user.expect("ls /usb/dir", "hello.txt\r\n")
+        # Its record is freed when the next program starts. The display has a shell, too.
+        user.expect("hello", "Hello from MantOS!\r\n")
+        processes = user.command("ps")
+        assert processes.count(" msh\r\n") == 2, f"a killed program is left: {processes}"
+
+    def second(user):
+        user.expect("cat /usb/dir/hello.txt", "Hello\r\nHello\r\n")
+        started = time.monotonic()
+        user.expect(f"worker verify /usb/large.bin {size} {total}", "verify-ok\r\n")
+        times["read"] = time.monotonic() - started
+        user.machine.call("device_del", id="stick")
+        user.wait_for_stick(False)
+        assert "Could not" in user.command("cat /usb/dir/hello.txt")
+        user.expect("cat /HELLO.txt", "Hello\r\n")
+
+    for number, session in enumerate((first, second)):
+        place = directory / str(number)
+        place.mkdir()
+        user = StickUser(place, session)
+        user.thread.start()
+        user.machine = System(qemu, image, tree, place, user, storage=stick)
+        try:
+            user.thread.join(300)
+            assert not user.thread.is_alive(), "the session did not end"
+            assert user.error is None, user.error
+        finally:
+            user.machine.process.kill()
+            user.machine.process.wait()
+    partition = directory / "partition.img"
+    with stick.open("rb") as source, partition.open("wb") as destination:
+        source.seek(8 * 512)
+        shutil.copyfileobj(source, destination)
+    checked = subprocess.run(["fsck.fat", "-n", str(partition)],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert checked.returncode == 0, f"fsck.fat: {checked.stdout}"
+    content = subprocess.run(["mtype", "-i", str(partition), "::dir/hello.txt"],
+                             check=True, stdout=subprocess.PIPE).stdout
+    assert content == b"Hello\nHello\n", content
+    print(f"      4 MiB written in {times['write']:.1f} s, 1 MiB read in {times['read']:.1f} s, "
+          f"a program of 3 MiB copied and run twice in {times['large program']:.1f} s")
 
 
 def check_shell(qemu, image, tree, directory, keys=""):
@@ -665,6 +948,7 @@ def main():
                         help="the last image, for the board, has the test module")
     parser.add_argument("--seconds", default="60",
                         help="how long the last image, for the board, runs")
+    parser.add_argument("--only", help="run only scenarios containing this text")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
@@ -681,6 +965,7 @@ def main():
     shell = keep(build("--serial-network", *SHELL), "mantos-shell-serial")
     networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
+    usb_storage = keep(build("--seconds", "0", "--serial-network", "--usb-storage-write"), "mantos-usb-storage")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
     board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
@@ -707,6 +992,10 @@ def main():
             lambda path: check_shell(args.qemu, shell, tree, path, "hello"),
         "a hanging kernel or USB thread is left to the watchdog":
             lambda path: check_hang(args.qemu, unlimited, tree, path),
+        "USB stick reads and writes its raw image": lambda path: check_usb_storage(
+            args.qemu, usb_storage, tree, path),
+        "msh keeps files on a USB stick": lambda path: check_usb_files(
+            args.qemu, unlimited, tree, path),
         "restart ends an unlimited run with a watchdog reset":
             lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":
@@ -716,6 +1005,8 @@ def main():
             lambda path: check_failure(args.qemu, patched(image, path, present, fail), tree, path,
                                        STATUS_STAGE),
     }
+    if args.only:
+        cases = {name: check for name, check in cases.items() if args.only in name}
     if args.shell:
         cases["the image with the shell starts"] = lambda path: check_shell(
             args.qemu, board_image, tree, path)

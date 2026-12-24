@@ -186,7 +186,7 @@ fn pointer() -> Pointer {
 
 fn push_mouse(event: MouseEvent) {
     input::push(InputEvent::Mouse(event));
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_KEY);
 }
 
 /// How long the desktop took to draw and the screen to show it.
@@ -602,7 +602,7 @@ impl Ui {
             });
         // The desktop waits for events.
         if typed {
-            sched::notify();
+            sched::notify(mantos_core::sched::EVENT_KEY);
         }
         if view {
             toggle_view();

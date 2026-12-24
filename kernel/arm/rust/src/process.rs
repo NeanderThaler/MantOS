@@ -8,11 +8,11 @@ use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::graphics;
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
-use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
+use mantos_core::process::{EndReason, Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
 use mantos_core::mounted::WithMount;
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
-use mantos_core::sched::State;
+use mantos_core::sched::{State, EVENT_OTHER};
 use mantos_core::syscall::*;
 use mantos_core::terminal::Terminals;
 use mantos_core::terminal_calls;
@@ -42,19 +42,20 @@ impl PageAllocator for PiPages {
     }
 }
 
-pub type PiFiles = WithMemoryFiles<WithMount<RamFileSystem<'static>>, PiPages>;
+pub type PiRoot = WithMount<WithMount<RamFileSystem<'static>>>;
+pub type PiFiles = WithMemoryFiles<PiRoot, PiPages>;
 /// The tablet has no disk to write to, so saved files stay in memory.
-static mut FILES: PiFiles =
-    WithMemoryFiles::new(WithMount::new(RamFileSystem::new(&[]), "sd"), PiPages)
-        .keeping_saves(cfg!(feature = "tab"));
-/// Holds a program from `/tmp` while it is loaded.
-static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
+static mut FILES: PiFiles = WithMemoryFiles::new(
+    WithMount::new(WithMount::new(RamFileSystem::new(&[]), "sd"), "usb"),
+    PiPages,
+)
+.keeping_saves(cfg!(feature = "tab"));
 /// The Raspberry Pi, as the shared process rules see it.
 pub enum Pi {}
 
 pub fn restart() -> ! {
     crate::native_card::request_restart();
-    sched::notify();
+    sched::notify(EVENT_OTHER);
     runtime::exit::<Pi>(0)
 }
 
@@ -63,7 +64,7 @@ pub fn restart() -> ! {
 /// # Safety
 /// Call once, before the first program starts.
 pub unsafe fn mount(files: RamFileSystem<'static>) {
-    (*addr_of_mut!(FILES)).inner_mut().inner = files;
+    (*addr_of_mut!(FILES)).inner_mut().inner.inner = files;
 }
 
 /// Shows the files of a memory card in `/sd`, where programs can also start.
@@ -71,7 +72,22 @@ pub unsafe fn mount(files: RamFileSystem<'static>) {
 /// # Safety
 /// As for [`mount`].
 pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
+    (*addr_of_mut!(FILES)).inner_mut().inner.mount(files);
+}
+
+/// Shows `/usb` in the list of `/` while there is a stick.
+///
+/// # Safety
+/// Call once, before the first program starts.
+#[cfg(feature = "usb-thread")]
+pub unsafe fn mount_usb(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().mount(files);
+}
+
+pub fn is_usb_path(path: &str) -> bool {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let (first, _) = path.split_once('/').unwrap_or((path, ""));
+    first.eq_ignore_ascii_case("usb")
 }
 
 impl Target for Pi {
@@ -135,12 +151,16 @@ impl Target for Pi {
         sched::wait_event(ticks)
     }
 
-    fn notify() {
-        sched::notify();
+    fn wait_event_kind(ticks: u32, mask: u32) -> bool {
+        sched::wait_event_kind(ticks, mask)
     }
 
-    fn return_event() {
-        sched::return_event();
+    fn notify(kind: u32) {
+        sched::notify(kind);
+    }
+
+    fn return_event(mask: u32) {
+        sched::return_event(mask);
     }
 
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
@@ -148,7 +168,7 @@ impl Target for Pi {
             process,
             id,
             entry as usize,
-            memory::STACK_END as usize,
+            if memory.stack_top == 0 { memory::STACK_END as usize } else { memory.stack_top as usize },
             memory.page_directory as usize,
         )
     }
@@ -170,53 +190,74 @@ impl Target for Pi {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files_with_interrupts(
-            |files| {
-                // The programs of the image are in memory already.
-                let program = match files.inner().inner.open(path) {
-                    Ok(program) => program,
-                    Err(_) => {
-                        let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
-                        let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
-                        &buffer[..length]
-                    }
-                };
-                memory::load(program).map_err(|error| match error {
-                    memory::LoadError::Invalid => ERROR_INVALID,
-                    memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-                })
-            },
-        )
-        .unwrap_or(Err(ERROR_NOT_FOUND))
+        // The programs of the image are in memory already.
+        let program = Self::files(|files| files.inner().inner.inner.open(path).ok()).flatten();
+        let loaded = match program {
+            Some(program) => memory::load(program),
+            None => Self::files_with_interrupts(|files| memory::program_length(files, path))
+                .unwrap_or(Err(memory::LoadError::NotFound))
+                .and_then(|length| {
+                    memory::load_reader(
+                        |offset, output| {
+                            let read = |files: &mut PiFiles| files.read_range(path, offset, output);
+                            Self::files_with_interrupts(read).flatten()
+                        },
+                        length,
+                    )
+                }),
+        };
+        loaded.map_err(|error| match error {
+            memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NotFound => ERROR_NOT_FOUND,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+        })
     }
 
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
         let _ = path;
-        if length == 0 || length > 256 * 1024 { return Err(ERROR_INVALID); }
-        let mut page = first;
-        let mut copied = 0;
-        while copied < length {
-            let count = (length - copied).min(4080);
-            let output = unsafe {
-                core::slice::from_raw_parts_mut(
-                    addr_of_mut!(PROGRAM_BUFFER).cast::<u8>().add(copied),
-                    count,
-                )
-            };
-            unsafe { core::ptr::copy_nonoverlapping((page as *const u8).add(16), output.as_mut_ptr(), count) };
-            copied += count;
-            page = unsafe { *(page as *const u64) };
-        }
-        memory::load(unsafe {
-            core::slice::from_raw_parts(
-                addr_of_mut!(PROGRAM_BUFFER).cast::<u8>(),
-                length,
-            )
-        })
+        if length == 0 || length as u64 > memory::IMAGE_LIMIT { return Err(ERROR_INVALID); }
+        memory::load_reader(|offset, output| {
+            let mut page = first;
+            for _ in 0..offset / 4080 {
+                if page == 0 { return None; }
+                page = unsafe { *(page as *const u64) };
+            }
+            let mut within = (offset % 4080) as usize;
+            let count = output.len().min(length.saturating_sub(offset as usize));
+            let mut copied = 0;
+            while copied < count {
+                if within == 4080 {
+                    if page == 0 { return None; }
+                    page = unsafe { *(page as *const u64) };
+                    within = 0;
+                }
+                if page == 0 { return None; }
+                let amount = (count - copied).min(4080 - within);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        (page as *const u8).add(16 + within),
+                        output.as_mut_ptr().add(copied),
+                        amount,
+                    );
+                }
+                copied += amount;
+                within += amount;
+            }
+            Some(copied)
+        }, length as u64)
         .map_err(|error| match error {
             memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NotFound => ERROR_NOT_FOUND,
             memory::LoadError::NoMemory => ERROR_NO_MEMORY,
         })
+    }
+
+    fn map_context(process: &mut Process, pages: u32) -> bool {
+        memory::map_context(process, pages)
+    }
+
+    fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
+        memory::context_pointer(process as *const Process as *mut Process, address)
     }
 
     fn free_memory(process: &Process) {
@@ -247,6 +288,10 @@ impl Target for Pi {
 
     fn cpu_stats() -> (u64, u64) {
         sched::cpu_stats()
+    }
+
+    fn clock_us() -> u64 {
+        crate::clock::now_us()
     }
 
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
@@ -297,6 +342,19 @@ impl Target for Pi {
         let result = operation(unsafe { &mut *addr_of_mut!(FILES) });
         sched::release();
         Some(result)
+    }
+
+    fn files_at<R>(path: &str, operation: impl FnOnce(&mut dyn FileSystem) -> R) -> Option<R> {
+        #[cfg(feature = "usb-thread")]
+        if is_usb_path(path) {
+            let saved = interrupt_save();
+            crate::interrupts::enable_interrupts();
+            let result = crate::usb_files::with(operation);
+            let _ = interrupt_save();
+            interrupt_restore(saved);
+            return result;
+        }
+        Self::files_with_interrupts(|files| operation(files))
     }
 
     fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]> {
@@ -478,5 +536,5 @@ pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
         crate::interrupts::fault_address(),
     );
     sched::clear_hold();
-    runtime::exit::<Pi>(EXIT_FAULT)
+    runtime::exit_with_reason::<Pi>(EXIT_FAULT, EndReason::Fault)
 }

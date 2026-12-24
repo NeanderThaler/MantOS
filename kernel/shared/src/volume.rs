@@ -405,6 +405,60 @@ impl<B: BlockDevice> Volume<B> {
 }
 
 impl<B: BlockDevice> FileSystem for Volume<B> {
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::list_metadata(fs, path, entry),
+            Format::Fat16(fs) => fs.list_metadata(path, entry).is_ok(),
+            Format::ExFat(fs) => fs.list_metadata(path, entry).is_ok(),
+        }
+    }
+
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), FileError> {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::folder_read(fs, path, cursor, entry),
+            _ => {
+                if *cursor == crate::files::FOLDER_END {
+                    return if self.is_directory(path) {
+                        Ok((0, false))
+                    } else {
+                        Err(FileError::InvalidPath)
+                    };
+                }
+                let start = *cursor;
+                let mut index = 0u64;
+                let mut count = 0usize;
+                let mut full = false;
+                let listed = self.list_metadata(path, &mut |name, is_dir, size, time| {
+                    if full { return; }
+                    if index < start { index += 1; return; }
+                    if entry(name, is_dir, size, time) {
+                        index += 1;
+                        count += 1;
+                    } else {
+                        full = true;
+                    }
+                });
+                if !listed || (!full && index < start) {
+                    return Err(FileError::InvalidPath);
+                }
+                if full && count == 0 {
+                    return Err(FileError::OutputTooSmall);
+                }
+                *cursor = if full { index } else { crate::files::FOLDER_END };
+                Ok((count, full))
+            }
+        }
+    }
+
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
         match &mut self.format {
             Format::Fat32(fs) => fs
@@ -436,8 +490,46 @@ impl<B: BlockDevice> FileSystem for Volume<B> {
         }
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        match &mut self.format {
+            Format::Fat32(fs) => fs.file_size(path).ok(),
+            Format::Fat16(fs) => fs.file_size(path).ok(),
+            Format::ExFat(fs) => fs.file_size(path).ok(),
+        }
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::file_time(fs, path),
+            Format::Fat16(fs) => fs.file_time(path),
+            Format::ExFat(_) => None,
+        }
+    }
+
+    fn set_time(&mut self, time: u64) {
+        if let Format::Fat32(fs) = &mut self.format {
+            FileSystem::set_time(fs, time);
+        }
+    }
+
     fn write(&mut self, _: &str, _: &[u8]) -> bool {
         false
+    }
+
+    fn identity(&mut self, path: &str) -> Option<u64> {
+        if !self.is_file(path) {
+            return None;
+        }
+        match &mut self.format {
+            Format::Fat32(fs) => fs.identity(path),
+            Format::Fat16(_) | Format::ExFat(_) => {
+                let mut hash = 0xcbf2_9ce4_8222_6625u64;
+                for &byte in path.as_bytes() {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+                }
+                Some(hash)
+            }
+        }
     }
 
     fn is_file(&mut self, path: &str) -> bool {

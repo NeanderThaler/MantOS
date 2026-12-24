@@ -11,6 +11,8 @@ use mantos_sdk as sdk;
 
 #[cfg(feature = "alloc")]
 mod heap;
+#[cfg(feature = "alloc")]
+mod pack;
 
 const FILE_CAPACITY: usize = 65536;
 // Supervisor-only memory and the unmapped gap between the image and the stack.
@@ -196,8 +198,29 @@ fn connect_mode() -> u64 {
     u64::from(sent != amount || received != amount || send_sum != receive_sum)
 }
 
+fn clock_mode() -> u64 {
+    let mut buffer = [0u8; 16];
+    let seconds = argument_text(1, &mut buffer)
+        .and_then(|text| text.parse::<u64>().ok())
+        .unwrap_or(30);
+    let start_ticks = sdk::ticks();
+    let start = sdk::clock_us();
+    let end = start.saturating_add(seconds.saturating_mul(1_000_000));
+    while sdk::clock_us() < end {
+        sdk::wait_event(10);
+    }
+    let micros = sdk::clock_us().wrapping_sub(start);
+    let ticks = sdk::ticks().wrapping_sub(start_ticks);
+    sdk::write_str("clock-us=");
+    write_number(micros);
+    sdk::write_str(" ticks=");
+    write_number(ticks);
+    sdk::write_str("\n");
+    0
+}
+
 /// How far the clock gets while a large file is written.
-fn write_mode() -> u64 {
+fn write_mode(keep: bool) -> u64 {
     const SIZE: usize = 4 * 1024 * 1024;
     let base = sdk::memory_map(SIZE);
     if base <= 0 {
@@ -206,9 +229,10 @@ fn write_mode() -> u64 {
     let data = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, SIZE) };
     data.fill(37);
     let start = sdk::ticks();
-    let written = sdk::write_file("/large.bin", data);
+    let path = if keep { "/tmp/large.bin" } else { "/large.bin" };
+    let written = sdk::write_file(path, data);
     let ticks = sdk::ticks() - start;
-    let removed = sdk::delete_file("/large.bin");
+    let removed = keep || sdk::delete_file(path);
     sdk::write_str("write-ticks=");
     write_number(ticks);
     sdk::write_str("\n");
@@ -365,6 +389,9 @@ pub extern "C" fn app_main() -> u64 {
             if &command[..length] == b"heapbench" {
                 return heap::benchmark();
             }
+            if &command[..length] == b"pack" {
+                return pack::run();
+            }
         }
     }
     let mut argument = [0u8; 16];
@@ -400,7 +427,13 @@ pub extern "C" fn app_main() -> u64 {
             return verify_mode();
         }
         if &argument[..length] == b"write" {
-            return write_mode();
+            return write_mode(false);
+        }
+        if &argument[..length] == b"write-keep" {
+            return write_mode(true);
+        }
+        if &argument[..length] == b"clock" {
+            return clock_mode();
         }
     }
     if !check_stack_depth(75) {

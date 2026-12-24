@@ -265,10 +265,10 @@ impl<B: BlockDevice> ExFat<B> {
 
     /// Reports the name of each entry and whether it is a directory. Names longer
     /// than 256 bytes of UTF-8 are left out.
-    pub fn list(
+    pub fn list_metadata(
         &mut self,
         path: &str,
-        entry: &mut dyn FnMut(&[u8], bool),
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
     ) -> Result<(), ExFatError> {
         let directory = self.directory(path)?;
         self.scan(directory, &mut |node| {
@@ -281,9 +281,17 @@ impl<B: BlockDevice> ExFat<B> {
                 }
                 length += character.encode_utf8(&mut name[length..]).len();
             }
-            entry(&name[..length], node.is_directory());
+            entry(&name[..length], node.is_directory(), node.chain.length, 0);
             false
         })
+    }
+
+    pub fn list(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool),
+    ) -> Result<(), ExFatError> {
+        self.list_metadata(path, &mut |name, is_dir, _, _| entry(name, is_dir))
     }
 
     pub fn is_directory(&mut self, path: &str) -> bool {
@@ -295,6 +303,10 @@ impl<B: BlockDevice> ExFat<B> {
     }
 
     /// Reads a whole file.
+    pub fn file_size(&mut self, path: &str) -> Result<u64, ExFatError> {
+        Ok(self.file(path)?.chain.length)
+    }
+
     pub fn read(&mut self, path: &str, output: &mut [u8]) -> Result<usize, ExFatError> {
         let node = self.file(path)?;
         let length = usize::try_from(node.chain.length)

@@ -6,8 +6,12 @@ extern __bss_end
 extern kernel_main
 
 _start:
-    mov ebp, 0x00300000 ; set stack; grows downwards
-    mov esp, ebp     ; set stack pointer
+    cli
+    cld
+    mov ax, 0x10
+    mov ss, ax
+    mov ebp, 0x03000000
+    mov esp, ebp
     mov edi, __bss_start
     mov ecx, __bss_end
     sub ecx, edi

@@ -23,9 +23,14 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let stack = unsafe { &mut *addr_of_mut!(STACK) };
     stack.set_random_source(crate::random::random_word);
     stack.set_time(sched::cpu_stats().0);
+    stack.set_clock_us(crate::clock::now_us());
     let result = operation(stack);
     if stack.take_event() {
-        sched::notify();
+        sched::notify(mantos_core::sched::EVENT_NETWORK);
+    }
+    // The thread of the adapter sends it now, and not at the next tick.
+    if stack.frame_to_send().is_some() && sched::current_process().is_some() {
+        sched::notify(mantos_core::sched::EVENT_OTHER);
     }
     interrupt_restore(status);
     result
@@ -43,7 +48,11 @@ pub fn configured_mac() -> Option<[u8; 6]> {
 /// Call once, before threads run.
 pub unsafe fn configure(settings: &str, mac: Option<[u8; 6]>) {
     MAC = mac;
-    let config = mac.and_then(|mac| NetworkConfig::parse(settings, mac).ok());
+    let config = mac.and_then(|mac| {
+        NetworkConfig::parse(settings, mac)
+            .ok()
+            .map(NetworkConfig::with_default_time)
+    });
     match config {
         Some(config) => with_stack(|stack| stack.configure_network(config)),
         None => MAC = None,

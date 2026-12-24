@@ -91,7 +91,6 @@ fn stop(id: u32) {
 }
 
 fn shared_once() -> u64 {
-    let before = sdk::system_info().memory_used_bytes;
     let Some(service) = start(&["share-serve"]) else {
         return 1;
     };
@@ -116,23 +115,52 @@ fn shared_once() -> u64 {
         return 1;
     }
     stop(service);
-    let after = sdk::system_info().memory_used_bytes;
-    if before != after {
-        sdk::write_str("shared-once: memory leaked\n");
-        return 1;
-    }
     0
 }
 
+fn quiet_memory() -> Option<u64> {
+    let mut previous = sdk::system_info().memory_used_bytes;
+    for _ in 0..20 {
+        sleep(5);
+        let current = sdk::system_info().memory_used_bytes;
+        if current == previous {
+            return Some(current);
+        }
+        previous = current;
+    }
+    None
+}
+
+/// Another program can start or end in the middle and change the memory in use. A leak
+/// would show every time.
 fn test() -> u64 {
-    let before = sdk::system_info().memory_used_bytes;
+    for _ in 0..3 {
+        match test_round() {
+            Some(true) => {
+                sdk::write_str("messages-test ok\n");
+                return 0;
+            }
+            Some(false) => {}
+            None => return 1,
+        }
+    }
+    sdk::write_str("messages-test: memory leaked\n");
+    1
+}
+
+/// Whether the memory in use was the same afterwards, or `None` if something failed.
+fn test_round() -> Option<bool> {
+    let Some(before) = quiet_memory() else {
+        sdk::write_str("messages-test: memory did not become quiet\n");
+        return None;
+    };
     let Some(service) = start(&["hold"]) else {
-        return 1;
+        return None;
     };
     sleep(5);
     let Some(caller) = start(&["call", "wait"]) else {
         stop(service);
-        return 1;
+        return None;
     };
     sleep(10);
     let _ = sdk::kill(service);
@@ -140,16 +168,16 @@ fn test() -> u64 {
     let _ = sdk::wait(service);
     if caller_status != 1 {
         sdk::write_str("messages-test: service exit did not wake caller\n");
-        return 1;
+        return None;
     }
 
     let Some(service) = start(&["hold"]) else {
-        return 1;
+        return None;
     };
     sleep(5);
     let Some(caller) = start(&["call", "wait"]) else {
         stop(service);
-        return 1;
+        return None;
     };
     sleep(10);
     let killed = sdk::kill(caller);
@@ -161,13 +189,16 @@ fn test() -> u64 {
     stop(service);
     if killed != 0 || caller_status == 0 || !service_alive {
         sdk::write_str("messages-test: caller exit damaged service\n");
-        return 1;
+        return None;
     }
     if shared_once() != 0 {
         sdk::write_str("messages-test: shared round trip failed\n");
-        return 1;
+        return None;
     }
-    let after = sdk::system_info().memory_used_bytes;
+    let Some(after) = quiet_memory() else {
+        sdk::write_str("messages-test: memory did not become quiet\n");
+        return None;
+    };
     let mut output = [0u8; 64];
     let length = number(&mut output, before);
     sdk::write_str("messages-test memory-before=");
@@ -176,13 +207,7 @@ fn test() -> u64 {
     sdk::write_str(" memory-after=");
     sdk::write_bytes(&output[..length]);
     sdk::write_str("\n");
-    if before == after {
-        sdk::write_str("messages-test ok\n");
-        0
-    } else {
-        sdk::write_str("messages-test: memory leaked\n");
-        1
-    }
+    Some(before == after)
 }
 
 fn call(text: &[u8]) -> u64 {

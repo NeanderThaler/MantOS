@@ -677,6 +677,7 @@ pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: 
 }
 
 /// Syscall 83: copies records after a record index, in configuration order.
+#[inline(never)]
 pub fn list_call<T: Target>(after: u64, address: u64, capacity: u64) -> u64 {
     let capacity = usize::try_from(capacity)
         .unwrap_or(usize::MAX)

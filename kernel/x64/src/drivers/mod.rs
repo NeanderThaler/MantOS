@@ -1,10 +1,12 @@
 pub mod ata;
+pub mod cmos;
 pub mod e1000;
 pub mod framebuffer;
 pub mod keyboard;
 pub mod mouse;
 pub mod pci;
 pub mod port;
+pub mod ram;
 pub mod serial;
 pub mod text_mode;
 pub mod timer;

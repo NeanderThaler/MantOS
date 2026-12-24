@@ -10,10 +10,12 @@ memory, interrupt, and driver operations through [runtime.rs](../kernel/shared/s
 - The scheduler has two kernel-thread slots, one idle slot, and one thread slot
   for each process.
 - Process records grow in chunks of 64 entries. Thread records grow in chunks of
-  128 entries. The table limit is 65,536 processes, but available RAM normally
+  64 entries. The table limit is 65,536 processes, but available RAM normally
   ends first.
 - A process has a nonzero ID, a parent ID, a state, an exit status, CPU ticks, a
-  terminal, a page directory, and counts of its memory pages.
+  terminal, three standard-stream handles (input, output, and error), a pipeline
+  group, a page directory, and counts of its memory pages. Handle zero means the
+  existing console; other handles identify a pipe end or redirected file.
 - A process name is at most 16 bytes. A process can have four arguments, each
   shorter than 512 bytes.
 - States are `Empty`, `Ready`, `Running`, `Blocked`, and `Exited`.
@@ -25,13 +27,16 @@ stable addresses when it grows.
 ## Scheduling and context switches
 
 Ready threads take turns. A thread can block for an event or a deadline. The
-scheduler keeps waiting threads in deadline order and wakes all threads when an
-event arrives. The running and idle threads are not in the ready list.
+scheduler keeps waiting threads in deadline order and has a separate list for
+each event kind. An event wakes only the threads interested in that kind;
+syscall 53 remains interested in every kind. The running and idle threads are
+not in the ready list.
 
 The kernel can hold the current thread: no other thread runs, but interrupts still
 do, so the clock and the keyboard go on. Reading and writing files and starting a
-program work this way. The last `release` does a switch that was due meanwhile. A
-held thread must not wait or end itself; it may end others.
+program work this way; redirected file I/O also runs with interrupts enabled,
+outside the short stream-handle locks. The last `release` does a switch that was due
+meanwhile. A held thread must not wait or end itself; it may end others.
 
 The target calls scheduler methods with interrupts disabled. On the PC, the
 [PC scheduler](../kernel/x64/src/sched/mod.rs) switches `CR3`, updates the TSS,
@@ -61,9 +66,10 @@ allocations.
 
 `wait` blocks until the selected process ends and returns its status. The kernel
 shell has no wait-all command because permanent servers would keep it blocked.
-`kill` ends another process with status `-1`. Exiting releases graphics
-ownership, sockets, and terminals immediately. Memory is released after the
-process thread has stopped. Orphaned processes are reaped when the runtime checks
+`kill` ends another process with status `-1`. Ctrl+C ends every member of a
+foreground pipeline group. Exiting releases graphics ownership, sockets,
+terminals, pipe ends, and redirected files immediately. Memory is released after
+the process thread has stopped. Orphaned processes are reaped when the runtime checks
 them.
 
 The kernel shell commands are listed in [implementation.md](implementation.md).
@@ -104,6 +110,26 @@ to programs, and program pages carry read, write, and execute permissions from
 the ELF segment flags. Stack, heap, and shared pages are non-executable.
 Programs come from the kernel image or from `/tmp`; see
 [process.rs](../kernel/arm/rust/src/process.rs).
+
+## Large programs
+
+- Small images stay at `0x400000`–`0x500000`. Large ones have their own place and
+  8 MiB of stack, see [executables](executables.md). The program keeps the stack
+  pointer that the kernel gives it.
+- The loader reads the headers, and then each segment page by page straight into
+  the memory of the program. It never holds the whole file.
+- While a program starts another one, all others run between the pages: loading
+  3 MiB from the emulated disk takes 2 s. A kill of the caller waits until the start
+  is complete. If the file is replaced meanwhile, the new program may be a mixture
+  of both, which harms only itself. Modules are loaded without a switch.
+- All ranges and overlaps are checked before pages are allocated. After any
+  failure, all pages are freed.
+- Arguments and the environment may have 64 KiB each. They lie behind the working
+  directory in memory of the new process, which gets only the pages that they
+  need: usually one. Calls 33 and 34 read arguments as before; calls 101–105 start
+  a program with an environment, and read that and the working directory.
+- A child gets the working directory of its parent, but only the environment that
+  the parent passes with call 101.
 
 ## Known limits
 

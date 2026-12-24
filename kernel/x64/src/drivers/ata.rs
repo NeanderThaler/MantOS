@@ -28,7 +28,12 @@ const IDENTIFY: u8 = 0xec;
 
 const MAX_LBA_28BIT: u64 = 0x0fff_ffff;
 const MAX_RUN: usize = 256;
-const POLL_LIMIT: usize = 1_000_000;
+/// Hundredths of a second. A disk may have to start its motor first, and may take up
+/// to 30 seconds to write its cache.
+const TRANSFER_LIMIT: u64 = 1_000;
+const FLUSH_LIMIT: u64 = 3_000;
+/// One read of the status takes about a microsecond.
+const POLLS_PER_TICK: u64 = 10_000;
 
 pub struct AtaDrive {
     sector_count: u64,
@@ -37,6 +42,55 @@ pub struct AtaDrive {
 
 fn status_failed(status: u8) -> bool {
     status & (STATUS_ERR | STATUS_DF) != 0
+}
+
+/// Whether the disk takes a new command. The error of the last one does not matter.
+fn idle(status: u8) -> Option<bool> {
+    match status {
+        // Nothing is connected.
+        0xff => Some(false),
+        _ => (status & STATUS_BSY == 0).then_some(true),
+    }
+}
+
+fn finished(status: u8) -> Option<bool> {
+    if status_failed(status) {
+        return Some(false);
+    }
+    (status & (STATUS_BSY | STATUS_DRQ) == 0).then_some(true)
+}
+
+fn data_ready(status: u8) -> Option<bool> {
+    if status_failed(status) {
+        return Some(false);
+    }
+    (status & (STATUS_BSY | STATUS_DRQ) == STATUS_DRQ).then_some(true)
+}
+
+/// Reads the status until `done` decides or the time is over. While interrupts are off
+/// the clock stands still, and the number of reads has to do.
+fn poll(
+    limit: u64,
+    mut status: impl FnMut() -> u8,
+    mut now: impl FnMut() -> u64,
+    done: impl Fn(u8) -> Option<bool>,
+) -> bool {
+    let start = now();
+    let mut polls = 0;
+    loop {
+        if let Some(result) = done(status()) {
+            return result;
+        }
+        polls += 1;
+        let elapsed = now().saturating_sub(start);
+        if elapsed >= limit || elapsed == 0 && polls >= limit * POLLS_PER_TICK {
+            return false;
+        }
+    }
+}
+
+fn wait(limit: u64, done: impl Fn(u8) -> Option<bool>) -> bool {
+    poll(limit, || inb(STATUS), crate::drivers::timer::ticks, done)
 }
 
 impl AtaDrive {
@@ -78,7 +132,7 @@ impl AtaDrive {
                 return false;
             }
             for index in 0..count {
-                if !self.wait_for_drq() {
+                if !wait(TRANSFER_LIMIT, data_ready) {
                     return false;
                 }
                 let start = offset + index * SECTOR_SIZE;
@@ -88,7 +142,7 @@ impl AtaDrive {
                     bytes[1] = (word >> 8) as u8;
                 }
             }
-            if !self.wait_for_completion() {
+            if !wait(TRANSFER_LIMIT, finished) {
                 return false;
             }
             offset += count * SECTOR_SIZE;
@@ -113,7 +167,7 @@ impl AtaDrive {
                 return false;
             }
             for index in 0..count {
-                if !self.wait_for_drq() {
+                if !wait(TRANSFER_LIMIT, data_ready) {
                     return false;
                 }
                 let start = offset + index * SECTOR_SIZE;
@@ -121,7 +175,7 @@ impl AtaDrive {
                     outw(DATA, u16::from_le_bytes([bytes[0], bytes[1]]));
                 }
             }
-            if !self.wait_for_completion() {
+            if !wait(TRANSFER_LIMIT, finished) {
                 return false;
             }
             offset += count * SECTOR_SIZE;
@@ -130,7 +184,7 @@ impl AtaDrive {
     }
 
     fn flush_cache(&mut self) -> bool {
-        if !self.wait_not_busy() {
+        if !wait(TRANSFER_LIMIT, idle) {
             return false;
         }
         outb(
@@ -142,18 +196,19 @@ impl AtaDrive {
             },
         );
         self.delay_400ns();
-        self.wait_not_busy() && !status_failed(inb(STATUS))
+        wait(FLUSH_LIMIT, finished)
     }
 
     fn read_capacity(&mut self) -> Option<u64> {
-        if !self.wait_not_busy() {
+        if !wait(TRANSFER_LIMIT, idle) {
             return None;
         }
         outb(DRIVE_HEAD, 0xa0);
         self.delay_400ns();
         outb(COMMAND, IDENTIFY);
         self.delay_400ns();
-        if !self.wait_for_drq() {
+        // Without a disk the status stays zero.
+        if inb(STATUS) == 0 || !wait(TRANSFER_LIMIT, data_ready) {
             return None;
         }
 
@@ -187,7 +242,7 @@ impl AtaDrive {
         } else {
             lba <= MAX_LBA_28BIT && end <= (1u64 << 28) && count <= self.run_limit()
         };
-        if !within_limit || !self.wait_not_busy() {
+        if !within_limit || !wait(TRANSFER_LIMIT, idle) {
             return false;
         }
 
@@ -214,51 +269,6 @@ impl AtaDrive {
         self.delay_400ns();
 
         true
-    }
-
-    fn wait_not_busy(&mut self) -> bool {
-        for _ in 0..POLL_LIMIT {
-            let status = inb(STATUS);
-            if status_failed(status) {
-                return false;
-            }
-            if status & STATUS_BSY == 0 {
-                return true;
-            }
-        }
-
-        false
-    }
-
-    fn wait_for_drq(&mut self) -> bool {
-        for _ in 0..POLL_LIMIT {
-            let status = inb(STATUS);
-
-            if status_failed(status) {
-                return false;
-            }
-            if status & STATUS_BSY != 0 {
-                continue;
-            }
-            if status & STATUS_DRQ != 0 {
-                return true;
-            }
-        }
-
-        false
-    }
-
-    fn wait_for_completion(&mut self) -> bool {
-        for _ in 0..POLL_LIMIT {
-            let status = inb(STATUS);
-            if status_failed(status) {
-                return false;
-            }
-            if status & (STATUS_BSY | STATUS_DRQ) == 0 {
-                return true;
-            }
-        }
-        false
     }
 
     fn delay_400ns(&mut self) {
@@ -295,6 +305,39 @@ mod tests {
         assert!(!status_failed(0));
         assert!(!status_failed(STATUS_DRQ));
         assert!(!status_failed(STATUS_BSY));
+    }
+
+    #[test]
+    fn a_slow_disk_gets_its_time_but_not_for_ever() {
+        let busy_until = |end: u64, limit| {
+            let clock = core::cell::Cell::new(0u64);
+            let status = || {
+                clock.set(clock.get() + 1);
+                if clock.get() / 3_000 < end { STATUS_BSY } else { 0 }
+            };
+            let result = poll(limit, status, || clock.get() / 3_000, finished);
+            (result, clock.get() / 3_000)
+        };
+        assert_eq!(busy_until(900, 1_000), (true, 900), "nine seconds of motor start");
+        assert_eq!(busy_until(5_000, 1_000), (false, 1_000));
+    }
+
+    #[test]
+    fn a_wait_without_a_running_clock_ends() {
+        let mut polls = 0u64;
+        assert!(!poll(3, || { polls += 1; STATUS_BSY }, || 7, finished));
+        assert_eq!(polls, 3 * POLLS_PER_TICK);
+    }
+
+    #[test]
+    fn an_old_error_does_not_stop_the_next_command() {
+        assert_eq!(idle(STATUS_ERR), Some(true));
+        assert_eq!(idle(STATUS_BSY), None);
+        assert_eq!(idle(0xff), Some(false), "no disk");
+        assert_eq!(finished(STATUS_ERR), Some(false));
+        assert_eq!(data_ready(STATUS_DRQ), Some(true));
+        assert_eq!(data_ready(STATUS_DRQ | STATUS_BSY), None);
+        assert_eq!(data_ready(0), None);
     }
 }
 

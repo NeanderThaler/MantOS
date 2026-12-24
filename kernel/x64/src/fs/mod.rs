@@ -5,13 +5,67 @@ use mantos_core::files::FileSystem;
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 
 use crate::drivers::ata::AtaDrive;
+use crate::drivers::ram::RamDisk;
 
 pub use mantos_core::fat32::DirectoryEntryInfo;
+
+pub enum PcDisk {
+    Ata(AtaDrive),
+    Ram(RamDisk),
+}
+
+impl BlockDevice for PcDisk {
+    fn sector_count(&self) -> u64 {
+        match self {
+            Self::Ata(disk) => disk.sector_count(),
+            Self::Ram(disk) => disk.sector_count(),
+        }
+    }
+
+    fn flush(&mut self) -> Result<(), mantos_core::block::BlockError> {
+        match self {
+            Self::Ata(disk) => disk.flush(),
+            Self::Ram(disk) => disk.flush(),
+        }
+    }
+
+    fn read_sector_data(&mut self, lba: u64, buffer: &mut mantos_core::block::Sector) -> Result<(), mantos_core::block::BlockError> {
+        match self {
+            Self::Ata(disk) => disk.read_sector_data(lba, buffer),
+            Self::Ram(disk) => disk.read_sector_data(lba, buffer),
+        }
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &mantos_core::block::Sector) -> Result<(), mantos_core::block::BlockError> {
+        match self {
+            Self::Ata(disk) => disk.write_sector_data(lba, buffer),
+            Self::Ram(disk) => disk.write_sector_data(lba, buffer),
+        }
+    }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), mantos_core::block::BlockError> {
+        match self {
+            Self::Ata(disk) => disk.read_sectors(lba, buffer),
+            Self::Ram(disk) => disk.read_sectors(lba, buffer),
+        }
+    }
+
+    fn write_sectors(&mut self, lba: u64, buffer: &[u8]) -> Result<(), mantos_core::block::BlockError> {
+        match self {
+            Self::Ata(disk) => disk.write_sectors(lba, buffer),
+            Self::Ram(disk) => disk.write_sectors(lba, buffer),
+        }
+    }
+}
 
 /// PC compatibility API over the shared FAT32 implementation.
 pub struct Fat32<B: BlockDevice>(mantos_core::fat32::Fat32<B>);
 
 impl<B: BlockDevice> Fat32<B> {
+    pub fn shared(&mut self) -> &mut mantos_core::fat32::Fat32<B> {
+        &mut self.0
+    }
+
     pub fn mount(device: B) -> Option<Self> {
         mantos_core::fat32::Fat32::mount_first_valid(device)
             .ok()
@@ -43,8 +97,20 @@ impl<B: BlockDevice> Fat32<B> {
         self.0.write_file(path, input).is_ok()
     }
 
+    pub fn flush(&mut self) -> bool {
+        self.0.device_mut().flush().is_ok()
+    }
+
+    pub fn copy_file(&mut self, source: &str, destination: &str) -> bool {
+        self.0.copy_file(source, destination).is_ok()
+    }
+
     pub fn append_file(&mut self, path: &str, input: &[u8]) -> bool {
         self.0.append_file(path, input).is_ok()
+    }
+
+    pub fn file_size(&mut self, path: &str) -> Option<u32> {
+        self.0.file_size(path).ok().and_then(|size| u32::try_from(size).ok())
     }
 
     pub fn file_exists(&mut self, path: &str) -> bool {
@@ -61,6 +127,14 @@ impl<B: BlockDevice> Fat32<B> {
 
     pub fn create_directory(&mut self, path: &str) -> bool {
         self.0.create_directory(path).is_ok()
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        self.0.rename(from, to).is_ok()
+    }
+
+    pub fn set_length(&mut self, path: &str, length: u64) -> bool {
+        self.0.set_length(path, length).is_ok()
     }
 }
 
@@ -84,11 +158,28 @@ impl PageAllocator for PcPages {
     }
 }
 
-pub type PcFiles = WithMemoryFiles<Option<Fat32<AtaDrive>>, PcPages>;
+pub type PcFiles = WithMemoryFiles<Option<Fat32<PcDisk>>, PcPages>;
 static mut FILE_SYSTEM: PcFiles = WithMemoryFiles::new(None, PcPages);
 
 /// Used through [`file_system`], so that only one thread needs the list of entries.
-impl FileSystem for Fat32<AtaDrive> {
+impl FileSystem for Fat32<PcDisk> {
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        FileSystem::list_metadata(&mut self.0, path, entry)
+    }
+
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), mantos_core::files::FileError> {
+        FileSystem::folder_read(&mut self.0, path, cursor, entry)
+    }
+
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
         const DIRECTORY: u8 = 0x10;
         let entries = unsafe { &mut *core::ptr::addr_of_mut!(DIRECTORY_ENTRIES) };
@@ -109,8 +200,32 @@ impl FileSystem for Fat32<AtaDrive> {
         self.read_file_range(path, offset, output)
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        self.0.file_size(path).ok()
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        FileSystem::file_time(&mut self.0, path)
+    }
+
+    fn set_time(&mut self, time: u64) {
+        FileSystem::set_time(&mut self.0, time);
+    }
+
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         self.write_file(path, input)
+    }
+
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        Fat32::append_file(self, path, input)
+    }
+
+    fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
+        self.0.write_at(path, offset, input).is_ok()
+    }
+
+    fn identity(&mut self, path: &str) -> Option<u64> {
+        self.0.identity(path)
     }
 
     fn is_file(&mut self, path: &str) -> bool {
@@ -128,6 +243,14 @@ impl FileSystem for Fat32<AtaDrive> {
     fn create_directory(&mut self, path: &str) -> bool {
         Fat32::create_directory(self, path)
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        Fat32::rename(self, from, to)
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        Fat32::set_length(self, path, length)
+    }
 }
 
 /// Keeps other threads out and preserves the caller's interrupt state.
@@ -136,7 +259,7 @@ pub struct FileSystemGuard {
 }
 
 impl FileSystemGuard {
-    fn disk(&mut self) -> Option<&mut Fat32<AtaDrive>> {
+    pub(crate) fn disk(&mut self) -> Option<&mut Fat32<PcDisk>> {
         self.file_system.inner_mut().as_mut()
     }
 
@@ -180,6 +303,14 @@ impl FileSystemGuard {
     pub fn create_directory(&mut self, path: &str) -> bool {
         self.file_system.create_directory(path)
     }
+
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        self.file_system.rename(from, to)
+    }
+
+    pub fn set_length(&mut self, path: &str, length: u64) -> bool {
+        self.file_system.set_length(path, length)
+    }
 }
 
 impl Deref for FileSystemGuard {
@@ -202,10 +333,18 @@ impl Drop for FileSystemGuard {
     }
 }
 
-pub fn mount(device: AtaDrive) -> bool {
+pub fn mount(device: PcDisk) -> bool {
     unsafe {
         *(*core::ptr::addr_of_mut!(FILE_SYSTEM)).inner_mut() = Fat32::mount(device);
         (*core::ptr::addr_of!(FILE_SYSTEM)).inner().is_some()
+    }
+}
+
+pub fn flush_disk() {
+    if let Some(mut files) = file_system() {
+        if let Some(disk) = files.disk() {
+            let _ = disk.flush();
+        }
     }
 }
 
