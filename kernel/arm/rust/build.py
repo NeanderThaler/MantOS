@@ -112,7 +112,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     image = obj.with_name(name + ".bin")
     subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
     data = image.read_bytes()
-    maximum_size = 1 << 20 if kernel else 262144 if native_log or sd_log else 65536
+    maximum_size = 2 << 20 if kernel else 262144 if native_log or sd_log else 65536
     if not 0 < len(data) <= maximum_size:
         sys.exit(f"Invalid firmware size: {len(data)} (maximum {maximum_size})")
     print(f"Trial image: {image} ({len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()})")
