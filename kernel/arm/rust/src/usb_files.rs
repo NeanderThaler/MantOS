@@ -156,6 +156,15 @@ impl FileSystem for Below<'_> {
     fn create_directory(&mut self, path: &str) -> bool {
         FileSystem::create_directory(self.0, self.path(path))
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        // Only within the stick.
+        crate::process::is_usb_path(to) && self.0.rename(self.path(from), self.path(to)).is_ok()
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        self.0.set_length(self.path(path), length).is_ok()
+    }
 }
 
 /// Runs one operation on the files below `/usb`. The caller sleeps until the stick is

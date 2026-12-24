@@ -530,6 +530,7 @@ fn around(position: usize, capacity: usize) -> u32 {
     (if position >= capacity { position - capacity } else { position }) as u32
 }
 
+#[inline(never)]
 fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
     let mut rest = bytes;
     let mut written = 0;
@@ -858,6 +859,7 @@ pub fn pipe_create_call<T: Target>(address: u64, close: u64) -> u64 {
     }
 }
 
+#[inline(never)]
 pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> u64 {
     if !T::writable(result_address, size_of::<StartResult>()) {
         return u64::MAX - 1;
@@ -932,6 +934,7 @@ pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> 
     0
 }
 
+#[inline(never)]
 pub fn read_stdin_call<T: Target>(address: u64, length: u64, wait: u64) -> u64 {
     if length == 0 {
         return 0;
@@ -972,6 +975,7 @@ pub fn read_stdin_call<T: Target>(address: u64, length: u64, wait: u64) -> u64 {
     total as u64
 }
 
+#[inline(never)]
 pub fn write_error_call<T: Target>(address: u64, length: u64) -> u64 {
     if length > IO_CHUNK as u64 {
         return u64::MAX;

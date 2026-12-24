@@ -86,7 +86,7 @@ pub unsafe fn mount_usb(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().mount(files);
 }
 
-fn is_usb_path(path: &str) -> bool {
+pub fn is_usb_path(path: &str) -> bool {
     let path = path.strip_prefix('/').unwrap_or(path);
     let (first, _) = path.split_once('/').unwrap_or((path, ""));
     first.eq_ignore_ascii_case("usb")
@@ -95,6 +95,7 @@ fn is_usb_path(path: &str) -> bool {
 impl Target for Pi {
     type Files = PiFiles;
     type Console = Console;
+    const STACK_SIZE: usize = sched::STACK_SIZE;
 
     fn interrupt_save() -> usize {
         interrupt_save() as usize
@@ -178,8 +179,8 @@ impl Target for Pi {
         sched::kill_user(process);
     }
 
-    fn release_thread(process: usize) {
-        sched::reap_user(process);
+    fn release_thread(process: usize) -> usize {
+        sched::reap_user(process)
     }
 
     fn exit_thread() -> ! {

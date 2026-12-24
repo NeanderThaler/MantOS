@@ -118,8 +118,11 @@ const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
 const SYS_KERNEL_INSTALL: u64 = 95;
 const SYS_BATTERY: u64 = 100;
+const SYS_FS_RENAME: u64 = 106;
+const SYS_FS_SET_LENGTH: u64 = 107;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
+const FILE_PATH_CAPACITY: usize = 514;
 const MAX_PROCESS_ARGS: usize = 4;
 const FILE_READ_CAPACITY: usize = 65536;
 const LIST_DIRECTORY_CAPACITY: usize = 4096;
@@ -191,7 +194,8 @@ pub fn heap_stats() -> (usize, usize) {
 }
 
 use target::{
-    from_bool, from_i32, from_u16, from_u32, from_u8, from_usize, is_minus_one, length_result,
+    from_bool, from_i32, from_u16, from_u32, from_u64, from_u8, from_usize, is_minus_one,
+    length_result,
     mut_pointer, pointer, result_equals, signed_result, u32_result, u8_result, ZERO,
 };
 use target::{syscall1, syscall2, syscall3};
@@ -914,9 +918,9 @@ pub fn mouse_event(event: &mut MouseEvent) -> bool {
     )
 }
 
-fn path_buffer(path: &str, output: &mut [u8; PATH_CAPACITY]) -> bool {
+fn path_buffer(path: &str, output: &mut [u8]) -> bool {
     let bytes = path.as_bytes();
-    if bytes.len() >= output.len() {
+    if bytes.len() >= output.len() - 1 {
         return false;
     }
     output[..bytes.len()].copy_from_slice(bytes);
@@ -925,7 +929,7 @@ fn path_buffer(path: &str, output: &mut [u8; PATH_CAPACITY]) -> bool {
 }
 
 pub fn file_exists(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -936,7 +940,7 @@ pub fn list_directory(path: &str, output: &mut [u8]) -> Option<usize> {
     if output.len() < LIST_DIRECTORY_CAPACITY {
         return None;
     }
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return None;
     }
@@ -952,7 +956,7 @@ pub fn list_directory(path: &str, output: &mut [u8]) -> Option<usize> {
 }
 
 pub fn path_is_directory(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -963,7 +967,7 @@ pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
     if output.len() < FILE_READ_CAPACITY {
         return None;
     }
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return None;
     }
@@ -981,7 +985,7 @@ pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
 /// Reads a part of a file, at most 64 KiB at once. Returns the number of bytes,
 /// which is smaller than the output only at the end of the file.
 pub fn read_file_range(path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return None;
     }
@@ -1006,7 +1010,7 @@ pub fn kernel_install(path: &str) -> i64 {
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -1022,7 +1026,7 @@ pub fn write_file(path: &str, data: &[u8]) -> bool {
 }
 
 pub fn delete_file(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -1030,11 +1034,41 @@ pub fn delete_file(path: &str) -> bool {
 }
 
 pub fn make_directory(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
     result_equals(syscall1(SYS_FS_MAKE_DIR, pointer(buffer.as_ptr())), 1)
+}
+
+pub fn rename(from: &str, to: &str) -> bool {
+    let mut source = [0u8; FILE_PATH_CAPACITY];
+    let mut destination = [0u8; FILE_PATH_CAPACITY];
+    if !path_buffer(from, &mut source) || !path_buffer(to, &mut destination) {
+        return false;
+    }
+    result_equals(
+        syscall2(
+            SYS_FS_RENAME,
+            pointer(source.as_ptr()),
+            pointer(destination.as_ptr()),
+        ),
+        1,
+    )
+}
+
+pub fn set_length(path: &str, length: u64) -> bool {
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
+    let Some(length) = from_u64(length) else {
+        return false;
+    };
+    if !path_buffer(path, &mut buffer) {
+        return false;
+    }
+    result_equals(
+        syscall3(SYS_FS_SET_LENGTH, pointer(buffer.as_ptr()), length, ZERO),
+        1,
+    )
 }
 
 /// Fills at most 256 bytes with random numbers.
