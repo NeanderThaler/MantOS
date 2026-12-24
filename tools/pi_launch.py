@@ -55,9 +55,9 @@ SELFTEST_DIGEST = "fbc106f26b0df8334d1038f66964ae1e7b6566bc6315f0bfa6a8355759bc8
 
 # MantOS with the status program on the display, for five minutes. No SD card, USB
 # or network code; expires with this Linux boot like the trials above.
-SYSTEM_BOOT = "73033112-8791-437d-b6a8-b5a264b5c300"
+SYSTEM_BOOT = "a5bd8716-addf-42e2-881c-3813547372f8"
 SYSTEM_SIZE = 1123528
-SYSTEM_DIGEST = "4c2d0ee3abf65b351a10498d78cb405bb24acdd77234761e57622db043ee907b"
+SYSTEM_DIGEST = "1b8a90d88eb04a6045c40e358e75098abddac3ac64e4140abc2d4a10ac3dbdf8"
 
 
 def require(ok, message):
