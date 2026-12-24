@@ -622,6 +622,65 @@ def check_usb_storage(qemu, image, tree, directory):
     print(f"      USB image {len(before)} -> {len(after)} bytes; middle sector {middle} changed")
 
 
+def make_usb_fat32(path):
+    """A disposable 64 MiB stick with exactly one FAT32 MBR partition."""
+    size = 64 * 1024 * 1024
+    start = 8
+    with path.open("wb") as stream:
+        stream.truncate(size)
+    mbr = bytearray(512)
+    mbr[446 + 4] = 0x0c
+    struct.pack_into("<I", mbr, 446 + 8, start)
+    struct.pack_into("<I", mbr, 446 + 12, size // 512 - start)
+    mbr[510:512] = b"\x55\xaa"
+    with path.open("r+b") as stream:
+        stream.write(mbr)
+    subprocess.run(["mkfs.fat", "--mbr=n", "-F", "32", "--offset=8", "-S", "512", str(path)],
+                   check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def check_usb_files(qemu, image, tree, directory):
+    """Writes /usb, restarts QEMU, reads it again, and checks the raw image."""
+    stick = directory / "stick.img"
+    make_usb_fat32(stick)
+    before = stick.stat().st_size
+    for _ in range(2):
+        machine = System(qemu, image, tree, directory, storage=stick)
+        try:
+            deadline = time.monotonic() + 60
+            while not (result := machine.word(machine.symbol("USB_FILES_DIAGNOSTIC"))):
+                if time.monotonic() >= deadline:
+                    raise AssertionError("USB FAT32 diagnostic did not finish")
+                time.sleep(0.1)
+            if result != 1:
+                log = directory / "usb-serial.log"
+                text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
+                raise AssertionError(f"USB FAT32 diagnostic result {result}\n{text}")
+        finally:
+            machine.process.kill()
+    after = stick.stat().st_size
+    assert before == after == 64 * 1024 * 1024
+    partition = directory / "partition.img"
+    with stick.open("rb") as source, partition.open("wb") as destination:
+        source.seek(8 * 512)
+        shutil.copyfileobj(source, destination)
+    checked = subprocess.run(["fsck.fat", "-n", str(partition)],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if checked.returncode:
+        log = directory / "usb-serial.log"
+        text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
+        raise AssertionError(f"fsck.fat failed:\n{checked.stdout}\n{checked.stderr}\n{text}")
+    listing = subprocess.run(["mdir", "-i", f"{stick}@@{8 * 512}", "::"],
+                             check=True, stdout=subprocess.PIPE, text=True).stdout
+    normalized = listing.lower().replace(" ", "")
+    assert "persisttxt" in normalized and "testdir" in normalized, listing
+    assert "deletetxt" not in normalized, listing
+    content = subprocess.run(["mtype", "-i", f"{stick}@@{8 * 512}", "::persist.txt"],
+                             check=True, stdout=subprocess.PIPE).stdout
+    assert content == b"MantOS USB FAT32 persistence\n", content
+    print(f"      USB FAT32 image {before} -> {after} bytes; restart read persisted files")
+
+
 def check_shell(qemu, image, tree, directory, keys=""):
     """The shell on the display takes what is typed on a USB keyboard."""
     machine = System(qemu, image, tree, directory, keyboard=True)
@@ -732,6 +791,7 @@ def main():
                         help="the last image, for the board, has the test module")
     parser.add_argument("--seconds", default="60",
                         help="how long the last image, for the board, runs")
+    parser.add_argument("--only", help="run only scenarios containing this text")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
@@ -749,6 +809,7 @@ def main():
     networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     usb_storage = keep(build("--seconds", "0", "--serial-network", "--usb-storage-write"), "mantos-usb-storage")
+    usb_files = keep(build("--seconds", "0", "--serial-network", "--usb-files-test"), "mantos-usb-files")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
     board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
@@ -777,6 +838,8 @@ def main():
             lambda path: check_hang(args.qemu, unlimited, tree, path),
         "USB stick reads and writes its raw image": lambda path: check_usb_storage(
             args.qemu, usb_storage, tree, path),
+        "USB FAT32 files persist across a restart": lambda path: check_usb_files(
+            args.qemu, usb_files, tree, path),
         "restart ends an unlimited run with a watchdog reset":
             lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":
@@ -786,6 +849,8 @@ def main():
             lambda path: check_failure(args.qemu, patched(image, path, present, fail), tree, path,
                                        STATUS_STAGE),
     }
+    if args.only:
+        cases = {name: check for name, check in cases.items() if args.only in name}
     if args.shell:
         cases["the image with the shell starts"] = lambda path: check_shell(
             args.qemu, board_image, tree, path)

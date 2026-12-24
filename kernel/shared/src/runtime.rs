@@ -57,6 +57,11 @@ pub trait Target: Sized {
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool;
     /// Stops the thread of another process.
     fn stop_thread(process: usize);
+    /// Defers stopping until an active driver operation has released its owner.
+    fn defer_stop(process: usize, status: i32) -> bool {
+        let _ = (process, status);
+        false
+    }
     /// Makes the thread of an ended process available again.
     fn release_thread(process: usize);
     fn exit_thread() -> !;
@@ -118,6 +123,12 @@ pub trait Target: Sized {
     /// Lets an operation use the files without a thread switch. The caller's
     /// interrupt state is preserved. Returns `None` if there are none.
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
+
+    /// Lets a path use files, sleeping if that filesystem needs its driver.
+    fn files_at<R>(path: &str, operation: impl FnOnce(&mut dyn FileSystem) -> R) -> Option<R> {
+        let _ = path;
+        Self::files_with_interrupts(|files| operation(files))
+    }
 
     /// Like [`files`](Self::files), but enables interrupts for this operation.
     /// The switch before `files` takes its hold is harmless: no file access has
@@ -374,6 +385,10 @@ fn kill_with_status<T: Target>(id: u32, status: i32) -> Result<(), i32> {
     let result =
         locked::<T, _>(|table| table.prepare_kill(id, T::current_process(), stopped::<T>));
     if let Ok(index) = result {
+        if T::defer_stop(index, status) {
+            T::interrupt_restore(saved);
+            return Ok(());
+        }
         crate::messages::release_process::<T>(id);
         T::release_resources(id);
         T::stop_thread(index);
@@ -531,6 +546,7 @@ pub(crate) mod tests {
         available: usize,
         map_fails: bool,
         pause_kills: bool,
+        defer_stop: bool,
         module_files: bool,
         freed: Vec<u64>,
         woken: Vec<usize>,
@@ -552,6 +568,7 @@ pub(crate) mod tests {
             available: usize::MAX,
             map_fails: false,
             pause_kills: false,
+            defer_stop: false,
             module_files: false,
             freed: Vec::new(),
             woken: Vec::new(),
@@ -738,6 +755,9 @@ pub(crate) mod tests {
         }
         fn stop_thread(process: usize) {
             machine(|machine| machine.states[process] = State::Exited);
+        }
+        fn defer_stop(_: usize, _: i32) -> bool {
+            machine(|machine| machine.defer_stop)
         }
         fn release_thread(process: usize) {
             machine(|machine| {
@@ -1031,6 +1051,19 @@ pub(crate) mod tests {
         assert!(!interrupt::<Machine>(parent));
         assert!(is_running::<Machine>(parent));
         assert!(!is_running::<Machine>(child));
+    }
+
+    #[test]
+    fn a_deferred_kill_waits_for_the_owner_to_finish() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        machine(|machine| machine.defer_stop = true);
+        assert_eq!(kill::<Machine>(id), Ok(()));
+        let index = running_index(id);
+        machine(|machine| assert!(machine.table.find(id).is_some()));
+        machine(|machine| machine.states[index] = State::Exited);
+        set_running(None, b"");
+        reap::<Machine>(index);
+        machine(|machine| assert_eq!(machine.table.count(), 0));
     }
 
     #[test]

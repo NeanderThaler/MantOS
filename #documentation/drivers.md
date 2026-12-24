@@ -51,7 +51,13 @@ The driver supports inquiry, readiness, sense, capacity, read, write and cache s
 
 Other kernel threads can request up to 16 sectors at a time through the USB thread. Each SCSI command handles one sector, and each USB round submits at most one packet with a 2 ms storage-packet limit. The controller's uncached bounce buffer is used for DMA. A removed stick finishes the waiting request with an error.
 
-The normal system image can read a stick but cannot write one. The `--usb-storage-write` diagnostic build alone can write a test sector. No filesystem is mounted yet. Host model tests cover reads, writes, short answers, stalls, wrong tags, bad capacity and removal. QEMU can run the same diagnostic with `usb-storage` and a raw image.
+A stick with exactly one FAT32 partition in its MBR appears at `/usb`. The normal system image can list, read, write, create a folder and delete files there. Other layouts are refused with a log line. The first access mounts the stick; a separate kernel thread tries the mount without waiting for the USB thread.
+
+The shared file object has one owner at a time. A `/usb` owner may sleep while the USB thread serves its requests; other USB users get an error instead of spinning. A memory-file owner keeps the old no-switch section. If USB owns the lock, a memory caller sleeps before taking it, or returns an error when it is already in a no-switch section. Loading a program from `/usb` in such a held section is refused. The USB thread never takes the volume lock.
+
+Writes go through FAT32 inside the checked partition; the wrapper rejects every other LBA. A successful write synchronizes the stick before it returns. Removal ends current and later operations with an error and hides `/usb`. Replugging gets a new generation and a fresh mount, never cached sectors from the old stick.
+
+A program ended while it waits is cancelled without freeing its stack or buffers early. Its request finishes, its lock is released, and then it exits. Host tests cover partition bounds, removal, generations, locking and deferred cleanup. QEMU tests write a file, restart with the same raw image, read it again, and check the image with `fsck.fat` and mtools. The `--usb-storage-write` diagnostic still tests raw sectors; the `--usb-files-test` diagnostic tests the filesystem.
 
 ## Keyboard layouts
 

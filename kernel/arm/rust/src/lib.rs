@@ -55,6 +55,8 @@ pub mod usb_storage;
 #[cfg(feature = "usb-thread")]
 pub mod usb_watchdog;
 #[cfg(feature = "usb-thread")]
+pub mod usb_files;
+#[cfg(feature = "usb-thread")]
 pub mod usb_thread;
 /// Drivers of the Galaxy Tab S.
 pub mod tab;
