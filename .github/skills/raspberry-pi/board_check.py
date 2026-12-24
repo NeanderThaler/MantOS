@@ -158,6 +158,27 @@ def there_and_back():
     return f"up {', '.join(ups)} KB/s, down {', '.join(downs)} KB/s, same content"
 
 
+def small_pages():
+    steps = [], [], []
+    for _ in range(40):
+        times = [time.perf_counter()]
+        with socket.create_connection((HOST, 80), 5) as client:
+            times.append(time.perf_counter())
+            client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            data = client.recv(65536)
+            times.append(time.perf_counter())
+            while part := client.recv(65536):
+                data += part
+        times.append(time.perf_counter())
+        assert data.endswith(PAGE), data
+        for step, start, end in zip(steps, times, times[1:]):
+            step.append((end - start) * 1000)
+    texts = [f"{name} {sorted(step)[20]:.1f} ({min(step):.1f} to {max(step):.1f})"
+             for name, step in zip(("connect", "first byte", "end"), steps)]
+    network = "module" if "netstack" in shell.run("module") else "kernel"
+    return f"{', '.join(texts)} ms; network in the {network}"
+
+
 def large_program():
     """Sends a program of several MiB, copies it, renames the copy and starts it."""
     code, up, _ = curl("-T", str(ROOT / "target/board/largetest"), "-o", os.devnull, f"{files}/tmp/big")
@@ -222,14 +243,18 @@ check("speed of messages", shows("messages speed", " us"))
 check("name lookup", shows("nslookup example.com", "Address: "))
 check("ping to the internet", shows("ping -c 2 example.com", " received"))
 check("alloc", shows("worker heap 7 500", "heap ok"))
+check("compress with a foreign crate", shows("worker pack 102400", "pack ok 102400"))
+check("a crash is named", shows("worker fault", "Program stopped by a fault"))
 check("pipe into a file", shows("ls /bin | grep hell > /tmp/found", ""))
 check("file as input", shows("cat < /tmp/found | cat", "hello"))
+check("size and time of a file", shows("ls -l /tmp", time.strftime("%Y-%m-%d ", time.gmtime())))
 check("settings", shows("ls /MantOS/conf", "startup.yml"))
 check("a page from the internet", shows("fetch http://example.com/", "Example Domain"))
 check("file server", file_server)
 time.sleep(0.5)
 check("send a program and start it", send_program)
 check("1 MB there and back", there_and_back)
+check("40 small web pages", small_pages)
 check("a program of 3 MiB", large_program)
 check("many programs", many_programs)
 check("web page", page)
