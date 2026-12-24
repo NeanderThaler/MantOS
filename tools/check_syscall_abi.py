@@ -11,9 +11,9 @@ DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
-SYSCALL_COUNT = 99
-RESERVED_NUMBERS = frozenset({95, 96, 97})
-SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) - RESERVED_NUMBERS
+SYSCALL_COUNT = 96
+# The numbers from 100 on belong to the tablet.
+SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) | {100}
 
 
 def read(relative):

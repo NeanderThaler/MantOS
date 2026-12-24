@@ -21,6 +21,7 @@ pub const CLOCK_GATE: usize = 0x1002_0950;
 /// The pin controller of the GPB banks.
 pub const PINS_BASE: usize = 0x1401_0000;
 
+const GPB0: usize = 0x060;
 const GPB2: usize = 0x0a0;
 const GPB3: usize = 0x0c0;
 /// Offsets in a GPIO bank.
@@ -281,6 +282,12 @@ impl<P: Registers, D: FnMut(u32)> BitBang<P, D> {
     /// Samsung's kernel. `pins` starts at [`PINS_BASE`].
     pub fn max77803(pins: P, delay: D) -> Self {
         Self { pins, delay, bank: GPB3, sda: 6, scl: 7 }
+    }
+
+    /// The MAX17050-type fuel gauge: SDA GPB0.3, SCL GPB0.4. `pins` starts at
+    /// [`PINS_BASE`].
+    pub fn fuel_gauge(pins: P, delay: D) -> Self {
+        Self { pins, delay, bank: GPB0, sda: 3, scl: 4 }
     }
 }
 
