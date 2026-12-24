@@ -33,7 +33,15 @@ const SECOND: u64 = TICKS_PER_SECOND as u64;
 /// [`Ui::poll`] wants to be called this often: 50 times a second.
 pub const POLL_TICKS: u32 = 2;
 /// Without a touch or a button for this long, the tablet returns to LineageOS.
-const IDLE_TICKS: u64 = 300 * SECOND;
+/// Set with `build.py --system --idle`; 0 turns it off.
+const IDLE_TICKS: u64 = match option_env!("MANTOS_TAB_IDLE_SECONDS") {
+    None => 300 * SECOND,
+    Some(text) => match u64::from_str_radix(text, 10) {
+        Ok(0) => u64::MAX,
+        Ok(seconds) => seconds * SECOND,
+        Err(_) => panic!("MANTOS_TAB_IDLE_SECONDS is not a number"),
+    },
+};
 /// Home held this long returns to LineageOS.
 const HOME_LONG_TICKS: u64 = 3 * SECOND / 2;
 const DESKTOP_STARTS: u32 = 5;

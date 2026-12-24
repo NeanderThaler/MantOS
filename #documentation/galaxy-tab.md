@@ -72,7 +72,15 @@ Where a finger comes down decides until it lifts, so a drag over the keyboard ty
 | Home, held 1.5 s | Restarts into LineageOS |
 | Volume Down, Power | Switches the view, like the View key |
 
-MantOS returns to LineageOS after Home is held, after 5 minutes without a touch or button, and at the latest after the time set with `--seconds`. [ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
+MantOS returns to LineageOS after Home is held, after 5 minutes without a touch or button, and at the latest after 10 minutes. `build.py --idle` and `--seconds` change the two times, and 0 turns a limit off:
+
+```sh
+python3 kernel/arm/tab/build.py --system --seconds 0 --idle 0    # stays until Home is held
+```
+
+Start such an image with `trial.py run … --stay`, which does not wait for LineageOS. Not tried for hours: whether the battery charges, and the screen being on all the time. After several hours the log in RAM starts over at its beginning, and a reset by the watchdog or the power button may then start MantOS once more before LineageOS.
+
+ [ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
 
 ## Wi-Fi
 

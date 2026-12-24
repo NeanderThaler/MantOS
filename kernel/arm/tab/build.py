@@ -102,7 +102,10 @@ def main():
                              "in this file; the image then holds its key")
     parser.add_argument("--mac", help="with --wifi: the tablet's Wi-Fi address")
     parser.add_argument("--seconds", type=int,
-                        help="with --system: restart into Android after this time (600)")
+                        help="with --system: restart into Android after this time (600); 0: never")
+    parser.add_argument("--idle", type=int,
+                        help="with --system: restart into Android after this long without "
+                             "input (300); 0: never")
     parser.add_argument("--g2d", action="store_true",
                         help="with --system: try the 2D accelerator first")
     args = parser.parse_args()
@@ -114,8 +117,10 @@ def main():
         os.environ.update(network_settings(args.env))
     if args.mac:
         os.environ["MANTOS_WIFI_MAC"] = args.mac
-    if args.seconds:
+    if args.seconds is not None:
         os.environ["MANTOS_TAB_SECONDS"] = str(args.seconds)
+    if args.idle is not None:
+        os.environ["MANTOS_TAB_IDLE_SECONDS"] = str(args.idle)
     if args.g2d:
         os.environ["MANTOS_TAB_G2D"] = "1"
     if args.crash:
