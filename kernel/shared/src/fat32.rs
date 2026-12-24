@@ -125,6 +125,7 @@ impl DirectorySlot {
 #[derive(Clone, Copy)]
 struct Allocation {
     first: u32,
+    last: u32,
     count: usize,
 }
 
@@ -162,6 +163,15 @@ struct ReadPosition {
     sector: u64,
 }
 
+/// The last cluster of the file that was appended to last, so that the next piece does
+/// not follow its chain from the start. Everything that can free clusters forgets it.
+#[derive(Clone, Copy)]
+struct AppendPosition {
+    first_cluster: u32,
+    file_size: u32,
+    last: u32,
+}
+
 struct FileRun {
     lba: u64,
     sectors: usize,
@@ -191,6 +201,7 @@ pub struct Fat32<B: BlockDevice> {
     fat: FatSector,
     fat_generation: u64,
     read_position: Option<ReadPosition>,
+    append_position: Option<AppendPosition>,
     cleanup_error: Option<Fat32Error>,
     fsinfo: Option<Sector>,
     free_clusters: Option<u32>,
@@ -207,6 +218,7 @@ impl<B: BlockDevice> Fat32<B> {
             fat: FatSector::EMPTY,
             fat_generation: 0,
             read_position: None,
+            append_position: None,
             cleanup_error: None,
             fsinfo,
             free_clusters,
@@ -464,17 +476,14 @@ impl<B: BlockDevice> Fat32<B> {
     /// Writes at a position without replacing an existing cluster chain.
     #[inline(never)]
     pub fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> Result<(), Fat32Error> {
-        self.read_position = None;
         let end = offset.checked_add(input.len() as u64).ok_or(Fat32Error::NoSpace)?;
         if end > u64::from(u32::MAX) {
             return Err(Fat32Error::NoSpace);
         }
         let entry = self.find_file(path)?;
         let old_size = entry.file_size as usize;
-        if old_size != 0 {
-            self.validate_file_chain(entry.first_cluster, old_size)?;
-        }
         if offset > old_size as u64 {
+            self.forget_positions();
             self.append_zeros(path, offset - old_size as u64)?;
         }
         let old_size = self.file_size(path)? as usize;
@@ -623,7 +632,7 @@ impl<B: BlockDevice> Fat32<B> {
     /// Creates a directory with an 8.3 name in one that exists. It is complete on
     /// the disk before its entry is written.
     pub fn create_directory(&mut self, path: &str) -> Result<(), Fat32Error> {
-        self.read_position = None;
+        self.forget_positions();
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         match self.find_entry(directory, component) {
@@ -675,7 +684,7 @@ impl<B: BlockDevice> Fat32<B> {
 
     /// Resizes a file, copying its prefix and zero-filling an extension.
     pub fn set_length(&mut self, path: &str, length: u64) -> Result<(), Fat32Error> {
-        self.read_position = None;
+        self.forget_positions();
         let entry = self.find_file(path)?;
         let old_size = entry.file_size as usize;
         let new_size = usize::try_from(length).map_err(|_| Fat32Error::NoSpace)?;
@@ -717,7 +726,7 @@ impl<B: BlockDevice> Fat32<B> {
 
     /// Deletes a file or an empty directory, invalidating entries before freeing clusters.
     pub fn delete_file(&mut self, path: &str) -> Result<(), Fat32Error> {
-        self.read_position = None;
+        self.forget_positions();
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         let entry = self.find_entry(directory, component)?;
@@ -753,7 +762,7 @@ impl<B: BlockDevice> Fat32<B> {
 
     /// Moves an entry without overwriting an existing destination.
     pub fn rename(&mut self, from: &str, to: &str) -> Result<(), Fat32Error> {
-        self.read_position = None;
+        self.forget_positions();
         let (source_parent, source_name) = split_parent(from)?;
         let (destination_parent, destination_name) = split_parent(to)?;
         long_entry_count(source_name).ok_or(Fat32Error::InvalidName)?;
@@ -1055,7 +1064,10 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     fn write_result(&mut self, path: &str, input: &[u8], replace: bool) -> Result<(), Fat32Error> {
-        self.read_position = None;
+        let end = self.append_position.take();
+        if replace {
+            self.read_position = None;
+        }
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         let existing = match self.find_entry(directory, component) {
@@ -1083,6 +1095,12 @@ impl<B: BlockDevice> Fat32<B> {
                     .ok_or(Fat32Error::NoSpace)?
             };
             let new_size_u32 = u32::try_from(new_size).map_err(|_| Fat32Error::NoSpace)?;
+            let known = end.filter(|end| {
+                end.first_cluster == entry.first_cluster && end.file_size == entry.file_size
+            });
+            if let Some(end) = known.filter(|_| !replace && previous_size != 0) {
+                return self.append_behind(&entry, end.last, input, new_size_u32);
+            }
             if previous_size != 0 {
                 self.validate_file_chain(entry.first_cluster, previous_size)?;
             } else if entry.first_cluster != 0 {
@@ -1169,6 +1187,11 @@ impl<B: BlockDevice> Fat32<B> {
         self.flush()
     }
 
+    fn forget_positions(&mut self) {
+        self.read_position = None;
+        self.append_position = None;
+    }
+
     /// The last cluster of a file, or `None` if its chain is longer than the file.
     fn last_cluster(&mut self, first: u32, size: usize) -> Result<Option<u32>, Fat32Error> {
         let mut cluster = first;
@@ -1221,7 +1244,13 @@ impl<B: BlockDevice> Fat32<B> {
             self.update_directory_entry(entry, entry.first_cluster, new_size)?;
         }
         // If this fails, nobody knows which size a power loss would leave. Both are right.
-        self.flush()
+        self.flush()?;
+        self.append_position = Some(AppendPosition {
+            first_cluster: entry.first_cluster,
+            file_size: new_size,
+            last: if allocation.count == 0 { last } else { allocation.last },
+        });
+        Ok(())
     }
 
     /// Takes new clusters off a file again whose entry still has the old size.
@@ -2174,7 +2203,7 @@ impl<B: BlockDevice> Fat32<B> {
             return Err(Fat32Error::NoSpace);
         }
         if count == 0 {
-            return Ok(Allocation { first: 0, count: 0 });
+            return Ok(Allocation { first: 0, last: 0, count: 0 });
         }
         self.flush_if_dirty()?;
         let generation = self.fat_generation;
@@ -2201,7 +2230,7 @@ impl<B: BlockDevice> Fat32<B> {
             previous = candidate;
             self.note_allocation(candidate);
         }
-        Ok(Allocation { first, count })
+        Ok(Allocation { first, last: previous, count })
     }
 
     fn allocation_error(&mut self, first: u32, error: Fat32Error, generation: u64) -> Fat32Error {
