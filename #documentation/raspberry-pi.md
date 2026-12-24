@@ -3,17 +3,17 @@
 ## What runs on the board today
 
 The board is a Raspberry Pi 1 Model B+. Linux is its normal system, and MantOS runs for a limited time.
-Native MantOS has run the ST7789 status display, a web server and a telnet shell. Programs can use about 440 MiB of memory. The PC received six native UDP events and a verified reply. All these results are from 2026-12-22. See [Results on the board](#results-on-the-board).
+It has a shell on the small display with a USB keyboard, kernel messages on an HDMI monitor, a web server, a telnet shell, and files over the network with 2 to 4 MB/s. Modules that crash are replaced while it runs. Programs can use about 440 MiB of memory. Not tested on the board: a USB mouse, and unplugging the keyboard or the network cable during a run. See [Results on the board](#results-on-the-board).
 
 The [system image](../kernel/arm/rust/src/system.rs) normally stops after a time limit and lets the watchdog return to Linux. `restart` and `--seconds 0` use the same watchdog. The main thread refreshes it once per second, but only if the USB thread has worked since the last time. So a kernel that hangs, or one that nobody can reach any more, ends in Linux after about 12 seconds. A user program that never ends does not reset the board. The [ARM README](../kernel/arm/rust/README.md) lists all images and build commands.
 
-There is no serial console. Tests use the ACT LED, packets and the SD log. Human-readable kernel text is retained in memory and can be read with `msh`'s `log` or `log -f` command; the display image is unchanged. Build and emulate first. A board run needs the rules and the manual procedure below.
+There is no serial console. Tests use the ACT LED, packets and the SD log. Human-readable kernel text is retained in memory and can be read with `msh`'s `log` or `log -f` command, and on an HDMI monitor. Build and emulate first. A board run needs the rules and the manual procedure below.
 
 ## HDMI kernel console
 
 The `mantos-system` image mirrors the shared 16 KiB kernel text log to HDMI: 120 columns and `height / 16` rows (at most 37) of the 8×16 Spleen font, light grey on black. Row 0 stays fixed and shows the MantOS version, available memory in MB and elapsed ticks; later rows wrap and scroll. The ST7789 status display continues to work independently. Other images do not enable HDMI. Firmware refusals are written to the log, and MantOS continues without an HDMI thread.
 
-QEMU's `raspi1ap` check takes a framebuffer screenshot and reads the header and web-server line with the same font. This checks the mailbox and renderer, not the physical monitor, real firmware pitch/depth, cache behavior or board timing. No board run is claimed here.
+QEMU's `raspi1ap` check takes a framebuffer screenshot and reads the header and web-server line with the same font. This checks the mailbox and renderer, not the physical monitor or board timing. On the board, the firmware gave a picture of 960x600 and the text was readable on a monitor on 2026-12-23.
 
 ## Recovery rules for every phase
 
@@ -165,6 +165,8 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-23 | Looking for answers at once instead of at the next clock tick | **Passed** | With the keyboard plugged in: up 3,872 KB/s, down 3,341 KB/s; 200 programs over the network in 1.7 s instead of 6.7 s; `f2c49f721d80…` |
 | 2026-12-23 | Files with a running clock, protected program memory, random TCP numbers, answer to Ctrl+C | **Passed** | Messages between programs: 0.7 ms for 4 KiB, 90 ms for 1 MiB in shared memory; up 2,602 KB/s, down 3,745 KB/s; `0376463cd3a3…` |
 | 2026-12-23 | Module manager; the watchdog notices a USB thread that hangs | **Passed** | A module crashed on purpose, its fallback answered, and a new version replaced it, all in 1.2 s; up 1,937 KB/s, down 3,065 KB/s; `342b748f86f1…` |
+| 2026-12-23 | The same, merged with the code for the tablet | **Passed** | Up 2,698 to 2,778 KB/s, down 3,156 to 3,897 KB/s in three rounds; messages: 0.5 ms for a small one, 60 ms for 1 MiB; `ca82761e0ad8…` |
+| 2026-12-24 | Kernel stacks of 32 KiB instead of 16, merged with the sharp tablet desktop | **Passed** | No stack was nearly full; up 2,604 to 3,274 KB/s, down 3,320 to 3,713 KB/s in three rounds; messages: 0.8 ms for a small one, 60 ms for 1 MiB; 201 programs in 2.1 s; `b9fb58fea219…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)

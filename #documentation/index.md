@@ -1,6 +1,6 @@
 # MantOS documentation
 
-MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Model B+ (ARMv6). Both machines run the same kernel logic and the same programs. The [roadmap](roadmap.md) shows what comes next.
+MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Model B+ (ARMv6). Both machines run the same kernel logic and the same programs. A port to the Galaxy Tab S uses the same kernel. The [roadmap](roadmap.md) shows what comes next.
 
 ## System
 
@@ -30,7 +30,7 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 
 ## Galaxy Tab S
 
-- [Galaxy Tab S](galaxy-tab.md): the start of a port, the rules that protect the tablet and all runs on it.
+- [Galaxy Tab S](galaxy-tab.md): the port, the rules that protect the tablet and all runs on it.
 
 ## Programs
 
