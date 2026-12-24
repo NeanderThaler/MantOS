@@ -13,9 +13,11 @@ This page describes the features and commands in the current source. The
 | Files | FAT32 reads and writes | Files of the kernel image, read only |
 | Files in memory | `/tmp`, empty after a restart | `/tmp`, empty after a restart |
 | Network | e1000, ARP, IPv4, TCP, UDP, DHCP, and DNS settings | USB Ethernet or serial link with the same shared stack |
-| Graphics | DISPI framebuffer and user-mode desktop | ST7789 status display |
-| Input | PS/2 keyboard and mouse | HID decoder and bounded input queues in diagnostic and self-test images |
-| Shells | `K>` kernel shell and user-mode `msh` | `msh` over telnet; no local keyboard shell in the system image |
+| Graphics | DISPI framebuffer and user-mode desktop | ST7789 display with `status` or a shell; kernel messages over HDMI |
+| Input | PS/2 keyboard and mouse | USB keyboards and mice, also behind the hub |
+| Shells | `K>` kernel shell and user-mode `msh` | `msh` over telnet, and with a USB keyboard on the small display |
+| Settings | YAML files in `/MantOS/conf` on the disk | The same files, part of the kernel image |
+| Modules | [Module manager](modules.md) with fallback versions | The same |
 | Storage | ATA/IDE PIO | No storage in the system image; separate SD log images exist |
 | Compiler | `mrustc` sample program | Not included in the system image |
 

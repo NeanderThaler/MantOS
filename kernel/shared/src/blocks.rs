@@ -1,8 +1,8 @@
-//! Hands out blocks of one, two or four pages of physical memory, and joins freed neighbors again.
+//! Hands out blocks of one to eight pages of physical memory, and joins freed neighbors again.
 
 use crate::pages::{MemoryRegion, PAGE_SIZE};
 
-pub const ORDERS: usize = 3;
+pub const ORDERS: usize = 4;
 
 /// The smallest block that holds this many bytes.
 pub const fn order_for(bytes: usize) -> usize {
@@ -390,7 +390,7 @@ impl BlockAllocator {
             return None;
         }
         let block = self.heads[source_order];
-        let mut splits = [(0u64, 0usize); 2];
+        let mut splits = [(0u64, 0usize); ORDERS - 1];
         let mut split_count = 0;
         let mut current_order = source_order;
         while current_order > order {
@@ -541,7 +541,7 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    const BASE: u64 = 0x4000;
+    const BASE: u64 = 0x8000;
     const PAGES: u64 = 64;
     const END: u64 = BASE + PAGES * PAGE_SIZE;
 
@@ -699,7 +699,7 @@ mod tests {
         assert_eq!(BlockAllocator::bitmap_words(PAGE_SIZE), 1);
         assert_eq!(BlockAllocator::bitmap_words(4 * PAGE_SIZE), 1);
         let mib = 1024 * 1024;
-        assert_eq!(BlockAllocator::bitmap_words(448 * mib), 4928);
+        assert_eq!(BlockAllocator::bitmap_words(448 * mib), 5152);
         let _ = BlockAllocator::bitmap_words(u64::MAX);
     }
 

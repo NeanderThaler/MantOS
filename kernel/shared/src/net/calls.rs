@@ -61,6 +61,7 @@ fn info<T: Target>(address: u64) -> i64 {
     }
 }
 
+#[inline(never)]
 fn send<T: Target>(
     address: u64,
     length: u64,
@@ -77,6 +78,7 @@ fn send<T: Target>(
     T::network(|stack| operation(stack, input))
 }
 
+#[inline(never)]
 fn receive<T: Target>(
     address: u64,
     length: u64,

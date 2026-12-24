@@ -72,6 +72,9 @@ pub const SYS_GFX_MODE: u64 = 57;
 /// Set in the width of [`SYS_GFX_MODE`] to only ask whether the size fills the
 /// screen.
 pub const GFX_MODE_CHECK: u64 = 1 << 31;
+/// As the width of [`SYS_GFX_MODE`], only asks how many pixels of the screen one
+/// of the program covers in each direction.
+pub const GFX_MODE_SCALE: u64 = 1 << 30;
 pub const SYS_PROCESS_NAME: u64 = 58;
 pub const SYS_NET_INFO: u64 = 59;
 pub const SYS_TICKS: u64 = 60;
@@ -102,6 +105,9 @@ pub const SYS_WIFI_SCAN: u64 = 84;
 pub const SYS_WIFI_NETWORKS: u64 = 85;
 pub const SYS_WIFI_CONNECT: u64 = 86;
 pub const SYS_WIFI_STATUS: u64 = 87;
+/// Battery percent in bits 0..7 and whether a cable supplies power in bit 8, or -1
+/// if there is no battery.
+pub const SYS_BATTERY: u64 = 100;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -206,6 +212,7 @@ pub fn copy_path<T: Target>(address: u64, output: &mut [u8; PATH_CAPACITY]) -> O
     None
 }
 
+#[inline(never)]
 fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
     if count > MAX_ARGUMENTS as u64 {
         return ERROR_INVALID_PATH;
@@ -279,6 +286,7 @@ fn argument_count<T: Target>() -> u64 {
     })
 }
 
+#[inline(never)]
 fn argument<T: Target>(index: u64, address: u64, capacity: u64) -> u64 {
     if index >= MAX_ARGUMENTS as u64 || capacity > PATH_CAPACITY as u64 {
         return ERROR_INVALID_OUTPUT;
@@ -383,6 +391,8 @@ fn ticks<T: Target>(address: u64) -> u64 {
     }
 }
 
+/// Large buffers stay out of `dispatch`: its stack is below every other call.
+#[inline(never)]
 fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 {
     if capacity > text_log::READ_CAPACITY as u64 {
         return ERROR_INVALID_OUTPUT;
