@@ -109,6 +109,7 @@ pub const SYS_RUN_STREAM: u64 = 91;
 pub const SYS_READ_STDIN: u64 = 92;
 pub const SYS_WRITE_ERROR: u64 = 93;
 pub const SYS_WAIT_EVENT_KIND: u64 = 94;
+pub const SYS_NET_MODULE_RING: u64 = 96;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -128,6 +129,13 @@ fn negative(error: i32) -> u64 {
 
 /// Answers a call, or returns -1 for an unknown number.
 pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
+    if crate::net::module_kernel::active()
+        && crate::messages::service_available::<T>(crate::net::module::SERVICE)
+    {
+        if let Some(result) = crate::net::module_forward::forward::<T>(number, first, second, third) {
+            return result;
+        }
+    }
     match number {
         SYS_EXIT => runtime::exit::<T>(first as i32),
         SYS_RUN => run::<T>(first, 0, 0),
@@ -143,6 +151,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
             let requested = u32::try_from(first).unwrap_or(u32::MAX);
             u64::from(T::wait_event(requested))
         }
+        SYS_NET_MODULE_RING => crate::net::module_kernel::attach_call::<T>(first) as u64,
         SYS_WAIT_EVENT_KIND => {
             let requested = u32::try_from(first).unwrap_or(u32::MAX);
             let mask = u32::try_from(second).unwrap_or(0);
@@ -249,6 +258,7 @@ pub(crate) fn copy_run<'a, T: Target>(
     Some(count)
 }
 
+#[inline(never)]
 fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
     let mut path_buffer = [0; PATH_CAPACITY];
     let mut buffers = [[0; PATH_CAPACITY]; MAX_ARGUMENTS];
@@ -315,6 +325,7 @@ fn argument_count<T: Target>() -> u64 {
     })
 }
 
+#[inline(never)]
 fn argument<T: Target>(index: u64, address: u64, capacity: u64) -> u64 {
     if index >= MAX_ARGUMENTS as u64 || capacity > PATH_CAPACITY as u64 {
         return ERROR_INVALID_OUTPUT;
@@ -431,13 +442,15 @@ fn date<T: Target>(address: u64) -> u64 {
     if !T::writable(address, 8) {
         return ERROR_INVALID_OUTPUT;
     }
-    match T::date() {
+    match crate::net::module_kernel::date::<T>().or_else(|| T::date()) {
         Some(seconds) if T::copy_to_user(address, &seconds.to_ne_bytes()) => 0,
         Some(_) => ERROR_INVALID_OUTPUT,
         None => negative(ERROR_NOT_FOUND),
     }
 }
 
+/// Large buffers stay out of `dispatch`: its stack is below every other call.
+#[inline(never)]
 fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 {
     if capacity > text_log::READ_CAPACITY as u64 {
         return ERROR_INVALID_OUTPUT;

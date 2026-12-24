@@ -4,7 +4,8 @@ The shared network stack in [net/stack.rs](../kernel/shared/src/net/stack.rs)
 implements Ethernet, ARP, IPv4, ICMP echo, TCP, and UDP. It does not touch a
 network card. Each target supplies received frames, the current time, and a way
 to send queued frames. Programs use the nonblocking socket calls in
-[calls.rs](../kernel/shared/src/net/calls.rs).
+[calls.rs](../kernel/shared/src/net/calls.rs). The optional user-mode
+[network module](network-module.md) describes the shared-ring path and recovery.
 
 ```mermaid
 flowchart LR

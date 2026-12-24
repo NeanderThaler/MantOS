@@ -16,11 +16,16 @@ use crate::usb::Error;
 
 static mut STACK: Stack = Stack::new();
 static mut MAC: Option<[u8; 6]> = None;
+static mut RESET_IN_FLIGHT: bool = false;
 
 /// Lets a program or the network thread use the stack.
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let status = interrupt_save();
     let stack = unsafe { &mut *addr_of_mut!(STACK) };
+    if mantos_core::net::module_kernel::take_lost() {
+        stack.module_lost();
+        mantos_core::net::module_kernel::restore_listeners_into(stack);
+    }
     stack.set_random_source(crate::random::random_word);
     stack.set_time(sched::cpu_stats().0);
     stack.set_clock_us(crate::clock::now_us());
@@ -75,7 +80,47 @@ pub(crate) fn pause(micros: u32) {
 
 /// Copies the next queued frame, so that the adapter can send it while programs
 /// go on.
+pub(crate) fn receive_frame(frame: &[u8]) {
+    if mantos_core::net::module_kernel::active() {
+        mantos_core::net::module_kernel::receive::<crate::process::Pi>(frame);
+    } else {
+        with_stack(|stack| stack.receive_frame(frame));
+    }
+}
+
+pub(crate) fn poll() {
+    if mantos_core::net::module_kernel::active() {
+        mantos_core::net::module_kernel::pump::<crate::process::Pi>();
+        if mantos_core::net::module_kernel::take_event() {
+            sched::notify(mantos_core::sched::EVENT_NETWORK);
+        }
+    } else {
+        with_stack(|stack| stack.poll());
+    }
+}
+
+pub(crate) fn frame_sent() {
+    if unsafe { RESET_IN_FLIGHT } {
+        mantos_core::net::module_kernel::reset_sent();
+        unsafe { RESET_IN_FLIGHT = false };
+    } else if mantos_core::net::module_kernel::active() {
+        mantos_core::net::module_kernel::frame_sent();
+    }
+}
+
 pub(crate) fn take_frame(buffer: &mut [u8]) -> Option<usize> {
+    if let Some(length) = mantos_core::net::module_kernel::peek_reset(buffer) {
+        unsafe { RESET_IN_FLIGHT = true };
+        return Some(length);
+    }
+    unsafe { RESET_IN_FLIGHT = false };
+    if mantos_core::net::module_kernel::take_event() {
+        sched::notify(mantos_core::sched::EVENT_NETWORK);
+    }
+    if mantos_core::net::module_kernel::active() {
+        mantos_core::net::module_kernel::pump::<crate::process::Pi>();
+        return mantos_core::net::module_kernel::peek_frame(buffer);
+    }
     with_stack(|stack| {
         let frame = stack.frame_to_send()?;
         let length = frame.len();
@@ -143,7 +188,7 @@ mod tablet {
                 match adapter.receive(frame) {
                     Ok(Some(length)) => {
                         errors = 0;
-                        with_stack(|stack| stack.receive_frame(&frame[..length]));
+                        receive_frame(&frame[..length]);
                     }
                     Ok(None) => break,
                     Err(error) => count_error(&mut errors, error)?,
@@ -152,11 +197,15 @@ mod tablet {
             let now = sched::cpu_stats().0;
             if now != polled {
                 polled = now;
-                with_stack(Stack::poll);
+                poll();
             }
             while let Some(length) = take_frame(outgoing) {
-                if let Err(error) = adapter.transmit_frame(&outgoing[..length]) {
-                    count_error(&mut errors, error)?;
+                match adapter.transmit_frame(&outgoing[..length]) {
+                    Ok(()) => frame_sent(),
+                    Err(error) => {
+                        count_error(&mut errors, error)?;
+                        break;
+                    }
                 }
             }
             if now >= link_checked + LINK_CHECK_TICKS {

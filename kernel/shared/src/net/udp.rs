@@ -39,6 +39,16 @@ impl Socket {
         self.in_use && self.owner == process
     }
 
+    pub fn clear(&mut self) {
+        self.in_use = false;
+        self.owner = 0;
+        self.local_port = 0;
+        self.peer_ip = 0;
+        self.peer_port = 0;
+        self.head = 0;
+        self.count = 0;
+    }
+
     pub(super) const EMPTY: Self = Self {
         in_use: false,
         owner: 0,

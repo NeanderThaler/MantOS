@@ -21,6 +21,7 @@ SECTIONS = {
         "process": "Processes and threads",
         "executables": "Executables",
         "network": "Network",
+        "network-module": "Network module",
         "graphics": "Graphics",
         "syscalls": "System calls",
         "messages": "Services and shared memory",

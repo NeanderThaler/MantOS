@@ -144,6 +144,7 @@ pub trait RoundStack {
     fn set_link(&mut self, link: Link);
     fn receive_frame(&mut self, frame: &[u8]);
     fn take_frame(&mut self, buffer: &mut [u8]) -> Option<usize>;
+    fn frame_sent(&mut self) {}
     fn poll(&mut self);
 }
 
@@ -230,7 +231,9 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     let frame = &mut frame_storage;
     if !state.active {
         // Nothing can be sent now, and it would be outdated later.
-        while stack.take_frame(&mut *frame).is_some() {}
+        while stack.take_frame(&mut *frame).is_some() {
+            stack.frame_sent();
+        }
     }
     let link = match network {
         None => Link::Missing,
@@ -302,8 +305,13 @@ fn serve_network<H: Host, S: RoundStack>(
     let outgoing = &mut frame[..MAX_FRAME];
     while let Some(length) = stack.take_frame(&mut *outgoing) {
         let sent = adapter.transmit(host.as_deref_mut(), &outgoing[..length]);
-        if sent.is_err() && state.has_failed() {
-            return false;
+        if sent.is_ok() {
+            stack.frame_sent();
+        } else {
+            if state.has_failed() {
+                return false;
+            }
+            break;
         }
         state.last_frame_ms = Some(now_ms);
     }

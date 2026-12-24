@@ -136,6 +136,20 @@ pub(crate) fn configured(name: &[u8; 32]) -> bool {
     manager(|manager| manager.slots.iter().any(|module| module.name == *name))
 }
 
+pub fn is_module<T: Target>(pid: u32) -> bool {
+    locked::<T, _>(|manager| {
+        manager.slots.iter().any(|module| module.pid == pid || module.candidate == pid)
+    })
+}
+
+pub fn is_network_module<T: Target>(pid: u32) -> bool {
+    locked::<T, _>(|manager| {
+        manager.slots.iter().any(|module| {
+            (module.pid == pid || module.candidate == pid) && module.text() == "netstack"
+        })
+    })
+}
+
 fn path<'a>(prefix: &str, module: &Module, output: &'a mut [u8; 64]) -> Option<&'a str> {
     let prefix = prefix.as_bytes();
     let length = prefix.len() + module.len();
@@ -412,6 +426,9 @@ fn start_module<T: Target>(module: &mut Module) -> bool {
 
 fn fail_active<T: Target>(module: &mut Module, reason: &str) {
     let pid = module.pid;
+    if module.text() == "netstack" {
+        crate::net::module_kernel::detach::<T>(pid);
+    }
     let candidate = module.candidate;
     module.pid = 0;
     module.candidate = 0;
@@ -447,6 +464,9 @@ fn promote<T: Target>(module: &mut Module) {
     module.started = T::now();
     module.deadline = module.started.saturating_add(READY);
     module.registered = module.pid;
+    if module.text() == "netstack" {
+        crate::net::module_kernel::detach::<T>(old);
+    }
     end::<T>(old);
     report::<T>("replaced", module, "ready");
 }
@@ -649,6 +669,9 @@ pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: 
                 module.candidate_deadline = 0;
                 module.registered = 0;
                 module.state = OFF;
+                if module.text() == "netstack" {
+                    crate::net::module_kernel::detach::<T>(active);
+                }
                 end::<T>(active);
                 end::<T>(candidate);
                 0

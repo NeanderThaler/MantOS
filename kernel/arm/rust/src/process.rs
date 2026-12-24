@@ -244,9 +244,16 @@ impl Target for Pi {
         memory::release(process);
     }
 
+    fn release_network(id: u32) {
+        if mantos_core::net::module_kernel::active() {
+            mantos_core::net::module_kernel::release::<Self>(id);
+        } else {
+            network::with_stack(|stack| stack.release_process(id));
+        }
+    }
+
     fn release_resources(id: u32) {
         screen::release(id);
-        network::with_stack(|stack| stack.release_process(id));
         terminal_calls::release_process::<Self>(id);
     }
 
@@ -276,6 +283,10 @@ impl Target for Pi {
 
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
         network::with_stack(operation)
+    }
+
+    fn network_mac() -> Option<[u8; 6]> {
+        network::configured_mac()
     }
 
     fn terminals() -> *mut Terminals {

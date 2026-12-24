@@ -107,16 +107,29 @@ static FILES: [RamEntry; 4] = [
         "MantOS",
         &[
             include!(concat!(env!("MANTOS_PROGRAMS"), "/settings.rs")),
-            #[cfg(feature = "test-modules")]
             RamEntry::directory("kernel", &[
-                RamEntry::directory("current", &[RamEntry::file(
-                    "test-module",
-                    include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/testmodule-current")),
-                )]),
-                RamEntry::directory("fallback", &[RamEntry::file(
-                    "test-module",
-                    include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/testmodule-fallback")),
-                )]),
+                RamEntry::directory("current", &[
+                    RamEntry::file(
+                        "netstack",
+                        include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/netstack-current")),
+                    ),
+                    #[cfg(feature = "test-modules")]
+                    RamEntry::file(
+                        "test-module",
+                        include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/testmodule-current")),
+                    ),
+                ]),
+                RamEntry::directory("fallback", &[
+                    RamEntry::file(
+                        "netstack",
+                        include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/netstack-fallback")),
+                    ),
+                    #[cfg(feature = "test-modules")]
+                    RamEntry::file(
+                        "test-module",
+                        include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/testmodule-fallback")),
+                    ),
+                ]),
             ]),
         ],
     ),
