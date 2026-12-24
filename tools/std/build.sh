@@ -48,7 +48,8 @@ build() {
     mkdir -p "$CACHE/bin/$target"
     cp "$CACHE/target/$target/$target/release/stdhello" "$CACHE/bin/$target/stdhello"
     cp "$CACHE/target/$target/$target/release/stdhello-panic" "$CACHE/bin/$target/stdhello-panic"
-    wc -c "$CACHE/bin/$target/stdhello" "$CACHE/bin/$target/stdhello-panic"
+    cp "$CACHE/target/$target/$target/release/stdtest" "$CACHE/bin/$target/stdtest"
+    wc -c "$CACHE/bin/$target/stdhello" "$CACHE/bin/$target/stdhello-panic" "$CACHE/bin/$target/stdtest"
 }
 
 build x86_64-unknown-mantos \

@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--program", type=Path, required=True)
     parser.add_argument("--panic-program", type=Path, required=True)
+    parser.add_argument("--test-program", type=Path, required=True)
     parser.add_argument("--qemu", default="qemu-system-arm")
     parser.add_argument("--password", default="")
     parser.add_argument("--run-dir", type=Path)
@@ -28,7 +29,7 @@ def main():
     directory.mkdir(parents=True, exist_ok=True)
     stick = directory / "stick.img"
     make_usb_fat32(stick)
-    for source, name in ((args.program, "stdhello"), (args.panic_program, "stdhello-panic")):
+    for source, name in ((args.program, "stdhello"), (args.panic_program, "stdhello-panic"), (args.test_program, "stdtest")):
         subprocess.run(["mcopy", "-o", "-i", f"{stick}@@4096", str(source), f"::/{name}"], check=True)
     (directory / "stdin.txt").write_bytes(b"terminal\n")
     subprocess.run(["mcopy", "-o", "-i", f"{stick}@@4096", str(directory / "stdin.txt"), "::/stdin.txt"], check=True)
@@ -36,16 +37,24 @@ def main():
     def session(user):
         user.expect("cat < /usb/stdhello > /tmp/stdhello", "")
         user.expect("cat < /usb/stdhello-panic > /tmp/stdhello-panic", "")
+        user.expect("cat < /usb/stdtest > /tmp/stdtest", "")
         user.expect("cat < /usb/stdin.txt > /tmp/stdin.txt", "")
         user.expect("/tmp/stdhello alpha beta alpha", 'Hello from std: {"alpha": 2, "beta": 1}\r\nsum 385\r\n')
-        user.expect("cat /usb/stdin.txt | /tmp/stdhello read-stdin", "Hello from std: {}\r\nsum 385\r\nstdin terminal\r\n")
-        output = user.command("/tmp/stdhello time-test")
+        user.expect("cat /usb/stdin.txt | /tmp/stdtest read-stdin", "Hello from std: {}\r\nsum 385\r\nstdin terminal\r\n")
+        output = user.command("/tmp/stdtest time-test")
         assert "time sleep-ok wall-" in output and ("wall-ok" in output or "wall-unknown" in output), output
         print(output)
-        user.expect("/tmp/stdhello env-test", "Hello from std: {}\r\nsum 385\r\nenv var-ok cwd-ok 1\r\n")
-        user.expect("/tmp/stdhello files-test", "Hello from std: {}\r\nsum 385\r\nfiles ok\r\n")
+        user.expect("/tmp/stdtest env-test", "Hello from std: {}\r\nsum 385\r\nenv var-ok cwd-ok 1\r\n")
+        user.expect("/tmp/stdtest files-test", "Hello from std: {}\r\nsum 385\r\nfiles ok\r\n")
+        output = user.command("/tmp/stdtest process-test")
+        assert "process ok" in output, output
+        print(output)
         output = user.command("/tmp/stdhello-panic")
-        assert "stdhello panic" in output and "Executable exited with an error" in output, output
+        assert "stdhello panic" in output and any(text in output for text in (
+            "Executable exited with an error",
+            "Program ended with status ",
+            "Program stopped by a fault",
+        )), output
         print(output)
 
     user = StickUser(directory, session)

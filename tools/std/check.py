@@ -2,8 +2,10 @@
 """Run the stdhello and panic binaries in a disposable PC QEMU disk."""
 
 import argparse
+import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -47,6 +49,63 @@ def connect(port):
             time.sleep(0.5)
 
 
+def serve_http(listener, errors):
+    try:
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(10)
+            request = b""
+            while b"\r\n\r\n" not in request:
+                request += connection.recv(4096)
+            body = b"x" * (200 * 1024)
+            connection.sendall(
+                b"HTTP/1.0 200 OK\r\nContent-Length: "
+                + str(len(body)).encode()
+                + b"\r\n\r\n"
+                + body
+            )
+    except Exception as error:
+        errors.append(error)
+    finally:
+        listener.close()
+
+
+def serve_udp(sock, errors):
+    try:
+        sock.settimeout(15)
+        _, address = sock.recvfrom(64)
+        sock.sendto(b"pong", address)
+    except Exception as error:
+        errors.append(error)
+    finally:
+        sock.close()
+
+
+def connect_listener(port, errors):
+    try:
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                connection = socket.create_connection(("127.0.0.1", port), 2)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+        with connection:
+            connection.settimeout(10)
+            connection.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            response = b""
+            while True:
+                part = connection.recv(4096)
+                if not part:
+                    break
+                response += part
+        assert response.endswith(b"hello"), response
+    except Exception as error:
+        errors.append(error)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -54,6 +113,7 @@ def main():
     parser.add_argument("--kernel", type=Path)
     parser.add_argument("--program", type=Path)
     parser.add_argument("--panic-program", type=Path)
+    parser.add_argument("--test-program", type=Path)
     parser.add_argument("--run-dir", type=Path)
     args = parser.parse_args()
     root = args.root.resolve()
@@ -61,6 +121,7 @@ def main():
     cache = Path.home() / ".cache/mantos-qa/std"
     program = args.program or cache / "bin/x86_64-unknown-mantos/stdhello"
     panic_program = args.panic_program or cache / "bin/x86_64-unknown-mantos/stdhello-panic"
+    test_program = args.test_program or cache / "bin/x86_64-unknown-mantos/stdtest"
     kernel = args.kernel or root / "kernel/x64/kernel64.bin"
     run_dir = args.run_dir or cache / "check-pc"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -68,14 +129,38 @@ def main():
     for folder in ("::/MantOS", "::/MantOS/conf"):
         subprocess.run(["mmd", "-D", "s", "-i", f"{disk}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    network = run_dir / "network.yml"
+    network.write_text(
+        "address: dhcp\nfallback: 10.0.2.15/24\n"
+        "gateway: 10.0.2.2\ndns: 10.0.2.3\ntime: 10.0.2.2\n"
+    )
+    _mcopy(disk, str(network), "::/MantOS/conf/network.yml")
+    http_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    http_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    http_listener.bind(("127.0.0.1", 0))
+    http_listener.listen(1)
+    http_port = http_listener.getsockname()[1]
+    http_errors = []
+    http_thread = threading.Thread(target=serve_http, args=(http_listener, http_errors), daemon=True)
+    http_thread.start()
+    udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp_socket.bind(("127.0.0.1", 0))
+    udp_port = udp_socket.getsockname()[1]
+    udp_errors = []
+    udp_thread = threading.Thread(target=serve_udp, args=(udp_socket, udp_errors), daemon=True)
+    udp_thread.start()
+    listener_port = _free_port()
+    while listener_port in (http_port, udp_port):
+        listener_port = _free_port()
     startup = run_dir / "startup.yml"
     startup.write_text(
-        "programs:\n  - /bin/telnetd\n  - /bin/stdhello " + "x" * 600 + "\n"
+        "programs:\n  - /bin/telnetd\n  - /bin/stdtest " + "x" * 600 + "\n"
     )
     _mcopy(disk, str(startup), "::/MantOS/conf/startup.yml")
     _mcopy(disk, str(_password_file(run_dir, PASSWORD)), "::/MantOS/conf/password.yml")
     _mcopy(disk, str(program), "::/bin/stdhello")
     _mcopy(disk, str(panic_program), "::/bin/stdhello-panic")
+    _mcopy(disk, str(test_program), "::/bin/stdtest")
     stdin_file = run_dir / "stdin.txt"
     stdin_file.write_bytes(b"terminal\n")
     _mcopy(disk, str(stdin_file), "::/stdin.txt")
@@ -88,16 +173,21 @@ def main():
     port = _free_port()
     telnet_port = _free_port()
     serial = run_dir / "serial.log"
+    qemu_command = _qemu_command(
+        "qemu-system-x86_64", serial, disk, port, telnet_port, listener_port
+    )
+    qemu_command = [item.replace("restrict=on", "restrict=off") for item in qemu_command]
     process = subprocess.Popen(
-        _qemu_command("qemu-system-x86_64", serial, disk, port, telnet_port),
+        qemu_command,
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
     )
     try:
         wait_serial(serial, process, b"telnetd: listening")
         wait_serial(serial, process, b"long-arg 600")
+        wait_serial(serial, process, b"DHCP: lease acquired")
         with connect(telnet_port) as client:
-            client.sendall(b"/bin/stdhello read-long-result\r\n")
+            client.sendall(b"/bin/stdtest read-long-result\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
             if b"long-result 600" not in output:
@@ -108,34 +198,71 @@ def main():
             if (b'Hello from std: {"alpha": 2, "beta": 1}' not in output
                     or b"sum 385" not in output):
                 raise RuntimeError(f"unexpected stdhello output: {output!r}")
-            client.sendall(b"cat /stdin.txt | /bin/stdhello read-stdin\r\n")
+            client.sendall(b"cat /stdin.txt | /bin/stdtest read-stdin\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
             if b"stdin terminal" not in output:
                 raise RuntimeError(f"stdin pipe missing: {output!r}")
-            client.sendall(b"/bin/stdhello time-test\r\n")
+            client.sendall(b"/bin/stdtest time-test\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
             if b"time sleep-ok wall-ok" not in output:
                 raise RuntimeError(f"time support missing: {output!r}")
-            client.sendall(b"/bin/stdhello env-test\r\n")
+            client.sendall(b"/bin/stdtest env-test\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
             if b"env var-ok cwd-ok " not in output:
                 raise RuntimeError(f"environment support missing: {output!r}")
-            client.sendall(b"/bin/stdhello files-test\r\n")
+            client.sendall(b"/bin/stdtest files-test\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
             if b"files ok" not in output:
                 raise RuntimeError(f"file support missing: {output!r}")
+            client.sendall(b"/bin/stdtest process-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"process ok" not in output:
+                raise RuntimeError(f"process test failed: {output!r}")
+            client.sendall(f"/bin/stdtest http-test {http_port}\r\n".encode())
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"http ok 204800" not in output:
+                raise RuntimeError(f"HTTP test failed: {output!r}")
+            http_thread.join(20)
+            assert not http_thread.is_alive() and not http_errors, http_errors
+            listener_errors = []
+            listener_thread = threading.Thread(
+                target=connect_listener, args=(listener_port, listener_errors), daemon=True
+            )
+            listener_thread.start()
+            client.sendall(b"/bin/stdtest listen-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"listen ok" not in output:
+                raise RuntimeError(f"listener test failed: {output!r}")
+            listener_thread.join(20)
+            assert not listener_thread.is_alive() and not listener_errors, listener_errors
+            client.sendall(f"/bin/stdtest udp-test {udp_port}\r\n".encode())
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"udp ok" not in output:
+                raise RuntimeError(f"UDP test failed: {output!r}")
+            udp_thread.join(20)
+            assert not udp_thread.is_alive() and not udp_errors, udp_errors
             client.sendall(b"/bin/stdhello-panic\r\n")
             panic = _read_until(client, b"msh> ")
             print(panic.decode("utf-8", "replace"))
             if b"stdhello panic" not in panic:
                 raise RuntimeError(f"panic message missing: {panic!r}")
-            if b"Executable exited with an error" not in panic:
+            if not any(text in panic for text in (
+                b"Executable exited with an error",
+                b"Program ended with status ",
+                b"Program stopped by a fault",
+            )):
                 raise RuntimeError(f"panic did not report a nonzero exit: {panic!r}")
     finally:
+        http_listener.close()
+        udp_socket.close()
         try:
             _monitor(process, "quit")
         except (OSError, BrokenPipeError):
