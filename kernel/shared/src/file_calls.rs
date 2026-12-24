@@ -21,6 +21,7 @@ const ERROR_OUTPUT: u64 = u64::MAX - 3;
 const ERROR_NOT_MOUNTED: u64 = u64::MAX - 4;
 
 /// Copies the path from the program and lets an operation use it with the files.
+#[inline(never)]
 fn with_path<T: Target>(
     address: u64,
     operation: impl FnOnce(&mut dyn FileSystem, &str) -> Option<u64>,
@@ -36,6 +37,7 @@ fn with_path<T: Target>(
 }
 
 /// Writes one name per line, with a `/` after the name of a directory.
+#[inline(never)]
 pub fn list<T: Target>(path: u64, output: u64) -> u64 {
     with_path::<T>(path, |files, path| {
         if !T::writable(output, LIST_CAPACITY) {
@@ -71,6 +73,7 @@ pub fn read<T: Target>(path: u64, output: u64) -> u64 {
 }
 
 /// `range` points to the offset and the length, two `u64` numbers.
+#[inline(never)]
 pub fn read_range<T: Target>(path: u64, range: u64, output: u64) -> u64 {
     with_path::<T>(path, |files, path| {
         let mut bytes = [0; 16];
@@ -110,6 +113,7 @@ pub fn make_directory<T: Target>(path: u64) -> u64 {
     with_path::<T>(path, |files, path| Some(files.create_directory(path).into()))
 }
 
+#[inline(never)]
 pub fn rename<T: Target>(from: u64, to: u64) -> u64 {
     let mut source_buffer = [0; FILE_PATH_CAPACITY];
     let mut destination_buffer = [0; FILE_PATH_CAPACITY];

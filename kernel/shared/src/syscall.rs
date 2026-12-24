@@ -264,6 +264,7 @@ pub(crate) fn copy_run<'a, T: Target>(
     Some(count)
 }
 
+#[inline(never)]
 fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
     let mut path_buffer = [0; PATH_CAPACITY];
     let mut buffers = [[0; PATH_CAPACITY]; MAX_ARGUMENTS];
@@ -330,6 +331,7 @@ fn argument_count<T: Target>() -> u64 {
     })
 }
 
+#[inline(never)]
 fn argument<T: Target>(index: u64, address: u64, capacity: u64) -> u64 {
     if index >= MAX_ARGUMENTS as u64 || capacity > PATH_CAPACITY as u64 {
         return ERROR_INVALID_OUTPUT;
@@ -453,6 +455,8 @@ fn date<T: Target>(address: u64) -> u64 {
     }
 }
 
+/// Large buffers stay out of `dispatch`: its stack is below every other call.
+#[inline(never)]
 fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 {
     if capacity > text_log::READ_CAPACITY as u64 {
         return ERROR_INVALID_OUTPUT;
