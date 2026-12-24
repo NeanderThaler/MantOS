@@ -448,6 +448,17 @@ impl<C: Copy> Default for Scheduler<C> {
     }
 }
 
+/// How many bytes of its stack a thread used at most. Stacks start as zeros above the
+/// guard word.
+///
+/// # Safety
+/// `stack` is the lowest address of a readable stack of `size` bytes.
+pub unsafe fn used_stack(stack: *const usize, size: usize) -> usize {
+    let words = size / size_of::<usize>();
+    let unused = (1..words).take_while(|&word| unsafe { stack.add(word).read() } == 0).count();
+    size - (unused + 1) * size_of::<usize>()
+}
+
 fn process_of(thread: usize) -> Option<usize> {
     thread.checked_sub(FIRST_PROCESS_THREAD)
 }
@@ -459,6 +470,20 @@ mod tests {
     use super::*;
     use std::boxed::Box;
     use std::vec::Vec;
+
+    #[test]
+    fn the_deepest_use_of_a_stack_is_found() {
+        let word = size_of::<usize>();
+        let mut stack = [0usize; 64];
+        stack[0] = 0x5afe;
+        assert_eq!(unsafe { used_stack(stack.as_ptr(), 64 * word) }, 0);
+        // Zeros further up belong to the used part.
+        stack[63] = 1;
+        stack[40] = 1;
+        assert_eq!(unsafe { used_stack(stack.as_ptr(), 64 * word) }, 24 * word);
+        stack[1] = 1;
+        assert_eq!(unsafe { used_stack(stack.as_ptr(), 64 * word) }, 63 * word);
+    }
 
     fn grown(chunks: usize) -> Scheduler<()> {
         let mut scheduler = Scheduler::new();

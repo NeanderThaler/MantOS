@@ -58,6 +58,7 @@ pub fn send<T: Target>(id: u64, scancode: u64) -> i64 {
 }
 
 /// Takes bytes from a terminal and copies them to the running process.
+#[inline(never)]
 fn receive<T: Target>(
     address: u64,
     length: u64,
@@ -98,6 +99,7 @@ pub fn receive_output<T: Target>(id: u64, address: u64, length: u64) -> i64 {
 }
 
 /// Writes output as the shell of a terminal.
+#[inline(never)]
 pub fn write_output<T: Target>(id: u64, address: u64, length: u64) -> i64 {
     if length > MAX_IO as u64 {
         return ERROR;

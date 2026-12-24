@@ -66,6 +66,7 @@ pub fn restart() -> ! {
 impl Target for Pc {
     type Files = crate::fs::PcFiles;
     type Console = crate::console::Console;
+    const STACK_SIZE: usize = crate::sched::STACK_SIZE as usize;
 
     fn interrupt_save() -> usize {
         crate::sched::interrupt_save() as usize
@@ -140,8 +141,8 @@ impl Target for Pc {
         crate::sched::kill_user(process);
     }
 
-    fn release_thread(process: usize) {
-        crate::sched::reap_user(process);
+    fn release_thread(process: usize) -> usize {
+        crate::sched::reap_user(process)
     }
 
     fn exit_thread() -> ! {
