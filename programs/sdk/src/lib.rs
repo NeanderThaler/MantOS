@@ -1229,13 +1229,16 @@ impl File {
         if self.handle == 0 {
             return None;
         }
-        let request = FileRequest { position, length: 0 };
-        let result = length_result(syscall2(
+        let mut request = FileRequest { position, length: 0 };
+        let result = syscall2(
             SYS_FILE_SEEK,
             from_u32(self.handle),
-            pointer(core::ptr::addr_of!(request)),
-        ))?;
-        self.position = result as u64;
+            mut_pointer(core::ptr::addr_of_mut!(request)),
+        );
+        if !result_equals(result, 0) {
+            return None;
+        }
+        self.position = request.position;
         Some(self.position)
     }
 

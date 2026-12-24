@@ -323,6 +323,12 @@ def _check_pipes(telnet_port):
         output = command(shell, f"worker verify /tmp/cp.bin 1048576 {checksum}")
         if b"verify-ok" not in output:
             raise RuntimeError(f"large cp checksum failed: {output!r}")
+        output = command(shell, "cp /tmp/cp.bin /TMP/../tmp/CP.bin")
+        if b"same file" not in output:
+            raise RuntimeError(f"cp of a file to itself was not refused: {output!r}")
+        output = command(shell, f"worker verify /tmp/cp.bin 1048576 {checksum}")
+        if b"verify-ok" not in output:
+            raise RuntimeError(f"cp of a file to itself damaged it: {output!r}")
         output = command(shell, "cat < /tmp/large.bin | grep x")
         if b"grep: line is too long" not in output:
             raise RuntimeError(f"early reader did not end the pipeline: {output!r}")

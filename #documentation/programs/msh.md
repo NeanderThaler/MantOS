@@ -11,7 +11,7 @@
 | `ls [path]` | List a directory, defaulting to the current directory |
 | `cat [path]` | Copy standard input to output, or write a file's contents |
 | `grep TEXT` | Print input lines containing `TEXT` |
-| `cp FROM TO` | Copy a file in 64 KiB pieces; its size is not limited by the shell buffer |
+| `cp FROM TO` | Copy a file of any size. If it fails in the middle, the target stays incomplete |
 | `rm FILE...` | Delete each file and report failures |
 | `mkdir FOLDER` | Create a folder with a short name in one that exists |
 | `cd [path]` | Change directory; no argument selects `/` |

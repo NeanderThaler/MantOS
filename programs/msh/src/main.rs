@@ -346,6 +346,11 @@ fn copy_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize
         path_error(b"cp", source, ": path too long\n");
         return;
     };
+    // Creating the target would empty the source.
+    if source_text.eq_ignore_ascii_case(destination_text) {
+        path_error(b"cp", source, ": source and target are the same file\n");
+        return;
+    }
     let Some(mut input) = sdk::File::open(source_text) else {
         path_error(b"cp", source, ": could not open file\n");
         return;

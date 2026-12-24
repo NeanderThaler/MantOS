@@ -95,7 +95,7 @@ The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to 
 | 108 | `SYS_FILE_OPEN` | `path: ptr`, `flags: word` | Returns a program-owned handle, or a negative error. Flags: read 1, write 2, create 4, exclusive 8, truncate 16, append 32. |
 | 109 | `SYS_FILE_READ` | `handle: word`, `out: ptr`, `request: in ptr` | Reads at `request.position` for at most `request.length` bytes and advances the handle. At most 65,536 bytes. |
 | 120 | `SYS_FILE_WRITE` | `handle: word`, `in: ptr`, `request: in ptr` | Writes `request.length` bytes at `request.position`; extends with zeroes and advances the handle. At most 65,536 bytes. |
-| 121 | `SYS_FILE_SEEK` | `handle: word`, `request: in/out ptr` | `request.length` is whence: 0 absolute, 1 current, 2 end; `request.position` is the displacement. Returns the new position. |
+| 121 | `SYS_FILE_SEEK` | `handle: word`, `request: in/out ptr` | `request.length` says from where: 0 start, 1 current position, 2 end. `request.position` is the distance, signed, and gets the new position. Returns `0`. |
 | 122 | `SYS_FILE_CLOSE` | `handle: word` | Closes an owned handle; returns `0` or `-1`. |
 | 123 | `SYS_FILE_STATUS` | `path: ptr`, `out: ptr` | Writes a 16-byte `FileStatus` with `size: u64` and `kind: u64` (1 file, 2 directory); returns `0`. |
 
