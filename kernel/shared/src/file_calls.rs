@@ -3,6 +3,7 @@
 use crate::files::FileSystem;
 use crate::keyboard_layout;
 use crate::runtime::Target;
+use crate::settings;
 use crate::syscall::{
     copy_path, ERROR_FILESYSTEM, ERROR_INVALID_OUTPUT, ERROR_INVALID_PATH, PATH_CAPACITY,
     READ_CAPACITY,
@@ -11,13 +12,15 @@ use crate::syscall::{
 const LIST_CAPACITY: usize = 4096;
 /// The longest name on a FAT disk, and the characters after it.
 const LINE_CAPACITY: usize = 258;
-const LAYOUT_PATH: &str = "/keyboard.conf";
-const LAYOUT_CAPACITY: usize = 256;
+/// Used before there was a folder for settings.
+const OLD_LAYOUT_PATH: &str = "/keyboard.conf";
+const LAYOUT_CAPACITY: usize = 512;
 
 const ERROR_OUTPUT: u64 = u64::MAX - 3;
 const ERROR_NOT_MOUNTED: u64 = u64::MAX - 4;
 
 /// Copies the path from the program and lets an operation use it with the files.
+#[inline(never)]
 fn with_path<T: Target>(
     address: u64,
     operation: impl FnOnce(&mut T::Files, &str) -> Option<u64>,
@@ -26,13 +29,14 @@ fn with_path<T: Target>(
     let Some(path) = copy_path::<T>(address, &mut buffer) else {
         return ERROR_INVALID_PATH;
     };
-    match T::files(|files| operation(files, path)) {
+    match T::files_with_interrupts(|files| operation(files, path)) {
         Some(result) => result.unwrap_or(ERROR_FILESYSTEM),
         None => ERROR_NOT_MOUNTED,
     }
 }
 
 /// Writes one name per line, with a `/` after the name of a directory.
+#[inline(never)]
 pub fn list<T: Target>(path: u64, output: u64) -> u64 {
     with_path::<T>(path, |files, path| {
         if !T::writable(output, LIST_CAPACITY) {
@@ -68,6 +72,7 @@ pub fn read<T: Target>(path: u64, output: u64) -> u64 {
 }
 
 /// `range` points to the offset and the length, two `u64` numbers.
+#[inline(never)]
 pub fn read_range<T: Target>(path: u64, range: u64, output: u64) -> u64 {
     with_path::<T>(path, |files, path| {
         let mut bytes = [0; 16];
@@ -103,6 +108,10 @@ pub fn delete<T: Target>(path: u64) -> u64 {
     with_path::<T>(path, |files, path| Some(files.delete(path).into()))
 }
 
+pub fn make_directory<T: Target>(path: u64) -> u64 {
+    with_path::<T>(path, |files, path| Some(files.create_directory(path).into()))
+}
+
 pub fn exists<T: Target>(path: u64) -> u64 {
     with_path::<T>(path, |files, path| Some(files.is_file(path).into()))
 }
@@ -115,10 +124,19 @@ pub fn is_directory<T: Target>(path: u64) -> u64 {
 #[inline(never)]
 pub fn reload_layout<T: Target>() -> bool {
     let mut bytes = [0; LAYOUT_CAPACITY];
-    T::files(|files| files.read(LAYOUT_PATH, &mut bytes))
+    let is_new = T::files(|files| files.is_file(settings::KEYBOARD)) == Some(true);
+    let path = if is_new { settings::KEYBOARD } else { OLD_LAYOUT_PATH };
+    let layout = T::files(|files| files.read(path, &mut bytes))
         .flatten()
         .and_then(|length| core::str::from_utf8(&bytes[..length]).ok())
-        .is_some_and(keyboard_layout::set_layout_from_config)
+        .and_then(|text| match is_new {
+            true => settings::keyboard_layout(text),
+            false => keyboard_layout::parse_layout_config(text),
+        });
+    if let Some(layout) = layout {
+        keyboard_layout::set_layout(layout);
+    }
+    layout.is_some()
 }
 
 #[cfg(test)]

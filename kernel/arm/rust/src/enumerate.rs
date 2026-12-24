@@ -1,6 +1,7 @@
 //! Fixed USB 2.0 path on the Pi 1 B+: LAN9514 hub, then its internal port only.
 
 use crate::usb::{Device, Error, Host, Setup};
+use crate::usb_descriptors::Function;
 
 const HUB: u8 = 1;
 const ETHERNET: u8 = 2;
@@ -33,68 +34,8 @@ fn word(bytes: &[u8], offset: usize) -> u16 {
 
 // SET_CONFIGURATION selects alternate zero. The hub can also advertise a
 // multi-TT alternate, which is unnecessary for the high-speed internal port.
-fn endpoints(address: u8, mut descriptors: &[u8]) -> Result<(u8, u8), Error> {
-    let class = if address == HUB { 9 } else { 0xff };
-    let mut next_alternate = 0;
-    let mut remaining = 0;
-    let mut seen = 0u32;
-    let (mut bulk_in, mut bulk_out) = (0, 0);
-    while !descriptors.is_empty() {
-        let len = descriptors[0] as usize;
-        if len < 2 || len > descriptors.len() {
-            return Err(Error::Descriptor);
-        }
-        let (d, rest) = descriptors.split_at(len);
-        descriptors = rest;
-        match d[1] {
-            4 if len == 9 => {
-                if remaining != 0 || d[2] != 0 || d[3] != next_alternate {
-                    return Err(Error::Descriptor);
-                }
-                if d[5] != class {
-                    return Err(Error::Unsupported);
-                }
-                if address == HUB && d[4] != 1 {
-                    return Err(Error::Descriptor);
-                }
-                next_alternate += 1;
-                remaining = d[4];
-                seen = 0;
-            }
-            5 if len == 7 && remaining > 0 => {
-                remaining -= 1;
-                let number = d[2] & 0x0f;
-                let input = d[2] & 0x80 != 0;
-                let bit = 1u32 << (number + if input { 16 } else { 0 });
-                if number == 0 || d[2] & 0x70 != 0 || seen & bit != 0 {
-                    return Err(Error::Descriptor);
-                }
-                seen |= bit;
-                let packet = word(d, 4);
-                match d[3] {
-                    3 if input && (1..=1024).contains(&packet) && (1..=16).contains(&d[6]) => {}
-                    2 if address == ETHERNET && packet == 512 => {
-                        if next_alternate == 1 {
-                            let endpoint = if input { &mut bulk_in } else { &mut bulk_out };
-                            if *endpoint != 0 {
-                                return Err(Error::Descriptor);
-                            }
-                            *endpoint = number;
-                        }
-                    }
-                    _ => return Err(Error::Unsupported),
-                }
-            }
-            _ => return Err(Error::Descriptor),
-        }
-    }
-    if next_alternate == 0
-        || remaining != 0
-        || (address == ETHERNET && (bulk_in == 0 || bulk_out == 0))
-    {
-        return Err(Error::Descriptor);
-    }
-    Ok((bulk_in, bulk_out))
+fn endpoints(function: Function, descriptors: &[u8]) -> Result<(u8, u8), Error> {
+    crate::usb_descriptors::endpoints(function, descriptors)
 }
 
 fn configure(host: &mut impl Host, address: u8) -> Result<(u8, u8), Error> {
@@ -104,6 +45,18 @@ fn configure(host: &mut impl Host, address: u8) -> Result<(u8, u8), Error> {
         return Err(Error::Descriptor);
     }
     let product = if address == HUB { 0x9514 } else { 0xec00 };
+    #[cfg(feature = "usb-thread")]
+    crate::usb_diagnosis::with_log(|log| {
+        log.device(
+            crate::usb_diagnosis::time_ms(),
+            if address == HUB { 1 } else { 0 },
+            word(&device, 8),
+            word(&device, 10),
+            device[4],
+            2,
+            address,
+        )
+    });
     if word(&device, 8) != 0x0424
         || word(&device, 10) != product
         || !(0x0200..0x0300).contains(&word(&device, 2))
@@ -131,7 +84,12 @@ fn configure(host: &mut impl Host, address: u8) -> Result<(u8, u8), Error> {
     if config[..9] != header {
         return Err(Error::Descriptor);
     }
-    let pair = endpoints(address, &config[9..total])?;
+    let function = if address == HUB {
+        Function::Hub
+    } else {
+        Function::Ethernet
+    };
+    let pair = endpoints(function, &config[9..total])?;
     transfer(host, address, 0, 9, header[5] as u16, 0, &mut [])?;
     Ok(pair)
 }
@@ -191,8 +149,8 @@ fn wait_port(host: &mut impl Host, resetting: bool) -> Result<(), Error> {
     Err(Error::Timeout)
 }
 
-/// The host has already enabled and reset its high-speed root port.
-pub fn ethernet(host: &mut impl Host) -> Result<Device, Error> {
+/// Enumerates the LAN9514 and returns its hub descriptor for later port scans.
+pub fn ethernet_and_hub(host: &mut impl Host) -> Result<(Device, [u8; 9]), Error> {
     configure(host, HUB)?;
     let mut hub = [0; 9];
     transfer(host, HUB, 0xa0, 6, 0x2900, 0, &mut hub)?;
@@ -205,11 +163,14 @@ pub fn ethernet(host: &mut impl Host) -> Result<Device, Error> {
     transfer(host, HUB, 0x23, 3, 4, PORT, &mut [])?; // PORT_RESET
     wait_port(host, true)?;
     let (bulk_in, bulk_out) = configure(host, ETHERNET)?;
-    Ok(Device {
-        address: ETHERNET,
-        bulk_in,
-        bulk_out,
-    })
+    Ok((
+        Device {
+            address: ETHERNET,
+            bulk_in,
+            bulk_out,
+        },
+        hub,
+    ))
 }
 
 #[cfg(test)]
@@ -362,7 +323,7 @@ mod tests {
     fn enumerates_only_internal_port_and_uses_advertised_configuration_and_endpoints() {
         let mut host = Fake::new();
         assert_eq!(
-            ethernet(&mut host),
+            ethernet_and_hub(&mut host).map(|(device, _)| device),
             Ok(Device {
                 address: 2,
                 bulk_in: 5,
@@ -376,7 +337,10 @@ mod tests {
     fn absent_internal_function_times_out_without_reset_or_port_scan() {
         let mut host = Fake::new();
         host.attached = false;
-        assert_eq!(ethernet(&mut host), Err(Error::Timeout));
+        assert_eq!(
+            ethernet_and_hub(&mut host).map(|(device, _)| device),
+            Err(Error::Timeout)
+        );
         assert!(!host.reset);
     }
 
@@ -392,7 +356,10 @@ mod tests {
         for &(replies, error) in cases {
             let mut host = Fake::new();
             host.replies = replies;
-            assert_eq!(ethernet(&mut host), Err(error));
+            assert_eq!(
+                ethernet_and_hub(&mut host).map(|(device, _)| device),
+                Err(error)
+            );
             assert_eq!(host.addressed, 1);
         }
     }
@@ -402,13 +369,19 @@ mod tests {
         for offset in [6, 7, 8, 10] {
             let mut host = Fake::new();
             host.hub[offset] = 0;
-            assert_eq!(ethernet(&mut host), Err(Error::Unsupported));
+            assert_eq!(
+                ethernet_and_hub(&mut host).map(|(device, _)| device),
+                Err(Error::Unsupported)
+            );
             assert_eq!(host.addressed, 0);
         }
         for offset in [7, 8, 10, 17] {
             let mut host = Fake::new();
             host.nic[offset] ^= 1;
-            assert_eq!(ethernet(&mut host), Err(Error::Unsupported));
+            assert_eq!(
+                ethernet_and_hub(&mut host).map(|(device, _)| device),
+                Err(Error::Unsupported)
+            );
             assert_eq!(host.addressed, 1);
         }
     }
@@ -432,7 +405,10 @@ mod tests {
         ] {
             let mut host = Fake::new();
             host.config[offset] = value;
-            assert!(ethernet(&mut host).is_err(), "byte {offset} = {value}");
+            assert!(
+                ethernet_and_hub(&mut host).is_err(),
+                "byte {offset} = {value}"
+            );
             assert_eq!(host.configured, 1);
         }
     }

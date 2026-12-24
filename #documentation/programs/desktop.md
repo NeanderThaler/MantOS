@@ -60,7 +60,7 @@ With the mouse:
 
 While selecting, turn the wheel or move the pointer above or below the window to reach more text. Copying joins lines that were only broken to fit the window, and leaves out empty space at line ends. The selection stays on its text while the window scrolls, and disappears when that text changes. Pasted line ends act like Enter, so **every complete pasted line runs as a command** in a shell.
 
-To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/DESKTOP.CFG`.
+To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/MantOS/conf/desktop.yml`, see [Settings](../settings.md).
 
 The system area of the taskbar shows the number of processes, on wide screens the used memory, and a Wi-Fi sign while the Wi-Fi is logged in; on the Galaxy Tab also the battery, with its percentage on wide screens and a bolt in it while a cable supplies power; nothing is shown that the system does not report. There is no clock, because the kernel only knows the time since the start. The System panel shows the process count as `Processes  N` and the used and total memory, lists active processes by PID with their CPU time, and updates once a second. It retains 16 entries and uses the last visible row for the number more when necessary. The kernel does not report program names, so only the desktop and the programs of its own windows have one.
 
@@ -104,7 +104,15 @@ Calculator-sized frames use the original 128-command payload. Applications can o
 
 The menu offers those of 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200, 2560×1440 and 2560×1600 that the display supports. The [Galaxy Tab S](../galaxy-tab.md) offers none: there the desktop works with 1280×800 and the screen draws it with 2560×1600 pixels, so the menu has no **Screen size**. Without a saved choice, the desktop keeps the size the system starts with, 1920×1080 on the PC. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
 
-`/DESKTOP.CFG` contains one line, such as `resolution=1280x720`. You can edit it, also with other sizes from 800×600 to 2560×1600. Those have no wallpaper unless you add one.
+`/MantOS/conf/desktop.yml` contains the size of the screen:
+
+```yaml
+screen:
+  width: 1280
+  height: 720
+```
+
+You can edit it, also with other sizes from 800×600 to 2560×1600. Those have no wallpaper unless you add one.
 
 When the size changes, windows that fill the screen or half of it do so again, an arrangement made with F6 is repeated, and all other windows are moved so that they stay visible. Below a width of 1200, the taskbar is more compact.
 

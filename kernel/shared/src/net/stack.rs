@@ -10,6 +10,8 @@ use super::dhcp::{self, DhcpClient};
 use super::frame::{self, Endpoint};
 use super::ipv4::{parse_ipv4, parse_udp};
 use super::{checksum, udp};
+use crate::settings;
+use crate::yaml::{self, Value};
 
 /// Where this machine is on the network.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,35 +67,41 @@ impl NetworkConfig {
         self
     }
 
-    /// Reads `address 192.168.1.5/24` and `gateway 192.168.1.1`, each on a line.
-    /// `address dhcp` can have `fallback 192.168.1.5/24` with a gateway.
-    pub fn parse(text: &str, mac: [u8; 6]) -> Option<Self> {
+    /// Reads the text of `network.yml`. An error is the number of the line, or
+    /// [`settings::INCOMPLETE`].
+    pub fn parse(text: &str, mac: [u8; 6]) -> Result<Self, usize> {
         let (mut address, mut fallback, mut gateway, mut dns) = (None, None, None, None);
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let (key, value) = line.trim().split_once(' ')?;
-            let value = value.trim();
-            let repeated = match (key, value) {
-                ("address", "dhcp") => address.replace(None).is_some(),
-                ("address", _) => address.replace(Some(parse_network(value)?)).is_some(),
-                ("fallback", _) => fallback.replace(parse_network(value)?).is_some(),
-                ("gateway", _) => gateway.replace(parse_address(value)?).is_some(),
+        // Returns whether the name comes for the first time.
+        let mut set = |name: &str, value: &str| {
+            Some(match (name, value) {
+                ("address", "dhcp") => address.replace(None).is_none(),
+                ("address", _) => address.replace(Some(parse_network(value)?)).is_none(),
+                ("fallback", _) => fallback.replace(parse_network(value)?).is_none(),
+                ("gateway", _) => gateway.replace(parse_address(value)?).is_none(),
                 ("dns", _) => {
                     let server = parse_address(value)?;
-                    if server == 0
-                        || server == u32::MAX
-                        || server >> 24 == 127
-                        || server >> 24 >= 224
-                    {
-                        return None;
-                    }
-                    dns.replace(server).is_some()
+                    let first = server >> 24;
+                    let usable = server != 0 && first != 127 && first < 224;
+                    usable && dns.replace(server).is_none()
                 }
-                _ => return None,
-            };
-            if repeated {
-                return None;
-            }
-        }
+                _ => false,
+            })
+        };
+        yaml::read(text, &mut |path, value| match (path, value) {
+            ([name], Value::Text(value)) => set(name, value) == Some(true),
+            _ => false,
+        })?;
+        Self::combine(mac, address, fallback, gateway, dns).ok_or(settings::INCOMPLETE)
+    }
+
+    /// Checks that the values fit together. An address of `None` means DHCP.
+    fn combine(
+        mac: [u8; 6],
+        address: Option<Option<(u32, u32)>>,
+        fallback: Option<(u32, u32)>,
+        gateway: Option<u32>,
+        dns: Option<u32>,
+    ) -> Option<Self> {
         let address = address?;
         if address.is_some() && fallback.is_some()
             || address.is_none() && dns.is_some() && fallback.is_none()
@@ -178,7 +186,7 @@ const TCP_HEADER: usize = 20;
 const MAX_TCP_PAYLOAD: usize = 1460;
 /// The longest frame without its checksum.
 pub const MAX_FRAME: usize = 1514;
-const SEND_CAPACITY: usize = 8 * 1024;
+const SEND_CAPACITY: usize = 16 * 1024;
 const RECEIVE_CAPACITY: usize = 16 * 1024;
 const NEIGHBORS: usize = 8;
 const MAX_SOCKETS: usize = 12;
@@ -205,6 +213,8 @@ const RETRANSMIT_TICKS: u64 = 50;
 const MAX_RETRANSMITS: u8 = 20;
 /// How long a closed descriptor's connection may take to finish (10 seconds).
 const LINGER_TICKS: u64 = 1000;
+/// Repeated confirmations that mean a segment was lost, not only overtaken.
+const DUPLICATES: u8 = 3;
 
 const TCP_FIN: u8 = 1 << 0;
 const TCP_SYN: u8 = 1 << 1;
@@ -215,16 +225,22 @@ const TCP_ACK: u8 = 1 << 4;
 const PROTOCOL_ICMP: u8 = 1;
 const PROTOCOL_TCP: u8 = 6;
 const PROTOCOL_UDP: u8 = 17;
-const INITIAL_SEQUENCE: u32 = 0x1357_9bdf;
+const DEFAULT_TCP_MSS: usize = 536;
+const PORT_BASE: u16 = 49152;
+const PORT_RANGE: u16 = 16384;
 
 pub const ERROR: i64 = -1;
 pub const WOULD_BLOCK: i64 = -2;
 pub const INVALID: i64 = -3;
+pub const CONNECT_REFUSED: i64 = -4;
+pub const CONNECT_TIMEOUT: i64 = -5;
+pub const CONNECT_NO_ROUTE: i64 = -6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TcpState {
     Closed,
     Listening,
+    SynSent,
     SynReceived,
     Established,
     FinWait1,
@@ -235,6 +251,8 @@ enum TcpState {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum LastPacket {
     None,
+    Arp,
+    Syn,
     SynAck,
     Data,
     Fin,
@@ -248,11 +266,14 @@ struct Socket {
     /// Listener whose `accept` has not returned this connection yet.
     pending: Option<usize>,
     closed_tick: u64,
+    connect_started: u64,
     state: TcpState,
     local_port: u16,
     peer_ip: u32,
     peer_mac: [u8; 6],
     peer_port: u16,
+    peer_mss: usize,
+    connect_result: i64,
     send_unacked: u32,
     send_next: u32,
     receive_next: u32,
@@ -260,9 +281,15 @@ struct Socket {
     window_end: u32,
     send_buffer: [u8; SEND_CAPACITY],
     send_len: usize,
-    unsent_start: usize,
-    unacked_start: usize,
-    last_len: usize,
+    /// Bytes at the start of the send buffer that are sent but not confirmed.
+    in_flight: usize,
+    /// How much the peer has space for.
+    peer_window: usize,
+    /// How much may be on its way, so that a slow network is not flooded.
+    congestion: usize,
+    /// After a loss, everything before this number is sent again when needed.
+    recover: Option<u32>,
+    duplicates: u8,
     receive_buffer: [u8; RECEIVE_CAPACITY],
     receive_len: usize,
     close_pending: bool,
@@ -278,20 +305,25 @@ impl Socket {
         owner: None,
         pending: None,
         closed_tick: 0,
+        connect_started: 0,
         state: TcpState::Closed,
         local_port: 0,
         peer_ip: 0,
         peer_mac: [0; 6],
         peer_port: 0,
+        peer_mss: 0,
+        connect_result: 0,
         send_unacked: 0,
         send_next: 0,
         receive_next: 0,
         window_end: 0,
         send_buffer: [0; SEND_CAPACITY],
         send_len: 0,
-        unsent_start: 0,
-        unacked_start: 0,
-        last_len: 0,
+        in_flight: 0,
+        peer_window: 0,
+        congestion: 0,
+        recover: None,
+        duplicates: 0,
         receive_buffer: [0; RECEIVE_CAPACITY],
         receive_len: 0,
         close_pending: false,
@@ -311,17 +343,22 @@ impl Socket {
     /// Forgets the connection. The buffers are large, and their contents beyond
     /// the lengths are unused.
     fn clear(&mut self) {
+        self.local_port = 0;
         self.peer_ip = 0;
         self.peer_mac = [0; 6];
         self.peer_port = 0;
+        self.peer_mss = 0;
+        self.connect_result = 0;
         self.send_unacked = 0;
         self.send_next = 0;
         self.receive_next = 0;
         self.window_end = 0;
         self.send_len = 0;
-        self.unsent_start = 0;
-        self.unacked_start = 0;
-        self.last_len = 0;
+        self.in_flight = 0;
+        self.peer_window = 0;
+        self.congestion = 0;
+        self.recover = None;
+        self.duplicates = 0;
         self.receive_len = 0;
         self.close_pending = false;
         self.peer_closed = false;
@@ -331,30 +368,89 @@ impl Socket {
         self.retransmits = 0;
     }
 
-    fn has_sent_all(&self) -> bool {
-        self.unsent_start == self.send_len && self.unacked_start == self.unsent_start
+    fn mss(&self) -> usize {
+        if self.peer_mss == 0 {
+            DEFAULT_TCP_MSS
+        } else {
+            self.peer_mss.min(MAX_TCP_PAYLOAD)
+        }
     }
 
-    /// Removes what the peer has received from the send buffer.
-    fn acknowledge(&mut self, acknowledgment: u32) {
-        let acknowledged = acknowledgment.wrapping_sub(self.send_unacked);
-        if acknowledged == 0 || acknowledged > self.send_next.wrapping_sub(self.send_unacked) {
-            return;
+    fn has_sent_all(&self) -> bool {
+        self.send_len == 0
+    }
+
+    fn establish(&mut self, window: usize) {
+        self.state = TcpState::Established;
+        self.last_packet = LastPacket::None;
+        self.retransmits = 0;
+        self.peer_window = window;
+        self.congestion = 4 * self.mss();
+    }
+
+    /// The length of the next segment, or zero if it must wait.
+    fn sendable(&self, now: u64) -> usize {
+        let waiting = self.send_len - self.in_flight;
+        let segment = waiting.min(self.mss());
+        let space = self.peer_window.min(self.congestion).saturating_sub(self.in_flight);
+        if space >= segment {
+            segment
+        } else if self.in_flight != 0 {
+            // A confirmation will make space for a full segment.
+            0
+        } else if space == 0 && now.wrapping_sub(self.last_tick) >= RETRANSMIT_TICKS {
+            // One byte asks a peer without space whether that has changed.
+            1
+        } else {
+            space
+        }
+    }
+
+    /// Removes what the peer has received from the send buffer. Returns whether
+    /// the first segment that is still missing must be sent again.
+    fn acknowledge(&mut self, acknowledgment: u32, window: usize, only: bool, now: u64) -> bool {
+        let acknowledged = acknowledgment.wrapping_sub(self.send_unacked) as usize;
+        if acknowledged > self.in_flight {
+            return false;
+        }
+        let previous = core::mem::replace(&mut self.peer_window, window);
+        if acknowledged == 0 {
+            if self.in_flight == 0 {
+                self.last_tick = now;
+                return false;
+            }
+            if window == 0 {
+                // It answers, so it is not gone.
+                self.retransmits = 0;
+                return false;
+            }
+            if previous == 0 {
+                return true;
+            }
+            if !only || window != previous || self.recover.is_some() {
+                return false;
+            }
+            self.duplicates += 1;
+            if self.duplicates < DUPLICATES {
+                return false;
+            }
+            self.recover = Some(self.send_next);
+            self.congestion = (self.in_flight / 2).max(2 * self.mss());
+            return true;
         }
         self.send_unacked = acknowledgment;
+        self.last_tick = now;
         self.retransmits = 0;
-        if self.last_packet == LastPacket::Data {
-            let received = (acknowledged as usize).min(self.last_len);
-            self.last_len -= received;
-            let end = self.unacked_start + received;
-            self.send_buffer.copy_within(end..self.send_len, 0);
-            self.send_len -= end;
-            self.unsent_start -= end;
-            self.unacked_start = 0;
-        }
-        if acknowledgment == self.send_next {
+        self.duplicates = 0;
+        self.send_buffer.copy_within(acknowledged..self.send_len, 0);
+        self.send_len -= acknowledged;
+        self.in_flight -= acknowledged;
+        self.congestion = (self.congestion + acknowledged).min(SEND_CAPACITY);
+        if self.in_flight == 0 {
             self.last_packet = LastPacket::None;
         }
+        self.recover = self.recover.filter(|end| end.wrapping_sub(acknowledgment) as i32 > 0);
+        self.recover.is_some()
     }
 
     fn window(&self) -> usize {
@@ -392,6 +488,7 @@ fn claim_socket(table: &mut [Socket], pid: u32) -> Option<usize> {
     socket.owner = Some(pid);
     socket.pending = None;
     socket.closed_tick = 0;
+    socket.connect_started = 0;
     socket.local_port = 0;
     Some(index)
 }
@@ -492,6 +589,31 @@ fn put32(bytes: &mut [u8], offset: usize, value: u32) {
 
 fn mac_at(bytes: &[u8], offset: usize) -> [u8; 6] {
     core::array::from_fn(|index| bytes[offset + index])
+}
+
+fn tcp_mss(segment: &[u8], header_length: usize) -> Option<usize> {
+    let mut mss = DEFAULT_TCP_MSS;
+    let mut at = TCP_HEADER;
+    while at < header_length {
+        match segment[at] {
+            0 => break,
+            1 => at += 1,
+            kind => {
+                let length = usize::from(*segment.get(at + 1)?);
+                if length < 2 || at + length > header_length {
+                    return None;
+                }
+                if kind == 2 && length == 4 {
+                    let value = usize::from(get16(segment, at + 2));
+                    if value != 0 {
+                        mss = value.min(MAX_TCP_PAYLOAD);
+                    }
+                }
+                at += length;
+            }
+        }
+    }
+    Some(mss)
 }
 
 #[derive(Clone, Copy)]
@@ -628,6 +750,9 @@ pub struct Stack {
     /// The place that the next unknown neighbor takes.
     next_neighbor: usize,
     packet_id: u16,
+    secret: u64,
+    random_source: Option<fn() -> Option<u32>>,
+    next_port: u16,
     now: u64,
     event: bool,
     link: Link,
@@ -653,6 +778,9 @@ impl Stack {
             neighbors: [Neighbor { ip: 0, mac: [0; 6] }; NEIGHBORS],
             next_neighbor: 0,
             packet_id: 0,
+            secret: 0,
+            random_source: None,
+            next_port: 0,
             now: 0,
             event: false,
             link: Link::Missing,
@@ -685,11 +813,17 @@ impl Stack {
         for socket in &mut self.sockets {
             if !matches!(socket.state, TcpState::Closed | TcpState::Listening) {
                 let pending = socket.pending.is_some();
+                let connecting = socket.state == TcpState::SynSent;
+                let peer = (socket.peer_ip, socket.peer_port);
                 socket.state = TcpState::Closed;
                 socket.clear();
+                if connecting {
+                    (socket.peer_ip, socket.peer_port) = peer;
+                }
                 socket.pending = None;
                 socket.local_port = 0;
                 socket.closed_tick = self.now;
+                socket.connect_result = CONNECT_NO_ROUTE;
                 socket.address_lost = true;
                 if pending {
                     socket.owner = None;
@@ -909,13 +1043,17 @@ impl Stack {
         });
     }
 
-    /// Returns the address of the next machine on the way, or asks for it.
-    fn resolve(&mut self, destination: u32) -> Option<[u8; 6]> {
-        let next = if self.config.is_neighbor(destination) {
+    fn next_hop(&self, destination: u32) -> u32 {
+        if self.config.is_neighbor(destination) {
             destination
         } else {
             self.config.gateway
-        };
+        }
+    }
+
+    /// Returns the address of the next machine on the way, or asks for it.
+    fn resolve(&mut self, destination: u32) -> Option<[u8; 6]> {
+        let next = self.next_hop(destination);
         let mac = self.known_mac(next);
         if mac.is_none() {
             self.send_arp(1, next, [0; 6], [0xff; 6]);
@@ -1037,6 +1175,56 @@ impl Stack {
         }
     }
 
+    fn mix64(mut value: u64) -> u64 {
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        value ^ (value >> 31)
+    }
+
+    // There is no real random source yet; this only makes initial values vary.
+    fn seed(&mut self) {
+        if self.secret != 0 {
+            return;
+        }
+        let mac = u64::from_be_bytes([
+            0, 0, self.config.mac[0], self.config.mac[1], self.config.mac[2],
+            self.config.mac[3], self.config.mac[4], self.config.mac[5],
+        ]);
+        let addresses = u64::from(self.config.ip) << 32 | u64::from(self.config.gateway);
+        self.secret = Self::mix64(
+            self.now.rotate_left(17) ^ self.received.rotate_left(29) ^ mac ^ addresses,
+        );
+        if self.secret == 0 {
+            self.secret = 1;
+        }
+        if self.next_port == 0 {
+            self.next_port = PORT_BASE + (self.secret as u16 % PORT_RANGE);
+        }
+    }
+
+    fn allocate_port(&mut self) -> Option<u16> {
+        self.seed();
+        for _ in 0..PORT_RANGE {
+            let port = self.next_port;
+            self.next_port = if port == u16::MAX { PORT_BASE } else { port + 1 };
+            if self.sockets.iter().all(|socket| socket.local_port != port) {
+                return Some(port);
+            }
+        }
+        None
+    }
+
+    /// Uses the target's random source for each new connection. Without it, a
+    /// handshake is refused instead of using a predictable sequence number.
+    fn initial_sequence(&mut self) -> Option<u32> {
+        let source = self.random_source?;
+        source()
+    }
+
+    pub fn set_random_source(&mut self, source: fn() -> Option<u32>) {
+        self.random_source = Some(source);
+    }
+
     fn handle_ping(&mut self, source_ip: u32, message: &[u8], source_mac: [u8; 6]) {
         if message.len() < 8 || checksum::ipv4(message) != 0 {
             return;
@@ -1090,6 +1278,10 @@ impl Stack {
         if socket.peer_ip == 0 || data.len() > MAX_TCP_PAYLOAD {
             return false;
         }
+        let length_limit = socket.mss();
+        if data.len() > length_limit {
+            return false;
+        }
         let payload = &socket.send_buffer[data];
         let window = socket.window();
         let queued = self.queue.push(|frame| {
@@ -1126,34 +1318,44 @@ impl Stack {
 
     /// Drops a connection immediately and tells the peer.
     fn abort(&mut self, index: usize) {
-        if !matches!(self.sockets[index].state, TcpState::Closed | TcpState::Listening) {
+        if !matches!(self.sockets[index].state, TcpState::Closed | TcpState::Listening)
+            && self.sockets[index].peer_mac != [0; 6]
+        {
             self.send_flags(index, TCP_RST, self.sockets[index].send_next);
         }
         self.sockets[index].state = TcpState::Closed;
         self.sockets[index].clear();
+        self.sockets[index].local_port = 0;
         self.event = true;
     }
 
-    /// Sends the next data, or the end of the connection once all is received.
-    /// Only one segment is on its way at a time.
+    /// Sends what the peer has space for, or the end of the connection once all is
+    /// received.
     fn send_next(&mut self, index: usize) {
-        let socket = &self.sockets[index];
-        if socket.state != TcpState::Established || socket.unacked_start != socket.unsent_start {
-            return;
-        }
-        let start = socket.unsent_start;
-        let length = (socket.send_len - start).min(MAX_TCP_PAYLOAD);
-        let sequence = socket.send_next;
         let now = self.now;
-        if length != 0 {
-            if self.send_segment(index, TCP_PSH | TCP_ACK, sequence, start..start + length) {
-                let socket = &mut self.sockets[index];
-                socket.unsent_start += length;
-                socket.send_next = sequence.wrapping_add(length as u32);
-                socket.last_len = length;
+        loop {
+            let socket = &self.sockets[index];
+            if socket.state != TcpState::Established {
+                return;
+            }
+            let length = socket.sendable(now);
+            if length == 0 {
+                break;
+            }
+            let (start, sequence) = (socket.in_flight, socket.send_next);
+            if !self.send_segment(index, TCP_PSH | TCP_ACK, sequence, start..start + length) {
+                return;
+            }
+            let socket = &mut self.sockets[index];
+            socket.in_flight += length;
+            socket.send_next = sequence.wrapping_add(length as u32);
+            if start == 0 {
                 socket.expect_answer(LastPacket::Data, now);
             }
-        } else if socket.close_pending && self.send_flags(index, TCP_FIN, sequence) {
+        }
+        let socket = &self.sockets[index];
+        let sequence = socket.send_next;
+        if socket.close_pending && socket.has_sent_all() && self.send_flags(index, TCP_FIN, sequence) {
             let socket = &mut self.sockets[index];
             socket.send_next = sequence.wrapping_add(1);
             socket.state = if socket.peer_closed {
@@ -1162,6 +1364,54 @@ impl Stack {
                 TcpState::FinWait1
             };
             socket.expect_answer(LastPacket::Fin, now);
+        }
+    }
+
+    /// Sends the first segment again that the peer has not confirmed.
+    fn send_missing(&mut self, index: usize) {
+        let socket = &self.sockets[index];
+        let length = socket.in_flight.min(socket.mss());
+        self.send_segment(index, TCP_PSH | TCP_ACK, socket.send_unacked, 0..length);
+        self.sockets[index].last_tick = self.now;
+    }
+
+    fn connect_failed(&mut self, index: usize, result: i64) {
+        let socket = &mut self.sockets[index];
+        let peer = (socket.peer_ip, socket.peer_port);
+        socket.state = TcpState::Closed;
+        socket.clear();
+        (socket.peer_ip, socket.peer_port) = peer;
+        socket.local_port = 0;
+        socket.connect_result = result;
+        self.event = true;
+    }
+
+    fn start_syn(&mut self, index: usize) {
+        let ip = self.sockets[index].peer_ip;
+        if self.sockets[index].last_packet == LastPacket::Arp
+            && self.sockets[index].peer_mac == [0; 6]
+            && self.known_mac(self.next_hop(ip)).is_none()
+            && self.now.wrapping_sub(self.sockets[index].last_tick) < RETRANSMIT_TICKS
+        {
+            return;
+        }
+        let retry = self.sockets[index].last_packet == LastPacket::Syn;
+        let Some(mac) = self.resolve(ip) else {
+            self.sockets[index].last_packet = LastPacket::Arp;
+            self.sockets[index].last_tick = self.now;
+            return;
+        };
+        self.sockets[index].peer_mac = mac;
+        let sequence = self.sockets[index].send_unacked;
+        if self.send_segment(index, TCP_SYN, sequence, 0..0) {
+            if retry {
+                self.sockets[index].last_tick = self.now;
+            } else {
+                self.sockets[index].expect_answer(LastPacket::Syn, self.now);
+            }
+        } else {
+            self.sockets[index].last_packet = LastPacket::Arp;
+            self.sockets[index].last_tick = self.now;
         }
     }
 
@@ -1174,17 +1424,34 @@ impl Stack {
             return;
         }
         if socket.retransmits >= MAX_RETRANSMITS {
-            self.abort(index);
+            if socket.state == TcpState::SynSent {
+                self.connect_failed(index, CONNECT_TIMEOUT);
+            } else {
+                self.abort(index);
+            }
             return;
         }
         match socket.last_packet {
             LastPacket::None => {}
+            LastPacket::Arp => {
+                self.start_syn(index);
+                self.sockets[index].retransmits += 1;
+                return;
+            }
+            LastPacket::Syn => {
+                self.start_syn(index);
+                self.sockets[index].retransmits += 1;
+                return;
+            }
             LastPacket::SynAck => {
-                self.send_flags(index, TCP_SYN, INITIAL_SEQUENCE);
+                let sequence = socket.send_unacked;
+                self.send_flags(index, TCP_SYN | TCP_ACK, sequence);
             }
             LastPacket::Data => {
-                let data = socket.unacked_start..socket.unacked_start + socket.last_len;
-                self.send_segment(index, TCP_PSH | TCP_ACK, socket.send_unacked, data);
+                let socket = &mut self.sockets[index];
+                socket.recover = Some(socket.send_next);
+                socket.congestion = socket.mss();
+                self.send_missing(index);
             }
             LastPacket::Fin => {
                 self.send_flags(index, TCP_FIN, socket.send_next.wrapping_sub(1));
@@ -1211,6 +1478,23 @@ impl Stack {
                 self.abort(index);
                 continue;
             }
+            if self.sockets[index].state == TcpState::SynSent {
+                if self.config.ip == 0 || self.link != Link::Up {
+                    self.connect_failed(index, CONNECT_NO_ROUTE);
+                    continue;
+                }
+                if self.now.wrapping_sub(self.sockets[index].connect_started)
+                    > RETRANSMIT_TICKS * u64::from(MAX_RETRANSMITS) {
+                    self.connect_failed(index, CONNECT_TIMEOUT);
+                    continue;
+                }
+                if self.sockets[index].peer_mac == [0; 6]
+                    || self.sockets[index].last_packet == LastPacket::None
+                    || self.sockets[index].last_packet == LastPacket::Arp
+                {
+                    self.start_syn(index);
+                }
+            }
             self.send_next(index);
             self.retransmit(index);
             self.announce_space(index);
@@ -1226,7 +1510,18 @@ impl Stack {
 
     /// Starts the handshake for a new client on its own socket, so that the listener
     /// stays available. The normal retransmission timer resends a lost reply.
-    fn open_connection(&mut self, ip: u32, mac: [u8; 6], port: u16, local_port: u16, sequence: u32) {
+    fn open_connection(
+        &mut self,
+        ip: u32,
+        mac: [u8; 6],
+        port: u16,
+        local_port: u16,
+        sequence: u32,
+        peer_mss: usize,
+    ) {
+        let Some(initial) = self.initial_sequence() else {
+            return;
+        };
         let Some(index) = claim_for_listener(&mut self.sockets, local_port) else {
             return;
         };
@@ -1234,12 +1529,13 @@ impl Stack {
         socket.peer_ip = ip;
         socket.peer_mac = mac;
         socket.peer_port = port;
-        socket.send_unacked = INITIAL_SEQUENCE;
-        socket.send_next = INITIAL_SEQUENCE.wrapping_add(1);
+        socket.peer_mss = peer_mss;
+        socket.send_unacked = initial;
+        socket.send_next = initial.wrapping_add(1);
         socket.receive_next = sequence.wrapping_add(1);
         socket.state = TcpState::SynReceived;
         socket.expect_answer(LastPacket::SynAck, self.now);
-        self.send_flags(index, TCP_SYN, INITIAL_SEQUENCE);
+        self.send_flags(index, TCP_SYN | TCP_ACK, initial);
     }
 
     fn handle_tcp(&mut self, source_ip: u32, segment: &[u8], source_mac: [u8; 6]) {
@@ -1250,9 +1546,13 @@ impl Stack {
         if !(TCP_HEADER..=segment.len()).contains(&header_length) {
             return;
         }
+        let Some(peer_mss) = tcp_mss(segment, header_length) else {
+            return;
+        };
         let (source_port, destination_port) = (get16(segment, 0), get16(segment, 2));
         let (sequence, acknowledgment) = (get32(segment, 4), get32(segment, 8));
         let flags = segment[13];
+        let window = usize::from(get16(segment, 14));
         let payload = &segment[header_length..];
 
         let connection = self.sockets.iter().position(|socket| {
@@ -1263,55 +1563,104 @@ impl Stack {
         });
         let Some(index) = connection else {
             if flags & (TCP_SYN | TCP_ACK | TCP_RST) == TCP_SYN {
-                self.open_connection(source_ip, source_mac, source_port, destination_port, sequence);
+                self.open_connection(
+                    source_ip,
+                    source_mac,
+                    source_port,
+                    destination_port,
+                    sequence,
+                    peer_mss,
+                );
             }
             return;
         };
-        let socket = &mut self.sockets[index];
         if flags & TCP_RST != 0 {
-            socket.state = TcpState::Closed;
-            socket.clear();
+            if self.sockets[index].state == TcpState::SynSent {
+                if flags != (TCP_RST | TCP_ACK)
+                    || !payload.is_empty()
+                    || acknowledgment != self.sockets[index].send_next
+                {
+                    return;
+                }
+                self.connect_failed(index, CONNECT_REFUSED);
+            } else {
+                self.sockets[index].state = TcpState::Closed;
+                self.sockets[index].clear();
+                self.sockets[index].local_port = 0;
+                self.event = true;
+            }
             return;
         }
-        let confirms_all = flags & TCP_ACK != 0 && acknowledgment == socket.send_next;
-        match socket.state {
+        let confirms_all = flags & TCP_ACK != 0
+            && acknowledgment == self.sockets[index].send_next;
+        match self.sockets[index].state {
+            TcpState::SynSent => {
+                if flags != (TCP_SYN | TCP_ACK)
+                    || !payload.is_empty()
+                    || acknowledgment != self.sockets[index].send_next
+                {
+                    return;
+                }
+                let socket = &mut self.sockets[index];
+                socket.receive_next = sequence.wrapping_add(1);
+                socket.send_unacked = acknowledgment;
+                socket.peer_mss = peer_mss;
+                socket.establish(window);
+                self.send_ack(index);
+            }
             TcpState::SynReceived => {
-                if confirms_all && sequence == socket.receive_next {
+                if confirms_all && sequence == self.sockets[index].receive_next {
+                    let socket = &mut self.sockets[index];
                     socket.send_unacked = acknowledgment;
-                    socket.state = TcpState::Established;
-                    socket.last_packet = LastPacket::None;
-                    socket.retransmits = 0;
+                    socket.establish(window);
                 } else {
                     if flags & TCP_SYN != 0 {
-                        self.send_flags(index, TCP_SYN, INITIAL_SEQUENCE);
+                        let sequence = self.sockets[index].send_unacked;
+                        self.send_flags(index, TCP_SYN | TCP_ACK, sequence);
                     }
                     return;
                 }
             }
             TcpState::Established => {
-                if flags & TCP_ACK != 0 {
-                    socket.acknowledge(acknowledgment);
+                if flags & TCP_SYN != 0 {
+                    if flags == (TCP_SYN | TCP_ACK)
+                        && acknowledgment == self.sockets[index].send_next
+                        && sequence.wrapping_add(1) == self.sockets[index].receive_next
+                    {
+                        self.send_ack(index);
+                    }
+                    return;
+                }
+                let only = payload.is_empty() && flags & TCP_FIN == 0;
+                if flags & TCP_ACK != 0
+                    && self.sockets[index].acknowledge(acknowledgment, window, only, self.now)
+                {
+                    self.send_missing(index);
                 }
             }
             TcpState::FinWait1 | TcpState::LastAck => {
                 if confirms_all {
-                    socket.state = TcpState::Closed;
-                    socket.last_packet = LastPacket::None;
+                    self.sockets[index].state = TcpState::Closed;
+                    self.sockets[index].last_packet = LastPacket::None;
                 }
-                if socket.state == TcpState::LastAck {
+                if self.sockets[index].state == TcpState::LastAck {
                     return;
                 }
             }
             TcpState::Closed | TcpState::Listening => return,
         }
         // A peer that waits for space asks with an old number and no data.
-        let asks = flags & (TCP_SYN | TCP_FIN) == 0 && sequence != self.sockets[index].receive_next;
+        let asks = flags & (TCP_SYN | TCP_FIN) == 0
+            && sequence != self.sockets[index].receive_next;
         if !payload.is_empty() || asks {
             self.sockets[index].store(sequence, payload);
             self.send_ack(index);
         }
         if flags & TCP_FIN != 0 {
             self.handle_fin(index, sequence.wrapping_add(payload.len() as u32));
+        }
+        if self.sockets[index].state == TcpState::Closed {
+            self.sockets[index].local_port = 0;
         }
         // An answer can follow at once instead of at the next tick.
         self.send_next(index);
@@ -1325,6 +1674,7 @@ impl Stack {
             socket.close_pending = true;
             if socket.state == TcpState::FinWait1 {
                 socket.state = TcpState::Closed;
+                socket.local_port = 0;
                 socket.last_packet = LastPacket::None;
             }
         }
@@ -1350,6 +1700,7 @@ impl Stack {
                 if taken || socket.state != TcpState::Closed {
                     return ERROR;
                 }
+                socket.clear();
                 socket.local_port = port;
                 0
             }
@@ -1364,7 +1715,9 @@ impl Stack {
         if socket.state != TcpState::Closed || socket.local_port == 0 {
             return ERROR;
         }
+        let port = socket.local_port;
         socket.clear();
+        socket.local_port = port;
         socket.state = TcpState::Listening;
         0
     }
@@ -1379,6 +1732,85 @@ impl Stack {
             return ERROR;
         }
         take_pending(&mut self.sockets, listener).map_or(WOULD_BLOCK, |index| index as i64)
+    }
+
+    /// Starts or queries an outgoing TCP connection without blocking.
+    pub fn connect(&mut self, pid: u32, fd: u64, ip: u32, port: u16) -> i64 {
+        let Ok(index) = usize::try_from(fd) else {
+            return INVALID;
+        };
+        if !self.sockets.get(index).is_some_and(|socket| socket.owner == Some(pid))
+            || ip == 0
+            || port == 0
+        {
+            return INVALID;
+        }
+        if self.sockets[index].state == TcpState::SynSent
+            && (self.config.ip == 0 || self.link != Link::Up)
+        {
+            self.connect_failed(index, CONNECT_NO_ROUTE);
+            return CONNECT_NO_ROUTE;
+        }
+        if self.sockets[index].state == TcpState::SynSent
+            && self.now.wrapping_sub(self.sockets[index].connect_started)
+                > RETRANSMIT_TICKS * u64::from(MAX_RETRANSMITS)
+        {
+            self.connect_failed(index, CONNECT_TIMEOUT);
+            return CONNECT_TIMEOUT;
+        }
+        let socket = &self.sockets[index];
+        if socket.state == TcpState::Closed && socket.connect_result != 0 {
+            if socket.local_port == 0 && (socket.peer_ip, socket.peer_port) == (ip, port) {
+                return socket.connect_result;
+            }
+            return ERROR;
+        }
+        if socket.state != TcpState::Closed {
+            if (socket.peer_ip, socket.peer_port) != (ip, port) {
+                return ERROR;
+            }
+            return match socket.state {
+                TcpState::SynSent => WOULD_BLOCK,
+                TcpState::Established => 0,
+                _ => ERROR,
+            };
+        }
+        if socket.local_port != 0 {
+            return ERROR;
+        }
+        let no_route = ip == self.config.ip
+            || self.config.ip == 0
+            || self.link == Link::Missing
+            || self.link == Link::Down
+            || !self.config.is_neighbor(ip) && self.config.gateway == 0;
+        if no_route {
+            let socket = &mut self.sockets[index];
+            socket.peer_ip = ip;
+            socket.peer_port = port;
+            self.connect_failed(index, CONNECT_NO_ROUTE);
+            return CONNECT_NO_ROUTE;
+        }
+        let Some(local_port) = self.allocate_port() else {
+            return WOULD_BLOCK;
+        };
+        let Some(initial) = self.initial_sequence() else {
+            return ERROR;
+        };
+        let socket = &mut self.sockets[index];
+        socket.clear();
+        socket.owner = Some(pid);
+        socket.pending = None;
+        socket.local_port = local_port;
+        socket.peer_ip = ip;
+        socket.peer_port = port;
+        socket.peer_mss = DEFAULT_TCP_MSS;
+        socket.send_unacked = initial;
+        socket.send_next = initial.wrapping_add(1);
+        socket.connect_started = self.now;
+        socket.connect_result = WOULD_BLOCK;
+        socket.state = TcpState::SynSent;
+        self.start_syn(index);
+        WOULD_BLOCK
     }
 
     /// Stores data for the next [`poll`](Self::poll). Small pieces are collected
@@ -1442,7 +1874,7 @@ impl Stack {
                     }
                 }
             }
-            TcpState::Closed | TcpState::SynReceived => self.abort(index),
+            TcpState::Closed | TcpState::SynSent | TcpState::SynReceived => self.abort(index),
             TcpState::FinWait1 | TcpState::LastAck => {}
         }
         0
@@ -1730,11 +2162,21 @@ mod tests {
     const PEER_MAC: [u8; 6] = [2, 0, 0, 0, 0, 5];
     const FAR: u32 = 0x0808_0808;
     const PID: u32 = 7;
+    const INITIAL_SEQUENCE: u32 = 0x1357_9bdf;
     const NEXT: u32 = INITIAL_SEQUENCE + 1;
+
+    fn fixed_random() -> Option<u32> {
+        Some(INITIAL_SEQUENCE)
+    }
+
+    fn no_random() -> Option<u32> {
+        None
+    }
 
     fn stack() -> std::boxed::Box<Stack> {
         let mut stack = std::boxed::Box::new(Stack::new());
         stack.configure(ME);
+        stack.set_random_source(fixed_random);
         stack
     }
 
@@ -1782,17 +2224,83 @@ mod tests {
     }
 
     fn deliver(stack: &mut Stack, port: u16, sequence: u32, acknowledgment: u32, flags: u8, data: &[u8]) {
-        let mut segment = std::vec![0; TCP_HEADER];
+        let acknowledgment = if acknowledgment == NEXT {
+            stack.sockets.iter().find(|socket| {
+                !matches!(socket.state, TcpState::Closed | TcpState::Listening | TcpState::SynSent)
+                    && socket.local_port == 80
+                    && socket.peer_port == port
+            }).map_or(acknowledgment, |socket| socket.send_next)
+        } else {
+            acknowledgment
+        };
+        let options = if flags & TCP_SYN != 0 { 4 } else { 0 };
+        let mut segment = std::vec![0; TCP_HEADER + options];
         put16(&mut segment, 0, port);
         put16(&mut segment, 2, 80);
         put32(&mut segment, 4, sequence);
         put32(&mut segment, 8, acknowledgment);
-        segment[12] = 5 << 4;
+        segment[12] = (((TCP_HEADER + options) / 4) as u8) << 4;
         segment[13] = flags;
+        put16(&mut segment, 14, 0xffff);
+        if options != 0 {
+            segment[20] = 2;
+            segment[21] = 4;
+            put16(&mut segment, 22, MAX_TCP_PAYLOAD as u16);
+        }
         segment.extend_from_slice(data);
         let sum = checksum::tcp(PEER, ME.ip, &segment);
         put16(&mut segment, 16, sum);
         stack.receive_frame(&ip_frame(PEER, PROTOCOL_TCP, &segment));
+    }
+
+    fn active_stack() -> std::boxed::Box<Stack> {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        let _ = sent(&mut stack);
+        stack
+    }
+
+    fn deliver_active(
+        stack: &mut Stack,
+        fd: u64,
+        sequence: u32,
+        acknowledgment: u32,
+        flags: u8,
+        data: &[u8],
+        mss: Option<u16>,
+    ) {
+        let socket = &stack.sockets[fd as usize];
+        let local_port = socket.local_port;
+        let options = if mss.is_some() { 4 } else { 0 };
+        let header_length = TCP_HEADER + options;
+        let mut segment = std::vec![0; header_length];
+        put16(&mut segment, 0, 80);
+        put16(&mut segment, 2, local_port);
+        put32(&mut segment, 4, sequence);
+        put32(&mut segment, 8, acknowledgment);
+        segment[12] = ((header_length / 4) as u8) << 4;
+        segment[13] = flags;
+        put16(&mut segment, 14, 0xffff);
+        if let Some(mss) = mss {
+            segment[20] = 2;
+            segment[21] = 4;
+            put16(&mut segment, 22, mss);
+        }
+        segment.extend_from_slice(data);
+        let sum = checksum::tcp(PEER, ME.ip, &segment);
+        put16(&mut segment, 16, sum);
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_TCP, &segment));
+    }
+
+    fn start_active(stack: &mut Stack) -> (u64, u32, u16) {
+        let fd = stack.open(PID) as u64;
+        assert_eq!(stack.connect(PID, fd, PEER, 80), WOULD_BLOCK);
+        let frames = sent(stack);
+        assert_eq!(frames.len(), 1);
+        let segment = &frames[0][34..];
+        assert_eq!(segment[13], TCP_SYN);
+        (fd, get32(segment, 4), get16(segment, 0))
     }
 
     fn listen(stack: &mut Stack) -> u64 {
@@ -1805,7 +2313,10 @@ mod tests {
     fn connect(stack: &mut Stack) -> u64 {
         let listener = listen(stack);
         deliver(stack, 1000, 500, 0, TCP_SYN, b"");
-        assert_eq!(segments(stack), [(TCP_SYN | TCP_ACK, INITIAL_SEQUENCE, 501, Vec::new())]);
+        let initial = stack.sockets[1].send_unacked;
+        assert_eq!(segments(stack), [(TCP_SYN | TCP_ACK, initial, 501, Vec::new())]);
+        stack.sockets[1].send_unacked = INITIAL_SEQUENCE;
+        stack.sockets[1].send_next = NEXT;
         deliver(stack, 1000, 501, NEXT, TCP_ACK, b"");
         let connection = stack.accept(PID, listener);
         assert!(connection > 0);
@@ -1813,14 +2324,171 @@ mod tests {
     }
 
     #[test]
+    fn new_connections_use_the_supplied_random_source() {
+        let mut stack = active_stack();
+        let (fd, initial, _) = start_active(&mut stack);
+        assert_eq!(initial, INITIAL_SEQUENCE);
+        assert_eq!(stack.connect(PID, fd, PEER, 80), WOULD_BLOCK);
+        assert_eq!(stack.sockets[fd as usize].send_unacked, INITIAL_SEQUENCE);
+
+        let mut unavailable = active_stack();
+        unavailable.set_random_source(no_random);
+        let fd = unavailable.open(PID) as u64;
+        assert_eq!(unavailable.connect(PID, fd, PEER, 80), ERROR);
+        assert!(sent(&mut unavailable).is_empty());
+    }
+
+    #[test]
+    fn active_handshake_checks_ack_and_then_carries_data() {
+        let mut stack = active_stack();
+        let (fd, initial, local_port) = start_active(&mut stack);
+        assert!((PORT_BASE..=u16::MAX).contains(&local_port));
+        assert_eq!(stack.connect(PID, fd, PEER, 80), WOULD_BLOCK);
+        deliver_active(&mut stack, fd, 700, initial.wrapping_add(2), TCP_SYN | TCP_ACK, b"", Some(100));
+        assert_eq!(stack.sockets[fd as usize].state, TcpState::SynSent);
+        assert!(sent(&mut stack).is_empty());
+        deliver_active(&mut stack, fd, 700, initial.wrapping_add(1), TCP_ACK, b"", Some(100));
+        assert_eq!(stack.sockets[fd as usize].state, TcpState::SynSent);
+        deliver_active(&mut stack, fd, 700, initial.wrapping_add(1), TCP_SYN | TCP_ACK, b"", Some(100));
+        assert_eq!(stack.connect(PID, fd, PEER, 80), 0);
+        assert_eq!(stack.sockets[fd as usize].receive_next, 701);
+        assert_eq!(stack.sockets[fd as usize].peer_mss, 100);
+        assert_eq!(segments(&mut stack), [(TCP_ACK, initial.wrapping_add(1), 701, Vec::new())]);
+        deliver_active(&mut stack, fd, 701, initial.wrapping_add(1), TCP_ACK | TCP_PSH, b"abc", None);
+        assert_eq!(segments(&mut stack), [(TCP_ACK, initial.wrapping_add(1), 704, Vec::new())]);
+        assert_eq!(stack.send(PID, fd, &[b'x'; 250]), 250);
+        stack.poll();
+        let data = segments(&mut stack);
+        assert_eq!(data.iter().map(|segment| segment.3.len()).collect::<Vec<_>>(), [100, 100, 50]);
+        assert_eq!(stack.close(PID, fd), 0);
+    }
+
+    #[test]
+    fn active_refusal_requires_a_valid_ack_and_is_remembered() {
+        let mut stack = active_stack();
+        let (fd, initial, _) = start_active(&mut stack);
+        deliver_active(&mut stack, fd, 700, initial, TCP_RST, b"", None);
+        assert_eq!(stack.connect(PID, fd, PEER, 80), WOULD_BLOCK);
+        deliver_active(&mut stack, fd, 700, initial.wrapping_add(1) ^ 1, TCP_RST | TCP_ACK, b"", None);
+        assert_eq!(stack.connect(PID, fd, PEER, 80), WOULD_BLOCK);
+        deliver_active(&mut stack, fd, 700, initial.wrapping_add(1), TCP_RST | TCP_ACK, b"", None);
+        assert_eq!(stack.connect(PID, fd, PEER, 80), CONNECT_REFUSED);
+        assert_eq!(stack.connect(PID, fd, PEER, 80), CONNECT_REFUSED);
+        assert_eq!(stack.connect(PID, fd, FAR, 80), ERROR);
+        assert_eq!(stack.sockets[fd as usize].local_port, 0);
+        assert_eq!(stack.close(PID, fd), 0);
+    }
+
+    #[test]
+    fn lost_syn_is_repeated_and_active_open_times_out() {
+        let mut stack = active_stack();
+        let (fd, initial, _) = start_active(&mut stack);
+        for repetition in 1..=u64::from(MAX_RETRANSMITS) {
+            stack.set_time(repetition * RETRANSMIT_TICKS);
+            stack.poll();
+            let frames = segments(&mut stack);
+            assert_eq!(frames.len(), 1, "repetition {repetition}");
+            assert_eq!((frames[0].0, frames[0].1), (TCP_SYN, initial));
+        }
+        stack.set_time(RETRANSMIT_TICKS * u64::from(MAX_RETRANSMITS) + 1);
+        stack.poll();
+        assert_eq!(stack.connect(PID, fd, PEER, 80), CONNECT_TIMEOUT);
+        assert_eq!(stack.connect(PID, fd, PEER, 80), CONNECT_TIMEOUT);
+    }
+
+    #[test]
+    fn active_syn_waits_for_arp_and_then_sends_without_another_call() {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        let fd = stack.open(PID) as u64;
+        assert_eq!(stack.connect(PID, fd, PEER, 80), WOULD_BLOCK);
+        let frames = sent(&mut stack);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(get16(&frames[0], 12), 0x0806);
+        stack.poll();
+        assert!(sent(&mut stack).is_empty(), "ARP is not repeated every poll");
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        stack.poll();
+        let frames = segments(&mut stack);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, TCP_SYN);
+    }
+
+    #[test]
+    fn active_offlink_syn_waits_for_the_gateway() {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        let fd = stack.open(PID) as u64;
+        assert_eq!(stack.connect(PID, fd, FAR, 80), WOULD_BLOCK);
+        let frames = sent(&mut stack);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(get32(&frames[0], 38), ME.gateway);
+        stack.poll();
+        assert!(sent(&mut stack).is_empty());
+        stack.receive_frame(&arp(ME.gateway, PEER_MAC, ME.ip, 2));
+        stack.poll();
+        let frames = sent(&mut stack);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(&frames[0][..6], &PEER_MAC);
+        let ip = parse_ipv4(&frames[0][14..]).unwrap();
+        assert_eq!(ip.destination_ip, FAR);
+        assert_eq!(ip.payload[13], TCP_SYN);
+    }
+
+    #[test]
+    fn active_sequence_numbers_wrap_and_mss_is_bounded() {
+        let mut stack = active_stack();
+        let (fd, _, _) = start_active(&mut stack);
+        stack.sockets[fd as usize].send_unacked = u32::MAX;
+        stack.sockets[fd as usize].send_next = 0;
+        deliver_active(&mut stack, fd, u32::MAX - 10, 0, TCP_SYN | TCP_ACK, b"", Some(u16::MAX));
+        let _ = segments(&mut stack);
+        assert_eq!(stack.sockets[fd as usize].peer_mss, MAX_TCP_PAYLOAD);
+        stack.sockets[fd as usize].peer_mss = 4;
+        assert_eq!(stack.send(PID, fd, b"abcdef"), 6);
+        stack.poll();
+        let data = segments(&mut stack);
+        assert_eq!((data[0].1, data[0].3.len()), (0, 4));
+        assert_eq!((data[1].1, data[1].3.len()), (4, 2));
+        deliver_active(&mut stack, fd, u32::MAX - 9, 6, TCP_ACK, b"", None);
+        assert!(stack.sockets[fd as usize].has_sent_all());
+    }
+
+    #[test]
+    fn active_route_errors_are_distinct_and_persistent() {
+        let mut stack = active_stack();
+        let fd = stack.open(PID) as u64;
+        assert_eq!(stack.connect(PID, fd, ME.ip, 80), CONNECT_NO_ROUTE);
+        assert_eq!(stack.connect(PID, fd, ME.ip, 80), CONNECT_NO_ROUTE);
+        assert_eq!(stack.close(PID, fd), 0);
+        let fd = stack.open(PID) as u64;
+        assert_eq!(stack.connect(PID, fd, PEER, 80), WOULD_BLOCK);
+        stack.set_link(Link::Down);
+        assert_eq!(stack.connect(PID, fd, PEER, 80), CONNECT_NO_ROUTE);
+        assert_eq!(stack.connect(PID, u64::MAX, PEER, 80), INVALID);
+    }
+
+    #[test]
+    fn active_close_and_process_release_work_in_syn_sent() {
+        let mut stack = active_stack();
+        let (fd, _, _) = start_active(&mut stack);
+        assert_eq!(stack.close(PID, fd), 0);
+        assert!(stack.sockets[fd as usize].is_free());
+        let _ = sent(&mut stack);
+        let (fd, _, _) = start_active(&mut stack);
+        stack.release_process(PID);
+        assert_eq!(stack.connect(PID, fd, PEER, 80), INVALID);
+    }
+
+    #[test]
     fn settings_are_read_from_text() {
-        let text = "address 192.168.178.36/24\r\n\n gateway 192.168.178.1 \n";
-        let config = NetworkConfig::parse(text, ME.mac).map(|settings| settings.config).unwrap();
+        let text = "address: 192.168.178.36/24\r\n\ngateway: 192.168.178.1\n";
+        let config = NetworkConfig::parse(text, ME.mac).ok().map(|settings| settings.config).unwrap();
         assert_eq!((config.ip, config.gateway), (0xc0a8_b224, 0xc0a8_b201));
         assert_eq!((config.netmask, config.mac), (0xffff_ff00, ME.mac));
-        for text in ["", "address 1.2.3.4", "address 1.2.3/24", "address 1.2.3.4.5/24",
-            "address 1.2.3.256/24", "address 1.2.3.4/31", "adress 1.2.3.4/24"] {
-            assert_eq!(NetworkConfig::parse(text, ME.mac).map(|settings| settings.config), None, "{text}");
+        for text in ["", "address: 1.2.3.4", "address: 1.2.3/24", "address: 1.2.3.4.5/24",
+            "address: 1.2.3.256/24", "address: 1.2.3.4/31", "adress: 1.2.3.4/24"] {
+            assert_eq!(NetworkConfig::parse(text, ME.mac).ok().map(|settings| settings.config), None, "{text}");
         }
     }
 
@@ -1840,7 +2508,7 @@ mod tests {
 
     #[test]
     fn a_new_stack_is_all_zero() {
-        // Otherwise 350 KiB of buffers would be part of the kernel image.
+        // Otherwise 450 KiB of buffers would be part of the kernel image.
         static mut STACK: Stack = Stack::new();
         let bytes = unsafe {
             core::slice::from_raw_parts((&raw const STACK).cast::<u8>(), size_of::<Stack>())
@@ -1860,15 +2528,15 @@ mod tests {
         assert_eq!(stack.receive(PID, fd, &mut buffer), 1);
         assert_eq!(&buffer, b"TE");
 
-        // Two segments: the second one waits for the answer to the first.
+        // The end waits until both segments are confirmed.
         assert_eq!(stack.send(PID, fd, &[b'x'; 2000]), 2000);
         assert_eq!(stack.close(PID, fd), 0);
         stack.poll();
-        let first = segments(&mut stack);
-        assert_eq!((first.len(), first[0].1, first[0].3.len()), (1, NEXT, MAX_TCP_PAYLOAD));
+        let data = segments(&mut stack);
+        assert_eq!((data.len(), data[0].1, data[0].3.len()), (2, NEXT, MAX_TCP_PAYLOAD));
+        assert_eq!((data[1].1, data[1].3.len()), (NEXT + 1460, 540));
         deliver(&mut stack, 1000, 504, NEXT + 1460, TCP_ACK, b"");
-        let second = segments(&mut stack);
-        assert_eq!((second.len(), second[0].1, second[0].3.len()), (1, NEXT + 1460, 540));
+        assert!(segments(&mut stack).is_empty());
         deliver(&mut stack, 1000, 504, NEXT + 2000, TCP_ACK, b"");
         assert_eq!(segments(&mut stack), [(TCP_FIN | TCP_ACK, NEXT + 2000, 504, Vec::new())]);
         deliver(&mut stack, 1000, 504, NEXT + 2001, TCP_ACK | TCP_FIN, b"");
@@ -1991,6 +2659,122 @@ mod tests {
         // Impossible confirmations are ignored.
         deliver(&mut stack, 1000, 501, NEXT + 7, TCP_ACK, b"");
         assert_eq!(stack.sockets[fd as usize].send_unacked, NEXT + 6);
+    }
+
+    /// Like `deliver`, with the space that the peer has.
+    fn confirm(stack: &mut Stack, acknowledgment: u32, window: u16) {
+        let mut segment = std::vec![0; TCP_HEADER];
+        put16(&mut segment, 0, 1000);
+        put16(&mut segment, 2, 80);
+        put32(&mut segment, 4, 501);
+        put32(&mut segment, 8, acknowledgment);
+        segment[12] = 5 << 4;
+        segment[13] = TCP_ACK;
+        put16(&mut segment, 14, window);
+        let sum = checksum::tcp(PEER, ME.ip, &segment);
+        put16(&mut segment, 16, sum);
+        stack.receive_frame(&ip_frame(PEER, PROTOCOL_TCP, &segment));
+    }
+
+    fn fill(stack: &mut Stack, fd: u64) -> u32 {
+        while stack.send(PID, fd, &[7; MAX_IO]) > 0 {}
+        stack.sockets[fd as usize].send_unacked
+    }
+
+    #[test]
+    fn several_segments_are_on_their_way_but_not_more_than_the_peer_takes() {
+        let mut stack = stack();
+        let fd = connect(&mut stack);
+        let start = fill(&mut stack, fd);
+        confirm(&mut stack, start, 4000);
+        let sizes: Vec<usize> = segments(&mut stack).iter().map(|segment| segment.3.len()).collect();
+        assert_eq!(sizes, [1460, 1460], "a rest of 1080 bytes waits");
+        confirm(&mut stack, start + 1460, 0);
+        assert!(segments(&mut stack).is_empty());
+        confirm(&mut stack, start + 2920, 0);
+        stack.set_time(RETRANSMIT_TICKS - 1);
+        stack.poll();
+        assert!(segments(&mut stack).is_empty());
+        for round in 1..=u64::from(MAX_RETRANSMITS) + 5 {
+            stack.set_time(round * RETRANSMIT_TICKS);
+            stack.poll();
+            let asked = segments(&mut stack);
+            assert_eq!((asked.len(), asked[0].1, asked[0].3.len()), (1, start + 2920, 1));
+            confirm(&mut stack, start + 2920, 0);
+        }
+        confirm(&mut stack, start + 2920, 3000);
+        assert_eq!(segments(&mut stack)[0].1, start + 2920, "continues at once");
+    }
+
+    #[test]
+    fn a_lost_segment_is_repeated_after_three_equal_confirmations() {
+        let mut stack = stack();
+        let fd = connect(&mut stack);
+        let start = fill(&mut stack, fd);
+        stack.poll();
+        assert_eq!(segments(&mut stack).len(), 4);
+        for _ in 0..2 {
+            confirm(&mut stack, start, 0xffff);
+            assert!(segments(&mut stack).is_empty());
+        }
+        confirm(&mut stack, start, 0xffff);
+        let repeated = segments(&mut stack);
+        assert_eq!((repeated.len(), repeated[0].1), (1, start));
+        // The second one is missing too.
+        confirm(&mut stack, start + 1460, 0xffff);
+        assert_eq!(segments(&mut stack)[0].1, start + 1460);
+    }
+
+    /// A peer behind a network that loses frames in both directions.
+    #[test]
+    fn all_data_arrives_over_a_bad_network() {
+        const TOTAL: usize = 100_000;
+        for seed in 1..=40u32 {
+            let mut state = seed.wrapping_mul(0x9e37_79b9);
+            let mut chance = move |percent: u32| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state % 100 < percent
+            };
+            let content = |index: usize| (index * 7 + index / 251) as u8;
+            let mut stack = stack();
+            let fd = connect(&mut stack);
+            let start = stack.sockets[fd as usize].send_unacked;
+            let mut arrived = std::vec![false; TOTAL];
+            let (mut written, mut next, mut now) = (0, 0, 0);
+            while next < TOTAL {
+                now += 1;
+                assert!(now < 60_000, "seed {seed}: stuck at {next}");
+                stack.set_time(now);
+                while written < TOTAL {
+                    let end = (written + 700).min(TOTAL);
+                    let part: Vec<u8> = (written..end).map(content).collect();
+                    if stack.send(PID, fd, &part) != part.len() as i64 {
+                        break;
+                    }
+                    written = end;
+                }
+                stack.poll();
+                for (_, sequence, _, data) in segments(&mut stack) {
+                    if chance(15) {
+                        continue;
+                    }
+                    let offset = sequence.wrapping_sub(start) as usize;
+                    for (index, byte) in data.iter().enumerate() {
+                        assert_eq!(*byte, content(offset + index), "seed {seed}");
+                        arrived[offset + index] = true;
+                    }
+                    while next < TOTAL && arrived[next] {
+                        next += 1;
+                    }
+                    if !chance(15) {
+                        let window = if chance(5) { 0 } else { 6000 };
+                        confirm(&mut stack, start.wrapping_add(next as u32), window);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -2286,13 +3070,14 @@ mod tests {
 
     fn automatic_stack(fallback: bool) -> std::boxed::Box<Stack> {
         let text = if fallback {
-            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2"
+            "address: dhcp\nfallback: 10.0.2.15/24\ngateway: 10.0.2.2"
         } else {
-            "address dhcp"
+            "address: dhcp"
         };
         let settings = NetworkConfig::parse(text, ME.mac).unwrap();
         let mut stack = std::boxed::Box::new(Stack::new());
         stack.configure_network(settings);
+        stack.set_random_source(fixed_random);
         stack.set_link(Link::Up);
         stack
     }
@@ -2408,13 +3193,29 @@ mod tests {
         acknowledgment: u32,
         flags: u8,
     ) {
-        let mut segment = std::vec![0; TCP_HEADER];
+        let acknowledgment = if acknowledgment == NEXT {
+            stack.sockets.iter().find(|socket| {
+                !matches!(socket.state, TcpState::Closed | TcpState::Listening | TcpState::SynSent)
+                    && socket.local_port == port
+                    && socket.peer_port == 1000
+            }).map_or(acknowledgment, |socket| socket.send_next)
+        } else {
+            acknowledgment
+        };
+        let options = if flags & TCP_SYN != 0 { 4 } else { 0 };
+        let mut segment = std::vec![0; TCP_HEADER + options];
         put16(&mut segment, 0, 1000);
         put16(&mut segment, 2, port);
         put32(&mut segment, 4, sequence);
         put32(&mut segment, 8, acknowledgment);
-        segment[12] = 5 << 4;
+        segment[12] = (((TCP_HEADER + options) / 4) as u8) << 4;
         segment[13] = flags;
+        put16(&mut segment, 14, 0xffff);
+        if options != 0 {
+            segment[20] = 2;
+            segment[21] = 4;
+            put16(&mut segment, 22, MAX_TCP_PAYLOAD as u16);
+        }
         let sum = checksum::tcp(source_ip, destination_ip, &segment);
         put16(&mut segment, 16, sum);
         let frame = ip_frame_to(source_ip, source_mac, destination_ip, PROTOCOL_TCP, &segment);
@@ -2449,34 +3250,34 @@ mod tests {
     #[test]
     fn automatic_settings_and_bad_fallback_text() {
         let settings = NetworkConfig::parse(
-            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2",
+            "address: dhcp\nfallback: 10.0.2.15/24\ngateway: 10.0.2.2",
             ME.mac,
         )
         .unwrap();
         assert!(settings.automatic);
         assert_eq!(settings.config.ip, 0);
         assert_eq!(settings.fallback, Some(ME));
-        let without = NetworkConfig::parse("address dhcp", ME.mac);
-        assert_eq!(without, Some(NetworkConfig::automatic(ME.mac, None)));
+        let without = NetworkConfig::parse("address: dhcp", ME.mac);
+        assert_eq!(without, Ok(NetworkConfig::automatic(ME.mac, None)));
         for text in [
-            "address dhcp\nfallback 10.0.2.15",
-            "address dhcp\nfallback 10.0.2.256/24",
-            "address dhcp\nfallback 10.0.2.15/31",
-            "address dhcp\nfallback 10.0.2.0/24",
-            "address dhcp\nfallback 10.0.2.255/24",
-            "address dhcp\nfallback 10.0.2.15/24 extra",
-            "address dhcp\naddress 10.0.2.15/24",
-            "address dhcp\ngateway 10.0.2.2",
-            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.3.2",
-            "address 10.0.2.15/24\nfallback 10.0.2.16/24",
-            "address dhcp\ndns 10.0.2.3",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 0.0.0.0",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 255.255.255.255",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 224.0.0.1",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 127.0.0.1",
-            "address dhcp\nfallback 10.0.2.15/24\ndns 10.0.2.3\ndns 10.0.2.4",
+            "address: dhcp\nfallback: 10.0.2.15",
+            "address: dhcp\nfallback: 10.0.2.256/24",
+            "address: dhcp\nfallback: 10.0.2.15/31",
+            "address: dhcp\nfallback: 10.0.2.0/24",
+            "address: dhcp\nfallback: 10.0.2.255/24",
+            "address: dhcp\nfallback: 10.0.2.15/24 extra",
+            "address: dhcp\naddress: 10.0.2.15/24",
+            "address: dhcp\ngateway: 10.0.2.2",
+            "address: dhcp\nfallback: 10.0.2.15/24\ngateway: 10.0.3.2",
+            "address: 10.0.2.15/24\nfallback: 10.0.2.16/24",
+            "address: dhcp\ndns: 10.0.2.3",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 0.0.0.0",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 255.255.255.255",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 224.0.0.1",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 127.0.0.1",
+            "address: dhcp\nfallback: 10.0.2.15/24\ndns: 10.0.2.3\ndns: 10.0.2.4",
         ] {
-            assert_eq!(NetworkConfig::parse(text, ME.mac), None, "{text}");
+            assert!(NetworkConfig::parse(text, ME.mac).is_err(), "{text}");
         }
     }
 
@@ -2508,14 +3309,14 @@ mod tests {
         empty.configure_network(NetworkConfig::automatic(ME.mac, None));
         assert_eq!(empty.dns_server(), 0);
 
-        let fixed = NetworkConfig::parse("address 192.168.178.36/24\ndns 8.8.4.4", ME.mac)
+        let fixed = NetworkConfig::parse("address: 192.168.178.36/24\ndns: 8.8.4.4", ME.mac)
             .unwrap();
         let mut stack = std::boxed::Box::new(Stack::new());
         stack.configure_network(fixed);
         assert_eq!(stack.dns_server(), 0x0808_0404);
 
         let automatic = NetworkConfig::parse(
-            "address dhcp\nfallback 10.0.2.15/24\ngateway 10.0.2.2\ndns 10.0.2.3",
+            "address: dhcp\nfallback: 10.0.2.15/24\ngateway: 10.0.2.2\ndns: 10.0.2.3",
             ME.mac,
         )
         .unwrap();

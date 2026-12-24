@@ -11,9 +11,10 @@ DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
-SYSCALL_COUNT = 71
+SYSCALL_COUNT = 88
+# The numbers from 100 on belong to the tablet.
 SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) | {100}
-SYSCALL_TOTAL = SYSCALL_COUNT + 1
+SYSCALL_TOTAL = len(SYSCALL_NUMBERS)
 
 
 def read(relative):
@@ -22,7 +23,7 @@ def read(relative):
 
 def constants(source, public=False):
     visibility = r"pub\s+" if public else r""
-    pattern = rf"^\s*{visibility}const\s+(SYS_[A-Z_]+)\s*:\s*u64\s*=\s*(\d+)\s*;"
+    pattern = rf"^\s*{visibility}const\s+(SYS_[A-Z0-9_]+)\s*:\s*u64\s*=\s*(\d+)\s*;"
     return [(name, int(number)) for name, number in re.findall(pattern, source, re.MULTILINE)]
 
 
@@ -45,7 +46,7 @@ def check_constants(label, rows, problems):
 
 def documented_contract(source):
     rows = re.findall(
-        r"^\|\s*(\d+)\s*\|\s*`(SYS_[A-Z_]+)`\s*\|",
+        r"^\|\s*(\d+)\s*\|\s*`(SYS_[A-Z0-9_]+)`\s*\|",
         source,
         flags=re.MULTILINE,
     )
@@ -54,7 +55,7 @@ def documented_contract(source):
 
 def sdk_coverage(source, sdk_names, problems):
     covered = set()
-    pattern = r"syscall[123]\(\s*(SYS_[A-Z_]+|\d+)"
+    pattern = r"syscall[123]\(\s*(SYS_[A-Z0-9_]+|\d+)"
     for token in re.findall(pattern, source):
         if token.startswith("SYS_"):
             if token not in sdk_names:
@@ -114,7 +115,11 @@ def main():
     }:
         problems.append("SDK symbolic names or numbers differ from dispatcher")
 
-    sdk = sdk_coverage(sdk_source, sdk_names, problems)
+    sdk_sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (ROOT / "programs" / "sdk" / "src").glob("*.rs")
+    )
+    sdk = sdk_coverage(sdk_sources, sdk_names, problems)
     actual_gaps = SYSCALL_NUMBERS - sdk
     if actual_gaps:
         problems.append(f"SDK has no wrapper for calls {sorted(actual_gaps)}")

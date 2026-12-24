@@ -4,7 +4,6 @@ use mantos_core::block::BlockDevice;
 use mantos_core::files::FileSystem;
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 
-use crate::arch::x86_64::idt::{irq_restore, irq_save};
 use crate::drivers::ata::AtaDrive;
 
 pub use mantos_core::fat32::DirectoryEntryInfo;
@@ -58,6 +57,10 @@ impl<B: BlockDevice> Fat32<B> {
 
     pub fn delete_file(&mut self, path: &str) -> bool {
         self.0.delete_file(path).is_ok()
+    }
+
+    pub fn create_directory(&mut self, path: &str) -> bool {
+        self.0.create_directory(path).is_ok()
     }
 }
 
@@ -121,12 +124,15 @@ impl FileSystem for Fat32<AtaDrive> {
     fn delete(&mut self, path: &str) -> bool {
         self.delete_file(path)
     }
+
+    fn create_directory(&mut self, path: &str) -> bool {
+        Fat32::create_directory(self, path)
+    }
 }
 
-/// Disables preemption for the lifetime of the single mutable filesystem guard.
+/// Keeps other threads out and preserves the caller's interrupt state.
 pub struct FileSystemGuard {
     file_system: &'static mut PcFiles,
-    flags: u64,
 }
 
 impl FileSystemGuard {
@@ -170,6 +176,10 @@ impl FileSystemGuard {
     pub fn directory_exists(&mut self, path: &str) -> bool {
         self.file_system.is_directory(path)
     }
+
+    pub fn create_directory(&mut self, path: &str) -> bool {
+        self.file_system.create_directory(path)
+    }
 }
 
 impl Deref for FileSystemGuard {
@@ -188,7 +198,7 @@ impl DerefMut for FileSystemGuard {
 
 impl Drop for FileSystemGuard {
     fn drop(&mut self) {
-        irq_restore(self.flags);
+        crate::sched::release();
     }
 }
 
@@ -200,9 +210,8 @@ pub fn mount(device: AtaDrive) -> bool {
 }
 
 pub fn file_system() -> Option<FileSystemGuard> {
-    let flags = irq_save();
+    crate::sched::hold();
     Some(FileSystemGuard {
         file_system: unsafe { &mut *core::ptr::addr_of_mut!(FILE_SYSTEM) },
-        flags,
     })
 }

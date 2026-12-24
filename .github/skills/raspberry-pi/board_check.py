@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Use MantOS on the board over the network during a run, and report what works.
+
+Start it together with board_run.ps1. It waits until MantOS answers. The run takes one
+minute, so everything here must be done in about 45 seconds.
+"""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[3]
+PAGE = (ROOT / "www/index.html").read_bytes()
+PASSWORD = (ROOT / "target/board/password.txt").read_text()
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--host", default="192.168.178.36")
+parser.add_argument("--programs", type=int, default=200)
+parser.add_argument("--stay", type=int, default=0,
+                    help="seconds before the restart, so that the owner can try things; less than the image runs")
+options = parser.parse_args()
+HOST = options.host
+failed = []
+
+
+def say(*words):
+    print(time.strftime("%H:%M:%S"), *words, flush=True)
+
+
+class Shell:
+    """A telnet session with msh."""
+
+    def __init__(self):
+        self.socket = socket.create_connection((HOST, 23), 10)
+        self.socket.settimeout(40)
+        self.data = b""
+        self.until(b"Password: ")
+        self.socket.sendall(PASSWORD.encode() + b"\r\n")
+        self.until(b"msh> ")
+        # The size of the window, 100 columns and 30 rows.
+        self.socket.sendall(b"\xff\xfb\x1f\xff\xfa\x1f\0\x64\0\x1e\xff\xf0")
+
+    def until(self, text):
+        while text not in self.data:
+            got = self.socket.recv(4096)
+            assert got, f"closed after {self.data!r}"
+            self.data += got
+        end = self.data.index(text) + len(text)
+        taken, self.data = self.data[:end], self.data[end:]
+        return re.sub(rb"\xff[\xfb-\xfe].", b"", taken, flags=re.S)
+
+    def run(self, command):
+        self.socket.sendall(command.encode() + b"\r\n")
+        output = self.until(b"msh> ")[len(command) + 2:-5]
+        return output.decode("utf-8", "replace").replace("\r", "")
+
+
+def check(name, action):
+    started = time.perf_counter()
+    try:
+        say(f"ok    {name}: {action()}  [{time.perf_counter() - started:.2f} s]")
+    except Exception as error:
+        failed.append(name)
+        say(f"FAIL  {name}: {type(error).__name__} {error}")
+
+
+def page():
+    return urllib.request.urlopen(f"http://{HOST}/", timeout=3).read() == PAGE
+
+
+deadline = time.time() + 300
+while True:
+    # Linux does not serve this page, so the answer comes from MantOS.
+    try:
+        if page():
+            break
+    except OSError:
+        pass
+    assert time.time() < deadline, "MantOS did not appear"
+    time.sleep(0.5)
+say(f"MantOS answers at {HOST}")
+appeared = time.time()
+shell = Shell()
+password = PASSWORD
+work = Path(tempfile.mkdtemp())
+files = f"http://{HOST}:8080"
+
+
+def shows(command, wanted):
+    def action():
+        output = shell.run(command)
+        assert wanted in output, repr(output)
+        return " | ".join(output.strip().splitlines()[-5:])
+    return action
+
+
+def modules():
+    """The fallback answers after a crash, and a new version replaces it."""
+    def version():
+        return shell.run("messages module-call version").strip()
+
+    before = version()
+    shell.run("messages module-call crash")
+    fallback = version()
+    shell.run("module replace test-module /bin/testmodule")
+    time.sleep(1)
+    after = version()
+    assert (before, fallback, after) == ("current", "fallback", "current"), (before, fallback, after)
+    return " | ".join(shell.run("module").strip().splitlines())
+
+
+def curl(*arguments):
+    result = subprocess.run(
+        ["curl", "-sS", "-m", "20", "-u", f"mantos:{password}", "-w",
+         "\n%{http_code} %{speed_upload} %{speed_download}", *arguments],
+        capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    code, up, down = result.stdout.split()[-3:]
+    return int(code), float(up) / 1000, float(down) / 1000
+
+
+def file_server():
+    code, _, _ = curl("-o", os.devnull, f"{files}/bin/hello")
+    assert code == 200, code
+    return "authenticated GET succeeded"
+
+
+def send_program():
+    path = work / "hello"
+    assert curl("-o", str(path), f"{files}/bin/hello")[0] == 200
+    assert curl("-T", str(path), "-o", os.devnull, f"{files}/tmp/uploaded")[0] == 201
+    output = shell.run("/tmp/uploaded")
+    assert output == "Hello from MantOS!\n", output
+    return f"{path.stat().st_size} bytes sent and started"
+
+
+def there_and_back():
+    data = os.urandom(1 << 20)
+    sent, received = work / "sent", work / "received"
+    sent.write_bytes(data)
+    ups, downs = [], []
+    for _ in range(3):
+        code, up, _ = curl("-T", str(sent), "-o", os.devnull, f"{files}/tmp/large")
+        assert code == 201, code
+        code, _, down = curl("-o", str(received), f"{files}/tmp/large")
+        assert code == 200, code
+        assert received.read_bytes() == data, "the content is different"
+        shell.run("rm /tmp/large")
+        ups.append(f"{up:.0f}")
+        downs.append(f"{down:.0f}")
+    shell.run("rm /tmp/uploaded")
+    return f"up {', '.join(ups)} KB/s, down {', '.join(downs)} KB/s, same content"
+
+
+def save_records():
+    """Keeps what MantOS tells about itself, because it is lost after the run."""
+    lines = 0
+    for name, command in (("log.txt", "log"), ("usb.txt", "cat /tmp/usb.txt")):
+        text = shell.run(command)
+        (ROOT / "target/board" / name).write_text(text, encoding="utf-8")
+        lines += text.count("\n")
+    return f"{lines} lines in target/board/log.txt and usb.txt"
+
+
+def restart():
+    shell.socket.sendall(b"restart\r\n")
+    started = time.time()
+    # The Pi stops when its watchdog ends, up to 12 seconds later.
+    while time.time() < started + 16:
+        try:
+            page()
+        except OSError:
+            return f"MantOS ended after {time.time() - started:.0f} s"
+        time.sleep(0.2)
+    raise AssertionError("MantOS still answers")
+
+
+def many_programs():
+    for _ in range(options.programs):
+        assert "pid=" in shell.run("spawn load 1 600")
+    count = shell.run("ps").count(" load\n")
+    assert count >= options.programs, count
+    return f"{count} at once"
+
+
+check("records", save_records)
+check("a program", shows("hello", "Hello from MantOS!"))
+check("messages between programs", shows("messages test", "messages-test ok"))
+check("speed of messages", shows("messages speed", " us"))
+check("name lookup", shows("nslookup example.com", "Address: "))
+check("ping to the internet", shows("ping -c 2 example.com", " received"))
+check("alloc", shows("worker heap 7 500", "heap ok"))
+check("settings", shows("ls /MantOS/conf", "startup.yml"))
+check("a page from the internet", shows("fetch http://example.com/", "Example Domain"))
+check("file server", file_server)
+time.sleep(0.5)
+check("send a program and start it", send_program)
+check("1 MB there and back", there_and_back)
+check("many programs", many_programs)
+check("web page", page)
+time.sleep(max(0, appeared + min(options.stay, 280) - time.time()))
+if "test-module" in shell.run("module"):
+    check("crash and replacement of a module", modules)
+check("records at the end", save_records)
+check("restart", restart)
+say("ALL CORRECT" if not failed else f"FAILED: {failed}")
+raise SystemExit(bool(failed))

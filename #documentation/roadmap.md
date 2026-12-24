@@ -26,7 +26,7 @@ Programs and their [SDK](programs/sdk.md) have one source for both machines. New
 
 ## The system folder on the disk
 
-Everything that belongs to MantOS itself is in `/MantOS`: settings in `/MantOS/conf`, and the kernel with its modules in `/MantOS/kernel`. Both are planned for milestone 2. Programs stay in `/bin`.
+Everything that belongs to MantOS itself is in `/MantOS`: [settings](settings.md) in `/MantOS/conf`, and with milestone 2 also the kernel with its modules in `/MantOS/kernel`. Programs stay in `/bin`.
 
 ## Rules
 

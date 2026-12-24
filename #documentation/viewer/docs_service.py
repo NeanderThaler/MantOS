@@ -23,6 +23,9 @@ SECTIONS = {
         "network": "Network",
         "graphics": "Graphics",
         "syscalls": "System calls",
+        "messages": "Services and shared memory",
+        "modules": "Program modules",
+        "settings": "Settings",
         "implementation": "Features and limitations",
     },
     "PC": {
@@ -30,7 +33,6 @@ SECTIONS = {
         "pre-kernel": "Pre-kernel",
         "kernel": "64-bit kernel",
         "drivers": "Drivers",
-        "module-abi": "Module ABI",
     },
     "Raspberry Pi": {
         "raspberry-pi": "Hardware and board runs",
@@ -51,13 +53,17 @@ SECTIONS = {
         "programs/hello": "Hello",
         "programs/parent": "Parent process test",
         "programs/worker": "Worker process test",
+        "programs/messages": "Messages and shared memory",
+        "programs/testmodule": "Test module",
     },
     "Programs/Network services": {
         "programs/webserver": "Webserver",
         "programs/telnetd": "Telnetd",
+        "programs/passwd": "Passwd",
         "programs/fileserver": "File server",
         "programs/nslookup": "nslookup",
         "programs/ping": "ping",
+        "programs/fetch": "fetch",
     },
     "Programs/Development tools": {
         "programs/mrustc": "Rust-subset compiler",

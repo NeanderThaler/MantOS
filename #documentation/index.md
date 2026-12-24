@@ -1,6 +1,6 @@
 # MantOS documentation
 
-MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Model B+ (ARMv6). Both machines run the same kernel logic and the same programs. The [roadmap](roadmap.md) shows what comes next.
+MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Model B+ (ARMv6). Both machines run the same kernel logic and the same programs. A port to the Galaxy Tab S uses the same kernel. The [roadmap](roadmap.md) shows what comes next.
 
 ## System
 
@@ -10,6 +10,9 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 - [Network](network.md): from the network card to the calls of programs.
 - [Graphics](graphics.md): how pictures get on the screen, and the window system.
 - [System calls](syscalls.md): every call with its arguments and results.
+- [Named services and shared memory](messages.md): requests, replies, timeouts and shared pages.
+- [Program modules and fallback](modules.md): supervised services, recovery and replacement.
+- [Settings](settings.md): keyboard, desktop, network and startup files in `/MantOS/conf`.
 - [Features and limitations](implementation.md): what works, the commands of the shells, debugging and tests.
 
 ## PC
@@ -18,7 +21,6 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 - [Pre-kernel](pre-kernel.md): the 32-bit C++ part that loads the 64-bit kernel.
 - [64-bit kernel](kernel.md): startup, memory, faults and the kernel shell.
 - [Drivers](drivers.md): hardware of the PC.
-- [Module ABI](module-abi.md): the present format of kernel modules, which milestone 2 replaces.
 
 ## Raspberry Pi
 
@@ -28,7 +30,7 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 
 ## Galaxy Tab S
 
-- [Galaxy Tab S](galaxy-tab.md): the start of a port, the rules that protect the tablet and all runs on it.
+- [Galaxy Tab S](galaxy-tab.md): the port, the rules that protect the tablet and all runs on it.
 
 ## Programs
 
@@ -50,7 +52,7 @@ cd /mnt/c/Projects/MantOS
 bash run.sh
 ```
 
-[run.sh](../run.sh) checks for `mantoshdd.img` and executes `make runMant`. The Makefile mounts the partition to copy the boot files, so WSL root access or an interactive `sudo` password may be required. See [the repository README](../README.md) for toolchain details.
+[run.sh](../run.sh) checks for `mantoshdd.img` and executes `make runMant`. The Makefile creates or updates the image with mtools, without mounting it or requiring root. See [the repository README](../README.md) for toolchain details.
 
 ## Source map
 

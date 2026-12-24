@@ -1,20 +1,22 @@
 # MantOS
 
-MantOS is a hobby operating system for two machines: the PC (x86-64) and the Raspberry Pi 1 Model B+ (ARMv6). Both run the same kernel logic, written in Rust, and the same programs.
+MantOS is a hobby operating system for two machines: the PC (x86-64) and the Raspberry Pi 1 Model B+ (ARMv6). Both run the same kernel logic, written in Rust, and the same programs. A port to the [Samsung Galaxy Tab S](%23documentation/galaxy-tab.md) uses the same kernel, too.
 
 ## Features
 
 | | PC | Raspberry Pi 1 B+ |
 | --- | --- | --- |
 | Programs in private memory, as many as fit | yes | yes, 1,000 at once on the board |
-| Web server, shell over telnet, files with `curl`, DNS, `ping` | yes | yes |
+| Web server, shell over telnet, files with `curl`, DNS, `ping`, `fetch` | yes | yes |
 | Network address from DHCP | yes | optional |
 | Files | FAT32 disk, and `/tmp` in memory | part of the kernel image, and `/tmp` in memory |
-| Screen | text console, and a desktop with windows | status on a small 240×240 display |
-| Input | PS/2 keyboard and mouse | USB is in progress |
+| Screen | text console, and a desktop with windows | status or a shell on a small 240×240 display, kernel messages over HDMI |
+| Input | PS/2 keyboard and mouse | USB keyboard; a USB mouse is not tested on the board |
+| Settings and programs that start after boot, in `/MantOS/conf` | yes | yes, part of the kernel image |
+| Modules that are restarted or replaced after a crash | yes | yes |
 | Tested | in QEMU | on the real board |
 
-Also on the PC: a text editor, a calculator, a small Rust compiler and kernel modules that can be loaded.
+Also on the PC: a text editor, a calculator, and a small Rust compiler.
 
 The [roadmap](%23documentation/roadmap.md) shows what comes next.
 
@@ -30,21 +32,17 @@ kernel/    One kernel for two machines
   shared/  Everything that does not depend on hardware
   x64/     PC: startup, page tables, drivers
   arm/     Raspberry Pi: startup, page tables, drivers, test images
-modules/   Example kernel modules for the PC
 programs/  User programs and their SDK
 tools/     Tests, image tools and tools for the board
 ```
 
 ## Requirements
 
-- Linux (or WSL) with `make`, `sudo`, `losetup`, and `mount`
-- `i386-elf` cross-compiler toolchain (`g++`, `ld`, `gdb`), by default in `/usr/local/i386elfgcc/bin`
-- `nasm`
-- `qemu-system-x86_64`
-- Python 3
-- A FAT32-formatted disk image `mantoshdd.img` with the partition starting at sector 2048, and a mount point at `/mnt/mantosHD`
+- Linux (or WSL) with `make`, `nasm`, Python 3, mtools, and dosfstools
+- The owner's `i386-elf` tools in `/usr/local/i386elfgcc/bin`, or Ubuntu `i686-linux-gnu` tools as fallback
+- `qemu-system-x86_64` for emulated tests
 
-Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is installed elsewhere.
+`make copystuff` creates a missing `mantoshdd.img` without mounting it. An existing image is updated on a copy and atomically replaced; existing `/MantOS/conf` files and owner files are preserved. Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is installed elsewhere.
 
 ## Building and running
 
@@ -52,7 +50,7 @@ Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is in
 make runMant
 ```
 
-This builds the boot files, the kernel and all programs, copies them into `mantoshdd.img`, which needs `sudo` to mount it, and starts QEMU. From WSL, `bash run.sh` does the same. The [ARM guide](kernel/arm/rust/README.md) describes the images for the Raspberry Pi.
+This builds the boot files, the kernel and all programs, updates `mantoshdd.img` without mounting it, and starts QEMU. `tools/kernel_set.py` installs `/MantOS/kernel/current/kernel.sys` and `set.yml`, promoting a valid old `current` to `fallback`. From WSL, `bash run.sh` does the same. The [ARM guide](kernel/arm/rust/README.md) describes the images for the Raspberry Pi.
 
 Other targets:
 
@@ -93,6 +91,5 @@ On Windows, use `py ".\#documentation\viewer\docs_service.py" --port 8766`.
 
 ## Limits
 
-- The boot stages of the PC only handle disks and files as this build makes them. MantOS has not run on a real PC yet.
-- Programs cannot open TCP connections yet, only accept them.
-- The shell over telnet has no password. Do not make it reachable from outside of your own network.
+- The PC pre-kernel supports FAT32 kernel sets, but not modules or the `next` set. Its remaining image limit is the kernel/BSS window below `0x2E0000`, checked against E820; the legacy fixed slot remains only a 512 KiB recovery path. MantOS has not run on a real PC yet.
+- The shell over telnet and the file server need the [system password](%23documentation/settings.md#system-password), but nothing is encrypted. Do not make them reachable from outside of your own network.

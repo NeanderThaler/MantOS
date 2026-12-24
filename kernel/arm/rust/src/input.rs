@@ -101,6 +101,8 @@ pub fn push(event: InputEvent) {
         InputEvent::Key(event) => push_key(event),
         InputEvent::Mouse(event) => push_mouse(event),
     }
+    #[cfg(target_arch = "arm")]
+    crate::sched::notify();
 }
 
 pub fn read_key() -> Option<u8> {
@@ -148,12 +150,12 @@ pub fn reset() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
 
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn key(scancode: u8, extended: bool, pressed: bool) -> InputEvent {
         InputEvent::Key(KeyEvent::new(scancode, extended, pressed))

@@ -1,0 +1,115 @@
+# Settings
+
+The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optional: without a file, or after an error in it, MantOS uses the defaults.
+
+| File | Used by | Read |
+| --- | --- | --- |
+| `keyboard.yml` | Kernel | At the start, and with the command `layout` |
+| `network.yml` | Kernel | At the start |
+| `startup.yml` | Kernel | At the start |
+| `desktop.yml` | [Desktop](programs/desktop.md) | When it starts |
+| `password.yml` | [Telnetd](programs/telnetd.md), [fileserver](programs/fileserver.md), [passwd](programs/passwd.md) | At startup and for each new login |
+
+On the PC the files are on the disk. `make copystuff` copies the examples from [config](../config/) there, but never over existing files. On the Raspberry Pi they are part of the image and cannot be changed while it runs; `kernel/arm/rust/build.py` writes them.
+
+## Keyboard
+
+```yaml
+layout: de
+```
+
+`de` is German and the default, `en` is English. Without this file, MantOS still reads the older `/keyboard.conf` with `layout=de`.
+
+## Network
+
+```yaml
+address: dhcp
+fallback: 10.0.2.15/24
+gateway: 10.0.2.2
+dns: 10.0.2.3
+```
+
+With `dhcp`, the router gives the address, gateway and name server. The other lines are optional and only used if no router answers within ten seconds. A fixed address looks like this:
+
+```yaml
+address: 192.168.178.36/24
+gateway: 192.168.178.1
+dns: 192.168.178.1
+```
+
+The number after `/` is the length of the network part, from 1 to 30. The gateway must be in the same network. More about this is in the [network guide](network.md).
+
+## Startup programs
+
+```yaml
+programs:
+  - /bin/webserver
+  - /bin/telnetd
+  - /bin/top 5
+```
+
+These programs start in the background after boot, in this order. Each entry is the full path and up to four arguments, separated by spaces. If one cannot be started, the others still are. `programs:` with nothing below starts none. Without the file, the web server starts and telnet starts only when a valid system password exists; on the Raspberry Pi `status` also starts.
+
+If a startup program ends within 10 seconds of its start, the kernel writes one
+line to its log, including the command, elapsed seconds, and exit status. A CPU
+fault is reported the same way. Programs started later by a user are not
+reported. An ended startup process may remain visible in `ps` until the next
+program starts, when the existing orphan reaper removes it.
+
+## Desktop
+
+```yaml
+screen:
+  width: 1920
+  height: 1080
+```
+
+The desktop writes this file when you choose another **Screen size** in the menu. It changes only the two numbers. If the file has an error, it stays as it is, and the size is not saved. Without this file, the older `/DESKTOP.CFG` with `resolution=1920x1080` is still read.
+
+## System password
+
+One password protects every way into MantOS over the network: the shell with [telnetd](programs/telnetd.md) and the files with [fileserver](programs/fileserver.md). Without it, both do not start. The web server and the keyboard need no password.
+
+- **PC:** set or change it with [passwd](programs/passwd.md).
+- **Raspberry Pi:** the password is part of the image. Set `MANTOS_PASSWORD` when you [build it](../kernel/arm/rust/README.md#mantos-with-the-status-display).
+
+`password.yml` contains only a hash, from which nobody can read the password:
+
+```yaml
+algorithm: pbkdf2-sha256
+iterations: 20000
+salt: 32 hexadecimal digits
+hash: 64 hexadecimal digits
+```
+
+If the file is damaged, nobody gets in. Delete it and set a new password.
+
+**What it does not protect:** telnet and HTTP send the password without encryption, so use them only in your own network. MantOS has no users, so every program on the machine can read and replace the file.
+
+## Format
+
+MantOS understands a small part of YAML:
+
+- `name: value`, and names below a name, indented with spaces, up to three levels
+- Lists of single values with `- value`
+- Values in `'single'` or `"double"` quotes, but without quotes or `\` inside
+- Comments after `#`
+
+Everything else is an error. The kernel writes the file and the line to its log, which is the serial port, and does not use any part of the file. A name that is not known is an error too, so that typing mistakes are noticed. A file can have 4096 bytes, and `keyboard.yml` 512.
+
+## Kernel sets
+
+`/MantOS/kernel/current` and `/MantOS/kernel/fallback` each contain `kernel.sys` and a `set.yml`:
+
+```yaml
+version: 1
+kernel: kernel.sys
+size: 140336
+sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+The version is at most 40 printable characters. The pre-kernel checks the size and SHA-256 before starting the kernel. `tools/kernel_set.py` writes and verifies these lists; `make copystuff` promotes a valid old `current` to `fallback` before installing the new `current`.
+
+## Folders
+
+`mkdir` in the [shell](programs/msh.md) creates a folder. New names have at most eight characters, and three after a dot. `/tmp` has no folders.

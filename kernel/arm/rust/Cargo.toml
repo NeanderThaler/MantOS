@@ -64,6 +64,13 @@ native-log-write = []
 ethernet-log = []
 # Frames over the second serial port instead of USB, for QEMU.
 serial-network = []
+# The threaded system USB service and its diagnostics.
+usb-thread = []
+# Show USB diagnostics on the ST7789 if the network does not start.
+usb-diagnosis = []
+test-modules = []
+# Mirror the kernel console to the firmware framebuffer (system image only).
+hdmi = []
 
 [dependencies]
 mantos-core = { path = "../../shared" }

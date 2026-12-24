@@ -1,15 +1,23 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(not(feature = "alloc"))]
 use core::panic::PanicInfo;
 
 use mantos_sdk as sdk;
+
+#[cfg(feature = "alloc")]
+mod heap;
 
 const FILE_CAPACITY: usize = 65536;
 // Supervisor-only memory and the unmapped gap between the image and the stack.
 const KERNEL_ADDRESS: usize = 0x1000;
 const GAP_ADDRESS: usize = 0x600000;
 
+#[cfg(not(feature = "alloc"))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     sdk::write_str("worker panic\n");
@@ -19,9 +27,192 @@ fn panic(_: &PanicInfo) -> ! {
 static mut MARKER: [u8; 64] = [0; 64];
 static mut IO_BUFFER: [u8; FILE_CAPACITY] = [0; FILE_CAPACITY];
 
+#[repr(align(4096))]
+struct DataPage([u8; 4096]);
+static mut DATA_PAGE: DataPage = DataPage([0; 4096]);
+#[repr(align(4096))]
+struct ReadOnlyPage([u8; 4096]);
+#[link_section = ".rodata"]
+static READ_ONLY: ReadOnlyPage = ReadOnlyPage([0x4d; 4096]);
+
 fn rejects_output(address: usize) -> bool {
     let path = b"/hello.txt\0";
     unsafe { sdk::raw::read_file(path.as_ptr(), address as *mut u8) == -2 }
+}
+
+fn connect_error(error: sdk::tcp::ConnectError) -> u64 {
+    sdk::write_str("connect: ");
+    sdk::write_str(error.message());
+    sdk::write_str("\n");
+    1
+}
+
+fn argument_text(index: usize, output: &mut [u8]) -> Option<&str> {
+    let length = sdk::argument(index, output)?;
+    if length == output.len() {
+        return None;
+    }
+    core::str::from_utf8(&output[..length]).ok()
+}
+
+fn write_number(mut value: u64) {
+    let mut output = [0u8; 20];
+    let mut at = output.len();
+    loop {
+        at -= 1;
+        output[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    sdk::write_bytes(&output[at..]);
+}
+
+fn connect_mode() -> u64 {
+    let count = sdk::argument_count();
+    if !(3..=4).contains(&count) {
+        sdk::write_str("usage: worker connect HOST PORT [COUNT]\n");
+        return 1;
+    }
+    let mut host_buffer = [0u8; 256];
+    let mut port_buffer = [0u8; 8];
+    let (Some(host), Some(port_text)) = (
+        argument_text(1, &mut host_buffer),
+        argument_text(2, &mut port_buffer),
+    ) else {
+        return 1;
+    };
+    let Ok(port) = port_text.parse::<u16>() else {
+        return 1;
+    };
+    let fd = match sdk::tcp::open(host, port) {
+        Ok(fd) => fd,
+        Err(error) => return connect_error(error),
+    };
+    let amount = if count == 4 {
+        let mut buffer = [0u8; 16];
+        let Some(text) = argument_text(3, &mut buffer) else {
+            sdk::close(fd);
+            return 1;
+        };
+        let Ok(amount) = text.parse::<usize>() else {
+            sdk::close(fd);
+            return 1;
+        };
+        amount
+    } else {
+        0
+    };
+    if amount == 0 {
+        let line = b"hello from worker\n";
+        loop {
+            let sent = sdk::send(fd, line);
+            if sent == line.len() as i64 {
+                break;
+            }
+            if sent < 0 && sent != sdk::CONNECT_WOULD_BLOCK {
+                sdk::close(fd);
+                return 1;
+            }
+            sdk::wait_event(10);
+        }
+        let mut buffer = [0u8; 2048];
+        loop {
+            match sdk::recv(fd, &mut buffer) {
+                0 => break,
+                length if length > 0 => sdk::write_bytes(&buffer[..length as usize]),
+                sdk::CONNECT_WOULD_BLOCK => {
+                    sdk::wait_event(10);
+                }
+                _ => {
+                    sdk::close(fd);
+                    return 1;
+                }
+            }
+        }
+        sdk::close(fd);
+        return 0;
+    }
+
+    let mut sent = 0usize;
+    let mut received = 0usize;
+    let mut send_sum = 0x811c_9dc5u32;
+    let mut receive_sum = send_sum;
+    let mut send_buffer = [0u8; 2048];
+    let mut receive_buffer = [0u8; 2048];
+    while received < amount {
+        if sent < amount {
+            let length = (amount - sent).min(send_buffer.len());
+            for (index, byte) in send_buffer[..length].iter_mut().enumerate() {
+                *byte = ((sent + index) as u8).wrapping_mul(37).wrapping_add(11);
+            }
+            match sdk::send(fd, &send_buffer[..length]) {
+                result if result > 0 => {
+                    let result = result as usize;
+                    for byte in &send_buffer[..result] {
+                        send_sum = (send_sum ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+                    }
+                    sent += result;
+                }
+                sdk::CONNECT_WOULD_BLOCK => {}
+                _ => {
+                    sdk::close(fd);
+                    return 1;
+                }
+            }
+        }
+        match sdk::recv(fd, &mut receive_buffer) {
+            result if result > 0 => {
+                let result = result as usize;
+                for byte in &receive_buffer[..result] {
+                    receive_sum = (receive_sum ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+                }
+                received += result;
+            }
+            0 => break,
+            sdk::CONNECT_WOULD_BLOCK => {}
+            _ => {
+                sdk::close(fd);
+                return 1;
+            }
+        }
+        sdk::wait_event(1);
+    }
+    sdk::write_str("sent=");
+    write_number(sent as u64);
+    sdk::write_str(" received=");
+    write_number(received as u64);
+    sdk::write_str(" send-checksum=");
+    write_number(u64::from(send_sum));
+    sdk::write_str(" receive-checksum=");
+    write_number(u64::from(receive_sum));
+    sdk::write_str(if sent == amount && received == amount && send_sum == receive_sum {
+        " match=yes\n"
+    } else {
+        " match=no\n"
+    });
+    sdk::close(fd);
+    u64::from(sent != amount || received != amount || send_sum != receive_sum)
+}
+
+/// How far the clock gets while a large file is written.
+fn write_mode() -> u64 {
+    const SIZE: usize = 4 * 1024 * 1024;
+    let base = sdk::memory_map(SIZE);
+    if base <= 0 {
+        return 1;
+    }
+    let data = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, SIZE) };
+    data.fill(37);
+    let start = sdk::ticks();
+    let written = sdk::write_file("/large.bin", data);
+    let ticks = sdk::ticks() - start;
+    let removed = sdk::delete_file("/large.bin");
+    sdk::write_str("write-ticks=");
+    write_number(ticks);
+    sdk::write_str("\n");
+    u64::from(!written || !removed)
 }
 
 fn write_worker_status(pid: u32, status: &str) {
@@ -76,18 +267,140 @@ fn overflow_stack() -> bool {
     result
 }
 
+#[inline(never)]
+fn code_target() {}
+
+fn jump(address: usize) {
+    let function: extern "C" fn() = unsafe { core::mem::transmute(address) };
+    function();
+}
+
+fn ignored(mode: &str) -> u64 {
+    sdk::write_str("worker ");
+    sdk::write_str(mode);
+    sdk::write_str(" was ignored\n");
+    1
+}
+
+fn execute_data_mode() -> u64 {
+    let address = unsafe { core::ptr::addr_of_mut!(DATA_PAGE.0) } as usize;
+    jump(address);
+    ignored("execute-data")
+}
+
+fn execute_stack_mode() -> u64 {
+    let stack_data = 0u32;
+    jump(&stack_data as *const u32 as usize);
+    ignored("execute-stack")
+}
+
+fn execute_heap_mode() -> u64 {
+    let address = sdk::memory_map(4096);
+    if address <= 0 {
+        return 1;
+    }
+    jump(address as usize);
+    ignored("execute-heap")
+}
+
+fn write_code_mode() -> u64 {
+    unsafe { core::ptr::write_volatile(code_target as *const () as usize as *mut u8, 0) };
+    ignored("write-code")
+}
+
+fn write_rodata_mode() -> u64 {
+    unsafe { core::ptr::write_volatile(READ_ONLY.0.as_ptr() as *mut u8, 0) };
+    ignored("write-rodata")
+}
+
+fn verify_mode() -> u64 {
+    let mut path_buffer = [0u8; 512];
+    let mut count_buffer = [0u8; 32];
+    let mut checksum_buffer = [0u8; 16];
+    let (Some(path), Some(count), Some(checksum)) = (
+        argument_text(1, &mut path_buffer),
+        argument_text(2, &mut count_buffer),
+        argument_text(3, &mut checksum_buffer),
+    ) else {
+        return 1;
+    };
+    let (Ok(count), Ok(expected)) = (count.parse::<usize>(), checksum.parse::<u32>()) else {
+        return 1;
+    };
+    let base = sdk::memory_map(count.max(65536));
+    if base <= 0 {
+        return 1;
+    }
+    let data = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, count.max(65536)) };
+    let mut offset = 0usize;
+    let mut sum = 0x811c_9dc5u32;
+    while offset < count {
+        let amount = (count - offset).min(2048);
+        let Some(read) = sdk::read_file_range(path, offset as u64, &mut data[..amount]) else {
+            break;
+        };
+        if read == 0 || read > amount {
+            break;
+        }
+        for byte in &data[..read] {
+            sum = (sum ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+        }
+        offset += read;
+    }
+    let _ = sdk::memory_unmap(base as usize, count.max(65536));
+    let ok = offset == count && sum == expected;
+    sdk::write_str(if ok { "verify-ok\n" } else { "verify-failed\n" });
+    u64::from(!ok)
+}
+
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
+    #[cfg(feature = "alloc")]
+    {
+        let mut command = [0u8; 16];
+        if let Some(length) = sdk::argument(0, &mut command) {
+            if &command[..length] == b"heap" {
+                return heap::run();
+            }
+            if &command[..length] == b"heapbench" {
+                return heap::benchmark();
+            }
+        }
+    }
     let mut argument = [0u8; 16];
     if let Some(length) = sdk::argument(0, &mut argument) {
+        if &argument[..length] == b"connect" {
+            return connect_mode();
+        }
         if &argument[..length] == b"fault" {
             unsafe { core::ptr::read_volatile(KERNEL_ADDRESS as *const u8) };
             sdk::write_str("worker fault was ignored\n");
             return 1;
         }
+        if &argument[..length] == b"execute-data" {
+            return execute_data_mode();
+        }
+        if &argument[..length] == b"execute-stack" {
+            return execute_stack_mode();
+        }
+        if &argument[..length] == b"execute-heap" {
+            return execute_heap_mode();
+        }
+        if &argument[..length] == b"write-code" {
+            return write_code_mode();
+        }
+        if &argument[..length] == b"write-rodata" {
+            return write_rodata_mode();
+        }
         if &argument[..length] == b"overflow" {
             let _ = overflow_stack();
             return 1;
+        }
+        if &argument[..length] == b"verify" {
+            return verify_mode();
+        }
+        if &argument[..length] == b"write" {
+            return write_mode();
         }
     }
     if !check_stack_depth(75) {

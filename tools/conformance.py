@@ -36,10 +36,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pi_boot_trace
 import pi_diagnostics
 import qemu_network_probe
+from kernel_set import DiskSets, KernelSetError
 
 
-KERNEL_OFFSET = 512
-KERNEL_CAPACITY = 524288
 PROMPT = "K> "
 HELLO_COMMAND = "K> run /bin/hello"
 SDK_HELLO = "Hello from MantOS!"
@@ -132,20 +131,52 @@ def _check_unchanged(artifacts, keys, errors):
             errors.append(f"artifact changed or unreadable after run: {before['path']}: {exc}")
 
 
-def _prepare_x86_disk(disk, kernel, run_dir):
+def _install_stage1(disk, run_dir):
+    """Install the source stage 1 without changing the partition table."""
+    root = Path(__file__).resolve().parents[1]
+    stage = run_dir / "stage1.bin"
+    subprocess.run(["nasm", str(root / "boot/stage1/boot_stage1.asm"),
+                    "-f", "bin", "-o", str(stage)], cwd=root, check=True,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    data = bytearray(disk.read_bytes())
+    if len(data) < 512 or data[510:512] != b"\x55\xaa":
+        raise ValueError("disk has no valid MBR")
+    image = stage.read_bytes()
+    if len(image) > 446:
+        raise ValueError("stage 1 exceeds the MBR code area")
+    data[:446] = image.ljust(446, b"\0")
+    disk.write_bytes(data)
+
+
+def _install_stage2(run_dir, sets, prekernel=True):
+    root = Path(__file__).resolve().parents[1]
+    stage = run_dir / "stage2.bin"
+    subprocess.run(["nasm", "-f", "bin", "-o", str(stage),
+                    "boot/stage2/boot_stage2.asm"], cwd=root, check=True,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sets.copy_in(stage, "/BOOT2.SYS")
+    if prekernel:
+        prekernel = root / "kernel.sys"
+        if not prekernel.is_file():
+            raise ValueError("build bootkernel before preparing the PC disk")
+        sets.copy_in(prekernel, "/KERNEL.SYS")
+
+
+def _prepare_x86_disk(disk, kernel, run_dir, version="conformance",
+                      disk_name="boot-disk.raw", mcopy=None):
     disk = _regular(disk)
     kernel = _regular(kernel)
-    kernel_size = kernel.stat().st_size
-    if not kernel_size or kernel_size > KERNEL_CAPACITY:
-        raise ValueError(f"kernel size must be 1..{KERNEL_CAPACITY} bytes")
-    if disk.stat().st_size < KERNEL_OFFSET + KERNEL_CAPACITY:
-        raise ValueError("disk is too small for the kernel slot at byte 512")
-    copy = run_dir / "boot-disk.raw"
+    if kernel.stat().st_size == 0:
+        raise ValueError("kernel must not be empty")
+    copy = run_dir / disk_name
     shutil.copyfile(disk, copy)
-    with kernel.open("rb") as source, copy.open("r+b") as target:
-        target.seek(KERNEL_OFFSET)
-        target.write(source.read())
-        target.write(bytes(KERNEL_CAPACITY - kernel_size))
+    try:
+        _install_stage1(copy, run_dir)
+        sets = DiskSets(copy, mcopy=mcopy)
+        _install_stage2(run_dir, sets)
+        sets.install(kernel, version)
+    except (KernelSetError, OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f"cannot install boot files: {error}") from error
     return copy
 
 
@@ -743,8 +774,8 @@ def _run_x86(args, artifacts, run_dir, run_id):
         result["command"] = command
         result["disk_copy"] = str(copy)
         result["disk_copy_sha256"] = _artifact(copy)["sha256"]
-        result["kernel_offset"] = KERNEL_OFFSET
-        result["kernel_padded_size"] = KERNEL_CAPACITY
+        result["kernel_set"] = "current"
+        result["kernel_size"] = artifacts["x86_kernel"]["size"]
         monitor_stderr = monitor_stderr_path.open("xb")
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

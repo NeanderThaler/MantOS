@@ -1,3 +1,18 @@
+/// A resumable position in the kernel text log.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LogCursor {
+    pub position: u64,
+    pub lost: u32,
+    pub reserved: u32,
+}
+
+impl LogCursor {
+    pub const fn new() -> Self {
+        Self { position: 0, lost: 0, reserved: 0 }
+    }
+}
+
 pub const PROCESS_NAME_CAPACITY: usize = 16;
 /// Exit status of a process that the kernel stopped after a CPU fault.
 pub const EXIT_FAULT: i64 = 139;

@@ -83,7 +83,7 @@ python3 kernel/arm/tab/build.py --system --wifi <folder with both files> \
     --env <file with WIFI_NAME and WIFI_PASSWORD> --mac <tablet's address> --seconds 150
 ```
 
-The optional build-time autostart holds the network's name and the key derived from the password: keep it private. Runtime passwords are used only for the connection request. In **Wi-Fi**, **Scan** or F5 lists networks with RSSI, channel and security; select a WPA2-PSK network, enter its 8–63 byte password and choose **Connect**. Other security types are shown but not accepted yet. Restore TWRP after the test. `adb shell cat /sys/class/net/wlan0/address` gives the address, so that the router hands out the same IP as to LineageOS. The telnet shell has no password yet ([#36](https://github.com/NeanderThaler/MantOS/issues/36)).
+The optional build-time autostart holds the network's name and the key derived from the password: keep it private. Runtime passwords are used only for the connection request. In **Wi-Fi**, **Scan** or F5 lists networks with RSSI, channel and security; select a WPA2-PSK network, enter its 8–63 byte password and choose **Connect**. Other security types are shown but not accepted yet. Restore TWRP after the test. `adb shell cat /sys/class/net/wlan0/address` gives the address, so that the router hands out the same IP as to LineageOS. Telnet and the file server only start if the file also has `MANTOS_PASSWORD` with 8 to 128 characters; the image holds only its hash. See [settings](settings.md).
 
 Two things to know about the chip:
 
@@ -121,7 +121,7 @@ adb push target\tab\programs\hello target\tab\programs\top /mnt/media_rw/XXXX-XX
 adb shell "dd if=/dev/zero of=/mnt/media_rw/XXXX-XXXX/mantos/log.txt bs=1048576 count=1; sync"
 ```
 
-Programs can be at most 256 KiB, and on FAT32 and FAT16 long names must be written exactly as they are stored. `ls /sd`, `cat` and programs such as `/sd/mantos/bin/top` work in the telnet shell, which has no password: whoever is on the network can then read the card.
+Programs can be at most 256 KiB, and on FAT32 and FAT16 long names must be written exactly as they are stored. `ls /sd`, `cat` and programs such as `/sd/mantos/bin/top` work in the telnet shell. Whoever has the system password can read the card over the network.
 
 After a run, read the log; it ends at the first zero byte:
 

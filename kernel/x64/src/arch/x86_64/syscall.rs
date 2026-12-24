@@ -127,6 +127,8 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_GFX_MOUSE => gfx_mouse(arg1),
         SYS_GFX_IMAGE => gfx_image(arg1, arg2, arg3),
         SYS_GFX_MODE => gfx_mode(arg1, arg2),
+        SYS_RANDOM => crate::random::call(arg1, arg2),
+        SYS_RESTART => crate::process::restart(),
         SYS_GFX_CURSOR => {
             let pid = crate::sched::current_id();
             if !crate::drivers::framebuffer::owns_graphics(pid)

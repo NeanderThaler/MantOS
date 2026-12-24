@@ -334,17 +334,23 @@ fn word(bytes: &[u8], offset: usize) -> u16 {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BootKeyboard {
     previous: [u8; BOOT_KEYBOARD_REPORT_LEN],
+    repeat_ms: u64,
+    repeated: u8,
 }
 
 impl BootKeyboard {
     pub const fn new() -> Self {
         Self {
             previous: [0; BOOT_KEYBOARD_REPORT_LEN],
+            repeat_ms: 0,
+            repeated: 0,
         }
     }
 
     pub fn reset(&mut self) {
         self.previous = [0; BOOT_KEYBOARD_REPORT_LEN];
+        self.repeat_ms = 0;
+        self.repeated = 0;
     }
 
     /// Returns release events for keys held when a device is disconnected.
@@ -359,17 +365,41 @@ impl BootKeyboard {
     ///
     /// Invalid reports leave the previous state untouched. Unknown but valid
     /// usage IDs are retained in the state and ignored by the event translator.
-    pub fn decode(&mut self, report: &[u8]) -> Result<KeyEvents, HidError> {
+    pub fn decode(&mut self, report: &[u8], now_ms: u64) -> Result<KeyEvents, HidError> {
         if report.len() != BOOT_KEYBOARD_REPORT_LEN || report[1] != 0 {
             return Err(HidError::InvalidReport);
         }
         validate_keys(&report[2..])?;
-        let events = Self::diff(
-            &self.previous,
-            report.try_into().map_err(|_| HidError::InvalidReport)?,
-        );
-        self.previous.copy_from_slice(report);
+        let current: [u8; BOOT_KEYBOARD_REPORT_LEN] =
+            report.try_into().map_err(|_| HidError::InvalidReport)?;
+        let events = Self::diff(&self.previous, &current);
+        for &usage in &current[2..] {
+            if usage != 0 && !self.previous[2..].contains(&usage) {
+                self.repeat_ms = now_ms + 500;
+                self.repeated = usage;
+            }
+        }
+        if !current[2..].contains(&self.repeated) {
+            self.repeated = 0;
+            self.repeat_ms = 0;
+        }
+        self.previous = current;
         Ok(events)
+    }
+
+    /// Emits the most recently pressed non-modifier key like PC typematic input.
+    pub fn repeat(&mut self, now_ms: u64) -> KeyEvents {
+        let mut events = KeyEvents::EMPTY;
+        if self.repeated != 0
+            && self.previous[2..].contains(&self.repeated)
+            && now_ms >= self.repeat_ms
+        {
+            if let Some(key) = usage_key(self.repeated) {
+                events.push(KeyEvent::new(key.0, key.1, true));
+            }
+            self.repeat_ms = now_ms + 40;
+        }
+        events
     }
 
     fn diff(
@@ -524,26 +554,42 @@ mod tests {
     fn keyboard_emits_presses_releases_and_modifiers() {
         let mut keyboard = BootKeyboard::new();
         let pressed = keyboard
-            .decode(&report(0x02, [0x04, 0, 0, 0, 0, 0]))
+            .decode(&report(0x02, [0x04, 0, 0, 0, 0, 0]), 1000)
             .unwrap();
         assert_eq!(
             pressed.as_slice(),
             &[key(0x2a, false, true), key(0x1e, false, true)]
         );
 
-        let released = keyboard.decode(&report(0, [0; 6])).unwrap();
+        let released = keyboard.decode(&report(0, [0; 6]), 1001).unwrap();
         assert_eq!(
             released.as_slice(),
             &[key(0x2a, false, false), key(0x1e, false, false)]
         );
-        assert!(keyboard.decode(&report(0, [0; 6])).unwrap().is_empty());
+        assert!(keyboard.decode(&report(0, [0; 6]), 1002).unwrap().is_empty());
+    }
+
+    #[test]
+    fn held_keys_repeat_after_500_ms_then_every_40_ms() {
+        let mut keyboard = BootKeyboard::new();
+        keyboard.decode(&report(0, [0x04, 0, 0, 0, 0, 0]), 1000).unwrap();
+        assert!(keyboard.repeat(1499).is_empty());
+        assert_eq!(keyboard.repeat(1500).as_slice(), &[key(0x1e, false, true)]);
+        assert!(keyboard.repeat(1539).is_empty());
+        assert_eq!(keyboard.repeat(1540).as_slice(), &[key(0x1e, false, true)]);
+        keyboard.decode(&report(0, [0; 6]), 1541).unwrap();
+        assert!(keyboard.repeat(2000).is_empty());
+
+        keyboard.decode(&report(0, [0x04, 0x05, 0, 0, 0, 0]), 3000).unwrap();
+        keyboard.decode(&report(0, [0x04, 0, 0, 0, 0, 0]), 3001).unwrap();
+        assert!(keyboard.repeat(4000).is_empty());
     }
 
     #[test]
     fn keyboard_translates_extended_and_altgr_keys() {
         let mut keyboard = BootKeyboard::new();
         let events = keyboard
-            .decode(&report(0x40, [0x52, 0x58, 0x64, 0, 0, 0]))
+            .decode(&report(0x40, [0x52, 0x58, 0x64, 0, 0, 0]), 1000)
             .unwrap();
         assert_eq!(
             events.as_slice(),
@@ -554,7 +600,7 @@ mod tests {
                 key(0x56, false, true),
             ]
         );
-        let released = keyboard.decode(&report(0, [0; 6])).unwrap();
+        let released = keyboard.decode(&report(0, [0; 6]), 1001).unwrap();
         assert!(released.as_slice().contains(&key(0x38, true, false)));
     }
 
@@ -562,9 +608,9 @@ mod tests {
     fn keyboard_handles_the_worst_valid_diff_without_overflow() {
         let mut keyboard = BootKeyboard::new();
         let old = report(0, [0x04, 0x05, 0x06, 0x07, 0x08, 0x09]);
-        keyboard.decode(&old).unwrap();
+        keyboard.decode(&old, 1000).unwrap();
         let new = report(0xff, [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]);
-        let events = keyboard.decode(&new).unwrap();
+        let events = keyboard.decode(&new, 1001).unwrap();
         assert_eq!(events.len(), MAX_KEY_EVENTS);
         assert_eq!(events.as_slice().len(), 20);
     }
@@ -572,19 +618,19 @@ mod tests {
     #[test]
     fn invalid_reports_do_not_change_keyboard_state() {
         let mut keyboard = BootKeyboard::new();
-        assert_eq!(keyboard.decode(&[0; 7]), Err(HidError::InvalidReport));
+        assert_eq!(keyboard.decode(&[0; 7], 1000), Err(HidError::InvalidReport));
         let mut reserved = report(0, [0x04, 0, 0, 0, 0, 0]);
         reserved[1] = 1;
-        assert_eq!(keyboard.decode(&reserved), Err(HidError::InvalidReport));
+        assert_eq!(keyboard.decode(&reserved, 1000), Err(HidError::InvalidReport));
         assert_eq!(
-            keyboard.decode(&report(0, [1, 0, 0, 0, 0, 0])),
+            keyboard.decode(&report(0, [1, 0, 0, 0, 0, 0]), 1000),
             Err(HidError::InvalidReport)
         );
         assert_eq!(
-            keyboard.decode(&report(0, [0x04, 0x04, 0, 0, 0, 0])),
+            keyboard.decode(&report(0, [0x04, 0x04, 0, 0, 0, 0]), 1000),
             Err(HidError::InvalidReport)
         );
-        let events = keyboard.decode(&report(0, [0x04, 0, 0, 0, 0, 0])).unwrap();
+        let events = keyboard.decode(&report(0, [0x04, 0, 0, 0, 0, 0]), 1000).unwrap();
         assert_eq!(events.as_slice(), &[key(0x1e, false, true)]);
     }
 
@@ -592,7 +638,7 @@ mod tests {
     fn disconnect_releases_held_keys_and_resets_state() {
         let mut keyboard = BootKeyboard::new();
         keyboard
-            .decode(&report(0x03, [0x04, 0x05, 0, 0, 0, 0]))
+            .decode(&report(0x03, [0x04, 0x05, 0, 0, 0, 0]), 1000)
             .unwrap();
         let released = keyboard.release_all();
         assert!(released.as_slice().contains(&key(0x1d, false, false)));
@@ -670,6 +716,20 @@ mod tests {
     }
 
     #[test]
+    fn consumer_control_interface_does_not_hide_boot_keyboard() {
+        let mut composite = [0u8; 59];
+        composite[..34].copy_from_slice(&KEYBOARD_CONFIGURATION);
+        composite[34..43].copy_from_slice(&[9, 4, 1, 0, 1, 3, 0, 0, 0]);
+        composite[43..52].copy_from_slice(&[9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0]);
+        composite[52..59].copy_from_slice(&[7, 5, 0x82, 3, 3, 0, 10]);
+        composite[..9].copy_from_slice(&[9, 2, 59, 0, 2, 1, 0, 0x80, 50]);
+        let found = find_boot_hids(&composite).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found.get(0).unwrap().interface, 0);
+        assert_eq!(found.get(0).unwrap().hid, HidInterface::Keyboard);
+    }
+
+    #[test]
     fn descriptor_parser_rejects_truncation_and_unsupported_interfaces() {
         assert_eq!(
             find_boot_hid(&KEYBOARD_CONFIGURATION[..20]),
@@ -702,7 +762,7 @@ mod tests {
     fn function_and_keypad_usages_have_ps2_scancodes() {
         let mut keyboard = BootKeyboard::new();
         let events = keyboard
-            .decode(&report(0, [0x3a, 0x45, 0x59, 0x61, 0x62, 0x63]))
+            .decode(&report(0, [0x3a, 0x45, 0x59, 0x61, 0x62, 0x63]), 1000)
             .unwrap();
         assert_eq!(
             events.as_slice(),

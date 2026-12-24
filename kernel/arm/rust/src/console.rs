@@ -9,6 +9,7 @@ use core::ptr::{addr_of, addr_of_mut};
 
 use crate::interrupts::{interrupt_restore, interrupt_save};
 use crate::platform;
+use mantos_core::text_log;
 
 const KEPT: usize = 2048;
 static mut TEXT: [u8; KEPT] = [0; KEPT];
@@ -20,8 +21,16 @@ pub unsafe fn initialize() {
     platform::console_initialize();
 }
 
-/// Drops characters rather than wait forever for a port that does not send.
-pub fn write(bytes: &[u8]) {
+fn record(bytes: &[u8]) {
+    if let Ok(text) = core::str::from_utf8(bytes) {
+        let ticks = crate::sched::cpu_stats().0;
+        let status = interrupt_save();
+        text_log::write(text, ticks);
+        interrupt_restore(status);
+    }
+}
+
+fn write_unlogged(bytes: &[u8]) {
     let status = interrupt_save();
     unsafe {
         let free = &mut (&mut *addr_of_mut!(TEXT))[LENGTH..];
@@ -31,6 +40,12 @@ pub fn write(bytes: &[u8]) {
     }
     platform::console_write(bytes);
     interrupt_restore(status);
+}
+
+/// Drops characters rather than wait forever for a port that does not send.
+pub fn write(bytes: &[u8]) {
+    record(bytes);
+    write_unlogged(bytes);
 }
 
 /// The first text since the last call of [`forget`].
@@ -58,17 +73,15 @@ impl mantos_core::console::Console for Console {
     }
 
     fn write_screen(text: &str) {
-        Self::write_text(text);
+        write_unlogged(text.as_bytes());
     }
 
-    /// Reads the USB keyboard, or on the tablet the on-screen keyboard.
+    /// Reads the USB keyboard, or on the tablet the on-screen keyboard, only for
+    /// the process that owns the display.
     fn read_key() -> Option<u8> {
-        // There it belongs to the shell; `status` must not take its keys.
-        #[cfg(feature = "tab")]
-        if !crate::screen::has_focus(crate::sched::current_id()) {
-            return None;
-        }
-        crate::input::read_key()
+        crate::screen::input_allowed(crate::sched::current_id())
+            .then(crate::input::read_key)
+            .flatten()
     }
 
     fn clear() {}

@@ -12,9 +12,9 @@ pub mod driver;
 #[allow(dead_code)]
 pub mod dwc;
 pub use mantos_core::elf as elf32;
-#[cfg(target_arch = "arm")]
-mod enumerate;
 pub mod gpio;
+#[cfg(any(test, all(target_arch = "arm", feature = "hdmi")))]
+pub mod hdmi;
 #[cfg(target_arch = "arm")]
 pub mod interrupts;
 pub mod memory;
@@ -27,8 +27,10 @@ pub mod native_log;
 pub mod network;
 pub mod platform;
 pub mod preallocated_log;
-#[cfg(target_arch = "arm")]
+#[cfg(any(target_arch = "arm", feature = "usb-thread"))]
 pub mod process;
+#[cfg(target_arch = "arm")]
+pub mod random;
 #[cfg(target_arch = "arm")]
 pub mod sched;
 #[cfg(all(target_arch = "arm", not(feature = "tab")))]
@@ -42,6 +44,14 @@ pub mod sdhost;
 mod smsc95xx;
 pub mod spi;
 pub mod st7789;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_diagnosis;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_service;
+#[cfg(feature = "usb-thread")]
+pub mod usb_watchdog;
+#[cfg(feature = "usb-thread")]
+pub mod usb_thread;
 /// Drivers of the Galaxy Tab S.
 pub mod tab;
 
@@ -49,14 +59,18 @@ pub mod tab;
 mod driver_contracts;
 
 #[cfg(any(target_arch = "arm", test))]
+pub mod discovery;
+#[cfg(any(target_arch = "arm", test))]
+pub mod enumerate;
+#[cfg(any(target_arch = "arm", test))]
 pub mod hid;
 #[cfg(any(target_arch = "arm", test))]
 pub mod input;
 #[cfg(any(target_arch = "arm", test))]
-pub mod discovery;
-#[cfg(any(target_arch = "arm", test))]
 #[allow(dead_code)]
 pub mod usb;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_descriptors;
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_smoke(value: u32) -> u32 {
