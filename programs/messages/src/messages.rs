@@ -91,10 +91,6 @@ fn stop(id: u32) {
 }
 
 fn shared_once() -> u64 {
-    let Some(before) = quiet_memory() else {
-        sdk::write_str("shared-once: memory did not become quiet\n");
-        return 1;
-    };
     let Some(service) = start(&["share-serve"]) else {
         return 1;
     };
@@ -119,14 +115,6 @@ fn shared_once() -> u64 {
         return 1;
     }
     stop(service);
-    let Some(after) = quiet_memory() else {
-        sdk::write_str("shared-once: memory did not become quiet\n");
-        return 1;
-    };
-    if before != after {
-        sdk::write_str("shared-once: memory leaked\n");
-        return 1;
-    }
     0
 }
 

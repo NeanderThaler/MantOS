@@ -113,8 +113,9 @@ fn consume(events: InputEvents) {
 
 pub const BURST: usize = 16;
 /// An answer to a frame usually comes within a millisecond. A thread that slept
-/// until the next tick would find it only after ten.
-pub const BUSY_MS: u64 = 5;
+/// until the next tick would find it only after ten. The clock counts in ticks, so
+/// this keeps the thread awake for 20 to 30 ms.
+pub const BUSY_MS: u64 = 25;
 pub const LINK_CHECK_MS: u64 = 1000;
 pub const NEGOTIATION_CHECK_MS: u64 = 100;
 pub const NETWORK_RETRY_MS: u64 = 2000;
