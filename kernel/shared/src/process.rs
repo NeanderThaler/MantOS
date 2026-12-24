@@ -17,8 +17,13 @@ use crate::table::Table;
 /// Startup files use a small fixed array; launch text is bounded by bytes instead.
 pub const MAX_ARGUMENTS: usize = 128;
 pub const ARGUMENT_BYTES: usize = 64 * 1024;
-pub const PROCESS_CONTEXT_PAGES: u32 = 34;
 pub const WORKING_DIRECTORY_CAPACITY: usize = 512;
+
+/// Pages for the working directory, the arguments and the environment of a program,
+/// which follow each other without gaps.
+pub fn context_pages(arguments: usize, environment: usize) -> u32 {
+    (WORKING_DIRECTORY_CAPACITY + arguments + environment).div_ceil(PAGE_SIZE as usize) as u32
+}
 
 /// Longest name of a process. Longer ones are cut off.
 pub const NAME_CAPACITY: usize = 16;
@@ -196,35 +201,24 @@ impl Arguments {
         if index >= count {
             return None;
         }
-        let end = base.checked_add(ARGUMENT_BYTES as u64)?;
-        let mut address = base;
-        for _ in 0..index {
-            let mut byte = [0];
-            while address < end {
-                if !T::read_context(process, address, &mut byte) {
-                    return None;
-                }
-                address += 1;
-                if byte[0] == 0 {
-                    break;
-                }
-            }
-            if address == end && byte[0] != 0 {
-                return None;
-            }
-        }
-        let start = address;
-        let mut length = 0usize;
+        let last = process.context_address + u64::from(process.context_pages) * PAGE_SIZE;
+        let end = base.checked_add(ARGUMENT_BYTES as u64)?.min(last);
+        let (mut address, mut start, mut before) = (base, base, 0);
+        let mut bytes = [0; 64];
         while address < end {
-            let mut byte = [0];
-            if !T::read_context(process, address, &mut byte) {
+            let count = (end - address).min(bytes.len() as u64) as usize;
+            if !T::read_context(process, address, &mut bytes[..count]) {
                 return None;
             }
-            address += 1;
-            if byte[0] == 0 {
-                return Some((start, length));
+            for (offset, _) in bytes[..count].iter().enumerate().filter(|(_, byte)| **byte == 0) {
+                let zero = address + offset as u64;
+                if before == index {
+                    return Some((start, (zero - start) as usize));
+                }
+                before += 1;
+                start = zero + 1;
             }
-            length = length.checked_add(1)?;
+            address += count as u64;
         }
         None
     }
@@ -948,6 +942,14 @@ mod tests {
         assert_eq!(name("/bin/DESKTOP").name(), b"desktop");
         assert_eq!(name("a-very-long-program-name").name(), b"a-very-long-prog");
         assert_eq!(name("/").name(), b"");
+    }
+
+    #[test]
+    fn a_program_gets_only_the_pages_that_its_arguments_need() {
+        assert_eq!(context_pages(0, 0), 1);
+        assert_eq!(context_pages(4096 - 512, 0), 1);
+        assert_eq!(context_pages(4096 - 512, 1), 2);
+        assert_eq!(context_pages(ARGUMENT_BYTES, ARGUMENT_BYTES), 33);
     }
 
     #[test]

@@ -111,9 +111,11 @@ unsafe extern "C" fn kernel_interrupt() {
 
 /// Whether the last forbidden access found nothing at its address.
 fn nothing_there() -> bool {
+    // The large stack crosses the 4 MiB of one table, so the next may be missing, too.
+    const TRANSLATION_OF_SECTION: u32 = 0b0101;
     const TRANSLATION_OF_PAGE: u32 = 0b0111;
     // Bit 10 belongs to the kind of fault as well.
-    cpu::fault_status() & 0x40f == TRANSLATION_OF_PAGE
+    matches!(cpu::fault_status() & 0x40f, TRANSLATION_OF_SECTION | TRANSLATION_OF_PAGE)
 }
 
 /// Returns if the program can repeat the instruction. Otherwise it ends.

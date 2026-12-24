@@ -229,7 +229,6 @@ fn load_reader(
         extra_next: range::ANON_START,
         stack_top: 0,
         context_address: range::CONTEXT_START,
-        context_pages: mantos_core::process::PROCESS_CONTEXT_PAGES,
         ..Process::EMPTY
     };
     let directory = super::anonymous::new_page_directory(&mut process)
@@ -282,20 +281,12 @@ fn load_reader(
                 process.image_pages += 1;
                 true
             },
-            |address, data, destination| {
-                let Some(data) = data else { return true };
-                let Some(page) = super::anonymous::loaded_physical(directory, address) else {
-                    return false;
-                };
-                let mapped = physical::kernel_pointer(page).unwrap();
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        data.as_ptr(),
-                        mapped.add(destination),
-                        data.len(),
-                    );
-                }
-                true
+            |address, load| {
+                super::anonymous::loaded_physical(directory, address)
+                    .and_then(physical::kernel_pointer)
+                    .is_some_and(|page| {
+                        load(unsafe { core::slice::from_raw_parts_mut(page, PAGE_SIZE as usize) })
+                    })
             },
             scratch,
         )
@@ -303,22 +294,6 @@ fn load_reader(
         entry = image.entry;
         let large = !image.lies_within(range::IMAGE_START, range::IMAGE_END);
         process.stack_top = if large { range::LARGE_STACK_END } else { range::STACK_END };
-        for index in 0..mantos_core::process::PROCESS_CONTEXT_PAGES {
-            let address = range::CONTEXT_START + u64::from(index) * PAGE_SIZE;
-            let page = physical::allocate_page().ok_or(LoadError::NoMemory)?;
-            if !physical::zero_page(page)
-                || !super::anonymous::map_loaded(
-                    directory,
-                    address,
-                    page,
-                    super::page_table::user_page(true, false),
-                    &mut process,
-                )
-            {
-                physical::free_page(page);
-                return Err(LoadError::NoMemory);
-            }
-        }
         for index in 0..4u32 {
             let address = process.stack_top - (index + 1) as u64 * PAGE_SIZE;
             let page = physical::allocate_page().ok_or(LoadError::NoMemory)?;
@@ -344,6 +319,24 @@ fn load_reader(
         physical::free_page(directory);
     }
     result
+}
+
+/// Empty pages for what a program gets from its parent. See `Target::map_context`.
+pub fn map_context(process: &mut Process, pages: u32) -> bool {
+    for index in 0..pages {
+        let address = process.context_address + u64::from(index) * PAGE_SIZE;
+        let Some(page) = physical::allocate_page() else { return false };
+        let directory = process.page_directory;
+        let flags = super::page_table::user_page(true, false);
+        if !physical::zero_page(page)
+            || !super::anonymous::map_loaded(directory, address, page, flags, process)
+        {
+            physical::free_page(page);
+            return false;
+        }
+        process.context_pages += 1;
+    }
+    true
 }
 
 #[inline(never)]

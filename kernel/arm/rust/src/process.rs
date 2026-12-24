@@ -249,6 +249,10 @@ impl Target for Pi {
         })
     }
 
+    fn map_context(process: &mut Process, pages: u32) -> bool {
+        memory::map_context(process, pages)
+    }
+
     fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
         memory::context_pointer(process as *const Process as *mut Process, address)
     }

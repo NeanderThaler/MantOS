@@ -145,6 +145,9 @@ pub trait Target: Sized {
     fn load(path: &str) -> Result<(Process, u64), i32>;
     /// Loads an ELF image retained in allocator-owned pages.
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32>;
+    /// Gives a loaded program empty pages from its `context_address` on. After a
+    /// failure, [`free_memory`](Self::free_memory) frees those that it got.
+    fn map_context(process: &mut Process, pages: u32) -> bool;
     fn context_pointer(process: &Process, address: u64) -> Option<*mut u8>;
     fn write_process_context(process: &Process, address: u64, input: &[u8]) -> bool {
         let base = process.context_address;
@@ -187,7 +190,7 @@ pub trait Target: Sized {
         true
     }
     fn write_context(
-        process: &Process,
+        process: &mut Process,
         parent: Option<&Process>,
         arguments: &dyn TextSource,
         environment: &dyn TextSource,
@@ -197,7 +200,15 @@ pub trait Target: Sized {
         {
             return Err(ERROR_INVALID);
         }
-        let base = process.context_address;
+        if !Self::map_context(
+            process,
+            crate::process::context_pages(arguments.len(), environment.len()),
+        ) {
+            return Err(ERROR_NO_MEMORY);
+        }
+        let process = &*process;
+        let directory = process.context_address;
+        let base = directory + crate::process::WORKING_DIRECTORY_CAPACITY as u64;
         let copy_source = |source: &dyn TextSource, destination: u64| -> Result<(), i32> {
             let mut offset = 0;
             while offset < source.len() {
@@ -217,11 +228,10 @@ pub trait Target: Sized {
             Ok(())
         };
         copy_source(arguments, base)?;
-        let environment_base = base + crate::process::ARGUMENT_BYTES as u64;
+        let environment_base = base + arguments.len() as u64;
         copy_source(environment, environment_base)?;
-        let directory = base + 2 * crate::process::ARGUMENT_BYTES as u64;
         let directory_length = if let Some(parent) = parent {
-            let source = parent.context_address + 2 * crate::process::ARGUMENT_BYTES as u64;
+            let source = parent.context_address;
             let length = parent.directory_length.min(crate::process::WORKING_DIRECTORY_CAPACITY - 1);
             let mut copied = 0;
             while copied <= length {
@@ -495,8 +505,8 @@ fn start_held<T: Target>(
     };
     let parent_record = (!detached).then(T::current_process).flatten()
         .map(|index| locked::<T, _>(|table| *table.get(index)));
-    let arguments = T::write_context(&memory, parent_record.as_ref(), arguments, environment)
-        .inspect_err(|_| T::free_memory(&memory))?;
+    let arguments = T::write_context(&mut memory, parent_record.as_ref(), arguments, environment);
+    let arguments = arguments.inspect_err(|_| T::free_memory(&memory))?;
     memory.directory_length = arguments.directory_length;
     let arguments = Some(arguments);
     // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
@@ -1108,7 +1118,6 @@ pub(crate) mod tests {
                 image_pages: 3,
                 stack_pages: 2,
                 context_address: 0x1000,
-                context_pages: crate::process::PROCESS_CONTEXT_PAGES,
                 ..Process::EMPTY
             };
             Ok((Process { page_directory: 0x7000, ..pages }, 0x400000))
@@ -1121,16 +1130,19 @@ pub(crate) mod tests {
                 image_pages: 3,
                 stack_pages: 2,
                 context_address: 0x1000,
-                context_pages: crate::process::PROCESS_CONTEXT_PAGES,
                 ..Process::EMPTY
             };
             Ok((Process { page_directory: 0x7000, ..pages }, 0x400000))
+        }
+        fn map_context(process: &mut Process, pages: u32) -> bool {
+            process.context_pages = pages;
+            true
         }
         fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
             machine(|machine| {
                 let offset = (address - process.context_address) as usize;
                 if offset >= machine.context.len() {
-                    machine.context.resize(offset + 4096, 0);
+                    machine.context.resize((offset / 4096 + 1) * 4096, 0);
                 }
                 Some(unsafe { machine.context.as_mut_ptr().add(offset) })
             })
@@ -1251,6 +1263,36 @@ pub(crate) mod tests {
         machine(|machine| assert_eq!(machine.freed.len(), 2));
         machine(|machine| machine.startable = true);
         assert!(start::<Machine>("/bin/good", &[]).is_ok());
+    }
+
+    #[test]
+    fn long_arguments_and_the_environment_follow_each_other() {
+        let long = "a".repeat(5000);
+        let arguments = [long.as_str(), "", "last"];
+        let environment = ["HOME=/", long.as_str()];
+        let id = start_context::<Machine>(
+            "/bin/good",
+            &SliceText(&arguments),
+            &SliceText(&environment),
+        )
+        .unwrap();
+        locked::<Machine, _>(|table| {
+            let index = table.find(id).unwrap();
+            let stored = *table.arguments(index).unwrap();
+            let process = table.get(index);
+            assert_eq!(process.context_pages, 3);
+            let mut output = std::vec![0; 6000];
+            for (index, text) in arguments.iter().enumerate() {
+                let length = stored.get::<Machine>(process, index, &mut output);
+                assert_eq!(length, Some(text.len()));
+                assert_eq!(output[..=text.len()], [text.as_bytes(), b"\0"].concat());
+            }
+            assert_eq!(stored.get::<Machine>(process, 3, &mut output), None);
+            let of_environment = |index| {
+                stored.length::<Machine>(process, stored.environment_address, 2, index)
+            };
+            assert_eq!([0, 1, 2].map(of_environment), [Some(6), Some(5000), None]);
+        });
     }
 
     #[test]

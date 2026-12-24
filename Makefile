@@ -49,6 +49,8 @@ HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
 HELLO_ENTRY = $(HELLO_DIR)/target/entry.o
 HELLO_RS_SOURCES = $(wildcard $(HELLO_DIR)/src/*.rs $(HELLO_DIR)/../sdk/src/*.rs)
 
+LARGETEST_DIR = programs/largetest
+
 PARENT_DIR = programs/parent
 PARENT_ELF = $(PARENT_DIR)/target/x86_64-unknown-none/release/parent
 PARENT_ENTRY = $(PARENT_DIR)/target/entry.o
@@ -287,6 +289,13 @@ $(TESTMODULE_CURRENT): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE
 
 $(TESTMODULE_FALLBACK): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE_DIR)/../sdk/linker.ld $(TESTMODULE_DIR)/Cargo.toml $(TESTMODULE_DIR)/.cargo/config.toml
 	cd $(TESTMODULE_DIR) && CARGO_TARGET_DIR=target/fallback cargo build --release --locked --features fallback
+
+# A program of several MiB, only for the tests.
+.PHONY: largetest_program
+largetest_program:
+	mkdir -p $(LARGETEST_DIR)/target
+	nasm -f elf64 $(LARGETEST_DIR)/../sdk/src/entry.asm -o $(LARGETEST_DIR)/target/entry.o
+	cd $(LARGETEST_DIR) && cargo build --release --locked
 
 .PHONY: hello_image
 hello_image: $(HELLO_ELF)
@@ -545,6 +554,7 @@ clean:
 	rm -f $(MESSAGES_ENTRY) $(TESTMODULE_ENTRY)
 	rm -rf $(TESTMODULE_DIR)/target/current $(TESTMODULE_DIR)/target/fallback
 	cd $(HELLO_DIR) && cargo clean
+	cd $(LARGETEST_DIR) && cargo clean
 	cd $(PARENT_DIR) && cargo clean
 	cd $(TOP_DIR) && cargo clean
 	rm -f $(TOP_ENTRY)

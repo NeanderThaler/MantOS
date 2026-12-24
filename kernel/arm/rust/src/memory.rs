@@ -577,7 +577,6 @@ mod hardware {
             page_table_pages: 1 << SPACE_ORDER,
             stack_top: 0,
             context_address: u64::from(CONTEXT_START),
-            context_pages: mantos_core::process::PROCESS_CONTEXT_PAGES,
             extra_next: EXTRA_START,
             ..Process::EMPTY
         };
@@ -614,35 +613,25 @@ mod hardware {
                     let _ = page;
                     true
                 },
-                |address, data, destination| {
-                    let Some(data) = data else { return true };
-                    let mut space = space_of(process_pointer);
-                    let physical = space.entry(address as u32) & ADDRESS;
-                    if physical == 0 { return false; }
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            data.as_ptr(),
-                            (physical as usize as *mut u8).add(destination),
-                            data.len(),
-                        );
-                    }
-                    write_back(physical as usize, data.len());
-                    true
+                |address, load| {
+                    let page = (space_of(process_pointer).entry(address as u32) & ADDRESS) as usize;
+                    let loaded = page != 0
+                        && load(unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE) });
+                    write_back(page, PAGE);
+                    loaded
                 },
                 scratch,
             ).ok_or(LoadError::Invalid)?;
             entry = image.entry;
+            // Programs are ARM code, not Thumb.
+            if entry % 4 != 0 {
+                return Err(LoadError::Invalid);
+            }
             let large = !image.lies_within(
                 u64::from(IMAGE_START),
                 u64::from(IMAGE_START) + SECTION as u64,
             );
             process.stack_top = u64::from(if large { LARGE_STACK_END } else { STACK_END });
-            for index in 0..mantos_core::process::PROCESS_CONTEXT_PAGES {
-                let address = CONTEXT_START + index * PAGE as u32;
-                if space_of(process_pointer).map_page(address, true, false).is_none() {
-                    return Err(LoadError::NoMemory);
-                }
-            }
             for index in 0..4u32 {
                 let address = process.stack_top as u32 - (index + 1) * PAGE as u32;
                 if space_of(process_pointer).map_page(address, true, false).is_none() {
@@ -790,6 +779,18 @@ mod hardware {
         let allowed = space.allows(address, length, write);
         interrupt_restore(status);
         allowed
+    }
+
+    /// Empty pages for what a program gets from its parent. See `Target::map_context`.
+    pub fn map_context(process: &mut Process, pages: u32) -> bool {
+        for index in 0..pages {
+            let address = process.context_address as u32 + index * PAGE as u32;
+            if space_of(process).map_page(address, true, false).is_none() {
+                return false;
+            }
+            process.context_pages += 1;
+        }
+        true
     }
 
     pub fn context_pointer(process: *mut Process, address: u64) -> Option<*mut u8> {

@@ -586,7 +586,7 @@ fn current_dir<T: Target>(address: u64, capacity: u64) -> u64 {
         let process_index = T::current_process()?;
         let process = table.get(process_index);
         table.arguments(process_index)?;
-        let address = process.context_address + 2 * ARGUMENT_BYTES as u64;
+        let address = process.context_address;
         if !T::read_context(process, address, &mut bytes) { return None; }
         Some(bytes.iter().position(|byte| *byte == 0)?)
     });
@@ -609,7 +609,7 @@ fn set_current_dir<T: Target>(address: u64) -> u64 {
         let process_index = T::current_process()?;
         let process = table.get(process_index);
         table.arguments(process_index)?;
-        let directory = process.context_address + 2 * ARGUMENT_BYTES as u64;
+        let directory = process.context_address;
         T::write_process_context(process, directory, &path[..=length]).then_some(())
     });
     if written.is_none() { return ERROR_INVALID_OUTPUT; }
@@ -1005,7 +1005,7 @@ mod tests {
             .map(|word| u64::from_ne_bytes(word.try_into().unwrap()))
             .collect();
         // One ready process of image, stack, and context pages, then empty places.
-        let process_memory = u64::from(5 + crate::process::PROCESS_CONTEXT_PAGES) * 4096;
+        let process_memory = (5 + 1) * 4096;
         let system_word = SNAPSHOT_PROCESSES * size_of::<ProcessInfo>() / size_of::<u64>();
         assert_eq!(words[..4], [1, State::Ready as u64, process_memory, 0]);
         assert!(words[4..system_word].iter().all(|&word| word == 0));
@@ -1076,7 +1076,7 @@ mod tests {
             .chunks(size_of::<u64>())
             .map(|word| u64::from_ne_bytes(word.try_into().unwrap()))
             .collect();
-        let process_memory = u64::from(5 + crate::process::PROCESS_CONTEXT_PAGES) * 4096;
+        let process_memory = (5 + 1) * 4096;
         assert_eq!(words, [1, process_memory, 1 << 24, 100, 25]);
         set_running(None, &std::vec![0xff; size_of::<SystemInfo>() - 1]);
         assert_eq!(call(SYS_SYSTEM_INFO, 0, 0, 0), -2);

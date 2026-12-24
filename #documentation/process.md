@@ -111,25 +111,21 @@ the ELF segment flags. Stack, heap, and shared pages are non-executable.
 Programs come from the kernel image or from `/tmp`; see
 [process.rs](../kernel/arm/rust/src/process.rs).
 
-## Large program design
+## Large programs
 
-- Small ELF images stay at `0x400000`–`0x500000`; large images are linked at
-  `0x10000000` and may use 128 MiB on the PC or 64 MiB on ARM, subject to free memory.
-- The legacy stack stays at `0x700000`–`0x800000` for old entry stubs. New images
-  also get an 8 MiB stack ending at `0x30800000`, with one guard page below it.
-  The SDK keeps the kernel-provided stack pointer. Existing anonymous mappings
-  keep their current ranges.
-- The loader reads only ELF headers, then streams each segment in page-sized
-  pieces with `FileSystem::read_range`. It never needs a whole-file buffer.
-- All ranges and overlaps are checked before pages are allocated. Every failure
-  releases partial mappings; changed or truncated segment reads fail the load.
-- BSS-only pages start zeroed. ARM programs embedded in its kernel image retain
-  the existing no-file-read path.
-- Arguments and `KEY=VALUE` environment entries share at most 64 KiB in the new
-  process's own mapped memory. Syscalls 33 and 34 retain their legacy interface;
-  calls 101–105 expose launch, environment, and the inherited working directory.
-- Children inherit arguments-independent environment and working directory.
-  `msh` passes its directory and arbitrary command arguments through the SDK.
+- Small images stay at `0x400000`–`0x500000`. Large ones have their own place and
+  8 MiB of stack, see [executables](executables.md). The program keeps the stack
+  pointer that the kernel gives it.
+- The loader reads the headers, and then each segment page by page straight into
+  the memory of the program. It never holds the whole file.
+- All ranges and overlaps are checked before pages are allocated. After any
+  failure, all pages are freed.
+- Arguments and the environment may have 64 KiB each. They lie behind the working
+  directory in memory of the new process, which gets only the pages that they
+  need: usually one. Calls 33 and 34 read arguments as before; calls 101–105 start
+  a program with an environment, and read that and the working directory.
+- A child gets the working directory of its parent, but only the environment that
+  the parent passes with call 101.
 
 ## Known limits
 

@@ -84,15 +84,12 @@ impl ElfImage {
     }
 }
 
-pub const LOAD_CHUNK: usize = 512;
-
-/// Scratch storage for the streaming parser. It is large enough for one page.
+/// Scratch storage for the streaming parser. It fits into one page.
 #[repr(C)]
 pub struct StreamBuffers {
     header: [u8; ELF64_HEADER_SIZE],
     table: [u8; MAX_LOAD_SEGMENTS * ELF64_PROGRAM_HEADER_SIZE as usize],
     program: [u8; ELF64_PROGRAM_HEADER_SIZE as usize],
-    chunk: [u8; LOAD_CHUNK],
 }
 
 impl StreamBuffers {
@@ -101,12 +98,12 @@ impl StreamBuffers {
             header: [0; ELF64_HEADER_SIZE],
             table: [0; MAX_LOAD_SEGMENTS * ELF64_PROGRAM_HEADER_SIZE as usize],
             program: [0; ELF64_PROGRAM_HEADER_SIZE as usize],
-            chunk: [0; LOAD_CHUNK],
         }
     }
 }
 
-/// Reads an ELF image in bounded chunks and calls `write` for each destination page.
+/// Reads an ELF image piece by piece, without a buffer for it: `fill` gets the address
+/// of a prepared page and passes its memory, still zero, to the given function.
 /// The caller supplies the file length, or a ceiling known to be at least the length.
 pub fn load_stream(
     read: impl FnMut(u64, &mut [u8]) -> Option<usize>,
@@ -115,7 +112,7 @@ pub fn load_stream(
     large_start: u64,
     max_image_bytes: u64,
     prepare: impl FnMut(u64, u32) -> bool,
-    write: impl FnMut(u64, Option<&[u8]>, usize) -> bool,
+    fill: impl FnMut(u64, &mut dyn FnMut(&mut [u8]) -> bool) -> bool,
 ) -> Option<ElfImage> {
     load_stream_with_length(
         read,
@@ -125,7 +122,7 @@ pub fn load_stream(
         large_start,
         max_image_bytes,
         prepare,
-        write,
+        fill,
     )
 }
 
@@ -139,12 +136,12 @@ pub fn load_stream_with_length(
     large_start: u64,
     max_image_bytes: u64,
     prepare: impl FnMut(u64, u32) -> bool,
-    write: impl FnMut(u64, Option<&[u8]>, usize) -> bool,
+    fill: impl FnMut(u64, &mut dyn FnMut(&mut [u8]) -> bool) -> bool,
 ) -> Option<ElfImage> {
     let mut buffers = StreamBuffers::new();
     load_stream_with_length_scratch(
         read, file_length, image_start, image_end, large_start, max_image_bytes,
-        prepare, write, &mut buffers,
+        prepare, fill, &mut buffers,
     )
 }
 
@@ -158,7 +155,7 @@ pub fn load_stream_with_length_scratch(
     large_start: u64,
     max_image_bytes: u64,
     mut prepare: impl FnMut(u64, u32) -> bool,
-    mut write: impl FnMut(u64, Option<&[u8]>, usize) -> bool,
+    mut fill: impl FnMut(u64, &mut dyn FnMut(&mut [u8]) -> bool) -> bool,
     buffers: &mut StreamBuffers,
 ) -> Option<ElfImage> {
     if file_length > max_image_bytes {
@@ -235,7 +232,6 @@ pub fn load_stream_with_length_scratch(
     if !small && !large {
         return None;
     }
-    let _ = small;
     for segment in image.used_segments() {
         let segment_end = segment.vaddr + segment.mem_size;
         let mut page = segment.vaddr & !(PAGE_SIZE - 1);
@@ -246,33 +242,18 @@ pub fn load_stream_with_length_scratch(
             page += PAGE_SIZE;
         }
     }
-    let buffer = &mut buffers.chunk;
     for segment in image.used_segments() {
-        let segment_end = segment.vaddr + segment.mem_size;
-        let first = segment.vaddr & !(PAGE_SIZE - 1);
-        let mut page = first;
-        while page < segment_end {
-            let page_end = page + PAGE_SIZE;
-            let file_start = segment.vaddr.max(page);
-            let file_end = (segment.vaddr + segment.file_size).min(page_end);
-            if file_start < file_end {
-                let mut destination = (file_start - page) as usize;
-                let mut offset = segment.file_offset + file_start - segment.vaddr;
-                let mut remaining = (file_end - file_start) as usize;
-                while remaining != 0 {
-                    let count = remaining.min(buffer.len());
-                    let read = read(offset, &mut buffer[..count])?;
-                    if read != count || !write(page, Some(&buffer[..count]), destination) {
-                        return None;
-                    }
-                    destination += count;
-                    offset += count as u64;
-                    remaining -= count;
-                }
-            } else if !write(page, None, 0) {
+        let file_end = segment.vaddr + segment.file_size;
+        let mut address = segment.vaddr;
+        while address < file_end {
+            let page = address & !(PAGE_SIZE - 1);
+            let end = file_end.min(page + PAGE_SIZE);
+            let offset = segment.file_offset + (address - segment.vaddr);
+            let part = (address - page) as usize..(end - page) as usize;
+            if !fill(page, &mut |bytes| read(offset, &mut bytes[part.clone()]) == Some(part.len())) {
                 return None;
             }
-            page = page_end;
+            address = end;
         }
     }
     Some(image)
@@ -668,7 +649,8 @@ mod tests {
 
     #[test]
     fn streams_segments_without_a_file_buffer() {
-        let bytes = image(2);
+        let mut bytes = image(2);
+        bytes[256..].fill(1);
         let entries = [crate::files::RamEntry::file("program", &bytes)];
         let mut fs = crate::files::RamFileSystem::new(&entries);
         let mut prepared = 0;
@@ -680,7 +662,12 @@ mod tests {
             0x1000000,
             0x100000,
             |_, _| { prepared += 1; true },
-            |_, data, _| { copied += data.map_or(0, |data| data.len()); true },
+            |_, load| {
+                let mut page = [0; 4096];
+                let loaded = load(&mut page);
+                copied += page.iter().filter(|byte| **byte != 0).count();
+                loaded
+            },
         ).unwrap();
         assert_eq!(loaded.segment_count, 2);
         assert_eq!(prepared, 2);
@@ -694,7 +681,7 @@ mod tests {
         let mut fs = crate::files::RamFileSystem::new(&entries);
         assert!(load_stream(
             |offset, output| fs.read_range("program", offset, output),
-            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| true,
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, load| load(&mut [0; 4096]),
         ).is_none());
 
         let mut overlap = image(2);
@@ -703,7 +690,7 @@ mod tests {
         let mut fs = crate::files::RamFileSystem::new(&entries);
         assert!(load_stream(
             |offset, output| fs.read_range("program", offset, output),
-            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| true,
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, load| load(&mut [0; 4096]),
         ).is_none());
 
         let mut huge = image(1);
@@ -712,7 +699,7 @@ mod tests {
         let mut fs = crate::files::RamFileSystem::new(&entries);
         assert!(load_stream(
             |offset, output| fs.read_range("program", offset, output),
-            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| true,
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, load| load(&mut [0; 4096]),
         ).is_none());
     }
 
@@ -725,13 +712,13 @@ mod tests {
             |offset, output| fs.read_range("program", offset, output).map(|length| {
                 if offset >= 256 { length.saturating_sub(1) } else { length }
             }),
-            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| true,
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, load| load(&mut [0; 4096]),
         ).is_none());
 
         let mut fs = crate::files::RamFileSystem::new(&entries);
         assert!(load_stream(
             |offset, output| fs.read_range("program", offset, output),
-            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _, _| false,
+            0x400000, 0x500000, 0x10000000, 0x100000, |_, _| true, |_, _| false,
         ).is_none());
     }
 
