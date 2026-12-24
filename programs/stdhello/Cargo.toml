@@ -11,6 +11,10 @@ path = "src/main.rs"
 name = "stdhello-panic"
 path = "src/panic.rs"
 
+[[bin]]
+name = "stdtest"
+path = "src/tests.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2
