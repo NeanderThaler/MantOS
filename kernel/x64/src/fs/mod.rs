@@ -163,6 +163,23 @@ static mut FILE_SYSTEM: PcFiles = WithMemoryFiles::new(None, PcPages);
 
 /// Used through [`file_system`], so that only one thread needs the list of entries.
 impl FileSystem for Fat32<PcDisk> {
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        FileSystem::list_metadata(&mut self.0, path, entry)
+    }
+
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), mantos_core::files::FileError> {
+        FileSystem::folder_read(&mut self.0, path, cursor, entry)
+    }
+
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
         const DIRECTORY: u8 = 0x10;
         let entries = unsafe { &mut *core::ptr::addr_of_mut!(DIRECTORY_ENTRIES) };
@@ -185,6 +202,14 @@ impl FileSystem for Fat32<PcDisk> {
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
         self.0.file_size(path).ok()
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        FileSystem::file_time(&mut self.0, path)
+    }
+
+    fn set_time(&mut self, time: u64) {
+        FileSystem::set_time(&mut self.0, time);
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {

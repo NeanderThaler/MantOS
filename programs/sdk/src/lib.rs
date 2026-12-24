@@ -131,6 +131,7 @@ const SYS_FILE_WRITE: u64 = 120;
 const SYS_FILE_SEEK: u64 = 121;
 const SYS_FILE_CLOSE: u64 = 122;
 const SYS_FILE_STATUS: u64 = 123;
+const SYS_FOLDER_READ: u64 = 124;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const FILE_PATH_CAPACITY: usize = 514;
@@ -161,6 +162,14 @@ struct FileRequest {
 pub struct FileStatus {
     pub size: u64,
     pub kind: u64,
+    pub time: u64,
+}
+
+#[repr(C)]
+struct FolderRequest {
+    cursor: u64,
+    capacity: u64,
+    returned: u64,
 }
 
 /// One standard stream of a newly started program.
@@ -1132,6 +1141,71 @@ pub fn list_directory(path: &str, output: &mut [u8]) -> Option<usize> {
     }
 }
 
+/// Calls `visit` for every entry of a folder. `output` is reused for each page.
+pub fn folder_entries(
+    path: &str,
+    output: &mut [u8],
+    mut visit: impl FnMut(&[u8], bool, u64, u64),
+) -> bool {
+    let mut path_bytes = [0u8; FILE_PATH_CAPACITY];
+    if !path_buffer(path, &mut path_bytes) {
+        return false;
+    }
+    let mut request = FolderRequest {
+        cursor: 0,
+        capacity: output.len() as u64,
+        returned: 0,
+    };
+    loop {
+        let previous_cursor = request.cursor;
+        if !result_equals(
+            syscall3(
+                SYS_FOLDER_READ,
+                pointer(path_bytes.as_ptr()),
+                mut_pointer(core::ptr::addr_of_mut!(request)),
+                mut_pointer(output.as_mut_ptr()),
+            ),
+            0,
+        ) {
+            return false;
+        }
+        if request.returned == 0 {
+            return true;
+        }
+        if request.cursor == previous_cursor {
+            return false;
+        }
+        let end = output.len();
+        let mut offset = 0usize;
+        for _ in 0..request.returned {
+            if end - offset < 24 {
+                return false;
+            }
+            let size = u64::from_le_bytes(output[offset..offset + 8].try_into().unwrap());
+            let time = u64::from_le_bytes(output[offset + 8..offset + 16].try_into().unwrap());
+            let kind = u32::from_le_bytes(output[offset + 16..offset + 20].try_into().unwrap());
+            let name_length = u32::from_le_bytes(output[offset + 20..offset + 24].try_into().unwrap()) as usize;
+            let Some(length) = 24usize
+                .checked_add(name_length)
+                .and_then(|length| length.checked_add(7))
+                .map(|length| length / 8 * 8)
+            else {
+                return false;
+            };
+            if length > end - offset || name_length == 0 {
+                return false;
+            }
+            visit(
+                &output[offset + 24..offset + 24 + name_length],
+                kind == 2,
+                size,
+                time,
+            );
+            offset += length;
+        }
+    }
+}
+
 pub fn path_is_directory(path: &str) -> bool {
     let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
@@ -1267,7 +1341,7 @@ pub fn file_status(path: &str) -> Option<FileStatus> {
     if !path_buffer(path, &mut buffer) {
         return None;
     }
-    let mut status = FileStatus { size: 0, kind: 0 };
+    let mut status = FileStatus { size: 0, kind: 0, time: 0 };
     if !result_equals(
         syscall2(
             SYS_FILE_STATUS,
