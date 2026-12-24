@@ -1,9 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 95 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 96 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
-- **PC:** all calls work except the wireless calls 84–87 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
+- **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
 
@@ -164,8 +164,8 @@ The [desktop](programs/desktop.md) acquires exclusive graphics ownership through
 | 20 | `SYS_GFX_PRESENT` | — | Presents the back buffer. |
 | 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies a 10-byte `MouseEvent`; also returns `0` if no event is available. |
 | 42 | `SYS_GFX_CURSOR` | `x: i32`, `y: i32`, `color: u32` | Moves/colors graphical cursor overlay. Current dispatcher truncates `x` and `y` from register slots to `i32`; proposed callers must sign-extend to their word width. |
-| 56 | `SYS_GFX_IMAGE` | `image: ptr`, `pixels: ptr`, `palette: ptr` | Draws one byte per pixel through 256 `u32` colors. The 20-byte `Image` holds the place, the size (up to 4096 each way) and the distance between rows. |
-| 57 | `SYS_GFX_MODE` | `width: u32`, `height: u32` | Changes the screen size. Afterwards, call 18 again and draw everything. After a `0`, nothing has changed. With bit 31 set in the width, it only returns whether the size fills the screen; the desktop offers only such sizes. |
+| 56 | `SYS_GFX_IMAGE` | `image: ptr`, `pixels: ptr`, `palette: ptr` | Draws one byte per pixel through 256 `u32` colors. The 20-byte `Image` holds the place, the size (up to 4096 each way) and the distance between rows. If the screen has more pixels than the program (see 57), bit 31 of that distance says that place and size are in screen pixels. |
+| 57 | `SYS_GFX_MODE` | `width: u32`, `height: u32` | Changes the screen size. Afterwards, call 18 again and draw everything. After a `0`, nothing has changed. With bit 31 set in the width, it only returns whether the size fills the screen; the desktop offers only such sizes. With width `1 << 30`, it only returns how many screen pixels one pixel of the program covers in each direction: 2 on the Galaxy Tab S, else 0, which means 1. |
 | 58 | `SYS_PROCESS_NAME` | `id: u32`, `out: ptr`, `capacity: word` | Copies the program name of a process, at most 16 bytes, without a final zero. Returns its length, `-4` for a missing process or `-2` for bad output. |
 
 Sizes from 800×600 to 2560×1600 are possible if the width is a multiple of 8 and the display has enough memory. Each program starts with 1920×1080.
@@ -178,6 +178,8 @@ A batch with an unknown command kind is refused as a whole.
 | 1 | `PIXEL` | Sets one pixel; `width` and `height` are ignored. |
 | 2 | `GLYPH` | Draws one 8×16 character without a background. `width` is its Latin-1 code; `height` is ignored. Characters outside `0x20`–`0x7e` and `0xa0`–`0xff` draw nothing. |
 | 3 | `CLIP` | Limits the following commands of the same batch to a rectangle; `color` is ignored. |
+| 4 | `ROUNDED` | Fills a rectangle with smooth corners. Bits 8–15 of the kind hold the radius; with bit 16, only the upper corners are round. |
+| 5 | `SHADOW` | Mixes `color` into the picture around a rectangle, fading out within the blur (bits 8–15) of its edges, with the strength (bits 16–23, up to 255). Further inside the rectangle, nothing changes. |
 
 When the process that owns graphics ends, the kernel turns the graphics mode off and restores the text screen.
 
@@ -266,6 +268,7 @@ These calls are available only in tablet images with the Broadcom Wi-Fi firmware
 | 85 | `SYS_WIFI_NETWORKS` | `out: ptr`, `capacity: word` | Copies up to `capacity` (maximum 64) 48-byte `WifiNetwork` records and returns their count; `-4` for an invalid output buffer. |
 | 86 | `SYS_WIFI_CONNECT` | `credentials: ptr` | Copies and validates a 104-byte `WifiCredentials`; returns `0` if queued, `-2` if busy, or `-1` for invalid input/unavailable hardware. Currently only WPA2-PSK (`security = 4`) with an 8–63 byte password is supported. |
 | 87 | `SYS_WIFI_STATUS` | `out: ptr` | Copies a 16-byte `WifiStatus`; returns `0`, or `-4` for an invalid output buffer. |
+| 100 | `SYS_BATTERY` | — | Battery percent in bits 0–7 and in bit 8 whether a cable supplies power, or `-1` if there is no battery or no reading is available. |
 
 `WifiStatus.state` is `0` idle, `1` scanning, `2` connecting, `3` connected, `4` error, or `5` unavailable. `error` is zero without an error, `-1` for invalid input, `-2` for a busy operation, `-3` for a driver failure, and `-4` for a timeout/link loss. `count` is the number of records in the latest scan. `active` is the index of the connected network in that scan, or `u32::MAX` if unknown. Network security bits are WEP `1`, WPA-PSK `2`, WPA2-PSK `4`, WPA3-SAE `8`, 802.1X `16`, and OWE `32`; open networks have security `0`.
 
@@ -341,7 +344,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 95 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 96 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 
