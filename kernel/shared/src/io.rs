@@ -1089,11 +1089,11 @@ pub fn write_file_call<T: Target>(handle: u64, input: u64, request: u64) -> u64 
 }
 
 #[inline(never)]
-pub fn seek_file_call<T: Target>(handle: u64, request: u64) -> u64 {
+pub fn seek_file_call<T: Target>(handle: u64, request_address: u64) -> u64 {
     let Ok(handle) = u32::try_from(handle) else {
         return i64::from(ERROR_INVALID) as u64;
     };
-    let Some(request) = copy_file_request::<T>(request) else {
+    let Some(request) = copy_file_request::<T>(request_address) else {
         return i64::from(ERROR_INVALID) as u64;
     };
     let Some(place) = opened_place::<T>(handle) else {
@@ -1115,10 +1115,14 @@ pub fn seek_file_call<T: Target>(handle: u64, request: u64) -> u64 {
         }
         _ => return i64::from(ERROR_INVALID) as u64,
     };
-    let Some(position) = base.checked_add(request.position) else {
+    let position = base
+        .checked_add_signed(request.position as i64)
+        .filter(|&position| position <= i64::MAX as u64);
+    let Some(position) = position else {
         return i64::from(ERROR_INVALID) as u64;
     };
-    if position > i64::MAX as u64 {
+    // The result of a call has only 32 bits on ARM.
+    if !T::copy_to_user(request_address, &position.to_ne_bytes()) {
         return i64::from(ERROR_INVALID) as u64;
     }
     let changed = locked::<T, _>(|io| {
@@ -1131,7 +1135,7 @@ pub fn seek_file_call<T: Target>(handle: u64, request: u64) -> u64 {
         unsafe { (*file).offset = position };
         true
     });
-    if changed { position } else { i64::from(ERROR_INVALID) as u64 }
+    if changed { 0 } else { i64::from(ERROR_INVALID) as u64 }
 }
 
 #[inline(never)]
@@ -1620,6 +1624,24 @@ mod tests {
         ] {
             assert_eq!(same_or_below(file, entry, &mut path, &mut changed), expected, "{file} {entry}");
         }
+    }
+
+    #[test]
+    fn positions_move_in_both_directions_and_come_back_in_the_record() {
+        reset_processes();
+        set_running(None, b"");
+        let handle = create_open_file::<Machine>("/hello.txt", FILE_OPEN_READ, 1, 100).unwrap();
+        let seek = |displacement: i64, from: u64| {
+            set_running(None, &[displacement.to_ne_bytes(), from.to_ne_bytes()].concat());
+            let result = seek_file_call::<Machine>(u64::from(handle), 0) as i64;
+            (result, i64::from_ne_bytes(user_memory()[..8].try_into().unwrap()))
+        };
+        assert_eq!(seek(-40, 1), (0, 60));
+        assert_eq!(seek(5 << 32, 0), (0, 5 << 32), "more than 32 bits");
+        assert_eq!(seek(-1, 0).0, i64::from(ERROR_INVALID));
+        assert_eq!(seek(i64::MAX, 1).0, i64::from(ERROR_INVALID));
+        assert_eq!(seek(0, 1), (0, 5 << 32), "a refused one changes nothing");
+        assert_eq!(close_file_call::<Machine>(u64::from(handle)), 0);
     }
 
     #[test]
