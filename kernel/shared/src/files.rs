@@ -70,6 +70,21 @@ pub trait FileSystem {
     fn append(&mut self, _path: &str, _input: &[u8]) -> bool {
         false
     }
+    /// Writes at a byte position, extending with zeroes when needed.
+    fn write_at(&mut self, _path: &str, _offset: u64, _input: &[u8]) -> bool {
+        false
+    }
+    /// Identifies the directory entry, so an open handle cannot follow a rename.
+    fn identity(&mut self, path: &str) -> Option<u64> {
+        if !self.is_file(path) {
+            return None;
+        }
+        let mut hash = 0xcbf2_9ce4_8222_6625u64;
+        for &byte in path.as_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+        Some(hash)
+    }
     fn is_file(&mut self, path: &str) -> bool;
     fn is_directory(&mut self, path: &str) -> bool;
     /// Deletes a file. Read-only file systems return `false`.

@@ -96,6 +96,20 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
         }
     }
 
+    fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
+        match self.route(path) {
+            Some((files, rest)) => files.write_at(rest, offset, input),
+            None => self.inner.write_at(path, offset, input),
+        }
+    }
+
+    fn identity(&mut self, path: &str) -> Option<u64> {
+        match self.route(path) {
+            Some((files, rest)) => files.identity(rest),
+            None => self.inner.identity(path),
+        }
+    }
+
     fn is_file(&mut self, path: &str) -> bool {
         match self.route(path) {
             Some((files, rest)) => files.is_file(rest),

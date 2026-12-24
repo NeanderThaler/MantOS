@@ -319,6 +319,16 @@ def _check_pipes(telnet_port):
         output = command(shell, f"worker verify /tmp/copy.bin 1048576 {checksum}")
         if b"verify-ok" not in output:
             raise RuntimeError(f"large pipeline checksum failed: {output!r}")
+        command(shell, "cp /tmp/large.bin /tmp/cp.bin")
+        output = command(shell, f"worker verify /tmp/cp.bin 1048576 {checksum}")
+        if b"verify-ok" not in output:
+            raise RuntimeError(f"large cp checksum failed: {output!r}")
+        output = command(shell, "cp /tmp/cp.bin /TMP/../tmp/CP.bin")
+        if b"same file" not in output:
+            raise RuntimeError(f"cp of a file to itself was not refused: {output!r}")
+        output = command(shell, f"worker verify /tmp/cp.bin 1048576 {checksum}")
+        if b"verify-ok" not in output:
+            raise RuntimeError(f"cp of a file to itself damaged it: {output!r}")
         output = command(shell, "cat < /tmp/large.bin | grep x")
         if b"grep: line is too long" not in output:
             raise RuntimeError(f"early reader did not end the pipeline: {output!r}")
@@ -342,7 +352,7 @@ def _check_pipes(telnet_port):
         processes = _read_until(shell, b"msh> ")
         if b" load\r\n" in processes or processes.count(b" msh\r\n") != 1:
             raise RuntimeError(f"Ctrl+C left pipeline processes: {processes!r}")
-        for path in ("/tmp/source", "/tmp/a.txt", "/tmp/error.txt", "/tmp/ls-error.txt", "/tmp/large.bin", "/tmp/copy.bin"):
+        for path in ("/tmp/source", "/tmp/a.txt", "/tmp/error.txt", "/tmp/ls-error.txt", "/tmp/large.bin", "/tmp/copy.bin", "/tmp/cp.bin"):
             command(shell, f"rm {path}")
     print("PASS: pipes, large checksum, redirection, early reader, Ctrl+C, and 50 pipelines")
 
@@ -568,12 +578,26 @@ def _check_folders(telnet_port):
 
 def _check_large_program(telnet_port):
     """A program of several MiB with much stack, 100 arguments and an environment."""
-    with _telnet(telnet_port, 60) as shell:
+    with _telnet(telnet_port, 60) as shell, _telnet(telnet_port, 60) as other:
         shell.sendall(b"/bin/largetest /bin/largetest\r\n")
-        output = _read_until(shell, b"msh> ")
+        shell.setblocking(False)
+        output, silence = b"", 0
+        while b"msh> " not in output:
+            asked = time.monotonic()
+            other.sendall(b"pwd\r\n")
+            _read_until(other, b"msh> ")
+            silence = max(silence, time.monotonic() - asked)
+            try:
+                output += shell.recv(4096)
+            except BlockingIOError:
+                pass
         if b"largetest ok" not in output:
             raise RuntimeError(f"the large program failed: {output!r}")
-    print("PASS: a program of several MiB with 100 arguments and an environment")
+        # Loading takes seconds, and the others must run meanwhile.
+        if silence > 1:
+            raise RuntimeError(f"nothing else ran for {silence:.1f} s while a program was loaded")
+    print(f"PASS: a program of several MiB with 100 arguments and an environment; "
+          f"others waited at most {silence:.2f} s")
 
 
 def _write_startup_list(disk, run_dir):
@@ -691,9 +715,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, netstack=False)
             _check_netstack_recovery(telnet_port, port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")
-        output = wait(start, b"fileserver: listening", "the file server to start")
-        if b"fileserver: listening" not in output:
-            raise RuntimeError(f"fileserver did not start: {output!r}")
+        wait(start, b"fileserver: listening", "the file server to start")
         _check_file_server(fileserver_port, PASSWORD)
         print("PASS: fileserver requires the system password")
         _check_folders(telnet_port)

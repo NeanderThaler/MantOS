@@ -595,6 +595,7 @@ mod hardware {
                 u64::from(LARGE_IMAGE_START),
                 IMAGE_LIMIT,
                 |address, flags| {
+                    handle_pending();
                     let mut space = space_of(process_pointer);
                     if space.table(address as u32).is_some()
                         && space.entry(address as u32) != 0
@@ -650,41 +651,15 @@ mod hardware {
         result
     }
 
-    #[inline(never)]
-    pub fn load_file_stream<F: mantos_core::files::FileSystem>(
+    /// The size of a program file, if it is not too large.
+    pub fn program_length<F: mantos_core::files::FileSystem>(
         files: &mut F,
         path: &str,
-    ) -> Result<(Process, u64), LoadError> {
+    ) -> Result<u64, LoadError> {
         if !files.is_file(path) {
             return Err(LoadError::NotFound);
         }
-        let file_length = match files.file_size(path) {
-            Some(length) if length <= IMAGE_LIMIT => length,
-            Some(_) => return Err(LoadError::Invalid),
-            None => {
-                let mut offset = 0u64;
-                let mut probe = [0; 512];
-                loop {
-                    let count = files.read_range(path, offset, &mut probe)
-                        .ok_or(LoadError::Invalid)?;
-                    if count < probe.len() {
-                        break offset + count as u64;
-                    }
-                    offset += probe.len() as u64;
-                    if offset > IMAGE_LIMIT {
-                        return Err(LoadError::Invalid);
-                    }
-                }
-            }
-        };
-        load_reader(
-            |offset, output| {
-                let result = files.read_range(path, offset, output);
-                handle_pending();
-                result
-            },
-            file_length,
-        )
+        files.file_size(path).filter(|&length| length <= IMAGE_LIMIT).ok_or(LoadError::Invalid)
     }
 
     /// Frees the memory of an ended process. No other thread may run meanwhile.

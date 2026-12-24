@@ -118,6 +118,10 @@ Programs come from the kernel image or from `/tmp`; see
   pointer that the kernel gives it.
 - The loader reads the headers, and then each segment page by page straight into
   the memory of the program. It never holds the whole file.
+- While a program starts another one, all others run between the pages: loading
+  3 MiB from the emulated disk takes 2 s. A kill of the caller waits until the start
+  is complete. If the file is replaced meanwhile, the new program may be a mixture
+  of both, which harms only itself. Modules are loaded without a switch.
 - All ranges and overlaps are checked before pages are allocated. After any
   failure, all pages are freed.
 - Arguments and the environment may have 64 KiB each. They lie behind the working

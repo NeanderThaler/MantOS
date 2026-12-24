@@ -126,6 +126,12 @@ const SYS_KERNEL_INSTALL: u64 = 95;
 const SYS_BATTERY: u64 = 100;
 const SYS_FS_RENAME: u64 = 106;
 const SYS_FS_SET_LENGTH: u64 = 107;
+const SYS_FILE_OPEN: u64 = 108;
+const SYS_FILE_READ: u64 = 109;
+const SYS_FILE_WRITE: u64 = 120;
+const SYS_FILE_SEEK: u64 = 121;
+const SYS_FILE_CLOSE: u64 = 122;
+const SYS_FILE_STATUS: u64 = 123;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const FILE_PATH_CAPACITY: usize = 514;
@@ -138,6 +144,25 @@ const LIST_DIRECTORY_CAPACITY: usize = 4096;
 pub const STREAM_FILE_INPUT: u32 = 2;
 pub const STREAM_FILE_OUTPUT: u32 = 3;
 pub const STREAM_FILE_APPEND: u32 = 4;
+
+pub const FILE_FLAG_READ: u64 = 1;
+pub const FILE_FLAG_WRITE: u64 = 2;
+pub const FILE_FLAG_CREATE: u64 = 4;
+pub const FILE_FLAG_EXCLUSIVE: u64 = 8;
+pub const FILE_FLAG_TRUNCATE: u64 = 16;
+pub const FILE_FLAG_APPEND: u64 = 32;
+
+#[repr(C)]
+struct FileRequest {
+    position: u64,
+    length: u64,
+}
+
+#[repr(C)]
+pub struct FileStatus {
+    pub size: u64,
+    pub kind: u64,
+}
 
 /// One standard stream of a newly started program.
 pub enum Stream<'a> {
@@ -176,19 +201,6 @@ pub struct StartInfo {
     pub pid: u32,
     pub group: u32,
 }
-
-static mut RUN_STREAM_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
-static mut RUN_STREAM_INPUT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
-static mut RUN_STREAM_OUTPUT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
-static mut RUN_ARGS_ARGUMENTS: [[u8; PATH_CAPACITY]; MAX_PROCESS_ARGS] =
-    [[0; PATH_CAPACITY]; MAX_PROCESS_ARGS];
-static mut RUN_ARGS_POINTERS: [target::Word; MAX_PROCESS_ARGS] = [0; MAX_PROCESS_ARGS];
-static mut RUN_STREAM_ARGUMENTS: [[u8; PATH_CAPACITY]; MAX_PROCESS_ARGS] =
-    [[0; PATH_CAPACITY]; MAX_PROCESS_ARGS];
-static mut RUN_STREAM_POINTERS: [target::Word; MAX_PROCESS_ARGS] = [0; MAX_PROCESS_ARGS];
-static mut RUN_CONTEXT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
-static mut RUN_CONTEXT_ARGUMENTS: [u8; PROCESS_TEXT_BYTES] = [0; PROCESS_TEXT_BYTES];
-static mut RUN_CONTEXT_ENVIRONMENT: [u8; PROCESS_TEXT_BYTES] = [0; PROCESS_TEXT_BYTES];
 
 mod abi;
 pub mod dns;
@@ -497,6 +509,85 @@ pub fn run(path: &str) -> i64 {
     signed_result(syscall1(SYS_RUN, pointer(buffer.as_ptr())))
 }
 
+const TEMP_PAGE_SIZE: usize = 4096;
+
+/// Memory that a program holds only while it starts another one.
+struct Temporary {
+    address: usize,
+    length: usize,
+}
+
+impl Temporary {
+    fn new(length: usize) -> Result<Self, i64> {
+        let length = length.max(1).next_multiple_of(TEMP_PAGE_SIZE);
+        let address = memory_map(length);
+        if address <= 0 {
+            return Err(address);
+        }
+        Ok(Self { address: address as usize, length })
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.address as *mut u8, self.length) }
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = memory_unmap(self.address, self.length);
+    }
+}
+
+/// The size of the texts with a zero byte after each, if a program may get them.
+fn packed_len(texts: &[&str]) -> Option<usize> {
+    texts.iter().try_fold(0usize, |total, text| {
+        if text.as_bytes().contains(&0) {
+            return None;
+        }
+        total.checked_add(text.len()).and_then(|total| total.checked_add(1))
+    }).filter(|length| *length <= PROCESS_TEXT_BYTES)
+}
+
+fn pack_texts(texts: &[&str], storage: &mut [u8]) -> bool {
+    let mut used = 0usize;
+    for text in texts {
+        let Some(end) = used.checked_add(text.len()).and_then(|end| end.checked_add(1)) else {
+            return false;
+        };
+        if end > storage.len() || text.as_bytes().contains(&0) {
+            return false;
+        }
+        storage[used..used + text.len()].copy_from_slice(text.as_bytes());
+        storage[used + text.len()] = 0;
+        used = end;
+    }
+    true
+}
+
+fn pointer_size(args: &[&str]) -> usize {
+    args.len() * size_of::<target::Word>()
+}
+
+/// Puts pointers to the texts first, and then the texts. `storage` is a whole page or more.
+fn pack_pointer_arguments<'a>(args: &[&str], storage: &'a mut [u8]) -> Option<&'a [target::Word]> {
+    let (pointer_bytes, text_storage) = storage.split_at_mut_checked(pointer_size(args))?;
+    let pointers = unsafe {
+        core::slice::from_raw_parts_mut(
+            pointer_bytes.as_mut_ptr() as *mut target::Word,
+            args.len(),
+        )
+    };
+    if !pack_texts(args, text_storage) {
+        return None;
+    }
+    let mut used = 0usize;
+    for (index, argument) in args.iter().enumerate() {
+        pointers[index] = pointer(text_storage.as_ptr().wrapping_add(used)) as target::Word;
+        used += argument.len() + 1;
+    }
+    Some(pointers)
+}
+
 pub fn run_with_args(path: &str, args: &[&str]) -> i64 {
     if args.len() > MAX_PROCESS_ARGS {
         return run_context(path, args, &[]);
@@ -505,14 +596,12 @@ pub fn run_with_args(path: &str, args: &[&str]) -> i64 {
     if !path_buffer(path, &mut path_storage) {
         return -1;
     }
-    let argument_buffers = unsafe { &mut RUN_ARGS_ARGUMENTS };
-    let pointers = unsafe { &mut RUN_ARGS_POINTERS };
-    for (index, argument) in args.iter().enumerate() {
-        if !path_buffer(argument, &mut argument_buffers[index]) {
-            return -1;
-        }
-        pointers[index] = pointer(argument_buffers[index].as_ptr());
-    }
+    let Some(text_bytes) = packed_len(args) else { return -1 };
+    let mut storage = match Temporary::new(pointer_size(args) + text_bytes) {
+        Ok(storage) => storage,
+        Err(error) => return error,
+    };
+    let Some(pointers) = pack_pointer_arguments(args, storage.bytes()) else { return -1 };
     signed_result(syscall3(
         SYS_RUN_WITH_ARGS,
         pointer(path_storage.as_ptr()),
@@ -560,39 +649,27 @@ pub fn run_stream(
     output: Stream<'_>,
     group: u32,
 ) -> Result<StartInfo, i32> {
-    let text_bytes = args.iter().try_fold(0usize, |total, text| {
-        total.checked_add(text.len()).and_then(|total| total.checked_add(1))
-    });
-    if args.len() > MAX_PROCESS_ARGS
-        || match text_bytes {
-            Some(bytes) => bytes > PROCESS_TEXT_BYTES,
-            None => true,
-        }
-    {
+    if args.len() > MAX_PROCESS_ARGS {
         return Err(-1);
     }
-    let path_storage = unsafe { &mut RUN_STREAM_PATH };
-    if !path_buffer(path, path_storage) {
+    let text_bytes = packed_len(args).ok_or(-1)?;
+    let mut path_storage = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut path_storage) {
         return Err(-1);
     }
-    let input_path = unsafe { &mut RUN_STREAM_INPUT_PATH };
-    let output_path = unsafe { &mut RUN_STREAM_OUTPUT_PATH };
-    let input = match stream_spec(input, input_path) {
+    let mut input_path = [0u8; PATH_CAPACITY];
+    let mut output_path = [0u8; PATH_CAPACITY];
+    let input = match stream_spec(input, &mut input_path) {
         Ok(spec) => spec,
         Err(error) => return Err(error),
     };
-    let output = match stream_spec(output, output_path) {
+    let output = match stream_spec(output, &mut output_path) {
         Ok(spec) => spec,
         Err(error) => return Err(error),
     };
-    let argument_buffers = unsafe { &mut RUN_STREAM_ARGUMENTS };
-    let pointers = unsafe { &mut RUN_STREAM_POINTERS };
-    for (index, argument) in args.iter().enumerate() {
-        if !path_buffer(argument, &mut argument_buffers[index]) {
-            return Err(-1);
-        }
-        pointers[index] = pointer(argument_buffers[index].as_ptr());
-    }
+    let mut storage =
+        Temporary::new(pointer_size(args) + text_bytes).map_err(|error| error as i32)?;
+    let pointers = pack_pointer_arguments(args, storage.bytes()).ok_or(-1)?;
     let options = StartOptions {
         path: pointer(path_storage.as_ptr()) as u64,
         argv: pointer(pointers.as_ptr()) as u64,
@@ -638,75 +715,34 @@ pub fn write_error(bytes: &[u8]) -> i64 {
     ))
 }
 
-pub struct Text {
-    bytes: [u8; PROCESS_TEXT_BYTES],
-    length: usize,
-}
-
-impl Text {
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes[..self.length]
+/// Copies one `KEY=VALUE` text of the environment and returns its length. `None` if there
+/// is none with this number, or if it does not fit with one byte to spare.
+pub fn environment(index: usize, output: &mut [u8]) -> Option<usize> {
+    if output.len() > PROCESS_TEXT_BYTES || output.is_empty() {
+        return None;
     }
+    let result = syscall3(
+        SYS_ENVIRONMENT,
+        from_usize(index),
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    );
+    let length = length_result(result)?;
+    (length < output.len()).then_some(length)
 }
 
-pub struct Args {
-    next: usize,
-    count: usize,
-}
-
-impl Iterator for Args {
-    type Item = Text;
-
-    fn next(&mut self) -> Option<Text> {
-        if self.next == self.count { return None; }
-        let mut text = Text { bytes: [0; PROCESS_TEXT_BYTES], length: 0 };
-        text.length = argument(self.next, &mut text.bytes)?;
-        self.next += 1;
-        Some(text)
+/// Copies the working directory and returns its length. 512 bytes are always enough.
+pub fn current_dir(output: &mut [u8]) -> Option<usize> {
+    if output.len() > PATH_CAPACITY || output.is_empty() {
+        return None;
     }
-}
-
-pub fn args() -> Args {
-    Args { next: 0, count: argument_count().max(0) as usize }
-}
-
-pub struct Env {
-    next: usize,
-    count: usize,
-}
-
-impl Iterator for Env {
-    type Item = Text;
-
-    fn next(&mut self) -> Option<Text> {
-        if self.next == self.count { return None; }
-        let mut text = Text { bytes: [0; PROCESS_TEXT_BYTES], length: 0 };
-        let result = syscall3(
-            SYS_ENVIRONMENT,
-            from_usize(self.next),
-            mut_pointer(text.bytes.as_mut_ptr()),
-            from_usize(text.bytes.len()),
-        );
-        text.length = length_result(result)?;
-        self.next += 1;
-        Some(text)
-    }
-}
-
-pub fn env() -> Env {
-    let count = signed_result(syscall1(SYS_ENVIRONMENT_COUNT, ZERO)).max(0) as usize;
-    Env { next: 0, count }
-}
-
-pub fn current_dir() -> Option<Text> {
-    let mut text = Text { bytes: [0; PROCESS_TEXT_BYTES], length: 0 };
     let result = syscall2(
         SYS_CURRENT_DIR,
-        mut_pointer(text.bytes.as_mut_ptr()),
-        from_usize(PATH_CAPACITY),
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
     );
-    text.length = length_result(result)?;
-    Some(text)
+    let length = length_result(result)?;
+    (length < output.len()).then_some(length)
 }
 
 pub fn set_current_dir(path: &str) -> bool {
@@ -725,24 +761,22 @@ struct RunContext {
 }
 
 pub fn run_context(path: &str, args: &[&str], environment: &[&str]) -> i64 {
-    let path_storage = unsafe { &mut RUN_CONTEXT_PATH };
-    let argument_storage = unsafe { &mut RUN_CONTEXT_ARGUMENTS };
-    let environment_storage = unsafe { &mut RUN_CONTEXT_ENVIRONMENT };
-    if !path_buffer(path, &mut *path_storage) { return -1; }
-    let pack = |texts: &[&str], storage: &mut [u8]| -> bool {
-        let mut used: usize = 0;
-        for text in texts {
-            let Some(end) = used.checked_add(text.len() + 1) else { return false };
-            if end > storage.len() || text.as_bytes().contains(&0) {
-                return false;
-            }
-            storage[used..used + text.len()].copy_from_slice(text.as_bytes());
-            storage[used + text.len()] = 0;
-            used = end;
-        }
-        true
+    let mut path_storage = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut path_storage) {
+        return -1;
+    }
+    let (Some(argument_bytes), Some(environment_bytes)) =
+        (packed_len(args), packed_len(environment))
+    else {
+        return -1;
     };
-    if !pack(args, &mut *argument_storage) || !pack(environment, &mut *environment_storage) {
+    let mut storage = match Temporary::new(argument_bytes + environment_bytes) {
+        Ok(storage) => storage,
+        Err(error) => return error,
+    };
+    let bytes = storage.bytes();
+    let (argument_storage, environment_storage) = bytes.split_at_mut(argument_bytes);
+    if !pack_texts(args, argument_storage) || !pack_texts(environment, environment_storage) {
         return -1;
     }
     let options = RunContext {
@@ -753,6 +787,10 @@ pub fn run_context(path: &str, args: &[&str], environment: &[&str]) -> i64 {
         envc: environment.len() as u64,
     };
     signed_result(syscall1(SYS_RUN_CONTEXT, pointer(core::ptr::addr_of!(options))))
+}
+
+pub fn environment_count() -> i64 {
+    signed_result(syscall1(SYS_ENVIRONMENT_COUNT, ZERO))
 }
 
 pub fn argument_count() -> i64 {
@@ -1110,6 +1148,147 @@ pub fn path_is_directory(path: &str) -> bool {
     result_equals(syscall1(SYS_FS_IS_DIR, pointer(buffer.as_ptr())), 1)
 }
 
+/// A program-owned open file. The operating system closes it on process exit;
+/// dropping this value closes it earlier.
+pub struct File {
+    handle: u32,
+    position: u64,
+}
+
+impl File {
+    pub fn open(path: &str) -> Option<Self> {
+        Self::open_with_flags(path, FILE_FLAG_READ)
+    }
+
+    pub fn create(path: &str) -> Option<Self> {
+        Self::open_with_flags(
+            path,
+            FILE_FLAG_READ | FILE_FLAG_WRITE | FILE_FLAG_CREATE | FILE_FLAG_TRUNCATE,
+        )
+    }
+
+    pub fn open_with_flags(path: &str, flags: u64) -> Option<Self> {
+        let mut buffer = [0u8; FILE_PATH_CAPACITY];
+        if !path_buffer(path, &mut buffer) {
+            return None;
+        }
+        let handle = length_result(syscall2(
+            SYS_FILE_OPEN,
+            pointer(buffer.as_ptr()),
+            flags as usize,
+        ))?;
+        let handle = u32::try_from(handle).ok()?;
+        Some(Self { handle, position: 0 })
+    }
+
+    pub fn read(&mut self, output: &mut [u8]) -> Option<usize> {
+        if self.handle == 0 {
+            return None;
+        }
+        if output.is_empty() {
+            return Some(0);
+        }
+        let length = output.len().min(FILE_READ_CAPACITY);
+        let request = FileRequest { position: self.position, length: length as u64 };
+        let result = length_result(syscall3(
+            SYS_FILE_READ,
+            from_u32(self.handle),
+            mut_pointer(output.as_mut_ptr()),
+            pointer(core::ptr::addr_of!(request)),
+        ))?;
+        if result > length {
+            return None;
+        }
+        self.position += result as u64;
+        Some(result)
+    }
+
+    pub fn write(&mut self, data: &[u8]) -> Option<usize> {
+        if self.handle == 0 {
+            return None;
+        }
+        let mut written = 0;
+        while written < data.len() {
+            let count = (data.len() - written).min(FILE_READ_CAPACITY);
+            let request = FileRequest {
+                position: self.position,
+                length: count as u64,
+            };
+            let result = length_result(syscall3(
+                SYS_FILE_WRITE,
+                from_u32(self.handle),
+                pointer(data[written..].as_ptr()),
+                pointer(core::ptr::addr_of!(request)),
+            ))?;
+            if result > count {
+                return None;
+            }
+            written += result;
+            self.position += result as u64;
+            if result != count {
+                return Some(written);
+            }
+        }
+        Some(written)
+    }
+
+    /// Sets the absolute byte position for the next read or write.
+    pub fn seek(&mut self, position: u64) -> Option<u64> {
+        if self.handle == 0 {
+            return None;
+        }
+        let mut request = FileRequest { position, length: 0 };
+        let result = syscall2(
+            SYS_FILE_SEEK,
+            from_u32(self.handle),
+            mut_pointer(core::ptr::addr_of_mut!(request)),
+        );
+        if !result_equals(result, 0) {
+            return None;
+        }
+        self.position = request.position;
+        Some(self.position)
+    }
+
+    pub fn close(&mut self) -> bool {
+        if self.handle == 0 {
+            return true;
+        }
+        let result = syscall1(SYS_FILE_CLOSE, from_u32(self.handle));
+        if result_equals(result, 0) {
+            self.handle = 0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+pub fn file_status(path: &str) -> Option<FileStatus> {
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return None;
+    }
+    let mut status = FileStatus { size: 0, kind: 0 };
+    if !result_equals(
+        syscall2(
+            SYS_FILE_STATUS,
+            pointer(buffer.as_ptr()),
+            mut_pointer(core::ptr::addr_of_mut!(status)),
+        ),
+        0,
+    ) {
+        return None;
+    }
+    Some(status)
+}
+
 pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
     if output.len() < FILE_READ_CAPACITY {
         return None;
@@ -1399,6 +1578,53 @@ pub fn wifi_status(status: &mut WifiStatus) -> i64 {
         SYS_WIFI_STATUS,
         mut_pointer(core::ptr::addr_of_mut!(*status)),
     ))
+}
+
+#[cfg(test)]
+mod packing_tests {
+    use super::*;
+
+    #[test]
+    fn packing_accepts_the_exact_byte_limit() {
+        let text = "a".repeat(PROCESS_TEXT_BYTES - 1);
+        let texts = [text.as_str()];
+        assert_eq!(packed_len(&texts), Some(PROCESS_TEXT_BYTES));
+        let mut storage = std::vec![0; PROCESS_TEXT_BYTES];
+        assert!(pack_texts(&texts, &mut storage));
+        assert_eq!(storage[PROCESS_TEXT_BYTES - 1], 0);
+    }
+
+    #[test]
+    fn pointers_lead_to_the_texts_behind_them() {
+        let texts = ["first word", "", "last"];
+        let mut storage = std::vec![0 as target::Word; 16];
+        let bytes = unsafe {
+            core::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), 16 * size_of::<target::Word>())
+        };
+        let start = bytes.as_ptr() as usize;
+        let pointers = pack_pointer_arguments(&texts, bytes).unwrap();
+        let first = start + pointer_size(&texts);
+        assert_eq!(pointers.iter().map(|at| *at as usize - first).collect::<std::vec::Vec<_>>(), [0, 11, 12]);
+        let mut small = [0; 8];
+        assert!(pack_pointer_arguments(&texts, &mut small).is_none());
+    }
+
+    #[test]
+    fn packing_rejects_one_byte_too_much() {
+        let text = "a".repeat(PROCESS_TEXT_BYTES);
+        let texts = [text.as_str()];
+        assert_eq!(packed_len(&texts), None);
+        let mut storage = std::vec![0; PROCESS_TEXT_BYTES];
+        assert!(!pack_texts(&texts, &mut storage), "no space for the zero byte");
+    }
+
+    #[test]
+    fn packing_rejects_a_zero_byte_inside_text() {
+        let texts = ["before\0after"];
+        assert_eq!(packed_len(&texts), None);
+        let mut storage = [0; 32];
+        assert!(!pack_texts(&texts, &mut storage));
+    }
 }
 
 #[cfg(test)]
