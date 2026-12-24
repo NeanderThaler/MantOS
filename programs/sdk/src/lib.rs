@@ -112,6 +112,7 @@ const SYS_RUN_STREAM: u64 = 91;
 const SYS_READ_STDIN: u64 = 92;
 const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
+const SYS_KERNEL_INSTALL: u64 = 98;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -953,6 +954,15 @@ pub fn read_file_range(path: &str, offset: u64, output: &mut [u8]) -> Option<usi
         mut_pointer(output.as_mut_ptr()),
     ));
     result.filter(|read| *read <= length)
+}
+
+/// Installs a kernel image as the next PC kernel. Returns zero on success.
+pub fn kernel_install(path: &str) -> i64 {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return -1;
+    }
+    signed_result(syscall1(SYS_KERNEL_INSTALL, pointer(buffer.as_ptr())))
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> bool {

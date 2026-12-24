@@ -5,6 +5,7 @@ use mantos_core::fat32::{DirectoryEntryInfo, Fat32, Fat32Error};
 use mantos_core::files::{FileError, ReadOnlyFileSystem};
 use mantos_core::filesystem::WritableFileSystem;
 use mantos_core::lfn::short_name_checksum;
+use mantos_core::kernel_state::{self, State};
 use mantos_core::partition::{BpbError, PartitionError};
 
 const PARTITION_START: u64 = 8;
@@ -760,6 +761,45 @@ fn lose_power(
             saved[*lba as usize] = *sector;
         }
     }
+}
+
+#[test]
+fn file_copy_power_loss_never_exposes_a_partial_file() {
+    let mut fat = mounted();
+    let original = b"complete source";
+    fat.write_file("/HELLO.TXT", original).unwrap();
+    let mut device = fat.into_inner();
+    device.groups = vec![Vec::new()];
+    lose_power(
+        device,
+        |fat| fat.copy_file("/HELLO.TXT", "/NEW.TXT").unwrap(),
+        |fat| {
+            assert_eq!(read(fat, "/HELLO.TXT"), original);
+            if fat.file_exists("/NEW.TXT") {
+                assert_eq!(read(fat, "/NEW.TXT"), original);
+            }
+        },
+    );
+}
+
+#[test]
+fn kernel_state_power_loss_keeps_a_complete_record() {
+    let mut fat = mounted();
+    fat.create_directory("/MantOS").unwrap();
+    fat.create_directory("/MantOS/kernel").unwrap();
+    let old = State::stable(4, 0, 1, 3);
+    fat.write_file(kernel_state::PATH, &old.encode()).unwrap();
+    let new = State::stable(5, 3, 0, 4);
+    let mut device = fat.into_inner();
+    device.groups = vec![Vec::new()];
+    lose_power(
+        device,
+        |fat| kernel_state::write_state(fat, new).unwrap(),
+        |fat| {
+            let found = kernel_state::read_state(fat);
+            assert!(found == Some(old) || found == Some(new));
+        },
+    );
 }
 
 #[test]

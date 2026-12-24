@@ -13,6 +13,7 @@ mod drivers;
 mod fault;
 mod fs;
 mod handoff;
+mod kernel_update;
 mod net;
 mod process;
 mod program;
@@ -66,12 +67,17 @@ fn log_boot_checkpoint(checkpoint: &mantos_core::boot::Checkpoint) {
 extern "C" fn kernel_main() -> ! {
     serial::init();
     let selected_set = unsafe { core::ptr::read_volatile(0x9004 as *const u16) };
+    kernel_update::initialize_early(selected_set);
     arch::x86_64::boot::set_kernel_set(selected_set);
     serial::write_str("boot: kernel set=");
-    serial::write_str(match selected_set {
+    serial::write_str(match selected_set & 0x7fff {
         1 => "current",
         2 => "fallback",
         0 => "legacy",
+        3 => "slot a",
+        4 => "slot b",
+        5 => "slot c",
+        6 => "slot d",
         _ => "unknown",
     });
     serial::write_str("\n");
@@ -147,6 +153,7 @@ extern "C" fn kernel_main() -> ! {
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
     let _ = mantos_core::file_calls::reload_layout::<process::Pc>();
+    kernel_update::initialize(selected_set);
     unsafe { crate::net::configure_from_disk() };
 
     arch::x86_64::idt::enable_interrupts();
@@ -167,6 +174,7 @@ extern "C" fn kernel_main() -> ! {
     serial::write(b'\n');
 
     sched::spawn(shell_thread);
+    kernel_update::spawn_confirmation();
     arch::x86_64::idt::disable_interrupts();
     sched::start();
 }

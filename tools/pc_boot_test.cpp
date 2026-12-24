@@ -6,6 +6,7 @@
 
 #include "Fat32.h"
 #include "KernelSet.h"
+#include "KernelState.h"
 #include "Sha256.h"
 #include "BootMemory.h"
 
@@ -316,6 +317,20 @@ void test_memory_map() {
     assert(!memory_range_usable(map.data(), 0x100000, 1));
 }
 
+void test_boot_state() {
+    BootState state = {42, 0, 1, 3, 2};
+    uint8_t sector[512];
+    boot_state_encode(state, sector);
+    BootState decoded;
+    assert(boot_state_decode(sector, decoded));
+    assert(decoded.sequence == 42 && decoded.candidate == 3 && decoded.trial == 2);
+    sector[16] ^= 1;
+    assert(!boot_state_decode(sector, decoded));
+    BootState resolved;
+    assert(boot_select(0, false, resolved) == BOOT_ACTIVE);
+    assert(resolved.active == 0 && resolved.fallback == 1);
+}
+
 void test_kernel_paths() {
     Image image = make_image(1);
     Fat32Reader fat;
@@ -396,6 +411,7 @@ int main() {
     test_partition_overrun();
     test_memory_map();
     test_kernel_paths();
+    test_boot_state();
     std::puts("pc boot host tests passed");
     return 0;
 }

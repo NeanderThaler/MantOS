@@ -7,6 +7,7 @@
 #include "Graphics.h"
 #include "Fat32.h"
 #include "KernelSet.h"
+#include "KernelState.h"
 #include "BootMemory.h"
 
 
@@ -15,6 +16,31 @@ extern "C" void enter_long_mode(uint32_t kernel_address);
 extern "C" bool bios_disk_read(uint64_t sector, uint8_t* output, uint32_t count);
 extern "C" uint8_t bios_disk_error();
 
+bool ata_write(void* context, uint64_t sector, const uint8_t* input, uint32_t count) {
+    return count == 1 && static_cast<Disk*>(context)->write(sector, input, 512);
+}
+
+const char* SLOT_FOLDERS[7] = {"current", "fallback", "next", "a", "b", "c", "d"};
+
+uint16_t slot_selection(uint8_t slot) {
+    return slot < 2 ? (uint16_t)(slot + 1) : slot;
+}
+
+bool boot_state_write(Fat32Reader& fat, BootState& state) {
+    uint8_t sector[512];
+    boot_state_encode(state, sector);
+    Fat32File file;
+    return fat.find("/MantOS/kernel/boot.st8", file) && file.size == sizeof sector &&
+           fat.write_file_sector(file, 0, sector);
+}
+
+bool read_boot_state(Fat32Reader& fat, BootState& state) {
+    uint8_t sector[512];
+    uint32_t size = 0;
+    return fat.read_path("/MantOS/kernel/boot.st8", sector, sizeof sector, &size, 0) &&
+           size == sizeof sector && boot_state_decode(sector, state);
+}
+
 namespace {
 
 const uint32_t KERNEL64_ADDRESS = 0x100000;
@@ -22,9 +48,8 @@ const uint32_t KERNEL64_CAPACITY = 40 * 1024 * 1024;
 const uint32_t STACK_TOP = 0x03000000;
 const uint32_t STACK_SIZE = 0x20000;
 const uint32_t LEGACY_CAPACITY = 512 * 1024;
-const uint16_t SET_CURRENT = 1;
-const uint16_t SET_FALLBACK = 2;
 const uint16_t SET_LEGACY = 0;
+const uint16_t SET_TRIAL = 0x8000;
 const uint64_t IMAGE_MAGIC = 0x444e45534f544e4dULL;
 const uint64_t RAM_HANDOFF_ADDRESS = 0x9010;
 const uint64_t RAM_HANDOFF_SIZE = 56;
@@ -294,27 +319,80 @@ extern "C" void kernel_main() {
     bool selected = false;
     bool ram_copy_needed = false;
     char version[41] = {0};
-    bool mounted = fat.mount(&disk, disk_read, disk.sector_count());
+    bool mounted = disk.sector_count() != 0
+        ? fat.mount_writable(&disk, disk_read, ata_write, disk.sector_count())
+        : fat.mount(&disk, disk_read, disk.sector_count());
     bool layout_ok = mounted && boot_layout_usable();
     if (!mounted) {
         report(screen, serial, "boot: FAT32 mount failed; trying legacy kernel");
     } else if (!layout_ok) {
         report(screen, serial, "boot: E820 layout unusable; trying legacy kernel");
     }
-    if (layout_ok) {
-        if (load_set(fat, "current", SET_CURRENT, version)) {
+    BootState boot_state;
+    BootState* have_boot_state = 0;
+    if (layout_ok && read_boot_state(fat, boot_state)) have_boot_state = &boot_state;
+    Fat32File next_file;
+    bool next_exists = layout_ok && fat.find("/MantOS/kernel/next/kernel.sys", next_file);
+    BootSelection choice = boot_select(have_boot_state, next_exists && disk.sector_count() != 0,
+                                       boot_state);
+    if (layout_ok && have_boot_state && boot_state.trial == 2 && !next_exists &&
+        disk.sector_count() != 0) {
+        report(screen, serial, "boot: staged kernel is missing; rolling back");
+        boot_state.trial = 4;
+        ++boot_state.sequence;
+        boot_state_write(fat, boot_state);
+        choice = BOOT_ACTIVE;
+    }
+    if (layout_ok && next_exists && disk.sector_count() == 0) {
+        report(screen, serial, "boot: next ignored: BIOS disk cannot persist updates");
+    } else if (layout_ok && next_exists && !have_boot_state) {
+        report(screen, serial, "boot: next ignored until installed with kernel install");
+    }
+    if (layout_ok && choice == BOOT_CANDIDATE) {
+        report(screen, serial, "boot: trying kernel update once");
+        if (boot_state.trial != 2 || boot_state.sequence == ~0ULL) {
+            choice = BOOT_ACTIVE;
+        } else {
+            boot_state.trial = 3;
+            ++boot_state.sequence;
+            if (!boot_state_write(fat, boot_state)) {
+                report(screen, serial, "boot: cannot record update; trying previous kernel");
+                boot_state.trial = 4;
+                ++boot_state.sequence;
+                boot_state_write(fat, boot_state);
+                choice = BOOT_ACTIVE;
+            } else if (!load_set(fat, SLOT_FOLDERS[boot_state.candidate],
+                                 slot_selection(boot_state.candidate) | SET_TRIAL, version)) {
+                report(screen, serial, "boot: update missing or damaged; trying previous kernel");
+                boot_state.trial = 4;
+                ++boot_state.sequence;
+                boot_state_write(fat, boot_state);
+                choice = BOOT_ACTIVE;
+            } else {
+                selected = true;
+                report_set(screen, serial, "next", version);
+            }
+        }
+    }
+    if (layout_ok && !selected) {
+        if (choice == BOOT_ROLLBACK) {
+            report(screen, serial, "boot: previous update failed; trying current kernel");
+        }
+        if (load_set(fat, SLOT_FOLDERS[boot_state.active], slot_selection(boot_state.active),
+                     version)) {
             selected = true;
             report_set(screen, serial, "current", version);
         } else {
             report(screen, serial, "boot: current missing or damaged; trying fallback");
-            if (load_set(fat, "fallback", SET_FALLBACK, version)) {
+            if (load_set(fat, SLOT_FOLDERS[boot_state.fallback],
+                         slot_selection(boot_state.fallback), version)) {
                 selected = true;
                 report_set(screen, serial, "fallback", version);
             } else {
                 report(screen, serial, "boot: fallback missing or damaged; trying legacy kernel");
             }
         }
-    } else {
+    } else if (!layout_ok) {
         report(screen, serial, "boot: no usable kernel sets; trying legacy kernel");
     }
     if (!selected) {
@@ -324,11 +402,19 @@ extern "C" void kernel_main() {
                             bios_fat.mount(0, bios_read, bios_sectors);
         if (!bios_mounted) report_bios_error(screen, serial);
         if (bios_mounted && boot_layout_usable()) {
-            if (load_set(bios_fat, "current", SET_CURRENT, version)) {
+            Fat32File bios_next;
+            if (bios_fat.find("/MantOS/kernel/next/kernel.sys", bios_next)) {
+                report(screen, serial, "boot: next ignored: BIOS disk cannot persist updates");
+            }
+            BootState bios_state;
+            boot_select(read_boot_state(bios_fat, bios_state) ? &bios_state : 0, false, bios_state);
+            if (load_set(bios_fat, SLOT_FOLDERS[bios_state.active],
+                         slot_selection(bios_state.active), version)) {
                 selected = true;
                 ram_copy_needed = true;
                 report_set(screen, serial, "current", version);
-            } else if (load_set(bios_fat, "fallback", SET_FALLBACK, version)) {
+            } else if (load_set(bios_fat, SLOT_FOLDERS[bios_state.fallback],
+                                slot_selection(bios_state.fallback), version)) {
                 selected = true;
                 ram_copy_needed = true;
                 report_set(screen, serial, "fallback", version);

@@ -662,6 +662,89 @@ fn module_command(argument: &[u8], cwd: &[u8]) {
     }
 }
 
+fn print_kernel_set(label: &str, path: &str) {
+    sys_write_str(label);
+    sys_write_str(": ");
+    let output = file_output();
+    if let Some(length) = sdk::read_file(path, output) {
+        sys_write_bytes(&output[..length]);
+    } else {
+        sys_write_str("missing or damaged\n");
+    }
+}
+
+fn kernel_status() {
+    let paths = [
+        "/MantOS/kernel/current/set.yml", "/MantOS/kernel/fallback/set.yml",
+        "/MantOS/kernel/next/set.yml", "/MantOS/kernel/a/set.yml",
+        "/MantOS/kernel/b/set.yml", "/MantOS/kernel/c/set.yml", "/MantOS/kernel/d/set.yml",
+    ];
+    let (active, fallback, candidate, trial) = {
+        let output = file_output();
+        match sdk::read_file("/MantOS/kernel/boot.st8", output) {
+            Some(512) if &output[..8] == b"MNTKST1\0" => {
+                (output[9], output[10], output[11], output[8])
+            }
+            _ => (0, 1, 3, 0),
+        }
+    };
+    let role = |name: &str, slot: u8| {
+        let path = paths.get(slot as usize).copied().unwrap_or(paths[0]);
+        print_kernel_set(name, path);
+    };
+    role("active", active);
+    role("fallback", fallback);
+    role("candidate", candidate);
+    print_kernel_set("next", paths[2]);
+    sys_write_str("trial state: ");
+    let mut digits = [0u8; 4];
+    let text = if trial == 0 { "legacy\n" } else {
+        digits[0] = b'0' + trial;
+        digits[1] = b'\n';
+        core::str::from_utf8(&digits[..2]).unwrap_or("unknown\n")
+    };
+    sys_write_str(text);
+}
+
+fn kernel_command(argument: &[u8], cwd: &[u8]) {
+    let mut words = argument.split(|byte| *byte == b' ').filter(|word| !word.is_empty());
+    match words.next() {
+        None => kernel_status(),
+        Some(b"status") if words.next().is_none() => kernel_status(),
+        Some(b"install") => {
+            let Some(file) = words.next() else {
+                sys_write_error_str("Usage: kernel install FILE\n");
+                return;
+            };
+            if words.next().is_some() {
+                sys_write_error_str("Usage: kernel install FILE\n");
+                return;
+            }
+            let mut resolved = [0u8; path::PATH_CAPACITY];
+            let Some(length) = path::resolve(cwd, file, &mut resolved) else {
+                sys_write_error_str("kernel: path too long\n");
+                return;
+            };
+            let Some(path) = path_text(&resolved[..length]) else {
+                sys_write_error_str("kernel: invalid path\n");
+                return;
+            };
+            let result = sdk::kernel_install(path);
+            if result == 0 {
+                sys_write_str("kernel staged for one trial at next restart\n");
+            } else {
+                sys_write_error_str(match result {
+                    -1 => "kernel: installation failed: this is no kernel\n",
+                    -5 => "kernel: installation failed: another update waits for a restart\n",
+                    -6 => "kernel: installation failed: this disk is only in memory\n",
+                    _ => "kernel: installation failed: disk error\n",
+                });
+            }
+        }
+        _ => sys_write_error_str("Usage: kernel [status|install FILE]\n"),
+    }
+}
+
 fn set_search_path(
     argument: &[u8],
     search_path: &mut [u8; path::PATH_CAPACITY],
@@ -994,7 +1077,7 @@ fn handle_simple_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, date, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH]\n");
+        sys_write_str("Commands: help, exit, date, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE]\n");
         return false;
     }
     if command_equals(command, b"date") {
@@ -1147,6 +1230,14 @@ fn handle_simple_command(
     }
     if command_equals(command, b"ps") {
         list_processes();
+        return false;
+    }
+    if command_equals(command, b"kernel") {
+        kernel_command(b"", cwd);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"kernel ") {
+        kernel_command(argument, &cwd[..*cwd_length]);
         return false;
     }
     if command_equals(command, b"module") {
