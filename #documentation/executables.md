@@ -46,7 +46,8 @@ The range of small images is also `0x400000`–`0x500000`, and their stack range
 `0x700000`–`0x800000`. Large ones are linked at `0x30000000` with
 [linker_arm_large.ld](../programs/sdk/linker_arm_large.ld), may use up to 64 MiB,
 and have 8 MiB of stack from `0x38000000`. The kernel of the tablet places them
-elsewhere, and there is no linker script for that yet. The entry point must be four-byte aligned. Four initial
+at `0x1c000000`, with [linker_arm_tablet_large.ld](../programs/sdk/linker_arm_tablet_large.ld);
+no program for the tablet uses that yet. The entry point must be four-byte aligned. Four initial
 stack pages are mapped, and further stack pages can be added on use.
 
 The ARM target applies the ELF write and execute flags to program pages. The
