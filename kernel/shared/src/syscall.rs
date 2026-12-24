@@ -132,6 +132,7 @@ pub const SYS_FILE_SEEK: u64 = 121;
 pub const SYS_FILE_CLOSE: u64 = 122;
 pub const SYS_FILE_STATUS: u64 = 123;
 pub const SYS_FOLDER_READ: u64 = 124;
+pub const SYS_WAIT_STATUS: u64 = 126;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -156,6 +157,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_RUN => started::<T>(run::<T>(first, 0, 0)),
         SYS_RUN_WITH_ARGS => started::<T>(run::<T>(first, second, third)),
         SYS_WAIT => wait::<T>(first),
+        SYS_WAIT_STATUS => wait_status::<T>(first, second),
         SYS_KILL => kill::<T>(first),
         SYS_INTERRUPTED => interrupted::<T>(),
         SYS_YIELD => {
@@ -659,6 +661,34 @@ fn wait<T: Target>(id: u64) -> u64 {
         Ok(status) => negative(status),
         Err(ERROR_BUSY) => negative(ERROR_BUSY),
         Err(_) => negative(ERROR_NOT_FOUND),
+    }
+}
+
+#[repr(C)]
+struct WaitStatus {
+    reason: u32,
+    status: i32,
+}
+
+fn wait_status<T: Target>(id: u64, output: u64) -> u64 {
+    if id > u64::from(u32::MAX) {
+        return negative(ERROR_NOT_FOUND);
+    }
+    if !T::writable(output, size_of::<WaitStatus>()) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    match runtime::wait_status::<T>(id as u32) {
+        Ok((reason, status)) => {
+            let ended = WaitStatus { reason: reason as u32, status };
+            let bytes = unsafe {
+                core::slice::from_raw_parts(
+                    (&ended as *const WaitStatus).cast::<u8>(),
+                    size_of::<WaitStatus>(),
+                )
+            };
+            if T::copy_to_user(output, bytes) { 0 } else { ERROR_INVALID_OUTPUT }
+        }
+        Err(error) => negative(error),
     }
 }
 

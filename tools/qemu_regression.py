@@ -236,7 +236,7 @@ def _check_idle_clients(web_port, telnet_port):
         _read_until(other, b"Hello from MantOS!\r\nmsh> ")
         other.sendall(b"worker overflow\r\n")
         output = _read_until(other, b"\r\nmsh> ")
-        if b"Executable exited with an error" not in output:
+        if b"Program stopped by a fault" not in output:
             raise RuntimeError(f"stack overflow was not reported: {output!r}")
         other.sendall(b"pwd\r\n")
         _read_until(other, b"\r\n/\r\nmsh> ")
@@ -253,6 +253,11 @@ def _check_idle_clients(web_port, telnet_port):
         output = _read_until(other, b"\r\nmsh> ")
         if b"heap ok bytes=" not in output:
             raise RuntimeError(f"the heap check failed: {output!r}")
+        for _ in range(2):
+            other.sendall(b"worker pack 1048576\r\n")
+            output = _read_until(other, b"\r\nmsh> ")
+            if b"pack ok 1048576 -> " not in output:
+                raise RuntimeError(f"the alloc crate check failed: {output!r}")
         other.sendall(b"messages test\r\n")
         output = _read_until(other, b"\r\nmsh> ")
         if b"messages-test ok" not in output:

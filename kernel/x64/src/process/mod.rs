@@ -19,7 +19,7 @@ use mantos_core::terminal_calls;
 
 use crate::arch::x86_64::user::UserStart;
 
-pub use mantos_core::process::{Process, EXIT_FAULT};
+pub use mantos_core::process::{EndReason, Process, EXIT_FAULT};
 pub use mantos_core::runtime::{ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
 pub use mantos_core::sched::State as ProcessState;
 
@@ -325,6 +325,10 @@ pub fn start(path: &str) -> Result<u32, i32> {
 
 pub fn exit_active(status: i32) -> ! {
     runtime::exit::<Pc>(status)
+}
+
+pub fn fault_active() -> ! {
+    runtime::exit_with_reason::<Pc>(EXIT_FAULT, EndReason::Fault)
 }
 
 pub fn wait(pid: u32) -> Result<i32, i32> {
