@@ -335,6 +335,10 @@ impl<B: BlockDevice> Fat32<B> {
         self.read_result(path, output).map_err(FileError::from)
     }
 
+    pub fn file_size(&mut self, path: &str) -> Result<u64, Fat32Error> {
+        Ok(u64::from(self.find_file(path)?.file_size))
+    }
+
     pub fn list_directory(
         &mut self,
         path: &str,
@@ -391,13 +395,6 @@ impl<B: BlockDevice> Fat32<B> {
         let lba = self.cluster_lba(entry.first_cluster, 0)?;
         self.device.write_sector(lba, input)?;
         self.flush()
-    }
-
-    pub fn file_size(&mut self, path: &str) -> Option<u32> {
-        let (parent, component) = split_parent(path).ok()?;
-        let directory = self.find_directory(parent).ok()?;
-        let entry = self.find_entry(directory, component).ok()?;
-        (entry.attributes & ATTR_DIRECTORY == 0).then_some(entry.file_size)
     }
 
     /// Copies a file to a new path without modifying the source.
@@ -2469,6 +2466,10 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
         self.read_file_range(path, offset, output).ok()
+    }
+
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        Fat32::file_size(self, path).ok()
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {

@@ -12,8 +12,8 @@ DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
 SYSCALL_COUNT = 96
-# The numbers from 100 on belong to the tablet and the filesystem extensions.
-SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) | {100, 106, 107}
+# The numbers from 100 on belong to the tablet and the large programs and filesystem extensions.
+SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) | set(range(100, 108))
 
 
 def read(relative):

@@ -153,7 +153,7 @@ impl Target for Pc {
     }
 
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
-        let start = UserStart { entry, stack: memory::USER_STACK_TOP };
+        let start = UserStart { entry, stack: if memory.stack_top == 0 { memory::USER_STACK_TOP } else { memory.stack_top } };
         crate::sched::spawn_user(process, id, start, memory.page_directory)
     }
 
@@ -190,6 +190,15 @@ impl Target for Pc {
             memory::LoadError::NoMemory => ERROR_NO_MEMORY,
             memory::LoadError::Invalid => ERROR_INVALID,
         })
+    }
+
+    fn map_context(process: &mut Process, pages: u32) -> bool {
+        memory::map_context(process, pages)
+    }
+
+    fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
+        let page = anonymous::loaded_physical(process.page_directory, address)?;
+        physical::kernel_pointer(page).map(|pointer| unsafe { pointer.add((address & 0xfff) as usize) })
     }
 
     fn free_memory(process: &Process) {

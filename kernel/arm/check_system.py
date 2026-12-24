@@ -10,6 +10,7 @@ is checked by check_display.py and on the board. Passing is not hardware evidenc
 """
 
 import argparse
+import importlib.util
 import itertools
 import os
 from pathlib import Path
@@ -56,6 +57,14 @@ def build(*options):
                             check=True, stdout=subprocess.PIPE, text=True, env=environment).stdout
     print(output.splitlines()[-1])
     return Path(re.search(r"^Trial image: (.*?) \(", output, re.M)[1])
+
+
+def build_large_program(name):
+    spec = importlib.util.spec_from_file_location("pi_build", ROOT / "kernel/arm/rust/build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target/arm")).resolve()
+    return module.build_large_program(directory, name)
 
 
 def read_line(pixels, y, margin=8):
@@ -730,6 +739,8 @@ def check_usb_files(qemu, image, tree, directory):
     """Files on a stick: several users at once, Ctrl+C, a restart, and pulling it out."""
     stick = directory / "stick.img"
     make_usb_fat32(stick)
+    subprocess.run(["mcopy", "-i", f"{stick}@@4096", build_large_program("largetest"), "::/largetest"],
+                   check=True)
     size = 1024 * 1024
     total = 0x811C9DC5
     for _ in range(size):
@@ -743,6 +754,12 @@ def check_usb_files(qemu, image, tree, directory):
         user.expect("cat < /usb/dir/hello.txt", "Hello\r\nHello\r\n")
         user.expect("cat /HELLO.txt > /usb/gone.txt", "")
         user.expect("rm /usb/gone.txt", "")
+        # A program of several MiB, with 100 arguments.
+        started = time.monotonic()
+        user.expect("cat < /usb/largetest > /tmp/largetest", "")
+        user.expect("/tmp/largetest /tmp/largetest", "largetest ok\r\n")
+        times["large program"] = time.monotonic() - started
+        user.expect("rm /tmp/largetest", "")
         user.command("worker write-keep")
         long_name = "/usb/A-rather-long-name.text"
         user.expect(f"mv /usb/dir/hello.txt {long_name}", "")
@@ -806,7 +823,8 @@ def check_usb_files(qemu, image, tree, directory):
     content = subprocess.run(["mtype", "-i", str(partition), "::dir/hello.txt"],
                              check=True, stdout=subprocess.PIPE).stdout
     assert content == b"Hello\nHello\n", content
-    print(f"      4 MiB written in {times['write']:.1f} s, 1 MiB read in {times['read']:.1f} s")
+    print(f"      4 MiB written in {times['write']:.1f} s, 1 MiB read in {times['read']:.1f} s, "
+          f"a program of 3 MiB copied and run twice in {times['large program']:.1f} s")
 
 
 def check_shell(qemu, image, tree, directory, keys=""):
