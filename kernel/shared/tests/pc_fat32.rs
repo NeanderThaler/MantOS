@@ -431,7 +431,8 @@ fn creates_a_new_8_3_file() {
     fat.write_file("/notes.txt", b"new").unwrap();
     assert_eq!(read(&mut fat, "/notes.txt"), b"new");
     assert!(fat.write_file("/missing/file.txt", b"no").is_err());
-    assert!(fat.write_file("/long-file-name.txt", b"no").is_err());
+    fat.write_file("/long-file-name.txt", b"no").unwrap();
+    assert_eq!(read(&mut fat, "/long-file-name.txt"), b"no");
 }
 
 #[test]
@@ -443,7 +444,8 @@ fn reuses_deleted_directory_slots() {
     }
     fat.write_file("/notes.txt", b"new").unwrap();
     assert_eq!(read(&mut fat, "/notes.txt"), b"new");
-    assert_eq!(fat.device().bytes[root + 32], b'n');
+    assert_eq!(fat.device().bytes[root + 32], b'N');
+    assert_eq!(fat.device().bytes[root + 32 + 12] & 0x18, 0x18);
     let mut entries = [DirectoryEntryInfo::EMPTY; 2];
     assert_eq!(fat.list_directory("/", &mut entries), Ok(2));
     assert!(entries
@@ -538,7 +540,8 @@ fn appends_to_existing_and_new_files() {
     append(&mut fat, "/empty.txt", b"").unwrap();
     assert_eq!(read(&mut fat, "/empty.txt"), b"");
     assert!(append(&mut fat, "/missing/file.txt", b"no").is_err());
-    assert!(append(&mut fat, "/long-file-name.txt", b"no").is_err());
+    append(&mut fat, "/long-file-name.txt", b"no").unwrap();
+    assert_eq!(read(&mut fat, "/long-file-name.txt"), b"no");
 }
 
 #[test]
