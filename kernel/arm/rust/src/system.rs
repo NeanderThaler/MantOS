@@ -109,6 +109,7 @@ static FILES: [RamEntry; 4] = [
             include!(concat!(env!("MANTOS_PROGRAMS"), "/settings.rs")),
             RamEntry::directory("kernel", &[
                 RamEntry::directory("current", &[
+                    #[cfg(feature = "network-module")]
                     RamEntry::file(
                         "netstack",
                         include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/netstack-current")),
@@ -120,6 +121,7 @@ static FILES: [RamEntry; 4] = [
                     ),
                 ]),
                 RamEntry::directory("fallback", &[
+                    #[cfg(feature = "network-module")]
                     RamEntry::file(
                         "netstack",
                         include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/netstack-fallback")),

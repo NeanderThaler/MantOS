@@ -309,6 +309,10 @@ impl Target for Pi {
         network::configured_mac()
     }
 
+    fn exchange_frames() {
+        network::exchange_frames();
+    }
+
     fn terminals() -> *mut Terminals {
         addr_of_mut!(TERMINALS)
     }

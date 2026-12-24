@@ -24,7 +24,7 @@ def output(*args):
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
           kernel=None, serial_network=False, hid=False, usb_diagnosis=False, test_modules=False,
-          usb_storage_write=False):
+          usb_storage_write=False, network_module=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -86,7 +86,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         ("native-log-write", write), ("ethernet-log", sd_log), ("serial-network", serial_network),
         ("hdmi", kernel == "mantos-system"), ("usb-thread", kernel == "mantos-system"),
         ("usb-diagnosis", usb_diagnosis), ("test-modules", test_modules),
-        ("usb-storage-write", usb_storage_write)) if enabled]
+        ("usb-storage-write", usb_storage_write), ("network-module", network_module)) if enabled]
     features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
@@ -405,7 +405,7 @@ if __name__ == "__main__":
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
                                         args.sd_log, args.display, kernel, args.serial_network,
                                         args.hid, args.usb_diagnosis, args.test_modules,
-                                        args.usb_storage_write)
+                                        args.usb_storage_write, args.network_module)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
