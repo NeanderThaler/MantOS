@@ -549,8 +549,12 @@ fn stopped<T: Target>(program: usize) -> bool {
 }
 
 /// Frees an ended program and all of its thread records and stacks.
-fn reap<T: Target>(index: usize) -> Process {
+fn reap<T: Target>(index: usize) -> Option<Process> {
     let saved = T::interrupt_save();
+    if !stopped::<T>(index) {
+        T::interrupt_restore(saved);
+        return None;
+    }
     let length = locked::<T, _>(|table| {
         if table.additional_threads() == 0 { 0 } else { table.len() }
     });
@@ -577,7 +581,7 @@ fn reap<T: Target>(index: usize) -> Process {
             T::STACK_SIZE
         );
     }
-    process
+    Some(process)
 }
 
 /// Makes sure that the table has a free place.
@@ -681,7 +685,9 @@ fn load_and_start<T: Target, R>(
         set_busy::<T>();
     }
     while let Some(orphan) = locked::<T, _>(|table| table.orphan()) {
-        reap::<T>(orphan);
+        if reap::<T>(orphan).is_none() {
+            break;
+        }
     }
     let program = match saved {
         Some((first, length)) => T::load_memory(path, first, length),
@@ -885,7 +891,7 @@ fn wait_for<T: Target>(id: u32, early_interrupt: bool) -> Result<Process, i32> {
                 }
                 None
             }
-            Ok(Wait::Ended(index)) => Some(Ok(reap::<T>(index))),
+            Ok(Wait::Ended(index)) => reap::<T>(index).map(Ok),
             Err(error) => Some(Err(code(error))),
         };
         T::interrupt_restore(saved);
@@ -1000,7 +1006,7 @@ fn kill_with_reason<T: Target>(
         match locked::<T, _>(|table| table.end_with_reason(index, status, reason)) {
             Some(waiter) => T::wake(waiter),
             None => {
-                reap::<T>(index);
+                let _ = reap::<T>(index);
             }
         }
     }
@@ -1976,6 +1982,24 @@ pub(crate) mod tests {
         assert!(!interrupt::<Machine>(parent));
         assert!(is_running::<Machine>(parent));
         assert!(!is_running::<Machine>(child));
+    }
+
+    #[test]
+    fn reap_refuses_a_program_whose_thread_is_still_active() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(id);
+        let freed = machine(|machine| machine.freed.len());
+        locked::<Machine, _>(|table| {
+            table.end(index, 0);
+        });
+        assert!(reap::<Machine>(index).is_none());
+        machine(|machine| {
+            assert_eq!(machine.table.count(), 1);
+            assert_eq!(machine.freed.len(), freed);
+            machine.states[index] = State::Exited;
+        });
+        assert!(reap::<Machine>(index).is_some());
+        machine(|machine| assert_eq!(machine.table.count(), 0));
     }
 
     #[test]

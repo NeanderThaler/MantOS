@@ -1305,8 +1305,8 @@ mod tests {
             table.wait(second_id, FIRST_PROCESS_THREAD + second, Some(program), running),
             Ok(Wait::Block)
         );
-        assert_eq!(table.end(first_child), Some(FIRST_PROCESS_THREAD + first));
-        assert_eq!(table.end(second_child), Some(FIRST_PROCESS_THREAD + second));
+        assert_eq!(table.end(first_child, 0), Some(FIRST_PROCESS_THREAD + first));
+        assert_eq!(table.end(second_child, 0), Some(FIRST_PROCESS_THREAD + second));
         assert_eq!(table.get(first_child).state, State::Exited);
         assert_eq!(table.get(second_child).state, State::Exited);
         table.remove_thread(first);
