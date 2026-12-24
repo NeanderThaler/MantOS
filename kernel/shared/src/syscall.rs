@@ -152,8 +152,8 @@ fn negative(error: i32) -> u64 {
 pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
     match number {
         SYS_EXIT => runtime::exit::<T>(first as i32),
-        SYS_RUN => run::<T>(first, 0, 0),
-        SYS_RUN_WITH_ARGS => run::<T>(first, second, third),
+        SYS_RUN => started::<T>(run::<T>(first, 0, 0)),
+        SYS_RUN_WITH_ARGS => started::<T>(run::<T>(first, second, third)),
         SYS_WAIT => wait::<T>(first),
         SYS_KILL => kill::<T>(first),
         SYS_INTERRUPTED => interrupted::<T>(),
@@ -165,7 +165,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
             let requested = u32::try_from(first).unwrap_or(u32::MAX);
             u64::from(T::wait_event(requested))
         }
-        SYS_RUN_CONTEXT => run_context::<T>(first),
+        SYS_RUN_CONTEXT => started::<T>(run_context::<T>(first)),
         SYS_ENVIRONMENT_COUNT => environment_count::<T>(),
         SYS_ENVIRONMENT => environment::<T>(first, second, third),
         SYS_CURRENT_DIR => current_dir::<T>(first, second),
@@ -179,7 +179,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
         SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),
         SYS_PIPE_CREATE => crate::io::pipe_create_call::<T>(first, second),
-        SYS_RUN_STREAM => crate::io::run_stream_call::<T>(first, second),
+        SYS_RUN_STREAM => started::<T>(crate::io::run_stream_call::<T>(first, second)),
         SYS_READ_STDIN => crate::io::read_stdin_call::<T>(first, second, third),
         SYS_WRITE_ERROR => crate::io::write_error_call::<T>(first, second),
         SYS_GETPID => u64::from(T::current_id()),
@@ -499,6 +499,13 @@ fn copy_run_packed<T: Target>(path: u64, arguments: u64, count: u64) -> Option<R
     copy_path_input(&mut input, path)?;
     copy_packed(&mut input, arguments, count)?;
     Some(input)
+}
+
+/// Everything that a start needed is given back now, so the caller may end if it was
+/// killed meanwhile.
+fn started<T: Target>(result: u64) -> u64 {
+    runtime::finish_busy::<T>();
+    result
 }
 
 #[inline(never)]

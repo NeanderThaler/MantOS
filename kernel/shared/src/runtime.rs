@@ -437,13 +437,10 @@ pub fn start_with_streams<T: Target>(
     arguments: &dyn TextSource,
     streams: Streams,
 ) -> Result<(u32, u32), i32> {
-    T::hold();
-    let result = start_held::<T>(path, arguments, None, false, Some(streams), &[]).map(|(id, index)| {
-        let group = locked::<T, _>(|table| table.get(index).pipeline);
-        (id, group)
-    });
-    T::release();
-    result
+    load_and_start::<T, _>(path, None, false, |program| {
+        let (id, index) = start_held::<T>(path, program, arguments, false, Some(streams), &[])?;
+        Ok((id, locked::<T, _>(|table| table.get(index).pipeline)))
+    })
 }
 
 pub fn start_packed<T: Target>(
@@ -463,11 +460,9 @@ fn start_inner<T: Target>(
     if arguments.len() > crate::process::ARGUMENT_BYTES {
         return Err(ERROR_INVALID);
     }
-    // No other start may choose the same place before this one has filled it.
-    T::hold();
-    let result = start_held::<T>(path, arguments, saved, detached, streams, &[]).map(|(id, _)| id);
-    T::release();
-    result
+    load_and_start::<T, _>(path, saved, detached, |program| {
+        start_held::<T>(path, program, arguments, detached, streams, &[]).map(|(id, _)| id)
+    })
 }
 
 pub fn start_context<T: Target>(
@@ -480,8 +475,40 @@ pub fn start_context<T: Target>(
     {
         return Err(ERROR_INVALID);
     }
-    T::hold();
-    let result = start_held::<T>(path, arguments, None, false, None, environment).map(|(id, _)| id);
+    load_and_start::<T, _>(path, None, false, |program| {
+        start_held::<T>(path, program, arguments, false, None, environment).map(|(id, _)| id)
+    })
+}
+
+/// Loads a program, and lets `start` add it to the table without a thread switch.
+///
+/// Loading a large program takes seconds. If a program asks for it, the others run between
+/// the pages, and a kill of the caller waits for [`finish_busy`]. The kernel's own threads
+/// may have locked something or enabled interrupts, so nothing else runs for them.
+fn load_and_start<T: Target, R>(
+    path: &str,
+    saved: Option<(u64, usize)>,
+    detached: bool,
+    start: impl FnOnce((Process, u64)) -> Result<R, i32>,
+) -> Result<R, i32> {
+    let alone = detached || T::current_process().is_none();
+    if alone {
+        T::hold();
+    } else {
+        set_busy::<T>();
+    }
+    while let Some(orphan) = locked::<T, _>(|table| table.orphan()) {
+        reap::<T>(orphan);
+    }
+    let program = match saved {
+        Some((first, length)) => T::load_memory(path, first, length),
+        None => T::load(path),
+    };
+    if !alone {
+        // No other start may choose the same place before this one has filled it.
+        T::hold();
+    }
+    let result = program.and_then(start);
     T::release();
     result
 }
@@ -489,20 +516,13 @@ pub fn start_context<T: Target>(
 #[inline(never)]
 fn start_held<T: Target>(
     path: &str,
+    (mut memory, entry): (Process, u64),
     arguments: &dyn TextSource,
-    saved: Option<(u64, usize)>,
     detached: bool,
     streams: Option<Streams>,
     environment: &dyn TextSource,
 ) -> Result<(u32, usize), i32> {
-    while let Some(orphan) = locked::<T, _>(|table| table.orphan()) {
-        reap::<T>(orphan);
-    }
-    make_place::<T>()?;
-    let (mut memory, entry) = match saved {
-        Some((first, length)) => T::load_memory(path, first, length)?,
-        None => T::load(path)?,
-    };
+    make_place::<T>().inspect_err(|_| T::free_memory(&memory))?;
     let parent_record = (!detached).then(T::current_process).flatten()
         .map(|index| locked::<T, _>(|table| *table.get(index)));
     let arguments = T::write_context(&mut memory, parent_record.as_ref(), arguments, environment);
@@ -539,13 +559,12 @@ pub fn start_startup<T: Target>(
     path: &str,
     arguments: &[&str],
 ) -> Result<u32, i32> {
-    T::hold();
-    let result = start_held::<T>(path, &SliceText(arguments), None, true, None, &[]).map(|(id, index)| {
+    load_and_start::<T, _>(path, None, true, |program| {
+        let (id, index) =
+            start_held::<T>(path, program, &SliceText(arguments), true, None, &[])?;
         locked::<T, _>(|table| table.startup(index, command, T::now()));
-        id
-    });
-    T::release();
-    result
+        Ok(id)
+    })
 }
 
 struct KernelLog<T>(core::marker::PhantomData<T>);
@@ -867,6 +886,8 @@ pub(crate) mod tests {
         available: usize,
         map_fails: bool,
         pause_kills: bool,
+        /// Another thread kills this process while a program is loaded.
+        load_kills: Option<u32>,
         module_files: bool,
         interrupts_disabled: bool,
         file_interrupts_enabled: bool,
@@ -891,6 +912,7 @@ pub(crate) mod tests {
             available: usize::MAX,
             map_fails: false,
             pause_kills: false,
+            load_kills: None,
             module_files: false,
             interrupts_disabled: false,
             file_interrupts_enabled: false,
@@ -1111,6 +1133,11 @@ pub(crate) mod tests {
             machine(|machine| &mut machine.table as *mut ProcessTable)
         }
         fn load(path: &str) -> Result<(Process, u64), i32> {
+            if let Some(id) = machine(|machine| machine.load_kills.take()) {
+                let current = machine(|machine| machine.current.take());
+                assert_eq!(kill::<Self>(id), Ok(()));
+                machine(|machine| machine.current = current);
+            }
             if path != "/bin/good" && !path.starts_with("/MantOS/kernel/current/") {
                 return Err(ERROR_NOT_FOUND);
             }
@@ -1480,6 +1507,25 @@ pub(crate) mod tests {
         });
         reap::<Machine>(index);
         machine(|machine| assert_eq!(machine.table.count(), 0));
+    }
+
+    #[test]
+    fn a_program_killed_while_it_starts_another_one_gives_everything_back() {
+        use crate::syscall::{dispatch, SYS_RUN};
+        let parent = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(parent);
+        let blocks = machine(|machine| machine.blocks);
+        set_running(Some(index), b"/bin/good\0");
+        machine(|machine| machine.load_kills = Some(parent));
+        let ended = std::panic::catch_unwind(|| dispatch::<Machine>(SYS_RUN, 0, 0, 0));
+        assert!(ended.is_err(), "the thread stops at the end of the call");
+        machine(|machine| {
+            machine.current = None;
+            machine.states[index] = State::Exited;
+            assert_eq!(machine.table.get(index).exit_status, -1);
+            assert_eq!(machine.table.count(), 2, "the other one has started");
+            assert_eq!(machine.blocks, blocks, "the copied path and arguments are freed");
+        });
     }
 
     #[test]
