@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 110 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 112 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -120,7 +120,8 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | --- | --- | --- | --- |
 | 0 | `SYS_EXIT` | `status: i32` (low 32 bits) | Ends process with signed 32-bit status; does not return. |
 | 14 | `SYS_RUN` | `path: ptr` | Starts executable; returns PID or negative error. |
-| 15 | `SYS_WAIT` | `pid: u32` | Blocks until exit; returns signed 32-bit exit status, `-4` not found, or `-5` busy. |
+| 15 | `SYS_WAIT` | `pid: u32` | Blocks until exit; returns signed 32-bit exit status, `-4` not found, or `-5` busy. A negative status looks like an error; call 126 separates them. |
+| 126 | `SYS_WAIT_STATUS` | `id: word`, `out: ptr` | Blocks until exit; writes `{ reason: u32, status: i32 }` and returns `0`, or a negative error if there is no such child. `reason` is 1 for an end by itself, 2 for a kill, 3 for a fault, or 4 for Ctrl+C. |
 | 16 | `SYS_YIELD` | — | Gives scheduler a chance to run another task; returns `0` on resumption. |
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event of any kind, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
@@ -155,7 +156,7 @@ that fallback. If interrupts stay off across a PIT wrap, it cannot reconstruct
 the missed wrap and clamps instead of going backwards. The Pi extends its 1 MHz
 counter from every raw sample, including timer interrupts and clock reads.
 
-A process that the kernel stops after a CPU fault has exit status `139`, exposed as `EXIT_FAULT` in the SDK. Programs can also return this value themselves, so the console report is the authoritative record.
+A process that the kernel stops after a CPU fault has exit status `139`, exposed as `EXIT_FAULT` in the SDK. A program can also return this value itself; only call 126 tells the difference.
 
 Launch errors are `-1` for invalid input or other load failure, `-2` for a full process table, and `-4` for not found. For call 34, capacity must include the terminator and cannot exceed 512 bytes. See [processes and scheduling](process.md) and the [parent process example](programs/parent.md).
 

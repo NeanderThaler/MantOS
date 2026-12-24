@@ -11,6 +11,8 @@ use mantos_sdk as sdk;
 
 #[cfg(feature = "alloc")]
 mod heap;
+#[cfg(feature = "alloc")]
+mod pack;
 
 const FILE_CAPACITY: usize = 65536;
 // Supervisor-only memory and the unmapped gap between the image and the stack.
@@ -386,6 +388,9 @@ pub extern "C" fn app_main() -> u64 {
             }
             if &command[..length] == b"heapbench" {
                 return heap::benchmark();
+            }
+            if &command[..length] == b"pack" {
+                return pack::run();
             }
         }
     }
