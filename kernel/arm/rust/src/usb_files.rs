@@ -145,6 +145,14 @@ impl FileSystem for Below<'_> {
         self.0.append(self.path(path), input)
     }
 
+    fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
+        self.0.write_at(self.path(path), offset, input).is_ok()
+    }
+
+    fn identity(&mut self, path: &str) -> Option<u64> {
+        self.0.identity(self.path(path))
+    }
+
     fn is_file(&mut self, path: &str) -> bool {
         self.0.is_file(self.path(path))
     }

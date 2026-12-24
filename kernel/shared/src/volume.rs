@@ -448,6 +448,22 @@ impl<B: BlockDevice> FileSystem for Volume<B> {
         false
     }
 
+    fn identity(&mut self, path: &str) -> Option<u64> {
+        if !self.is_file(path) {
+            return None;
+        }
+        match &mut self.format {
+            Format::Fat32(fs) => fs.identity(path),
+            Format::Fat16(_) | Format::ExFat(_) => {
+                let mut hash = 0xcbf2_9ce4_8222_6625u64;
+                for &byte in path.as_bytes() {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+                }
+                Some(hash)
+            }
+        }
+    }
+
     fn is_file(&mut self, path: &str) -> bool {
         match &mut self.format {
             Format::Fat32(fs) => fs.file_exists(path),
