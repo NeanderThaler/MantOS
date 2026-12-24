@@ -1,6 +1,6 @@
 # MantOS
 
-MantOS is a hobby operating system for two machines: the PC (x86-64) and the Raspberry Pi 1 Model B+ (ARMv6). Both run the same kernel logic, written in Rust, and the same programs.
+MantOS is a hobby operating system for two machines: the PC (x86-64) and the Raspberry Pi 1 Model B+ (ARMv6). Both run the same kernel logic, written in Rust, and the same programs. A port to the [Samsung Galaxy Tab S](%23documentation/galaxy-tab.md) uses the same kernel, too.
 
 ## Features
 
@@ -10,8 +10,10 @@ MantOS is a hobby operating system for two machines: the PC (x86-64) and the Ras
 | Web server, shell over telnet, files with `curl`, DNS, `ping`, `fetch` | yes | yes |
 | Network address from DHCP | yes | optional |
 | Files | FAT32 disk, and `/tmp` in memory | part of the kernel image, and `/tmp` in memory |
-| Screen | text console, and a desktop with windows | status on a small 240×240 display |
-| Input | PS/2 keyboard and mouse | USB is in progress |
+| Screen | text console, and a desktop with windows | status or a shell on a small 240×240 display, kernel messages over HDMI |
+| Input | PS/2 keyboard and mouse | USB keyboard; a USB mouse is not tested on the board |
+| Settings and programs that start after boot, in `/MantOS/conf` | yes | yes, part of the kernel image |
+| Modules that are restarted or replaced after a crash | yes | yes |
 | Tested | in QEMU | on the real board |
 
 Also on the PC: a text editor, a calculator, and a small Rust compiler.

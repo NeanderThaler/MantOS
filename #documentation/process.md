@@ -40,9 +40,10 @@ meanwhile. A held thread must not wait or end itself; it may end others.
 
 The target calls scheduler methods with interrupts disabled. On the PC, the
 [PC scheduler](../kernel/x64/src/sched/mod.rs) switches `CR3`, updates the TSS,
-and saves the register context. Each thread has a 16 KiB ring-0 stack with a
-guard word. The PC timer runs at 100 Hz. The [Pi scheduler](../kernel/arm/rust/src/sched.rs)
-uses the same shared rules and 16 KiB stacks, but switches ARM address spaces
+and saves the register context. Each thread has a 32 KiB ring-0 stack with a
+guard word. When a program ends, the kernel log says so if it used more than three
+quarters of its stack; the tests fail then. The PC timer runs at 100 Hz. The [Pi scheduler](../kernel/arm/rust/src/sched.rs)
+uses the same shared rules and 32 KiB stacks, but switches ARM address spaces
 and caches.
 
 ```mermaid
@@ -109,6 +110,22 @@ to programs, and program pages carry read, write, and execute permissions from
 the ELF segment flags. Stack, heap, and shared pages are non-executable.
 Programs come from the kernel image or from `/tmp`; see
 [process.rs](../kernel/arm/rust/src/process.rs).
+
+## Large programs
+
+- Small images stay at `0x400000`–`0x500000`. Large ones have their own place and
+  8 MiB of stack, see [executables](executables.md). The program keeps the stack
+  pointer that the kernel gives it.
+- The loader reads the headers, and then each segment page by page straight into
+  the memory of the program. It never holds the whole file.
+- All ranges and overlaps are checked before pages are allocated. After any
+  failure, all pages are freed.
+- Arguments and the environment may have 64 KiB each. They lie behind the working
+  directory in memory of the new process, which gets only the pages that they
+  need: usually one. Calls 33 and 34 read arguments as before; calls 101–105 start
+  a program with an environment, and read that and the working directory.
+- A child gets the working directory of its parent, but only the environment that
+  the parent passes with call 101.
 
 ## Known limits
 

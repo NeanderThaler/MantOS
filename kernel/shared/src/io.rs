@@ -6,7 +6,7 @@
 
 use crate::console;
 use crate::console::Console;
-use crate::process::{Streams, MAX_ARGUMENTS};
+use crate::process::Streams;
 use crate::runtime::{self, Target, ERROR_INVALID, ERROR_NO_MEMORY};
 use crate::sched::EVENT_KEY;
 use crate::syscall::{self, PATH_CAPACITY};
@@ -66,6 +66,7 @@ pub struct StartResult {
 #[repr(C)]
 struct Pipe {
     next: *mut Pipe,
+    page: u64,
     id: u32,
     read_owner: u32,
     write_owner: u32,
@@ -80,6 +81,7 @@ impl Pipe {
     const fn new(id: u32, owner: u32) -> Self {
         Self {
             next: core::ptr::null_mut(),
+            page: 0,
             id,
             read_owner: owner,
             write_owner: owner,
@@ -95,6 +97,7 @@ impl Pipe {
 #[repr(C)]
 struct File {
     next: *mut File,
+    page: u64,
     id: u32,
     refs: u32,
     owner: u32,
@@ -110,6 +113,7 @@ impl File {
         stored[..path.len()].copy_from_slice(path.as_bytes());
         Self {
             next: core::ptr::null_mut(),
+            page: 0,
             id,
             refs: 1,
             owner: 0,
@@ -260,7 +264,7 @@ fn free_pipe<T: Target>(io: &mut Io, pipe: *mut Pipe) {
     while !unsafe { *link }.is_null() {
         if unsafe { *link } == pipe {
             unsafe { *link = (*pipe).next };
-            T::free_page(pipe as u64);
+            T::free_page(unsafe { (*pipe).page });
             return;
         }
         link = unsafe { &mut (**link).next };
@@ -272,7 +276,7 @@ fn free_file<T: Target>(io: &mut Io, file: *mut File) {
     while !unsafe { *link }.is_null() {
         if unsafe { *link } == file {
             unsafe { *link = (*file).next };
-            T::free_page(file as u64);
+            T::free_page(unsafe { (*file).page });
             return;
         }
         link = unsafe { &mut (**link).next };
@@ -292,11 +296,15 @@ fn create_pipe<T: Target>() -> Option<[u32; 2]> {
         T::free_page(page);
         return None;
     }
-    let pipe = page as *mut Pipe;
+    let Some(pipe) = T::page_pointer(page).map(|pointer| pointer as *mut Pipe) else {
+        T::free_page(page);
+        return None;
+    };
     let handles = locked::<T, _>(|io| {
         let id = next_id(io, PIPE_ID_MASK >> 1)?;
         unsafe {
             pipe.write(Pipe::new(id, owner));
+            (*pipe).page = page;
             (*pipe).next = io.pipes;
             io.pipes = pipe;
             (*io).changed = true;
@@ -315,11 +323,15 @@ fn create_file<T: Target>(path: &str, mode: u32) -> Option<u32> {
         T::free_page(page);
         return None;
     }
-    let file = page as *mut File;
+    let Some(file) = T::page_pointer(page).map(|pointer| pointer as *mut File) else {
+        T::free_page(page);
+        return None;
+    };
     let handle = locked::<T, _>(|io| {
         let id = next_id(io, FILE_ID_MASK)?;
         unsafe {
             file.write(File::new(id, path, mode));
+            (*file).page = page;
             (*file).next = io.files;
             io.files = file;
             (*io).changed = true;
@@ -530,6 +542,7 @@ fn around(position: usize, capacity: usize) -> u32 {
     (if position >= capacity { position - capacity } else { position }) as u32
 }
 
+#[inline(never)]
 fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
     let mut rest = bytes;
     let mut written = 0;
@@ -858,6 +871,7 @@ pub fn pipe_create_call<T: Target>(address: u64, close: u64) -> u64 {
     }
 }
 
+#[inline(never)]
 pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> u64 {
     if !T::writable(result_address, size_of::<StartResult>()) {
         return u64::MAX - 1;
@@ -876,24 +890,11 @@ pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> 
     }) {
         return u64::MAX - 1;
     }
-    let mut path = [0; PATH_CAPACITY];
-    let mut arguments = [[0; PATH_CAPACITY]; MAX_ARGUMENTS];
-    let mut texts = [""; MAX_ARGUMENTS];
-    let count = match syscall::copy_run::<T>(
-        options.path,
-        options.argv,
-        options.argc,
-        &mut path,
-        &mut arguments,
-        &mut texts,
-    ) {
-        Some(count) => count,
-        None => {
-            write_start_result::<T>(result_address, 0, ERROR_INVALID, 0);
-            return 0;
-        }
+    let Some(launch) = syscall::copy_run::<T>(options.path, options.argv, options.argc) else {
+        write_start_result::<T>(result_address, 0, ERROR_INVALID, 0);
+        return 0;
     };
-    let path = core::str::from_utf8(&path[..path.iter().position(|byte| *byte == 0).unwrap_or(PATH_CAPACITY)]).unwrap_or("");
+    let path = launch.path();
     if options.group > u64::from(u32::MAX) {
         write_start_result::<T>(result_address, 0, ERROR_INVALID, 0);
         return 0;
@@ -922,7 +923,7 @@ pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> 
         }
     };
     let streams = Streams { input, output, error, pipeline: options.group as u32 };
-    match runtime::start_with_streams::<T>(path, &texts[..count], streams) {
+    match runtime::start_with_streams::<T>(path, &launch, streams) {
         Ok((pid, group)) => write_start_result::<T>(result_address, pid, 0, group),
         Err(error) => {
             abort_streams::<T>(streams);
@@ -932,6 +933,7 @@ pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> 
     0
 }
 
+#[inline(never)]
 pub fn read_stdin_call<T: Target>(address: u64, length: u64, wait: u64) -> u64 {
     if length == 0 {
         return 0;
@@ -972,6 +974,7 @@ pub fn read_stdin_call<T: Target>(address: u64, length: u64, wait: u64) -> u64 {
     total as u64
 }
 
+#[inline(never)]
 pub fn write_error_call<T: Target>(address: u64, length: u64) -> u64 {
     if length > IO_CHUNK as u64 {
         return u64::MAX;
@@ -1228,16 +1231,19 @@ mod tests {
         let error = i32::from_le_bytes(result[result_address as usize + 4..][..4].try_into().unwrap());
         assert_eq!(error, 0);
         assert_ne!(pid, 0);
-        let index = runtime::locked::<Machine, _>(|table| table.find(pid).unwrap());
+        let process_index = runtime::locked::<Machine, _>(|table| table.find(pid).unwrap());
         let streams = runtime::locked::<Machine, _>(|table| {
-            let process = table.get(index);
+            let process = table.get(process_index);
             (process.input, process.output, process.pipeline)
         });
         assert_eq!(streams, (ends[0], ends[1], pid));
         let arguments = runtime::locked::<Machine, _>(|table| {
-            table.arguments(index).map(|arguments| {
-                (0..4).map(|index| arguments.get(index).unwrap().to_vec()).collect::<Vec<_>>()
-            }).unwrap()
+            let arguments = *table.arguments(process_index).unwrap();
+            (0..4).map(|index| {
+                let mut bytes = [0; 512];
+                let length = arguments.get::<Machine>(table.get(process_index), index, &mut bytes).unwrap();
+                bytes[..length].to_vec()
+            }).collect::<Vec<_>>()
         });
         assert_eq!(arguments[0], b"__msh_stage__");
         assert_eq!(arguments[1], b"ls");

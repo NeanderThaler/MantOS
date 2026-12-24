@@ -23,6 +23,12 @@ impl<F> WithMount<F> {
         self.mounted = Some(files);
     }
 
+    fn is_routed(&self, path: &str) -> bool {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        let (first, _) = path.split_once('/').unwrap_or((path, ""));
+        first.eq_ignore_ascii_case(self.name) && self.mounted.is_some()
+    }
+
     /// The mounted file system and the path inside it, if `path` leads there.
     fn route<'a>(&mut self, path: &'a str) -> Option<(&mut dyn FileSystem, &'a str)> {
         let path = path.strip_prefix('/').unwrap_or(path);
@@ -69,6 +75,13 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
         }
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        match self.route(path) {
+            Some((files, rest)) => files.file_size(rest),
+            None => self.inner.file_size(path),
+        }
+    }
+
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         match self.route(path) {
             Some((files, rest)) => files.write(rest, input),
@@ -108,6 +121,29 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
         match self.route(path) {
             Some((files, rest)) => files.delete(rest),
             None => self.inner.delete(path),
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        let from_routed = self.is_routed(from);
+        if from_routed != self.is_routed(to) {
+            return false;
+        }
+        if from_routed {
+            let path = to.strip_prefix('/').unwrap_or(to);
+            let destination = path.split_once('/').map_or("", |(_, rest)| rest);
+            return match self.route(from) {
+                Some((files, source)) => files.rename(source, destination),
+                None => false,
+            };
+        }
+        self.inner.rename(from, to)
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        match self.route(path) {
+            Some((files, rest)) => files.set_length(rest, length),
+            None => self.inner.set_length(path, length),
         }
     }
 }

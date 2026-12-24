@@ -1,9 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 96 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 105 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
-- **PC:** all calls work except the wireless calls 84–87 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
+- **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
 
@@ -81,7 +81,7 @@ Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero.
 
 ## Filesystem
 
-The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to a NUL-terminated UTF-8 path. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
+The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to a NUL-terminated UTF-8 path. A filesystem path is at most 512 bytes before its terminator. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -90,12 +90,12 @@ The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to 
 | 5 | `SYS_FS_IS_DIR` | `path: ptr` | `1` for directory, otherwise `0`. |
 | 12 | `SYS_FS_EXISTS` | `path: ptr` | `1` for existing file, otherwise `0`. |
 | 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
-| 66 | `SYS_FS_DELETE` | `path: ptr` | `1` if a file was deleted, `0` if it could not be deleted. Directories and read-only files are not deleted. |
+| 66 | `SYS_FS_DELETE` | `path: ptr` | `1` if a file or empty directory was deleted, `0` if it could not be deleted. Nonempty directories and read-only files are not deleted. |
 | 55 | `SYS_FS_READ_RANGE` | `path: ptr`, `range: ptr`, `out: ptr` | Reads the part described by a 16-byte `FileRange`; returns the byte count, `0` past the end. |
 
 Use call 55 for files that may be larger than 64 KiB. It reads at most 65,536 bytes at once, and fewer only at the end of the file.
 
-`/tmp` is a flat, writable, case-insensitive memory filesystem on both machines. Names keep their spelling, contain at most 255 bytes, and cannot contain slashes, backslashes, control characters, `.` or `..`. Its contents and metadata use order-0 pages, are limited to one quarter of total machine memory, and are lost at a restart. Nothing in `/tmp` is written to the SD card or FAT disk. On the PC, `/tmp` also works when no disk is mounted; other paths still need the disk. Programs can be loaded from `/tmp`, and call 66 deletes files. Calls 64 and 65 are intentionally undocumented and reserved.
+`/tmp` is a flat, writable, case-insensitive memory filesystem on both machines. Names keep their spelling, contain at most 255 UTF-16 code units and 511 UTF-8 bytes, and follow the same FAT name rules as disk files. Its contents and metadata use order-0 pages, are limited to one quarter of total machine memory, and are lost at a restart. Nothing in `/tmp` is written to the SD card or FAT disk. On the PC, `/tmp` also works when no disk is mounted; other paths still need the disk. Programs can be loaded from `/tmp`, and call 66 deletes files. Calls 64 and 65 are intentionally undocumented and reserved.
 
 Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` filesystem operation failed, `-4` directory output failed, `-5` filesystem not mounted.
 
@@ -112,6 +112,7 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event of any kind, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 94 | `SYS_WAIT_EVENT_KIND` | `ticks: u32`, `mask: u32` | Sleeps until an event in `mask` or for the deadline; returns `1` after an event or `0` when the time ran out. Bits are described under [Waiting for work](#waiting-for-work). |
+| 95 | `SYS_KERNEL_INSTALL` | `path: ptr` | PC only: copies the kernel image at `path` to `next`, writes its size and SHA-256, and stages one trial. Returns `0`, `-1` if it is no kernel (also on other targets), `-3`/`-4` for a write/read error, `-5` while another update waits, or `-6` if the disk is only in memory. |
 | 96 | `SYS_NET_MODULE_RING` | `handle: word` | Attaches the calling module’s mapped shared page to the kernel adapter. Returns `0`, or a negative error. Only the configured module may call it. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Kept for older programs: fills the legacy 16-entry `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least 552 bytes. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
@@ -120,7 +121,7 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 81 | `SYS_MODULE_STATUS` | `operation: word`, `name: in ptr` | `0=alive`, `1=ready`, `2=register`; called by the module process. Returns `0` or a negative service error. |
 | 82 | `SYS_MODULE_CONTROL` | `operation: word`, `name: in ptr`, `path: in ptr` | `1=start`, `2=stop`, `3=replace`; path is used only for replace. Returns `0` or a negative error. |
 | 83 | `SYS_MODULE_LIST` | `after: word`, `out: ptr`, `capacity: word` | Copies up to eight fixed-width `ModuleInfo` records after a configuration slot index; returns their count. |
-| 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains `count` little-endian pointers (up to four), 64-bit on x86-64 and 32-bit on ARMv6. |
+| 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains up to 128 little-endian pointers, 64-bit on x86-64 and 32-bit on ARMv6; total text is at most 64 KiB. |
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
 | 34 | `SYS_ARGUMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies zero-based argument including NUL; returns length excluding NUL, `-2` invalid index/buffer, or `-4` absent. |
 | 60 | `SYS_TICKS` | `out: ptr` | Copies timer ticks since startup as one `u64`; returns `0`, or `-2` for bad output. |
@@ -129,6 +130,11 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 61 | `SYS_SYSTEM_INFO` | `out: ptr` | Copies the five `u64` fields of `SystemInfo`; returns `0`, or `-2` for bad output. |
 | 62 | `SYS_PROCESS_LIST` | `after: u32`, `out: ptr`, `capacity: word` | Copies up to `capacity` and at most 32 `ProcessInfo` entries with IDs greater than `after`, in ascending ID order; returns their number, `0` if none remain, or `-2` for bad output. |
 | 63 | `SYS_DNS_SERVER` | — | Returns the IPv4 address of the configured DNS server as a number, or `0` if none is known. |
+| 101 | `SYS_RUN_CONTEXT` | `options: in ptr` | Starts with arguments and `KEY=VALUE` environment strings. The five-`u64` record contains `path`, `argv`, `argc`, `envp`, and `envc`; returns PID or a negative error. |
+| 102 | `SYS_ENVIRONMENT_COUNT` | — | Number of environment strings in this process. |
+| 103 | `SYS_ENVIRONMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies an environment string including NUL; returns its length, `-2` for a bad buffer, or `-4` if absent. |
+| 104 | `SYS_CURRENT_DIR` | `out: ptr`, `capacity: word` | Copies the inherited working directory including NUL; returns its length or a negative error. |
+| 105 | `SYS_SET_CURRENT_DIR` | `path: in ptr` | Sets the current process directory after checking that it exists; children inherit it. Returns `0` or `-1`. |
 
 On the PC, `SYS_CLOCK` uses an invariant TSC calibrated twice against a 20 ms
 PIT channel-2 one-shot with interrupts disabled. Without invariant TSC it uses
@@ -165,8 +171,8 @@ The [desktop](programs/desktop.md) acquires exclusive graphics ownership through
 | 20 | `SYS_GFX_PRESENT` | — | Presents the back buffer. |
 | 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies a 10-byte `MouseEvent`; also returns `0` if no event is available. |
 | 42 | `SYS_GFX_CURSOR` | `x: i32`, `y: i32`, `color: u32` | Moves/colors graphical cursor overlay. Current dispatcher truncates `x` and `y` from register slots to `i32`; proposed callers must sign-extend to their word width. |
-| 56 | `SYS_GFX_IMAGE` | `image: ptr`, `pixels: ptr`, `palette: ptr` | Draws one byte per pixel through 256 `u32` colors. The 20-byte `Image` holds the place, the size (up to 4096 each way) and the distance between rows. |
-| 57 | `SYS_GFX_MODE` | `width: u32`, `height: u32` | Changes the screen size. Afterwards, call 18 again and draw everything. After a `0`, nothing has changed. With bit 31 set in the width, it only returns whether the size fills the screen; the desktop offers only such sizes. |
+| 56 | `SYS_GFX_IMAGE` | `image: ptr`, `pixels: ptr`, `palette: ptr` | Draws one byte per pixel through 256 `u32` colors. The 20-byte `Image` holds the place, the size (up to 4096 each way) and the distance between rows. If the screen has more pixels than the program (see 57), bit 31 of that distance says that place and size are in screen pixels. |
+| 57 | `SYS_GFX_MODE` | `width: u32`, `height: u32` | Changes the screen size. Afterwards, call 18 again and draw everything. After a `0`, nothing has changed. With bit 31 set in the width, it only returns whether the size fills the screen; the desktop offers only such sizes. With width `1 << 30`, it only returns how many screen pixels one pixel of the program covers in each direction: 2 on the Galaxy Tab S, else 0, which means 1. |
 | 58 | `SYS_PROCESS_NAME` | `id: u32`, `out: ptr`, `capacity: word` | Copies the program name of a process, at most 16 bytes, without a final zero. Returns its length, `-4` for a missing process or `-2` for bad output. |
 
 Sizes from 800×600 to 2560×1600 are possible if the width is a multiple of 8 and the display has enough memory. Each program starts with 1920×1080.
@@ -179,6 +185,8 @@ A batch with an unknown command kind is refused as a whole.
 | 1 | `PIXEL` | Sets one pixel; `width` and `height` are ignored. |
 | 2 | `GLYPH` | Draws one 8×16 character without a background. `width` is its Latin-1 code; `height` is ignored. Characters outside `0x20`–`0x7e` and `0xa0`–`0xff` draw nothing. |
 | 3 | `CLIP` | Limits the following commands of the same batch to a rectangle; `color` is ignored. |
+| 4 | `ROUNDED` | Fills a rectangle with smooth corners. Bits 8–15 of the kind hold the radius; with bit 16, only the upper corners are round. |
+| 5 | `SHADOW` | Mixes `color` into the picture around a rectangle, fading out within the blur (bits 8–15) of its edges, with the strength (bits 16–23, up to 255). Further inside the rectangle, nothing changes. |
 
 When the process that owns graphics ends, the kernel turns the graphics mode off and restores the text screen.
 
@@ -221,6 +229,8 @@ The [network interface](../kernel/shared/src/net/calls.rs) is nonblocking. For T
 | 31 | `SYS_NET_CLOSE` | `fd: word` | Releases the descriptor; returns `0`. The connection finishes in the background and is reset after 10 seconds if the peer does not respond. |
 | 67 | `SYS_NET_CONNECT` | `fd: word`, `ipv4: u32`, `port: u16` | Starts a TCP connection from a socket descriptor, or reports its state. Returns `-2` while connecting, `0` when connected, `-4` refused, `-5` timeout, or `-6` for no route, cable, or address; invalid descriptors return `-3`. |
 | 68 | `SYS_FS_MAKE_DIR` | `path: ptr` | `1` if a directory was created, `0` otherwise. |
+| 106 | `SYS_FS_RENAME` | `from: ptr`, `to: ptr` | `1` if the entry was renamed, `0` otherwise. The destination must not exist. A power loss can leave both names briefly; the destination is written before the source is invalidated, so never both are missing. Both visible names may temporarily reference the same cluster chain; moving a folder between parents can also leave its `..` entry at either the old or new parent. A later completed operation does not repair that metadata, so filesystem-check tools can report it after such an interrupted rename. |
+| 107 | `SYS_FS_SET_LENGTH` | `path: ptr`, `length: word` | `1` if the file was resized, `0` otherwise. Extending a file zero-fills the added bytes. |
 | 69 | `SYS_RANDOM` | `out: ptr`, `length: word` | Fills at most 256 bytes with random bytes mixed from the target entropy source and time; returns `1` on success or `0` on failure. |
 
 A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. Closing a listener resets connections that nobody accepted yet. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.
@@ -267,6 +277,7 @@ These calls are available only in tablet images with the Broadcom Wi-Fi firmware
 | 85 | `SYS_WIFI_NETWORKS` | `out: ptr`, `capacity: word` | Copies up to `capacity` (maximum 64) 48-byte `WifiNetwork` records and returns their count; `-4` for an invalid output buffer. |
 | 86 | `SYS_WIFI_CONNECT` | `credentials: ptr` | Copies and validates a 104-byte `WifiCredentials`; returns `0` if queued, `-2` if busy, or `-1` for invalid input/unavailable hardware. Currently only WPA2-PSK (`security = 4`) with an 8–63 byte password is supported. |
 | 87 | `SYS_WIFI_STATUS` | `out: ptr` | Copies a 16-byte `WifiStatus`; returns `0`, or `-4` for an invalid output buffer. |
+| 100 | `SYS_BATTERY` | — | Battery percent in bits 0–7 and in bit 8 whether a cable supplies power, or `-1` if there is no battery or no reading is available. |
 
 `WifiStatus.state` is `0` idle, `1` scanning, `2` connecting, `3` connected, `4` error, or `5` unavailable. `error` is zero without an error, `-1` for invalid input, `-2` for a busy operation, `-3` for a driver failure, and `-4` for a timeout/link loss. `count` is the number of records in the latest scan. `active` is the index of the connected network in that scan, or `u32::MAX` if unknown. Network security bits are WEP `1`, WPA-PSK `2`, WPA2-PSK `4`, WPA3-SAE `8`, 802.1X `16`, and OWE `32`; open networks have security `0`.
 
@@ -342,7 +353,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 96 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 105 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

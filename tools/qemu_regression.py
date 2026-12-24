@@ -530,6 +530,30 @@ def _check_folders(telnet_port):
         client.sendall(b"/MantOS/conf/hello\r\n")
         _read_until(client, b"Hello from MantOS!\r\nmsh> ")
 
+        def answer(command):
+            client.sendall(command.encode() + b"\r\n")
+            return _read_until(client, b"\r\nmsh> ") if command.startswith("/") else _read_until(client, b"msh> ")
+
+        long_name = "/MantOS/A-rather-long-name.text"
+        if b"could not" in answer(f"mv /MantOS/conf/hello {long_name}"):
+            raise RuntimeError("a file could not move to another folder")
+        if b"Hello from MantOS!" not in answer(long_name):
+            raise RuntimeError("the moved file does not run")
+        if b"could not rename" not in answer(f"mv {long_name} /tmp/moved"):
+            raise RuntimeError("a file moved from the disk to the memory")
+        if b"could not" in answer(f"mv {long_name} /MantOS/conf/hello"):
+            raise RuntimeError("the file could not move back")
+
+
+def _check_large_program(telnet_port):
+    """A program of several MiB with much stack, 100 arguments and an environment."""
+    with _telnet(telnet_port, 60) as shell:
+        shell.sendall(b"/bin/largetest /bin/largetest\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"largetest ok" not in output:
+            raise RuntimeError(f"the large program failed: {output!r}")
+    print("PASS: a program of several MiB with 100 arguments and an environment")
+
 
 def _write_startup_list(disk, run_dir):
     """Another implementation of FAT32 must accept the folders made by MantOS."""
@@ -552,6 +576,10 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
 
 def _prepare_modules(disk, run_dir, netstack=False):
     root = Path(__file__).resolve().parents[1]
+    subprocess.run(["make", "largetest_program"], cwd=root, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([MCOPY, "-o", "-i", f"{disk}@@1048576",
+                    root / "programs/largetest/target/x86_64-unknown-none/release/largetest",
+                    "::/bin/largetest"], check=True)
     current = root / "programs/testmodule/target/x86_64-unknown-none/release/testmodule"
     fallback = root / "programs/testmodule/target/fallback/x86_64-unknown-none/release/testmodule"
     netstack_current = root / "programs/netstack/target/x86_64-unknown-none/release/netstack"
@@ -636,6 +664,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, netstack=False)
         _check_clock(telnet_port)
         _check_file_write(telnet_port)
         _check_pipes(telnet_port)
+        _check_large_program(telnet_port)
         _check_modules(telnet_port, port)
         if netstack:
             _check_netstack_recovery(telnet_port, port)
@@ -740,6 +769,10 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, netstack=False)
         print("PASS: telnet refuses to start without a password file")
         _monitor(process, "quit")
         process.wait(timeout=5)
+        for log in run_dir.glob("serial*.log"):
+            warning = re.search(r"kernel stack nearly full.*", log.read_text(errors="replace"))
+            if warning:
+                raise RuntimeError(f"{log.name}: {warning[0]}")
     except Exception:
         print(serial.read_text(errors="replace")[-12000:])
         if artifact_dir is not None:

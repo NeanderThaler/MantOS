@@ -60,6 +60,10 @@ pub trait FileSystem {
     fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize>;
     /// Reads from an offset until the output is full or the file ends.
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize>;
+    /// Returns the file length without reading its contents, when supported.
+    fn file_size(&mut self, _path: &str) -> Option<u64> {
+        None
+    }
     /// Creates a file or replaces its content.
     fn write(&mut self, path: &str, input: &[u8]) -> bool;
     /// Appends a whole chunk, or returns `false` on a read-only file system.
@@ -77,6 +81,14 @@ pub trait FileSystem {
     /// file systems return `false`.
     fn create_directory(&mut self, path: &str) -> bool {
         let _ = path;
+        false
+    }
+    /// Moves an entry without replacing an existing destination.
+    fn rename(&mut self, _from: &str, _to: &str) -> bool {
+        false
+    }
+    /// Changes a file length, zero-filling an extension. Read-only systems refuse.
+    fn set_length(&mut self, _path: &str, _length: u64) -> bool {
         false
     }
 }
@@ -225,6 +237,10 @@ impl FileSystem for RamFileSystem<'_> {
         let length = output.len().min(data.len() - start);
         output[..length].copy_from_slice(&data[start..start + length]);
         Some(length)
+    }
+
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        Some(self.open(path).ok()?.len() as u64)
     }
 
     fn write(&mut self, _: &str, _: &[u8]) -> bool {

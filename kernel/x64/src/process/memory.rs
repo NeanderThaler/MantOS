@@ -13,11 +13,8 @@ const PAGE_TABLE_PAGES: u32 = 5;
 const KERNEL_PAGE_DIRECTORY: u64 = 0x70000;
 const KERNEL_PD: *const u64 = 0x72000 as *const u64;
 const KERNEL_PAGE_TABLES: *const u64 = 0x73000 as *const u64;
-const PROGRAM_BUFFER_SIZE: usize = 262144;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
-
-static mut PROGRAM_BUFFER: [u8; PROGRAM_BUFFER_SIZE] = [0; PROGRAM_BUFFER_SIZE];
 
 #[derive(Clone, Copy)]
 pub enum LoadError {
@@ -51,7 +48,9 @@ fn allocate_zeroed_page() -> Option<u64> {
 }
 
 pub fn stack_page_allowed(address: u64) -> bool {
-    address >= range::STACK_START + PAGE_SIZE && address < range::STACK_END
+    (address >= range::STACK_START + PAGE_SIZE && address < range::STACK_END)
+        || (address >= range::LARGE_STACK_START + PAGE_SIZE
+            && address < range::LARGE_STACK_END)
 }
 
 fn image_page_flags(flags: u32) -> u64 {
@@ -220,54 +219,199 @@ fn load_bytes(bytes: &[u8]) -> Result<(Process, u64), LoadError> {
     Ok((process, image.entry))
 }
 
-fn load_file<F: FileSystem>(fs: &mut F, path: &str) -> Result<(Process, u64), LoadError> {
-    let bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(PROGRAM_BUFFER) as *mut u8,
-            PROGRAM_BUFFER_SIZE,
-        )
+/// Loads a program. Returns the record of its memory and its first address.
+#[inline(never)]
+fn load_reader(
+    mut read: impl FnMut(u64, &mut [u8]) -> Option<usize>,
+    file_length: u64,
+) -> Result<(Process, u64), LoadError> {
+    let mut process = Process {
+        extra_next: range::ANON_START,
+        stack_top: 0,
+        context_address: range::CONTEXT_START,
+        ..Process::EMPTY
     };
-    let size = fs.read(path, bytes).ok_or(LoadError::NotFound)?;
-    load_bytes(&bytes[..size])
+    let directory = super::anonymous::new_page_directory(&mut process)
+        .ok_or(LoadError::NoMemory)?;
+    process.page_directory = directory;
+    let scratch_page = match physical::allocate_page() {
+        Some(page) => page,
+        None => {
+            super::anonymous::release(directory);
+            physical::free_page(directory);
+            return Err(LoadError::NoMemory);
+        }
+    };
+    if !physical::zero_page(scratch_page) {
+        physical::free_page(scratch_page);
+        super::anonymous::release(directory);
+        physical::free_page(directory);
+        return Err(LoadError::NoMemory);
+    }
+    let scratch = unsafe {
+        &mut *(physical::kernel_pointer(scratch_page).unwrap() as *mut crate::program::elf::StreamBuffers)
+    };
+    let mut entry = 0;
+    let result = (|| {
+        let image = crate::program::elf::load_stream_with_length_scratch(
+            |offset, output| read(offset, output),
+            file_length,
+            range::IMAGE_START,
+            range::IMAGE_END,
+            range::LARGE_IMAGE_START,
+            range::IMAGE_LIMIT,
+            |address, flags| {
+                if super::anonymous::loaded_physical(directory, address).is_some() {
+                    return true;
+                }
+                let page = physical::allocate_page();
+                let Some(page) = page else { return false };
+                if !physical::zero_page(page)
+                    || !super::anonymous::map_loaded(
+                        directory,
+                        address,
+                        page,
+                        super::page_table::user_page(flags & PF_W != 0, flags & PF_X != 0),
+                        &mut process,
+                    )
+                {
+                    physical::free_page(page);
+                    return false;
+                }
+                process.image_pages += 1;
+                true
+            },
+            |address, load| {
+                super::anonymous::loaded_physical(directory, address)
+                    .and_then(physical::kernel_pointer)
+                    .is_some_and(|page| {
+                        load(unsafe { core::slice::from_raw_parts_mut(page, PAGE_SIZE as usize) })
+                    })
+            },
+            scratch,
+        )
+        .ok_or(LoadError::Invalid)?;
+        entry = image.entry;
+        let large = !image.lies_within(range::IMAGE_START, range::IMAGE_END);
+        process.stack_top = if large { range::LARGE_STACK_END } else { range::STACK_END };
+        for index in 0..4u32 {
+            let address = process.stack_top - (index + 1) as u64 * PAGE_SIZE;
+            let page = physical::allocate_page().ok_or(LoadError::NoMemory)?;
+            if !physical::zero_page(page)
+                || !super::anonymous::map_loaded(
+                    directory,
+                    address,
+                    page,
+                    super::page_table::user_page(true, false),
+                    &mut process,
+                )
+            {
+                physical::free_page(page);
+                return Err(LoadError::NoMemory);
+            }
+            process.stack_pages += 1;
+        }
+        Ok((process, entry))
+    })();
+    physical::free_page(scratch_page);
+    if result.is_err() {
+        super::anonymous::release(directory);
+        physical::free_page(directory);
+    }
+    result
 }
 
-/// Loads a program. Returns the record of its memory and its first address.
+/// Empty pages for what a program gets from its parent. See `Target::map_context`.
+pub fn map_context(process: &mut Process, pages: u32) -> bool {
+    for index in 0..pages {
+        let address = process.context_address + u64::from(index) * PAGE_SIZE;
+        let Some(page) = physical::allocate_page() else { return false };
+        let directory = process.page_directory;
+        let flags = super::page_table::user_page(true, false);
+        if !physical::zero_page(page)
+            || !super::anonymous::map_loaded(directory, address, page, flags, process)
+        {
+            physical::free_page(page);
+            return false;
+        }
+        process.context_pages += 1;
+    }
+    true
+}
+
+#[inline(never)]
 pub fn load_process_image<F: FileSystem>(
     fs: &mut F,
     path: &str,
 ) -> Result<(Process, u64), LoadError> {
-    load_with_kernel_address_space(|| load_file(fs, path))
+    if !fs.is_file(path) {
+        return Err(LoadError::NotFound);
+    }
+    let file_length = match fs.file_size(path) {
+        Some(length) if length <= range::IMAGE_LIMIT => length,
+        Some(_) => return Err(LoadError::Invalid),
+        None => {
+            let mut offset = 0u64;
+            let mut probe = [0; 512];
+            loop {
+                let count = fs.read_range(path, offset, &mut probe).ok_or(LoadError::Invalid)?;
+                if count < probe.len() {
+                    break offset + count as u64;
+                }
+                offset += probe.len() as u64;
+                if offset > range::IMAGE_LIMIT {
+                    return Err(LoadError::Invalid);
+                }
+            }
+        }
+    };
+    load_reader(
+        |offset, output| {
+            let result = fs.read_range(path, offset, output);
+            crate::sched::handle_pending();
+            result
+        },
+        file_length,
+    )
 }
 
+#[inline(never)]
 pub fn load_process_memory(
     first: u64,
     length: usize,
 ) -> Result<(Process, u64), LoadError> {
-    if length == 0 || length > PROGRAM_BUFFER_SIZE { return Err(LoadError::Invalid); }
-    load_with_kernel_address_space(|| {
+    if length == 0 || length as u64 > range::IMAGE_LIMIT { return Err(LoadError::Invalid); }
+    load_reader(|offset, output| {
         let mut page = first;
-        let mut copied = 0;
-        while copied < length {
-            let count = (length - copied).min(4080);
-            let output = unsafe {
-                core::slice::from_raw_parts_mut(
-                    core::ptr::addr_of_mut!(PROGRAM_BUFFER).cast::<u8>().add(copied),
-                    count,
-                )
-            };
-            let mapped = physical::kernel_pointer(page).ok_or(LoadError::NotFound)?;
-            let next = unsafe { *(mapped as *const u64) };
-            unsafe { core::ptr::copy_nonoverlapping(mapped.add(16), output.as_mut_ptr(), count) };
-            copied += count;
-            page = next;
-        }
-        load_bytes(unsafe {
-            core::slice::from_raw_parts(
-                core::ptr::addr_of_mut!(PROGRAM_BUFFER).cast::<u8>(),
-                length,
-            )
-        })
-    })
+            for _ in 0..offset / 4080 {
+                let mapped = physical::kernel_pointer(page)?;
+                page = unsafe { *(mapped as *const u64) };
+                if page == 0 { return None; }
+            }
+            let mut within = (offset % 4080) as usize;
+            let count = output.len().min(length.saturating_sub(offset as usize));
+            let mut copied = 0;
+            while copied < count {
+                if within == 4080 {
+                    let mapped = physical::kernel_pointer(page)?;
+                    page = unsafe { *(mapped as *const u64) };
+                    within = 0;
+                    if page == 0 { return None; }
+                }
+                let mapped = physical::kernel_pointer(page)?;
+                let amount = (count - copied).min(4080 - within);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        mapped.add(16 + within),
+                        output.as_mut_ptr().add(copied),
+                        amount,
+                    );
+                }
+                copied += amount;
+                within += amount;
+            }
+        Some(copied)
+    }, length as u64)
 }
 
 fn release_user_tables(page_directory: u64) {
@@ -297,7 +441,9 @@ fn release_user_tables(page_directory: u64) {
         free_image_table(stack, IMAGE_PAGES, IMAGE_PAGES + STACK_PAGES);
     }
     for table in [image, stack, pd, pdpt, page_directory] {
-        physical::free_page(table);
+        if table != 0 {
+            physical::free_page(table);
+        }
     }
 }
 
@@ -305,6 +451,7 @@ pub fn release_process(page_directory: u64) {
     if page_directory == 0 {
         return;
     }
+    let dynamic = super::anonymous::dynamic_root(page_directory, 0);
     let flags = crate::sched::interrupt_save();
     if current_cr3() & ADDRESS_MASK == page_directory & ADDRESS_MASK {
         unsafe {
@@ -312,7 +459,11 @@ pub fn release_process(page_directory: u64) {
         }
     }
     super::anonymous::release(page_directory);
-    release_user_tables(page_directory);
+    if !dynamic {
+        release_user_tables(page_directory);
+    } else {
+        physical::free_page(page_directory);
+    }
     crate::sched::interrupt_restore(flags);
 }
 
@@ -324,28 +475,39 @@ fn current_cr3() -> u64 {
     value
 }
 
-fn load_with_kernel_address_space<T>(load: impl FnOnce() -> T) -> T {
-    let flags = crate::sched::interrupt_save();
-    let user_active = crate::arch::x86_64::user::is_active();
-    let previous = current_cr3();
-    if user_active {
-        unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") 0x70000u64, options(nostack));
-        }
-    }
-    let result = load();
-    if user_active {
-        unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") previous, options(nostack));
-        }
-    }
-    crate::sched::interrupt_restore(flags);
-    result
-}
-
 pub fn grow_stack(address: u64) -> bool {
     if !stack_page_allowed(address) {
         return false;
+    }
+    let dynamic = crate::process::current_record().is_some_and(|process| {
+        super::anonymous::dynamic_root(unsafe { (*process).page_directory }, 0)
+    });
+    if dynamic || address >= range::LARGE_STACK_START {
+        let flags = crate::sched::interrupt_save();
+        let result = crate::process::current_record().is_some_and(|process| {
+            let process = unsafe { &mut *process };
+            if super::anonymous::loaded_physical(process.page_directory, address).is_some() {
+                return true;
+            }
+            let page = physical::allocate_page();
+            let Some(page) = page else { return false };
+            if !physical::zero_page(page)
+                || !super::anonymous::map_loaded(
+                    process.page_directory,
+                    address,
+                    page,
+                    page_table::user_page(true, false),
+                    process,
+                )
+            {
+                physical::free_page(page);
+                return false;
+            }
+            process.extra_pages += 1;
+            true
+        });
+        crate::sched::interrupt_restore(flags);
+        return result;
     }
     let flags = crate::sched::interrupt_save();
     let result = (|| {

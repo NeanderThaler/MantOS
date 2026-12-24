@@ -295,6 +295,10 @@ impl<B: BlockDevice> ExFat<B> {
     }
 
     /// Reads a whole file.
+    pub fn file_size(&mut self, path: &str) -> Result<u64, ExFatError> {
+        Ok(self.file(path)?.chain.length)
+    }
+
     pub fn read(&mut self, path: &str, output: &mut [u8]) -> Result<usize, ExFatError> {
         let node = self.file(path)?;
         let length = usize::try_from(node.chain.length)

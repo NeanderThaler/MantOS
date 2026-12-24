@@ -6,7 +6,7 @@ use core::ptr::addr_of_mut;
 
 use mantos_core::blocks::order_for;
 use mantos_core::sched::{
-    Scheduler, Switch, Threads, Wait, EVENT_ALL, EVENT_PROCESS, FIRST_PROCESS_THREAD,
+    used_stack, Scheduler, Switch, Threads, Wait, EVENT_ALL, EVENT_PROCESS, FIRST_PROCESS_THREAD,
     IDLE_THREAD,
 };
 
@@ -16,7 +16,7 @@ use crate::{memory, process};
 pub use mantos_core::sched::State;
 
 pub const SPAWN_ERROR: usize = usize::MAX;
-pub const STACK_SIZE: usize = 16384;
+pub const STACK_SIZE: usize = 32768;
 const STACK_ORDER: usize = order_for(STACK_SIZE);
 /// `switch_context` keeps the user stack pointer and return address, r4 to r12
 /// and its own return address on the stack.
@@ -167,16 +167,19 @@ pub fn process_state(process: usize) -> State {
     state(FIRST_PROCESS_THREAD + process)
 }
 
-/// Frees the thread of an ended process and its stack.
-pub fn reap_user(process: usize) {
+/// Frees the thread of an ended process and its stack. Returns how much of it was used.
+pub fn reap_user(process: usize) -> usize {
     let thread = FIRST_PROCESS_THREAD + process;
     locked(|scheduler| {
         if scheduler.state(thread) == State::Exited {
             let stack = scheduler.context(thread).stack;
+            let used = unsafe { used_stack(stack as *const usize, STACK_SIZE) };
             scheduler.release(thread, Context::EMPTY);
             memory::free_block(stack as *mut u8, STACK_ORDER);
+            return used;
         }
-    });
+        0
+    })
 }
 
 pub fn kill_user(process: usize) {
