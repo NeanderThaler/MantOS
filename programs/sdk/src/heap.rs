@@ -14,7 +14,7 @@ const RUN_HEADER: usize = 64;
 const PAGE_HEADER: usize = 16;
 const CLASS_COUNT: usize = 8;
 
-trait Memory {
+pub(crate) trait Memory {
     fn map(&mut self, length: usize) -> Option<usize>;
     fn unmap(&mut self, address: usize, length: usize) -> bool;
     fn zeroed(&self) -> bool {
@@ -22,8 +22,10 @@ trait Memory {
     }
 }
 
+#[cfg(all(feature = "alloc", not(test), target_os = "none"))]
 struct Syscalls;
 
+#[cfg(all(feature = "alloc", not(test), target_os = "none"))]
 impl Memory for Syscalls {
     fn map(&mut self, length: usize) -> Option<usize> {
         let address = crate::memory_map(length);
@@ -60,7 +62,7 @@ struct LargeHeader {
 
 const _: () = assert!(core::mem::size_of::<Run>() <= RUN_HEADER);
 
-struct Heap<M> {
+pub(crate) struct Heap<M> {
     memory: M,
     /// Runs with free blocks.
     available: [*mut Run; CLASS_COUNT],
@@ -71,7 +73,7 @@ struct Heap<M> {
 }
 
 impl<M: Memory> Heap<M> {
-    const fn new(memory: M) -> Self {
+    pub(crate) const fn new(memory: M) -> Self {
         Self {
             memory,
             available: [null_mut(); CLASS_COUNT],
@@ -246,14 +248,14 @@ impl<M: Memory> Heap<M> {
         user as *mut u8
     }
 
-    fn allocate(&mut self, layout: &Layout) -> *mut u8 {
+    pub(crate) fn allocate(&mut self, layout: &Layout) -> *mut u8 {
         match Self::small_class(layout) {
             Some(class) => self.allocate_small(class),
             None => self.allocate_large(layout),
         }
     }
 
-    fn allocate_zeroed(&mut self, layout: &Layout) -> *mut u8 {
+    pub(crate) fn allocate_zeroed(&mut self, layout: &Layout) -> *mut u8 {
         let small = Self::small_class(layout).is_some();
         let pointer = self.allocate(layout);
         if pointer.is_null() {
@@ -265,7 +267,7 @@ impl<M: Memory> Heap<M> {
         pointer
     }
 
-    fn deallocate(&mut self, pointer: *mut u8, layout: &Layout) {
+    pub(crate) fn deallocate(&mut self, pointer: *mut u8, layout: &Layout) {
         if let Some(class) = Self::small_class(layout) {
             let run = Self::run_for(pointer);
             unsafe {
@@ -293,7 +295,7 @@ impl<M: Memory> Heap<M> {
         }
     }
 
-    fn reallocate(&mut self, pointer: *mut u8, layout: &Layout, new_size: usize) -> *mut u8 {
+    pub(crate) fn reallocate(&mut self, pointer: *mut u8, layout: &Layout, new_size: usize) -> *mut u8 {
         let old_class = Self::small_class(layout);
         let new_layout = match Layout::from_size_align(new_size, layout.align()) {
             Ok(layout) => layout,

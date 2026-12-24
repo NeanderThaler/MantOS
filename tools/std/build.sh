@@ -22,6 +22,8 @@ cp "$ROOT/programs/sdk/linker_large.ld" "$CACHE/linker_large.ld"
 cp "$ROOT/programs/sdk/linker_arm_large.ld" "$CACHE/linker_arm_large.ld"
 cp "$ROOT/tools/std/x86_64-unknown-mantos.json" "$CACHE/x86_64-unknown-mantos.json"
 cp "$ROOT/tools/std/armv6-unknown-mantos.json" "$CACHE/armv6-unknown-mantos.json"
+mkdir -p "$CACHE/library/std/src/sys/alloc/mantos"
+cp "$ROOT/programs/sdk/src/heap.rs" "$CACHE/library/std/src/sys/alloc/mantos/mantos_heap.rs"
 (
     cd "$CACHE/library"
     patch -p1 < "$ROOT/tools/std/mantos.patch"

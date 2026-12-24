@@ -42,7 +42,7 @@ The [program guides](programs/index.md) cover all programs and the [SDK](program
 - [Kernel modules](runtime-module-updates.md): drivers and services as programs that can crash and be replaced.
 - [msh over MCP](msh-mcp-plan.md): a shell for AI clients; a proposal.
 - [Rust on MantOS](rust-plan.md): from `alloc` over the standard library to `rustc`.
-- [Standard library trial](std.md): output, memory, arguments, exit, and panic with `std`.
+- [Standard library on MantOS](std.md): output, allocation, arguments, stdin, time, environment, files, exit, and panic; includes limits and next steps.
 
 ## Quick start
 
