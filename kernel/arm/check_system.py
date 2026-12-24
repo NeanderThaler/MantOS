@@ -547,6 +547,8 @@ def check_status(qemu, image, tree, directory, pictures):
         while not (result := machine.word(machine.result)):
             assert time.monotonic() < deadline, f"stuck at {clock}"
             assert not neighbor.error, f"{neighbor.error} at {clock}"
+            # Each picture stops the machine. Without a pause it runs at a third of its speed.
+            time.sleep(0.1)
             pixels = machine.screen()
             if pixels is None or not any(pixels):
                 continue
