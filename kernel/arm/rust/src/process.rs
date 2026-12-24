@@ -77,6 +77,7 @@ pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
 impl Target for Pi {
     type Files = PiFiles;
     type Console = Console;
+    const STACK_SIZE: usize = sched::STACK_SIZE;
 
     fn interrupt_save() -> usize {
         interrupt_save() as usize
@@ -156,8 +157,8 @@ impl Target for Pi {
         sched::kill_user(process);
     }
 
-    fn release_thread(process: usize) {
-        sched::reap_user(process);
+    fn release_thread(process: usize) -> usize {
+        sched::reap_user(process)
     }
 
     fn exit_thread() -> ! {
