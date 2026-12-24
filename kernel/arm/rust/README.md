@@ -51,7 +51,7 @@ make arm-check
 
 ## Firmware layout and code organization
 
-The firmware enters at physical address `0x8000` in ARM state. Both linker scripts reserve a 16 KiB stack. [kernel.ld](../kernel.ld) limits the early image, BSS and stack to 64 KiB. [native-log.ld](../native-log.ld) gives self-test and system images a 2 MiB limit; native-log, HID and logged-Ethernet images have a 256 KiB limit. [build.rs](build.rs) selects the script and limit.
+The firmware enters at physical address `0x8000` in ARM state. Both linker scripts reserve a 16 KiB stack. [kernel.ld](../kernel.ld) limits the early image, BSS and stack to 64 KiB. [native-log.ld](../native-log.ld) gives self-test and system images a 3 MiB limit; native-log, HID and logged-Ethernet images have a 256 KiB limit. [build.rs](build.rs) selects the script and limit.
 
 - [board.rs](src/board.rs) and [mmio.rs](src/mmio.rs): device tree, watchdog and registers.
 - [gpio.rs](src/gpio.rs), [spi.rs](src/spi.rs) and [st7789.rs](src/st7789.rs): display drivers.
@@ -197,6 +197,8 @@ The check covers timer speed, preemption, registers, sleep, wake-ups, thread reu
 ## MantOS with the status display
 
 The environment variable `MANTOS_PASSWORD` sets the [system password](../../../%23documentation/settings.md#system-password) of the image, which contains only its hash. Without it, `telnetd` and `fileserver` do not start. The script for the board takes the variable from the `.env` file of the main folder, or makes up a password for each image.
+
+`MANTOS_TUNNEL` and `MANTOS_TUNNEL_KEY` add the [SSH tunnel](../../../%23documentation/programs/tunnel.md#raspberry-pi) with its settings and key.
 
 `mantos-system` starts the programs of its [startup list](../../../%23documentation/settings.md#startup-programs): [status](../../../%23documentation/programs/status.md) on the ST7789, [webserver](../../../%23documentation/programs/webserver.md), [telnetd](../../../%23documentation/programs/telnetd.md) and [fileserver](../../../%23documentation/programs/fileserver.md), plus scheduled demonstration programs. Files, [settings](../../../%23documentation/settings.md) and the web page are part of the image; only `/tmp` in memory is writable. The image has no SD card code.
 
