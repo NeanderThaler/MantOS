@@ -10,13 +10,13 @@ This page describes the features and commands in the current source. The
 | --- | --- | --- |
 | Boot | 64-bit Rust kernel after the 32-bit pre-kernel | ARMv6 Rust firmware |
 | Processes | Shared scheduler and private page tables | Shared scheduler, ARM MMU, and RAM programs |
-| Files | FAT32 reads and writes | Files of the kernel image, read only |
+| Files | FAT32 reads and writes | Kernel image and `/tmp` in memory; one FAT32 USB stick at `/usb` |
 | Files in memory | `/tmp`, empty after a restart | `/tmp`, empty after a restart |
 | Network | e1000, ARP, IPv4, TCP, UDP, DHCP, and DNS settings | USB Ethernet or serial link with the same shared stack |
 | Graphics | DISPI framebuffer and user-mode desktop | ST7789 status display |
 | Input | PS/2 keyboard and mouse | HID decoder and bounded input queues in diagnostic and self-test images |
 | Shells | `K>` kernel shell and user-mode `msh` | `msh` over telnet; no local keyboard shell in the system image |
-| Storage | ATA/IDE PIO; USB/SATA BIOS boot with a volatile RAM disk snapshot | No storage in the system image; separate SD log images exist |
+| Storage | ATA/IDE PIO; USB/SATA BIOS boot with a volatile RAM disk snapshot | USB FAT32 at `/usb`; separate SD log images exist |
 | Compiler | `mrustc` sample program | Not included in the system image |
 
 The 32-bit pre-kernel's protected mode, legacy GDT and IDT, old drivers, bump
@@ -105,8 +105,8 @@ of the small display.
 
 ## Known limits
 
-- **Storage:** the ATA/IDE driver is only tested in QEMU, not on a real PC. FAT32 writes support existing files and new
-  8.3 files in existing directories. The Pi system image has no mounted disk.
+- **Storage:** the ATA/IDE driver is only tested in QEMU, not on a real PC. FAT32 writes support existing files, new
+  8.3 files, folders and deletion in existing directories. The Pi system image mounts one FAT32 USB partition at `/usb`; physical-stick behavior is not tested.
 - **Memory:** the legacy 32-bit `free()` is a no-op. The Rust allocators use
   E820 or the device-tree memory map and reserve kernel and device ranges.
 - **CPU state:** the pre-kernel does not explicitly enable A20. The Rust PC
@@ -118,8 +118,7 @@ of the small display.
   syscall buffer accesses.
 - **Pi input:** the HID decoder and queues are present, but the system image
   does not provide an end-to-end local USB keyboard service.
-- **Pi lifetime:** the system image uses a watchdog time limit, and
-  its files are lost at a restart. Board trials have separate recovery rules.
+- **Pi lifetime:** the system image uses a watchdog time limit, and its memory files are lost at a restart. Files on a mounted USB stick persist. Board trials have separate recovery rules.
 - **Bootloader portability:** stage 1 uses CHS reads and a fixed load size.
   Stage 2 FAT32 cluster handling is experimental.
 - **Legacy files:** some old sources are excluded from the current build. See

@@ -14,6 +14,8 @@ use mantos_core::{runtime, settings};
 
 #[cfg(feature = "hdmi")]
 use mantos_arm_smoke::hdmi;
+#[cfg(feature = "usb-thread")]
+use mantos_arm_smoke::usb_files;
 use mantos_arm_smoke::{
     board, console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
@@ -278,6 +280,8 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         }
         console::initialize();
         process::mount(RamFileSystem::new(&FILES));
+        #[cfg(feature = "usb-thread")]
+        process::mount_usb(usb_files::name());
         // The firmware answers through memory, so ask before the caches are on.
         #[cfg(not(feature = "serial-network"))]
         let mac = board::power_and_mac(|_, _, _| {}).ok();

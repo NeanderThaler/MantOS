@@ -1141,13 +1141,13 @@ fn post_commit_cleanup_errors_are_not_overwritten() {
     expected.extend_from_slice(&vec![b'x'; 700]);
     // The first old-chain cleanup write fails after the directory commit.
     fat.device_mut().fail_write_at_lba.extend([(6, FAT1_LBA)]);
-    assert_eq!(append(&mut fat, "/HELLO.TXT", &vec![b'x'; 700]), Ok(()));
+    assert_eq!(fat.write_file("/HELLO.TXT", &expected), Ok(()));
     assert_eq!(read(&mut fat, "/HELLO.TXT"), expected);
 
-    // The second append's first old-chain cleanup write fails at write thirteen.
+    // The first old-chain cleanup write of the second replacement fails at write thirteen.
     fat.device_mut().fail_write_at_lba.extend([(13, FAT1_LBA)]);
-    assert_eq!(append(&mut fat, "/HELLO.TXT", b"z"), Ok(()));
     expected.push(b'z');
+    assert_eq!(fat.write_file("/HELLO.TXT", &expected), Ok(()));
     assert_eq!(read(&mut fat, "/HELLO.TXT"), expected);
     assert_eq!(
         fat.take_cleanup_error(),
@@ -1176,6 +1176,46 @@ fn unaligned_append_uses_sector_runs() {
     expected.extend_from_slice(&input);
     assert_eq!(read(&mut fat, "/APPEND.TXT"), expected);
     assert!(fat.device().multi_writes > 0);
+}
+
+#[test]
+fn an_append_does_not_copy_the_file() {
+    let mut fat = mounted();
+    let mut expected = vec![b'o'; 100 * SECTOR_SIZE - 5];
+    fat.write_file("/APPEND.TXT", &expected).unwrap();
+    // Within the last sector, across its end, and exactly behind it.
+    for length in [3, 2, 1, SECTOR_SIZE, 2 * SECTOR_SIZE - 1] {
+        fat.device_mut().write_calls = 0;
+        let input = vec![b'a' + (length % 26) as u8; length];
+        fat.append_file("/APPEND.TXT", &input).unwrap();
+        expected.extend_from_slice(&input);
+        // At most three sectors of data, both FATs twice, and the entry.
+        let writes = fat.device().write_calls;
+        assert!(writes <= 8, "{writes} writes for {length} bytes");
+        let mut output = vec![0; expected.len()];
+        assert_eq!(fat.read_file("/APPEND.TXT", &mut output), Ok(expected.len()));
+        assert!(output == expected, "after {length} bytes");
+    }
+}
+
+#[test]
+fn an_append_that_loses_power_keeps_the_old_or_has_the_new_size() {
+    let old = vec![0x11; 3 * SECTOR_SIZE - 7];
+    let input = vec![0x22; 2 * SECTOR_SIZE];
+    let mut fat = mounted();
+    fat.write_file("/HELLO.TXT", &old).unwrap();
+    let mut device = FakeDevice::new(DEVICE_SECTORS);
+    device.sectors = fat.into_inner().sectors;
+    let new = [&old[..], &input].concat();
+    lose_power(
+        device,
+        |fat| fat.append_file("/HELLO.TXT", &input).unwrap(),
+        |fat| {
+            let mut output = vec![0; 8 * SECTOR_SIZE];
+            let length = fat.read_file("/HELLO.TXT", &mut output).unwrap();
+            assert!(output[..length] == old || output[..length] == new);
+        },
+    );
 }
 
 #[test]

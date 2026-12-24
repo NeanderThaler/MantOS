@@ -345,6 +345,11 @@ impl<C: Copy> Scheduler<C> {
         self.holds = 0;
     }
 
+    /// Whether the current thread is in a no-switch section.
+    pub fn is_held(&self) -> bool {
+        self.holds != 0
+    }
+
     fn check_not_held(&self, operation: &str) {
         assert_eq!(
             self.holds, 0,

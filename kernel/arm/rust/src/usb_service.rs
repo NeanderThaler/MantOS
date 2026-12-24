@@ -317,6 +317,7 @@ pub struct Service {
     hub: Option<HubInfo>,
     network: Option<Device>,
     storage: Option<crate::usb_storage::Storage>,
+    storage_epoch: u32,
     storage_port: u8,
     inputs: [Option<InputDevice>; MAX_INPUTS],
     ports: [u8; 6],
@@ -335,6 +336,7 @@ impl Service {
             hub: None,
             network: None,
             storage: None,
+            storage_epoch: 0,
             storage_port: 0,
             inputs: [None, None, None, None],
             ports: [EMPTY; 6],
@@ -368,12 +370,17 @@ impl Service {
         self.storage.as_mut()
     }
 
+    pub fn storage_epoch(&self) -> u32 {
+        self.storage_epoch
+    }
+
     pub fn storage_ready(&self) -> bool {
         self.storage.as_ref().is_some_and(|storage| storage.sector_count() != 0)
     }
 
     pub fn drop_storage(&mut self) {
         let port = self.storage_port;
+        self.storage_epoch = self.storage_epoch.wrapping_add(1);
         self.storage = None;
         self.storage_port = 0;
         if port != 0 {
@@ -390,6 +397,7 @@ impl Service {
         self.hub = None;
         self.network = None;
         self.storage = None;
+        self.storage_epoch = self.storage_epoch.wrapping_add(1);
         self.storage_port = 0;
         for input in &mut self.inputs {
             if let Some(mut device) = input.take() {
@@ -429,6 +437,7 @@ impl Service {
                     return Ok(true);
                 }
                 self.storage = Some(storage);
+                self.storage_epoch = self.storage_epoch.wrapping_add(1);
                 self.storage_port = port;
                 return Ok(true);
             }
@@ -691,6 +700,7 @@ impl Service {
     fn remove(&mut self, port: u8) {
         if self.storage_port == port {
             self.storage = None;
+            self.storage_epoch = self.storage_epoch.wrapping_add(1);
             self.storage_port = 0;
         }
         for slot in &mut self.inputs {

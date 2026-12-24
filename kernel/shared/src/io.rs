@@ -6,7 +6,6 @@
 
 use crate::console;
 use crate::console::Console;
-use crate::files::FileSystem;
 use crate::process::{Streams, MAX_ARGUMENTS};
 use crate::runtime::{self, Target, ERROR_INVALID, ERROR_NO_MEMORY};
 use crate::sched::EVENT_KEY;
@@ -100,7 +99,6 @@ struct File {
     refs: u32,
     owner: u32,
     mode: u32,
-    started: bool,
     offset: u64,
     path_length: u32,
     path: [u8; PATH_CAPACITY],
@@ -116,19 +114,11 @@ impl File {
             refs: 1,
             owner: 0,
             mode,
-            started: false,
             offset: 0,
             path_length: path.len() as u32,
             path: stored,
         }
     }
-}
-
-#[derive(Clone, Copy)]
-struct EmptyFile {
-    mode: u32,
-    path_length: u32,
-    path: [u8; PATH_CAPACITY],
 }
 
 pub struct Io {
@@ -354,15 +344,7 @@ fn retain_handle(io: &mut Io, handle: u32) {
     }
 }
 
-fn close_file(file: *mut File) -> Option<EmptyFile> {
-    let file = unsafe { &*file };
-    if file.refs == 0 && file.mode >= 3 && !file.started {
-        return Some(EmptyFile { mode: file.mode, path_length: file.path_length, path: file.path });
-    }
-    None
-}
-
-fn release_handle<T: Target>(io: &mut Io, handle: u32, owner: u32) -> Option<EmptyFile> {
+fn release_handle<T: Target>(io: &mut Io, handle: u32, owner: u32) {
     if let Some(pipe) = find_pipe(io, handle) {
         let write = handle & WRITE_END != 0;
         if write {
@@ -384,17 +366,14 @@ fn release_handle<T: Target>(io: &mut Io, handle: u32, owner: u32) -> Option<Emp
         }
         io.changed = true;
         maybe_free_pipe::<T>(io, pipe);
-        return None;
+        return;
     }
     if let Some(file) = find_file(io, handle) {
         unsafe { (*file).refs = (*file).refs.saturating_sub(1) };
         if unsafe { (*file).refs == 0 } {
-            let empty = close_file(file);
             free_file::<T>(io, file);
-            return empty;
         }
     }
-    None
 }
 
 fn release_creators<T: Target>(io: &mut Io, owner: u32) {
@@ -423,19 +402,6 @@ fn release_creators<T: Target>(io: &mut Io, owner: u32) {
     }
 }
 
-fn empty_file<T: Target>(empty: EmptyFile) {
-    let path = core::str::from_utf8(&empty.path[..empty.path_length as usize]).unwrap_or("");
-    let _ = T::files_with_interrupts(|files| {
-        #[cfg(test)]
-        T::observe_file_operation();
-        if empty.mode == 3 {
-            files.write(path, &[]);
-        } else {
-            files.append(path, &[]);
-        }
-    });
-}
-
 pub fn retain_process<T: Target>(pid: u32) {
     let streams = runtime::locked::<T, _>(|table| {
         table.find(pid).map(|index| {
@@ -461,20 +427,16 @@ pub fn release_process<T: Target>(pid: u32) {
             (process.input, process.output, process.error)
         })
     });
-    let mut empty: [Option<EmptyFile>; 3] = [None, None, None];
     locked::<T, _>(|io| {
         if let Some((input, output, error)) = streams {
-            for (handle, slot) in [input, output, error].into_iter().zip(&mut empty) {
+            for handle in [input, output, error] {
                 if handle != 0 {
-                    *slot = release_handle::<T>(io, handle, pid);
+                    release_handle::<T>(io, handle, pid);
                 }
             }
         }
         release_creators::<T>(io, pid);
     });
-    for file in empty.into_iter().flatten() {
-        empty_file::<T>(file);
-    }
 }
 
 fn valid_transfer<T: Target>(handle: u32) -> bool {
@@ -556,10 +518,16 @@ pub fn abort_streams<T: Target>(streams: Streams) {
     locked::<T, _>(|io| {
         for handle in [streams.input, streams.output, streams.error] {
             if handle != 0 {
-                let _ = release_handle::<T>(io, handle, owner);
+                release_handle::<T>(io, handle, owner);
             }
         }
     });
+}
+
+/// A place in the ring, for a position less than one round too far. The ARM1176 cannot
+/// divide, so this is no remainder.
+fn around(position: usize, capacity: usize) -> u32 {
+    (if position >= capacity { position - capacity } else { position }) as u32
 }
 
 fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
@@ -580,10 +548,12 @@ fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
             let capacity = pipe_capacity();
             let free = capacity - unsafe { (*pipe).len } as usize;
             let count = count.min(free);
-            for byte in &buffer[..count] {
-                unsafe { *pipe_data(pipe).add((*pipe).head as usize) = *byte };
-                unsafe { (*pipe).head = (((*pipe).head as usize + 1) % capacity) as u32 };
-            }
+            let ring = unsafe { core::slice::from_raw_parts_mut(pipe_data(pipe), capacity) };
+            let head = unsafe { (*pipe).head } as usize;
+            let (before, behind) = buffer[..count].split_at(count.min(capacity - head));
+            ring[head..head + before.len()].copy_from_slice(before);
+            ring[..behind.len()].copy_from_slice(behind);
+            unsafe { (*pipe).head = around(head + count, capacity) };
             unsafe { (*pipe).len += count as u32 };
             io.changed |= count != 0;
             Ok(count)
@@ -634,10 +604,12 @@ fn pipe_read<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64 {
             }
             let capacity = pipe_capacity();
             let count = output.len().min(unsafe { (*pipe).len } as usize);
-            for target in &mut output[..count] {
-                *target = unsafe { *pipe_data(pipe).add((*pipe).tail as usize) };
-                unsafe { (*pipe).tail = (((*pipe).tail as usize + 1) % capacity) as u32 };
-            }
+            let ring = unsafe { core::slice::from_raw_parts(pipe_data(pipe), capacity) };
+            let tail = unsafe { (*pipe).tail } as usize;
+            let (before, behind) = output[..count].split_at_mut(count.min(capacity - tail));
+            before.copy_from_slice(&ring[tail..tail + before.len()]);
+            behind.copy_from_slice(&ring[..behind.len()]);
+            unsafe { (*pipe).tail = around(tail + count, capacity) };
             unsafe { (*pipe).len -= count as u32 };
             io.changed = true;
             Ok(count)
@@ -668,7 +640,6 @@ struct FilePlace {
     path: [u8; PATH_CAPACITY],
     path_length: usize,
     mode: u32,
-    started: bool,
     offset: u64,
 }
 
@@ -680,7 +651,6 @@ impl FilePlace {
                 path: file.path,
                 path_length: file.path_length as usize,
                 mode: file.mode,
-                started: file.started,
                 offset: file.offset,
             })
         })
@@ -698,7 +668,7 @@ fn file_read<T: Target>(handle: u32, output: &mut [u8]) -> i64 {
     let Some(place) = FilePlace::of::<T>(handle).filter(|place| place.mode == 2) else {
         return ERROR_IO;
     };
-    let count = T::files_with_interrupts(|files| {
+    let count = T::files_at(place.path(), |files| {
         #[cfg(test)]
         T::observe_file_operation();
         files.read_range(place.path(), place.offset, output)
@@ -718,24 +688,13 @@ fn file_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
     let Some(place) = FilePlace::of::<T>(handle).filter(|place| place.mode >= 3) else {
         return Err(ERROR_IO);
     };
-    let written = T::files_with_interrupts(|files| {
+    // The start of the program has emptied or created the file.
+    let written = T::files_at(place.path(), |files| {
         #[cfg(test)]
         T::observe_file_operation();
-        if place.mode == 3 && !place.started {
-            files.write(place.path(), bytes)
-        } else {
-            files.append(place.path(), bytes)
-        }
+        files.append(place.path(), bytes)
     });
-    if written != Some(true) {
-        return Err(ERROR_IO);
-    }
-    locked::<T, _>(|io| {
-        if let Some(file) = find_file(io, handle) {
-            unsafe { (*file).started = true };
-        }
-    });
-    Ok(bytes.len())
+    if written == Some(true) { Ok(bytes.len()) } else { Err(ERROR_IO) }
 }
 
 fn read_console<T: Target>(wait: bool) -> i64 {
@@ -825,6 +784,14 @@ fn prepare_stream<T: Target>(spec: StreamSpec) -> Result<u32, i32> {
             let mut path = [0; PATH_CAPACITY];
             let path = syscall::copy_path::<T>(spec.path, &mut path).ok_or(ERROR_INVALID)?;
             let mode = spec.kind as u32;
+            let ready = match spec.kind {
+                STREAM_FILE_OUTPUT => T::files_at(path, |files| files.write(path, &[])),
+                STREAM_FILE_APPEND => T::files_at(path, |files| files.append(path, &[])),
+                _ => Some(true),
+            };
+            if ready != Some(true) {
+                return Err(ERROR_INVALID);
+            }
             create_file::<T>(path, mode).ok_or(ERROR_NO_MEMORY)
         }
         _ => Err(ERROR_INVALID),
@@ -860,7 +827,7 @@ pub fn pipe_create_call<T: Target>(address: u64, close: u64) -> u64 {
                 unsafe { (*pipe).read_owner == owner && (*pipe).readers != 0 }
             };
             if owned {
-                let _ = release_handle::<T>(io, handle, owner);
+                release_handle::<T>(io, handle, owner);
             }
             owned
         });
@@ -884,7 +851,7 @@ pub fn pipe_create_call<T: Target>(address: u64, close: u64) -> u64 {
         let owner = T::current_id();
         locked::<T, _>(|io| {
             for handle in handles {
-                let _ = release_handle::<T>(io, handle, owner);
+                release_handle::<T>(io, handle, owner);
             }
         });
         u64::MAX - 1
@@ -1041,7 +1008,7 @@ mod tests {
     fn close(handle: u32) {
         let owner = owner();
         locked::<Machine, _>(|io| {
-            let _ = release_handle::<Machine>(io, handle, owner);
+            release_handle::<Machine>(io, handle, owner);
         });
     }
 
@@ -1068,6 +1035,25 @@ mod tests {
         close(ends[0]);
         close(ends[1]);
         assert!(unsafe { (*io()).pipes }.is_null());
+    }
+
+    #[test]
+    fn bytes_stay_in_order_around_the_end_of_the_ring() {
+        reset_processes();
+        let ends = create_pipe::<Machine>().unwrap();
+        let (mut next, mut expected) = (0u8, 0u8);
+        for length in [1000, 3000, 7, 2048, 4000, 1, 3999].repeat(3) {
+            let input: Vec<u8> = (0..length).map(|_| { next = next.wrapping_add(1); next }).collect();
+            assert_eq!(pipe_write::<Machine>(ends[1], &input), Ok(length));
+            let mut output = vec![0; length];
+            assert_eq!(pipe_read::<Machine>(ends[0], &mut output, false), length as i64);
+            for byte in output {
+                expected = expected.wrapping_add(1);
+                assert_eq!(byte, expected);
+            }
+        }
+        close(ends[0]);
+        close(ends[1]);
     }
 
     #[test]

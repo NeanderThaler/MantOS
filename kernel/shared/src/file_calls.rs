@@ -22,13 +22,13 @@ const ERROR_NOT_MOUNTED: u64 = u64::MAX - 4;
 /// Copies the path from the program and lets an operation use it with the files.
 fn with_path<T: Target>(
     address: u64,
-    operation: impl FnOnce(&mut T::Files, &str) -> Option<u64>,
+    operation: impl FnOnce(&mut dyn FileSystem, &str) -> Option<u64>,
 ) -> u64 {
     let mut buffer = [0; PATH_CAPACITY];
     let Some(path) = copy_path::<T>(address, &mut buffer) else {
         return ERROR_INVALID_PATH;
     };
-    match T::files_with_interrupts(|files| operation(files, path)) {
+    match T::files_at(path, |files| operation(files, path)) {
         Some(result) => result.unwrap_or(ERROR_FILESYSTEM),
         None => ERROR_NOT_MOUNTED,
     }

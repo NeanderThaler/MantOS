@@ -7,6 +7,8 @@ Native MantOS has run the ST7789 status display, a web server and a telnet shell
 
 The [system image](../kernel/arm/rust/src/system.rs) normally stops after a time limit and lets the watchdog return to Linux. `restart` and `--seconds 0` use the same watchdog. The main thread refreshes it once per second, but only if the USB thread has worked since the last time. So a kernel that hangs, or one that nobody can reach any more, ends in Linux after about 12 seconds. A user program that never ends does not reset the board. The [ARM README](../kernel/arm/rust/README.md) lists all images and build commands.
 
+A USB stick with one FAT32 MBR partition appears at `/usb`; it is not below `/MantOS`, and the Pi's SD card is never used for it.
+
 There is no serial console. Tests use the ACT LED, packets and the SD log. Human-readable kernel text is retained in memory and can be read with `msh`'s `log` or `log -f` command; the display image is unchanged. Build and emulate first. A board run needs the rules and the manual procedure below.
 
 ## HDMI kernel console

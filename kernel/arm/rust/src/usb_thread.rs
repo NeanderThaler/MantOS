@@ -9,6 +9,8 @@ use mantos_core::net::stack::Link;
 #[cfg(feature = "serial-network")]
 use mantos_core::Ethernet;
 use mantos_core::EthernetError;
+use mantos_core::sched::EVENT_OTHER;
+use mantos_core::usb_volume::Generation;
 
 use crate::discovery::enumerate_device;
 #[cfg(feature = "serial-network")]
@@ -27,9 +29,12 @@ const REQUEST_RUNNING: u32 = 2;
 const REQUEST_DONE: u32 = 3;
 const REQUEST_CANCEL: u32 = 4;
 const REQUEST_TIMEOUT_MS: u64 = 7000;
-const MAX_SECTORS: usize = 16;
+const MAX_SECTORS: usize = crate::usb_storage::MAX_TRANSFER;
+/// How long one round goes on with a request to a stick.
+const STORAGE_ROUND_US: u32 = 2_000;
 
 struct StorageRequest {
+    generation: u32,
     write: bool,
     sync: bool,
     lba: u64,
@@ -38,8 +43,11 @@ struct StorageRequest {
 }
 
 static REQUEST_STATE: AtomicU32 = AtomicU32::new(REQUEST_EMPTY);
+static STORAGE_EPOCH: AtomicU32 = AtomicU32::new(0);
 static STORAGE_SECTORS: AtomicU32 = AtomicU32::new(0);
+pub static STORAGE_STATE: Generation = Generation::new();
 static mut STORAGE_REQUEST: StorageRequest = StorageRequest {
+    generation: 0,
     write: false,
     sync: false,
     lba: 0,
@@ -48,108 +56,90 @@ static mut STORAGE_REQUEST: StorageRequest = StorageRequest {
 };
 static mut STORAGE_BUFFER: [u8; MAX_SECTORS * 512] = [0; MAX_SECTORS * 512];
 
-fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> Result<(), Error> {
-    if sync && !buffer.is_empty() {
+enum StorageOperation<'a> {
+    Read(&'a mut [u8]),
+    Write(&'a [u8]),
+    Sync,
+}
+
+/// Lets the USB thread do one command and sleeps until then. Only one thread at a
+/// time may call it.
+fn submit_storage(lba: u64, mut operation: StorageOperation) -> Result<(), Error> {
+    let Some(generation) = STORAGE_STATE.generation() else {
+        return Err(Error::Disconnected);
+    };
+    let length = match &operation {
+        StorageOperation::Read(buffer) => buffer.len(),
+        StorageOperation::Write(buffer) => buffer.len(),
+        StorageOperation::Sync => 0,
+    };
+    if length % 512 != 0 || length > MAX_SECTORS * 512 {
         return Err(Error::Buffer);
     }
-    if !sync && buffer.len() != 512 {
-        return Err(Error::Buffer);
-    }
-    if REQUEST_STATE
-        .compare_exchange(
-            REQUEST_EMPTY,
-            REQUEST_BUSY,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
+    // There is one user at a time, so a finished request is one that was given up.
+    if !matches!(REQUEST_STATE.load(Ordering::Acquire), REQUEST_EMPTY | REQUEST_DONE) {
         return Err(Error::Transfer);
     }
     let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
-    request.write = write;
-    request.sync = sync;
-    request.lba = lba;
-    request.sectors = buffer.len() / 512;
-    request.result = Ok(());
-    if !sync {
-        let destination = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_BUFFER) };
-        destination[..buffer.len()].copy_from_slice(buffer);
+    *request = StorageRequest {
+        generation,
+        write: matches!(operation, StorageOperation::Write(_)),
+        sync: matches!(operation, StorageOperation::Sync),
+        lba,
+        sectors: length / 512,
+        result: Ok(()),
+    };
+    if let StorageOperation::Write(buffer) = &operation {
+        let place = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_BUFFER) };
+        place[..length].copy_from_slice(buffer);
     }
-    sched::notify(mantos_core::sched::EVENT_OTHER);
+    REQUEST_STATE.store(REQUEST_BUSY, Ordering::Release);
+    sched::notify(EVENT_OTHER);
     let started = now_ms();
-    loop {
-        match REQUEST_STATE.load(Ordering::Acquire) {
-            REQUEST_DONE => {
-                let result = request.result;
-                if !sync && result.is_ok() {
-                    buffer.copy_from_slice(&unsafe { &*core::ptr::addr_of!(STORAGE_BUFFER) }[..buffer.len()]);
-                }
-                REQUEST_STATE.store(REQUEST_EMPTY, Ordering::Release);
-                return result;
-            }
-            REQUEST_RUNNING | REQUEST_BUSY => {
-                if now_ms().saturating_sub(started) >= REQUEST_TIMEOUT_MS {
-                    REQUEST_STATE.store(REQUEST_CANCEL, Ordering::Release);
-                    sched::notify(mantos_core::sched::EVENT_OTHER);
-                    while REQUEST_STATE.load(Ordering::Acquire) != REQUEST_DONE {
-                        if now_ms().saturating_sub(started) >= REQUEST_TIMEOUT_MS + 1000 {
-                            // The USB thread still owns the static buffer. A later
-                            // request fails instead of sharing it with this caller.
-                            return Err(Error::Timeout);
-                        }
-                        sched::wait_event(1);
-                    }
-                    let result = request.result;
-                    REQUEST_STATE.store(REQUEST_EMPTY, Ordering::Release);
-                    return result;
-                }
-                sched::wait_event(1);
-            }
-            _ => return Err(Error::Transfer),
+    while REQUEST_STATE.load(Ordering::Acquire) != REQUEST_DONE {
+        let waited = now_ms().saturating_sub(started);
+        if waited >= REQUEST_TIMEOUT_MS + 1000 {
+            // The USB thread hangs and still owns the buffer, so later requests fail.
+            return Err(Error::Timeout);
         }
+        if waited >= REQUEST_TIMEOUT_MS {
+            REQUEST_STATE.store(REQUEST_CANCEL, Ordering::Release);
+            sched::notify(EVENT_OTHER);
+        }
+        sched::wait_event_kind(1, EVENT_OTHER);
     }
-}
-
-fn submit_storage(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> Result<(), Error> {
-    let count = if sync { 1 } else { buffer.len() / 512 };
-    if count == 0 || count > MAX_SECTORS || (!sync && buffer.len() != count * 512) {
-        return Err(Error::Buffer);
+    let result = if STORAGE_STATE.generation() == Some(generation) {
+        request.result
+    } else {
+        Err(Error::Disconnected)
+    };
+    if let (StorageOperation::Read(buffer), Ok(())) = (&mut operation, result) {
+        buffer.copy_from_slice(&unsafe { &*core::ptr::addr_of!(STORAGE_BUFFER) }[..length]);
     }
-    for index in 0..count {
-        let offset = index * 512;
-        let current = if sync {
-            &mut []
-        } else {
-            &mut buffer[offset..offset + 512]
-        };
-        let current_lba = lba.checked_add(index as u64).ok_or(Error::Buffer)?;
-        submit_storage_one(write, sync, current_lba, current)?;
-    }
-    Ok(())
+    REQUEST_STATE.store(REQUEST_EMPTY, Ordering::Release);
+    result
 }
 
 pub fn read_sectors(lba: u64, buffer: &mut [u8]) -> Result<(), Error> {
-    submit_storage(false, false, lba, buffer)
-}
-
-#[cfg(feature = "usb-storage-write")]
-pub fn write_sectors(lba: u64, buffer: &[u8]) -> Result<(), Error> {
-    if buffer.is_empty() || buffer.len() > MAX_SECTORS * 512 || buffer.len() % 512 != 0 {
-        return Err(Error::Buffer);
-    }
-    for (index, chunk) in buffer.chunks(512).enumerate() {
-        let mut copy = [0; 512];
-        copy.copy_from_slice(chunk);
-        let current_lba = lba.checked_add(index as u64).ok_or(Error::Buffer)?;
-        submit_storage_one(true, false, current_lba, &mut copy)?;
+    for (index, part) in buffer.chunks_mut(MAX_SECTORS * 512).enumerate() {
+        submit_storage(lba + (index * MAX_SECTORS) as u64, StorageOperation::Read(part))?;
     }
     Ok(())
 }
 
-#[cfg(feature = "usb-storage-write")]
+pub fn sector_count() -> u64 {
+    u64::from(STORAGE_SECTORS.load(Ordering::Acquire))
+}
+
+pub fn write_sectors(lba: u64, buffer: &[u8]) -> Result<(), Error> {
+    for (index, part) in buffer.chunks(MAX_SECTORS * 512).enumerate() {
+        submit_storage(lba + (index * MAX_SECTORS) as u64, StorageOperation::Write(part))?;
+    }
+    Ok(())
+}
+
 pub fn synchronize(lba: u64) -> Result<(), Error> {
-    submit_storage(false, true, lba, &mut [])
+    submit_storage(lba, StorageOperation::Sync)
 }
 
 fn claim_storage_request() -> bool {
@@ -167,7 +157,7 @@ fn finish_storage_request(result: Result<(), Error>) {
     let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
     request.result = result;
     REQUEST_STATE.store(REQUEST_DONE, Ordering::Release);
-    sched::notify(mantos_core::sched::EVENT_OTHER);
+    sched::notify(EVENT_OTHER);
 }
 
 fn cancel_storage_request() {
@@ -383,15 +373,30 @@ fn initialize(host: &mut impl Host, service: &mut Service) -> Result<(), Error> 
 }
 
 fn service_storage<H: Host>(host: &mut H, service: &mut Service, now_ms: u64) {
+    let epoch = service.storage_epoch();
+    if epoch != STORAGE_EPOCH.load(Ordering::Acquire) {
+        STORAGE_EPOCH.store(epoch, Ordering::Release);
+        STORAGE_STATE.remove();
+        STORAGE_SECTORS.store(0, Ordering::Release);
+        if matches!(REQUEST_STATE.load(Ordering::Acquire), REQUEST_BUSY | REQUEST_RUNNING) {
+            finish_storage_request(Err(Error::Disconnected));
+        }
+        return;
+    }
     let sector_count = service
         .storage()
         .map(|storage| storage.sector_count().min(u64::from(u32::MAX)) as u32)
         .unwrap_or(0);
     STORAGE_SECTORS.store(sector_count, Ordering::Release);
+    if sector_count == 0 {
+        STORAGE_STATE.remove();
+    } else if STORAGE_STATE.generation().is_none() {
+        STORAGE_STATE.attach();
+    }
     if REQUEST_STATE.load(Ordering::Acquire) == REQUEST_CANCEL {
+        // The stick is in the middle of a command that takes too long.
         service.drop_storage();
-        STORAGE_SECTORS.store(0, Ordering::Release);
-        finish_storage_request(Err(Error::Disconnected));
+        finish_storage_request(Err(Error::Timeout));
         return;
     }
     let claimed = claim_storage_request();
@@ -404,6 +409,10 @@ fn service_storage<H: Host>(host: &mut H, service: &mut Service, now_ms: u64) {
     let lba = request.lba;
     let sectors = request.sectors;
     if claimed {
+        if STORAGE_STATE.generation() != Some(request.generation) {
+            finish_storage_request(Err(Error::Disconnected));
+            return;
+        }
         let Some(storage) = service.storage() else {
             finish_storage_request(Err(Error::Disconnected));
             return;
@@ -465,6 +474,12 @@ fn run_round<H: Host>(
     let result = usb_service::round(host.as_deref_mut(), service, network, &mut stack, state, now);
     if let Some(controller) = host.as_deref_mut() {
         service_storage(controller, service, now);
+        // Other programs may take a whole tick each before the next round.
+        while REQUEST_STATE.load(Ordering::Acquire) == REQUEST_RUNNING
+            && crate::board::now().wrapping_sub(started) < STORAGE_ROUND_US
+        {
+            service_storage(controller, service, now);
+        }
     }
     if storage_busy || service.storage().is_some_and(|storage| storage.busy()) {
         state.busy = true;

@@ -107,7 +107,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     if sd_log or kernel:
         name = f"{kernel}-serial" if serial_network else kernel or "mantos-ethernet-log"
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
-    if kernel and re.search("sdhost|write_sector", output(PREFIX + "nm", firmware)):
+    if kernel and re.search("sdhost", output(PREFIX + "nm", firmware)):
         sys.exit(f"{name} must not contain SD card code")
     image = obj.with_name(name + ".bin")
     subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
