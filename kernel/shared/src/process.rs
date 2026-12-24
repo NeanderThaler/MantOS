@@ -14,9 +14,11 @@ use crate::pages::PAGE_SIZE;
 use crate::sched::{State, FIRST_PROCESS_THREAD, MAX_PROCESSES};
 use crate::table::Table;
 
-pub const MAX_ARGUMENTS: usize = 4;
-/// Longest argument, including one spare byte.
-pub const ARGUMENT_CAPACITY: usize = 512;
+/// Startup files use a small fixed array; launch text is bounded by bytes instead.
+pub const MAX_ARGUMENTS: usize = 128;
+pub const ARGUMENT_BYTES: usize = 64 * 1024;
+pub const PROCESS_CONTEXT_PAGES: u32 = 34;
+pub const WORKING_DIRECTORY_CAPACITY: usize = 512;
 
 /// Longest name of a process. Longer ones are cut off.
 pub const NAME_CAPACITY: usize = 16;
@@ -66,6 +68,11 @@ pub struct Process {
     pub image_pages: u32,
     pub stack_pages: u32,
     pub page_table_pages: u32,
+    pub stack_top: u64,
+    pub context_address: u64,
+    pub context_pages: u32,
+    pub directory_length: usize,
+    pub arguments: Arguments,
     /// Pages that it got after its start, and where to look for the next ones.
     pub extra_pages: u64,
     pub extra_next: u64,
@@ -100,6 +107,11 @@ impl Process {
         image_pages: 0,
         stack_pages: 0,
         page_table_pages: 0,
+        stack_top: 0,
+        context_address: 0,
+        context_pages: 0,
+        directory_length: 0,
+        arguments: Arguments::EMPTY,
         extra_pages: 0,
         extra_next: 0,
         shared_pages: 0,
@@ -117,8 +129,14 @@ impl Process {
 
     /// Memory of the program, its stack and its page tables.
     pub fn memory_bytes(&self) -> u64 {
-        let start = self.image_pages + self.stack_pages + self.page_table_pages;
-        (u64::from(start) + self.extra_pages + self.shared_pages) * PAGE_SIZE
+        let start = u64::from(self.image_pages)
+            .saturating_add(u64::from(self.stack_pages))
+            .saturating_add(u64::from(self.page_table_pages))
+            .saturating_add(u64::from(self.context_pages));
+        start
+            .saturating_add(self.extra_pages)
+            .saturating_add(self.shared_pages)
+            .saturating_mul(PAGE_SIZE)
     }
 }
 
@@ -141,42 +159,138 @@ pub struct Streams {
 
 #[derive(Clone, Copy)]
 pub struct Arguments {
-    bytes: [[u8; ARGUMENT_CAPACITY]; MAX_ARGUMENTS],
-    lengths: [usize; MAX_ARGUMENTS],
-    count: usize,
+    pub address: u64,
+    pub count: u32,
+    pub environment_address: u64,
+    pub environment_count: u32,
+    pub directory_length: usize,
 }
 
 impl Arguments {
     pub const EMPTY: Self = Self {
-        bytes: [[0; ARGUMENT_CAPACITY]; MAX_ARGUMENTS],
-        lengths: [0; MAX_ARGUMENTS],
+        address: 0,
         count: 0,
+        environment_address: 0,
+        environment_count: 0,
+        directory_length: 0,
     };
 
-    /// Whether there are not too many and none is too long.
     pub fn fit(arguments: &[&str]) -> bool {
-        arguments.len() <= MAX_ARGUMENTS
-            && arguments
-                .iter()
-                .all(|argument| argument.len() < ARGUMENT_CAPACITY)
-    }
-
-    /// Copies arguments that fit. This changes the record in place, because it is
-    /// too large to pass around on a kernel stack.
-    pub fn set(&mut self, arguments: &[&str]) {
-        for (index, argument) in arguments.iter().enumerate() {
-            self.bytes[index][..argument.len()].copy_from_slice(argument.as_bytes());
-            self.lengths[index] = argument.len();
-        }
-        self.count = arguments.len();
+        arguments.len() <= u32::MAX as usize
+            && arguments.iter().try_fold(0usize, |total, argument| {
+                total.checked_add(argument.len()).and_then(|total| total.checked_add(1))
+            }).is_some_and(|total| total <= ARGUMENT_BYTES)
     }
 
     pub fn count(&self) -> usize {
-        self.count
+        self.count as usize
     }
 
-    pub fn get(&self, index: usize) -> Option<&[u8]> {
-        (index < self.count).then(|| &self.bytes[index][..self.lengths[index]])
+    fn bounds<T: crate::runtime::Target>(
+        &self,
+        process: &Process,
+        base: u64,
+        count: usize,
+        index: usize,
+    ) -> Option<(u64, usize)> {
+        if index >= count {
+            return None;
+        }
+        let end = base.checked_add(ARGUMENT_BYTES as u64)?;
+        let mut address = base;
+        for _ in 0..index {
+            let mut byte = [0];
+            while address < end {
+                if !T::read_context(process, address, &mut byte) {
+                    return None;
+                }
+                address += 1;
+                if byte[0] == 0 {
+                    break;
+                }
+            }
+            if address == end && byte[0] != 0 {
+                return None;
+            }
+        }
+        let start = address;
+        let mut length = 0usize;
+        while address < end {
+            let mut byte = [0];
+            if !T::read_context(process, address, &mut byte) {
+                return None;
+            }
+            address += 1;
+            if byte[0] == 0 {
+                return Some((start, length));
+            }
+            length = length.checked_add(1)?;
+        }
+        None
+    }
+
+    pub fn length<T: crate::runtime::Target>(
+        &self,
+        process: &Process,
+        base: u64,
+        count: usize,
+        index: usize,
+    ) -> Option<usize> {
+        self.bounds::<T>(process, base, count, index).map(|(_, length)| length)
+    }
+
+    pub fn copy<T: crate::runtime::Target>(
+        &self,
+        process: &Process,
+        base: u64,
+        count: usize,
+        index: usize,
+        user_address: u64,
+        capacity: u64,
+    ) -> Option<usize> {
+        let (start, length) = self.bounds::<T>(process, base, count, index)?;
+        if capacity <= length as u64 {
+            return None;
+        }
+        let mut source = start;
+        let mut destination = user_address;
+        let mut remaining = length + 1;
+        while remaining != 0 {
+            let mut bytes = [0; 64];
+            let count = remaining.min(bytes.len());
+            if !T::read_context(process, source, &mut bytes[..count])
+                || !T::copy_to_user(destination, &bytes[..count])
+            {
+                return None;
+            }
+            source += count as u64;
+            destination += count as u64;
+            remaining -= count;
+        }
+        Some(length)
+    }
+
+    pub fn get<T: crate::runtime::Target>(
+        &self,
+        process: &Process,
+        index: usize,
+        output: &mut [u8],
+    ) -> Option<usize> {
+        let (start, length) = self.bounds::<T>(process, self.address, self.count(), index)?;
+        if output.len() <= length {
+            return None;
+        }
+        let mut source = start;
+        let mut copied = 0;
+        while copied <= length {
+            let count = (length + 1 - copied).min(64).min(output.len() - copied);
+            if count == 0 || !T::read_context(process, source, &mut output[copied..copied + count]) {
+                return None;
+            }
+            source += count as u64;
+            copied += count;
+        }
+        Some(length)
     }
 }
 
@@ -205,7 +319,6 @@ fn link(index: usize) -> Link {
 
 pub struct Entry {
     process: Process,
-    arguments: Option<&'static mut Arguments>,
     /// The thread that waits for the end of this process.
     waiter: Option<usize>,
     /// The process for whose end this one waits.
@@ -254,7 +367,6 @@ impl ProcessTable {
             let next = if index + 1 < CHUNK { link(start + index + 1) } else { self.first_free };
             let entry = Entry {
                 process: Process::EMPTY,
-                arguments: None,
                 waiter: None,
                 waits_for: 0,
                 next,
@@ -279,7 +391,7 @@ impl ProcessTable {
     }
 
     pub fn arguments(&self, index: usize) -> Option<&Arguments> {
-        self.entries[index].arguments.as_deref()
+        Some(&self.entries[index].process.arguments)
     }
 
     /// All processes, also those that have ended but were not removed yet.
@@ -365,7 +477,7 @@ impl ProcessTable {
         &mut self,
         memory: Process,
         path: &str,
-        arguments: Option<&'static mut Arguments>,
+        arguments: Option<Arguments>,
         parent: Option<usize>,
     ) -> (usize, u32) {
         self.add_inner(memory, path, arguments, parent, None)
@@ -375,7 +487,7 @@ impl ProcessTable {
         &mut self,
         memory: Process,
         path: &str,
-        arguments: Option<&'static mut Arguments>,
+        arguments: Option<Arguments>,
         parent: Option<usize>,
         streams: Streams,
     ) -> (usize, u32) {
@@ -386,7 +498,7 @@ impl ProcessTable {
         &mut self,
         memory: Process,
         path: &str,
-        arguments: Option<&'static mut Arguments>,
+        arguments: Option<Arguments>,
         parent: Option<usize>,
         streams: Option<Streams>,
     ) -> (usize, u32) {
@@ -424,10 +536,10 @@ impl ProcessTable {
                 interruptible: false,
                 interrupted: false,
                 startup: None,
+                arguments: arguments.unwrap_or(Arguments::EMPTY),
                 name: name_of(path),
                 ..memory
             },
-            arguments,
             waiter: None,
             waits_for: 0,
             next,
@@ -442,13 +554,13 @@ impl ProcessTable {
 
     /// Forgets a process. Returns its record and arguments, so that their memory
     /// can be freed.
-    pub fn remove(&mut self, index: usize) -> (Process, Option<&'static mut Arguments>) {
+    pub fn remove(&mut self, index: usize) -> (Process, Option<Arguments>) {
         self.stop_waiting(index);
         let first_free = self.first_free;
         let entry = &mut self.entries[index];
         let (previous, next) = (entry.previous, entry.next);
         let process = core::mem::replace(&mut entry.process, Process::EMPTY);
-        let arguments = entry.arguments.take();
+        let arguments = Some(process.arguments);
         (entry.waiter, entry.next, entry.previous) = (None, first_free, 0);
         self.first_free = link(index);
         self.connect(previous, next);
@@ -839,20 +951,15 @@ mod tests {
     }
 
     #[test]
-    fn arguments_have_limits() {
-        let longest = [b'a'; ARGUMENT_CAPACITY - 1];
-        let longest = core::str::from_utf8(&longest).unwrap();
-        let texts = ["one", "", longest];
-        assert!(Arguments::fit(&texts));
-        let mut arguments = Arguments::EMPTY;
-        arguments.set(&texts);
-        assert_eq!(arguments.count(), 3);
-        assert_eq!(arguments.get(0), Some(&b"one"[..]));
-        assert_eq!(arguments.get(1), Some(&b""[..]));
-        assert_eq!(arguments.get(2), Some(longest.as_bytes()));
-        assert_eq!(arguments.get(3), None);
-        assert!(!Arguments::fit(&["a"; MAX_ARGUMENTS + 1]));
-        let too_long = [b'a'; ARGUMENT_CAPACITY];
-        assert!(!Arguments::fit(&[core::str::from_utf8(&too_long).unwrap()]));
+    fn arguments_have_a_byte_limit_not_a_small_count_limit() {
+        assert!(Arguments::fit(&["a"; MAX_ARGUMENTS + 1]));
+        let longest = "a".repeat(ARGUMENT_BYTES - 1);
+        assert!(Arguments::fit(&[longest.as_str()]));
+        let too_long = "a".repeat(ARGUMENT_BYTES);
+        assert!(!Arguments::fit(&[too_long.as_str()]));
+        let many = std::vec![""; ARGUMENT_BYTES];
+        assert!(Arguments::fit(&many));
+        let too_many = std::vec![""; ARGUMENT_BYTES + 1];
+        assert!(!Arguments::fit(&too_many));
     }
 }

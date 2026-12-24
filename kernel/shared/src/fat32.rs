@@ -319,6 +319,10 @@ impl<B: BlockDevice> Fat32<B> {
         self.read_result(path, output).map_err(FileError::from)
     }
 
+    pub fn file_size(&mut self, path: &str) -> Result<u64, Fat32Error> {
+        Ok(u64::from(self.find_file(path)?.file_size))
+    }
+
     pub fn list_directory(
         &mut self,
         path: &str,
@@ -1858,6 +1862,10 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
         self.read_file_range(path, offset, output).ok()
+    }
+
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        Fat32::file_size(self, path).ok()
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {

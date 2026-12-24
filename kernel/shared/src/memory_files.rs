@@ -340,6 +340,10 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
         Some(written)
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        Some(unsafe { &*self.find(path)? }.length as u64)
+    }
+
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         let Some(name) = valid_name(path) else {
             return false;
@@ -494,6 +498,9 @@ impl<F: FileSystem> FileSystem for Option<F> {
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
         self.as_mut()?.read_range(path, offset, output)
     }
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        self.as_mut()?.file_size(path)
+    }
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         self.as_mut().is_some_and(|files| files.write(path, input))
     }
@@ -556,6 +563,17 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
             None => match self.kept(path) {
                 Some(name) => self.memory.read_range(name, offset, output),
                 None => self.inner.read_range(path, offset, output),
+            },
+        }
+    }
+
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        match memory_path(path) {
+            Some(Some(relative)) => self.memory.file_size(relative),
+            Some(None) => None,
+            None => match self.kept(path) {
+                Some(name) => self.memory.file_size(name),
+                None => self.inner.file_size(path),
             },
         }
     }

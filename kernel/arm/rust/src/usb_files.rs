@@ -133,6 +133,10 @@ impl FileSystem for Below<'_> {
         self.0.read_range(self.path(path), offset, output)
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        Fat32::file_size(self.0, self.path(path)).ok()
+    }
+
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         self.0.write(self.path(path), input)
     }

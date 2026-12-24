@@ -52,7 +52,7 @@ def kernel_image(out, run, binary, name):
     pi = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pi)
     pi.build_programs(out, "dhcp", None, None, [],
-                      extra=("desktop", "calculator", "notepad", "wifi"))
+                      extra=("desktop", "calculator", "notepad", "wifi"), tablet=True)
     entry = out / "entry.o"
     assemble_object(entry, run, KERNEL=1)
     target = out / "cargo"

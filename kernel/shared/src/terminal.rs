@@ -41,6 +41,12 @@ struct Terminal {
 }
 
 impl Terminal {
+    fn clear(&mut self) {
+        // All-zero is a valid terminal, and writing it in place avoids a large
+        // temporary on the 16 KiB kernel stack.
+        unsafe { core::ptr::write_bytes(self, 0, 1) };
+    }
+
     // All zero, so that the table needs no space in the kernel image.
     const EMPTY: Self = Self {
         active: false,
@@ -109,11 +115,10 @@ impl Terminals {
     /// Opens a terminal and returns its number.
     pub fn create(&mut self, owner: u32) -> Option<u64> {
         let index = self.terminals.iter().position(|terminal| !terminal.active)?;
-        self.terminals[index] = Terminal {
-            active: true,
-            owner,
-            ..Terminal::EMPTY
-        };
+        let terminal = &mut self.terminals[index];
+        terminal.clear();
+        terminal.active = true;
+        terminal.owner = owner;
         Some(index as u64 + 1)
     }
 
@@ -279,7 +284,7 @@ impl Terminals {
 
     /// Closes a terminal. The target must then end the programs that use it.
     pub fn close(&mut self, id: u64, owner: u32) -> Result<(), Error> {
-        *self.owned(id, owner)? = Terminal::EMPTY;
+        self.owned(id, owner)?.clear();
         Ok(())
     }
 
@@ -292,7 +297,7 @@ impl Terminals {
                 continue;
             }
             if terminal.owner == pid {
-                *terminal = Terminal::EMPTY;
+                terminal.clear();
                 *closed = true;
             } else if terminal.shell == pid {
                 terminal.shell = 0;

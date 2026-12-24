@@ -20,9 +20,9 @@ are not needed by the kernel. Dynamic linking, shared libraries, PIE, and
 
 ## PC loading
 
-The [PC process loader](../kernel/x64/src/process/memory.rs) reads the complete
-program into a 256 KiB buffer. It then checks that the entry and all load
-segments fit in the image range `0x400000`–`0x500000`.
+The [PC process loader](../kernel/x64/src/process/memory.rs) reads ELF headers
+and segments in bounded chunks directly into process pages. Images may occupy
+128 MiB from `0x400000`, bounded by available memory.
 
 The loader allocates and zeroes physical pages and five page-table pages. It
 maps the image at `0x400000` and starts the user stack at `0x700000`–`0x800000`
