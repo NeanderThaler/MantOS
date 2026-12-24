@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-typedef bool (*Fat32ReadSector)(void* context, uint64_t sector, uint8_t* output);
+typedef bool (*Fat32ReadSector)(void* context, uint64_t sector, uint8_t* output,
+                                uint32_t count);
 
 struct Fat32File {
     uint32_t first_cluster;
@@ -20,6 +21,9 @@ class Fat32Reader {
               uint32_t* size, uint8_t* digest = 0);
     bool read_path(const char* path, uint8_t* output, uint32_t capacity,
                    uint32_t* size, uint8_t* digest = 0);
+    uint64_t partition_first_sector() const { return partition_start; }
+    uint64_t partition_sector_count() const { return partition_sectors; }
+    bool used_sectors(uint64_t& sectors);
 
   private:
     void* context;

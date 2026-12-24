@@ -31,8 +31,7 @@ pub enum Pc {}
 #[cfg(all(not(test), target_os = "none"))]
 pub fn restart() -> ! {
     crate::sched::hold();
-    let mut disk = crate::drivers::ata::AtaDrive::new();
-    let _ = mantos_core::block::BlockDevice::flush(&mut disk);
+    crate::fs::flush_disk();
     let _flags = crate::sched::interrupt_save();
     for _ in 0..100_000 {
         if crate::drivers::port::inb(0x64) & 2 == 0 {

@@ -10,6 +10,10 @@ SECTIONS
     .data : { *(.data .data.*) *(.data.rel.ro .data.rel.ro.*) *(.got .got.*) }
     . = ALIGN(16);
     .bss : { __bss_start = .; *(.bss .bss.*) *(COMMON) __bss_end = .; }
+    . = 0x10000;
+    .bios.real : { *(.bios.real) }
+    /* bios_disk.asm copies this many bytes to 0x6000. */
+    ASSERT(SIZEOF(.bios.real) <= 0x100, "the real-mode part does not fit")
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 
