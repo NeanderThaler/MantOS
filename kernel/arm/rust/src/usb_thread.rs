@@ -9,6 +9,7 @@ use mantos_core::net::stack::Link;
 #[cfg(feature = "serial-network")]
 use mantos_core::Ethernet;
 use mantos_core::EthernetError;
+use mantos_core::usb_volume::Generation;
 
 use crate::discovery::enumerate_device;
 #[cfg(feature = "serial-network")]
@@ -30,6 +31,8 @@ const REQUEST_TIMEOUT_MS: u64 = 7000;
 const MAX_SECTORS: usize = 16;
 
 struct StorageRequest {
+    owner: u32,
+    generation: u32,
     write: bool,
     sync: bool,
     lba: u64,
@@ -38,8 +41,13 @@ struct StorageRequest {
 }
 
 static REQUEST_STATE: AtomicU32 = AtomicU32::new(REQUEST_EMPTY);
+static CANCELLED_OWNER: AtomicU32 = AtomicU32::new(0);
+static STORAGE_EPOCH: AtomicU32 = AtomicU32::new(0);
 static STORAGE_SECTORS: AtomicU32 = AtomicU32::new(0);
+pub static STORAGE_STATE: Generation = Generation::new();
 static mut STORAGE_REQUEST: StorageRequest = StorageRequest {
+    owner: 0,
+    generation: 0,
     write: false,
     sync: false,
     lba: 0,
@@ -49,6 +57,16 @@ static mut STORAGE_REQUEST: StorageRequest = StorageRequest {
 static mut STORAGE_BUFFER: [u8; MAX_SECTORS * 512] = [0; MAX_SECTORS * 512];
 
 fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> Result<(), Error> {
+    let owner = sched::current_owner();
+    if CANCELLED_OWNER.load(Ordering::Acquire) == owner {
+        return Err(Error::Disconnected);
+    }
+    let Some(generation) = STORAGE_STATE.generation() else {
+        return Err(Error::Disconnected);
+    };
+    if STORAGE_SECTORS.load(Ordering::Acquire) == 0 {
+        return Err(Error::Disconnected);
+    }
     if sync && !buffer.is_empty() {
         return Err(Error::Buffer);
     }
@@ -67,8 +85,10 @@ fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> R
         return Err(Error::Transfer);
     }
     let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
+    request.owner = owner;
     request.write = write;
     request.sync = sync;
+    request.generation = generation;
     request.lba = lba;
     request.sectors = buffer.len() / 512;
     request.result = Ok(());
@@ -81,14 +101,20 @@ fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> R
     loop {
         match REQUEST_STATE.load(Ordering::Acquire) {
             REQUEST_DONE => {
-                let result = request.result;
+                let result = if CANCELLED_OWNER.load(Ordering::Acquire) == request.owner
+                    || STORAGE_STATE.generation() != Some(request.generation)
+                {
+                    Err(Error::Disconnected)
+                } else {
+                    request.result
+                };
                 if !sync && result.is_ok() {
                     buffer.copy_from_slice(&unsafe { &*core::ptr::addr_of!(STORAGE_BUFFER) }[..buffer.len()]);
                 }
                 REQUEST_STATE.store(REQUEST_EMPTY, Ordering::Release);
                 return result;
             }
-            REQUEST_RUNNING | REQUEST_BUSY => {
+            REQUEST_RUNNING | REQUEST_BUSY | REQUEST_CANCEL => {
                 if now_ms().saturating_sub(started) >= REQUEST_TIMEOUT_MS {
                     REQUEST_STATE.store(REQUEST_CANCEL, Ordering::Release);
                     sched::notify();
@@ -133,7 +159,10 @@ pub fn read_sectors(lba: u64, buffer: &mut [u8]) -> Result<(), Error> {
     submit_storage(false, false, lba, buffer)
 }
 
-#[cfg(feature = "usb-storage-write")]
+pub fn sector_count() -> u64 {
+    u64::from(STORAGE_SECTORS.load(Ordering::Acquire))
+}
+
 pub fn write_sectors(lba: u64, buffer: &[u8]) -> Result<(), Error> {
     if buffer.is_empty() || buffer.len() > MAX_SECTORS * 512 || buffer.len() % 512 != 0 {
         return Err(Error::Buffer);
@@ -147,7 +176,6 @@ pub fn write_sectors(lba: u64, buffer: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg(feature = "usb-storage-write")]
 pub fn synchronize(lba: u64) -> Result<(), Error> {
     submit_storage(false, true, lba, &mut [])
 }
@@ -165,9 +193,38 @@ fn claim_storage_request() -> bool {
 
 fn finish_storage_request(result: Result<(), Error>) {
     let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
-    request.result = result;
+    request.result = if CANCELLED_OWNER.load(Ordering::Acquire) == request.owner {
+        Err(Error::Disconnected)
+    } else {
+        result
+    };
     REQUEST_STATE.store(REQUEST_DONE, Ordering::Release);
     sched::notify();
+}
+
+pub fn is_cancelled(owner: u32) -> bool {
+    CANCELLED_OWNER.load(Ordering::Acquire) == owner
+}
+
+pub fn mark_cancelled(owner: u32) {
+    CANCELLED_OWNER.store(owner, Ordering::Release);
+    let state = REQUEST_STATE.load(Ordering::Acquire);
+    if matches!(state, REQUEST_BUSY | REQUEST_RUNNING) {
+        let request = unsafe { &*core::ptr::addr_of!(STORAGE_REQUEST) };
+        if request.owner == owner {
+            REQUEST_STATE.store(REQUEST_CANCEL, Ordering::Release);
+        }
+    }
+    sched::notify();
+}
+
+pub fn clear_cancelled(owner: u32) {
+    let _ = CANCELLED_OWNER.compare_exchange(
+        owner,
+        0,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
 }
 
 fn cancel_storage_request() {
@@ -289,6 +346,11 @@ fn now_ms() -> u64 {
     sched::cpu_stats().0 * 10
 }
 
+#[cfg(feature = "usb-files-test")]
+pub fn now_ms_for_test() -> u64 {
+    now_ms()
+}
+
 fn set_link(link: Link) {
     network::with_stack(|stack| {
         stack.set_link(link);
@@ -383,14 +445,27 @@ fn initialize(host: &mut impl Host, service: &mut Service) -> Result<(), Error> 
 }
 
 fn service_storage<H: Host>(host: &mut H, service: &mut Service, now_ms: u64) {
+    let epoch = service.storage_epoch();
+    if epoch != STORAGE_EPOCH.load(Ordering::Acquire) {
+        STORAGE_EPOCH.store(epoch, Ordering::Release);
+        STORAGE_STATE.remove();
+        STORAGE_SECTORS.store(0, Ordering::Release);
+        if matches!(REQUEST_STATE.load(Ordering::Acquire), REQUEST_BUSY | REQUEST_RUNNING) {
+            finish_storage_request(Err(Error::Disconnected));
+        }
+        return;
+    }
     let sector_count = service
         .storage()
         .map(|storage| storage.sector_count().min(u64::from(u32::MAX)) as u32)
         .unwrap_or(0);
     STORAGE_SECTORS.store(sector_count, Ordering::Release);
+    if sector_count == 0 {
+        STORAGE_STATE.remove();
+    } else if STORAGE_STATE.generation().is_none() {
+        STORAGE_STATE.attach();
+    }
     if REQUEST_STATE.load(Ordering::Acquire) == REQUEST_CANCEL {
-        service.drop_storage();
-        STORAGE_SECTORS.store(0, Ordering::Release);
         finish_storage_request(Err(Error::Disconnected));
         return;
     }
@@ -404,6 +479,10 @@ fn service_storage<H: Host>(host: &mut H, service: &mut Service, now_ms: u64) {
     let lba = request.lba;
     let sectors = request.sectors;
     if claimed {
+        if STORAGE_STATE.generation() != Some(request.generation) {
+            finish_storage_request(Err(Error::Disconnected));
+            return;
+        }
         let Some(storage) = service.storage() else {
             finish_storage_request(Err(Error::Disconnected));
             return;

@@ -3,6 +3,7 @@
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::graphics;
@@ -24,6 +25,7 @@ use crate::{memory, network, sched, screen};
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
 static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
+static CANCEL_STATUS: AtomicI32 = AtomicI32::new(-1);
 
 /// Pages for the files in `/tmp`.
 pub struct PiPages;
@@ -42,11 +44,14 @@ impl PageAllocator for PiPages {
     }
 }
 
-pub type PiFiles = WithMemoryFiles<WithMount<RamFileSystem<'static>>, PiPages>;
+pub type PiRoot = WithMount<WithMount<RamFileSystem<'static>>>;
+pub type PiFiles = WithMemoryFiles<PiRoot, PiPages>;
 /// The tablet has no disk to write to, so saved files stay in memory.
-static mut FILES: PiFiles =
-    WithMemoryFiles::new(WithMount::new(RamFileSystem::new(&[]), "sd"), PiPages)
-        .keeping_saves(cfg!(feature = "tab"));
+static mut FILES: PiFiles = WithMemoryFiles::new(
+    WithMount::new(WithMount::new(RamFileSystem::new(&[]), "sd"), "usb"),
+    PiPages,
+)
+.keeping_saves(cfg!(feature = "tab"));
 /// Holds a program from `/tmp` while it is loaded.
 static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 /// The Raspberry Pi, as the shared process rules see it.
@@ -63,7 +68,7 @@ pub fn restart() -> ! {
 /// # Safety
 /// Call once, before the first program starts.
 pub unsafe fn mount(files: RamFileSystem<'static>) {
-    (*addr_of_mut!(FILES)).inner_mut().inner = files;
+    (*addr_of_mut!(FILES)).inner_mut().inner.inner = files;
 }
 
 /// Shows the files of a memory card in `/sd`, where programs can also start.
@@ -71,7 +76,27 @@ pub unsafe fn mount(files: RamFileSystem<'static>) {
 /// # Safety
 /// As for [`mount`].
 pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
+    (*addr_of_mut!(FILES)).inner_mut().inner.mount(files);
+}
+
+/// Installs the hidden USB mount before threads start.
+///
+/// # Safety
+/// Call once, before the first program starts.
+#[cfg(feature = "usb-thread")]
+pub unsafe fn mount_usb(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().mount(files);
+}
+
+/// Ends a process whose deferred USB operation has finished.
+pub fn exit_cancelled() -> ! {
+    runtime::exit::<Pi>(CANCEL_STATUS.load(Ordering::Acquire))
+}
+
+fn is_usb_path(path: &str) -> bool {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let (first, _) = path.split_once('/').unwrap_or((path, ""));
+    first.eq_ignore_ascii_case("usb")
 }
 
 impl Target for Pi {
@@ -156,6 +181,17 @@ impl Target for Pi {
         sched::kill_user(process);
     }
 
+    #[cfg(feature = "usb-thread")]
+    fn defer_stop(process: usize, status: i32) -> bool {
+        let owner = sched::process_owner(process);
+        if crate::usb_files::cancel(owner) {
+            CANCEL_STATUS.store(status, Ordering::Release);
+            true
+        } else {
+            false
+        }
+    }
+
     fn release_thread(process: usize) {
         sched::reap_user(process);
     }
@@ -169,10 +205,22 @@ impl Target for Pi {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
+        #[cfg(feature = "usb-thread")]
+        if is_usb_path(path) {
+            return Self::files_at(path, |files| {
+                let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
+                let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
+                memory::load(&buffer[..length]).map_err(|error| match error {
+                    memory::LoadError::Invalid => ERROR_INVALID,
+                    memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+                })
+            })
+            .unwrap_or(Err(ERROR_NOT_FOUND));
+        }
         Self::files_with_interrupts(
             |files| {
                 // The programs of the image are in memory already.
-                let program = match files.inner().inner.open(path) {
+                let program = match files.inner().inner.inner.open(path) {
                     Ok(program) => program,
                     Err(_) => {
                         let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
@@ -296,10 +344,49 @@ impl Target for Pi {
     }
 
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+        #[cfg(feature = "usb-thread")]
+        let owner = sched::current_owner();
+        #[cfg(feature = "usb-thread")]
+        loop {
+            let saved = interrupt_save();
+            if crate::usb_files::memory_acquire(owner) {
+                // Do not let a kill or a switch between lock and hold.
+                sched::hold();
+                interrupt_restore(saved);
+                break;
+            }
+            interrupt_restore(saved);
+            if saved & crate::interrupts::INTERRUPTS_DISABLED != 0 || sched::is_held() {
+                return None;
+            }
+            sched::wait_event(1);
+        }
+        #[cfg(not(feature = "usb-thread"))]
         sched::hold();
         let result = operation(unsafe { &mut *addr_of_mut!(FILES) });
+        #[cfg(feature = "usb-thread")]
+        {
+            let saved = interrupt_save();
+            crate::usb_files::memory_release(owner);
+            sched::release();
+            interrupt_restore(saved);
+        }
+        #[cfg(not(feature = "usb-thread"))]
         sched::release();
         Some(result)
+    }
+
+    fn files_at<R>(path: &str, operation: impl FnOnce(&mut dyn FileSystem) -> R) -> Option<R> {
+        #[cfg(feature = "usb-thread")]
+        if is_usb_path(path) {
+            let saved = interrupt_save();
+            crate::interrupts::enable_interrupts();
+            let result = crate::usb_files::with(operation);
+            let _ = interrupt_save();
+            interrupt_restore(saved);
+            return result;
+        }
+        Self::files_with_interrupts(|files| operation(files))
     }
 
     fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]> {

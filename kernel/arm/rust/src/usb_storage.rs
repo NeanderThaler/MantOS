@@ -372,11 +372,6 @@ impl Storage {
         if self.init != 3 || self.operation.is_some() {
             return Err(Error::Unsupported);
         }
-        if matches!(request, Request::Write | Request::Sync)
-            && !cfg!(any(test, feature = "usb-storage-write"))
-        {
-            return Err(Error::Unsupported);
-        }
         let valid_length = match request {
             Request::Read | Request::Write => buffer_len == 512,
             Request::Sync => buffer_len == 0,

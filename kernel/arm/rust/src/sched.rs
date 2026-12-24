@@ -186,6 +186,15 @@ pub fn current_process() -> Option<usize> {
     locked(|scheduler| scheduler.current_process())
 }
 
+/// A unique owner for driver locks, independent of the process ID namespace.
+pub fn current_owner() -> u32 {
+    current_slot() as u32 + 1
+}
+
+pub fn process_owner(process: usize) -> u32 {
+    (FIRST_PROCESS_THREAD + process) as u32 + 1
+}
+
 pub fn state(thread: usize) -> State {
     locked(|scheduler| scheduler.state(thread))
 }
@@ -243,6 +252,14 @@ pub fn clear_hold() {
     let status = interrupt_save();
     scheduler().clear_hold();
     interrupt_restore(status);
+}
+
+/// Whether the current thread is in a no-switch section.
+pub fn is_held() -> bool {
+    let status = interrupt_save();
+    let held = scheduler().is_held();
+    interrupt_restore(status);
+    held
 }
 
 pub fn block_current() {
