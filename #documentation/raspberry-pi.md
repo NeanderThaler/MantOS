@@ -170,6 +170,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-23 | The same, merged with the code for the tablet | **Passed** | Up 2,698 to 2,778 KB/s, down 3,156 to 3,897 KB/s in three rounds; messages: 0.5 ms for a small one, 60 ms for 1 MiB; `ca82761e0ad8…` |
 | 2026-12-23 | Milestone 3 so far: clock and date from the internet, kernel of up to 3 MiB, driver for USB sticks (no stick connected) | **Passed** | The date was right to the second; up 2,426 to 2,869 KB/s, down 2,924 to 3,682 KB/s; messages were slower than before: 0.9 ms for a small one, 120 ms for 1 MiB; `6e41c135a219…` |
 | 2026-12-24 | Pipes in `msh`; only the programs that an event concerns wake up | **Passed** | Messages: 0.27 ms for a small one (0.94 ms in the run before), 60 ms for 1 MiB (120 ms); 200 programs started in 1.2 s (2.1 s); up 2,605 to 3,142 KB/s, down 3,207 to 3,969 KB/s; `9cbdd12b2f1e…` |
+| 2026-12-24 | Files on a USB stick (none connected), HDMI drawn only after changes, image of 1 MiB | **Passed** | Messages: 0.29 ms for a small one, 50 ms for 1 MiB; 200 programs started in 0.9 s; up 2,312 to 2,776 KB/s, down 3,357 to 4,276 KB/s; `908b5973f75e…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)
