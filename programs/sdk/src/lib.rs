@@ -1480,6 +1480,17 @@ pub fn set_length(path: &str, length: u64) -> bool {
     )
 }
 
+/// Like [`random`], but only from a hardware generator, as secret keys need it.
+/// Returns `false` on a machine without one.
+pub fn secure_random(output: &mut [u8]) -> bool {
+    result_equals(syscall3(
+        SYS_RANDOM,
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+        from_u32(1),
+    ), 1)
+}
+
 /// Fills at most 256 bytes with random numbers.
 pub fn random(output: &mut [u8]) -> bool {
     result_equals(syscall3(

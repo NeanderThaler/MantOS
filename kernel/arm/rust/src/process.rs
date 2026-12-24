@@ -475,7 +475,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
             screen::canvas_of(sched::current_id()).map_or(0, |canvas| screen::present(canvas).into())
         }
         SYS_GFX_MOUSE => read_mouse(first),
-        SYS_RANDOM => crate::random::call(first, second),
+        SYS_RANDOM => crate::random::call(first, second, third),
         SYS_RESTART => restart(),
         #[cfg(feature = "tab")]
         SYS_GFX_IMAGE => screen::canvas_of(sched::current_id())

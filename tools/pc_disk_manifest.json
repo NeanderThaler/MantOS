@@ -22,6 +22,7 @@
     {"name": "fileserver", "target": "fileserver_image", "output": "fileserver"},
     {"name": "telnetd", "target": "telnetd_image", "output": "telnetd"},
     {"name": "passwd", "target": "passwd_image", "output": "passwd"},
+    {"name": "tunnel", "target": "tunnel_image", "output": "tunnel"},
     {"name": "mrustc", "target": "mrustc_image", "output": "mrustc"}
   ],
   "files": [
