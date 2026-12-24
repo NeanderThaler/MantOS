@@ -30,7 +30,10 @@ use crate::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use crate::files::{directory_path, file_path, FileError, FileSystem, ReadOnlyFileSystem};
 use crate::filesystem::WritableFileSystem;
 pub use crate::lfn::DirectoryEntryInfo;
-use crate::lfn::{entry_matches, short_name, DirectoryDecoder};
+use crate::lfn::{
+    entry_matches, long_entry_count, short_name_for_write, short_name_checksum,
+    short_name_matches, write_long_entry, DirectoryDecoder, LFN_MAX_ENTRIES,
+};
 use crate::partition::{
     read_fat32_geometry, read_mbr, Fat32Geometry, Partition, PartitionError, MBR_PARTITION_COUNT,
     MBR_PARTITION_ENTRY_SIZE, MBR_PARTITION_TABLE_OFFSET, MBR_SIGNATURE,
@@ -87,6 +90,19 @@ struct DirectoryEntry {
     directory_offset: usize,
     long_slots: [DirectorySlot; 20],
     long_count: usize,
+}
+
+#[derive(Clone, Copy)]
+struct DirectoryRun {
+    slots: [DirectorySlot; LFN_MAX_ENTRIES + 1],
+    count: usize,
+}
+
+impl DirectoryRun {
+    const EMPTY: Self = Self {
+        slots: [DirectorySlot::EMPTY; LFN_MAX_ENTRIES + 1],
+        count: 0,
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -319,6 +335,10 @@ impl<B: BlockDevice> Fat32<B> {
         self.read_result(path, output).map_err(FileError::from)
     }
 
+    pub fn file_size(&mut self, path: &str) -> Result<u64, Fat32Error> {
+        Ok(u64::from(self.find_file(path)?.file_size))
+    }
+
     pub fn list_directory(
         &mut self,
         path: &str,
@@ -363,6 +383,79 @@ impl<B: BlockDevice> Fat32<B> {
         Ok(size as u64)
     }
 
+    /// Replaces the first sector of an existing 512-byte file and flushes it.
+    pub fn write_file_sector(&mut self, path: &str, input: &Sector) -> Result<(), Fat32Error> {
+        let (parent, component) = split_parent(path)?;
+        let directory = self.find_directory(parent)?;
+        let entry = self.find_entry(directory, component)?;
+        if entry.attributes & ATTR_DIRECTORY != 0 || entry.file_size != SECTOR_SIZE as u32 {
+            return Err(Fat32Error::File(FileError::Io));
+        }
+        self.validate_file_chain(entry.first_cluster, SECTOR_SIZE)?;
+        let lba = self.cluster_lba(entry.first_cluster, 0)?;
+        self.device.write_sector(lba, input)?;
+        self.flush()
+    }
+
+    /// Copies a file to a new path without modifying the source.
+    pub fn copy_file(&mut self, source: &str, destination: &str) -> Result<(), Fat32Error> {
+        let (source_parent, source_name) = split_parent(source)?;
+        let (destination_parent, destination_name) = split_parent(destination)?;
+        let source_directory = self.find_directory(source_parent)?;
+        let source_entry = self.find_entry(source_directory, source_name)?;
+        if source_entry.attributes & ATTR_DIRECTORY != 0 {
+            return Err(Fat32Error::File(FileError::IsDirectory));
+        }
+        let destination_directory = self.find_directory(destination_parent)?;
+        if self.find_entry(destination_directory, destination_name).is_ok() {
+            return Err(Fat32Error::File(FileError::Io));
+        }
+        let size = source_entry.file_size as usize;
+        self.validate_file_chain(source_entry.first_cluster, size)?;
+        long_entry_count(destination_name).ok_or(Fat32Error::InvalidName)?;
+        let prepared = self.prepare_named_entry(destination_directory, destination_name)?;
+        let allocation = self.allocate_chain(self.required_clusters(size)?)?;
+        let copied = (|| -> Result<(), Fat32Error> {
+            let mut source = (source_entry.first_cluster, 0u64);
+            let mut target = (allocation.first, 0u64);
+            let mut logical = 0usize;
+            while logical < size {
+                let (cluster, sector_index) = source;
+                let mut sector = [0u8; SECTOR_SIZE];
+                let lba = self.cluster_lba(cluster, sector_index)?;
+                self.device.read_sector(lba, &mut sector)?;
+                let count = (size - logical).min(SECTOR_SIZE);
+                let (target_cluster, target_sector) = target;
+                let mut output = [0u8; SECTOR_SIZE];
+                output[..count].copy_from_slice(&sector[..count]);
+                let target_lba = self.cluster_lba(target_cluster, target_sector)?;
+                self.device.write_sector(target_lba, &output)?;
+                logical += count;
+                if logical < size {
+                    source = self.advance_position(cluster, sector_index)?
+                        .ok_or(Fat32Error::Corrupt)?;
+                    target = self.advance_position(target_cluster, target_sector)?
+                        .ok_or(Fat32Error::Corrupt)?;
+                }
+            }
+            self.flush()
+        })();
+        if let Err(error) = copied {
+            return self.rollback_append(allocation.first, error);
+        }
+        if let Err(error) = self.write_prepared_named_entry(
+            destination_directory,
+            destination_name,
+            prepared,
+            allocation.first,
+            size as u32,
+            0x20,
+        ) {
+            return self.rollback_append(allocation.first, error);
+        }
+        self.flush()
+    }
+
     /// Creates a missing 8.3 file or appends to an existing file.
     pub fn append_file(&mut self, path: &str, input: &[u8]) -> Result<(), Fat32Error> {
         self.append_result(path, input)
@@ -388,8 +481,8 @@ impl<B: BlockDevice> Fat32<B> {
             Err(error) => return Err(error),
         }
 
-        let name = short_name(component).ok_or(Fat32Error::InvalidName)?;
-        let slot = self.find_free_directory_slot(directory)?;
+        long_entry_count(component).ok_or(Fat32Error::InvalidName)?;
+        let prepared = self.prepare_named_entry(directory, component)?;
         let allocation = self.allocate_chain(1)?;
         let first = allocation.first;
         // FAT32 marks the root directory as parent with zero.
@@ -410,21 +503,81 @@ impl<B: BlockDevice> Fat32<B> {
 
         let written = self
             .write_directory_cluster(first, &sector)
-            .and_then(|()| self.write_new_entry(&slot, name, first, 0, ATTR_DIRECTORY));
+            .and_then(|()| {
+                self.write_prepared_named_entry(
+                    directory,
+                    component,
+                    prepared,
+                    first,
+                    0,
+                    ATTR_DIRECTORY,
+                )
+            });
         if let Err(error) = written {
             return self.rollback_append(first, error);
         }
         self.flush()
     }
 
-    /// Deletes a file, invalidating its directory entries before freeing clusters.
+    /// Resizes a file, copying its prefix and zero-filling an extension.
+    pub fn set_length(&mut self, path: &str, length: u64) -> Result<(), Fat32Error> {
+        self.read_position = None;
+        let entry = self.find_file(path)?;
+        let old_size = entry.file_size as usize;
+        let new_size = usize::try_from(length).map_err(|_| Fat32Error::NoSpace)?;
+        let new_size_u32 = u32::try_from(new_size).map_err(|_| Fat32Error::NoSpace)?;
+        if old_size != 0 {
+            self.validate_file_chain(entry.first_cluster, old_size)?;
+        }
+        let allocation = self.allocate_chain(self.required_clusters(new_size)?)?;
+        let copied_size = old_size.min(new_size);
+        if let Err(error) = self
+            .stage_file_data(
+                entry.first_cluster,
+                copied_size,
+                allocation.first,
+                &[],
+                allocation.count,
+                new_size,
+            )
+            .and_then(|()| self.flush())
+        {
+            return self.rollback_append(allocation.first, error);
+        }
+        if let Err(error) = self.update_directory_entry(&entry, allocation.first, new_size_u32) {
+            return self.rollback_append(allocation.first, error);
+        }
+        self.flush()?;
+        if entry.first_cluster != 0 {
+            if let Err(error) = self
+                .free_chain(entry.first_cluster)
+                .and_then(|()| self.flush())
+            {
+                if self.cleanup_error.is_none() {
+                    self.cleanup_error = Some(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes a file or an empty directory, invalidating entries before freeing clusters.
     pub fn delete_file(&mut self, path: &str) -> Result<(), Fat32Error> {
         self.read_position = None;
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         let entry = self.find_entry(directory, component)?;
         if entry.attributes & ATTR_DIRECTORY != 0 {
-            return Err(Fat32Error::File(FileError::IsDirectory));
+            let mut empty = true;
+            self.visit_result(path, &mut |info| {
+                if info.name[..info.name_len] != *b"." && info.name[..info.name_len] != *b".." {
+                    empty = false;
+                }
+                Ok(())
+            })?;
+            if !empty {
+                return Err(Fat32Error::File(FileError::IsDirectory));
+            }
         }
         if entry.file_size != 0 {
             self.validate_file_chain(entry.first_cluster, entry.file_size as usize)?;
@@ -442,6 +595,127 @@ impl<B: BlockDevice> Fat32<B> {
             }
         }
         Ok(())
+    }
+
+    /// Moves an entry without overwriting an existing destination.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<(), Fat32Error> {
+        self.read_position = None;
+        let (source_parent, source_name) = split_parent(from)?;
+        let (destination_parent, destination_name) = split_parent(to)?;
+        long_entry_count(source_name).ok_or(Fat32Error::InvalidName)?;
+        long_entry_count(destination_name).ok_or(Fat32Error::InvalidName)?;
+        let source_directory = self.find_directory(source_parent)?;
+        let source = self.find_entry(source_directory, source_name)?;
+        if from == to {
+            return Ok(());
+        }
+        let destination_directory = self.find_directory(destination_parent)?;
+        let same_entry = match self.find_entry(destination_directory, destination_name) {
+            Ok(target)
+                if target.directory_lba == source.directory_lba
+                    && target.directory_offset == source.directory_offset =>
+            {
+                true
+            }
+            Ok(_) => return Err(Fat32Error::File(FileError::Io)),
+            Err(Fat32Error::File(FileError::NotFound)) => false,
+            Err(error) => return Err(error),
+        };
+        if same_entry {
+            if source.long_count == 0 {
+                if let Some((name, flags)) = short_name_for_write(destination_name) {
+                    self.update_short_name(&source, name, flags)?;
+                    return self.flush();
+                }
+            }
+            self.write_named_entry(
+                destination_directory,
+                destination_name,
+                source.first_cluster,
+                source.file_size,
+                source.attributes,
+            )?;
+            self.flush()?;
+            self.remove_directory_entry(&source)?;
+            return self.flush();
+        }
+        if source.attributes & ATTR_DIRECTORY != 0
+            && self.directory_contains(source.first_cluster, destination_parent)?
+        {
+            return Err(Fat32Error::File(FileError::InvalidPath));
+        }
+
+        self.write_named_entry(
+            destination_directory,
+            destination_name,
+            source.first_cluster,
+            source.file_size,
+            source.attributes,
+        )?;
+        self.flush()?;
+        if source.attributes & ATTR_DIRECTORY != 0 {
+            let parent = if destination_directory == self.geometry.root_cluster() {
+                0
+            } else {
+                destination_directory
+            };
+            self.set_directory_parent(source.first_cluster, parent)?;
+        }
+        self.remove_directory_entry(&source)?;
+        self.flush()
+    }
+
+    fn update_short_name(
+        &mut self,
+        entry: &DirectoryEntry,
+        name: [u8; 11],
+        flags: u8,
+    ) -> Result<(), Fat32Error> {
+        self.flush_if_dirty()?;
+        let mut sector = [0u8; SECTOR_SIZE];
+        self.device
+            .read_sector(entry.directory_lba, &mut sector)
+            .map_err(Fat32Error::Device)?;
+        let offset = entry.directory_offset;
+        sector[offset..offset + 11].copy_from_slice(&name);
+        sector[offset + 12] = flags;
+        self.device
+            .write_sector(entry.directory_lba, &sector)
+            .map_err(Fat32Error::Device)
+    }
+
+    fn directory_contains(&mut self, ancestor: u32, path: &str) -> Result<bool, Fat32Error> {
+        let mut directory = self.geometry.root_cluster();
+        if !path.is_empty() {
+            for component in path.split('/') {
+                if directory == ancestor {
+                    return Ok(true);
+                }
+                let entry = self.find_entry(directory, component)?;
+                if entry.attributes & ATTR_DIRECTORY == 0 {
+                    return Err(Fat32Error::File(FileError::NotDirectory));
+                }
+                directory = entry.first_cluster;
+            }
+        }
+        Ok(directory == ancestor)
+    }
+
+    fn set_directory_parent(&mut self, directory: u32, parent: u32) -> Result<(), Fat32Error> {
+        let lba = self.cluster_lba(directory, 0)?;
+        let mut sector = [0u8; SECTOR_SIZE];
+        self.device
+            .read_sector(lba, &mut sector)
+            .map_err(Fat32Error::Device)?;
+        if sector[32] != b'.' || sector[33] != b'.' {
+            return Err(Fat32Error::Corrupt);
+        }
+        sector[52..54].copy_from_slice(&((parent >> 16) as u16).to_le_bytes());
+        sector[58..60].copy_from_slice(&(parent as u16).to_le_bytes());
+        self.device
+            .write_sector(lba, &sector)
+            .map_err(Fat32Error::Device)?;
+        self.flush()
     }
 
     fn remove_directory_entry(&mut self, entry: &DirectoryEntry) -> Result<(), Fat32Error> {
@@ -706,11 +980,17 @@ impl<B: BlockDevice> Fat32<B> {
             return Ok(());
         }
 
-        let name = short_name(component).ok_or(Fat32Error::InvalidName)?;
-        let slot = self.find_free_directory_slot(directory)?;
+        long_entry_count(component).ok_or(Fat32Error::InvalidName)?;
+        let prepared = self.prepare_named_entry(directory, component)?;
         if input.is_empty() {
-            self.write_new_directory_entry(&slot, name, 0, 0)?;
-            return self.flush();
+            return self.write_prepared_named_entry(
+                directory,
+                component,
+                prepared,
+                0,
+                0,
+                0x20,
+            );
         }
 
         let size = u32::try_from(input.len()).map_err(|_| Fat32Error::NoSpace)?;
@@ -722,7 +1002,14 @@ impl<B: BlockDevice> Fat32<B> {
         {
             return self.rollback_append(allocation.first, error);
         }
-        if let Err(error) = self.write_new_directory_entry(&slot, name, allocation.first, size) {
+        if let Err(error) = self.write_prepared_named_entry(
+            directory,
+            component,
+            prepared,
+            allocation.first,
+            size,
+            0x20,
+        ) {
             return self.rollback_append(allocation.first, error);
         }
         self.flush()
@@ -977,7 +1264,7 @@ impl<B: BlockDevice> Fat32<B> {
 
     /// Adds an empty cluster after the last one of a full directory. It stays there
     /// if the entry for which it was needed cannot be written.
-    fn grow_directory(&mut self, last: u32) -> Result<DirectorySlot, Fat32Error> {
+    fn grow_directory(&mut self, last: u32) -> Result<u32, Fat32Error> {
         let end = self.next_cluster(last)?;
         let first = self.allocate_chain(1)?.first;
         if let Err(error) = self.write_directory_cluster(first, &[0; SECTOR_SIZE]) {
@@ -997,13 +1284,7 @@ impl<B: BlockDevice> Fat32<B> {
             };
         }
         self.flush()?;
-        let lba = self.cluster_lba(first, 0)?;
-        Ok(DirectorySlot {
-            lba,
-            offset: 0,
-            end_of_directory: true,
-            next_lba: Some(lba),
-        })
+        Ok(first)
     }
 
     /// Finds a place for a new entry. A full directory gets another cluster.
@@ -1058,7 +1339,13 @@ impl<B: BlockDevice> Fat32<B> {
             }
             let next = self.next_cluster(cluster)?;
             if next >= FAT32_EOC {
-                return self.grow_directory(cluster);
+                let first = self.grow_directory(cluster)?;
+                return Ok(DirectorySlot {
+                    lba: self.cluster_lba(first, 0)?,
+                    offset: 0,
+                    end_of_directory: true,
+                    next_lba: None,
+                });
             }
             if !self.is_valid_cluster(next) {
                 return Err(Fat32Error::Corrupt);
@@ -1067,20 +1354,340 @@ impl<B: BlockDevice> Fat32<B> {
         }
     }
 
-    fn write_new_directory_entry(
+    fn next_directory_position(
         &mut self,
-        slot: &DirectorySlot,
+        cluster: u32,
+        sector: u64,
+        entry: usize,
+    ) -> Result<Option<(u32, u64, usize, u64)>, Fat32Error> {
+        if entry + 1 < SECTOR_SIZE / 32 {
+            let lba = self.cluster_lba(cluster, sector)?;
+            return Ok(Some((cluster, sector, entry + 1, lba)));
+        }
+        if sector + 1 < self.geometry.sectors_per_cluster() {
+            let lba = self.cluster_lba(cluster, sector + 1)?;
+            return Ok(Some((cluster, sector + 1, 0, lba)));
+        }
+        let next = self.next_cluster(cluster)?;
+        if next >= FAT32_EOC {
+            return Ok(None);
+        }
+        if !self.is_valid_cluster(next) {
+            return Err(Fat32Error::Corrupt);
+        }
+        let lba = self.cluster_lba(next, 0)?;
+        Ok(Some((next, 0, 0, lba)))
+    }
+
+    fn find_free_directory_run(
+        &mut self,
+        directory: u32,
+        needed: usize,
+    ) -> Result<DirectoryRun, Fat32Error> {
+        if needed == 0 || needed > LFN_MAX_ENTRIES + 1 {
+            return Err(Fat32Error::InvalidName);
+        }
+        let mut run = DirectoryRun::EMPTY;
+        let mut position = (directory, 0u64, 0usize, self.cluster_lba(directory, 0)?);
+        let mut chain_length = 0u64;
+        let maximum_steps = self.geometry.cluster_count().saturating_mul(
+            (SECTOR_SIZE / 32) as u64 * self.geometry.sectors_per_cluster(),
+        );
+        let mut bytes = [0u8; SECTOR_SIZE];
+        let mut loaded = None;
+        loop {
+            if chain_length >= maximum_steps {
+                return Err(Fat32Error::Corrupt);
+            }
+            chain_length += 1;
+            let (cluster, sector, entry, lba) = position;
+            self.validate_cluster(cluster)?;
+            if loaded != Some(lba) {
+                self.device
+                    .read_sector(lba, &mut bytes)
+                    .map_err(Fat32Error::Device)?;
+                loaded = Some(lba);
+            }
+            let offset = entry * 32;
+            let first = bytes[offset];
+            let next = self.next_directory_position(cluster, sector, entry)?;
+            if first != 0 && first != 0xe5 {
+                run = DirectoryRun::EMPTY;
+            } else {
+                run.slots[run.count] = DirectorySlot {
+                    lba,
+                    offset,
+                    end_of_directory: first == 0,
+                    next_lba: next.map(|position| position.3),
+                };
+                run.count += 1;
+            }
+            if run.count == needed {
+                return Ok(run);
+            }
+            position = match next {
+                Some(position) => position,
+                None => {
+                    let first = self.grow_directory(cluster)?;
+                    (first, 0, 0, self.cluster_lba(first, 0)?)
+                }
+            };
+        }
+    }
+
+    fn short_name_in_use(&mut self, directory: u32, wanted: &[u8; 11]) -> Result<bool, Fat32Error> {
+        let mut position = (directory, 0u64, 0usize, self.cluster_lba(directory, 0)?);
+        let mut chain_length = 0u64;
+        let maximum_steps = self.geometry.cluster_count().saturating_mul(
+            (SECTOR_SIZE / 32) as u64 * self.geometry.sectors_per_cluster(),
+        );
+        let mut bytes = [0u8; SECTOR_SIZE];
+        let mut loaded = None;
+        loop {
+            if chain_length >= maximum_steps {
+                return Err(Fat32Error::Corrupt);
+            }
+            chain_length += 1;
+            let (cluster, sector, entry, lba) = position;
+            self.validate_cluster(cluster)?;
+            if loaded != Some(lba) {
+                self.device
+                    .read_sector(lba, &mut bytes)
+                    .map_err(Fat32Error::Device)?;
+                loaded = Some(lba);
+            }
+            let offset = entry * 32;
+            let first = bytes[offset];
+            if first == 0 {
+                return Ok(false);
+            }
+            if first != 0xe5 && bytes[offset + 11] != 0x0f
+                && bytes[offset + 11] & 0x08 == 0
+                && short_name_matches(&bytes[offset..offset + 11], wanted)
+            {
+                return Ok(true);
+            }
+            position = match self.next_directory_position(cluster, sector, entry)? {
+                Some(position) => position,
+                None => return Ok(false),
+            };
+        }
+    }
+
+    fn make_short_alias(
+        &mut self,
+        directory: u32,
+        component: &str,
+    ) -> Result<[u8; 11], Fat32Error> {
+        let mut base = [0u8; 8];
+        let mut base_length = 0usize;
+        let mut extension = [0u8; 3];
+        let mut extension_length = 0usize;
+        let mut dot = false;
+        for byte in component.bytes() {
+            if byte == b'.' {
+                dot = true;
+                continue;
+            }
+            if !byte.is_ascii() || !valid_alias_byte(byte) {
+                continue;
+            }
+            let byte = byte.to_ascii_uppercase();
+            if dot {
+                if extension_length < extension.len() {
+                    extension[extension_length] = byte;
+                    extension_length += 1;
+                }
+            } else if base_length < base.len() {
+                base[base_length] = byte;
+                base_length += 1;
+            }
+        }
+        if base_length == 0 {
+            base[..4].copy_from_slice(b"FILE");
+            base_length = 4;
+        }
+        // Like Windows: a few numbers first, then a hash, so that many similar names do not
+        // need one search of the directory each.
+        for number in 0u32..64 {
+            let mut candidate = [b' '; 11];
+            let mut length = base_length.min(6);
+            candidate[..length].copy_from_slice(&base[..length]);
+            if number >= 4 {
+                length = length.min(2);
+                let mut hash = 0x811c_9dc5u32.wrapping_add(number / 9);
+                for byte in component.bytes() {
+                    hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+                }
+                for index in 0..4 {
+                    let digit = (hash >> (index * 4)) as usize & 15;
+                    candidate[length + index] = b"0123456789ABCDEF"[digit];
+                }
+                length += 4;
+            }
+            candidate[length] = b'~';
+            candidate[length + 1] = b'1' + (number % 9) as u8;
+            candidate[length + 2..8].fill(b' ');
+            candidate[8..8 + extension_length].copy_from_slice(&extension[..extension_length]);
+            if !self.short_name_in_use(directory, &candidate)? {
+                return Ok(candidate);
+            }
+        }
+        Err(Fat32Error::NoSpace)
+    }
+
+    fn prepare_named_entry(
+        &mut self,
+        directory: u32,
+        component: &str,
+    ) -> Result<Option<(DirectorySlot, [u8; 11], u8)>, Fat32Error> {
+        let Some((name, flags)) = short_name_for_write(component) else {
+            return Ok(None);
+        };
+        let slot = self.find_free_directory_slot(directory)?;
+        Ok(Some((slot, name, flags)))
+    }
+
+    fn write_prepared_named_entry(
+        &mut self,
+        directory: u32,
+        component: &str,
+        prepared: Option<(DirectorySlot, [u8; 11], u8)>,
+        first_cluster: u32,
+        size: u32,
+        attributes: u8,
+    ) -> Result<(), Fat32Error> {
+        if let Some((slot, name, flags)) = prepared {
+            return self.write_new_entry_flags(
+                &slot,
+                name,
+                flags,
+                first_cluster,
+                size,
+                attributes,
+            );
+        }
+        self.write_named_entry(directory, component, first_cluster, size, attributes)
+    }
+
+    fn write_named_entry(
+        &mut self,
+        directory: u32,
+        component: &str,
+        first_cluster: u32,
+        size: u32,
+        attributes: u8,
+    ) -> Result<(), Fat32Error> {
+        let long_count = long_entry_count(component).ok_or(Fat32Error::InvalidName)?;
+        if let Some((name, flags)) = short_name_for_write(component) {
+            let slot = self.find_free_directory_slot(directory)?;
+            return self.write_new_entry_flags(
+                &slot,
+                name,
+                flags,
+                first_cluster,
+                size,
+                attributes,
+            );
+        }
+        let name = self.make_short_alias(directory, component)?;
+        let run = self.find_free_directory_run(directory, long_count + 1)?;
+        self.write_long_run(&run, component, name, first_cluster, size, attributes)
+    }
+
+    fn write_long_run(
+        &mut self,
+        run: &DirectoryRun,
+        component: &str,
         name: [u8; 11],
         first_cluster: u32,
         size: u32,
+        attributes: u8,
     ) -> Result<(), Fat32Error> {
-        self.write_new_entry(slot, name, first_cluster, size, 0x20)
+        let total = run.count - 1;
+        let checksum = short_name_checksum(&name);
+        let last = &run.slots[run.count - 1];
+
+        // The first zero hides every staged entry. Keep the short entry deleted
+        // until all long-name slots and their data are flushed.
+        let mut sector = [0u8; SECTOR_SIZE];
+        self.device
+            .read_sector(last.lba, &mut sector)
+            .map_err(Fat32Error::Device)?;
+        sector[last.offset..last.offset + 32].fill(0);
+        sector[last.offset] = 0xe5;
+        if last.end_of_directory {
+            // What lies behind the end may be old rubbish.
+            match last.next_lba {
+                Some(next) if next == last.lba => sector[last.offset + 32..last.offset + 64].fill(0),
+                Some(next) => self.end_directory_at(next)?,
+                None => {}
+            }
+        }
+        self.device
+            .write_sector(last.lba, &sector)
+            .map_err(Fat32Error::Device)?;
+        for sequence in 1..total {
+            self.write_long_slot(run, component, total - sequence, sequence, total, checksum)?;
+        }
+        self.flush()?;
+        self.write_long_slot(run, component, 0, total, total, checksum)?;
+        self.flush()?;
+        self.write_new_entry_flags(
+            last,
+            name,
+            0,
+            first_cluster,
+            size,
+            attributes,
+        )?;
+        self.flush()
     }
 
-    fn write_new_entry(
+    /// Makes a sector of a directory begin with the end of the directory.
+    fn end_directory_at(&mut self, lba: u64) -> Result<(), Fat32Error> {
+        let mut sector = [0u8; SECTOR_SIZE];
+        self.device
+            .read_sector(lba, &mut sector)
+            .map_err(Fat32Error::Device)?;
+        if sector[0] != 0 {
+            sector[..32].fill(0);
+            self.device
+                .write_sector(lba, &sector)
+                .map_err(Fat32Error::Device)?;
+        }
+        Ok(())
+    }
+
+    fn write_long_slot(
+        &mut self,
+        run: &DirectoryRun,
+        component: &str,
+        slot_index: usize,
+        sequence: usize,
+        total: usize,
+        checksum: u8,
+    ) -> Result<(), Fat32Error> {
+        let slot = &run.slots[slot_index];
+        let mut sector = [0u8; SECTOR_SIZE];
+        self.device
+            .read_sector(slot.lba, &mut sector)
+            .map_err(Fat32Error::Device)?;
+        let mut entry = [0u8; 32];
+        if !write_long_entry(component, sequence, total, checksum, &mut entry) {
+            return Err(Fat32Error::InvalidName);
+        }
+        sector[slot.offset..slot.offset + 32].copy_from_slice(&entry);
+        self.device
+            .write_sector(slot.lba, &sector)
+            .map_err(Fat32Error::Device)
+    }
+
+    fn write_new_entry_flags(
         &mut self,
         slot: &DirectorySlot,
         name: [u8; 11],
+        flags: u8,
         first_cluster: u32,
         size: u32,
         attributes: u8,
@@ -1093,6 +1700,7 @@ impl<B: BlockDevice> Fat32<B> {
         let mut entry = [0u8; 32];
         entry[..11].copy_from_slice(&name);
         entry[11] = attributes;
+        entry[12] = flags;
         entry[20..22].copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
         entry[26..28].copy_from_slice(&(first_cluster as u16).to_le_bytes());
         entry[28..32].copy_from_slice(&size.to_le_bytes());
@@ -1763,7 +2371,7 @@ impl<B: BlockDevice> Fat32<B> {
         while logical < new_size {
             let count = core::cmp::min(new_size - logical, SECTOR_SIZE);
             let input_offset = logical.saturating_sub(old_size);
-            if logical >= old_size && count == SECTOR_SIZE {
+            if logical >= old_size && count == SECTOR_SIZE && !input.is_empty() {
                 let maximum = ((new_size - logical) / SECTOR_SIZE).min(MAX_RUN_SECTORS);
                 let run = self.file_run(destination.0, destination.1, maximum)?;
                 let bytes = run.sectors * SECTOR_SIZE;
@@ -1793,7 +2401,7 @@ impl<B: BlockDevice> Fat32<B> {
                     .map_err(Fat32Error::Device)?;
                 sector[..old_count].copy_from_slice(&source_bytes[..old_count]);
             }
-            if input_count != 0 {
+            if input_count != 0 && !input.is_empty() {
                 sector[old_count..count]
                     .copy_from_slice(&input[input_offset..input_offset + input_count]);
             }
@@ -1802,7 +2410,7 @@ impl<B: BlockDevice> Fat32<B> {
                 .write_sector(lba, &sector)
                 .map_err(Fat32Error::Device)?;
             logical += count;
-            if logical < old_size {
+            if logical < old_size && logical < new_size {
                 let (source_cluster, source_sector) = source;
                 source = self
                     .advance_position(source_cluster, source_sector)?
@@ -1860,6 +2468,10 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
         self.read_file_range(path, offset, output).ok()
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        Fat32::file_size(self, path).ok()
+    }
+
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         self.write_file(path, input).is_ok()
     }
@@ -1883,6 +2495,24 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
     fn create_directory(&mut self, path: &str) -> bool {
         Fat32::create_directory(self, path).is_ok()
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        Fat32::rename(self, from, to).is_ok()
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        Fat32::set_length(self, path, length).is_ok()
+    }
+}
+
+fn valid_alias_byte(byte: u8) -> bool {
+    byte >= 0x21
+        && byte <= 0x7e
+        && !matches!(
+            byte,
+            b'"' | b'*' | b'+' | b',' | b'/' | b':' | b';' | b'<' | b'=' | b'>' | b'?'
+                | b'[' | b'\\' | b']' | b'|' | b'~'
+        )
 }
 
 fn split_parent(path: &str) -> Result<(&str, &str), Fat32Error> {

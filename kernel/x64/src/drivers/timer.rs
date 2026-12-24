@@ -94,6 +94,28 @@ fn pit_fraction() -> u64 {
     scale(u64::from(PIT_DIVISOR - counter as u16), 1_000_000, u64::from(PIT_INPUT_HZ))
 }
 
+fn delay_20ms() {
+    let saved = inb(PIT_GATE);
+    outb(PIT_GATE, saved & !0x03);
+    outb(PIT_COMMAND, 0xb0);
+    outb(PIT_CHANNEL_2, (CALIBRATION_DIVISOR & 0xff) as u8);
+    outb(PIT_CHANNEL_2, (CALIBRATION_DIVISOR >> 8) as u8);
+    outb(PIT_GATE, (saved & !0x02) | 0x01);
+    for _ in 0..CALIBRATION_POLLS {
+        if inb(PIT_GATE) & 0x20 != 0 {
+            break;
+        }
+    }
+    outb(PIT_GATE, saved & !0x01);
+}
+
+/// Delays without depending on timer interrupts, for fatal-error messages.
+pub fn delay_milliseconds(milliseconds: u64) {
+    for _ in 0..milliseconds / 20 {
+        delay_20ms();
+    }
+}
+
 pub fn init() {
     TICKS.store(0, Ordering::Relaxed);
     let flags = crate::sched::interrupt_save();

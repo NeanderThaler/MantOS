@@ -50,8 +50,6 @@ static mut FILES: PiFiles = WithMemoryFiles::new(
     PiPages,
 )
 .keeping_saves(cfg!(feature = "tab"));
-/// Holds a program from `/tmp` while it is loaded.
-static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 /// The Raspberry Pi, as the shared process rules see it.
 pub enum Pi {}
 
@@ -86,7 +84,7 @@ pub unsafe fn mount_usb(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().mount(files);
 }
 
-fn is_usb_path(path: &str) -> bool {
+pub fn is_usb_path(path: &str) -> bool {
     let path = path.strip_prefix('/').unwrap_or(path);
     let (first, _) = path.split_once('/').unwrap_or((path, ""));
     first.eq_ignore_ascii_case("usb")
@@ -95,6 +93,7 @@ fn is_usb_path(path: &str) -> bool {
 impl Target for Pi {
     type Files = PiFiles;
     type Console = Console;
+    const STACK_SIZE: usize = sched::STACK_SIZE;
 
     fn interrupt_save() -> usize {
         interrupt_save() as usize
@@ -169,7 +168,7 @@ impl Target for Pi {
             process,
             id,
             entry as usize,
-            memory::STACK_END as usize,
+            if memory.stack_top == 0 { memory::STACK_END as usize } else { memory.stack_top as usize },
             memory.page_directory as usize,
         )
     }
@@ -178,8 +177,8 @@ impl Target for Pi {
         sched::kill_user(process);
     }
 
-    fn release_thread(process: usize) {
-        sched::reap_user(process);
+    fn release_thread(process: usize) -> usize {
+        sched::reap_user(process)
     }
 
     fn exit_thread() -> ! {
@@ -194,16 +193,16 @@ impl Target for Pi {
         Self::files_with_interrupts(
             |files| {
                 // The programs of the image are in memory already.
-                let program = match files.inner().inner.inner.open(path) {
-                    Ok(program) => program,
-                    Err(_) => {
-                        let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
-                        let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
-                        &buffer[..length]
-                    }
-                };
-                memory::load(program).map_err(|error| match error {
+                if let Ok(program) = files.inner().inner.inner.open(path) {
+                    return memory::load(program).map_err(|error| match error {
+                        memory::LoadError::Invalid => ERROR_INVALID,
+                        memory::LoadError::NotFound => ERROR_NOT_FOUND,
+                        memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+                    });
+                }
+                memory::load_file_stream(files, path).map_err(|error| match error {
                     memory::LoadError::Invalid => ERROR_INVALID,
+                    memory::LoadError::NotFound => ERROR_NOT_FOUND,
                     memory::LoadError::NoMemory => ERROR_NO_MEMORY,
                 })
             },
@@ -213,31 +212,49 @@ impl Target for Pi {
 
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
         let _ = path;
-        if length == 0 || length > 256 * 1024 { return Err(ERROR_INVALID); }
-        let mut page = first;
-        let mut copied = 0;
-        while copied < length {
-            let count = (length - copied).min(4080);
-            let output = unsafe {
-                core::slice::from_raw_parts_mut(
-                    addr_of_mut!(PROGRAM_BUFFER).cast::<u8>().add(copied),
-                    count,
-                )
-            };
-            unsafe { core::ptr::copy_nonoverlapping((page as *const u8).add(16), output.as_mut_ptr(), count) };
-            copied += count;
-            page = unsafe { *(page as *const u64) };
-        }
-        memory::load(unsafe {
-            core::slice::from_raw_parts(
-                addr_of_mut!(PROGRAM_BUFFER).cast::<u8>(),
-                length,
-            )
-        })
+        if length == 0 || length as u64 > memory::IMAGE_LIMIT { return Err(ERROR_INVALID); }
+        memory::load_reader(|offset, output| {
+            let mut page = first;
+            for _ in 0..offset / 4080 {
+                if page == 0 { return None; }
+                page = unsafe { *(page as *const u64) };
+            }
+            let mut within = (offset % 4080) as usize;
+            let count = output.len().min(length.saturating_sub(offset as usize));
+            let mut copied = 0;
+            while copied < count {
+                if within == 4080 {
+                    if page == 0 { return None; }
+                    page = unsafe { *(page as *const u64) };
+                    within = 0;
+                }
+                if page == 0 { return None; }
+                let amount = (count - copied).min(4080 - within);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        (page as *const u8).add(16 + within),
+                        output.as_mut_ptr().add(copied),
+                        amount,
+                    );
+                }
+                copied += amount;
+                within += amount;
+            }
+            Some(copied)
+        }, length as u64)
         .map_err(|error| match error {
             memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NotFound => ERROR_NOT_FOUND,
             memory::LoadError::NoMemory => ERROR_NO_MEMORY,
         })
+    }
+
+    fn map_context(process: &mut Process, pages: u32) -> bool {
+        memory::map_context(process, pages)
+    }
+
+    fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
+        memory::context_pointer(process as *const Process as *mut Process, address)
     }
 
     fn free_memory(process: &Process) {
@@ -385,6 +402,49 @@ fn graphics_draw(address: u64, count: u64) -> u64 {
         .map_or(0, |canvas| graphics::draw::<Pi>(canvas, address, count))
 }
 
+#[cfg(feature = "tab")]
+fn battery() -> u64 {
+    use crate::tab::i2c::{BitBang, PINS_BASE};
+    use crate::tab::{usb_power, Mmio};
+
+    const CACHE_MICROS: u32 = 3_000_000;
+    static mut LAST: Option<(u32, u64, Option<u8>)> = None;
+
+    let status = interrupt_save();
+    let now = crate::platform::now();
+    let cached = unsafe { *addr_of_mut!(LAST) };
+    let result = match cached {
+        Some((read, value, _)) if now.wrapping_sub(read) < CACHE_MICROS => value,
+        _ => {
+            // SAFETY: The pin controller's registers are mapped at their address.
+            let pins = || unsafe { Mmio::new(PINS_BASE) };
+            let mut gauge = BitBang::fuel_gauge(pins(), usb_power::delay);
+            let mut power = BitBang::max77803(pins(), usb_power::delay);
+            let battery = crate::tab::battery::read(&mut gauge, &mut power).ok();
+            let value = battery.map_or(u64::MAX, |battery| {
+                u64::from(battery.percent) | u64::from(battery.plugged) << 8
+            });
+            let charger = battery.and_then(|battery| battery.charger);
+            if cached.map(|(_, value, charger)| (value, charger)) != Some((value, charger)) {
+                let _ = match battery {
+                    None => writeln!(Console, "Battery: no answer"),
+                    Some(battery) => writeln!(
+                        Console,
+                        "Battery: {}%, {}, charger state {:?}",
+                        battery.percent,
+                        if battery.plugged { "cable" } else { "no cable" },
+                        battery.charger
+                    ),
+                };
+            }
+            unsafe { *addr_of_mut!(LAST) = Some((now, value, charger)) };
+            value
+        }
+    };
+    interrupt_restore(status);
+    result
+}
+
 /// Gives the next mouse event to the program that owns the screen.
 fn read_mouse(address: u64) -> u64 {
     if screen::canvas_of(sched::current_id()).is_none() {
@@ -429,6 +489,9 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_GFX_IMAGE => screen::canvas_of(sched::current_id())
             .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
         #[cfg(feature = "tab")]
+        SYS_GFX_MODE if first == GFX_MODE_SCALE => screen::canvas_of(sched::current_id())
+            .map_or(1, |canvas| canvas.scale().into()),
+        #[cfg(feature = "tab")]
         SYS_GFX_MODE => screen::set_mode(sched::current_id(), first, second).into(),
         #[cfg(feature = "tab")]
         SYS_GFX_CURSOR => screen::move_cursor(
@@ -446,6 +509,16 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_WIFI_CONNECT => crate::tab::wifi_control::connect(first),
         #[cfg(feature = "tab")]
         SYS_WIFI_STATUS => crate::tab::wifi_control::status(first),
+        SYS_BATTERY => {
+            #[cfg(feature = "tab")]
+            {
+                battery()
+            }
+            #[cfg(not(feature = "tab"))]
+            {
+                u64::MAX
+            }
+        }
         number => dispatch::<Pi>(number, first, second, third),
     };
     #[cfg(feature = "tab")]

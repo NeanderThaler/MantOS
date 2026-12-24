@@ -75,6 +75,10 @@ const SYS_FS_READ_RANGE: u64 = 55;
 const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
 const GFX_MODE_CHECK: u32 = 1 << 31;
+const GFX_MODE_SCALE: u32 = 1 << 30;
+/// Set in [`Image::stride`] if the image's place and size are in pixels of the
+/// screen, when that has more of them than the program.
+pub const IMAGE_NATIVE: u32 = 1 << 31;
 const SYS_PROCESS_NAME: u64 = 58;
 const SYS_NET_INFO: u64 = 59;
 const SYS_TICKS: u64 = 60;
@@ -113,9 +117,21 @@ const SYS_READ_STDIN: u64 = 92;
 const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
 const SYS_NET_MODULE_RING: u64 = 96;
+const SYS_RUN_CONTEXT: u64 = 101;
+const SYS_ENVIRONMENT_COUNT: u64 = 102;
+const SYS_ENVIRONMENT: u64 = 103;
+const SYS_CURRENT_DIR: u64 = 104;
+const SYS_SET_CURRENT_DIR: u64 = 105;
+const SYS_KERNEL_INSTALL: u64 = 95;
+const SYS_BATTERY: u64 = 100;
+const SYS_FS_RENAME: u64 = 106;
+const SYS_FS_SET_LENGTH: u64 = 107;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
-const MAX_PROCESS_ARGS: usize = 4;
+const FILE_PATH_CAPACITY: usize = 514;
+pub const PROCESS_TEXT_BYTES: usize = 64 * 1024;
+/// Maximum pointer entries accepted by the legacy run/stream calls.
+pub const MAX_PROCESS_ARGS: usize = 128;
 const FILE_READ_CAPACITY: usize = 65536;
 const LIST_DIRECTORY_CAPACITY: usize = 4096;
 
@@ -164,8 +180,15 @@ pub struct StartInfo {
 static mut RUN_STREAM_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
 static mut RUN_STREAM_INPUT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
 static mut RUN_STREAM_OUTPUT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
+static mut RUN_ARGS_ARGUMENTS: [[u8; PATH_CAPACITY]; MAX_PROCESS_ARGS] =
+    [[0; PATH_CAPACITY]; MAX_PROCESS_ARGS];
+static mut RUN_ARGS_POINTERS: [target::Word; MAX_PROCESS_ARGS] = [0; MAX_PROCESS_ARGS];
 static mut RUN_STREAM_ARGUMENTS: [[u8; PATH_CAPACITY]; MAX_PROCESS_ARGS] =
     [[0; PATH_CAPACITY]; MAX_PROCESS_ARGS];
+static mut RUN_STREAM_POINTERS: [target::Word; MAX_PROCESS_ARGS] = [0; MAX_PROCESS_ARGS];
+static mut RUN_CONTEXT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
+static mut RUN_CONTEXT_ARGUMENTS: [u8; PROCESS_TEXT_BYTES] = [0; PROCESS_TEXT_BYTES];
+static mut RUN_CONTEXT_ENVIRONMENT: [u8; PROCESS_TEXT_BYTES] = [0; PROCESS_TEXT_BYTES];
 
 mod abi;
 pub mod dns;
@@ -186,7 +209,8 @@ pub fn heap_stats() -> (usize, usize) {
 }
 
 use target::{
-    from_bool, from_i32, from_u16, from_u32, from_u8, from_usize, is_minus_one, length_result,
+    from_bool, from_i32, from_u16, from_u32, from_u64, from_u8, from_usize, is_minus_one,
+    length_result,
     mut_pointer, pointer, result_equals, signed_result, u32_result, u8_result, ZERO,
 };
 use target::{syscall1, syscall2, syscall3};
@@ -475,14 +499,14 @@ pub fn run(path: &str) -> i64 {
 
 pub fn run_with_args(path: &str, args: &[&str]) -> i64 {
     if args.len() > MAX_PROCESS_ARGS {
-        return -1;
+        return run_context(path, args, &[]);
     }
     let mut path_storage = [0u8; PATH_CAPACITY];
     if !path_buffer(path, &mut path_storage) {
         return -1;
     }
-    let mut argument_buffers = [[0u8; PATH_CAPACITY]; MAX_PROCESS_ARGS];
-    let mut pointers = [ZERO; MAX_PROCESS_ARGS];
+    let argument_buffers = unsafe { &mut RUN_ARGS_ARGUMENTS };
+    let pointers = unsafe { &mut RUN_ARGS_POINTERS };
     for (index, argument) in args.iter().enumerate() {
         if !path_buffer(argument, &mut argument_buffers[index]) {
             return -1;
@@ -536,7 +560,15 @@ pub fn run_stream(
     output: Stream<'_>,
     group: u32,
 ) -> Result<StartInfo, i32> {
-    if args.len() > MAX_PROCESS_ARGS {
+    let text_bytes = args.iter().try_fold(0usize, |total, text| {
+        total.checked_add(text.len()).and_then(|total| total.checked_add(1))
+    });
+    if args.len() > MAX_PROCESS_ARGS
+        || match text_bytes {
+            Some(bytes) => bytes > PROCESS_TEXT_BYTES,
+            None => true,
+        }
+    {
         return Err(-1);
     }
     let path_storage = unsafe { &mut RUN_STREAM_PATH };
@@ -554,7 +586,7 @@ pub fn run_stream(
         Err(error) => return Err(error),
     };
     let argument_buffers = unsafe { &mut RUN_STREAM_ARGUMENTS };
-    let mut pointers = [ZERO; MAX_PROCESS_ARGS];
+    let pointers = unsafe { &mut RUN_STREAM_POINTERS };
     for (index, argument) in args.iter().enumerate() {
         if !path_buffer(argument, &mut argument_buffers[index]) {
             return Err(-1);
@@ -606,12 +638,129 @@ pub fn write_error(bytes: &[u8]) -> i64 {
     ))
 }
 
+pub struct Text {
+    bytes: [u8; PROCESS_TEXT_BYTES],
+    length: usize,
+}
+
+impl Text {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
+}
+
+pub struct Args {
+    next: usize,
+    count: usize,
+}
+
+impl Iterator for Args {
+    type Item = Text;
+
+    fn next(&mut self) -> Option<Text> {
+        if self.next == self.count { return None; }
+        let mut text = Text { bytes: [0; PROCESS_TEXT_BYTES], length: 0 };
+        text.length = argument(self.next, &mut text.bytes)?;
+        self.next += 1;
+        Some(text)
+    }
+}
+
+pub fn args() -> Args {
+    Args { next: 0, count: argument_count().max(0) as usize }
+}
+
+pub struct Env {
+    next: usize,
+    count: usize,
+}
+
+impl Iterator for Env {
+    type Item = Text;
+
+    fn next(&mut self) -> Option<Text> {
+        if self.next == self.count { return None; }
+        let mut text = Text { bytes: [0; PROCESS_TEXT_BYTES], length: 0 };
+        let result = syscall3(
+            SYS_ENVIRONMENT,
+            from_usize(self.next),
+            mut_pointer(text.bytes.as_mut_ptr()),
+            from_usize(text.bytes.len()),
+        );
+        text.length = length_result(result)?;
+        self.next += 1;
+        Some(text)
+    }
+}
+
+pub fn env() -> Env {
+    let count = signed_result(syscall1(SYS_ENVIRONMENT_COUNT, ZERO)).max(0) as usize;
+    Env { next: 0, count }
+}
+
+pub fn current_dir() -> Option<Text> {
+    let mut text = Text { bytes: [0; PROCESS_TEXT_BYTES], length: 0 };
+    let result = syscall2(
+        SYS_CURRENT_DIR,
+        mut_pointer(text.bytes.as_mut_ptr()),
+        from_usize(PATH_CAPACITY),
+    );
+    text.length = length_result(result)?;
+    Some(text)
+}
+
+pub fn set_current_dir(path: &str) -> bool {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) { return false; }
+    result_equals(syscall1(SYS_SET_CURRENT_DIR, pointer(buffer.as_ptr())), 0)
+}
+
+#[repr(C)]
+struct RunContext {
+    path: u64,
+    argv: u64,
+    argc: u64,
+    envp: u64,
+    envc: u64,
+}
+
+pub fn run_context(path: &str, args: &[&str], environment: &[&str]) -> i64 {
+    let path_storage = unsafe { &mut RUN_CONTEXT_PATH };
+    let argument_storage = unsafe { &mut RUN_CONTEXT_ARGUMENTS };
+    let environment_storage = unsafe { &mut RUN_CONTEXT_ENVIRONMENT };
+    if !path_buffer(path, &mut *path_storage) { return -1; }
+    let pack = |texts: &[&str], storage: &mut [u8]| -> bool {
+        let mut used: usize = 0;
+        for text in texts {
+            let Some(end) = used.checked_add(text.len() + 1) else { return false };
+            if end > storage.len() || text.as_bytes().contains(&0) {
+                return false;
+            }
+            storage[used..used + text.len()].copy_from_slice(text.as_bytes());
+            storage[used + text.len()] = 0;
+            used = end;
+        }
+        true
+    };
+    if !pack(args, &mut *argument_storage) || !pack(environment, &mut *environment_storage) {
+        return -1;
+    }
+    let options = RunContext {
+        path: pointer(path_storage.as_ptr()) as u64,
+        argv: pointer(argument_storage.as_ptr()) as u64,
+        argc: args.len() as u64,
+        envp: pointer(environment_storage.as_ptr()) as u64,
+        envc: environment.len() as u64,
+    };
+    signed_result(syscall1(SYS_RUN_CONTEXT, pointer(core::ptr::addr_of!(options))))
+}
+
 pub fn argument_count() -> i64 {
     signed_result(syscall1(SYS_ARGUMENT_COUNT, ZERO))
 }
 
 pub fn argument(index: usize, output: &mut [u8]) -> Option<usize> {
-    if index >= MAX_PROCESS_ARGS || output.len() > PATH_CAPACITY {
+    if output.len() > PROCESS_TEXT_BYTES || output.is_empty() {
         return None;
     }
     let result = length_result(syscall3(
@@ -832,12 +981,18 @@ pub fn graphics_draw(commands: &[DrawCommand]) -> bool {
     )
 }
 
+/// Whether all rows of the image lie within `length` bytes.
+fn image_fits(image: &Image, length: usize) -> bool {
+    let rows = usize::try_from(image.height).unwrap_or(0);
+    let width = usize::try_from(image.width).unwrap_or(0);
+    let stride = (image.stride & !IMAGE_NATIVE) as usize;
+    rows != 0 && length >= (rows - 1) * stride + width
+}
+
 /// Draws an image of palette numbers. The palette holds colors made with
 /// `GraphicsInfo::rgb`.
 pub fn graphics_image(image: &Image, pixels: &[u8], palette: &[u32; 256]) -> bool {
-    let rows = usize::try_from(image.height).unwrap_or(0);
-    let width = usize::try_from(image.width).unwrap_or(0);
-    if rows == 0 || pixels.len() < (rows - 1) * image.stride as usize + width {
+    if !image_fits(image, pixels.len()) {
         return false;
     }
     result_equals(
@@ -857,10 +1012,39 @@ pub fn graphics_mode(width: u32, height: u32) -> bool {
     result_equals(syscall2(SYS_GFX_MODE, from_u32(width), from_u32(height)), 1)
 }
 
+/// How many pixels of the screen one of the program covers in each direction.
+pub fn graphics_scale() -> u32 {
+    let scale = syscall2(SYS_GFX_MODE, from_u32(GFX_MODE_SCALE), from_u32(0));
+    if result_equals(scale, 2) {
+        2
+    } else {
+        1
+    }
+}
+
 /// Whether the screen can show this size filling it.
 pub fn graphics_mode_fits(width: u32, height: u32) -> bool {
     let checked = width | GFX_MODE_CHECK;
     result_equals(syscall2(SYS_GFX_MODE, from_u32(checked), from_u32(height)), 1)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    /// A cable supplies power, whether the battery is filling or full.
+    pub charging: bool,
+}
+
+/// Returns the battery level, or `None` if there is no battery.
+pub fn battery() -> Option<Battery> {
+    let result = signed_result(syscall1(SYS_BATTERY, ZERO));
+    if result < 0 {
+        return None;
+    }
+    Some(Battery {
+        percent: (result & 0xff) as u8,
+        charging: result & (1 << 8) != 0,
+    })
 }
 
 pub fn graphics_present() -> bool {
@@ -881,9 +1065,9 @@ pub fn mouse_event(event: &mut MouseEvent) -> bool {
     )
 }
 
-fn path_buffer(path: &str, output: &mut [u8; PATH_CAPACITY]) -> bool {
+fn path_buffer(path: &str, output: &mut [u8]) -> bool {
     let bytes = path.as_bytes();
-    if bytes.len() >= output.len() {
+    if bytes.len() >= output.len() - 1 {
         return false;
     }
     output[..bytes.len()].copy_from_slice(bytes);
@@ -892,7 +1076,7 @@ fn path_buffer(path: &str, output: &mut [u8; PATH_CAPACITY]) -> bool {
 }
 
 pub fn file_exists(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -903,7 +1087,7 @@ pub fn list_directory(path: &str, output: &mut [u8]) -> Option<usize> {
     if output.len() < LIST_DIRECTORY_CAPACITY {
         return None;
     }
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return None;
     }
@@ -919,7 +1103,7 @@ pub fn list_directory(path: &str, output: &mut [u8]) -> Option<usize> {
 }
 
 pub fn path_is_directory(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -930,7 +1114,7 @@ pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
     if output.len() < FILE_READ_CAPACITY {
         return None;
     }
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return None;
     }
@@ -948,7 +1132,7 @@ pub fn read_file(path: &str, output: &mut [u8]) -> Option<usize> {
 /// Reads a part of a file, at most 64 KiB at once. Returns the number of bytes,
 /// which is smaller than the output only at the end of the file.
 pub fn read_file_range(path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return None;
     }
@@ -963,8 +1147,17 @@ pub fn read_file_range(path: &str, offset: u64, output: &mut [u8]) -> Option<usi
     result.filter(|read| *read <= length)
 }
 
-pub fn write_file(path: &str, data: &[u8]) -> bool {
+/// Installs a kernel image as the next PC kernel. Returns zero on success.
+pub fn kernel_install(path: &str) -> i64 {
     let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return -1;
+    }
+    signed_result(syscall1(SYS_KERNEL_INSTALL, pointer(buffer.as_ptr())))
+}
+
+pub fn write_file(path: &str, data: &[u8]) -> bool {
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -980,7 +1173,7 @@ pub fn write_file(path: &str, data: &[u8]) -> bool {
 }
 
 pub fn delete_file(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
@@ -988,11 +1181,41 @@ pub fn delete_file(path: &str) -> bool {
 }
 
 pub fn make_directory(path: &str) -> bool {
-    let mut buffer = [0u8; PATH_CAPACITY];
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
         return false;
     }
     result_equals(syscall1(SYS_FS_MAKE_DIR, pointer(buffer.as_ptr())), 1)
+}
+
+pub fn rename(from: &str, to: &str) -> bool {
+    let mut source = [0u8; FILE_PATH_CAPACITY];
+    let mut destination = [0u8; FILE_PATH_CAPACITY];
+    if !path_buffer(from, &mut source) || !path_buffer(to, &mut destination) {
+        return false;
+    }
+    result_equals(
+        syscall2(
+            SYS_FS_RENAME,
+            pointer(source.as_ptr()),
+            pointer(destination.as_ptr()),
+        ),
+        1,
+    )
+}
+
+pub fn set_length(path: &str, length: u64) -> bool {
+    let mut buffer = [0u8; FILE_PATH_CAPACITY];
+    let Some(length) = from_u64(length) else {
+        return false;
+    };
+    if !path_buffer(path, &mut buffer) {
+        return false;
+    }
+    result_equals(
+        syscall3(SYS_FS_SET_LENGTH, pointer(buffer.as_ptr()), length, ZERO),
+        1,
+    )
 }
 
 /// Fills at most 256 bytes with random numbers.
@@ -1176,4 +1399,16 @@ pub fn wifi_status(status: &mut WifiStatus) -> i64 {
         SYS_WIFI_STATUS,
         mut_pointer(core::ptr::addr_of_mut!(*status)),
     ))
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn the_native_bit_is_not_part_of_the_stride() {
+        let image = Image { x: 0, y: 0, width: 4, height: 3, stride: 8 | IMAGE_NATIVE };
+        assert!(image_fits(&image, 2 * 8 + 4));
+        assert!(!image_fits(&image, 2 * 8 + 3));
+    }
 }

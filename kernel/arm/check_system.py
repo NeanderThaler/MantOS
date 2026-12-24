@@ -10,6 +10,7 @@ is checked by check_display.py and on the board. Passing is not hardware evidenc
 """
 
 import argparse
+import importlib.util
 import itertools
 import os
 from pathlib import Path
@@ -56,6 +57,14 @@ def build(*options):
                             check=True, stdout=subprocess.PIPE, text=True, env=environment).stdout
     print(output.splitlines()[-1])
     return Path(re.search(r"^Trial image: (.*?) \(", output, re.M)[1])
+
+
+def build_large_program(name):
+    spec = importlib.util.spec_from_file_location("pi_build", ROOT / "kernel/arm/rust/build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target/arm")).resolve()
+    return module.build_large_program(directory, name)
 
 
 def read_line(pixels, y, margin=8):
@@ -421,6 +430,7 @@ class Neighbor:
         assert b"/MantOS/conf/startup.yml: /bin/hello ended after" in log, log
         assert re.search(rb"\[\s*\d+\.\d{2}\] ", log), log
         assert PASSWORD not in log, "a password reached the kernel log"
+        assert b"kernel stack nearly full" not in log, log
         # Every second session ends without a goodbye.
         if self.sessions % 2:
             telnet.send(b"exit\r\n")
@@ -546,6 +556,8 @@ def check_status(qemu, image, tree, directory, pictures):
         while not (result := machine.word(machine.result)):
             assert time.monotonic() < deadline, f"stuck at {clock}"
             assert not neighbor.error, f"{neighbor.error} at {clock}"
+            # Each picture stops the machine. Without a pause it runs at a third of its speed.
+            time.sleep(0.1)
             pixels = machine.screen()
             if pixels is None or not any(pixels):
                 continue
@@ -727,6 +739,8 @@ def check_usb_files(qemu, image, tree, directory):
     """Files on a stick: several users at once, Ctrl+C, a restart, and pulling it out."""
     stick = directory / "stick.img"
     make_usb_fat32(stick)
+    subprocess.run(["mcopy", "-i", f"{stick}@@4096", build_large_program("largetest"), "::/largetest"],
+                   check=True)
     size = 1024 * 1024
     total = 0x811C9DC5
     for _ in range(size):
@@ -740,7 +754,22 @@ def check_usb_files(qemu, image, tree, directory):
         user.expect("cat < /usb/dir/hello.txt", "Hello\r\nHello\r\n")
         user.expect("cat /HELLO.txt > /usb/gone.txt", "")
         user.expect("rm /usb/gone.txt", "")
+        # A program of several MiB, with 100 arguments.
+        started = time.monotonic()
+        user.expect("cat < /usb/largetest > /tmp/largetest", "")
+        user.expect("/tmp/largetest /tmp/largetest", "largetest ok\r\n")
+        times["large program"] = time.monotonic() - started
+        user.expect("rm /tmp/largetest", "")
         user.command("worker write-keep")
+        long_name = "/usb/A-rather-long-name.text"
+        user.expect(f"mv /usb/dir/hello.txt {long_name}", "")
+        user.expect("ls /usb/dir", "")
+        user.expect(f"cat {long_name}", "Hello\r\nHello\r\n")
+        # Only within the stick: neither file may move or vanish.
+        assert "could not rename" in user.command(f"mv {long_name} /tmp/moved")
+        assert "could not rename" in user.command("mv /tmp/large.bin /usb/moved")
+        assert "moved" not in user.command("ls /usb") + user.command("ls /tmp")
+        user.expect(f"mv {long_name} /usb/dir/hello.txt", "")
         started = time.monotonic()
         user.expect("cat < /tmp/large.bin > /usb/large.bin", "")
         times["write"] = time.monotonic() - started
@@ -794,7 +823,8 @@ def check_usb_files(qemu, image, tree, directory):
     content = subprocess.run(["mtype", "-i", str(partition), "::dir/hello.txt"],
                              check=True, stdout=subprocess.PIPE).stdout
     assert content == b"Hello\nHello\n", content
-    print(f"      4 MiB written in {times['write']:.1f} s, 1 MiB read in {times['read']:.1f} s")
+    print(f"      4 MiB written in {times['write']:.1f} s, 1 MiB read in {times['read']:.1f} s, "
+          f"a program of 3 MiB copied and run twice in {times['large program']:.1f} s")
 
 
 def check_shell(qemu, image, tree, directory, keys=""):

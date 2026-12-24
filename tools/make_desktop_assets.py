@@ -6,6 +6,7 @@ Usage: python3 tools/make_desktop_assets.py
 Reads tagline.txt in programs/desktop/assets and writes:
   logo.dat    rectangles of x:u16, y:u16, width:u16, height:u16
   mark.dat    the same, for the taskbar icon
+  icons.dat   smooth icons as coverage, one byte per pixel
 All numbers are little-endian. For the wallpapers, see make_wallpapers.py.
 """
 
@@ -125,7 +126,28 @@ def make_wordmark():
     return trace_shapes(720, 140, mant), trace_shapes(720, 140, os_letters)
 
 
-def make_mark():
+def rounded_path(left, top, right, bottom, radius):
+    corners = [(right - radius, top + radius, -math.pi / 2), (right - radius, bottom - radius, 0.0),
+               (left + radius, bottom - radius, math.pi / 2), (left + radius, top + radius, math.pi)]
+    points = [point for cx, cy, start in corners
+              for point in arc(cx, cy, radius, radius, start, start + math.pi / 2, steps=12)]
+    return points + points[:1]
+
+
+def coverage(width, height, shapes, unit, samples=4):
+    """How much of each pixel the shapes cover, from 0 to 255; `unit` is the size
+    of a pixel in the units of the shapes."""
+    offsets = [(i + 0.5) / samples for i in range(samples)]
+    result = bytearray()
+    for y in range(height):
+        for x in range(width):
+            hits = sum(any(shape((x + dx) * unit, (y + dy) * unit) for shape in shapes)
+                       for dy in offsets for dx in offsets)
+            result.append(hits * 255 // (samples * samples))
+    return bytes(result)
+
+
+def mark_shapes():
     def scaled(points):
         return [(x * 0.94, y * 0.94) for x, y in points]
 
@@ -141,7 +163,47 @@ def make_mark():
     ]
     shapes = [stroke(scaled(points), 2.4 * 0.94, round_caps=True) for points in lines]
     shapes += [polygon(scaled(eye)) for eye in eyes]
-    return trace_shapes(38, 38, shapes)
+    return shapes
+
+
+def make_mark():
+    return trace_shapes(38, 38, mark_shapes())
+
+
+def make_icons():
+    """Smooth icons for screens with two pixels per program pixel, in the order
+    programs/desktop/src/icons.rs expects."""
+    def lines(width, *paths):
+        return [stroke(path, width, round_caps=True) for path in paths]
+
+    def dot(x, y, radius):
+        return polygon(arc(x, y, radius, radius, steps=24))
+
+    # On a grid of 24 units.
+    line = 2.0
+    terminal = lines(line, rounded_path(1.2, 3, 22.8, 21, 3),
+                     [(6, 8), (10, 12), (6, 16)], [(12.5, 16), (18, 16)])
+    calculator = lines(line, rounded_path(4, 1.2, 20, 22.8, 3))
+    calculator += [polygon(rounded_path(7, 4.5, 17, 8.5, 1))]
+    calculator += [dot(x, y, 1.3) for y in (12, 15.5, 19) for x in (8.4, 12, 15.6)]
+    notepad = lines(line, rounded_path(4, 1.2, 20, 22.8, 3),
+                    [(8, 7), (16, 7)], [(8, 12), (16, 12)], [(8, 17), (13, 17)])
+    wifi = lines(2.4, *(arc(12, 19.5, r, r, -math.pi * 0.75, -math.pi * 0.25)
+                        for r in (15, 9.5, 4.5)))
+    wifi += [dot(12, 19.5, 1.8)]
+    data = b"".join(coverage(size, size, shapes, 24 / size)
+                    for shapes in (terminal, calculator, notepad, wifi) for size in (32, 48))
+    # The cross of a window, 12x12 program pixels, and the mark of the taskbar.
+    data += coverage(24, 24, lines(1.6, [(1, 1), (11, 11)], [(11, 1), (1, 11)]), 0.5)
+    data += coverage(76, 76, mark_shapes(), 0.5)
+    # A battery of 35x18 program pixels: its case, a bolt, and the rim that sets
+    # the bolt off from the filling.
+    case = [stroke(rounded_path(1, 1, 31, 17, 3.5), 2), polygon(rounded_path(31, 5, 35, 13, 1.5))]
+    bolt = [(18.5, 1.5), (10.5, 10), (15, 10), (13.5, 16.5), (21.5, 8), (17, 8)]
+    data += coverage(70, 36, case, 0.5)
+    data += coverage(70, 36, [polygon(bolt)], 0.5)
+    data += coverage(70, 36, [polygon(bolt), stroke(bolt + bolt[:1], 3, round_caps=True)], 0.5)
+    return data
 
 
 def pack_rectangles(rectangles):
@@ -158,6 +220,7 @@ def main():
         "logo.dat": b"".join(struct.pack("<H", len(part)) + pack_rectangles(part)
                              for part in (white, green, tagline)),
         "mark.dat": pack_rectangles(make_mark()),
+        "icons.dat": make_icons(),
     }
     for name, data in outputs.items():
         (ASSETS / name).write_bytes(data)

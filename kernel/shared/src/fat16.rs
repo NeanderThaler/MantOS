@@ -129,6 +129,10 @@ impl<B: BlockDevice> Fat16<B> {
     }
 
     /// Reads a whole file.
+    pub fn file_size(&mut self, path: &str) -> Result<u64, Fat16Error> {
+        Ok(u64::from(self.file(path)?.file_size))
+    }
+
     pub fn read(&mut self, path: &str, output: &mut [u8]) -> Result<usize, Fat16Error> {
         let file = self.file(path)?;
         let length = usize::try_from(file.file_size)

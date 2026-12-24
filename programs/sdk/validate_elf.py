@@ -15,6 +15,9 @@ PF_X = 1
 MAX_LOAD_SEGMENTS = 8
 USER_START = 0x400000
 USER_END = 0x500000
+LARGE_USER_START = 0x10000000
+IMAGE_LIMIT = 128 * 1024 * 1024
+LARGE_USER_END = LARGE_USER_START + IMAGE_LIMIT
 
 
 class ElfValidationError(ValueError):
@@ -29,6 +32,8 @@ def _unpack(fmt, data, offset, description):
 
 
 def validate_elf(data):
+    if len(data) > IMAGE_LIMIT:
+        raise ElfValidationError("executable exceeds the image limit")
     if len(data) < ELF_HEADER_SIZE:
         raise ElfValidationError("truncated ELF header")
     if data[:4] != b"\x7fELF":
@@ -95,8 +100,11 @@ def validate_elf(data):
             raise ElfValidationError("segment data is outside the file")
         if memory_size == 0:
             continue
-        if virtual_address < USER_START or virtual_address + memory_size > USER_END:
-            raise ElfValidationError("segment is outside the user image window")
+        segment_end = virtual_address + memory_size
+        small = USER_START <= virtual_address and segment_end <= USER_END
+        large = LARGE_USER_START <= virtual_address and segment_end <= LARGE_USER_END
+        if not small and not large:
+            raise ElfValidationError("segment is outside the user image windows")
         if alignment > 1:
             if alignment & (alignment - 1):
                 raise ElfValidationError("segment alignment is not a power of two")
@@ -109,6 +117,15 @@ def validate_elf(data):
 
     if not segments:
         raise ElfValidationError("image has no loadable segments")
+
+    if not (
+        all(USER_START <= start and end <= USER_END for start, end, _ in segments)
+        or all(
+            LARGE_USER_START <= start and end <= LARGE_USER_END
+            for start, end, _ in segments
+        )
+    ):
+        raise ElfValidationError("segments use different image windows")
 
     ordered = sorted(segments, key=lambda segment: segment[0])
     for previous, current in zip(ordered, ordered[1:]):

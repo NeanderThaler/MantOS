@@ -62,6 +62,10 @@ impl BlockDevice for PcDisk {
 pub struct Fat32<B: BlockDevice>(mantos_core::fat32::Fat32<B>);
 
 impl<B: BlockDevice> Fat32<B> {
+    pub fn shared(&mut self) -> &mut mantos_core::fat32::Fat32<B> {
+        &mut self.0
+    }
+
     pub fn mount(device: B) -> Option<Self> {
         mantos_core::fat32::Fat32::mount_first_valid(device)
             .ok()
@@ -97,8 +101,16 @@ impl<B: BlockDevice> Fat32<B> {
         self.0.device_mut().flush().is_ok()
     }
 
+    pub fn copy_file(&mut self, source: &str, destination: &str) -> bool {
+        self.0.copy_file(source, destination).is_ok()
+    }
+
     pub fn append_file(&mut self, path: &str, input: &[u8]) -> bool {
         self.0.append_file(path, input).is_ok()
+    }
+
+    pub fn file_size(&mut self, path: &str) -> Option<u32> {
+        self.0.file_size(path).ok().and_then(|size| u32::try_from(size).ok())
     }
 
     pub fn file_exists(&mut self, path: &str) -> bool {
@@ -115,6 +127,14 @@ impl<B: BlockDevice> Fat32<B> {
 
     pub fn create_directory(&mut self, path: &str) -> bool {
         self.0.create_directory(path).is_ok()
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        self.0.rename(from, to).is_ok()
+    }
+
+    pub fn set_length(&mut self, path: &str, length: u64) -> bool {
+        self.0.set_length(path, length).is_ok()
     }
 }
 
@@ -163,6 +183,10 @@ impl FileSystem for Fat32<PcDisk> {
         self.read_file_range(path, offset, output)
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        self.0.file_size(path).ok()
+    }
+
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
         self.write_file(path, input)
     }
@@ -186,6 +210,14 @@ impl FileSystem for Fat32<PcDisk> {
     fn create_directory(&mut self, path: &str) -> bool {
         Fat32::create_directory(self, path)
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        Fat32::rename(self, from, to)
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        Fat32::set_length(self, path, length)
+    }
 }
 
 /// Keeps other threads out and preserves the caller's interrupt state.
@@ -194,7 +226,7 @@ pub struct FileSystemGuard {
 }
 
 impl FileSystemGuard {
-    fn disk(&mut self) -> Option<&mut Fat32<PcDisk>> {
+    pub(crate) fn disk(&mut self) -> Option<&mut Fat32<PcDisk>> {
         self.file_system.inner_mut().as_mut()
     }
 
@@ -237,6 +269,14 @@ impl FileSystemGuard {
 
     pub fn create_directory(&mut self, path: &str) -> bool {
         self.file_system.create_directory(path)
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        self.file_system.rename(from, to)
+    }
+
+    pub fn set_length(&mut self, path: &str, length: u64) -> bool {
+        self.file_system.set_length(path, length)
     }
 }
 

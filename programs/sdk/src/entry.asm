@@ -5,7 +5,6 @@ extern app_main
 section .text.start
 _start:
     cld
-    mov rsp, 0x800000
     call app_main
     mov rdi, rax
     xor eax, eax

@@ -27,6 +27,8 @@
 | `kill <pid>` | End a program |
 | `log` | Print the retained kernel log with its stored timestamps |
 | `log -f` | Follow new kernel log text until Ctrl+C |
+| `kernel status` | Show active, fallback, candidate, and incoming kernel manifests |
+| `kernel install FILE` | Copy a kernel to `next` with SHA-256 and size, then stage one trial (PC only) |
 | `restart` | End MantOS and reset the machine |
 
 `log` starts at the oldest retained text. If the 16 KiB ring has overwritten
