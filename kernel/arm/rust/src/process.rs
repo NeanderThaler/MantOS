@@ -116,8 +116,7 @@ impl Target for Pi {
     }
 
     fn current_process() -> Option<usize> {
-        let thread = sched::current_process()?;
-        Some(runtime::locked::<Self, _>(|table| table.program_index(thread)))
+        sched::current_program()
     }
 
     fn current_thread_process() -> usize {
@@ -129,10 +128,7 @@ impl Target for Pi {
     }
 
     fn current_id() -> u32 {
-        Self::current_process().map_or_else(
-            || sched::current_id(),
-            |index| runtime::locked::<Self, _>(|table| table.get(index).id),
-        )
+        sched::current_program_id().unwrap_or_else(sched::current_id)
     }
 
     fn process_state(process: usize) -> State {
@@ -197,8 +193,14 @@ impl Target for Pi {
         memory: &Process,
         start: runtime::ThreadStart,
     ) -> bool {
+        let (program, program_id) = runtime::locked::<Self, _>(|table| {
+            let program = table.program_index(thread);
+            (program, table.get(program).id)
+        });
         sched::spawn_user_at(
             thread,
+            program,
+            program_id,
             id,
             start.entry,
             start.stack_top,
@@ -369,7 +371,7 @@ impl Target for Pi {
     }
 
     fn unmap_shared_page(id: u32, address: u64) -> bool {
-        record(id).is_some_and(|process| memory::unmap_shared(process, address))
+        record(id).is_some_and(|process| memory::unmap_shared(process, id, address))
     }
 
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
@@ -485,7 +487,7 @@ fn read_mouse(address: u64) -> u64 {
     if screen::canvas_of(current_id()).is_none() {
         return 0;
     }
-    let Some(output) = Pi::user_memory(address, 10, true) else {
+    let Some(mut output) = Pi::user_buffer(address, 10, true) else {
         return 0;
     };
     let Some(event) = crate::input::read_mouse() else {

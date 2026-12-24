@@ -106,8 +106,7 @@ impl Target for Pc {
     }
 
     fn current_process() -> Option<usize> {
-        let thread = crate::sched::current_process()?;
-        Some(locked(|table| table.program_index(thread)))
+        crate::sched::current_program()
     }
 
     fn current_thread_process() -> usize {
@@ -119,10 +118,7 @@ impl Target for Pc {
     }
 
     fn current_id() -> u32 {
-        Self::current_process().map_or_else(
-            || crate::sched::current_id(),
-            |index| locked(|table| table.get(index).id),
-        )
+        crate::sched::current_program_id().unwrap_or_else(crate::sched::current_id)
     }
 
     fn process_state(process: usize) -> ProcessState {
@@ -191,7 +187,11 @@ impl Target for Pc {
             argument: start.argument as u64,
             thread_pointer: start.thread_pointer as u64,
         };
-        crate::sched::spawn_user_at(thread, id, start, memory.page_directory)
+        let (program, program_id) = locked(|table| {
+            let program = table.program_index(thread);
+            (program, table.get(program).id)
+        });
+        crate::sched::spawn_user_at(thread, program, program_id, id, start, memory.page_directory)
     }
 
     fn stop_thread(process: usize) {
@@ -324,7 +324,7 @@ impl Target for Pc {
     }
 
     fn unmap_shared_page(id: u32, address: u64) -> bool {
-        record(id).is_some_and(|process| anonymous::unmap_shared(process, address))
+        record(id).is_some_and(|process| anonymous::unmap_shared(process, id, address))
     }
 
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {

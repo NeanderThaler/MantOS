@@ -3,6 +3,7 @@ use super::{physical, range};
 use mantos_core::extra_memory::{self, Area, PageTables, NOT_USER};
 use mantos_core::process::Process;
 use mantos_core::pages::PAGE_SIZE;
+use mantos_core::runtime::{self, ERROR_BUSY};
 
 const ENTRIES: usize = 512;
 const DYNAMIC_TABLE: u64 = 1 << 11;
@@ -406,10 +407,11 @@ pub fn map_shared(process: *mut Process, address: u64, page: u64, writable: bool
     mapped
 }
 
-pub fn unmap_shared(process: *mut Process, address: u64) -> bool {
+pub fn unmap_shared(process: *mut Process, owner: u32, address: u64) -> bool {
     crate::sched::hold();
     let flags = crate::sched::interrupt_save();
-    let unmapped = unmap_entry(unsafe { (*process).page_directory }, address, process, true);
+    let unmapped = !runtime::user_range_busy::<super::Pc>(owner, address, PAGE_SIZE)
+        && unmap_entry(unsafe { (*process).page_directory }, address, process, true);
     crate::sched::interrupt_restore(flags);
     crate::sched::release();
     unmapped
@@ -441,9 +443,13 @@ pub fn map(length: u64) -> i64 {
 pub fn unmap(address: u64, length: u64) -> i64 {
     crate::sched::hold();
     let flags = crate::sched::interrupt_save();
-    let result = crate::process::current_record().map_or(NOT_USER, |process| {
-        extra_memory::unmap(&mut Tables::new(process), &area(process), address, length)
-    });
+    let result = if runtime::user_range_busy::<super::Pc>(crate::process::current_id(), address, length) {
+        i64::from(ERROR_BUSY)
+    } else {
+        crate::process::current_record().map_or(NOT_USER, |process| {
+            extra_memory::unmap(&mut Tables::new(process), &area(process), address, length)
+        })
+    };
     crate::sched::interrupt_restore(flags);
     crate::sched::release();
     result

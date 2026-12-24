@@ -1064,7 +1064,7 @@ pub fn read_file_call<T: Target>(handle: u64, output: u64, request: u64) -> u64 
             .is_some_and(|place| place.access & FILE_OPEN_READ as u32 != 0);
         return if valid { 0 } else { i64::from(ERROR_INVALID) as u64 };
     }
-    let Some(output) = T::user_memory(output, request.length as usize, true) else {
+    let Some(mut output) = T::user_buffer(output, request.length as usize, true) else {
         return i64::from(ERROR_INVALID) as u64;
     };
     file_read_at::<T>(handle, request.position, unsafe { &mut *output }) as u64
@@ -1088,7 +1088,7 @@ pub fn write_file_call<T: Target>(handle: u64, input: u64, request: u64) -> u64 
             .is_some_and(|place| place.access & FILE_OPEN_WRITE as u32 != 0);
         return if valid { 0 } else { i64::from(ERROR_INVALID) as u64 };
     }
-    let Some(input) = T::user_memory(input, request.length as usize, false) else {
+    let Some(input) = T::user_buffer(input, request.length as usize, false) else {
         return i64::from(ERROR_INVALID) as u64;
     };
     let time = T::date().unwrap_or(0);
@@ -1454,7 +1454,7 @@ pub fn read_stdin_call<T: Target>(address: u64, length: u64, wait: u64) -> u64 {
         return i64::from(ERROR_INVALID) as u64;
     };
     if file_id(streams.input).is_some() {
-        let Some(output) = T::user_memory(address, length as usize, true) else {
+        let Some(mut output) = T::user_buffer(address, length as usize, true) else {
             return u64::MAX - 1;
         };
         return read_handle::<T>(streams.input, unsafe { &mut *output }, wait != 0) as u64;

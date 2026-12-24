@@ -1,6 +1,6 @@
 //! Additional threads of a program and futex waiting.
 
-use crate::sched::{State, EVENT_OTHER};
+use crate::sched::State;
 use crate::runtime::{
     self, Target, ThreadStart, ERROR_INVALID, ERROR_NO_MEMORY,
 };
@@ -31,37 +31,31 @@ pub fn start<T: Target>(address: u64) -> u64 {
         || start.stack_top == 0
         || start.stack_top & (core::mem::size_of::<usize>() - 1) != 0
         || !T::writable((start.stack_top - 1) as u64, 1)
-        || !T::writable(start.thread_pointer as u64, core::mem::size_of::<usize>())
+        || (start.thread_pointer != 0
+            && !T::writable(start.thread_pointer as u64, core::mem::size_of::<usize>()))
     {
         return error(ERROR_INVALID);
     }
-    let Some(program) = T::current_process() else {
-        return error(ERROR_INVALID);
-    };
-    if locked_ending::<T>(program) {
-        return error(ERROR_INVALID);
-    }
 
-    // Reuse an ended record before growing the table. Its old stack is no longer
-    // in use because the calling thread is different.
-    if let Some(old) = runtime::locked::<T, _>(|table| table.reusable_thread()) {
-        T::release_thread(old);
-        runtime::locked::<T, _>(|table| table.remove_thread(old));
-    }
-    if runtime::make_place::<T>().is_err() {
-        return error(ERROR_NO_MEMORY);
-    }
-    let (thread, id) = runtime::locked::<T, _>(|table| table.add_thread(program));
-    let memory = runtime::locked::<T, _>(|table| *table.get(program));
-    if !T::start_additional_thread(thread, id, &memory, start) {
-        runtime::locked::<T, _>(|table| table.remove_thread(thread));
-        return error(ERROR_NO_MEMORY);
-    }
-    u64::from(id)
-}
-
-fn locked_ending<T: Target>(program: usize) -> bool {
-    runtime::locked::<T, _>(|table| table.get(program).ending.is_some())
+    let saved = T::interrupt_save();
+    let result = (|| {
+        let Some(program) = T::current_process() else { return error(ERROR_INVALID) };
+        if runtime::locked::<T, _>(|table| table.get(program).ending.is_some()) {
+            return error(ERROR_INVALID);
+        }
+        if runtime::make_place::<T>().is_err() {
+            return error(ERROR_NO_MEMORY);
+        }
+        let (thread, id) = runtime::locked::<T, _>(|table| table.add_thread(program));
+        let memory = runtime::locked::<T, _>(|table| *table.get(program));
+        if !T::start_additional_thread(thread, id, &memory, start) {
+            runtime::locked::<T, _>(|table| table.remove_thread(thread));
+            return error(ERROR_NO_MEMORY);
+        }
+        u64::from(id)
+    })();
+    T::interrupt_restore(saved);
+    result
 }
 
 /// Ends only the calling thread. If it was the last one, ends the program too.
@@ -78,14 +72,14 @@ pub fn exit<T: Target>(address: u64) -> ! {
             thread != current && T::process_state(thread) != State::Exited
         })
     });
-    T::clear_hold();
 
     // A joiner may unmap this thread's user stack as soon as it is woken. Stop
-    // scheduling it first, but keep running on its kernel stack until the write.
+    // scheduling it first, but keep interrupts disabled until the write.
+    T::clear_hold();
     T::stop_thread(current);
     runtime::locked::<T, _>(|table| {
         if table.is_thread(current) {
-            unsafe { (*table.record(current)).state = State::Exited };
+            table.mark_thread_exited(current);
         }
         table.clear_futex(current);
     });
@@ -93,7 +87,6 @@ pub fn exit<T: Target>(address: u64) -> ! {
         runtime::locked::<T, _>(|table| {
             table.wake_futex(program, address, |thread| T::wake(thread));
         });
-        T::notify(EVENT_OTHER);
     }
     if last {
         runtime::exit::<T>(0)
@@ -103,46 +96,45 @@ pub fn exit<T: Target>(address: u64) -> ! {
 
 /// Sleeps until `address` changes, a wake arrives, or the deadline expires.
 pub fn futex_wait<T: Target>(address: u64, expected: u32, ticks: u32) -> u64 {
-    if T::current_process().is_none() {
-        return error(ERROR_INVALID);
-    }
-    let current = T::current_thread_process();
-    let deadline = (ticks != 0).then(|| T::now().saturating_add(u64::from(ticks)));
     let saved = T::interrupt_save();
-    loop {
-        T::hold();
-        let value = user_u32::<T>(address);
-        T::clear_hold();
-        let Some(value) = value else {
-            T::interrupt_restore(saved);
-            return error(ERROR_INVALID);
-        };
-        if value != expected {
-            T::interrupt_restore(saved);
-            return 1;
-        }
-        if deadline.is_some_and(|end| T::now() >= end) {
-            runtime::locked::<T, _>(|table| table.clear_futex(current));
-            T::interrupt_restore(saved);
-            return 2;
-        }
+    let current = T::current_process().map(|_| T::current_thread_process());
+    let result = (|| {
+        let Some(current) = current else { return error(ERROR_INVALID) };
+        let deadline = (ticks != 0).then(|| T::now().saturating_add(u64::from(ticks)));
+        // Register before reading. A page fault may temporarily let another
+        // thread run, but it can then only wake this already registered waiter.
         runtime::locked::<T, _>(|table| table.set_futex(current, address));
-        let remaining = deadline.map_or(u32::MAX, |end| {
-            end.saturating_sub(T::now()).min(u64::from(u32::MAX)) as u32
-        });
-        let happened = T::wait_event_kind(remaining, EVENT_OTHER);
-        let waiting = runtime::locked::<T, _>(|table| table.futex_waiting(current, address));
-        if !waiting {
-            T::interrupt_restore(saved);
-            return 0;
+        loop {
+            T::hold();
+            let value = user_u32::<T>(address);
+            T::clear_hold();
+            if !runtime::locked::<T, _>(|table| table.futex_waiting(current, address)) {
+                return 0;
+            }
+            let Some(value) = value else { return error(ERROR_INVALID) };
+            if value != expected {
+                return 1;
+            }
+            if deadline.is_some_and(|end| T::now() >= end) {
+                return 2;
+            }
+            let remaining = deadline.map_or(u32::MAX, |end| {
+                end.saturating_sub(T::now()).min(u64::from(u32::MAX)) as u32
+            });
+            let _ = T::wait_event_kind(remaining, 0);
+            if !runtime::locked::<T, _>(|table| table.futex_waiting(current, address)) {
+                return 0;
+            }
+            if deadline.is_some_and(|end| T::now() >= end) {
+                return 2;
+            }
         }
-        if deadline.is_some_and(|end| T::now() >= end) || deadline.is_some() && !happened {
-            runtime::locked::<T, _>(|table| table.clear_futex(current));
-            T::interrupt_restore(saved);
-            return 2;
-        }
-        // Another EVENT_OTHER can wake us. Keep the registration and try again.
+    })();
+    if let Some(current) = current {
+        runtime::locked::<T, _>(|table| table.clear_futex(current));
     }
+    T::interrupt_restore(saved);
+    result
 }
 
 /// Wakes up to `count` waiters of this program and address.
@@ -173,9 +165,6 @@ pub fn futex_wake<T: Target>(address: u64, count: u32) -> u64 {
         }
         woken
     });
-    if woken != 0 {
-        T::notify(EVENT_OTHER);
-    }
     u64::from(woken)
 }
 
@@ -189,7 +178,8 @@ mod tests {
 
     use super::*;
     use crate::runtime::tests::{
-        reset_processes, set_running, wake_futex_on_wait, Machine,
+        change_futex_on_wait, reset_processes, set_running, wake_futex_on_read,
+        wake_futex_on_wait, Machine,
     };
 
     fn running(memory: &[u8]) -> usize {
@@ -205,6 +195,22 @@ mod tests {
         running(&[7, 0, 0, 0]);
         wake_futex_on_wait(0);
         assert_eq!(futex_wait::<Machine>(0, 7, 1), 0);
+    }
+
+    #[test]
+    fn a_wake_during_the_value_read_is_not_lost() {
+        running(&[0, 0, 0, 0, 7, 0, 0, 0]);
+        wake_futex_on_read(4);
+        assert_eq!(futex_wait::<Machine>(4, 7, 0), 0);
+    }
+
+    #[test]
+    fn a_second_round_error_clears_the_waiter() {
+        let index = running(&[0, 0, 0, 0, 7, 0, 0, 0]);
+        change_futex_on_wait(4, 8);
+        assert_eq!(futex_wait::<Machine>(4, 7, 0), 1);
+        assert!(!runtime::locked::<Machine, _>(|table| table.futex_waiting(index, 4)));
+        assert_eq!(futex_wake::<Machine>(4, u32::MAX), 0);
     }
 
     #[test]
