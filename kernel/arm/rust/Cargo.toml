@@ -69,6 +69,8 @@ usb-thread = []
 # Show USB diagnostics on the ST7789 if the network does not start.
 usb-diagnosis = []
 test-modules = []
+# Puts the network module into the image; startup.yml then lets it run the network.
+network-module = []
 # Allows the USB-storage diagnostic to write one sector. Never enable in the normal image.
 usb-storage-write = []
 # Runs the disposable FAT32 persistence diagnostic in the system image.

@@ -938,7 +938,7 @@ def main():
     parser.add_argument("--test-modules", action="store_true",
                         help="the last image, for the board, has the test module")
     parser.add_argument("--network-module", action="store_true",
-                        help="use netstack in the emulated network scenario")
+                        help="the network scenario and the last image, for the board, use netstack")
     parser.add_argument("--seconds", default="60",
                         help="how long the last image, for the board, runs")
     parser.add_argument("--only", help="run only scenarios containing this text")
@@ -965,7 +965,8 @@ def main():
     image = build("--address", args.address)
     board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
              *(["--usb-diagnosis"] if args.usb_diagnosis else []),
-             *(["--test-modules"] if args.test_modules else []), *(SHELL if args.shell else [])]
+             *(["--test-modules"] if args.test_modules else []), *network_options,
+             *(SHELL if args.shell else [])]
     if board:
         image = keep(image, "mantos-status")
         board_image = build("--address", args.address, *board)

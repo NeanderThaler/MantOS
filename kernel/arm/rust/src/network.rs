@@ -103,6 +103,15 @@ pub(crate) fn poll() {
     }
 }
 
+/// Hands waiting frames to the network module, and wakes the thread of the adapter for
+/// those that it has queued.
+pub(crate) fn exchange_frames() {
+    let status = interrupt_save();
+    poll();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
+    interrupt_restore(status);
+}
+
 pub(crate) fn frame_sent() {
     if unsafe { RESET_IN_FLIGHT } {
         mantos_core::net::module_kernel::reset_sent();
