@@ -89,6 +89,7 @@ static FILES: [RamEntry; 4] = [
             program!("status"),
             program!("telnetd"),
             program!("top"),
+            program!("tunnel"),
             program!("webserver"),
             program!("worker"),
             #[cfg(feature = "test-modules")]

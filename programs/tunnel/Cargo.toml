@@ -1,0 +1,20 @@
+[package]
+name = "mantos-tunnel"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "tunnel"
+path = "src/main.rs"
+
+[dependencies]
+mantos-sdk = { path = "../sdk" }
+# Upstream sunset with fixes and remote forwarding that are not merged yet.
+sunset = { git = "https://github.com/NeanderThaler/sunset.git", rev = "3e956d4084971baa9eb2d5051f8476482435a858", default-features = false }
+getrandom = "0.4"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
