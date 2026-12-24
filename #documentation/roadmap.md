@@ -6,14 +6,19 @@ Tasks and their state are [issues on GitHub](https://github.com/NeanderThaler/Ma
 
 ## Milestones
 
+The table shows the order of work: milestone 5 comes after 8. The current state is in the [roadmap issue](https://github.com/NeanderThaler/MantOS/issues/95).
+
 | Milestone | Content |
 | --- | --- |
 | [1](https://github.com/NeanderThaler/MantOS/pull/15): any number of programs, FAT32 and network | Programs are only limited by memory; one FAT32 driver; addresses from DHCP, names from DNS; files over the network; tests on GitHub |
 | [2](https://github.com/NeanderThaler/MantOS/issues/26): the Pi on its own, and first kernel modules | USB keyboard and a shell on the small display; files in memory; `ping` and an HTTP client; settings, startup programs and a password in `/MantOS/conf`; messages, shared memory and a module manager |
-| [3](https://github.com/NeanderThaler/MantOS/issues/39): drivers and services as modules | Network, display, keyboard, disk and adapters as [modules](runtime-module-updates.md) that can crash and be replaced; a fallback for the kernel itself |
+| [3](https://github.com/NeanderThaler/MantOS/issues/39): a fallback for the kernel | The PC returns to the previous kernel if a new one crashes; starts from USB and SATA disks; events wake only the programs they concern; emulated machines are tested on GitHub |
 | [4](https://github.com/NeanderThaler/MantOS/issues/49): ordinary Rust programs | `alloc` and the standard library: large programs, open files, threads, pipes, date and random numbers. See [Rust on MantOS](rust-plan.md) |
+| [6](https://github.com/NeanderThaler/MantOS/issues/96): reload modules and the kernel | [Modules](runtime-module-updates.md), services, settings and the kernel are replaced from inside MantOS, always with a way back; drivers as modules where measurements allow it |
+| [7](https://github.com/NeanderThaler/MantOS/issues/105): agents control MantOS over MCP | A server with login, rights and a record; tools for the shell, files, desktop, settings and updates |
+| [8](https://github.com/NeanderThaler/MantOS/issues/114): control panel for the desktop | All settings in one program; can run beside milestone 7 |
 | [5](https://github.com/NeanderThaler/MantOS/issues/53): `rustc` inside MantOS | Write, compile and run a Rust program without another computer, on the PC |
-| Later | Desktop on the Pi over HDMI, files on a USB stick, HTTPS, updates of modules by an AI agent |
+| Later | Desktop on the Pi over HDMI, HTTPS |
 
 ## What is shared
 
