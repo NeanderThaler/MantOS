@@ -1238,6 +1238,76 @@ fn an_append_does_not_copy_the_file() {
 }
 
 #[test]
+fn positional_writes_overwrite_in_place_and_zero_fill() {
+    let mut fat = mounted();
+    let old = vec![0x11; 3 * SECTOR_SIZE];
+    fat.write_file("/POS.TXT", &old).unwrap();
+    let first = fat.file_runs("/POS.TXT", &mut |_, _| {}).unwrap();
+    assert_eq!(first, old.len() as u64);
+    let input = vec![0x22; SECTOR_SIZE + 7];
+    fat.write_at("/POS.TXT", SECTOR_SIZE as u64 - 3, &input).unwrap();
+    let mut expected = old.clone();
+    expected.splice(SECTOR_SIZE - 3..SECTOR_SIZE - 3 + input.len(), input.iter().copied());
+    assert_eq!(read(&mut fat, "/POS.TXT"), expected);
+    fat.write_at("/POS.TXT", expected.len() as u64 + 3, b"x").unwrap();
+    expected.extend_from_slice(&[0, 0, 0, b'x']);
+    assert_eq!(read(&mut fat, "/POS.TXT"), expected);
+    assert!(fat.write_at("/POS.TXT", u64::MAX, b"x").is_err());
+}
+
+#[test]
+fn a_failed_positional_overwrite_keeps_the_old_file() {
+    let mut fat = mounted();
+    let old = b"hello".to_vec();
+    fat.write_file("/HELLO.TXT", &old).unwrap();
+    let before = fat_snapshot(&fat);
+    let fail_at = fat.device().write_calls + 1;
+    fat.device_mut().fail_write_at = Some(fail_at);
+    assert!(fat.write_at("/HELLO.TXT", 1, b"ELL").is_err());
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), old);
+    assert_eq!(fat_snapshot(&fat), before);
+}
+
+#[test]
+fn a_full_disk_refuses_a_positional_gap_without_changing_the_file() {
+    let mut fat = mounted();
+    let chunk = vec![0x5a; SECTOR_SIZE];
+    for _ in 0..1024 {
+        if fat.append_file("/FILL.TXT", &chunk).is_err() {
+            break;
+        }
+    }
+    assert!(fat.file_exists("/FILL.TXT"));
+    assert!(fat.append_file("/FILL.TXT", &chunk).is_err(), "the volume is not full");
+    let old = read(&mut fat, "/HELLO.TXT");
+    assert!(fat.write_at("/HELLO.TXT", old.len() as u64 + SECTOR_SIZE as u64, b"x").is_err());
+    assert_eq!(read(&mut fat, "/HELLO.TXT"), old);
+}
+
+#[test]
+fn positional_overwrite_power_loss_never_tears_a_sector() {
+    let old = vec![0x11; 4 * SECTOR_SIZE];
+    let input = vec![0x22; 2 * SECTOR_SIZE];
+    let mut expected = old.clone();
+    expected.splice(SECTOR_SIZE - 3..SECTOR_SIZE - 3 + input.len(), input.iter().copied());
+    let mut fat = mounted();
+    fat.write_file("/POS.TXT", &old).unwrap();
+    let mut device = FakeDevice::new(DEVICE_SECTORS);
+    device.sectors = fat.into_inner().sectors;
+    lose_power(
+        device,
+        |fat| fat.write_at("/POS.TXT", SECTOR_SIZE as u64 - 3, &input).unwrap(),
+        |fat| {
+            let actual = read(fat, "/POS.TXT");
+            assert_eq!(actual.len(), old.len());
+            for ((before, after), wanted) in old.chunks(SECTOR_SIZE).zip(actual.chunks(SECTOR_SIZE)).zip(expected.chunks(SECTOR_SIZE)) {
+                assert!(before == after || wanted == after);
+            }
+        },
+    );
+}
+
+#[test]
 fn an_append_that_loses_power_keeps_the_old_or_has_the_new_size() {
     let old = vec![0x11; 3 * SECTOR_SIZE - 7];
     let input = vec![0x22; 2 * SECTOR_SIZE];

@@ -106,7 +106,13 @@ pub fn write<T: Target>(path: u64, input: u64, length: u64) -> u64 {
 }
 
 pub fn delete<T: Target>(path: u64) -> u64 {
-    with_path::<T>(path, |files, path| Some(files.delete(path).into()))
+    with_path::<T>(path, |files, path| {
+        let deleted = files.delete(path);
+        if deleted {
+            crate::io::invalidate_paths::<T>(&[path]);
+        }
+        Some(deleted.into())
+    })
 }
 
 pub fn make_directory<T: Target>(path: u64) -> u64 {
@@ -123,7 +129,13 @@ pub fn rename<T: Target>(from: u64, to: u64) -> u64 {
     let Some(destination) = copy_path::<T>(to, &mut destination_buffer) else {
         return ERROR_INVALID_PATH;
     };
-    match T::files_at(source, |files| Some(files.rename(source, destination).into())) {
+    match T::files_at(source, |files| {
+        let renamed = files.rename(source, destination);
+        if renamed {
+            crate::io::invalidate_paths::<T>(&[source, destination]);
+        }
+        Some(renamed.into())
+    }) {
         Some(result) => result.unwrap_or(ERROR_FILESYSTEM),
         None => ERROR_NOT_MOUNTED,
     }
