@@ -152,20 +152,29 @@ def settings_files(address, gateway, dns, startup, test_modules=False):
     return files
 
 
-def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=(), tablet=False, large_names=()):
+def build_large_program(directory, name):
+    """Cross-build a program that does not fit into the usual 1 MiB, for the tests."""
+    script = ROOT.parents[2] / "programs/sdk/linker_arm_large.ld"
+    flags = ["-Ctarget-cpu=arm1176jzf-s", "-Crelocation-model=static", f"-Clink-arg=-T{script}",
+             "-Clink-arg=-zmax-page-size=4096"]
+    subprocess.run([
+        "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
+        "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
+        "--target-dir", directory / "program-build", "-Zbuild-std=core",
+    ], check=True, env=os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
+                                     "CARGO_PROFILE_RELEASE_STRIP": "true"})
+    return directory / "program-build" / TARGET / "release" / name
+
+
+def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=()):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
     script = ROOT.parents[2] / "programs/sdk/linker_arm.ld"
-    large_script = ROOT.parents[2] / "programs/sdk" / (
-        "linker_arm_tablet_large.ld" if tablet else "linker_arm_large.ld"
-    )
-
-    def environment_for(linker_script):
-        flags = ["-Ctarget-cpu=arm1176jzf-s", "-Crelocation-model=static",
-                 f"-Clink-arg=-T{linker_script}", "-Clink-arg=-zmax-page-size=4096"]
-        return os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
-                             "CARGO_PROFILE_RELEASE_STRIP": "true"}
+    flags = ["-Ctarget-cpu=arm1176jzf-s", "-Crelocation-model=static", f"-Clink-arg=-T{script}",
+             "-Clink-arg=-zmax-page-size=4096"]
+    environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
+                                "CARGO_PROFILE_RELEASE_STRIP": "true"}
     names = ["console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker", *extra]
     if test_modules:
         names.append("testmodule")
@@ -176,10 +185,10 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
             "--target-dir", directory / "program-build", "-Zbuild-std=" + build_std, *features,
-        ], check=True, env=environment_for(large_script if name in large_names else script))
+        ], check=True, env=environment)
         update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
     if test_modules:
-        fallback_env = environment_for(script)
+        fallback_env = environment.copy()
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs/testmodule/Cargo.toml",

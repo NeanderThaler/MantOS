@@ -487,6 +487,16 @@ def _check_folders(telnet_port):
             raise RuntimeError("the file could not move back")
 
 
+def _check_large_program(telnet_port):
+    """A program of several MiB with much stack, 100 arguments and an environment."""
+    with _telnet(telnet_port, 60) as shell:
+        shell.sendall(b"/bin/largetest /bin/largetest\r\n")
+        output = _read_until(shell, b"msh> ")
+        if b"largetest ok" not in output:
+            raise RuntimeError(f"the large program failed: {output!r}")
+    print("PASS: a program of several MiB with 100 arguments and an environment")
+
+
 def _write_startup_list(disk, run_dir):
     """Another implementation of FAT32 must accept the folders made by MantOS."""
     startup = run_dir / "startup.yml"
@@ -508,6 +518,10 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
 
 def _prepare_modules(disk, run_dir):
     root = Path(__file__).resolve().parents[1]
+    subprocess.run(["make", "largetest_program"], cwd=root, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([MCOPY, "-o", "-i", f"{disk}@@1048576",
+                    root / "programs/largetest/target/x86_64-unknown-none/release/largetest",
+                    "::/bin/largetest"], check=True)
     current = root / "programs/testmodule/target/x86_64-unknown-none/release/testmodule"
     fallback = root / "programs/testmodule/target/fallback/x86_64-unknown-none/release/testmodule"
     for folder in ("::/MantOS/kernel", "::/MantOS/kernel/current", "::/MantOS/kernel/fallback"):
@@ -587,6 +601,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         _check_clock(telnet_port)
         _check_file_write(telnet_port)
         _check_pipes(telnet_port)
+        _check_large_program(telnet_port)
         _check_modules(telnet_port, port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")

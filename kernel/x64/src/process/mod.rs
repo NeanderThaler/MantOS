@@ -192,6 +192,10 @@ impl Target for Pc {
         })
     }
 
+    fn map_context(process: &mut Process, pages: u32) -> bool {
+        memory::map_context(process, pages)
+    }
+
     fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
         let page = anonymous::loaded_physical(process.page_directory, address)?;
         physical::kernel_pointer(page).map(|pointer| unsafe { pointer.add((address & 0xfff) as usize) })
