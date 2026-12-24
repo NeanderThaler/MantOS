@@ -12,6 +12,8 @@ mod console;
 mod drivers;
 mod fault;
 mod fs;
+mod handoff;
+mod kernel_update;
 mod net;
 mod process;
 mod program;
@@ -35,6 +37,22 @@ fn serial_hex(value: u64) {
     }
 }
 
+fn ram_handoff_is_usable(description: &handoff::RamHandoff) -> bool {
+    let Some(end) = description.address.checked_add(description.bytes) else {
+        return false;
+    };
+    if description.address >= crate::process::physical::DIRECT_MAP_LIMIT
+        || end > crate::process::physical::DIRECT_MAP_LIMIT
+        || crate::process::physical::range_overlaps_reserved(description.address, end)
+    {
+        return false;
+    }
+    let Some(entries) = process::allocator::memory_map() else {
+        return false;
+    };
+    process::allocator::range_is_usable(entries, description.address, end)
+}
+
 fn log_boot_checkpoint(checkpoint: &mantos_core::boot::Checkpoint) {
     serial::write_str("boot: memory checkpoint start=0x");
     serial_hex(checkpoint.window.start());
@@ -49,12 +67,17 @@ fn log_boot_checkpoint(checkpoint: &mantos_core::boot::Checkpoint) {
 extern "C" fn kernel_main() -> ! {
     serial::init();
     let selected_set = unsafe { core::ptr::read_volatile(0x9004 as *const u16) };
+    kernel_update::initialize_early(selected_set);
     arch::x86_64::boot::set_kernel_set(selected_set);
     serial::write_str("boot: kernel set=");
-    serial::write_str(match selected_set {
+    serial::write_str(match selected_set & 0x7fff {
         1 => "current",
         2 => "fallback",
         0 => "legacy",
+        3 => "slot a",
+        4 => "slot b",
+        5 => "slot c",
+        6 => "slot d",
         _ => "unknown",
     });
     serial::write_str("\n");
@@ -64,6 +87,19 @@ extern "C" fn kernel_main() -> ! {
     vga::write_str("MantOS 64");
 
     process::allocator::init();
+    let ram_handoff = match handoff::read() {
+        Ok(value) => value,
+        Err(_) => {
+            serial::write_str("boot: invalid RAM disk handoff; startup stopped\n");
+            loop { core::hint::spin_loop(); }
+        }
+    };
+    if let Some(description) = &ram_handoff {
+        if !ram_handoff_is_usable(description) {
+            serial::write_str("boot: invalid RAM disk range; startup stopped\n");
+            loop { core::hint::spin_loop(); }
+        }
+    }
     let initialization = match drivers::e1000::network_checkpoint()
         .and_then(arch::x86_64::boot::validate)
     {
@@ -93,15 +129,21 @@ extern "C" fn kernel_main() -> ! {
         }
     };
 
-    let mut ata = AtaDrive::new();
-    ata.init();
-    let mut sector = [0u8; 512];
-    let ata_ok = ata.read_sector(0, &mut sector) && sector[510] == 0x55 && sector[511] == 0xaa;
-    serial::write(if ata_ok { b'A' } else { b'a' });
-    serial::write(b'\n');
-
     let mut file_data = [0u8; 65536];
-    let fat_ok = if fs::mount(ata) {
+    let fat_ok = if let Some(description) = ram_handoff {
+        serial::write_str("boot: RAM disk changes are lost at restart\n");
+        vga::write_str("RAM disk: changes are lost at restart\n");
+        fs::mount(fs::PcDisk::Ram(drivers::ram::RamDisk::new(description)))
+    } else {
+        let mut ata = AtaDrive::new();
+        ata.init();
+        let mut sector = [0u8; 512];
+        let ata_ok = ata.read_sector(0, &mut sector) && sector[510] == 0x55 && sector[511] == 0xaa;
+        serial::write(if ata_ok { b'A' } else { b'a' });
+        serial::write(b'\n');
+        fs::mount(fs::PcDisk::Ata(ata))
+    };
+    let fat_ok = if fat_ok {
         fs::file_system()
             .and_then(|mut fat| fat.read_file("KERNEL.SYS", &mut file_data))
             .is_some()
@@ -111,6 +153,7 @@ extern "C" fn kernel_main() -> ! {
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
     let _ = mantos_core::file_calls::reload_layout::<process::Pc>();
+    kernel_update::initialize(selected_set);
     unsafe { crate::net::configure_from_disk() };
 
     arch::x86_64::idt::enable_interrupts();
@@ -131,6 +174,7 @@ extern "C" fn kernel_main() -> ! {
     serial::write(b'\n');
 
     sched::spawn(shell_thread);
+    kernel_update::spawn_confirmation();
     arch::x86_64::idt::disable_interrupts();
     sched::start();
 }

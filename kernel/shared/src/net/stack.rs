@@ -9,8 +9,9 @@ use core::ops::Range;
 use super::dhcp::{self, DhcpClient};
 use super::frame::{self, Endpoint};
 use super::ipv4::{parse_ipv4, parse_udp};
-use super::{checksum, udp};
+use super::{checksum, sntp, udp};
 use crate::settings;
+use crate::time::WallClock;
 use crate::yaml::{self, Value};
 
 /// Where this machine is on the network.
@@ -45,11 +46,13 @@ pub struct NetworkConfig {
     pub fallback: Option<Config>,
     /// The DNS server for a fixed or fallback address, or zero.
     pub dns: u32,
+    /// Optional SNTP server; targets install the default when configuring boot.
+    pub time: Option<sntp::TimeServer>,
 }
 
 impl NetworkConfig {
     pub const fn fixed(config: Config) -> Self {
-        Self { config, automatic: false, fallback: None, dns: 0 }
+        Self { config, automatic: false, fallback: None, dns: 0, time: None }
     }
 
     /// Asks DHCP servers for an address.
@@ -59,6 +62,7 @@ impl NetworkConfig {
             automatic: true,
             fallback,
             dns: 0,
+            time: None,
         }
     }
 
@@ -67,10 +71,23 @@ impl NetworkConfig {
         self
     }
 
+    pub const fn with_time(mut self, server: sntp::TimeServer) -> Self {
+        self.time = Some(server);
+        self
+    }
+
+    pub fn with_default_time(mut self) -> Self {
+        if self.time.is_none() {
+            self.time = Some(sntp::TimeServer::pool());
+        }
+        self
+    }
+
     /// Reads the text of `network.yml`. An error is the number of the line, or
     /// [`settings::INCOMPLETE`].
     pub fn parse(text: &str, mac: [u8; 6]) -> Result<Self, usize> {
-        let (mut address, mut fallback, mut gateway, mut dns) = (None, None, None, None);
+        let (mut address, mut fallback, mut gateway, mut dns, mut time) =
+            (None, None, None, None, None);
         // Returns whether the name comes for the first time.
         let mut set = |name: &str, value: &str| {
             Some(match (name, value) {
@@ -84,6 +101,7 @@ impl NetworkConfig {
                     let usable = server != 0 && first != 127 && first < 224;
                     usable && dns.replace(server).is_none()
                 }
+                ("time", _) => time.replace(sntp::TimeServer::parse(value)?).is_none(),
                 _ => false,
             })
         };
@@ -91,7 +109,7 @@ impl NetworkConfig {
             ([name], Value::Text(value)) => set(name, value) == Some(true),
             _ => false,
         })?;
-        Self::combine(mac, address, fallback, gateway, dns).ok_or(settings::INCOMPLETE)
+        Self::combine(mac, address, fallback, gateway, dns, time).ok_or(settings::INCOMPLETE)
     }
 
     /// Checks that the values fit together. An address of `None` means DHCP.
@@ -101,6 +119,7 @@ impl NetworkConfig {
         fallback: Option<(u32, u32)>,
         gateway: Option<u32>,
         dns: Option<u32>,
+        time: Option<sntp::TimeServer>,
     ) -> Option<Self> {
         let address = address?;
         if address.is_some() && fallback.is_some()
@@ -125,7 +144,9 @@ impl NetworkConfig {
             Some(_) => Self::fixed(known?),
             None => Self::automatic(mac, known),
         };
-        Some(settings.with_dns(dns.unwrap_or(0)))
+        let mut settings = settings.with_dns(dns.unwrap_or(0));
+        settings.time = time;
+        Some(settings)
     }
 }
 
@@ -768,11 +789,14 @@ pub struct Stack {
     sent: u64,
     queue: Queue,
     dhcp: DhcpClient,
+    time: sntp::TimeClient,
     automatic: bool,
     fallback: Option<Config>,
     dns: u32,
     fallback_start: u64,
     dhcp_bound: bool,
+    wall: WallClock,
+    wall_now: u64,
 }
 
 impl Stack {
@@ -796,11 +820,14 @@ impl Stack {
             sent: 0,
             queue: Queue::EMPTY,
             dhcp: DhcpClient::new([0; 6]),
+            time: sntp::TimeClient::new(),
             automatic: false,
             fallback: None,
             dns: 0,
             fallback_start: 0,
             dhcp_bound: false,
+            wall: WallClock::new(),
+            wall_now: 0,
         }
     }
 
@@ -928,6 +955,7 @@ impl Stack {
         self.fallback = settings.fallback;
         self.dns = settings.dns;
         self.dhcp = DhcpClient::new(config.mac);
+        self.time.configure(settings.time, self.link == Link::Up, self.now);
         self.dhcp_bound = false;
         self.fallback_start = self.now;
         self.queue.clear();
@@ -942,6 +970,22 @@ impl Stack {
 
     pub fn config(&self) -> Config {
         self.config
+    }
+
+    /// Sets the UTC date and the monotonic microsecond time at which it was read.
+    pub fn set_date(&mut self, seconds: u64, micros: u64) {
+        self.wall.set(seconds, micros);
+        self.wall_now = micros;
+    }
+
+    /// Supplies the precise clock without changing the network's tick time.
+    pub fn set_clock_us(&mut self, micros: u64) {
+        self.wall_now = micros;
+    }
+
+    /// Seconds since 1970-01-01 UTC, or `None` before a clock source answers.
+    pub fn date(&self) -> Option<u64> {
+        self.wall.get(self.wall_now)
     }
 
     pub fn has_dhcp_lease(&self) -> bool {
@@ -970,6 +1014,7 @@ impl Stack {
             self.sync_dhcp();
             self.send_dhcp();
         }
+        self.time.set_link(link == Link::Up, self.now);
     }
 
     pub fn info(&self) -> Info {
@@ -986,8 +1031,71 @@ impl Stack {
     /// Sets the time in ticks, before any other operation.
     pub fn set_time(&mut self, now: u64) {
         self.now = now;
+        self.advance_time();
         if self.automatic {
             self.advance_dhcp();
+        }
+    }
+
+    fn time_token(&mut self) -> u64 {
+        let first = self.random_source.and_then(|source| source()).unwrap_or_else(|| {
+            self.seed();
+            self.secret as u32
+        });
+        let second = self.random_source.and_then(|source| source()).unwrap_or(first);
+        u64::from(second) << 32 | u64::from(first)
+    }
+
+    fn random_dns_id(&mut self) -> Option<u16> {
+        self.random_source
+            .and_then(|source| source())
+            .map(|value| value as u16)
+    }
+
+    fn advance_time(&mut self) {
+        if !self.time.enabled()
+            || self.link != Link::Up
+            || self.automatic && self.config.ip == 0
+        {
+            return;
+        }
+        let dns = self.dns_server();
+        let link = self.link;
+        let (id, token) = if self.time.needs_request(self.now, link) {
+            (self.random_dns_id(), self.time_token())
+        } else {
+            (Some(0), 0)
+        };
+        self.time.poll(self.now, dns, link, id, token);
+        self.send_time();
+    }
+
+    fn send_time(&mut self) {
+        let Some(message) = self.time.outbound() else {
+            return;
+        };
+        let destination_ip = message.destination_ip;
+        let destination_port = message.destination_port;
+        let mut payload = [0; 512];
+        if message.payload.len() > payload.len() {
+            return;
+        }
+        payload[..message.payload.len()].copy_from_slice(message.payload);
+        let payload = &payload[..message.payload.len()];
+        if self.automatic && self.config.ip == 0 {
+            return;
+        }
+        let Some(mac) = self.resolve(destination_ip) else {
+            return;
+        };
+        let source = Endpoint { mac: self.config.mac, ip: self.config.ip, port: sntp::SERVER_PORT };
+        let destination = Endpoint { mac, ip: destination_ip, port: destination_port };
+        let id = self.next_packet_id();
+        let queued = self.queue.push(|frame| {
+            frame::encode_udp(frame, source, destination, id, payload)
+        });
+        if queued {
+            self.time.sent();
         }
     }
 
@@ -1397,9 +1505,8 @@ impl Stack {
         self.event = true;
     }
 
-    /// Sends what the peer has space for, or the end of the connection once all is
-    /// received.
-    fn send_next(&mut self, index: usize) {
+    /// Sends segments of at least this length that the peer has space for.
+    fn send_segments(&mut self, index: usize, shortest: usize) {
         let now = self.now;
         loop {
             let socket = &self.sockets[index];
@@ -1407,8 +1514,8 @@ impl Stack {
                 return;
             }
             let length = socket.sendable(now);
-            if length == 0 {
-                break;
+            if length < shortest {
+                return;
             }
             let (start, sequence) = (socket.in_flight, socket.send_next);
             if !self.send_segment(index, TCP_PSH | TCP_ACK, sequence, start..start + length) {
@@ -1421,9 +1528,20 @@ impl Stack {
                 socket.expect_answer(LastPacket::Data, now);
             }
         }
+    }
+
+    /// Sends what the peer has space for, or the end of the connection once all is
+    /// received.
+    fn send_next(&mut self, index: usize) {
+        self.send_segments(index, 1);
+        let now = self.now;
         let socket = &self.sockets[index];
         let sequence = socket.send_next;
-        if socket.close_pending && socket.has_sent_all() && self.send_flags(index, TCP_FIN, sequence) {
+        if socket.state == TcpState::Established
+            && socket.close_pending
+            && socket.has_sent_all()
+            && self.send_flags(index, TCP_FIN, sequence)
+        {
             let socket = &mut self.sockets[index];
             socket.send_next = sequence.wrapping_add(1);
             socket.state = if socket.peer_closed {
@@ -1534,6 +1652,7 @@ impl Stack {
         if self.automatic {
             self.advance_dhcp();
         }
+        self.advance_time();
         if self.automatic && self.config.ip == 0 {
             return;
         }
@@ -1887,10 +2006,11 @@ impl Stack {
         WOULD_BLOCK
     }
 
-    /// Stores data for the next [`poll`](Self::poll). Small pieces are collected
-    /// until then, because peers often delay the confirmation of single segments.
+    /// Stores data, and sends it at once if it fills a segment or if the peer has
+    /// confirmed everything before. Other small pieces are collected until the next
+    /// [`poll`](Self::poll) or confirmation.
     pub fn send(&mut self, pid: u32, fd: u64, bytes: &[u8]) -> i64 {
-        let Some((_, socket)) = self.socket(pid, fd).filter(|_| bytes.len() <= MAX_IO) else {
+        let Some((index, socket)) = self.socket(pid, fd).filter(|_| bytes.len() <= MAX_IO) else {
             return INVALID;
         };
         if socket.state != TcpState::Established {
@@ -1902,6 +2022,9 @@ impl Stack {
         }
         socket.send_buffer[socket.send_len..end].copy_from_slice(bytes);
         socket.send_len = end;
+        // The rest of a longer piece can still grow to a full segment.
+        let shortest = if socket.in_flight == 0 && end < socket.mss() { 1 } else { socket.mss() };
+        self.send_segments(index, shortest);
         bytes.len() as i64
     }
 
@@ -1936,9 +2059,7 @@ impl Stack {
         match socket.state {
             TcpState::Established => {
                 socket.close_pending = true;
-                if socket.has_sent_all() {
-                    self.send_next(index);
-                }
+                self.send_next(index);
             }
             TcpState::Listening => {
                 self.abort(index);
@@ -2062,6 +2183,23 @@ impl Stack {
         let Some(datagram) = parse_udp(source_ip, self.config.ip, segment) else {
             return;
         };
+        if datagram.destination_port == sntp::SERVER_PORT {
+            match self.time.receive(
+                datagram.source_ip,
+                datagram.source_port,
+                datagram.destination_port,
+                datagram.payload,
+                self.now,
+            ) {
+                sntp::Received::Date(seconds) => {
+                    self.wall.set(seconds, self.wall_now);
+                    self.event = true;
+                }
+                sntp::Received::Error => self.event = true,
+                sntp::Received::Ignored | sntp::Received::Address(_) => {}
+            }
+            return;
+        }
         let peer = (datagram.source_ip, datagram.source_port);
         let bound = |socket: &&mut udp::Socket, peer| {
             socket.in_use
@@ -2095,7 +2233,7 @@ impl Stack {
     }
 
     pub fn udp_bind(&mut self, pid: u32, fd: u64, port: u16) -> i64 {
-        if self.automatic && port == dhcp::CLIENT_PORT {
+        if self.automatic && port == dhcp::CLIENT_PORT || port == sntp::SERVER_PORT {
             return ERROR;
         }
         let taken = self
@@ -2793,12 +2931,35 @@ mod tests {
     }
 
     #[test]
+    fn full_segments_leave_at_once_and_small_pieces_are_collected() {
+        let mut stack = stack();
+        let fd = connect(&mut stack);
+        let lengths = |stack: &mut Stack| -> Vec<_> {
+            segments(stack).iter().map(|segment| segment.3.len()).collect()
+        };
+        stack.send(PID, fd, b"abc");
+        assert_eq!(lengths(&mut stack), [3], "nothing else is on its way");
+        stack.send(PID, fd, b"def");
+        stack.send(PID, fd, b"ghi");
+        assert_eq!(lengths(&mut stack), []);
+        stack.poll();
+        assert_eq!(lengths(&mut stack), [6], "at the next tick at the latest");
+        stack.send(PID, fd, b"jkl");
+        deliver(&mut stack, 1000, 501, NEXT + 9, TCP_ACK, b"");
+        assert_eq!(lengths(&mut stack), [3], "or after a confirmation");
+        stack.send(PID, fd, &[1; 2000]);
+        assert_eq!(lengths(&mut stack), [1460]);
+        assert_eq!(stack.close(PID, fd), 0);
+        assert_eq!(lengths(&mut stack), [540], "the rest");
+        deliver(&mut stack, 1000, 501, NEXT + 2012, TCP_ACK, b"");
+        assert_eq!(lengths(&mut stack), [0], "and the end");
+    }
+
+    #[test]
     fn a_partly_received_segment_continues_where_the_peer_is() {
         let mut stack = stack();
         let fd = connect(&mut stack);
-        stack.send(PID, fd, b"abc");
-        stack.send(PID, fd, b"def");
-        stack.poll();
+        stack.send(PID, fd, b"abcdef");
         assert_eq!(segments(&mut stack), [(TCP_PSH | TCP_ACK, NEXT, 501, b"abcdef".to_vec())]);
         deliver(&mut stack, 1000, 501, NEXT + 2, TCP_ACK, b"");
         stack.set_time(RETRANSMIT_TICKS);
@@ -2835,8 +2996,8 @@ mod tests {
     fn several_segments_are_on_their_way_but_not_more_than_the_peer_takes() {
         let mut stack = stack();
         let fd = connect(&mut stack);
+        confirm(&mut stack, NEXT, 4000);
         let start = fill(&mut stack, fd);
-        confirm(&mut stack, start, 4000);
         let sizes: Vec<usize> = segments(&mut stack).iter().map(|segment| segment.3.len()).collect();
         assert_eq!(sizes, [1460, 1460], "a rest of 1080 bytes waits");
         confirm(&mut stack, start + 1460, 0);
@@ -3450,6 +3611,63 @@ mod tests {
         assert_eq!((datagram.source_port, datagram.destination_port), (68, 67));
         assert_eq!(get16(datagram.payload, 10), 0x8000);
         assert_eq!(dhcp_type(frame), 1);
+    }
+
+    #[test]
+    fn wall_clock_uses_the_precise_clock_not_network_ticks() {
+        let mut stack = stack();
+        stack.set_clock_us(2_000_000);
+        stack.set_date(100, 2_000_000);
+        stack.set_time(1_000);
+        assert_eq!(stack.date(), Some(100));
+        stack.set_clock_us(102_000_000);
+        assert_eq!(stack.date(), Some(200));
+    }
+
+    #[test]
+    fn sntp_dns_id_comes_from_the_random_source() {
+        let settings = NetworkConfig::fixed(ME)
+            .with_dns(PEER)
+            .with_time(sntp::TimeServer::parse("example.org").unwrap());
+        let mut stack = std::boxed::Box::new(Stack::new());
+        stack.configure_network(settings);
+        stack.set_random_source(fixed_random);
+        stack.set_link(Link::Up);
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        let _ = sent(&mut stack);
+        stack.set_time(0);
+        let frames = sent(&mut stack);
+        let query = frames
+            .iter()
+            .find_map(|frame| {
+                let ip = parse_ipv4(&frame[14..])?;
+                let datagram = parse_udp(ip.source_ip, ip.destination_ip, ip.payload)?;
+                (datagram.destination_port == 53).then_some(datagram.payload)
+            })
+            .unwrap();
+        assert_eq!(get16(query, 0), INITIAL_SEQUENCE as u16);
+
+        let mut unavailable = std::boxed::Box::new(Stack::new());
+        unavailable.configure_network(settings);
+        unavailable.set_random_source(no_random);
+        unavailable.set_link(Link::Up);
+        unavailable.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        let _ = sent(&mut unavailable);
+        unavailable.set_time(0);
+        assert!(sent(&mut unavailable).is_empty());
+    }
+
+    #[test]
+    fn time_server_is_optional_and_has_a_real_boot_default() {
+        let plain = NetworkConfig::parse("address: 192.168.178.36/24", ME.mac).unwrap();
+        assert_eq!(plain.time, None);
+        assert_eq!(plain.with_default_time().time, Some(sntp::TimeServer::pool()));
+        let custom = NetworkConfig::parse(
+            "address: 192.168.178.36/24\ntime: 192.168.178.27",
+            ME.mac,
+        ).unwrap();
+        assert_eq!(custom.time.unwrap().numeric_address(), Some(0xc0a8_b21b));
+        assert!(NetworkConfig::parse("address: 192.168.178.36/24\ntime: bad..name", ME.mac).is_err());
     }
 
     #[test]

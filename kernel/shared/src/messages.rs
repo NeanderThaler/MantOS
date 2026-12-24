@@ -9,6 +9,7 @@ use crate::message_abi::{
 use crate::pages::PAGE_SIZE;
 use crate::process::Process;
 use crate::runtime::{self, Target};
+use crate::sched::EVENT_MESSAGE;
 
 const QUEUED: u8 = 0;
 const RECEIVED: u8 = 1;
@@ -33,34 +34,41 @@ fn metadata<T: Target>() -> Option<*mut u8> {
     Some(page)
 }
 
-fn page_address(shared: *mut Shared, mut index: usize) -> u64 {
+fn metadata_read<T: Target>(page: *mut u8, word: usize) -> u64 {
+    let Some(pointer) = T::page_pointer(page as u64) else { return 0 };
+    unsafe { *((pointer as *const u64).add(word)) }
+}
+
+fn metadata_write<T: Target>(page: *mut u8, word: usize, value: u64) {
+    if let Some(pointer) = T::page_pointer(page as u64) {
+        unsafe { *((pointer as *mut u64).add(word)) = value };
+    }
+}
+
+fn page_address<T: Target>(shared: *mut Shared, mut index: usize) -> u64 {
     let mut page = unsafe { (*shared).first };
     while index >= LIST_CAP {
-        page = unsafe { *(page as *mut u64) } as *mut u8;
+        page = metadata_read::<T>(page, 0) as *mut u8;
         index -= LIST_CAP;
     }
-    unsafe { *((page as *mut u64).add(index + 2)) }
+    metadata_read::<T>(page, index + 2)
 }
 
 fn append_page<T: Target>(shared: *mut Shared, data: u64) -> bool {
     let mut last = unsafe { (*shared).last };
     loop {
-        let count = unsafe { *((last as *mut u64).add(1)) } as usize;
+        let count = metadata_read::<T>(last, 1) as usize;
         if count < LIST_CAP {
-            unsafe {
-                *((last as *mut u64).add(count + 2)) = data;
-                *((last as *mut u64).add(1)) = (count + 1) as u64;
-                (*shared).allocated += 1;
-            }
+            metadata_write::<T>(last, count + 2, data);
+            metadata_write::<T>(last, 1, (count + 1) as u64);
+            unsafe { (*shared).allocated += 1 };
             return true;
         }
         let Some(next) = metadata::<T>() else {
             return false;
         };
-        unsafe {
-            *(last as *mut u64) = next as u64;
-            (*shared).last = next;
-        }
+        metadata_write::<T>(last, 0, next as u64);
+        unsafe { (*shared).last = next };
         last = next;
     }
 }
@@ -386,11 +394,11 @@ impl Messages {
 
     fn drop_shared<T: Target>(&mut self, shared: *mut Shared) {
         for index in 0..unsafe { (*shared).allocated } {
-            T::free_page(page_address(shared, index));
+            T::free_page(page_address::<T>(shared, index));
         }
         let mut page = unsafe { (*shared).first };
         while !page.is_null() {
-            let next = unsafe { *(page as *mut u64) } as *mut u8;
+            let next = metadata_read::<T>(page, 0) as *mut u8;
             T::free_page(page as u64);
             page = next;
         }
@@ -776,7 +784,7 @@ impl Messages {
                     } else if unsafe { (*shared).allocated } != 0 {
                         let index = unsafe { (*shared).allocated } - 1;
                         unsafe { (*shared).allocated -= 1 };
-                        T::free_page(page_address(shared, index));
+                        T::free_page(page_address::<T>(shared, index));
                     } else {
                         let address = unsafe { (*handle).address };
                         release_range::<T>(owner, address);
@@ -876,7 +884,7 @@ impl Messages {
                         if !T::map_shared_page(
                             owner,
                             address,
-                            page_address(shared, step) as *mut u8,
+                            page_address::<T>(shared, step) as *mut u8,
                             unsafe { (*handle).writable },
                         ) {
                             failed = true;
@@ -976,10 +984,10 @@ fn wait<T: Target>(timeout: u64, mut step: impl FnMut() -> Option<Result<i64>>) 
         if remaining == 0 {
             break Err(Error::Timeout);
         }
-        event |= T::wait_event(remaining);
+        event |= T::wait_event_kind(remaining, EVENT_MESSAGE);
     };
     if event {
-        T::return_event();
+        T::return_event(EVENT_MESSAGE);
     }
     answer(result, |value| value)
 }
@@ -1035,7 +1043,7 @@ pub fn register<T: Target>(address: u64) -> i64 {
         });
         Ok(())
     });
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1067,7 +1075,7 @@ pub fn module_register_name<T: Target>(name: [u8; 32], previous: u32) -> i64 {
         });
         Ok(())
     });
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1092,7 +1100,7 @@ pub fn module_ready<T: Target>(name: [u8; 32], owner: u32, previous: u32) -> i64
         }
         Ok(())
     });
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1112,7 +1120,7 @@ pub fn unregister<T: Target>(address: u64) -> i64 {
                 None => Err(Error::NoService),
             },
         );
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1132,7 +1140,7 @@ pub fn call_service<T: Target>(address: u64) -> i64 {
         Ok(number) => number,
         Err(error) => return error as i64,
     };
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     wait::<T>(call.timeout, || {
         locked::<T, _>(|messages| {
             let request = match messages.caller_request::<T>(owner, number) {
@@ -1213,7 +1221,7 @@ pub fn receive_service<T: Target>(address: u64) -> i64 {
             Some(Ok(unsafe { (*request).number } as i64))
         })
     });
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     result
 }
 
@@ -1295,14 +1303,14 @@ pub fn reply_service<T: Target>(address: u64) -> i64 {
         }
         Ok(())
     });
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
 pub fn release_process<T: Target>(id: u32) {
     let saved = T::interrupt_save();
     unsafe { &mut *T::messages() }.release_process::<T>(id);
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     T::interrupt_restore(saved);
 }
 
@@ -1385,7 +1393,7 @@ pub fn share_create<T: Target>(length: u64, output: u64) -> i64 {
         Ok(number) => Messages::create_pages::<T>(owner, number),
         Err(error) => Err(error),
     };
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1404,7 +1412,7 @@ pub fn share_map_call<T: Target>(address: u64) -> i64 {
 
 pub fn share_map<T: Target>(handle: u64) -> i64 {
     let result = Messages::map_pages::<T>(T::current_id(), handle);
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     answer(result, |address| address as i64)
 }
 
@@ -1417,7 +1425,7 @@ pub fn share_unmap_call<T: Target>(address: u64) -> i64 {
 
 pub fn share_unmap<T: Target>(handle: u64) -> i64 {
     let result = Messages::unmap_pages::<T>(T::current_id(), handle);
-    T::notify();
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 

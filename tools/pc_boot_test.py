@@ -26,7 +26,8 @@ def main():
     command = [compiler, "-std=c++11", "-Wall", "-Wextra",
                "-I", str(ROOT / "boot/kernelCpp"),
                str(ROOT / "tools/pc_boot_test.cpp"), str(ROOT / "boot/kernelCpp/Fat32.cpp"),
-               str(ROOT / "boot/kernelCpp/KernelSet.cpp"), str(ROOT / "boot/kernelCpp/Sha256.cpp"),
+               str(ROOT / "boot/kernelCpp/KernelSet.cpp"), str(ROOT / "boot/kernelCpp/KernelState.cpp"),
+               str(ROOT / "boot/kernelCpp/Sha256.cpp"),
                str(ROOT / "boot/kernelCpp/BootMemory.cpp"), "-o", str(binary)]
     if static:
         command.insert(1, "-static")

@@ -11,10 +11,9 @@ DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
-SYSCALL_COUNT = 88
-# The numbers from 100 on belong to the tablet.
-SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) | {100}
-SYSCALL_TOTAL = len(SYSCALL_NUMBERS)
+SYSCALL_COUNT = 96
+# The numbers from 100 on belong to the tablet and the large programs and filesystem extensions.
+SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) | set(range(100, 108)) | {108, 109, 120, 121, 122, 123, 124, 126}
 
 
 def read(relative):
@@ -95,16 +94,11 @@ def main():
         "documentation", [(name, number) for number, name in documented_rows], problems
     )
 
-    if len(kernel_names) != SYSCALL_TOTAL or set(kernel_names.values()) != SYSCALL_NUMBERS:
-        problems.append(
-            f"dispatcher does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1} "
-            "and 100"
-        )
-    if len(documented_rows) != SYSCALL_TOTAL or set(documented_names.values()) != SYSCALL_NUMBERS:
-        problems.append(
-            f"documentation does not contain exactly syscall numbers 0 through {SYSCALL_COUNT - 1} "
-            "and 100"
-        )
+    assigned = SYSCALL_NUMBERS
+    if len(kernel_names) != len(assigned) or set(kernel_names.values()) != assigned:
+        problems.append("dispatcher syscall numbers do not match the assigned set")
+    if len(documented_rows) != len(assigned) or set(documented_names.values()) != assigned:
+        problems.append("documentation syscall numbers do not match the assigned set")
     if set(kernel_names) != set(documented_names):
         problems.append("documentation symbolic names differ from dispatcher names")
     for name, number in kernel_names.items():
@@ -133,7 +127,7 @@ def main():
 
     print(
         f"PASS: {len(kernel_names)} dispatcher calls match "
-        f"{len(documented_rows)} documented rows numbered 0 through {SYSCALL_COUNT - 1} and 100"
+        f"{len(documented_rows)} documented rows in the assigned syscall set"
     )
     print(f"PASS: SDK covers all {len(sdk)} calls and no program bypasses it")
     return 0

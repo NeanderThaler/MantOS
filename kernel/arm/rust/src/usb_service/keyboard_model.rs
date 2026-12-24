@@ -578,7 +578,8 @@ fn an_answer_is_not_left_until_the_next_tick() {
         sent: 0,
     };
     while network.now_us < 500_000 {
-        let now_ms = network.now_us / 1000;
+        // The clock of the thread only knows ticks.
+        let now_ms = network.now_us / 10_000 * 10;
         assert!(serve_network(None::<&mut Board>, &mut network, &mut stack, &mut state, now_ms));
         // One frame at a time, the next one after the answer.
         stack.outgoing = usize::from(stack.received == stack.sent);

@@ -78,7 +78,7 @@ fn terminals<R>(operation: impl FnOnce(&mut Terminals) -> R) -> R {
     let terminals = unsafe { &mut *Pi::terminals() };
     let result = operation(terminals);
     if terminals.take_changed() {
-        sched::notify();
+        sched::notify(mantos_core::sched::EVENT_KEY);
     }
     result
 }

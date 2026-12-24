@@ -113,8 +113,9 @@ fn consume(events: InputEvents) {
 
 pub const BURST: usize = 16;
 /// An answer to a frame usually comes within a millisecond. A thread that slept
-/// until the next tick would find it only after ten.
-pub const BUSY_MS: u64 = 5;
+/// until the next tick would find it only after ten. The clock counts in ticks, so
+/// this keeps the thread awake for 20 to 30 ms.
+pub const BUSY_MS: u64 = 25;
 pub const LINK_CHECK_MS: u64 = 1000;
 pub const NEGOTIATION_CHECK_MS: u64 = 100;
 pub const NETWORK_RETRY_MS: u64 = 2000;
@@ -194,6 +195,8 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     #[cfg(feature = "serial-network")]
     if let Some(host) = host.as_deref_mut() {
         let _ = service.poll(host, now_ms);
+        let mut storage_buffer = [0; 512];
+        service.poll_storage(host, &mut storage_buffer, now_ms);
         if service.scan_due(state, now_ms) {
             let _ = service.scan_step(host);
         }
@@ -210,6 +213,8 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     #[cfg(not(feature = "serial-network"))]
     if let Some(host) = host.as_deref_mut() {
         service.poll(host, now_ms)?;
+        let mut storage_buffer = [0; 512];
+        service.poll_storage(host, &mut storage_buffer, now_ms);
         if service.scan_due(state, now_ms) {
             service.scan_step(host)?;
         }
@@ -312,6 +317,9 @@ fn serve_network<H: Host, S: RoundStack>(
 pub struct Service {
     hub: Option<HubInfo>,
     network: Option<Device>,
+    storage: Option<crate::usb_storage::Storage>,
+    storage_epoch: u32,
+    storage_port: u8,
     inputs: [Option<InputDevice>; MAX_INPUTS],
     ports: [u8; 6],
     attempts: [u8; 6],
@@ -328,6 +336,9 @@ impl Service {
         Self {
             hub: None,
             network: None,
+            storage: None,
+            storage_epoch: 0,
+            storage_port: 0,
             inputs: [None, None, None, None],
             ports: [EMPTY; 6],
             attempts: [0; 6],
@@ -356,10 +367,39 @@ impl Service {
         self.network = None;
     }
 
+    pub fn storage(&mut self) -> Option<&mut crate::usb_storage::Storage> {
+        self.storage.as_mut()
+    }
+
+    pub fn storage_epoch(&self) -> u32 {
+        self.storage_epoch
+    }
+
+    pub fn storage_ready(&self) -> bool {
+        self.storage.as_ref().is_some_and(|storage| storage.sector_count() != 0)
+    }
+
+    pub fn drop_storage(&mut self) {
+        let port = self.storage_port;
+        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+        self.storage = None;
+        self.storage_port = 0;
+        if port != 0 {
+            let index = usize::from(port);
+            self.enumeration_failed(index);
+            if self.ports[index] == FAILED {
+                self.ports[index] = IGNORED;
+            }
+        }
+    }
+
     /// Drops per-controller state but keeps the quarantine set across restarts.
     pub fn controller_restart(&mut self) {
         self.hub = None;
         self.network = None;
+        self.storage = None;
+        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+        self.storage_port = 0;
         for input in &mut self.inputs {
             if let Some(mut device) = input.take() {
                 consume(device.device.disconnect());
@@ -388,12 +428,34 @@ impl Service {
     }
 
     pub fn attach_direct(&mut self, info: &DeviceInfo) -> Result<(), Error> {
-        self.register(info, 0)
+        self.register(info, 0).map(|_| ())
     }
 
-    fn register(&mut self, info: &DeviceInfo, port: u8) -> Result<(), Error> {
+    fn register(&mut self, info: &DeviceInfo, port: u8) -> Result<bool, Error> {
+        match crate::usb_storage::Storage::parse(info) {
+            Ok(Some(storage)) => {
+                if self.storage.is_some() {
+                    return Ok(true);
+                }
+                self.storage = Some(storage);
+                self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                self.storage_port = port;
+                return Ok(true);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                crate::usb_diagnosis::with_log(|log| {
+                    log.event(
+                        crate::usb_diagnosis::time_ms(),
+                        format_args!("storage rejected port {port} error={error:?}"),
+                    )
+                });
+                self.ports[usize::from(port)] = IGNORED;
+                return Ok(true);
+            }
+        }
         let Some(configuration) = (0..info.hid.len()).find_map(|index| info.hid.get(index)) else {
-            return Ok(());
+            return Ok(false);
         };
         let slot = self
             .inputs
@@ -403,7 +465,7 @@ impl Service {
         let mut device = InputDevice::new(info, port, configuration)?;
         device.ready = false;
         *slot = Some(device);
-        Ok(())
+        Ok(false)
     }
 
     fn quarantined(&self, port: u8) -> bool {
@@ -554,21 +616,22 @@ impl Service {
             }
             Ok(crate::discovery::PortStep::Device(info)) => {
                 self.clear_discovery(port);
-                if info.hid.is_empty() {
-                    self.ports[index] = IGNORED;
-                    self.attempts[index] = 0;
-                } else {
-                    match self.register(&info, port) {
-                        Ok(()) => {
-                            self.ports[index] = PRESENT;
-                            self.attempts[index] = 0;
+                match self.register(&info, port) {
+                    Ok(storage) => {
+                        if !storage || self.ports[index] != IGNORED {
+                            self.ports[index] = if storage || !info.hid.is_empty() {
+                                PRESENT
+                            } else {
+                                IGNORED
+                            };
                         }
-                        Err(Error::Buffer) => {
-                            self.ports[index] = IGNORED;
-                            self.attempts[index] = 0;
-                        }
-                        Err(error) => self.scan_error(port, error)?,
+                        self.attempts[index] = 0;
                     }
+                    Err(Error::Buffer) => {
+                        self.ports[index] = IGNORED;
+                        self.attempts[index] = 0;
+                    }
+                    Err(error) => self.scan_error(port, error)?,
                 }
                 self.scan_port += 1;
                 Ok(true)
@@ -589,6 +652,20 @@ impl Service {
                 self.scan_port += 1;
                 Ok(true)
             }
+        }
+    }
+
+    pub fn poll_storage(&mut self, host: &mut impl Host, buffer: &mut [u8], now_ms: u64) {
+        let Some(storage) = self.storage.as_mut() else {
+            return;
+        };
+        if storage.sector_count() != 0 {
+            return;
+        }
+        match storage.step(host, buffer, now_ms) {
+            Ok(crate::usb_storage::Progress::Initialized) => {}
+            Ok(_) => {}
+            Err(_) => self.drop_storage(),
         }
     }
 
@@ -622,6 +699,11 @@ impl Service {
     }
 
     fn remove(&mut self, port: u8) {
+        if self.storage_port == port {
+            self.storage = None;
+            self.storage_epoch = self.storage_epoch.wrapping_add(1);
+            self.storage_port = 0;
+        }
         for slot in &mut self.inputs {
             if slot.as_ref().is_some_and(|input| input.port == port) {
                 if let Some(mut input) = slot.take() {
@@ -634,6 +716,8 @@ impl Service {
 
 #[cfg(test)]
 mod keyboard_model;
+#[cfg(test)]
+mod storage_model;
 
 #[cfg(test)]
 mod tests {
@@ -796,6 +880,19 @@ mod tests {
         assert_eq!(service.ports[2], EMPTY);
         service.enumeration_failed(2);
         assert_eq!(service.ports[2], FAILED);
+        service.port_changed(2);
+        assert_eq!(service.ports[2], EMPTY);
+        assert_eq!(service.attempts[2], 0);
+    }
+
+    #[test]
+    fn failed_storage_is_ignored_until_unplug() {
+        let mut service = Service::new();
+        for expected in [EMPTY, EMPTY, IGNORED] {
+            service.storage_port = 2;
+            service.drop_storage();
+            assert_eq!(service.ports[2], expected);
+        }
         service.port_changed(2);
         assert_eq!(service.ports[2], EMPTY);
         assert_eq!(service.attempts[2], 0);

@@ -1,41 +1,31 @@
 ; Load the root file named in SI (11 bytes) to a linear address in EDX.
 ; DS must be zero. The file size and chain are checked before entry.
 root_read_sector:
-    cmp eax, 0x10000000
-    jae loader_error
     push eax
-    push bx
-    push cx
-    push dx
-    push si
-    push di
-    push bp
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    push ebp
     push es
     push ds
     mov [loader_lba], eax
-    mov dword [loader_lba+4], 0
-    xor ax, ax
-    mov ds, ax
-    mov es, ax
+    mov [loader_lba+4], edx
+    mov word [loader_packet+2], 1
     mov word [loader_packet+4], 0x8000
     mov word [loader_packet+6], 0
     mov eax, [loader_lba]
-    mov [loader_packet+8], eax
-    mov si, loader_packet
-    mov ah, 0x42
-    mov dl, [0x9002]
-    int 0x13
-    lahf
-    test ah, 1
-    jnz loader_error
+    mov edx, [loader_lba+4]
+    call disk_read_lba
     pop ds
     pop es
-    pop bp
-    pop di
-    pop si
-    pop dx
-    pop cx
-    pop bx
+    pop ebp
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
     pop eax
     ret
 
@@ -110,6 +100,7 @@ root_next_cluster:
     jae loader_error
     mov [loader_lba], edx
     mov eax, edx
+    xor edx, edx
     call root_read_sector
     mov eax, [loader_current]
     shl eax, 2
@@ -164,6 +155,7 @@ root_cluster_lba:
     cmp eax, [loader_part_end]
     jae loader_error
     mov [loader_lba], eax
+    xor edx, edx
     ret
 
 root_load_file:
@@ -224,6 +216,8 @@ root_amount_ready:
     inc dword [loader_steps]
     jmp root_file_cluster
 root_file_done:
+    call root_next_cluster
+    jnc loader_error
     ret
 
 loader_error:
@@ -261,6 +255,8 @@ loader_index: dw 0
 loader_amount: dw 0
 loader_lba: dq 0
 loader_error_text: db "stage2 FAT32 error", 0
+packet equ loader_packet
+retries: db 0
 loader_packet:
     db 0x10, 0
     dw 1

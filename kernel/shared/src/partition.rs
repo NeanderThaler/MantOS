@@ -297,6 +297,8 @@ pub struct Fat32Geometry {
     data_start_lba: u64,
     active_fat: u64,
     fat_mirror: bool,
+    /// Relative LBA of the optional FSInfo sector.
+    fsinfo_lba: Option<u64>,
 }
 
 impl Fat32Geometry {
@@ -372,6 +374,11 @@ impl Fat32Geometry {
             return Err(BpbError::InvalidActiveFat.into());
         }
         let root_cluster = read_u32(sector, 44);
+        let fsinfo = read_u16(sector, 48);
+        let fsinfo_lba = (fsinfo != 0).then_some(u64::from(fsinfo));
+        if let Some(relative) = fsinfo_lba {
+            partition.absolute_offset(relative)?;
+        }
 
         let fat_region_sectors = fat_count
             .checked_mul(fat_size_sectors)
@@ -444,6 +451,7 @@ impl Fat32Geometry {
             data_start_lba,
             active_fat,
             fat_mirror,
+            fsinfo_lba,
         })
     }
 
@@ -505,6 +513,10 @@ impl Fat32Geometry {
 
     pub const fn fat_mirror(&self) -> bool {
         self.fat_mirror
+    }
+
+    pub const fn fsinfo_lba(&self) -> Option<u64> {
+        self.fsinfo_lba
     }
 
     pub fn fat_start_absolute_lba(&self) -> Result<u64, PartitionError> {

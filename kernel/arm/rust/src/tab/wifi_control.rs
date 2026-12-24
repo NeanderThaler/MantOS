@@ -73,7 +73,7 @@ pub fn scan() -> u64 {
         0
     });
     if result == 0 {
-        sched::notify();
+        sched::notify(mantos_core::sched::EVENT_OTHER);
     }
     result as u64
 }
@@ -136,7 +136,7 @@ pub fn connect(address: u64) -> u64 {
     });
     credentials.password.fill(0);
     if result == 0 {
-        sched::notify();
+        sched::notify(mantos_core::sched::EVENT_OTHER);
     }
     result as u64
 }
@@ -175,7 +175,7 @@ pub fn connect_started() {
         control.status.error = 0;
         control.status.active = u32::MAX;
     });
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
 }
 
 pub fn take_command() -> Command {
@@ -211,7 +211,7 @@ pub fn scan_finished(found: &[crate::tab::wifi::Network], error: i32) {
         control.status.state = if error == 0 { STATE_IDLE } else { STATE_ERROR };
         control.status.error = error;
     });
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
 }
 
 #[cfg(wifi_firmware)]
@@ -221,7 +221,7 @@ pub fn connect_finished(result: Result<(), i32>, active: Option<usize>) {
         control.status.error = result.err().unwrap_or(0);
         control.status.active = active.map_or(u32::MAX, |index| index as u32);
     });
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
 }
 
 #[cfg(wifi_firmware)]
@@ -233,7 +233,7 @@ pub fn link_lost() {
             control.status.active = u32::MAX;
         }
     });
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
 }
 
 #[cfg(test)]

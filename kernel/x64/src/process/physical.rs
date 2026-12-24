@@ -2,7 +2,7 @@ use mantos_core::blocks::{BlockAccess, BlockAllocator};
 use mantos_core::pages::{MemoryRegion, PAGE_SIZE};
 
 pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;
-const DIRECT_MAP_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
+pub(crate) const DIRECT_MAP_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
 const DIRECT_MAP_BLOCK_SIZE: u64 = 2 * 1024 * 1024;
 const DIRECT_MAP_GIB: u64 = 1024 * 1024 * 1024;
 const DIRECT_MAP_PML4_INDEX: usize = 256;
@@ -27,6 +27,12 @@ const RESERVED_RANGES: &[(u64, u64)] = &[
     // Memory which has no direct-map entries.
     (DIRECT_MAP_LIMIT, u64::MAX),
 ];
+
+pub(crate) fn range_overlaps_reserved(start: u64, end: u64) -> bool {
+    RESERVED_RANGES
+        .iter()
+        .any(|(base, limit)| start < *limit && *base < end)
+}
 
 static mut ALLOCATOR: BlockAllocator = BlockAllocator::new();
 static mut INITIALIZED: bool = false;
@@ -80,12 +86,39 @@ fn build_direct_map(entries: &[MemoryRegion]) -> bool {
     true
 }
 
+fn ram_reservation() -> Option<(u64, u64)> {
+    #[cfg(not(test))]
+    {
+        let handoff = crate::handoff::read().ok().flatten()?;
+        let start = handoff.address;
+        let end = handoff
+            .address
+            .checked_add(handoff.bytes)?
+            .checked_add(0xfff)?
+            & !0xfff;
+        (end > start).then_some((start, end))
+    }
+    #[cfg(test)]
+    {
+        None
+    }
+}
+
 pub fn init() {
     let flags = crate::sched::interrupt_save();
     if let Some(entries) = super::allocator::memory_map() {
+        let mut reserved = [(0u64, 0u64); 16];
+        let count = RESERVED_RANGES.len();
+        reserved[..count].copy_from_slice(RESERVED_RANGES);
+        let count = if let Some(range) = ram_reservation() {
+            reserved[count] = range;
+            count + 1
+        } else {
+            count
+        };
         unsafe {
             INITIALIZED = build_direct_map(entries)
-                && allocator().take_over(entries, RESERVED_RANGES, &mut DirectMap, |place| {
+                && allocator().take_over(entries, &reserved[..count], &mut DirectMap, |place| {
                     (DIRECT_MAP + place) as *mut u64
                 });
         }
@@ -234,6 +267,12 @@ mod tests {
         let entries = [region(DIRECT_MAP_LIMIT - 0x1000, 0x3000, 1)];
         assert!(block_is_mapped(&entries, DIRECT_MAP_LIMIT - DIRECT_MAP_BLOCK_SIZE, DIRECT_MAP_LIMIT));
         assert!(!block_is_mapped(&entries, DIRECT_MAP_LIMIT, DIRECT_MAP_LIMIT));
+    }
+
+    #[test]
+    fn ram_snapshot_cannot_overlap_boot_ranges() {
+        assert!(range_overlaps_reserved(0x2e0000, 0x300000));
+        assert!(!range_overlaps_reserved(0x600000, 0x601000));
     }
 
     #[test]
