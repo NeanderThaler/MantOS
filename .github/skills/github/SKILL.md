@@ -48,4 +48,4 @@ $github = '.\.github\skills\github\github.ps1'
 
 `UpdateIssue` and `UpdatePull` replace the whole text. `GetPull` also shows whether the branch can be merged without conflicts; right after a change GitHub may not know yet.
 
-If GitHub answers `401`, the token is wrong or has expired. With `403` it lacks a permission: it needs read and write access to **Issues** and **Pull requests** of this repository. Ask the user to change it on GitHub.
+If GitHub answers `401`, the token is wrong or has expired. With `403` it lacks a permission: it needs read and write access to **Issues** and **Pull requests** of this repository. `MergePull` also needs write access to **Contents**. Ask the user to change it on GitHub.

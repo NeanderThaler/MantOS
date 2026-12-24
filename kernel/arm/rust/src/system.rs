@@ -10,15 +10,18 @@
 use core::ptr::{addr_of_mut, write_volatile};
 
 use mantos_core::files::{RamEntry, RamFileSystem};
-use mantos_core::runtime;
+use mantos_core::{runtime, settings};
 
+#[cfg(feature = "hdmi")]
+use mantos_arm_smoke::hdmi;
 use mantos_arm_smoke::{
     board, console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
     memory, network,
-    native_card::{native_log_feed_watchdog, Report},
+    native_card::{self, native_log_feed_watchdog, native_log_reset_watchdog, Report},
     process::{self, Pi},
-    sched, screen,
+    random,
+    sched, screen, usb_thread,
 };
 
 const RESULT_PASSED: u32 = 0x600d_0000;
@@ -56,24 +59,38 @@ macro_rules! program {
     };
 }
 
-static FILES: [RamEntry; 3] = [
+macro_rules! setting {
+    ($name:literal) => {
+        RamEntry::file(
+            $name,
+            include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/", $name)),
+        )
+    };
+}
+
+static FILES: [RamEntry; 4] = [
     RamEntry::directory(
         "bin",
         &[
             program!("console"),
             program!("demo"),
+            program!("fetch"),
             program!("fileserver"),
             program!("hello"),
             program!("load"),
+            program!("messages"),
             program!("msh"),
             program!("nslookup"),
             program!("parent"),
+            program!("passwd"),
             program!("ping"),
             program!("status"),
             program!("telnetd"),
             program!("top"),
             program!("webserver"),
             program!("worker"),
+            #[cfg(feature = "test-modules")]
+            program!("testmodule"),
         ],
     ),
     RamEntry::directory(
@@ -84,8 +101,26 @@ static FILES: [RamEntry; 3] = [
         )],
     ),
     RamEntry::file("hello.txt", b"Hello\n"),
+    RamEntry::directory(
+        "MantOS",
+        &[
+            include!(concat!(env!("MANTOS_PROGRAMS"), "/settings.rs")),
+            #[cfg(feature = "test-modules")]
+            RamEntry::directory("kernel", &[
+                RamEntry::directory("current", &[RamEntry::file(
+                    "test-module",
+                    include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/testmodule-current")),
+                )]),
+                RamEntry::directory("fallback", &[RamEntry::file(
+                    "test-module",
+                    include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/testmodule-fallback")),
+                )]),
+            ]),
+        ],
+    ),
 ];
-const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.conf"));
+const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.yml"));
+const STARTUP: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/startup.yml"));
 
 /// Programs to look at: when they start, in seconds, and how. Then it repeats.
 /// They leave places for a shell and what it starts.
@@ -153,35 +188,52 @@ fn ticks() -> u64 {
     sched::cpu_stats().0
 }
 
-/// Starts `status` and watches it until the time is over.
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
-    let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
-    // The system goes on without them.
-    let _ = runtime::start::<Pi>("/bin/webserver", &[]);
-    let _ = runtime::start::<Pi>("/bin/telnetd", &[]);
+    mantos_core::modules::initialize::<Pi>();
+    let mut status = None;
+    // SAFETY: Only this thread reads settings.
+    unsafe {
+        settings::start_programs::<Pi>(STARTUP, &mut console::Console, &mut |command, process| {
+            if command == "/bin/status" {
+                status = Some(process);
+            }
+        });
+    }
     let mut visitors = Visitors::new();
     let mut pictures = screen::pictures();
     let mut answered = ticks();
     let mut renewed = 0;
     loop {
+        if native_card::restart_requested() {
+            return Ok(());
+        }
         let now = ticks();
         if screen::pictures() != pictures {
             pictures = screen::pictures();
             answered = now;
         }
-        if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
-            return Err(Stage::Status);
+        if let Some(status) = status {
+            if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
+                return Err(Stage::Status);
+            }
         }
-        if now >= RUN_TICKS {
+        if RUN_TICKS != 0 && now >= RUN_TICKS {
             return Ok(());
         }
-        if now >= renewed + SECOND {
+        #[cfg(feature = "usb-thread")]
+        let alive = || mantos_arm_smoke::usb_watchdog::has_progressed();
+        #[cfg(not(feature = "usb-thread"))]
+        let alive = || true;
+        if now >= renewed + SECOND && alive() {
             renewed = now;
-            unsafe { native_log_feed_watchdog() };
+            unsafe {
+                native_log_feed_watchdog();
+                write_volatile(addr_of_mut!(native_card::NATIVE_LOG_LAST_FEED), board::now());
+            }
         }
         visitors.step(now);
-        sched::wait_event(TICKS_PER_SECOND / 4);
+        mantos_core::modules::kernel_wait::<Pi>(TICKS_PER_SECOND / 4);
     }
 }
 
@@ -194,13 +246,22 @@ fn fail(stage: Stage) -> ! {
     // Show the failure without depending on what has just failed.
     let _ = interrupt_save();
     set_result(stage as u32);
+    #[cfg(feature = "hdmi")]
+    hdmi::flush();
     unsafe { (*addr_of_mut!(REPORT)).take().unwrap().finish(stage as u32) }
 }
 
 extern "C" fn first() {
-    match run() {
+    let result = run();
+    usb_thread::report_round_times();
+    match result {
         // `status` goes on until the watchdog resets the board.
-        Ok(()) => set_result(RESULT_PASSED),
+        Ok(()) => {
+            set_result(RESULT_PASSED);
+            if native_card::restart_requested() {
+                unsafe { native_log_reset_watchdog() };
+            }
+        }
         Err(stage) => fail(stage),
     }
 }
@@ -220,13 +281,20 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         let mac = board::power_and_mac(|_, _, _| {}).ok();
         #[cfg(feature = "serial-network")]
         let mac = Some([2, 0, 0, 0, 0, 1]);
+        #[cfg(feature = "hdmi")]
+        hdmi::initialize(dtb);
         network::configure(NETWORK, mac);
         if !memory::initialize(dtb) {
             fail(Stage::Board);
         }
         interrupts::initialize();
+        random::start();
         sched::spawn(first);
-        sched::spawn(network::thread);
+        #[cfg(feature = "hdmi")]
+        if hdmi::mapping().is_some() {
+            sched::spawn(hdmi::thread);
+        }
+        sched::spawn(usb_thread::thread);
         sched::start()
     }
 }
@@ -234,5 +302,8 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     let _ = interrupt_save();
+    console::write(b"Kernel panic\n");
+    #[cfg(feature = "hdmi")]
+    hdmi::flush();
     loop {}
 }

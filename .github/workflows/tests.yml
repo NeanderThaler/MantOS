@@ -14,6 +14,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  MANTOS_QA: ${{ github.workspace }}/target/qa
+
 jobs:
   unit:
     runs-on: ubuntu-24.04
@@ -45,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install PC build tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends make nasm binutils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends make nasm binutils python3
       - name: Cache Rust downloads and toolchains
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
@@ -88,6 +91,75 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install Python
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3 dosfstools mtools
       - name: Run documentation checks
         run: tools/run_tests.sh docs
+
+  emulated:
+    name: emulated ${{ matrix.group }}
+    # The QEMU of 24.04 does not have the bus of the small display.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: pc-boot
+            packages: build-essential make nasm binutils g++-i686-linux-gnu binutils-i686-linux-gnu dosfstools mtools qemu-system-x86 python3 rsync
+            toolchain: pc
+          - group: pc-regression
+            packages: build-essential make nasm binutils g++-i686-linux-gnu binutils-i686-linux-gnu dosfstools mtools qemu-system-x86 python3 rsync
+            toolchain: pc
+          - group: pc-http
+            packages: build-essential make nasm binutils g++-i686-linux-gnu binutils-i686-linux-gnu dosfstools mtools qemu-system-x86 python3 rsync
+            toolchain: pc
+          - group: pi-display
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
+            toolchain: pi
+          - group: pi-system
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
+            toolchain: pi
+          - group: pi-storage
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
+            toolchain: pi
+          - group: pi-network
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
+            toolchain: pi-host
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install emulation tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ${{ matrix.packages }}
+      - name: Cache Rust downloads and toolchains
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.rustup/toolchains
+          key: mantos-rust-${{ github.job }}-${{ matrix.group }}
+          restore-keys: mantos-rust-
+      - name: Install Rust toolchain
+        run: |
+          if [ '${{ matrix.toolchain }}' = pc ]; then
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+            rustup target add x86_64-unknown-linux-gnu x86_64-unknown-none --toolchain stable
+          elif [ '${{ matrix.toolchain }}' = pi ]; then
+            rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
+          else
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+            rustup target add x86_64-unknown-linux-gnu --toolchain stable
+            rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
+          fi
+      - name: Run ${{ matrix.group }} checks
+        run: bash .github/skills/mantos-checks/check.sh "$GITHUB_WORKSPACE" "${{ matrix.group }}"
+      - name: Keep failure logs and screenshots
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.group }}-logs
+          path: |
+            ${{ github.workspace }}/target/qa/checks/*.log
+            ${{ github.workspace }}/target/qa/artifacts/**
+          if-no-files-found: ignore
+          retention-days: 7

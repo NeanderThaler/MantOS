@@ -5,7 +5,7 @@ use mantos_gui::{
 };
 
 use crate::browser::{self, Path};
-use crate::document::{load_into, Document, DOCUMENT_CAPACITY, PATH_CAPACITY};
+use crate::document::{load_into, Document, PATH_CAPACITY};
 use crate::editor;
 use crate::markdown::Renderer;
 
@@ -35,25 +35,20 @@ const IO_CHUNK: usize = 2048;
 const LISTING_BYTES: usize = 4096;
 
 const CANVAS_BYTES: usize = core::mem::size_of::<Canvas<LARGE_COMMANDS>>();
-const DOCUMENT_BYTES: usize = core::mem::size_of::<Document>();
 const FRAME_BYTES: usize = LARGE_FRAME_SIZE;
-const SCRATCH_BYTES: usize = DOCUMENT_CAPACITY;
-const STORAGE_BYTES: usize =
-    CANVAS_BYTES + DOCUMENT_BYTES + FRAME_BYTES + SCRATCH_BYTES + LISTING_BYTES;
+const STORAGE_BYTES: usize = CANVAS_BYTES + FRAME_BYTES + LISTING_BYTES;
 
 struct Storage {
     base: usize,
-    document: *mut Document,
+    document: Document,
     canvas: *mut Canvas<LARGE_COMMANDS>,
     frame: *mut u8,
-    scratch: *mut u8,
 }
 
 struct StorageParts<'a> {
     document: &'a mut Document,
     canvas: &'a mut Canvas<LARGE_COMMANDS>,
     frame: &'a mut [u8],
-    scratch: &'a mut [u8],
     listing: &'a mut [u8],
 }
 
@@ -67,29 +62,22 @@ impl Storage {
     }
 
     /// # Safety
-    /// `base` must be valid for writes of `STORAGE_BYTES` and aligned for a
-    /// `Document`.
+    /// `base` must be valid for writes of `STORAGE_BYTES` and aligned for a `Canvas`.
     unsafe fn at(base: usize) -> Self {
-        let document = base as *mut Document;
-        let canvas = (base + DOCUMENT_BYTES) as *mut Canvas<LARGE_COMMANDS>;
-        let frame = (base + DOCUMENT_BYTES + CANVAS_BYTES) as *mut u8;
-        let scratch = unsafe { frame.add(FRAME_BYTES) };
-        unsafe {
-            Document::init_in_place(document);
-            Canvas::init_in_place(canvas);
-        }
-        Self { base, document, canvas, frame, scratch }
+        let canvas = base as *mut Canvas<LARGE_COMMANDS>;
+        let frame = (base + CANVAS_BYTES) as *mut u8;
+        unsafe { Canvas::init_in_place(canvas) };
+        Self { base, document: Document::new(), canvas, frame }
     }
 
     fn parts(&mut self) -> StorageParts<'_> {
         unsafe {
             StorageParts {
-                document: &mut *self.document,
+                document: &mut self.document,
                 canvas: &mut *self.canvas,
                 frame: core::slice::from_raw_parts_mut(self.frame, FRAME_BYTES),
-                scratch: core::slice::from_raw_parts_mut(self.scratch, SCRATCH_BYTES),
                 listing: core::slice::from_raw_parts_mut(
-                    self.scratch.add(SCRATCH_BYTES),
+                    self.frame.add(FRAME_BYTES),
                     LISTING_BYTES,
                 ),
             }
@@ -484,7 +472,7 @@ impl App {
         let path = chosen.as_str();
         let result = {
             let parts = self.storage.parts();
-            load_into(path, parts.document, parts.scratch, |path, offset, output| {
+            load_into(path, parts.document, |path, offset, output| {
                 files::read_file_range(path, offset, output)
             })
         };
@@ -497,7 +485,6 @@ impl App {
                 self.message("Opened");
             }
             Err(crate::document::LoadError::InvalidUtf8) => self.message("File is not UTF-8"),
-            Err(crate::document::LoadError::TooLarge) => self.message("File exceeds 64 KiB"),
             Err(crate::document::LoadError::Read) => self.message("Could not read file"),
         }
     }

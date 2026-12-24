@@ -12,10 +12,9 @@ not the runtime kernel.
 | --- | --- |
 | [boot/](../boot/) | BIOS stages and the 32-bit pre-kernel |
 | [kernel/shared/](../kernel/shared/) | Scheduler, processes, files, network, drawing, and other shared rules |
-| [kernel/x64/](../kernel/x64/) | PC entry, page tables, drivers, modules, and runtime kernel |
+| [kernel/x64/](../kernel/x64/) | PC entry, page tables, drivers, and runtime kernel |
 | [kernel/arm/rust/](../kernel/arm/rust/) | Pi entry, memory, scheduler, drivers, and firmware images |
 | [programs/](../programs/) | User programs and their shared SDK |
-| [modules/](../modules/) | Example loadable PC kernel module |
 | [tools/](../tools/) | Build, test, disk, and diagnostic utilities |
 
 ```mermaid
@@ -38,10 +37,10 @@ The boot sequence is:
 2. The protected-mode stub enters 32-bit protected mode and calls the
    pre-kernel at `0xB200`.
 3. [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets the pre-kernel
-   stack top to `0xE00000` and calls `kernel_main()` in
+   stack top to `0x300000` and calls `kernel_main()` in
    [Kernel.cpp](../boot/kernelCpp/Kernel.cpp).
-4. The current `kernel_main()` reads 1,024 sectors (512 KiB) from LBA 1 into
-   `0x100000`, probes graphics, calls `prepare_long_mode()`, and enters long
+4. The pre-kernel reads and validates `/MantOS/kernel/current/kernel.sys` from the first FAT32 partition, falling back to `fallback` and then the legacy slot. It loads the image at
+   `0x100000` after the E820 check, probes graphics, calls `prepare_long_mode()`, and enters long
    mode. It does not call the legacy `Kernel::init()` object path.
 5. [Loader64.cpp](../boot/kernelCpp/Loader64.cpp) builds the initial identity
    mappings. Its PML4, PDPT, and page directory are at `0x70000`, `0x71000`,
@@ -52,21 +51,21 @@ The boot sequence is:
    [main.rs](../kernel/x64/src/main.rs).
 
 The [PC linker script](../kernel/x64/linker.ld) places the Rust image at
-`0x100000`. It requires BSS to end at or below `0x2e0000`, leaving room below
-the boot stack at `0x300000`. The [Makefile](../Makefile) pads the raw image to
-512 KiB and rejects a larger image. The pre-kernel reads that same 512 KiB.
+`0x100000`. It requires BSS to end at or below `0x2E0000`, below the user image
+at `0x400000`. The boot stack reservation is `0x2E0000`–`0x300000`; the old
+fixed-slot limit no longer applies to file sets.
 
 | Address | Current use |
 | --- | --- |
 | `0x7C00` | Stage 1 entry |
-| `0x9100`, `0x9104` | E820 count and entries |
+| `0x94000`, `0x94004` | E820 count and entries |
 | `0xA000` | Stage 2 code |
 | `0xB000` | Protected-mode stub |
 | `0xB200` | 32-bit pre-kernel link address |
 | `0x70000`–`0x73000` | Initial PML4, PDPT, and page directory |
 | `0x100000` | Rust kernel image |
-| `0x2E0000` | Maximum BSS end from the linker assertion |
-| `0x300000` | Rust boot stack top |
+| `0x2E0000` | Maximum kernel/BSS end from the linker assertion |
+| `0x2E0000`–`0x300000` | Pre-kernel and Rust boot stack reservation |
 | `0x800000`–`0x841000` | Rust direct-map page tables |
 | `0x1000000`–`0x2000000` | Graphics back-buffer reservation |
 
@@ -102,7 +101,7 @@ has its files in memory and uses no storage device; board details are in
 | --- | --- |
 | `make kernel64_image` | Build the PC Rust kernel and produce the padded kernel image |
 | `make runMant` | Build the PC disk contents and start QEMU with an e1000 NIC |
-| `make copystuff` | Copy boot files, programs, static content, and modules into the image |
+| `make copystuff` | Copy boot files, programs, and static content into the image |
 | `make arm-build` | Build the basic Pi firmware candidate |
 | `make arm-system` | Build the Pi status, network, and RAM-program system image |
 | `make arm-selftest` | Build the Pi scheduler and process self-test image |
@@ -110,9 +109,9 @@ has its files in memory and uses no storage device; board details are in
 | `make qemu-regression` | Run the PC regression script with `QEMU_DISK` |
 
 The PC build uses Cargo for `x86_64-unknown-none`, then `objcopy` and the
-[Makefile](../Makefile). `copystuff` mounts the partition at offset 1,048,576
-bytes, copies the files, writes the Rust image at LBA 1, and runs
-[copyboot.py](../copyboot.py) for the MBR. The Pi build uses the pinned nightly
+[Makefile](../Makefile). `copystuff` creates or updates the FAT32 image with
+mtools, installs the Rust image as a kernel set, and writes stage 1 to the MBR
+without mounting the partition. The remaining kernel/BSS limit is the window below `0x2E0000`. The Pi build uses the pinned nightly
 toolchain and [build.py](../kernel/arm/rust/build.py). Host tests are described
 in [implementation.md](implementation.md#host-side-rust-tests).
 

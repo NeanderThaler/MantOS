@@ -3,14 +3,17 @@
 //! A [`Target`] switches threads and manages memory. The functions here combine
 //! that with the rules of the [`ProcessTable`], in the order in which it is safe.
 
+use core::fmt::{self, Write};
+
 use crate::blocks::order_for;
 use crate::console::Console;
 use crate::files::FileSystem;
+use crate::messages::Messages;
 use crate::net::stack::Stack;
 use crate::process::{
     Arguments, Error, Process, ProcessTable, Processes, Wait, EXIT_INTERRUPT,
 };
-use crate::sched::State;
+use crate::sched::{State, FIRST_PROCESS_THREAD};
 use crate::terminal::Terminals;
 
 // Results of the system calls that start, wait for and stop processes.
@@ -24,17 +27,26 @@ pub const ERROR_BUSY: i32 = -5;
 pub trait Target: Sized {
     type Files: FileSystem;
     type Console: Console;
+    /// The size of the kernel stack of each thread.
+    const STACK_SIZE: usize;
 
     /// Disables interrupts and returns the previous state.
     fn interrupt_save() -> usize;
     fn interrupt_restore(saved: usize);
+    fn enable_interrupts();
 
     fn current_thread() -> usize;
+    /// Writes one kernel diagnostic line.
+    fn log(text: &str);
     /// The number of the running process, or `None` in a kernel thread.
     fn current_process() -> Option<usize>;
     fn current_id() -> u32;
     fn process_state(process: usize) -> State;
     fn yield_now();
+    /// Prevents a thread switch without disabling interrupts.
+    fn hold();
+    /// Releases one hold and performs a switch that waited for it.
+    fn release();
     fn block_current();
     fn wake(thread: usize);
     fn wait_event(ticks: u32) -> bool;
@@ -48,7 +60,8 @@ pub trait Target: Sized {
     /// Stops the thread of another process.
     fn stop_thread(process: usize);
     /// Makes the thread of an ended process available again.
-    fn release_thread(process: usize);
+    /// Returns how many bytes of its kernel stack the thread used at most.
+    fn release_thread(process: usize) -> usize;
     fn exit_thread() -> !;
 
     /// Used with interrupts disabled, and not kept across a switch.
@@ -56,6 +69,8 @@ pub trait Target: Sized {
     /// Loads a program. Returns the record of its memory and its first address,
     /// or one of the error codes above.
     fn load(path: &str) -> Result<(Process, u64), i32>;
+    /// Loads an ELF image retained in allocator-owned pages.
+    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32>;
     fn free_memory(process: &Process);
     /// Releases everything a process holds except its memory.
     fn release_resources(id: u32);
@@ -69,6 +84,9 @@ pub trait Target: Sized {
     fn used_memory() -> u64;
     /// All timer ticks and those spent idle.
     fn cpu_stats() -> (u64, u64);
+    fn now() -> u64 {
+        Self::cpu_stats().0
+    }
 
     /// Lets an operation use the network, with interrupts disabled. Afterwards the
     /// target sends the queued frames and passes on events.
@@ -76,10 +94,35 @@ pub trait Target: Sized {
 
     /// Used with interrupts disabled, and not kept across a switch.
     fn terminals() -> *mut Terminals;
+    fn messages() -> *mut Messages;
 
-    /// Lets an operation use the files, with interrupts disabled. Returns `None`
-    /// if there are none.
+    /// Allocates one zeroable physical page and its kernel address.
+    fn allocate_page() -> Option<u64>;
+    fn page_pointer(page: u64) -> Option<*mut u8>;
+    fn free_page(page: u64);
+    fn zero_page(page: u64) -> bool;
+    /// Lets pending interrupts and thread switches happen between memory steps.
+    fn pause();
+    /// Finds a free user range for `pages` shared pages.
+    fn shared_range(process: u32, pages: usize) -> Option<u64>;
+    fn map_shared_page(process: u32, address: u64, page: *mut u8, writable: bool) -> bool;
+    fn unmap_shared_page(process: u32, address: u64) -> bool;
+
+    /// Lets an operation use the files without a thread switch. The caller's
+    /// interrupt state is preserved. Returns `None` if there are none.
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
+
+    /// Like [`files`](Self::files), but enables interrupts for this operation.
+    /// The switch before `files` takes its hold is harmless: no file access has
+    /// started, and the next thread cannot still own the filesystem guard.
+    fn files_with_interrupts<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+        let saved = Self::interrupt_save();
+        Self::enable_interrupts();
+        let result = Self::files(operation);
+        let _ = Self::interrupt_save();
+        Self::interrupt_restore(saved);
+        result
+    }
 
     /// Memory of the running process, if it may read it, or also write it. Memory
     /// of length zero is always allowed. Valid until the process changes it.
@@ -127,10 +170,20 @@ fn stopped<T: Target>(process: usize) -> bool {
 fn reap<T: Target>(index: usize) -> i32 {
     let saved = T::interrupt_save();
     let (process, arguments) = locked::<T, _>(|table| table.remove(index));
-    T::release_thread(index);
+    let used = T::release_thread(index);
     T::free_memory(&process);
     free_arguments::<T>(arguments);
     T::interrupt_restore(saved);
+    // Too late for a stack that overflowed, but in time for the next change.
+    if used > T::STACK_SIZE / 4 * 3 {
+        let length = process.name.iter().position(|byte| *byte == 0).unwrap_or(process.name.len());
+        let name = core::str::from_utf8(&process.name[..length]).unwrap_or("?");
+        let _ = writeln!(
+            KernelLog::<T>(core::marker::PhantomData),
+            "kernel stack nearly full: {used} of {} bytes used by {name}",
+            T::STACK_SIZE
+        );
+    }
     process.exit_status
 }
 
@@ -174,28 +227,57 @@ fn make_place<T: Target>() -> Result<(), i32> {
 
 /// Loads a program and starts it. Returns its process ID.
 pub fn start<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
+    start_inner::<T>(path, arguments, None, false)
+}
+
+/// Starts a kernel-owned program, not a child of the calling process.
+pub fn start_detached<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
+    start_inner::<T>(path, arguments, None, true)
+}
+
+/// Starts a saved fallback without accessing the file system.
+pub fn start_memory<T: Target>(
+    path: &str,
+    first: u64,
+    length: usize,
+    arguments: &[&str],
+) -> Result<u32, i32> {
+    start_inner::<T>(path, arguments, Some((first, length)), true)
+}
+
+fn start_inner<T: Target>(
+    path: &str,
+    arguments: &[&str],
+    saved: Option<(u64, usize)>,
+    detached: bool,
+) -> Result<u32, i32> {
     if !Arguments::fit(arguments) {
         return Err(ERROR_INVALID);
     }
     // No other start may choose the same place before this one has filled it.
-    let saved = T::interrupt_save();
-    let result = start_with_interrupts_disabled::<T>(path, arguments);
-    T::interrupt_restore(saved);
+    T::hold();
+    let result = start_held::<T>(path, arguments, saved, detached).map(|(id, _)| id);
+    T::release();
     result
 }
 
-fn start_with_interrupts_disabled<T: Target>(
+fn start_held<T: Target>(
     path: &str,
     arguments: &[&str],
-) -> Result<u32, i32> {
+    saved: Option<(u64, usize)>,
+    detached: bool,
+) -> Result<(u32, usize), i32> {
     while let Some(orphan) = locked::<T, _>(|table| table.orphan()) {
         reap::<T>(orphan);
     }
     make_place::<T>()?;
-    let (memory, entry) = T::load(path)?;
+    let (memory, entry) = match saved {
+        Some((first, length)) => T::load_memory(path, first, length)?,
+        None => T::load(path)?,
+    };
     let arguments = store_arguments::<T>(arguments).inspect_err(|_| T::free_memory(&memory))?;
     // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
-    let parent = T::current_process();
+    let parent = (!detached).then(T::current_process).flatten();
     let (index, id) = locked::<T, _>(|table| table.add(memory, path, arguments, parent));
     if !T::start_thread(index, id, &memory, entry) {
         let (_, arguments) = locked::<T, _>(|table| table.remove(index));
@@ -203,15 +285,60 @@ fn start_with_interrupts_disabled<T: Target>(
         free_arguments::<T>(arguments);
         return Err(ERROR_NO_MEMORY);
     }
-    Ok(id)
+    Ok((id, index))
+}
+
+/// Starts a program from the startup list and records its command and start time.
+pub fn start_startup<T: Target>(
+    command: &'static str,
+    path: &str,
+    arguments: &[&str],
+) -> Result<u32, i32> {
+    T::hold();
+    let result = start_held::<T>(path, arguments, None, true).map(|(id, index)| {
+        locked::<T, _>(|table| table.startup(index, command, T::now()));
+        id
+    });
+    T::release();
+    result
+}
+
+struct KernelLog<T>(core::marker::PhantomData<T>);
+
+impl<T: Target> Write for KernelLog<T> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        T::log(text);
+        Ok(())
+    }
+}
+
+fn report_startup_exit<T: Target>(index: usize, status: i32) {
+    let startup = locked::<T, _>(|table| table.get(index).startup);
+    let Some((command, started)) = startup else {
+        return;
+    };
+    let elapsed = T::now().wrapping_sub(started);
+    if elapsed < 1000 {
+        let _ = write!(
+            KernelLog::<T>(core::marker::PhantomData),
+            "{}: {} ended after {}.{:01} s with status {}\n",
+            crate::settings::STARTUP,
+            command,
+            elapsed / 100,
+            (elapsed % 100) / 10,
+            status
+        );
+    }
 }
 
 /// Ends the running process, or the running kernel thread.
 pub fn exit<T: Target>(status: i32) -> ! {
     if let Some(index) = T::current_process() {
+        crate::messages::release_process::<T>(T::current_id());
         T::release_resources(T::current_id());
         // No other thread may run until this one has stopped.
         let _ = T::interrupt_save();
+        report_startup_exit::<T>(index, status);
         if let Some(waiter) = locked::<T, _>(|table| table.end(index, status)) {
             T::wake(waiter);
         }
@@ -219,21 +346,19 @@ pub fn exit<T: Target>(status: i32) -> ! {
     T::exit_thread()
 }
 
-/// Repeats one step of a wait until it needs no more blocking. Returns the
-/// status of the ended process, or `None` if there was none to wait for.
-fn wait_until_done<T: Target>(
-    step: impl Fn(&mut ProcessTable, usize) -> Result<Wait, Error>,
-) -> Result<Option<i32>, i32> {
+/// Waits for the end of a process and returns its status.
+pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
     loop {
         let saved = T::interrupt_save();
         let thread = T::current_thread();
-        let result = match locked::<T, _>(|table| step(table, thread)) {
+        let result = match locked::<T, _>(|table| {
+            table.wait(id, thread, T::current_process(), stopped::<T>)
+        }) {
             Ok(Wait::Block) => {
                 T::block_current();
                 None
             }
-            Ok(Wait::Ended(index)) => Some(Ok(Some(reap::<T>(index)))),
-            Ok(Wait::Nothing) => Some(Ok(None)),
+            Ok(Wait::Ended(index)) => Some(Ok(reap::<T>(index))),
             Err(error) => Some(Err(code(error))),
         };
         T::interrupt_restore(saved);
@@ -241,18 +366,6 @@ fn wait_until_done<T: Target>(
             return result;
         }
     }
-}
-
-pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
-    let status = wait_until_done::<T>(|table, thread| {
-        table.wait(id, thread, T::current_process(), stopped::<T>)
-    })?;
-    status.ok_or(ERROR_NOT_FOUND)
-}
-
-pub fn wait_all<T: Target>() -> Result<(), i32> {
-    while wait_until_done::<T>(|table, thread| table.wait_all(thread, stopped::<T>))?.is_some() {}
-    Ok(())
 }
 
 pub fn kill<T: Target>(id: u32) -> Result<(), i32> {
@@ -264,8 +377,10 @@ fn kill_with_status<T: Target>(id: u32, status: i32) -> Result<(), i32> {
     let result =
         locked::<T, _>(|table| table.prepare_kill(id, T::current_process(), stopped::<T>));
     if let Ok(index) = result {
+        crate::messages::release_process::<T>(id);
         T::release_resources(id);
         T::stop_thread(index);
+        report_startup_exit::<T>(index, status);
         match locked::<T, _>(|table| table.end(index, status)) {
             Some(waiter) => T::wake(waiter),
             None => {
@@ -300,32 +415,75 @@ pub fn end_terminal<T: Target>(terminal: u64) {
     T::interrupt_restore(saved);
 }
 
-/// Ends the program in the foreground of a shell: the one it waits for, and
-/// any that this one waits for in turn. Returns `false` if there is none.
-pub fn interrupt_foreground<T: Target>(shell: u32) -> bool {
-    let saved = T::interrupt_save();
-    let mut interrupted = false;
-    let mut spared = None;
-    while let Some(id) = locked::<T, _>(|table| table.foreground(shell, spared)) {
-        if kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok() {
-            interrupted = true;
-        } else if spared.replace(id).is_some() {
-            // Only the caller itself cannot be ended, so this does not happen.
-            break;
-        }
-    }
-    T::interrupt_restore(saved);
-    interrupted
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum InterruptResult {
+    Ended,
+    Marked,
+    Missing,
 }
 
-/// Ends a program and those it waits for, as Ctrl+C should. Returns `false` if
-/// it has already ended.
-pub fn interrupt<T: Target>(id: u32) -> bool {
+fn interrupt_one<T: Target>(id: u32) -> InterruptResult {
+    let action = locked::<T, _>(|table| {
+        let index = table.find(id)?;
+        Some((index, table.interrupt(index)))
+    });
+    let Some((index, action)) = action else {
+        return InterruptResult::Missing;
+    };
+    match action {
+        Some(false) => {
+            T::wake(FIRST_PROCESS_THREAD + index);
+            T::notify();
+            InterruptResult::Marked
+        }
+        Some(true) | None => {
+            if kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok() {
+                InterruptResult::Ended
+            } else {
+                InterruptResult::Missing
+            }
+        }
+    }
+}
+
+/// Handles the foreground chain from its innermost program outwards. A program
+/// that takes Ctrl+C itself stops the chain, leaving its waiting parent alive.
+fn interrupt_chain<T: Target>(shell: u32, target: Option<u32>) -> InterruptResult {
     let saved = T::interrupt_save();
-    interrupt_foreground::<T>(id);
-    let interrupted = kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok();
+    let mut spared = None;
+    let mut result = InterruptResult::Missing;
+    while let Some(id) = locked::<T, _>(|table| table.foreground(shell, spared)) {
+        result = interrupt_one::<T>(id);
+        match result {
+            InterruptResult::Ended => {}
+            InterruptResult::Marked => {
+                T::interrupt_restore(saved);
+                return result;
+            }
+            InterruptResult::Missing => {
+                if spared.replace(id).is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(id) = target {
+        result = interrupt_one::<T>(id);
+    }
     T::interrupt_restore(saved);
-    interrupted
+    result
+}
+
+/// Handles the program in the foreground of a shell and its descendants.
+/// Returns `false` if there is none.
+pub fn interrupt_foreground<T: Target>(shell: u32) -> bool {
+    interrupt_chain::<T>(shell, None) != InterruptResult::Missing
+}
+
+/// Handles a program and those it waits for. Returns `true` only if the program
+/// itself ended; a first Ctrl+C merely marks it and the caller keeps waiting.
+pub fn interrupt<T: Target>(id: u32) -> bool {
+    interrupt_chain::<T>(id, Some(id)) == InterruptResult::Ended
 }
 
 pub fn is_running<T: Target>(id: u32) -> bool {
@@ -337,21 +495,46 @@ pub(crate) mod tests {
     extern crate std;
 
     use super::*;
-    use crate::files::{example_image, RamFileSystem};
+    use crate::files::{RamEntry, RamFileSystem};
     use std::boxed::Box;
     use std::cell::RefCell;
     use std::string::String;
     use std::vec::Vec;
+
+    static FALLBACK_IMAGE: [u8; 5000] = [b'f'; 5000];
+
+    static TEST_ROOT: [RamEntry<'static>; 3] = [
+        RamEntry::file("hello.txt", crate::files::EXAMPLE_HELLO),
+        RamEntry::directory("docs", crate::files::EXAMPLE_DOCS),
+        RamEntry::directory("MantOS", &[
+        RamEntry::directory("conf", &[
+            RamEntry::file("modules.yml", b"modules:\n  - test-module\n"),
+        ]),
+        RamEntry::directory("kernel", &[
+            RamEntry::directory("current", &[
+                RamEntry::file("test-module", b"current"),
+            ]),
+            RamEntry::directory("fallback", &[
+                RamEntry::file("test-module", &FALLBACK_IMAGE),
+            ]),
+        ]),
+    ])];
 
     /// A target without real threads: each test plays them itself.
     pub(crate) struct Machine {
         table: ProcessTable,
         states: Vec<State>,
         current: Option<usize>,
+        current_id: u32,
+        ticks: u64,
+        messages: Messages,
         startable: bool,
         /// Blocks in use, and how many more there are.
         blocks: usize,
         available: usize,
+        map_fails: bool,
+        pause_kills: bool,
+        module_files: bool,
         freed: Vec<u64>,
         woken: Vec<usize>,
         /// Memory of the running process, from address zero.
@@ -364,9 +547,15 @@ pub(crate) mod tests {
             table: ProcessTable::new(),
             states: Vec::new(),
             current: None,
+            current_id: 7,
+            ticks: 0,
+            messages: Messages::new(),
             startable: true,
             blocks: 0,
             available: usize::MAX,
+            map_fails: false,
+            pause_kills: false,
+            module_files: false,
             freed: Vec::new(),
             woken: Vec::new(),
             memory: Vec::new(),
@@ -381,8 +570,81 @@ pub(crate) mod tests {
     pub(crate) fn set_running(process: Option<usize>, memory: &[u8]) {
         machine(|machine| {
             machine.current = process;
+            machine.current_id = 7;
             machine.memory = memory.to_vec();
         });
+    }
+
+    pub(crate) fn set_current_id(id: u32) {
+        machine(|machine| machine.current_id = id);
+    }
+
+    pub(crate) fn reset_messages() {
+        machine(|machine| machine.messages = Messages::new());
+    }
+
+    pub(crate) fn set_ticks(ticks: u64) {
+        machine(|machine| machine.ticks = ticks);
+    }
+
+    pub(crate) fn set_available(available: usize) {
+        machine(|machine| machine.available = available);
+    }
+
+    pub(crate) fn process_count() -> usize {
+        machine(|machine| machine.table.count())
+    }
+
+    pub(crate) fn set_module_files(value: bool) {
+        machine(|machine| machine.module_files = value);
+    }
+
+    pub(crate) fn reset_processes() {
+        let ids = locked::<Machine, _>(|table| {
+            table.used().map(|index| table.get(index).id).collect::<Vec<_>>()
+        });
+        for id in ids {
+            let _ = kill::<Machine>(id);
+            let _ = wait::<Machine>(id);
+        }
+        machine(|machine| machine.messages = Messages::new());
+    }
+
+    pub(crate) fn block_count() -> usize {
+        machine(|machine| machine.blocks)
+    }
+
+    pub(crate) fn set_startable(value: bool) {
+        machine(|machine| machine.startable = value);
+    }
+
+    pub(crate) fn crash_process(id: u32) {
+        crate::messages::release_process::<Machine>(id);
+        machine(|machine| {
+            if let Some(index) = machine.table.find(id) {
+                machine.table.end(index, crate::process::EXIT_FAULT);
+                let length = machine.states.len().max(index + 1);
+                machine.states.resize(length, State::Empty);
+                machine.states[index] = State::Exited;
+            }
+        });
+    }
+
+    pub(crate) fn fail_map(value: bool) {
+        machine(|machine| machine.map_fails = value);
+    }
+
+    pub(crate) fn kill_on_pause(value: bool) {
+        machine(|machine| machine.pause_kills = value);
+    }
+
+    pub(crate) fn with_messages<R>(operation: impl FnOnce(&mut Messages) -> R) -> R {
+        let messages = machine(|machine| &mut machine.messages as *mut Messages);
+        operation(unsafe { &mut *messages })
+    }
+
+    pub(crate) fn message_blocks() -> usize {
+        machine(|machine| machine.blocks)
     }
 
     pub(crate) fn user_memory() -> Vec<u8> {
@@ -428,6 +690,10 @@ pub(crate) mod tests {
             0
         }
         fn interrupt_restore(_: usize) {}
+        fn enable_interrupts() {}
+        fn log(text: &str) {
+            machine(|machine| machine.printed.push_str(text));
+        }
         fn current_thread() -> usize {
             0
         }
@@ -435,12 +701,14 @@ pub(crate) mod tests {
             machine(|machine| machine.current)
         }
         fn current_id() -> u32 {
-            7
+            machine(|machine| machine.current_id)
         }
         fn process_state(process: usize) -> State {
             machine(|machine| machine.states.get(process).copied().unwrap_or(State::Empty))
         }
         fn yield_now() {}
+        fn hold() {}
+        fn release() {}
         /// The other threads run, and process 0 ends meanwhile.
         fn block_current() {
             let waiter = locked::<Self, _>(|table| table.end(0, 42));
@@ -453,7 +721,11 @@ pub(crate) mod tests {
             machine(|machine| machine.woken.push(thread));
         }
         fn wait_event(ticks: u32) -> bool {
+            machine(|machine| machine.ticks = machine.ticks.saturating_add(u64::from(ticks)));
             ticks == 1
+        }
+        fn now() -> u64 {
+            machine(|machine| machine.ticks)
         }
         fn notify() {}
         fn return_event() {}
@@ -470,11 +742,13 @@ pub(crate) mod tests {
         fn stop_thread(process: usize) {
             machine(|machine| machine.states[process] = State::Exited);
         }
-        fn release_thread(process: usize) {
+        const STACK_SIZE: usize = 16384;
+        fn release_thread(process: usize) -> usize {
             machine(|machine| {
                 assert_eq!(machine.states[process], State::Exited, "still uses its stack");
                 machine.states[process] = State::Empty;
             });
+            0
         }
         fn exit_thread() -> ! {
             panic!("thread ended")
@@ -483,7 +757,14 @@ pub(crate) mod tests {
             machine(|machine| &mut machine.table as *mut ProcessTable)
         }
         fn load(path: &str) -> Result<(Process, u64), i32> {
-            if path != "/bin/good" {
+            if path != "/bin/good" && !path.starts_with("/MantOS/kernel/current/") {
+                return Err(ERROR_NOT_FOUND);
+            }
+            let pages = Process { image_pages: 3, stack_pages: 2, ..Process::EMPTY };
+            Ok((Process { page_directory: 0x7000, ..pages }, 0x400000))
+        }
+        fn load_memory(path: &str, _: u64, _: usize) -> Result<(Process, u64), i32> {
+            if !path.starts_with("/MantOS/kernel/fallback/") {
                 return Err(ERROR_NOT_FOUND);
             }
             let pages = Process { image_pages: 3, stack_pages: 2, ..Process::EMPTY };
@@ -531,6 +812,38 @@ pub(crate) mod tests {
                 result
             })
         }
+        fn messages() -> *mut Messages {
+            machine(|machine| &mut machine.messages as *mut Messages)
+        }
+        fn allocate_page() -> Option<u64> {
+            Self::allocate_block(0).map(|page| page as u64)
+        }
+        fn page_pointer(page: u64) -> Option<*mut u8> {
+            Some(page as *mut u8)
+        }
+        fn free_page(page: u64) {
+            Self::free_block(page as *mut u8, 0);
+        }
+        fn zero_page(page: u64) -> bool {
+            unsafe { core::ptr::write_bytes(page as *mut u8, 0, 4096) };
+            true
+        }
+        fn pause() {
+            let kill = machine(|machine| core::mem::take(&mut machine.pause_kills));
+            if kill {
+                let id = machine(|machine| machine.current_id);
+                crate::messages::release_process::<Self>(id);
+            }
+        }
+        fn shared_range(_: u32, _: usize) -> Option<u64> {
+            Some(0x1000_0000)
+        }
+        fn map_shared_page(_: u32, _: u64, _: *mut u8, _: bool) -> bool {
+            !machine(|machine| machine.map_fails)
+        }
+        fn unmap_shared_page(_: u32, _: u64) -> bool {
+            true
+        }
         fn terminals() -> *mut Terminals {
             std::thread_local! {
                 static TERMINALS: *mut Terminals = Box::into_raw(Box::new(Terminals::new()));
@@ -538,7 +851,11 @@ pub(crate) mod tests {
             TERMINALS.with(|terminals| *terminals)
         }
         fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
-            Some(operation(&mut example_image()))
+            if machine(|machine| machine.module_files) {
+                Some(operation(&mut RamFileSystem::new(&TEST_ROOT)))
+            } else {
+                Some(operation(&mut crate::files::example_image()))
+            }
         }
         fn user_memory(address: u64, length: usize, _: bool) -> Option<*mut [u8]> {
             machine(|machine| {
@@ -591,6 +908,134 @@ pub(crate) mod tests {
         machine(|machine| {
             assert_eq!((&machine.woken[..], &machine.freed[..]), (&[0][..], &[0x7000][..]));
         });
+    }
+
+    fn running_index(id: u32) -> usize {
+        locked::<Machine, _>(|table| table.find(id).unwrap())
+    }
+
+    fn register_interrupt(id: u32) -> u64 {
+        let index = running_index(id);
+        set_running(Some(index), b"");
+        set_current_id(id);
+        crate::syscall::dispatch::<Machine>(crate::syscall::SYS_INTERRUPTED, 0, 0, 0)
+    }
+
+    #[test]
+    fn ctrl_c_marks_once_and_a_second_press_ends() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        assert_eq!(register_interrupt(id), 0);
+        assert!(!interrupt::<Machine>(id));
+        assert!(is_running::<Machine>(id));
+        set_running(None, b"");
+        assert!(interrupt::<Machine>(id));
+        assert!(!is_running::<Machine>(id));
+    }
+
+    #[test]
+    fn interrupted_call_takes_the_mark_and_normal_program_still_ends() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        assert_eq!(register_interrupt(id), 0);
+        assert!(!interrupt::<Machine>(id));
+        assert_eq!(crate::syscall::dispatch::<Machine>(crate::syscall::SYS_INTERRUPTED, 0, 0, 0), 1);
+        assert_eq!(crate::syscall::dispatch::<Machine>(crate::syscall::SYS_INTERRUPTED, 0, 0, 0), 0);
+        set_running(None, b"");
+        assert!(!interrupt::<Machine>(id));
+        assert!(interrupt::<Machine>(id));
+
+        let normal = start::<Machine>("/bin/good", &[]).unwrap();
+        assert!(interrupt::<Machine>(normal));
+        assert!(!is_running::<Machine>(normal));
+    }
+
+    #[test]
+    fn kill_still_ends_a_program_that_takes_ctrl_c() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        assert_eq!(register_interrupt(id), 0);
+        assert!(!interrupt::<Machine>(id));
+        set_running(None, b"");
+        assert_eq!(kill::<Machine>(id), Ok(()));
+        assert!(!is_running::<Machine>(id));
+    }
+
+    #[test]
+    fn a_mark_wakes_a_waiting_thread() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(id);
+        assert_eq!(register_interrupt(id), 0);
+        machine(|machine| machine.states[index] = State::Blocked);
+        set_running(None, b"");
+        assert!(!interrupt::<Machine>(id));
+        machine(|machine| assert!(machine.woken.contains(&(FIRST_PROCESS_THREAD + index))));
+        assert!(is_running::<Machine>(id));
+    }
+
+    #[test]
+    fn startup_exit_is_reported_only_within_ten_seconds() {
+        set_ticks(0);
+        let early = start_startup::<Machine>("/bin/good 7", "/bin/good", &[]).unwrap();
+        set_ticks(30);
+        assert_eq!(kill_with_status::<Machine>(early, 1), Ok(()));
+        assert_eq!(printed(), "/MantOS/conf/startup.yml: /bin/good 7 ended after 0.3 s with status 1\n");
+        machine(|machine| assert_eq!(machine.table.count(), 0));
+
+        let late = start_startup::<Machine>("/bin/good 8", "/bin/good", &[]).unwrap();
+        set_ticks(1030);
+        assert_eq!(kill_with_status::<Machine>(late, 1), Ok(()));
+        assert_eq!(printed(), "");
+    }
+
+    #[test]
+    fn a_startup_fault_is_reported_and_reaped_after_exit() {
+        let id = start_startup::<Machine>("/bin/good", "/bin/good", &[]).unwrap();
+        let index = running_index(id);
+        set_running(Some(index), b"");
+        set_current_id(id);
+        let result = std::panic::catch_unwind(|| exit::<Machine>(crate::process::EXIT_FAULT));
+        assert!(result.is_err());
+        assert_eq!(printed(), "/MantOS/conf/startup.yml: /bin/good ended after 0.0 s with status 139\n");
+        machine(|machine| machine.states[index] = State::Exited);
+        set_running(None, b"");
+        let next = start::<Machine>("/bin/good", &[]).unwrap();
+        assert_ne!(next, id);
+        machine(|machine| {
+            assert_eq!(machine.table.count(), 1);
+            assert_eq!(machine.freed, [0x7000]);
+        });
+    }
+
+    fn wait_chain(shell: u32, parent: u32, child: u32) {
+        let shell_index = running_index(shell);
+        let parent_index = running_index(parent);
+        locked::<Machine, _>(|table| {
+            table.wait(child, FIRST_PROCESS_THREAD + parent_index, Some(parent_index), |_| false).unwrap();
+            table.wait(parent, FIRST_PROCESS_THREAD + shell_index, Some(shell_index), |_| false).unwrap();
+        });
+    }
+
+    #[test]
+    fn interrupt_ends_target_after_its_normal_child() {
+        let shell = start::<Machine>("/bin/good", &[]).unwrap();
+        let parent = start::<Machine>("/bin/good", &[]).unwrap();
+        let child = start::<Machine>("/bin/good", &[]).unwrap();
+        wait_chain(shell, parent, child);
+        set_running(Some(running_index(shell)), b"");
+        assert!(interrupt::<Machine>(parent));
+        assert!(!is_running::<Machine>(parent));
+        assert!(!is_running::<Machine>(child));
+    }
+
+    #[test]
+    fn interrupt_marks_registered_parent_after_its_normal_child() {
+        let shell = start::<Machine>("/bin/good", &[]).unwrap();
+        let parent = start::<Machine>("/bin/good", &[]).unwrap();
+        let child = start::<Machine>("/bin/good", &[]).unwrap();
+        wait_chain(shell, parent, child);
+        assert_eq!(register_interrupt(parent), 0);
+        set_running(Some(running_index(shell)), b"");
+        assert!(!interrupt::<Machine>(parent));
+        assert!(is_running::<Machine>(parent));
+        assert!(!is_running::<Machine>(child));
     }
 
     #[test]

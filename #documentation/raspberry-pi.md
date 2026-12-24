@@ -3,11 +3,17 @@
 ## What runs on the board today
 
 The board is a Raspberry Pi 1 Model B+. Linux is its normal system, and MantOS runs for a limited time.
-Native MantOS has run the ST7789 status display, a web server and a telnet shell. Programs can use about 440 MiB of memory. The PC received six native UDP events and a verified reply. All these results are from 2026-12-22. See [Results on the board](#results-on-the-board).
+It has a shell on the small display with a USB keyboard, kernel messages on an HDMI monitor, a web server, a telnet shell, and files over the network with 2 to 4 MB/s. Modules that crash are replaced while it runs. Programs can use about 440 MiB of memory. Not tested on the board: a USB mouse, and unplugging the keyboard or the network cable during a run. See [Results on the board](#results-on-the-board).
 
-The image in [system.rs](../kernel/arm/rust/src/system.rs) starts these programs from files in its own image; only `/tmp` in memory is writable. It has no SD card code. It stops after a time limit and lets the watchdog return to Linux. The [ARM README](../kernel/arm/rust/README.md) lists all images and build commands.
+The [system image](../kernel/arm/rust/src/system.rs) normally stops after a time limit and lets the watchdog return to Linux. `restart` and `--seconds 0` use the same watchdog. The main thread refreshes it once per second, but only if the USB thread has worked since the last time. So a kernel that hangs, or one that nobody can reach any more, ends in Linux after about 12 seconds. A user program that never ends does not reset the board. The [ARM README](../kernel/arm/rust/README.md) lists all images and build commands.
 
-There is no serial console. Tests use the ACT LED, packets and the SD log. Build and emulate first. A board run needs the rules and the manual procedure below.
+There is no serial console. Tests use the ACT LED, packets and the SD log. Human-readable kernel text is retained in memory and can be read with `msh`'s `log` or `log -f` command, and on an HDMI monitor. Build and emulate first. A board run needs the rules and the manual procedure below.
+
+## HDMI kernel console
+
+The `mantos-system` image mirrors the shared 16 KiB kernel text log to HDMI: 120 columns and `height / 16` rows (at most 37) of the 8×16 Spleen font, light grey on black. Row 0 stays fixed and shows the MantOS version, available memory in MB and elapsed ticks; later rows wrap and scroll. The ST7789 status display continues to work independently. Other images do not enable HDMI. Firmware refusals are written to the log, and MantOS continues without an HDMI thread.
+
+QEMU's `raspi1ap` check takes a framebuffer screenshot and reads the header and web-server line with the same font. This checks the mailbox and renderer, not the physical monitor or board timing. On the board, the firmware gave a picture of 960x600 and the text was readable on a monitor on 2026-12-23.
 
 ## Recovery rules for every phase
 
@@ -16,7 +22,7 @@ There is no serial console. Tests use the ACT LED, packets and the SD log. Build
 - MantOS writes only to free slots of the verified `/MANTOS.LOG`. It never changes FAT files, directories, boot files or the partition table.
 - Linux stays the normal system. Do not replace its kernel, partitions or card contents.
 - Start MantOS once through `tryboot` with an exactly pinned image. A new image, log layout or boot ID needs a new review.
-- The watchdog returns to Linux. Never use kexec or force a Linux reboot.
+- The watchdog returns to Linux. Never use kexec or force a Linux reboot. A `restart` request only stops future refreshes; it never feeds the watchdog or extends its current deadline. A hanging kernel therefore still resets when the already-armed watchdog expires.
 - After return, compare boot files, the partition table and card content. For log trials, compare the expected sectors too.
 - Runs of the system image take about one minute. Longer runs need a reason.
 - The operator has approved such runs in general, also with new images, as long as all rules here are kept. Ask before anything else, such as other writes to the card, formatting, or changes to Linux.
@@ -150,6 +156,17 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-22 | Memory allocation | Passed twice | 439 MiB filled and checked |
 | 2026-12-22 | Dynamic process tables | Passed twice | 1,000 programs in 23.4 s |
 | 2026-12-22 | DHCP, DNS, `ping`, `/tmp` and files over the network | Passed twice | Up 733 KB/s, down 27 KB/s |
+| 2026-12-22 | Faster sending, `alloc` | Passed | Up 774 KB/s, down 799 KB/s |
+| 2026-12-23 | Shell on the display, USB keyboard, new USB thread | **Failed** | The shell appeared, the network did not |
+| 2026-12-23 | Network first, password, `fetch`, messages, kernel log, 960x600 picture from the firmware | Passed, except the USB keyboard | Network up after 2.3 s; up 775 KB/s, down 793 KB/s; 201 programs; ports of the keyboard had no power; `ec5054892c64…` |
+| 2026-12-23 | The same with powered USB ports, and `restart` | Passed, except the USB keyboard; HDMI text readable | Keyboard seen as a slow device, but asked with packets that are too large; up 763 KB/s, down 789 KB/s; `489be6b90f7f…` |
+| 2026-12-23 | USB keyboard (low speed, behind the hub) and shell on the display | **Passed** | Keyboard found after 1.6 s, programs started by typing; up 737 KB/s, but down 552 KB/s while it is polled; `2a04702a6ee3…` |
+| 2026-12-23 | Keyboard and empty ports asked less often | Passed | Up 829 KB/s, but still down 524 KB/s: the thread slept until the next clock tick after sending; `894968538598…` |
+| 2026-12-23 | Looking for answers at once instead of at the next clock tick | **Passed** | With the keyboard plugged in: up 3,872 KB/s, down 3,341 KB/s; 200 programs over the network in 1.7 s instead of 6.7 s; `f2c49f721d80…` |
+| 2026-12-23 | Files with a running clock, protected program memory, random TCP numbers, answer to Ctrl+C | **Passed** | Messages between programs: 0.7 ms for 4 KiB, 90 ms for 1 MiB in shared memory; up 2,602 KB/s, down 3,745 KB/s; `0376463cd3a3…` |
+| 2026-12-23 | Module manager; the watchdog notices a USB thread that hangs | **Passed** | A module crashed on purpose, its fallback answered, and a new version replaced it, all in 1.2 s; up 1,937 KB/s, down 3,065 KB/s; `342b748f86f1…` |
+| 2026-12-23 | The same, merged with the code for the tablet | **Passed** | Up 2,698 to 2,778 KB/s, down 3,156 to 3,897 KB/s in three rounds; messages: 0.5 ms for a small one, 60 ms for 1 MiB; `ca82761e0ad8…` |
+| 2026-12-24 | Kernel stacks of 32 KiB instead of 16, merged with the sharp tablet desktop | **Passed** | No stack was nearly full; up 2,604 to 3,274 KB/s, down 3,320 to 3,713 KB/s in three rounds; messages: 0.8 ms for a small one, 60 ms for 1 MiB; 201 programs in 2.1 s; `b9fb58fea219…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)
@@ -196,7 +213,15 @@ Two runs started 300 and then 1,000 sleeping programs. The second took 23.4 seco
 
 Two runs of one minute with the image `87156e81836f…` (520,308 bytes). The router gave the address, gateway and DNS server. `nslookup` and `ping` reached `example.com` on the internet in 20 to 40 ms. The PC sent a program to `/tmp` with `curl`, and it ran. 300 KB came back unchanged; a wrong password was refused. 200 more programs ran beside this. Extra offline time was 79.7 seconds in the first run. Boot files, partition table and p3 were unchanged.
 
-Sending from the board is slow, because MantOS waits for the confirmation of each segment.
+Sending from the board was slow, because MantOS waited for the confirmation of each segment.
+
+### Faster sending and `alloc` on the board (2026-12-22; passed)
+
+One run of one minute with the image `854db463e3e1` (551,236 bytes), made with the scripts of the [raspberry-pi skill](../.github/skills/raspberry-pi/SKILL.md#run-mantos-on-the-board). MantOS now sends several segments before it waits. 1 MB went to the board with 774 KB/s and came back unchanged with 799 KB/s, instead of 27 KB/s before. The program `worker` used a heap with `alloc`. Name lookup, `ping` to the internet, a program sent over the network and 200 more programs worked too. Linux answered after 245 seconds; its own start takes about 165 of them. Boot files, partition table and p3 were unchanged.
+
+### Shell on the display and the new USB thread (2026-12-23; failed)
+
+One run of one minute with the image `154adce1087b` (642,860 bytes). The shell appeared on the display. MantOS did not appear in the network, although the emulated Pi had passed all checks. The new USB thread serves the network chip and the keyboard, so the keyboard probably did not work either; nobody typed. Linux came back after 246 seconds as usual, and the card was unchanged. The image with the hash `854db463e3e1` is the last one with a working network.
 
 ## Lessons
 
@@ -204,6 +229,7 @@ Sending from the board is slow, because MantOS waits for the confirmation of eac
 - USB power took 0.528 seconds. The old 0.5-second limit was too short. The fixed image sends requests separately and allows three seconds.
 - kexec did not return in the old tests. It is no longer part of recovery.
 - A boot ID change and SSH return prove recovery, not MantOS entry. Use an observed LED, packets or the SD log.
+- QEMU has neither the USB hub with the network chip nor transactions through a hub. A change to the USB code is not finished before a run on the board.
 - QEMU does not model all watchdog, cache, card timing or real network behavior. Keep a board check for those claims.
 - RAM diagnostic buffers do not survive reset. Use the SD log or another independent observation.
 

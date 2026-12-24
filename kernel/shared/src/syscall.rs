@@ -3,7 +3,7 @@
 //! Each target reads the number and arguments from its registers, answers the
 //! calls that need its own drivers, and passes the others to [`dispatch`].
 
-use crate::{console, file_calls, keyboard_layout, net, terminal_calls};
+use crate::{console, file_calls, keyboard_layout, net, terminal_calls, text_log};
 use crate::process::{ProcessTable, EXIT_INTERRUPT, MAX_ARGUMENTS, TERMINAL_CLOSED};
 use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
 
@@ -84,10 +84,27 @@ pub const SYS_DNS_SERVER: u64 = 63;
 pub const SYS_PING_SEND: u64 = 64;
 pub const SYS_PING_RECEIVE: u64 = 65;
 pub const SYS_FS_DELETE: u64 = 66;
-pub const SYS_WIFI_SCAN: u64 = 67;
-pub const SYS_WIFI_NETWORKS: u64 = 68;
-pub const SYS_WIFI_CONNECT: u64 = 69;
-pub const SYS_WIFI_STATUS: u64 = 70;
+pub const SYS_NET_CONNECT: u64 = 67;
+pub const SYS_FS_MAKE_DIR: u64 = 68;
+pub const SYS_RANDOM: u64 = 69;
+pub const SYS_REGISTER: u64 = 70;
+pub const SYS_UNREGISTER: u64 = 71;
+pub const SYS_CALL: u64 = 72;
+pub const SYS_RECEIVE: u64 = 73;
+pub const SYS_REPLY: u64 = 74;
+pub const SYS_SHARE_CREATE: u64 = 75;
+pub const SYS_SHARE_MAP: u64 = 76;
+pub const SYS_SHARE_UNMAP: u64 = 77;
+pub const SYS_LOG_READ: u64 = 78;
+pub const SYS_RESTART: u64 = 79;
+pub const SYS_INTERRUPTED: u64 = 80;
+pub const SYS_MODULE_STATUS: u64 = 81;
+pub const SYS_MODULE_CONTROL: u64 = 82;
+pub const SYS_MODULE_LIST: u64 = 83;
+pub const SYS_WIFI_SCAN: u64 = 84;
+pub const SYS_WIFI_NETWORKS: u64 = 85;
+pub const SYS_WIFI_CONNECT: u64 = 86;
+pub const SYS_WIFI_STATUS: u64 = 87;
 /// Battery percent in bits 0..7 and whether a cable supplies power in bit 8, or -1
 /// if there is no battery.
 pub const SYS_BATTERY: u64 = 100;
@@ -116,19 +133,35 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_RUN_WITH_ARGS => run::<T>(first, second, third),
         SYS_WAIT => wait::<T>(first),
         SYS_KILL => kill::<T>(first),
+        SYS_INTERRUPTED => interrupted::<T>(),
         SYS_YIELD => {
             T::yield_now();
             0
         }
-        SYS_WAIT_EVENT => u64::from(T::wait_event(u32::try_from(first).unwrap_or(u32::MAX))),
+        SYS_WAIT_EVENT => {
+            let requested = u32::try_from(first).unwrap_or(u32::MAX);
+            u64::from(T::wait_event(requested))
+        }
+        SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
+        SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
+        SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),
         SYS_GETPID => u64::from(T::current_id()),
         SYS_ARGUMENT_COUNT => argument_count::<T>(),
         SYS_ARGUMENT => argument::<T>(first, second, third),
         SYS_PS => processes::<T>(first, second),
         SYS_TICKS => ticks::<T>(first),
         SYS_SYSTEM_INFO => system_info_call::<T>(first),
+        SYS_LOG_READ => log_read::<T>(first, second, third),
         SYS_PROCESS_LIST => process_list::<T>(first, second, third),
         SYS_PROCESS_NAME => process_name::<T>(first, second, third),
+        SYS_REGISTER => crate::messages::register::<T>(first) as u64,
+        SYS_UNREGISTER => crate::messages::unregister::<T>(first) as u64,
+        SYS_CALL => crate::messages::call_service::<T>(first) as u64,
+        SYS_RECEIVE => crate::messages::receive_service::<T>(first) as u64,
+        SYS_REPLY => crate::messages::reply_service::<T>(first) as u64,
+        SYS_SHARE_CREATE => crate::messages::share_create::<T>(first, second) as u64,
+        SYS_SHARE_MAP => crate::messages::share_map_call::<T>(first) as u64,
+        SYS_SHARE_UNMAP => crate::messages::share_unmap_call::<T>(first) as u64,
         SYS_DNS_SERVER => T::network(|stack| u64::from(stack.dns_server())),
         SYS_WRITE_CHAR => console::write_char::<T>(first as u8),
         SYS_WRITE_BYTES => console::write_bytes::<T>(first, second),
@@ -147,6 +180,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_FS_READ_RANGE => file_calls::read_range::<T>(first, second, third),
         SYS_FS_WRITE => file_calls::write::<T>(first, second, third),
         SYS_FS_DELETE => file_calls::delete::<T>(first),
+        SYS_FS_MAKE_DIR => file_calls::make_directory::<T>(first),
         SYS_FS_EXISTS => file_calls::exists::<T>(first),
         SYS_FS_IS_DIR => file_calls::is_directory::<T>(first),
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
@@ -178,6 +212,7 @@ pub fn copy_path<T: Target>(address: u64, output: &mut [u8; PATH_CAPACITY]) -> O
     None
 }
 
+#[inline(never)]
 fn run<T: Target>(path: u64, arguments: u64, count: u64) -> u64 {
     if count > MAX_ARGUMENTS as u64 {
         return ERROR_INVALID_PATH;
@@ -216,11 +251,19 @@ fn wait<T: Target>(id: u64) -> u64 {
     if terminal_calls::take_interrupt::<T>() && runtime::interrupt::<T>(id as u32) {
         return negative(EXIT_INTERRUPT);
     }
+    // A marked program is still running; its parent keeps waiting for it.
     match runtime::wait::<T>(id as u32) {
         Ok(status) => negative(status),
         Err(ERROR_BUSY) => negative(ERROR_BUSY),
         Err(_) => negative(ERROR_NOT_FOUND),
     }
+}
+
+fn interrupted<T: Target>() -> u64 {
+    let Some(index) = T::current_process() else {
+        return 0;
+    };
+    u64::from(locked::<T, _>(|table| table.take_interrupted(index)))
 }
 
 fn kill<T: Target>(id: u64) -> u64 {
@@ -243,6 +286,7 @@ fn argument_count<T: Target>() -> u64 {
     })
 }
 
+#[inline(never)]
 fn argument<T: Target>(index: u64, address: u64, capacity: u64) -> u64 {
     if index >= MAX_ARGUMENTS as u64 || capacity > PATH_CAPACITY as u64 {
         return ERROR_INVALID_OUTPUT;
@@ -345,6 +389,41 @@ fn ticks<T: Target>(address: u64) -> u64 {
     } else {
         ERROR_INVALID_OUTPUT
     }
+}
+
+/// Large buffers stay out of `dispatch`: its stack is below every other call.
+#[inline(never)]
+fn log_read<T: Target>(cursor_address: u64, address: u64, capacity: u64) -> u64 {
+    if capacity > text_log::READ_CAPACITY as u64 {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let mut cursor = text_log::LogCursor::new();
+    let cursor_bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(cursor).cast::<u8>(),
+            size_of::<text_log::LogCursor>(),
+        )
+    };
+    if !T::copy_from_user(cursor_address, cursor_bytes) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let mut output = [0; text_log::READ_CAPACITY];
+    let saved = T::interrupt_save();
+    let length = text_log::read(&mut cursor, &mut output[..capacity as usize]);
+    T::interrupt_restore(saved);
+    if !T::copy_to_user(address, &output[..length]) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let cursor_bytes = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::addr_of!(cursor).cast::<u8>(),
+            size_of::<text_log::LogCursor>(),
+        )
+    };
+    if !T::copy_to_user(cursor_address, cursor_bytes) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    length as u64
 }
 
 fn system_info_call<T: Target>(address: u64) -> u64 {

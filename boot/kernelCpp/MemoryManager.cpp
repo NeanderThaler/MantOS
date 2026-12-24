@@ -32,9 +32,9 @@ uint32_t MemoryManager::reserveMemoryAddress(size_t size) {
 void MemoryManager::printMemoryInfo(Screen* screen){
     screen->printNewLine("Memory Info");
     char textbuf[128];
-    uint32_t* num = (uint32_t*) 0x9100;
+    uint16_t* num = (uint16_t*) 0x94000;
     for (int i=0;i<*num;i++) {
-        meminfoPage *page = (meminfoPage *)( 0x9104+(i* (24)) );
+        meminfoPage *page = (meminfoPage *)( 0x94004+(i* (24)) );
         snprintf(textbuf, sizeof textbuf, "   Base%x %x Length%x %x |%x|%x ", page->base0, page->base1, page->length0,
                  page->length1,page->type,page->acpi);
         screen->printNewLine(textbuf);

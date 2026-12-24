@@ -1,6 +1,8 @@
 //! Processes on the PC. [`mantos_core::process`] keeps the table and its rules;
 //! this loads programs, frees their memory and blocks threads.
 
+use core::fmt::Write;
+
 pub mod allocator;
 pub mod anonymous;
 pub mod memory;
@@ -22,13 +24,49 @@ pub use mantos_core::sched::State as ProcessState;
 
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
-
+static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
 /// The PC, as the shared process rules see it.
 pub enum Pc {}
+
+#[cfg(all(not(test), target_os = "none"))]
+pub fn restart() -> ! {
+    crate::sched::hold();
+    let mut disk = crate::drivers::ata::AtaDrive::new();
+    let _ = mantos_core::block::BlockDevice::flush(&mut disk);
+    let _flags = crate::sched::interrupt_save();
+    for _ in 0..100_000 {
+        if crate::drivers::port::inb(0x64) & 2 == 0 {
+            crate::drivers::port::outb(0x64, 0xfe);
+            // Give the keyboard controller time to reset before the fallback.
+            for _ in 0..1_000_000 {
+                core::hint::spin_loop();
+            }
+            break;
+        }
+    }
+    #[repr(C, packed)]
+    struct IdtPointer {
+        limit: u16,
+        base: u64,
+    }
+    let idt = IdtPointer { limit: 0, base: 0 };
+    unsafe {
+        core::arch::asm!("cli");
+        core::arch::asm!("lidt [{}]", in(reg) core::ptr::addr_of!(idt), options(nostack));
+        core::arch::asm!("int3");
+    }
+    loop {}
+}
+
+#[cfg(any(test, not(target_os = "none")))]
+pub fn restart() -> ! {
+    panic!("restart is unavailable in host tests")
+}
 
 impl Target for Pc {
     type Files = crate::fs::PcFiles;
     type Console = crate::console::Console;
+    const STACK_SIZE: usize = crate::sched::STACK_SIZE as usize;
 
     fn interrupt_save() -> usize {
         crate::sched::interrupt_save() as usize
@@ -36,6 +74,14 @@ impl Target for Pc {
 
     fn interrupt_restore(saved: usize) {
         crate::sched::interrupt_restore(saved as u64);
+    }
+
+    fn log(text: &str) {
+        let _ = crate::net::Serial.write_str(text);
+    }
+
+    fn enable_interrupts() {
+        crate::arch::x86_64::idt::enable_interrupts();
     }
 
     fn current_thread() -> usize {
@@ -56,6 +102,14 @@ impl Target for Pc {
 
     fn yield_now() {
         crate::sched::yield_now();
+    }
+
+    fn hold() {
+        crate::sched::hold();
+    }
+
+    fn release() {
+        crate::sched::release();
     }
 
     fn block_current() {
@@ -87,8 +141,8 @@ impl Target for Pc {
         crate::sched::kill_user(process);
     }
 
-    fn release_thread(process: usize) {
-        crate::sched::reap_user(process);
+    fn release_thread(process: usize) -> usize {
+        crate::sched::reap_user(process)
     }
 
     fn exit_thread() -> ! {
@@ -100,13 +154,22 @@ impl Target for Pc {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files(|files| memory::load_process_image(files, path))
+        Self::files_with_interrupts(|files| memory::load_process_image(files, path))
             .map(|result| result.map_err(|error| match error {
                 memory::LoadError::NotFound => ERROR_NOT_FOUND,
                 memory::LoadError::NoMemory => ERROR_NO_MEMORY,
                 memory::LoadError::Invalid => ERROR_INVALID,
             }))
             .unwrap_or(Err(ERROR_NOT_FOUND))
+    }
+
+    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
+        let _ = path;
+        memory::load_process_memory(first, length).map_err(|error| match error {
+            memory::LoadError::NotFound => ERROR_NOT_FOUND,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+            memory::LoadError::Invalid => ERROR_INVALID,
+        })
     }
 
     fn free_memory(process: &Process) {
@@ -147,16 +210,51 @@ impl Target for Pc {
         core::ptr::addr_of_mut!(TERMINALS)
     }
 
+    fn messages() -> *mut mantos_core::messages::Messages {
+        core::ptr::addr_of_mut!(MESSAGES)
+    }
+
+    fn allocate_page() -> Option<u64> {
+        physical::allocate_page()
+    }
+
+    fn page_pointer(page: u64) -> Option<*mut u8> {
+        physical::kernel_pointer(page)
+    }
+    fn free_page(page: u64) {
+        physical::free_page(page);
+    }
+
+    fn zero_page(page: u64) -> bool {
+        physical::zero_page(page)
+    }
+
+    fn pause() {
+        crate::sched::handle_pending();
+    }
+
+    fn shared_range(id: u32, pages: usize) -> Option<u64> {
+        record(id).and_then(|process| anonymous::shared_range(process, pages))
+    }
+
+    fn map_shared_page(id: u32, address: u64, page: *mut u8, writable: bool) -> bool {
+        record(id).is_some_and(|process| anonymous::map_shared(process, address, page as u64, writable))
+    }
+
+    fn unmap_shared_page(id: u32, address: u64) -> bool {
+        record(id).is_some_and(|process| anonymous::unmap_shared(process, address))
+    }
+
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
         crate::fs::file_system().map(|mut files| operation(&mut files))
     }
 
     /// Programs can write everything that they can read.
-    fn user_memory(address: u64, length: usize, _: bool) -> Option<*mut [u8]> {
+    fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]> {
         if length == 0 {
             return Some(&mut []);
         }
-        memory::valid_user_range(address, length)
+        memory::valid_user_range_write(address, length, write)
             .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
     }
 }
@@ -171,6 +269,10 @@ pub fn current_record() -> Option<*mut Process> {
     Some(locked(|table| table.record(index)))
 }
 
+pub fn record(id: u32) -> Option<*mut Process> {
+    locked(|table| table.find(id).map(|index| table.record(index)))
+}
+
 pub fn start(path: &str) -> Result<u32, i32> {
     runtime::start::<Pc>(path, &[])
 }
@@ -181,10 +283,6 @@ pub fn exit_active(status: i32) -> ! {
 
 pub fn wait(pid: u32) -> Result<i32, i32> {
     runtime::wait::<Pc>(pid)
-}
-
-pub fn waitall() -> Result<(), i32> {
-    runtime::wait_all::<Pc>()
 }
 
 pub fn account_tick(index: usize) {
@@ -211,6 +309,5 @@ mod tests {
     fn unknown_processes_are_reported() {
         assert!(!is_running(1));
         assert_eq!(wait(0xffffffff), Err(ERROR_NOT_FOUND));
-        assert_eq!(waitall(), Ok(()));
     }
 }

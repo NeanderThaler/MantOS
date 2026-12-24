@@ -43,6 +43,12 @@ pub struct Process {
     pub parent_id: u32,
     pub exit_status: i32,
     pub cpu_ticks: u64,
+    /// Whether this program takes Ctrl+C through `SYS_INTERRUPTED`.
+    pub interruptible: bool,
+    /// Whether an unanswered Ctrl+C is waiting for the program.
+    pub interrupted: bool,
+    /// The startup command and its start time, or `None` for a user program.
+    pub startup: Option<(&'static str, u64)>,
     /// The terminal used as console, or 0 for the text console.
     pub terminal: u64,
     /// Its page tables, as the target describes them.
@@ -53,6 +59,12 @@ pub struct Process {
     /// Pages that it got after its start, and where to look for the next ones.
     pub extra_pages: u64,
     pub extra_next: u64,
+    /// Pages owned by shared objects created by this process.
+    pub shared_pages: u64,
+    /// Opaque heads of this process's message handles, requests and services.
+    pub message_handles: usize,
+    pub message_requests: usize,
+    pub message_services: usize,
     /// See [`Process::name`]. Unused bytes at the end are zero.
     pub name: [u8; NAME_CAPACITY],
 }
@@ -64,6 +76,9 @@ impl Process {
         parent_id: 0,
         exit_status: 0,
         cpu_ticks: 0,
+        interruptible: false,
+        interrupted: false,
+        startup: None,
         terminal: 0,
         page_directory: 0,
         image_pages: 0,
@@ -71,6 +86,10 @@ impl Process {
         page_table_pages: 0,
         extra_pages: 0,
         extra_next: 0,
+        shared_pages: 0,
+        message_handles: 0,
+        message_requests: 0,
+        message_services: 0,
         name: [0; NAME_CAPACITY],
     };
 
@@ -83,7 +102,7 @@ impl Process {
     /// Memory of the program, its stack and its page tables.
     pub fn memory_bytes(&self) -> u64 {
         let start = self.image_pages + self.stack_pages + self.page_table_pages;
-        (u64::from(start) + self.extra_pages) * PAGE_SIZE
+        (u64::from(start) + self.extra_pages + self.shared_pages) * PAGE_SIZE
     }
 }
 
@@ -144,8 +163,6 @@ pub enum Wait {
     Ended(usize),
     /// Block the calling thread, then ask again.
     Block,
-    /// There is no process to wait for.
-    Nothing,
 }
 
 const CHUNK: usize = 64;
@@ -348,6 +365,9 @@ impl ProcessTable {
                 terminal: parent.terminal,
                 exit_status: 0,
                 cpu_ticks: 0,
+                interruptible: false,
+                interrupted: false,
+                startup: None,
                 name: name_of(path),
                 ..memory
             },
@@ -395,7 +415,7 @@ impl ProcessTable {
         let orphan = self.used().find(|&index| {
             let entry = &self.entries[index];
             entry.process.state == State::Exited
-                && entry.process.parent_id != 0
+                && (entry.process.parent_id != 0 || entry.process.startup.is_some())
                 && entry.waiter.is_none()
                 && self
                     .find(entry.process.parent_id)
@@ -458,20 +478,6 @@ impl ProcessTable {
         self.block_on(index, thread)
     }
 
-    /// Lets a thread wait until every process has ended.
-    pub fn wait_all(
-        &mut self,
-        thread: usize,
-        stopped: impl Fn(usize) -> bool,
-    ) -> Result<Wait, Error> {
-        let running = self.used().find(|&index| !stopped(index));
-        if let Some(index) = running {
-            return self.block_on(index, thread);
-        }
-        let ended = self.used().next();
-        Ok(ended.map_or(Wait::Nothing, Wait::Ended))
-    }
-
     /// Finds a process that can be stopped from outside. A process that waits
     /// for another no longer does so afterwards.
     pub fn prepare_kill(
@@ -511,6 +517,30 @@ impl ProcessTable {
 
     pub fn attach(&mut self, index: usize, terminal: u64) {
         self.entries[index].process.terminal = terminal;
+    }
+
+    pub fn take_interrupted(&mut self, index: usize) -> bool {
+        let process = &mut self.entries[index].process;
+        if !process.interruptible {
+            process.interruptible = true;
+            false
+        } else {
+            core::mem::take(&mut process.interrupted)
+        }
+    }
+
+    /// Returns whether Ctrl+C was already marked, or `None` if the program does
+    /// not take interrupts itself.
+    pub fn interrupt(&mut self, index: usize) -> Option<bool> {
+        let process = &mut self.entries[index].process;
+        if !process.interruptible {
+            return None;
+        }
+        Some(core::mem::replace(&mut process.interrupted, true))
+    }
+
+    pub fn startup(&mut self, index: usize, command: &'static str, started: u64) {
+        self.entries[index].process.startup = Some((command, started));
     }
 
     /// Detaches the next process after `after` from a closed terminal. Returns its
@@ -612,22 +642,6 @@ mod tests {
         assert_eq!(table.wait(id, KERNEL_THREAD, None, |_| true), Ok(Wait::Ended(index)));
         assert_eq!(table.remove(index).0.exit_status, 7);
         assert_eq!(table.wait(id, KERNEL_THREAD, None, |_| true), Err(Error::NotFound));
-    }
-
-    #[test]
-    fn waiting_for_all_visits_every_process() {
-        let mut table = grown();
-        let (first, _) = add(&mut table, None);
-        let (second, _) = add(&mut table, None);
-        let first_stopped = |index| index == first;
-        assert_eq!(table.wait_all(KERNEL_THREAD, first_stopped), Ok(Wait::Block));
-        assert_eq!(table.wait_all(1, first_stopped), Err(Error::Busy));
-        assert_eq!(table.end(second, 0), Some(KERNEL_THREAD));
-        for index in [first, second] {
-            assert_eq!(table.wait_all(KERNEL_THREAD, |_| true), Ok(Wait::Ended(index)));
-            table.remove(index);
-        }
-        assert_eq!(table.wait_all(KERNEL_THREAD, |_| true), Ok(Wait::Nothing));
     }
 
     #[test]

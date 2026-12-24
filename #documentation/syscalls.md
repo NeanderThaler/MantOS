@@ -1,13 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 72 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 89 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
-- **PC:** all calls work except the tablet-only wireless calls 67–70 and battery call 100, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes; the tablet-only wireless calls 67–70 and battery call 100 also return `-1`. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), but only the separate test image `mantos-hid` fills them so far. In MantOS itself, call 2 returns keys only in a terminal, such as one of [telnetd](programs/telnetd.md). Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
-
-## Module ABI boundary
-
-Trusted ring-0 kernel modules use the separate C ABI described in the [Module ABI guide](module-abi.md), not the syscall table below. Its export slots are function addresses, not syscall numbers, and its current format is x86-64-only. The ARMv6 system calls do not implement or redefine that module ABI; isolated or user-space modules require a separate checked interface and target-specific design.
+- **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
 
@@ -62,15 +58,24 @@ The console of a process is either the VGA text screen with the keyboard, or a [
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
 | 1 | `SYS_WRITE_CHAR` | `byte: u8` | Writes to the console; returns the zero-extended byte. |
-| 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if none is waiting. Without a terminal, also `0` while the desktop runs. |
+| 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if none is waiting. Without a terminal, also `0` while the desktop runs; on the Pi the display owner receives keys (or all processes when no owner exists). |
 | 6 | `SYS_TRANSLATE` | `scancode: u8`, `shift: word` | Unicode scalar, or `0` if unmapped; nonzero `shift` means pressed. Codes `0x60` to `0x67` are not real keys: the driver sends them for [AltGr](drivers.md#keyboard-layouts), and the desktop [pastes](programs/desktop.md#copying-and-pasting) with them. |
-| 7 | `SYS_LAYOUT_RELOAD` | — | Reloads configuration; returns layout ID or `-1`. |
+| 7 | `SYS_LAYOUT_RELOAD` | — | Reloads `/MantOS/conf/keyboard.yml`; returns layout ID or `-1`. |
 | 8 | `SYS_WRITE_UNICODE` | `scalar: u32` | Writes to the console; returns scalar or `-1` for invalid Unicode. |
 | 9 | `SYS_CLEAR_SCREEN` | — | Clears the console and moves its cursor to the top left; returns `0`. |
 | 10 | `SYS_SET_CURSOR` | `row: word`, `column: word` | Moves the cursor, counting from zero; returns `0`, or `-1` outside the console. |
 | 11 | `SYS_WRITE_VGA` | `in: ptr`, `length: word` | Writes UTF-8 to the console but never to serial; returns byte count or `-1`. |
 | 22 | `SYS_WRITE_BYTES` | `in: ptr`, `length: word` | Writes UTF-8 to the console; returns byte count or `-1`. |
 | 52 | `SYS_CONSOLE_SIZE` | — | Visible size as `columns << 16 \| rows`; 80×25 for VGA. |
+| 78 | `SYS_LOG_READ` | `cursor: in/out ptr`, `out: ptr`, `capacity: word` | Copies formatted kernel log text and advances the cursor; returns its byte count or `-2` for a bad buffer. |
+
+Call 78 uses a 16-byte `LogCursor` with `position: u64`, `lost: u32`, and
+`reserved: u32` (alignment 8). The position counts stored bytes. The kernel
+returns a plain copy from that position, clamps it to the retained ring if
+necessary, sets `lost` when text was overwritten, and updates the position to
+the next unread byte. A new cursor starts at zero. Timestamps such as
+`[   12.34] ` are stored at each line beginning when the line is written. At
+most 4,096 bytes are returned per call; the SDK wrapper is `read_log`.
 
 Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero. Writing to a terminal waits while it is full, so no output is lost; writes return `-1` once the terminal is closed. For keyboard input, read a scancode first, track modifier state, then translate printable keys. See the [shell guide](programs/msh.md).
 
@@ -108,6 +113,11 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Kept for older programs: fills the legacy 16-entry `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least 552 bytes. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
+| 80 | `SYS_INTERRUPTED` | — | Registers Ctrl+C handling on the first call. Returns `1` and clears the mark when Ctrl+C was pressed since the last call, otherwise `0`. The first unanswered Ctrl+C wakes the program; a second one ends it with status 130. |
+| 79 | `SYS_RESTART` | — | Ends MantOS and resets the machine; does not return. The PC flushes the disk and resets through the keyboard controller, with a triple fault as fallback. The Pi stops watchdog refreshes so its existing watchdog resets the board. |
+| 81 | `SYS_MODULE_STATUS` | `operation: word`, `name: in ptr` | `0=alive`, `1=ready`, `2=register`; called by the module process. Returns `0` or a negative service error. |
+| 82 | `SYS_MODULE_CONTROL` | `operation: word`, `name: in ptr`, `path: in ptr` | `1=start`, `2=stop`, `3=replace`; path is used only for replace. Returns `0` or a negative error. |
+| 83 | `SYS_MODULE_LIST` | `after: word`, `out: ptr`, `capacity: word` | Copies up to eight fixed-width `ModuleInfo` records after a configuration slot index; returns their count. |
 | 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains `count` little-endian pointers (up to four), 64-bit on x86-64 and 32-bit on ARMv6. |
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
 | 34 | `SYS_ARGUMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies zero-based argument including NUL; returns length excluding NUL, `-2` invalid index/buffer, or `-4` absent. |
@@ -166,7 +176,7 @@ The [terminal service](../kernel/shared/src/terminal.rs) connects an owner, norm
 | 51 | `SYS_TERMINAL_RESIZE` | `id: word`, `columns: word`, `rows: word` | Owner reports the visible size, 1 to 65,535 each; returns `0` on success. |
 | 54 | `SYS_TERMINAL_INTERRUPT` | `id: word` | Owner ends the foreground program, as Ctrl+C should, and drops the input it has not read; returns `0`, or `-1` if there is none. |
 
-The foreground program is the one the bound shell waits for with call 15, together with any program that this one waits for. After call 54 their exit status is 130. The shell itself keeps running.
+The foreground program is the one the bound shell waits for with call 15, together with any program that this one waits for. After call 54 their exit status is 130. The shell itself keeps running. A program that has registered call 80 instead receives the first Ctrl+C as a mark; if it is waiting for a child, the mark stops at that program and its parent keeps waiting until the child ends.
 
 Calls 9 and 10 reach the owner as ANSI sequences: `ESC[2J` followed by `ESC[H`, and `ESC[row;columnH` counting from one. Owners must interpret both.
 
@@ -187,6 +197,9 @@ The [network interface](../kernel/shared/src/net/calls.rs) is nonblocking. For T
 | 29 | `SYS_NET_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Bytes copied, or `0` when closed and drained. |
 | 30 | `SYS_NET_SEND` | `fd: word`, `in: ptr`, `length: word` | Bytes queued for transmission, not delivery confirmation. |
 | 31 | `SYS_NET_CLOSE` | `fd: word` | Releases the descriptor; returns `0`. The connection finishes in the background and is reset after 10 seconds if the peer does not respond. |
+| 67 | `SYS_NET_CONNECT` | `fd: word`, `ipv4: u32`, `port: u16` | Starts a TCP connection from a socket descriptor, or reports its state. Returns `-2` while connecting, `0` when connected, `-4` refused, `-5` timeout, or `-6` for no route, cable, or address; invalid descriptors return `-3`. |
+| 68 | `SYS_FS_MAKE_DIR` | `path: ptr` | `1` if a directory was created, `0` otherwise. |
+| 69 | `SYS_RANDOM` | `out: ptr`, `length: word` | Fills at most 256 bytes with random bytes mixed from the target entropy source and time; returns `1` on success or `0` on failure. |
 
 A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. Closing a listener resets connections that nobody accepted yet. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.
 
@@ -228,10 +241,10 @@ These calls are available only in tablet images with the Broadcom Wi-Fi firmware
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
-| 67 | `SYS_WIFI_SCAN` | — | `0` if queued, `-2` if another wireless operation is active, or `-1` if unavailable. |
-| 68 | `SYS_WIFI_NETWORKS` | `out: ptr`, `capacity: word` | Copies up to `capacity` (maximum 64) 48-byte `WifiNetwork` records and returns their count; `-4` for an invalid output buffer. |
-| 69 | `SYS_WIFI_CONNECT` | `credentials: ptr` | Copies and validates a 104-byte `WifiCredentials`; returns `0` if queued, `-2` if busy, or `-1` for invalid input/unavailable hardware. Currently only WPA2-PSK (`security = 4`) with an 8–63 byte password is supported. |
-| 70 | `SYS_WIFI_STATUS` | `out: ptr` | Copies a 16-byte `WifiStatus`; returns `0`, or `-4` for an invalid output buffer. |
+| 84 | `SYS_WIFI_SCAN` | — | `0` if queued, `-2` if another wireless operation is active, or `-1` if unavailable. |
+| 85 | `SYS_WIFI_NETWORKS` | `out: ptr`, `capacity: word` | Copies up to `capacity` (maximum 64) 48-byte `WifiNetwork` records and returns their count; `-4` for an invalid output buffer. |
+| 86 | `SYS_WIFI_CONNECT` | `credentials: ptr` | Copies and validates a 104-byte `WifiCredentials`; returns `0` if queued, `-2` if busy, or `-1` for invalid input/unavailable hardware. Currently only WPA2-PSK (`security = 4`) with an 8–63 byte password is supported. |
+| 87 | `SYS_WIFI_STATUS` | `out: ptr` | Copies a 16-byte `WifiStatus`; returns `0`, or `-4` for an invalid output buffer. |
 | 100 | `SYS_BATTERY` | — | Battery percent in bits 0–7 and in bit 8 whether a cable supplies power, or `-1` if there is no battery or no reading is available. |
 
 `WifiStatus.state` is `0` idle, `1` scanning, `2` connecting, `3` connected, `4` error, or `5` unavailable. `error` is zero without an error, `-1` for invalid input, `-2` for a busy operation, `-3` for a driver failure, and `-4` for a timeout/link loss. `count` is the number of records in the latest scan. `active` is the index of the connected network in that scan, or `u32::MAX` if unknown. Network security bits are WEP `1`, WPA-PSK `2`, WPA2-PSK `4`, WPA3-SAE `8`, 802.1X `16`, and OWE `32`; open networks have security `0`.
@@ -251,15 +264,34 @@ Call 50 requires a nonzero length and a page-aligned address in the anonymous ra
 
 The SDK wrappers are `memory_map(length)` and `memory_unmap(address, length)`. The [Memory Lab](programs/demo.md) demonstrates map/fill/verify/yield/unmap cycles and reallocating after a partial free.
 
+## Named services and shared memory
+
+Calls 70–77 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 70 | `SYS_REGISTER` | `in: ptr` to 32-byte name | `0`, or a negative service error. |
+| 71 | `SYS_UNREGISTER` | `in: ptr` to 32-byte name | `0`, or a negative service error. |
+| 72 | `SYS_CALL` | `in: ptr` to `Call` | Answer length, or a negative service error. |
+| 73 | `SYS_RECEIVE` | `in: ptr` to `Receive` | Not negative, or a negative service error. The request number is in `MessageInfo`. |
+| 74 | `SYS_REPLY` | `in: ptr` to `Reply` | `0`, or a negative service error. |
+| 75 | `SYS_SHARE_CREATE` | `length: word`, `out: ptr` to `SharedInfo` | `0` and the handle/address/length in the output, or a negative error. Length is 1 byte to 16 MiB, rounded to pages. |
+| 76 | `SYS_SHARE_MAP` | `in: ptr` to `Share` | Mapped base address, or a negative error. The handle belongs to the caller and must not already be mapped. |
+| 77 | `SYS_SHARE_UNMAP` | `in: ptr` to `Share` | `0` after unmapping and releasing the handle, or a negative error. |
+
+Errors are `-1` `InvalidArgument`, `-2` `NoService`, `-3` `NameTaken`, `-4` `Ended`, `-5` `Timeout`, `-6` `TooLong`, `-7` `Busy`, `-8` `InvalidHandle`, and `-9` `NoMemory`. A timeout of zero only looks; `u64::MAX` has no time limit. A request number is never reused. Shared pages are non-executable and survive the creator until the last process unmaps or ends.
+
 ## Structures
 
 All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
 
 | Structure | Layout on both x86-64 and ARMv6 |
 | --- | --- |
+| `LogCursor` | `position:u64@0`, `lost:u32@8`, `reserved:u32@12`; size/alignment 16/8. Used by call 78. |
 | `ProcessInfo` | Four `u64` fields: `id@0`, `state@8`, `memory_bytes@16`, `cpu_ticks@24`; size/alignment 32/8. |
 | `SystemInfo` | Five `u64` fields at offsets 0, 8, 16, 24, 32 in declaration order (`process_count`, `memory_used_bytes`, `memory_total_bytes`, `total_ticks`, `idle_ticks`); size/alignment 40/8. |
 | `ProcessSnapshot` | Legacy call 23 only: sixteen `ProcessInfo` entries at offset 0 (512 bytes), then the five system fields at offset 512; size/alignment 552/8. |
+| `ModuleInfo` | `name:[u8;32]@0`, `state:u64@32`, `version:u64@40`, `process:u64@48`, `failures:u64@56`, `elapsed:u64@64`; size/alignment 72/8. States are off=0, starting=1, running=2; versions current=1, fallback=2. Used by call 83. |
 | `NetworkInfo` | `u32` fields `ip`, `netmask`, `gateway`, `link` at offsets 0–12 (`link`: 0 no adapter, 1 no cable, 2 connected), then `u64` `received@16` and `sent@24`; size/alignment 32/8. |
 | `GraphicsInfo` | Nine `u32` fields at offsets 0, 4, …, 32 in declaration order (`width`, `height`, `pitch`, `red_mask`, `red_shift`, `green_mask`, `green_shift`, `blue_mask`, `blue_shift`); size/alignment 36/4. |
 | `DrawCommand` | `kind:u32@0`, `x:i32@4`, `y:i32@8`, `width:i32@12`, `height:i32@16`, `color:u32@20`; size/alignment 24/4. |
@@ -289,7 +321,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 72 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 89 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

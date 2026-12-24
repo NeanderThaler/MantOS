@@ -66,6 +66,7 @@ pub struct HidDevice {
     kind: Kind,
     keyboard: BootKeyboard,
     mouse: MouseEvent,
+    initialize_stage: u8,
 }
 
 impl HidDevice {
@@ -99,13 +100,25 @@ impl HidDevice {
             kind,
             keyboard: BootKeyboard::new(),
             mouse: MouseEvent::EMPTY,
+            initialize_stage: 0,
         })
+    }
+
+    /// Performs at most one of the two HID initialization requests.
+    pub fn initialize_step(&mut self, host: &mut impl Host) -> Result<bool, Error> {
+        let request = match self.initialize_stage {
+            0 => 0x0a,
+            1 => 0x0b,
+            _ => return Ok(true),
+        };
+        class_request(host, self.route, self.address, self.interface, request)?;
+        self.initialize_stage += 1;
+        Ok(self.initialize_stage == 2)
     }
 
     /// Selects the HID boot protocol and reports input only when it changes.
     pub fn initialize(&mut self, host: &mut impl Host) -> Result<(), Error> {
-        class_request(host, self.route, self.address, self.interface, 0x0a)?; // SET_IDLE
-        class_request(host, self.route, self.address, self.interface, 0x0b)?; // SET_PROTOCOL(boot)
+        while !self.initialize_step(host)? {}
         Ok(())
     }
 
@@ -114,6 +127,7 @@ impl HidDevice {
         &mut self,
         host: &mut impl Host,
         buffer: &mut [u8],
+        now_ms: u64,
     ) -> Result<Option<InputEvents>, Error> {
         if buffer.len() < self.max_packet_size {
             return Err(Error::Buffer);
@@ -123,7 +137,7 @@ impl HidDevice {
             self.address,
             self.endpoint,
             self.max_packet_size,
-            buffer,
+            &mut buffer[..self.max_packet_size],
         )?;
         if count == 0 {
             return Ok(None);
@@ -131,22 +145,33 @@ impl HidDevice {
         if count > buffer.len() {
             return Err(Error::Buffer);
         }
-        self.decode_report(&buffer[..count])
+        if matches!(self.kind, Kind::Keyboard) {
+            crate::usb_diagnosis::with_log(|log| log.keyboard(now_ms, &buffer[..count]));
+        }
+        self.decode_report(&buffer[..count], now_ms)
             .map(Some)
             .map_err(hid_error)
     }
 
-    /// Decodes a report without touching a host controller.
-    pub fn decode_report(&mut self, report: &[u8]) -> Result<InputEvents, HidError> {
+    /// Decodes a report at a millisecond timestamp without touching a host controller.
+    pub fn decode_report(&mut self, report: &[u8], now_ms: u64) -> Result<InputEvents, HidError> {
         let mut events = InputEvents::EMPTY;
         match self.kind {
-            Kind::Keyboard => events.push_keys(self.keyboard.decode(report)?),
+            Kind::Keyboard => events.push_keys(self.keyboard.decode(report, now_ms)?),
             Kind::Mouse => {
                 self.mouse = MouseEvent::from_boot_report(report)?;
                 events.push(InputEvent::Mouse(self.mouse));
             }
         }
         Ok(events)
+    }
+
+    pub fn repeat(&mut self, now_ms: u64) -> InputEvents {
+        let mut events = InputEvents::EMPTY;
+        if matches!(self.kind, Kind::Keyboard) {
+            events.push_keys(self.keyboard.repeat(now_ms));
+        }
+        events
     }
 
     /// Releases held keys when a keyboard is disconnected.
@@ -182,7 +207,7 @@ fn class_request(
         value: 0,
         index: u16::from(interface),
     };
-    let actual = if route.speed == Speed::High && route.hub_address == 0 {
+    let actual = if route.hub_address == 0 {
         host.control(address, setup, &mut [])?
     } else {
         host.routed_control(route, address, setup, &mut [])?
@@ -241,11 +266,13 @@ mod tests {
     fn keyboard_reports_become_shared_key_events() {
         let mut device = HidDevice::new(2, configuration(HidInterface::Keyboard)).unwrap();
         let events = device
-            .decode_report(&keyboard_report(0x02, [0x04, 0, 0, 0, 0, 0]))
+            .decode_report(&keyboard_report(0x02, [0x04, 0, 0, 0, 0, 0]), 1000)
             .unwrap();
         assert_eq!(events.len(), 2);
         assert!(matches!(events.as_slice()[0], InputEvent::Key(_)));
-        let released = device.decode_report(&keyboard_report(0, [0; 6])).unwrap();
+        let released = device
+            .decode_report(&keyboard_report(0, [0; 6]), 1001)
+            .unwrap();
         assert_eq!(released.len(), 2);
         assert!(device.disconnect().is_empty());
     }
@@ -253,7 +280,7 @@ mod tests {
     #[test]
     fn mouse_reports_become_shared_mouse_events() {
         let mut device = HidDevice::new(3, configuration(HidInterface::Mouse)).unwrap();
-        let events = device.decode_report(&[1, 5, 0xff]).unwrap();
+        let events = device.decode_report(&[1, 5, 0xff], 1000).unwrap();
         assert_eq!(events.len(), 1);
         assert!(matches!(
             events.as_slice()[0],
@@ -270,7 +297,7 @@ mod tests {
     fn disconnect_releases_held_keys() {
         let mut device = HidDevice::new(2, configuration(HidInterface::Keyboard)).unwrap();
         device
-            .decode_report(&keyboard_report(0, [0x04, 0, 0, 0, 0, 0]))
+            .decode_report(&keyboard_report(0, [0x04, 0, 0, 0, 0, 0]), 1000)
             .unwrap();
         assert_eq!(device.disconnect().len(), 1);
         assert!(device.disconnect().is_empty());
@@ -279,7 +306,7 @@ mod tests {
     #[test]
     fn disconnect_releases_a_held_mouse_button() {
         let mut device = HidDevice::new(3, configuration(HidInterface::Mouse)).unwrap();
-        device.decode_report(&[1, 0, 0]).unwrap();
+        device.decode_report(&[1, 0, 0], 1000).unwrap();
         let events = device.disconnect();
         assert_eq!(events.len(), 1);
         assert!(matches!(
@@ -331,9 +358,7 @@ mod tests {
                 return Ok(self.delays.remove(0));
             }
             let endpoint = ((command.hcchar >> 11) & 0x0f) as u8;
-            if endpoint == 0
-                || (command.route.is_split()
-                    && command.hcsplt & HCSPLT_COMPSPLT == 0)
+            if endpoint == 0 || (command.route.is_split() && command.hcsplt & HCSPLT_COMPSPLT == 0)
             {
                 return Ok(PacketResult::Ack);
             }
@@ -402,7 +427,8 @@ mod tests {
 
     fn split_keyboard() -> (HidDevice, FakeHost) {
         let route = Route::via_hub(1, 2, Speed::Low, 8);
-        let device = HidDevice::with_route(route, 2, configuration(HidInterface::Keyboard)).unwrap();
+        let device =
+            HidDevice::with_route(route, 2, configuration(HidInterface::Keyboard)).unwrap();
         let mut host = FakeHost::new(route, 2);
         host.report = keyboard_report(0, [0x04, 0, 0, 0, 0, 0]);
         host.report_len = 8;
@@ -413,8 +439,8 @@ mod tests {
     fn hub_poll_handles_delayed_nak_and_report() {
         let (mut device, mut host) = split_keyboard();
         host.delays.push(PacketResult::Nak);
-        assert!(device.poll(&mut host, &mut [0; 8]).unwrap().is_none());
-        let events = device.poll(&mut host, &mut [0; 8]).unwrap().unwrap();
+        assert!(device.poll(&mut host, &mut [0; 8], 1000).unwrap().is_none());
+        let events = device.poll(&mut host, &mut [0; 8], 1000).unwrap().unwrap();
         assert_eq!(events.len(), 1);
         assert!(matches!(events.as_slice()[0], InputEvent::Key(_)));
         assert_eq!(host.packets.len(), 3);
@@ -422,24 +448,23 @@ mod tests {
     }
 
     #[test]
-    fn hub_poll_handles_delayed_nyet_and_next_report() {
+    fn hub_poll_waits_for_a_report_that_is_still_being_sent() {
         let (mut device, mut host) = split_keyboard();
         host.delays.extend([PacketResult::Ack, PacketResult::Nyet]);
-        assert!(device.poll(&mut host, &mut [0; 8]).unwrap().is_none());
-        let events = device.poll(&mut host, &mut [0; 8]).unwrap().unwrap();
+        let events = device.poll(&mut host, &mut [0; 8], 1000).unwrap().unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(host.packets.len(), 4);
+        assert_eq!(host.packets.len(), 3);
         assert!(host.packets[1].hcsplt & HCSPLT_COMPSPLT != 0);
-        assert!(host.packets[2].hcsplt & HCSPLT_COMPSPLT == 0);
+        assert!(host.packets[2].hcsplt & HCSPLT_COMPSPLT != 0);
     }
 
     #[test]
     fn disconnected_poll_can_release_held_keys() {
         let (mut device, mut host) = split_keyboard();
-        device.decode_report(&host.report).unwrap();
+        device.decode_report(&host.report, 1000).unwrap();
         host.disconnected = true;
         assert_eq!(
-            device.poll(&mut host, &mut [0; 8]),
+            device.poll(&mut host, &mut [0; 8], 1000),
             Err(Error::Disconnected)
         );
         let events = device.disconnect();

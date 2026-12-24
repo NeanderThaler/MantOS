@@ -1,6 +1,13 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=MANTOS_RUN_SECONDS");
+    println!("cargo:rerun-if-env-changed=MANTOS_PROGRAMS");
+    if let Some(programs) = env::var_os("MANTOS_PROGRAMS") {
+        for name in ["startup.yml", "network.yml"] {
+            println!("cargo:rerun-if-changed={}", PathBuf::from(&programs).join(name).display());
+        }
+    }
     println!("cargo:rustc-check-cfg=cfg(armv7)");
     // The folder of the tablet's Wi-Fi firmware, which is not in the repository.
     println!("cargo:rustc-check-cfg=cfg(wifi_firmware)");

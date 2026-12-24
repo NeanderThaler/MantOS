@@ -1,14 +1,17 @@
-//! A telnet server. Each client gets a terminal with its own `msh`.
+//! A telnet server. Each authenticated client gets a terminal with its own `msh`.
 //!
-//! There is no password and no encryption, so everyone on the network can use it.
+//! Password authentication is required; telnet does not encrypt the connection.
 #![no_std]
 #![cfg_attr(not(test), no_main)]
 
 use mantos_sdk as sdk;
 
 mod keys;
+mod login;
 
 use keys::{Decoder, Event, Key, Keymap, Scancodes};
+use login::{State, Visitor};
+use sdk::password::Login;
 
 const TELNET_PORT: u16 = 23;
 const WOULD_BLOCK: i64 = -2;
@@ -17,6 +20,7 @@ const TERMINAL_FULL: i64 = -3;
 const MAX_SESSIONS: usize = 2;
 /// Sessions without input and output are closed after 10 minutes.
 const IDLE_TICKS: u64 = 60_000;
+const MAX_VISITORS: usize = 4;
 const INPUT_CAPACITY: usize = 512;
 const READ_CAPACITY: usize = 1024;
 const ERASE: &[u8] = b"\x08 \x08";
@@ -88,6 +92,40 @@ impl Output {
     }
 }
 
+/// Bytes from the client that are not used yet.
+struct Input {
+    bytes: [u8; INPUT_CAPACITY],
+    start: usize,
+    end: usize,
+}
+
+impl Input {
+    const fn new() -> Self {
+        Self { bytes: [0; INPUT_CAPACITY], start: 0, end: 0 }
+    }
+
+    /// Returns the next event, nothing if the client is silent, or an error if it is gone.
+    fn next(&mut self, fd: u64, decoder: &mut Decoder) -> Result<Option<Event>, ()> {
+        loop {
+            while self.start < self.end {
+                let byte = self.bytes[self.start];
+                self.start += 1;
+                if let Some(event) = decoder.push(byte) {
+                    return Ok(Some(event));
+                }
+            }
+            if let Some(event) = decoder.finish() {
+                return Ok(Some(event));
+            }
+            match sdk::recv(fd, &mut self.bytes) {
+                received if received > 0 => (self.start, self.end) = (0, received as usize),
+                WOULD_BLOCK => return Ok(None),
+                _ => return Err(()),
+            }
+        }
+    }
+}
+
 fn has_ended(pid: u32) -> bool {
     match sdk::find_process(u64::from(pid)) {
         Some(process) => process.state == sdk::PROCESS_EXITED,
@@ -101,9 +139,7 @@ struct Session {
     shell: u32,
     decoder: Decoder,
     keymap: Keymap,
-    input: [u8; INPUT_CAPACITY],
-    input_start: usize,
-    input_end: usize,
+    input: Input,
     /// Scancodes that did not fit into the terminal yet.
     keys: Option<(Scancodes, usize)>,
     output: Output,
@@ -111,8 +147,9 @@ struct Session {
 }
 
 impl Session {
-    /// Starts a shell for a client. Returns `None` if there is no space for it.
-    fn start(fd: u64, now: u64) -> Option<Self> {
+    /// Starts a shell for a client with the password. Returns `None` if there is no
+    /// space for it.
+    fn start(visitor: Visitor, now: u64) -> Option<Self> {
         let id = sdk::terminal_create();
         let name = match id {
             1 => "1",
@@ -127,17 +164,18 @@ impl Session {
             let _ = sdk::terminal_close(terminal);
             return None;
         }
+        if let Some((columns, rows)) = visitor.size {
+            let _ = sdk::terminal_resize(terminal, columns.into(), rows.into());
+        }
         Some(Self {
-            fd,
+            fd: visitor.fd,
             terminal,
             shell: shell as u32,
-            decoder: Decoder::new(),
+            decoder: visitor.decoder,
             keymap: Keymap::new(sdk::translate),
-            input: [0; INPUT_CAPACITY],
-            input_start: 0,
-            input_end: 0,
+            input: visitor.input,
             keys: None,
-            output: Output::new(&NEGOTIATION),
+            output: Output::new(&[]),
             last_active: now,
         })
     }
@@ -179,33 +217,17 @@ impl Session {
     }
 
     fn move_input(&mut self, now: u64) -> bool {
-        loop {
-            while self.input_start < self.input_end {
-                if !self.send_keys() {
-                    return true;
-                }
-                let byte = self.input[self.input_start];
-                self.input_start += 1;
-                if let Some(event) = self.decoder.push(byte) {
+        while self.send_keys() {
+            match self.input.next(self.fd, &mut self.decoder) {
+                Ok(Some(event)) => {
+                    self.last_active = now;
                     self.handle(event);
                 }
-            }
-            if !self.send_keys() {
-                return true;
-            }
-            if let Some(event) = self.decoder.finish() {
-                self.handle(event);
-                continue;
-            }
-            match sdk::recv(self.fd, &mut self.input) {
-                received if received > 0 => {
-                    (self.input_start, self.input_end) = (0, received as usize);
-                    self.last_active = now;
-                }
-                WOULD_BLOCK => return true,
-                _ => return false,
+                Ok(None) => return true,
+                Err(()) => return false,
             }
         }
+        true
     }
 
     fn handle(&mut self, event: Event) {
@@ -234,20 +256,47 @@ impl Session {
     }
 }
 
-fn admit(sessions: &mut [Option<Session>], fd: u64, now: u64) {
-    let free = sessions.iter_mut().find(|session| session.is_none());
-    let message: &[u8] = match free {
-        Some(free) => {
-            *free = Session::start(fd, now);
-            if free.is_some() {
-                return;
-            }
-            b"Could not start a shell\r\n"
-        }
-        None => b"Too many sessions\r\n",
-    };
+fn refuse(fd: u64, message: &[u8]) {
     let _ = sdk::send(fd, message);
     let _ = sdk::close(fd);
+}
+
+/// Asks clients for the password, and gives those a shell that know it. Returns whether
+/// something has changed.
+fn serve_visitors(
+    visitors: &mut [Option<Visitor>],
+    sessions: &mut [Option<Session>],
+    login: &mut Login,
+    now: u64,
+) -> bool {
+    let mut changed = false;
+    for place in visitors {
+        let Some(visitor) = place else {
+            continue;
+        };
+        let fd = visitor.fd;
+        match visitor.poll(now, login) {
+            State::Waiting => continue,
+            State::Closed => {
+                let _ = sdk::close(fd);
+                *place = None;
+            }
+            State::Accepted => {
+                let visitor = place.take();
+                match sessions.iter_mut().find(|session| session.is_none()) {
+                    None => refuse(fd, b"Too many sessions\r\n"),
+                    Some(free) => {
+                        *free = visitor.and_then(|visitor| Session::start(visitor, now));
+                        if free.is_none() {
+                            refuse(fd, b"Could not start a shell\r\n");
+                        }
+                    }
+                }
+            }
+        }
+        changed = true;
+    }
+    changed
 }
 
 fn open_listener() -> Option<u64> {
@@ -269,17 +318,23 @@ fn open_listener() -> Option<u64> {
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
+    if let Err(error) = sdk::password::load() {
+        sdk::write_line(&[b"telnetd: ", error.message().as_bytes()]);
+        return 1;
+    }
     let mut announced = false;
     let mut sessions: [Option<Session>; MAX_SESSIONS] = [const { None }; MAX_SESSIONS];
+    // Clients without the password do not take a place from those that have it.
+    let mut visitors: [Option<Visitor>; MAX_VISITORS] = [const { None }; MAX_VISITORS];
+    let mut login = Login::new();
     loop {
         let Some(listener) = open_listener() else {
             sdk::write_str("telnetd: cannot listen on port 23; it may already be in use\n");
             return 1;
         };
         if !announced {
-            sdk::write_str("telnetd: listening on ");
-            sdk::write_bytes(sdk::AddressText::new(sdk::network_info().ip).as_bytes());
-            sdk::write_str(":23\n");
+            let address = sdk::AddressText::new(sdk::network_info().ip);
+            sdk::write_line(&[b"telnetd: listening on ", address.as_bytes(), b":23"]);
             announced = true;
         }
         loop {
@@ -287,7 +342,10 @@ pub extern "C" fn app_main() -> u64 {
             let mut busy = false;
             match sdk::accept(listener) {
                 fd if fd >= 0 => {
-                    admit(&mut sessions, fd as u64, now);
+                    match visitors.iter_mut().find(|visitor| visitor.is_none()) {
+                        Some(free) => *free = Some(Visitor::new(fd as u64, now)),
+                        None => refuse(fd as u64, b"Too many clients\r\n"),
+                    }
                     busy = true;
                 }
                 WOULD_BLOCK => {}
@@ -300,6 +358,7 @@ pub extern "C" fn app_main() -> u64 {
                     }
                 }
             }
+            busy |= serve_visitors(&mut visitors, &mut sessions, &mut login, now);
             // Another client may be waiting after one was accepted. Otherwise only
             // timeouts need attention without an event.
             if !busy {

@@ -8,7 +8,8 @@
 - Delegate only independent, bounded work. Give each subagent explicit file ownership, validation expectations, and a no-commit/no-push default.
 - Review the actual diff and status after delegation; subagents may make unrelated edits or commits.
 - Avoid destructive reset and clean operations. Use `git show` and `git diff` for non-destructive inspection and recovery.
-- Commit and push only when explicitly requested.
+- Commit and push only when explicitly requested. The [coordinator](agents/mantos-coordinator.agent.md) has this permission for its own branches.
+- For larger work use the coordinator; it gives parts to [workers](agents/mantos-worker.agent.md) and follows issues and pull requests. The skills [mantos-checks](skills/mantos-checks/SKILL.md), [github](skills/github/SKILL.md) and [raspberry-pi](skills/raspberry-pi/SKILL.md) contain its scripts.
 
 ## Issues and pull requests
 

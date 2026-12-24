@@ -51,7 +51,8 @@ def kernel_image(out, run, binary, name):
     spec = importlib.util.spec_from_file_location("pi_build", RUST / "build.py")
     pi = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pi)
-    pi.build_programs(out, "dhcp", None, None, extra=("desktop", "calculator", "notepad", "wifi"))
+    pi.build_programs(out, "dhcp", None, None, [],
+                      extra=("desktop", "calculator", "notepad", "wifi"))
     entry = out / "entry.o"
     assemble_object(entry, run, KERNEL=1)
     target = out / "cargo"
@@ -77,7 +78,11 @@ def network_settings(path):
     if not name or not password:
         raise SystemExit(f"{path} needs WIFI_NAME and WIFI_PASSWORD")
     key = hashlib.pbkdf2_hmac("sha1", password.encode(), name.encode(), 4096, 32)
-    return {"MANTOS_WIFI_SSID": name, "MANTOS_WIFI_PMK": key.hex()}
+    settings = {"MANTOS_WIFI_SSID": name, "MANTOS_WIFI_PMK": key.hex()}
+    # Telnet and the file server only start with a password.
+    if "MANTOS_PASSWORD" in values:
+        settings["MANTOS_PASSWORD"] = values["MANTOS_PASSWORD"]
+    return settings
 
 
 def main():

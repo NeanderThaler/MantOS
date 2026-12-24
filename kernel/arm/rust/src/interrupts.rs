@@ -13,7 +13,7 @@ global_asm!(include_str!("interrupts.S"), options(raw));
 pub const TICKS_PER_SECOND: u32 = 100;
 pub(crate) const TICK_MICROS: u32 = 1_000_000 / TICKS_PER_SECOND;
 
-const INTERRUPTS_DISABLED: u32 = 1 << 7;
+pub(crate) const INTERRUPTS_DISABLED: u32 = 1 << 7;
 
 /// Why and where the kernel stopped. `kind` is zero until then; 1 to 5 are an
 /// undefined instruction, a system call by the kernel, a failed instruction fetch, a failed
@@ -48,6 +48,10 @@ pub fn interrupt_restore(status: u32) {
     if status & INTERRUPTS_DISABLED == 0 {
         unsafe { asm!("cpsie i", options(nostack)) };
     }
+}
+
+pub fn enable_interrupts() {
+    unsafe { asm!("cpsie i", options(nostack)) };
 }
 
 /// Lets waiting interrupts happen in the middle of a long operation. Another

@@ -96,7 +96,7 @@ fn micros() -> u32 {
 
 /// Counts a drawing call of the desktop which started at `start`.
 pub fn drawn(process: u32, start: u32) {
-    if has_focus(process) {
+    if input_allowed(process) {
         unsafe { (*addr_of_mut!(DRAWING)).add(micros().wrapping_sub(start)) };
     }
 }
@@ -151,7 +151,7 @@ pub fn reserve_desktop(process: u32) {
 }
 
 /// Whether what is typed on the keyboard is for this process.
-pub fn has_focus(process: u32) -> bool {
+pub fn input_allowed(process: u32) -> bool {
     unsafe { process != 0 && OWNERS[DESKTOP] == process }
 }
 
@@ -185,7 +185,7 @@ pub fn canvas_of(process: u32) -> Option<&'static Canvas> {
 
 /// The desktop's picture, if it is this process'.
 fn desktop_of(process: u32) -> Option<&'static Canvas> {
-    canvas_of(process).filter(|_| has_focus(process))
+    canvas_of(process).filter(|_| input_allowed(process))
 }
 
 /// The last picture stays visible.

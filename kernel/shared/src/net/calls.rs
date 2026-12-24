@@ -20,6 +20,10 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_NET_RECV => receive::<T>(second, third, |stack, output| stack.receive(id, fd, output)),
         SYS_NET_SEND => send::<T>(second, third, |stack, input| stack.send(id, fd, input)),
         SYS_NET_CLOSE => T::network(|stack| stack.close(id, fd)),
+        SYS_NET_CONNECT => match (u32::try_from(second), u16::try_from(third)) {
+            (Ok(ip), Ok(port)) => T::network(|stack| stack.connect(id, fd, ip, port)),
+            _ => INVALID,
+        },
         SYS_UDP_SOCKET => T::network(|stack| stack.udp_open(id)),
         SYS_UDP_BIND => u16::try_from(second)
             .map_or(INVALID, |port| T::network(|stack| stack.udp_bind(id, fd, port))),
@@ -57,6 +61,7 @@ fn info<T: Target>(address: u64) -> i64 {
     }
 }
 
+#[inline(never)]
 fn send<T: Target>(
     address: u64,
     length: u64,
@@ -73,6 +78,7 @@ fn send<T: Target>(
     T::network(|stack| operation(stack, input))
 }
 
+#[inline(never)]
 fn receive<T: Target>(
     address: u64,
     length: u64,
@@ -97,7 +103,7 @@ fn receive<T: Target>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::stack::{Config, NetworkConfig, ERROR, WOULD_BLOCK};
+    use crate::net::stack::{Config, NetworkConfig, CONNECT_NO_ROUTE, ERROR, WOULD_BLOCK};
     use crate::runtime::tests::{set_running, user_memory, Machine};
 
     const LOCAL: u32 = 0x7f00_0001;
@@ -144,6 +150,21 @@ mod tests {
         assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), 0);
         assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), INVALID);
         assert_eq!(call(1000, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn tcp_connect_call_validates_arguments_and_routes() {
+        Machine::network(|stack| {
+            stack.configure(Config { mac: [2; 6], ip: LOCAL, netmask: !0, gateway: 0 });
+            stack.set_link(crate::net::stack::Link::Up);
+        });
+        set_running(Some(0), b"worker");
+        let fd = call(SYS_NET_SOCKET, 0, 0, 0);
+        assert_eq!(call(SYS_NET_CONNECT, fd, 1 << 32, 7), INVALID);
+        assert_eq!(call(SYS_NET_CONNECT, fd, LOCAL.into(), 0), INVALID);
+        assert_eq!(call(SYS_NET_CONNECT, fd, LOCAL.into(), 7), CONNECT_NO_ROUTE);
+        assert_eq!(call(SYS_NET_CONNECT, fd + 1, LOCAL.into(), 7), INVALID);
+        assert_eq!(call(SYS_NET_CLOSE, fd, 0, 0), 0);
     }
 
     #[test]

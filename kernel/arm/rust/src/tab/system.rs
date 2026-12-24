@@ -19,7 +19,7 @@ use mantos_core::runtime;
 use mantos_arm_smoke::{
     console::{self, Console},
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
-    memory, network, platform,
+    memory, native_card, network, platform,
     process::{self, Pi},
     sched, screen,
     tab::{storage, ui},
@@ -54,6 +54,12 @@ macro_rules! program {
     };
 }
 
+macro_rules! setting {
+    ($name:literal) => {
+        program!($name)
+    };
+}
+
 macro_rules! wallpaper {
     ($size:literal) => {
         RamEntry::file(
@@ -68,7 +74,7 @@ macro_rules! wallpaper {
     };
 }
 
-static FILES: [RamEntry; 4] = [
+static FILES: [RamEntry; 5] = [
     RamEntry::directory(
         "bin",
         &[
@@ -78,14 +84,17 @@ static FILES: [RamEntry; 4] = [
             ),
             program!("console"),
             program!("demo"),
+            program!("fetch"),
             program!("desktop"),
             program!("fileserver"),
             program!("hello"),
             program!("load"),
+            program!("messages"),
             program!("msh"),
             program!("notepad"),
             program!("nslookup"),
             program!("parent"),
+            program!("passwd"),
             program!("ping"),
             program!("status"),
             program!("telnetd"),
@@ -107,6 +116,10 @@ static FILES: [RamEntry; 4] = [
         )],
     ),
     RamEntry::file("hello.txt", b"Hello\n"),
+    RamEntry::directory(
+        "MantOS",
+        &[include!(concat!(env!("MANTOS_PROGRAMS"), "/settings.rs"))],
+    ),
 ];
 
 /// Programs that come and go: the second at which they start, and how.
@@ -158,7 +171,7 @@ mod wireless {
         include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/bcmdhd_sta.bin"));
     static NVRAM: &[u8] =
         include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/nvram_net.txt_4354_a1"));
-    pub const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.conf"));
+    pub const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.yml"));
     const SSID: Option<&str> = option_env!("MANTOS_WIFI_SSID");
     const KEY: Option<&str> = option_env!("MANTOS_WIFI_PMK");
 
@@ -347,7 +360,7 @@ fn run() -> Result<(), Stage> {
         if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
             return Err(Stage::Status);
         }
-        if now >= RUN_TICKS || ui.poll(now) {
+        if now >= RUN_TICKS || native_card::restart_requested() || ui.poll(now) {
             return Ok(());
         }
         let ip = network::with_stack(|stack| stack.config().ip);

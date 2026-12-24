@@ -217,6 +217,31 @@ fn reports_read_and_write_failures_without_partial_changes() {
     assert_eq!(device.bytes, before);
 }
 
+#[test]
+fn sector_runs_validate_and_preserve_single_sector_order() {
+    let mut device = FakeDevice::new(3);
+    let input = [0x6c; 2 * SECTOR_SIZE];
+    device.write_sectors(1, &input).unwrap();
+    assert_eq!(&device.bytes[SECTOR_SIZE..3 * SECTOR_SIZE], &input[..]);
+    let mut output = [0u8; 2 * SECTOR_SIZE];
+    device.read_sectors(1, &mut output).unwrap();
+    assert_eq!(output, input);
+    assert_eq!(device.read_calls, 2);
+    assert_eq!(device.write_calls, 2);
+
+    let before = device.bytes.clone();
+    assert_eq!(
+        device.read_sectors(2, &mut [0u8; SECTOR_SIZE + 1]),
+        Err(BlockError::InvalidBufferLength)
+    );
+    assert_eq!(device.read_sectors(3, &mut []), Ok(()));
+    assert_eq!(
+        device.read_sectors(4, &mut []),
+        Err(BlockError::OutOfBounds)
+    );
+    assert_eq!(device.bytes, before);
+}
+
 struct ReadOnlyDevice;
 
 impl BlockDevice for ReadOnlyDevice {

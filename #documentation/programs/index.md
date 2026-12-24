@@ -14,6 +14,8 @@ This section documents the source directories in [programs/](../../programs/). T
 | `msh` | User-mode shell, filesystem commands, process launching, and console editor | [MantOS Shell](msh.md) |
 | `parent` | Process creation, waiting, and error-handling test application | [Parent process test](parent.md) |
 | `worker` | Private-memory, filesystem, scheduling, and exit-status test process | [Worker process test](worker.md) |
+| `messages` | Named-service echo, crash checks, shared pages, and measurements | [Messages](messages.md) |
+| `testmodule` | Current/fallback service and deliberate crash, hang, end, and never-ready modes | [Test module](testmodule.md) |
 | `top` | Process list, termination, memory, and CPU monitor | [Process monitor](top.md) |
 | `status` | System status on a small display, for the Raspberry Pi and the PC | [Status display](status.md) |
 | `console` | Full-screen shell terminal for the Raspberry Pi and the PC | [Console](console.md) |
@@ -21,9 +23,11 @@ This section documents the source directories in [programs/](../../programs/). T
 | `demo` | Standalone visual dynamic-memory and multitasking benchmark | [Memory Lab](demo.md) |
 | `webserver` | Static HTTP server process for the QEMU e1000 network path | [Webserver](webserver.md) |
 | `fileserver` | Authenticated HTTP upload/download server | [Fileserver](fileserver.md) |
-| `telnetd` | Basic remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
+| `telnetd` | Password-protected remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
+| `passwd` | Set or change the system network password | [Passwd](passwd.md) |
 | `nslookup` | DNS A-record lookup with an optional server address | [nslookup](nslookup.md) |
 | `ping` | ICMP echo requests with reply and loss statistics | [ping](ping.md) |
+| `fetch` | HTTP downloads to the console or a file | [fetch](fetch.md) |
 | `mrustc` | Self-hosted Rust-subset compiler and ELF64 generator | [mrustc](mrustc.md) |
 | `sdk` | Shared Rust syscall wrappers, startup code, linker script, and ELF validator | [User-program SDK](sdk.md) |
 

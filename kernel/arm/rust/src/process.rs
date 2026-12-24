@@ -23,6 +23,7 @@ use crate::{memory, network, sched, screen};
 
 static mut TABLE: ProcessTable = ProcessTable::new();
 static mut TERMINALS: Terminals = Terminals::new();
+static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
 
 /// Pages for the files in `/tmp`.
 pub struct PiPages;
@@ -48,9 +49,14 @@ static mut FILES: PiFiles =
         .keeping_saves(cfg!(feature = "tab"));
 /// Holds a program from `/tmp` while it is loaded.
 static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
-
 /// The Raspberry Pi, as the shared process rules see it.
 pub enum Pi {}
+
+pub fn restart() -> ! {
+    crate::native_card::request_restart();
+    sched::notify();
+    runtime::exit::<Pi>(0)
+}
 
 /// Sets the files that programs can read, including the programs themselves.
 ///
@@ -71,6 +77,7 @@ pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
 impl Target for Pi {
     type Files = PiFiles;
     type Console = Console;
+    const STACK_SIZE: usize = sched::STACK_SIZE;
 
     fn interrupt_save() -> usize {
         interrupt_save() as usize
@@ -78,6 +85,14 @@ impl Target for Pi {
 
     fn interrupt_restore(saved: usize) {
         interrupt_restore(saved as u32);
+    }
+
+    fn log(text: &str) {
+        let _ = core::fmt::Write::write_str(&mut Console, text);
+    }
+
+    fn enable_interrupts() {
+        crate::interrupts::enable_interrupts();
     }
 
     fn current_thread() -> usize {
@@ -98,6 +113,14 @@ impl Target for Pi {
 
     fn yield_now() {
         sched::yield_now();
+    }
+
+    fn hold() {
+        sched::hold();
+    }
+
+    fn release() {
+        sched::release();
     }
 
     fn block_current() {
@@ -134,8 +157,8 @@ impl Target for Pi {
         sched::kill_user(process);
     }
 
-    fn release_thread(process: usize) {
-        sched::reap_user(process);
+    fn release_thread(process: usize) -> usize {
+        sched::reap_user(process)
     }
 
     fn exit_thread() -> ! {
@@ -147,22 +170,53 @@ impl Target for Pi {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files(|files| {
-            // The programs of the image are in memory already.
-            let program = match files.inner().inner.open(path) {
-                Ok(program) => program,
-                Err(_) => {
-                    let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
-                    let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
-                    &buffer[..length]
-                }
-            };
-            memory::load(program).map_err(|error| match error {
-                memory::LoadError::Invalid => ERROR_INVALID,
-                memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-            })
-        })
+        Self::files_with_interrupts(
+            |files| {
+                // The programs of the image are in memory already.
+                let program = match files.inner().inner.open(path) {
+                    Ok(program) => program,
+                    Err(_) => {
+                        let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
+                        let length = files.read(path, buffer).ok_or(ERROR_NOT_FOUND)?;
+                        &buffer[..length]
+                    }
+                };
+                memory::load(program).map_err(|error| match error {
+                    memory::LoadError::Invalid => ERROR_INVALID,
+                    memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+                })
+            },
+        )
         .unwrap_or(Err(ERROR_NOT_FOUND))
+    }
+
+    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
+        let _ = path;
+        if length == 0 || length > 256 * 1024 { return Err(ERROR_INVALID); }
+        let mut page = first;
+        let mut copied = 0;
+        while copied < length {
+            let count = (length - copied).min(4080);
+            let output = unsafe {
+                core::slice::from_raw_parts_mut(
+                    addr_of_mut!(PROGRAM_BUFFER).cast::<u8>().add(copied),
+                    count,
+                )
+            };
+            unsafe { core::ptr::copy_nonoverlapping((page as *const u8).add(16), output.as_mut_ptr(), count) };
+            copied += count;
+            page = unsafe { *(page as *const u64) };
+        }
+        memory::load(unsafe {
+            core::slice::from_raw_parts(
+                addr_of_mut!(PROGRAM_BUFFER).cast::<u8>(),
+                length,
+            )
+        })
+        .map_err(|error| match error {
+            memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+        })
     }
 
     fn free_memory(process: &Process) {
@@ -203,10 +257,45 @@ impl Target for Pi {
         addr_of_mut!(TERMINALS)
     }
 
+    fn messages() -> *mut mantos_core::messages::Messages {
+        addr_of_mut!(MESSAGES)
+    }
+
+    fn allocate_page() -> Option<u64> {
+        memory::allocate_block(0).map(|page| page as u64)
+    }
+
+    fn page_pointer(page: u64) -> Option<*mut u8> {
+        (page != 0).then_some(page as *mut u8)
+    }
+    fn free_page(page: u64) {
+        memory::free_block(page as *mut u8, 0);
+    }
+
+    fn zero_page(page: u64) -> bool {
+        memory::zero_page(page)
+    }
+
+    fn pause() {
+        crate::interrupts::handle_pending();
+    }
+
+    fn shared_range(id: u32, pages: usize) -> Option<u64> {
+        record(id).and_then(|process| memory::shared_range(process, pages))
+    }
+
+    fn map_shared_page(id: u32, address: u64, page: *mut u8, writable: bool) -> bool {
+        record(id).is_some_and(|process| memory::map_shared(process, address, page, writable))
+    }
+
+    fn unmap_shared_page(id: u32, address: u64) -> bool {
+        record(id).is_some_and(|process| memory::unmap_shared(process, address))
+    }
+
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
-        let status = interrupt_save();
+        sched::hold();
         let result = operation(unsafe { &mut *addr_of_mut!(FILES) });
-        interrupt_restore(status);
+        sched::release();
         Some(result)
     }
 
@@ -223,6 +312,10 @@ impl Target for Pi {
 fn current_record() -> Option<*mut Process> {
     let index = sched::current_process()?;
     Some(runtime::locked::<Pi, _>(|table| table.record(index)))
+}
+
+fn record(id: u32) -> Option<*mut Process> {
+    runtime::locked::<Pi, _>(|table| table.find(id).map(|index| table.record(index)))
 }
 
 /// Gives the running program one more page of stack, if the address is there.
@@ -324,6 +417,8 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
             screen::canvas_of(sched::current_id()).map_or(0, |canvas| screen::present(canvas).into())
         }
         SYS_GFX_MOUSE => read_mouse(first),
+        SYS_RANDOM => crate::random::call(first, second),
+        SYS_RESTART => restart(),
         #[cfg(feature = "tab")]
         SYS_GFX_IMAGE => screen::canvas_of(sched::current_id())
             .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
@@ -382,5 +477,6 @@ pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
         sched::current_id(),
         crate::interrupts::fault_address(),
     );
+    sched::clear_hold();
     runtime::exit::<Pi>(EXIT_FAULT)
 }

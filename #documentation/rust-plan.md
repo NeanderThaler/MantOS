@@ -5,7 +5,7 @@
 | Step | What it brings | State |
 | --- | --- | --- |
 | `core` | Programs without an operating system: fixed buffers, no lists that grow | Works; all programs use it |
-| `alloc` | `Vec`, `String`, `Box`, `format!`, and many crates | [Planned](https://github.com/NeanderThaler/MantOS/issues/42), can start early |
+| `alloc` | `Vec`, `String`, `Box`, `format!`, and many crates | Works behind the SDK `alloc` feature on the PC and Pi |
 | `std` | Files, threads, network and programs, as on Linux; most crates | [Milestone 4](https://github.com/NeanderThaler/MantOS/issues/49) |
 | `rustc` and `cargo` | Compiling inside MantOS, on the PC | [Milestone 5](https://github.com/NeanderThaler/MantOS/issues/53) |
 
@@ -22,7 +22,7 @@
 | Files are read and written as a whole, by name | Open files, positions, folders, long names |
 | One thread for each program | Threads with own memory, and waiting for each other |
 | A clock with steps of 10 ms, no date, no random numbers | Precise time, date, good random numbers |
-| Memory in pages from the kernel | An allocator for small pieces |
+| Memory in pages from the kernel | Small allocations use the SDK heap; large allocations map pages directly |
 
 ## The standard library
 
