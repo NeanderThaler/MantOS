@@ -1,0 +1,483 @@
+diff -ruN library-original/std/build.rs library/std/build.rs
+--- library-original/std/build.rs	2026-12-21 11:45:55.812232976 +0100
++++ library/std/build.rs	2026-12-24 14:20:19.906672989 +0100
+@@ -58,6 +58,7 @@
+         || target_os == "nuttx"
+         || target_os == "cygwin"
+         || target_os == "vexos"
++        || target_os == "mantos"
+ 
+         // See src/bootstrap/src/core/build_steps/synthetic_targets.rs
+         || env::var("RUSTC_BOOTSTRAP_SYNTHETIC_TARGET").is_ok()
+diff -ruN library-original/std/src/sys/alloc/mantos.rs library/std/src/sys/alloc/mantos.rs
+--- library-original/std/src/sys/alloc/mantos.rs	1970-01-01 01:00:00.000000000 +0100
++++ library/std/src/sys/alloc/mantos.rs	2026-12-24 14:22:21.255141801 +0100
+@@ -0,0 +1,65 @@
++use super::realloc_fallback;
++use crate::alloc::Layout;
++
++#[repr(C)]
++struct Header {
++    base: usize,
++    length: usize,
++}
++
++fn rounded(value: usize) -> Option<usize> {
++    value.checked_add(4095).map(|value| value & !4095)
++}
++
++#[inline]
++pub unsafe fn alloc(layout: Layout) -> *mut u8 {
++    let size = layout.size().max(1);
++    let align = layout.align().max(size_of::<Header>());
++    let Some(needed) = size.checked_add(size_of::<Header>()).and_then(|v| v.checked_add(align - 1)) else {
++        return core::ptr::null_mut();
++    };
++    let Some(length) = rounded(needed) else {
++        return core::ptr::null_mut();
++    };
++    let base = crate::sys::mantos::map(length);
++    if base.is_null() {
++        return base;
++    }
++    let Some(user) = (base as usize)
++        .checked_add(size_of::<Header>())
++        .and_then(|v| v.checked_add(align - 1))
++        .map(|v| v & !(align - 1))
++    else {
++        crate::sys::mantos::unmap(base, length);
++        return core::ptr::null_mut();
++    };
++    if user.checked_add(size).is_none_or(|end| end > base as usize + length) {
++        crate::sys::mantos::unmap(base, length);
++        return core::ptr::null_mut();
++    }
++    let user = user as *mut u8;
++    unsafe {
++        (user.sub(size_of::<Header>()) as *mut Header).write(Header { base: base as usize, length });
++    }
++    user
++}
++
++#[inline]
++pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
++    let pointer = unsafe { alloc(layout) };
++    if !pointer.is_null() {
++        unsafe { pointer.write_bytes(0, layout.size()) };
++    }
++    pointer
++}
++
++#[inline]
++pub unsafe fn dealloc(pointer: *mut u8, _layout: Layout) {
++    let header = unsafe { (pointer.sub(size_of::<Header>()) as *const Header).read() };
++    let _ = crate::sys::mantos::unmap(header.base as *mut u8, header.length);
++}
++
++#[inline]
++pub unsafe fn realloc(pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
++    unsafe { realloc_fallback(pointer, layout, new_size) }
++}
+diff -ruN library-original/std/src/sys/alloc/mod.rs library/std/src/sys/alloc/mod.rs
+--- library-original/std/src/sys/alloc/mod.rs	2026-12-21 11:45:55.828232970 +0100
++++ library/std/src/sys/alloc/mod.rs	2026-12-24 14:20:19.907020984 +0100
+@@ -108,6 +108,10 @@
+         mod zkvm;
+         use zkvm as imp;
+     }
++    target_os = "mantos" => {
++        mod mantos;
++        use mantos as imp;
++    }
+ }
+ 
+ pub use imp::{alloc, dealloc, realloc};
+diff -ruN library-original/std/src/sys/args/mantos.rs library/std/src/sys/args/mantos.rs
+--- library-original/std/src/sys/args/mantos.rs	1970-01-01 01:00:00.000000000 +0100
++++ library/std/src/sys/args/mantos.rs	2026-12-24 14:20:19.907480462 +0100
+@@ -0,0 +1,31 @@
++pub use super::common::Args;
++use crate::ffi::OsString;
++
++pub fn args() -> Args {
++    let mut values = Vec::new();
++    let pid = crate::sys::mantos::call1(17, 0);
++    let mut name = [0u8; 16];
++    let length = if pid > 0 {
++        crate::sys::mantos::call3(58, pid as usize, name.as_mut_ptr() as usize, name.len())
++    } else {
++        -1
++    };
++    let name = if length > 0 && (length as usize) <= name.len() {
++        String::from_utf8_lossy(&name[..length as usize]).into_owned()
++    } else {
++        String::new()
++    };
++    values.push(OsString::from(name));
++    let count = crate::sys::mantos::call1(33, 0).max(0) as usize;
++    for index in 0..count {
++        let mut buffer = [0u8; 512];
++        let length = crate::sys::mantos::call3(34, index, buffer.as_mut_ptr() as usize, buffer.len());
++        if length < 0 || length as usize >= buffer.len() {
++            break;
++        }
++        values.push(OsString::from(
++            String::from_utf8_lossy(&buffer[..length as usize]).into_owned(),
++        ));
++    }
++    Args::new(values)
++}
+diff -ruN library-original/std/src/sys/args/mod.rs library/std/src/sys/args/mod.rs
+--- library-original/std/src/sys/args/mod.rs	2026-12-21 11:45:55.869932636 +0100
++++ library/std/src/sys/args/mod.rs	2026-12-24 14:20:19.907607830 +0100
+@@ -10,6 +10,7 @@
+     target_os = "uefi",
+     target_os = "wasi",
+     target_os = "xous",
++    target_os = "mantos",
+ ))]
+ mod common;
+ 
+@@ -64,6 +65,10 @@
+         mod zkvm;
+         pub use zkvm::*;
+     }
++    target_os = "mantos" => {
++        mod mantos;
++        pub use mantos::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use unsupported::*;
+diff -ruN library-original/std/src/sys/exit.rs library/std/src/sys/exit.rs
+--- library-original/std/src/sys/exit.rs	2026-12-21 11:45:56.176232855 +0100
++++ library/std/src/sys/exit.rs	2026-12-24 14:20:19.907796087 +0100
+@@ -145,6 +145,7 @@
+         }
+         target_os = "windows" => unsafe { crate::sys::pal::c::ExitProcess(code as u32) },
+         target_os = "xous" => crate::os::xous::ffi::exit(code as u32),
++        target_os = "mantos" => crate::sys::mantos::exit(code),
+         _ => {
+             let _ = code;
+             crate::intrinsics::abort_immediate()
+diff -ruN library-original/std/src/sys/io/error/mod.rs library/std/src/sys/io/error/mod.rs
+--- library-original/std/src/sys/io/error/mod.rs	2026-12-21 11:45:55.864232960 +0100
++++ library/std/src/sys/io/error/mod.rs	2026-12-24 14:20:19.908029793 +0100
+@@ -31,7 +31,7 @@
+         mod xous;
+         pub use xous::*;
+     }
+-    any(target_os = "vexos", target_family = "wasm", target_os = "zkvm", target_os = "trusty") => {
++    any(target_os = "vexos", target_family = "wasm", target_os = "zkvm", target_os = "trusty", target_os = "mantos") => {
+         mod generic;
+         pub use generic::*;
+     }
+diff -ruN library-original/std/src/sys/mantos.rs library/std/src/sys/mantos.rs
+--- library-original/std/src/sys/mantos.rs	1970-01-01 01:00:00.000000000 +0100
++++ library/std/src/sys/mantos.rs	2026-12-24 14:20:19.908610804 +0100
+@@ -0,0 +1,133 @@
++use core::arch::asm;
++
++#[inline]
++#[cfg(target_arch = "x86_64")]
++pub fn call1(number: usize, arg1: usize) -> isize {
++    let result: usize;
++    unsafe {
++        asm!(
++            "int 0x80",
++            inlateout("rax") number => result,
++            in("rdi") arg1,
++        );
++    }
++    result as isize
++}
++
++#[inline]
++#[cfg(target_arch = "x86_64")]
++pub fn call2(number: usize, arg1: usize, arg2: usize) -> isize {
++    let result: usize;
++    unsafe {
++        asm!(
++            "int 0x80",
++            inlateout("rax") number => result,
++            in("rdi") arg1,
++            in("rsi") arg2,
++        );
++    }
++    result as isize
++}
++
++#[inline]
++#[cfg(target_arch = "x86_64")]
++pub fn call3(number: usize, arg1: usize, arg2: usize, arg3: usize) -> isize {
++    let result: usize;
++    unsafe {
++        asm!(
++            "int 0x80",
++            inlateout("rax") number => result,
++            in("rdi") arg1,
++            in("rsi") arg2,
++            in("rdx") arg3,
++        );
++    }
++    result as isize
++}
++
++#[inline]
++#[cfg(target_arch = "arm")]
++pub fn call1(number: usize, arg1: usize) -> isize {
++    let result: u32;
++    unsafe {
++        asm!(
++            "svc #0",
++            inlateout("r0") arg1 as u32 => result,
++            in("r7") number as u32,
++            options(nostack),
++        );
++    }
++    result as i32 as isize
++}
++
++#[inline]
++#[cfg(target_arch = "arm")]
++pub fn call2(number: usize, arg1: usize, arg2: usize) -> isize {
++    let result: u32;
++    unsafe {
++        asm!(
++            "svc #0",
++            inlateout("r0") arg1 as u32 => result,
++            in("r1") arg2 as u32,
++            in("r7") number as u32,
++            options(nostack),
++        );
++    }
++    result as i32 as isize
++}
++
++#[inline]
++#[cfg(target_arch = "arm")]
++pub fn call3(number: usize, arg1: usize, arg2: usize, arg3: usize) -> isize {
++    let result: u32;
++    unsafe {
++        asm!(
++            "svc #0",
++            inlateout("r0") arg1 as u32 => result,
++            in("r1") arg2 as u32,
++            in("r2") arg3 as u32,
++            in("r7") number as u32,
++            options(nostack),
++        );
++    }
++    result as i32 as isize
++}
++
++pub fn exit(status: i32) -> ! {
++    let _ = call1(0, status as usize);
++    loop {
++        core::hint::spin_loop();
++    }
++}
++
++pub fn write_bytes(bytes: &[u8], error: bool) -> isize {
++    let number = if error { 93 } else { 22 };
++    let mut written = 0usize;
++    while written < bytes.len() {
++        let part = &bytes[written..bytes.len().min(written + 4096)];
++        let result = call2(number, part.as_ptr() as usize, part.len());
++        if result <= 0 || result as usize > part.len() {
++            return -1;
++        }
++        written += result as usize;
++    }
++    written as isize
++}
++
++pub fn map(length: usize) -> *mut u8 {
++    let address = call1(49, length);
++    if address <= 0 { core::ptr::null_mut() } else { address as *mut u8 }
++}
++
++pub fn unmap(address: *mut u8, length: usize) -> bool {
++    call2(50, address as usize, length) == 0
++}
++
++pub fn random(bytes: &mut [u8]) -> bool {
++    for part in bytes.chunks_mut(256) {
++        if call3(69, part.as_mut_ptr() as usize, part.len(), 0) != 1 {
++            return false;
++        }
++    }
++    true
++}
+diff -ruN library-original/std/src/sys/mod.rs library/std/src/sys/mod.rs
+--- library-original/std/src/sys/mod.rs	2026-12-21 11:45:55.872232957 +0100
++++ library/std/src/sys/mod.rs	2026-12-24 14:20:19.908849820 +0100
+@@ -5,6 +5,9 @@
+ mod pal;
+ mod personality;
+ 
++#[cfg(target_os = "mantos")]
++pub(crate) mod mantos;
++
+ pub mod alloc;
+ pub mod args;
+ pub mod backtrace;
+diff -ruN library-original/std/src/sys/pal/mantos/mod.rs library/std/src/sys/pal/mantos/mod.rs
+--- library-original/std/src/sys/pal/mantos/mod.rs	1970-01-01 01:00:00.000000000 +0100
++++ library/std/src/sys/pal/mantos/mod.rs	2026-12-24 14:20:19.910189171 +0100
+@@ -0,0 +1,35 @@
++#[path = "../unsupported/common.rs"]
++mod common;
++
++pub use common::{cleanup, init, unsupported, unsupported_err};
++
++pub fn abort_internal() -> ! {
++    crate::sys::mantos::exit(1)
++}
++
++#[cfg(target_arch = "x86_64")]
++core::arch::global_asm!(
++    ".section .text.start, \"ax\"",
++    ".global _start",
++    "_start:",
++    "cld",
++    "xor edi, edi",
++    "xor esi, esi",
++    "xor edx, edx",
++    "call main",
++    "mov edi, eax",
++    "xor eax, eax",
++    ".byte 0xcd, 0x80",
++    "1: jmp 1b",
++);
++
++#[cfg(target_arch = "arm")]
++core::arch::global_asm!(
++    ".section .text.start, \"ax\"",
++    ".global _start",
++    "_start:",
++    "bl main",
++    "mov r7, #0",
++    "svc #0",
++    "b .",
++);
+diff -ruN library-original/std/src/sys/pal/mod.rs library/std/src/sys/pal/mod.rs
+--- library-original/std/src/sys/pal/mod.rs	2026-12-21 11:45:55.852232963 +0100
++++ library/std/src/sys/pal/mod.rs	2026-12-24 14:20:19.910369788 +0100
+@@ -60,6 +60,10 @@
+         mod zkvm;
+         pub use self::zkvm::*;
+     }
++    target_os = "mantos" => {
++        mod mantos;
++        pub use self::mantos::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use self::unsupported::*;
+diff -ruN library-original/std/src/sys/random/mantos.rs library/std/src/sys/random/mantos.rs
+--- library-original/std/src/sys/random/mantos.rs	1970-01-01 01:00:00.000000000 +0100
++++ library/std/src/sys/random/mantos.rs	2026-12-24 14:20:19.910638064 +0100
+@@ -0,0 +1,5 @@
++pub fn fill_bytes(bytes: &mut [u8]) {
++    if !crate::sys::mantos::random(bytes) {
++        panic!("random data generation failed");
++    }
++}
+diff -ruN library-original/std/src/sys/random/mod.rs library/std/src/sys/random/mod.rs
+--- library-original/std/src/sys/random/mod.rs	2026-12-21 11:45:55.852232963 +0100
++++ library/std/src/sys/random/mod.rs	2026-12-24 14:20:19.911489982 +0100
+@@ -93,6 +93,10 @@
+         mod zkvm;
+         pub use zkvm::fill_bytes;
+     }
++    target_os = "mantos" => {
++        mod mantos;
++        pub use mantos::fill_bytes;
++    }
+     any(
+         all(target_family = "wasm", target_os = "unknown"),
+         target_os = "xous",
+diff -ruN library-original/std/src/sys/stdio/mantos.rs library/std/src/sys/stdio/mantos.rs
+--- library-original/std/src/sys/stdio/mantos.rs	1970-01-01 01:00:00.000000000 +0100
++++ library/std/src/sys/stdio/mantos.rs	2026-12-24 14:20:19.911703569 +0100
+@@ -0,0 +1,46 @@
++#[path = "unsupported.rs"]
++mod unsupported;
++
++pub use unsupported::{is_ebadf, Stdin, STDIN_BUF_SIZE};
++use crate::io::{self, IoSlice};
++
++pub struct Stdout;
++pub struct Stderr;
++
++impl Stdout {
++    pub const fn new() -> Self { Self }
++}
++
++impl Stderr {
++    pub const fn new() -> Self { Self }
++}
++
++macro_rules! output {
++    ($type:ty, $error:expr) => {
++        impl io::Write for $type {
++            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++                let result = crate::sys::mantos::write_bytes(buf, $error);
++                if result < 0 { Err(io::Error::UNSUPPORTED_PLATFORM) } else { Ok(result as usize) }
++            }
++
++            fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
++                let mut total = 0usize;
++                for buf in bufs {
++                    total += self.write(buf)?;
++                }
++                Ok(total)
++            }
++
++            fn is_write_vectored(&self) -> bool { true }
++
++            fn flush(&mut self) -> io::Result<()> { Ok(()) }
++        }
++    };
++}
++
++output!(Stdout, false);
++output!(Stderr, true);
++
++pub fn panic_output() -> Option<Stderr> {
++    Some(Stderr::new())
++}
+diff -ruN library-original/std/src/sys/stdio/mod.rs library/std/src/sys/stdio/mod.rs
+--- library-original/std/src/sys/stdio/mod.rs	2026-12-21 11:45:55.860232962 +0100
++++ library/std/src/sys/stdio/mod.rs	2026-12-24 14:20:19.911832847 +0100
+@@ -45,6 +45,10 @@
+         mod zkvm;
+         pub use zkvm::*;
+     }
++    target_os = "mantos" => {
++        mod mantos;
++        pub use mantos::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use unsupported::*;
+diff -ruN library-original/std/src/sys/thread_local/mod.rs library/std/src/sys/thread_local/mod.rs
+--- library-original/std/src/sys/thread_local/mod.rs	2026-12-21 11:45:55.852232963 +0100
++++ library/std/src/sys/thread_local/mod.rs	2026-12-24 14:20:19.913249416 +0100
+@@ -40,6 +40,7 @@
+         target_os = "zkvm",
+         target_os = "trusty",
+         target_os = "vexos",
++        target_os = "mantos",
+     ) => {
+         mod no_threads;
+         pub use no_threads::{EagerStorage, LazyStorage, thread_local_inner};
+@@ -119,6 +120,7 @@
+             target_os = "zkvm",
+             target_os = "trusty",
+             target_os = "vexos",
++            target_os = "mantos",
+         ) => {
+             pub(crate) fn enable() {
+                 // FIXME: Right now there is no concept of "thread exit" on
