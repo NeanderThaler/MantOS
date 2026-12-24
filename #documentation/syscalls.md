@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 105 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 111 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -92,6 +92,16 @@ The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to 
 | 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
 | 66 | `SYS_FS_DELETE` | `path: ptr` | `1` if a file or empty directory was deleted, `0` if it could not be deleted. Nonempty directories and read-only files are not deleted. |
 | 55 | `SYS_FS_READ_RANGE` | `path: ptr`, `range: ptr`, `out: ptr` | Reads the part described by a 16-byte `FileRange`; returns the byte count, `0` past the end. |
+| 108 | `SYS_FILE_OPEN` | `path: ptr`, `flags: word` | Returns a program-owned handle, or a negative error. Flags: read 1, write 2, create 4, exclusive 8, truncate 16, append 32. |
+| 109 | `SYS_FILE_READ` | `handle: word`, `out: ptr`, `request: in ptr` | Reads at `request.position` for at most `request.length` bytes and advances the handle. At most 65,536 bytes. |
+| 120 | `SYS_FILE_WRITE` | `handle: word`, `in: ptr`, `request: in ptr` | Writes `request.length` bytes at `request.position`; extends with zeroes and advances the handle. At most 65,536 bytes. |
+| 121 | `SYS_FILE_SEEK` | `handle: word`, `request: in/out ptr` | `request.length` says from where: 0 start, 1 current position, 2 end. `request.position` is the distance, signed, and gets the new position. Returns `0`. |
+| 122 | `SYS_FILE_CLOSE` | `handle: word` | Closes an owned handle; returns `0` or `-1`. |
+| 123 | `SYS_FILE_STATUS` | `path: ptr`, `out: ptr` | Writes a 16-byte `FileStatus` with `size: u64` and `kind: u64` (1 file, 2 directory); returns `0`. |
+
+A whole-file write by name (call 13) replaces the contents without invalidating an open handle: subsequent operations see the new content, and positions beyond its new end return zero bytes. Delete and rename still invalidate handles, including handles below a renamed or deleted parent folder.
+
+Calls 108–123 use a 16-byte `FileRequest` with two `u64` fields, `position` and `length`, in program memory so ARMv6 can pass positions through three 32-bit registers. A handle belongs only to its opening program and is closed when that program exits, including a kill or fault. It cannot be inherited or closed by another program. Two programs may open the same file; each filesystem operation completes before the next one. After delete or rename, the handle returns an error and never follows the name to another entry. At most 64 opened files per program; exceeding the limit returns `-2`. Invalid handles, access, positions, and buffers return `-1`; missing or changed entries return `-4`; filesystem failures return `-3`.
 
 Use call 55 for files that may be larger than 64 KiB. It reads at most 65,536 bytes at once, and fewer only at the end of the file.
 
@@ -353,7 +363,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 105 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 111 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

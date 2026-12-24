@@ -44,20 +44,27 @@ fn deep(level: usize) -> usize {
 }
 
 fn child() {
-    let mut count = 0;
-    for (index, text) in sdk::args().enumerate() {
-        check(text.as_bytes() == NAMES[index % NAMES.len()].as_bytes(), "argument");
-        count += 1;
+    let mut buffer = [0u8; 512];
+    let count = sdk::argument_count();
+    for index in 0..count.max(0) as usize {
+        let length = sdk::argument(index, &mut buffer).unwrap_or(0);
+        check(&buffer[..length] == NAMES[index % NAMES.len()].as_bytes(), "argument");
     }
-    check(count == COUNT, "number of arguments");
-    let mut count = 0;
-    for (index, text) in sdk::env().enumerate() {
-        check(ENVIRONMENT.get(index).map(|text| text.as_bytes()) == Some(text.as_bytes()), "environment");
-        count += 1;
+    check(count == COUNT as i64, "number of arguments");
+    let count = sdk::environment_count();
+    for index in 0..count.max(0) as usize {
+        let length = sdk::environment(index, &mut buffer).unwrap_or(0);
+        check(
+            ENVIRONMENT.get(index).map(|text| text.as_bytes()) == Some(&buffer[..length]),
+            "environment",
+        );
     }
-    check(count == ENVIRONMENT.len(), "size of the environment");
-    let directory = sdk::current_dir();
-    check(directory.is_some_and(|text| text.as_bytes() == DIRECTORY.as_bytes()), "working directory");
+    check(count == ENVIRONMENT.len() as i64, "size of the environment");
+    let length = sdk::current_dir(&mut buffer);
+    check(
+        length.is_some_and(|length| &buffer[..length] == DIRECTORY.as_bytes()),
+        "working directory",
+    );
 }
 
 #[no_mangle]

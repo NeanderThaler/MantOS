@@ -126,6 +126,12 @@ pub const SYS_KERNEL_INSTALL: u64 = 95;
 pub const SYS_BATTERY: u64 = 100;
 pub const SYS_FS_RENAME: u64 = 106;
 pub const SYS_FS_SET_LENGTH: u64 = 107;
+pub const SYS_FILE_OPEN: u64 = 108;
+pub const SYS_FILE_READ: u64 = 109;
+pub const SYS_FILE_WRITE: u64 = 120;
+pub const SYS_FILE_SEEK: u64 = 121;
+pub const SYS_FILE_CLOSE: u64 = 122;
+pub const SYS_FILE_STATUS: u64 = 123;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -154,8 +160,8 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
     }
     match number {
         SYS_EXIT => runtime::exit::<T>(first as i32),
-        SYS_RUN => run::<T>(first, 0, 0),
-        SYS_RUN_WITH_ARGS => run::<T>(first, second, third),
+        SYS_RUN => started::<T>(run::<T>(first, 0, 0)),
+        SYS_RUN_WITH_ARGS => started::<T>(run::<T>(first, second, third)),
         SYS_WAIT => wait::<T>(first),
         SYS_KILL => kill::<T>(first),
         SYS_INTERRUPTED => interrupted::<T>(),
@@ -168,7 +174,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
             u64::from(T::wait_event(requested))
         }
         SYS_NET_MODULE_RING => crate::net::module_kernel::attach_call::<T>(first) as u64,
-        SYS_RUN_CONTEXT => run_context::<T>(first),
+        SYS_RUN_CONTEXT => started::<T>(run_context::<T>(first)),
         SYS_ENVIRONMENT_COUNT => environment_count::<T>(),
         SYS_ENVIRONMENT => environment::<T>(first, second, third),
         SYS_CURRENT_DIR => current_dir::<T>(first, second),
@@ -182,7 +188,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
         SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),
         SYS_PIPE_CREATE => crate::io::pipe_create_call::<T>(first, second),
-        SYS_RUN_STREAM => crate::io::run_stream_call::<T>(first, second),
+        SYS_RUN_STREAM => started::<T>(crate::io::run_stream_call::<T>(first, second)),
         SYS_READ_STDIN => crate::io::read_stdin_call::<T>(first, second, third),
         SYS_WRITE_ERROR => crate::io::write_error_call::<T>(first, second),
         SYS_GETPID => u64::from(T::current_id()),
@@ -227,6 +233,12 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_FS_SET_LENGTH => file_calls::set_length::<T>(first, second),
         SYS_FS_EXISTS => file_calls::exists::<T>(first),
         SYS_FS_IS_DIR => file_calls::is_directory::<T>(first),
+        SYS_FILE_OPEN => crate::io::open_file_call::<T>(first, second),
+        SYS_FILE_READ => crate::io::read_file_call::<T>(first, second, third),
+        SYS_FILE_WRITE => crate::io::write_file_call::<T>(first, second, third),
+        SYS_FILE_SEEK => crate::io::seek_file_call::<T>(first, second),
+        SYS_FILE_CLOSE => crate::io::close_file_call::<T>(first),
+        SYS_FILE_STATUS => crate::io::file_status_call::<T>(first, second),
         SYS_KERNEL_INSTALL => u64::MAX,
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
         SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,
@@ -496,6 +508,13 @@ fn copy_run_packed<T: Target>(path: u64, arguments: u64, count: u64) -> Option<R
     copy_path_input(&mut input, path)?;
     copy_packed(&mut input, arguments, count)?;
     Some(input)
+}
+
+/// Everything that a start needed is given back now, so the caller may end if it was
+/// killed meanwhile.
+fn started<T: Target>(result: u64) -> u64 {
+    runtime::finish_busy::<T>();
+    result
 }
 
 #[inline(never)]

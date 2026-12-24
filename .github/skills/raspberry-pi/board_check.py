@@ -158,6 +158,22 @@ def there_and_back():
     return f"up {', '.join(ups)} KB/s, down {', '.join(downs)} KB/s, same content"
 
 
+def large_program():
+    """Sends a program of several MiB, copies it, renames the copy and starts it."""
+    code, up, _ = curl("-T", str(ROOT / "target/board/largetest"), "-o", os.devnull, f"{files}/tmp/big")
+    assert code == 201, code
+    name = "/tmp/A-rather-long-name.program"
+    for command in "cp /tmp/big /tmp/copy", f"mv /tmp/copy {name}":
+        output = shell.run(command)
+        assert output == "", (command, output)
+    started = time.perf_counter()
+    output = shell.run(f"{name} {name}")
+    assert output == "largetest ok\n", output
+    seconds = time.perf_counter() - started
+    shell.run(f"rm /tmp/big {name}")
+    return f"sent with {up:.0f} KB/s, copied, renamed, and run twice in {seconds:.1f} s"
+
+
 def date():
     text = shell.run("date").strip()
     numbers = [int(number) for number in re.findall(r"\d+", text)[:6]]
@@ -214,6 +230,7 @@ check("file server", file_server)
 time.sleep(0.5)
 check("send a program and start it", send_program)
 check("1 MB there and back", there_and_back)
+check("a program of 3 MiB", large_program)
 check("many programs", many_programs)
 check("web page", page)
 time.sleep(max(0, appeared + min(options.stay, 280) - time.time()))
