@@ -248,7 +248,7 @@ fn list_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: 
         let mut line = [0u8; 600];
         let mut line_length = 0usize;
         if long {
-            let mut digits = [0u8; 20];
+            let mut digits = [b' '; 20];
             let mut at = digits.len();
             let mut value = size;
             loop {
@@ -259,6 +259,7 @@ fn list_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: 
                     break;
                 }
             }
+            let at = at.min(digits.len() - 10);
             if !append_bytes(&mut line, &mut line_length, &digits[at..])
                 || !append_bytes(&mut line, &mut line_length, b" ")
             {
