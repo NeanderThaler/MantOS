@@ -193,6 +193,49 @@ fn folder_test() -> std::io::Result<()> {
     Ok(())
 }
 
+fn file_timing() -> std::io::Result<()> {
+    let directory = if cfg!(target_arch = "arm") { "/usb/std-timing" } else { "/std-timing" };
+    let _ = std::fs::remove_dir_all(directory);
+    std::fs::create_dir(directory)?;
+    let prefix = format!("{directory}/");
+    let mut paths = Vec::new();
+    let start = std::time::Instant::now();
+    for index in 0..100 {
+        let path = format!("{prefix}{index}");
+        std::fs::File::create(&path).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("create {path}: {error}"))
+        })?;
+        paths.push(path);
+    }
+    let created = start.elapsed();
+    let start = std::time::Instant::now();
+    for (index, path) in paths.iter().enumerate() {
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("open {path}: {error}"))
+        })?;
+        file.write_all(&[index as u8]).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("write {path}: {error}"))
+        })?;
+    }
+    let written = start.elapsed();
+    let start = std::time::Instant::now();
+    for path in &paths {
+        std::fs::remove_file(path).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("delete {path}: {error}"))
+        })?;
+    }
+    let deleted = start.elapsed();
+    std::fs::remove_dir(directory)?;
+    println!(
+        "timing create-us={} write-us={} delete-us={} total-us={}",
+        created.as_micros() / 100,
+        written.as_micros() / 100,
+        deleted.as_micros() / 100,
+        (created + written + deleted).as_micros() / 100,
+    );
+    Ok(())
+}
+
 fn process_test() -> std::io::Result<()> {
     let executable = SELF_PATH;
     let before = std::env::current_dir()?;
@@ -233,7 +276,7 @@ fn process_test() -> std::io::Result<()> {
     let output = Command::new(&executable).arg("large-output").output()?;
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout.len(), 200 * 1024);
-    assert_eq!(output.stderr.len(), 100 * 1024);
+    assert_eq!(output.stderr.len(), 200 * 1024);
     let child = Command::new(&executable)
         .arg("large-output")
         .stdout(Stdio::piped())
@@ -241,7 +284,7 @@ fn process_test() -> std::io::Result<()> {
         .spawn()?;
     let output = child.wait_with_output()?;
     assert_eq!(output.stdout.len(), 200 * 1024);
-    assert_eq!(output.stderr.len(), 100 * 1024);
+    assert_eq!(output.stderr.len(), 200 * 1024);
     let status = Command::new(&executable)
         .arg("fail-child")
         .stdin(Stdio::null())
@@ -259,17 +302,72 @@ fn process_test() -> std::io::Result<()> {
         .status()?;
     assert_eq!(status.code(), Some(0));
     assert_eq!(std::fs::read(STREAM_OUTPUT_PATH)?, b"stream input");
-    let error = Command::new(&executable)
+    let mut child = Command::new(&executable)
+        .arg("copy-input")
         .stdin(Stdio::piped())
-        .spawn()
-        .unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
-    let error = Command::new(&executable)
-        .env("STD_TEST_VALUE", "present")
         .stdout(Stdio::piped())
-        .spawn()
-        .unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(b"pipe input")?;
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"pipe input");
+
+    let input = vec![b'z'; 200 * 1024];
+    let (reader, writer) = std::io::pipe()?;
+    let mut feeder = Command::new(&executable)
+        .arg("feed-input")
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::null())
+        .spawn()?;
+    let child = Command::new(&executable)
+        .arg("copy-input")
+        .stdin(Stdio::from(reader))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, input);
+    assert!(output.stderr.is_empty());
+    assert_eq!(feeder.wait()?.code(), Some(0));
+
+    let mut child = Command::new(&executable)
+        .arg("context-pipe")
+        .env("STD_TEST_VALUE", "present")
+        .current_dir(RELATIVE_TEST_DIR)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(b"context input")?;
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("value=present"));
+    assert!(text.contains(&format!("cwd={}", RELATIVE_TEST_DIR)));
+    assert!(text.contains("input=context input"));
+    assert!(output.stderr.is_empty());
+
+    let mut child = Command::new(&executable)
+        .arg("early-child")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().unwrap();
+    child.wait()?;
+    let error = stdin.write(b"late").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+
+    let (mut reader, writer) = std::io::pipe()?;
+    let mut child = Command::new(&executable)
+        .arg("large-output")
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut transferred = Vec::new();
+    reader.read_to_end(&mut transferred)?;
+    assert_eq!(child.wait()?.code(), Some(0));
+    assert_eq!(transferred.len(), 200 * 1024);
+    println!("pipes ok");
     std::fs::remove_file(STREAM_INPUT_PATH)?;
     std::fs::remove_file(STREAM_OUTPUT_PATH)?;
     println!("process ok");
@@ -285,13 +383,33 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("large-output") {
         std::io::stdout().write_all(&vec![b'o'; 200 * 1024]).unwrap();
-        std::io::stderr().write_all(&vec![b'e'; 100 * 1024]).unwrap();
+        std::io::stderr().write_all(&vec![b'e'; 200 * 1024]).unwrap();
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("early-child") {
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("context-pipe") {
+        let mut input = Vec::new();
+        std::io::stdin().read_to_end(&mut input).unwrap();
+        let value = std::env::var("STD_TEST_VALUE").unwrap_or_else(|_| "missing".into());
+        let cwd = std::env::current_dir().unwrap();
+        println!("value={value};cwd={};input={}", cwd.display(), String::from_utf8_lossy(&input));
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("copy-input") {
-        let mut input = Vec::new();
-        std::io::stdin().read_to_end(&mut input).unwrap();
-        std::io::stdout().write_all(&input).unwrap();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let count = std::io::stdin().read(&mut buffer).unwrap();
+            if count == 0 {
+                break;
+            }
+            std::io::stdout().write_all(&buffer[..count]).unwrap();
+        }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("feed-input") {
+        std::io::stdout().write_all(&vec![b'z'; 200 * 1024]).unwrap();
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("child-test") {
@@ -312,6 +430,10 @@ fn main() {
         }
         Some("folder-test") => {
             folder_test().unwrap();
+            return;
+        }
+        Some("file-timing") => {
+            file_timing().unwrap();
             return;
         }
         Some("http-test") => {
