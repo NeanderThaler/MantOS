@@ -4,14 +4,15 @@ use crate::files::FileSystem;
 use crate::keyboard_layout;
 use crate::runtime::Target;
 use crate::settings;
+use crate::lfn::NAME_CAPACITY;
 use crate::syscall::{
-    copy_path, ERROR_FILESYSTEM, ERROR_INVALID_OUTPUT, ERROR_INVALID_PATH, PATH_CAPACITY,
-    READ_CAPACITY,
+    copy_path, ERROR_FILESYSTEM, ERROR_INVALID_OUTPUT, ERROR_INVALID_PATH, READ_CAPACITY,
 };
 
 const LIST_CAPACITY: usize = 4096;
-/// The longest name on a FAT disk, and the characters after it.
-const LINE_CAPACITY: usize = 258;
+/// The longest UTF-8 name on a FAT disk, and the characters after it.
+const LINE_CAPACITY: usize = NAME_CAPACITY + 2;
+const FILE_PATH_CAPACITY: usize = NAME_CAPACITY + 2;
 /// Used before there was a folder for settings.
 const OLD_LAYOUT_PATH: &str = "/keyboard.conf";
 const LAYOUT_CAPACITY: usize = 512;
@@ -24,7 +25,7 @@ fn with_path<T: Target>(
     address: u64,
     operation: impl FnOnce(&mut dyn FileSystem, &str) -> Option<u64>,
 ) -> u64 {
-    let mut buffer = [0; PATH_CAPACITY];
+    let mut buffer = [0; FILE_PATH_CAPACITY];
     let Some(path) = copy_path::<T>(address, &mut buffer) else {
         return ERROR_INVALID_PATH;
     };
@@ -107,6 +108,27 @@ pub fn delete<T: Target>(path: u64) -> u64 {
 
 pub fn make_directory<T: Target>(path: u64) -> u64 {
     with_path::<T>(path, |files, path| Some(files.create_directory(path).into()))
+}
+
+pub fn rename<T: Target>(from: u64, to: u64) -> u64 {
+    let mut source_buffer = [0; FILE_PATH_CAPACITY];
+    let mut destination_buffer = [0; FILE_PATH_CAPACITY];
+    let Some(source) = copy_path::<T>(from, &mut source_buffer) else {
+        return ERROR_INVALID_PATH;
+    };
+    let Some(destination) = copy_path::<T>(to, &mut destination_buffer) else {
+        return ERROR_INVALID_PATH;
+    };
+    match T::files_at(source, |files| Some(files.rename(source, destination).into())) {
+        Some(result) => result.unwrap_or(ERROR_FILESYSTEM),
+        None => ERROR_NOT_MOUNTED,
+    }
+}
+
+pub fn set_length<T: Target>(path: u64, length: u64) -> u64 {
+    with_path::<T>(path, |files, path| {
+        Some(files.set_length(path, length).into())
+    })
 }
 
 pub fn exists<T: Target>(path: u64) -> u64 {

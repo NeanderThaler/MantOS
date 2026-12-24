@@ -174,6 +174,13 @@ pub(crate) fn sys_make_directory(path: &[u8]) -> bool {
     path_text(path).is_some_and(sdk::make_directory)
 }
 
+pub(crate) fn sys_rename(from: &[u8], to: &[u8]) -> bool {
+    match (path_text(from), path_text(to)) {
+        (Some(from), Some(to)) => sdk::rename(from, to),
+        _ => false,
+    }
+}
+
 /// Returns 0 if no key is waiting. Callers should wait for an event then.
 pub(crate) fn sys_read_char() -> u8 {
     sdk::read_char()
@@ -255,7 +262,7 @@ fn remove_files(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: us
         .split(|byte| *byte == b' ')
         .filter(|part| !part.is_empty());
     let Some(first) = arguments.next() else {
-        sys_write_error_str("Usage: rm FILE...\n");
+        sys_write_error_str("Usage: rm ENTRY...\n");
         return;
     };
     for argument in core::iter::once(first).chain(arguments) {
@@ -265,7 +272,7 @@ fn remove_files(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: us
             continue;
         }
         if !sys_delete_file(&resolved) {
-            path_error(b"rm", argument, ": could not delete file\n");
+            path_error(b"rm", argument, ": could not delete entry\n");
         }
     }
 }
@@ -283,6 +290,31 @@ fn make_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: 
     }
     if !sys_make_directory(&resolved) {
         path_error(b"mkdir", path, ": could not create directory\n");
+    }
+}
+
+fn move_entry(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
+    let mut arguments = argument
+        .split(|byte| *byte == b' ')
+        .filter(|part| !part.is_empty());
+    let (Some(source), Some(destination), None) =
+        (arguments.next(), arguments.next(), arguments.next())
+    else {
+        sys_write_error_str("Usage: mv FROM TO\n");
+        return;
+    };
+    let mut source_path = [0u8; path::PATH_CAPACITY];
+    if path::resolve(&cwd[..cwd_length], source, &mut source_path).is_none() {
+        path_error(b"mv", source, ": path too long\n");
+        return;
+    }
+    let mut destination_path = [0u8; path::PATH_CAPACITY];
+    if path::resolve(&cwd[..cwd_length], destination, &mut destination_path).is_none() {
+        path_error(b"mv", destination, ": path too long\n");
+        return;
+    }
+    if !sys_rename(&source_path, &destination_path) {
+        path_error(b"mv", source, ": could not rename entry\n");
     }
 }
 
@@ -1077,7 +1109,7 @@ fn handle_simple_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, date, ls [path], cat <path>, rm FILE..., mkdir DIRECTORY, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE]\n");
+        sys_write_str("Commands: help, exit, date, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE]\n");
         return false;
     }
     if command_equals(command, b"date") {
@@ -1204,6 +1236,14 @@ fn handle_simple_command(
     }
     if let Some(argument) = command_argument(command, b"mkdir ") {
         make_directory(argument, cwd, *cwd_length);
+        return false;
+    }
+    if command_equals(command, b"mv") {
+        move_entry(b"", cwd, *cwd_length);
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"mv ") {
+        move_entry(argument, cwd, *cwd_length);
         return false;
     }
     if command_equals(command, b"cp") {

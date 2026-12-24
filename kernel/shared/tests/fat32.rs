@@ -432,12 +432,12 @@ fn creates_a_zeroed_directory_with_dot_entries_and_mirrored_fat() {
     device.sectors[(DATA_LBA + 2) as usize].fill(0xa5);
     let mut fat = Fat32::mount(device).unwrap();
 
-    fat.create_directory("Projects").unwrap();
+    fat.create_directory("PROJECTS").unwrap();
 
     assert_eq!(fat_entry(fat.device(), FAT1_LBA, 4), FAT32_EOC);
     assert_eq!(fat_entry(fat.device(), FAT2_LBA, 4), FAT32_EOC);
     let root = &fat.device().sectors[ROOT_LBA as usize];
-    assert_eq!(&root[32..43], b"Projects   ");
+    assert_eq!(&root[32..43], b"PROJECTS   ");
     assert_eq!(root[32 + 11], 0x10);
     assert_eq!(get_u16(root, 32 + 26), 4);
     assert_eq!(get_u32(root, 32 + 28), 0);
@@ -488,14 +488,14 @@ fn creates_one_directory_below_an_existing_parent() {
     add_directory(&mut device);
     let mut fat = Fat32::mount(device).unwrap();
 
-    fat.create_directory("/docs/NewDir").unwrap();
+    fat.create_directory("/docs/NEWDIR").unwrap();
 
     assert!(fat.directory_exists("/DOCS/NEWDIR"));
     assert_eq!(read(&mut fat, "/docs/inner.txt"), b"nested");
     let root = &fat.device().sectors[ROOT_LBA as usize];
     assert_eq!(root[32 + 11], 0x10);
     let parent = &fat.device().sectors[(DATA_LBA + 2) as usize];
-    assert_eq!(&parent[32..43], b"NewDir     ");
+    assert_eq!(&parent[32..43], b"NEWDIR     ");
     assert_eq!(parent[32 + 11], 0x10);
     assert_eq!(get_u16(parent, 32 + 26), 6);
     let new_directory = &fat.device().sectors[(DATA_LBA + 4) as usize];
@@ -515,7 +515,6 @@ fn rejects_invalid_directory_creation_without_writing() {
         "docs/child",
         "/HELLO.TXT/child",
         "/HELLO.TXT",
-        "/too-long-name",
         "/bad/name/",
         "/a\\b",
     ] {
@@ -1370,6 +1369,10 @@ enum ModelOperation {
     Append(String, Vec<u8>),
     Delete(String),
     MakeDirectory(String),
+    RenameFile(String, String),
+    RenameDirectory(String, String),
+    SetLength(String, u64),
+    DeleteDirectory(String),
 }
 
 fn next_random(random: &mut u64) -> u64 {
@@ -1384,7 +1387,13 @@ fn random_operation(
     directories: &[String],
     random: &mut u64,
 ) -> ModelOperation {
-    let choice = next_random(random) % 4;
+    let choice = next_random(random) % 7;
+    let path = format!("/F{}.TXT", next_random(random) % 4);
+    let length = (next_random(random) % 1200) as usize;
+    let mut data = vec![0u8; length];
+    for byte in &mut data {
+        *byte = next_random(random) as u8;
+    }
     if choice == 2 && !files.is_empty() {
         let index = next_random(random) as usize % files.len();
         return ModelOperation::Delete(files[index].0.clone());
@@ -1396,11 +1405,36 @@ fn random_operation(
             }
         }
     }
-    let path = format!("/F{}.TXT", next_random(random) % 4);
-    let length = (next_random(random) % 1200) as usize;
-    let mut data = vec![0u8; length];
-    for byte in &mut data {
-        *byte = next_random(random) as u8;
+    if choice == 4 && !files.is_empty() {
+        let source = files[next_random(random) as usize % files.len()].0.clone();
+        for index in 0..4 {
+            let destination = format!("/R{index}.LONG NAME");
+            if !files.iter().any(|(name, _)| name == &destination)
+                && !directories.iter().any(|name| name == &destination)
+                && source != destination
+            {
+                return ModelOperation::RenameFile(source, destination);
+            }
+        }
+    }
+    if choice == 5 && !files.is_empty() {
+        let source = files[next_random(random) as usize % files.len()].0.clone();
+        return ModelOperation::SetLength(source, (next_random(random) % 1200) as u64);
+    }
+    if choice == 6 && !directories.is_empty() {
+        let source = directories[next_random(random) as usize % directories.len()].clone();
+        if next_random(random) % 2 == 0 {
+            return ModelOperation::DeleteDirectory(source);
+        }
+        for index in 0..4 {
+            let destination = format!("/M{index}");
+            if !directories.iter().any(|name| name == &destination)
+                && !files.iter().any(|(name, _)| name == &destination)
+                && source != destination
+            {
+                return ModelOperation::RenameDirectory(source, destination);
+            }
+        }
     }
     let append = choice == 1
         && files
@@ -1419,6 +1453,11 @@ fn apply_operation(fat: &mut Fat32<FakeDevice>, operation: &ModelOperation) {
         ModelOperation::Append(path, data) => fat.append_file(path, data).unwrap(),
         ModelOperation::Delete(path) => fat.delete_file(path).unwrap(),
         ModelOperation::MakeDirectory(path) => fat.create_directory(path).unwrap(),
+        ModelOperation::RenameFile(from, to) | ModelOperation::RenameDirectory(from, to) => {
+            fat.rename(from, to).unwrap()
+        }
+        ModelOperation::SetLength(path, length) => fat.set_length(path, *length).unwrap(),
+        ModelOperation::DeleteDirectory(path) => fat.delete_file(path).unwrap(),
     }
 }
 
@@ -1444,6 +1483,22 @@ fn model_apply(
         }
         ModelOperation::Delete(path) => files.retain(|(name, _)| name != path),
         ModelOperation::MakeDirectory(path) => directories.push(path.clone()),
+        ModelOperation::RenameFile(from, to) => {
+            if let Some((name, _)) = files.iter_mut().find(|(name, _)| name == from) {
+                *name = to.clone();
+            }
+        }
+        ModelOperation::RenameDirectory(from, to) => {
+            if let Some(name) = directories.iter_mut().find(|name| *name == from) {
+                *name = to.clone();
+            }
+        }
+        ModelOperation::SetLength(path, length) => {
+            if let Some((_, old)) = files.iter_mut().find(|(name, _)| name == path) {
+                old.resize(*length as usize, 0);
+            }
+        }
+        ModelOperation::DeleteDirectory(path) => directories.retain(|name| name != path),
     }
 }
 
@@ -1463,22 +1518,36 @@ fn check_model_power(
     before_directories: &[String],
     after_directories: &[String],
 ) {
-    for path in ["/HELLO.TXT", "/F0.TXT", "/F1.TXT", "/F2.TXT", "/F3.TXT"] {
+    let mut paths = before_files
+        .iter()
+        .chain(after_files.iter())
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths.dedup();
+    for path in paths {
         let before = before_files
             .iter()
-            .find(|(name, _)| name == path)
+            .find(|(name, _)| name == &path)
             .map(|(_, data)| data.clone());
         let after = after_files
             .iter()
-            .find(|(name, _)| name == path)
+            .find(|(name, _)| name == &path)
             .map(|(_, data)| data.clone());
-        let actual = content_if_exists(fat, path);
+        let actual = content_if_exists(fat, &path);
         assert!(actual == before || actual == after, "{path}");
     }
-    for path in ["/D0", "/D1"] {
-        let before = before_directories.iter().any(|directory| directory == path);
-        let after = after_directories.iter().any(|directory| directory == path);
-        assert!(fat.directory_exists(path) == before || fat.directory_exists(path) == after);
+    let mut directories = before_directories
+        .iter()
+        .chain(after_directories.iter())
+        .cloned()
+        .collect::<Vec<_>>();
+    directories.sort();
+    directories.dedup();
+    for path in directories {
+        let before = before_directories.iter().any(|directory| directory == &path);
+        let after = after_directories.iter().any(|directory| directory == &path);
+        assert!(fat.directory_exists(&path) == before || fat.directory_exists(&path) == after);
     }
 }
 
@@ -1537,6 +1606,375 @@ fn check_fat(fat: &mut Fat32<FakeDevice>) {
                 pending.push(child);
             }
         }
+    }
+}
+
+#[test]
+fn long_names_round_trip_with_unique_short_aliases() {
+    let mut fat = mounted();
+    fat.write_file("/Grüße und ein langer Name.txt", b"umlaut").unwrap();
+    fat.write_file("/Grüße und ein anderer langer Name.txt", b"second").unwrap();
+    fat.write_file("/lower.txt", b"lower").unwrap();
+    fat.write_file("/123456789012", b"thirteen").unwrap();
+    let root = &fat.device().sectors[ROOT_LBA as usize];
+    let long_entries = root.chunks_exact(32).filter(|entry| entry[11] == 0x0f).count();
+    assert!(long_entries >= 3, "a 13-character name needs a terminator slot");
+    fat.write_file("/x", b"short").unwrap();
+    assert_eq!(read(&mut fat, "/GRÜßE UND EIN LANGER NAME.TXT"), b"umlaut");
+    assert_eq!(read(&mut fat, "/Grüße und ein anderer langer Name.txt"), b"second");
+    assert_eq!(read(&mut fat, "/LOWER.TXT"), b"lower");
+    let mut entries = [DirectoryEntryInfo::EMPTY; 16];
+    let count = fat.list_directory("/", &mut entries).unwrap();
+    assert!(entries[..count].iter().any(|entry| {
+        &entry.name[..entry.name_len] == "Grüße und ein langer Name.txt".as_bytes()
+            && entry.has_long_name
+    }));
+    fat.write_file("/a much longer name than the previous one.txt", b"long").unwrap();
+    fat.write_file("/short long name.txt", b"short").unwrap();
+    fat.write_file("/tilde~name with a long suffix.txt", b"tilde").unwrap();
+    let mut entries = [DirectoryEntryInfo::EMPTY; 16];
+    let count = fat.list_directory("/", &mut entries).unwrap();
+    assert!(entries[..count].iter().any(|entry| {
+        &entry.name[..entry.name_len] == b"short long name.txt"
+    }));
+    let root = &fat.device().sectors[ROOT_LBA as usize];
+    assert!(root.chunks_exact(32).any(|entry| {
+        entry[0] != 0 && entry[0] != 0xe5 && entry[11] == 0x20
+            && entry[..11].windows(2).any(|pair| pair == b"~1")
+    }));
+    assert!(root.chunks_exact(32).any(|entry| {
+        entry[0] != 0 && entry[0] != 0xe5 && entry[11] == 0x20
+            && &entry[..11] == b"LOWER   TXT" && entry[12] & 0x18 == 0x18
+    }));
+}
+
+#[test]
+fn a_short_name_of_a_long_one_is_taken() {
+    let mut fat = mounted();
+    fat.write_file("/letter to somebody.txt", b"long").unwrap();
+    assert_eq!(read(&mut fat, "/LETTER~1.TXT"), b"long", "both names lead to it");
+    assert!(fat.rename("/HELLO.TXT", "/letter~1.txt").is_err());
+    fat.write_file("/letter~1.txt", b"new").unwrap();
+    assert_eq!(read(&mut fat, "/letter to somebody.txt"), b"new");
+    let mut entries = [DirectoryEntryInfo::EMPTY; 8];
+    assert_eq!(fat.list_directory("/", &mut entries), Ok(2));
+}
+
+#[test]
+fn many_similar_names_get_different_short_ones() {
+    let mut fat = mounted();
+    fat.create_directory("/many").unwrap();
+    for number in 0..40 {
+        fat.write_file(&format!("/many/source file {number}.rs"), b"").unwrap();
+    }
+    let mut short = Vec::new();
+    for sector in &fat.device().sectors[DATA_LBA as usize..] {
+        for entry in sector.chunks_exact(32) {
+            if entry[11] == 0x20 && &entry[8..11] == b"RS " {
+                short.push(entry[..11].to_vec());
+            }
+        }
+    }
+    assert_eq!(short.len(), 40);
+    short.sort();
+    short.dedup();
+    assert_eq!(short.len(), 40, "two files have the same short name");
+    for number in 0..40 {
+        assert!(fat.file_exists(&format!("/many/source file {number}.rs")));
+    }
+}
+
+#[test]
+fn rubbish_behind_the_end_of_a_directory_stays_hidden() {
+    let mut fat = mounted();
+    let mut device = {
+        fat.write_file("/A", b"").unwrap();
+        fat.into_inner()
+    };
+    // Everything after the end mark looks like files.
+    let root = &mut device.sectors[ROOT_LBA as usize];
+    let end = root.chunks_exact(32).position(|entry| entry[0] == 0).unwrap();
+    for index in end + 1..16 {
+        root[index * 32..index * 32 + 11].copy_from_slice(b"RUBBISH TXT");
+        root[index * 32 + 11] = 0x20;
+    }
+    device.groups = vec![Vec::new()];
+    lose_power(
+        device,
+        |fat| fat.write_file("/a rather long name.txt", b"x").unwrap(),
+        |fat| assert!(!fat.file_exists("/RUBBISH.TXT")),
+    );
+}
+
+#[test]
+fn maximum_long_name_grows_the_root_and_round_trips() {
+    let mut fat = mounted();
+    let name = "ü".repeat(255);
+    let path = std::format!("/{name}");
+    fat.write_file(&path, b"maximum").unwrap();
+    assert_eq!(read(&mut fat, &path), b"maximum");
+    let mut entries = [DirectoryEntryInfo::EMPTY; 8];
+    let count = fat.list_directory("/", &mut entries).unwrap();
+    assert!(entries[..count].iter().any(|entry| {
+        entry.has_long_name && &entry.name[..entry.name_len] == name.as_bytes()
+    }));
+    assert!(fat.delete_file(&path).is_ok());
+    fat.write_file(&path, b"reused").unwrap();
+    assert_eq!(read(&mut fat, &path), b"reused");
+}
+
+#[test]
+fn long_name_input_validation_covers_fat_forbidden_names() {
+    let mut fat = mounted();
+    let before = fat.device().sectors.clone();
+    for name in [
+        "", ".", "..", "bad/name", "bad\\name", "bad:name", "bad*name",
+        "trailing.", "trailing ", "line\nbreak",
+    ] {
+        assert!(fat.write_file(&std::format!("/{name}"), b"x").is_err(), "{name}");
+    }
+    assert!(fat.write_file(&format!("/{}", "x".repeat(256)), b"x").is_err());
+    assert!(fat.write_file(&format!("/{}", "ü".repeat(256)), b"x").is_err());
+    assert!(fat.device().sectors == before, "a refused name changed the disk");
+    assert!(fat.write_file(&format!("/{}", "ü".repeat(255)), b"x").is_ok());
+    assert!(fat.file_exists(&format!("/{}", "ü".repeat(255))));
+}
+
+#[test]
+fn rename_moves_files_and_folders_and_resize_preserves_prefix() {
+    let mut fat = mounted();
+    fat.create_directory("/A").unwrap();
+    fat.create_directory("/B").unwrap();
+    fat.write_file("/A/old name.txt", b"abcdef").unwrap();
+    fat.rename("/A/old name.txt", "/B/new name.txt").unwrap();
+    assert!(!fat.file_exists("/A/old name.txt"));
+    assert_eq!(read(&mut fat, "/B/new name.txt"), b"abcdef");
+    fat.set_length("/B/new name.txt", 3).unwrap();
+    assert_eq!(read(&mut fat, "/B/new name.txt"), b"abc");
+    fat.set_length("/B/new name.txt", 512).unwrap();
+    fat.set_length("/B/new name.txt", 3).unwrap();
+    fat.set_length("/B/new name.txt", 700).unwrap();
+    let mut output = vec![0; 700];
+    assert_eq!(fat.read_file("/B/new name.txt", &mut output), Ok(700));
+    assert_eq!(&output[..3], b"abc");
+    assert!(output[3..].iter().all(|byte| *byte == 0));
+
+    fat.create_directory("/C").unwrap();
+    fat.rename("/B", "/C/moved").unwrap();
+    assert!(fat.directory_exists("/C/moved"));
+    assert!(!fat.directory_exists("/B"));
+    assert!(fat.delete_file("/C/moved/new name.txt").is_ok());
+    assert!(fat.delete_file("/C/moved").is_ok());
+    assert!(!fat.directory_exists("/C/moved"));
+}
+
+#[test]
+fn rename_power_loss_never_loses_both_names() {
+    let mut fat = mounted();
+    fat.write_file("/old long name.txt", b"content").unwrap();
+    let mut device = fat.into_inner();
+    device.groups = vec![Vec::new()];
+    let mut short_snapshot = FakeDevice::new(device.sectors.len() as u64);
+    short_snapshot.sectors = device.sectors.clone();
+    lose_power(
+        device,
+        |fat| fat.rename("/old long name.txt", "/new long name.txt").unwrap(),
+        |fat| {
+            assert_eq!(read(fat, "/HELLO.TXT"), b"hello");
+            let old = fat.file_exists("/old long name.txt");
+            let new = fat.file_exists("/new long name.txt");
+            assert!(old || new);
+            if old {
+                assert_eq!(read(fat, "/old long name.txt"), b"content");
+            }
+            if new {
+                assert_eq!(read(fat, "/new long name.txt"), b"content");
+            }
+        },
+    );
+    lose_power(
+        short_snapshot,
+        |fat| fat.rename("/old long name.txt", "/new.txt").unwrap(),
+        |fat| {
+            let old = fat.file_exists("/old long name.txt");
+            let new = fat.file_exists("/new.txt");
+            assert!(old || new, "both names disappeared");
+            if old {
+                assert_eq!(read(fat, "/old long name.txt"), b"content");
+            }
+            if new {
+                assert_eq!(read(fat, "/new.txt"), b"content");
+            }
+        },
+    );
+}
+
+#[test]
+fn resize_at_an_old_cluster_boundary_preserves_the_prefix() {
+    let mut fat = mounted();
+    let old = vec![b'x'; 2 * SECTOR_SIZE];
+    fat.write_file("/boundary.txt", &old).unwrap();
+    fat.set_length("/boundary.txt", SECTOR_SIZE as u64).unwrap();
+    assert_eq!(read(&mut fat, "/boundary.txt"), old[..SECTOR_SIZE]);
+}
+
+#[test]
+fn deleted_slot_creation_power_loss_never_exposes_an_alias() {
+    let mut fat = mounted();
+    fat.write_file("/old long name.txt", b"content").unwrap();
+    assert!(fat.delete_file("/old long name.txt").is_ok());
+    let deleted = fat.device().sectors[ROOT_LBA as usize][32..96]
+        .iter()
+        .filter(|byte| **byte == 0xe5)
+        .count();
+    assert!(deleted >= 2);
+    fat.write_file("/new long name.txt", b"new").unwrap();
+    let root = &fat.device().sectors[ROOT_LBA as usize];
+    assert!(root[32..96].iter().any(|byte| *byte != 0 && *byte != 0xe5));
+    let mut device = fat.into_inner();
+    device.groups = vec![Vec::new()];
+    lose_power(
+        device,
+        |fat| fat.write_file("/new long name.txt", b"new").unwrap(),
+        |fat| {
+            assert_eq!(read(fat, "/HELLO.TXT"), b"hello");
+            if fat.file_exists("/new long name.txt") {
+                assert_eq!(read(fat, "/new long name.txt"), b"new");
+            }
+        },
+    );
+}
+
+#[test]
+fn resize_power_loss_keeps_old_or_complete_new_contents() {
+    let old = vec![b'o'; 3 * SECTOR_SIZE];
+    let mut fat = mounted();
+    fat.write_file("/HELLO.TXT", &old).unwrap();
+    let device = fat.into_inner();
+    for length in [3usize, 700, 1500] {
+        let mut extended = old.clone();
+        extended.resize(length, 0);
+        let expected = extended;
+        let previous = old.clone();
+        let mut snapshot = FakeDevice::new(device.sectors.len() as u64);
+        snapshot.sectors = device.sectors.clone();
+        lose_power(
+            snapshot,
+            move |fat| fat.set_length("/HELLO.TXT", length as u64).unwrap(),
+            move |fat| {
+                let mut output = vec![0; 3 * SECTOR_SIZE + 1500];
+                let found = fat.read_file("/HELLO.TXT", &mut output).unwrap();
+                let found = &output[..found];
+                assert!(found == previous || found == expected);
+            },
+        );
+    }
+}
+
+#[cfg(unix)]
+struct FileDevice {
+    file: std::fs::File,
+    sectors: u64,
+}
+
+#[cfg(unix)]
+impl BlockDevice for FileDevice {
+    fn sector_count(&self) -> u64 {
+        self.sectors
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.file.sync_all().map_err(|_| BlockError::WriteFailed)
+    }
+
+    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        use std::os::unix::fs::FileExt;
+        self.file
+            .read_exact_at(buffer, lba * SECTOR_SIZE as u64)
+            .map_err(|_| BlockError::ReadFailed)
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        use std::os::unix::fs::FileExt;
+        self.file
+            .write_all_at(buffer, lba * SECTOR_SIZE as u64)
+            .map_err(|_| BlockError::WriteFailed)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn foreign_fat_tools_accept_long_names() {
+    use mantos_core::partition::Partition;
+    use std::process::Command;
+
+    for sectors_per_cluster in [1, 8] {
+        let bytes = if sectors_per_cluster == 1 { 64 * 1024 * 1024 } else { 512 * 1024 * 1024 };
+        let path = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!("foreign-fat32-{sectors_per_cluster}.img"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(bytes + SECTOR_SIZE as u64).unwrap();
+        drop(file);
+        let status = Command::new("mkfs.fat")
+            .arg("-F")
+            .arg("32")
+            .arg("-s")
+            .arg(sectors_per_cluster.to_string())
+            .arg("--offset=1")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let device = FileDevice { file, sectors: (bytes + SECTOR_SIZE as u64) / SECTOR_SIZE as u64 };
+        let partition = Partition::new(0, 0x0c, 1, device.sectors - 1).unwrap();
+        let mut fat = Fat32::mount_partition(device, partition).unwrap();
+        fat.create_directory("/foreign folder").unwrap();
+        fat.write_file("/foreign folder/foreign long name.txt", b"foreign").unwrap();
+        for length in [13, 26, 39, 52, 255] {
+            let name = "x".repeat(length);
+            fat.write_file(&format!("/foreign folder/{name}"), b"boundary")
+                .unwrap();
+        }
+        fat.rename(
+            "/foreign folder/foreign long name.txt",
+            "/foreign folder/renamed long name.txt",
+        )
+        .unwrap();
+        fat.set_length("/foreign folder/renamed long name.txt", 1000)
+            .unwrap();
+        let device = fat.into_inner();
+        device.file.sync_all().unwrap();
+        drop(device);
+        let check_path = path.with_extension("partition.img");
+        let mut input = std::fs::File::open(&path).unwrap();
+        let mut output_file = std::fs::File::create(&check_path).unwrap();
+        std::io::Seek::seek(&mut input, std::io::SeekFrom::Start(SECTOR_SIZE as u64)).unwrap();
+        std::io::copy(&mut input, &mut output_file).unwrap();
+        drop(output_file);
+        let status = Command::new("fsck.fat")
+            .arg("-n")
+            .arg(&check_path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "fsck failed for {sectors_per_cluster} sectors/cluster");
+        let output = Command::new("mdir")
+            .arg("-s")
+            .arg("-i")
+            .arg(&check_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let listing = String::from_utf8_lossy(&output.stdout);
+        assert!(listing.contains("renamed long name.txt"), "{listing}");
+        for length in [13, 26, 39, 52, 255] {
+            assert!(listing.contains(&"x".repeat(length)), "{listing}");
+        }
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(check_path);
     }
 }
 

@@ -86,7 +86,7 @@ pub unsafe fn mount_usb(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().mount(files);
 }
 
-fn is_usb_path(path: &str) -> bool {
+pub fn is_usb_path(path: &str) -> bool {
     let path = path.strip_prefix('/').unwrap_or(path);
     let (first, _) = path.split_once('/').unwrap_or((path, ""));
     first.eq_ignore_ascii_case("usb")

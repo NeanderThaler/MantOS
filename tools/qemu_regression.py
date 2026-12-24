@@ -472,6 +472,20 @@ def _check_folders(telnet_port):
         client.sendall(b"/MantOS/conf/hello\r\n")
         _read_until(client, b"Hello from MantOS!\r\nmsh> ")
 
+        def answer(command):
+            client.sendall(command.encode() + b"\r\n")
+            return _read_until(client, b"\r\nmsh> ") if command.startswith("/") else _read_until(client, b"msh> ")
+
+        long_name = "/MantOS/A-rather-long-name.text"
+        if b"could not" in answer(f"mv /MantOS/conf/hello {long_name}"):
+            raise RuntimeError("a file could not move to another folder")
+        if b"Hello from MantOS!" not in answer(long_name):
+            raise RuntimeError("the moved file does not run")
+        if b"could not rename" not in answer(f"mv {long_name} /tmp/moved"):
+            raise RuntimeError("a file moved from the disk to the memory")
+        if b"could not" in answer(f"mv {long_name} /MantOS/conf/hello"):
+            raise RuntimeError("the file could not move back")
+
 
 def _write_startup_list(disk, run_dir):
     """Another implementation of FAT32 must accept the folders made by MantOS."""

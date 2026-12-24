@@ -128,6 +128,14 @@ impl<B: BlockDevice> Fat32<B> {
     pub fn create_directory(&mut self, path: &str) -> bool {
         self.0.create_directory(path).is_ok()
     }
+
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        self.0.rename(from, to).is_ok()
+    }
+
+    pub fn set_length(&mut self, path: &str, length: u64) -> bool {
+        self.0.set_length(path, length).is_ok()
+    }
 }
 
 const MAX_DIRECTORY_ENTRIES: usize = 256;
@@ -198,6 +206,14 @@ impl FileSystem for Fat32<PcDisk> {
     fn create_directory(&mut self, path: &str) -> bool {
         Fat32::create_directory(self, path)
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        Fat32::rename(self, from, to)
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        Fat32::set_length(self, path, length)
+    }
 }
 
 /// Keeps other threads out and preserves the caller's interrupt state.
@@ -249,6 +265,14 @@ impl FileSystemGuard {
 
     pub fn create_directory(&mut self, path: &str) -> bool {
         self.file_system.create_directory(path)
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        self.file_system.rename(from, to)
+    }
+
+    pub fn set_length(&mut self, path: &str, length: u64) -> bool {
+        self.file_system.set_length(path, length)
     }
 }
 
