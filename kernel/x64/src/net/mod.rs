@@ -26,6 +26,7 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let stack = unsafe { &mut *core::ptr::addr_of_mut!(STACK) };
     stack.set_random_source(crate::random::random_word);
     stack.set_time(timer::ticks());
+    stack.set_clock_us(timer::clock_us());
     let result = operation(stack);
     finish(stack);
     crate::sched::interrupt_restore(flags);
@@ -44,7 +45,7 @@ fn finish(stack: &mut Stack) {
         stack.frame_sent();
     }
     if stack.take_event() {
-        crate::sched::notify();
+        crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
     }
 }
 
@@ -73,7 +74,7 @@ impl Write for Serial {
 pub fn receive_frame(frame: &[u8]) {
     let diagnostic_address = with_stack(|stack| stack.config().ip == MY_IP);
     if diagnostic_address && qemu_diagnostics::receive_frame(frame) {
-        crate::sched::notify();
+        crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
     } else {
         with_stack(|stack| stack.receive_frame(frame));
     }
@@ -83,14 +84,22 @@ pub fn init() -> bool {
     let flags = crate::sched::interrupt_save();
     let ready = e1000::init();
     unsafe { INITIALIZED = ready };
-    if ready {
-        with_stack(|stack| {
+    let date = crate::drivers::cmos::read();
+    with_stack(|stack| {
+        if let Some(seconds) = date {
+            stack.set_date(seconds, timer::clock_us());
+        }
+        if ready {
             let mac = e1000::mac_address();
             let fallback = Config { mac, ip: MY_IP, netmask: NETMASK, gateway: GATEWAY_IP };
-            let settings = NetworkConfig::automatic(mac, Some(fallback)).with_dns(DNS_IP);
+            let settings = NetworkConfig::automatic(mac, Some(fallback))
+                .with_dns(DNS_IP)
+                .with_default_time();
             stack.configure_network(settings);
             stack.set_link(Link::Up);
-        });
+        }
+    });
+    if ready {
         qemu_diagnostics::init();
     }
     crate::sched::interrupt_restore(flags);
@@ -106,7 +115,7 @@ pub unsafe fn configure_from_disk() {
         return;
     }
     let mac = e1000::mac_address();
-    let read = |text| NetworkConfig::parse(text, mac);
+    let read = |text| NetworkConfig::parse(text, mac).map(NetworkConfig::with_default_time);
     if let Some(config) = settings::load::<Pc, _>(settings::NETWORK, &mut Serial, read) {
         with_stack(|stack| {
             stack.configure_network(config);

@@ -1,0 +1,595 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 5f042b34..b84fab59 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -217,6 +217,12 @@ dependencies = [
+  "object 0.32.2",
+ ]
+ 
++[[package]]
++name = "arbitrary"
++version = "1.3.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7d5a26814d8dcb93b0e5a0ff3c6d80a8843bafb21b39e8e18a6f05471870e110"
++
+ [[package]]
+ name = "arrayvec"
+ version = "0.7.4"
+@@ -834,6 +840,121 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "cranelift-bforest"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5b3775cc6cc00c90d29eebea55feedb2b0168e23f5415bab7859c4004d7323d1"
++dependencies = [
++ "cranelift-entity",
++]
++
++[[package]]
++name = "cranelift-codegen"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "637f3184ba5bfa48d425bad1d2e4faf5fcf619f5e0ca107edc6dc02f589d4d74"
++dependencies = [
++ "bumpalo",
++ "cranelift-bforest",
++ "cranelift-codegen-meta",
++ "cranelift-codegen-shared",
++ "cranelift-control",
++ "cranelift-entity",
++ "cranelift-isle",
++ "gimli",
++ "hashbrown 0.14.3",
++ "log",
++ "regalloc2",
++ "smallvec",
++ "target-lexicon",
++]
++
++[[package]]
++name = "cranelift-codegen-meta"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e4b35b8240462341d94d31aab807cad704683988708261aecae3d57db48b7212"
++dependencies = [
++ "cranelift-codegen-shared",
++]
++
++[[package]]
++name = "cranelift-codegen-shared"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8f3cd1555aa9df1d6d8375732de41b4cb0d787006948d55b6d004d521e9efeb0"
++
++[[package]]
++name = "cranelift-control"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "14b31a562a10e98ab148fa146801e20665c5f9eda4fce9b2c5a3836575887d74"
++dependencies = [
++ "arbitrary",
++]
++
++[[package]]
++name = "cranelift-entity"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "af1e0467700a3f4fccf5feddbaebdf8b0eb82535b06a9600c4bc5df40872e75d"
++
++[[package]]
++name = "cranelift-frontend"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6cb918ee2c23939262efd1b99d76a21212ac7bd35129582133e21a22a6ff0467"
++dependencies = [
++ "cranelift-codegen",
++ "log",
++ "smallvec",
++ "target-lexicon",
++]
++
++[[package]]
++name = "cranelift-isle"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "966e4cfb23cf6d7f1d285d53a912baaffc5f06bcd9c9b0a2d8c66a184fae534b"
++
++[[package]]
++name = "cranelift-module"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cec3c5879608f8073782974e2c6dda461eb4038c754e1ab02904eb94a0ee0e9f"
++dependencies = [
++ "anyhow",
++ "cranelift-codegen",
++ "cranelift-control",
++]
++
++[[package]]
++name = "cranelift-native"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "bea803aadfc4aabdfae7c3870f1b1f6dd4332f4091859e9758ef5fca6bf8cc87"
++dependencies = [
++ "cranelift-codegen",
++ "libc",
++ "target-lexicon",
++]
++
++[[package]]
++name = "cranelift-object"
++version = "0.106.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "db2734474e6b011263cf0ea0ca36378a29e8a9795f8a71b46b3fbb1f7657173c"
++dependencies = [
++ "anyhow",
++ "cranelift-codegen",
++ "cranelift-control",
++ "cranelift-module",
++ "log",
++ "object 0.32.2",
++ "target-lexicon",
++]
++
+ [[package]]
+ name = "crc32fast"
+ version = "1.4.0"
+@@ -1639,6 +1760,15 @@ dependencies = [
+  "thiserror",
+ ]
+ 
++[[package]]
++name = "hashbrown"
++version = "0.13.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "43a3c133739dddd0d2990f9a4bdf8eb4b21ef50e4851ca85ab661199821d510e"
++dependencies = [
++ "ahash",
++]
++
+ [[package]]
+ name = "hashbrown"
+ version = "0.14.3"
+@@ -1976,7 +2106,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "168fb715dda47215e360912c096649d23d58bf392ac62f73919e831745e40f26"
+ dependencies = [
+  "equivalent",
+- "hashbrown",
++ "hashbrown 0.14.3",
+  "rustc-rayon",
+  "serde",
+ ]
+@@ -2638,7 +2768,7 @@ dependencies = [
+  "compiler_builtins",
+  "crc32fast",
+  "flate2",
+- "hashbrown",
++ "hashbrown 0.14.3",
+  "indexmap",
+  "memchr",
+  "rustc-std-workspace-alloc",
+@@ -3215,6 +3345,19 @@ dependencies = [
+  "thiserror",
+ ]
+ 
++[[package]]
++name = "regalloc2"
++version = "0.9.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ad156d539c879b7a24a363a2016d77961786e71f48f2e2fc8302a92abd2429a6"
++dependencies = [
++ "hashbrown 0.13.2",
++ "log",
++ "rustc-hash",
++ "slice-group-by",
++ "smallvec",
++]
++
+ [[package]]
+ name = "regex"
+ version = "1.8.4"
+@@ -3646,6 +3789,37 @@ dependencies = [
+  "tracing",
+ ]
+ 
++[[package]]
++name = "rustc_codegen_cranelift"
++version = "0.1.0"
++dependencies = [
++ "cranelift-codegen",
++ "cranelift-frontend",
++ "cranelift-module",
++ "cranelift-native",
++ "cranelift-object",
++ "gimli",
++ "indexmap",
++ "jobserver",
++ "object 0.32.2",
++ "rustc_ast",
++ "rustc_codegen_ssa",
++ "rustc_data_structures",
++ "rustc_errors",
++ "rustc_fs_util",
++ "rustc_hir",
++ "rustc_incremental",
++ "rustc_index",
++ "rustc_metadata",
++ "rustc_middle",
++ "rustc_monomorphize",
++ "rustc_session",
++ "rustc_span",
++ "rustc_target",
++ "smallvec",
++ "target-lexicon",
++]
++
+ [[package]]
+ name = "rustc_codegen_llvm"
+ version = "0.0.0"
+@@ -4108,6 +4282,7 @@ dependencies = [
+  "rustc_attr",
+  "rustc_borrowck",
+  "rustc_builtin_macros",
++ "rustc_codegen_cranelift",
+  "rustc_codegen_llvm",
+  "rustc_codegen_ssa",
+  "rustc_const_eval",
+@@ -5139,6 +5314,12 @@ dependencies = [
+  "autocfg",
+ ]
+ 
++[[package]]
++name = "slice-group-by"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "826167069c09b99d56f31e9ae5c99049e932a98c9dc2dac47645b08dbbf76ba7"
++
+ [[package]]
+ name = "smallvec"
+ version = "1.13.2"
+@@ -5244,7 +5425,7 @@ dependencies = [
+  "core",
+  "dlmalloc",
+  "fortanix-sgx-abi",
+- "hashbrown",
++ "hashbrown 0.14.3",
+  "hermit-abi",
+  "libc",
+  "miniz_oxide",
+@@ -5443,6 +5624,12 @@ dependencies = [
+  "xattr",
+ ]
+ 
++[[package]]
++name = "target-lexicon"
++version = "0.12.14"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e1fc403891a21bcfb7c37834ba66a547a8f402146eba7265b5a6d88059c9ff2f"
++
+ [[package]]
+ name = "tempfile"
+ version = "3.10.1"
+@@ -5551,7 +5738,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4db52ee8fec06e119b692ef3dd2c4cf621a99204c1b8c47407870ed050305b9b"
+ dependencies = [
+  "gimli",
+- "hashbrown",
++ "hashbrown 0.14.3",
+  "object 0.32.2",
+  "tracing",
+ ]
+diff --git a/compiler/rustc/Cargo.toml b/compiler/rustc/Cargo.toml
+index 3cb56a7d..24344429 100644
+--- a/compiler/rustc/Cargo.toml
++++ b/compiler/rustc/Cargo.toml
+@@ -28,6 +28,7 @@ features = ['unprefixed_malloc_on_supported_platforms']
+ [features]
+ # tidy-alphabetical-start
+ jemalloc = ['jemalloc-sys']
++cranelift = ['rustc_driver_impl/cranelift']
+ llvm = ['rustc_driver_impl/llvm']
+ max_level_info = ['rustc_driver_impl/max_level_info']
+ rustc_use_parallel_compiler = ['rustc_driver_impl/rustc_use_parallel_compiler']
+diff --git a/compiler/rustc_codegen_cranelift/Cargo.toml b/compiler/rustc_codegen_cranelift/Cargo.toml
+index d8a855b0..623ef975 100644
+--- a/compiler/rustc_codegen_cranelift/Cargo.toml
++++ b/compiler/rustc_codegen_cranelift/Cargo.toml
+@@ -4,7 +4,7 @@ version = "0.1.0"
+ edition = "2021"
+ 
+ [lib]
+-crate-type = ["dylib"]
++crate-type = ["lib", "dylib"]
+ 
+ [dependencies]
+ # These have to be in sync with each other
+@@ -22,6 +22,22 @@ indexmap = "2.0.0"
+ libloading = { version = "0.8.0", optional = true }
+ smallvec = "1.8.1"
+ 
++jobserver = "0.1.22"
++rustc_middle = { path = "../rustc_middle" }
++rustc_ast = { path = "../rustc_ast" }
++rustc_codegen_ssa = { path = "../rustc_codegen_ssa" }
++rustc_data_structures = { path = "../rustc_data_structures" }
++rustc_errors = { path = "../rustc_errors" }
++rustc_fs_util = { path = "../rustc_fs_util" }
++rustc_hir = { path = "../rustc_hir" }
++rustc_incremental = { path = "../rustc_incremental" }
++rustc_index = { path = "../rustc_index" }
++rustc_metadata = { path = "../rustc_metadata" }
++rustc_monomorphize = { path = "../rustc_monomorphize" }
++rustc_session = { path = "../rustc_session" }
++rustc_span = { path = "../rustc_span" }
++rustc_target = { path = "../rustc_target" }
++
+ [patch.crates-io]
+ # Uncomment to use local checkout of cranelift
+ #cranelift-codegen = { path = "../wasmtime/cranelift/codegen" }
+diff --git a/compiler/rustc_codegen_cranelift/src/driver/aot.rs b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
+index e8c96486..12f4934d 100644
+--- a/compiler/rustc_codegen_cranelift/src/driver/aot.rs
++++ b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
+@@ -22,7 +22,7 @@
+ use rustc_session::config::{DebugInfo, OutFileName, OutputFilenames, OutputType};
+ use rustc_session::Session;
+ 
+-use crate::concurrency_limiter::{ConcurrencyLimiter, ConcurrencyLimiterToken};
++//use crate::concurrency_limiter::{ConcurrencyLimiter, ConcurrencyLimiterToken};
+ use crate::debuginfo::TypeDebugContext;
+ use crate::global_asm::GlobalAsmConfig;
+ use crate::{prelude::*, BackendConfig};
+@@ -50,7 +50,7 @@ pub(crate) struct OngoingCodegen {
+     metadata_module: Option<CompiledModule>,
+     metadata: EncodedMetadata,
+     crate_info: CrateInfo,
+-    concurrency_limiter: ConcurrencyLimiter,
++    //concurrency_limiter: ConcurrencyLimiter,
+ }
+ 
+ impl OngoingCodegen {
+@@ -111,7 +111,7 @@ pub(crate) fn join(
+             }
+         }
+ 
+-        self.concurrency_limiter.finished();
++        //self.concurrency_limiter.finished();
+ 
+         sess.dcx().abort_if_errors();
+ 
+@@ -454,11 +454,11 @@ fn reuse_workproduct_for_cgu(
+ 
+ fn module_codegen(
+     tcx: TyCtxt<'_>,
+-    (backend_config, global_asm_config, cgu_name, token): (
++    (backend_config, global_asm_config, cgu_name/*, token*/): (
+         BackendConfig,
+         Arc<GlobalAsmConfig>,
+         rustc_span::Symbol,
+-        ConcurrencyLimiterToken,
++        //ConcurrencyLimiterToken,
+     ),
+ ) -> OngoingModuleCodegen {
+     let (cgu_name, mut cx, mut module, codegened_functions) =
+@@ -521,7 +521,7 @@ fn module_codegen(
+ 
+     let producer = crate::debuginfo::producer(tcx.sess);
+ 
+-    OngoingModuleCodegen::Async(std::thread::spawn(move || {
++    OngoingModuleCodegen::Sync((|| {
+         cx.profiler.clone().generic_activity_with_arg("compile functions", &*cgu_name).run(|| {
+             cranelift_codegen::timing::set_thread_profiler(Box::new(super::MeasuremeProfiler(
+                 cx.profiler.clone(),
+@@ -551,9 +551,9 @@ fn module_codegen(
+                     &producer,
+                 )
+             });
+-        std::mem::drop(token);
++        //std::mem::drop(token);
+         codegen_result
+-    }))
++    })())
+ }
+ 
+ pub(crate) fn run_aot(
+@@ -580,7 +580,7 @@ pub(crate) fn run_aot(
+             metadata_module: None,
+             metadata,
+             crate_info: CrateInfo::new(tcx, target_cpu),
+-            concurrency_limiter: ConcurrencyLimiter::new(tcx.sess, 0),
++            //concurrency_limiter: ConcurrencyLimiter::new(tcx.sess, 0),
+         });
+     };
+ 
+@@ -604,7 +604,7 @@ pub(crate) fn run_aot(
+ 
+     let global_asm_config = Arc::new(crate::global_asm::GlobalAsmConfig::new(tcx));
+ 
+-    let mut concurrency_limiter = ConcurrencyLimiter::new(tcx.sess, cgus.len());
++    //let mut concurrency_limiter = ConcurrencyLimiter::new(tcx.sess, cgus.len());
+ 
+     let modules = tcx.sess.time("codegen mono items", || {
+         cgus.iter()
+@@ -623,7 +623,7 @@ pub(crate) fn run_aot(
+                                     backend_config.clone(),
+                                     global_asm_config.clone(),
+                                     cgu.name(),
+-                                    concurrency_limiter.acquire(tcx.dcx()),
++                                    //concurrency_limiter.acquire(tcx.dcx()),
+                                 ),
+                                 module_codegen,
+                                 Some(rustc_middle::dep_graph::hash_result),
+@@ -631,7 +631,7 @@ pub(crate) fn run_aot(
+                             .0
+                     }
+                     CguReuse::PreLto | CguReuse::PostLto => {
+-                        concurrency_limiter.job_already_done();
++                        //concurrency_limiter.job_already_done();
+                         OngoingModuleCodegen::Sync(reuse_workproduct_for_cgu(tcx, cgu))
+                     }
+                 }
+@@ -705,6 +705,6 @@ pub(crate) fn run_aot(
+         metadata_module,
+         metadata,
+         crate_info: CrateInfo::new(tcx, target_cpu),
+-        concurrency_limiter,
++        //concurrency_limiter,
+     })
+ }
+diff --git a/compiler/rustc_codegen_cranelift/src/lib.rs b/compiler/rustc_codegen_cranelift/src/lib.rs
+index d0ab64a5..22d98f18 100644
+--- a/compiler/rustc_codegen_cranelift/src/lib.rs
++++ b/compiler/rustc_codegen_cranelift/src/lib.rs
+@@ -27,8 +27,8 @@
+ extern crate rustc_target;
+ 
+ // This prevents duplicating functions and statics that are already part of the host rustc process.
+-#[allow(unused_extern_crates)]
+-extern crate rustc_driver;
++//#[allow(unused_extern_crates)]
++//extern crate rustc_driver;
+ 
+ use std::any::Any;
+ use std::cell::{Cell, RefCell};
+@@ -350,7 +350,7 @@ fn build_isa(sess: &Session, backend_config: &BackendConfig) -> Arc<dyn isa::Tar
+ }
+ 
+ /// This is the entrypoint for a hot plugged rustc_codegen_cranelift
+-#[no_mangle]
++//#[no_mangle]
+ pub fn __rustc_codegen_backend() -> Box<dyn CodegenBackend> {
+     Box::new(CraneliftCodegenBackend { config: RefCell::new(None) })
+ }
+diff --git a/compiler/rustc_codegen_ssa/src/back/link.rs b/compiler/rustc_codegen_ssa/src/back/link.rs
+index 894afc25..9d2051d6 100644
+--- a/compiler/rustc_codegen_ssa/src/back/link.rs
++++ b/compiler/rustc_codegen_ssa/src/back/link.rs
+@@ -109,10 +109,17 @@ pub fn link_binary<'a>(
+         });
+ 
+         if outputs.outputs.should_link() {
+-            let tmpdir = TempFileBuilder::new()
+-                .prefix("rustc")
+-                .tempdir()
+-                .unwrap_or_else(|error| sess.dcx().emit_fatal(errors::CreateTempDir { error }));
++            let tmpdir = if cfg!(target_family = "wasm") {
++                TempFileBuilder::new()
++                    .prefix("rustc")
++                    .tempdir_in(std::env::current_dir().unwrap())
++                    .unwrap_or_else(|error| sess.dcx().emit_fatal(errors::CreateTempDir { error }))
++            } else {
++                TempFileBuilder::new()
++                    .prefix("rustc")
++                    .tempdir()
++                    .unwrap_or_else(|error| sess.dcx().emit_fatal(errors::CreateTempDir { error }))
++            };
+             let path = MaybeTempDir::new(tmpdir, sess.opts.cg.save_temps);
+             let output = out_filename(
+                 sess,
+diff --git a/compiler/rustc_codegen_ssa/src/back/linker.rs b/compiler/rustc_codegen_ssa/src/back/linker.rs
+index f5640ea2..a96673b5 100644
+--- a/compiler/rustc_codegen_ssa/src/back/linker.rs
++++ b/compiler/rustc_codegen_ssa/src/back/linker.rs
+@@ -126,7 +126,9 @@ pub fn get_linker<'a>(
+             new_path.extend(env::split_paths(&path));
+         }
+     }
+-    cmd.env("PATH", env::join_paths(new_path).unwrap());
++    if cfg!(not(target_family = "wasm")) {
++        cmd.env("PATH", env::join_paths(new_path).unwrap());
++    }
+ 
+     // FIXME: Move `/LIBPATH` addition for uwp targets from the linker construction
+     // to the linker args construction.
+diff --git a/compiler/rustc_driver/Cargo.toml b/compiler/rustc_driver/Cargo.toml
+index ae9712ad..cc9b6643 100644
+--- a/compiler/rustc_driver/Cargo.toml
++++ b/compiler/rustc_driver/Cargo.toml
+@@ -4,7 +4,7 @@ version = "0.0.0"
+ edition = "2021"
+ 
+ [lib]
+-crate-type = ["dylib"]
++crate-type = ["lib", "dylib"]
+ 
+ [dependencies]
+ # tidy-alphabetical-start
+diff --git a/compiler/rustc_driver_impl/Cargo.toml b/compiler/rustc_driver_impl/Cargo.toml
+index a8bba3af..8a722010 100644
+--- a/compiler/rustc_driver_impl/Cargo.toml
++++ b/compiler/rustc_driver_impl/Cargo.toml
+@@ -72,6 +72,7 @@ ctrlc = "3.4.4"
+ 
+ [features]
+ # tidy-alphabetical-start
++cranelift  = ['rustc_interface/cranelift']
+ llvm = ['rustc_interface/llvm']
+ max_level_info = ['rustc_log/max_level_info']
+ rustc_use_parallel_compiler = [
+diff --git a/compiler/rustc_interface/Cargo.toml b/compiler/rustc_interface/Cargo.toml
+index 0e908361..c7bbf5eb 100644
+--- a/compiler/rustc_interface/Cargo.toml
++++ b/compiler/rustc_interface/Cargo.toml
+@@ -13,6 +13,7 @@ rustc_ast_passes = { path = "../rustc_ast_passes" }
+ rustc_attr = { path = "../rustc_attr" }
+ rustc_borrowck = { path = "../rustc_borrowck" }
+ rustc_builtin_macros = { path = "../rustc_builtin_macros" }
++rustc_codegen_cranelift = { path = "../rustc_codegen_cranelift", optional = true }
+ rustc_codegen_llvm = { path = "../rustc_codegen_llvm", optional = true }
+ rustc_codegen_ssa = { path = "../rustc_codegen_ssa" }
+ rustc_const_eval = { path = "../rustc_const_eval" }
+@@ -52,6 +53,7 @@ tracing = "0.1"
+ 
+ [features]
+ # tidy-alphabetical-start
++cranelift = ['rustc_codegen_cranelift']
+ llvm = ['rustc_codegen_llvm']
+ rustc_use_parallel_compiler = ['rustc-rayon', 'rustc-rayon-core', 'rustc_query_impl/rustc_use_parallel_compiler', 'rustc_errors/rustc_use_parallel_compiler']
+ # tidy-alphabetical-end
+diff --git a/compiler/rustc_interface/src/util.rs b/compiler/rustc_interface/src/util.rs
+index d0f04fcc..46dd868e 100644
+--- a/compiler/rustc_interface/src/util.rs
++++ b/compiler/rustc_interface/src/util.rs
+@@ -50,7 +50,7 @@ pub fn add_configuration(cfg: &mut Cfg, sess: &mut Session, codegen_backend: &dy
+ }
+ 
+ pub static STACK_SIZE: OnceLock<usize> = OnceLock::new();
+-pub const DEFAULT_STACK_SIZE: usize = 8 * 1024 * 1024;
++pub const DEFAULT_STACK_SIZE: usize = 32 * 1024 * 1024;
+ 
+ fn init_stack_size() -> usize {
+     // Obey the environment setting or default
+@@ -223,7 +223,7 @@ pub fn get_codegen_backend(
+         let backend = backend_name
+             .or(target.default_codegen_backend.as_deref())
+             .or(option_env!("CFG_DEFAULT_CODEGEN_BACKEND"))
+-            .unwrap_or("llvm");
++            .unwrap_or("cranelift");
+ 
+         match backend {
+             filename if filename.contains('.') => {
+@@ -231,6 +231,8 @@ pub fn get_codegen_backend(
+             }
+             #[cfg(feature = "llvm")]
+             "llvm" => rustc_codegen_llvm::LlvmCodegenBackend::new,
++            #[cfg(feature = "cranelift")]
++            "cranelift" => rustc_codegen_cranelift::__rustc_codegen_backend,
+             backend_name => get_codegen_sysroot(early_dcx, sysroot, backend_name),
+         }
+     });
+diff --git a/compiler/rustc_session/src/filesearch.rs b/compiler/rustc_session/src/filesearch.rs
+index 6120900d..67368989 100644
+--- a/compiler/rustc_session/src/filesearch.rs
++++ b/compiler/rustc_session/src/filesearch.rs
+@@ -67,7 +67,7 @@ fn current_dll_path() -> Result<PathBuf, String> {
+         let addr = current_dll_path as usize as *mut _;
+         let mut info = std::mem::zeroed();
+         if libc::dladdr(addr, &mut info) == 0 {
+-            return Err("dladdr failed".into());
++            return std::env::current_exe().map_err(|e| e.to_string());
+         }
+         if info.dli_fname.is_null() {
+             return Err("dladdr returned null pointer".into());

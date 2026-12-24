@@ -4,14 +4,15 @@ use crate::files::FileSystem;
 use crate::keyboard_layout;
 use crate::runtime::Target;
 use crate::settings;
+use crate::lfn::NAME_CAPACITY;
 use crate::syscall::{
-    copy_path, ERROR_FILESYSTEM, ERROR_INVALID_OUTPUT, ERROR_INVALID_PATH, PATH_CAPACITY,
-    READ_CAPACITY,
+    copy_path, ERROR_FILESYSTEM, ERROR_INVALID_OUTPUT, ERROR_INVALID_PATH, READ_CAPACITY,
 };
 
 const LIST_CAPACITY: usize = 4096;
-/// The longest name on a FAT disk, and the characters after it.
-const LINE_CAPACITY: usize = 258;
+/// The longest UTF-8 name on a FAT disk, and the characters after it.
+const LINE_CAPACITY: usize = NAME_CAPACITY + 2;
+const FILE_PATH_CAPACITY: usize = NAME_CAPACITY + 2;
 /// Used before there was a folder for settings.
 const OLD_LAYOUT_PATH: &str = "/keyboard.conf";
 const LAYOUT_CAPACITY: usize = 512;
@@ -19,17 +20,24 @@ const LAYOUT_CAPACITY: usize = 512;
 const ERROR_OUTPUT: u64 = u64::MAX - 3;
 const ERROR_NOT_MOUNTED: u64 = u64::MAX - 4;
 
+#[repr(C)]
+struct FolderRequest {
+    cursor: u64,
+    capacity: u64,
+    returned: u64,
+}
+
 /// Copies the path from the program and lets an operation use it with the files.
 #[inline(never)]
 fn with_path<T: Target>(
     address: u64,
-    operation: impl FnOnce(&mut T::Files, &str) -> Option<u64>,
+    operation: impl FnOnce(&mut dyn FileSystem, &str) -> Option<u64>,
 ) -> u64 {
-    let mut buffer = [0; PATH_CAPACITY];
+    let mut buffer = [0; FILE_PATH_CAPACITY];
     let Some(path) = copy_path::<T>(address, &mut buffer) else {
         return ERROR_INVALID_PATH;
     };
-    match T::files_with_interrupts(|files| operation(files, path)) {
+    match T::files_at(path, |files| operation(files, path)) {
         Some(result) => result.unwrap_or(ERROR_FILESYSTEM),
         None => ERROR_NOT_MOUNTED,
     }
@@ -60,6 +68,101 @@ pub fn list<T: Target>(path: u64, output: u64) -> u64 {
         });
         listed.then_some(if fits { written as u64 } else { ERROR_OUTPUT })
     })
+}
+
+/// Reads packed directory entries without retaining a folder in the kernel.
+#[inline(never)]
+pub fn folder_read<T: Target>(path: u64, request: u64, output: u64) -> u64 {
+    let request_address = request;
+    let mut path_buffer = [0; FILE_PATH_CAPACITY];
+    let Some(path) = copy_path::<T>(path, &mut path_buffer) else {
+        return ERROR_INVALID_PATH;
+    };
+    let mut request = FolderRequest { cursor: 0, capacity: 0, returned: 0 };
+    if !T::copy_from_user(request_address, unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut request as *mut FolderRequest).cast::<u8>(),
+            size_of::<FolderRequest>(),
+        )
+    }) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let Ok(capacity) = usize::try_from(request.capacity) else {
+        return ERROR_INVALID_OUTPUT;
+    };
+    if !T::writable(output, capacity) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let result = T::files_at(path, |files| {
+        let mut returned = 0usize;
+        let mut entries = 0usize;
+        let mut failed = false;
+        let mut too_small = false;
+        let read = files.folder_read(path, &mut request.cursor, &mut |name, is_dir, size, time| {
+            if name.is_empty() || name.len() > u32::MAX as usize {
+                too_small = true;
+                return false;
+            }
+            let length = 24usize
+                .checked_add(name.len())
+                .and_then(|length| length.checked_add(7))
+                .map(|length| length / 8 * 8);
+            let Some(length) = length else {
+                too_small = true;
+                return false;
+            };
+            if returned.checked_add(length).is_none_or(|end| end > capacity) {
+                too_small = true;
+                return false;
+            }
+            let mut header = [0u8; 24];
+            header[..8].copy_from_slice(&size.to_le_bytes());
+            header[8..16].copy_from_slice(&time.to_le_bytes());
+            let kind: u32 = if is_dir { 2 } else { 1 };
+            header[16..20].copy_from_slice(&kind.to_le_bytes());
+            header[20..24].copy_from_slice(&(name.len() as u32).to_le_bytes());
+            if !T::copy_to_user(output + returned as u64, &header)
+                || !T::copy_to_user(output + returned as u64 + 24, name)
+                || !T::copy_to_user(
+                    output + returned as u64 + 24 + name.len() as u64,
+                    &[0u8; 8][..length - 24 - name.len()],
+                )
+            {
+                failed = true;
+                return false;
+            }
+            returned += length;
+            entries += 1;
+            true
+        });
+        match read {
+            Ok((_, true)) if returned == 0 => Some(ERROR_OUTPUT),
+            Ok(_) if too_small && returned == 0 => Some(ERROR_OUTPUT),
+            Ok(_) if failed => Some(ERROR_INVALID_OUTPUT),
+            Ok(_) => {
+                request.returned = entries as u64;
+                Some(0)
+            }
+            Err(crate::files::FileError::OutputTooSmall) => Some(ERROR_OUTPUT),
+            Err(_) => Some(ERROR_FILESYSTEM),
+        }
+    });
+    match result {
+        Some(Some(result)) => {
+            if T::copy_to_user(request_address, unsafe {
+                core::slice::from_raw_parts(
+                    (&request as *const FolderRequest).cast::<u8>(),
+                    size_of::<FolderRequest>(),
+                )
+            }) {
+                result
+            } else {
+                ERROR_INVALID_OUTPUT
+            }
+        }
+        Some(None) => ERROR_NOT_MOUNTED,
+        None => ERROR_NOT_MOUNTED,
+    }
 }
 
 pub fn read<T: Target>(path: u64, output: u64) -> u64 {
@@ -93,6 +196,7 @@ pub fn read_range<T: Target>(path: u64, range: u64, output: u64) -> u64 {
 
 /// Creates a file or replaces its content.
 pub fn write<T: Target>(path: u64, input: u64, length: u64) -> u64 {
+    let time = T::date().unwrap_or(0);
     with_path::<T>(path, |files, path| {
         let input = usize::try_from(length)
             .ok()
@@ -100,16 +204,57 @@ pub fn write<T: Target>(path: u64, input: u64, length: u64) -> u64 {
         let Some(input) = input else {
             return Some(ERROR_INVALID_OUTPUT);
         };
+        files.set_time(time);
         files.write(path, unsafe { &*input }).then_some(0)
     })
 }
 
 pub fn delete<T: Target>(path: u64) -> u64 {
-    with_path::<T>(path, |files, path| Some(files.delete(path).into()))
+    with_path::<T>(path, |files, path| {
+        let deleted = files.delete(path);
+        if deleted {
+            crate::io::invalidate_paths::<T>(&[path]);
+        }
+        Some(deleted.into())
+    })
 }
 
 pub fn make_directory<T: Target>(path: u64) -> u64 {
-    with_path::<T>(path, |files, path| Some(files.create_directory(path).into()))
+    let time = T::date().unwrap_or(0);
+    with_path::<T>(path, |files, path| {
+        files.set_time(time);
+        Some(files.create_directory(path).into())
+    })
+}
+
+#[inline(never)]
+pub fn rename<T: Target>(from: u64, to: u64) -> u64 {
+    let mut source_buffer = [0; FILE_PATH_CAPACITY];
+    let mut destination_buffer = [0; FILE_PATH_CAPACITY];
+    let Some(source) = copy_path::<T>(from, &mut source_buffer) else {
+        return ERROR_INVALID_PATH;
+    };
+    let Some(destination) = copy_path::<T>(to, &mut destination_buffer) else {
+        return ERROR_INVALID_PATH;
+    };
+    match T::files_at(source, |files| {
+        let renamed = files.rename(source, destination);
+        if renamed {
+            crate::io::invalidate_paths::<T>(&[source, destination]);
+        }
+        Some(renamed.into())
+    }) {
+        Some(result) => result.unwrap_or(ERROR_FILESYSTEM),
+        None => ERROR_NOT_MOUNTED,
+    }
+}
+
+pub fn set_length<T: Target>(path: u64, length: u64) -> u64 {
+    let time = T::date().unwrap_or(0);
+    with_path::<T>(path, |files, path| {
+        files.set_time(time);
+        Some(files.set_length(path, length).into())
+    })
 }
 
 pub fn exists<T: Target>(path: u64) -> u64 {
@@ -178,6 +323,31 @@ mod tests {
         assert_eq!(list::<Machine>(0, OUTPUT), ERROR_FILESYSTEM);
         assert_eq!(is_directory::<Machine>(0), 0);
         assert_eq!(exists::<Machine>(0), 1);
+    }
+
+    #[test]
+    fn folder_read_pages_packed_entries_and_rejects_small_capacity() {
+        let mut memory = b"/\0".to_vec();
+        memory.resize(16, 0);
+        memory.extend(0u64.to_le_bytes());
+        memory.extend(1024u64.to_le_bytes());
+        memory.extend(0u64.to_le_bytes());
+        memory.resize(64 + 1024, 0);
+        set_running(Some(0), &memory);
+        assert_eq!(folder_read::<Machine>(0, 16, 64), 0);
+        let request = &user_memory()[16..40];
+        let returned = u64::from_le_bytes(request[16..24].try_into().unwrap());
+        assert_eq!(returned, 2);
+        let first = &user_memory()[64..];
+        assert_eq!(&first[..8], &(EXAMPLE_HELLO.len() as u64).to_le_bytes());
+        assert_eq!(&first[16..20], &1u32.to_le_bytes());
+        assert_eq!(&first[20..24], &9u32.to_le_bytes());
+        assert_eq!(&first[24..33], b"hello.txt");
+
+        memory[16..24].copy_from_slice(&0u64.to_le_bytes());
+        memory[24..32].copy_from_slice(&1u64.to_le_bytes());
+        set_running(Some(0), &memory);
+        assert_eq!(folder_read::<Machine>(0, 16, 64), ERROR_OUTPUT);
     }
 
     #[test]

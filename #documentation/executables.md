@@ -20,13 +20,15 @@ are not needed by the kernel. Dynamic linking, shared libraries, PIE, and
 
 ## PC loading
 
-The [PC process loader](../kernel/x64/src/process/memory.rs) reads the complete
-program into a 256 KiB buffer. It then checks that the entry and all load
-segments fit in the image range `0x400000`–`0x500000`.
+The [PC process loader](../kernel/x64/src/process/memory.rs) reads ELF headers
+and segments directly into process pages. Small images lie between `0x400000`
+and `0x500000`. Large ones are linked at `0x10000000` with
+[linker_large.ld](../programs/sdk/linker_large.ld) and may use up to 128 MiB, if
+there is that much memory.
 
-The loader allocates and zeroes physical pages and five page-table pages. It
-maps the image at `0x400000` and starts the user stack at `0x700000`–`0x800000`
-with four pages. ELF write and execute flags protect these pages; stack, heap,
+The loader allocates and zeroes physical pages and page tables. It starts the
+user stack of small programs at `0x700000`–`0x800000` and the 8 MiB stack of large
+ones below `0x30800000`, both with four pages. ELF write and execute flags protect these pages; stack, heap,
 and shared pages are non-executable. The user entry trampoline in
 [user.rs](../kernel/x64/src/arch/x86_64/user.rs) enters ring 3 with the ELF entry
 point and stack top. Process memory and lifecycle are described in
@@ -40,8 +42,12 @@ program entry and uses `int 0x80` for system calls. See
 ## Pi loading
 
 The [Pi memory code](../kernel/arm/rust/src/memory.rs) parses ELF32 ARM images.
-The image range is also `0x400000`–`0x500000`, and the stack range is
-`0x700000`–`0x800000`. The entry point must be four-byte aligned. Four initial
+The range of small images is also `0x400000`–`0x500000`, and their stack range is
+`0x700000`–`0x800000`. Large ones are linked at `0x30000000` with
+[linker_arm_large.ld](../programs/sdk/linker_arm_large.ld), may use up to 64 MiB,
+and have 8 MiB of stack from `0x38000000`. The kernel of the tablet places them
+at `0x1c000000`, with [linker_arm_tablet_large.ld](../programs/sdk/linker_arm_tablet_large.ld);
+no program for the tablet uses that yet. The entry point must be four-byte aligned. Four initial
 stack pages are mapped, and further stack pages can be added on use.
 
 The ARM target applies the ELF write and execute flags to program pages. The
@@ -53,6 +59,13 @@ The Pi system image embeds its programs in a RAM filesystem. The
 writes them into the image; see [system.rs](../kernel/arm/rust/src/system.rs)
 for the files included by that image. The ARM linker script is
 [linker_arm.ld](../programs/sdk/linker_arm.ld).
+
+## Test of a large program
+
+[largetest](../programs/largetest/src/main.rs) has 3 MiB of numbers without a
+pattern and uses 4 MiB of stack. It starts itself again with 100 arguments, an
+environment and a working directory. The PC regression and the Pi's USB stick
+test run it. It is not part of the normal disk.
 
 ## Program startup and system calls
 

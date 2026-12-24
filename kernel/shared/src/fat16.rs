@@ -105,19 +105,36 @@ impl<B: BlockDevice> Fat16<B> {
         self.cluster_count
     }
 
-    pub fn list(
+    pub fn list_metadata(
         &mut self,
         path: &str,
-        entry: &mut dyn FnMut(&[u8], bool),
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
     ) -> Result<(), Fat16Error> {
         let directory = self.directory(path)?;
         self.scan(directory, &mut |info, _| {
             let name = &info.name[..info.name_len];
             if name != b"." && name != b".." {
-                entry(name, info.attributes & ATTRIBUTE_DIRECTORY != 0);
+                entry(
+                    name,
+                    info.attributes & ATTRIBUTE_DIRECTORY != 0,
+                    u64::from(info.file_size),
+                    info.modified_time,
+                );
             }
             false
         })
+    }
+
+    pub fn list(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool),
+    ) -> Result<(), Fat16Error> {
+        self.list_metadata(path, &mut |name, is_dir, _, _| entry(name, is_dir))
+    }
+
+    pub fn file_time(&mut self, path: &str) -> Option<u64> {
+        self.file(path).ok().map(|info| info.modified_time)
     }
 
     pub fn is_directory(&mut self, path: &str) -> bool {
@@ -129,6 +146,10 @@ impl<B: BlockDevice> Fat16<B> {
     }
 
     /// Reads a whole file.
+    pub fn file_size(&mut self, path: &str) -> Result<u64, Fat16Error> {
+        Ok(u64::from(self.file(path)?.file_size))
+    }
+
     pub fn read(&mut self, path: &str, output: &mut [u8]) -> Result<usize, Fat16Error> {
         let file = self.file(path)?;
         let length = usize::try_from(file.file_size)

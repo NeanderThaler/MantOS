@@ -10,7 +10,7 @@ use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use mantos_core::block::{BlockDevice, BlockError, Sector};
-use mantos_core::files::FileSystem;
+use mantos_core::files::{FileError, FileSystem};
 use mantos_core::log_file::{self, LogError, LogFile, LogOnly};
 use mantos_core::runtime;
 use mantos_core::volume::{self, Volume, VolumeInfo};
@@ -132,12 +132,38 @@ impl FileSystem for Files {
         with(|storage| storage.volume.list(path, entry)).unwrap_or(false)
     }
 
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        with(|storage| storage.volume.list_metadata(path, entry)).unwrap_or(false)
+    }
+
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), FileError> {
+        with(|storage| storage.volume.folder_read(path, cursor, entry))
+            .unwrap_or(Err(FileError::Io))
+    }
+
     fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
         with(|storage| storage.volume.read(path, output))?
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
         with(|storage| storage.volume.read_range(path, offset, output))?
+    }
+
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        with(|storage| storage.volume.file_size(path))?
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        with(|storage| storage.volume.file_time(path))?
     }
 
     fn write(&mut self, _: &str, _: &[u8]) -> bool {

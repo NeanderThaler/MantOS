@@ -1,5 +1,6 @@
 //! Reads the registers of a system call and answers those that need a PC driver.
 
+use mantos_core::runtime::Target;
 use mantos_core::graphics;
 use mantos_core::syscall::*;
 
@@ -106,6 +107,20 @@ fn gfx_mouse(pointer: u64) -> u64 {
     }
 }
 
+fn kernel_install(address: u64) -> u64 {
+    let mut path = [0u8; PATH_CAPACITY];
+    let Some(path) = copy_path::<Pc>(address, &mut path) else {
+        return u64::MAX;
+    };
+    // Copying takes a while, and the clock must go on.
+    let saved = <Pc as Target>::interrupt_save();
+    <Pc as Target>::enable_interrupts();
+    let result = crate::kernel_update::install(path);
+    let _ = <Pc as Target>::interrupt_save();
+    <Pc as Target>::interrupt_restore(saved);
+    result as u64
+}
+
 #[no_mangle]
 pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
     match number {
@@ -129,6 +144,7 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_GFX_MODE => gfx_mode(arg1, arg2),
         SYS_RANDOM => crate::random::call(arg1, arg2, arg3),
         SYS_RESTART => crate::process::restart(),
+        SYS_KERNEL_INSTALL => kernel_install(arg1),
         SYS_GFX_CURSOR => {
             let pid = crate::sched::current_id();
             if !crate::drivers::framebuffer::owns_graphics(pid)

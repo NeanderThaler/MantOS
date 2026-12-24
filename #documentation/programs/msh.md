@@ -8,9 +8,11 @@
 | --- | --- |
 | `help` | List the available commands |
 | `exit` | Leave the shell |
-| `ls [path]` | List a directory, defaulting to the current directory |
-| `cat <path>` | Write a file's contents to the console |
-| `cp FROM TO` | Copy a whole file, up to the shell's 64 KiB read buffer and the write call's limit |
+| `ls [path]` | List every entry in a directory, defaulting to the current directory |
+| `ls -l [path]` | List size, modification time as `YYYY-MM-DD HH:MM`, and name |
+| `cat [path]` | Copy standard input to output, or write a file's contents |
+| `grep TEXT` | Print input lines containing `TEXT` |
+| `cp FROM TO` | Copy a file of any size. If it fails in the middle, the target stays incomplete |
 | `rm FILE...` | Delete each file and report failures |
 | `mkdir FOLDER` | Create a folder with a short name in one that exists |
 | `cd [path]` | Change directory; no argument selects `/` |
@@ -26,6 +28,8 @@
 | `kill <pid>` | End a program |
 | `log` | Print the retained kernel log with its stored timestamps |
 | `log -f` | Follow new kernel log text until Ctrl+C |
+| `kernel status` | Show active, fallback, candidate, and incoming kernel manifests |
+| `kernel install FILE` | Copy a kernel to `next` with SHA-256 and size, then stage one trial (PC only) |
 | `restart` | End MantOS and reset the machine |
 
 `log` starts at the oldest retained text. If the 16 KiB ring has overwritten
@@ -40,6 +44,12 @@ Use `cp /bin/hello /tmp/hello` and then `/tmp/hello` to run a program from the m
 
 The default search path is `/bin`. A bare command is searched in each colon-separated directory; a name containing `/` is resolved directly. An empty search-path entry denotes the current directory. Paths may be absolute or relative, and `.` and `..` components are normalized by [path.rs](../../programs/msh/src/path.rs).
 
+## Pipes and file redirection
+
+Use `|`, `>`, `>>`, and `<`, with or without spaces. Several pipeline stages can be connected in one line. Operators inside single or double quotes are ordinary text. Missing commands or file names are reported instead of starting a partial pipeline.
+
+`ls | grep txt` connects the built-in `ls` to `grep`. Built-ins run in a hidden stage of `msh`, so they work on either side of a pipe and with redirection too. `status > /tmp/a.txt` replaces the file, `status >> /tmp/a.txt` appends, and `cat < /tmp/a.txt` reads it. Output is written in chunks, not one disk write per byte. Usage, path, and I/O diagnostics go to the error stream, normally the terminal, not into a pipe or redirected file. The pipeline status is the last stage's status. Ctrl+C ends the whole pipeline.
+
 ## In a desktop window
 
 The [desktop](desktop.md) starts `msh` with the number of a terminal as its first argument. The shell binds itself to it, and programs it runs then share the window. An optional second argument is a command to run first; the shell stays open afterwards.
@@ -52,7 +62,7 @@ A program started with `spawn` shares the window too, but Ctrl+C does not stop i
 
 The [msh MCP wrapper plan](../msh-mcp-plan.md) describes a separate MCP-only mode for executing shell commands, sending keyboard input to foreground applications, and retrieving their output. It is a design document, not an implemented feature, and does not change ordinary interactive `msh` startup.
 
-Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_WITH_ARGS` when arguments are present, followed by `SYS_WAIT`. For example, `mrustc /compiler/hello.rs /bin/hello` passes both paths to the compiler. A nonzero exit status is reported by the shell. `spawn` returns immediately with `pid=<number>`, and `wait` reports `exit status=<number>`.
+Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_WITH_ARGS` when arguments are present, followed by `SYS_WAIT_STATUS`. For example, `mrustc /compiler/hello.rs /bin/hello` passes both paths to the compiler. A fault prints `Program stopped by a fault`, a kill prints `Program was killed`, and any other nonzero status prints `Program ended with status N`, including negative statuses. `spawn` returns immediately with `pid=<number>`, and `wait` reports `exit status=<number>` using the same separate status record.
 
 ## Console editor
 

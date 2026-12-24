@@ -10,6 +10,7 @@ pub mod page_table;
 pub mod physical;
 pub mod range;
 
+use mantos_core::files::FileSystem;
 use mantos_core::net::stack::Stack;
 use mantos_core::process::ProcessTable;
 use mantos_core::runtime::{self, Target};
@@ -18,7 +19,7 @@ use mantos_core::terminal_calls;
 
 use crate::arch::x86_64::user::UserStart;
 
-pub use mantos_core::process::{Process, EXIT_FAULT};
+pub use mantos_core::process::{EndReason, Process, EXIT_FAULT};
 pub use mantos_core::runtime::{ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
 pub use mantos_core::sched::State as ProcessState;
 
@@ -29,10 +30,11 @@ static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Me
 pub enum Pc {}
 
 #[cfg(all(not(test), target_os = "none"))]
-pub fn restart() -> ! {
-    crate::sched::hold();
-    let mut disk = crate::drivers::ata::AtaDrive::new();
-    let _ = mantos_core::block::BlockDevice::flush(&mut disk);
+fn reset(flush: bool) -> ! {
+    if flush {
+        crate::sched::hold();
+        crate::fs::flush_disk();
+    }
     let _flags = crate::sched::interrupt_save();
     for _ in 0..100_000 {
         if crate::drivers::port::inb(0x64) & 2 == 0 {
@@ -58,8 +60,23 @@ pub fn restart() -> ! {
     loop {}
 }
 
+#[cfg(all(not(test), target_os = "none"))]
+pub fn restart() -> ! {
+    reset(true)
+}
+
+#[cfg(all(not(test), target_os = "none"))]
+pub fn restart_without_flush() -> ! {
+    reset(false)
+}
+
 #[cfg(any(test, not(target_os = "none")))]
 pub fn restart() -> ! {
+    panic!("restart is unavailable in host tests")
+}
+
+#[cfg(any(test, not(target_os = "none")))]
+pub fn restart_without_flush() -> ! {
     panic!("restart is unavailable in host tests")
 }
 
@@ -124,16 +141,20 @@ impl Target for Pc {
         crate::sched::wait_event(ticks)
     }
 
-    fn notify() {
-        crate::sched::notify();
+    fn wait_event_kind(ticks: u32, mask: u32) -> bool {
+        crate::sched::wait_event_kind(ticks, mask)
     }
 
-    fn return_event() {
-        crate::sched::return_event();
+    fn notify(kind: u32) {
+        crate::sched::notify(kind);
+    }
+
+    fn return_event(mask: u32) {
+        crate::sched::return_event(mask);
     }
 
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
-        let start = UserStart { entry, stack: memory::USER_STACK_TOP };
+        let start = UserStart { entry, stack: if memory.stack_top == 0 { memory::USER_STACK_TOP } else { memory.stack_top } };
         crate::sched::spawn_user(process, id, start, memory.page_directory)
     }
 
@@ -154,13 +175,25 @@ impl Target for Pc {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files_with_interrupts(|files| memory::load_process_image(files, path))
-            .map(|result| result.map_err(|error| match error {
+        let length = Self::files_with_interrupts(|files| memory::program_length(files, path));
+        length
+            .unwrap_or(Err(memory::LoadError::NotFound))
+            .and_then(|length| {
+                memory::load_reader(
+                    |offset, output| {
+                        let read = |files: &mut Self::Files| {
+                            FileSystem::read_range(files, path, offset, output)
+                        };
+                        Self::files_with_interrupts(read).flatten()
+                    },
+                    length,
+                )
+            })
+            .map_err(|error| match error {
                 memory::LoadError::NotFound => ERROR_NOT_FOUND,
                 memory::LoadError::NoMemory => ERROR_NO_MEMORY,
                 memory::LoadError::Invalid => ERROR_INVALID,
-            }))
-            .unwrap_or(Err(ERROR_NOT_FOUND))
+            })
     }
 
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
@@ -170,6 +203,15 @@ impl Target for Pc {
             memory::LoadError::NoMemory => ERROR_NO_MEMORY,
             memory::LoadError::Invalid => ERROR_INVALID,
         })
+    }
+
+    fn map_context(process: &mut Process, pages: u32) -> bool {
+        memory::map_context(process, pages)
+    }
+
+    fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
+        let page = anonymous::loaded_physical(process.page_directory, address)?;
+        physical::kernel_pointer(page).map(|pointer| unsafe { pointer.add((address & 0xfff) as usize) })
     }
 
     fn free_memory(process: &Process) {
@@ -200,6 +242,10 @@ impl Target for Pc {
 
     fn cpu_stats() -> (u64, u64) {
         crate::sched::cpu_stats()
+    }
+
+    fn clock_us() -> u64 {
+        crate::drivers::timer::clock_us()
     }
 
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
@@ -279,6 +325,10 @@ pub fn start(path: &str) -> Result<u32, i32> {
 
 pub fn exit_active(status: i32) -> ! {
     runtime::exit::<Pc>(status)
+}
+
+pub fn fault_active() -> ! {
+    runtime::exit_with_reason::<Pc>(EXIT_FAULT, EndReason::Fault)
 }
 
 pub fn wait(pid: u32) -> Result<i32, i32> {

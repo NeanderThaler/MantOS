@@ -4,6 +4,8 @@ pub mod board;
 pub use mantos_core::{block, fat32, filesystem, partition};
 pub mod card;
 #[cfg(target_arch = "arm")]
+pub mod clock;
+#[cfg(target_arch = "arm")]
 pub mod console;
 #[cfg(target_arch = "arm")]
 pub mod cpu;
@@ -48,8 +50,12 @@ pub mod st7789;
 pub mod usb_diagnosis;
 #[cfg(any(target_arch = "arm", test))]
 pub mod usb_service;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_storage;
 #[cfg(feature = "usb-thread")]
 pub mod usb_watchdog;
+#[cfg(feature = "usb-thread")]
+pub mod usb_files;
 #[cfg(feature = "usb-thread")]
 pub mod usb_thread;
 /// Drivers of the Galaxy Tab S.

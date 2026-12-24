@@ -75,6 +75,16 @@ fn interrupt_result(
     Err(Error::Transfer)
 }
 
+/// The result of a storage packet that was stopped at its time limit. Without any
+/// answer nothing was transferred, so it can be sent again until the limit of the
+/// whole command. An answer that came while the channel stopped counts.
+fn late_result(command: Command, irq: u32, residual: u32) -> Result<PacketResult, Error> {
+    if irq & PACKET_EVENTS & !HALTED == 0 {
+        return Ok(PacketResult::Nak);
+    }
+    interrupt_result(command, irq, residual)
+}
+
 fn endpoint(command: Command) -> u8 {
     ((command.hcchar >> 11) & 0x0f) as u8
 }
@@ -116,7 +126,8 @@ impl Dwc {
             return Err(Error::Transfer);
         }
         let requested = (command.hctsiz & 0x7ffff) as usize;
-        if data.len() != requested || requested > 64 {
+        let bulk = command.hcchar & (3 << 18) == 2 << 18;
+        if data.len() != requested || requested > if bulk { 512 } else { 64 } {
             return Err(Error::Buffer);
         }
         if !command.input && !data.is_empty() {
@@ -137,6 +148,8 @@ impl Dwc {
         }
         write(HCCHAR, command.hcchar | CHENA);
 
+        // A device answers at once, if only that it is not ready yet. But the stick of QEMU
+        // is silent while its image is slow, and must not get the packet again then.
         let result = poll(self.started, PACKET_US, clock, |_| {
             read(HCINT) & PACKET_EVENTS != 0 || port_for_route(command.route).is_err()
         });
@@ -157,9 +170,13 @@ impl Dwc {
         self.activity.interrupts = irq;
         self.activity.transfer_size = residual;
         port_for_route(command.route)?;
-        result?;
-
-        let result = interrupt_result(command, irq, residual)?;
+        let result = match result {
+            Err(Error::Timeout) if self.storage_packet => late_result(command, irq, residual)?,
+            _ => {
+                result?;
+                interrupt_result(command, irq, residual)?
+            }
+        };
         if let PacketResult::Complete(actual) = result {
             if command.input && actual != 0 {
                 unsafe { copy_nonoverlapping(self.buffer, data.as_mut_ptr(), actual) };
@@ -271,6 +288,21 @@ pub(super) fn routed_control(
     Ok(actual)
 }
 
+pub(super) fn bulk_step(
+    host: &mut Dwc,
+    transfer: &mut super::engine_run::Run,
+    data: &mut [u8],
+) -> Result<Option<usize>, Error> {
+    host.storage_packet = true;
+    let mut io = SplitIo { host };
+    let result = transfer.step(data, &mut io);
+    io.host.storage_packet = false;
+    match result? {
+        super::engine_run::Step::Pending => Ok(None),
+        super::engine_run::Step::Done(count) => Ok(Some(count)),
+    }
+}
+
 pub(super) fn root_route() -> Result<Route, Error> {
     let state = read(HPRT);
     if state & (CONNECTED | ENABLED | OVERCURRENT) != (CONNECTED | ENABLED) {
@@ -336,6 +368,21 @@ mod tests {
             hctsiz: 8,
             input: true,
         }
+    }
+
+    #[test]
+    fn a_storage_packet_without_an_answer_is_tried_again() {
+        let command = Command {
+            route: Route::direct(Speed::High),
+            hcchar: 2 << 18,
+            hcsplt: 0,
+            hctsiz: 512,
+            input: true,
+        };
+        assert_eq!(late_result(command, HALTED, 512), Ok(PacketResult::Nak));
+        assert_eq!(late_result(command, HALTED | COMPLETE, 0), Ok(PacketResult::Complete(512)));
+        assert_eq!(late_result(command, HALTED | STALL, 512), Ok(PacketResult::Stall));
+        assert_eq!(late_result(command, HALTED | AHB_ERROR, 512), Err(Error::Transfer));
     }
 
     #[test]

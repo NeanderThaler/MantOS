@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import make_disk
-from kernel_set import DiskSets
+from kernel_set import DiskSets, decode_state, encode_state, KernelSetError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,6 +71,32 @@ class DiskUpdateTests(unittest.TestCase):
         self.assertEqual(self.read("/own.txt"), b"owner")
         self.assertEqual(self.read("/MantOS/conf/keyboard.yml"), b"owner settings")
         self.assertEqual(self.read("/bin/hello"), b"new")
+
+    def test_a_new_disk_kernel_replaces_an_update_from_within(self):
+        self.sets.stage_next(self.source("updated", b"updated kernel"), "updated")
+        state = self.sets.read_state()
+        state.update(active=state["candidate"], fallback=0, candidate=4, trial=1)
+        self.sets.write_state(state)
+        self.sets.install(self.source("built", b"built kernel"), "built")
+        state = self.sets.read_state()
+        self.assertEqual((state["active"], state["fallback"], state["trial"]), (0, 1, 1))
+        self.assertEqual(self.sets.read("current", None)[0]["version"], "built")
+        self.assertEqual(self.sets.read("fallback", None)[0]["version"], "updated")
+
+    def test_next_is_staged_with_a_verified_record(self):
+        kernel = self.source("candidate", b"candidate kernel")
+        self.sets.stage_next(kernel, "candidate")
+        state = self.sets.read_state()
+        self.assertEqual(state["trial"], 2)
+        self.assertEqual(state["candidate"], 3)
+        info, _ = self.sets.read("next", None)
+        self.assertEqual(info["version"], "candidate")
+        damaged = bytearray(encode_state(**state))
+        damaged[16] ^= 1
+        path = self.source("damaged-state", damaged)
+        self.sets.copy_in(path, "/MantOS/kernel/boot.st8")
+        with self.assertRaises(KernelSetError):
+            self.sets.read_state()
 
     def test_manifest_names_every_program_image_target(self):
         root = self.root / "manifest-root"
