@@ -377,6 +377,87 @@ fn verify_mode() -> u64 {
     u64::from(!ok)
 }
 
+static THREAD_COUNTER: sdk::thread::Mutex<usize> = sdk::thread::Mutex::new(0);
+
+extern "C" fn thread_worker(_: usize) {
+    #[cfg(feature = "alloc")]
+    {
+        let mut data = alloc::vec![0u8; 128];
+        data[0] = 0x5a;
+    }
+    #[cfg(not(feature = "alloc"))]
+    {
+        let base = sdk::memory_map(4096);
+        if base > 0 {
+            unsafe { (base as *mut u8).write(0x5a) };
+            let _ = sdk::memory_unmap(base as usize, 4096);
+        }
+    }
+    let mut counter = THREAD_COUNTER.lock();
+    *counter += 1000;
+}
+
+extern "C" fn fault_worker(_: usize) {
+    unsafe { core::ptr::read_volatile(KERNEL_ADDRESS as *const u8) };
+}
+
+extern "C" fn exit_worker(_: usize) {
+    sdk::exit(7);
+}
+
+fn single_thread_mode(function: extern "C" fn(usize)) -> u64 {
+    let thread = match sdk::thread::spawn(function, 0, 4096) {
+        Ok(thread) => thread,
+        Err(_) => return 1,
+    };
+    if thread.join().is_err() {
+        return 1;
+    }
+    1
+}
+
+fn join_threads(threads: &mut [Option<sdk::thread::Thread>], count: usize) -> bool {
+    let mut ok = true;
+    for thread in threads.iter_mut().take(count) {
+        if let Some(thread) = thread.take() {
+            ok &= thread.join().is_ok();
+        }
+    }
+    ok
+}
+
+fn threads_mode(count: usize) -> u64 {
+    const MAX_THREADS: usize = 200;
+    if count == 0 || count > MAX_THREADS {
+        return 1;
+    }
+    let mut threads: [Option<sdk::thread::Thread>; MAX_THREADS] =
+        core::array::from_fn(|_| None);
+    *THREAD_COUNTER.lock() = 0;
+    for index in 0..count {
+        match sdk::thread::spawn(thread_worker, index, 4096) {
+            Ok(thread) => threads[index] = Some(thread),
+            Err(_) => {
+                let _ = join_threads(&mut threads, index);
+                sdk::write_str("threads-failed\n");
+                return 1;
+            }
+        }
+    }
+    if !join_threads(&mut threads, count) {
+        sdk::write_str("threads-failed\n");
+        return 1;
+    }
+    let result = *THREAD_COUNTER.lock();
+    if result == count * 1000 {
+        sdk::write_str("threads-ok\n");
+        0
+    } else {
+        sdk::write_str("threads-failed\n");
+        1
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
     #[cfg(feature = "alloc")]
@@ -398,6 +479,19 @@ pub extern "C" fn app_main() -> u64 {
     if let Some(length) = sdk::argument(0, &mut argument) {
         if &argument[..length] == b"connect" {
             return connect_mode();
+        }
+        if &argument[..length] == b"threads-fault" {
+            return single_thread_mode(fault_worker);
+        }
+        if &argument[..length] == b"threads-exit" {
+            return single_thread_mode(exit_worker);
+        }
+        if &argument[..length] == b"threads" {
+            let mut count = [0u8; 16];
+            let count = argument_text(1, &mut count)
+                .and_then(|text| text.parse::<usize>().ok())
+                .unwrap_or(0);
+            return threads_mode(count);
         }
         if &argument[..length] == b"fault" {
             unsafe { core::ptr::read_volatile(KERNEL_ADDRESS as *const u8) };

@@ -164,6 +164,29 @@ def _check_ping_interrupt(telnet_port):
     print("PASS: ping prints its summary after Ctrl+C over telnet")
 
 
+def _check_threads(telnet_port):
+    with _telnet(telnet_port, 120) as client:
+        for count in (8, 200):
+            client.sendall(f"worker threads {count}\r\n".encode())
+            output = _read_until(client, b"msh> ")
+            if b"threads-ok" not in output or b"threads-failed" in output:
+                raise RuntimeError(output.decode("utf-8", "replace"))
+            print(f"PASS: {count} threads share memory and join exactly")
+
+
+def _check_thread_ends(telnet_port):
+    with _telnet(telnet_port, 30) as client:
+        for command, expected in (
+            (b"threads-fault", b"Program stopped by a fault"),
+            (b"threads-exit", b"Program ended with status 7"),
+        ):
+            client.sendall(b"worker " + command + b"\r\n")
+            output = _read_until(client, b"msh> ")
+            if expected not in output:
+                raise RuntimeError(output.decode("utf-8", "replace"))
+            print(f"PASS: worker {command.decode()} ends the whole program")
+
+
 def _check_clock(telnet_port):
     with _telnet(telnet_port, 45) as client:
         client.sendall(b"date\r\n")
@@ -623,6 +646,9 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         ):
             raise RuntimeError(f"fault isolation failed:\n{output.decode('utf-8', 'replace')}")
         print("PASS: a faulting process ends without stopping its parent or the kernel")
+
+        _check_threads(telnet_port)
+        _check_thread_ends(telnet_port)
 
         _login_fails(telnet_port, b"definitely-wrong")
         print("PASS: a wrong telnet password gets no shell")

@@ -8,6 +8,7 @@ The SDK is a shared `no_std` Rust library and a small set of build-time files fo
 | --- | --- |
 | [lib.rs](../../programs/sdk/src/lib.rs) | Safe wrappers for console, filesystem, process, anonymous-memory, graphics, terminal, and socket syscalls |
 | [heap.rs](../../programs/sdk/src/heap.rs) | Opt-in `GlobalAlloc` implementation for small size classes and page mappings |
+| [thread.rs](../../programs/sdk/src/thread.rs) | Thread spawn/join, TLS access, a futex mutex, and an event |
 | [target.rs](../../programs/sdk/src/target.rs) | Per-architecture traps and word conversion for x86-64 and ARMv6 |
 | [raw.rs](../../programs/sdk/src/raw.rs) | `unsafe` calls with caller-supplied addresses, for testing kernel pointer checks |
 | [abi.rs](../../programs/sdk/src/abi.rs) | C-compatible process, graphics, and mouse structures, constructors, and layout tests |
@@ -61,6 +62,20 @@ The nonblocking TCP socket wrappers are `socket`, `bind`, `listen`, `accept`, `c
 
 `memory_map(length)` and `memory_unmap(address, length)` wrap syscalls 49 and 50. Lengths are rounded up to 4 KiB pages. Mapping returns the new base address or a negative error; unmapping requires a page-aligned address in the anonymous range and returns `0` only when the entire range was mapped. See [Anonymous memory](../syscalls.md#anonymous-memory) for address limits and failure codes.
 
+## Threads
+
+`thread::spawn(function, argument, stack_bytes)` allocates a user stack and starts
+`function` with `argument` in the first argument register. It returns a `Thread`
+or a negative error. `Thread::join` waits for the thread and releases its user
+stack. `thread::current` returns the calling thread number and `thread::pointer`
+returns its TLS pointer. The PC exposes that pointer through `fs:0`; the Pi uses
+read-only TPIDRURO.
+
+`thread::Mutex` provides a lock guard and `thread::Event` provides `wait`, `set`,
+`reset`, and `is_set`; both sleep on futexes rather than busy-waiting. The heap
+uses a lock after the first thread is spawned and keeps the original unlocked
+path when the program has no threads.
+
 ## Rust `alloc`
 
 Enable the SDK feature in the program manifest:
@@ -87,7 +102,7 @@ The feature defines the global allocator and the panic handler; programs without
 
 Small requests use 16, 32, 64, 128, 256, 512, 1024, and 2048-byte classes. Each class gets free lists and four-page runs. Larger requests map whole pages directly and are unmapped when freed. Alignments through 2048 bytes select a suitable class; larger alignments use an over-mapped page range. `realloc` stays in place when the class or existing mapping is large enough; a large piece that shrinks to less than half gives pages back. Fresh kernel pages are zeroed; small allocations are explicitly zeroed by `alloc_zeroed`.
 
-One empty run per class is cached to avoid a syscall for every small free. Other empty runs are returned immediately. Thus freeing 10 MiB in 16-byte pieces leaves 16 KiB cached and returns the rest; using all eight classes leaves at most 128 KiB cached. Allocation failure returns null so `try_reserve` can report it. Infallible allocation APIs use Rust's default no-std allocation panic; the SDK panic handler recognizes it, prints `alloc: out of memory`, and exits with status 1. Other panics print `program panic` and also exit 1. The allocator is currently single-threaded; a lock can be added around `with_heap` later. Double frees and foreign pointers are not checked.
+One empty run per class is cached to avoid a syscall for every small free. Other empty runs are returned immediately. Thus freeing 10 MiB in 16-byte pieces leaves 16 KiB cached and returns the rest; using all eight classes leaves at most 128 KiB cached. Allocation failure returns null so `try_reserve` can report it. Infallible allocation APIs use Rust's default no-std allocation panic; the SDK panic handler recognizes it, prints `alloc: out of memory`, and exits with status 1. Other panics print `program panic` and also exit 1. The allocator is locked after the first thread is spawned. Double frees and foreign pointers are not checked.
 
 The C-compatible ABI structures are `GraphicsInfo`, `DrawCommand`, and `MouseEvent`. `GraphicsInfo::rgb` converts RGB components using the masks and shifts reported by the kernel. The ABI layout tests are in [abi.rs](../../programs/sdk/src/abi.rs).
 

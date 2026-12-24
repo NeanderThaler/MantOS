@@ -6,6 +6,7 @@ extern crate std;
 extern crate alloc;
 
 pub mod terminal_screen;
+pub mod thread;
 #[cfg(any(test, all(feature = "alloc", target_os = "none")))]
 mod heap;
 
@@ -30,6 +31,11 @@ const SYS_SET_CURSOR: u64 = 10;
 const SYS_WRITE_VGA: u64 = 11;
 const SYS_RUN: u64 = 14;
 const SYS_WAIT_STATUS: u64 = 126;
+const SYS_THREAD_START: u64 = 127;
+const SYS_THREAD_EXIT: u64 = 128;
+const SYS_FUTEX_WAIT: u64 = 129;
+const SYS_FUTEX_WAKE: u64 = 130;
+const SYS_THREAD_NUMBER: u64 = 131;
 const SYS_WRITE_BYTES: u64 = 22;
 const SYS_PS: u64 = 23;
 const SYS_KILL: u64 = 24;

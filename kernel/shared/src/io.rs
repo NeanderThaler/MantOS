@@ -1662,6 +1662,21 @@ mod tests {
     }
 
     #[test]
+    fn another_thread_uses_the_programs_open_file() {
+        reset_processes();
+        let pid = runtime::start::<Machine>("/bin/good", &[]).unwrap();
+        let program = runtime::locked::<Machine, _>(|table| table.find(pid).unwrap());
+        let (thread, _) = runtime::locked::<Machine, _>(|table| table.add_thread(program));
+        set_running(Some(thread), b"/hello.txt\0");
+        set_current_id(pid);
+        let handle = open_file_call::<Machine>(0, FILE_OPEN_READ) as u32;
+        let mut output = [0; 32];
+        assert!(file_read::<Machine>(handle, &mut output) > 0);
+        assert_eq!(close_file_call::<Machine>(u64::from(handle)), 0);
+        reset_processes();
+    }
+
+    #[test]
     fn killed_program_releases_open_file_pages() {
         reset_processes();
         set_running(None, b"");

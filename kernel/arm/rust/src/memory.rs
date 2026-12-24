@@ -679,25 +679,41 @@ mod hardware {
 
     pub fn shared_range(process: *mut Process, pages: usize) -> Option<u64> {
         let size = (pages as u64).checked_mul(PAGE as u64)?;
-        extra_memory::find_range(&mut space_of(process), &area(process), size)
+        crate::sched::hold();
+        let status = interrupt_save();
+        let range = extra_memory::find_range(&mut space_of(process), &area(process), size);
+        interrupt_restore(status);
+        crate::sched::release();
+        range
     }
 
     pub fn map_shared(process: *mut Process, address: u64, page: *mut u8, writable: bool) -> bool {
         if address > u32::MAX as u64 {
             return false;
         }
-        space_of(process).map_shared(address as u32, page as u32, writable)
+        crate::sched::hold();
+        let status = interrupt_save();
+        let mapped = space_of(process).map_shared(address as u32, page as u32, writable);
+        interrupt_restore(status);
+        crate::sched::release();
+        mapped
     }
 
     pub fn unmap_shared(process: *mut Process, address: u64) -> bool {
         if address > u32::MAX as u64 {
             return false;
         }
-        space_of(process).unmap_shared(address as u32)
+        crate::sched::hold();
+        let status = interrupt_save();
+        let unmapped = space_of(process).unmap_shared(address as u32);
+        interrupt_restore(status);
+        crate::sched::release();
+        unmapped
     }
 
     /// Lets the running process have more memory. See [`extra_memory::map`].
     pub fn map(process: *mut Process, length: u64) -> i64 {
+        crate::sched::hold();
         let status = interrupt_save();
         let mut area = area(process);
         let address = extra_memory::map(&mut space_of(process), &mut area, length);
@@ -708,11 +724,13 @@ mod hardware {
             }
         }
         interrupt_restore(status);
+        crate::sched::release();
         address
     }
 
     /// Takes extra memory back. See [`extra_memory::unmap`].
     pub fn unmap(process: *mut Process, address: u64, length: u64) -> i64 {
+        crate::sched::hold();
         let status = interrupt_save();
         let area = area(process);
         let result = extra_memory::unmap(&mut space_of(process), &area, address, length);
@@ -720,15 +738,18 @@ mod hardware {
             unsafe { (*process).extra_pages -= length.div_ceil(PAGE as u64) };
         }
         interrupt_restore(status);
+        crate::sched::release();
         result
     }
 
     /// Gives a program more stack. Returns `false` if it cannot continue.
     pub fn grow_stack(process: *mut Process, address: u32) -> bool {
+        crate::sched::hold();
         let status = interrupt_save();
         let grown = space_of(process).grow_stack(address);
         unsafe { (*process).extra_pages += u64::from(grown) };
         interrupt_restore(status);
+        crate::sched::release();
         grown
     }
 
@@ -747,12 +768,14 @@ mod hardware {
 
     /// Whether a process may access this memory.
     pub fn allows(process: *mut Process, address: u64, length: usize, write: bool) -> bool {
+        crate::sched::hold();
         let status = interrupt_save();
         let mut space = space_of(process);
         let grown = space.prepare_stack(address, length);
         unsafe { (*process).extra_pages += grown };
         let allowed = space.allows(address, length, write);
         interrupt_restore(status);
+        crate::sched::release();
         allowed
     }
 

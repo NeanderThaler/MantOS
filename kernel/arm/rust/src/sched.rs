@@ -23,6 +23,8 @@ const STACK_ORDER: usize = order_for(STACK_SIZE);
 const SAVED_WORDS: usize = 12;
 const USER_STACK: usize = 0;
 const R4: usize = 2;
+const ARGUMENT: usize = 3;
+const THREAD_POINTER: usize = 4;
 /// The lowest word of each stack. A thread that overwrites it used too much.
 const STACK_GUARD: usize = 0x5afe_57ac;
 
@@ -37,6 +39,8 @@ struct Context {
     space: usize,
     /// The lowest address of its stack, or 0 if it has none.
     stack: usize,
+    argument: usize,
+    thread_pointer: usize,
 }
 
 impl Context {
@@ -45,6 +49,8 @@ impl Context {
         entry: None,
         space: 0,
         stack: 0,
+        argument: 0,
+        thread_pointer: 0,
     };
 }
 
@@ -113,6 +119,8 @@ unsafe fn initialize_kernel_thread(thread: usize, entry: ThreadEntry, id: u32) -
         entry: Some(entry),
         space: memory::kernel_space(),
         stack,
+        argument: 0,
+        thread_pointer: 0,
     };
     scheduler().make_ready(thread, id);
     true
@@ -142,9 +150,41 @@ pub fn spawn(entry: ThreadEntry) -> usize {
 
 /// Makes the thread of a process ready to enter its program. Returns `false` if
 /// there is no memory for it.
-pub fn spawn_user(process: usize, id: u32, entry: usize, stack_end: usize, space: usize) -> bool {
+pub fn spawn_user(
+    process: usize,
+    id: u32,
+    entry: usize,
+    stack_end: usize,
+    space: usize,
+    argument: usize,
+    thread_pointer: usize,
+) -> bool {
+    spawn_user_at(
+        process,
+        id,
+        entry,
+        stack_end,
+        space,
+        argument,
+        thread_pointer,
+    )
+}
+
+/// Makes an additional thread of a program ready to enter its program.
+pub fn spawn_user_at(
+    process: usize,
+    id: u32,
+    entry: usize,
+    stack_end: usize,
+    space: usize,
+    argument: usize,
+    thread_pointer: usize,
+) -> bool {
     let thread = FIRST_PROCESS_THREAD + process;
     let status = interrupt_save();
+    if scheduler().state(thread) == State::Exited {
+        reap_user(process);
+    }
     let stack = make_place(thread).then(|| memory::allocate_block(STACK_ORDER)).flatten();
     if let Some(stack) = stack {
         assert_eq!(scheduler().state(thread), State::Empty);
@@ -153,7 +193,16 @@ pub fn spawn_user(process: usize, id: u32, entry: usize, stack_end: usize, space
             let sp = prepare_stack(stack, program_trampoline);
             sp.add(USER_STACK).write(stack_end);
             sp.add(R4).write(entry);
-            let context = Context { sp: sp as usize, entry: None, space, stack };
+            sp.add(ARGUMENT).write(argument);
+            sp.add(THREAD_POINTER).write(thread_pointer);
+            let context = Context {
+                sp: sp as usize,
+                entry: None,
+                space,
+                stack,
+                argument,
+                thread_pointer,
+            };
             *scheduler().context(thread) = context;
         }
         scheduler().make_ready(thread, id);
@@ -207,6 +256,16 @@ pub fn cpu_stats() -> (u64, u64) {
     locked(|scheduler| scheduler.ticks())
 }
 
+#[cfg(target_arch = "arm")]
+fn set_thread_pointer(pointer: usize) {
+    unsafe {
+        core::arch::asm!("mcr p15, 0, {}, c13, c0, 3", in(reg) pointer, options(nostack));
+    }
+}
+
+#[cfg(not(target_arch = "arm"))]
+fn set_thread_pointer(_pointer: usize) {}
+
 /// Lets the next thread run. Interrupts must be disabled.
 fn schedule() {
     let Some(Switch { from, to }) = scheduler().switch() else {
@@ -216,6 +275,11 @@ fn schedule() {
         // The thread below may be damaged already, so nothing can continue.
         assert_eq!((scheduler().context(from).stack as *const usize).read(), STACK_GUARD);
         memory::activate(scheduler().context(to).space);
+        set_thread_pointer(if to >= FIRST_PROCESS_THREAD {
+            scheduler().context(to).thread_pointer
+        } else {
+            0
+        });
         let old_sp = addr_of_mut!(scheduler().context(from).sp);
         let new_sp = scheduler().context(to).sp;
         switch_context(old_sp, new_sp);
@@ -317,7 +381,9 @@ pub unsafe fn start() -> ! {
 pub fn exit_current() -> ! {
     let _ = interrupt_save();
     let current = scheduler().current();
-    scheduler().end(current);
+    if scheduler().state(current) != State::Exited {
+        scheduler().end(current);
+    }
     schedule();
     unreachable!("an ended thread ran again")
 }

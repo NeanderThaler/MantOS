@@ -352,6 +352,18 @@ class Neighbor:
                 assert b"pack ok 102400 -> " in output, (command, output)
             else:
                 assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+        for count in (8, 50):
+            telnet.send(f"worker threads {count}\r\n".encode())
+            output = telnet.wait_for(b"msh> ")
+            assert b"threads-ok" in output and b"threads-failed" not in output, output
+            print(f"PI THREADS {count}: ok")
+        for command, expected in (
+            (b"threads-fault", b"Program stopped by a fault"),
+            (b"threads-exit", b"Program ended with status 7"),
+        ):
+            telnet.send(b"worker " + command + b"\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert expected in output, output
         for _ in range(2):
             telnet.send(b"worker pack 102400\r\n")
             output = telnet.wait_for(b"msh> ")
