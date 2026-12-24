@@ -173,6 +173,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-24 | Files on a USB stick (none connected), HDMI drawn only after changes, image of 1 MiB | **Passed** | Messages: 0.29 ms for a small one, 50 ms for 1 MiB; 200 programs started in 0.9 s; up 2,312 to 2,776 KB/s, down 3,357 to 4,276 KB/s; `908b5973f75e…` |
 | 2026-12-24 | Kernel stacks of 32 KiB instead of 16, merged with the sharp tablet desktop | **Passed** | No stack was nearly full; up 2,604 to 3,274 KB/s, down 3,320 to 3,713 KB/s in three rounds; messages: 0.8 ms for a small one, 60 ms for 1 MiB; 201 programs in 2.1 s; `b9fb58fea219…` |
 | 2026-12-24 | Milestone 3 with the new loader for programs of any size (no large one started) and larger kernel stacks | **Passed** | No stack was nearly full; messages: 0.27 ms for a small one, 50 ms for 1 MiB; up 2,498 to 3,555 KB/s, down 3,553 to 4,155 KB/s in three rounds; 201 programs in 1.1 s; `bb18722a3475…` |
+| 2026-12-24 | A program of 3 MiB with 100 arguments, open files, `cp` and `mv` with a long name in `/tmp`; no USB stick connected | **Passed** | The program was sent, copied, renamed, and ran twice in 0.7 s; 2.2 MB of memory in use instead of 3.1 MB; messages: 0.23 ms for a small one, 110 ms for 1 MiB (50 ms in the run before); up 2,553 to 2,890 KB/s, down 3,223 to 4,039 KB/s; 201 programs in 1.1 s; `fb6a3f8aae4b…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 
 ### Read-only SD log probe (2026-12-22; passed)

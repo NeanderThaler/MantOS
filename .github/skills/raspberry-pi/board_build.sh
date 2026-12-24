@@ -30,4 +30,6 @@ python3 kernel/arm/check_system.py "${board_tree[@]}" "$@" > "$out/check.txt" 2>
 result=$?
 cat "$out/check.txt"
 [ $result = 0 ] || tail -30 "$out/errors.txt"
+# A program of several MiB, which board_check.py sends to the board.
+cp "$CARGO_TARGET_DIR/program-build/armv6-none-eabi/release/largetest" "$out/"
 cp "$CARGO_TARGET_DIR/kernel/armv6-none-eabi/mantos-system.bin" "$out/" && exit $result
