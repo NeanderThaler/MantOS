@@ -487,11 +487,11 @@ copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image $(PC_DISK_PROGRAM_T
 
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --Map kernel.map --oformat binary
+kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --Map kernel.map --oformat binary
 
-kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --Map kernel.map
+kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --Map kernel.map
 
 
 run: os-image.bin

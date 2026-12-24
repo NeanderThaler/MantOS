@@ -16,7 +16,7 @@ This page describes the features and commands in the current source. The
 | Graphics | DISPI framebuffer and user-mode desktop | ST7789 status display |
 | Input | PS/2 keyboard and mouse | HID decoder and bounded input queues in diagnostic and self-test images |
 | Shells | `K>` kernel shell and user-mode `msh` | `msh` over telnet; no local keyboard shell in the system image |
-| Storage | ATA/IDE PIO | USB FAT32 at `/usb`; separate SD log images exist |
+| Storage | ATA/IDE PIO; USB/SATA BIOS boot with a volatile RAM disk snapshot | USB FAT32 at `/usb`; separate SD log images exist |
 | Compiler | `mrustc` sample program | Not included in the system image |
 
 The 32-bit pre-kernel's protected mode, legacy GDT and IDT, old drivers, bump
