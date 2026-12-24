@@ -1,14 +1,15 @@
 //! Kernel ownership of the adapter side of the network module ring.
 
 use super::module::{
-    FrameSlot, Listener, Ring, FRAME_SLOTS, MAX_DEAD, MAX_FRAME, MAX_LISTENERS, RING_ACTIVE,
-    RING_BYTES, RING_LOST,
+    self, Direction, FrameQueue, FrameSlot, Listener, Pages, Ring, MAX_DEAD, MAX_FRAME,
+    MAX_LISTENERS, PAGE_SIZE, RING_ACTIVE, RING_LOST, RING_PAGES,
 };
 use crate::messages::{self, SharedRef};
 use crate::runtime::Target;
 use crate::sched::{EVENT_MESSAGE, EVENT_NETWORK};
 
 static mut RING: Option<(SharedRef, *mut Ring)> = None;
+static mut PAGES: RingPages = RingPages([core::ptr::null_mut(); RING_PAGES]);
 static mut GENERATION: u32 = 0;
 static mut OWNER: u32 = 0;
 static mut LOST: bool = false;
@@ -17,6 +18,20 @@ static mut LISTENER_COUNT: usize = 0;
 static mut QUEUE: [FrameSlot; 16] = [FrameSlot::EMPTY; 16];
 static mut QUEUE_HEAD: usize = 0;
 static mut QUEUE_COUNT: usize = 0;
+
+/// The kernel's addresses of the pages. Valid while there is a ring.
+#[derive(Clone, Copy)]
+struct RingPages([*mut u8; RING_PAGES]);
+
+impl Pages for RingPages {
+    fn page(&self, number: usize) -> *mut u8 {
+        self.0[number]
+    }
+}
+
+fn pages() -> RingPages {
+    unsafe { PAGES }
+}
 
 const MAX_CONNECTIONS: usize = 32;
 const RESET_SLOTS: usize = 32;
@@ -238,23 +253,25 @@ pub fn attach<T: Target>(handle: u64, mac: u64) -> i64 {
     let Some(reference) = messages::retain_shared::<T>(owner, handle) else {
         return -8;
     };
-    if reference.len() < RING_BYTES {
+    if reference.len() < RING_PAGES * PAGE_SIZE as usize {
         messages::release_shared::<T>(reference);
         return -1;
     }
     let (date_seconds, date_micros) = T::date().map_or((0, 0), |seconds| (seconds, T::clock_us()));
-    let Some(physical) = reference.page::<T>(0) else {
-        messages::release_shared::<T>(reference);
-        return -1;
-    };
-    let Some(pointer) = T::page_pointer(physical).map(|pointer| pointer.cast::<Ring>()) else {
-        messages::release_shared::<T>(reference);
-        return -1;
-    };
+    let mut pages = RingPages([core::ptr::null_mut(); RING_PAGES]);
+    for (number, page) in pages.0.iter_mut().enumerate() {
+        let Some(pointer) = reference.page::<T>(number).and_then(T::page_pointer) else {
+            messages::release_shared::<T>(reference);
+            return -1;
+        };
+        *page = pointer;
+    }
+    let pointer = pages.page(0).cast::<Ring>();
     unsafe {
         QUEUE_HEAD = 0;
         QUEUE_COUNT = 0;
-        pointer.cast::<u8>().write_bytes(0, RING_BYTES);
+        PAGES = pages;
+        pointer.cast::<u8>().write_bytes(0, PAGE_SIZE as usize);
         (*pointer).state = RING_ACTIVE;
         (*pointer).generation = GENERATION.wrapping_add(1);
         (*pointer).mac = mac.to_le_bytes()[..6].try_into().unwrap();
@@ -298,8 +315,8 @@ pub fn detach<T: Target>(owner: u32) {
     if let Some((reference, pointer)) = unsafe { RING.take() } {
         unsafe {
             (*pointer).state = RING_LOST;
-            (*pointer).to_module.count = 0;
-            (*pointer).to_kernel.count = 0;
+            (*pointer).to_module = FrameQueue::EMPTY;
+            (*pointer).to_kernel = FrameQueue::EMPTY;
         }
         messages::release_shared::<T>(reference);
     }
@@ -313,45 +330,38 @@ pub fn detach<T: Target>(owner: u32) {
     T::notify(EVENT_MESSAGE);
 }
 
-pub fn pump<T: Target>() -> bool {
-    if unsafe { QUEUE_COUNT } == 0 {
-        return false;
-    }
+/// Hands over frames that did not fit before.
+pub fn pump<T: Target>() {
     let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) else {
-        return false;
+        return;
     };
-    if ring.to_module.count != 0 {
-        return false;
+    let mut moved = false;
+    while unsafe { QUEUE_COUNT } != 0 {
+        let frame = unsafe { &QUEUE[QUEUE_HEAD] };
+        let bytes = &frame.bytes[..frame.length as usize];
+        if !module::push(ring, &pages(), Direction::ToModule, bytes) {
+            break;
+        }
+        moved = true;
+        unsafe {
+            QUEUE_HEAD = (QUEUE_HEAD + 1) % QUEUE.len();
+            QUEUE_COUNT -= 1;
+        }
     }
-    let index = unsafe { QUEUE_HEAD };
-    let length = unsafe { QUEUE[index] }.length as usize;
-    if length > MAX_FRAME {
-        return false;
+    if moved {
+        T::notify(EVENT_NETWORK);
     }
-    if !super::module::push(&mut ring.to_module, unsafe {
-        &QUEUE[index].bytes[..length]
-    }) {
-        return false;
-    }
-    unsafe {
-        QUEUE_HEAD = (QUEUE_HEAD + 1) % QUEUE.len();
-        QUEUE_COUNT -= 1;
-    }
-    T::notify(EVENT_NETWORK);
-    true
 }
 
 #[inline(never)]
 pub fn receive<T: Target>(frame: &[u8]) -> bool {
     observe_tcp(frame);
-    if ring().is_none_or(|ring| ring.state != RING_ACTIVE) {
-        return false;
-    }
     pump::<T>();
     let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) else {
         return false;
     };
-    if super::module::push(&mut ring.to_module, frame) {
+    // Frames that wait already come first.
+    if unsafe { QUEUE_COUNT } == 0 && module::push(ring, &pages(), Direction::ToModule, frame) {
         T::notify(EVENT_NETWORK);
         return true;
     }
@@ -361,28 +371,20 @@ pub fn receive<T: Target>(frame: &[u8]) -> bool {
     let index = (unsafe { QUEUE_HEAD } + unsafe { QUEUE_COUNT }) % unsafe { QUEUE.len() };
     unsafe {
         QUEUE[index].length = frame.len() as u32;
-        QUEUE[index].reserved = 0;
         QUEUE[index].bytes[..frame.len()].copy_from_slice(frame);
         QUEUE_COUNT += 1;
     }
-    pump::<T>();
-    T::notify(EVENT_NETWORK);
     true
 }
 
 pub fn peek_frame(output: &mut [u8]) -> Option<usize> {
     let ring = ring().filter(|ring| ring.state == RING_ACTIVE)?;
-    super::module::peek(&ring.to_kernel, output)
-}
-
-pub fn take_frame(output: &mut [u8]) -> Option<usize> {
-    let ring = ring().filter(|ring| ring.state == RING_ACTIVE)?;
-    super::module::pop(&mut ring.to_kernel, output)
+    module::peek(ring, &pages(), Direction::ToKernel, output)
 }
 
 pub fn frame_sent() {
     if let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) {
-        super::module::discard(&mut ring.to_kernel);
+        module::discard(ring, Direction::ToKernel);
     }
 }
 
@@ -509,10 +511,3 @@ pub fn restore_listeners() {
         ring.event = 1;
     }
 }
-
-const _: () = {
-    assert!(FRAME_SLOTS == 1);
-    assert!(RING_BYTES <= 4096);
-    assert!(MAX_FRAME == 1514);
-};
-

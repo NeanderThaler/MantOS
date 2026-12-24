@@ -162,6 +162,7 @@ def main():
         for round_number in range(1, 4):
             down, down_bytes = http(file_port, "GET", "/measure.bin")
             up, up_bytes = http(file_port, "PUT", "/tmp/measure-up.bin", payload)
+            memory, _ = http(file_port, "GET", "/tmp/measure-up.bin")
             web, web_bytes = http(web_port, "GET", "/")
             client = telnet(telnet_port)
             client.sendall(b"ping -c 5 10.0.2.15\r\n")
@@ -173,6 +174,7 @@ def main():
                 "round": round_number,
                 "file_down_s": round(down, 6),
                 "file_up_s": round(up, 6),
+                "memory_down_s": round(memory, 6),
                 "web_s": round(web, 6),
                 "ping": re.search(rb"average=[0-9.]+ ms", output)[0].decode(),
                 "file_down_bytes": down_bytes,
