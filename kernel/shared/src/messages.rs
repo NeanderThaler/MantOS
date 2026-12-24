@@ -20,6 +20,7 @@ const UNMAPPED: u8 = 5;
 const MAPPING: u8 = 6;
 const MAPPED: u8 = 7;
 const UNMAPPING: u8 = 8;
+const MAP_FAILED: u8 = 9;
 
 type Result<T> = core::result::Result<T, Error>;
 
@@ -73,6 +74,24 @@ fn append_page<T: Target>(shared: *mut Shared, data: u64) -> bool {
     }
 }
 
+fn remove_page<T: Target>(shared: *mut Shared) {
+    let last = unsafe { (*shared).last };
+    let count = metadata_read::<T>(last, 1) as usize;
+    assert!(count != 0);
+    metadata_write::<T>(last, count + 1, 0);
+    metadata_write::<T>(last, 1, (count - 1) as u64);
+    unsafe { (*shared).allocated -= 1 };
+    if count == 1 && last != unsafe { (*shared).first } {
+        let mut previous = unsafe { (*shared).first };
+        while metadata_read::<T>(previous, 0) as *mut u8 != last {
+            previous = metadata_read::<T>(previous, 0) as *mut u8;
+        }
+        metadata_write::<T>(previous, 0, 0);
+        unsafe { (*shared).last = previous };
+        T::free_page(last as u64);
+    }
+}
+
 struct Service {
     next: *mut Service,
     owned_next: *mut Service,
@@ -120,6 +139,8 @@ struct Handle {
     writable: bool,
     state: u8,
     step: usize,
+    /// Rollback is needed after a failed create or map.
+    failed: bool,
 }
 
 pub struct Messages {
@@ -509,7 +530,7 @@ impl Messages {
         let source = self
             .handle::<T>(source, number)
             .ok_or(Error::InvalidHandle)?;
-        if unsafe { (*source).state } == CREATING {
+        if matches!(unsafe { (*source).state }, CREATING | MAP_FAILED) {
             return Err(Error::Busy);
         }
         if writable && !unsafe { (*source).writable } {
@@ -525,6 +546,7 @@ impl Messages {
             writable,
             state: UNMAPPED,
             step: 0,
+            failed: false,
         })
         .ok_or(Error::NoMemory)?;
         unsafe { (*(*source).shared).references += 1 };
@@ -773,19 +795,10 @@ impl Messages {
                     .handle::<T>(owner, number)
                     .ok_or(Error::InvalidHandle)?;
                 let shared = unsafe { (*handle).shared };
+                failed = unsafe { (*handle).failed };
                 if failed {
-                    if unsafe { (*handle).step } != 0 {
-                        let address = unsafe { (*handle).address }
-                            + (unsafe { (*handle).step } - 1) as u64 * PAGE_SIZE;
-                        unmap_shared::<T>(unsafe { (*handle).owner }, address)?;
-                        unsafe { (*handle).step -= 1 };
-                    } else if unsafe { (*shared).allocated } != 0 {
-                        let index = unsafe { (*shared).allocated } - 1;
-                        unsafe { (*shared).allocated -= 1 };
-                        T::free_page(page_address::<T>(shared, index));
-                    } else {
-                        let address = unsafe { (*handle).address };
-                        release_range::<T>(owner, address);
+                    if rollback_page::<T>(handle)? {
+                        release_range::<T>(owner, unsafe { (*handle).address });
                         messages.drop_handle::<T>(handle);
                         return Ok(true);
                     }
@@ -796,24 +809,28 @@ impl Messages {
                     Some(page) => page,
                     None => {
                         failed = true;
+                        unsafe { (*handle).failed = true };
                         return Ok(false);
                     }
                 };
                 if !T::zero_page(page) {
                     T::free_page(page);
                     failed = true;
+                    unsafe { (*handle).failed = true };
                     return Ok(false);
                 }
                 let address = unsafe { (*handle).address } + index as u64 * PAGE_SIZE;
-                if !T::map_shared_page(unsafe { (*handle).owner }, address, page as *mut u8, true) {
+                if !append_page::<T>(shared, page) {
                     T::free_page(page);
                     failed = true;
+                    unsafe { (*handle).failed = true };
                     return Ok(false);
                 }
-                if !append_page::<T>(shared, page) {
-                    unmap_shared::<T>(unsafe { (*handle).owner }, address)?;
+                if !T::map_shared_page(unsafe { (*handle).owner }, address, page as *mut u8, true) {
+                    remove_page::<T>(shared);
                     T::free_page(page);
                     failed = true;
+                    unsafe { (*handle).failed = true };
                     return Ok(false);
                 }
                 unsafe {
@@ -846,8 +863,11 @@ impl Messages {
                     if unsafe { (*handle).step } != 0 {
                         let address = unsafe { (*handle).address }
                             + (unsafe { (*handle).step } - 1) as u64 * PAGE_SIZE;
-                        unmap_shared::<T>(unsafe { (*handle).owner }, address)?;
-                        unsafe { (*handle).step -= 1 };
+                        match unmap_shared::<T>(unsafe { (*handle).owner }, address) {
+                            Ok(()) => unsafe { (*handle).step -= 1 },
+                            Err(Error::Busy) => return Err(Error::Busy),
+                            Err(error) => return Err(error),
+                        }
                         return Ok(None);
                     }
                     let address = unsafe { (*handle).address };
@@ -855,6 +875,7 @@ impl Messages {
                     unsafe {
                         (*handle).state = UNMAPPED;
                         (*handle).step = 0;
+                        (*handle).failed = false;
                     }
                     return Ok(Some(Err(Error::NoMemory)));
                 }
@@ -883,6 +904,10 @@ impl Messages {
                             page_address::<T>(shared, step) as *mut u8,
                             unsafe { (*handle).writable },
                         ) {
+                            unsafe {
+                                (*handle).state = MAP_FAILED;
+                                (*handle).failed = true;
+                            }
                             failed = true;
                             return Ok(None);
                         }
@@ -894,6 +919,7 @@ impl Messages {
                             Ok(None)
                         }
                     }
+                    MAP_FAILED => Err(Error::Busy),
                     _ => Err(Error::InvalidHandle),
                 }
             })?;
@@ -911,6 +937,14 @@ impl Messages {
                     .handle::<T>(owner, number)
                     .ok_or(Error::InvalidHandle)?;
                 let shared = unsafe { (*handle).shared };
+                if unsafe { (*handle).failed } {
+                    if rollback_page::<T>(handle)? {
+                        release_range::<T>(owner, unsafe { (*handle).address });
+                        messages.drop_handle::<T>(handle);
+                        return Ok(true);
+                    }
+                    return Ok(false);
+                }
                 match unsafe { (*handle).state } {
                     UNMAPPED => {
                         messages.drop_handle::<T>(handle);
@@ -930,8 +964,10 @@ impl Messages {
                 }
                 let address =
                     unsafe { (*handle).address } + unsafe { (*handle).step } as u64 * PAGE_SIZE;
-                unmap_shared::<T>(owner, address)?;
-                unsafe { (*handle).step += 1 };
+                match unmap_shared::<T>(owner, address) {
+                    Ok(()) => unsafe { (*handle).step += 1 },
+                    Err(error) => return Err(error),
+                }
                 Ok(false)
             })?;
             if done {
@@ -951,6 +987,47 @@ fn unmap_shared<T: Target>(owner: u32, address: u64) -> Result<()> {
     } else {
         Err(Error::InvalidHandle)
     }
+}
+
+/// Removes the last mapped page of a failed create or map. `Ok(true)` means
+/// that no mapped pages remain and the handle can be dropped.
+fn rollback_page<T: Target>(handle: *mut Handle) -> Result<bool> {
+    if unsafe { (*handle).step } == 0 {
+        return Ok(true);
+    }
+    let address = unsafe { (*handle).address }
+        + (unsafe { (*handle).step } - 1) as u64 * PAGE_SIZE;
+    unmap_shared::<T>(unsafe { (*handle).owner }, address)?;
+    unsafe { (*handle).step -= 1 };
+    Ok(false)
+}
+
+pub(crate) fn shared_range_busy<T: Target>(
+    program: &Process,
+    address: u64,
+    length: usize,
+) -> bool {
+    let Some(end) = address.checked_add(length as u64) else { return true };
+    let mut handle = program.message_handles as *mut Handle;
+    while !handle.is_null() {
+        let current = unsafe { &*handle };
+        if matches!(
+            current.state,
+            CREATING | MAPPING | MAP_FAILED | UNMAPPING
+        ) {
+            let start = current.address;
+            let Some(shared_end) = start.checked_add(
+                (unsafe { (*current.shared).pages } as u64).saturating_mul(PAGE_SIZE as u64),
+            ) else {
+                return true;
+            };
+            if start < end && address < shared_end {
+                return true;
+            }
+        }
+        handle = current.next;
+    }
+    false
 }
 
 fn locked<T: Target, R>(operation: impl FnOnce(&mut Messages) -> R) -> R {
@@ -1368,6 +1445,7 @@ pub fn share_create<T: Target>(length: u64, output: u64) -> i64 {
             writable: true,
             state: CREATING,
             step: 0,
+            failed: false,
         }) {
             Some(handle) => handle,
             None => {

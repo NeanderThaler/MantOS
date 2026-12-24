@@ -436,9 +436,16 @@ pub trait Target: Sized {
             if !table.get(program).threaded {
                 return None;
             }
-            Some(current < table.len() && table.get(current).id != 0
-                && table.program_index(current) == program
-                && table.register_user_range(current, address, length))
+            let valid = current < table.len()
+                && table.get(current).id != 0
+                && table.program_index(current) == program;
+            let reserved = valid
+                && crate::messages::shared_range_busy::<Self>(
+                    table.get(program),
+                    address,
+                    length,
+                );
+            Some(valid && !reserved && table.register_user_range(current, address, length))
         })
     }
 
@@ -1208,6 +1215,7 @@ pub(crate) mod tests {
         blocks: usize,
         available: usize,
         map_fails: bool,
+        map_fails_at: Option<u64>,
         pause_kills: bool,
         /// Another thread kills this process while a program is loaded.
         load_kills: Option<u32>,
@@ -1238,6 +1246,7 @@ pub(crate) mod tests {
             blocks: 0,
             available: usize::MAX,
             map_fails: false,
+            map_fails_at: None,
             pause_kills: false,
             load_kills: None,
             module_files: false,
@@ -1348,6 +1357,10 @@ pub(crate) mod tests {
 
     pub(crate) fn fail_map(value: bool) {
         machine(|machine| machine.map_fails = value);
+    }
+
+    pub(crate) fn fail_map_at(address: Option<u64>) {
+        machine(|machine| machine.map_fails_at = address);
     }
 
     pub(crate) fn kill_on_pause(value: bool) {
@@ -1643,8 +1656,10 @@ pub(crate) mod tests {
         fn shared_range(_: u32, _: usize) -> Option<u64> {
             Some(0x1000_0000)
         }
-        fn map_shared_page(_: u32, _: u64, _: *mut u8, _: bool) -> bool {
-            !machine(|machine| machine.map_fails)
+        fn map_shared_page(_: u32, address: u64, _: *mut u8, _: bool) -> bool {
+            !machine(|machine| {
+                machine.map_fails || machine.map_fails_at == Some(address)
+            })
         }
         fn unmap_shared_page(_: u32, _: u64) -> bool {
             true

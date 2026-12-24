@@ -33,6 +33,8 @@ Shared pages are user data, never executable. On the PC a distinct page-table fl
 
 Records and chained metadata pages come from the page allocator; there are no fixed service or request tables. Creation, mapping, and unmapping work in bounded steps. Interrupts may run between steps, and the kernel looks up the process handle again after each step, so process exit is safe. Payload copies are at most 4 KiB with interrupts disabled.
 
+If another thread has a registered buffer in a shared range, unmapping returns `Busy` and keeps the handle and its progress. `SharedMemory::close(&mut self)` therefore leaves the handle intact on error; call it again after the other thread finishes. Drop and failed creation retry with `yield_now()`. While creation, mapping, or unmapping is in progress, new user-buffer registrations overlapping that range are refused, so cleanup does not wait for a new buffer to appear.
+
 The program [messages](programs/messages.md) offers `messages serve`, `messages call TEXT`, and `messages speed`. The speed command measures a small request, a 4 KiB request, and 1 MiB moved through shared memory in 64 KiB requests. `messages test` checks both crash orders, a shared round trip, and memory balance.
 
 Measured in QEMU and on the board with 10 ms clock ticks (small and 4 KiB values are averages; shared values are per 64 KiB chunk and total per MiB):
