@@ -81,7 +81,7 @@ Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero.
 
 ## Filesystem
 
-The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to a NUL-terminated UTF-8 path. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
+The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to a NUL-terminated UTF-8 path. A filesystem path is at most 512 bytes before its terminator. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -90,12 +90,12 @@ The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to 
 | 5 | `SYS_FS_IS_DIR` | `path: ptr` | `1` for directory, otherwise `0`. |
 | 12 | `SYS_FS_EXISTS` | `path: ptr` | `1` for existing file, otherwise `0`. |
 | 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
-| 66 | `SYS_FS_DELETE` | `path: ptr` | `1` if a file was deleted, `0` if it could not be deleted. Directories and read-only files are not deleted. |
+| 66 | `SYS_FS_DELETE` | `path: ptr` | `1` if a file or empty directory was deleted, `0` if it could not be deleted. Nonempty directories and read-only files are not deleted. |
 | 55 | `SYS_FS_READ_RANGE` | `path: ptr`, `range: ptr`, `out: ptr` | Reads the part described by a 16-byte `FileRange`; returns the byte count, `0` past the end. |
 
 Use call 55 for files that may be larger than 64 KiB. It reads at most 65,536 bytes at once, and fewer only at the end of the file.
 
-`/tmp` is a flat, writable, case-insensitive memory filesystem on both machines. Names keep their spelling, contain at most 255 bytes, and cannot contain slashes, backslashes, control characters, `.` or `..`. Its contents and metadata use order-0 pages, are limited to one quarter of total machine memory, and are lost at a restart. Nothing in `/tmp` is written to the SD card or FAT disk. On the PC, `/tmp` also works when no disk is mounted; other paths still need the disk. Programs can be loaded from `/tmp`, and call 66 deletes files. Calls 64 and 65 are intentionally undocumented and reserved.
+`/tmp` is a flat, writable, case-insensitive memory filesystem on both machines. Names keep their spelling, contain at most 255 UTF-16 code units and 511 UTF-8 bytes, and follow the same FAT name rules as disk files. Its contents and metadata use order-0 pages, are limited to one quarter of total machine memory, and are lost at a restart. Nothing in `/tmp` is written to the SD card or FAT disk. On the PC, `/tmp` also works when no disk is mounted; other paths still need the disk. Programs can be loaded from `/tmp`, and call 66 deletes files. Calls 64 and 65 are intentionally undocumented and reserved.
 
 Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` filesystem operation failed, `-4` directory output failed, `-5` filesystem not mounted.
 
@@ -223,6 +223,8 @@ The [network interface](../kernel/shared/src/net/calls.rs) is nonblocking. For T
 | 31 | `SYS_NET_CLOSE` | `fd: word` | Releases the descriptor; returns `0`. The connection finishes in the background and is reset after 10 seconds if the peer does not respond. |
 | 67 | `SYS_NET_CONNECT` | `fd: word`, `ipv4: u32`, `port: u16` | Starts a TCP connection from a socket descriptor, or reports its state. Returns `-2` while connecting, `0` when connected, `-4` refused, `-5` timeout, or `-6` for no route, cable, or address; invalid descriptors return `-3`. |
 | 68 | `SYS_FS_MAKE_DIR` | `path: ptr` | `1` if a directory was created, `0` otherwise. |
+| 106 | `SYS_FS_RENAME` | `from: ptr`, `to: ptr` | `1` if the entry was renamed, `0` otherwise. The destination must not exist. A power loss can leave both names briefly; the destination is written before the source is invalidated, so never both are missing. Both visible names may temporarily reference the same cluster chain; moving a folder between parents can also leave its `..` entry at either the old or new parent. A later completed operation does not repair that metadata, so filesystem-check tools can report it after such an interrupted rename. |
+| 107 | `SYS_FS_SET_LENGTH` | `path: ptr`, `length: word` | `1` if the file was resized, `0` otherwise. Extending a file zero-fills the added bytes. |
 | 69 | `SYS_RANDOM` | `out: ptr`, `length: word` | Fills at most 256 bytes with random bytes mixed from the target entropy source and time; returns `1` on success or `0` on failure. |
 
 A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. Closing a listener resets connections that nobody accepted yet. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.

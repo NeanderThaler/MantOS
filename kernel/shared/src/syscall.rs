@@ -116,6 +116,8 @@ pub const SYS_KERNEL_INSTALL: u64 = 95;
 /// Battery percent in bits 0..7 and whether a cable supplies power in bit 8, or -1
 /// if there is no battery.
 pub const SYS_BATTERY: u64 = 100;
+pub const SYS_FS_RENAME: u64 = 106;
+pub const SYS_FS_SET_LENGTH: u64 = 107;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -200,6 +202,8 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_FS_WRITE => file_calls::write::<T>(first, second, third),
         SYS_FS_DELETE => file_calls::delete::<T>(first),
         SYS_FS_MAKE_DIR => file_calls::make_directory::<T>(first),
+        SYS_FS_RENAME => file_calls::rename::<T>(first, second),
+        SYS_FS_SET_LENGTH => file_calls::set_length::<T>(first, second),
         SYS_FS_EXISTS => file_calls::exists::<T>(first),
         SYS_FS_IS_DIR => file_calls::is_directory::<T>(first),
         SYS_KERNEL_INSTALL => u64::MAX,
@@ -218,8 +222,11 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
 
 /// Copies a path that ends with a zero byte. Returns `None` if the program may
 /// not read it, or if it is too long or not UTF-8.
-pub fn copy_path<T: Target>(address: u64, output: &mut [u8; PATH_CAPACITY]) -> Option<&str> {
-    for length in 0..PATH_CAPACITY - 1 {
+pub fn copy_path<T: Target>(address: u64, output: &mut [u8]) -> Option<&str> {
+    if output.is_empty() {
+        return None;
+    }
+    for length in 0..output.len() - 1 {
         let mut byte = [0];
         if !T::copy_from_user(address.checked_add(length as u64)?, &mut byte) {
             return None;
@@ -598,6 +605,17 @@ mod tests {
         set_running(None, &[b'a'; PATH_CAPACITY + 1]);
         assert_eq!(call(SYS_RUN, 0, 0, 0), -1);
         assert_eq!(call(1000, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn filesystem_paths_accept_the_maximum_utf8_name() {
+        let path = std::format!("/{}{}", "ü".repeat(254), "€");
+        assert_eq!(path.len(), 512);
+        let mut memory = path.into_bytes();
+        memory.push(0);
+        set_running(None, &memory);
+        let mut output = [0; 514];
+        assert_eq!(copy_path::<Machine>(0, &mut output).unwrap().len(), 512);
     }
 
     #[test]

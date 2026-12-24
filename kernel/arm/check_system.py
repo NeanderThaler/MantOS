@@ -741,6 +741,15 @@ def check_usb_files(qemu, image, tree, directory):
         user.expect("cat /HELLO.txt > /usb/gone.txt", "")
         user.expect("rm /usb/gone.txt", "")
         user.command("worker write-keep")
+        long_name = "/usb/A-rather-long-name.text"
+        user.expect(f"mv /usb/dir/hello.txt {long_name}", "")
+        user.expect("ls /usb/dir", "")
+        user.expect(f"cat {long_name}", "Hello\r\nHello\r\n")
+        # Only within the stick: neither file may move or vanish.
+        assert "could not rename" in user.command(f"mv {long_name} /tmp/moved")
+        assert "could not rename" in user.command("mv /tmp/large.bin /usb/moved")
+        assert "moved" not in user.command("ls /usb") + user.command("ls /tmp")
+        user.expect(f"mv {long_name} /usb/dir/hello.txt", "")
         started = time.monotonic()
         user.expect("cat < /tmp/large.bin > /usb/large.bin", "")
         times["write"] = time.monotonic() - started
