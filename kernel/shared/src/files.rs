@@ -4,6 +4,11 @@
 //! [`ReadOnlyFileSystem`]. In-memory filesystems can additionally use [`open`](RamFileSystem::open)
 //! to borrow the original immutable file data without copying it.
 
+pub const FOLDER_END: u64 = u64::MAX;
+pub const fn folder_mount_cursor(id: u8) -> u64 {
+    (id as u64) << 56 | 1
+}
+
 /// An error reported by a read-only filesystem operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileError {
@@ -56,6 +61,58 @@ pub trait FileSystem {
     /// Reports the name of each entry and whether it is a directory. Returns
     /// `false` if there is no such directory.
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool;
+    /// Reports entry metadata when the filesystem has it.
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        self.list(path, &mut |name, is_dir| entry(name, is_dir, 0, 0))
+    }
+    /// Reads entries starting at an opaque cursor. The callback returns false
+    /// when the output is full; the cursor then denotes the next entry.
+    #[inline(never)]
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), FileError> {
+        if *cursor == FOLDER_END {
+            return if self.is_directory(path) {
+                Ok((0, false))
+            } else {
+                Err(FileError::InvalidPath)
+            };
+        }
+        let start = usize::try_from(*cursor).map_err(|_| FileError::InvalidPath)?;
+        let mut index = 0usize;
+        let mut count = 0usize;
+        let mut full = false;
+        let listed = self.list_metadata(path, &mut |name, is_dir, size, time| {
+            if full {
+                return;
+            }
+            if index < start {
+                index += 1;
+                return;
+            }
+            if entry(name, is_dir, size, time) {
+                index += 1;
+                count += 1;
+            } else {
+                full = true;
+            }
+        });
+        if !listed || (!full && index < start) {
+            return Err(FileError::InvalidPath);
+        }
+        if full && count == 0 {
+            return Err(FileError::OutputTooSmall);
+        }
+        *cursor = if full { index as u64 } else { FOLDER_END };
+        Ok((count, full))
+    }
     /// Reads a whole file, or nothing if it does not fit.
     fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize>;
     /// Reads from an offset until the output is full or the file ends.
@@ -64,6 +121,10 @@ pub trait FileSystem {
     fn file_size(&mut self, _path: &str) -> Option<u64> {
         None
     }
+    fn file_time(&mut self, _path: &str) -> Option<u64> {
+        None
+    }
+    fn set_time(&mut self, _time: u64) {}
     /// Creates a file or replaces its content.
     fn write(&mut self, path: &str, input: &[u8]) -> bool;
     /// Appends a whole chunk, or returns `false` on a read-only file system.
@@ -232,6 +293,24 @@ impl<'a> ReadOnlyFileSystem for RamFileSystem<'a> {
 }
 
 impl FileSystem for RamFileSystem<'_> {
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        let Ok(entries) = self.list_entries(path) else {
+            return false;
+        };
+        for item in entries {
+            let (is_dir, size) = match item.kind {
+                RamEntryKind::File(data) => (false, data.len() as u64),
+                RamEntryKind::Directory(_) => (true, 0),
+            };
+            entry(item.name.as_bytes(), is_dir, size, 0);
+        }
+        true
+    }
+
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
         let Ok(entries) = self.list_entries(path) else {
             return false;

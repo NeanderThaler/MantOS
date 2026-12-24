@@ -153,6 +153,42 @@ pub fn unix_from_civil(
     Some(seconds)
 }
 
+/// FAT timestamps have no zone and are interpreted as UTC by MantOS.
+pub fn fat_time(date: u16, time: u16) -> u64 {
+    if date == 0 {
+        return 0;
+    }
+    let year = i64::from(date >> 9) + 1980;
+    let month = u64::from((date >> 5) & 15);
+    let day = u64::from(date & 31);
+    let hour = u64::from(time >> 11);
+    let minute = u64::from((time >> 5) & 63);
+    let second = u64::from(time & 31) * 2;
+    unix_from_civil(year, month, day, hour, minute, second).unwrap_or(0)
+}
+
+pub fn fat_datetime(seconds: u64) -> Option<(u16, u16)> {
+    let maximum = unix_from_civil(2107, 12, 31, 23, 59, 58)?;
+    if seconds > maximum {
+        return None;
+    }
+    let date = from_unix(seconds & !1);
+    if !(1980..=2107).contains(&date.year) {
+        return None;
+    }
+    let date = ((date.year - 1980) as u16) << 9
+        | (date.month as u16) << 5
+        | date.day as u16;
+    let time = (date_hour(seconds) as u16) << 11
+        | (((seconds % 3600) / 60) as u16) << 5
+        | ((seconds % 60) / 2) as u16;
+    Some((date, time))
+}
+
+fn date_hour(seconds: u64) -> u64 {
+    seconds % 86_400 / 3600
+}
+
 pub fn from_unix(seconds: u64) -> DateTime {
     let days = (seconds / 86_400) as i64;
     let within_day = seconds % 86_400;
@@ -325,6 +361,18 @@ mod tests {
         assert_eq!(cmos_unix(5, 14, 17, 23, 12, 26, 20, 6), Some(1_798_046_045));
         assert_eq!(cmos_unix(0, 0, 0x80 | 0x12, 1, 1, 0x26, 0x20, 2), Some(1_767_225_600 + 12 * 3_600));
         assert_eq!(cmos_unix(0, 0, 25, 1, 1, 26, 20, 2), None);
+    }
+
+    #[test]
+    fn fat_dates_are_utc_and_validate_leap_days() {
+        let date = ((2024 - 1980) << 9) | (2 << 5) | 29;
+        let time = (12 << 11) | (34 << 5) | 28;
+        assert_eq!(fat_time(date, time), 1_709_210_096);
+        assert_eq!(fat_datetime(fat_time(date, time)), Some((date, time)));
+        assert_eq!(fat_time(((2023 - 1980) << 9) | (2 << 5) | 29, time), 0);
+        assert_eq!(fat_time(0, time), 0);
+        assert_eq!(fat_time(date, 24 << 11), 0);
+        assert_eq!(fat_datetime(u64::MAX), None);
     }
 
     #[test]

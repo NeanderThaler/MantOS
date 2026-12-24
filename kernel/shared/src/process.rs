@@ -32,6 +32,17 @@ pub const NAME_CAPACITY: usize = 16;
 pub const EXIT_FAULT: i32 = 139;
 /// Exit status of a process stopped with Ctrl+C.
 pub const EXIT_INTERRUPT: i32 = 130;
+
+/// Why a process ended. Call 126 returns the numbers.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EndReason {
+    Exited = 1,
+    Killed = 2,
+    Fault = 3,
+    Interrupt = 4,
+}
+
 /// The terminal of a process that outlived it by closing it itself.
 pub const TERMINAL_CLOSED: u64 = u64::MAX;
 
@@ -64,10 +75,13 @@ pub struct Process {
     pub error: u32,
     /// Nonzero for all programs in one pipeline.
     pub pipeline: u32,
+    /// Whether it was told about a Ctrl+C, and so may end because of that.
+    pub interrupt_seen: bool,
     /// It uses a driver that must not be left in the middle of an operation.
     pub busy: bool,
-    /// The status with which it ends as soon as it is no longer busy.
-    pub ending: Option<i32>,
+    /// The status and reason of its end, or with which it ends as soon as it is no
+    /// longer busy.
+    pub ending: Option<(i32, EndReason)>,
     /// Its page tables, as the target describes them.
     pub page_directory: u64,
     pub image_pages: u32,
@@ -106,6 +120,7 @@ impl Process {
         output: 0,
         error: 0,
         pipeline: 0,
+        interrupt_seen: false,
         busy: false,
         ending: None,
         page_directory: 0,
@@ -303,6 +318,8 @@ const CHUNK: usize = 64;
 
 /// Memory for more processes. See [`ProcessTable::grow`].
 pub type Processes = [Entry; CHUNK];
+/// A little more would take twice the memory, because it comes in powers of two.
+const _: () = assert!(size_of::<Processes>() <= 16 * 1024);
 
 /// An entry of the table, or zero for none.
 type Link = u32;
@@ -314,7 +331,7 @@ fn link(index: usize) -> Link {
 pub struct Entry {
     process: Process,
     /// The thread that waits for the end of this process.
-    waiter: Option<usize>,
+    waiter: Option<u32>,
     /// The process for whose end this one waits.
     waits_for: Link,
     /// Neighbors in the list of processes. Free entries use only `next`.
@@ -530,6 +547,7 @@ impl ProcessTable {
                 interruptible: false,
                 interrupted: false,
                 startup: None,
+                interrupt_seen: false,
                 arguments: arguments.unwrap_or(Arguments::EMPTY),
                 name: name_of(path),
                 ..memory
@@ -588,12 +606,12 @@ impl ProcessTable {
     }
 
     /// Puts off the end of a process that is busy. Returns `false` if it is not.
-    pub fn put_off_end(&mut self, index: usize, status: i32) -> bool {
+    pub fn put_off_end(&mut self, index: usize, status: i32, reason: EndReason) -> bool {
         let entry = &mut self.entries[index];
         if !entry.process.busy {
             return false;
         }
-        entry.process.ending.get_or_insert(status);
+        entry.process.ending.get_or_insert((status, reason));
         if entry.waiter.is_none() {
             // Nobody will ask for it, so its record is freed like that of an orphan.
             entry.process.parent_id = NOBODY;
@@ -605,12 +623,22 @@ impl ProcessTable {
     /// Stop the thread of the process before any other can run: a waiter that
     /// finds it still running blocks again, and nothing would wake it.
     pub fn end(&mut self, index: usize, status: i32) -> Option<usize> {
+        self.end_with_reason(index, status, EndReason::Exited)
+    }
+
+    pub fn end_with_reason(
+        &mut self,
+        index: usize,
+        status: i32,
+        reason: EndReason,
+    ) -> Option<usize> {
         let entry = &mut self.entries[index];
         self.ended += usize::from(entry.process.state != State::Exited);
         self.check_orphans = true;
         entry.process.state = State::Exited;
         entry.process.exit_status = status;
-        let waiter = entry.waiter.take();
+        entry.process.ending = Some((status, reason));
+        let waiter = entry.waiter.take().map(|thread| thread as usize);
         if let Some(waiting) = waiter.and_then(process_of) {
             self.entries[waiting].waits_for = 0;
         }
@@ -621,7 +649,7 @@ impl ProcessTable {
         if self.entries[index].waiter.is_some() {
             return Err(Error::Busy);
         }
-        self.entries[index].waiter = Some(thread);
+        self.entries[index].waiter = Some(thread as u32);
         if let Some(waiting) = process_of(thread) {
             self.entries[waiting].waits_for = link(index);
         }
@@ -701,7 +729,9 @@ impl ProcessTable {
             process.interruptible = true;
             false
         } else {
-            core::mem::take(&mut process.interrupted)
+            let interrupted = core::mem::take(&mut process.interrupted);
+            process.interrupt_seen |= interrupted;
+            interrupted
         }
     }
 

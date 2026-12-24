@@ -3,6 +3,7 @@ use std::vec::Vec;
 use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use mantos_core::fat32::{DirectoryEntryInfo, Fat32, Fat32Error};
 use mantos_core::files::{FileError, ReadOnlyFileSystem};
+use mantos_core::lfn::short_name_checksum;
 use mantos_core::partition::PartitionError;
 
 const SECTOR_COUNT: usize = 4096;
@@ -214,6 +215,36 @@ fn write_partition(
     put32(bytes, root + 28, contents.len() as u32);
     let file = (data + 1) as usize * SECTOR_SIZE;
     bytes[file..file + contents.len()].copy_from_slice(contents);
+}
+
+fn raw_long_entry(
+    bytes: &mut [u8],
+    slot: usize,
+    text: &[u8],
+    short: &[u8; 11],
+    number: usize,
+) {
+    let total = (text.len() + 12) / 13;
+    let checksum = short_name_checksum(short);
+    let offsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+    for sequence in 1..=total {
+        let at = (slot + total - sequence) * 32;
+        bytes[at] = sequence as u8 | if sequence == total { 0x40 } else { 0 };
+        bytes[at + 11] = 0x0f;
+        bytes[at + 13] = checksum;
+        for (index, offset) in offsets.iter().enumerate() {
+            let character = (sequence - 1) * 13 + index;
+            let value = if character < text.len() { text[character] as u16 } else { 0 };
+            put16(bytes, at + *offset, value);
+        }
+    }
+    let at = (slot + total) * 32;
+    bytes[at..at + 11].copy_from_slice(short);
+    bytes[at + 11] = 0x20;
+    put16(bytes, at + 22, (12 << 11) | (34 << 5) | 28);
+    put16(bytes, at + 24, ((2024 - 1980) << 9) | (2 << 5) | 29);
+    put16(bytes, at + 26, 0);
+    put32(bytes, at + 28, number as u32);
 }
 
 fn mounted() -> Fat32<MockDisk> {
@@ -747,4 +778,138 @@ fn the_work_for_a_file_grows_only_with_its_size() {
     let small = reads(100);
     let large = reads(800);
     assert!(large < 10 * small, "{small} reads for 100 clusters, {large} for 800");
+}
+
+#[test]
+fn folder_pages_resume_and_reject_bad_requests() {
+    let mut fat = mounted();
+    fat.write_file("/OTHER.TXT", b"x").unwrap();
+    let mut cursor = 0;
+    let mut names = Vec::new();
+    let mut first_page = true;
+    let mut continuation = 0;
+    loop {
+        let result = fat.folder_read("/", &mut cursor, &mut |info| {
+            let accept = !first_page || names.is_empty();
+            if accept {
+                names.push(info.name[..info.name_len].to_vec());
+            }
+            accept
+        }).unwrap();
+        if result.1 {
+            continuation = cursor;
+        }
+        first_page = false;
+        if !result.1 {
+            assert_eq!(result.0, 1);
+            break;
+        }
+        assert_eq!(result.0, 1);
+    }
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(cursor, u64::MAX);
+
+    let mut wrong = 123;
+    assert!(fat.folder_read("/", &mut wrong, &mut |_| true).is_err());
+    let mut aliased = continuation | 1;
+    assert!(fat.folder_read("/", &mut aliased, &mut |_| true).is_err());
+    let mut cursor = 0;
+    assert_eq!(
+        fat.folder_read("/", &mut cursor, &mut |_| false),
+        Err(Fat32Error::File(FileError::OutputTooSmall))
+    );
+    assert_eq!(cursor, 0);
+}
+
+#[test]
+fn deletion_between_pages_does_not_corrupt_the_cursor() {
+    let mut fat = mounted();
+    for name in ["/ONE.TXT", "/TWO.TXT", "/THREE.TXT"] {
+        fat.write_file(name, b"x").unwrap();
+    }
+    let mut cursor = 0;
+    let mut accepted = 0;
+    let first = fat.folder_read("/", &mut cursor, &mut |_| {
+        accepted += 1;
+        accepted == 1
+    }).unwrap();
+    assert!(first.1);
+    fat.delete_file("/TWO.TXT").unwrap();
+    let mut names = Vec::new();
+    for _ in 0..8 {
+        let result = fat.folder_read("/", &mut cursor, &mut |info| {
+            names.push(info.name[..info.name_len].to_vec());
+            true
+        }).unwrap();
+        if !result.1 {
+            break;
+        }
+    }
+    assert!(names.iter().all(|name| name != b"TWO.TXT"));
+    assert!(names.len() <= 3);
+    assert_eq!(cursor, u64::MAX);
+}
+
+#[test]
+fn two_thousand_long_names_are_listed_with_linear_reads() {
+    let mut disk = MockDisk::new();
+    let mut roots = vec![[0u8; SECTOR_SIZE]; 251];
+    let root_start = ROOT_LBA as usize * SECTOR_SIZE;
+    roots[0].copy_from_slice(&disk.bytes[root_start..root_start + SECTOR_SIZE]);
+    roots[0][32] = 0xe5;
+    let mut sector = 0usize;
+    let mut slot = 2usize;
+    for number in 0..2000 {
+        if slot + 2 > 16 {
+            sector += 1;
+            slot = 0;
+        }
+        let text = format!("longname{number:05}").into_bytes();
+        let mut short = [b' '; 11];
+        short[..8].copy_from_slice(format!("L{number:07}").as_bytes());
+        short[8..].copy_from_slice(b"TXT");
+        raw_long_entry(&mut roots[sector], slot, &text, &short, number);
+        slot += 2;
+    }
+    for (index, root) in roots.iter().enumerate() {
+        let lba = if index == 0 { ROOT_LBA } else { DATA_LBA + index as u64 + 1 };
+        disk.bytes[lba as usize * SECTOR_SIZE..(lba as usize + 1) * SECTOR_SIZE]
+            .copy_from_slice(root);
+    }
+    set_fat(&mut disk.bytes, FAT_LBA, 2, 4);
+    set_fat(&mut disk.bytes, FAT2_LBA, 2, 4);
+    for cluster in 4..=252 {
+        set_fat(&mut disk.bytes, FAT_LBA, cluster, cluster + 1);
+        set_fat(&mut disk.bytes, FAT2_LBA, cluster, cluster + 1);
+    }
+    for fat in [FAT_LBA, FAT2_LBA] {
+        set_fat(&mut disk.bytes, fat, 253, FAT32_EOC);
+    }
+    let mut fat = Fat32::mount_first_valid(disk).unwrap();
+    let mut cursor = 0;
+    let mut seen = 0usize;
+    let mut pages = 0usize;
+    loop {
+        let before = fat.device().read_count;
+        let mut page = 0usize;
+        let result = fat.folder_read("/", &mut cursor, &mut |info| {
+            if page == 7 {
+                return false;
+            }
+            page += 1;
+            seen += 1;
+            assert_eq!(info.name[..info.name_len].len(), if seen == 1 { 9 } else { 13 });
+            true
+        }).unwrap();
+        pages += 1;
+        let reads = fat.device().read_count - before;
+        assert!(reads < 20, "page {pages} used {reads} sector reads");
+        if !result.1 {
+            break;
+        }
+        assert_eq!(page, 7);
+        assert!(pages < 400, "too many pages");
+    }
+    assert_eq!(seen, 2001);
+    assert!(pages < 400);
 }

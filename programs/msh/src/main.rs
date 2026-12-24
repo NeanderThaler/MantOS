@@ -93,6 +93,15 @@ fn append_character(buffer: &mut [u8], length: &mut usize, character: char) -> b
     true
 }
 
+fn append_bytes(buffer: &mut [u8], length: &mut usize, bytes: &[u8]) -> bool {
+    if bytes.len() > buffer.len() - *length {
+        return false;
+    }
+    buffer[*length..*length + bytes.len()].copy_from_slice(bytes);
+    *length += bytes.len();
+    true
+}
+
 fn remove_last_character(buffer: &[u8], length: &mut usize) {
     let mut start = *length - 1;
     while start > 0 && buffer[start] & 0xc0 == 0x80 {
@@ -216,21 +225,79 @@ fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
 }
 
 fn list_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
-    let mut resolved = [0u8; path::PATH_CAPACITY];
-    let _path_length = match path::resolve(&cwd[..cwd_length], argument, &mut resolved) {
-        Some(length) => length,
-        None => {
-            sys_write_error_str("Path too long\n");
-            return;
-        }
+    let (argument, long) = if argument == b"-l" {
+        (b"".as_slice(), true)
+    } else if let Some(rest) = argument.strip_prefix(b"-l ") {
+        (rest, true)
+    } else {
+        (argument, false)
     };
-    let output = list_output();
-    let Some(length) = path_text(&resolved).and_then(|path| sdk::list_directory(path, output))
-    else {
+    let mut resolved = [0u8; path::PATH_CAPACITY];
+    if path::resolve(&cwd[..cwd_length], argument, &mut resolved).is_none() {
+        sys_write_error_str("Path too long\n");
+        return;
+    }
+    let Some(path) = path_text(&resolved) else {
         sys_write_error_str("Could not list directory\n");
         return;
     };
-    sys_write_bytes(&output[..length]);
+    let page = file_output();
+    let output = list_output();
+    let mut output_length = 0usize;
+    let listed = sdk::folder_entries(path, page, |name, is_directory, size, time| {
+        let mut line = [0u8; 600];
+        let mut line_length = 0usize;
+        if long {
+            let mut digits = [b' '; 20];
+            let mut at = digits.len();
+            let mut value = size;
+            loop {
+                at -= 1;
+                digits[at] = b'0' + (value % 10) as u8;
+                value /= 10;
+                if value == 0 {
+                    break;
+                }
+            }
+            let at = at.min(digits.len() - 10);
+            if !append_bytes(&mut line, &mut line_length, &digits[at..])
+                || !append_bytes(&mut line, &mut line_length, b" ")
+            {
+                return;
+            }
+            if time == 0 {
+                if !append_bytes(&mut line, &mut line_length, b"unknown") {
+                    return;
+                }
+            } else {
+                let mut text = [0u8; 23];
+                let Some(length) = sdk::time::format_utc(time, &mut text) else {
+                    return;
+                };
+                if !append_bytes(&mut line, &mut line_length, &text[..16.min(length)]) {
+                    return;
+                }
+            }
+            if !append_bytes(&mut line, &mut line_length, b" ") {
+                return;
+            }
+        }
+        if !append_bytes(&mut line, &mut line_length, name)
+            || (is_directory && !append_bytes(&mut line, &mut line_length, b"/"))
+            || !append_bytes(&mut line, &mut line_length, b"\n")
+        {
+            return;
+        }
+        if line_length > output.len() - output_length {
+            sys_write_bytes(&output[..output_length]);
+            output_length = 0;
+        }
+        let _ = append_bytes(output, &mut output_length, &line[..line_length]);
+    });
+    sys_write_bytes(&output[..output_length]);
+    if !listed {
+        sys_write_error_str("Could not list directory\n");
+    }
 }
 
 fn read_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
@@ -417,6 +484,16 @@ fn format_decimal(mut value: u32, output: &mut [u8]) -> Option<usize> {
     Some(length)
 }
 
+fn format_status(value: i32, output: &mut [u8]) -> Option<usize> {
+    let negative = value < 0;
+    let start = usize::from(negative);
+    let length = format_decimal(value.unsigned_abs(), output.get_mut(start..)?)?;
+    if negative {
+        output[0] = b'-';
+    }
+    Some(length + start)
+}
+
 fn start_executable(
     command: &[u8],
     cwd: &[u8; path::PATH_CAPACITY],
@@ -485,13 +562,31 @@ fn run_executable(
         unsafe { LAST_STATUS = 1 };
         return 1;
     };
-    let status = sdk::wait(pid);
-    let status = if status < 0 { 1 } else { status as i32 };
+    let ended = match sdk::wait_status(pid) {
+        Ok(ended) => ended,
+        Err(_) => {
+            unsafe { LAST_STATUS = 1 };
+            sys_write_error_str("Could not wait for process\n");
+            return 1;
+        }
+    };
+    let status = ended.status;
     unsafe { LAST_STATUS = status };
-    if i64::from(status) == sdk::EXIT_INTERRUPT {
+    if ended.reason == sdk::END_FAULT {
+        sys_write_error_str("Program stopped by a fault\n");
+    } else if ended.reason == sdk::END_KILLED {
+        sys_write_error_str("Program was killed\n");
+    } else if ended.reason == sdk::END_INTERRUPT {
         sys_write_str("^C\n");
     } else if status != 0 {
-        sys_write_error_str("Executable exited with an error\n");
+        let mut line = [0u8; 64];
+        let prefix = b"Program ended with status ";
+        line[..prefix.len()].copy_from_slice(prefix);
+        let Some(length) = format_status(status, &mut line[prefix.len()..63]) else {
+            return status;
+        };
+        line[prefix.len() + length] = b'\n';
+        let _ = sdk::write_error(&line[..prefix.len() + length + 1]);
     }
     status
 }
@@ -535,17 +630,17 @@ fn wait_executable(argument: &[u8]) {
         sys_write_error_str("Usage: wait <pid>\n");
         return;
     };
-    let status = sdk::wait(pid);
-    if status < 0 {
-        sys_write_error_str("Could not wait for process\n");
-    } else {
-        let mut line = [0u8; 32];
-        line[..12].copy_from_slice(b"exit status=");
-        let Some(length) = format_decimal(status as u32, &mut line[12..31]) else {
-            return;
-        };
-        line[12 + length] = b'\n';
-        sys_write_bytes(&line[..13 + length]);
+    match sdk::wait_status(pid) {
+        Ok(ended) => {
+            let mut line = [0u8; 32];
+            line[..12].copy_from_slice(b"exit status=");
+            let Some(length) = format_status(ended.status, &mut line[12..31]) else {
+                return;
+            };
+            line[12 + length] = b'\n';
+            sys_write_bytes(&line[..13 + length]);
+        }
+        Err(_) => sys_write_error_str("Could not wait for process\n"),
     }
 }
 
@@ -903,7 +998,7 @@ fn reap_pipeline(pids: &[u32; pipeline::MAX_STAGES], started: usize, kill: bool)
         }
     }
     for &pid in &pids[..started] {
-        let _ = sdk::wait(pid);
+        let _ = sdk::wait_status(pid);
     }
 }
 
@@ -1058,16 +1153,22 @@ fn run_pipeline(
         return 1;
     }
     let last = started - 1;
-    let status = sdk::wait(pids[last]);
-    let status = if status < 0 { 1 } else { status as i32 };
+    let ended = match sdk::wait_status(pids[last]) {
+        Ok(ended) => ended,
+        Err(_) => {
+            reap_pipeline(&pids, started, true);
+            return 1;
+        }
+    };
+    let status = ended.status;
     // If the last program stops reading, upstream writers must not remain blocked.
     for &pid in &pids[..last] {
         let _ = sdk::kill(pid);
     }
     for &pid in &pids[..last] {
-        let _ = sdk::wait(pid);
+        let _ = sdk::wait_status(pid);
     }
-    if i64::from(status) == sdk::EXIT_INTERRUPT {
+    if ended.reason == sdk::END_INTERRUPT {
         sys_write_str("^C\n");
     }
     status
