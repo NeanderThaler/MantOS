@@ -1,8 +1,8 @@
-# Standard library trial
+# Standard library on MantOS
 
-This is the first std milestone, not a Linux compatibility layer. An ordinary `fn main()` program uses `std` on the PC and cross-compiles for ARMv6. The kernel and existing programs are unchanged.
+An ordinary Rust program can use `std` on the PC and ARMv6. This is a small platform adapter, not a Linux compatibility layer. The kernel and existing programs are unchanged.
 
-## Build and proof
+## Build
 
 From WSL, with `nightly-2026-12-01` and its `rust-src` component installed:
 
@@ -10,50 +10,55 @@ From WSL, with `nightly-2026-12-01` and its `rust-src` component installed:
 bash tools/std/build.sh
 ```
 
-The script copies the Rust library to `$HOME/.cache/mantos-qa/std/library`, applies the 483-line `tools/std/mantos.patch`, and builds with `-Zbuild-std=std,panic_abort`. It never edits rustup. Targets and Cargo outputs stay in that cache; binaries are written to `bin/x86_64-unknown-mantos` and `bin/armv6-unknown-mantos` there. The normal Makefile does not build `programs/stdhello`.
+The script copies the Rust sources to `$HOME/.cache/mantos-qa/std`, applies `tools/std/mantos.patch`, and builds `stdhello` and `stdhello-panic` for both JSON targets. It does not edit rustup or the normal Makefile build. Binaries and Cargo outputs stay in the cache.
 
-After the normal `bootkernel`, `kernel64_image`, and `telnetd_image` artifacts exist, `python3 tools/std/check.py` runs a disposable PC disk through telnet. The measured proof was:
+For the PC check, first build `bootkernel`, `kernel64_image`, `msh_image`, and `telnetd_image`, then run:
 
-```text
-/bin/stdhello alpha beta alpha
-Hello from std: {"alpha": 2, "beta": 1}
-sum 385
-/bin/stdhello-panic
-thread 'main' (1) panicked at src/panic.rs:2:5:
-stdhello panic
-Executable exited with an error
+```sh
+python3 tools/std/check.py
 ```
 
-The last line is the shell's nonzero-exit report. The release `stdhello` is 92,808 bytes on x86-64 and 96,052 bytes on ARMv6; the panic binaries are 58,024 and 55,888 bytes.
+`check_arm.py` runs the ARMv6 binaries through the emulated Pi, telnet, and a disposable USB stick. Emulator results are not physical-board tests.
 
-A separate run on the emulated Raspberry Pi also passed. The ARMv6 binary was copied from a disposable FAT32 USB stick to `/tmp`, then run through the emulated telnet service:
+## Verified output
+
+The PC checker verified a 600-byte argument, piped stdin, time, environment, current directory, files, and panic exit:
 
 ```text
 Hello from std: {"alpha": 2, "beta": 1}
 sum 385
+long-result 600
+stdin terminal
+time sleep-ok wall-ok
+env var-ok cwd-ok 1
+files ok
 stdhello panic
 Executable exited with an error
-PASS: ARMv6 stdhello and panic through emulated Pi telnet and USB stick
 ```
 
-This is emulator evidence, not a physical-board test.
+The emulated Pi also passed arguments, piped stdin, time, environment,
+files, and panic handling. Its test image has no UTC date, so its time line is
+`time sleep-ok wall-unknown`; the final checker line is
+`PASS: ARMv6 stdhello through emulated Pi telnet and USB stick`.
 
-## What works
+Release sizes before/after this work:
 
-- `println!`, formatting, `BTreeMap<String, usize>`, `Vec<u64>`, iterators, and allocation.
-- Console output through calls 22 and 93; anonymous memory through 49/50; exit through 0.
-- `std::env::args`: the process name from calls 17/58 is `argv[0]`, followed by calls 33/34.
-- Random bytes and HashMap seed material through call 69, in chunks of at most 256 bytes.
-- Panics print through the error stream and abort with status 1 (`panic=abort`). Returning from `main` preserves its status.
-- One thread, using std's no-thread synchronization and thread-local variants.
+| Target | `stdhello` before | `stdhello` after | panic before | panic after |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 92,808 | 156,088 | 58,024 | 62,712 |
+| ARMv6 | 96,052 | 158,492 | 55,888 | 56,336 |
 
-## What returns "unsupported"
+## Works and limits
 
-The patched std platform deliberately retains the upstream unsupported stubs for files, environment variables, processes, pipes, network sockets, time, and thread creation. Standard input is EOF in this trial. Filesystem calls 3/4/5/12/13/55/66/68/106/107/108–123 exist in the kernel, but no std file adapter is implemented yet. Time calls 60/88/89 exist, but std time currently panics. Network calls 25–31, 43–48, 59, 63–67 exist, but std networking is not connected. Process calls 14/15/32/91/101 exist, but `std::process` is unsupported. There is no user-thread creation/futex/TLS implementation yet.
+- Allocation uses the SDK heap. Arguments grow to the kernel's 64 KiB limit and retain raw bytes in `OsString`.
+- Output, stdin (terminal or file/pipe stream), `Instant`, `SystemTime`, `thread::sleep`, environment snapshots, and current directory work. Sleep currently busy-waits; an unknown UTC date reads as the Unix epoch.
+- Files support open/create, read/write/seek/set-length, metadata, append, rename, remove, and directory create/remove. Handles close in `Drop`. `read_dir` remains unsupported. The kernel distinguishes missing entries and some invalid operations; permission errors and detailed storage errors are not separately reported.
+- Panics write to the error stream and exit with status 1. Output failure is `BrokenPipe`; ARM startup clears both argument registers.
+- Environment mutation, timestamps, permissions, file locking/duplication, processes, networking, and user threads remain unsupported. Filesystem behavior still depends on the mounted kernel filesystem; `/tmp` is flat and cannot contain new directories.
 
-## Next steps, in order
+## Next steps
 
-1. **Files:** adapt std `fs` to calls 108–123 and ranged reads, then directory/metadata calls 3/5/12/123. Missing: descriptor ownership, path conversion, directory iteration, and error mapping in std; kernel file calls themselves exist.
-2. **Time:** implement `Instant`/`SystemTime` and sleeping with calls 60/88/89 and wait call 53/94. Missing: std clock conversion and deadline/sleep adapters; kernel clocks and waiting exist.
-3. **Network:** connect std TCP/UDP and name resolution to calls 25–31, 43–48, 59, 63–67. Missing: std descriptor/poll adapters, blocking retry, DNS, and socket error mapping; the kernel's nonblocking calls exist.
-4. **Threads:** add kernel user-thread creation and scheduling, futex wait/wake, TLS, and process-wide exit. Calls 16/53/94 can help waiting, but there is no clone/thread-creation or futex syscall yet. The current single-thread variants must be replaced only after that kernel support exists.
+1. Add `read_dir` and any missing folder/error operations in the kernel and std adapter.
+2. Use the existing wait calls for sleeping instead of busy-waiting, and expose UTC only when the kernel knows the date.
+3. Connect std networking to the existing nonblocking network calls; descriptor polling, DNS, and error mapping are still needed.
+4. Add kernel user-thread creation, scheduling, futex waiting, and TLS before replacing the single-thread adapters. Environment mutation and metadata timestamps also need new kernel calls.

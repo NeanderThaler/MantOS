@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Run the ARMv6 std binaries through the emulated Pi and a USB stick."""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "kernel/arm"))
+from check_native_log import device_tree  # noqa: E402
+import check_system  # noqa: E402
+from check_system import StickUser, System, make_usb_fat32  # noqa: E402
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--program", type=Path, required=True)
+    parser.add_argument("--panic-program", type=Path, required=True)
+    parser.add_argument("--qemu", default="qemu-system-arm")
+    parser.add_argument("--password", default="")
+    parser.add_argument("--run-dir", type=Path)
+    args = parser.parse_args()
+    check_system.PASSWORD = args.password.encode()
+    cache = Path.home() / ".cache/mantos-qa/std"
+    directory = args.run_dir or cache / "check-arm"
+    directory.mkdir(parents=True, exist_ok=True)
+    stick = directory / "stick.img"
+    make_usb_fat32(stick)
+    for source, name in ((args.program, "stdhello"), (args.panic_program, "stdhello-panic")):
+        subprocess.run(["mcopy", "-o", "-i", f"{stick}@@4096", str(source), f"::/{name}"], check=True)
+    (directory / "stdin.txt").write_bytes(b"terminal\n")
+    subprocess.run(["mcopy", "-o", "-i", f"{stick}@@4096", str(directory / "stdin.txt"), "::/stdin.txt"], check=True)
+
+    def session(user):
+        user.expect("cat < /usb/stdhello > /tmp/stdhello", "")
+        user.expect("cat < /usb/stdhello-panic > /tmp/stdhello-panic", "")
+        user.expect("cat < /usb/stdin.txt > /tmp/stdin.txt", "")
+        user.expect("/tmp/stdhello alpha beta alpha", 'Hello from std: {"alpha": 2, "beta": 1}\r\nsum 385\r\n')
+        user.expect("cat /usb/stdin.txt | /tmp/stdhello read-stdin", "Hello from std: {}\r\nsum 385\r\nstdin terminal\r\n")
+        output = user.command("/tmp/stdhello time-test")
+        assert "time sleep-ok wall-" in output and ("wall-ok" in output or "wall-unknown" in output), output
+        print(output)
+        user.expect("/tmp/stdhello env-test", "Hello from std: {}\r\nsum 385\r\nenv var-ok cwd-ok 1\r\n")
+        user.expect("/tmp/stdhello files-test", "Hello from std: {}\r\nsum 385\r\nfiles ok\r\n")
+        output = user.command("/tmp/stdhello-panic")
+        assert "stdhello panic" in output and "Executable exited with an error" in output, output
+        print(output)
+
+    user = StickUser(directory, session)
+    user.thread.start()
+    user.machine = System(args.qemu, args.image, device_tree(), directory, user, storage=stick)
+    try:
+        user.thread.join(300)
+        assert not user.thread.is_alive(), "the ARM session did not end"
+        assert user.error is None, user.error
+        print("PASS: ARMv6 stdhello through emulated Pi telnet and USB stick")
+    finally:
+        user.machine.process.kill()
+        user.machine.process.wait()
+
+
+if __name__ == "__main__":
+    main()

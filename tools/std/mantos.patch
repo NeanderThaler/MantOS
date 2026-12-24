@@ -1,6 +1,6 @@
-diff -ruN library-original/std/build.rs library/std/build.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/build.rs library/std/build.rs
 --- library-original/std/build.rs	2026-12-21 11:45:55.812232976 +0100
-+++ library/std/build.rs	2026-12-24 14:20:19.906672989 +0100
++++ library/std/build.rs	2026-12-24 15:24:47.524034191 +0100
 @@ -58,6 +58,7 @@
          || target_os == "nuttx"
          || target_os == "cygwin"
@@ -9,78 +9,57 @@ diff -ruN library-original/std/build.rs library/std/build.rs
  
          // See src/bootstrap/src/core/build_steps/synthetic_targets.rs
          || env::var("RUSTC_BOOTSTRAP_SYNTHETIC_TARGET").is_ok()
-diff -ruN library-original/std/src/sys/alloc/mantos.rs library/std/src/sys/alloc/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/alloc/mantos.rs library/std/src/sys/alloc/mantos.rs
 --- library-original/std/src/sys/alloc/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/alloc/mantos.rs	2026-12-24 14:22:21.255141801 +0100
-@@ -0,0 +1,65 @@
-+use super::realloc_fallback;
-+use crate::alloc::Layout;
++++ library/std/src/sys/alloc/mantos.rs	2026-12-24 15:24:47.524257487 +0100
+@@ -0,0 +1,44 @@
++mod mantos_heap;
 +
-+#[repr(C)]
-+struct Header {
-+    base: usize,
-+    length: usize,
++use crate::alloc::Layout;
++use mantos_heap::{Heap, Memory};
++
++struct Syscalls;
++
++impl Memory for Syscalls {
++    fn map(&mut self, length: usize) -> Option<usize> {
++        let address = crate::sys::mantos::call1(49, length);
++        (address > 0).then_some(address as usize)
++    }
++
++    fn unmap(&mut self, address: usize, length: usize) -> bool {
++        crate::sys::mantos::call2(50, address, length) == 0
++    }
 +}
 +
-+fn rounded(value: usize) -> Option<usize> {
-+    value.checked_add(4095).map(|value| value & !4095)
++static mut HEAP: Heap<Syscalls> = Heap::new(Syscalls);
++
++#[inline]
++fn heap() -> &'static mut Heap<Syscalls> {
++    unsafe { &mut *core::ptr::addr_of_mut!(HEAP) }
 +}
 +
 +#[inline]
 +pub unsafe fn alloc(layout: Layout) -> *mut u8 {
-+    let size = layout.size().max(1);
-+    let align = layout.align().max(size_of::<Header>());
-+    let Some(needed) = size.checked_add(size_of::<Header>()).and_then(|v| v.checked_add(align - 1)) else {
-+        return core::ptr::null_mut();
-+    };
-+    let Some(length) = rounded(needed) else {
-+        return core::ptr::null_mut();
-+    };
-+    let base = crate::sys::mantos::map(length);
-+    if base.is_null() {
-+        return base;
-+    }
-+    let Some(user) = (base as usize)
-+        .checked_add(size_of::<Header>())
-+        .and_then(|v| v.checked_add(align - 1))
-+        .map(|v| v & !(align - 1))
-+    else {
-+        crate::sys::mantos::unmap(base, length);
-+        return core::ptr::null_mut();
-+    };
-+    if user.checked_add(size).is_none_or(|end| end > base as usize + length) {
-+        crate::sys::mantos::unmap(base, length);
-+        return core::ptr::null_mut();
-+    }
-+    let user = user as *mut u8;
-+    unsafe {
-+        (user.sub(size_of::<Header>()) as *mut Header).write(Header { base: base as usize, length });
-+    }
-+    user
++    heap().allocate(&layout)
 +}
 +
 +#[inline]
 +pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
-+    let pointer = unsafe { alloc(layout) };
-+    if !pointer.is_null() {
-+        unsafe { pointer.write_bytes(0, layout.size()) };
-+    }
-+    pointer
++    heap().allocate_zeroed(&layout)
 +}
 +
 +#[inline]
-+pub unsafe fn dealloc(pointer: *mut u8, _layout: Layout) {
-+    let header = unsafe { (pointer.sub(size_of::<Header>()) as *const Header).read() };
-+    let _ = crate::sys::mantos::unmap(header.base as *mut u8, header.length);
++pub unsafe fn dealloc(pointer: *mut u8, layout: Layout) {
++    heap().deallocate(pointer, &layout);
 +}
 +
 +#[inline]
 +pub unsafe fn realloc(pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-+    unsafe { realloc_fallback(pointer, layout, new_size) }
++    heap().reallocate(pointer, &layout, new_size)
 +}
-diff -ruN library-original/std/src/sys/alloc/mod.rs library/std/src/sys/alloc/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/alloc/mod.rs library/std/src/sys/alloc/mod.rs
 --- library-original/std/src/sys/alloc/mod.rs	2026-12-21 11:45:55.828232970 +0100
-+++ library/std/src/sys/alloc/mod.rs	2026-12-24 14:20:19.907020984 +0100
++++ library/std/src/sys/alloc/mod.rs	2026-12-24 15:24:47.524371156 +0100
 @@ -108,6 +108,10 @@
          mod zkvm;
          use zkvm as imp;
@@ -92,10 +71,10 @@ diff -ruN library-original/std/src/sys/alloc/mod.rs library/std/src/sys/alloc/mo
  }
  
  pub use imp::{alloc, dealloc, realloc};
-diff -ruN library-original/std/src/sys/args/mantos.rs library/std/src/sys/args/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/args/mantos.rs library/std/src/sys/args/mantos.rs
 --- library-original/std/src/sys/args/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/args/mantos.rs	2026-12-24 14:20:19.907480462 +0100
-@@ -0,0 +1,31 @@
++++ library/std/src/sys/args/mantos.rs	2026-12-24 15:24:47.524819970 +0100
+@@ -0,0 +1,44 @@
 +pub use super::common::Args;
 +use crate::ffi::OsString;
 +
@@ -109,27 +88,40 @@ diff -ruN library-original/std/src/sys/args/mantos.rs library/std/src/sys/args/m
 +        -1
 +    };
 +    let name = if length > 0 && (length as usize) <= name.len() {
-+        String::from_utf8_lossy(&name[..length as usize]).into_owned()
++        name[..length as usize].to_vec()
 +    } else {
-+        String::new()
++        Vec::new()
 +    };
-+    values.push(OsString::from(name));
++    values.push(unsafe { OsString::from_encoded_bytes_unchecked(name) });
 +    let count = crate::sys::mantos::call1(33, 0).max(0) as usize;
 +    for index in 0..count {
-+        let mut buffer = [0u8; 512];
-+        let length = crate::sys::mantos::call3(34, index, buffer.as_mut_ptr() as usize, buffer.len());
-+        if length < 0 || length as usize >= buffer.len() {
-+            break;
++        let mut buffer = vec![0u8; 512];
++        let mut length = crate::sys::mantos::call3(
++            34,
++            index,
++            buffer.as_mut_ptr() as usize,
++            buffer.len(),
++        );
++        while (length == -2 || length >= buffer.len() as isize) && buffer.len() < 64 * 1024 {
++            buffer.resize(buffer.len() * 2, 0);
++            length = crate::sys::mantos::call3(
++                34,
++                index,
++                buffer.as_mut_ptr() as usize,
++                buffer.len(),
++            );
 +        }
-+        values.push(OsString::from(
-+            String::from_utf8_lossy(&buffer[..length as usize]).into_owned(),
-+        ));
++        if length < 0 || length as usize >= buffer.len() {
++            continue;
++        }
++        buffer.truncate(length as usize);
++        values.push(unsafe { OsString::from_encoded_bytes_unchecked(buffer) });
 +    }
 +    Args::new(values)
 +}
-diff -ruN library-original/std/src/sys/args/mod.rs library/std/src/sys/args/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/args/mod.rs library/std/src/sys/args/mod.rs
 --- library-original/std/src/sys/args/mod.rs	2026-12-21 11:45:55.869932636 +0100
-+++ library/std/src/sys/args/mod.rs	2026-12-24 14:20:19.907607830 +0100
++++ library/std/src/sys/args/mod.rs	2026-12-24 15:24:47.525030047 +0100
 @@ -10,6 +10,7 @@
      target_os = "uefi",
      target_os = "wasi",
@@ -149,9 +141,95 @@ diff -ruN library-original/std/src/sys/args/mod.rs library/std/src/sys/args/mod.
      _ => {
          mod unsupported;
          pub use unsupported::*;
-diff -ruN library-original/std/src/sys/exit.rs library/std/src/sys/exit.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/env/mantos.rs library/std/src/sys/env/mantos.rs
+--- library-original/std/src/sys/env/mantos.rs	1970-01-01 01:00:00.000000000 +0100
++++ library/std/src/sys/env/mantos.rs	2026-12-24 15:24:47.525288463 +0100
+@@ -0,0 +1,60 @@
++pub use super::common::Env;
++use crate::ffi::{OsStr, OsString};
++use crate::{io, vec::Vec};
++
++fn os_string(bytes: Vec<u8>) -> OsString {
++    unsafe { OsString::from_encoded_bytes_unchecked(bytes) }
++}
++
++pub fn env() -> Env {
++    let count = crate::sys::mantos::call1(102, 0).max(0) as usize;
++    let mut values = Vec::new();
++    for index in 0..count {
++        let mut buffer = Vec::with_capacity(512);
++        buffer.resize(512, 0);
++        let mut length = crate::sys::mantos::call3(
++            103,
++            index,
++            buffer.as_mut_ptr() as usize,
++            buffer.len(),
++        );
++        while (length == -2 || length >= buffer.len() as isize) && buffer.len() < 64 * 1024 {
++            buffer.resize(buffer.len() * 2, 0);
++            length = crate::sys::mantos::call3(
++                103,
++                index,
++                buffer.as_mut_ptr() as usize,
++                buffer.len(),
++            );
++        }
++        if length < 0 || length as usize >= buffer.len() {
++            continue;
++        }
++        buffer.truncate(length as usize);
++        if let Some(separator) = buffer.iter().position(|byte| *byte == b'=') {
++            values.push((
++                os_string(buffer[..separator].to_vec()),
++                os_string(buffer[separator + 1..].to_vec()),
++            ));
++        }
++    }
++    Env::new(values)
++}
++
++pub fn getenv(name: &OsStr) -> Option<OsString> {
++    let name = name.as_encoded_bytes();
++    for (key, value) in env() {
++        if key.as_encoded_bytes() == name {
++            return Some(value);
++        }
++    }
++    None
++}
++
++pub unsafe fn setenv(_: &OsStr, _: &OsStr) -> io::Result<()> {
++    Err(io::Error::from(io::ErrorKind::Unsupported))
++}
++
++pub unsafe fn unsetenv(_: &OsStr) -> io::Result<()> {
++    Err(io::Error::from(io::ErrorKind::Unsupported))
++}
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/env/mod.rs library/std/src/sys/env/mod.rs
+--- library-original/std/src/sys/env/mod.rs	2026-12-21 11:45:55.876232954 +0100
++++ library/std/src/sys/env/mod.rs	2026-12-24 15:24:47.525453791 +0100
+@@ -11,6 +11,7 @@
+     target_os = "uefi",
+     target_os = "wasi",
+     target_os = "xous",
++    target_os = "mantos",
+ ))]
+ mod common;
+ 
+@@ -55,6 +56,10 @@
+         mod zkvm;
+         pub use zkvm::*;
+     }
++    target_os = "mantos" => {
++        mod mantos;
++        pub use mantos::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use unsupported::*;
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/exit.rs library/std/src/sys/exit.rs
 --- library-original/std/src/sys/exit.rs	2026-12-21 11:45:56.176232855 +0100
-+++ library/std/src/sys/exit.rs	2026-12-24 14:20:19.907796087 +0100
++++ library/std/src/sys/exit.rs	2026-12-24 15:24:47.525699777 +0100
 @@ -145,6 +145,7 @@
          }
          target_os = "windows" => unsafe { crate::sys::pal::c::ExitProcess(code as u32) },
@@ -160,9 +238,634 @@ diff -ruN library-original/std/src/sys/exit.rs library/std/src/sys/exit.rs
          _ => {
              let _ = code;
              crate::intrinsics::abort_immediate()
-diff -ruN library-original/std/src/sys/io/error/mod.rs library/std/src/sys/io/error/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mantos.rs library/std/src/sys/fs/mantos.rs
+--- library-original/std/src/sys/fs/mantos.rs	1970-01-01 01:00:00.000000000 +0100
++++ library/std/src/sys/fs/mantos.rs	2026-12-24 15:24:47.527698237 +0100
+@@ -0,0 +1,605 @@
++use crate::ffi::OsString;
++use crate::fmt;
++use crate::fs::TryLockError;
++use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, SeekFrom};
++use crate::path::{Path, PathBuf};
++pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs};
++use crate::sys::time::SystemTime;
++use crate::vec::Vec;
++
++const READ: usize = 1;
++const WRITE: usize = 2;
++const CREATE: usize = 4;
++const EXCLUSIVE: usize = 8;
++const TRUNCATE: usize = 16;
++const APPEND: usize = 32;
++const MAX_IO: usize = 64 * 1024;
++
++#[repr(C)]
++struct FileRequest {
++    position: u64,
++    length: u64,
++}
++
++#[repr(C)]
++struct FileStatus {
++    size: u64,
++    kind: u64,
++}
++
++fn unsupported() -> io::Error {
++    io::Error::from(io::ErrorKind::Unsupported)
++}
++
++fn error(result: isize) -> io::Error {
++    match result {
++        -1 => io::Error::from(io::ErrorKind::InvalidInput),
++        -2 => io::Error::from(io::ErrorKind::StorageFull),
++        -4 => io::Error::from(io::ErrorKind::NotFound),
++        _ => io::Error::from(io::ErrorKind::Other),
++    }
++}
++
++fn path_buffer(path: &Path) -> io::Result<Vec<u8>> {
++    let bytes = path.as_os_str().as_encoded_bytes();
++    if bytes.len() >= 511 || bytes.contains(&0) || core::str::from_utf8(bytes).is_err() {
++        return Err(io::Error::from(io::ErrorKind::InvalidInput));
++    }
++    let mut buffer = Vec::with_capacity(bytes.len() + 1);
++    buffer.extend_from_slice(bytes);
++    buffer.push(0);
++    Ok(buffer)
++}
++
++fn path_exists(path: &Path) -> io::Result<bool> {
++    let buffer = path_buffer(path)?;
++    let file = crate::sys::mantos::call1(12, buffer.as_ptr() as usize);
++    if file < 0 {
++        return Err(error(file));
++    }
++    if file == 1 {
++        return Ok(true);
++    }
++    let directory = crate::sys::mantos::call1(5, buffer.as_ptr() as usize);
++    if directory < 0 {
++        return Err(error(directory));
++    }
++    Ok(directory == 1)
++}
++
++fn directory(path: &Path) -> io::Result<bool> {
++    let buffer = path_buffer(path)?;
++    let result = crate::sys::mantos::call1(5, buffer.as_ptr() as usize);
++    if result < 0 {
++        Err(error(result))
++    } else {
++        Ok(result == 1)
++    }
++}
++
++fn status(path: &Path) -> io::Result<FileAttr> {
++    let buffer = path_buffer(path)?;
++    let mut value = FileStatus { size: 0, kind: 0 };
++    let result = crate::sys::mantos::call2(
++        123,
++        buffer.as_ptr() as usize,
++        &mut value as *mut FileStatus as usize,
++    );
++    if result != 0 {
++        return Err(error(result));
++    }
++    Ok(FileAttr { size: value.size, kind: value.kind })
++}
++
++fn boolean(result: isize) -> io::Result<()> {
++    if result == 1 {
++        Ok(())
++    } else if result == 0 {
++        Err(io::Error::from(io::ErrorKind::Other))
++    } else {
++        Err(error(result))
++    }
++}
++
++#[derive(Clone, Copy)]
++pub struct FileAttr {
++    size: u64,
++    kind: u64,
++}
++
++impl FileAttr {
++    pub fn size(&self) -> u64 {
++        self.size
++    }
++
++    pub fn perm(&self) -> FilePermissions {
++        FilePermissions
++    }
++
++    pub fn file_type(&self) -> FileType {
++        FileType { kind: self.kind }
++    }
++
++    pub fn modified(&self) -> io::Result<SystemTime> {
++        Err(unsupported())
++    }
++
++    pub fn accessed(&self) -> io::Result<SystemTime> {
++        Err(unsupported())
++    }
++
++    pub fn created(&self) -> io::Result<SystemTime> {
++        Err(unsupported())
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct FilePermissions;
++
++impl FilePermissions {
++    pub fn readonly(&self) -> bool {
++        false
++    }
++
++    pub fn set_readonly(&mut self, _readonly: bool) {}
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub struct FileType {
++    kind: u64,
++}
++
++impl FileType {
++    pub fn is_dir(&self) -> bool {
++        self.kind == 2
++    }
++
++    pub fn is_file(&self) -> bool {
++        self.kind == 1
++    }
++
++    pub fn is_symlink(&self) -> bool {
++        false
++    }
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++pub struct FileTimes;
++
++impl FileTimes {
++    pub fn set_accessed(&mut self, _time: SystemTime) {}
++    pub fn set_modified(&mut self, _time: SystemTime) {}
++}
++
++#[derive(Clone, Debug)]
++pub struct OpenOptions {
++    read: bool,
++    write: bool,
++    append: bool,
++    truncate: bool,
++    create: bool,
++    create_new: bool,
++    pub(super) nofollow: bool,
++}
++
++impl OpenOptions {
++    pub fn new() -> OpenOptions {
++        OpenOptions {
++            read: false,
++            write: false,
++            append: false,
++            truncate: false,
++            create: false,
++            create_new: false,
++            nofollow: false,
++        }
++    }
++
++    pub fn read(&mut self, value: bool) {
++        self.read = value;
++    }
++    pub fn write(&mut self, value: bool) {
++        self.write = value;
++    }
++    pub fn append(&mut self, value: bool) {
++        self.append = value;
++    }
++    pub fn truncate(&mut self, value: bool) {
++        self.truncate = value;
++    }
++    pub fn create(&mut self, value: bool) {
++        self.create = value;
++    }
++    pub fn create_new(&mut self, value: bool) {
++        self.create_new = value;
++    }
++    pub fn nofollow(&mut self, value: bool) {
++        self.nofollow = value;
++    }
++}
++
++pub struct File {
++    handle: u32,
++    position: core::cell::UnsafeCell<u64>,
++    path: PathBuf,
++}
++
++// MantOS currently has one thread. The kernel also serializes handle operations.
++unsafe impl Sync for File {}
++
++impl File {
++    pub fn open(path: &Path, options: &OpenOptions) -> io::Result<File> {
++        if options.nofollow {
++            return Err(unsupported());
++        }
++        if (options.create || options.create_new) && !options.write && !options.append {
++            return Err(io::Error::from(io::ErrorKind::InvalidInput));
++        }
++        if !options.read && !options.write && !options.append {
++            return Err(io::Error::from(io::ErrorKind::InvalidInput));
++        }
++        if options.create_new && path_exists(path)? {
++            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
++        }
++        let buffer = path_buffer(path)?;
++        let mut flags = 0usize;
++        if options.read {
++            flags |= READ;
++        }
++        if options.write || options.append {
++            flags |= WRITE;
++        }
++        if options.append {
++            flags |= APPEND;
++        }
++        if options.create || options.create_new {
++            flags |= CREATE;
++        }
++        if options.create_new {
++            flags |= EXCLUSIVE;
++        }
++        if options.truncate {
++            flags |= TRUNCATE;
++        }
++        let handle = crate::sys::mantos::call2(108, buffer.as_ptr() as usize, flags);
++        if handle < 0 || handle as usize > u32::MAX as usize {
++            return Err(if handle == -4 && options.create_new {
++                io::Error::from(io::ErrorKind::AlreadyExists)
++            } else {
++                error(handle)
++            });
++        }
++        Ok(File {
++            handle: handle as u32,
++            position: core::cell::UnsafeCell::new(0),
++            path: path.to_path_buf(),
++        })
++    }
++
++    fn position(&self) -> u64 {
++        unsafe { *self.position.get() }
++    }
++
++    fn set_position(&self, value: u64) {
++        unsafe { *self.position.get() = value; }
++    }
++
++    pub fn file_attr(&self) -> io::Result<FileAttr> {
++        status(&self.path)
++    }
++
++    pub fn fsync(&self) -> io::Result<()> {
++        Ok(())
++    }
++    pub fn datasync(&self) -> io::Result<()> {
++        Ok(())
++    }
++    pub fn lock(&self) -> io::Result<()> {
++        Err(unsupported())
++    }
++    pub fn lock_shared(&self) -> io::Result<()> {
++        Err(unsupported())
++    }
++    pub fn try_lock(&self) -> Result<(), TryLockError> {
++        Err(TryLockError::Error(unsupported()))
++    }
++    pub fn try_lock_shared(&self) -> Result<(), TryLockError> {
++        Err(TryLockError::Error(unsupported()))
++    }
++    pub fn unlock(&self) -> io::Result<()> {
++        Err(unsupported())
++    }
++
++    pub fn truncate(&self, size: u64) -> io::Result<()> {
++        let buffer = path_buffer(&self.path)?;
++        let result = crate::sys::mantos::call3(
++            107,
++            buffer.as_ptr() as usize,
++            size as usize,
++            0,
++        );
++        boolean(result)
++    }
++
++    pub fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
++        if buffer.is_empty() {
++            return Ok(0);
++        }
++        let length = buffer.len().min(MAX_IO);
++        let request = FileRequest { position: self.position(), length: length as u64 };
++        let result = crate::sys::mantos::call3(
++            109,
++            self.handle as usize,
++            buffer.as_mut_ptr() as usize,
++            &request as *const FileRequest as usize,
++        );
++        if result < 0 || result as usize > length {
++            return Err(if result < 0 { error(result) } else { io::Error::from(io::ErrorKind::Other) });
++        }
++        let count = result as usize;
++        self.set_position(self.position() + count as u64);
++        Ok(count)
++    }
++
++    pub fn read_vectored(&self, buffers: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
++        let Some(buffer) = buffers.iter_mut().find(|buffer| !buffer.is_empty()) else {
++            return Ok(0);
++        };
++        self.read(buffer)
++    }
++
++    pub fn is_read_vectored(&self) -> bool {
++        false
++    }
++
++    pub fn read_buf(&self, mut cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
++        if cursor.capacity() == 0 {
++            return Ok(());
++        }
++        let mut buffer = Vec::with_capacity(cursor.capacity().min(MAX_IO));
++        buffer.resize(buffer.capacity(), 0);
++        let count = self.read(&mut buffer)?;
++        cursor.append(&buffer[..count]);
++        Ok(())
++    }
++
++    pub fn write(&self, buffer: &[u8]) -> io::Result<usize> {
++        let mut written = 0usize;
++        while written < buffer.len() {
++            let count = (buffer.len() - written).min(MAX_IO);
++            let request = FileRequest {
++                position: self.position(),
++                length: count as u64,
++            };
++            let result = crate::sys::mantos::call3(
++                120,
++                self.handle as usize,
++                buffer[written..].as_ptr() as usize,
++                &request as *const FileRequest as usize,
++            );
++            if result < 0 || result as usize > count {
++                if written > 0 {
++                    return Ok(written);
++                }
++                return Err(if result < 0 { error(result) } else { io::Error::from(io::ErrorKind::Other) });
++            }
++            let count = result as usize;
++            written += count;
++            self.set_position(self.position() + count as u64);
++            if count == 0 {
++                break;
++            }
++        }
++        Ok(written)
++    }
++
++    pub fn write_vectored(&self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
++        let Some(buffer) = buffers.iter().find(|buffer| !buffer.is_empty()) else {
++            return Ok(0);
++        };
++        self.write(buffer)
++    }
++
++    pub fn is_write_vectored(&self) -> bool {
++        false
++    }
++
++    pub fn flush(&self) -> io::Result<()> {
++        Ok(())
++    }
++
++    pub fn seek(&self, position: SeekFrom) -> io::Result<u64> {
++        let (offset, base) = match position {
++            SeekFrom::Start(offset) => (offset as i64 as u64, 0),
++            SeekFrom::Current(offset) => (offset as i64 as u64, 1),
++            SeekFrom::End(offset) => (offset as i64 as u64, 2),
++        };
++        let mut request = FileRequest { position: offset, length: base };
++        let result = crate::sys::mantos::call2(
++            121,
++            self.handle as usize,
++            &mut request as *mut FileRequest as usize,
++        );
++        if result != 0 {
++            return Err(error(result));
++        }
++        self.set_position(request.position);
++        Ok(request.position)
++    }
++
++    pub fn size(&self) -> Option<io::Result<u64>> {
++        Some(self.file_attr().map(|attr| attr.size()))
++    }
++
++    pub fn tell(&self) -> io::Result<u64> {
++        Ok(self.position())
++    }
++
++    pub fn duplicate(&self) -> io::Result<File> {
++        Err(unsupported())
++    }
++
++    pub fn set_permissions(&self, _permissions: FilePermissions) -> io::Result<()> {
++        Err(unsupported())
++    }
++
++    pub fn set_times(&self, _times: FileTimes) -> io::Result<()> {
++        Err(unsupported())
++    }
++}
++
++impl Drop for File {
++    fn drop(&mut self) {
++        if self.handle != 0 {
++            let _ = crate::sys::mantos::call1(122, self.handle as usize);
++            self.handle = 0;
++        }
++    }
++}
++
++impl fmt::Debug for File {
++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++        formatter.debug_struct("File").field("handle", &self.handle).finish()
++    }
++}
++
++#[derive(Debug)]
++pub struct DirBuilder;
++
++impl DirBuilder {
++    pub fn new() -> DirBuilder {
++        DirBuilder
++    }
++
++    pub fn mkdir(&self, path: &Path) -> io::Result<()> {
++        if path_exists(path)? {
++            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
++        }
++        let buffer = path_buffer(path)?;
++        boolean(crate::sys::mantos::call1(68, buffer.as_ptr() as usize))
++    }
++}
++
++pub struct ReadDir;
++
++impl ReadDir {
++    pub fn dir(&self) -> io::Result<Dir> {
++        Err(unsupported())
++    }
++}
++
++impl fmt::Debug for ReadDir {
++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++        formatter.write_str("ReadDir")
++    }
++}
++
++impl Iterator for ReadDir {
++    type Item = io::Result<DirEntry>;
++
++    fn next(&mut self) -> Option<Self::Item> {
++        None
++    }
++}
++
++impl Drop for ReadDir {
++    fn drop(&mut self) {}
++}
++
++pub struct DirEntry;
++
++impl DirEntry {
++    pub fn path(&self) -> PathBuf {
++        PathBuf::new()
++    }
++
++    pub fn file_name(&self) -> OsString {
++        OsString::new()
++    }
++
++    pub fn metadata(&self) -> io::Result<FileAttr> {
++        Err(unsupported())
++    }
++
++    pub fn file_type(&self) -> io::Result<FileType> {
++        Err(unsupported())
++    }
++}
++
++impl Drop for DirEntry {
++    fn drop(&mut self) {}
++}
++
++pub fn readdir(_path: &Path) -> io::Result<ReadDir> {
++    Err(unsupported())
++}
++
++pub fn unlink(path: &Path) -> io::Result<()> {
++    if !path_exists(path)? {
++        return Err(io::Error::from(io::ErrorKind::NotFound));
++    }
++    if directory(path)? {
++        return Err(io::Error::from(io::ErrorKind::IsADirectory));
++    }
++    let buffer = path_buffer(path)?;
++    boolean(crate::sys::mantos::call1(66, buffer.as_ptr() as usize))
++}
++
++pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
++    if !path_exists(old)? {
++        return Err(io::Error::from(io::ErrorKind::NotFound));
++    }
++    if path_exists(new)? {
++        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
++    }
++    let old_buffer = path_buffer(old)?;
++    let new_buffer = path_buffer(new)?;
++    boolean(crate::sys::mantos::call2(
++        106,
++        old_buffer.as_ptr() as usize,
++        new_buffer.as_ptr() as usize,
++    ))
++}
++
++pub fn rmdir(path: &Path) -> io::Result<()> {
++    if !path_exists(path)? {
++        return Err(io::Error::from(io::ErrorKind::NotFound));
++    }
++    if !directory(path)? {
++        return Err(io::Error::from(io::ErrorKind::NotADirectory));
++    }
++    let buffer = path_buffer(path)?;
++    boolean(crate::sys::mantos::call1(66, buffer.as_ptr() as usize))
++}
++
++pub fn exists(path: &Path) -> io::Result<bool> {
++    path_exists(path)
++}
++
++pub fn stat(path: &Path) -> io::Result<FileAttr> {
++    status(path)
++}
++
++pub fn lstat(path: &Path) -> io::Result<FileAttr> {
++    status(path)
++}
++
++pub fn set_perm(_path: &Path, _permissions: FilePermissions) -> io::Result<()> {
++    Err(unsupported())
++}
++
++pub fn set_perm_nofollow(_path: &Path, _permissions: FilePermissions) -> io::Result<()> {
++    Err(unsupported())
++}
++
++pub fn set_times(_path: &Path, _times: FileTimes) -> io::Result<()> {
++    Err(unsupported())
++}
++
++pub fn set_times_nofollow(_path: &Path, _times: FileTimes) -> io::Result<()> {
++    Err(unsupported())
++}
++
++pub use super::unsupported::{
++    canonicalize, copy, link, readlink, remove_dir_all, rename_noreplace, symlink,
++};
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/fs/mod.rs library/std/src/sys/fs/mod.rs
+--- library-original/std/src/sys/fs/mod.rs	2026-12-21 11:45:55.869932636 +0100
++++ library/std/src/sys/fs/mod.rs	2026-12-24 15:24:47.527879524 +0100
+@@ -47,6 +47,12 @@
+         mod vexos;
+         use vexos as imp;
+     }
++    target_os = "mantos" => {
++        mod mantos;
++        #[path = "unsupported.rs"]
++        mod unsupported;
++        use mantos as imp;
++    }
+     _ => {
+         mod unsupported;
+         use unsupported as imp;
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/io/error/mod.rs library/std/src/sys/io/error/mod.rs
 --- library-original/std/src/sys/io/error/mod.rs	2026-12-21 11:45:55.864232960 +0100
-+++ library/std/src/sys/io/error/mod.rs	2026-12-24 14:20:19.908029793 +0100
++++ library/std/src/sys/io/error/mod.rs	2026-12-24 15:24:47.528075071 +0100
 @@ -31,7 +31,7 @@
          mod xous;
          pub use xous::*;
@@ -172,9 +875,9 @@ diff -ruN library-original/std/src/sys/io/error/mod.rs library/std/src/sys/io/er
          mod generic;
          pub use generic::*;
      }
-diff -ruN library-original/std/src/sys/mantos.rs library/std/src/sys/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/mantos.rs library/std/src/sys/mantos.rs
 --- library-original/std/src/sys/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/mantos.rs	2026-12-24 14:20:19.908610804 +0100
++++ library/std/src/sys/mantos.rs	2026-12-24 15:24:47.528530844 +0100
 @@ -0,0 +1,133 @@
 +use core::arch::asm;
 +
@@ -278,18 +981,18 @@ diff -ruN library-original/std/src/sys/mantos.rs library/std/src/sys/mantos.rs
 +    }
 +}
 +
-+pub fn write_bytes(bytes: &[u8], error: bool) -> isize {
++pub fn write_bytes(bytes: &[u8], error: bool) -> (usize, bool) {
 +    let number = if error { 93 } else { 22 };
 +    let mut written = 0usize;
 +    while written < bytes.len() {
 +        let part = &bytes[written..bytes.len().min(written + 4096)];
 +        let result = call2(number, part.as_ptr() as usize, part.len());
 +        if result <= 0 || result as usize > part.len() {
-+            return -1;
++            return (written, true);
 +        }
 +        written += result as usize;
 +    }
-+    written as isize
++    (written, false)
 +}
 +
 +pub fn map(length: usize) -> *mut u8 {
@@ -309,9 +1012,9 @@ diff -ruN library-original/std/src/sys/mantos.rs library/std/src/sys/mantos.rs
 +    }
 +    true
 +}
-diff -ruN library-original/std/src/sys/mod.rs library/std/src/sys/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/mod.rs library/std/src/sys/mod.rs
 --- library-original/std/src/sys/mod.rs	2026-12-21 11:45:55.872232957 +0100
-+++ library/std/src/sys/mod.rs	2026-12-24 14:20:19.908849820 +0100
++++ library/std/src/sys/mod.rs	2026-12-24 15:24:47.528685102 +0100
 @@ -5,6 +5,9 @@
  mod pal;
  mod personality;
@@ -322,10 +1025,10 @@ diff -ruN library-original/std/src/sys/mod.rs library/std/src/sys/mod.rs
  pub mod alloc;
  pub mod args;
  pub mod backtrace;
-diff -ruN library-original/std/src/sys/pal/mantos/mod.rs library/std/src/sys/pal/mantos/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/pal/mantos/mod.rs library/std/src/sys/pal/mantos/mod.rs
 --- library-original/std/src/sys/pal/mantos/mod.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/pal/mantos/mod.rs	2026-12-24 14:20:19.910189171 +0100
-@@ -0,0 +1,35 @@
++++ library/std/src/sys/pal/mantos/mod.rs	2026-12-24 15:24:47.529570419 +0100
+@@ -0,0 +1,37 @@
 +#[path = "../unsupported/common.rs"]
 +mod common;
 +
@@ -356,14 +1059,16 @@ diff -ruN library-original/std/src/sys/pal/mantos/mod.rs library/std/src/sys/pal
 +    ".section .text.start, \"ax\"",
 +    ".global _start",
 +    "_start:",
++    "mov r0, #0",
++    "mov r1, #0",
 +    "bl main",
 +    "mov r7, #0",
 +    "svc #0",
 +    "b .",
 +);
-diff -ruN library-original/std/src/sys/pal/mod.rs library/std/src/sys/pal/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/pal/mod.rs library/std/src/sys/pal/mod.rs
 --- library-original/std/src/sys/pal/mod.rs	2026-12-21 11:45:55.852232963 +0100
-+++ library/std/src/sys/pal/mod.rs	2026-12-24 14:20:19.910369788 +0100
++++ library/std/src/sys/pal/mod.rs	2026-12-24 15:24:47.529685807 +0100
 @@ -60,6 +60,10 @@
          mod zkvm;
          pub use self::zkvm::*;
@@ -375,18 +1080,71 @@ diff -ruN library-original/std/src/sys/pal/mod.rs library/std/src/sys/pal/mod.rs
      _ => {
          mod unsupported;
          pub use self::unsupported::*;
-diff -ruN library-original/std/src/sys/random/mantos.rs library/std/src/sys/random/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/paths/unsupported.rs library/std/src/sys/paths/unsupported.rs
+--- library-original/std/src/sys/paths/unsupported.rs	2026-12-21 11:45:55.812173511 +0100
++++ library/std/src/sys/paths/unsupported.rs	2026-12-24 15:24:47.530160441 +0100
+@@ -5,11 +5,47 @@
+ use crate::{fmt, io};
+ 
+ pub fn getcwd() -> io::Result<PathBuf> {
++    #[cfg(target_os = "mantos")]
++    {
++        let mut buffer = crate::vec::Vec::with_capacity(512);
++        buffer.resize(512, 0);
++        let length = crate::sys::mantos::call2(
++            104,
++            buffer.as_mut_ptr() as usize,
++            buffer.len(),
++        );
++        if length < 0 || length as usize >= buffer.len() {
++            return Err(io::Error::from(io::ErrorKind::NotFound));
++        }
++        buffer.truncate(length as usize);
++        return Ok(PathBuf::from(unsafe {
++            OsString::from_encoded_bytes_unchecked(buffer)
++        }));
++    }
++    #[cfg(not(target_os = "mantos"))]
+     unsupported()
+ }
+ 
+-pub fn chdir(_: &path::Path) -> io::Result<()> {
+-    unsupported()
++pub fn chdir(path: &path::Path) -> io::Result<()> {
++    #[cfg(target_os = "mantos")]
++    {
++        let bytes = path.as_os_str().as_encoded_bytes();
++        if bytes.len() >= 512 {
++            return Err(io::Error::from(io::ErrorKind::InvalidInput));
++        }
++        let mut buffer = crate::vec::Vec::with_capacity(bytes.len() + 1);
++        buffer.extend_from_slice(bytes);
++        buffer.push(0);
++        if crate::sys::mantos::call1(105, buffer.as_ptr() as usize) == 0 {
++            return Ok(());
++        }
++        return Err(io::Error::from(io::ErrorKind::NotFound));
++    }
++    #[cfg(not(target_os = "mantos"))]
++    {
++        let _ = path;
++        unsupported()
++    }
+ }
+ 
+ pub struct SplitPaths<'a>(!, PhantomData<&'a ()>);
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/random/mantos.rs library/std/src/sys/random/mantos.rs
 --- library-original/std/src/sys/random/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/random/mantos.rs	2026-12-24 14:20:19.910638064 +0100
++++ library/std/src/sys/random/mantos.rs	2026-12-24 15:24:47.530426217 +0100
 @@ -0,0 +1,5 @@
 +pub fn fill_bytes(bytes: &mut [u8]) {
 +    if !crate::sys::mantos::random(bytes) {
 +        panic!("random data generation failed");
 +    }
 +}
-diff -ruN library-original/std/src/sys/random/mod.rs library/std/src/sys/random/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/random/mod.rs library/std/src/sys/random/mod.rs
 --- library-original/std/src/sys/random/mod.rs	2026-12-21 11:45:55.852232963 +0100
-+++ library/std/src/sys/random/mod.rs	2026-12-24 14:20:19.911489982 +0100
++++ library/std/src/sys/random/mod.rs	2026-12-24 15:24:47.530587445 +0100
 @@ -93,6 +93,10 @@
          mod zkvm;
          pub use zkvm::fill_bytes;
@@ -398,14 +1156,42 @@ diff -ruN library-original/std/src/sys/random/mod.rs library/std/src/sys/random/
      any(
          all(target_family = "wasm", target_os = "unknown"),
          target_os = "xous",
-diff -ruN library-original/std/src/sys/stdio/mantos.rs library/std/src/sys/stdio/mantos.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/stdio/mantos.rs library/std/src/sys/stdio/mantos.rs
 --- library-original/std/src/sys/stdio/mantos.rs	1970-01-01 01:00:00.000000000 +0100
-+++ library/std/src/sys/stdio/mantos.rs	2026-12-24 14:20:19.911703569 +0100
-@@ -0,0 +1,46 @@
++++ library/std/src/sys/stdio/mantos.rs	2026-12-24 15:24:47.530790372 +0100
+@@ -0,0 +1,78 @@
 +#[path = "unsupported.rs"]
 +mod unsupported;
 +
-+pub use unsupported::{is_ebadf, Stdin, STDIN_BUF_SIZE};
++pub use unsupported::is_ebadf;
++pub const STDIN_BUF_SIZE: usize = 4096;
++
++pub struct Stdin;
++
++impl Stdin {
++    pub const fn new() -> Stdin {
++        Stdin
++    }
++}
++
++impl io::Read for Stdin {
++    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++        if buf.is_empty() {
++            return Ok(0);
++        }
++        let result = crate::sys::mantos::call3(
++            92,
++            buf.as_mut_ptr() as usize,
++            buf.len(),
++            1,
++        );
++        if result < 0 {
++            Err(io::Error::from(io::ErrorKind::Other))
++        } else {
++            Ok(result as usize)
++        }
++    }
++}
 +use crate::io::{self, IoSlice};
 +
 +pub struct Stdout;
@@ -423,8 +1209,12 @@ diff -ruN library-original/std/src/sys/stdio/mantos.rs library/std/src/sys/stdio
 +    ($type:ty, $error:expr) => {
 +        impl io::Write for $type {
 +            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-+                let result = crate::sys::mantos::write_bytes(buf, $error);
-+                if result < 0 { Err(io::Error::UNSUPPORTED_PLATFORM) } else { Ok(result as usize) }
++                let (written, failed) = crate::sys::mantos::write_bytes(buf, $error);
++                if failed && written == 0 {
++                    Err(io::Error::from(io::ErrorKind::BrokenPipe))
++                } else {
++                    Ok(written)
++                }
 +            }
 +
 +            fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
@@ -448,9 +1238,9 @@ diff -ruN library-original/std/src/sys/stdio/mantos.rs library/std/src/sys/stdio
 +pub fn panic_output() -> Option<Stderr> {
 +    Some(Stderr::new())
 +}
-diff -ruN library-original/std/src/sys/stdio/mod.rs library/std/src/sys/stdio/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/stdio/mod.rs library/std/src/sys/stdio/mod.rs
 --- library-original/std/src/sys/stdio/mod.rs	2026-12-21 11:45:55.860232962 +0100
-+++ library/std/src/sys/stdio/mod.rs	2026-12-24 14:20:19.911832847 +0100
++++ library/std/src/sys/stdio/mod.rs	2026-12-24 15:24:47.531404993 +0100
 @@ -45,6 +45,10 @@
          mod zkvm;
          pub use zkvm::*;
@@ -462,9 +1252,42 @@ diff -ruN library-original/std/src/sys/stdio/mod.rs library/std/src/sys/stdio/mo
      _ => {
          mod unsupported;
          pub use unsupported::*;
-diff -ruN library-original/std/src/sys/thread_local/mod.rs library/std/src/sys/thread_local/mod.rs
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/thread/mantos.rs library/std/src/sys/thread/mantos.rs
+--- library-original/std/src/sys/thread/mantos.rs	1970-01-01 01:00:00.000000000 +0100
++++ library/std/src/sys/thread/mantos.rs	2026-12-24 15:24:47.531613900 +0100
+@@ -0,0 +1,15 @@
++#[path = "unsupported.rs"]
++mod unsupported;
++
++pub use unsupported::{
++    available_parallelism, current_os_id, set_name, yield_now, Thread,
++    DEFAULT_MIN_STACK_SIZE,
++};
++use crate::time::{Duration, Instant};
++
++pub fn sleep(duration: Duration) {
++    let start = Instant::now();
++    while start.elapsed() < duration {
++        core::hint::spin_loop();
++    }
++}
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/thread/mod.rs library/std/src/sys/thread/mod.rs
+--- library-original/std/src/sys/thread/mod.rs	2026-12-21 11:45:55.832232969 +0100
++++ library/std/src/sys/thread/mod.rs	2026-12-24 15:24:47.531775318 +0100
+@@ -126,6 +126,10 @@
+         mod unsupported;
+         pub use unsupported::{current_os_id, set_name};
+     }
++    target_os = "mantos" => {
++        mod mantos;
++        pub use mantos::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use unsupported::{
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/thread_local/mod.rs library/std/src/sys/thread_local/mod.rs
 --- library-original/std/src/sys/thread_local/mod.rs	2026-12-21 11:45:55.852232963 +0100
-+++ library/std/src/sys/thread_local/mod.rs	2026-12-24 14:20:19.913249416 +0100
++++ library/std/src/sys/thread_local/mod.rs	2026-12-24 15:24:47.532101333 +0100
 @@ -40,6 +40,7 @@
          target_os = "zkvm",
          target_os = "trusty",
@@ -481,3 +1304,43 @@ diff -ruN library-original/std/src/sys/thread_local/mod.rs library/std/src/sys/t
          ) => {
              pub(crate) fn enable() {
                  // FIXME: Right now there is no concept of "thread exit" on
+diff -ruN '--exclude=mantos_heap.rs' library-original/std/src/sys/time/unsupported.rs library/std/src/sys/time/unsupported.rs
+--- library-original/std/src/sys/time/unsupported.rs	2026-12-21 11:45:55.812173511 +0100
++++ library/std/src/sys/time/unsupported.rs	2026-12-24 15:24:47.532660164 +0100
+@@ -10,6 +10,19 @@
+ 
+ impl Instant {
+     pub fn now() -> Instant {
++        #[cfg(target_os = "mantos")]
++        {
++            let mut micros = 0u64;
++            let result = crate::sys::mantos::call1(
++                88,
++                &mut micros as *mut u64 as usize,
++            );
++            if result != 0 {
++                panic!("monotonic clock unavailable");
++            }
++            return Instant(Duration::from_micros(micros));
++        }
++        #[cfg(not(target_os = "mantos"))]
+         panic!("time not implemented on this platform")
+     }
+ 
+@@ -32,6 +45,16 @@
+     pub const MIN: SystemTime = SystemTime(Duration::ZERO);
+ 
+     pub fn now() -> SystemTime {
++        #[cfg(target_os = "mantos")]
++        {
++            let mut seconds = 0u64;
++            let result = crate::sys::mantos::call1(
++                89,
++                &mut seconds as *mut u64 as usize,
++            );
++            return SystemTime(Duration::from_secs(if result == 0 { seconds } else { 0 }));
++        }
++        #[cfg(not(target_os = "mantos"))]
+         panic!("time not implemented on this platform")
+     }
+ 
