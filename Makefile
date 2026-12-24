@@ -1,6 +1,10 @@
-C_SOURCES = $(wildcard boot/kernelCpp/*.cpp boot/kernelCpp/drivers/*.cpp boot/kernelCpp/cpu/*.cpp boot/kernelCpp/libc/*.cpp)
+C_SOURCES = boot/kernelCpp/BootMemory.cpp boot/kernelCpp/Fat32.cpp \
+	boot/kernelCpp/Graphics.cpp boot/kernelCpp/Kernel.cpp \
+	boot/kernelCpp/KernelSet.cpp boot/kernelCpp/KernelState.cpp boot/kernelCpp/Loader64.cpp \
+	boot/kernelCpp/Sha256.cpp boot/kernelCpp/drivers/Disk.cpp \
+	boot/kernelCpp/drivers/Screen.cpp boot/kernelCpp/drivers/Serialport.cpp \
+	boot/kernelCpp/cpu/ports.cpp
 HEADERS = $(wildcard boot/kernelCpp/*.h boot/kernelCpp/drivers/*.h boot/kernelCpp/cpu/*.h boot/kernelCpp/libc/*.h)
-# Nice syntax for file extension replacement
 OBJ = ${C_SOURCES:.cpp=.o}
 
 # Prefer the owner's i386-elf tools, with Ubuntu's tools as a fallback.
@@ -44,6 +48,8 @@ HELLO_DIR = programs/hello
 HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
 HELLO_ENTRY = $(HELLO_DIR)/target/entry.o
 HELLO_RS_SOURCES = $(wildcard $(HELLO_DIR)/src/*.rs $(HELLO_DIR)/../sdk/src/*.rs)
+
+LARGETEST_DIR = programs/largetest
 
 PARENT_DIR = programs/parent
 PARENT_ELF = $(PARENT_DIR)/target/x86_64-unknown-none/release/parent
@@ -143,14 +149,17 @@ MRUSTC_RS_SOURCES = $(wildcard $(MRUSTC_DIR)/src/*.rs $(MRUSTC_DIR)/../sdk/src/*
 CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie -ffunction-sections -fdata-sections $(if $(filter 1,$(CC_SUPPORTS_SAFE_FLAGS)),-fno-stack-protector -fcf-protection=none)
 
 # First rule is run by default
-boot_stage1: boot/stage1/boot_stage1.bin
-	cat $^ > boot_stage1.bin
+boot_stage1: boot/stage1/boot_stage1.bin boot/stage1/stage1_loader.bin
+	cat boot/stage1/boot_stage1.bin > boot_stage1.bin
+	python3 tools/check_boot_sizes.py boot_stage1.bin boot/stage1/stage1_loader.bin
 
 boot_stage2: boot/stage2/boot_stage2.bin
-		cat $^ > boot_stage2.sys
+	cat $^ > boot_stage2.sys
+	python3 tools/check_boot_sizes.py boot/stage2/boot_stage2.bin
 
 bootkernel: boot/stage2/bootkernel.bin kernel.bin
-		cat $^ > kernel.sys
+	cat $^ > kernel.sys
+	python3 tools/check_boot_sizes.py boot/stage2/bootkernel.bin
 
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
@@ -285,6 +294,13 @@ $(TESTMODULE_CURRENT): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE
 
 $(TESTMODULE_FALLBACK): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE_DIR)/../sdk/linker.ld $(TESTMODULE_DIR)/Cargo.toml $(TESTMODULE_DIR)/.cargo/config.toml
 	cd $(TESTMODULE_DIR) && CARGO_TARGET_DIR=target/fallback cargo build --release --locked --features fallback
+
+# A program of several MiB, only for the tests.
+.PHONY: largetest_program
+largetest_program:
+	mkdir -p $(LARGETEST_DIR)/target
+	nasm -f elf64 $(LARGETEST_DIR)/../sdk/src/entry.asm -o $(LARGETEST_DIR)/target/entry.o
+	cd $(LARGETEST_DIR) && cargo build --release --locked
 
 .PHONY: hello_image
 hello_image: $(HELLO_ELF)
@@ -493,16 +509,13 @@ PC_DISK_INPUTS := $(shell python3 -c 'import glob,json; m=json.load(open("$(PC_D
 copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image $(PC_DISK_PROGRAM_TARGETS) $(PC_DISK_INPUTS)
 	@if [ -f mantoshdd.img ]; then python3 tools/make_disk.py --update --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); else python3 tools/make_disk.py --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); fi
 
-kernelhello.bin: boot/stage1/bootsect_hello.bin
-		cat $^ > kernelhello.bin
-
 # '--oformat binary' deletes all symbols as a collateral, so we don't need
 # to 'strip' them manually on this case
-kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --oformat binary
+kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --Map kernel.map --oformat binary
 
-kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/cpu/_Assembly.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld
+kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --Map kernel.map
 
 
 run: os-image.bin
@@ -536,12 +549,14 @@ umountImage:
 %.o: %.asm
 	nasm $< -f elf -o $@
 
-boot/stage2/boot_stage2.bin: boot/stage2/root_loader.asm
+boot/stage1/boot_stage1.bin boot/stage1/stage1_loader.bin: $(wildcard boot/stage1/*.asm)
+boot/stage2/boot_stage2.bin boot/stage2/bootkernel.bin: $(wildcard boot/stage2/*.asm) $(wildcard boot/stage1/*.asm)
 
 %.bin: %.asm
 	nasm $< -f bin -o $@
 
 clean:
+	rm -f kernel.map
 	rm -rf *.bin *.dis *.o os-image.bin *.elf
 	rm -rf boot/*.bin boot/*.o boot/stage1/*.bin boot/stage2/*.bin boot/kernelCpp/*.o boot/kernelCpp/drivers/*.o boot/kernelCpp/cpu/*.o boot/kernelCpp/libc/*.o boot/stage1/*.o boot/stage2/*.o
 	cd $(KERNEL64_DIR) && cargo clean
@@ -554,6 +569,7 @@ clean:
 	rm -f $(MESSAGES_ENTRY) $(TESTMODULE_ENTRY)
 	rm -rf $(TESTMODULE_DIR)/target/current $(TESTMODULE_DIR)/target/fallback
 	cd $(HELLO_DIR) && cargo clean
+	cd $(LARGETEST_DIR) && cargo clean
 	cd $(PARENT_DIR) && cargo clean
 	cd $(TOP_DIR) && cargo clean
 	rm -f $(TOP_ENTRY)

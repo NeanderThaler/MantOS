@@ -95,10 +95,21 @@ The kernel stores the configured DNS server and returns it through system call
 63, or zero if none is known. A lease DNS server takes precedence over the fixed
 or fallback setting.
 
-Name resolution is in the SDK, not in the kernel protocol stack. The resolver in
-[dns.rs](../programs/sdk/src/dns.rs) sends UDP A queries, follows at most eight
-CNAME steps, and limits compression-pointer jumps to 16. Its packet buffer is
-512 bytes. The [nslookup program](../programs/nslookup/) uses this resolver.
+The allocation-free DNS codec is shared by the SDK and the kernel's SNTP client.
+SNTP DNS transaction IDs come from the target's random source. The SDK resolver
+sends UDP A queries, follows at most eight CNAME steps, and
+limits compression-pointer jumps to 16. Its packet buffer is 512 bytes. The
+[nslookup program](../programs/nslookup/) uses this resolver.
+
+## Date and SNTP
+
+The PC reads its CMOS clock at startup and assumes UTC. Both machines use SNTP
+UDP port 123 when a network address is available. The server comes from the
+optional `time:` key in `network.yml`, defaulting to `pool.ntp.org`; `time: none` disables it. A reply is
+accepted only from the expected server and port, in server mode, with nonzero
+stratum and the random originate timestamp that was sent. Errors are retried
+with growing pauses; a successful server is asked again once a day. The date
+is unknown until CMOS or SNTP supplies it. No test needs internet access.
 
 ## Ping
 

@@ -110,7 +110,10 @@ def _password_file(directory, password):
 def _read_until(client, needle):
     data = b""
     while needle not in data:
-        received = client.recv(4096)
+        try:
+            received = client.recv(4096)
+        except OSError as error:
+            raise RuntimeError(f"read before {needle!r} stopped with {data!r}") from error
         if not received:
             raise RuntimeError(f"connection closed before {needle!r}: {data!r}")
         data += received
@@ -161,6 +164,45 @@ def _check_ping_interrupt(telnet_port):
     print("PASS: ping prints its summary after Ctrl+C over telnet")
 
 
+def _check_clock(telnet_port):
+    with _telnet(telnet_port, 45) as client:
+        client.sendall(b"date\r\n")
+        output = _read_until(client, b"msh> ")
+        match = re.search(
+            rb"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) UTC", output
+        )
+        if not match:
+            raise RuntimeError(f"date did not print UTC time: {output!r}")
+        import datetime
+        values = [int(value) for value in match.groups()]
+        shown = datetime.datetime(*values, tzinfo=datetime.timezone.utc).timestamp()
+        if abs(time.time() - shown) > 120:
+            raise RuntimeError(f"date is more than two minutes away: {output!r}")
+        client.sendall(b"ping -c 1 10.0.2.15\r\n")
+        output = _read_until(client, b"msh> ")
+        if not re.search(rb"\d+\.\d{2} ms", output) or b"under 10 ms" in output:
+            raise RuntimeError(f"ping did not print decimal milliseconds: {output!r}")
+        client.sendall(b"worker clock 30\r\n")
+        host_start = time.monotonic()
+        output = _read_until(client, b"msh> ")
+        host_elapsed = time.monotonic() - host_start
+        match = re.search(rb"clock-us=(\d+) ticks=(\d+)", output)
+        if not match:
+            raise RuntimeError(f"clock comparison did not print both clocks: {output!r}")
+        clock_seconds = int(match.group(1)) / 1_000_000
+        tick_seconds = int(match.group(2)) / 100
+        if abs(clock_seconds - host_elapsed) > 2 or abs(clock_seconds - tick_seconds) > 2:
+            raise RuntimeError(
+                f"clock mismatch: guest={clock_seconds:.3f}s host={host_elapsed:.3f}s "
+                f"ticks={tick_seconds:.3f}s"
+            )
+        print(
+            f"PASS: 30 s clock={clock_seconds:.3f}s host={host_elapsed:.3f}s "
+            f"ticks={tick_seconds:.3f}s"
+        )
+    print("PASS: date is within two minutes of UTC and ping prints decimals")
+
+
 def _check_file_write(telnet_port):
     """The clock must go on while a large file is written."""
     with _telnet(telnet_port, 60) as client:
@@ -194,7 +236,7 @@ def _check_idle_clients(web_port, telnet_port):
         _read_until(other, b"Hello from MantOS!\r\nmsh> ")
         other.sendall(b"worker overflow\r\n")
         output = _read_until(other, b"\r\nmsh> ")
-        if b"Executable exited with an error" not in output:
+        if b"Program stopped by a fault" not in output:
             raise RuntimeError(f"stack overflow was not reported: {output!r}")
         other.sendall(b"pwd\r\n")
         _read_until(other, b"\r\n/\r\nmsh> ")
@@ -211,6 +253,11 @@ def _check_idle_clients(web_port, telnet_port):
         output = _read_until(other, b"\r\nmsh> ")
         if b"heap ok bytes=" not in output:
             raise RuntimeError(f"the heap check failed: {output!r}")
+        for _ in range(2):
+            other.sendall(b"worker pack 1048576\r\n")
+            output = _read_until(other, b"\r\nmsh> ")
+            if b"pack ok 1048576 -> " not in output:
+                raise RuntimeError(f"the alloc crate check failed: {output!r}")
         other.sendall(b"messages test\r\n")
         output = _read_until(other, b"\r\nmsh> ")
         if b"messages-test ok" not in output:
@@ -233,6 +280,87 @@ def _check_idle_clients(web_port, telnet_port):
         shells = _read_until(client, b"msh> ").count(b" msh\r\n")
         if shells != 1:
             raise RuntimeError(f"{shells} shells are running for one client")
+
+
+def _check_pipes(telnet_port):
+    def command(shell, text):
+        shell.sendall(text.encode() + b"\r\n")
+        return _read_until(shell, b"msh> ")
+
+    def memory(shell):
+        shell.sendall(b"top\r\n")
+        output = _read_until(shell, b"top> ")
+        shell.sendall(b"quit\r\n")
+        _read_until(shell, b"msh> ")
+        return int(re.search(rb"Mem pool: (\d+)", output)[1])
+
+    with _telnet(telnet_port, 90) as shell:
+        output = command(shell, "ls | grep txt")
+        if b"hello.txt" not in output.lower() or b"bin/" in output.lower():
+            raise RuntimeError(f"ls | grep txt failed: {output!r}")
+        command(shell, "cp /bin/hello /tmp/source")
+        command(shell, "cat /tmp/source > /tmp/a.txt")
+        command(shell, "cat /tmp/a.txt >> /tmp/a.txt")
+        output = command(shell, "cat < /tmp/a.txt")
+        if output.count(b"Hello from MantOS!") != 2:
+            raise RuntimeError(f"file redirection round trip failed: {output!r}")
+        output = command(shell, "cat /tmp/missing > /tmp/error.txt")
+        if b"Could not read file" not in output:
+            raise RuntimeError(f"missing-file diagnostic did not reach the terminal: {output!r}")
+        output = command(shell, "cat /tmp/error.txt")
+        if b"Could not read file" in output:
+            raise RuntimeError(f"missing-file diagnostic leaked into redirected output: {output!r}")
+        output = command(shell, "ls /missing | grep x > /tmp/ls-error.txt")
+        if b"Could not list directory" not in output:
+            raise RuntimeError(f"pipeline diagnostic did not reach the terminal: {output!r}")
+        output = command(shell, "cat /tmp/ls-error.txt")
+        if b"Could not list directory" in output:
+            raise RuntimeError(f"pipeline diagnostic leaked into redirected output: {output!r}")
+        command(shell, "worker write-keep")
+        checksum = 0x811C9DC5
+        for _ in range(1024 * 1024):
+            checksum = ((checksum ^ 37) * 0x01000193) & 0xFFFFFFFF
+        command(shell, "cat < /tmp/large.bin | cat > /tmp/copy.bin")
+        output = command(shell, f"worker verify /tmp/copy.bin 1048576 {checksum}")
+        if b"verify-ok" not in output:
+            raise RuntimeError(f"large pipeline checksum failed: {output!r}")
+        command(shell, "cp /tmp/large.bin /tmp/cp.bin")
+        output = command(shell, f"worker verify /tmp/cp.bin 1048576 {checksum}")
+        if b"verify-ok" not in output:
+            raise RuntimeError(f"large cp checksum failed: {output!r}")
+        output = command(shell, "cp /tmp/cp.bin /TMP/../tmp/CP.bin")
+        if b"same file" not in output:
+            raise RuntimeError(f"cp of a file to itself was not refused: {output!r}")
+        output = command(shell, f"worker verify /tmp/cp.bin 1048576 {checksum}")
+        if b"verify-ok" not in output:
+            raise RuntimeError(f"cp of a file to itself damaged it: {output!r}")
+        output = command(shell, "cat < /tmp/large.bin | grep x")
+        if b"grep: line is too long" not in output:
+            raise RuntimeError(f"early reader did not end the pipeline: {output!r}")
+        before = memory(shell)
+        for _ in range(50):
+            command(shell, "ls|grep txt")
+        after = memory(shell)
+        # One page lost by each pipeline would be 200 KiB.
+        if after > before + 64:
+            raise RuntimeError(f"pipelines leaked memory: {before} != {after}")
+        shell.sendall(b"ps\r\n")
+        processes = _read_until(shell, b"msh> ")
+        if b" load\r\n" in processes or processes.count(b" msh\r\n") != 1:
+            raise RuntimeError(f"pipelines left processes: {processes!r}")
+        shell.sendall(b"load 1 100 | cat\r\n")
+        time.sleep(0.2)
+        shell.sendall(b"\x03")
+        output = _read_until(shell, b"msh> ")
+        if b"^C" not in output:
+            raise RuntimeError(f"Ctrl+C did not end the pipeline: {output!r}")
+        shell.sendall(b"ps\r\n")
+        processes = _read_until(shell, b"msh> ")
+        if b" load\r\n" in processes or processes.count(b" msh\r\n") != 1:
+            raise RuntimeError(f"Ctrl+C left pipeline processes: {processes!r}")
+        for path in ("/tmp/source", "/tmp/a.txt", "/tmp/error.txt", "/tmp/ls-error.txt", "/tmp/large.bin", "/tmp/copy.bin", "/tmp/cp.bin"):
+            command(shell, f"rm {path}")
+    print("PASS: pipes, large checksum, redirection, early reader, Ctrl+C, and 50 pipelines")
 
 
 def _check_memory_files(telnet_port):
@@ -276,7 +404,9 @@ def _check_many_programs(telnet_port, count=300):
             used.append(int(re.search(rb"Mem pool: (\d+)", output)[1]))
             shell.sendall(b"quit\r\n")
             _read_until(shell, b"msh> ")
-    if used[0] != used[1]:
+    # One page lost by each program would be more than 1 MiB. The services themselves
+    # do not always hold the same few pages.
+    if used[1] > used[0] + 64:
         raise RuntimeError(f"memory was not freed: {used} KiB in use after each round")
 
 def _module_call(shell, request, expected, attempts=12):
@@ -351,7 +481,21 @@ def _check_modules(telnet_port, web_port):
     print("PASS: module crash, hang, failed start, fallback, stop, replacement, and web service")
 
 
-def _check_folders(telnet_port):
+def _add_many_files(disk, directory):
+    """Put more than one old listing buffer of entries on the test disk."""
+    subprocess.run(["mmd", "-i", f"{disk}@@1048576", "::/many"], check=True)
+    sources = []
+    for number in range(300):
+        source = directory / f"many-{number:03}.txt"
+        source.write_bytes(b"x")
+        sources.append(str(source))
+    subprocess.run(
+        ["mcopy", "-o", "-i", f"{disk}@@1048576", *sources, "::/many/"],
+        check=True,
+    )
+
+
+def _check_folders(telnet_port, disk):
     """Create the folder for settings, and use it."""
     with _telnet(telnet_port, 20) as client:
         for command in ("mkdir /MantOS", "mkdir /MantOS/conf", "cp /bin/hello /MantOS/conf/hello"):
@@ -359,6 +503,64 @@ def _check_folders(telnet_port):
             _read_until(client, b"\r\nmsh> ")
         client.sendall(b"/MantOS/conf/hello\r\n")
         _read_until(client, b"Hello from MantOS!\r\nmsh> ")
+
+        def answer(command):
+            client.sendall(command.encode() + b"\r\n")
+            return _read_until(client, b"\r\nmsh> ") if command.startswith("/") else _read_until(client, b"msh> ")
+
+        long_name = "/MantOS/A-rather-long-name.text"
+        if b"could not" in answer(f"mv /MantOS/conf/hello {long_name}"):
+            raise RuntimeError("a file could not move to another folder")
+        if b"Hello from MantOS!" not in answer(long_name):
+            raise RuntimeError("the moved file does not run")
+        if b"could not rename" not in answer(f"mv {long_name} /tmp/moved"):
+            raise RuntimeError("a file moved from the disk to the memory")
+        if b"could not" in answer(f"mv {long_name} /MantOS/conf/hello"):
+            raise RuntimeError("the file could not move back")
+
+        listing = answer("ls /many")
+        for number in range(300):
+            if f"many-{number:03}.txt\r\n".encode() not in listing:
+                raise RuntimeError(f"large folder omitted entry {number}")
+        detailed = answer("ls -l /many")
+        if not re.search(rb"\d{4}-\d{2}-\d{2} \d{2}:\d{2} many-000.txt", detailed):
+            raise RuntimeError(f"detailed listing has no formatted time: {detailed!r}")
+        for number in range(300):
+            if f"many-{number:03}.txt".encode() not in detailed:
+                raise RuntimeError(f"detailed folder omitted entry {number}")
+        answer("cp /bin/hello /MantOS/conf/timestamp")
+        info = subprocess.run(
+            ["mdir", "-i", f"{disk}@@1048576", "::/MantOS/conf/timestamp"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        if not re.search(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}", info):
+            raise RuntimeError(f"mdir did not show the written timestamp: {info!r}")
+
+
+def _check_large_program(telnet_port):
+    """A program of several MiB with much stack, 100 arguments and an environment."""
+    with _telnet(telnet_port, 60) as shell, _telnet(telnet_port, 60) as other:
+        shell.sendall(b"/bin/largetest /bin/largetest\r\n")
+        shell.setblocking(False)
+        output, silence = b"", 0
+        while b"msh> " not in output:
+            asked = time.monotonic()
+            other.sendall(b"pwd\r\n")
+            _read_until(other, b"msh> ")
+            silence = max(silence, time.monotonic() - asked)
+            try:
+                output += shell.recv(4096)
+            except BlockingIOError:
+                pass
+        if b"largetest ok" not in output:
+            raise RuntimeError(f"the large program failed: {output!r}")
+        # Loading takes seconds, and the others must run meanwhile.
+        if silence > 1:
+            raise RuntimeError(f"nothing else ran for {silence:.1f} s while a program was loaded")
+    print(f"PASS: a program of several MiB with 100 arguments and an environment; "
+          f"others waited at most {silence:.2f} s")
 
 
 def _write_startup_list(disk, run_dir):
@@ -374,7 +576,7 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
     if fileserver_port is not None:
         forwarding += f",hostfwd=tcp:127.0.0.1:{fileserver_port}-:8080"
     return [
-        qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown",
+        qemu, "-display", "none", "-monitor", "stdio", "-no-shutdown", "-rtc", "base=utc",
         "-serial", f"file:{serial}", "-drive", f"file={disk},format=raw",
         "-netdev", f"user,id=net0,restrict=on,{forwarding}", "-device", "e1000,netdev=net0",
     ]
@@ -382,6 +584,10 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
 
 def _prepare_modules(disk, run_dir):
     root = Path(__file__).resolve().parents[1]
+    subprocess.run(["make", "largetest_program"], cwd=root, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([MCOPY, "-o", "-i", f"{disk}@@1048576",
+                    root / "programs/largetest/target/x86_64-unknown-none/release/largetest",
+                    "::/bin/largetest"], check=True)
     current = root / "programs/testmodule/target/x86_64-unknown-none/release/testmodule"
     fallback = root / "programs/testmodule/target/fallback/x86_64-unknown-none/release/testmodule"
     for folder in ("::/MantOS/kernel", "::/MantOS/kernel/current", "::/MantOS/kernel/fallback"):
@@ -409,10 +615,17 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
     prompt = PROMPT.encode()
     serial = run_dir / "serial.log"
     copy = _prepare_x86_disk(disk, kernel, run_dir)
+    _add_many_files(copy, run_dir)
     for folder in ("::/MantOS", "::/MantOS/conf"):
         subprocess.run(["mmd", "-D", "s", "-i", f"{copy}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _mcopy(copy, str(_password_file(run_dir, PASSWORD)), "::/MantOS/conf/password.yml")
+    network = run_dir / "network.yml"
+    network.write_text(
+        "address: dhcp\nfallback: 10.0.2.15/24\n"
+        "gateway: 10.0.2.2\ndns: 10.0.2.3\ntime: 10.0.2.2\n"
+    )
+    _mcopy(copy, str(network), "::/MantOS/conf/network.yml")
     _prepare_modules(copy, run_dir)
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
@@ -452,16 +665,17 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         _check_idle_clients(port, telnet_port)
         print("PASS: idle web and telnet clients do not block others")
         _check_ping_interrupt(telnet_port)
+        _check_clock(telnet_port)
         _check_file_write(telnet_port)
+        _check_pipes(telnet_port)
+        _check_large_program(telnet_port)
         _check_modules(telnet_port, port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")
-        output = wait(start, prompt, "the file server to start")
-        if b"fileserver: listening" not in output:
-            raise RuntimeError(f"fileserver did not start: {output!r}")
+        wait(start, b"fileserver: listening", "the file server to start")
         _check_file_server(fileserver_port, PASSWORD)
         print("PASS: fileserver requires the system password")
-        _check_folders(telnet_port)
+        _check_folders(telnet_port, copy)
         print("PASS: folders can be created and used")
         _check_log(telnet_port)
         with _telnet(telnet_port, 20) as client:

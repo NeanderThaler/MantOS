@@ -89,7 +89,7 @@ fn ensure_table(parent: u64, index: usize, process: *mut Process) -> Option<u64>
         physical::free_page(table);
         return None;
     }
-    unsafe { (*process).extra_pages += 1 };
+    unsafe { (*process).page_table_pages += 1 };
     Some(table)
 }
 
@@ -120,7 +120,7 @@ fn prune_empty_tables(page_directory: u64, address: u64, process: *mut Process) 
             break;
         }
         physical::free_page(table);
-        unsafe { (*process).extra_pages -= 1 };
+        unsafe { (*process).page_table_pages -= 1 };
         invalidate(address);
     }
 }
@@ -203,7 +203,7 @@ fn unmap_entry(page_directory: u64, address: u64, process: *mut Process, shared:
         table = entry & ADDRESS_MASK;
     }
     let Some(entry) = read(table, index[3]) else { return false };
-    let user = if shared { 0x04 } else { PRESENT_USER };
+    let user = if shared { page_table::USER } else { page_table::USER };
     if entry & PRESENT == 0
         || entry & user != user
         || (entry & page_table::SHARED_PAGE != 0) != shared
@@ -255,6 +255,100 @@ impl PageTables for Tables {
     fn pause(&mut self) {
         crate::sched::handle_pending();
     }
+}
+
+pub fn loaded_physical(page_directory: u64, address: u64) -> Option<u64> {
+    let index = indices(address);
+    let mut table = page_directory;
+    for level in 0..4 {
+        let entry = read(table, index[level])?;
+        if level == 3 {
+            return user_entry(entry).then_some(entry & ADDRESS_MASK);
+        }
+        if entry & PRESENT == 0
+            || entry & PRESENT_USER != PRESENT_USER
+            || entry & page_table::LARGE_PAGE != 0
+        {
+            return None;
+        }
+        table = entry & ADDRESS_MASK;
+    }
+    None
+}
+
+pub fn map_loaded(
+    page_directory: u64,
+    address: u64,
+    page: u64,
+    flags: u64,
+    process: *mut Process,
+) -> bool {
+    map_physical(page_directory, address, page, flags, process, false)
+}
+
+pub fn dynamic_root(page_directory: u64, index: usize) -> bool {
+    read(page_directory, index).is_some_and(is_dynamic_table)
+}
+
+pub fn new_page_directory(process: *mut Process) -> Option<u64> {
+    let root = physical::allocate_page()?;
+    if !physical::zero_page(root) {
+        physical::free_page(root);
+        return None;
+    }
+    let pdpt = physical::allocate_page();
+    let Some(pdpt) = pdpt else {
+        physical::free_page(root);
+        return None;
+    };
+    let pd = physical::allocate_page();
+    let Some(pd) = pd else {
+        physical::free_page(root);
+        physical::free_page(pdpt);
+        return None;
+    };
+    if !physical::zero_page(pdpt)
+        || !physical::zero_page(pd)
+        || !write(pdpt, 0, pd | TABLE_FLAGS)
+        || !write(root, 0, pdpt | TABLE_FLAGS)
+    {
+        physical::free_page(root);
+        physical::free_page(pdpt);
+        physical::free_page(pd);
+        return None;
+    }
+    for index in 0..ENTRIES {
+        let address = index as u64 * (1 << 21);
+        let end = address + (1 << 21);
+        let overlaps = |start: u64, stop: u64| address < stop && end > start;
+        let process_range = overlaps(range::IMAGE_START, range::IMAGE_END)
+            || overlaps(range::STACK_START, range::STACK_END)
+            || overlaps(range::LARGE_IMAGE_START, range::LARGE_IMAGE_END)
+            || overlaps(range::LARGE_STACK_START, range::CONTEXT_END);
+        let entry = if process_range { 0 } else { read(0x72000, index).unwrap_or(0) };
+        if !write(pd, index, entry) {
+            physical::free_page(root);
+            physical::free_page(pdpt);
+            physical::free_page(pd);
+            return None;
+        }
+    }
+    for index in 256..ENTRIES {
+        let Some(entry) = read(0x70000, index) else {
+            physical::free_page(root);
+            physical::free_page(pdpt);
+            physical::free_page(pd);
+            return None;
+        };
+        if !write(root, index, entry) {
+            physical::free_page(root);
+            physical::free_page(pdpt);
+            physical::free_page(pd);
+            return None;
+        }
+    }
+    unsafe { (*process).page_table_pages += 3 };
+    Some(root)
 }
 
 pub fn physical_address(page_directory: u64, address: u64, write: bool) -> Option<u64> {
@@ -336,7 +430,7 @@ fn free_dynamic_table(table: u64, level: usize) {
             continue;
         }
         if level == 3 {
-            if entry & PRESENT_USER == PRESENT_USER
+            if entry & page_table::USER != 0
                 && entry & page_table::SHARED_PAGE == 0
             {
                 physical::free_page(entry & ADDRESS_MASK);

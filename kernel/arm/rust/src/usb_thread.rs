@@ -9,6 +9,8 @@ use mantos_core::net::stack::Link;
 #[cfg(feature = "serial-network")]
 use mantos_core::Ethernet;
 use mantos_core::EthernetError;
+use mantos_core::sched::EVENT_OTHER;
+use mantos_core::usb_volume::Generation;
 
 use crate::discovery::enumerate_device;
 #[cfg(feature = "serial-network")]
@@ -21,6 +23,153 @@ use crate::usb::{Error, Host};
 use crate::usb_service::{self, NetworkIo, RoundState, Service};
 
 const RESTART_TICKS: u32 = 200;
+const REQUEST_EMPTY: u32 = 0;
+const REQUEST_BUSY: u32 = 1;
+const REQUEST_RUNNING: u32 = 2;
+const REQUEST_DONE: u32 = 3;
+const REQUEST_CANCEL: u32 = 4;
+const REQUEST_TIMEOUT_MS: u64 = 7000;
+const MAX_SECTORS: usize = crate::usb_storage::MAX_TRANSFER;
+/// How long one round goes on with a request to a stick.
+const STORAGE_ROUND_US: u32 = 2_000;
+
+struct StorageRequest {
+    generation: u32,
+    write: bool,
+    sync: bool,
+    lba: u64,
+    sectors: usize,
+    result: Result<(), Error>,
+}
+
+static REQUEST_STATE: AtomicU32 = AtomicU32::new(REQUEST_EMPTY);
+static STORAGE_EPOCH: AtomicU32 = AtomicU32::new(0);
+static STORAGE_SECTORS: AtomicU32 = AtomicU32::new(0);
+pub static STORAGE_STATE: Generation = Generation::new();
+static mut STORAGE_REQUEST: StorageRequest = StorageRequest {
+    generation: 0,
+    write: false,
+    sync: false,
+    lba: 0,
+    sectors: 0,
+    result: Ok(()),
+};
+static mut STORAGE_BUFFER: [u8; MAX_SECTORS * 512] = [0; MAX_SECTORS * 512];
+
+enum StorageOperation<'a> {
+    Read(&'a mut [u8]),
+    Write(&'a [u8]),
+    Sync,
+}
+
+/// Lets the USB thread do one command and sleeps until then. Only one thread at a
+/// time may call it.
+fn submit_storage(lba: u64, mut operation: StorageOperation) -> Result<(), Error> {
+    let Some(generation) = STORAGE_STATE.generation() else {
+        return Err(Error::Disconnected);
+    };
+    let length = match &operation {
+        StorageOperation::Read(buffer) => buffer.len(),
+        StorageOperation::Write(buffer) => buffer.len(),
+        StorageOperation::Sync => 0,
+    };
+    if length % 512 != 0 || length > MAX_SECTORS * 512 {
+        return Err(Error::Buffer);
+    }
+    // There is one user at a time, so a finished request is one that was given up.
+    if !matches!(REQUEST_STATE.load(Ordering::Acquire), REQUEST_EMPTY | REQUEST_DONE) {
+        return Err(Error::Transfer);
+    }
+    let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
+    *request = StorageRequest {
+        generation,
+        write: matches!(operation, StorageOperation::Write(_)),
+        sync: matches!(operation, StorageOperation::Sync),
+        lba,
+        sectors: length / 512,
+        result: Ok(()),
+    };
+    if let StorageOperation::Write(buffer) = &operation {
+        let place = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_BUFFER) };
+        place[..length].copy_from_slice(buffer);
+    }
+    REQUEST_STATE.store(REQUEST_BUSY, Ordering::Release);
+    sched::notify(EVENT_OTHER);
+    let started = now_ms();
+    while REQUEST_STATE.load(Ordering::Acquire) != REQUEST_DONE {
+        let waited = now_ms().saturating_sub(started);
+        if waited >= REQUEST_TIMEOUT_MS + 1000 {
+            // The USB thread hangs and still owns the buffer, so later requests fail.
+            return Err(Error::Timeout);
+        }
+        if waited >= REQUEST_TIMEOUT_MS {
+            REQUEST_STATE.store(REQUEST_CANCEL, Ordering::Release);
+            sched::notify(EVENT_OTHER);
+        }
+        sched::wait_event_kind(1, EVENT_OTHER);
+    }
+    let result = if STORAGE_STATE.generation() == Some(generation) {
+        request.result
+    } else {
+        Err(Error::Disconnected)
+    };
+    if let (StorageOperation::Read(buffer), Ok(())) = (&mut operation, result) {
+        buffer.copy_from_slice(&unsafe { &*core::ptr::addr_of!(STORAGE_BUFFER) }[..length]);
+    }
+    REQUEST_STATE.store(REQUEST_EMPTY, Ordering::Release);
+    result
+}
+
+pub fn read_sectors(lba: u64, buffer: &mut [u8]) -> Result<(), Error> {
+    for (index, part) in buffer.chunks_mut(MAX_SECTORS * 512).enumerate() {
+        submit_storage(lba + (index * MAX_SECTORS) as u64, StorageOperation::Read(part))?;
+    }
+    Ok(())
+}
+
+pub fn sector_count() -> u64 {
+    u64::from(STORAGE_SECTORS.load(Ordering::Acquire))
+}
+
+pub fn write_sectors(lba: u64, buffer: &[u8]) -> Result<(), Error> {
+    for (index, part) in buffer.chunks(MAX_SECTORS * 512).enumerate() {
+        submit_storage(lba + (index * MAX_SECTORS) as u64, StorageOperation::Write(part))?;
+    }
+    Ok(())
+}
+
+pub fn synchronize(lba: u64) -> Result<(), Error> {
+    submit_storage(lba, StorageOperation::Sync)
+}
+
+fn claim_storage_request() -> bool {
+    REQUEST_STATE
+        .compare_exchange(
+            REQUEST_BUSY,
+            REQUEST_RUNNING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+}
+
+fn finish_storage_request(result: Result<(), Error>) {
+    let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
+    request.result = result;
+    REQUEST_STATE.store(REQUEST_DONE, Ordering::Release);
+    sched::notify(EVENT_OTHER);
+}
+
+fn cancel_storage_request() {
+    let state = REQUEST_STATE.load(Ordering::Acquire);
+    if matches!(state, REQUEST_RUNNING | REQUEST_BUSY)
+        && REQUEST_STATE
+            .compare_exchange(state, REQUEST_CANCEL, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        finish_storage_request(Err(Error::Disconnected));
+    }
+}
 
 static MAX_ROUND_WITH_FRAMES_US: AtomicU32 = AtomicU32::new(0);
 static MAX_ROUND_WITHOUT_FRAMES_US: AtomicU32 = AtomicU32::new(0);
@@ -185,15 +334,24 @@ fn initialize(host: &mut impl Host, service: &mut Service) -> Result<(), Error> 
     {
         let route = host.root_route()?;
         if route.speed == Speed::High {
-            let (device, descriptor) = crate::enumerate::ethernet_and_hub(host)?;
-            host.renew();
-            service.set_network(device);
-            let hub = crate::discovery::HubInfo {
-                address: 1,
-                ports: descriptor[2],
-                power_on_to_power_good: descriptor[5],
-            };
-            service.attach_hub(hub, 2);
+            match crate::enumerate::ethernet_and_hub(host) {
+                Ok((device, descriptor)) => {
+                    host.renew();
+                    service.set_network(device);
+                    let hub = crate::discovery::HubInfo {
+                        address: 1,
+                        ports: descriptor[2],
+                        power_on_to_power_good: descriptor[5],
+                    };
+                    service.attach_hub(hub, 2);
+                }
+                Err(Error::Unsupported) => {
+                    host.renew();
+                    let info = enumerate_device(host, route, 1)?;
+                    service.attach_direct(&info)?;
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             let info = enumerate_device(host, route, 1)?;
             service.attach_direct(&info)?;
@@ -212,6 +370,83 @@ fn initialize(host: &mut impl Host, service: &mut Service) -> Result<(), Error> 
         }
     }
     Ok(())
+}
+
+fn service_storage<H: Host>(host: &mut H, service: &mut Service, now_ms: u64) {
+    let epoch = service.storage_epoch();
+    if epoch != STORAGE_EPOCH.load(Ordering::Acquire) {
+        STORAGE_EPOCH.store(epoch, Ordering::Release);
+        STORAGE_STATE.remove();
+        STORAGE_SECTORS.store(0, Ordering::Release);
+        if matches!(REQUEST_STATE.load(Ordering::Acquire), REQUEST_BUSY | REQUEST_RUNNING) {
+            finish_storage_request(Err(Error::Disconnected));
+        }
+        return;
+    }
+    let sector_count = service
+        .storage()
+        .map(|storage| storage.sector_count().min(u64::from(u32::MAX)) as u32)
+        .unwrap_or(0);
+    STORAGE_SECTORS.store(sector_count, Ordering::Release);
+    if sector_count == 0 {
+        STORAGE_STATE.remove();
+    } else if STORAGE_STATE.generation().is_none() {
+        STORAGE_STATE.attach();
+    }
+    if REQUEST_STATE.load(Ordering::Acquire) == REQUEST_CANCEL {
+        // The stick is in the middle of a command that takes too long.
+        service.drop_storage();
+        finish_storage_request(Err(Error::Timeout));
+        return;
+    }
+    let claimed = claim_storage_request();
+    if !claimed && REQUEST_STATE.load(Ordering::Acquire) != REQUEST_RUNNING {
+        return;
+    }
+    let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
+    let write = request.write;
+    let sync = request.sync;
+    let lba = request.lba;
+    let sectors = request.sectors;
+    if claimed {
+        if STORAGE_STATE.generation() != Some(request.generation) {
+            finish_storage_request(Err(Error::Disconnected));
+            return;
+        }
+        let Some(storage) = service.storage() else {
+            finish_storage_request(Err(Error::Disconnected));
+            return;
+        };
+        let result = if sync {
+            storage.start(crate::usb_storage::Request::Sync, lba, 0)
+        } else if write {
+            storage.start(crate::usb_storage::Request::Write, lba, sectors * 512)
+        } else {
+            storage.start(crate::usb_storage::Request::Read, lba, sectors * 512)
+        };
+        if let Err(error) = result {
+            finish_storage_request(Err(error));
+            return;
+        }
+    }
+    let Some(storage) = service.storage() else {
+        finish_storage_request(Err(Error::Disconnected));
+        return;
+    };
+    let buffer = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_BUFFER) };
+    let length = if sync { 0 } else { sectors * 512 };
+    match storage.step(host, &mut buffer[..length], now_ms) {
+        Ok(crate::usb_storage::Progress::CommandDone) => finish_storage_request(Ok(())),
+        Ok(crate::usb_storage::Progress::CommandFailed) => {
+            finish_storage_request(Err(Error::Transfer));
+        }
+        Ok(_) => {}
+        Err(error) => {
+            service.drop_storage();
+            STORAGE_SECTORS.store(0, Ordering::Release);
+            finish_storage_request(Err(error));
+        }
+    }
 }
 
 fn run_round<H: Host>(
@@ -234,8 +469,21 @@ fn run_round<H: Host>(
             None => None,
         };
     }
+    let storage_busy = service.storage().is_some_and(|storage| storage.busy());
     let mut stack = StackRound { frames: false };
-    let result = usb_service::round(host, service, network, &mut stack, state, now);
+    let result = usb_service::round(host.as_deref_mut(), service, network, &mut stack, state, now);
+    if let Some(controller) = host.as_deref_mut() {
+        service_storage(controller, service, now);
+        // Other programs may take a whole tick each before the next round.
+        while REQUEST_STATE.load(Ordering::Acquire) == REQUEST_RUNNING
+            && crate::board::now().wrapping_sub(started) < STORAGE_ROUND_US
+        {
+            service_storage(controller, service, now);
+        }
+    }
+    if storage_busy || service.storage().is_some_and(|storage| storage.busy()) {
+        state.busy = true;
+    }
     crate::usb_watchdog::progress();
     let longest = match stack.frames {
         true => &MAX_ROUND_WITH_FRAMES_US,
@@ -342,6 +590,54 @@ fn run(
     }
 }
 
+#[cfg(feature = "usb-storage-write")]
+#[no_mangle]
+pub static USB_STORAGE_DIAGNOSTIC: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "usb-storage-write")]
+pub extern "C" fn storage_diagnostic() {
+    use core::fmt::Write;
+    let started = now_ms();
+    loop {
+        let sectors = STORAGE_SECTORS.load(Ordering::Acquire);
+        if sectors > 1 {
+            let middle = u64::from(sectors / 2);
+            let mut original = [0; 512];
+            let mut pattern = [0; 512];
+            for (index, byte) in pattern.iter_mut().enumerate() {
+                *byte = (index as u8).wrapping_mul(37) ^ 0xa5;
+            }
+            let result = read_sectors(0, &mut original)
+                .and_then(|_| write_sectors(middle, &pattern))
+                .and_then(|_| synchronize(middle))
+                .and_then(|_| {
+                    let mut check = [0; 512];
+                    read_sectors(middle, &mut check)?;
+                    if check == pattern {
+                        Ok(())
+                    } else {
+                        Err(Error::Transfer)
+                    }
+                });
+            let (status, text) = match result {
+                Ok(()) => (1, "passed"),
+                Err(_) => (3, "failed"),
+            };
+            USB_STORAGE_DIAGNOSTIC.store(status, Ordering::Release);
+            crate::usb_diagnosis::with_output(|bytes| crate::console::write(bytes));
+            let _ = writeln!(crate::console::Console, "USB storage diagnostic: {text}");
+            return;
+        }
+        if now_ms().saturating_sub(started) >= 15_000 {
+            USB_STORAGE_DIAGNOSTIC.store(2, Ordering::Release);
+            crate::usb_diagnosis::with_output(|bytes| crate::console::write(bytes));
+            let _ = writeln!(crate::console::Console, "USB storage diagnostic: no stick");
+            return;
+        }
+        sched::wait_event(10);
+    }
+}
+
 /// The single USB/network thread. A controller or hub failure restarts everything.
 pub extern "C" fn thread() {
     static mut SERVICE: Service = Service::new();
@@ -353,6 +649,7 @@ pub extern "C" fn thread() {
         crate::usb_watchdog::progress();
         let result = run(mac, service, started_ms, &mut last_publish_ms);
         if result.is_err() {
+            cancel_storage_request();
             crate::usb_diagnosis::with_log(|log| {
                 log.restart(
                     crate::usb_diagnosis::time_ms(),

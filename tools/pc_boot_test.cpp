@@ -6,6 +6,7 @@
 
 #include "Fat32.h"
 #include "KernelSet.h"
+#include "KernelState.h"
 #include "Sha256.h"
 #include "BootMemory.h"
 
@@ -26,12 +27,14 @@ struct Image {
     uint32_t clusters;
 
     Image(uint32_t sectors_per_cluster = 1)
-        : bytes(300 * SECTOR, 0), spc(sectors_per_cluster), fat_start(2),
-          data_start(6), clusters((300 - 6) / spc) {
+        : bytes((sectors_per_cluster > 14 ? 20 * sectors_per_cluster + 6 : 300) * SECTOR, 0),
+          spc(sectors_per_cluster), fat_start(2), data_start(6),
+          clusters((bytes.size() / SECTOR - 6) / spc) {
+        const uint32_t total_sectors = bytes.size() / SECTOR;
         bytes[510] = 0x55; bytes[511] = 0xaa;
         bytes[446 + 4] = 0x0c;
         put32(bytes.data() + 446 + 8, 1);
-        put32(bytes.data() + 446 + 12, 299);
+        put32(bytes.data() + 446 + 12, total_sectors - 1);
         uint8_t* bpb = bytes.data() + SECTOR;
         bpb[510] = 0x55; bpb[511] = 0xaa;
         put16(bpb + 11, SECTOR);
@@ -39,7 +42,7 @@ struct Image {
         put16(bpb + 14, 1);
         bpb[16] = 1;
         put16(bpb + 17, 0);
-        put32(bpb + 32, 299);
+        put32(bpb + 32, total_sectors - 1);
         put32(bpb + 36, 4);
         put32(bpb + 44, 2);
         for (uint32_t cluster = 2; cluster < clusters + 2; ++cluster) set_fat(cluster, 0x0fffffff);
@@ -127,10 +130,13 @@ void named_entry(std::vector<uint8_t>& out, const std::string& name, uint8_t att
     }
 }
 
-bool read_sector(void* context, uint64_t lba, uint8_t* output) {
+bool read_sector(void* context, uint64_t lba, uint8_t* output, uint32_t count) {
     Image* image = static_cast<Image*>(context);
-    if (lba >= image->bytes.size() / SECTOR) return false;
-    std::memcpy(output, image->sector(lba), SECTOR);
+    if (count == 0 || lba >= image->bytes.size() / SECTOR ||
+        count > image->bytes.size() / SECTOR - lba) return false;
+    for (uint32_t index = 0; index < count; ++index) {
+        std::memcpy(output + index * SECTOR, image->sector(lba + index), SECTOR);
+    }
     return true;
 }
 
@@ -186,10 +192,23 @@ Image make_image(uint32_t spc, bool long_names = true) {
                         i == 2 ? 164 : SECTOR);
         }
     } else {
-        image.chain({10, 12});
-        std::memcpy(image.sector(image.data_start + (10 - 2) * spc), kernel_data.data(), kernel_data.size());
-        image.chain({11, 13});
-        std::memcpy(image.sector(image.data_start + (11 - 2) * spc), kernel_data.data(), kernel_data.size());
+        const uint32_t sectors_per_cluster = spc;
+        const uint32_t clusters[] = {10, 12};
+        for (uint32_t part = 0; part < 2; ++part) {
+            const uint32_t cluster = clusters[part];
+            image.chain(part == 0 ? std::vector<uint32_t>{10, 12}
+                                  : std::vector<uint32_t>{11, 13});
+            for (uint32_t sector = 0; sector < sectors_per_cluster; ++sector) {
+                const uint32_t offset = (part * 2 + sector) * SECTOR;
+                const uint32_t amount = offset < kernel_data.size()
+                    ? (kernel_data.size() - offset < SECTOR ? kernel_data.size() - offset : SECTOR)
+                    : 0;
+                if (amount != 0) {
+                    std::memcpy(image.sector(image.data_start + (cluster - 2) * spc + sector),
+                                kernel_data.data() + offset, amount);
+                }
+            }
+        }
     }
     return image;
 }
@@ -251,6 +270,24 @@ void test_long_name_limit() {
     assert(file.first_cluster == 21);
 }
 
+void test_used_sectors() {
+    Image image = make_image(8);
+    for (uint32_t cluster = 13; cluster < image.clusters + 2; ++cluster) {
+        image.set_fat(cluster, 0);
+    }
+    Fat32Reader fat;
+    assert(fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
+    uint64_t used = 0;
+    assert(fat.used_sectors(used));
+    assert(used == 5 + 11 * 8);
+
+    for (uint32_t cluster = 2; cluster < image.clusters + 2; ++cluster) {
+        image.set_fat(cluster, 0);
+    }
+    assert(fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
+    assert(!fat.used_sectors(used));
+}
+
 void test_partition_overrun() {
     Image image = make_image(1);
     put32(image.bytes.data() + 446 + 12, 2);
@@ -278,6 +315,20 @@ void test_memory_map() {
     map[20] = 1;
     put64(map.data() + 12, 0x100000);
     assert(!memory_range_usable(map.data(), 0x100000, 1));
+}
+
+void test_boot_state() {
+    BootState state = {42, 0, 1, 3, 2};
+    uint8_t sector[512];
+    boot_state_encode(state, sector);
+    BootState decoded;
+    assert(boot_state_decode(sector, decoded));
+    assert(decoded.sequence == 42 && decoded.candidate == 3 && decoded.trial == 2);
+    sector[16] ^= 1;
+    assert(!boot_state_decode(sector, decoded));
+    BootState resolved;
+    assert(boot_select(0, false, resolved) == BOOT_ACTIVE);
+    assert(resolved.active == 0 && resolved.fallback == 1);
 }
 
 void test_kernel_paths() {
@@ -350,14 +401,17 @@ int main() {
     test_sha();
     test_reader(1);
     test_reader(8);
+    test_reader(64);
     test_reader(1, false);
     test_reader(8, false);
     test_set_validation();
     test_damage();
+    test_used_sectors();
     test_long_name_limit();
     test_partition_overrun();
     test_memory_map();
     test_kernel_paths();
+    test_boot_state();
     std::puts("pc boot host tests passed");
     return 0;
 }

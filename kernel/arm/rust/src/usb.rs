@@ -106,6 +106,14 @@ pub trait Host {
     /// Endpoint numbers exclude the direction bit. Both bulk endpoints use 512 bytes.
     fn bulk_out(&mut self, device: Device, data: &[u8]) -> Result<(), Error>;
     fn bulk_in(&mut self, device: Device, data: &mut [u8]) -> Result<usize, Error>;
+    /// Submits at most one packet of a storage transfer.
+    fn bulk_step(
+        &mut self,
+        _transfer: &mut crate::dwc::engine_run::Run,
+        _data: &mut [u8],
+    ) -> Result<Option<usize>, Error> {
+        Err(Error::Unsupported)
+    }
     /// Returns the directly attached root-port route after reset. Hosts without
     /// a root-port query retain the default unsupported result.
     fn root_route(&mut self) -> Result<Route, Error> {

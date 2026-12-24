@@ -6,6 +6,7 @@ minute, so everything here must be done in about 45 seconds.
 """
 
 import argparse
+import calendar
 import os
 from pathlib import Path
 import re
@@ -157,6 +158,52 @@ def there_and_back():
     return f"up {', '.join(ups)} KB/s, down {', '.join(downs)} KB/s, same content"
 
 
+def small_pages():
+    steps = [], [], []
+    for _ in range(40):
+        times = [time.perf_counter()]
+        with socket.create_connection((HOST, 80), 5) as client:
+            times.append(time.perf_counter())
+            client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            data = client.recv(65536)
+            times.append(time.perf_counter())
+            while part := client.recv(65536):
+                data += part
+        times.append(time.perf_counter())
+        assert data.endswith(PAGE), data
+        for step, start, end in zip(steps, times, times[1:]):
+            step.append((end - start) * 1000)
+    texts = [f"{name} {sorted(step)[20]:.1f} ({min(step):.1f} to {max(step):.1f})"
+             for name, step in zip(("connect", "first byte", "end"), steps)]
+    network = "module" if "netstack" in shell.run("module") else "kernel"
+    return f"{', '.join(texts)} ms; network in the {network}"
+
+
+def large_program():
+    """Sends a program of several MiB, copies it, renames the copy and starts it."""
+    code, up, _ = curl("-T", str(ROOT / "target/board/largetest"), "-o", os.devnull, f"{files}/tmp/big")
+    assert code == 201, code
+    name = "/tmp/A-rather-long-name.program"
+    for command in "cp /tmp/big /tmp/copy", f"mv /tmp/copy {name}":
+        output = shell.run(command)
+        assert output == "", (command, output)
+    started = time.perf_counter()
+    output = shell.run(f"{name} {name}")
+    assert output == "largetest ok\n", output
+    seconds = time.perf_counter() - started
+    shell.run(f"rm /tmp/big {name}")
+    return f"sent with {up:.0f} KB/s, copied, renamed, and run twice in {seconds:.1f} s"
+
+
+def date():
+    text = shell.run("date").strip()
+    numbers = [int(number) for number in re.findall(r"\d+", text)[:6]]
+    assert len(numbers) == 6, text
+    behind = time.time() - calendar.timegm(numbers)
+    assert abs(behind) < 5, f"{text} is {behind:.0f} s behind this PC"
+    return f"{text}, {abs(behind):.0f} s from this PC"
+
+
 def save_records():
     """Keeps what MantOS tells about itself, because it is lost after the run."""
     lines = 0
@@ -189,18 +236,26 @@ def many_programs():
 
 
 check("records", save_records)
+check("date from the internet", date)
 check("a program", shows("hello", "Hello from MantOS!"))
 check("messages between programs", shows("messages test", "messages-test ok"))
 check("speed of messages", shows("messages speed", " us"))
 check("name lookup", shows("nslookup example.com", "Address: "))
 check("ping to the internet", shows("ping -c 2 example.com", " received"))
 check("alloc", shows("worker heap 7 500", "heap ok"))
+check("compress with a foreign crate", shows("worker pack 102400", "pack ok 102400"))
+check("a crash is named", shows("worker fault", "Program stopped by a fault"))
+check("pipe into a file", shows("ls /bin | grep hell > /tmp/found", ""))
+check("file as input", shows("cat < /tmp/found | cat", "hello"))
+check("size and time of a file", shows("ls -l /tmp", time.strftime("%Y-%m-%d ", time.gmtime())))
 check("settings", shows("ls /MantOS/conf", "startup.yml"))
 check("a page from the internet", shows("fetch http://example.com/", "Example Domain"))
 check("file server", file_server)
 time.sleep(0.5)
 check("send a program and start it", send_program)
 check("1 MB there and back", there_and_back)
+check("40 small web pages", small_pages)
+check("a program of 3 MiB", large_program)
 check("many programs", many_programs)
 check("web page", page)
 time.sleep(max(0, appeared + min(options.stay, 280) - time.time()))

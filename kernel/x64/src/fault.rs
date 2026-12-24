@@ -36,5 +36,6 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     if !PANICKING.swap(true, Ordering::Relaxed) {
         let _ = writeln!(Console, "\nKernel {}", info);
     }
+    crate::kernel_update::fault_reset();
     halt()
 }
