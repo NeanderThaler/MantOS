@@ -73,6 +73,10 @@ const SYS_FS_READ_RANGE: u64 = 55;
 const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
 const GFX_MODE_CHECK: u32 = 1 << 31;
+const GFX_MODE_SCALE: u32 = 1 << 30;
+/// Set in [`Image::stride`] if the image's place and size are in pixels of the
+/// screen, when that has more of them than the program.
+pub const IMAGE_NATIVE: u32 = 1 << 31;
 const SYS_PROCESS_NAME: u64 = 58;
 const SYS_NET_INFO: u64 = 59;
 const SYS_TICKS: u64 = 60;
@@ -103,6 +107,7 @@ const SYS_WIFI_SCAN: u64 = 84;
 const SYS_WIFI_NETWORKS: u64 = 85;
 const SYS_WIFI_CONNECT: u64 = 86;
 const SYS_WIFI_STATUS: u64 = 87;
+const SYS_BATTERY: u64 = 100;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -601,12 +606,18 @@ pub fn graphics_draw(commands: &[DrawCommand]) -> bool {
     )
 }
 
+/// Whether all rows of the image lie within `length` bytes.
+fn image_fits(image: &Image, length: usize) -> bool {
+    let rows = usize::try_from(image.height).unwrap_or(0);
+    let width = usize::try_from(image.width).unwrap_or(0);
+    let stride = (image.stride & !IMAGE_NATIVE) as usize;
+    rows != 0 && length >= (rows - 1) * stride + width
+}
+
 /// Draws an image of palette numbers. The palette holds colors made with
 /// `GraphicsInfo::rgb`.
 pub fn graphics_image(image: &Image, pixels: &[u8], palette: &[u32; 256]) -> bool {
-    let rows = usize::try_from(image.height).unwrap_or(0);
-    let width = usize::try_from(image.width).unwrap_or(0);
-    if rows == 0 || pixels.len() < (rows - 1) * image.stride as usize + width {
+    if !image_fits(image, pixels.len()) {
         return false;
     }
     result_equals(
@@ -626,10 +637,39 @@ pub fn graphics_mode(width: u32, height: u32) -> bool {
     result_equals(syscall2(SYS_GFX_MODE, from_u32(width), from_u32(height)), 1)
 }
 
+/// How many pixels of the screen one of the program covers in each direction.
+pub fn graphics_scale() -> u32 {
+    let scale = syscall2(SYS_GFX_MODE, from_u32(GFX_MODE_SCALE), from_u32(0));
+    if result_equals(scale, 2) {
+        2
+    } else {
+        1
+    }
+}
+
 /// Whether the screen can show this size filling it.
 pub fn graphics_mode_fits(width: u32, height: u32) -> bool {
     let checked = width | GFX_MODE_CHECK;
     result_equals(syscall2(SYS_GFX_MODE, from_u32(checked), from_u32(height)), 1)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    /// A cable supplies power, whether the battery is filling or full.
+    pub charging: bool,
+}
+
+/// Returns the battery level, or `None` if there is no battery.
+pub fn battery() -> Option<Battery> {
+    let result = signed_result(syscall1(SYS_BATTERY, ZERO));
+    if result < 0 {
+        return None;
+    }
+    Some(Battery {
+        percent: (result & 0xff) as u8,
+        charging: result & (1 << 8) != 0,
+    })
 }
 
 pub fn graphics_present() -> bool {
@@ -945,4 +985,16 @@ pub fn wifi_status(status: &mut WifiStatus) -> i64 {
         SYS_WIFI_STATUS,
         mut_pointer(core::ptr::addr_of_mut!(*status)),
     ))
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn the_native_bit_is_not_part_of_the_stride() {
+        let image = Image { x: 0, y: 0, width: 4, height: 3, stride: 8 | IMAGE_NATIVE };
+        assert!(image_fits(&image, 2 * 8 + 4));
+        assert!(!image_fits(&image, 2 * 8 + 3));
+    }
 }

@@ -170,7 +170,10 @@ fn diagnose(bus: &mut Bus) {
 }
 
 fn pointer() -> Pointer {
-    Pointer::new(picture::viewport())
+    Pointer::new(
+        picture::DESKTOP_WIDTH as i32,
+        picture::DESKTOP_HEIGHT as i32,
+    )
 }
 
 fn push_mouse(event: MouseEvent) {
@@ -510,6 +513,10 @@ impl Ui {
         let pixels = window_address(screen::FRAMEBUFFER_PHYSICAL) as *mut u32;
         // SAFETY: Only this draws the keyboard's part of the screen.
         unsafe { self.keyboard.draw(pixels, screen::STRIDE / 4) };
+        if picture::desktop_shown() != desktop {
+            // The view changed while drawing, so the keys lie over the desktop.
+            picture::repaint();
+        }
     }
 
     /// Turns the fingers on the desktop into mouse events.
@@ -518,7 +525,6 @@ impl Ui {
         let Some((x, y)) = picture::cursor_position() else {
             return;
         };
-        self.pointer.set_viewport(picture::viewport());
         // Between gestures the desktop has taken all events, and its pointer
         // says where it really is.
         if self.pointer.is_idle() && !fingers.is_empty() && !input::has_mouse() {
