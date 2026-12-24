@@ -6,7 +6,8 @@ use core::ptr::addr_of_mut;
 
 use mantos_core::blocks::order_for;
 use mantos_core::sched::{
-    Scheduler, Switch, Threads, Wait, FIRST_PROCESS_THREAD, IDLE_THREAD,
+    Scheduler, Switch, Threads, Wait, EVENT_ALL, EVENT_PROCESS, FIRST_PROCESS_THREAD,
+    IDLE_THREAD,
 };
 
 use crate::interrupts::{interrupt_restore, interrupt_save, wait_for_interrupt};
@@ -156,7 +157,7 @@ pub fn spawn_user(process: usize, id: u32, entry: usize, stack_end: usize, space
             *scheduler().context(thread) = context;
         }
         scheduler().make_ready(thread, id);
-        scheduler().notify();
+        scheduler().notify(EVENT_PROCESS);
     }
     interrupt_restore(status);
     stack.is_some()
@@ -256,24 +257,29 @@ pub fn wake(thread: usize) {
     locked(|scheduler| scheduler.wake(thread));
 }
 
-/// Tells every thread that something may have changed.
-pub fn notify() {
-    locked(|scheduler| scheduler.notify());
+/// Tells the threads interested in one event kind that it may have changed.
+pub fn notify(kind: u32) {
+    locked(|scheduler| scheduler.notify(kind));
 }
 
-/// Keeps an event for the next wait of the running thread.
-pub fn return_event() {
-    locked(|scheduler| scheduler.return_event());
+/// Keeps events for the next wait of the running thread.
+pub fn return_event(mask: u32) {
+    locked(|scheduler| scheduler.return_event(mask));
 }
 
 /// Sleeps until an event or for a number of ticks. Returns at once if there
 /// was an event since the last call. Returns `false` if the time ran out.
 pub fn wait_event(ticks: u32) -> bool {
+    wait_event_kind(ticks, EVENT_ALL)
+}
+
+/// Like [`wait_event`], but only for the kinds in `mask`.
+pub fn wait_event_kind(ticks: u32, mask: u32) -> bool {
     let status = interrupt_save();
-    if scheduler().wait_event(ticks) == Wait::Reschedule {
+    if scheduler().wait_event_kind(ticks, mask) == Wait::Reschedule {
         schedule();
     }
-    let happened = scheduler().take_event();
+    let happened = scheduler().take_event(mask) != 0;
     interrupt_restore(status);
     happened
 }

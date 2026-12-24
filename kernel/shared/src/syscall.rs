@@ -108,6 +108,7 @@ pub const SYS_PIPE_CREATE: u64 = 90;
 pub const SYS_RUN_STREAM: u64 = 91;
 pub const SYS_READ_STDIN: u64 = 92;
 pub const SYS_WRITE_ERROR: u64 = 93;
+pub const SYS_WAIT_EVENT_KIND: u64 = 94;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -141,6 +142,11 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_WAIT_EVENT => {
             let requested = u32::try_from(first).unwrap_or(u32::MAX);
             u64::from(T::wait_event(requested))
+        }
+        SYS_WAIT_EVENT_KIND => {
+            let requested = u32::try_from(first).unwrap_or(u32::MAX);
+            let mask = u32::try_from(second).unwrap_or(0);
+            u64::from(T::wait_event_kind(requested, mask))
         }
         SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
