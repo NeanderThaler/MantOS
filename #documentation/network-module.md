@@ -1,5 +1,11 @@
 # Network module
 
+**Decision of 2026-12-24:** the network stays in the kernel for now, because it is faster
+there and needs less memory. The branch `agent/netmod` keeps this module complete and
+working. To take it up again, merge the present state into it and run
+`tools/qemu_regression.py` with `--module-network` and `kernel/arm/check_system.py` with
+`--network-module`.
+
 The adapter driver stays in the kernel. The `netstack` user module owns the shared
 TCP/IP stack; the kernel fallback uses the same `mantos-core` sources.
 
