@@ -190,24 +190,27 @@ impl Target for Pi {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        Self::files_with_interrupts(
-            |files| {
-                // The programs of the image are in memory already.
-                if let Ok(program) = files.inner().inner.inner.open(path) {
-                    return memory::load(program).map_err(|error| match error {
-                        memory::LoadError::Invalid => ERROR_INVALID,
-                        memory::LoadError::NotFound => ERROR_NOT_FOUND,
-                        memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-                    });
-                }
-                memory::load_file_stream(files, path).map_err(|error| match error {
-                    memory::LoadError::Invalid => ERROR_INVALID,
-                    memory::LoadError::NotFound => ERROR_NOT_FOUND,
-                    memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-                })
-            },
-        )
-        .unwrap_or(Err(ERROR_NOT_FOUND))
+        // The programs of the image are in memory already.
+        let program = Self::files(|files| files.inner().inner.inner.open(path).ok()).flatten();
+        let loaded = match program {
+            Some(program) => memory::load(program),
+            None => Self::files_with_interrupts(|files| memory::program_length(files, path))
+                .unwrap_or(Err(memory::LoadError::NotFound))
+                .and_then(|length| {
+                    memory::load_reader(
+                        |offset, output| {
+                            let read = |files: &mut PiFiles| files.read_range(path, offset, output);
+                            Self::files_with_interrupts(read).flatten()
+                        },
+                        length,
+                    )
+                }),
+        };
+        loaded.map_err(|error| match error {
+            memory::LoadError::Invalid => ERROR_INVALID,
+            memory::LoadError::NotFound => ERROR_NOT_FOUND,
+            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
+        })
     }
 
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {

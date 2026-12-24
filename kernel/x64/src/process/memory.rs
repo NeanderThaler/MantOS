@@ -220,8 +220,9 @@ fn load_bytes(bytes: &[u8]) -> Result<(Process, u64), LoadError> {
 }
 
 /// Loads a program. Returns the record of its memory and its first address.
+/// Loads a program piece by piece. Other threads may run in between.
 #[inline(never)]
-fn load_reader(
+pub fn load_reader(
     mut read: impl FnMut(u64, &mut [u8]) -> Option<usize>,
     file_length: u64,
 ) -> Result<(Process, u64), LoadError> {
@@ -264,6 +265,7 @@ fn load_reader(
                 if super::anonymous::loaded_physical(directory, address).is_some() {
                     return true;
                 }
+                crate::sched::handle_pending();
                 let page = physical::allocate_page();
                 let Some(page) = page else { return false };
                 if !physical::zero_page(page)
@@ -339,40 +341,12 @@ pub fn map_context(process: &mut Process, pages: u32) -> bool {
     true
 }
 
-#[inline(never)]
-pub fn load_process_image<F: FileSystem>(
-    fs: &mut F,
-    path: &str,
-) -> Result<(Process, u64), LoadError> {
+/// The size of a program file, if it is not too large.
+pub fn program_length<F: FileSystem>(fs: &mut F, path: &str) -> Result<u64, LoadError> {
     if !fs.is_file(path) {
         return Err(LoadError::NotFound);
     }
-    let file_length = match fs.file_size(path) {
-        Some(length) if length <= range::IMAGE_LIMIT => length,
-        Some(_) => return Err(LoadError::Invalid),
-        None => {
-            let mut offset = 0u64;
-            let mut probe = [0; 512];
-            loop {
-                let count = fs.read_range(path, offset, &mut probe).ok_or(LoadError::Invalid)?;
-                if count < probe.len() {
-                    break offset + count as u64;
-                }
-                offset += probe.len() as u64;
-                if offset > range::IMAGE_LIMIT {
-                    return Err(LoadError::Invalid);
-                }
-            }
-        }
-    };
-    load_reader(
-        |offset, output| {
-            let result = fs.read_range(path, offset, output);
-            crate::sched::handle_pending();
-            result
-        },
-        file_length,
-    )
+    fs.file_size(path).filter(|&length| length <= range::IMAGE_LIMIT).ok_or(LoadError::Invalid)
 }
 
 #[inline(never)]

@@ -1714,6 +1714,7 @@ mod tests {
         set_running(Some(first_index), b"");
         set_current_id(first);
         let second = runtime::start::<Machine>("/bin/good", &[]).unwrap();
+        runtime::finish_busy::<Machine>();
         set_running(None, b"");
         set_current_id(7);
         let writers = || locked::<Machine, _>(|io| unsafe { (*find_pipe(io, ends[1]).unwrap()).writers });
