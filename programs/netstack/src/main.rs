@@ -60,6 +60,11 @@ fn frame() -> &'static mut [u8; module::MAX_FRAME] {
     unsafe { &mut *core::ptr::addr_of_mut!(FRAME) }
 }
 
+/// Lets the kernel take and bring frames now, and not only at the next tick.
+fn exchange() {
+    let _ = sdk::network_module_ring(0);
+}
+
 fn settings(mac: [u8; 6]) -> Option<NetworkConfig> {
     let bytes = unsafe { &mut *core::ptr::addr_of_mut!(SETTINGS) };
     let length = sdk::read_file("/MantOS/conf/network.yml", bytes)?;
@@ -222,11 +227,14 @@ fn run() -> u64 {
             ring.dead_overflow = 0;
             reaped = 0;
         }
-        for _ in 0..module::FRAME_SLOTS {
+        for _ in 0..32 {
             let Some(length) = module::pop(&mut ring.to_module, frame()) else {
                 break;
             };
             stack.receive_frame(&frame()[..length]);
+            if ring.to_module.is_empty() {
+                exchange();
+            }
         }
         for _ in 0..32 {
             match service.receive(&mut input, 0) {
@@ -243,17 +251,24 @@ fn run() -> u64 {
             ring.date_seconds = date;
             ring.date_micros = sdk::clock_us();
         }
-        for _ in 0..16 {
+        for _ in 0..64 {
             let Some(bytes) = stack.frame_to_send() else {
                 break;
             };
             if !module::push(&mut ring.to_kernel, bytes) {
-                break;
+                exchange();
+                if !module::push(&mut ring.to_kernel, bytes) {
+                    break;
+                }
             }
             stack.frame_sent();
         }
-        if stack.take_event() {
+        let event = stack.take_event();
+        if event {
             ring.event = 1;
+        }
+        if event || !ring.to_kernel.is_empty() {
+            exchange();
         }
         let current = (stack.config().ip, stack.has_dhcp_lease());
         if current.0 != 0 && current != unsafe { REPORTED } {

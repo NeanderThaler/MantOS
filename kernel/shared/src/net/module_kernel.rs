@@ -272,7 +272,16 @@ pub fn attach<T: Target>(handle: u64, mac: u64) -> i64 {
     0
 }
 
+/// Attaches the ring with this handle. With 0, the module says that it has taken or
+/// queued frames, or has news for programs.
 pub fn attach_call<T: Target>(handle: u64) -> i64 {
+    if handle == 0 {
+        if !active() || unsafe { OWNER } != T::current_id() {
+            return -1;
+        }
+        T::exchange_frames();
+        return 0;
+    }
     let Some(mac) = T::network_mac() else {
         return -1;
     };
