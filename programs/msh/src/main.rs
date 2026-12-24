@@ -340,13 +340,33 @@ fn copy_file(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize
         return;
     }
 
-    let output = file_output();
-    let Some(length) = sys_read_file(&source_path, output) else {
-        path_error(b"cp", source, ": could not read file\n");
+    let source_text = path_text(&source_path);
+    let destination_text = path_text(&destination_path);
+    let (Some(source_text), Some(destination_text)) = (source_text, destination_text) else {
+        path_error(b"cp", source, ": path too long\n");
         return;
     };
-    if !sys_write_file(&destination_path, &output[..length]) {
-        path_error(b"cp", destination, ": could not write file\n");
+    let Some(mut input) = sdk::File::open(source_text) else {
+        path_error(b"cp", source, ": could not open file\n");
+        return;
+    };
+    let Some(mut output) = sdk::File::create(destination_text) else {
+        path_error(b"cp", destination, ": could not create file\n");
+        return;
+    };
+    let buffer = file_output();
+    loop {
+        let Some(length) = input.read(buffer) else {
+            path_error(b"cp", source, ": could not read file\n");
+            return;
+        };
+        if length == 0 {
+            break;
+        }
+        if output.write(&buffer[..length]) != Some(length) {
+            path_error(b"cp", destination, ": could not write file\n");
+            return;
+        }
     }
 }
 

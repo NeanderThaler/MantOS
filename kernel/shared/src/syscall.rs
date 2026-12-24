@@ -125,6 +125,12 @@ pub const SYS_KERNEL_INSTALL: u64 = 95;
 pub const SYS_BATTERY: u64 = 100;
 pub const SYS_FS_RENAME: u64 = 106;
 pub const SYS_FS_SET_LENGTH: u64 = 107;
+pub const SYS_FILE_OPEN: u64 = 108;
+pub const SYS_FILE_READ: u64 = 109;
+pub const SYS_FILE_WRITE: u64 = 120;
+pub const SYS_FILE_SEEK: u64 = 121;
+pub const SYS_FILE_CLOSE: u64 = 122;
+pub const SYS_FILE_STATUS: u64 = 123;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -218,6 +224,12 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_FS_SET_LENGTH => file_calls::set_length::<T>(first, second),
         SYS_FS_EXISTS => file_calls::exists::<T>(first),
         SYS_FS_IS_DIR => file_calls::is_directory::<T>(first),
+        SYS_FILE_OPEN => crate::io::open_file_call::<T>(first, second),
+        SYS_FILE_READ => crate::io::read_file_call::<T>(first, second, third),
+        SYS_FILE_WRITE => crate::io::write_file_call::<T>(first, second, third),
+        SYS_FILE_SEEK => crate::io::seek_file_call::<T>(first, second),
+        SYS_FILE_CLOSE => crate::io::close_file_call::<T>(first),
+        SYS_FILE_STATUS => crate::io::file_status_call::<T>(first, second),
         SYS_KERNEL_INSTALL => u64::MAX,
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
         SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,

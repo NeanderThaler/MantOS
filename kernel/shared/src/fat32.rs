@@ -461,6 +461,160 @@ impl<B: BlockDevice> Fat32<B> {
         self.append_result(path, input)
     }
 
+    /// Writes at a position without replacing an existing cluster chain.
+    #[inline(never)]
+    pub fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> Result<(), Fat32Error> {
+        self.read_position = None;
+        let end = offset.checked_add(input.len() as u64).ok_or(Fat32Error::NoSpace)?;
+        if end > u64::from(u32::MAX) {
+            return Err(Fat32Error::NoSpace);
+        }
+        let entry = self.find_file(path)?;
+        let old_size = entry.file_size as usize;
+        if old_size != 0 {
+            self.validate_file_chain(entry.first_cluster, old_size)?;
+        }
+        if offset > old_size as u64 {
+            self.append_zeros(path, offset - old_size as u64)?;
+        }
+        let old_size = self.file_size(path)? as usize;
+        if offset < old_size as u64 {
+            let count = input.len().min(old_size - offset as usize);
+            self.overwrite_existing(path, offset, &input[..count])?;
+            if count == input.len() {
+                return Ok(());
+            }
+            return self.append_file(path, &input[count..]);
+        }
+        self.append_file(path, input)
+    }
+
+    #[inline(never)]
+    fn append_zeros(&mut self, path: &str, count: u64) -> Result<(), Fat32Error> {
+        if count == 0 {
+            return Ok(());
+        }
+        let count = usize::try_from(count).map_err(|_| Fat32Error::NoSpace)?;
+        let entry = self.find_file(path)?;
+        let old_size = entry.file_size as usize;
+        let new_size = old_size.checked_add(count).ok_or(Fat32Error::NoSpace)?;
+        let new_size_u32 = u32::try_from(new_size).map_err(|_| Fat32Error::NoSpace)?;
+        if old_size == 0 {
+            let allocation = self.allocate_chain(self.required_clusters(new_size)?)?;
+            if let Err(error) = self
+                .stage_file_data(0, 0, allocation.first, &[], allocation.count, new_size)
+                .and_then(|()| self.flush())
+            {
+                return self.rollback_append(allocation.first, error);
+            }
+            if let Err(error) = self.update_directory_entry(
+                &entry,
+                allocation.first,
+                new_size_u32,
+            ) {
+                return self.rollback_append(allocation.first, error);
+            }
+            self.flush()?;
+            if entry.first_cluster != 0 {
+                self.free_chain(entry.first_cluster)?;
+                self.flush()?;
+            }
+            return Ok(());
+        }
+        let last = self
+            .last_cluster(entry.first_cluster, old_size)?
+            .ok_or(Fat32Error::Corrupt)?;
+        let cluster_bytes = self.cluster_bytes()?;
+        let used = match old_size % cluster_bytes {
+            0 => cluster_bytes,
+            used => used,
+        };
+        let inside = count.min(cluster_bytes - used);
+        let behind = count - inside;
+        let allocation = self.allocate_chain(self.required_clusters(behind)?)?;
+        let staged = (|| {
+            let zeros = [0u8; SECTOR_SIZE];
+            let mut at = used;
+            let mut left = inside;
+            while left != 0 {
+                let amount = left.min(SECTOR_SIZE);
+                self.fill_cluster(last, at, &zeros[..amount])?;
+                at += amount;
+                left -= amount;
+            }
+            self.stage_file_data(0, 0, allocation.first, &[], allocation.count, behind)
+        })()
+        .and_then(|()| self.flush());
+        if let Err(error) = staged {
+            return self.rollback_append(allocation.first, error);
+        }
+        if allocation.count != 0 {
+            let end = self.next_cluster(last)?;
+            if let Err(failure) = self.set_fat_entry(last, end, allocation.first) {
+                return self.rollback_append(allocation.first, failure.error);
+            }
+            if let Err(error) = self.flush() {
+                return self.unlink_append(last, end, allocation.first, error);
+            }
+            if let Err(error) = self.update_directory_entry(
+                &entry,
+                entry.first_cluster,
+                new_size_u32,
+            ) {
+                return self.unlink_append(last, end, allocation.first, error);
+            }
+        } else {
+            self.update_directory_entry(&entry, entry.first_cluster, new_size_u32)?;
+        }
+        self.flush()
+    }
+
+    #[inline(never)]
+    fn overwrite_existing(
+        &mut self,
+        path: &str,
+        offset: u64,
+        input: &[u8],
+    ) -> Result<(), Fat32Error> {
+        let entry = self.find_file(path)?;
+        let old_size = u64::from(entry.file_size);
+        let end = offset.checked_add(input.len() as u64).ok_or(Fat32Error::NoSpace)?;
+        if end > old_size {
+            return Err(Fat32Error::NoSpace);
+        }
+        let cluster_bytes = self.cluster_bytes()? as u64;
+        let mut cluster = entry.first_cluster;
+        for _ in 0..offset / cluster_bytes {
+            cluster = self.next_cluster(cluster)?;
+            if cluster >= FAT32_EOC || !self.is_valid_cluster(cluster) {
+                return Err(Fat32Error::Corrupt);
+            }
+        }
+        let mut sector = (offset % cluster_bytes) / SECTOR_SIZE as u64;
+        let mut position = offset;
+        let mut rest = input;
+        while !rest.is_empty() {
+            let start = (position % SECTOR_SIZE as u64) as usize;
+            let count = rest.len().min(SECTOR_SIZE - start);
+            let lba = self.cluster_lba(cluster, sector)?;
+            let mut bytes = [0u8; SECTOR_SIZE];
+            self.device.read_sector(lba, &mut bytes)?;
+            bytes[start..start + count].copy_from_slice(&rest[..count]);
+            self.device.write_sector(lba, &bytes)?;
+            position += count as u64;
+            rest = &rest[count..];
+            if !rest.is_empty() && position % SECTOR_SIZE as u64 == 0 {
+                let Some((next_cluster, next_sector)) = self.advance_position(cluster, sector)?
+                else {
+                    return Err(Fat32Error::Corrupt);
+                };
+                cluster = next_cluster;
+                sector = next_sector;
+            }
+        }
+        self.flush()
+    }
+
     /// Creates a file or replaces its contents using copy-on-write.
     pub fn write_file(&mut self, path: &str, input: &[u8]) -> Result<(), Fat32Error> {
         self.write_result(path, input, true)
@@ -2478,6 +2632,15 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
 
     fn append(&mut self, path: &str, input: &[u8]) -> bool {
         self.append_file(path, input).is_ok()
+    }
+
+    fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
+        Fat32::write_at(self, path, offset, input).is_ok()
+    }
+
+    fn identity(&mut self, path: &str) -> Option<u64> {
+        let entry = self.find_file(path).ok()?;
+        Some(entry.directory_lba.wrapping_mul(SECTOR_SIZE as u64) + entry.directory_offset as u64)
     }
 
     fn is_file(&mut self, path: &str) -> bool {
