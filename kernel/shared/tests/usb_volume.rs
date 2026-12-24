@@ -120,6 +120,14 @@ fn only_the_one_fat32_partition_is_accessible() {
         .write_sector(START + PARTITION_SECTORS - 1, &[0x5a; SECTOR_SIZE])
         .unwrap();
     assert_eq!(device.device().writes, [START + PARTITION_SECTORS - 1]);
+
+    // A run may not leave the partition either.
+    let mut two = [0x5a; 2 * SECTOR_SIZE];
+    for start in [START - 1, START + PARTITION_SECTORS - 1] {
+        assert_eq!(device.write_sectors(start, &two), Err(BlockError::OutOfBounds));
+        assert_eq!(device.read_sectors(start, &mut two), Err(BlockError::OutOfBounds));
+    }
+    assert_eq!(device.device().writes.len(), 1);
 }
 
 #[test]

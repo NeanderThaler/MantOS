@@ -72,7 +72,6 @@ test-modules = []
 # Allows the USB-storage diagnostic to write one sector. Never enable in the normal image.
 usb-storage-write = []
 # Runs the disposable FAT32 persistence diagnostic in the system image.
-usb-files-test = []
 # Mirror the kernel console to the firmware framebuffer (system image only).
 hdmi = []
 

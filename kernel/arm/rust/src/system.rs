@@ -254,8 +254,6 @@ fn fail(stage: Stage) -> ! {
 }
 
 extern "C" fn first() {
-    #[cfg(feature = "usb-files-test")]
-    usb_files::files_diagnostic();
     #[cfg(feature = "usb-storage-write")]
     usb_thread::storage_diagnostic();
     let result = run();

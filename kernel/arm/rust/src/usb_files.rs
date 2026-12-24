@@ -6,11 +6,9 @@
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
-#[cfg(feature = "usb-files-test")]
-use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use mantos_core::block::{BlockDevice, BlockError, Sector};
+use mantos_core::block::{validate_sectors, BlockDevice, BlockError, Sector};
 use mantos_core::fat32::Fat32;
 use mantos_core::files::FileSystem;
 use mantos_core::runtime;
@@ -31,18 +29,12 @@ struct UsbDevice {
 
 impl UsbDevice {
     const fn new() -> Self {
-        Self {
-            last_lba: 0,
-            failed: false,
-        }
+        Self { last_lba: 0, failed: false }
     }
 
-    fn error(error: Error) -> BlockError {
-        match error {
-            Error::Buffer => BlockError::InvalidBufferLength,
-            Error::Disconnected => BlockError::ReadFailed,
-            _ => BlockError::ReadFailed,
-        }
+    fn check(&mut self, result: Result<(), Error>, error: BlockError) -> Result<(), BlockError> {
+        self.failed |= matches!(result, Err(Error::Disconnected | Error::Timeout));
+        result.map_err(|_| error)
     }
 }
 
@@ -52,41 +44,26 @@ impl BlockDevice for UsbDevice {
     }
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
-        self.last_lba = lba;
-        match usb_thread::read_sectors(lba, buffer) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                if matches!(error, Error::Disconnected | Error::Timeout) {
-                    self.failed = true;
-                }
-                Err(Self::error(error))
-            }
-        }
+        self.read_sectors(lba, buffer)
     }
 
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        self.write_sectors(lba, buffer)
+    }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        validate_sectors(lba, self.sector_count(), buffer.len())?;
+        self.check(usb_thread::read_sectors(lba, buffer), BlockError::ReadFailed)
+    }
+
+    fn write_sectors(&mut self, lba: u64, buffer: &[u8]) -> Result<(), BlockError> {
+        validate_sectors(lba, self.sector_count(), buffer.len())?;
         self.last_lba = lba;
-        match usb_thread::write_sectors(lba, buffer) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                if matches!(error, Error::Disconnected | Error::Timeout) {
-                    self.failed = true;
-                }
-                Err(BlockError::WriteFailed)
-            }
-        }
+        self.check(usb_thread::write_sectors(lba, buffer), BlockError::WriteFailed)
     }
 
     fn flush(&mut self) -> Result<(), BlockError> {
-        match usb_thread::synchronize(self.last_lba) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                if matches!(error, Error::Disconnected | Error::Timeout) {
-                    self.failed = true;
-                }
-                Err(BlockError::WriteFailed)
-            }
-        }
+        self.check(usb_thread::synchronize(self.last_lba), BlockError::WriteFailed)
     }
 }
 
@@ -252,72 +229,4 @@ impl FileSystem for Name {
 pub fn name() -> &'static mut dyn FileSystem {
     static mut NAME: Name = Name;
     unsafe { &mut *addr_of_mut!(NAME) }
-}
-
-#[cfg(feature = "usb-files-test")]
-#[no_mangle]
-pub static USB_FILES_DIAGNOSTIC: AtomicU32 = AtomicU32::new(0);
-
-#[cfg(feature = "usb-files-test")]
-pub extern "C" fn files_diagnostic() {
-    const DATA: &[u8] = b"MantOS USB FAT32 persistence\n";
-    const ROOT: &str = "/usb/persist.txt";
-    const FOLDER: &str = "/usb/testdir";
-    const NESTED: &str = "/usb/testdir/data.txt";
-    const TEMP: &str = "/usb/delete.txt";
-    let started = crate::usb_thread::now_ms_for_test();
-    loop {
-        if STATE.generation().is_none() {
-            if crate::usb_thread::now_ms_for_test().saturating_sub(started) >= 15_000 {
-                USB_FILES_DIAGNOSTIC.store(2, Ordering::Release);
-                return;
-            }
-            sched::wait_event(10);
-            continue;
-        }
-        let result = with(|files| {
-            if !files.is_file(ROOT) && !files.write(ROOT, DATA) {
-                return false;
-            }
-            if !files.is_directory(FOLDER) && !files.create_directory(FOLDER) {
-                return false;
-            }
-            if !files.is_file(NESTED) && !files.write(NESTED, DATA) {
-                return false;
-            }
-            let mut root = [0; 64];
-            let mut nested = [0; 64];
-            let root_len = files.read(ROOT, &mut root);
-            let nested_len = files.read(NESTED, &mut nested);
-            if root_len != Some(DATA.len()) || nested_len != Some(DATA.len()) {
-                return false;
-            }
-            if &root[..DATA.len()] != DATA || &nested[..DATA.len()] != DATA {
-                return false;
-            }
-            if !files.write(TEMP, DATA) || !files.delete(TEMP) || files.is_file(TEMP) {
-                return false;
-            }
-            files.list("/usb", &mut |_, _| {})
-                && files.list(FOLDER, &mut |_, _| {})
-        });
-        match result {
-            Some(true) => {
-                USB_FILES_DIAGNOSTIC.store(1, Ordering::Release);
-                let _ = writeln!(Console, "USB files diagnostic: passed");
-                return;
-            }
-            Some(false) => {
-                USB_FILES_DIAGNOSTIC.store(3, Ordering::Release);
-                let _ = writeln!(Console, "USB files diagnostic: failed");
-                return;
-            }
-            None => {}
-        }
-        if crate::usb_thread::now_ms_for_test().saturating_sub(started) >= 20_000 {
-            USB_FILES_DIAGNOSTIC.store(3, Ordering::Release);
-            return;
-        }
-        sched::wait_event(10);
-    }
 }

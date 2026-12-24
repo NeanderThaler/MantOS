@@ -24,7 +24,7 @@ def output(*args):
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
           kernel=None, serial_network=False, hid=False, usb_diagnosis=False, test_modules=False,
-          usb_storage_write=False, usb_files_test=False):
+          usb_storage_write=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -86,7 +86,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         ("native-log-write", write), ("ethernet-log", sd_log), ("serial-network", serial_network),
         ("hdmi", kernel == "mantos-system"), ("usb-thread", kernel == "mantos-system"),
         ("usb-diagnosis", usb_diagnosis), ("test-modules", test_modules),
-        ("usb-storage-write", usb_storage_write), ("usb-files-test", usb_files_test)) if enabled]
+        ("usb-storage-write", usb_storage_write)) if enabled]
     features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
@@ -283,8 +283,6 @@ if __name__ == "__main__":
                         help="with --system: show USB diagnostics if the network does not start")
     parser.add_argument("--usb-storage-write", action="store_true",
                         help="with --system: enable the USB-stick write diagnostic")
-    parser.add_argument("--usb-files-test", action="store_true",
-                        help="with --system: run the disposable USB FAT32 persistence test")
     parser.add_argument("--startup", nargs="+", metavar="COMMAND",
                         default=["/bin/status", "/bin/webserver", "/bin/telnetd", "/bin/fileserver"],
                         help="with --system: programs that start after boot")
@@ -323,8 +321,6 @@ if __name__ == "__main__":
         parser.error("--serial-network requires --system")
     if args.usb_storage_write and not args.system:
         parser.error("--usb-storage-write requires --system")
-    if args.usb_files_test and not args.system:
-        parser.error("--usb-files-test requires --system")
     if args.usb_diagnosis and not args.system:
         parser.error("--usb-diagnosis requires --system")
     if args.usb_diagnosis and args.serial_network:
@@ -374,7 +370,7 @@ if __name__ == "__main__":
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
                                         args.sd_log, args.display, kernel, args.serial_network,
                                         args.hid, args.usb_diagnosis, args.test_modules,
-                                        args.usb_storage_write, args.usb_files_test)
+                                        args.usb_storage_write)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,

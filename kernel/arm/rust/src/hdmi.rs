@@ -198,8 +198,10 @@ mod hardware {
         }
     }
 
-    fn read_log() {
+    /// Takes the new text of the log. Returns `false` if there is none.
+    fn read_log() -> bool {
         let mut output = [0; 512];
+        let mut changed = false;
         loop {
             let status = interrupt_save();
             let (length, lost) = unsafe {
@@ -214,8 +216,9 @@ mod hardware {
                 }
             }
             if length == 0 {
-                break;
+                return changed || lost != 0;
             }
+            changed = true;
             for &byte in &output[..length] {
                 unsafe { (*addr_of_mut!(TEXT)).feed(byte) };
             }
@@ -249,10 +252,10 @@ mod hardware {
         board::drain();
     }
 
-    fn update_header(now: u64) {
+    fn update_header(now: u64) -> bool {
         let due = unsafe { LAST_HEADER }.map_or(true, |last| now.wrapping_sub(last) >= TICK_HZ);
         if !due {
-            return;
+            return false;
         }
         unsafe { LAST_HEADER = Some(now) };
         let memory = memory::total() / (1024 * 1024);
@@ -265,12 +268,14 @@ mod hardware {
             now / TICK_HZ
         );
         unsafe { (*addr_of_mut!(TEXT)).set_header(header.as_bytes()) };
+        true
     }
 
     fn update() {
-        read_log();
-        update_header(sched::cpu_stats().0);
-        unsafe { draw() };
+        let text = read_log();
+        if update_header(sched::cpu_stats().0) || text {
+            unsafe { draw() };
+        }
     }
 
     /// Draws the rest of the log for a failure. Interrupts stay as they are, so
@@ -284,11 +289,12 @@ mod hardware {
     pub extern "C" fn thread() {
         loop {
             if mapping().is_none() {
-                sched::wait_event(100);
+                sched::wait_event_kind(100, 0);
                 continue;
             }
             update();
-            sched::wait_event(1);
+            // Not at every event: comparing the whole text takes a while.
+            sched::wait_event_kind(5, 0);
         }
     }
 }

@@ -510,7 +510,7 @@ class System(Machine):
             extra += ("-device", "usb-kbd")
         if storage:
             extra += ("-drive", f"if=none,id=stick,format=raw,file={storage}",
-                      "-device", "usb-storage,drive=stick")
+                      "-device", "usb-storage,id=stick,drive=stick")
         # The keyboard of QEMU follows the real time, and hashing a password would take
         # too long in the slow virtual time.
         real_time = real_time or keyboard or neighbor or storage
@@ -686,46 +686,115 @@ def make_usb_fat32(path):
                    check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
+class StickUser(Neighbor):
+    """Uses `/usb` through msh, once per start of the machine."""
+
+    def __init__(self, directory, session):
+        super().__init__(directory)
+        self.session = session
+
+    def run(self):
+        try:
+            self.link, _ = self.server.accept()
+            self.link.settimeout(60)
+            self.resolve()
+            self.telnet = Connection(self, 23)
+            self.telnet.wait_for(b"Password: ")
+            self.telnet.send(PASSWORD + b"\r\n")
+            self.telnet.wait_for(b"msh> ")
+            self.wait_for_stick(True)
+            self.session(self)
+        except Exception as error:
+            self.error = f"{type(error).__name__}: {error}"
+
+    def command(self, text):
+        self.telnet.send(text.encode() + b"\r\n")
+        output = self.telnet.wait_for(b"msh> ").decode("utf-8", "replace")
+        return output.removeprefix(text + "\r\n").removesuffix("msh> ")
+
+    def expect(self, text, answer):
+        output = self.command(text)
+        assert output == answer, f"{text}: {output!r} instead of {answer!r}"
+
+    def wait_for_stick(self, present):
+        deadline = time.monotonic() + 40
+        while ("usb/\r\n" in self.command("ls /")) != present:
+            assert time.monotonic() < deadline, f"the stick is not {'there' if present else 'gone'}"
+            time.sleep(0.3)
+
+
 def check_usb_files(qemu, image, tree, directory):
-    """Writes /usb, restarts QEMU, reads it again, and checks the raw image."""
+    """Files on a stick: several users at once, Ctrl+C, a restart, and pulling it out."""
     stick = directory / "stick.img"
     make_usb_fat32(stick)
-    before = stick.stat().st_size
-    for _ in range(2):
-        machine = System(qemu, image, tree, directory, storage=stick)
+    size = 1024 * 1024
+    total = 0x811C9DC5
+    for _ in range(size):
+        total = ((total ^ 37) * 0x01000193) & 0xFFFFFFFF
+    times = {}
+
+    def first(user):
+        user.expect("mkdir /usb/dir", "")
+        user.expect("cat /HELLO.txt > /usb/dir/hello.txt", "")
+        user.expect("cat /HELLO.txt >> /usb/dir/hello.txt", "")
+        user.expect("cat < /usb/dir/hello.txt", "Hello\r\nHello\r\n")
+        user.expect("cat /HELLO.txt > /usb/gone.txt", "")
+        user.expect("rm /usb/gone.txt", "")
+        user.command("worker write-keep")
+        started = time.monotonic()
+        user.expect("cat < /tmp/large.bin > /usb/large.bin", "")
+        times["write"] = time.monotonic() - started
+        # Both ends use the stick, and the later programs start while the first one reads it.
+        user.expect("cat < /usb/large.bin | cat | cat | cat > /usb/copy.bin", "")
+        for name in "large", "copy":
+            user.expect(f"worker verify /usb/{name}.bin {size} {total}", "verify-ok\r\n")
+        # Ctrl+C in the middle of a copy leaves the volume usable.
+        user.telnet.send(b"cat < /usb/large.bin | cat > /usb/cut.bin\r\n")
+        time.sleep(0.4)
+        user.telnet.send(b"\x03")
+        assert b"^C" in user.telnet.wait_for(b"msh> "), "Ctrl+C did not end the copy"
+        user.expect("rm /usb/cut.bin", "")
+        user.expect("rm /usb/copy.bin", "")
+        user.expect("ls /usb/dir", "hello.txt\r\n")
+        # Its record is freed when the next program starts. The display has a shell, too.
+        user.expect("hello", "Hello from MantOS!\r\n")
+        processes = user.command("ps")
+        assert processes.count(" msh\r\n") == 2, f"a killed program is left: {processes}"
+
+    def second(user):
+        user.expect("cat /usb/dir/hello.txt", "Hello\r\nHello\r\n")
+        started = time.monotonic()
+        user.expect(f"worker verify /usb/large.bin {size} {total}", "verify-ok\r\n")
+        times["read"] = time.monotonic() - started
+        user.machine.call("device_del", id="stick")
+        user.wait_for_stick(False)
+        assert "Could not" in user.command("cat /usb/dir/hello.txt")
+        user.expect("cat /HELLO.txt", "Hello\r\n")
+
+    for number, session in enumerate((first, second)):
+        place = directory / str(number)
+        place.mkdir()
+        user = StickUser(place, session)
+        user.thread.start()
+        user.machine = System(qemu, image, tree, place, user, storage=stick)
         try:
-            deadline = time.monotonic() + 60
-            while not (result := machine.word(machine.symbol("USB_FILES_DIAGNOSTIC"))):
-                if time.monotonic() >= deadline:
-                    raise AssertionError("USB FAT32 diagnostic did not finish")
-                time.sleep(0.1)
-            if result != 1:
-                log = directory / "usb-serial.log"
-                text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
-                raise AssertionError(f"USB FAT32 diagnostic result {result}\n{text}")
+            user.thread.join(300)
+            assert not user.thread.is_alive(), "the session did not end"
+            assert user.error is None, user.error
         finally:
-            machine.process.kill()
-    after = stick.stat().st_size
-    assert before == after == 64 * 1024 * 1024
+            user.machine.process.kill()
+            user.machine.process.wait()
     partition = directory / "partition.img"
     with stick.open("rb") as source, partition.open("wb") as destination:
         source.seek(8 * 512)
         shutil.copyfileobj(source, destination)
     checked = subprocess.run(["fsck.fat", "-n", str(partition)],
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if checked.returncode:
-        log = directory / "usb-serial.log"
-        text = log.read_text(errors="replace")[-4000:] if log.exists() else "no serial log"
-        raise AssertionError(f"fsck.fat failed:\n{checked.stdout}\n{checked.stderr}\n{text}")
-    listing = subprocess.run(["mdir", "-i", f"{stick}@@{8 * 512}", "::"],
-                             check=True, stdout=subprocess.PIPE, text=True).stdout
-    normalized = listing.lower().replace(" ", "")
-    assert "persisttxt" in normalized and "testdir" in normalized, listing
-    assert "deletetxt" not in normalized, listing
-    content = subprocess.run(["mtype", "-i", f"{stick}@@{8 * 512}", "::persist.txt"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert checked.returncode == 0, f"fsck.fat: {checked.stdout}"
+    content = subprocess.run(["mtype", "-i", str(partition), "::dir/hello.txt"],
                              check=True, stdout=subprocess.PIPE).stdout
-    assert content == b"MantOS USB FAT32 persistence\n", content
-    print(f"      USB FAT32 image {before} -> {after} bytes; restart read persisted files")
+    assert content == b"Hello\nHello\n", content
+    print(f"      4 MiB written in {times['write']:.1f} s, 1 MiB read in {times['read']:.1f} s")
 
 
 def check_shell(qemu, image, tree, directory, keys=""):
@@ -856,7 +925,6 @@ def main():
     networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     usb_storage = keep(build("--seconds", "0", "--serial-network", "--usb-storage-write"), "mantos-usb-storage")
-    usb_files = keep(build("--seconds", "0", "--serial-network", "--usb-files-test"), "mantos-usb-files")
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
     board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
@@ -885,8 +953,8 @@ def main():
             lambda path: check_hang(args.qemu, unlimited, tree, path),
         "USB stick reads and writes its raw image": lambda path: check_usb_storage(
             args.qemu, usb_storage, tree, path),
-        "USB FAT32 files persist across a restart": lambda path: check_usb_files(
-            args.qemu, usb_files, tree, path),
+        "msh keeps files on a USB stick": lambda path: check_usb_files(
+            args.qemu, unlimited, tree, path),
         "restart ends an unlimited run with a watchdog reset":
             lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":
