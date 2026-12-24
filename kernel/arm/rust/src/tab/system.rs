@@ -106,13 +106,7 @@ static FILES: [RamEntry; 5] = [
     ),
     RamEntry::directory(
         "wallpapers",
-        &[
-            wallpaper!("1280x800"),
-            wallpaper!("1440x900"),
-            wallpaper!("1680x1050"),
-            wallpaper!("1920x1200"),
-            wallpaper!("2560x1600"),
-        ],
+        &[wallpaper!("2560x1600")],
     ),
     RamEntry::directory(
         "www",

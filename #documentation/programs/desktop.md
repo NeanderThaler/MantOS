@@ -2,7 +2,27 @@
 
 `desktop` is a separate user-mode graphical process. It uses the [MantOS SDK](sdk.md) to query the framebuffer, draw through kernel syscalls, and consume keyboard and mouse events. The kernel shell starts `/bin/desktop`; the process is not part of the text-mode `msh` shell.
 
-It opens with a welcome screen. Click **New shell** or press F2 to open a terminal window with its own `msh`. The menu can also open the graphical **Calculator**, **Notepad**, **Wi-Fi**, the text editor, or the process list. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
+It opens with a welcome screen. Choose a program from the **MantOS menu** at the left of the taskbar, or press F2 to open a terminal window with its own `msh`. The menu offers shells, the graphical **Calculator**, **Notepad** and **Wi-Fi**, the text editor and the process list. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
+
+## Design
+
+The look is called Nightfall ([theme.rs](../../programs/gui/src/theme.rs)): a dark green desktop, windows `#07110f`, taskbar `#07130f`, idle title bars `#0d251e`, the focused one `#174534`, dividers `#24493a`, the focus edge `#4b7f56`, text `#f1f7ee`, muted text `#a4b8af` and the lime accent `#bcfa73`. All windows float freely; there is no tiled mode.
+
+| Part | Size in pixels of the screen size |
+| --- | --- |
+| Taskbar, flush with the bottom | 56 high |
+| Menu button | 172 wide, 72 below a screen width of 1200 |
+| Running windows, from the left | 44 high, up to 180 wide |
+| System area at the right | 340 wide, 184 below 1200 |
+| Icons in the taskbar and menu | 24 × 24, 16 × 16 below 1200 |
+| Title bar | 38 high |
+| Title bar buttons | 44 wide each |
+| Corner that resizes | 32 × 32, not for a window filling the screen |
+| Menu rows | 44 high, screen sizes 36 |
+
+One rectangle per control is used both for painting and for clicks. A test builds a reference scene at 1280×800 with Notepad at 1/1/58/65 percent of the space above the taskbar, Calculator at 67/2/32/96 and a shell in front at 10/57/54/43, and checks that it fits and that small changes repaint only part of the screen.
+
+Windows, the System panel, the menu and the taskbar's buttons have smooth corners, and windows, panel and menu cast a soft shadow, deeper for the window in front. The kernel mixes both into the picture at full resolution (draw commands `ROUNDED` and `SHADOW` of [call 19](../syscalls.md)). A window filling the screen or a half of it has no shadow.
 
 ## Controls
 
@@ -12,7 +32,7 @@ It opens with a welcome screen. Click **New shell** or press F2 to open a termin
 | F2 | Open a shell |
 | F3 | Go to the next window |
 | F4 | Fill the screen with the active window, or put it back |
-| F6 | Change the layout: grid, one large window beside the rest, cascade |
+| F6 | Arrange the windows once: grid, one large window beside the rest, cascade |
 | F7 | Open the graphical notepad |
 | F8 | Open the graphical calculator |
 | F9 | Close the active window |
@@ -27,23 +47,22 @@ The function keys, scrolling, copying and pasting never reach a shell. Ctrl+C do
 
 With the mouse:
 
-- drag a title bar to move a window, or to the left, right or top edge of the screen to fill that half or the whole screen;
+- drag a title bar to move a window, or to the left, right or top edge of the screen to fill that half or the whole screen; other windows stay where they are;
 - drag the bottom-right corner to resize a window;
-- use the title-bar buttons to hide, fill the screen, or close;
+- use the title-bar buttons to hide, fill the screen or put it back, or close;
 - drag over text to select it, and click to remove the selection;
 - right-click a window to copy its selection, or to paste if nothing is selected;
 - turn the wheel to scroll through earlier output of the window under the pointer, active or not;
-- click a window in the taskbar to show it, or the active one to hide it;
+- click a window in the taskbar to show it, or the active one to hide it; a hidden one is only outlined there;
 - click calculator or notepad buttons with the mouse, or use their keyboard controls;
 - use Notepad's **Plain** and **Preview** buttons or F5 to switch between editing and read-only Markdown view;
-- use the three taskbar icons to arrange all visible windows;
-- click the process count to open the System panel.
+- click the system area at the right of the taskbar to open the System panel.
 
 While selecting, turn the wheel or move the pointer above or below the window to reach more text. Copying joins lines that were only broken to fit the window, and leaves out empty space at line ends. The selection stays on its text while the window scrolls, and disappears when that text changes. Pasted line ends act like Enter, so **every complete pasted line runs as a command** in a shell.
 
 To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/MantOS/conf/desktop.yml`, see [Settings](../settings.md).
 
-The System panel shows the process count as `Processes  N`, lists active processes by PID with their CPU time, and updates once a second. It retains 16 entries and uses the last visible row for the number more when necessary. The taskbar shows `N processes` without a process maximum. The kernel does not report program names, so only the desktop and its own shells have one.
+The system area of the taskbar shows the number of processes, on wide screens the used memory, and a Wi-Fi sign while the Wi-Fi is logged in; on the Galaxy Tab also the battery, with its percentage on wide screens and a bolt in it while a cable supplies power; nothing is shown that the system does not report. There is no clock, because the kernel only knows the time since the start. The System panel shows the process count as `Processes  N` and the used and total memory, lists active processes by PID with their CPU time, and updates once a second. It retains 16 entries and uses the last visible row for the number more when necessary. The kernel does not report program names, so only the desktop and the programs of its own windows have one.
 
 Programs started from a shell, such as `top` and `hello`, read and write in its window. Closing a window ends its shell and every program started there. A window also closes when its shell ends.
 
@@ -83,7 +102,7 @@ Calculator-sized frames use the original 128-command payload. Applications can o
 
 ## Screen sizes
 
-The menu offers those of 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200, 2560×1440 and 2560×1600 that fill the screen: all of them on the PC, those with the ratio 16:10 on the [Galaxy Tab S](../galaxy-tab.md). Without a saved choice, the desktop keeps the size the system starts with, 1920×1080 on the PC. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
+The menu offers those of 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200, 2560×1440 and 2560×1600 that the display supports. The [Galaxy Tab S](../galaxy-tab.md) offers none: there the desktop works with 1280×800 and the screen draws it with 2560×1600 pixels, so the menu has no **Screen size**. Without a saved choice, the desktop keeps the size the system starts with, 1920×1080 on the PC. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
 
 `/MantOS/conf/desktop.yml` contains the size of the screen:
 
@@ -95,7 +114,7 @@ screen:
 
 You can edit it, also with other sizes from 800×600 to 2560×1600. Those have no wallpaper unless you add one.
 
-When the size changes, windows that fill the screen or half of it do so again, an arrangement is repeated, and all other windows are moved so that they stay visible. Below a width of 1200, the taskbar uses shorter texts.
+When the size changes, windows that fill the screen or half of it do so again, an arrangement made with F6 is repeated, and all other windows are moved so that they stay visible. Below a width of 1200, the taskbar is more compact.
 
 ## Wallpapers
 
@@ -109,7 +128,7 @@ To offer another size, add it to `SIZES` in that script and in [scene.rs](../../
 
 ## Logo and font
 
-The logo and the taskbar icon are tables of rectangles in [assets](../../programs/desktop/assets/), generated by [make_desktop_assets.py](../../tools/make_desktop_assets.py). The logo is scaled to the screen. Run the script again after changing a design value and commit its output.
+The logo and the taskbar icon are tables of rectangles in [assets](../../programs/desktop/assets/), generated by [make_desktop_assets.py](../../tools/make_desktop_assets.py). The logo is scaled to the screen. On a screen with two pixels per program pixel, such as the Galaxy Tab, the icons, the crosses of the windows, the taskbar mark and the battery are smooth shapes drawn at full resolution ([icons.rs](../../programs/desktop/src/icons.rs), `icons.dat` from the same script). Run the script again after changing a design value and commit its output.
 
 The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus, converted with [make_font.py](../../tools/make_font.py). The line below the logo uses its 12×24 size. Spleen has a BSD 2-Clause license: distribute [SPLEEN-LICENSE.txt](../../kernel/shared/assets/SPLEEN-LICENSE.txt) with MantOS images.
 
