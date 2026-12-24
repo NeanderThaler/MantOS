@@ -34,7 +34,7 @@ const SYS_PING_SEND: u64 = 64;
 const SYS_PING_RECEIVE: u64 = 65;
 const SYS_NET_CONNECT: u64 = 67;
 
-use net::module::{self, FrameQueue, Request, Ring};
+use net::module::{self, Direction, Pages, Request, Ring};
 use net::stack::{Config, Link, NetworkConfig, Stack, INVALID, MAX_IO};
 
 static mut STACK: Stack = Stack::new();
@@ -58,6 +58,15 @@ fn stack() -> &'static mut Stack {
 
 fn frame() -> &'static mut [u8; module::MAX_FRAME] {
     unsafe { &mut *core::ptr::addr_of_mut!(FRAME) }
+}
+
+/// The pages of the ring, which lie in a row here.
+struct RingPages(*mut u8);
+
+impl Pages for RingPages {
+    fn page(&self, number: usize) -> *mut u8 {
+        self.0.wrapping_add(number * module::PAGE_SIZE as usize)
+    }
 }
 
 /// Lets the kernel take and bring frames now, and not only at the next tick.
@@ -176,14 +185,15 @@ fn handle(service_request: sdk::service::Request<'_>, input: &mut [u8], output: 
 }
 
 fn run() -> u64 {
-    let mut shared = match SharedMemory::create(module::RING_BYTES) {
+    let mut shared = match SharedMemory::create(module::RING_PAGES * module::PAGE_SIZE as usize) {
         Ok(shared) => shared,
         Err(_) => return 1,
     };
     if sdk::network_module_ring(shared.handle()) != 0 {
         return 1;
     }
-    let ring = unsafe { &mut *(shared.as_mut_slice().unwrap().as_mut_ptr() as *mut Ring) };
+    let pages = RingPages(shared.as_mut_slice().unwrap().as_mut_ptr());
+    let ring = unsafe { &mut *pages.page(0).cast::<Ring>() };
     if ring.state != module::RING_ACTIVE {
         return 1;
     }
@@ -227,12 +237,13 @@ fn run() -> u64 {
             ring.dead_overflow = 0;
             reaped = 0;
         }
-        for _ in 0..32 {
-            let Some(length) = module::pop(&mut ring.to_module, frame()) else {
+        for number in 1..=4 * module::FRAME_SLOTS {
+            let Some(length) = module::pop(ring, &pages, Direction::ToModule, frame()) else {
                 break;
             };
             stack.receive_frame(&frame()[..length]);
-            if ring.to_module.is_empty() {
+            // The kernel may have more that did not fit.
+            if number % module::FRAME_SLOTS == 0 {
                 exchange();
             }
         }
@@ -255,9 +266,9 @@ fn run() -> u64 {
             let Some(bytes) = stack.frame_to_send() else {
                 break;
             };
-            if !module::push(&mut ring.to_kernel, bytes) {
+            if !module::push(ring, &pages, Direction::ToKernel, bytes) {
                 exchange();
-                if !module::push(&mut ring.to_kernel, bytes) {
+                if !module::push(ring, &pages, Direction::ToKernel, bytes) {
                     break;
                 }
             }
@@ -308,10 +319,4 @@ pub extern "C" fn app_main() -> u64 {
     run()
 }
 
-const _: () = {
-    assert!(module::RING_BYTES <= 4096);
-    assert!(size_of::<Request>() == module::REQUEST_HEADER);
-};
-
-#[allow(dead_code)]
-fn _queue_type_is_shared(_: &FrameQueue, _: Config) {}
+const _: () = assert!(size_of::<Request>() == module::REQUEST_HEADER);
