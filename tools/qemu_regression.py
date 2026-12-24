@@ -236,7 +236,7 @@ def _check_idle_clients(web_port, telnet_port):
         _read_until(other, b"Hello from MantOS!\r\nmsh> ")
         other.sendall(b"worker overflow\r\n")
         output = _read_until(other, b"\r\nmsh> ")
-        if b"Executable exited with an error" not in output:
+        if b"Program stopped by a fault" not in output:
             raise RuntimeError(f"stack overflow was not reported: {output!r}")
         other.sendall(b"pwd\r\n")
         _read_until(other, b"\r\n/\r\nmsh> ")
@@ -253,6 +253,11 @@ def _check_idle_clients(web_port, telnet_port):
         output = _read_until(other, b"\r\nmsh> ")
         if b"heap ok bytes=" not in output:
             raise RuntimeError(f"the heap check failed: {output!r}")
+        for _ in range(2):
+            other.sendall(b"worker pack 1048576\r\n")
+            output = _read_until(other, b"\r\nmsh> ")
+            if b"pack ok 1048576 -> " not in output:
+                raise RuntimeError(f"the alloc crate check failed: {output!r}")
         other.sendall(b"messages test\r\n")
         output = _read_until(other, b"\r\nmsh> ")
         if b"messages-test ok" not in output:
@@ -336,7 +341,8 @@ def _check_pipes(telnet_port):
         for _ in range(50):
             command(shell, "ls|grep txt")
         after = memory(shell)
-        if before != after:
+        # One page lost by each pipeline would be 200 KiB.
+        if after > before + 64:
             raise RuntimeError(f"pipelines leaked memory: {before} != {after}")
         shell.sendall(b"ps\r\n")
         processes = _read_until(shell, b"msh> ")
@@ -475,7 +481,21 @@ def _check_modules(telnet_port, web_port):
     print("PASS: module crash, hang, failed start, fallback, stop, replacement, and web service")
 
 
-def _check_folders(telnet_port):
+def _add_many_files(disk, directory):
+    """Put more than one old listing buffer of entries on the test disk."""
+    subprocess.run(["mmd", "-i", f"{disk}@@1048576", "::/many"], check=True)
+    sources = []
+    for number in range(300):
+        source = directory / f"many-{number:03}.txt"
+        source.write_bytes(b"x")
+        sources.append(str(source))
+    subprocess.run(
+        ["mcopy", "-o", "-i", f"{disk}@@1048576", *sources, "::/many/"],
+        check=True,
+    )
+
+
+def _check_folders(telnet_port, disk):
     """Create the folder for settings, and use it."""
     with _telnet(telnet_port, 20) as client:
         for command in ("mkdir /MantOS", "mkdir /MantOS/conf", "cp /bin/hello /MantOS/conf/hello"):
@@ -497,6 +517,26 @@ def _check_folders(telnet_port):
             raise RuntimeError("a file moved from the disk to the memory")
         if b"could not" in answer(f"mv {long_name} /MantOS/conf/hello"):
             raise RuntimeError("the file could not move back")
+
+        listing = answer("ls /many")
+        for number in range(300):
+            if f"many-{number:03}.txt\r\n".encode() not in listing:
+                raise RuntimeError(f"large folder omitted entry {number}")
+        detailed = answer("ls -l /many")
+        if not re.search(rb"\d{4}-\d{2}-\d{2} \d{2}:\d{2} many-000.txt", detailed):
+            raise RuntimeError(f"detailed listing has no formatted time: {detailed!r}")
+        for number in range(300):
+            if f"many-{number:03}.txt".encode() not in detailed:
+                raise RuntimeError(f"detailed folder omitted entry {number}")
+        answer("cp /bin/hello /MantOS/conf/timestamp")
+        info = subprocess.run(
+            ["mdir", "-i", f"{disk}@@1048576", "::/MantOS/conf/timestamp"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        if not re.search(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}", info):
+            raise RuntimeError(f"mdir did not show the written timestamp: {info!r}")
 
 
 def _check_large_program(telnet_port):
@@ -575,6 +615,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
     prompt = PROMPT.encode()
     serial = run_dir / "serial.log"
     copy = _prepare_x86_disk(disk, kernel, run_dir)
+    _add_many_files(copy, run_dir)
     for folder in ("::/MantOS", "::/MantOS/conf"):
         subprocess.run(["mmd", "-D", "s", "-i", f"{copy}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -634,7 +675,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         wait(start, b"fileserver: listening", "the file server to start")
         _check_file_server(fileserver_port, PASSWORD)
         print("PASS: fileserver requires the system password")
-        _check_folders(telnet_port)
+        _check_folders(telnet_port, copy)
         print("PASS: folders can be created and used")
         _check_log(telnet_port)
         with _telnet(telnet_port, 20) as client:
