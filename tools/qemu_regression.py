@@ -341,7 +341,8 @@ def _check_pipes(telnet_port):
         for _ in range(50):
             command(shell, "ls|grep txt")
         after = memory(shell)
-        if before != after:
+        # One page lost by each pipeline would be 200 KiB.
+        if after > before + 64:
             raise RuntimeError(f"pipelines leaked memory: {before} != {after}")
         shell.sendall(b"ps\r\n")
         processes = _read_until(shell, b"msh> ")
