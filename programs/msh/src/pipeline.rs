@@ -159,6 +159,10 @@ pub fn parse(line: &[u8]) -> Result<Pipeline<'_>, Error> {
                 return Err(Error::MissingPath);
             }
             pipeline.operators = true;
+            // The pipe before this command is its input already.
+            if kind == Kind::Input && pipeline.count != 0 {
+                return Err(Error::MultipleRedirection);
+            }
             match kind {
                 Kind::Input if stage.input.is_none() => stage.input = Some(path.text),
                 Kind::Output if stage.output.is_none() => {
@@ -173,6 +177,9 @@ pub fn parse(line: &[u8]) -> Result<Pipeline<'_>, Error> {
             }
         }
         if cursor.peek()?.is_some_and(|token| token.kind == Kind::Pipe) {
+            if stage.output.is_some() {
+                return Err(Error::MultipleRedirection);
+            }
             pipeline.operators = true;
             pipeline.stages[pipeline.count] = stage;
             pipeline.count += 1;
@@ -215,5 +222,8 @@ mod tests {
         assert_eq!(parse(b"ls >").unwrap_err(), Error::MissingPath);
         assert_eq!(parse(b"ls >a >b").unwrap_err(), Error::MultipleRedirection);
         assert_eq!(parse(b">a").unwrap_err(), Error::MissingCommand);
+        assert_eq!(parse(b"ls >a | cat").unwrap_err(), Error::MultipleRedirection);
+        assert_eq!(parse(b"ls | cat <a").unwrap_err(), Error::MultipleRedirection);
+        assert!(parse(b"cat <a | cat >b").is_ok());
     }
 }
