@@ -114,6 +114,7 @@ def main():
     parser.add_argument("--program", type=Path)
     parser.add_argument("--panic-program", type=Path)
     parser.add_argument("--test-program", type=Path)
+    parser.add_argument("--crate-dir", type=Path)
     parser.add_argument("--run-dir", type=Path)
     args = parser.parse_args()
     root = args.root.resolve()
@@ -122,6 +123,7 @@ def main():
     program = args.program or cache / "bin/x86_64-unknown-mantos/stdhello"
     panic_program = args.panic_program or cache / "bin/x86_64-unknown-mantos/stdhello-panic"
     test_program = args.test_program or cache / "bin/x86_64-unknown-mantos/stdtest"
+    crate_dir = args.crate_dir or cache / "crates-bin/x86_64-unknown-mantos"
     kernel = args.kernel or root / "kernel/x64/kernel64.bin"
     run_dir = args.run_dir or cache / "check-pc"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -160,6 +162,16 @@ def main():
     _mcopy(disk, str(program), "::/bin/stdhello")
     _mcopy(disk, str(panic_program), "::/bin/stdhello-panic")
     _mcopy(disk, str(test_program), "::/bin/stdtest")
+    crate_programs = {
+        "lexopt_memchr": b"lexopt l 2",
+        "serde_json_example": b"serde_json MantOS 3",
+        "regex_example": b"regex true",
+        "pico_args_example": b"pico-args MantOS",
+    }
+    for name in crate_programs:
+        source = crate_dir / name
+        if source.is_file():
+            _mcopy(disk, str(source), f"::/bin/{name}")
     stdin_file = run_dir / "stdin.txt"
     stdin_file.write_bytes(b"terminal\n")
     _mcopy(disk, str(stdin_file), "::/stdin.txt")
@@ -222,6 +234,25 @@ def main():
             print(output.decode("utf-8", "replace"))
             if b"folder ok 100" not in output:
                 raise RuntimeError(f"folder test failed: {output!r}")
+            client.sendall(b"/bin/stdtest relative-path-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"relative paths ok" not in output:
+                raise RuntimeError(f"relative path test failed: {output!r}")
+            crate_commands = {
+                "lexopt_memchr": "/bin/lexopt_memchr l hello",
+                "serde_json_example": "/bin/serde_json_example",
+                "regex_example": "/bin/regex_example",
+                "pico_args_example": "/bin/pico_args_example --name MantOS",
+            }
+            for name, expected in crate_programs.items():
+                if not (crate_dir / name).is_file():
+                    continue
+                client.sendall((crate_commands[name] + "\r\n").encode())
+                output = _read_until(client, b"msh> ")
+                print(output.decode("utf-8", "replace"))
+                if expected not in output:
+                    raise RuntimeError(f"crate example {name} failed: {output!r}")
             client.sendall(b"/bin/stdtest process-test\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))

@@ -45,6 +45,52 @@ const STREAM_INPUT_PATH: &str = "/usb/std-stream-input.txt";
 #[cfg(target_arch = "arm")]
 const STREAM_OUTPUT_PATH: &str = "/usb/std-stream-output.txt";
 
+#[cfg(target_arch = "x86_64")]
+const PATH_TEST_ROOT: &str = "/std-path-test";
+#[cfg(target_arch = "arm")]
+const PATH_TEST_ROOT: &str = "/usb/std-path-test";
+
+fn relative_path_test() -> std::io::Result<()> {
+    let before = std::env::current_dir()?;
+    let _ = std::fs::remove_dir_all(PATH_TEST_ROOT);
+    std::fs::create_dir_all(PATH_TEST_ROOT)?;
+    std::env::set_current_dir(PATH_TEST_ROOT)?;
+    std::fs::create_dir_all("dir")?;
+    std::fs::create_dir_all("sub")?;
+    std::fs::write("dir/a.txt", b"dir")?;
+    std::env::set_current_dir("sub")?;
+    let sub = format!("{PATH_TEST_ROOT}/sub");
+    assert_eq!(std::env::current_dir()?, std::path::Path::new(&sub));
+    std::fs::write("a.txt", b"sub")?;
+    assert_eq!(std::fs::read("./a.txt")?, b"sub");
+    assert_eq!(std::fs::read("../dir/a.txt")?, b"dir");
+
+    std::env::set_current_dir(PATH_TEST_ROOT)?;
+    let output = Command::new(SELF_PATH)
+        .arg("show-cwd")
+        .current_dir("sub")
+        .output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("cwd={sub}\n"));
+
+    std::fs::rename("sub/a.txt", "dir/b.txt")?;
+    assert_eq!(std::fs::read("dir/b.txt")?, b"sub");
+    assert!(std::fs::metadata("dir")?.is_dir());
+    let mut found = false;
+    for entry in std::fs::read_dir("dir")? {
+        found |= entry?.file_name() == "b.txt";
+    }
+    assert!(found);
+    std::fs::remove_file("dir/b.txt")?;
+    std::fs::create_dir_all("sub/nested")?;
+    std::fs::remove_dir_all("sub")?;
+    std::fs::remove_dir_all("dir")?;
+    std::env::set_current_dir(before)?;
+    std::fs::remove_dir(PATH_TEST_ROOT)?;
+    println!("relative paths ok");
+    Ok(())
+}
+
 fn file_test() -> std::io::Result<()> {
     let _ = std::fs::remove_file(FILE_TEST_PATH);
     let _ = std::fs::remove_file(FILE_TEST_RENAMED);
@@ -412,6 +458,10 @@ fn main() {
         std::io::stdout().write_all(&vec![b'z'; 200 * 1024]).unwrap();
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("show-cwd") {
+        println!("cwd={}", std::env::current_dir().unwrap().display());
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("child-test") {
         let args: Vec<String> = std::env::args().skip(2).collect();
         let value = std::env::var("STD_TEST_VALUE").unwrap_or_else(|_| "missing".into());
@@ -430,6 +480,10 @@ fn main() {
         }
         Some("folder-test") => {
             folder_test().unwrap();
+            return;
+        }
+        Some("relative-path-test") => {
+            relative_path_test().unwrap();
             return;
         }
         Some("file-timing") => {

@@ -2,6 +2,7 @@
 """Run the ARMv6 std binaries through the emulated Pi and a USB stick."""
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,16 +16,28 @@ from check_system import StickUser, System, make_usb_fat32  # noqa: E402
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--image", type=Path)
+    parser.add_argument("--build-image", action="store_true",
+                        help="build a system image with --seconds 0 before running")
     parser.add_argument("--program", type=Path, required=True)
     parser.add_argument("--panic-program", type=Path, required=True)
     parser.add_argument("--test-program", type=Path, required=True)
     parser.add_argument("--qemu", default="qemu-system-arm")
-    parser.add_argument("--password", default="")
+    parser.add_argument("--password", default="std-test-password")
     parser.add_argument("--run-dir", type=Path)
     args = parser.parse_args()
+    if not args.image and not args.build_image:
+        parser.error("provide --image or use --build-image (which builds with --seconds 0)")
     check_system.PASSWORD = args.password.encode()
     cache = Path.home() / ".cache/mantos-qa/std"
+    if args.build_image:
+        env = os.environ.copy()
+        env["MANTOS_PASSWORD"] = args.password
+        subprocess.run([
+            sys.executable, str(ROOT / "kernel/arm/rust/build.py"),
+            "--system", "--serial-network", "--seconds", "0",
+        ], cwd=ROOT, env=env, check=True)
+        args.image = ROOT / "kernel/arm/rust/target/kernel/armv6-none-eabi/mantos-system-serial.bin"
     directory = args.run_dir or cache / "check-arm"
     directory.mkdir(parents=True, exist_ok=True)
     stick = directory / "stick.img"
@@ -47,6 +60,7 @@ def main():
         user.expect("/tmp/stdtest env-test", "Hello from std: {}\r\nsum 385\r\nenv var-ok cwd-ok 1\r\n")
         user.expect("/tmp/stdtest files-test", "Hello from std: {}\r\nsum 385\r\nfiles ok\r\n")
         user.expect("/tmp/stdtest folder-test", "folder ok 3\r\n")
+        user.expect("/tmp/stdtest relative-path-test", "relative paths ok\r\n")
         output = user.command("/tmp/stdtest process-test")
         assert "process ok" in output, output
         print(output)
