@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 97 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 104 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -120,7 +120,7 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 81 | `SYS_MODULE_STATUS` | `operation: word`, `name: in ptr` | `0=alive`, `1=ready`, `2=register`; called by the module process. Returns `0` or a negative service error. |
 | 82 | `SYS_MODULE_CONTROL` | `operation: word`, `name: in ptr`, `path: in ptr` | `1=start`, `2=stop`, `3=replace`; path is used only for replace. Returns `0` or a negative error. |
 | 83 | `SYS_MODULE_LIST` | `after: word`, `out: ptr`, `capacity: word` | Copies up to eight fixed-width `ModuleInfo` records after a configuration slot index; returns their count. |
-| 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains `count` little-endian pointers (up to four), 64-bit on x86-64 and 32-bit on ARMv6. |
+| 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains up to 128 little-endian pointers, 64-bit on x86-64 and 32-bit on ARMv6; total text is at most 64 KiB. |
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
 | 34 | `SYS_ARGUMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies zero-based argument including NUL; returns length excluding NUL, `-2` invalid index/buffer, or `-4` absent. |
 | 60 | `SYS_TICKS` | `out: ptr` | Copies timer ticks since startup as one `u64`; returns `0`, or `-2` for bad output. |
@@ -129,6 +129,11 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 61 | `SYS_SYSTEM_INFO` | `out: ptr` | Copies the five `u64` fields of `SystemInfo`; returns `0`, or `-2` for bad output. |
 | 62 | `SYS_PROCESS_LIST` | `after: u32`, `out: ptr`, `capacity: word` | Copies up to `capacity` and at most 32 `ProcessInfo` entries with IDs greater than `after`, in ascending ID order; returns their number, `0` if none remain, or `-2` for bad output. |
 | 63 | `SYS_DNS_SERVER` | — | Returns the IPv4 address of the configured DNS server as a number, or `0` if none is known. |
+| 101 | `SYS_RUN_CONTEXT` | `options: in ptr` | Starts with arguments and `KEY=VALUE` environment strings. The five-`u64` record contains `path`, `argv`, `argc`, `envp`, and `envc`; returns PID or a negative error. |
+| 102 | `SYS_ENVIRONMENT_COUNT` | — | Number of environment strings in this process. |
+| 103 | `SYS_ENVIRONMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies an environment string including NUL; returns its length, `-2` for a bad buffer, or `-4` if absent. |
+| 104 | `SYS_CURRENT_DIR` | `out: ptr`, `capacity: word` | Copies the inherited working directory including NUL; returns its length or a negative error. |
+| 105 | `SYS_SET_CURRENT_DIR` | `path: in ptr` | Sets the current process directory after checking that it exists; children inherit it. Returns `0` or `-1`. |
 
 On the PC, `SYS_CLOCK` uses an invariant TSC calibrated twice against a 20 ms
 PIT channel-2 one-shot with interrupts disabled. Without invariant TSC it uses

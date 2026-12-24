@@ -116,6 +116,11 @@ const SYS_RUN_STREAM: u64 = 91;
 const SYS_READ_STDIN: u64 = 92;
 const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
+const SYS_RUN_CONTEXT: u64 = 101;
+const SYS_ENVIRONMENT_COUNT: u64 = 102;
+const SYS_ENVIRONMENT: u64 = 103;
+const SYS_CURRENT_DIR: u64 = 104;
+const SYS_SET_CURRENT_DIR: u64 = 105;
 const SYS_KERNEL_INSTALL: u64 = 95;
 const SYS_BATTERY: u64 = 100;
 const SYS_FS_RENAME: u64 = 106;
@@ -123,7 +128,9 @@ const SYS_FS_SET_LENGTH: u64 = 107;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const FILE_PATH_CAPACITY: usize = 514;
-const MAX_PROCESS_ARGS: usize = 4;
+pub const PROCESS_TEXT_BYTES: usize = 64 * 1024;
+/// Maximum pointer entries accepted by the legacy run/stream calls.
+pub const MAX_PROCESS_ARGS: usize = 128;
 const FILE_READ_CAPACITY: usize = 65536;
 const LIST_DIRECTORY_CAPACITY: usize = 4096;
 
@@ -172,8 +179,15 @@ pub struct StartInfo {
 static mut RUN_STREAM_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
 static mut RUN_STREAM_INPUT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
 static mut RUN_STREAM_OUTPUT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
+static mut RUN_ARGS_ARGUMENTS: [[u8; PATH_CAPACITY]; MAX_PROCESS_ARGS] =
+    [[0; PATH_CAPACITY]; MAX_PROCESS_ARGS];
+static mut RUN_ARGS_POINTERS: [target::Word; MAX_PROCESS_ARGS] = [0; MAX_PROCESS_ARGS];
 static mut RUN_STREAM_ARGUMENTS: [[u8; PATH_CAPACITY]; MAX_PROCESS_ARGS] =
     [[0; PATH_CAPACITY]; MAX_PROCESS_ARGS];
+static mut RUN_STREAM_POINTERS: [target::Word; MAX_PROCESS_ARGS] = [0; MAX_PROCESS_ARGS];
+static mut RUN_CONTEXT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
+static mut RUN_CONTEXT_ARGUMENTS: [u8; PROCESS_TEXT_BYTES] = [0; PROCESS_TEXT_BYTES];
+static mut RUN_CONTEXT_ENVIRONMENT: [u8; PROCESS_TEXT_BYTES] = [0; PROCESS_TEXT_BYTES];
 
 mod abi;
 pub mod dns;
@@ -477,14 +491,14 @@ pub fn run(path: &str) -> i64 {
 
 pub fn run_with_args(path: &str, args: &[&str]) -> i64 {
     if args.len() > MAX_PROCESS_ARGS {
-        return -1;
+        return run_context(path, args, &[]);
     }
     let mut path_storage = [0u8; PATH_CAPACITY];
     if !path_buffer(path, &mut path_storage) {
         return -1;
     }
-    let mut argument_buffers = [[0u8; PATH_CAPACITY]; MAX_PROCESS_ARGS];
-    let mut pointers = [ZERO; MAX_PROCESS_ARGS];
+    let argument_buffers = unsafe { &mut RUN_ARGS_ARGUMENTS };
+    let pointers = unsafe { &mut RUN_ARGS_POINTERS };
     for (index, argument) in args.iter().enumerate() {
         if !path_buffer(argument, &mut argument_buffers[index]) {
             return -1;
@@ -538,7 +552,15 @@ pub fn run_stream(
     output: Stream<'_>,
     group: u32,
 ) -> Result<StartInfo, i32> {
-    if args.len() > MAX_PROCESS_ARGS {
+    let text_bytes = args.iter().try_fold(0usize, |total, text| {
+        total.checked_add(text.len()).and_then(|total| total.checked_add(1))
+    });
+    if args.len() > MAX_PROCESS_ARGS
+        || match text_bytes {
+            Some(bytes) => bytes > PROCESS_TEXT_BYTES,
+            None => true,
+        }
+    {
         return Err(-1);
     }
     let path_storage = unsafe { &mut RUN_STREAM_PATH };
@@ -556,7 +578,7 @@ pub fn run_stream(
         Err(error) => return Err(error),
     };
     let argument_buffers = unsafe { &mut RUN_STREAM_ARGUMENTS };
-    let mut pointers = [ZERO; MAX_PROCESS_ARGS];
+    let pointers = unsafe { &mut RUN_STREAM_POINTERS };
     for (index, argument) in args.iter().enumerate() {
         if !path_buffer(argument, &mut argument_buffers[index]) {
             return Err(-1);
@@ -608,12 +630,129 @@ pub fn write_error(bytes: &[u8]) -> i64 {
     ))
 }
 
+pub struct Text {
+    bytes: [u8; PROCESS_TEXT_BYTES],
+    length: usize,
+}
+
+impl Text {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
+}
+
+pub struct Args {
+    next: usize,
+    count: usize,
+}
+
+impl Iterator for Args {
+    type Item = Text;
+
+    fn next(&mut self) -> Option<Text> {
+        if self.next == self.count { return None; }
+        let mut text = Text { bytes: [0; PROCESS_TEXT_BYTES], length: 0 };
+        text.length = argument(self.next, &mut text.bytes)?;
+        self.next += 1;
+        Some(text)
+    }
+}
+
+pub fn args() -> Args {
+    Args { next: 0, count: argument_count().max(0) as usize }
+}
+
+pub struct Env {
+    next: usize,
+    count: usize,
+}
+
+impl Iterator for Env {
+    type Item = Text;
+
+    fn next(&mut self) -> Option<Text> {
+        if self.next == self.count { return None; }
+        let mut text = Text { bytes: [0; PROCESS_TEXT_BYTES], length: 0 };
+        let result = syscall3(
+            SYS_ENVIRONMENT,
+            from_usize(self.next),
+            mut_pointer(text.bytes.as_mut_ptr()),
+            from_usize(text.bytes.len()),
+        );
+        text.length = length_result(result)?;
+        self.next += 1;
+        Some(text)
+    }
+}
+
+pub fn env() -> Env {
+    let count = signed_result(syscall1(SYS_ENVIRONMENT_COUNT, ZERO)).max(0) as usize;
+    Env { next: 0, count }
+}
+
+pub fn current_dir() -> Option<Text> {
+    let mut text = Text { bytes: [0; PROCESS_TEXT_BYTES], length: 0 };
+    let result = syscall2(
+        SYS_CURRENT_DIR,
+        mut_pointer(text.bytes.as_mut_ptr()),
+        from_usize(PATH_CAPACITY),
+    );
+    text.length = length_result(result)?;
+    Some(text)
+}
+
+pub fn set_current_dir(path: &str) -> bool {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) { return false; }
+    result_equals(syscall1(SYS_SET_CURRENT_DIR, pointer(buffer.as_ptr())), 0)
+}
+
+#[repr(C)]
+struct RunContext {
+    path: u64,
+    argv: u64,
+    argc: u64,
+    envp: u64,
+    envc: u64,
+}
+
+pub fn run_context(path: &str, args: &[&str], environment: &[&str]) -> i64 {
+    let path_storage = unsafe { &mut RUN_CONTEXT_PATH };
+    let argument_storage = unsafe { &mut RUN_CONTEXT_ARGUMENTS };
+    let environment_storage = unsafe { &mut RUN_CONTEXT_ENVIRONMENT };
+    if !path_buffer(path, &mut *path_storage) { return -1; }
+    let pack = |texts: &[&str], storage: &mut [u8]| -> bool {
+        let mut used: usize = 0;
+        for text in texts {
+            let Some(end) = used.checked_add(text.len() + 1) else { return false };
+            if end > storage.len() || text.as_bytes().contains(&0) {
+                return false;
+            }
+            storage[used..used + text.len()].copy_from_slice(text.as_bytes());
+            storage[used + text.len()] = 0;
+            used = end;
+        }
+        true
+    };
+    if !pack(args, &mut *argument_storage) || !pack(environment, &mut *environment_storage) {
+        return -1;
+    }
+    let options = RunContext {
+        path: pointer(path_storage.as_ptr()) as u64,
+        argv: pointer(argument_storage.as_ptr()) as u64,
+        argc: args.len() as u64,
+        envp: pointer(environment_storage.as_ptr()) as u64,
+        envc: environment.len() as u64,
+    };
+    signed_result(syscall1(SYS_RUN_CONTEXT, pointer(core::ptr::addr_of!(options))))
+}
+
 pub fn argument_count() -> i64 {
     signed_result(syscall1(SYS_ARGUMENT_COUNT, ZERO))
 }
 
 pub fn argument(index: usize, output: &mut [u8]) -> Option<usize> {
-    if index >= MAX_PROCESS_ARGS || output.len() > PATH_CAPACITY {
+    if output.len() > PROCESS_TEXT_BYTES || output.is_empty() {
         return None;
     }
     let result = length_result(syscall3(

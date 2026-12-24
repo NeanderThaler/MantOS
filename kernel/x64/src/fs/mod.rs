@@ -110,7 +110,7 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     pub fn file_size(&mut self, path: &str) -> Option<u32> {
-        self.0.file_size(path)
+        self.0.file_size(path).ok().and_then(|size| u32::try_from(size).ok())
     }
 
     pub fn file_exists(&mut self, path: &str) -> bool {
@@ -181,6 +181,10 @@ impl FileSystem for Fat32<PcDisk> {
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
         self.read_file_range(path, offset, output)
+    }
+
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        self.0.file_size(path).ok()
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {

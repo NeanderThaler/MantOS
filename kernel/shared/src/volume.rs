@@ -436,6 +436,14 @@ impl<B: BlockDevice> FileSystem for Volume<B> {
         }
     }
 
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        match &mut self.format {
+            Format::Fat32(fs) => fs.file_size(path).ok(),
+            Format::Fat16(fs) => fs.file_size(path).ok(),
+            Format::ExFat(fs) => fs.file_size(path).ok(),
+        }
+    }
+
     fn write(&mut self, _: &str, _: &[u8]) -> bool {
         false
     }
