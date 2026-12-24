@@ -18,6 +18,7 @@ mod clipboard;
 mod desktop;
 mod geometry;
 mod gui_screen;
+mod icons;
 mod label;
 mod logo;
 mod scene;
