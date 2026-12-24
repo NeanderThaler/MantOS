@@ -42,11 +42,14 @@ impl PageAllocator for PiPages {
     }
 }
 
-pub type PiFiles = WithMemoryFiles<WithMount<RamFileSystem<'static>>, PiPages>;
+pub type PiRoot = WithMount<WithMount<RamFileSystem<'static>>>;
+pub type PiFiles = WithMemoryFiles<PiRoot, PiPages>;
 /// The tablet has no disk to write to, so saved files stay in memory.
-static mut FILES: PiFiles =
-    WithMemoryFiles::new(WithMount::new(RamFileSystem::new(&[]), "sd"), PiPages)
-        .keeping_saves(cfg!(feature = "tab"));
+static mut FILES: PiFiles = WithMemoryFiles::new(
+    WithMount::new(WithMount::new(RamFileSystem::new(&[]), "sd"), "usb"),
+    PiPages,
+)
+.keeping_saves(cfg!(feature = "tab"));
 /// Holds a program from `/tmp` while it is loaded.
 static mut PROGRAM_BUFFER: [u8; 256 * 1024] = [0; 256 * 1024];
 /// The Raspberry Pi, as the shared process rules see it.
@@ -63,7 +66,7 @@ pub fn restart() -> ! {
 /// # Safety
 /// Call once, before the first program starts.
 pub unsafe fn mount(files: RamFileSystem<'static>) {
-    (*addr_of_mut!(FILES)).inner_mut().inner = files;
+    (*addr_of_mut!(FILES)).inner_mut().inner.inner = files;
 }
 
 /// Shows the files of a memory card in `/sd`, where programs can also start.
@@ -71,7 +74,22 @@ pub unsafe fn mount(files: RamFileSystem<'static>) {
 /// # Safety
 /// As for [`mount`].
 pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
+    (*addr_of_mut!(FILES)).inner_mut().inner.mount(files);
+}
+
+/// Shows `/usb` in the list of `/` while there is a stick.
+///
+/// # Safety
+/// Call once, before the first program starts.
+#[cfg(feature = "usb-thread")]
+pub unsafe fn mount_usb(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().mount(files);
+}
+
+fn is_usb_path(path: &str) -> bool {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let (first, _) = path.split_once('/').unwrap_or((path, ""));
+    first.eq_ignore_ascii_case("usb")
 }
 
 impl Target for Pi {
@@ -176,7 +194,7 @@ impl Target for Pi {
         Self::files_with_interrupts(
             |files| {
                 // The programs of the image are in memory already.
-                let program = match files.inner().inner.open(path) {
+                let program = match files.inner().inner.inner.open(path) {
                     Ok(program) => program,
                     Err(_) => {
                         let buffer = unsafe { &mut *addr_of_mut!(PROGRAM_BUFFER) };
@@ -304,6 +322,19 @@ impl Target for Pi {
         let result = operation(unsafe { &mut *addr_of_mut!(FILES) });
         sched::release();
         Some(result)
+    }
+
+    fn files_at<R>(path: &str, operation: impl FnOnce(&mut dyn FileSystem) -> R) -> Option<R> {
+        #[cfg(feature = "usb-thread")]
+        if is_usb_path(path) {
+            let saved = interrupt_save();
+            crate::interrupts::enable_interrupts();
+            let result = crate::usb_files::with(operation);
+            let _ = interrupt_save();
+            interrupt_restore(saved);
+            return result;
+        }
+        Self::files_with_interrupts(|files| operation(files))
     }
 
     fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]> {

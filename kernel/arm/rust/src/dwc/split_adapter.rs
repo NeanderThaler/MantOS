@@ -148,13 +148,14 @@ impl Dwc {
         }
         write(HCCHAR, command.hcchar | CHENA);
 
-        let packet_limit = if self.storage_packet { 2_000 } else { PACKET_US };
-        let result = poll(self.started, packet_limit, clock, |_| {
+        // A device answers at once, if only that it is not ready yet. But the stick of QEMU
+        // is silent while its image is slow, and must not get the packet again then.
+        let result = poll(self.started, PACKET_US, clock, |_| {
             read(HCINT) & PACKET_EVENTS != 0 || port_for_route(command.route).is_err()
         });
         if read(HCINT) & HALTED == 0 {
             write(HCCHAR, command.hcchar | CHENA | CHANNEL_DISABLE);
-            if super::poll(self.started, packet_limit, clock, |_| {
+            if super::poll(self.started, PACKET_US, clock, |_| {
                 read(HCINT) & HALTED != 0
             })
             .is_err()

@@ -57,6 +57,10 @@ pub struct Process {
     pub error: u32,
     /// Nonzero for all programs in one pipeline.
     pub pipeline: u32,
+    /// It uses a driver that must not be left in the middle of an operation.
+    pub busy: bool,
+    /// The status with which it ends as soon as it is no longer busy.
+    pub ending: Option<i32>,
     /// Its page tables, as the target describes them.
     pub page_directory: u64,
     pub image_pages: u32,
@@ -90,6 +94,8 @@ impl Process {
         output: 0,
         error: 0,
         pipeline: 0,
+        busy: false,
+        ending: None,
         page_directory: 0,
         image_pages: 0,
         stack_pages: 0,
@@ -183,6 +189,8 @@ pub enum Wait {
     Block,
 }
 
+/// A parent that never exists.
+const NOBODY: u32 = u32::MAX;
 const CHUNK: usize = 64;
 
 /// Memory for more processes. See [`ProcessTable::grow`].
@@ -471,6 +479,20 @@ impl ProcessTable {
         });
         self.check_orphans = orphan.is_some();
         orphan
+    }
+
+    /// Puts off the end of a process that is busy. Returns `false` if it is not.
+    pub fn put_off_end(&mut self, index: usize, status: i32) -> bool {
+        let entry = &mut self.entries[index];
+        if !entry.process.busy {
+            return false;
+        }
+        entry.process.ending.get_or_insert(status);
+        if entry.waiter.is_none() {
+            // Nobody will ask for it, so its record is freed like that of an orphan.
+            entry.process.parent_id = NOBODY;
+        }
+        true
     }
 
     /// Records the end of a process. Returns the thread to wake up, if one waits.

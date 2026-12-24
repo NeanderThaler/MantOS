@@ -49,6 +49,10 @@ pub trait ReadOnlyFileSystem {
 
 /// The files that programs can use.
 pub trait FileSystem {
+    /// Whether this mount is currently visible. This is a nonblocking query.
+    fn is_mounted(&self) -> bool {
+        true
+    }
     /// Reports the name of each entry and whether it is a directory. Returns
     /// `false` if there is no such directory.
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool;

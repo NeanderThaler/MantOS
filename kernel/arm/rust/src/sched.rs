@@ -246,6 +246,14 @@ pub fn clear_hold() {
     interrupt_restore(status);
 }
 
+/// Whether the current thread is in a no-switch section.
+pub fn is_held() -> bool {
+    let status = interrupt_save();
+    let held = scheduler().is_held();
+    interrupt_restore(status);
+    held
+}
+
 pub fn block_current() {
     let status = interrupt_save();
     scheduler().block_current();

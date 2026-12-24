@@ -121,6 +121,12 @@ pub trait Target: Sized {
     /// interrupt state is preserved. Returns `None` if there are none.
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
 
+    /// Lets a path use files, sleeping if that filesystem needs its driver.
+    fn files_at<R>(path: &str, operation: impl FnOnce(&mut dyn FileSystem) -> R) -> Option<R> {
+        let _ = path;
+        Self::files_with_interrupts(|files| operation(files))
+    }
+
     #[cfg(test)]
     fn observe_file_operation() {}
 
@@ -404,24 +410,35 @@ pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
     }
 }
 
+/// Lets the running program finish a driver operation: until [`finish_busy`], a kill
+/// or Ctrl+C is only noted. The operation must end by itself in bounded time.
+pub fn set_busy<T: Target>() {
+    if let Some(index) = T::current_process() {
+        locked::<T, _>(|table| unsafe { (*table.record(index)).busy = true });
+    }
+}
+
+/// Ends the running program now if it was killed since [`set_busy`].
+pub fn finish_busy<T: Target>() {
+    let Some(index) = T::current_process() else {
+        return;
+    };
+    let ending = locked::<T, _>(|table| {
+        let process = unsafe { &mut *table.record(index) };
+        process.busy = false;
+        process.ending.take()
+    });
+    if let Some(status) = ending {
+        exit::<T>(status);
+    }
+}
+
 pub fn kill<T: Target>(id: u32) -> Result<(), i32> {
     if let Some(group) = pipeline_of::<T>(id) {
-        let current = T::current_process();
-        loop {
-            let next = locked::<T, _>(|table| {
-                table.used().find(|&index| {
-                    Some(index) != current
-                        && table.get(index).pipeline == group
-                        && table.get(index).state != State::Exited
-                }).map(|index| table.get(index).id)
-            });
-            let Some(next) = next else {
-                return Ok(());
-            };
-            if let Err(error) = kill_with_status::<T>(next, -1) {
-                return Err(error);
-            }
+        while let Some(next) = next_in_pipeline::<T>(group) {
+            kill_with_status::<T>(next, -1)?;
         }
+        return Ok(());
     }
     kill_with_status::<T>(id, -1)
 }
@@ -431,6 +448,10 @@ fn kill_with_status<T: Target>(id: u32, status: i32) -> Result<(), i32> {
     let result =
         locked::<T, _>(|table| table.prepare_kill(id, T::current_process(), stopped::<T>));
     if let Ok(index) = result {
+        if locked::<T, _>(|table| table.put_off_end(index, status)) {
+            T::interrupt_restore(saved);
+            return Ok(());
+        }
         crate::io::release_process::<T>(id);
         crate::messages::release_process::<T>(id);
         T::release_resources(id);
@@ -508,8 +529,6 @@ fn interrupt_one<T: Target>(id: u32) -> InterruptResult {
     }
 }
 
-/// Handles the foreground chain from its innermost program outwards. A program
-/// that takes Ctrl+C itself stops the chain, leaving its waiting parent alive.
 fn pipeline_of<T: Target>(id: u32) -> Option<u32> {
     locked::<T, _>(|table| {
         table.find(id).and_then(|index| {
@@ -518,20 +537,23 @@ fn pipeline_of<T: Target>(id: u32) -> Option<u32> {
     })
 }
 
-fn interrupt_pipeline<T: Target>(group: u32) -> InterruptResult {
+/// A program of a pipeline that has not ended and does not end soon anyway.
+fn next_in_pipeline<T: Target>(group: u32) -> Option<u32> {
     let current = T::current_process();
+    locked::<T, _>(|table| {
+        table.used().find(|&index| {
+            let process = table.get(index);
+            Some(index) != current
+                && process.pipeline == group
+                && process.state != State::Exited
+                && process.ending.is_none()
+        }).map(|index| table.get(index).id)
+    })
+}
+
+fn interrupt_pipeline<T: Target>(group: u32) -> InterruptResult {
     let mut ended = false;
-    loop {
-        let next = locked::<T, _>(|table| {
-            table.used().find(|&index| {
-                Some(index) != current
-                    && table.get(index).pipeline == group
-                    && table.get(index).state != State::Exited
-            }).map(|index| table.get(index).id)
-        });
-        let Some(id) = next else {
-            break;
-        };
+    while let Some(id) = next_in_pipeline::<T>(group) {
         if kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok() {
             ended = true;
         } else {
@@ -541,6 +563,8 @@ fn interrupt_pipeline<T: Target>(group: u32) -> InterruptResult {
     if ended { InterruptResult::Ended } else { InterruptResult::Missing }
 }
 
+/// Handles the foreground chain from its innermost program outwards. A program
+/// that takes Ctrl+C itself stops the chain, leaving its waiting parent alive.
 fn interrupt_chain<T: Target>(shell: u32, target: Option<u32>) -> InterruptResult {
     if let Some(group) = target.and_then(pipeline_of::<T>) {
         return interrupt_pipeline::<T>(group);
@@ -555,7 +579,12 @@ fn interrupt_chain<T: Target>(shell: u32, target: Option<u32>) -> InterruptResul
         }
         result = interrupt_one::<T>(id);
         match result {
-            InterruptResult::Ended => {}
+            // One that is still busy stays in the chain for a moment.
+            InterruptResult::Ended => {
+                if is_running::<T>(id) {
+                    spared = Some(id);
+                }
+            }
             InterruptResult::Marked => {
                 T::interrupt_restore(saved);
                 return result;
@@ -1157,6 +1186,50 @@ pub(crate) mod tests {
         assert!(!interrupt::<Machine>(parent));
         assert!(is_running::<Machine>(parent));
         assert!(!is_running::<Machine>(child));
+    }
+
+    #[test]
+    fn a_busy_program_ends_only_after_its_operation() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(id);
+        machine(|machine| machine.current = Some(index));
+        set_busy::<Machine>();
+        machine(|machine| machine.current = None);
+        assert_eq!(kill_with_status::<Machine>(id, 7), Ok(()));
+        assert_eq!(kill::<Machine>(id), Ok(()), "a second one changes nothing");
+        assert!(is_running::<Machine>(id));
+        machine(|machine| {
+            assert_eq!(machine.table.get(index).ending, Some(7));
+            assert!(machine.freed.is_empty());
+        });
+        machine(|machine| machine.current = Some(index));
+        let ended = std::panic::catch_unwind(finish_busy::<Machine>);
+        assert!(ended.is_err(), "the thread stops here");
+        machine(|machine| {
+            machine.current = None;
+            machine.states[index] = State::Exited;
+            assert_eq!(machine.table.get(index).exit_status, 7);
+            assert_eq!(machine.table.orphan(), Some(index), "nobody asks for it");
+        });
+        reap::<Machine>(index);
+        machine(|machine| assert_eq!(machine.table.count(), 0));
+    }
+
+    #[test]
+    fn a_pipeline_with_a_busy_program_can_be_killed() {
+        let ids = [0; 2].map(|_| start::<Machine>("/bin/good", &[]).unwrap());
+        for id in ids {
+            let index = running_index(id);
+            locked::<Machine, _>(|table| unsafe { (*table.record(index)).pipeline = ids[0] });
+        }
+        let busy = running_index(ids[0]);
+        locked::<Machine, _>(|table| unsafe { (*table.record(busy)).busy = true });
+        assert_eq!(kill::<Machine>(ids[0]), Ok(()));
+        assert!(is_running::<Machine>(ids[0]) && !is_running::<Machine>(ids[1]));
+        assert!(interrupt_pipeline::<Machine>(ids[0]) == InterruptResult::Missing);
+        machine(|machine| machine.states[busy] = State::Exited);
+        locked::<Machine, _>(|table| table.end(busy, -1));
+        reap::<Machine>(busy);
     }
 
     #[test]
