@@ -76,7 +76,7 @@ fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> R
         let destination = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_BUFFER) };
         destination[..buffer.len()].copy_from_slice(buffer);
     }
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
     let started = now_ms();
     loop {
         match REQUEST_STATE.load(Ordering::Acquire) {
@@ -91,7 +91,7 @@ fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> R
             REQUEST_RUNNING | REQUEST_BUSY => {
                 if now_ms().saturating_sub(started) >= REQUEST_TIMEOUT_MS {
                     REQUEST_STATE.store(REQUEST_CANCEL, Ordering::Release);
-                    sched::notify();
+                    sched::notify(mantos_core::sched::EVENT_OTHER);
                     while REQUEST_STATE.load(Ordering::Acquire) != REQUEST_DONE {
                         if now_ms().saturating_sub(started) >= REQUEST_TIMEOUT_MS + 1000 {
                             // The USB thread still owns the static buffer. A later
@@ -167,7 +167,7 @@ fn finish_storage_request(result: Result<(), Error>) {
     let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
     request.result = result;
     REQUEST_STATE.store(REQUEST_DONE, Ordering::Release);
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
 }
 
 fn cancel_storage_request() {

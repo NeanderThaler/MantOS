@@ -308,7 +308,7 @@ fn idle(last: &mut u64) -> Result<()> {
     if crate::ticks().wrapping_sub(*last) >= IDLE_TICKS {
         Err(Error::TIMEOUT)
     } else {
-        crate::wait_event(10);
+        crate::wait_event_kind(10, crate::EVENT_NETWORK);
         Ok(())
     }
 }

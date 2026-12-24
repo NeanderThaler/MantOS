@@ -1,7 +1,7 @@
 use crate::path;
 use crate::{
     file_output, sys_clear_screen, sys_file_exists, sys_path_is_directory, sys_read_char,
-    sys_read_file, sys_set_cursor, sys_translate, sys_write_file, sys_write_str, sys_write_vga,
+    sys_read_file, sys_set_cursor, sys_translate, sys_write_error_str, sys_write_file, sys_write_vga,
 };
 
 /// The console may be larger, but the editor does not use more than this.
@@ -542,7 +542,7 @@ fn wait_key(document: &mut Document) -> u8 {
         if fit_console(document) {
             return 0;
         }
-        mantos_sdk::wait_event(u32::MAX);
+        mantos_sdk::wait_event_kind(u32::MAX, mantos_sdk::EVENT_KEY);
     }
 }
 
@@ -724,9 +724,9 @@ pub fn run(
     document.screen = Screen::current();
     if let Err(message) = open_document(&mut document, argument, cwd, cwd_length) {
         sys_clear_screen();
-        sys_write_str("edit: ");
-        sys_write_str(message);
-        sys_write_str("\n");
+        sys_write_error_str("edit: ");
+        sys_write_error_str(message);
+        sys_write_error_str("\n");
         return;
     }
 
@@ -745,7 +745,7 @@ pub fn run(
                 render_normal(&document, message);
                 changed = false;
             } else {
-                mantos_sdk::wait_event(u32::MAX);
+                mantos_sdk::wait_event_kind(u32::MAX, mantos_sdk::EVENT_KEY);
             }
             continue;
         }
