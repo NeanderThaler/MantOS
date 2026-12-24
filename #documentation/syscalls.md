@@ -112,7 +112,7 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event of any kind, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 94 | `SYS_WAIT_EVENT_KIND` | `ticks: u32`, `mask: u32` | Sleeps until an event in `mask` or for the deadline; returns `1` after an event or `0` when the time ran out. Bits are described under [Waiting for work](#waiting-for-work). |
-| 95 | `SYS_KERNEL_INSTALL` | `path: ptr` | PC only: copies the kernel image at `path` to `next`, writes its size and SHA-256, and stages one trial. Returns `0` or a negative error; other targets return `-1`. Numbers 95–97 are reserved. |
+| 95 | `SYS_KERNEL_INSTALL` | `path: ptr` | PC only: copies the kernel image at `path` to `next`, writes its size and SHA-256, and stages one trial. Returns `0`, `-1` if it is no kernel (also on other targets), `-3`/`-4` for a write/read error, `-5` while another update waits, or `-6` if the disk is only in memory. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Kept for older programs: fills the legacy 16-entry `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least 552 bytes. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
 | 80 | `SYS_INTERRUPTED` | — | Registers Ctrl+C handling on the first call. Returns `1` and clears the mark when Ctrl+C was pressed since the last call, otherwise `0`. The first unanswered Ctrl+C wakes the program; a second one ends it with status 130. |
