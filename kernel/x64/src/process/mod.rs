@@ -29,9 +29,11 @@ static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Me
 pub enum Pc {}
 
 #[cfg(all(not(test), target_os = "none"))]
-pub fn restart() -> ! {
-    crate::sched::hold();
-    crate::fs::flush_disk();
+fn reset(flush: bool) -> ! {
+    if flush {
+        crate::sched::hold();
+        crate::fs::flush_disk();
+    }
     let _flags = crate::sched::interrupt_save();
     for _ in 0..100_000 {
         if crate::drivers::port::inb(0x64) & 2 == 0 {
@@ -57,8 +59,23 @@ pub fn restart() -> ! {
     loop {}
 }
 
+#[cfg(all(not(test), target_os = "none"))]
+pub fn restart() -> ! {
+    reset(true)
+}
+
+#[cfg(all(not(test), target_os = "none"))]
+pub fn restart_without_flush() -> ! {
+    reset(false)
+}
+
 #[cfg(any(test, not(target_os = "none")))]
 pub fn restart() -> ! {
+    panic!("restart is unavailable in host tests")
+}
+
+#[cfg(any(test, not(target_os = "none")))]
+pub fn restart_without_flush() -> ! {
     panic!("restart is unavailable in host tests")
 }
 

@@ -363,6 +363,79 @@ impl<B: BlockDevice> Fat32<B> {
         Ok(size as u64)
     }
 
+    /// Replaces the first sector of an existing 512-byte file and flushes it.
+    pub fn write_file_sector(&mut self, path: &str, input: &Sector) -> Result<(), Fat32Error> {
+        let (parent, component) = split_parent(path)?;
+        let directory = self.find_directory(parent)?;
+        let entry = self.find_entry(directory, component)?;
+        if entry.attributes & ATTR_DIRECTORY != 0 || entry.file_size != SECTOR_SIZE as u32 {
+            return Err(Fat32Error::File(FileError::Io));
+        }
+        self.validate_file_chain(entry.first_cluster, SECTOR_SIZE)?;
+        let lba = self.cluster_lba(entry.first_cluster, 0)?;
+        self.device.write_sector(lba, input)?;
+        self.flush()
+    }
+
+    pub fn file_size(&mut self, path: &str) -> Option<u32> {
+        let (parent, component) = split_parent(path).ok()?;
+        let directory = self.find_directory(parent).ok()?;
+        let entry = self.find_entry(directory, component).ok()?;
+        (entry.attributes & ATTR_DIRECTORY == 0).then_some(entry.file_size)
+    }
+
+    /// Copies a file to a new path without modifying the source.
+    pub fn copy_file(&mut self, source: &str, destination: &str) -> Result<(), Fat32Error> {
+        let (source_parent, source_name) = split_parent(source)?;
+        let (destination_parent, destination_name) = split_parent(destination)?;
+        let source_directory = self.find_directory(source_parent)?;
+        let source_entry = self.find_entry(source_directory, source_name)?;
+        if source_entry.attributes & ATTR_DIRECTORY != 0 {
+            return Err(Fat32Error::File(FileError::IsDirectory));
+        }
+        let destination_directory = self.find_directory(destination_parent)?;
+        if self.find_entry(destination_directory, destination_name).is_ok() {
+            return Err(Fat32Error::File(FileError::Io));
+        }
+        let size = source_entry.file_size as usize;
+        self.validate_file_chain(source_entry.first_cluster, size)?;
+        let name = short_name(destination_name).ok_or(Fat32Error::InvalidName)?;
+        let slot = self.find_free_directory_slot(destination_directory)?;
+        let allocation = self.allocate_chain(self.required_clusters(size)?)?;
+        let copied = (|| -> Result<(), Fat32Error> {
+            let mut source = (source_entry.first_cluster, 0u64);
+            let mut target = (allocation.first, 0u64);
+            let mut logical = 0usize;
+            while logical < size {
+                let (cluster, sector_index) = source;
+                let mut sector = [0u8; SECTOR_SIZE];
+                let lba = self.cluster_lba(cluster, sector_index)?;
+                self.device.read_sector(lba, &mut sector)?;
+                let count = (size - logical).min(SECTOR_SIZE);
+                let (target_cluster, target_sector) = target;
+                let mut output = [0u8; SECTOR_SIZE];
+                output[..count].copy_from_slice(&sector[..count]);
+                let target_lba = self.cluster_lba(target_cluster, target_sector)?;
+                self.device.write_sector(target_lba, &output)?;
+                logical += count;
+                if logical < size {
+                    source = self.advance_position(cluster, sector_index)?
+                        .ok_or(Fat32Error::Corrupt)?;
+                    target = self.advance_position(target_cluster, target_sector)?
+                        .ok_or(Fat32Error::Corrupt)?;
+                }
+            }
+            self.flush()
+        })();
+        if let Err(error) = copied {
+            return self.rollback_append(allocation.first, error);
+        }
+        if let Err(error) = self.write_new_directory_entry(&slot, name, allocation.first, size as u32) {
+            return self.rollback_append(allocation.first, error);
+        }
+        self.flush()
+    }
+
     /// Creates a missing 8.3 file or appends to an existing file.
     pub fn append_file(&mut self, path: &str, input: &[u8]) -> Result<(), Fat32Error> {
         self.append_result(path, input)

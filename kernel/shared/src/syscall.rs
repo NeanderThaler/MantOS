@@ -112,6 +112,7 @@ pub const SYS_RUN_STREAM: u64 = 91;
 pub const SYS_READ_STDIN: u64 = 92;
 pub const SYS_WRITE_ERROR: u64 = 93;
 pub const SYS_WAIT_EVENT_KIND: u64 = 94;
+pub const SYS_KERNEL_INSTALL: u64 = 95;
 /// Battery percent in bits 0..7 and whether a cable supplies power in bit 8, or -1
 /// if there is no battery.
 pub const SYS_BATTERY: u64 = 100;
@@ -201,6 +202,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_FS_MAKE_DIR => file_calls::make_directory::<T>(first),
         SYS_FS_EXISTS => file_calls::exists::<T>(first),
         SYS_FS_IS_DIR => file_calls::is_directory::<T>(first),
+        SYS_KERNEL_INSTALL => u64::MAX,
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
         SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,
         SYS_TERMINAL_SEND => terminal_calls::send::<T>(first, second) as u64,
