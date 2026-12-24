@@ -30,6 +30,7 @@ fn sys_write_file(_: &[u8], _: &[u8]) -> bool {
     true
 }
 fn sys_write_str(_: &str) {}
+fn sys_write_error_str(_: &str) {}
 fn sys_write_vga(_: &[u8]) {}
 fn save_output() -> &'static mut [u8] {
     static mut OUTPUT: [u8; 131072] = [0; 131072];

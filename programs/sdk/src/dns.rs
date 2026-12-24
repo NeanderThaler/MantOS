@@ -1,5 +1,6 @@
 use crate::{dns_server, getpid, network_info, ticks, udp_bind, udp_close, udp_connect,
-    udp_recv, udp_send, udp_socket, wait_event};
+    udp_recv, udp_send, udp_socket, wait_event_kind,
+    EVENT_NETWORK};
 
 #[path = "../../../kernel/shared/src/net/dns.rs"]
 mod codec;
@@ -58,7 +59,7 @@ fn attempt(server: u32, name: &str, output: &mut [u32], number: u64) -> Result<u
             if ticks().wrapping_sub(start) >= timeout {
                 return Err(DnsError::Timeout);
             }
-            wait_event(10);
+            wait_event_kind(10, EVENT_NETWORK);
         }
         let mut packet = [0u8; PACKET_CAPACITY];
         loop {
@@ -82,7 +83,7 @@ fn attempt(server: u32, name: &str, output: &mut [u32], number: u64) -> Result<u
                 return Err(DnsError::NoNetwork);
             }
             let remaining = deadline.wrapping_sub(now).min(10) as u32;
-            wait_event(remaining.max(1));
+            wait_event_kind(remaining.max(1), EVENT_NETWORK);
         }
     })();
     udp_close(fd as u64);

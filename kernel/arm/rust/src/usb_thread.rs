@@ -9,6 +9,7 @@ use mantos_core::net::stack::Link;
 #[cfg(feature = "serial-network")]
 use mantos_core::Ethernet;
 use mantos_core::EthernetError;
+use mantos_core::sched::EVENT_OTHER;
 use mantos_core::usb_volume::Generation;
 
 use crate::discovery::enumerate_device;
@@ -31,7 +32,6 @@ const REQUEST_TIMEOUT_MS: u64 = 7000;
 const MAX_SECTORS: usize = 16;
 
 struct StorageRequest {
-    owner: u32,
     generation: u32,
     write: bool,
     sync: bool,
@@ -41,12 +41,10 @@ struct StorageRequest {
 }
 
 static REQUEST_STATE: AtomicU32 = AtomicU32::new(REQUEST_EMPTY);
-static CANCELLED_OWNER: AtomicU32 = AtomicU32::new(0);
 static STORAGE_EPOCH: AtomicU32 = AtomicU32::new(0);
 static STORAGE_SECTORS: AtomicU32 = AtomicU32::new(0);
 pub static STORAGE_STATE: Generation = Generation::new();
 static mut STORAGE_REQUEST: StorageRequest = StorageRequest {
-    owner: 0,
     generation: 0,
     write: false,
     sync: false,
@@ -57,10 +55,6 @@ static mut STORAGE_REQUEST: StorageRequest = StorageRequest {
 static mut STORAGE_BUFFER: [u8; MAX_SECTORS * 512] = [0; MAX_SECTORS * 512];
 
 fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> Result<(), Error> {
-    let owner = sched::current_owner();
-    if CANCELLED_OWNER.load(Ordering::Acquire) == owner {
-        return Err(Error::Disconnected);
-    }
     let Some(generation) = STORAGE_STATE.generation() else {
         return Err(Error::Disconnected);
     };
@@ -73,19 +67,11 @@ fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> R
     if !sync && buffer.len() != 512 {
         return Err(Error::Buffer);
     }
-    if REQUEST_STATE
-        .compare_exchange(
-            REQUEST_EMPTY,
-            REQUEST_BUSY,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
+    // There is one user at a time, so a finished request is one that was given up.
+    if !matches!(REQUEST_STATE.load(Ordering::Acquire), REQUEST_EMPTY | REQUEST_DONE) {
         return Err(Error::Transfer);
     }
     let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
-    request.owner = owner;
     request.write = write;
     request.sync = sync;
     request.generation = generation;
@@ -96,14 +82,13 @@ fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> R
         let destination = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_BUFFER) };
         destination[..buffer.len()].copy_from_slice(buffer);
     }
-    sched::notify();
+    REQUEST_STATE.store(REQUEST_BUSY, Ordering::Release);
+    sched::notify(EVENT_OTHER);
     let started = now_ms();
     loop {
         match REQUEST_STATE.load(Ordering::Acquire) {
             REQUEST_DONE => {
-                let result = if CANCELLED_OWNER.load(Ordering::Acquire) == request.owner
-                    || STORAGE_STATE.generation() != Some(request.generation)
-                {
+                let result = if STORAGE_STATE.generation() != Some(request.generation) {
                     Err(Error::Disconnected)
                 } else {
                     request.result
@@ -117,20 +102,20 @@ fn submit_storage_one(write: bool, sync: bool, lba: u64, buffer: &mut [u8]) -> R
             REQUEST_RUNNING | REQUEST_BUSY | REQUEST_CANCEL => {
                 if now_ms().saturating_sub(started) >= REQUEST_TIMEOUT_MS {
                     REQUEST_STATE.store(REQUEST_CANCEL, Ordering::Release);
-                    sched::notify();
+                    sched::notify(EVENT_OTHER);
                     while REQUEST_STATE.load(Ordering::Acquire) != REQUEST_DONE {
                         if now_ms().saturating_sub(started) >= REQUEST_TIMEOUT_MS + 1000 {
                             // The USB thread still owns the static buffer. A later
                             // request fails instead of sharing it with this caller.
                             return Err(Error::Timeout);
                         }
-                        sched::wait_event(1);
+                        sched::wait_event_kind(1, EVENT_OTHER);
                     }
                     let result = request.result;
                     REQUEST_STATE.store(REQUEST_EMPTY, Ordering::Release);
                     return result;
                 }
-                sched::wait_event(1);
+                sched::wait_event_kind(1, EVENT_OTHER);
             }
             _ => return Err(Error::Transfer),
         }
@@ -193,38 +178,9 @@ fn claim_storage_request() -> bool {
 
 fn finish_storage_request(result: Result<(), Error>) {
     let request = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE_REQUEST) };
-    request.result = if CANCELLED_OWNER.load(Ordering::Acquire) == request.owner {
-        Err(Error::Disconnected)
-    } else {
-        result
-    };
+    request.result = result;
     REQUEST_STATE.store(REQUEST_DONE, Ordering::Release);
-    sched::notify();
-}
-
-pub fn is_cancelled(owner: u32) -> bool {
-    CANCELLED_OWNER.load(Ordering::Acquire) == owner
-}
-
-pub fn mark_cancelled(owner: u32) {
-    CANCELLED_OWNER.store(owner, Ordering::Release);
-    let state = REQUEST_STATE.load(Ordering::Acquire);
-    if matches!(state, REQUEST_BUSY | REQUEST_RUNNING) {
-        let request = unsafe { &*core::ptr::addr_of!(STORAGE_REQUEST) };
-        if request.owner == owner {
-            REQUEST_STATE.store(REQUEST_CANCEL, Ordering::Release);
-        }
-    }
-    sched::notify();
-}
-
-pub fn clear_cancelled(owner: u32) {
-    let _ = CANCELLED_OWNER.compare_exchange(
-        owner,
-        0,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    sched::notify(EVENT_OTHER);
 }
 
 fn cancel_storage_request() {
@@ -466,7 +422,9 @@ fn service_storage<H: Host>(host: &mut H, service: &mut Service, now_ms: u64) {
         STORAGE_STATE.attach();
     }
     if REQUEST_STATE.load(Ordering::Acquire) == REQUEST_CANCEL {
-        finish_storage_request(Err(Error::Disconnected));
+        // The stick is in the middle of a command that takes too long.
+        service.drop_storage();
+        finish_storage_request(Err(Error::Timeout));
         return;
     }
     let claimed = claim_storage_request();

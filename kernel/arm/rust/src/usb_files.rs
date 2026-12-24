@@ -1,23 +1,28 @@
 //! The writable FAT32 volume of a USB stick at `/usb`.
+//!
+//! The USB thread moves the data, so a program must sleep while it uses the stick.
+//! Its files are therefore not part of the other files, which are used without a
+//! switch to another thread: programs reach them only through [`with`].
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
 #[cfg(feature = "usb-files-test")]
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use mantos_core::block::{BlockDevice, BlockError, Sector};
 use mantos_core::fat32::Fat32;
 use mantos_core::files::FileSystem;
-use mantos_core::usb_volume::{Generation, UsbVolume, VolumeLock};
+use mantos_core::runtime;
+use mantos_core::sched::EVENT_OTHER;
+use mantos_core::usb_volume::UsbVolume;
 
 use crate::console::Console;
-use crate::process::{self, PiFiles};
+use crate::interrupts::{interrupt_restore, interrupt_save};
+use crate::process::Pi;
 use crate::sched;
 use crate::usb::Error;
-use crate::usb_thread;
-
-pub use crate::usb_thread::STORAGE_STATE as STATE;
-static LOCK: VolumeLock = VolumeLock::new();
+use crate::usb_thread::{self, STORAGE_STATE as STATE};
 
 struct UsbDevice {
     last_lba: u64,
@@ -87,228 +92,166 @@ impl BlockDevice for UsbDevice {
 
 type Mounted = Fat32<UsbVolume<'static, UsbDevice>>;
 
-pub struct UsbFiles {
+struct UsbFiles {
     mounted: Option<Mounted>,
-    generation: u32,
-    failed_generation: u32,
+    /// The stick that is mounted or was refused; see [`STATE`].
+    generation: Option<u32>,
 }
 
+/// Only for the thread that has set [`IN_USE`].
+static mut FILES: UsbFiles = UsbFiles { mounted: None, generation: None };
+static IN_USE: AtomicBool = AtomicBool::new(false);
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
 impl UsbFiles {
-    pub const fn new() -> Self {
-        Self {
-            mounted: None,
-            generation: 0,
-            failed_generation: 0,
-        }
-    }
-
-    fn usable(&self) -> bool {
-        let current = STATE.generation();
-        current.is_some() && current == Some(self.generation) && self.mounted.is_some()
-    }
-
-    fn mounted_mut(&mut self) -> Option<&mut Mounted> {
-        if !LOCK.is_usb_owned_by(sched::current_owner()) || !self.usable() {
-            return None;
+    /// The files of the present stick. The first use mounts it.
+    fn current(&mut self) -> Option<&mut Mounted> {
+        let present = STATE.generation();
+        if self.generation != present {
+            self.mounted = None;
+            self.generation = present;
+            REFUSED.store(false, Ordering::Release);
+            if present.is_some() {
+                match UsbVolume::mount(UsbDevice::new(), &STATE) {
+                    Ok(files) => self.mounted = Some(files),
+                    Err(error) => {
+                        REFUSED.store(true, Ordering::Release);
+                        let _ = writeln!(Console, "USB: /usb refused: {error:?}");
+                    }
+                }
+            }
         }
         self.mounted.as_mut()
     }
 
-    fn prepare(&mut self) -> bool {
-        let Some(generation) = STATE.generation() else {
+    /// Forgets a stick that failed, with everything that was read from it.
+    fn check(&mut self) {
+        if self.mounted.as_ref().is_some_and(|files| files.device().device().failed) {
             self.mounted = None;
-            self.generation = 0;
-            self.failed_generation = 0;
-            return false;
-        };
-        if self.generation == generation && self.mounted.is_some() {
-            return true;
+            self.generation = None;
         }
-        if self.failed_generation == generation {
-            return false;
-        }
-        self.mounted = None;
-        self.generation = generation;
-        match UsbVolume::mount(UsbDevice::new(), &STATE) {
-            Ok(files) => {
-                self.mounted = Some(files);
-                true
-            }
-            Err(error) => {
-                self.failed_generation = generation;
-                let _ = writeln!(Console, "USB: /usb refused: {error:?}");
-                false
-            }
-        }
-    }
-
-    fn finish(&mut self) {
-        let failed = self.mounted.as_ref().is_some_and(|files| {
-            files.device().device().failed
-        });
-        if failed || STATE.generation() != Some(self.generation) {
-            self.mounted = None;
-            self.generation = 0;
-            self.failed_generation = 0;
-        }
-    }
-
-}
-
-fn relative_path(path: &str) -> &str {
-    let path = path.strip_prefix('/').unwrap_or(path);
-    let (mount, rest) = path.split_once('/').unwrap_or((path, ""));
-    if mount.eq_ignore_ascii_case("usb") {
-        rest
-    } else {
-        path
     }
 }
 
-impl FileSystem for UsbFiles {
-    fn is_mounted(&self) -> bool {
-        let current = STATE.generation();
-        current.is_some()
-            && current == Some(self.generation)
-            && self.mounted.is_some()
-    }
+/// Paths below `/usb` as the volume knows them.
+struct Below<'a>(&'a mut Mounted);
 
+impl Below<'_> {
+    fn path<'p>(&self, path: &'p str) -> &'p str {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        path.split_once('/').map_or("", |(_, rest)| rest)
+    }
+}
+
+impl FileSystem for Below<'_> {
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
-        let path = relative_path(path);
-        self.mounted_mut()
-            .is_some_and(|files| files.list(path, entry))
+        self.0.list(self.path(path), entry)
     }
 
     fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
-        self.mounted_mut()?.read(relative_path(path), output)
+        self.0.read(self.path(path), output)
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        self.mounted_mut()?
-            .read_range(relative_path(path), offset, output)
+        self.0.read_range(self.path(path), offset, output)
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
-        let path = relative_path(path);
-        self.mounted_mut()
-            .is_some_and(|files| files.write(path, input))
+        self.0.write(self.path(path), input)
+    }
+
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        self.0.append(self.path(path), input)
     }
 
     fn is_file(&mut self, path: &str) -> bool {
-        let path = relative_path(path);
-        self.mounted_mut()
-            .is_some_and(|files| files.is_file(path))
+        self.0.is_file(self.path(path))
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
-        let path = relative_path(path);
-        self.mounted_mut()
-            .is_some_and(|files| files.is_directory(path))
+        self.0.is_directory(self.path(path))
     }
 
     fn delete(&mut self, path: &str) -> bool {
-        let path = relative_path(path);
-        self.mounted_mut()
-            .is_some_and(|files| files.delete(path))
+        self.0.delete(self.path(path))
     }
 
     fn create_directory(&mut self, path: &str) -> bool {
-        let path = relative_path(path);
-        self.mounted_mut()
-            .is_some_and(|files| FileSystem::create_directory(files, path))
+        FileSystem::create_directory(self.0, self.path(path))
     }
 }
 
-static mut USB_FILES: UsbFiles = UsbFiles::new();
-
-pub fn files() -> &'static mut UsbFiles {
-    unsafe { &mut *addr_of_mut!(USB_FILES) }
-}
-
-pub fn state() -> &'static Generation {
-    &STATE
-}
-
-/// Takes the shared filesystem lock for a short memory-file operation.
-pub fn memory_acquire(owner: u32) -> bool {
-    LOCK.acquire(owner)
-}
-
-pub fn release_lock(owner: u32) {
-    LOCK.release(owner);
-    sched::notify();
-}
-
-pub fn memory_release(owner: u32) {
-    release_lock(owner);
-}
-
-/// Runs one `/usb` operation without a scheduler hold.
+/// Runs one operation on the files below `/usb`. The caller sleeps until the stick is
+/// free and while the USB thread works for it. Returns `None` without a usable stick,
+/// and where no other thread may run, as while a program starts.
+///
+/// A program that is killed meanwhile ends after the operation, so that the volume and
+/// its lock are never left halfway. Every request to the stick has a time limit.
 pub fn with<R>(operation: impl FnOnce(&mut dyn FileSystem) -> R) -> Option<R> {
-    if sched::is_held() {
+    if sched::is_held() || !STATE.is_present() {
         return None;
     }
-    let owner = sched::current_owner();
-    if usb_thread::is_cancelled(owner) || !LOCK.acquire_usb(owner) {
-        return None;
-    }
-    if usb_thread::is_cancelled(owner) {
-        release_lock(owner);
-        let _ = crate::interrupts::interrupt_save();
-        usb_thread::clear_cancelled(owner);
-        process::exit_cancelled();
-    }
-    if !files().prepare() {
-        if usb_thread::is_cancelled(owner) {
-            files().mounted = None;
-            files().generation = 0;
-        }
-        release_lock(owner);
-        if usb_thread::is_cancelled(owner) {
-            let _ = crate::interrupts::interrupt_save();
-            usb_thread::clear_cancelled(owner);
-            process::exit_cancelled();
-        }
-        return None;
-    }
-    let result = operation(files());
-    files().finish();
-    if usb_thread::is_cancelled(owner) {
-        files().mounted = None;
-        files().generation = 0;
-    }
-    release_lock(owner);
-    if usb_thread::is_cancelled(owner) {
-        let _ = crate::interrupts::interrupt_save();
-        usb_thread::clear_cancelled(owner);
-        process::exit_cancelled();
-    }
-    Some(result)
-}
-
-/// Marks a killed process without freeing its stack or user buffers.
-pub fn cancel(owner: u32) -> bool {
-    if !LOCK.is_usb_owned_by(owner) {
-        return false;
-    }
-    usb_thread::mark_cancelled(owner);
-    true
-}
-
-/// Tries to mount from a kernel thread, never from the USB thread.
-pub extern "C" fn mount_thread() {
     loop {
-        let owner = sched::current_owner();
-        if STATE.is_present() && LOCK.acquire_usb(owner) {
-            let files = files();
-            if !files.usable() {
-                files.prepare();
-                files.finish();
-            }
-            release_lock(owner);
+        let status = interrupt_save();
+        let free = !IN_USE.swap(true, Ordering::AcqRel);
+        if free {
+            runtime::set_busy::<Pi>();
         }
-        sched::wait_event(10);
+        interrupt_restore(status);
+        if free {
+            break;
+        }
+        sched::wait_event_kind(10, EVENT_OTHER);
     }
+    // SAFETY: Only the thread that has set `IN_USE` comes here.
+    let files = unsafe { &mut *addr_of_mut!(FILES) };
+    let result = files.current().map(|files| operation(&mut Below(files)));
+    files.check();
+    IN_USE.store(false, Ordering::Release);
+    sched::notify(EVENT_OTHER);
+    // The program may wait for such events itself.
+    sched::return_event(EVENT_OTHER);
+    runtime::finish_busy::<Pi>();
+    result
+}
+
+/// Shows `usb` in the list of `/` while there is a stick that can be used. Its files
+/// cannot be reached this way.
+struct Name;
+
+impl FileSystem for Name {
+    fn is_mounted(&self) -> bool {
+        STATE.is_present() && !REFUSED.load(Ordering::Acquire)
+    }
+
+    fn list(&mut self, _: &str, _: &mut dyn FnMut(&[u8], bool)) -> bool {
+        false
+    }
+
+    fn read(&mut self, _: &str, _: &mut [u8]) -> Option<usize> {
+        None
+    }
+
+    fn read_range(&mut self, _: &str, _: u64, _: &mut [u8]) -> Option<usize> {
+        None
+    }
+
+    fn write(&mut self, _: &str, _: &[u8]) -> bool {
+        false
+    }
+
+    fn is_file(&mut self, _: &str) -> bool {
+        false
+    }
+
+    fn is_directory(&mut self, _: &str) -> bool {
+        false
+    }
+}
+
+pub fn name() -> &'static mut dyn FileSystem {
+    static mut NAME: Name = Name;
+    unsafe { &mut *addr_of_mut!(NAME) }
 }
 
 #[cfg(feature = "usb-files-test")]

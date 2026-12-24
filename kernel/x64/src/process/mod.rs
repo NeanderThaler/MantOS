@@ -123,12 +123,16 @@ impl Target for Pc {
         crate::sched::wait_event(ticks)
     }
 
-    fn notify() {
-        crate::sched::notify();
+    fn wait_event_kind(ticks: u32, mask: u32) -> bool {
+        crate::sched::wait_event_kind(ticks, mask)
     }
 
-    fn return_event() {
-        crate::sched::return_event();
+    fn notify(kind: u32) {
+        crate::sched::notify(kind);
+    }
+
+    fn return_event(mask: u32) {
+        crate::sched::return_event(mask);
     }
 
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {

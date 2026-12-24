@@ -11,7 +11,6 @@ use crate::partition::{read_mbr, Partition, PartitionError};
 
 const PRESENT: u32 = 1 << 31;
 const GENERATION: u32 = PRESENT - 1;
-const USB_OWNER: u32 = 1 << 31;
 
 /// The identity of the currently attached stick.
 ///
@@ -68,91 +67,6 @@ impl Generation {
 }
 
 impl Default for Generation {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// One owner at a time. Cancellation releases the owner immediately; the USB
-/// request mailbox keeps its own static buffer until that request has ended.
-pub struct VolumeLock {
-    owner: AtomicU32,
-}
-
-impl VolumeLock {
-    pub const fn new() -> Self {
-        Self {
-            owner: AtomicU32::new(0),
-        }
-    }
-
-    pub fn acquire(&self, owner: u32) -> bool {
-        self.acquire_mode(owner, false)
-    }
-
-    /// Acquires the lock for an operation that may sleep in its driver.
-    pub fn acquire_usb(&self, owner: u32) -> bool {
-        self.acquire_mode(owner, true)
-    }
-
-    fn acquire_mode(&self, owner: u32, usb: bool) -> bool {
-        if owner == 0 || owner & USB_OWNER != 0 {
-            return false;
-        }
-        let requested = owner | if usb { USB_OWNER } else { 0 };
-        let mut old = self.owner.load(Ordering::Acquire);
-        loop {
-            if old != 0 {
-                return false;
-            }
-            match self.owner.compare_exchange_weak(
-                old,
-                requested,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return true,
-                Err(actual) => old = actual,
-            }
-        }
-    }
-
-    pub fn release(&self, owner: u32) {
-        let _ = self.owner.compare_exchange(
-            owner | USB_OWNER,
-            0,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-        let _ = self.owner.compare_exchange(
-            owner,
-            0,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-    }
-
-    /// Releases a killed USB owner without touching a newer owner's lock.
-    pub fn cancel(&self, owner: u32) -> bool {
-        self.owner
-            .compare_exchange(owner | USB_OWNER, 0, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    pub fn is_owned_by(&self, owner: u32) -> bool {
-        owner != 0 && self.owner.load(Ordering::Acquire) & !USB_OWNER == owner
-    }
-
-    pub fn is_usb_owned_by(&self, owner: u32) -> bool {
-        owner != 0 && self.owner.load(Ordering::Acquire) == owner | USB_OWNER
-    }
-
-    pub fn is_usb_owned(&self) -> bool {
-        self.owner.load(Ordering::Acquire) & USB_OWNER != 0
-    }
-}
-
-impl Default for VolumeLock {
     fn default() -> Self {
         Self::new()
     }

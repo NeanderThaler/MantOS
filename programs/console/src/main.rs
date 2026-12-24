@@ -239,7 +239,7 @@ pub extern "C" fn app_main() -> u64 {
             || restart_at.is_some()
             || (!view.changed() && input_result == InputResult::Idle)
         {
-            sdk::wait_event(WAIT_TICKS);
+            sdk::wait_event_kind(WAIT_TICKS, sdk::EVENT_KEY | sdk::EVENT_PROCESS);
         }
     }
 }

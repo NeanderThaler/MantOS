@@ -75,6 +75,16 @@ fn interrupt_result(
     Err(Error::Transfer)
 }
 
+/// The result of a storage packet that was stopped at its time limit. Without any
+/// answer nothing was transferred, so it can be sent again until the limit of the
+/// whole command. An answer that came while the channel stopped counts.
+fn late_result(command: Command, irq: u32, residual: u32) -> Result<PacketResult, Error> {
+    if irq & PACKET_EVENTS & !HALTED == 0 {
+        return Ok(PacketResult::Nak);
+    }
+    interrupt_result(command, irq, residual)
+}
+
 fn endpoint(command: Command) -> u8 {
     ((command.hcchar >> 11) & 0x0f) as u8
 }
@@ -159,9 +169,13 @@ impl Dwc {
         self.activity.interrupts = irq;
         self.activity.transfer_size = residual;
         port_for_route(command.route)?;
-        result?;
-
-        let result = interrupt_result(command, irq, residual)?;
+        let result = match result {
+            Err(Error::Timeout) if self.storage_packet => late_result(command, irq, residual)?,
+            _ => {
+                result?;
+                interrupt_result(command, irq, residual)?
+            }
+        };
         if let PacketResult::Complete(actual) = result {
             if command.input && actual != 0 {
                 unsafe { copy_nonoverlapping(self.buffer, data.as_mut_ptr(), actual) };
@@ -353,6 +367,21 @@ mod tests {
             hctsiz: 8,
             input: true,
         }
+    }
+
+    #[test]
+    fn a_storage_packet_without_an_answer_is_tried_again() {
+        let command = Command {
+            route: Route::direct(Speed::High),
+            hcchar: 2 << 18,
+            hcsplt: 0,
+            hctsiz: 512,
+            input: true,
+        };
+        assert_eq!(late_result(command, HALTED, 512), Ok(PacketResult::Nak));
+        assert_eq!(late_result(command, HALTED | COMPLETE, 0), Ok(PacketResult::Complete(512)));
+        assert_eq!(late_result(command, HALTED | STALL, 512), Ok(PacketResult::Stall));
+        assert_eq!(late_result(command, HALTED | AHB_ERROR, 512), Err(Error::Transfer));
     }
 
     #[test]

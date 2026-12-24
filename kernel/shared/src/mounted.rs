@@ -23,11 +23,6 @@ impl<F> WithMount<F> {
         self.mounted = Some(files);
     }
 
-    /// Keeps a mount available for routing while it is not visible in listings.
-    pub fn mount_hidden(&mut self, files: &'static mut dyn FileSystem) {
-        self.mounted = Some(files);
-    }
-
     /// The mounted file system and the path inside it, if `path` leads there.
     fn route<'a>(&mut self, path: &'a str) -> Option<(&mut dyn FileSystem, &'a str)> {
         let path = path.strip_prefix('/').unwrap_or(path);
@@ -78,6 +73,13 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
         match self.route(path) {
             Some((files, rest)) => files.write(rest, input),
             None => self.inner.write(path, input),
+        }
+    }
+
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        match self.route(path) {
+            Some((files, rest)) => files.append(rest, input),
+            None => self.inner.append(path, input),
         }
     }
 

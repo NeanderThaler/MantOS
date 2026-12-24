@@ -58,7 +58,7 @@ pub extern "C" fn app_main() -> u64 {
         if position < PERIOD * percent / 100 {
             compute();
         } else {
-            sdk::wait_event((PERIOD - position) as u32);
+            sdk::wait_event_kind((PERIOD - position) as u32, 0);
         }
     }
 }
