@@ -77,7 +77,7 @@ Fat32Reader::Fat32Reader()
 bool Fat32Reader::absolute_read(uint64_t lba, uint8_t* output) {
     if (lba >= disk_sectors) return false;
     if (!cache_valid || cached_sector != lba) {
-        if (!read_sector(context, lba, sector)) return false;
+        if (!read_sector(context, lba, sector, 1)) return false;
         cached_sector = lba;
         cache_valid = true;
     }
@@ -338,4 +338,23 @@ bool Fat32Reader::read_path(const char* path, uint8_t* output, uint32_t capacity
                             uint32_t* size, uint8_t* digest) {
     Fat32File file;
     return find(path, file) && read(file, output, capacity, size, digest);
+}
+
+bool Fat32Reader::used_sectors(uint64_t& sectors) {
+    if (cluster_count == 0 || fat_count == 0 || fat_sectors == 0) return false;
+    uint64_t highest = 1;
+    uint64_t entries = (uint64_t)cluster_count + 2;
+    for (uint64_t cluster = 2; cluster < entries; ++cluster) {
+        uint64_t offset = cluster * 4;
+        uint64_t lba = fat_start + offset / SECTOR_SIZE;
+        if (lba >= fat_start + fat_sectors || !absolute_read(lba, sector)) return false;
+        uint32_t value = dword(sector + offset % SECTOR_SIZE) & 0x0fffffffU;
+        if (value != 0 && cluster > highest) highest = cluster;
+    }
+    uint64_t overhead = (uint64_t)reserved_sectors +
+                        (uint64_t)fat_count * fat_sectors;
+    uint64_t used = overhead + (uint64_t)(highest - 1) * sectors_per_cluster;
+    if (highest == 1 || used == 0 || used > partition_sectors) return false;
+    sectors = used;
+    return true;
 }
