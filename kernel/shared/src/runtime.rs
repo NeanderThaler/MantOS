@@ -657,7 +657,10 @@ pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
 
 /// Like [`wait`], and tells why it ended. A Ctrl+C from the time before the call counts.
 pub fn wait_status<T: Target>(id: u32) -> Result<(EndReason, i32), i32> {
-    wait_for::<T>(id, true).map(|process| (process.end_reason, process.exit_status))
+    wait_for::<T>(id, true).map(|process| {
+        let (status, reason) = process.ending.unwrap_or((process.exit_status, EndReason::Exited));
+        (reason, status)
+    })
 }
 
 /// Lets the running program finish a driver operation: until [`finish_busy`], a kill

@@ -77,10 +77,10 @@ pub struct Process {
     pub pipeline: u32,
     /// Whether it was told about a Ctrl+C, and so may end because of that.
     pub interrupt_seen: bool,
-    pub end_reason: EndReason,
     /// It uses a driver that must not be left in the middle of an operation.
     pub busy: bool,
-    /// The status and reason with which it ends as soon as it is no longer busy.
+    /// The status and reason of its end, or with which it ends as soon as it is no
+    /// longer busy.
     pub ending: Option<(i32, EndReason)>,
     /// Its page tables, as the target describes them.
     pub page_directory: u64,
@@ -121,7 +121,6 @@ impl Process {
         error: 0,
         pipeline: 0,
         interrupt_seen: false,
-        end_reason: EndReason::Exited,
         busy: false,
         ending: None,
         page_directory: 0,
@@ -332,7 +331,7 @@ fn link(index: usize) -> Link {
 pub struct Entry {
     process: Process,
     /// The thread that waits for the end of this process.
-    waiter: Option<usize>,
+    waiter: Option<u32>,
     /// The process for whose end this one waits.
     waits_for: Link,
     /// Neighbors in the list of processes. Free entries use only `next`.
@@ -549,7 +548,6 @@ impl ProcessTable {
                 interrupted: false,
                 startup: None,
                 interrupt_seen: false,
-                end_reason: EndReason::Exited,
                 arguments: arguments.unwrap_or(Arguments::EMPTY),
                 name: name_of(path),
                 ..memory
@@ -639,8 +637,8 @@ impl ProcessTable {
         self.check_orphans = true;
         entry.process.state = State::Exited;
         entry.process.exit_status = status;
-        entry.process.end_reason = reason;
-        let waiter = entry.waiter.take();
+        entry.process.ending = Some((status, reason));
+        let waiter = entry.waiter.take().map(|thread| thread as usize);
         if let Some(waiting) = waiter.and_then(process_of) {
             self.entries[waiting].waits_for = 0;
         }
@@ -651,7 +649,7 @@ impl ProcessTable {
         if self.entries[index].waiter.is_some() {
             return Err(Error::Busy);
         }
-        self.entries[index].waiter = Some(thread);
+        self.entries[index].waiter = Some(thread as u32);
         if let Some(waiting) = process_of(thread) {
             self.entries[waiting].waits_for = link(index);
         }
