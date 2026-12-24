@@ -64,6 +64,7 @@ program_checks() {
     name=$(basename "$folder")
     grep -rqs '#\[test\]' "$folder/src" && tests "programs/$name"
   done
+  run "addresses of large programs" python3 -m unittest discover -s programs/sdk/tests -p 'test_*.py'
   run "all programs" make $disk_targets
 }
 
