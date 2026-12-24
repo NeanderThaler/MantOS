@@ -61,7 +61,7 @@ A program started with `spawn` shares the window too, but Ctrl+C does not stop i
 
 The [msh MCP wrapper plan](../msh-mcp-plan.md) describes a separate MCP-only mode for executing shell commands, sending keyboard input to foreground applications, and retrieving their output. It is a design document, not an implemented feature, and does not change ordinary interactive `msh` startup.
 
-Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_WITH_ARGS` when arguments are present, followed by `SYS_WAIT`. For example, `mrustc /compiler/hello.rs /bin/hello` passes both paths to the compiler. A nonzero exit status is reported by the shell. `spawn` returns immediately with `pid=<number>`, and `wait` reports `exit status=<number>`.
+Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_WITH_ARGS` when arguments are present, followed by `SYS_WAIT_STATUS`. For example, `mrustc /compiler/hello.rs /bin/hello` passes both paths to the compiler. A fault prints `Program stopped by a fault`, a kill prints `Program was killed`, and any other nonzero status prints `Program ended with status N`, including negative statuses. `spawn` returns immediately with `pid=<number>`, and `wait` reports `exit status=<number>` using the same separate status record.
 
 ## Console editor
 

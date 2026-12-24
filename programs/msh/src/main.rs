@@ -417,6 +417,16 @@ fn format_decimal(mut value: u32, output: &mut [u8]) -> Option<usize> {
     Some(length)
 }
 
+fn format_status(value: i32, output: &mut [u8]) -> Option<usize> {
+    let negative = value < 0;
+    let start = usize::from(negative);
+    let length = format_decimal(value.unsigned_abs(), output.get_mut(start..)?)?;
+    if negative {
+        output[0] = b'-';
+    }
+    Some(length + start)
+}
+
 fn start_executable(
     command: &[u8],
     cwd: &[u8; path::PATH_CAPACITY],
@@ -485,13 +495,31 @@ fn run_executable(
         unsafe { LAST_STATUS = 1 };
         return 1;
     };
-    let status = sdk::wait(pid);
-    let status = if status < 0 { 1 } else { status as i32 };
+    let ended = match sdk::wait_status(pid) {
+        Ok(ended) => ended,
+        Err(_) => {
+            unsafe { LAST_STATUS = 1 };
+            sys_write_error_str("Could not wait for process\n");
+            return 1;
+        }
+    };
+    let status = ended.status;
     unsafe { LAST_STATUS = status };
-    if i64::from(status) == sdk::EXIT_INTERRUPT {
+    if ended.reason == sdk::END_FAULT {
+        sys_write_error_str("Program stopped by a fault\n");
+    } else if ended.reason == sdk::END_KILLED {
+        sys_write_error_str("Program was killed\n");
+    } else if ended.reason == sdk::END_INTERRUPT {
         sys_write_str("^C\n");
     } else if status != 0 {
-        sys_write_error_str("Executable exited with an error\n");
+        let mut line = [0u8; 64];
+        let prefix = b"Program ended with status ";
+        line[..prefix.len()].copy_from_slice(prefix);
+        let Some(length) = format_status(status, &mut line[prefix.len()..63]) else {
+            return status;
+        };
+        line[prefix.len() + length] = b'\n';
+        let _ = sdk::write_error(&line[..prefix.len() + length + 1]);
     }
     status
 }
@@ -535,17 +563,17 @@ fn wait_executable(argument: &[u8]) {
         sys_write_error_str("Usage: wait <pid>\n");
         return;
     };
-    let status = sdk::wait(pid);
-    if status < 0 {
-        sys_write_error_str("Could not wait for process\n");
-    } else {
-        let mut line = [0u8; 32];
-        line[..12].copy_from_slice(b"exit status=");
-        let Some(length) = format_decimal(status as u32, &mut line[12..31]) else {
-            return;
-        };
-        line[12 + length] = b'\n';
-        sys_write_bytes(&line[..13 + length]);
+    match sdk::wait_status(pid) {
+        Ok(ended) => {
+            let mut line = [0u8; 32];
+            line[..12].copy_from_slice(b"exit status=");
+            let Some(length) = format_status(ended.status, &mut line[12..31]) else {
+                return;
+            };
+            line[12 + length] = b'\n';
+            sys_write_bytes(&line[..13 + length]);
+        }
+        Err(_) => sys_write_error_str("Could not wait for process\n"),
     }
 }
 
@@ -903,7 +931,7 @@ fn reap_pipeline(pids: &[u32; pipeline::MAX_STAGES], started: usize, kill: bool)
         }
     }
     for &pid in &pids[..started] {
-        let _ = sdk::wait(pid);
+        let _ = sdk::wait_status(pid);
     }
 }
 
@@ -1058,16 +1086,22 @@ fn run_pipeline(
         return 1;
     }
     let last = started - 1;
-    let status = sdk::wait(pids[last]);
-    let status = if status < 0 { 1 } else { status as i32 };
+    let ended = match sdk::wait_status(pids[last]) {
+        Ok(ended) => ended,
+        Err(_) => {
+            reap_pipeline(&pids, started, true);
+            return 1;
+        }
+    };
+    let status = ended.status;
     // If the last program stops reading, upstream writers must not remain blocked.
     for &pid in &pids[..last] {
         let _ = sdk::kill(pid);
     }
     for &pid in &pids[..last] {
-        let _ = sdk::wait(pid);
+        let _ = sdk::wait_status(pid);
     }
-    if i64::from(status) == sdk::EXIT_INTERRUPT {
+    if ended.reason == sdk::END_INTERRUPT {
         sys_write_str("^C\n");
     }
     status

@@ -2,6 +2,8 @@
 
 `worker` is a standalone `no_std` test process for private memory, filesystem syscall validation, scheduling, and exit-status reporting. It uses the shared [SDK](sdk.md), including its `raw` module to pass deliberately invalid output addresses to the kernel.
 
+The alloc feature also uses **miniz_oxide 0.8.9**, licensed under **MIT OR Zlib OR Apache-2.0**, unchanged with default features disabled and only `with-alloc` enabled. `worker pack SIZE` compresses and decompresses SIZE bytes twice, compares the data and the process memory after both runs, and prints `pack ok SIZE -> PACKED`.
+
 ## Test sequence
 
 The entry point in [main.rs](../../programs/worker/src/main.rs):
