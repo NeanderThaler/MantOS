@@ -16,12 +16,16 @@ pub struct Wallpaper {
     pub pixels: &'static [u8],
     pub width: usize,
     pub palette: [u32; 256],
+    /// Pixels of the picture per pixel of the program, in each direction.
+    pub scale: u32,
 }
 
 impl Wallpaper {
-    /// Loads /wallpapers/<width>x<height>.bmp into memory of its own.
-    pub fn load(info: &sdk::GraphicsInfo) -> Option<Self> {
-        let path = Label::new(format_args!("/wallpapers/{}x{}.bmp", info.width, info.height));
+    /// Loads /wallpapers/<width>x<height>.bmp, of the screen's own size, into
+    /// memory of its own.
+    pub fn load(info: &sdk::GraphicsInfo, scale: u32) -> Option<Self> {
+        let size = (info.width * scale, info.height * scale);
+        let path = Label::new(format_args!("/wallpapers/{}x{}.bmp", size.0, size.1));
         let mut offset = 0;
         let bitmap = Bitmap::open(|buffer: &mut [u8]| {
             let length = sdk::read_file_range(path.as_str(), offset, buffer).unwrap_or(0);
@@ -29,7 +33,7 @@ impl Wallpaper {
             length
         })?;
         let (width, height) = (bitmap.width, bitmap.height);
-        if (width, height) != (info.width as usize, info.height as usize) {
+        if (width, height) != (size.0 as usize, size.1 as usize) {
             return None;
         }
         let palette = bitmap.colors.map(|[red, green, blue]| info.rgb(red, green, blue));
@@ -43,7 +47,7 @@ impl Wallpaper {
             let _ = sdk::memory_unmap(address as usize, length);
             return None;
         }
-        Some(Self { pixels, width, palette })
+        Some(Self { pixels, width, palette, scale })
     }
 
     /// Releases the memory taken by `load`.
@@ -52,7 +56,7 @@ impl Wallpaper {
     }
 
     pub fn paint<S: Surface>(&self, canvas: &mut Canvas<S>) {
-        canvas.image(self.pixels, self.width, &self.palette);
+        canvas.image(self.pixels, self.width, &self.palette, self.scale);
     }
 }
 
