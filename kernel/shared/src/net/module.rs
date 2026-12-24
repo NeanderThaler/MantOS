@@ -40,6 +40,20 @@ impl FrameQueue {
         count: 0,
         slots: [FrameSlot::EMPTY; FRAME_SLOTS],
     };
+
+    /// The other side changes the number at any time.
+    fn count(&self) -> u32 {
+        unsafe { core::ptr::addr_of!(self.count).read_volatile() }
+    }
+
+    fn set_count(&mut self, count: u32) {
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        unsafe { core::ptr::addr_of_mut!(self.count).write_volatile(count) };
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count() == 0
+    }
 }
 
 #[repr(C)]
@@ -98,19 +112,19 @@ impl Ring {
 pub const RING_BYTES: usize = size_of::<Ring>();
 
 pub fn push(queue: &mut FrameQueue, frame: &[u8]) -> bool {
-    if frame.len() > MAX_FRAME || queue.count as usize >= FRAME_SLOTS {
+    if frame.len() > MAX_FRAME || queue.count() as usize >= FRAME_SLOTS {
         return false;
     }
     let index = queue.head as usize % FRAME_SLOTS;
     let slot = &mut queue.slots[index];
     slot.bytes[..frame.len()].copy_from_slice(frame);
     slot.length = frame.len() as u32;
-    queue.count = 1;
+    queue.set_count(1);
     true
 }
 
 pub fn peek(queue: &FrameQueue, output: &mut [u8]) -> Option<usize> {
-    if queue.count == 0 {
+    if queue.is_empty() {
         return None;
     }
     let index = queue.head as usize % FRAME_SLOTS;
@@ -129,9 +143,9 @@ pub fn pop(queue: &mut FrameQueue, output: &mut [u8]) -> Option<usize> {
 }
 
 pub fn discard(queue: &mut FrameQueue) {
-    if queue.count != 0 {
+    if !queue.is_empty() {
         queue.head = (queue.head + 1) % FRAME_SLOTS as u32;
-        queue.count = 0;
+        queue.set_count(0);
     }
 }
 

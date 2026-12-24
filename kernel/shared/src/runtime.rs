@@ -299,6 +299,10 @@ pub trait Target: Sized {
     fn network_mac() -> Option<[u8; 6]> {
         None
     }
+    /// Moves frames between the adapter and the network module now, not at the next tick.
+    fn exchange_frames() {
+        Self::notify(crate::sched::EVENT_NETWORK);
+    }
 
     /// Used with interrupts disabled, and not kept across a switch.
     fn terminals() -> *mut Terminals;

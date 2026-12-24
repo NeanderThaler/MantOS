@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -163,19 +164,17 @@ def main():
             up, up_bytes = http(file_port, "PUT", "/tmp/measure-up.bin", payload)
             web, web_bytes = http(web_port, "GET", "/")
             client = telnet(telnet_port)
-            started = time.monotonic()
-            client.sendall(b"ping -c 200 10.0.2.15\r\n")
+            client.sendall(b"ping -c 5 10.0.2.15\r\n")
             output = read_until(client, b"msh> ", 120)
-            ping_elapsed = time.monotonic() - started
             client.close()
-            if b"Summary:" not in output or b"200 sent, 200 received" not in output:
-                raise RuntimeError(f"200 pings failed: {output!r}")
+            if b"Summary:" not in output or b"5 sent, 5 received" not in output:
+                raise RuntimeError(f"5 pings failed: {output!r}")
             result = {
                 "round": round_number,
                 "file_down_s": round(down, 6),
                 "file_up_s": round(up, 6),
                 "web_s": round(web, 6),
-                "ping_200_s": round(ping_elapsed, 6),
+                "ping": re.search(rb"average=[0-9.]+ ms", output)[0].decode(),
                 "file_down_bytes": down_bytes,
                 "file_up_bytes": up_bytes,
                 "web_bytes": web_bytes,

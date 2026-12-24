@@ -160,28 +160,31 @@ pub fn on_irq() {
     crate::sched::interrupt_restore(flags);
 }
 
+/// Hands waiting frames to the network module, and sends those that it has queued.
+pub fn exchange_frames() {
+    let flags = crate::sched::interrupt_save();
+    send_resets();
+    mantos_core::net::module_kernel::pump::<Pc>();
+    if mantos_core::net::module_kernel::take_event() {
+        crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
+    }
+    let outgoing = unsafe { &mut *core::ptr::addr_of_mut!(OUTGOING) };
+    while let Some(length) = mantos_core::net::module_kernel::peek_frame(outgoing) {
+        if e1000::adapter().transmit_frame(&outgoing[..length]).is_err() {
+            break;
+        }
+        mantos_core::net::module_kernel::frame_sent();
+    }
+    crate::sched::interrupt_restore(flags);
+}
+
 /// Called for every tick.
 pub fn poll() {
     let flags = crate::sched::interrupt_save();
     if unsafe { INITIALIZED } {
         e1000::poll();
         if mantos_core::net::module_kernel::active() {
-            send_resets();
-            mantos_core::net::module_kernel::pump::<Pc>();
-            if mantos_core::net::module_kernel::take_event() {
-                crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
-            }
-            let outgoing = unsafe { &mut *core::ptr::addr_of_mut!(OUTGOING) };
-            loop {
-                let Some(length) = mantos_core::net::module_kernel::peek_frame(outgoing) else {
-                    break;
-                };
-                if e1000::adapter().transmit_frame(&outgoing[..length]).is_err() {
-                    break;
-                }
-                mantos_core::net::module_kernel::frame_sent();
-                crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
-            }
+            exchange_frames();
         } else {
             with_stack(|stack| {
                 stack.poll();

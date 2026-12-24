@@ -250,6 +250,10 @@ impl Target for Pc {
         crate::net::initialized().then(crate::drivers::e1000::mac_address)
     }
 
+    fn exchange_frames() {
+        crate::net::exchange_frames();
+    }
+
     fn terminals() -> *mut Terminals {
         core::ptr::addr_of_mut!(TERMINALS)
     }
