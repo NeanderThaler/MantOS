@@ -463,6 +463,64 @@ def _check_modules(telnet_port, web_port):
     print("PASS: module crash, hang, failed start, fallback, stop, replacement, and web service")
 
 
+def _check_netstack_recovery(telnet_port, web_port):
+    """A crashed network module resets old TCP connections and restores listeners."""
+    shell = _telnet(telnet_port, 20)
+    shell.sendall(b"module\r\n")
+    output = _read_until(shell, b"msh> ")
+    match = re.search(rb"netstack running (?:current|fallback) pid=(\d+)", output)
+    if not match:
+        shell.close()
+        raise RuntimeError(f"netstack is not running: {output!r}")
+    pid = int(match.group(1))
+    old_web = socket.create_connection(("127.0.0.1", web_port), 5)
+    old_web.settimeout(10)
+    old_web.sendall(b"GET / HTTP/1.1\r\n")
+    old_telnet = _telnet(telnet_port, 10)
+    try:
+        shell.sendall(f"kill {pid}\r\n".encode())
+        shell.settimeout(2)
+        try:
+            _read_until(shell, b"msh> ")
+        except (OSError, RuntimeError):
+            pass
+        shell.close()
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                with socket.create_connection(("127.0.0.1", web_port), 2) as client:
+                    client.settimeout(2)
+                    client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                    if client.recv(15) == b"HTTP/1.1 200 OK":
+                        break
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError("web listener did not recover after netstack was killed")
+            time.sleep(0.2)
+        with _telnet(telnet_port, 10) as shell:
+            shell.sendall(b"module\r\n")
+            status = _read_until(shell, b"msh> ")
+        if not re.search(rb"netstack running (?:current|fallback) pid=\d+", status):
+            raise RuntimeError(f"netstack is not running after recovery: {status!r}")
+        for name, client in (("web", old_web), ("telnet", old_telnet)):
+            client.settimeout(10)
+            try:
+                data = client.recv(4096)
+                if data:
+                    raise RuntimeError(f"old {name} connection still returns data: {data!r}")
+            except (ConnectionError, OSError) as error:
+                if isinstance(error, socket.timeout):
+                    raise RuntimeError(f"old {name} connection hung after netstack died") from error
+            except socket.timeout as error:
+                raise RuntimeError(f"old {name} connection hung after netstack died") from error
+        _check_web_server(web_port, "after netstack recovery")
+    finally:
+        old_web.close()
+        old_telnet.close()
+    print("PASS: netstack crash resets old connections and restores web and telnet listeners")
+
+
 def _check_folders(telnet_port):
     """Create the folder for settings, and use it."""
     with _telnet(telnet_port, 20) as client:
@@ -492,21 +550,26 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
     ]
 
 
-def _prepare_modules(disk, run_dir):
+def _prepare_modules(disk, run_dir, netstack=False):
     root = Path(__file__).resolve().parents[1]
     current = root / "programs/testmodule/target/x86_64-unknown-none/release/testmodule"
     fallback = root / "programs/testmodule/target/fallback/x86_64-unknown-none/release/testmodule"
+    netstack_current = root / "programs/netstack/target/x86_64-unknown-none/release/netstack"
+    netstack_fallback = root / "programs/netstack/target/fallback/x86_64-unknown-none/release/netstack"
     for folder in ("::/MantOS/kernel", "::/MantOS/kernel/current", "::/MantOS/kernel/fallback"):
         subprocess.run(["mmd", "-D", "s", "-i", f"{disk}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     config = run_dir / "modules.yml"
-    config.write_text("modules:\n  - test-module\n  - missing-module\n")
+    config.write_text("modules:\n  - test-module\n  - missing-module\n" + ("  - netstack\n" if netstack else ""))
     _mcopy(disk, str(config), "::/MantOS/conf/modules.yml")
     _mcopy(disk, str(current), "::/MantOS/kernel/current/test-module")
     _mcopy(disk, str(fallback), "::/MantOS/kernel/fallback/test-module")
+    if netstack:
+        _mcopy(disk, str(netstack_current), "::/MantOS/kernel/current/netstack")
+        _mcopy(disk, str(netstack_fallback), "::/MantOS/kernel/fallback/netstack")
 
 
-def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
+def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, netstack=False):
     global PASSWORD, OLD_PASSWORD, NEW_PASSWORD
     PASSWORD = secrets.token_hex(16).encode()
     OLD_PASSWORD = PASSWORD
@@ -531,7 +594,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         "gateway: 10.0.2.2\ndns: 10.0.2.3\ntime: 10.0.2.2\n"
     )
     _mcopy(copy, str(network), "::/MantOS/conf/network.yml")
-    _prepare_modules(copy, run_dir)
+    _prepare_modules(copy, run_dir, netstack)
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
@@ -574,9 +637,11 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         _check_file_write(telnet_port)
         _check_pipes(telnet_port)
         _check_modules(telnet_port, port)
+        if netstack:
+            _check_netstack_recovery(telnet_port, port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")
-        output = wait(start, prompt, "the file server to start")
+        output = wait(start, b"fileserver: listening", "the file server to start")
         if b"fileserver: listening" not in output:
             raise RuntimeError(f"fileserver did not start: {output!r}")
         _check_file_server(fileserver_port, PASSWORD)
@@ -699,10 +764,16 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per step")
     parser.add_argument("--artifacts", type=Path)
+    parser.set_defaults(netstack=False)
+    parser.add_argument("--kernel-network", dest="netstack", action="store_false",
+                        help="use the kernel TCP/IP stack instead of netstack")
+    parser.add_argument("--module-network", dest="netstack", action="store_true",
+                        help="use the user-mode netstack module instead of the kernel stack")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
         try:
-            run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory), args.artifacts)
+            run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory), args.artifacts,
+                args.netstack)
         except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.TimeoutExpired) as error:
             print(f"FAIL: {error}", file=sys.stderr)
             return 1

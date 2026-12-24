@@ -44,6 +44,12 @@ TESTMODULE_CURRENT = $(TESTMODULE_DIR)/target/x86_64-unknown-none/release/testmo
 TESTMODULE_FALLBACK = $(TESTMODULE_DIR)/target/fallback/x86_64-unknown-none/release/testmodule
 TESTMODULE_RS_SOURCES = $(wildcard $(TESTMODULE_DIR)/src/*.rs $(TESTMODULE_DIR)/../sdk/src/*.rs)
 
+NETSTACK_DIR = programs/netstack
+NETSTACK_ENTRY = $(NETSTACK_DIR)/target/entry.o
+NETSTACK_CURRENT = $(NETSTACK_DIR)/target/x86_64-unknown-none/release/netstack
+NETSTACK_FALLBACK = $(NETSTACK_DIR)/target/fallback/x86_64-unknown-none/release/netstack
+NETSTACK_RS_SOURCES = $(wildcard $(NETSTACK_DIR)/src/*.rs $(NETSTACK_DIR)/src/net/*.rs $(NETSTACK_DIR)/../sdk/src/*.rs kernel/shared/src/net/*.rs kernel/shared/src/time.rs kernel/shared/src/yaml.rs)
+
 HELLO_DIR = programs/hello
 HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
 HELLO_ENTRY = $(HELLO_DIR)/target/entry.o
@@ -287,6 +293,19 @@ $(TESTMODULE_CURRENT): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE
 
 $(TESTMODULE_FALLBACK): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE_DIR)/../sdk/linker.ld $(TESTMODULE_DIR)/Cargo.toml $(TESTMODULE_DIR)/.cargo/config.toml
 	cd $(TESTMODULE_DIR) && CARGO_TARGET_DIR=target/fallback cargo build --release --locked --features fallback
+
+.PHONY: netstack_image
+netstack_image: $(NETSTACK_CURRENT) $(NETSTACK_FALLBACK)
+
+$(NETSTACK_ENTRY): $(NETSTACK_DIR)/../sdk/src/entry.asm
+	mkdir -p $(NETSTACK_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(NETSTACK_CURRENT): $(NETSTACK_RS_SOURCES) $(NETSTACK_ENTRY) $(NETSTACK_DIR)/../sdk/linker.ld $(NETSTACK_DIR)/Cargo.toml $(NETSTACK_DIR)/.cargo/config.toml
+	cd $(NETSTACK_DIR) && cargo build --release --locked
+
+$(NETSTACK_FALLBACK): $(NETSTACK_RS_SOURCES) $(NETSTACK_ENTRY) $(NETSTACK_DIR)/../sdk/linker.ld $(NETSTACK_DIR)/Cargo.toml $(NETSTACK_DIR)/.cargo/config.toml
+	cd $(NETSTACK_DIR) && CARGO_TARGET_DIR=target/fallback cargo build --release --locked --features fallback
 
 .PHONY: hello_image
 hello_image: $(HELLO_ELF)
@@ -542,8 +561,8 @@ clean:
 	cd $(WORKER_DIR) && cargo clean
 	cd $(MESSAGES_DIR) && cargo clean
 	rm -f $(WORKER_ENTRY)
-	rm -f $(MESSAGES_ENTRY) $(TESTMODULE_ENTRY)
-	rm -rf $(TESTMODULE_DIR)/target/current $(TESTMODULE_DIR)/target/fallback
+	rm -f $(MESSAGES_ENTRY) $(TESTMODULE_ENTRY) $(NETSTACK_ENTRY)
+	rm -rf $(TESTMODULE_DIR)/target/current $(TESTMODULE_DIR)/target/fallback $(NETSTACK_DIR)/target/fallback
 	cd $(HELLO_DIR) && cargo clean
 	cd $(PARENT_DIR) && cargo clean
 	cd $(TOP_DIR) && cargo clean

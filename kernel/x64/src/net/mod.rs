@@ -18,12 +18,18 @@ const DNS_IP: u32 = 0x0a00_0203; // 10.0.2.3
 const NETMASK: u32 = 0xffff_ff00;
 
 static mut STACK: Stack = Stack::new();
+static mut OUTGOING: [u8; mantos_core::net::stack::MAX_FRAME] =
+    [0; mantos_core::net::stack::MAX_FRAME];
 static mut INITIALIZED: bool = false;
 
 /// Lets a program or the driver use the stack, then sends what it has queued.
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let flags = crate::sched::interrupt_save();
     let stack = unsafe { &mut *core::ptr::addr_of_mut!(STACK) };
+    if mantos_core::net::module_kernel::take_lost() {
+        stack.module_lost();
+        mantos_core::net::module_kernel::restore_listeners_into(stack);
+    }
     stack.set_random_source(crate::random::random_word);
     stack.set_time(timer::ticks());
     stack.set_clock_us(timer::clock_us());
@@ -33,9 +39,23 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     result
 }
 
+fn send_resets() {
+    let outgoing = unsafe { &mut *core::ptr::addr_of_mut!(OUTGOING) };
+    while let Some(length) = mantos_core::net::module_kernel::peek_reset(outgoing) {
+        if e1000::adapter().transmit_frame(&outgoing[..length]).is_err() {
+            break;
+        }
+        mantos_core::net::module_kernel::reset_sent();
+    }
+}
+
 /// The part of [`with_stack`] that is the same for all operations.
 #[inline(never)]
 fn finish(stack: &mut Stack) {
+    send_resets();
+    if mantos_core::net::module_kernel::active() {
+        return;
+    }
     report_address(stack);
     // What the adapter cannot take now follows at the next tick.
     while stack
@@ -72,6 +92,10 @@ impl Write for Serial {
 }
 /// Called by the driver for every frame.
 pub fn receive_frame(frame: &[u8]) {
+    if mantos_core::net::module_kernel::active() {
+        let _ = mantos_core::net::module_kernel::receive::<Pc>(frame);
+        return;
+    }
     let diagnostic_address = with_stack(|stack| stack.config().ip == MY_IP);
     if diagnostic_address && qemu_diagnostics::receive_frame(frame) {
         crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
@@ -141,12 +165,31 @@ pub fn poll() {
     let flags = crate::sched::interrupt_save();
     if unsafe { INITIALIZED } {
         e1000::poll();
-        with_stack(|stack| {
-            stack.poll();
-            if stack.config().ip == MY_IP {
-                qemu_diagnostics::poll();
+        if mantos_core::net::module_kernel::active() {
+            send_resets();
+            mantos_core::net::module_kernel::pump::<Pc>();
+            if mantos_core::net::module_kernel::take_event() {
+                crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
             }
-        });
+            let outgoing = unsafe { &mut *core::ptr::addr_of_mut!(OUTGOING) };
+            loop {
+                let Some(length) = mantos_core::net::module_kernel::peek_frame(outgoing) else {
+                    break;
+                };
+                if e1000::adapter().transmit_frame(&outgoing[..length]).is_err() {
+                    break;
+                }
+                mantos_core::net::module_kernel::frame_sent();
+                crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
+            }
+        } else {
+            with_stack(|stack| {
+                stack.poll();
+                if stack.config().ip == MY_IP {
+                    qemu_diagnostics::poll();
+                }
+            });
+        }
     }
     crate::sched::interrupt_restore(flags);
 }

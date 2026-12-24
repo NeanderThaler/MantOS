@@ -8,6 +8,7 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 - [Processes and threads](process.md): programs in private memory, the scheduler, waiting and ending.
 - [Executables](executables.md): the format of programs and how they start.
 - [Network](network.md): from the network card to the calls of programs.
+- [Network module](network-module.md): shared rings, ownership and recovery.
 - [Graphics](graphics.md): how pictures get on the screen, and the window system.
 - [System calls](syscalls.md): every call with its arguments and results.
 - [Named services and shared memory](messages.md): requests, replies, timeouts and shared pages.

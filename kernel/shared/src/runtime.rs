@@ -71,6 +71,9 @@ pub trait Target: Sized {
     /// Loads an ELF image retained in allocator-owned pages.
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32>;
     fn free_memory(process: &Process);
+    /// Releases network descriptors before message state is released.
+    fn release_network(_id: u32) {}
+
     /// Releases everything a process holds except its memory.
     fn release_resources(id: u32);
 
@@ -100,6 +103,9 @@ pub trait Target: Sized {
     /// Lets an operation use the network, with interrupts disabled. Afterwards the
     /// target sends the queued frames and passes on events.
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R;
+    fn network_mac() -> Option<[u8; 6]> {
+        None
+    }
 
     /// Used with interrupts disabled, and not kept across a switch.
     fn terminals() -> *mut Terminals;
@@ -375,6 +381,7 @@ fn report_startup_exit<T: Target>(index: usize, status: i32) {
 /// Ends the running process, or the running kernel thread.
 pub fn exit<T: Target>(status: i32) -> ! {
     if let Some(index) = T::current_process() {
+        T::release_network(T::current_id());
         crate::io::release_process::<T>(T::current_id());
         crate::messages::release_process::<T>(T::current_id());
         T::release_resources(T::current_id());
@@ -452,6 +459,7 @@ fn kill_with_status<T: Target>(id: u32, status: i32) -> Result<(), i32> {
             T::interrupt_restore(saved);
             return Ok(());
         }
+        T::release_network(id);
         crate::io::release_process::<T>(id);
         crate::messages::release_process::<T>(id);
         T::release_resources(id);

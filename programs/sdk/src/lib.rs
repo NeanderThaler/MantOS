@@ -112,6 +112,7 @@ const SYS_RUN_STREAM: u64 = 91;
 const SYS_READ_STDIN: u64 = 92;
 const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
+const SYS_NET_MODULE_RING: u64 = 96;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
@@ -226,6 +227,13 @@ pub(crate) fn share_map_raw(handle: u64) -> i64 {
 pub(crate) fn share_unmap_raw(handle: u64) -> i64 {
     let share = message_abi::Share { handle };
     signed_result(syscall1(SYS_SHARE_UNMAP, pointer(&share)))
+}
+
+pub fn network_module_ring(handle: u64) -> i64 {
+    let Some(handle) = target::from_u64(handle) else {
+        return -1;
+    };
+    signed_result(syscall1(SYS_NET_MODULE_RING, handle))
 }
 
 pub fn write_char(byte: u8) {

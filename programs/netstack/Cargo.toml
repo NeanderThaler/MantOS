@@ -1,0 +1,18 @@
+[package]
+name = "mantos-netstack"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "netstack"
+path = "src/main.rs"
+
+[features]
+fallback = []
+
+[dependencies]
+mantos-sdk = { path = "../sdk" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2

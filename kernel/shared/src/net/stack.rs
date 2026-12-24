@@ -1831,6 +1831,63 @@ impl Stack {
         0
     }
 
+    /// Ends the old protocol state when the module that owned it disappears.
+    pub fn module_lost(&mut self) {
+        for socket in &mut self.sockets {
+            let owner = socket.owner;
+            let local = socket.local_port;
+            let peer = (socket.peer_ip, socket.peer_port);
+            socket.clear();
+            socket.owner = owner;
+            socket.local_port = local;
+            socket.peer_ip = peer.0;
+            socket.peer_port = peer.1;
+            socket.state = TcpState::Closed;
+            socket.address_lost = true;
+            socket.connect_result = ERROR;
+        }
+        for socket in &mut self.udp_sockets {
+            socket.clear();
+        }
+        self.pings = [PingEntry::EMPTY; MAX_PING];
+        self.queue.clear();
+        self.event = true;
+    }
+
+    /// Visits listeners that existed before a network module was attached.
+    pub fn for_each_listener(&self, mut operation: impl FnMut(u32, u64, u16)) {
+        for (index, socket) in self.sockets.iter().enumerate() {
+            if socket.state == TcpState::Listening {
+                if let Some(owner) = socket.owner {
+                    operation(owner, index as u64, socket.local_port);
+                }
+            }
+        }
+    }
+
+    /// Restores a listener after a network module restart. Other descriptors
+    /// are deliberately not restored.
+    pub fn restore_listener(&mut self, pid: u32, fd: u64, port: u16) -> i64 {
+        let Ok(index) = usize::try_from(fd) else {
+            return INVALID;
+        };
+        let Some(socket) = self.sockets.get_mut(index) else {
+            return INVALID;
+        };
+        if socket.state != TcpState::Closed
+            || socket.owner.is_some_and(|owner| owner != pid)
+            || port == 0
+        {
+            return ERROR;
+        }
+        socket.clear();
+        socket.owner = Some(pid);
+        socket.pending = None;
+        socket.local_port = port;
+        socket.state = TcpState::Listening;
+        0
+    }
+
     /// Returns the descriptor of the next established connection. The listener
     /// stays open.
     pub fn accept(&mut self, pid: u32, fd: u64) -> i64 {
@@ -1989,6 +2046,39 @@ impl Stack {
         0
     }
 
+    /// Releases descriptors whose owning process has ended. The caller supplies
+    /// a bounded process-existence check.
+    pub fn release_dead_processes(&mut self, mut alive: impl FnMut(u32) -> bool) {
+        let mut owners = [0; MAX_SOCKETS + udp::MAX_SOCKETS + MAX_PING];
+        let mut count = 0;
+        let mut add = |pid| {
+            if pid != 0 && !owners[..count].contains(&pid) {
+                owners[count] = pid;
+                count += 1;
+            }
+        };
+        for socket in &self.sockets {
+            if let Some(pid) = socket.owner {
+                add(pid);
+            }
+        }
+        for socket in &self.udp_sockets {
+            if socket.in_use {
+                add(socket.owner);
+            }
+        }
+        for entry in &self.pings {
+            if entry.in_use {
+                add(entry.owner);
+            }
+        }
+        for &pid in &owners[..count] {
+            if !alive(pid) {
+                self.release_process(pid);
+            }
+        }
+    }
+
     /// Closes every descriptor that an ending process still holds. Its connections
     /// are reset, because nothing remains to finish the exchange.
     pub fn release_process(&mut self, pid: u32) {
@@ -2000,7 +2090,7 @@ impl Stack {
         }
         for socket in &mut self.udp_sockets {
             if socket.belongs_to(pid) {
-                *socket = udp::Socket::EMPTY;
+                socket.clear();
             }
         }
         for entry in &mut self.pings {
@@ -2140,7 +2230,7 @@ impl Stack {
         let Some(index) = self.udp_sockets.iter().position(|socket| !socket.in_use) else {
             return WOULD_BLOCK;
         };
-        self.udp_sockets[index] = udp::Socket::EMPTY;
+        self.udp_sockets[index].clear();
         self.udp_sockets[index].in_use = true;
         self.udp_sockets[index].owner = pid;
         (UDP_FD_BASE + index as u64) as i64
@@ -2224,7 +2314,7 @@ impl Stack {
 
     pub fn udp_close(&mut self, pid: u32, fd: u64) -> i64 {
         self.udp_socket(pid, fd).map_or(INVALID, |socket| {
-            *socket = udp::Socket::EMPTY;
+            socket.clear();
             0
         })
     }

@@ -125,19 +125,24 @@ def update(path, content):
         path.write_bytes(content)
 
 
-def settings_files(address, gateway, dns, startup, test_modules=False):
+def settings_files(address, gateway, dns, startup, test_modules=False, network_module=False):
     network = f"address: {address}\n"
     if str(address) != "dhcp":
         network += f"gateway: {gateway}\ndns: {dns}\n"
     if time_server := os.environ.get("MANTOS_TIME"):
         network += f"time: {time_server}\n"
+    modules = ""
+    if network_module:
+        modules += "  - netstack\n"
+    if test_modules:
+        modules += "  - test-module\n  - missing-module\n"
     files = {
         "keyboard.yml": "layout: de\n",
         "network.yml": network,
         "startup.yml": "programs:\n" + "".join(f"  - {command}\n" for command in startup),
     }
-    if test_modules:
-        files["modules.yml"] = "modules:\n  - test-module\n  - missing-module\n"
+    if modules:
+        files["modules.yml"] = "modules:\n" + modules
     password = os.environ.get("MANTOS_PASSWORD")
     if password is not None:
         password_bytes = password.encode()
@@ -152,7 +157,7 @@ def settings_files(address, gateway, dns, startup, test_modules=False):
     return files
 
 
-def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=()):
+def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=(), network_module=False):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
@@ -162,6 +167,8 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
     names = ["console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "webserver", "worker", *extra]
+    if network_module:
+        names.append("netstack")
     if test_modules:
         names.append("testmodule")
     for name in names:
@@ -184,8 +191,19 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
         update(programs / "testmodule-fallback",
                (directory / "program-build-fallback" / TARGET / "release/testmodule").read_bytes())
         update(programs / "testmodule-current", (programs / "testmodule").read_bytes())
+    if network_module:
+        subprocess.run([
+            "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
+            "--manifest-path", ROOT.parents[2] / "programs/netstack/Cargo.toml",
+            "--target-dir", directory / "program-build-netstack-fallback", "-Zbuild-std=core",
+            "--features", "fallback",
+        ], check=True, env=environment)
+        update(programs / "netstack-fallback", (
+            directory / "program-build-netstack-fallback" / TARGET / "release/netstack"
+        ).read_bytes())
+        update(programs / "netstack-current", (programs / "netstack").read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
-    settings = settings_files(address, gateway, dns, startup, test_modules)
+    settings = settings_files(address, gateway, dns, startup, test_modules, network_module)
     for name, content in settings.items():
         update(programs / name, content.encode())
     if "password.yml" not in settings:
@@ -277,6 +295,8 @@ if __name__ == "__main__":
                         help="build MantOS with the status program on the ST7789 display")
     parser.add_argument("--test-modules", action="store_true",
                         help="with --system: include the current/fallback test module")
+    parser.add_argument("--network-module", action="store_true",
+                        help="with --system: run TCP/IP in netstack instead of the kernel")
     parser.add_argument("--serial-network", action="store_true",
                         help="with --system: use the second serial port as network, for QEMU")
     parser.add_argument("--usb-diagnosis", action="store_true",
@@ -343,7 +363,8 @@ if __name__ == "__main__":
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     if kernel:
         directory /= "kernel"
-        build_programs(directory, args.address, args.gateway, args.dns, args.startup, args.test_modules)
+        build_programs(directory, args.address, args.gateway, args.dns, args.startup, args.test_modules,
+                       network_module=args.network_module)
         os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)
     if args.hid:
         directory /= "hid"

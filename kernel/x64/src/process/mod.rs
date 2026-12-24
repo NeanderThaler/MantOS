@@ -178,9 +178,16 @@ impl Target for Pc {
         memory::release_process(process.page_directory);
     }
 
+    fn release_network(id: u32) {
+        if mantos_core::net::module_kernel::active() {
+            mantos_core::net::module_kernel::release::<Self>(id);
+        } else {
+            crate::net::with_stack(|stack| stack.release_process(id));
+        }
+    }
+
     fn release_resources(id: u32) {
         crate::drivers::framebuffer::release_graphics(id);
-        crate::net::with_stack(|stack| stack.release_process(id));
         terminal_calls::release_process::<Self>(id);
     }
 
@@ -210,6 +217,10 @@ impl Target for Pc {
 
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
         crate::net::with_stack(operation)
+    }
+
+    fn network_mac() -> Option<[u8; 6]> {
+        crate::net::initialized().then(crate::drivers::e1000::mac_address)
     }
 
     fn terminals() -> *mut Terminals {

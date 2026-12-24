@@ -261,7 +261,7 @@ impl usb_service::RoundStack for StackRound {
 
     fn receive_frame(&mut self, frame: &[u8]) {
         self.frames = true;
-        network::with_stack(|stack| stack.receive_frame(frame));
+        network::receive_frame(frame);
     }
 
     fn take_frame(&mut self, buffer: &mut [u8]) -> Option<usize> {
@@ -270,8 +270,12 @@ impl usb_service::RoundStack for StackRound {
         frame
     }
 
+    fn frame_sent(&mut self) {
+        network::frame_sent();
+    }
+
     fn poll(&mut self) {
-        network::with_stack(|stack| stack.poll());
+        network::poll();
     }
 }
 

@@ -222,6 +222,9 @@ impl SharedMemory {
     pub fn len(&self) -> usize {
         self.length
     }
+    pub fn handle(&self) -> u64 {
+        self.handle
+    }
     pub fn as_slice(&self) -> &[u8] {
         if self.address == 0 {
             return &[];

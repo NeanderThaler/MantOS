@@ -34,23 +34,28 @@ fn metadata<T: Target>() -> Option<*mut u8> {
     Some(page)
 }
 
-fn page_address(shared: *mut Shared, mut index: usize) -> u64 {
+fn page_address<T: Target>(shared: *mut Shared, mut index: usize) -> Option<u64> {
     let mut page = unsafe { (*shared).first };
     while index >= LIST_CAP {
-        page = unsafe { *(page as *mut u64) } as *mut u8;
+        let pointer = T::page_pointer(page as u64)?;
+        page = unsafe { *(pointer as *const u64) } as *mut u8;
         index -= LIST_CAP;
     }
-    unsafe { *((page as *mut u64).add(index + 2)) }
+    let pointer = T::page_pointer(page as u64)?;
+    Some(unsafe { *((pointer as *const u64).add(index + 2)) })
 }
 
 fn append_page<T: Target>(shared: *mut Shared, data: u64) -> bool {
     let mut last = unsafe { (*shared).last };
     loop {
-        let count = unsafe { *((last as *mut u64).add(1)) } as usize;
+        let Some(pointer) = T::page_pointer(last as u64) else {
+            return false;
+        };
+        let count = unsafe { *((pointer as *mut u64).add(1)) } as usize;
         if count < LIST_CAP {
             unsafe {
-                *((last as *mut u64).add(count + 2)) = data;
-                *((last as *mut u64).add(1)) = (count + 1) as u64;
+                *((pointer as *mut u64).add(count + 2)) = data;
+                *((pointer as *mut u64).add(1)) = (count + 1) as u64;
                 (*shared).allocated += 1;
             }
             return true;
@@ -59,7 +64,7 @@ fn append_page<T: Target>(shared: *mut Shared, data: u64) -> bool {
             return false;
         };
         unsafe {
-            *(last as *mut u64) = next as u64;
+            *(pointer as *mut u64) = next as u64;
             (*shared).last = next;
         }
         last = next;
@@ -94,7 +99,7 @@ struct Request {
     error: Error,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     creator: u32,
     pages: usize,
     allocated: usize,
@@ -102,6 +107,42 @@ struct Shared {
     last: *mut u8,
     references: usize,
     charged: bool,
+}
+
+pub(crate) struct SharedRef {
+    shared: *mut Shared,
+}
+
+impl SharedRef {
+    pub(crate) fn page<T: Target>(&self, index: usize) -> Option<u64> {
+        page_address::<T>(self.shared, index)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        unsafe { (*self.shared).pages * PAGE_SIZE as usize }
+    }
+}
+
+pub(crate) fn retain_shared<T: Target>(owner: u32, number: u64) -> Option<SharedRef> {
+    locked::<T, _>(|messages| {
+        let source = messages.handle::<T>(owner, number)?;
+        if unsafe { (*source).state } != MAPPED {
+            return None;
+        }
+        let shared = unsafe { (*source).shared };
+        unsafe { (*shared).references += 1 };
+        Some(SharedRef { shared })
+    })
+}
+
+pub(crate) fn release_shared<T: Target>(reference: SharedRef) {
+    locked::<T, _>(|messages| {
+        let shared = reference.shared;
+        unsafe { (*shared).references -= 1 };
+        if unsafe { (*shared).references } == 0 {
+            messages.drop_shared::<T>(shared);
+        }
+    });
 }
 
 struct Handle {
@@ -387,11 +428,16 @@ impl Messages {
 
     fn drop_shared<T: Target>(&mut self, shared: *mut Shared) {
         for index in 0..unsafe { (*shared).allocated } {
-            T::free_page(page_address(shared, index));
+            if let Some(page) = page_address::<T>(shared, index) {
+                T::free_page(page);
+            }
         }
         let mut page = unsafe { (*shared).first };
         while !page.is_null() {
-            let next = unsafe { *(page as *mut u64) } as *mut u8;
+            let Some(pointer) = T::page_pointer(page as u64) else {
+                break;
+            };
+            let next = unsafe { *(pointer as *const u64) } as *mut u8;
             T::free_page(page as u64);
             page = next;
         }
@@ -584,6 +630,7 @@ impl Messages {
         call: &Call,
         owner: u32,
         service: *mut Service,
+        kernel_input: Option<&[u8]>,
     ) -> Result<u64> {
         if self.pending::<T>(owner, service) >= MAX_PENDING {
             return Err(Error::Busy);
@@ -606,7 +653,7 @@ impl Messages {
                 return Err(Error::NoMemory);
             }
         };
-        let request = match Self::allocate::<T, Request>(Request {
+        let request_value = Request {
             next: core::ptr::null_mut(),
             caller_next: core::ptr::null_mut(),
             service: core::ptr::null_mut(),
@@ -625,7 +672,8 @@ impl Messages {
             },
             share,
             error: Error::InvalidArgument,
-        }) {
+        };
+        let request = match Self::allocate::<T, Request>(request_value) {
             Some(request) => request,
             None => {
                 self.drop_handle::<T>(share);
@@ -643,7 +691,16 @@ impl Messages {
             (*request).payload = payload;
             (*request).length = length;
         }
-        if length != 0
+        if let Some(input) = kernel_input {
+            if input.len() != length {
+                self.remove_request::<T>(request);
+                return Err(Error::InvalidArgument);
+            }
+            unsafe {
+                core::slice::from_raw_parts_mut(payload, length)
+            }
+            .copy_from_slice(input);
+        } else if length != 0
             && !T::copy_from_user(call.input, unsafe {
                 core::slice::from_raw_parts_mut(payload, length)
             })
@@ -667,7 +724,11 @@ impl Messages {
         Ok(number)
     }
 
-    fn collect<T: Target>(&mut self, request: *mut Request) -> Result<i64> {
+    fn collect<T: Target>(
+        &mut self,
+        request: *mut Request,
+        kernel_output: Option<&mut [u8]>,
+    ) -> Result<i64> {
         let state = unsafe { (*request).state };
         if state == FAILED {
             let error = unsafe { (*request).error };
@@ -693,12 +754,26 @@ impl Messages {
             written?;
             return Err(Error::TooLong);
         }
-        if Self::write_info::<T>(unsafe { (*request).info_address }, &info).is_err()
-            || (length != 0
-                && !T::copy_to_user(unsafe { (*request).answer_address }, unsafe {
+        if Self::write_info::<T>(unsafe { (*request).info_address }, &info).is_err() {
+            self.remove_request::<T>(request);
+            return Err(Error::InvalidArgument);
+        }
+        let copied = if let Some(output) = kernel_output {
+            if length > output.len() {
+                false
+            } else {
+                output[..length].copy_from_slice(unsafe {
                     core::slice::from_raw_parts((*request).payload, length)
-                }))
-        {
+                });
+                true
+            }
+        } else {
+            length == 0
+                || T::copy_to_user(unsafe { (*request).answer_address }, unsafe {
+                    core::slice::from_raw_parts((*request).payload, length)
+                })
+        };
+        if !copied {
             self.remove_request::<T>(request);
             return Err(Error::InvalidArgument);
         }
@@ -777,7 +852,9 @@ impl Messages {
                     } else if unsafe { (*shared).allocated } != 0 {
                         let index = unsafe { (*shared).allocated } - 1;
                         unsafe { (*shared).allocated -= 1 };
-                        T::free_page(page_address(shared, index));
+                        if let Some(page) = page_address::<T>(shared, index) {
+                            T::free_page(page);
+                        }
                     } else {
                         let address = unsafe { (*handle).address };
                         release_range::<T>(owner, address);
@@ -874,10 +951,14 @@ impl Messages {
                             return Ok(Some(Ok(unsafe { (*handle).address })));
                         }
                         let address = unsafe { (*handle).address } + step as u64 * PAGE_SIZE;
+                        let Some(page) = page_address::<T>(shared, step) else {
+                            failed = true;
+                            return Ok(None);
+                        };
                         if !T::map_shared_page(
                             owner,
                             address,
-                            page_address(shared, step) as *mut u8,
+                            page as *mut u8,
                             unsafe { (*handle).writable },
                         ) {
                             failed = true;
@@ -1003,6 +1084,18 @@ fn user_name<T: Target>(address: u64) -> Result<[u8; 32]> {
     Ok(name)
 }
 
+pub fn service_available<T: Target>(name: &str) -> bool {
+    let mut bytes = [0; 32];
+    if name.is_empty() || name.len() > 31 {
+        return false;
+    }
+    bytes[..name.len()].copy_from_slice(name.as_bytes());
+    let Ok(name) = Messages::name(&bytes) else {
+        return false;
+    };
+    locked::<T, _>(|messages| messages.service(name, None).is_some())
+}
+
 pub fn register<T: Target>(address: u64) -> i64 {
     let name = match user_name::<T>(address) {
         Ok(name) => name,
@@ -1122,19 +1215,32 @@ pub fn call_service<T: Target>(address: u64) -> i64 {
     if copy::<T, _>(address, &mut call).is_err() || Messages::name(&call.name).is_err() {
         return Error::InvalidArgument as i64;
     }
+    call_forwarded::<T>(call, None, None)
+}
+
+/// Calls a service with a kernel-built request. Input and output still name the
+/// caller's user buffers, so the ordinary message copy rules apply.
+pub fn call_forwarded<T: Target>(
+    call: Call,
+    kernel_input: Option<&[u8]>,
+    mut kernel_output: Option<&mut [u8]>,
+) -> i64 {
+    if Messages::name(&call.name).is_err() {
+        return Error::InvalidArgument as i64;
+    }
     let owner = T::current_id();
     let number = locked::<T, _>(|messages| {
         let service = messages
             .service(&Messages::name(&call.name)?, None)
             .ok_or(Error::NoService)?;
-        messages.enqueue::<T>(&call, owner, service)
+        messages.enqueue::<T>(&call, owner, service, kernel_input)
     });
     let number = match number {
         Ok(number) => number,
         Err(error) => return error as i64,
     };
     T::notify(EVENT_MESSAGE);
-    wait::<T>(call.timeout, || {
+    let result = wait::<T>(call.timeout, || {
         locked::<T, _>(|messages| {
             let request = match messages.caller_request::<T>(owner, number) {
                 Some(request) => request,
@@ -1142,7 +1248,7 @@ pub fn call_service<T: Target>(address: u64) -> i64 {
             };
             let state = unsafe { (*request).state };
             if state == ANSWERED || state == FAILED {
-                return Some(messages.collect::<T>(request));
+                return Some(messages.collect::<T>(request, kernel_output.as_deref_mut()));
             }
             if call.timeout != u64::MAX && T::now() >= unsafe { (*request).deadline } {
                 messages.abandon::<T>(request, Error::Timeout);
@@ -1150,7 +1256,8 @@ pub fn call_service<T: Target>(address: u64) -> i64 {
             }
             None
         })
-    })
+    });
+    result
 }
 
 pub fn receive_service<T: Target>(address: u64) -> i64 {
@@ -1214,7 +1321,9 @@ pub fn receive_service<T: Target>(address: u64) -> i64 {
             Some(Ok(unsafe { (*request).number } as i64))
         })
     });
-    T::notify(EVENT_MESSAGE);
+    if call.timeout != 0 || result != Error::Timeout as i64 {
+        T::notify(EVENT_MESSAGE);
+    }
     result
 }
 

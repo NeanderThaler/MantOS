@@ -74,7 +74,7 @@ fn enqueue(id: u32, service: &str, input: &[u8]) -> u64 {
     set_current_id(id);
     with_messages(|messages| {
         let service = messages.service(b"echo", None).unwrap();
-        messages.enqueue::<Machine>(&call, id, service).unwrap()
+        messages.enqueue::<Machine>(&call, id, service, None).unwrap()
     })
 }
 
@@ -117,7 +117,7 @@ fn collect(id: u32, number: u64) -> i64 {
     with_messages(|messages| {
         let request = messages.caller_request::<Machine>(id, number).unwrap();
         messages
-            .collect::<Machine>(request)
+            .collect::<Machine>(request, None)
             .map_or_else(|error| error as i64, |length| length)
     })
 }
@@ -241,7 +241,7 @@ fn one_caller_cannot_fill_a_service() {
     let result = with_messages(|messages| {
         let service = messages.service(b"echo", None).unwrap();
         messages
-            .enqueue::<Machine>(&call, caller, service)
+            .enqueue::<Machine>(&call, caller, service, None)
             .unwrap_err()
     });
     assert_eq!(result, Error::Busy);
