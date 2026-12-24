@@ -204,13 +204,26 @@ pub struct SharedMemory {
     writable: bool,
 }
 
+fn discard(handle: u64) {
+    let mut result = share_unmap_raw(handle);
+    while result == Error::Busy as i64 {
+        crate::yield_now();
+        result = share_unmap_raw(handle);
+    }
+}
+
 impl SharedMemory {
     pub fn create(length: usize) -> Result<Self, Error> {
         if length == 0 || length > 16 * 1024 * 1024 {
             return Err(Error::InvalidArgument);
         }
         let mut info = SharedInfo::default();
-        result(share_create_raw(length, &mut info))?;
+        let status = share_create_raw(length, &mut info);
+        if status == Error::Busy as i64 && info.handle != 0 {
+            discard(info.handle);
+            return Err(Error::Busy);
+        }
+        result(status)?;
         Ok(Self {
             handle: info.handle,
             address: info.address,
@@ -244,7 +257,10 @@ impl SharedMemory {
         Some(unsafe { core::slice::from_raw_parts_mut(self.address as *mut u8, self.length) })
     }
 
-    pub fn close(mut self) -> Result<(), Error> {
+    pub fn close(&mut self) -> Result<(), Error> {
+        if self.handle == 0 {
+            return Ok(());
+        }
         result(share_unmap_raw(self.handle))?;
         self.handle = 0;
         Ok(())
@@ -253,10 +269,8 @@ impl SharedMemory {
 
 impl Drop for SharedMemory {
     fn drop(&mut self) {
-        if self.handle == 0 {
-            return;
+        if self.handle != 0 {
+            discard(self.handle);
         }
-        let _ = share_unmap_raw(self.handle);
-        self.handle = 0;
     }
 }

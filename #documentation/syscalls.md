@@ -326,8 +326,8 @@ Calls 70–77 use the fixed-width descriptors in [`message_abi.rs`](../kernel/sh
 | 73 | `SYS_RECEIVE` | `in: ptr` to `Receive` | Not negative, or a negative service error. The request number is in `MessageInfo`. |
 | 74 | `SYS_REPLY` | `in: ptr` to `Reply` | `0`, or a negative service error. |
 | 75 | `SYS_SHARE_CREATE` | `length: word`, `out: ptr` to `SharedInfo` | `0` and the handle/address/length in the output, or a negative error. Length is 1 byte to 16 MiB, rounded to pages. |
-| 76 | `SYS_SHARE_MAP` | `in: ptr` to `Share` | Mapped base address, or a negative error. The handle belongs to the caller and must not already be mapped. |
-| 77 | `SYS_SHARE_UNMAP` | `in: ptr` to `Share` | `0` after unmapping and releasing the handle, or a negative error. |
+| 76 | `SYS_SHARE_MAP` | `in: ptr` to `Share` | Mapped base address, or a negative error. The handle belongs to the caller and must not already be mapped. `Busy` leaves a failed handle for later unmap cleanup. |
+| 77 | `SYS_SHARE_UNMAP` | `in: ptr` to `Share` | `0` after unmapping and releasing the handle, or a negative error. `Busy` keeps the handle and its progress for a later retry. |
 
 Errors are `-1` `InvalidArgument`, `-2` `NoService`, `-3` `NameTaken`, `-4` `Ended`, `-5` `Timeout`, `-6` `TooLong`, `-7` `Busy`, `-8` `InvalidHandle`, and `-9` `NoMemory`. A timeout of zero only looks; `u64::MAX` has no time limit. A request number is never reused. Shared pages are non-executable and survive the creator until the last process unmaps or ends.
 
