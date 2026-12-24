@@ -24,6 +24,8 @@ cp "$ROOT/tools/std/x86_64-unknown-mantos.json" "$CACHE/x86_64-unknown-mantos.js
 cp "$ROOT/tools/std/armv6-unknown-mantos.json" "$CACHE/armv6-unknown-mantos.json"
 mkdir -p "$CACHE/library/std/src/sys/alloc/mantos"
 cp "$ROOT/programs/sdk/src/heap.rs" "$CACHE/library/std/src/sys/alloc/mantos/mantos_heap.rs"
+mkdir -p "$CACHE/library/std/src/sys/net/connection/mantos"
+cp "$ROOT/kernel/shared/src/net/dns.rs" "$CACHE/library/std/src/sys/net/connection/mantos/mantos_dns_codec.rs"
 (
     cd "$CACHE/library"
     patch -p1 < "$ROOT/tools/std/mantos.patch"

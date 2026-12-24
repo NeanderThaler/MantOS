@@ -148,7 +148,6 @@ def main():
     udp_port = udp_socket.getsockname()[1]
     udp_errors = []
     udp_thread = threading.Thread(target=serve_udp, args=(udp_socket, udp_errors), daemon=True)
-    udp_thread.start()
     listener_port = _free_port()
     while listener_port in (http_port, udp_port):
         listener_port = _free_port()
@@ -218,6 +217,11 @@ def main():
             print(output.decode("utf-8", "replace"))
             if b"files ok" not in output:
                 raise RuntimeError(f"file support missing: {output!r}")
+            client.sendall(b"/bin/stdtest folder-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"folder ok 100" not in output:
+                raise RuntimeError(f"folder test failed: {output!r}")
             client.sendall(b"/bin/stdtest process-test\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
@@ -242,6 +246,7 @@ def main():
                 raise RuntimeError(f"listener test failed: {output!r}")
             listener_thread.join(20)
             assert not listener_thread.is_alive() and not listener_errors, listener_errors
+            udp_thread.start()
             client.sendall(f"/bin/stdtest udp-test {udp_port}\r\n".encode())
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))

@@ -32,6 +32,18 @@ const CHILD_TEST_PATH: &str = "/tmp/std-child.txt";
 const SELF_PATH: &str = "/bin/stdtest";
 #[cfg(target_arch = "arm")]
 const SELF_PATH: &str = "/tmp/stdtest";
+#[cfg(target_arch = "x86_64")]
+const FOLDER_TEST_DIR: &str = "/std-folder-test";
+#[cfg(target_arch = "arm")]
+const FOLDER_TEST_DIR: &str = "/usb/std-folder-test";
+#[cfg(target_arch = "x86_64")]
+const STREAM_INPUT_PATH: &str = "/std-stream-input.txt";
+#[cfg(target_arch = "x86_64")]
+const STREAM_OUTPUT_PATH: &str = "/std-stream-output.txt";
+#[cfg(target_arch = "arm")]
+const STREAM_INPUT_PATH: &str = "/usb/std-stream-input.txt";
+#[cfg(target_arch = "arm")]
+const STREAM_OUTPUT_PATH: &str = "/usb/std-stream-output.txt";
 
 fn file_test() -> std::io::Result<()> {
     let _ = std::fs::remove_file(FILE_TEST_PATH);
@@ -127,6 +139,7 @@ fn listen_test() -> std::io::Result<()> {
     let listener = TcpListener::bind("0.0.0.0:8080")?;
     println!("listen ready {}", listener.local_addr()?.port());
     let mut stream = listener.incoming().next().unwrap()?;
+    assert_eq!(stream.peer_addr().unwrap_err().kind(), std::io::ErrorKind::Unsupported);
     let mut request = [0u8; 64];
     let count = stream.read(&mut request)?;
     assert!(count > 0);
@@ -146,6 +159,37 @@ fn udp_test(port: u16) -> std::io::Result<()> {
     assert_eq!(peer, destination);
     assert_eq!(&answer[..count], b"pong");
     println!("udp ok");
+    Ok(())
+}
+
+fn folder_test() -> std::io::Result<()> {
+    let _ = std::fs::remove_dir_all(FOLDER_TEST_DIR);
+    let nested = format!("{FOLDER_TEST_DIR}/one/two");
+    std::fs::create_dir_all(&nested)?;
+    let count = if cfg!(target_arch = "arm") { 3 } else { 100 };
+    for index in 0..count {
+        std::fs::write(format!("{FOLDER_TEST_DIR}/file-{index}"), [index as u8])?;
+    }
+    let mut names = Vec::new();
+    let mut directories = 0;
+    for entry in std::fs::read_dir(FOLDER_TEST_DIR)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if entry.file_type()?.is_dir() {
+            directories += 1;
+        } else {
+            assert_eq!(metadata.len(), 1);
+            names.push(entry.file_name());
+        }
+    }
+    assert_eq!(directories, 1);
+    assert_eq!(names.len(), count);
+    assert!(names.contains(&std::ffi::OsString::from("file-0")));
+    assert!(names.contains(&std::ffi::OsString::from(format!("file-{}", count - 1))));
+    assert!(std::fs::read_dir(&nested)?.next().is_none());
+    std::fs::remove_dir_all(FOLDER_TEST_DIR)?;
+    assert!(!std::fs::exists(FOLDER_TEST_DIR)?);
+    println!("folder ok {count}");
     Ok(())
 }
 
@@ -173,13 +217,61 @@ fn process_test() -> std::io::Result<()> {
     assert!(text.contains("value=missing"));
     let status = Command::new(&executable).arg("fail-child").status()?;
     assert_eq!(status.code(), Some(7));
+    assert_eq!(status.to_string(), "exit status: 7");
+    let status = Command::new(&executable).arg("negative-child").status()?;
+    assert_eq!(status.code(), Some(-4));
+    assert_eq!(status.to_string(), "exit status: -4");
+    let mut child = Command::new(&executable).arg("child-test").spawn()?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        std::thread::yield_now();
+    };
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(child.try_wait()?.unwrap().code(), Some(0));
+    let output = Command::new(&executable).arg("large-output").output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.len(), 200 * 1024);
+    assert_eq!(output.stderr.len(), 100 * 1024);
+    let child = Command::new(&executable)
+        .arg("large-output")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let output = child.wait_with_output()?;
+    assert_eq!(output.stdout.len(), 200 * 1024);
+    assert_eq!(output.stderr.len(), 100 * 1024);
+    let status = Command::new(&executable)
+        .arg("fail-child")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    assert_eq!(status.code(), Some(7));
+    std::fs::write(STREAM_INPUT_PATH, b"stream input")?;
+    let input = std::fs::File::open(STREAM_INPUT_PATH)?;
+    let output_file = std::fs::File::create(STREAM_OUTPUT_PATH)?;
+    let status = Command::new(&executable)
+        .arg("copy-input")
+        .stdin(Stdio::from(input))
+        .stdout(Stdio::from(output_file))
+        .status()?;
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(std::fs::read(STREAM_OUTPUT_PATH)?, b"stream input");
     let error = Command::new(&executable)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    let error = Command::new(&executable)
+        .env("STD_TEST_VALUE", "present")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
-    let error = Command::new(&executable).output().unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    std::fs::remove_file(STREAM_INPUT_PATH)?;
+    std::fs::remove_file(STREAM_OUTPUT_PATH)?;
     println!("process ok");
     Ok(())
 }
@@ -187,6 +279,20 @@ fn process_test() -> std::io::Result<()> {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("fail-child") {
         std::process::exit(7);
+    }
+    if std::env::args().nth(1).as_deref() == Some("negative-child") {
+        std::process::exit(-4);
+    }
+    if std::env::args().nth(1).as_deref() == Some("large-output") {
+        std::io::stdout().write_all(&vec![b'o'; 200 * 1024]).unwrap();
+        std::io::stderr().write_all(&vec![b'e'; 100 * 1024]).unwrap();
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("copy-input") {
+        let mut input = Vec::new();
+        std::io::stdin().read_to_end(&mut input).unwrap();
+        std::io::stdout().write_all(&input).unwrap();
+        return;
     }
     if std::env::args().nth(1).as_deref() == Some("child-test") {
         let args: Vec<String> = std::env::args().skip(2).collect();
@@ -202,6 +308,10 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("process-test") => {
             process_test().unwrap();
+            return;
+        }
+        Some("folder-test") => {
+            folder_test().unwrap();
             return;
         }
         Some("http-test") => {
@@ -224,6 +334,7 @@ fn main() {
     let time_test = std::env::args().any(|arg| arg == "time-test");
     let env_test = std::env::args().any(|arg| arg == "env-test");
     let files_test = std::env::args().any(|arg| arg == "files-test");
+    let folder_test_requested = std::env::args().any(|arg| arg == "folder-test");
     let long_argument = std::env::args().find(|arg| arg.len() >= 512);
     let read_long_result = std::env::args().any(|arg| arg == "read-long-result");
     let mut words: BTreeMap<String, usize> = BTreeMap::new();
@@ -255,6 +366,9 @@ fn main() {
     if files_test {
         file_test().unwrap();
         println!("files ok");
+    }
+    if folder_test_requested {
+        folder_test().unwrap();
     }
     if env_test {
         let variables: Vec<_> = std::env::vars_os().collect();
