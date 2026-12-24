@@ -45,7 +45,7 @@ fn finish(stack: &mut Stack) {
         stack.frame_sent();
     }
     if stack.take_event() {
-        crate::sched::notify();
+        crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
     }
 }
 
@@ -74,7 +74,7 @@ impl Write for Serial {
 pub fn receive_frame(frame: &[u8]) {
     let diagnostic_address = with_stack(|stack| stack.config().ip == MY_IP);
     if diagnostic_address && qemu_diagnostics::receive_frame(frame) {
-        crate::sched::notify();
+        crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
     } else {
         with_stack(|stack| stack.receive_frame(frame));
     }

@@ -58,6 +58,10 @@ pub trait FileSystem {
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize>;
     /// Creates a file or replaces its content.
     fn write(&mut self, path: &str, input: &[u8]) -> bool;
+    /// Appends a whole chunk, or returns `false` on a read-only file system.
+    fn append(&mut self, _path: &str, _input: &[u8]) -> bool {
+        false
+    }
     fn is_file(&mut self, path: &str) -> bool;
     fn is_directory(&mut self, path: &str) -> bool;
     /// Deletes a file. Read-only file systems return `false`.
