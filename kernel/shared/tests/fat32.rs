@@ -1731,6 +1731,27 @@ fn a_short_name_of_a_long_one_is_taken() {
 }
 
 #[test]
+fn a_remembered_end_is_not_used_for_another_file() {
+    let mut fat = mounted();
+    let piece = |byte: u8| vec![byte; SECTOR_SIZE + 100];
+    fat.write_file("/first", &piece(1)).unwrap();
+    append(&mut fat, "/first", &piece(2)).unwrap();
+    fat.write_file("/between", &piece(9)).unwrap();
+    append(&mut fat, "/first", &piece(3)).unwrap();
+    assert_eq!(read(&mut fat, "/first"), [piece(1), piece(2), piece(3)].concat());
+    // The next file gets the same clusters in another order, and the same size.
+    fat.delete_file("/first").unwrap();
+    fat.write_file("/second", &[piece(4), piece(5), piece(6)].concat()).unwrap();
+    append(&mut fat, "/second", &piece(7)).unwrap();
+    let expected = [piece(4), piece(5), piece(6), piece(7)].concat();
+    assert_eq!(read(&mut fat, "/second"), expected);
+    fat.set_length("/second", 700).unwrap();
+    append(&mut fat, "/second", &piece(8)).unwrap();
+    assert_eq!(read(&mut fat, "/second"), [&expected[..700], &piece(8)].concat());
+    assert_eq!(read(&mut fat, "/between"), piece(9));
+}
+
+#[test]
 fn many_similar_names_get_different_short_ones() {
     let mut fat = mounted();
     fat.create_directory("/many").unwrap();
