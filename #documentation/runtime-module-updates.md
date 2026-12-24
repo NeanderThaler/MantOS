@@ -1,6 +1,6 @@
 # Runtime kernel-module updates and rollback
 
-**Status:** the module manager and the start of the PC from kernel sets work. Updates by the AI, `next`, the journal and signatures are not implemented.
+**Status:** the module manager and PC kernel-set trials work. AI-requested updates, the journal and signatures are not implemented.
 
 ## Purpose and schedule
 
@@ -37,11 +37,11 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 ```
 
 - Each folder is a **complete set**: one kernel, its modules, and a list with version, size and checksum of each file. A module from one set never runs with the kernel of another one by accident, because the list names the version of the interface.
-- **Boot:** the PC loader reads and verifies the kernel of the chosen set. Loading all modules of both sets is future module work; it is not part of this boot step.
+- **Boot:** the PC loader reads and verifies the kernel of the role selected by `boot.st8`. Loading all modules of both sets is future module work; it is not part of this boot step.
 - **A single module crashes:** its version from `fallback` starts. The files on the disk stay as they are.
 - **The kernel crashes or hangs at the start:** the next boot uses `fallback`.
 - **Update:** a new set goes to `next` and is checked. The next restart tries it once. If it reports success, `current` becomes `fallback` and `next` becomes `current`. If not, `next` is ignored and `current` starts again. Nothing ever writes to the files of the running set.
-- The names change in one step: the entries of the three folders fit into one sector of `/MantOS/kernel`, and writing one sector either happens or does not. The FAT32 driver needs a function for this.
+- The slot roles change in one checksummed sector: `/MantOS/kernel/boot.st8`. Folder contents are copied to a free slot before the role record changes; folders are not renamed.
 
 | | PC | Raspberry Pi |
 | --- | --- | --- |
@@ -214,13 +214,15 @@ Implemented in `kernel/shared/src/modules.rs`: fixed module records, boot-cached
 
 ### Phase 6 — A fallback for the kernel itself
 
-This does not depend on the other phases. Loading from `/MantOS/kernel/current` can come first.
+Implemented for PC ATA/IDE disks; modules still come from the running image set.
 
-- Load the kernel from `/MantOS/kernel/current` instead of fixed sectors, and from `/MantOS/kernel/fallback` after a failed start. Modules are not loaded by this PC boot step yet.
-- Try a new set once from `/MantOS/kernel/next`, then change the names.
-- Test every interruption: a missing, damaged or incomplete set, and a power loss at each step of an update.
-
-**Exit criterion:** a kernel that hangs or crashes on purpose ends in the previous one, without help.
+- `/MantOS/kernel/boot.st8` is a preallocated 512-byte record with magic, sequence, three slot IDs, state and checksum. Slots are `current`, `fallback`, `next`, and `a`–`d`; old disks without the record keep working.
+- Installation writes `next/kernel.sys` and `next/set.yml` with SHA-256, copies them to a free slot, flushes, then writes `staged`. The active and fallback slots are never overwritten. Power loss before the record commit leaves the old bootable set.
+- The pre-kernel writes `running` before loading and trying a staged candidate once. A confirmed candidate becomes active, the old active becomes fallback, and the old fallback becomes the free slot. A failed candidate is marked rolled back; the next boot starts the old active set and reports it on screen and serial/log.
+- The new kernel confirms itself after five seconds if it can read its own files and a program runs and ends correctly; then the record changes. A panic or fault before that shows its message for two seconds and restarts the PC; the record still says that the trial runs, so the old kernel starts. If that one is damaged too, `fallback` starts.
+- A hanging candidate needs a manual reset: a normal PC has no reliable watchdog here. After that reset the rolled-back active set starts without help.
+- A start through the BIOS (USB, SATA) works from a copy in memory. It uses the kernel that the record names, ignores `next` with a message, and `kernel install` refuses. `kernel status` and `kernel install FILE` are in msh; install uses PC syscall 95.
+- Host tests simulate power loss after every state-record sector write. QEMU covers good, crashing, hanging, and damaged candidates, also with a damaged current kernel, followed by a working boot. `tools/kernel_set.py install`, which `make` uses, writes `current` and resets the record; the kernel that started last becomes `fallback`.
 
 ### Phase 7 — Updates requested by an AI agent
 

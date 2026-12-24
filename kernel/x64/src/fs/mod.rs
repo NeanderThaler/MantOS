@@ -62,6 +62,10 @@ impl BlockDevice for PcDisk {
 pub struct Fat32<B: BlockDevice>(mantos_core::fat32::Fat32<B>);
 
 impl<B: BlockDevice> Fat32<B> {
+    pub fn shared(&mut self) -> &mut mantos_core::fat32::Fat32<B> {
+        &mut self.0
+    }
+
     pub fn mount(device: B) -> Option<Self> {
         mantos_core::fat32::Fat32::mount_first_valid(device)
             .ok()
@@ -97,8 +101,16 @@ impl<B: BlockDevice> Fat32<B> {
         self.0.device_mut().flush().is_ok()
     }
 
+    pub fn copy_file(&mut self, source: &str, destination: &str) -> bool {
+        self.0.copy_file(source, destination).is_ok()
+    }
+
     pub fn append_file(&mut self, path: &str, input: &[u8]) -> bool {
         self.0.append_file(path, input).is_ok()
+    }
+
+    pub fn file_size(&mut self, path: &str) -> Option<u32> {
+        self.0.file_size(path)
     }
 
     pub fn file_exists(&mut self, path: &str) -> bool {
@@ -194,7 +206,7 @@ pub struct FileSystemGuard {
 }
 
 impl FileSystemGuard {
-    fn disk(&mut self) -> Option<&mut Fat32<PcDisk>> {
+    pub(crate) fn disk(&mut self) -> Option<&mut Fat32<PcDisk>> {
         self.file_system.inner_mut().as_mut()
     }
 
