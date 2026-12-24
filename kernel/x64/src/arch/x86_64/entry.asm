@@ -253,6 +253,7 @@ user_mode_trampoline:
     mov rax, [rsp]
     mov rdx, [rax]
     mov rcx, [rax + 8]
+    mov rdi, [rax + 16]
     push 0x1b
     push rcx
     pushfq

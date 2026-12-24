@@ -332,13 +332,21 @@ impl<M: Memory> Heap<M> {
 static mut HEAP: Heap<Syscalls> = Heap::new(Syscalls);
 
 #[cfg(all(feature = "alloc", not(test), target_os = "none"))]
+static HEAP_LOCK: crate::thread::Mutex<()> = crate::thread::Mutex::new(());
+
+#[cfg(all(feature = "alloc", not(test), target_os = "none"))]
 struct GlobalAllocator;
 
 #[cfg(all(feature = "alloc", not(test), target_os = "none"))]
 fn with_heap<R>(f: impl FnOnce(&mut Heap<Syscalls>) -> R) -> R {
-    // Keep all allocator state behind this one function so a lock can guard it later.
-    let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
-    f(heap)
+    if crate::thread::threaded() {
+        let _guard = HEAP_LOCK.lock();
+        let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
+        f(heap)
+    } else {
+        let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
+        f(heap)
+    }
 }
 
 #[cfg(all(feature = "alloc", not(test), target_os = "none"))]

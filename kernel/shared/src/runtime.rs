@@ -95,6 +95,17 @@ impl TextSource for SliceText<'_> {
     }
 }
 
+/// The user-supplied starting context of one additional thread. Fields have the
+/// target word width, so the same layout is four 64-bit or four 32-bit words.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ThreadStart {
+    pub entry: usize,
+    pub stack_top: usize,
+    pub argument: usize,
+    pub thread_pointer: usize,
+}
+
 /// What processes need from the processor and the drivers of a target.
 pub trait Target: Sized {
     type Files: FileSystem;
@@ -108,6 +119,10 @@ pub trait Target: Sized {
     fn enable_interrupts();
 
     fn current_thread() -> usize;
+    /// The process-table record of the running thread, including additional threads.
+    fn current_thread_process() -> usize;
+    /// The number returned by `THREAD_NUMBER` for the running thread.
+    fn current_thread_number() -> u32;
     /// Writes one kernel diagnostic line.
     fn log(text: &str);
     /// The number of the running process, or `None` in a kernel thread.
@@ -119,6 +134,8 @@ pub trait Target: Sized {
     fn hold();
     /// Releases one hold and performs a switch that waited for it.
     fn release();
+    /// Clears scheduler holds without performing a switch.
+    fn clear_hold();
     fn block_current();
     fn wake(thread: usize);
     fn wait_event(ticks: u32) -> bool;
@@ -131,6 +148,13 @@ pub trait Target: Sized {
     /// Makes the thread of a loaded process ready to run. Returns `false` if there
     /// is no memory for it.
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool;
+    /// Starts an additional thread in the address space of its program.
+    fn start_additional_thread(
+        thread: usize,
+        id: u32,
+        memory: &Process,
+        start: ThreadStart,
+    ) -> bool;
     /// Stops the thread of another process.
     fn stop_thread(process: usize);
     /// Makes the thread of an ended process available again.
@@ -232,7 +256,8 @@ pub trait Target: Sized {
         copy_source(environment, environment_base)?;
         let directory_length = if let Some(parent) = parent {
             let source = parent.context_address;
-            let length = parent.directory_length.min(crate::process::WORKING_DIRECTORY_CAPACITY - 1);
+            let length = (parent.arguments.directory_length as usize)
+                .min(crate::process::WORKING_DIRECTORY_CAPACITY - 1);
             let mut copied = 0;
             while copied <= length {
                 let count = (length + 1 - copied).min(64);
@@ -260,7 +285,7 @@ pub trait Target: Sized {
             count: arguments.count(),
             environment_address: environment_base,
             environment_count: environment.count(),
-            directory_length,
+            directory_length: directory_length as u32,
         })
     }
     fn free_memory(process: &Process);
@@ -357,6 +382,28 @@ pub trait Target: Sized {
     }
 }
 
+/// Releases records and kernel stacks of additional threads that have already
+/// left. The calling thread is never in this set.
+pub(crate) fn reap_finished_threads<T: Target>() {
+    if locked::<T, _>(|table| table.additional_threads()) == 0 {
+        return;
+    }
+    let saved = T::interrupt_save();
+    let length = locked::<T, _>(|table| table.len());
+    for thread in 0..length {
+        let finished = locked::<T, _>(|table| {
+            table.is_thread(thread)
+                && table.get(thread).state == State::Exited
+                && T::process_state(thread) == State::Exited
+        });
+        if finished {
+            T::release_thread(thread);
+            locked::<T, _>(|table| table.remove_thread(thread));
+        }
+    }
+    T::interrupt_restore(saved);
+}
+
 /// Runs one operation on the table with interrupts disabled.
 pub fn locked<T: Target, R>(operation: impl FnOnce(&mut ProcessTable) -> R) -> R {
     let saved = T::interrupt_save();
@@ -372,14 +419,47 @@ fn code(error: Error) -> i32 {
     }
 }
 
-/// Whether the thread of a process has ended, so that its stack is unused.
-fn stopped<T: Target>(process: usize) -> bool {
-    T::process_state(process) == State::Exited
+/// The state of a program across all of its threads.
+pub fn program_state<T: Target>(program: usize) -> State {
+    locked::<T, _>(|table| {
+        let mut state = State::Exited;
+        for thread in 0..table.len() {
+            if table.get(thread).id == 0 || table.program_index(thread) != program {
+                continue;
+            }
+            match T::process_state(thread) {
+                State::Running => return State::Running,
+                State::Ready => state = State::Ready,
+                State::Blocked if state == State::Exited => state = State::Blocked,
+                _ => {}
+            }
+        }
+        state
+    })
 }
 
-/// Frees an ended process and returns its record.
+/// Whether every thread of a program has ended, so its address space is unused.
+fn stopped<T: Target>(program: usize) -> bool {
+    locked::<T, _>(|table| {
+        table.program_stopped(program, |thread| T::process_state(thread) == State::Exited)
+    })
+}
+
+/// Frees an ended program and all of its thread records and stacks.
 fn reap<T: Target>(index: usize) -> Process {
     let saved = T::interrupt_save();
+    let length = locked::<T, _>(|table| {
+        if table.additional_threads() == 0 { 0 } else { table.len() }
+    });
+    for thread in 0..length {
+        let additional = locked::<T, _>(|table| {
+            thread != index && table.is_thread(thread) && table.program_index(thread) == index
+        });
+        if additional {
+            locked::<T, _>(|table| table.remove_thread(thread));
+            T::release_thread(thread);
+        }
+    }
     let (process, _) = locked::<T, _>(|table| table.remove(index));
     let used = T::release_thread(index);
     T::free_memory(&process);
@@ -398,7 +478,7 @@ fn reap<T: Target>(index: usize) -> Process {
 }
 
 /// Makes sure that the table has a free place.
-fn make_place<T: Target>() -> Result<(), i32> {
+pub(crate) fn make_place<T: Target>() -> Result<(), i32> {
     if locked::<T, _>(|table| table.free_index()).is_some() {
         return Ok(());
     }
@@ -527,7 +607,6 @@ fn start_held<T: Target>(
         .map(|index| locked::<T, _>(|table| *table.get(index)));
     let arguments = T::write_context(&mut memory, parent_record.as_ref(), arguments, environment);
     let arguments = arguments.inspect_err(|_| T::free_memory(&memory))?;
-    memory.directory_length = arguments.directory_length;
     let arguments = Some(arguments);
     // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
     let parent = (!detached).then(T::current_process).flatten();
@@ -606,14 +685,79 @@ pub fn exit<T: Target>(status: i32) -> ! {
     )
 }
 
+fn request_end<T: Target>(index: usize, status: i32, reason: EndReason) {
+    locked::<T, _>(|table| {
+        if table.additional_threads() == 0 {
+            unsafe { (*table.record(index)).ending.get_or_insert((status, reason)) };
+        } else {
+            for thread in 0..table.len() {
+                if table.get(thread).id != 0 && table.program_index(thread) == index {
+                    unsafe {
+                        (*table.record(thread)).ending.get_or_insert((status, reason));
+                    }
+                }
+            }
+        }
+        table.put_off_end(index, status, reason);
+    });
+}
+
+fn other_busy<T: Target>(index: usize, current: usize) -> bool {
+    locked::<T, _>(|table| {
+        table.has_running_thread(index, |thread| {
+            thread != current
+                && table.get(thread).busy
+                && T::process_state(thread) != State::Exited
+        })
+    })
+}
+
 /// Like [`exit`], for an end that the program did not choose itself.
 pub fn exit_with_reason<T: Target>(status: i32, reason: EndReason) -> ! {
-    if let Some(index) = T::current_process() {
-        crate::io::release_process::<T>(T::current_id());
-        crate::messages::release_process::<T>(T::current_id());
-        T::release_resources(T::current_id());
-        // No other thread may run until this one has stopped.
-        let _ = T::interrupt_save();
+    let Some(index) = T::current_process() else {
+        T::exit_thread()
+    };
+    let current = T::current_thread_process();
+    let length = locked::<T, _>(|table| {
+        if table.additional_threads() == 0 { 0 } else { table.len() }
+    });
+    let deferred = other_busy::<T>(index, current);
+    request_end::<T>(index, status, reason);
+    for thread in 0..length {
+        let other = locked::<T, _>(|table| {
+            thread != current
+                && table.get(thread).id != 0
+                && table.program_index(thread) == index
+        });
+        if other {
+            let busy = locked::<T, _>(|table| table.get(thread).busy);
+            if busy && deferred {
+                locked::<T, _>(|table| unsafe {
+                    (*table.record(thread)).ending.get_or_insert((status, reason));
+                });
+            } else {
+                T::stop_thread(thread);
+            }
+        }
+    }
+    if deferred {
+        if locked::<T, _>(|table| table.is_thread(current)) {
+            locked::<T, _>(|table| unsafe {
+                (*table.record(current)).state = State::Exited;
+            });
+        }
+        T::exit_thread()
+    }
+
+    // The parent is woken only here, after every other thread has stopped. The
+    // current thread stops immediately afterwards with interrupts disabled.
+    let _ = T::interrupt_save();
+    let already_ended = locked::<T, _>(|table| table.get(index).state == State::Exited);
+    if !already_ended {
+        let id = T::current_id();
+        crate::io::release_process::<T>(id);
+        crate::messages::release_process::<T>(id);
+        T::release_resources(id);
         report_startup_exit::<T>(index, status);
         if let Some(waiter) = locked::<T, _>(|table| table.end_with_reason(index, status, reason)) {
             T::wake(waiter);
@@ -666,16 +810,18 @@ pub fn wait_status<T: Target>(id: u32) -> Result<(EndReason, i32), i32> {
 /// Lets the running program finish a driver operation: until [`finish_busy`], a kill
 /// or Ctrl+C is only noted. The operation must end by itself in bounded time.
 pub fn set_busy<T: Target>() {
-    if let Some(index) = T::current_process() {
+    if T::current_process().is_some() {
+        let index = T::current_thread_process();
         locked::<T, _>(|table| unsafe { (*table.record(index)).busy = true });
     }
 }
 
 /// Ends the running program now if it was killed since [`set_busy`].
 pub fn finish_busy<T: Target>() {
-    let Some(index) = T::current_process() else {
+    if T::current_process().is_none() {
         return;
-    };
+    }
+    let index = T::current_thread_process();
     let ending = locked::<T, _>(|table| {
         let process = unsafe { &mut *table.record(index) };
         process.busy = false;
@@ -709,14 +855,46 @@ fn kill_with_reason<T: Target>(
     let result =
         locked::<T, _>(|table| table.prepare_kill(id, T::current_process(), stopped::<T>));
     if let Ok(index) = result {
-        if locked::<T, _>(|table| table.put_off_end(index, status, reason)) {
+        let length = locked::<T, _>(|table| table.len());
+        let busy = locked::<T, _>(|table| {
+            (0..length).any(|thread| {
+                table.get(thread).id != 0
+                    && table.program_index(thread) == index
+                    && table.get(thread).busy
+            })
+        });
+        if busy {
+            for thread in 0..length {
+                let member = locked::<T, _>(|table| {
+                    table.get(thread).id != 0 && table.program_index(thread) == index
+                });
+                if !member {
+                    continue;
+                }
+                let is_busy = locked::<T, _>(|table| table.get(thread).busy);
+                if is_busy {
+                    locked::<T, _>(|table| unsafe {
+                        (*table.record(thread)).ending.get_or_insert((status, reason));
+                    });
+                } else {
+                    T::stop_thread(thread);
+                }
+            }
+            locked::<T, _>(|table| table.put_off_end(index, status, reason));
             T::interrupt_restore(saved);
             return Ok(());
         }
         crate::io::release_process::<T>(id);
         crate::messages::release_process::<T>(id);
         T::release_resources(id);
-        T::stop_thread(index);
+        for thread in 0..length {
+            let member = locked::<T, _>(|table| {
+                table.get(thread).id != 0 && table.program_index(thread) == index
+            });
+            if member {
+                T::stop_thread(thread);
+            }
+        }
         report_startup_exit::<T>(index, status);
         match locked::<T, _>(|table| table.end_with_reason(index, status, reason)) {
             Some(waiter) => T::wake(waiter),
@@ -929,6 +1107,7 @@ pub(crate) mod tests {
         module_files: bool,
         interrupts_disabled: bool,
         file_interrupts_enabled: bool,
+        futex_wake_on_wait: Option<u64>,
         freed: Vec<u64>,
         woken: Vec<usize>,
         /// Memory of the running process, from address zero.
@@ -954,6 +1133,7 @@ pub(crate) mod tests {
             module_files: false,
             interrupts_disabled: false,
             file_interrupts_enabled: false,
+            futex_wake_on_wait: None,
             freed: Vec::new(),
             woken: Vec::new(),
             memory: Vec::new(),
@@ -986,6 +1166,10 @@ pub(crate) mod tests {
         machine(|machine| machine.ticks = ticks);
     }
 
+    pub(crate) fn wake_futex_on_wait(address: u64) {
+        machine(|machine| machine.futex_wake_on_wait = Some(address));
+    }
+
     pub(crate) fn set_available(available: usize) {
         machine(|machine| machine.available = available);
     }
@@ -1010,7 +1194,10 @@ pub(crate) mod tests {
             let _ = kill::<Machine>(id);
             let _ = wait::<Machine>(id);
         }
-        machine(|machine| machine.messages = Messages::new());
+        machine(|machine| {
+            machine.messages = Messages::new();
+            machine.futex_wake_on_wait = None;
+        });
     }
 
     pub(crate) fn block_count() -> usize {
@@ -1113,7 +1300,13 @@ pub(crate) mod tests {
             0
         }
         fn current_process() -> Option<usize> {
-            machine(|machine| machine.current)
+            machine(|machine| machine.current.map(|index| machine.table.program_index(index)))
+        }
+        fn current_thread_process() -> usize {
+            machine(|machine| machine.current.unwrap_or(0))
+        }
+        fn current_thread_number() -> u32 {
+            machine(|machine| machine.current_id)
         }
         fn current_id() -> u32 {
             machine(|machine| machine.current_id)
@@ -1124,6 +1317,7 @@ pub(crate) mod tests {
         fn yield_now() {}
         fn hold() {}
         fn release() {}
+        fn clear_hold() {}
         /// The other threads run, and process 0 ends meanwhile.
         fn block_current() {
             let waiter = locked::<Self, _>(|table| table.end(0, 42));
@@ -1140,6 +1334,10 @@ pub(crate) mod tests {
             ticks == 1
         }
         fn wait_event_kind(ticks: u32, _mask: u32) -> bool {
+            let wake = machine(|machine| machine.futex_wake_on_wait.take());
+            if let Some(address) = wake {
+                crate::thread::futex_wake::<Self>(address, u32::MAX);
+            }
             Self::wait_event(ticks)
         }
         fn now() -> u64 {
@@ -1157,8 +1355,27 @@ pub(crate) mod tests {
                 machine.startable
             })
         }
+        fn start_additional_thread(
+            thread: usize,
+            _: u32,
+            _: &Process,
+            _: ThreadStart,
+        ) -> bool {
+            machine(|machine| {
+                if machine.startable {
+                    let length = machine.states.len().max(thread + 1);
+                    machine.states.resize(length, State::Empty);
+                    machine.states[thread] = State::Ready;
+                }
+                machine.startable
+            })
+        }
         fn stop_thread(process: usize) {
-            machine(|machine| machine.states[process] = State::Exited);
+            machine(|machine| {
+                let length = machine.states.len().max(process + 1);
+                machine.states.resize(length, State::Empty);
+                machine.states[process] = State::Exited;
+            });
         }
         const STACK_SIZE: usize = 16384;
         fn release_thread(process: usize) -> usize {

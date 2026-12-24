@@ -176,7 +176,7 @@ extern "C" fn wait_for_wake() {
 }
 
 extern "C" fn short_life() {
-    LAST_ID.store(sched::current_id(), SeqCst);
+    LAST_ID.store(process::current_id(), SeqCst);
 }
 
 /// The tick has the right speed even though no thread gives way.

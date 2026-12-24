@@ -132,6 +132,11 @@ pub const SYS_FILE_SEEK: u64 = 121;
 pub const SYS_FILE_CLOSE: u64 = 122;
 pub const SYS_FILE_STATUS: u64 = 123;
 pub const SYS_WAIT_STATUS: u64 = 126;
+pub const SYS_THREAD_START: u64 = 127;
+pub const SYS_THREAD_EXIT: u64 = 128;
+pub const SYS_FUTEX_WAIT: u64 = 129;
+pub const SYS_FUTEX_WAKE: u64 = 130;
+pub const SYS_THREAD_NUMBER: u64 = 131;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -151,12 +156,18 @@ fn negative(error: i32) -> u64 {
 
 /// Answers a call, or returns -1 for an unknown number.
 pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
+    runtime::reap_finished_threads::<T>();
     match number {
         SYS_EXIT => runtime::exit::<T>(first as i32),
         SYS_RUN => started::<T>(run::<T>(first, 0, 0)),
         SYS_RUN_WITH_ARGS => started::<T>(run::<T>(first, second, third)),
         SYS_WAIT => wait::<T>(first),
         SYS_WAIT_STATUS => wait_status::<T>(first, second),
+        SYS_THREAD_START => crate::thread::start::<T>(first),
+        SYS_THREAD_EXIT => crate::thread::exit::<T>(first),
+        SYS_FUTEX_WAIT => crate::thread::futex_wait::<T>(first, second as u32, third as u32),
+        SYS_FUTEX_WAKE => crate::thread::futex_wake::<T>(first, second as u32),
+        SYS_THREAD_NUMBER => crate::thread::number::<T>(),
         SYS_KILL => kill::<T>(first),
         SYS_INTERRUPTED => interrupted::<T>(),
         SYS_YIELD => {
@@ -636,7 +647,7 @@ fn set_current_dir<T: Target>(address: u64) -> u64 {
     if written.is_none() { return ERROR_INVALID_OUTPUT; }
     locked::<T, _>(|table| {
         if let Some(index) = T::current_process() {
-            unsafe { (*table.record(index)).directory_length = length };
+            unsafe { (*table.record(index)).arguments.directory_length = length as u32 };
         }
     });
     0
@@ -786,7 +797,7 @@ fn process_info<T: Target>(table: &ProcessTable, index: usize) -> ProcessInfo {
     let process = table.get(index);
     ProcessInfo {
         id: process.id.into(),
-        state: T::process_state(index) as u64,
+        state: runtime::program_state::<T>(index) as u64,
         memory_bytes: process.memory_bytes(),
         cpu_ticks: process.cpu_ticks,
     }

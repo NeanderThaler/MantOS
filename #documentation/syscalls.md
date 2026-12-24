@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 111 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 116 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -119,6 +119,11 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 14 | `SYS_RUN` | `path: ptr` | Starts executable; returns PID or negative error. |
 | 15 | `SYS_WAIT` | `pid: u32` | Blocks until exit; returns signed 32-bit exit status, `-4` not found, or `-5` busy. A negative status looks like an error; call 126 separates them. |
 | 126 | `SYS_WAIT_STATUS` | `id: word`, `out: ptr` | Blocks until exit; writes `{ reason: u32, status: i32 }` and returns `0`, or a negative error if there is no such child. `reason` is 1 for an end by itself, 2 for a kill, 3 for a fault, or 4 for Ctrl+C. |
+| 127 | `SYS_THREAD_START` | `start: in ptr` | Starts a thread in this program. `start` contains `entry`, `stack_top`, `argument`, and `thread_pointer` as target words. Returns its thread number or a negative error. |
+| 128 | `SYS_THREAD_EXIT` | `address: word` | Ends only the calling thread. After it is no longer scheduled, a nonzero address receives a 32-bit zero and wakes its futex waiters; the last thread ends the program with status 0. |
+| 129 | `SYS_FUTEX_WAIT` | `address: ptr`, `expected: u32`, `ticks: u32` | Sleeps if the 32-bit value still equals `expected`. Returns 0 when woken, 1 for a different value, 2 for timeout, or a negative error. Zero ticks means no limit. |
+| 130 | `SYS_FUTEX_WAKE` | `address: ptr`, `count: u32` | Wakes at most `count` waiters of this program and address and returns their number. |
+| 131 | `SYS_THREAD_NUMBER` | — | Returns the calling thread number; the first thread returns the PID. |
 | 16 | `SYS_YIELD` | — | Gives scheduler a chance to run another task; returns `0` on resumption. |
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event of any kind, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |

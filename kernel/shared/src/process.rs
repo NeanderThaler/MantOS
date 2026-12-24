@@ -56,6 +56,8 @@ pub enum Error {
 #[derive(Clone, Copy)]
 pub struct Process {
     pub id: u32,
+    /// Zero for the first thread, otherwise the link of its program record.
+    pub program: u32,
     pub state: State,
     /// Zero for a process started by the kernel.
     pub parent_id: u32,
@@ -90,7 +92,6 @@ pub struct Process {
     pub stack_top: u64,
     pub context_address: u64,
     pub context_pages: u32,
-    pub directory_length: usize,
     pub arguments: Arguments,
     /// Pages that it got after its start, and where to look for the next ones.
     pub extra_pages: u64,
@@ -108,6 +109,7 @@ pub struct Process {
 impl Process {
     pub const EMPTY: Self = Self {
         id: 0,
+        program: 0,
         state: State::Empty,
         parent_id: 0,
         exit_status: 0,
@@ -130,7 +132,6 @@ impl Process {
         stack_top: 0,
         context_address: 0,
         context_pages: 0,
-        directory_length: 0,
         arguments: Arguments::EMPTY,
         extra_pages: 0,
         extra_next: 0,
@@ -183,7 +184,7 @@ pub struct Arguments {
     pub count: u32,
     pub environment_address: u64,
     pub environment_count: u32,
-    pub directory_length: usize,
+    pub directory_length: u32,
 }
 
 impl Arguments {
@@ -330,6 +331,8 @@ fn link(index: usize) -> Link {
 
 pub struct Entry {
     process: Process,
+    /// Address of a futex wait, or `u64::MAX` when not waiting.
+    futex: u64,
     /// The thread that waits for the end of this process.
     waiter: Option<u32>,
     /// The process for whose end this one waits.
@@ -353,6 +356,8 @@ pub struct ProcessTable {
     last_id: u32,
     /// Whether a process has ended since there were no orphans.
     check_orphans: bool,
+    /// Number of additional thread records, for cheap cleanup checks.
+    additional_threads: usize,
 }
 
 impl ProcessTable {
@@ -367,6 +372,7 @@ impl ProcessTable {
             ended: 0,
             last_id: 0,
             check_orphans: false,
+            additional_threads: 0,
         }
     }
 
@@ -378,6 +384,7 @@ impl ProcessTable {
             let next = if index + 1 < CHUNK { link(start + index + 1) } else { self.first_free };
             let entry = Entry {
                 process: Process::EMPTY,
+                futex: u64::MAX,
                 waiter: None,
                 waits_for: 0,
                 next,
@@ -399,6 +406,148 @@ impl ProcessTable {
     /// The record of a process. It stays at its place until the process is removed.
     pub fn record(&mut self, index: usize) -> *mut Process {
         &mut self.entries[index].process
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn additional_threads(&self) -> usize {
+        self.additional_threads
+    }
+
+    /// The first record of the program that owns `index`.
+    pub fn program_index(&self, index: usize) -> usize {
+        if self.entries[index].process.program == 0 {
+            index
+        } else {
+            self.entries[index].process.program as usize - 1
+        }
+    }
+
+    pub fn is_thread(&self, index: usize) -> bool {
+        self.entries[index].process.program != 0
+    }
+
+    /// Finds an additional thread by the number returned from `THREAD_START`.
+    pub fn find_thread(&self, number: u32) -> Option<usize> {
+        (0..self.entries.len()).find(|&index| {
+            self.is_thread(index) && self.entries[index].process.id == number
+        })
+    }
+
+    /// Adds a thread record without putting it in the program list.
+    pub fn add_thread(&mut self, program: usize) -> (usize, u32) {
+        let index = self.free_index().expect("a free place");
+        let mut process = *self.get(program);
+        process.id = 0x4000_0000 + index as u32;
+        process.program = link(program);
+        process.state = State::Ready;
+        process.parent_id = 0;
+        process.cpu_ticks = 0;
+        process.busy = false;
+        process.ending = None;
+        process.startup = None;
+        process.message_handles = 0;
+        process.message_requests = 0;
+        process.message_services = 0;
+        let next_free = self.entries[index].next;
+        self.entries[index] = Entry {
+            process,
+            futex: u64::MAX,
+            waiter: None,
+            waits_for: 0,
+            next: 0,
+            previous: 0,
+        };
+        self.first_free = next_free;
+        self.additional_threads += 1;
+        (index, process.id)
+    }
+
+    /// Removes an additional thread record. Its program record stays in place.
+    pub fn remove_thread(&mut self, index: usize) -> Process {
+        assert!(self.is_thread(index));
+        self.stop_waiting(index);
+        let first_free = self.first_free;
+        let process = core::mem::replace(&mut self.entries[index].process, Process::EMPTY);
+        self.entries[index].futex = u64::MAX;
+        self.entries[index].waiter = None;
+        self.entries[index].waits_for = 0;
+        self.entries[index].next = first_free;
+        self.entries[index].previous = 0;
+        self.first_free = link(index);
+        self.additional_threads -= 1;
+        process
+    }
+
+    /// An ended additional thread whose stack can be released before reuse.
+    pub fn reusable_thread(&self) -> Option<usize> {
+        (0..self.entries.len()).find(|&index| {
+            self.is_thread(index) && self.entries[index].process.state == State::Exited
+        })
+    }
+
+    pub fn set_futex(&mut self, index: usize, address: u64) {
+        self.entries[index].futex = address;
+    }
+
+    pub fn clear_futex(&mut self, index: usize) {
+        self.entries[index].futex = u64::MAX;
+    }
+
+    pub fn futex_waiting(&self, index: usize, address: u64) -> bool {
+        self.entries[index].process.id != 0 && self.entries[index].futex == address
+    }
+
+    /// Wakes only waiters of this program and address.
+    pub fn wake_futex(
+        &mut self,
+        program: usize,
+        address: u64,
+        mut wake: impl FnMut(usize),
+    ) -> u32 {
+        let mut count = 0;
+        for index in 0..self.entries.len() {
+            if self.entries[index].process.id != 0
+                && self.program_index(index) == program
+                && self.entries[index].futex == address
+            {
+                self.entries[index].futex = u64::MAX;
+                wake(FIRST_PROCESS_THREAD + index);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Whether every thread of a program has stopped.
+    pub fn program_stopped(&self, program: usize, stopped: impl Fn(usize) -> bool) -> bool {
+        if self.additional_threads == 0 {
+            return self.entries[program].process.id != 0 && stopped(program);
+        }
+        let mut found = false;
+        for index in 0..self.entries.len() {
+            if self.entries[index].process.id != 0 && self.program_index(index) == program {
+                found = true;
+                if !stopped(index) {
+                    return false;
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether at least one thread of a program is still running.
+    pub fn has_running_thread(&self, program: usize, running: impl Fn(usize) -> bool) -> bool {
+        if self.additional_threads == 0 {
+            return self.entries[program].process.id != 0 && running(program);
+        }
+        (0..self.entries.len()).any(|index| {
+            self.entries[index].process.id != 0
+                && self.program_index(index) == program
+                && running(index)
+        })
     }
 
     pub fn arguments(&self, index: usize) -> Option<&Arguments> {
@@ -535,6 +684,7 @@ impl ProcessTable {
         *entry = Entry {
             process: Process {
                 id,
+                program: 0,
                 state: State::Ready,
                 parent_id: parent.id,
                 terminal: parent.terminal,
@@ -552,6 +702,7 @@ impl ProcessTable {
                 name: name_of(path),
                 ..memory
             },
+            futex: u64::MAX,
             waiter: None,
             waits_for: 0,
             next,
@@ -607,16 +758,23 @@ impl ProcessTable {
 
     /// Puts off the end of a process that is busy. Returns `false` if it is not.
     pub fn put_off_end(&mut self, index: usize, status: i32, reason: EndReason) -> bool {
+        let busy = if self.additional_threads == 0 {
+            self.entries[index].process.busy
+        } else {
+            (0..self.entries.len()).any(|thread| {
+                let entry = &self.entries[thread];
+                entry.process.id != 0
+                    && self.program_index(thread) == index
+                    && entry.process.busy
+            })
+        };
         let entry = &mut self.entries[index];
-        if !entry.process.busy {
-            return false;
-        }
         entry.process.ending.get_or_insert((status, reason));
-        if entry.waiter.is_none() {
-            // Nobody will ask for it, so its record is freed like that of an orphan.
+        if busy && entry.waiter.is_none() {
+            // A busy program without a waiter is freed like an orphan when it ends.
             entry.process.parent_id = NOBODY;
         }
-        true
+        busy
     }
 
     /// Records the end of a process. Returns the thread to wake up, if one waits.
@@ -632,13 +790,34 @@ impl ProcessTable {
         status: i32,
         reason: EndReason,
     ) -> Option<usize> {
-        let entry = &mut self.entries[index];
-        self.ended += usize::from(entry.process.state != State::Exited);
+        let program = self.program_index(index);
+        self.ended += usize::from(self.entries[program].process.state != State::Exited);
         self.check_orphans = true;
-        entry.process.state = State::Exited;
-        entry.process.exit_status = status;
-        entry.process.ending = Some((status, reason));
-        let waiter = entry.waiter.take().map(|thread| thread as usize);
+        if self.additional_threads == 0 {
+            let process = &mut self.entries[program].process;
+            process.state = State::Exited;
+            process.exit_status = status;
+            process.ending = Some((status, reason));
+        } else {
+            for index in 0..self.entries.len() {
+                if self.entries[index].process.id != 0 && self.program_index(index) == program {
+                    let process = &mut self.entries[index].process;
+                    process.state = State::Exited;
+                    process.exit_status = status;
+                    process.ending = Some((status, reason));
+                }
+            }
+        }
+        let waiter = self.entries[program].waiter.take().map(|thread| thread as usize);
+        if self.additional_threads == 0 {
+            self.stop_waiting(program);
+        } else {
+            for index in 0..self.entries.len() {
+                if self.entries[index].process.id != 0 && self.program_index(index) == program {
+                    self.stop_waiting(index);
+                }
+            }
+        }
         if let Some(waiting) = waiter.and_then(process_of) {
             self.entries[waiting].waits_for = 0;
         }
@@ -697,7 +876,15 @@ impl ProcessTable {
         if stopped(index) {
             return Err(Error::NotFound);
         }
-        self.stop_waiting(index);
+        if self.additional_threads == 0 {
+            self.stop_waiting(index);
+        } else {
+            for thread in 0..self.entries.len() {
+                if self.entries[thread].process.id != 0 && self.program_index(thread) == index {
+                    self.stop_waiting(thread);
+                }
+            }
+        }
         Ok(index)
     }
 
@@ -772,6 +959,7 @@ impl ProcessTable {
     }
 
     pub fn account_tick(&mut self, index: usize) {
+        let index = self.program_index(index);
         let ticks = &mut self.entries[index].process.cpu_ticks;
         *ticks = ticks.saturating_add(1);
     }
@@ -887,6 +1075,16 @@ mod tests {
     }
 
     #[test]
+    fn a_normal_end_stays_until_its_explicit_wait() {
+        let mut table = grown();
+        let (program, id) = add(&mut table, None);
+        assert!(!table.put_off_end(program, 0, EndReason::Exited));
+        table.end(program, 0);
+        assert_eq!(table.orphan(), None);
+        assert_eq!(table.wait(id, KERNEL_THREAD, None, |_| true), Ok(Wait::Ended(program)));
+    }
+
+    #[test]
     fn exited_processes_are_orphans_only_without_a_running_parent() {
         let mut table = grown();
         let (parent, _) = add(&mut table, None);
@@ -980,6 +1178,53 @@ mod tests {
         assert_eq!(context_pages(4096 - 512, 0), 1);
         assert_eq!(context_pages(4096 - 512, 1), 2);
         assert_eq!(context_pages(ARGUMENT_BYTES, ARGUMENT_BYTES), 33);
+    }
+
+    #[test]
+    fn additional_threads_are_not_programs_and_have_addressed_waiters() {
+        let mut table = grown();
+        let (program, pid) = add(&mut table, None);
+        let (thread, number) = table.add_thread(program);
+        assert_eq!(table.count(), 1);
+        assert_eq!(table.used().collect::<Vec<_>>(), [program]);
+        assert!(table.is_thread(thread));
+        assert_eq!(table.program_index(thread), program);
+        assert_eq!(table.find_thread(number), Some(thread));
+        assert_ne!(number, pid);
+        table.set_futex(thread, 0x2000);
+        let mut woken = Vec::new();
+        assert_eq!(table.wake_futex(program, 0x2000, |slot| woken.push(slot)), 1);
+        assert_eq!(woken, [FIRST_PROCESS_THREAD + thread]);
+        assert_eq!(table.wake_futex(program, 0x2000, |_| unreachable!()), 0);
+        table.remove_thread(thread);
+        assert_eq!(table.free_index(), Some(thread));
+    }
+
+    #[test]
+    fn removing_a_thread_clears_only_its_own_wait() {
+        let mut table = grown();
+        let (program, _) = add(&mut table, None);
+        let (other, other_id) = add(&mut table, None);
+        let (waiting, _) = table.add_thread(program);
+        table.wait(other_id, thread(waiting), Some(program), |_| false).unwrap();
+        assert_eq!(table.entries[waiting].waits_for, link(other));
+        table.remove_thread(waiting);
+        assert!(table.entries[other].waiter.is_none());
+    }
+
+    #[test]
+    fn ending_a_program_ends_every_thread_record() {
+        let mut table = grown();
+        let (program, _) = add(&mut table, None);
+        let (thread, _) = table.add_thread(program);
+        table.end_with_reason(program, 7, EndReason::Fault);
+        assert_eq!(table.get(program).state, State::Exited);
+        assert_eq!(table.get(thread).state, State::Exited);
+        assert_eq!(table.get(thread).exit_status, 7);
+        assert_eq!(table.count(), 1);
+        table.remove_thread(thread);
+        table.remove(program);
+        assert_eq!(table.count(), 0);
     }
 
     #[test]
