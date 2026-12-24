@@ -2,7 +2,7 @@
 
 pub use crate::{CONNECT_CONNECTED, CONNECT_NO_ROUTE, CONNECT_REFUSED, CONNECT_TIMEOUT,
     CONNECT_WOULD_BLOCK};
-use crate::{close, connect, dns, socket, ticks, wait_event};
+use crate::{close, connect, dns, socket, ticks, wait_event_kind, EVENT_NETWORK};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectError {
@@ -52,7 +52,7 @@ pub fn open(host: &str, port: u16) -> Result<u64, ConnectError> {
                     if ticks().wrapping_sub(start) >= 1200 {
                         return Err(ConnectError::Timeout);
                     }
-                    wait_event(10);
+                    wait_event_kind(10, EVENT_NETWORK);
                 }
                 CONNECT_REFUSED => return Err(ConnectError::Refused),
                 CONNECT_TIMEOUT => return Err(ConnectError::Timeout),

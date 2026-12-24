@@ -298,6 +298,42 @@ impl<B: BlockDevice> Fat32<B> {
         self.list_result(path, output).map_err(FileError::from)
     }
 
+    /// Calls `visit` with each entry of a directory, in the order on the disk.
+    pub fn visit_directory(
+        &mut self,
+        path: &str,
+        visit: &mut dyn FnMut(&DirectoryEntryInfo),
+    ) -> Result<(), FileError> {
+        self.visit_result(path, &mut |info| {
+            visit(info);
+            Ok(())
+        })
+        .map_err(FileError::from)
+    }
+
+    /// Calls `run` with the first sector and the number of sectors of each cluster
+    /// of a file, in order. Returns the size of the file.
+    pub fn file_runs(
+        &mut self,
+        path: &str,
+        run: &mut dyn FnMut(u64, u64),
+    ) -> Result<u64, Fat32Error> {
+        let entry = self.find_file(path)?;
+        let size = entry.file_size as usize;
+        if size == 0 {
+            return Ok(0);
+        }
+        self.validate_file_chain(entry.first_cluster, size)?;
+        let mut cluster = entry.first_cluster;
+        for index in 0..self.required_clusters(size)? {
+            if index != 0 {
+                cluster = self.next_cluster(cluster)?;
+            }
+            run(self.cluster_lba(cluster, 0)?, self.geometry.sectors_per_cluster());
+        }
+        Ok(size as u64)
+    }
+
     /// Creates a missing 8.3 file or appends to an existing file.
     pub fn append_file(&mut self, path: &str, input: &[u8]) -> Result<(), Fat32Error> {
         self.append_result(path, input)
@@ -488,6 +524,23 @@ impl<B: BlockDevice> Fat32<B> {
         path: &str,
         output: &mut [DirectoryEntryInfo],
     ) -> Result<usize, Fat32Error> {
+        let mut count = 0usize;
+        self.visit_result(path, &mut |info| {
+            if count >= output.len() {
+                return Err(Fat32Error::File(FileError::OutputTooSmall));
+            }
+            output[count] = *info;
+            count += 1;
+            Ok(())
+        })?;
+        Ok(count)
+    }
+
+    fn visit_result(
+        &mut self,
+        path: &str,
+        visit: &mut dyn FnMut(&DirectoryEntryInfo) -> Result<(), Fat32Error>,
+    ) -> Result<(), Fat32Error> {
         let path = directory_path(path).map_err(Fat32Error::File)?;
         let mut directory_cluster = self.geometry.root_cluster();
         if !path.is_empty() {
@@ -503,7 +556,6 @@ impl<B: BlockDevice> Fat32<B> {
         let mut decoder = DirectoryDecoder::new();
         let mut cluster = directory_cluster;
         let mut chain_length = 0u64;
-        let mut count = 0usize;
         loop {
             if chain_length >= self.geometry.cluster_count() {
                 return Err(Fat32Error::Corrupt);
@@ -519,21 +571,17 @@ impl<B: BlockDevice> Fat32<B> {
                     .map_err(Fat32Error::Device)?;
                 for entry_bytes in sector.chunks_exact(32) {
                     if entry_bytes[0] == 0x00 {
-                        return Ok(count);
+                        return Ok(());
                     }
                     if let Some(info) = decoder.decode_entry(entry_bytes) {
-                        if count >= output.len() {
-                            return Err(Fat32Error::File(FileError::OutputTooSmall));
-                        }
-                        output[count] = info;
-                        count += 1;
+                        visit(&info)?;
                     }
                 }
             }
 
             let next = self.next_cluster(cluster)?;
             if next >= FAT32_EOC {
-                return Ok(count);
+                return Ok(());
             }
             if !self.is_valid_cluster(next) {
                 return Err(Fat32Error::Corrupt);

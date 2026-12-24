@@ -302,16 +302,13 @@ pub fn wait_event(ticks: u32) -> bool {
     wait_event_kind(ticks, EVENT_ALL)
 }
 
+/// Like [`wait_event`], but only for the kinds in `mask`.
 pub fn wait_event_kind(ticks: u32, mask: u32) -> bool {
-    wait_event_mask(ticks, mask) != 0
-}
-
-pub fn wait_event_mask(ticks: u32, mask: u32) -> u32 {
     let flags = interrupt_save();
     if scheduler().wait_event_kind(ticks, mask) == Wait::Reschedule {
         schedule();
     }
-    let happened = scheduler().take_event(mask);
+    let happened = scheduler().take_event(mask) != 0;
     interrupt_restore(flags);
     happened
 }

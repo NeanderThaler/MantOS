@@ -53,10 +53,13 @@ pub fn write(value: u8) {
 }
 
 pub fn write_str(text: &str) {
+    // At the speed of the port, another thread could write into the same line.
+    sched::hold();
     record(text);
     for byte in text.bytes() {
         write_unlocked(byte);
     }
+    sched::release();
 }
 
 pub fn write_unicode(character: char) {

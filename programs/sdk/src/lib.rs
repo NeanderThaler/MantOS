@@ -13,6 +13,8 @@ mod heap;
 pub mod yaml;
 #[path = "../../../kernel/shared/src/message_abi.rs"]
 pub mod message_abi;
+#[path = "../../../kernel/shared/src/time.rs"]
+pub mod time;
 
 pub mod password;
 
@@ -72,6 +74,7 @@ const SYS_TERMINAL_INTERRUPT: u64 = 54;
 const SYS_FS_READ_RANGE: u64 = 55;
 const SYS_GFX_IMAGE: u64 = 56;
 const SYS_GFX_MODE: u64 = 57;
+const GFX_MODE_CHECK: u32 = 1 << 31;
 const SYS_PROCESS_NAME: u64 = 58;
 const SYS_NET_INFO: u64 = 59;
 const SYS_TICKS: u64 = 60;
@@ -98,12 +101,70 @@ const SYS_INTERRUPTED: u64 = 80;
 const SYS_MODULE_STATUS: u64 = 81;
 const SYS_MODULE_CONTROL: u64 = 82;
 const SYS_MODULE_LIST: u64 = 83;
-const SYS_WAIT_EVENT_KIND: u64 = 90;
+const SYS_WIFI_SCAN: u64 = 84;
+const SYS_WIFI_NETWORKS: u64 = 85;
+const SYS_WIFI_CONNECT: u64 = 86;
+const SYS_WIFI_STATUS: u64 = 87;
+const SYS_CLOCK: u64 = 88;
+const SYS_DATE: u64 = 89;
+const SYS_PIPE_CREATE: u64 = 90;
+const SYS_RUN_STREAM: u64 = 91;
+const SYS_READ_STDIN: u64 = 92;
+const SYS_WRITE_ERROR: u64 = 93;
+const SYS_WAIT_EVENT_KIND: u64 = 94;
 const WRITE_CAPACITY: usize = 4096;
 const PATH_CAPACITY: usize = 512;
 const MAX_PROCESS_ARGS: usize = 4;
 const FILE_READ_CAPACITY: usize = 65536;
 const LIST_DIRECTORY_CAPACITY: usize = 4096;
+
+pub const STREAM_FILE_INPUT: u32 = 2;
+pub const STREAM_FILE_OUTPUT: u32 = 3;
+pub const STREAM_FILE_APPEND: u32 = 4;
+
+/// One standard stream of a newly started program.
+pub enum Stream<'a> {
+    Console,
+    Pipe(u32),
+    File(&'a str, u32),
+}
+
+#[repr(C)]
+pub struct StreamSpec {
+    pub kind: u64,
+    pub handle: u64,
+    pub path: u64,
+}
+
+#[repr(C)]
+pub struct StartOptions {
+    pub path: u64,
+    pub argv: u64,
+    pub argc: u64,
+    pub input: StreamSpec,
+    pub output: StreamSpec,
+    pub error: StreamSpec,
+    pub group: u64,
+}
+
+#[repr(C)]
+struct StartResult {
+    pid: u32,
+    error: i32,
+    group: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct StartInfo {
+    pub pid: u32,
+    pub group: u32,
+}
+
+static mut RUN_STREAM_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
+static mut RUN_STREAM_INPUT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
+static mut RUN_STREAM_OUTPUT_PATH: [u8; PATH_CAPACITY] = [0; PATH_CAPACITY];
+static mut RUN_STREAM_ARGUMENTS: [[u8; PATH_CAPACITY]; MAX_PROCESS_ARGS] =
+    [[0; PATH_CAPACITY]; MAX_PROCESS_ARGS];
 
 mod abi;
 pub mod dns;
@@ -113,6 +174,8 @@ pub mod service;
 pub mod module;
 pub mod tcp;
 pub mod raw;
+mod wifi;
+pub use wifi::*;
 mod target;
 pub use abi::*;
 
@@ -183,8 +246,26 @@ fn write_length(bytes: &[u8]) -> usize {
 /// Writes to the console: the terminal this process was started from, or the
 /// VGA screen and serial port. A full terminal makes the caller wait.
 pub fn write_bytes(bytes: &[u8]) {
+    const STREAM_CAPACITY: usize = 1024 * 1024;
     let mut rest = bytes;
     while !rest.is_empty() {
+        let large = rest.len().min(STREAM_CAPACITY);
+        let result = syscall2(
+            SYS_WRITE_BYTES,
+            pointer(rest.as_ptr()),
+            from_usize(large),
+        );
+        if result == usize::MAX - 1 {
+            return;
+        }
+        if !is_minus_one(result) {
+            let count = result as usize;
+            if count == 0 || count > large {
+                return;
+            }
+            rest = &rest[count..];
+            continue;
+        }
         let (part, remaining) = rest.split_at(write_length(rest));
         let result = syscall2(
             SYS_WRITE_BYTES,
@@ -202,6 +283,19 @@ pub fn write_bytes(bytes: &[u8]) {
 
 pub fn write_str(text: &str) {
     write_bytes(text.as_bytes());
+}
+
+/// Writes the parts of one line at once, so that no output of another program gets
+/// between them. What does not fit into 256 bytes is cut off.
+pub fn write_line(parts: &[&[u8]]) {
+    let mut line = [0u8; 256];
+    let mut length = 0;
+    for &byte in parts.iter().copied().flatten().take(line.len() - 1) {
+        line[length] = byte;
+        length += 1;
+    }
+    line[length] = b'\n';
+    write_bytes(&line[..=length]);
 }
 
 /// Writes one character to the console.
@@ -279,6 +373,28 @@ pub fn ticks() -> u64 {
         value
     } else {
         0
+    }
+}
+
+/// Microseconds since the kernel started, without moving backwards.
+pub fn clock_us() -> u64 {
+    let mut value = 0u64;
+    if result_equals(
+        syscall1(SYS_CLOCK, mut_pointer(core::ptr::addr_of_mut!(value))),
+        0,
+    ) {
+        value
+    } else {
+        0
+    }
+}
+
+/// Seconds since 1970-01-01 UTC, or `None` while the date is unknown.
+pub fn date() -> Option<u64> {
+    let mut value = 0u64;
+    match signed_result(syscall1(SYS_DATE, mut_pointer(core::ptr::addr_of_mut!(value)))) {
+        0 => Some(value),
+        _ => None,
     }
 }
 
@@ -370,6 +486,115 @@ pub fn run_with_args(path: &str, args: &[&str]) -> i64 {
         pointer(path_storage.as_ptr()),
         pointer(pointers.as_ptr()),
         from_usize(args.len()),
+    ))
+}
+
+fn stream_spec(stream: Stream<'_>, path: &mut [u8; PATH_CAPACITY]) -> Result<StreamSpec, i32> {
+    match stream {
+        Stream::Console => Ok(StreamSpec { kind: 0, handle: 0, path: 0 }),
+        Stream::Pipe(handle) => Ok(StreamSpec { kind: 1, handle: u64::from(handle), path: 0 }),
+        Stream::File(path_text, mode) if (STREAM_FILE_INPUT..=STREAM_FILE_APPEND).contains(&mode) => {
+            if !path_buffer(path_text, path) {
+                return Err(-1);
+            }
+            Ok(StreamSpec { kind: u64::from(mode), handle: 0, path: pointer(path.as_ptr()) as u64 })
+        }
+        Stream::File(_, _) => Err(-1),
+    }
+}
+
+/// Creates a pipe and returns its read and write ends. The ends are transferred
+/// by `run_stream`; they are not a general descriptor table.
+pub fn pipe_create() -> Option<(u32, u32)> {
+    let mut ends = [0u32; 2];
+    result_equals(
+        syscall2(SYS_PIPE_CREATE, mut_pointer(ends.as_mut_ptr()), ZERO),
+        0,
+    )
+    .then_some((ends[0], ends[1]))
+}
+
+/// Closes one untransferred pipe end. Closing an already closed end is harmless.
+pub fn pipe_close(handle: u32) -> i64 {
+    signed_result(syscall2(SYS_PIPE_CREATE, ZERO, from_u32(handle)))
+}
+
+/// Starts a program with explicit standard streams. Launch errors are returned
+/// separately from the process ID and pipeline group.
+pub fn run_stream(
+    path: &str,
+    args: &[&str],
+    input: Stream<'_>,
+    output: Stream<'_>,
+    group: u32,
+) -> Result<StartInfo, i32> {
+    if args.len() > MAX_PROCESS_ARGS {
+        return Err(-1);
+    }
+    let path_storage = unsafe { &mut RUN_STREAM_PATH };
+    if !path_buffer(path, path_storage) {
+        return Err(-1);
+    }
+    let input_path = unsafe { &mut RUN_STREAM_INPUT_PATH };
+    let output_path = unsafe { &mut RUN_STREAM_OUTPUT_PATH };
+    let input = match stream_spec(input, input_path) {
+        Ok(spec) => spec,
+        Err(error) => return Err(error),
+    };
+    let output = match stream_spec(output, output_path) {
+        Ok(spec) => spec,
+        Err(error) => return Err(error),
+    };
+    let argument_buffers = unsafe { &mut RUN_STREAM_ARGUMENTS };
+    let mut pointers = [ZERO; MAX_PROCESS_ARGS];
+    for (index, argument) in args.iter().enumerate() {
+        if !path_buffer(argument, &mut argument_buffers[index]) {
+            return Err(-1);
+        }
+        pointers[index] = pointer(argument_buffers[index].as_ptr());
+    }
+    let options = StartOptions {
+        path: pointer(path_storage.as_ptr()) as u64,
+        argv: pointer(pointers.as_ptr()) as u64,
+        argc: args.len() as u64,
+        input,
+        output,
+        error: StreamSpec { kind: 0, handle: 0, path: 0 },
+        group: u64::from(group),
+    };
+    let mut result = StartResult { pid: 0, error: 0, group: 0 };
+    let call = syscall3(
+        SYS_RUN_STREAM,
+        pointer(core::ptr::addr_of!(options)),
+        mut_pointer(core::ptr::addr_of_mut!(result)),
+        ZERO,
+    );
+    if !result_equals(call, 0) {
+        return Err(-2);
+    }
+    if result.error != 0 {
+        return Err(result.error);
+    }
+    Ok(StartInfo { pid: result.pid, group: result.group })
+}
+
+/// Reads standard input. `wait=false` returns `-2` when no byte is ready.
+/// Zero means end-of-input; positive values are byte counts.
+pub fn read_stdin(output: &mut [u8], wait: bool) -> i64 {
+    signed_result(syscall3(
+        SYS_READ_STDIN,
+        pointer(output.as_ptr()),
+        from_usize(output.len()),
+        from_bool(wait),
+    ))
+}
+
+/// Writes to the error stream, which normally remains on the terminal.
+pub fn write_error(bytes: &[u8]) -> i64 {
+    signed_result(syscall2(
+        SYS_WRITE_ERROR,
+        pointer(bytes.as_ptr()),
+        from_usize(bytes.len()),
     ))
 }
 
@@ -622,6 +847,12 @@ pub fn graphics_image(image: &Image, pixels: &[u8], palette: &[u32; 256]) -> boo
 /// draw everything. If this returns `false`, nothing has changed.
 pub fn graphics_mode(width: u32, height: u32) -> bool {
     result_equals(syscall2(SYS_GFX_MODE, from_u32(width), from_u32(height)), 1)
+}
+
+/// Whether the screen can show this size filling it.
+pub fn graphics_mode_fits(width: u32, height: u32) -> bool {
+    let checked = width | GFX_MODE_CHECK;
+    result_equals(syscall2(SYS_GFX_MODE, from_u32(checked), from_u32(height)), 1)
 }
 
 pub fn graphics_present() -> bool {
@@ -906,4 +1137,35 @@ pub fn udp_close(fd: u64) -> i64 {
         None => return -1,
     };
     signed_result(syscall1(SYS_UDP_CLOSE, fd))
+}
+
+/// Starts a background scan. Returns 0 when the request was queued.
+pub fn wifi_scan() -> i64 {
+    signed_result(syscall1(SYS_WIFI_SCAN, ZERO))
+}
+
+/// Copies up to `output.len()` scanned networks and returns their count.
+pub fn wifi_networks(output: &mut [WifiNetwork]) -> i64 {
+    signed_result(syscall3(
+        SYS_WIFI_NETWORKS,
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+        ZERO,
+    ))
+}
+
+/// Queues a WPA2 connection request. The password is not retained by the SDK.
+pub fn wifi_connect(credentials: &WifiCredentials) -> i64 {
+    signed_result(syscall1(
+        SYS_WIFI_CONNECT,
+        pointer(core::ptr::addr_of!(*credentials)),
+    ))
+}
+
+/// Copies the current wireless state. Returns 0 on success.
+pub fn wifi_status(status: &mut WifiStatus) -> i64 {
+    signed_result(syscall1(
+        SYS_WIFI_STATUS,
+        mut_pointer(core::ptr::addr_of_mut!(*status)),
+    ))
 }

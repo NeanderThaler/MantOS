@@ -14,7 +14,8 @@ mod report;
 use report::{no_answer, reply, Summary, Text};
 
 const DEFAULT_COUNT: u64 = 4;
-const INTERVAL: u64 = 100;
+const INTERVAL: u64 = 1_000_000;
+const RETRY: u64 = 10_000;
 const MAX_REQUESTS: usize = 64;
 const FREE: u8 = 0;
 const SENDING: u8 = 1;
@@ -146,7 +147,7 @@ pub extern "C" fn app_main() -> u64 {
     let mut summary = Summary::new();
     let mut next_number = 1u64;
     let mut sending = None;
-    let mut send_due = sdk::ticks();
+    let mut send_due = sdk::clock_us();
     let mut last_send = 0u64;
     let mut have_last = false;
     sdk::interrupted();
@@ -156,7 +157,7 @@ pub extern "C" fn app_main() -> u64 {
             print(&summary.text());
             return 130;
         }
-        let now = sdk::ticks();
+        let now = sdk::clock_us();
         loop {
             let result = sdk::ping_receive();
             if result == WOULD_BLOCK {
@@ -198,7 +199,7 @@ pub extern "C" fn app_main() -> u64 {
                 };
                 sending = Some(index);
             } else {
-                send_due = now + 10;
+                send_due = now + RETRY;
             }
         }
 
@@ -214,7 +215,7 @@ pub extern "C" fn app_main() -> u64 {
                 send_due = now + INTERVAL;
                 sending = None;
             } else if result == WOULD_BLOCK && now.wrapping_sub(requests[index].started) < INTERVAL {
-                send_due = now + 10;
+                send_due = now + RETRY;
             } else if result == WOULD_BLOCK {
                 let number = requests[index].number;
                 requests[index].state = TIMED_OUT;
@@ -239,7 +240,7 @@ pub extern "C" fn app_main() -> u64 {
                 break;
             }
         }
-        sdk::wait_event(10);
+        sdk::wait_event_kind(10, sdk::EVENT_NETWORK);
     }
 
     print(&summary.text());

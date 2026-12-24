@@ -1,8 +1,11 @@
 pub mod checksum;
 pub mod diagnostics;
 pub mod dhcp;
+pub mod dns;
 pub mod frame;
 pub mod ipv4;
+pub mod sntp;
 pub mod calls;
 pub mod stack;
 pub mod udp;
+pub mod wpa;

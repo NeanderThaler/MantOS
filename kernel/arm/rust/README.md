@@ -1,6 +1,6 @@
 # ARMv6 Rust images
 
-These images run on the Raspberry Pi 1 Model B+. The source is in [src](src), the shared rules are in [kernel/shared](../../shared), and the board procedure is in [Raspberry Pi](../../../%23documentation/raspberry-pi.md#recovery-rules-for-every-phase).
+These images run on the Raspberry Pi 1 Model B+; the same kernel also [builds for the Galaxy Tab S](#galaxy-tab-s). The source is in [src](src), the shared rules are in [kernel/shared](../../shared), and the board procedure is in [Raspberry Pi](../../../%23documentation/raspberry-pi.md#recovery-rules-for-every-phase).
 
 Every command below builds locally. It does not stage a file or reboot the Pi. A board run needs the exact reviewed image and the manual launcher.
 
@@ -58,10 +58,38 @@ The firmware enters at physical address `0x8000` in ARM state. Both linker scrip
 - [card.rs](src/card.rs), [sdhost.rs](src/sdhost.rs), [native_card.rs](src/native_card.rs), [native_log.rs](src/native_log.rs) and [preallocated_log.rs](src/preallocated_log.rs): verified SD log access.
 - [dwc.rs](src/dwc.rs), [usb.rs](src/usb.rs), [discovery.rs](src/discovery.rs), [enumerate.rs](src/enumerate.rs) and [smsc95xx.rs](src/smsc95xx.rs): USB and Ethernet.
 - [interrupts.rs](src/interrupts.rs), [sched.rs](src/sched.rs), [memory.rs](src/memory.rs), [memory_map.rs](src/memory_map.rs), [process.rs](src/process.rs), [network.rs](src/network.rs), [screen.rs](src/screen.rs) and [hdmi.rs](src/hdmi.rs): kernel runtime and target devices. The system image alone enables the HDMI feature; the hardware-independent text cells and tests are in `kernel/shared/src/hdmi_text.rs`, and the shared kernel log is in `kernel/shared/src/text_log.rs`.
+- [cpu.rs](src/cpu.rs) and [platform](src/platform/mod.rs): [processor and board code](#processor-and-board-code).
 
 The assembly preserves the firmware arguments, sets the stack, clears BSS and calls Rust. The device-tree pointer arrives in `r0`. The MMU and data cache are off at entry. Do not remove the ARMv6 write-buffer drain before peripheral changes.
 
-For the full kernel, programs start at virtual address `0x400000`. Their stacks start at `0x700000`, below `0x800000`, and grow on demand. Extra memory is mapped from virtual `0x40000000`. The kernel keeps the first 8 MiB and hides it from programs. Physical memory comes from the validated device tree; the Pi currently offers about 440 MiB. Device memory is not cached.
+For the full kernel, programs start at virtual address `0x400000`. Their stacks start at `0x700000`, below `0x800000`, and grow on demand. Extra memory is mapped from virtual `0x40000000`. The kernel keeps the first 8 MiB of RAM; on the Pi, programs cannot see it. Physical memory comes from the validated device tree; the Pi currently offers about 440 MiB. Device memory is not cached.
+
+## Processor and board code
+
+[cpu.rs](src/cpu.rs) holds what differs between the ARM1176 (ARMv6) and the Cortex-A15 (ARMv7-A): barriers, wait for interrupt, cache and translation maintenance. [build.rs](build.rs) sets `cfg(armv7)` from the target. [platform](src/platform/mod.rs) holds what differs between the boards: the memory layout, and in [pi.rs](src/platform/pi.rs) or [tab.rs](src/platform/tab.rs) the console, interrupt controller, tick, time, watchdog and report. The feature `tab` selects the tablet. The other drivers in `src` are still those of the Pi; `mantos-system` does not run on the tablet.
+
+## Galaxy Tab S
+
+The library builds with:
+
+```sh
+cargo +nightly-2026-12-01 build --manifest-path kernel/arm/rust/Cargo.toml --lib --release --locked --target armv7a-none-eabi -Zbuild-std=core --features tab
+```
+
+[tab.rs](src/platform/tab.rs) lists the `mantos_tab_*` functions that the kernel needs from the drivers in [src/tab](src/tab/mod.rs); [board.rs](src/tab/board.rs) defines them.
+
+The only tablet image so far is the self-test, built with `make tab-selftest` and linked at `0x20008000`. Its `_start` comes from [entry.S](../tab/entry.S), which turns off the MMU and data cache, clears `.bss` and calls `mantos_arm_entry`. How to run it on the tablet is in [Galaxy Tab S](../../../%23documentation/galaxy-tab.md).
+
+| Memory of the tablet | Kernel address | Mapping |
+| --- | --- | --- |
+| RAM `0x20000000`–`0x40000000` | same | cached; the first 8 MiB are the kernel's |
+| `0x20200000`–`0x20300000`, for DMA | same | not cached |
+| `0x25F00000`–`0x26500000`, logs that survive a restart | same | not cached, never handed out |
+| Devices `0x10000000`–`0x15000000` | same | device memory |
+| Screen, physical `0x67000000`–`0x68000000` | `0x18000000` | not cached |
+| ram_console, physical `0x40000000`–`0x40200000` | `0x1A000000` | not cached |
+
+All of it is closed to programs, and only the first MiB of RAM is executable. The last two addresses work only while the MMU is on; `platform::window_address` returns the right one.
 
 ## Native SD log images
 

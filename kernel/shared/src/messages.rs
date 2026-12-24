@@ -9,7 +9,7 @@ use crate::message_abi::{
 use crate::pages::PAGE_SIZE;
 use crate::process::Process;
 use crate::runtime::{self, Target};
-use crate::sched::EVENT_ALL;
+use crate::sched::EVENT_MESSAGE;
 
 const QUEUED: u8 = 0;
 const RECEIVED: u8 = 1;
@@ -961,7 +961,7 @@ fn wait<T: Target>(timeout: u64, mut step: impl FnMut() -> Option<Result<i64>>) 
     } else {
         T::now().saturating_add(timeout)
     };
-    let mut event = 0;
+    let mut event = false;
     let result = loop {
         if let Some(result) = step() {
             break result;
@@ -977,10 +977,10 @@ fn wait<T: Target>(timeout: u64, mut step: impl FnMut() -> Option<Result<i64>>) 
         if remaining == 0 {
             break Err(Error::Timeout);
         }
-        event |= T::wait_event_mask(remaining, EVENT_ALL);
+        event |= T::wait_event_kind(remaining, EVENT_MESSAGE);
     };
-    if event != 0 {
-        T::return_event(event);
+    if event {
+        T::return_event(EVENT_MESSAGE);
     }
     answer(result, |value| value)
 }
@@ -1036,7 +1036,7 @@ pub fn register<T: Target>(address: u64) -> i64 {
         });
         Ok(())
     });
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1068,7 +1068,7 @@ pub fn module_register_name<T: Target>(name: [u8; 32], previous: u32) -> i64 {
         });
         Ok(())
     });
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1093,7 +1093,7 @@ pub fn module_ready<T: Target>(name: [u8; 32], owner: u32, previous: u32) -> i64
         }
         Ok(())
     });
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1113,7 +1113,7 @@ pub fn unregister<T: Target>(address: u64) -> i64 {
                 None => Err(Error::NoService),
             },
         );
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1133,7 +1133,7 @@ pub fn call_service<T: Target>(address: u64) -> i64 {
         Ok(number) => number,
         Err(error) => return error as i64,
     };
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     wait::<T>(call.timeout, || {
         locked::<T, _>(|messages| {
             let request = match messages.caller_request::<T>(owner, number) {
@@ -1214,7 +1214,7 @@ pub fn receive_service<T: Target>(address: u64) -> i64 {
             Some(Ok(unsafe { (*request).number } as i64))
         })
     });
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     result
 }
 
@@ -1296,14 +1296,14 @@ pub fn reply_service<T: Target>(address: u64) -> i64 {
         }
         Ok(())
     });
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
 pub fn release_process<T: Target>(id: u32) {
     let saved = T::interrupt_save();
     unsafe { &mut *T::messages() }.release_process::<T>(id);
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     T::interrupt_restore(saved);
 }
 
@@ -1386,7 +1386,7 @@ pub fn share_create<T: Target>(length: u64, output: u64) -> i64 {
         Ok(number) => Messages::create_pages::<T>(owner, number),
         Err(error) => Err(error),
     };
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 
@@ -1405,7 +1405,7 @@ pub fn share_map_call<T: Target>(address: u64) -> i64 {
 
 pub fn share_map<T: Target>(handle: u64) -> i64 {
     let result = Messages::map_pages::<T>(T::current_id(), handle);
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     answer(result, |address| address as i64)
 }
 
@@ -1418,7 +1418,7 @@ pub fn share_unmap_call<T: Target>(address: u64) -> i64 {
 
 pub fn share_unmap<T: Target>(handle: u64) -> i64 {
     let result = Messages::unmap_pages::<T>(T::current_id(), handle);
-    T::notify(crate::sched::EVENT_MESSAGE);
+    T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
 }
 

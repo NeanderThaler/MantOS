@@ -127,10 +127,6 @@ impl Target for Pc {
         crate::sched::wait_event_kind(ticks, mask)
     }
 
-    fn wait_event_mask(ticks: u32, mask: u32) -> u32 {
-        crate::sched::wait_event_mask(ticks, mask)
-    }
-
     fn notify(kind: u32) {
         crate::sched::notify(kind);
     }
@@ -207,6 +203,10 @@ impl Target for Pc {
 
     fn cpu_stats() -> (u64, u64) {
         crate::sched::cpu_stats()
+    }
+
+    fn clock_us() -> u64 {
+        crate::drivers::timer::clock_us()
     }
 
     fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {

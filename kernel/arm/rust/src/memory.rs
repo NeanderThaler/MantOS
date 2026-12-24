@@ -2,10 +2,13 @@
 //!
 //! Every process sees its program at 4 MiB and its stack below 8 MiB, like on the
 //! PC, and extra memory from 1 GiB on. The kernel sees all memory at its physical
-//! address, closed to programs. Only the memory below 8 MiB is hidden while a
-//! process runs, so nobody but the kernel image uses that.
+//! address, except the windows of the [`MemoryLayout`], closed to programs. Only
+//! the addresses from 4 to 8 MiB are hidden while a process runs. RAM that starts
+//! at 0 has the kernel image there, which therefore keeps the first 8 MiB.
 
 use mantos_core::extra_memory::PageTables;
+
+use crate::platform::{MemoryLayout, LAYOUT};
 
 pub const IMAGE_START: u32 = 0x40_0000;
 pub const STACK_START: u32 = 0x70_0000;
@@ -17,13 +20,12 @@ pub const STACK_PAGES: u32 = 4;
 const EXTRA_START: u64 = 0x4000_0000;
 const EXTRA_END: u64 = 0x8000_0000;
 /// Memory from here on is handed out.
-pub const MEMORY_START: usize = 0x80_0000;
+pub const MEMORY_START: usize = LAYOUT.ram_start + LAYOUT.reserved * SECTION;
 
 const SECTION: usize = 1 << 20;
-/// The kernel's code and data. Its code must be in the first section.
-const KERNEL_SECTIONS: usize = 2;
-/// Memory that devices read and write by themselves, so it is never cached.
-pub const DEVICE_MEMORY: usize = KERNEL_SECTIONS * SECTION;
+/// Memory that devices read and write by themselves, so it is never cached. It
+/// follows the kernel's code and data, whose code must be in the first section.
+pub const DEVICE_MEMORY: usize = LAYOUT.ram_start + LAYOUT.kernel_sections * SECTION;
 pub const PAGE: usize = 4096;
 /// Pages in a section, and the pages of a stack.
 pub const SECTION_PAGES: usize = SECTION / PAGE;
@@ -36,7 +38,8 @@ const ENTRIES: usize = TABLES * SECTION_PAGES;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 
-// Descriptors in the ARMv6 format without subpages.
+// Descriptors in the ARMv6 format without subpages, which is also the short
+// format of ARMv7.
 const TABLE: u32 = 0b01;
 const SECTION_ENTRY: u32 = 0b10;
 const SECTION_NOT_EXECUTABLE: u32 = 1 << 4;
@@ -67,11 +70,15 @@ const ADDRESS: u32 = !(PAGE as u32 - 1);
 #[repr(C, align(8192))]
 pub struct Sections([u32; SECTIONS]);
 
-fn kernel_section(number: usize) -> u32 {
-    let kind = if number == DEVICE_MEMORY / SECTION { SECTION_UNCACHED } else { CACHED };
-    let entry = (number * SECTION) as u32 | SECTION_ENTRY | SECTION_KERNEL_ONLY | kind;
+/// A section of RAM.
+fn kernel_section(layout: &MemoryLayout, number: usize) -> u32 {
+    let address = number * SECTION;
+    let uncached = address == layout.ram_start + layout.kernel_sections * SECTION
+        || layout.kept.iter().any(|&(start, end)| (start..end).contains(&address));
+    let kind = if uncached { SECTION_UNCACHED } else { CACHED };
+    let entry = address as u32 | SECTION_ENTRY | SECTION_KERNEL_ONLY | kind;
     // The kernel's own code is in the first section.
-    if number == 0 {
+    if address == layout.ram_start {
         entry
     } else {
         entry | SECTION_NOT_EXECUTABLE
@@ -86,13 +93,29 @@ fn device_section(number: usize) -> u32 {
         | DEVICE
 }
 
-#[cfg(feature = "hdmi")]
-fn framebuffer_section(number: usize) -> u32 {
-    (number * SECTION) as u32
+/// Memory that the kernel sees uncached, perhaps at another address.
+fn window_section(physical: usize) -> u32 {
+    physical as u32
         | SECTION_ENTRY
         | SECTION_KERNEL_ONLY
         | SECTION_NOT_EXECUTABLE
         | SECTION_UNCACHED
+}
+
+/// The kernel's view of a board: RAM up to `ram_end`, the devices and the
+/// windows, all closed to programs.
+fn map_kernel(table: &mut [u32; SECTIONS], layout: &MemoryLayout, ram_end: usize) {
+    for number in layout.ram_start / SECTION..ram_end / SECTION {
+        table[number] = kernel_section(layout, number);
+    }
+    for number in layout.devices.0 / SECTION..layout.devices.1 / SECTION {
+        table[number] = device_section(number);
+    }
+    for &(start, physical, length) in layout.windows {
+        for offset in (0..length).step_by(SECTION) {
+            table[(start + offset) / SECTION] = window_section(physical + offset);
+        }
+    }
 }
 
 fn page(physical: usize, writable: bool, executable: bool) -> u32 {
@@ -187,11 +210,15 @@ impl<P: Pages> AddressSpace<'_, P> {
         }
         self.pages.write(table, index, 0);
         // Large ranges are removed from the end, so this mostly stops at once.
-        if (0..ENTRIES).all(|index| self.pages.read(table, index) == 0) {
+        let empty = (0..ENTRIES).all(|index| self.pages.read(table, index) == 0);
+        if empty {
             self.connect(address, None);
-            self.pages.free(table);
         }
         self.pages.forget();
+        // Only now can no table walk reach the table any more.
+        if empty {
+            self.pages.free(table);
+        }
         if !shared {
             self.pages.free(entry & ADDRESS);
         }
@@ -295,7 +322,6 @@ pub use hardware::*;
 
 #[cfg(target_arch = "arm")]
 mod hardware {
-    use core::arch::asm;
     use core::ptr::{addr_of, addr_of_mut};
 
     use mantos_core::blocks::{order_for, BlockAccess, BlockAllocator};
@@ -304,15 +330,14 @@ mod hardware {
     use mantos_core::process::Process;
 
     use super::*;
-    use crate::board::{device_tree, drain};
+    use crate::cpu::{self, write_back};
     use crate::elf32::parse_elf32;
     use crate::interrupts::{handle_pending, interrupt_restore, interrupt_save};
     use crate::memory_map::MemoryMap;
+    use crate::platform;
 
-    const DEVICES: usize = 0x2000_0000;
-    const DEVICE_SECTIONS: usize = 16;
-    const CACHE_LINE: usize = 32;
-    /// The kernel image, and what a running process hides.
+    /// The kernel image and the memory for devices; what RAM at 0 has below a
+    /// running process.
     const RESERVED: [(u64, u64); 1] = [(0, MEMORY_START as u64)];
 
     /// The processor wants a table for the upper 2 GiB, where nothing is.
@@ -377,8 +402,7 @@ mod hardware {
         }
 
         fn forget(&self) {
-            unsafe { asm!("mcr p15, 0, {}, c8, c7, 0", in(reg) 0u32, options(nostack)) };
-            drain();
+            cpu::forget_translations();
         }
 
         fn pause(&self) {
@@ -411,96 +435,42 @@ mod hardware {
     }
 
     /// Takes over all memory that the firmware leaves to the kernel, and turns on
-    /// memory protection and the caches. Returns `false` if the device tree does
-    /// not describe the memory.
+    /// memory protection and the caches. Returns `false` if the memory map of the
+    /// board does not fit its layout.
     ///
     /// # Safety
     /// Call once at boot, in supervisor mode with interrupts disabled and the
-    /// MMU and caches off. The tree must have been checked, the kernel image must
-    /// end below [`DEVICE_MEMORY`], and memory up to [`MEMORY_START`] must belong
-    /// to the kernel.
+    /// MMU and caches off. [`platform::check_boot`] must have accepted `tree`,
+    /// the kernel image must end below [`DEVICE_MEMORY`], and memory up to
+    /// [`MEMORY_START`] must belong to the kernel.
     pub unsafe fn initialize(tree: usize) -> bool {
         let map = &mut *addr_of_mut!(MAP);
-        *map = MemoryMap::read(device_tree(tree), tree as u64);
-        let ram = regions().first().map_or(0, |ram| ram.length as usize);
-        if ram <= MEMORY_START || ram > DEVICES {
+        *map = platform::memory_map(tree);
+        let (start, end) = regions()
+            .first()
+            .map_or((0, 0), |ram| (ram.base as usize, (ram.base + ram.length) as usize));
+        if start != LAYOUT.ram_start || end <= MEMORY_START || end > LAYOUT.ram_limit {
             return false;
         }
         let kernel = &mut (*addr_of_mut!(KERNEL)).0;
-        for (number, section) in kernel[..ram / SECTION].iter_mut().enumerate() {
-            *section = kernel_section(number);
-        }
-        for number in DEVICES / SECTION..DEVICES / SECTION + DEVICE_SECTIONS {
-            kernel[number] = device_section(number);
-        }
+        map_kernel(kernel, &LAYOUT, end);
         #[cfg(feature = "hdmi")]
         if let Some((start, end)) = crate::hdmi::mapping() {
             for number in start / SECTION..=(end - 1) / SECTION {
-                kernel[number] = framebuffer_section(number);
+                kernel[number] = window_section(number * SECTION);
             }
         }
         ACTIVE = kernel_space();
-
-        let mut control: u32;
-        asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) control, options(nostack));
-        control &= !(1 << 1 | 1 << 28 | 1 << 29); // no alignment checks, no remapping
-        // MMU, data cache, branch prediction, instruction cache, unaligned
-        // access, and descriptors without subpages.
-        control |= 1 | 1 << 2 | 1 << 11 | 1 << 12 | 1 << 22 | 1 << 23;
-        drain();
-        asm!(
-            "mcr p15, 0, {zero}, c7, c7, 0",  // forget what the caches contain
-            "mcr p15, 0, {zero}, c8, c7, 0",  // and all translations
-            "mcr p15, 0, {split}, c2, c0, 2", // TTBR0 covers the first 2 GiB
-            "mcr p15, 0, {low}, c2, c0, 0",
-            "mcr p15, 0, {high}, c2, c0, 1",
-            "mcr p15, 0, {check}, c3, c0, 0", // domain 0 obeys the permissions
-            "mcr p15, 0, {zero}, c7, c10, 4",
-            "mcr p15, 0, {control}, c1, c0, 0",
-            "mrc p15, 0, {control}, c1, c0, 0",
-            "mcr p15, 0, {zero}, c7, c5, 4",
-            zero = in(reg) 0u32,
-            split = in(reg) 1u32,
-            low = in(reg) ACTIVE,
-            high = in(reg) addr_of!(NOTHING.0),
-            check = in(reg) 1u32,
-            control = inout(reg) control => _,
-            options(nostack),
-        );
+        cpu::enable_mmu(ACTIVE, addr_of!(NOTHING.0) as usize);
         forget_instructions();
         allocator().take_over(regions(), &RESERVED, &mut Ram, |place| place as usize as *mut u64)
     }
 
-    /// Empties the instruction cache and the branch predictor. The ARM1176 may
-    /// ignore a single request (erratum 411920), so this follows Linux.
+    /// Empties the instruction cache and the branch predictor.
     fn forget_instructions() {
         let status = interrupt_save();
-        unsafe {
-            asm!(
-                "mcr p15, 0, {zero}, c7, c5, 0",
-                "mcr p15, 0, {zero}, c7, c5, 0",
-                "mcr p15, 0, {zero}, c7, c5, 0",
-                "mcr p15, 0, {zero}, c7, c5, 0",
-                ".rept 11",
-                "nop",
-                ".endr",
-                "mcr p15, 0, {zero}, c7, c5, 6",
-                "mcr p15, 0, {zero}, c7, c10, 4",
-                "mcr p15, 0, {zero}, c7, c5, 4",
-                zero = in(reg) 0u32,
-                options(nostack),
-            );
-        }
+        unsafe { cpu::forget_instructions() };
         interrupt_restore(status);
-    }
-
-    /// Writes cached data to memory, where instruction fetches and page table
-    /// walks look for it.
-    fn write_back(start: usize, length: usize) {
-        for line in (start & !(CACHE_LINE - 1)..start + length).step_by(CACHE_LINE) {
-            unsafe { asm!("mcr p15, 0, {}, c7, c10, 1", in(reg) line, options(nostack)) };
-        }
-        drain();
     }
 
     pub fn zero_page(page: u64) -> bool {
@@ -520,18 +490,7 @@ mod hardware {
             return;
         }
         ACTIVE = space;
-        drain();
-        asm!(
-            "mcr p15, 0, {space}, c2, c0, 0",
-            "mcr p15, 0, {zero}, c7, c5, 4",
-            "mcr p15, 0, {zero}, c8, c7, 0",
-            "mcr p15, 0, {zero}, c7, c5, 6",
-            "mcr p15, 0, {zero}, c7, c10, 4",
-            "mcr p15, 0, {zero}, c7, c5, 4",
-            space = in(reg) space,
-            zero = in(reg) 0u32,
-            options(nostack),
-        );
+        cpu::set_table(space);
     }
 
     #[derive(Clone, Copy)]
@@ -685,22 +644,7 @@ mod hardware {
     /// Asks the processor whether a program could access an address in the
     /// active address space.
     pub fn user_access(address: u32, write: bool) -> bool {
-        let result: u32;
-        unsafe {
-            if write {
-                asm!("mcr p15, 0, {}, c7, c8, 3", in(reg) address, options(nostack));
-            } else {
-                asm!("mcr p15, 0, {}, c7, c8, 2", in(reg) address, options(nostack));
-            }
-            asm!(
-                "mcr p15, 0, {zero}, c7, c5, 4",
-                "mrc p15, 0, {result}, c7, c4, 0",
-                zero = in(reg) 0u32,
-                result = out(reg) result,
-                options(nostack),
-            );
-        }
-        result & 1 == 0
+        cpu::user_access(address, write)
     }
 }
 
@@ -709,8 +653,11 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::platform::{PI, TAB, TAB_LOG, TAB_SCREEN};
+    use mantos_core::blocks::usable_ranges;
     use std::boxed::Box;
     use std::collections::BTreeMap;
+    use std::vec::Vec;
 
     /// Pages from 16 MiB on, as many as the test allows.
     struct Fake {
@@ -775,7 +722,7 @@ mod tests {
     #[test]
     fn programs_reach_only_their_own_memory() {
         let mut space = space(9);
-        space.sections.0[16] = kernel_section(16);
+        space.sections.0[16] = kernel_section(&PI, 16);
         space.map_page(0x40_0000, false, true).unwrap();
         space.map_page(0x40_1000, true, false).unwrap();
         space.map_page(0x7fff_f000, true, false).unwrap();
@@ -834,21 +781,44 @@ mod tests {
     #[test]
     fn a_released_space_owns_nothing_and_keeps_the_kernel() {
         let mut space = space(99);
-        space.sections.0[16] = kernel_section(16);
+        space.sections.0[16] = kernel_section(&PI, 16);
         for address in [0x40_0000, 0x70_0000, 0x4000_0000, 0x4123_4000, 0x7fff_f000] {
             space.map_page(address, true, false).unwrap();
         }
         space.release();
         assert!(space.pages.pages.is_empty());
-        assert_eq!(space.sections.0[16], kernel_section(16));
+        assert_eq!(space.sections.0[16], kernel_section(&PI, 16));
         assert_eq!(space.sections.0.iter().filter(|section| **section != 0).count(), 1);
     }
 
     #[test]
     fn sections_are_closed_to_programs() {
-        assert_eq!(kernel_section(0), 0x40e);
-        assert_eq!(kernel_section(16), 0x100_041e);
-        assert_eq!(kernel_section(DEVICE_MEMORY / SECTION), 0x20_1412);
+        assert_eq!(kernel_section(&PI, 0), 0x40e);
+        assert_eq!(kernel_section(&PI, 16), 0x100_041e);
+        assert_eq!(kernel_section(&PI, 3), 0x30_1412);
         assert_eq!(device_section(0x202), 0x2020_0416);
+    }
+
+    #[test]
+    fn the_tablet_keeps_its_logs_and_reaches_memory_above_1_gib() {
+        let mut table = Box::new([0; SECTIONS]);
+        map_kernel(&mut table, &TAB, TAB.ram_limit);
+        let entry = |address: usize| table[address / SECTION];
+        assert_eq!(entry(0x2000_8000), 0x2000_040e);
+        assert_eq!(entry(0x2040_0000), 0x2040_1412);
+        assert_eq!(entry(0x2600_0000), 0x2600_1412);
+        assert_eq!(entry(0x2650_0000), 0x2650_041e);
+        assert_eq!(entry(0x1000_0000), 0x1000_0416);
+        assert_eq!(entry(TAB_SCREEN), 0x6700_1412);
+        assert_eq!(entry(TAB_LOG + SECTION), 0x4010_1412);
+        // Nothing of the kernel is where programs have their memory.
+        assert!(table[0x400..].iter().all(|&section| section == 0));
+        assert!(table[IMAGE_START as usize / SECTION..][..4].iter().all(|&section| section == 0));
+
+        let map = crate::memory_map::MemoryMap::fixed(&TAB).unwrap();
+        let mut ranges = Vec::new();
+        let kernel = [(0, (TAB.ram_start + TAB.reserved * SECTION) as u64)];
+        usable_ranges(map.regions(), &kernel, &mut |start, end| ranges.push((start, end)));
+        assert_eq!(ranges, [(0x2180_0000, 0x25f0_0000), (0x2650_0000, 0x4000_0000)]);
     }
 }

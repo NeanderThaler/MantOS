@@ -113,6 +113,10 @@ impl FileSystem for Fat32<AtaDrive> {
         self.write_file(path, input)
     }
 
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        Fat32::append_file(self, path, input)
+    }
+
     fn is_file(&mut self, path: &str) -> bool {
         self.file_exists(path)
     }
