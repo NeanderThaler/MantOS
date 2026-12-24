@@ -40,9 +40,10 @@ meanwhile. A held thread must not wait or end itself; it may end others.
 
 The target calls scheduler methods with interrupts disabled. On the PC, the
 [PC scheduler](../kernel/x64/src/sched/mod.rs) switches `CR3`, updates the TSS,
-and saves the register context. Each thread has a 16 KiB ring-0 stack with a
-guard word. The PC timer runs at 100 Hz. The [Pi scheduler](../kernel/arm/rust/src/sched.rs)
-uses the same shared rules and 16 KiB stacks, but switches ARM address spaces
+and saves the register context. Each thread has a 32 KiB ring-0 stack with a
+guard word. When a program ends, the kernel log says so if it used more than three
+quarters of its stack; the tests fail then. The PC timer runs at 100 Hz. The [Pi scheduler](../kernel/arm/rust/src/sched.rs)
+uses the same shared rules and 32 KiB stacks, but switches ARM address spaces
 and caches.
 
 ```mermaid

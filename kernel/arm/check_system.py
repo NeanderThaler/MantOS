@@ -421,6 +421,7 @@ class Neighbor:
         assert b"/MantOS/conf/startup.yml: /bin/hello ended after" in log, log
         assert re.search(rb"\[\s*\d+\.\d{2}\] ", log), log
         assert PASSWORD not in log, "a password reached the kernel log"
+        assert b"kernel stack nearly full" not in log, log
         # Every second session ends without a goodbye.
         if self.sessions % 2:
             telnet.send(b"exit\r\n")

@@ -689,6 +689,10 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         print("PASS: telnet refuses to start without a password file")
         _monitor(process, "quit")
         process.wait(timeout=5)
+        for log in run_dir.glob("serial*.log"):
+            warning = re.search(r"kernel stack nearly full.*", log.read_text(errors="replace"))
+            if warning:
+                raise RuntimeError(f"{log.name}: {warning[0]}")
     except Exception:
         print(serial.read_text(errors="replace")[-12000:])
         if artifact_dir is not None:
