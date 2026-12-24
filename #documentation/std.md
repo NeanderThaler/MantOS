@@ -29,4 +29,4 @@ The current `stdhello` binary is 96,776 bytes on PC and 94,568 bytes on ARMv6.
 
 ## What is missing
 
-File locking and duplication, user threads, and several socket options remain unsupported. Filesystem behavior depends on the mounted filesystem; `/tmp` is flat and cannot contain new directories. The emulated ARM USB stick can time out during large batches of writes or deletes. The optional `file-timing` test reports microseconds per file for creation, writing, and deletion. On the emulated USB stick it currently stops with `other error` while writing file 48; this is a filesystem limitation, not a pipe failure.
+File locking and duplication, user threads, and several socket options remain unsupported. Filesystem behavior depends on the mounted filesystem; `/tmp` is flat and cannot contain new directories. The optional `file-timing` test reports microseconds per file for creation, writing, and deletion. Creating, writing and deleting a small file takes 48, 30 and 13 ms on the emulated PC disk, and 35, 61 and 35 ms on the emulated USB stick. Use an image without a time limit for it (`--seconds 0`).
