@@ -168,6 +168,40 @@ def prepare(base, kernel, directory, scenario):
         return disk
     sets.write("fallback", kernel, "fallback")
     sets.write("current", kernel, "current")
+    if scenario == "update-install":
+        return disk
+    if scenario.startswith("update-"):
+        candidate = bytearray(kernel.read_bytes())
+        if scenario == "update-crash":
+            elf = ROOT / "kernel/x64/target/x86_64-unknown-none/release/mantos64"
+            symbols = subprocess.check_output(["nm", "-n", str(elf)], text=True)
+            address = next(int(line.split()[0], 16) for line in symbols.splitlines()
+                           if line.split()[-1] == "irq0_handler")
+            offset = address - 0x100000
+            candidate[offset:offset + 2] = b"\x0f\x0b"
+        elif scenario == "update-hang":
+            candidate[:2] = b"\xeb\xfe"
+        candidate_path = directory / f"{scenario}-kernel.bin"
+        candidate_path.write_bytes(candidate)
+        sets.stage_next(candidate_path, scenario)
+        if scenario == "update-no-current":
+            # The update was tried and failed, and the current kernel is damaged as well.
+            state = sets.read_state()
+            sets.write_state(dict(state, trial=3, sequence=state["sequence"] + 1))
+            damaged = directory / "no-current"
+            damaged.write_bytes(bytes(1000))
+            sets.copy_in(damaged, "/MantOS/kernel/current/kernel.sys")
+        if scenario == "update-damaged":
+            state = sets.read_state()
+            folder = ("current", "fallback", "next", "a", "b", "c", "d")[state["candidate"]]
+            with tempfile.TemporaryDirectory(dir=directory) as temporary:
+                changed = Path(temporary) / "kernel.sys"
+                sets.copy_out(f"/MantOS/kernel/{folder}/kernel.sys", changed)
+                data = bytearray(changed.read_bytes())
+                data[len(data) // 2] ^= 1
+                changed.write_bytes(data)
+                sets.copy_in(changed, f"/MantOS/kernel/{folder}/kernel.sys")
+        return disk
     if scenario == "damaged":
         with tempfile.TemporaryDirectory(dir=directory) as temporary:
             changed = Path(temporary) / "kernel.sys"
@@ -250,7 +284,7 @@ def shell_command(process, serial, text, timeout):
 
 
 def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
-         disk_mode="ide", memory="128M"):
+         disk_mode="ide", memory="128M", recovery=False):
     serial = directory / f"{scenario}-{machine}-{disk_mode}.serial"
     process = None
     failed = True
@@ -270,6 +304,13 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
             command += ["-drive", drive, "-usb", "-device", "usb-storage,drive=bootdisk"]
         process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE)
+        if scenario == "update-hang" and not recovery:
+            data = wait_for_serial(
+                serial, process, lambda value: b"boot: next update-hang" in value,
+                "the hanging update start", timeout)
+            print(f"PASS {scenario}: hanging candidate required a reset")
+            failed = False
+            return data
         if scenario == "damaged-chain":
             time.sleep(2)
             process.stdin.write(b"xp /80hx 0xb8000\n")
@@ -294,8 +335,16 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
             "clustered": b"boot: kernel set=current",
             "cluster64": b"boot: kernel set=current",
             "fragmented": b"boot: kernel set=current",
+            "update-install": b"boot: kernel set=current",
+            "update-good": b"boot: kernel set=slot",
+            "update-crash": b"boot: kernel set=current",
+            "update-hang": b"boot: kernel set=slot",
+            "update-damaged": b"boot: kernel set=current",
+            "update-no-current": b"boot: kernel set=fallback",
             **{name: b"boot: kernel set=current" for name in A20_WAYS},
         }.get(scenario)
+        if recovery:
+            expected = b"boot: memory checkpoint"
         no_kernel = scenario == "missing" and (disk_mode != "ide" or machine == "q35")
         if no_kernel:
             expected = b"boot: no valid kernel; startup stopped"
@@ -311,10 +360,45 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
             print(f"PASS {scenario}: {data.decode('utf-8', 'replace')}")
             failed = False
             return data
+        if scenario == "update-good" and not recovery:
+            data = wait_for_serial(
+                serial, process, lambda value: b"boot: update confirmed" in value,
+                "the update confirmation", timeout)
+        if scenario == "update-damaged" and not recovery:
+            data = wait_for_serial(
+                serial, process, lambda value: b"boot: previous kernel confirmed" in value,
+                "the rollback confirmation", timeout)
+        if recovery and scenario == "update-hang":
+            data = wait_for_serial(
+                serial, process, lambda value: b"boot: previous kernel confirmed" in value,
+                "the persisted rollback confirmation", timeout)
+        if scenario.startswith("update-") and scenario != "update-install" and not recovery:
+            print(f"PASS {scenario}: candidate outcome and following boot")
+            failed = False
+            return data
+        if recovery:
+            print(f"PASS {scenario}: recovered boot reached K>")
+            failed = False
+            return data
         type_command(process, "msh\n")
         wait_for_serial(serial, process, lambda value: b"msh> " in value,
                         "the msh prompt", timeout)
         time.sleep(1)
+        if scenario == "update-install":
+            invalid = shell_command(
+                process, serial, "kernel install /MantOS/conf/startup.yml", timeout)
+            if b"installation failed" not in invalid:
+                raise RuntimeError(f"invalid kernel was accepted: {invalid!r}")
+            output = shell_command(
+                process, serial, "kernel install /MantOS/kernel/current/kernel.sys", timeout)
+            if b"staged" not in output:
+                raise RuntimeError(f"kernel install did not stage: {output!r}")
+            status = shell_command(process, serial, "kernel status", timeout)
+            if b"active:" not in status or b"candidate:" not in status:
+                raise RuntimeError(f"kernel status missing roles: {status!r}")
+            print("PASS update-install: msh install and status")
+            failed = False
+            return output
         source = ("/MantOS/conf/startup.yml" if scenario == "missing" else
                   "/MantOS/kernel/current/set.yml")
         shell_command(process, serial, f"cat {source}", timeout)
@@ -354,7 +438,9 @@ def main():
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--scenario", choices=("current", "damaged", "missing", "large",
-                        "cluster1", "cluster8", "clustered", "cluster64", "fragmented", "damaged-chain", *A20_WAYS),
+                        "cluster1", "cluster8", "clustered", "cluster64", "fragmented", "damaged-chain",
+                        "update-good", "update-crash", "update-hang", "update-damaged", "update-no-current", "update-install",
+                        *A20_WAYS),
                         action="append")
     parser.add_argument("--machine", choices=("pc", "q35"), default="pc")
     parser.add_argument("--disk-mode", choices=("ide", "sata", "usb"), default="ide")
@@ -364,13 +450,17 @@ def main():
     args = parser.parse_args()
     scenarios = args.scenario or ["current", "damaged", "missing", "large",
                                   "cluster1", "cluster8", "cluster64", "fragmented",
-                                  "damaged-chain", *A20_WAYS]
+                                  "damaged-chain", "update-good", "update-crash", "update-hang",
+                                  "update-damaged", "update-no-current", "update-install", *A20_WAYS]
     with tempfile.TemporaryDirectory(prefix="pc-boot-qemu-", dir=ROOT / "target") as temporary:
         directory = Path(temporary)
         for scenario in scenarios:
             disk = prepare(args.disk, args.kernel, directory, scenario)
             boot(disk, directory, scenario, args.timeout, args.artifacts,
                  args.machine, args.disk_mode, args.memory)
+            if scenario.startswith("update-"):
+                boot(disk, directory, scenario, args.timeout, args.artifacts,
+                     args.machine, args.disk_mode, args.memory, recovery=True)
         if not args.scenario:
             disk = prepare(args.disk, args.kernel, directory, "current")
             for machine, disk_mode in (("q35", "sata"), ("pc", "usb"), ("q35", "usb")):

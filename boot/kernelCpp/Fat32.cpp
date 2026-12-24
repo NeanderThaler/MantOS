@@ -69,7 +69,7 @@ uint8_t short_checksum(const uint8_t* entry) {
 } // namespace
 
 Fat32Reader::Fat32Reader()
-    : context(0), read_sector(0), disk_sectors(0), partition_start(0),
+    : context(0), read_sector(0), write_sector(0), disk_sectors(0), partition_start(0),
       partition_sectors(0), sectors_per_cluster(0), reserved_sectors(0),
       fat_count(0), fat_sectors(0), root_cluster(0), cluster_count(0),
       data_sectors(0), fat_start(0), data_start(0), sector{}, cached_sector(0), cache_valid(false) {}
@@ -144,6 +144,13 @@ bool Fat32Reader::mount(void* new_context, Fat32ReadSector read,
         return true;
     }
     return false;
+}
+
+bool Fat32Reader::mount_writable(void* new_context, Fat32ReadSector read,
+                                 Fat32WriteSector write, uint64_t sector_count) {
+    if (!mount(new_context, read, sector_count)) return false;
+    write_sector = write;
+    return write_sector != 0;
 }
 
 bool Fat32Reader::valid_cluster(uint32_t cluster) const {
@@ -338,6 +345,32 @@ bool Fat32Reader::read_path(const char* path, uint8_t* output, uint32_t capacity
                             uint32_t* size, uint8_t* digest) {
     Fat32File file;
     return find(path, file) && read(file, output, capacity, size, digest);
+}
+
+bool Fat32Reader::write_file_sector(const Fat32File& file, uint32_t offset,
+                                    const uint8_t input[512]) {
+    if (!write_sector || file.directory || offset % SECTOR_SIZE != 0 ||
+        offset > file.size || file.size - offset < SECTOR_SIZE ||
+        (file.size != 0 && !valid_cluster(file.first_cluster))) return false;
+    uint32_t sector_in_file = offset / SECTOR_SIZE;
+    uint32_t cluster = file.first_cluster;
+    uint32_t visited = 0;
+    while (true) {
+        if (++visited > cluster_count || !valid_cluster(cluster)) return false;
+        if (sector_in_file < sectors_per_cluster) {
+            uint64_t relative = (uint64_t)(cluster - 2) * sectors_per_cluster + sector_in_file;
+            if (relative >= data_sectors) return false;
+            uint64_t lba = data_start + relative;
+            if (lba < partition_start || lba >= partition_start + partition_sectors ||
+                lba >= disk_sectors) return false;
+            return write_sector(context, lba, input, 1);
+        }
+        sector_in_file -= sectors_per_cluster;
+        bool end = false;
+        uint32_t next = 0;
+        if (!next_cluster(cluster, next, end) || end) return false;
+        cluster = next;
+    }
 }
 
 bool Fat32Reader::used_sectors(uint64_t& sectors) {

@@ -11,8 +11,9 @@ DOC = ROOT / "#documentation" / "syscalls.md"
 DISPATCHER = ROOT / "kernel" / "shared" / "src" / "syscall.rs"
 SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
-SYSCALL_COUNT = 95
-SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT))
+SYSCALL_COUNT = 99
+RESERVED_NUMBERS = frozenset({95, 96, 97})
+SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) - RESERVED_NUMBERS
 
 
 def read(relative):

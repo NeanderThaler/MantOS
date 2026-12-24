@@ -1,6 +1,6 @@
 C_SOURCES = boot/kernelCpp/BootMemory.cpp boot/kernelCpp/Fat32.cpp \
 	boot/kernelCpp/Graphics.cpp boot/kernelCpp/Kernel.cpp \
-	boot/kernelCpp/KernelSet.cpp boot/kernelCpp/Loader64.cpp \
+	boot/kernelCpp/KernelSet.cpp boot/kernelCpp/KernelState.cpp boot/kernelCpp/Loader64.cpp \
 	boot/kernelCpp/Sha256.cpp boot/kernelCpp/drivers/Disk.cpp \
 	boot/kernelCpp/drivers/Screen.cpp boot/kernelCpp/drivers/Serialport.cpp \
 	boot/kernelCpp/cpu/ports.cpp

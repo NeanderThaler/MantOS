@@ -87,6 +87,9 @@ extern "C" fn exception_handler(frame: &ExceptionFrame) {
         crate::sched::clear_hold();
         crate::process::exit_active(crate::process::EXIT_FAULT);
     }
+    if !process_fault {
+        crate::kernel_update::fault_reset();
+    }
     halt()
 }
 

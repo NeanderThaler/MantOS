@@ -20,6 +20,47 @@ class KernelSetError(Exception):
     pass
 
 
+STATE_PATH = "/MantOS/kernel/boot.st8"
+FOLDERS = ("current", "fallback", "next", "a", "b", "c", "d")
+STABLE, STAGED, RUNNING, ROLLED_BACK = 1, 2, 3, 4
+
+
+def _checksum(data):
+    value = 0x21666996
+    for byte in data:
+        value = ((value ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return value
+
+
+def encode_state(sequence, active, fallback, candidate, trial=STABLE):
+    sector = bytearray(512)
+    sector[:8] = b"MNTKST1\0"
+    sector[8:12] = bytes((trial, active, fallback, candidate))
+    sector[16:24] = sequence.to_bytes(8, "little")
+    sector[32:36] = _checksum(sector[:32]).to_bytes(4, "little")
+    sector[510:] = b"\x55\xaa"
+    return bytes(sector)
+
+
+def decode_state(data):
+    if len(data) != 512 or data[:8] != b"MNTKST1\0" or data[510:] != b"\x55\xaa":
+        raise KernelSetError("invalid boot state")
+    if _checksum(data[:32]) != int.from_bytes(data[32:36], "little"):
+        raise KernelSetError("boot state checksum mismatch")
+    trial, active, fallback, candidate = data[8:12]
+    if trial not in (STABLE, STAGED, RUNNING, ROLLED_BACK) or len({active, fallback, candidate}) != 3:
+        raise KernelSetError("invalid boot state slots")
+    if max(active, fallback, candidate) >= len(FOLDERS) or active == 2 or fallback == 2 or candidate < 3:
+        raise KernelSetError("invalid boot state slot")
+    return {
+        "sequence": int.from_bytes(data[16:24], "little"),
+        "active": active,
+        "fallback": fallback,
+        "candidate": candidate,
+        "trial": trial,
+    }
+
+
 def _temporary(prefix):
     root = Path(__file__).resolve().parents[1] / "target"
     root.mkdir(parents=True, exist_ok=True)
@@ -164,20 +205,70 @@ class DiskSets:
             self.copy_in(listing, f"/MantOS/kernel/{folder}/set.yml")
         return info
 
+    def write_state(self, state):
+        with _temporary("mantos-kernel-state-") as temporary:
+            path = Path(temporary) / "boot.st8"
+            path.write_bytes(encode_state(**state))
+            self.copy_in(path, STATE_PATH)
+
+    def read_state(self):
+        with _temporary("mantos-kernel-state-") as temporary:
+            path = Path(temporary) / "boot.st8"
+            self.copy_out(STATE_PATH, path)
+            return decode_state(path.read_bytes())
+
+    def stage_next(self, kernel, version):
+        if self.exists(STATE_PATH):
+            state = self.read_state()
+        else:
+            state = {
+                "sequence": 0, "active": 0, "fallback": 1, "candidate": 3,
+                "trial": STABLE,
+            }
+        if state["trial"] != STABLE:
+            raise KernelSetError("another kernel trial is in progress")
+        candidate = next((slot for slot in range(3, len(FOLDERS))
+                          if slot not in (state["active"], state["fallback"])), None)
+        if candidate is None:
+            raise KernelSetError("no free kernel slot")
+        info = self.write("next", kernel, version)
+        for name in ("kernel.sys", "set.yml"):
+            with _temporary("mantos-kernel-slot-") as temporary:
+                root = Path(temporary)
+                self.copy_out(f"/MantOS/kernel/next/{name}", root / name)
+                self.mkdir(f"/MantOS/kernel/{FOLDERS[candidate]}")
+                self.copy_in(root / name, f"/MantOS/kernel/{FOLDERS[candidate]}/{name}")
+        staged = dict(state)
+        staged.update(sequence=state["sequence"] + 1, candidate=candidate, trial=STAGED)
+        self.write_state(staged)
+        return info
+
     def install(self, kernel, version):
+        """Writes a new `current`. The kernel that started last becomes `fallback`."""
+        state = None
+        if self.exists(STATE_PATH):
+            try:
+                state = self.read_state()
+            except KernelSetError:
+                pass
+        active = FOLDERS[state["active"]] if state else "current"
         try:
-            _, old_kernel = self.read("current", None)
+            self.read(active, None)
         except (KernelSetError, OSError, subprocess.SubprocessError):
-            old_kernel = None
-        if old_kernel is not None:
+            active = None
+        if active not in (None, "fallback"):
             self.mkdir("/MantOS/kernel/fallback")
             with _temporary("mantos-kernel-fallback-") as temporary:
-                root = Path(temporary)
-                self.copy_out("/MantOS/kernel/current/kernel.sys", root / "kernel.sys")
-                self.copy_out("/MantOS/kernel/current/set.yml", root / "set.yml")
-                self.copy_in(root / "kernel.sys", "/MantOS/kernel/fallback/kernel.sys")
-                self.copy_in(root / "set.yml", "/MantOS/kernel/fallback/set.yml")
-        return self.write("current", kernel, version)
+                for name in ("kernel.sys", "set.yml"):
+                    self.copy_out(f"/MantOS/kernel/{active}/{name}", Path(temporary) / name)
+                    self.copy_in(Path(temporary) / name, f"/MantOS/kernel/fallback/{name}")
+        info = self.write("current", kernel, version)
+        if self.exists(STATE_PATH):
+            # An update from within MantOS uses other folders.
+            sequence = state["sequence"] + 1 if state else 1
+            self.write_state({"sequence": sequence, "active": 0, "fallback": 1,
+                              "candidate": 3, "trial": STABLE})
+        return info
 
 
 def main(argv=None):
@@ -202,6 +293,8 @@ def main(argv=None):
                 parser.error("--kernel is required")
             if args.command == "install":
                 info = sets.install(args.kernel, args.version)
+            elif args.set == "next":
+                info = sets.stage_next(args.kernel, args.version)
             else:
                 info = sets.write(args.set, args.kernel, args.version)
             print(f"{args.set}: version={info['version']} size={info['size']} sha256={info['sha256']}")
