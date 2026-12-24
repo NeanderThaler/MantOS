@@ -489,12 +489,26 @@ def _check_folders(telnet_port):
 
 def _check_large_program(telnet_port):
     """A program of several MiB with much stack, 100 arguments and an environment."""
-    with _telnet(telnet_port, 60) as shell:
+    with _telnet(telnet_port, 60) as shell, _telnet(telnet_port, 60) as other:
         shell.sendall(b"/bin/largetest /bin/largetest\r\n")
-        output = _read_until(shell, b"msh> ")
+        shell.setblocking(False)
+        output, silence = b"", 0
+        while b"msh> " not in output:
+            asked = time.monotonic()
+            other.sendall(b"pwd\r\n")
+            _read_until(other, b"msh> ")
+            silence = max(silence, time.monotonic() - asked)
+            try:
+                output += shell.recv(4096)
+            except BlockingIOError:
+                pass
         if b"largetest ok" not in output:
             raise RuntimeError(f"the large program failed: {output!r}")
-    print("PASS: a program of several MiB with 100 arguments and an environment")
+        # Loading takes seconds, and the others must run meanwhile.
+        if silence > 1:
+            raise RuntimeError(f"nothing else ran for {silence:.1f} s while a program was loaded")
+    print(f"PASS: a program of several MiB with 100 arguments and an environment; "
+          f"others waited at most {silence:.2f} s")
 
 
 def _write_startup_list(disk, run_dir):
@@ -605,9 +619,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         _check_modules(telnet_port, port)
         start = serial.stat().st_size
         _type(process, "spawn /bin/fileserver\n")
-        output = wait(start, prompt, "the file server to start")
-        if b"fileserver: listening" not in output:
-            raise RuntimeError(f"fileserver did not start: {output!r}")
+        wait(start, b"fileserver: listening", "the file server to start")
         _check_file_server(fileserver_port, PASSWORD)
         print("PASS: fileserver requires the system password")
         _check_folders(telnet_port)
