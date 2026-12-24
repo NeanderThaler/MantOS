@@ -29,6 +29,7 @@ const SYS_CLEAR_SCREEN: u64 = 9;
 const SYS_SET_CURSOR: u64 = 10;
 const SYS_WRITE_VGA: u64 = 11;
 const SYS_RUN: u64 = 14;
+const SYS_WAIT_STATUS: u64 = 126;
 const SYS_WRITE_BYTES: u64 = 22;
 const SYS_PS: u64 = 23;
 const SYS_KILL: u64 = 24;
@@ -926,6 +927,22 @@ pub fn terminal_close(id: u64) -> i64 {
 
 pub fn wait(pid: u32) -> i64 {
     signed_result(syscall1(15, from_u32(pid)))
+}
+
+/// Waits for a program that this one has started. The error is the negative result of
+/// the call; the status of the program can have any value.
+pub fn wait_status(pid: u32) -> Result<Ended, i64> {
+    let mut ended = Ended { reason: 0, status: 0 };
+    let result = syscall2(
+        SYS_WAIT_STATUS,
+        from_u32(pid),
+        mut_pointer(core::ptr::addr_of_mut!(ended)),
+    );
+    if result == 0 {
+        Ok(ended)
+    } else {
+        Err(signed_result(result))
+    }
 }
 
 pub fn getpid() -> u32 {

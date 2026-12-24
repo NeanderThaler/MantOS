@@ -13,7 +13,7 @@ SDK = ROOT / "programs" / "sdk" / "src" / "lib.rs"
 PROGRAMS = ROOT / "programs"
 SYSCALL_COUNT = 96
 # The numbers from 100 on belong to the tablet and the large programs and filesystem extensions.
-SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) | set(range(100, 108)) | {108, 109, 120, 121, 122, 123}
+SYSCALL_NUMBERS = frozenset(range(SYSCALL_COUNT)) | set(range(100, 108)) | {108, 109, 120, 121, 122, 123, 126}
 
 
 def read(relative):

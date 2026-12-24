@@ -11,7 +11,7 @@ use crate::files::FileSystem;
 use crate::messages::Messages;
 use crate::net::stack::Stack;
 use crate::process::{
-    Error, Process, ProcessTable, Processes, Streams, Wait, EXIT_INTERRUPT,
+    EndReason, Error, Process, ProcessTable, Processes, Streams, Wait, EXIT_INTERRUPT,
 };
 use crate::sched::{State, EVENT_KEY, FIRST_PROCESS_THREAD};
 use crate::terminal::Terminals;
@@ -377,8 +377,8 @@ fn stopped<T: Target>(process: usize) -> bool {
     T::process_state(process) == State::Exited
 }
 
-/// Frees an ended process and returns its exit status.
-fn reap<T: Target>(index: usize) -> i32 {
+/// Frees an ended process and returns its record.
+fn reap<T: Target>(index: usize) -> Process {
     let saved = T::interrupt_save();
     let (process, _) = locked::<T, _>(|table| table.remove(index));
     let used = T::release_thread(index);
@@ -394,7 +394,7 @@ fn reap<T: Target>(index: usize) -> i32 {
             T::STACK_SIZE
         );
     }
-    process.exit_status
+    process
 }
 
 /// Makes sure that the table has a free place.
@@ -597,6 +597,17 @@ fn report_startup_exit<T: Target>(index: usize, status: i32) {
 
 /// Ends the running process, or the running kernel thread.
 pub fn exit<T: Target>(status: i32) -> ! {
+    let observed = status == EXIT_INTERRUPT && T::current_process().is_some_and(|index| {
+        locked::<T, _>(|table| table.get(index).interrupt_seen)
+    });
+    exit_with_reason::<T>(
+        status,
+        if observed { EndReason::Interrupt } else { EndReason::Exited },
+    )
+}
+
+/// Like [`exit`], for an end that the program did not choose itself.
+pub fn exit_with_reason<T: Target>(status: i32, reason: EndReason) -> ! {
     if let Some(index) = T::current_process() {
         crate::io::release_process::<T>(T::current_id());
         crate::messages::release_process::<T>(T::current_id());
@@ -604,15 +615,14 @@ pub fn exit<T: Target>(status: i32) -> ! {
         // No other thread may run until this one has stopped.
         let _ = T::interrupt_save();
         report_startup_exit::<T>(index, status);
-        if let Some(waiter) = locked::<T, _>(|table| table.end(index, status)) {
+        if let Some(waiter) = locked::<T, _>(|table| table.end_with_reason(index, status, reason)) {
             T::wake(waiter);
         }
     }
     T::exit_thread()
 }
 
-/// Waits for the end of a process and returns its status.
-pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
+fn wait_for<T: Target>(id: u32, early_interrupt: bool) -> Result<Process, i32> {
     loop {
         let saved = T::interrupt_save();
         let thread = T::current_thread();
@@ -620,7 +630,14 @@ pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
             table.wait(id, thread, T::current_process(), stopped::<T>)
         }) {
             Ok(Wait::Block) => {
-                T::block_current();
+                // Now it is the waiter, so the program leaves its status behind.
+                let ended = early_interrupt
+                    && crate::terminal_calls::take_interrupt::<T>()
+                    && interrupt::<T>(id)
+                    && !is_running::<T>(id);
+                if !ended {
+                    T::block_current();
+                }
                 None
             }
             Ok(Wait::Ended(index)) => Some(Ok(reap::<T>(index))),
@@ -631,6 +648,16 @@ pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
             return result;
         }
     }
+}
+
+/// Waits for the end of a process and returns its status.
+pub fn wait<T: Target>(id: u32) -> Result<i32, i32> {
+    wait_for::<T>(id, false).map(|process| process.exit_status)
+}
+
+/// Like [`wait`], and tells why it ended. A Ctrl+C from the time before the call counts.
+pub fn wait_status<T: Target>(id: u32) -> Result<(EndReason, i32), i32> {
+    wait_for::<T>(id, true).map(|process| (process.end_reason, process.exit_status))
 }
 
 /// Lets the running program finish a driver operation: until [`finish_busy`], a kill
@@ -651,8 +678,8 @@ pub fn finish_busy<T: Target>() {
         process.busy = false;
         process.ending.take()
     });
-    if let Some(status) = ending {
-        exit::<T>(status);
+    if let Some((status, reason)) = ending {
+        exit_with_reason::<T>(status, reason);
     }
 }
 
@@ -667,11 +694,19 @@ pub fn kill<T: Target>(id: u32) -> Result<(), i32> {
 }
 
 fn kill_with_status<T: Target>(id: u32, status: i32) -> Result<(), i32> {
+    kill_with_reason::<T>(id, status, EndReason::Killed)
+}
+
+fn kill_with_reason<T: Target>(
+    id: u32,
+    status: i32,
+    reason: EndReason,
+) -> Result<(), i32> {
     let saved = T::interrupt_save();
     let result =
         locked::<T, _>(|table| table.prepare_kill(id, T::current_process(), stopped::<T>));
     if let Ok(index) = result {
-        if locked::<T, _>(|table| table.put_off_end(index, status)) {
+        if locked::<T, _>(|table| table.put_off_end(index, status, reason)) {
             T::interrupt_restore(saved);
             return Ok(());
         }
@@ -680,7 +715,7 @@ fn kill_with_status<T: Target>(id: u32, status: i32) -> Result<(), i32> {
         T::release_resources(id);
         T::stop_thread(index);
         report_startup_exit::<T>(index, status);
-        match locked::<T, _>(|table| table.end(index, status)) {
+        match locked::<T, _>(|table| table.end_with_reason(index, status, reason)) {
             Some(waiter) => T::wake(waiter),
             None => {
                 reap::<T>(index);
@@ -743,7 +778,7 @@ fn interrupt_one<T: Target>(id: u32) -> InterruptResult {
             InterruptResult::Marked
         }
         Some(true) | None => {
-            if kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok() {
+            if kill_with_reason::<T>(id, EXIT_INTERRUPT, EndReason::Interrupt).is_ok() {
                 InterruptResult::Ended
             } else {
                 InterruptResult::Missing
@@ -777,7 +812,7 @@ fn next_in_pipeline<T: Target>(group: u32) -> Option<u32> {
 fn interrupt_pipeline<T: Target>(group: u32) -> InterruptResult {
     let mut ended = false;
     while let Some(id) = next_in_pipeline::<T>(group) {
-        if kill_with_status::<T>(id, EXIT_INTERRUPT).is_ok() {
+        if kill_with_reason::<T>(id, EXIT_INTERRUPT, EndReason::Interrupt).is_ok() {
             ended = true;
         } else {
             break;
@@ -987,7 +1022,11 @@ pub(crate) mod tests {
         crate::messages::release_process::<Machine>(id);
         machine(|machine| {
             if let Some(index) = machine.table.find(id) {
-                machine.table.end(index, crate::process::EXIT_FAULT);
+                machine.table.end_with_reason(
+                    index,
+                    crate::process::EXIT_FAULT,
+                    EndReason::Fault,
+                );
                 let length = machine.states.len().max(index + 1);
                 machine.states.resize(length, State::Empty);
                 machine.states[index] = State::Exited;
@@ -1358,6 +1397,99 @@ pub(crate) mod tests {
         locked::<Machine, _>(|table| table.find(id).unwrap())
     }
 
+    fn end_without_waiter(id: u32, status: i32, reason: EndReason) {
+        let index = running_index(id);
+        locked::<Machine, _>(|table| table.end_with_reason(index, status, reason));
+        machine(|machine| machine.states[index] = State::Exited);
+    }
+
+    fn call_wait_status(id: u32) -> (u64, u32, i32) {
+        set_running(None, &[0; 8]);
+        let result = crate::syscall::dispatch::<Machine>(
+            crate::syscall::SYS_WAIT_STATUS,
+            u64::from(id),
+            0,
+            0,
+        );
+        let memory = machine(|machine| machine.memory.clone());
+        let exited = u32::from_le_bytes(memory[..4].try_into().unwrap());
+        let status = i32::from_le_bytes(memory[4..8].try_into().unwrap());
+        (result, exited, status)
+    }
+
+    #[test]
+    fn wait_status_separates_every_reason_from_signed_status() {
+        for (reason, status) in [
+            (EndReason::Exited, 0),
+            (EndReason::Killed, 0),
+            (EndReason::Fault, 0),
+            (EndReason::Interrupt, 0),
+            (EndReason::Exited, -4),
+            (EndReason::Exited, -1),
+            (EndReason::Exited, 130),
+            (EndReason::Exited, i32::MIN),
+        ] {
+            let id = start::<Machine>("/bin/good", &[]).unwrap();
+            end_without_waiter(id, status, reason);
+            assert_eq!(call_wait_status(id), (0, reason as u32, status));
+        }
+    }
+
+    #[test]
+    fn wait_status_finds_an_ended_program_even_without_a_waiter() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        end_without_waiter(id, -4, EndReason::Exited);
+        assert_eq!(call_wait_status(id), (0, EndReason::Exited as u32, -4));
+        assert_eq!(call_wait_status(id).0 as i64, -4);
+    }
+
+    #[test]
+    fn observed_ctrl_c_and_an_ordinary_130_have_different_reasons() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        assert_eq!(register_interrupt(id), 0);
+        set_running(None, b"");
+        assert!(!interrupt::<Machine>(id));
+        let index = running_index(id);
+        set_running(Some(index), b"");
+        assert_eq!(crate::syscall::dispatch::<Machine>(crate::syscall::SYS_INTERRUPTED, 0, 0, 0), 1);
+        assert!(std::panic::catch_unwind(|| exit::<Machine>(130)).is_err());
+        machine(|machine| machine.states[index] = State::Exited);
+        set_running(None, b"");
+        assert_eq!(call_wait_status(id), (0, EndReason::Interrupt as u32, 130));
+
+        let ordinary = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(ordinary);
+        set_running(Some(index), b"");
+        assert!(std::panic::catch_unwind(|| exit::<Machine>(130)).is_err());
+        machine(|machine| machine.states[index] = State::Exited);
+        set_running(None, b"");
+        assert_eq!(call_wait_status(ordinary), (0, EndReason::Exited as u32, 130));
+    }
+
+    #[test]
+    fn wait_status_rejects_a_bad_output_without_reaping() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        end_without_waiter(id, 0, EndReason::Exited);
+        set_running(None, &[0; 8]);
+        let result = crate::syscall::dispatch::<Machine>(
+            crate::syscall::SYS_WAIT_STATUS,
+            u64::from(id),
+            8,
+            0,
+        );
+        assert_eq!(result, u64::MAX - 1);
+        assert!(locked::<Machine, _>(|table| table.find(id).is_some()));
+        assert_eq!(call_wait_status(id), (0, EndReason::Exited as u32, 0));
+    }
+
+    #[test]
+    fn wait_status_reports_a_child_reaped_without_a_waiter() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        set_running(None, b"");
+        assert_eq!(kill::<Machine>(id), Ok(()));
+        assert_eq!(call_wait_status(id).0 as i64, ERROR_NOT_FOUND as i64);
+    }
+
     fn register_interrupt(id: u32) -> u64 {
         let index = running_index(id);
         set_running(Some(index), b"");
@@ -1493,7 +1625,7 @@ pub(crate) mod tests {
         assert_eq!(kill::<Machine>(id), Ok(()), "a second one changes nothing");
         assert!(is_running::<Machine>(id));
         machine(|machine| {
-            assert_eq!(machine.table.get(index).ending, Some(7));
+            assert_eq!(machine.table.get(index).ending, Some((7, EndReason::Killed)));
             assert!(machine.freed.is_empty());
         });
         machine(|machine| machine.current = Some(index));
@@ -1541,7 +1673,7 @@ pub(crate) mod tests {
         assert!(is_running::<Machine>(ids[0]) && !is_running::<Machine>(ids[1]));
         assert!(interrupt_pipeline::<Machine>(ids[0]) == InterruptResult::Missing);
         machine(|machine| machine.states[busy] = State::Exited);
-        locked::<Machine, _>(|table| table.end(busy, -1));
+        locked::<Machine, _>(|table| table.end_with_reason(busy, -1, EndReason::Killed));
         reap::<Machine>(busy);
     }
 

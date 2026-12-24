@@ -8,7 +8,7 @@ use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::graphics;
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
-use mantos_core::process::{Process, ProcessTable, EXIT_FAULT};
+use mantos_core::process::{EndReason, Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
 use mantos_core::mounted::WithMount;
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
@@ -536,5 +536,5 @@ pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
         crate::interrupts::fault_address(),
     );
     sched::clear_hold();
-    runtime::exit::<Pi>(EXIT_FAULT)
+    runtime::exit_with_reason::<Pi>(EXIT_FAULT, EndReason::Fault)
 }

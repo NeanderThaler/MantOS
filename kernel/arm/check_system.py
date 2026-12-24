@@ -348,11 +348,18 @@ class Neighbor:
             output = telnet.wait_for(b"msh> ")
             if command.startswith("worker heap"):
                 assert b"heap ok bytes=" in output, (command, output)
+            elif command.startswith("worker pack"):
+                assert b"pack ok 102400 -> " in output, (command, output)
             else:
                 assert output == command.encode() + b"\r\n" + answer + b"msh> ", (command, output)
+        for _ in range(2):
+            telnet.send(b"worker pack 102400\r\n")
+            output = telnet.wait_for(b"msh> ")
+            assert b"pack ok 102400 -> " in output, output
         # Leave a stopped-process line in the kernel log for the log command below.
         telnet.send(b"worker fault\r\n")
-        telnet.wait_for(b"msh> ")
+        output = telnet.wait_for(b"msh> ")
+        assert b"Program stopped by a fault" in output, output
         if self.sessions == 0:
             telnet.send(b"cd /\r\n")
             telnet.wait_for(b"msh> ")

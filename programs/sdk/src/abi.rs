@@ -24,6 +24,20 @@ pub const PROCESS_RUNNING: u64 = 2;
 pub const PROCESS_BLOCKED: u64 = 3;
 pub const PROCESS_EXITED: u64 = 4;
 
+/// Why a program ended: by itself, by a kill, by a fault, or by Ctrl+C.
+pub const END_EXITED: u32 = 1;
+pub const END_KILLED: u32 = 2;
+pub const END_FAULT: u32 = 3;
+pub const END_INTERRUPT: u32 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ended {
+    /// One of the `END_` values.
+    pub reason: u32,
+    pub status: i32,
+}
+
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct ProcessInfo {
