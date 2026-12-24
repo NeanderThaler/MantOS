@@ -131,6 +131,7 @@ pub const SYS_FILE_WRITE: u64 = 120;
 pub const SYS_FILE_SEEK: u64 = 121;
 pub const SYS_FILE_CLOSE: u64 = 122;
 pub const SYS_FILE_STATUS: u64 = 123;
+pub const SYS_FOLDER_READ: u64 = 124;
 pub const SYS_WAIT_STATUS: u64 = 126;
 pub const SYS_THREAD_START: u64 = 127;
 pub const SYS_THREAD_EXIT: u64 = 128;
@@ -243,6 +244,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_FILE_SEEK => crate::io::seek_file_call::<T>(first, second),
         SYS_FILE_CLOSE => crate::io::close_file_call::<T>(first),
         SYS_FILE_STATUS => crate::io::file_status_call::<T>(first, second),
+        SYS_FOLDER_READ => file_calls::folder_read::<T>(first, second, third),
         SYS_KERNEL_INSTALL => u64::MAX,
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
         SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,

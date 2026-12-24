@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install host linker
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential python3
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential dosfstools mtools python3
       - name: Cache Rust downloads and toolchains
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
@@ -117,13 +117,13 @@ jobs:
             packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
             toolchain: pi
           - group: pi-system
-            packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf dosfstools mtools python3 python3-unicorn qemu-system-arm rsync
             toolchain: pi
           - group: pi-storage
             packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
             toolchain: pi
           - group: pi-network
-            packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf dosfstools mtools python3 python3-unicorn qemu-system-arm rsync
             toolchain: pi-host
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

@@ -8,7 +8,8 @@
 | --- | --- |
 | `help` | List the available commands |
 | `exit` | Leave the shell |
-| `ls [path]` | List a directory, defaulting to the current directory |
+| `ls [path]` | List every entry in a directory, defaulting to the current directory |
+| `ls -l [path]` | List size, modification time as `YYYY-MM-DD HH:MM`, and name |
 | `cat [path]` | Copy standard input to output, or write a file's contents |
 | `grep TEXT` | Print input lines containing `TEXT` |
 | `cp FROM TO` | Copy a file of any size. If it fails in the middle, the target stays incomplete |

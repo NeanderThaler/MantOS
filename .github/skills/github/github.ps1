@@ -171,6 +171,7 @@ function Show-Entry {
     }
 }
 
+$script:NewBase = if ($PSBoundParameters.ContainsKey('Base')) { $Base }
 $filter = if ($State) { $State } else { 'open' }
 switch ($Action) {
     'ListIssues' {
@@ -255,6 +256,7 @@ switch ($Action) {
         $fields = Get-TextFields
         if ($State -eq 'all') { throw '-State must be open or closed.' }
         if ($State) { $fields.state = $State }
+        if ($script:NewBase) { $fields.base = $script:NewBase }
         Invoke-GitHub PATCH "/pulls/$id" $fields | Show-Entry
     }
     'MergePull' {

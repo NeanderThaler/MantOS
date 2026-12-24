@@ -125,6 +125,23 @@ impl FileSystem for Below<'_> {
         self.0.list(self.path(path), entry)
     }
 
+    fn list_metadata(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> bool {
+        FileSystem::list_metadata(self.0, self.path(path), entry)
+    }
+
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), mantos_core::files::FileError> {
+        FileSystem::folder_read(self.0, self.path(path), cursor, entry)
+    }
+
     fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
         self.0.read(self.path(path), output)
     }
@@ -135,6 +152,14 @@ impl FileSystem for Below<'_> {
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
         Fat32::file_size(self.0, self.path(path)).ok()
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        FileSystem::file_time(self.0, self.path(path))
+    }
+
+    fn set_time(&mut self, time: u64) {
+        FileSystem::set_time(self.0, time);
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
