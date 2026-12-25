@@ -63,6 +63,7 @@ const PAGE_ENTRY: u32 = 0b10;
 const PAGE_NOT_EXECUTABLE: u32 = 1;
 const PAGE_USER_READ: u32 = 0b10 << 4;
 const PAGE_USER_WRITE: u32 = 0b11 << 4;
+const PAGE_KERNEL_ONLY: u32 = 0b01 << 4;
 const PAGE_ACCESS: u32 = 0b11 << 4;
 const PAGE_NOT_GLOBAL: u32 = 1 << 11;
 const CACHED: u32 = 0b11 << 2;
@@ -245,6 +246,25 @@ impl<P: Pages> AddressSpace<'_, P> {
     }
 
     fn unmap_page(&mut self, address: u32) -> bool { self.unmap_entry(address, false) }
+
+    /// Closes a page of extra memory to the program without freeing its page.
+    fn guard_page(&mut self, address: u32) -> bool {
+        let Some(table) = self.table(address) else { return false };
+        let index = entry_index(address);
+        let entry = self.pages.read(table, index);
+        if entry == 0 || entry & SHARED != 0 {
+            return false;
+        }
+        self.pages
+            .write(table, index, (entry & !PAGE_ACCESS) | PAGE_KERNEL_ONLY);
+        self.pages.forget();
+        true
+    }
+
+    fn is_guard(&self, address: u32) -> bool {
+        let entry = self.entry(address);
+        entry != 0 && entry & PAGE_ACCESS == PAGE_KERNEL_ONLY
+    }
 
     /// Maps a page that this address space does not own. See [`SHARED`].
     fn map_shared(&mut self, address: u32, physical: u32, writable: bool) -> bool {
@@ -752,6 +772,41 @@ mod hardware {
         result
     }
 
+    /// Closes one page of extra memory to its program.
+    pub fn guard(process: *mut Process, address: u64) -> i64 {
+        crate::sched::hold();
+        let status = interrupt_save();
+        let result = if runtime::user_range_busy::<crate::process::Pi>(
+            crate::process::current_id(),
+            address,
+            PAGE as u64,
+        ) {
+            i64::from(ERROR_BUSY)
+        } else {
+            let area = area(process);
+            if address & (PAGE as u64 - 1) != 0 || address < area.start || address >= area.end {
+                extra_memory::INVALID
+            } else {
+                let mut space = space_of(process);
+                if !space.is_mapped(address) || !space.guard_page(address as u32) {
+                    extra_memory::NOT_MAPPED
+                } else {
+                    0
+                }
+            }
+        };
+        interrupt_restore(status);
+        crate::sched::release();
+        result
+    }
+
+    pub fn is_guard(process: *mut Process, address: u32) -> bool {
+        let status = interrupt_save();
+        let guarded = space_of(process).is_guard(address);
+        interrupt_restore(status);
+        guarded
+    }
+
     /// Gives a program more stack. Returns `false` if it cannot continue.
     pub fn grow_stack(process: *mut Process, address: u32) -> bool {
         crate::sched::hold();
@@ -947,6 +1002,35 @@ mod tests {
         assert!(space.unmap(0x4000_0000));
         assert!(space.pages.pages.is_empty());
         assert_eq!(space.sections.0[0x400..0x404], [0; 4]);
+    }
+
+    #[test]
+    fn guarded_pages_stay_mapped_until_they_are_released() {
+        let mut guarded = space(3);
+        assert!(guarded.map(0x4000_0000));
+        assert!(guarded.map(0x4000_1000));
+        assert!(guarded.guard_page(0x4000_0000));
+        assert!(guarded.guard_page(0x4000_0000));
+        assert!(!guarded.guard_page(0x4000_3000));
+        assert!(guarded.map_shared(0x4000_3000, 0x200_0000, true));
+        assert!(!guarded.guard_page(0x4000_3000));
+        assert!(guarded.is_guard(0x4000_0000));
+        assert!(!guarded.is_guard(0x4000_1000));
+        assert!(!guarded.is_guard(0x4000_3000));
+        assert!(!guarded.allows(0x4000_0000, PAGE, false));
+        assert!(guarded.allows(0x4000_1000, PAGE, true));
+        assert!(!guarded.is_free(0x4000_0000));
+        assert!(guarded.is_mapped(0x4000_0000));
+        assert!(guarded.unmap(0x4000_0000));
+        assert!(guarded.unmap(0x4000_1000));
+        assert!(guarded.unmap_shared(0x4000_3000));
+        assert!(guarded.pages.pages.is_empty());
+
+        let mut released = space(2);
+        assert!(released.map(0x4000_0000));
+        assert!(released.guard_page(0x4000_0000));
+        released.release();
+        assert!(released.pages.pages.is_empty());
     }
 
     #[test]

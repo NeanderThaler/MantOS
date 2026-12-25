@@ -8,11 +8,14 @@ description: Test a MantOS worktree in a copy (shared code, both kernels, all pr
 Run from Windows. The scripts run in WSL and test a copy, so the worktree stays clean and several worktrees can be tested at the same time.
 
 ```powershell
-wsl.exe bash -l /mnt/c/Projects/WORKTREE/.github/skills/mantos-checks/check.sh /mnt/c/Projects/WORKTREE full
+wsl.exe bash -l /mnt/c/Projects/WORKTREE/.github/skills/mantos-checks/check.sh /mnt/c/Projects/WORKTREE auto
 ```
+
+Use `auto` for a commit or a push. It runs only what the changes need, chosen by [tools/select_tests.py](../../../tools/select_tests.py). A pull request on GitHub runs the same choice; `master` runs everything, and so does a pull request with the label `full-tests`. Give a large merge that label. A path without a rule runs everything. An emulated group which was not chosen has `(not run)` in its name; the other jobs show as skipped.
 
 | Mode | Covers | Time |
 | --- | --- | --- |
+| `auto` | What the changes since `origin/master` need | depends |
 | `quick` | Tests of the shared code and the PC kernel, builds of all kernels | 2 minutes |
 | `pc` | Also the Pi's host tests, all programs, and the PC in QEMU | 8 minutes |
 | `full` | Also every emulated check of the Pi | 20 minutes |

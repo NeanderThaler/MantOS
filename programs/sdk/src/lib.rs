@@ -14,6 +14,9 @@ mod heap;
 pub mod yaml;
 #[path = "../../../kernel/shared/src/message_abi.rs"]
 pub mod message_abi;
+#[path = "../../../kernel/shared/src/audio_abi.rs"]
+pub mod audio_abi;
+pub mod audio;
 #[path = "../../../kernel/shared/src/time.rs"]
 pub mod time;
 
@@ -67,6 +70,7 @@ const SYS_UDP_RECV: u64 = 47;
 const SYS_UDP_CLOSE: u64 = 48;
 const SYS_MEMORY_MAP: u64 = 49;
 const SYS_MEMORY_UNMAP: u64 = 50;
+const SYS_MEMORY_GUARD: u64 = 137;
 const SYS_RUN_WITH_ARGS: u64 = 32;
 const SYS_ARGUMENT_COUNT: u64 = 33;
 const SYS_ARGUMENT: u64 = 34;
@@ -127,6 +131,7 @@ const SYS_RUN_STREAM: u64 = 91;
 const SYS_READ_STDIN: u64 = 92;
 const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
+const SYS_AUDIO: u64 = 136;
 const SYS_RUN_CONTEXT: u64 = 101;
 const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
@@ -1078,6 +1083,11 @@ pub fn memory_unmap(address: usize, length: usize) -> i64 {
         from_usize(address),
         from_usize(length),
     ))
+}
+
+/// Closes one page of extra memory to its program without freeing it.
+pub fn memory_guard(address: usize) -> i64 {
+    signed_result(syscall1(SYS_MEMORY_GUARD, from_usize(address)))
 }
 
 pub fn graphics_info(info: &mut GraphicsInfo) -> bool {

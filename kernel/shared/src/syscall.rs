@@ -64,6 +64,7 @@ pub const SYS_UDP_RECV: u64 = 47;
 pub const SYS_UDP_CLOSE: u64 = 48;
 pub const SYS_MEMORY_MAP: u64 = 49;
 pub const SYS_MEMORY_UNMAP: u64 = 50;
+pub const SYS_MEMORY_GUARD: u64 = 137;
 pub const SYS_TERMINAL_RESIZE: u64 = 51;
 pub const SYS_CONSOLE_SIZE: u64 = 52;
 pub const SYS_WAIT_EVENT: u64 = 53;
@@ -114,6 +115,7 @@ pub const SYS_RUN_STREAM: u64 = 91;
 pub const SYS_READ_STDIN: u64 = 92;
 pub const SYS_WRITE_ERROR: u64 = 93;
 pub const SYS_WAIT_EVENT_KIND: u64 = 94;
+pub const SYS_AUDIO: u64 = 136;
 pub const SYS_RUN_CONTEXT: u64 = 101;
 pub const SYS_ENVIRONMENT_COUNT: u64 = 102;
 pub const SYS_ENVIRONMENT: u64 = 103;
@@ -210,6 +212,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
             let mask = u32::try_from(second).unwrap_or(0);
             u64::from(T::wait_event_kind(requested, mask))
         }
+        SYS_AUDIO => crate::audio::call::<T>(first),
         SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
         SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),

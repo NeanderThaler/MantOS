@@ -1,21 +1,25 @@
 //! USB host controller (xHCI) of the PC, polled.
 //!
 //! Takes the controller over, reports what is plugged into its root ports, and reads
-//! boot keyboards and mice at every timer tick. It runs only on request (`usb` in the
-//! kernel shell), because taking the controller over ends the BIOS emulation of USB
-//! keyboards and mice.
+//! boot keyboards and mice at every timer tick. It runs when the system starts, unless
+//! the settings switch it off. Taking the controller over ends the BIOS emulation of
+//! USB keyboards and mice.
 
 use core::fmt::Write;
 use core::sync::atomic::{compiler_fence, AtomicBool, Ordering};
 
+use mantos_core::settings;
+use mantos_core::usb::{Error, Setup};
+use mantos_core::usb_storage::{find_storage, Endpoints, StorageHost};
 use mantos_core::hid::{
     find_boot_hids, BootKeyboard, Endpoint, HidInterface, KeyEvents, MouseEvent,
     BOOT_KEYBOARD_REPORT_LEN,
 };
 
+use crate::drivers::usb_disk::{self, Pipe, Transfer};
 use crate::drivers::{keyboard, mouse, pci, timer};
 use crate::fault::Console;
-use crate::process::physical;
+use crate::process::{physical, Pc};
 
 const XHCI_CLASS: u32 = 0x0c_03_30;
 const VENDOR_INTEL: u16 = 0x8086;
@@ -51,77 +55,39 @@ const TRB_DATA: u32 = 3;
 const TRB_STATUS: u32 = 4;
 const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
+const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_CONFIGURE_ENDPOINT: u32 = 12;
+const TRB_RESET_ENDPOINT: u32 = 14;
+const TRB_SET_DEQUEUE: u32 = 16;
 const TRB_EVALUATE_CONTEXT: u32 = 13;
 const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_COMMAND_COMPLETION: u32 = 33;
 const CYCLE: u32 = 1;
 const TOGGLE_CYCLE: u32 = 1 << 1;
+const BLOCK_SET_ADDRESS: u32 = 1 << 9;
 const INTERRUPT_ON_COMPLETION: u32 = 1 << 5;
 const IMMEDIATE_DATA: u32 = 1 << 6;
 const DIRECTION_IN: u32 = 1 << 16;
 const INTERRUPT_ON_SHORT: u32 = 1 << 2;
 const SUCCESS: u32 = 1;
 const SHORT_PACKET: u32 = 13;
+const STALLED: u32 = 6;
+/// Pages of the buffer for the storage device: 16 KiB, which holds one command and
+/// does not cross a 64 KiB line.
+const BUFFER_ORDER: usize = 2;
+const BUFFER_BYTES: usize = 4096 << BUFFER_ORDER;
 
 const RING_ENTRIES: usize = 256;
+/// Tries to read a device, each after a new reset of its port.
+const TRIES: u32 = 3;
 const MAX_SLOTS: u32 = 16;
 const MAX_INPUTS: usize = 8;
-const MAX_DEVICES: usize = 4;
-const MAX_CONFIG_DESCRIPTOR: usize = 4096;
-/// Hundredths of a second.
-const TIME_LIMIT: u64 = 100;
-const TIME_LIMIT_US: u64 = 1_000_000;
-
 const QCA9377_VENDOR: u16 = 0x057c;
 const QCA9377_PRODUCT: u16 = 0x8602;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TransferError {
-    Busy,
-    Timeout,
-    Stalled,
-    ShortTransfer,
-    InvalidEndpoint,
-    NoDevice,
-    InvalidLength,
-}
-
-struct UsbEndpoint {
-    ring: Ring,
-    buffer: u64,
-    number: u8,
-    direction_in: bool,
-    bulk: bool,
-    packet_size: u16,
-    max_burst: u8,
-}
-
-/// A configured USB device. Endpoint numbers in this table are xHCI context
-/// numbers: `2 * endpoint_number + direction`.
-pub struct UsbDevice {
-    slot: u32,
-    speed: u32,
-    configuration: u8,
-    control_ring: Ring,
-    input: u64,
-    output: u64,
-    io: u64,
-    endpoints: [Option<UsbEndpoint>; 32],
-    descriptor: [u8; MAX_CONFIG_DESCRIPTOR],
-    descriptor_len: usize,
-}
-
-impl UsbDevice {
-    pub fn slot(&self) -> u32 { self.slot }
-    pub fn configuration(&self) -> u8 { self.configuration }
-    pub fn descriptor(&self) -> &[u8] { &self.descriptor[..self.descriptor_len] }
-
-    fn endpoint(&self, context: u8) -> Option<&UsbEndpoint> {
-        self.endpoints.get(usize::from(context)).and_then(Option::as_ref)
-    }
-}
+const QCA_BUFFER_BYTES: usize = 4096;
+/// Hundredths of a second.
+const TIME_LIMIT: u64 = 100;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -172,114 +138,6 @@ fn speed_name(speed: u32) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy)]
-struct EndpointDescription {
-    number: u8,
-    direction_in: bool,
-    bulk: bool,
-    packet_size: u16,
-    interval: u8,
-    max_burst: u8,
-}
-
-struct QcaLayout {
-    configuration: u8,
-    endpoints: [Option<EndpointDescription>; 32],
-    len: usize,
-}
-
-fn qca_context(number: u8, direction_in: bool) -> u8 {
-    2 * (number & 0x0f) + u8::from(direction_in)
-}
-
-fn round_down_power_of_two(value: u16) -> u16 {
-    if value == 0 { return 0; }
-    1 << (15 - value.leading_zeros())
-}
-
-fn high_speed_bulk_interval(value: u8) -> u32 {
-    if value == 0 { 0 } else { (7 - value.leading_zeros()).min(15) }
-}
-
-fn parse_qca_descriptor(bytes: &[u8], speed: u32) -> Option<QcaLayout> {
-    if bytes.len() < 9 || bytes[0] != 9 || bytes[1] != 2 {
-        return None;
-    }
-    let total = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
-    if total < 9 || total > bytes.len() || total > MAX_CONFIG_DESCRIPTOR {
-        return None;
-    }
-    let mut layout = QcaLayout {
-        configuration: bytes[5],
-        endpoints: [const { None }; 32],
-        len: 0,
-    };
-    let mut descriptors = &bytes[9..total];
-    let mut alternate_zero = false;
-    let mut pending_burst: Option<u8> = None;
-    let mut last_context: Option<usize> = None;
-    while !descriptors.is_empty() {
-        let length = usize::from(descriptors[0]);
-        if length < 2 || length > descriptors.len() {
-            return None;
-        }
-        let (descriptor, rest) = descriptors.split_at(length);
-        descriptors = rest;
-        match descriptor[1] {
-            4 if length == 9 => {
-                alternate_zero = descriptor[3] == 0;
-                pending_burst = None;
-                last_context = None;
-            }
-            5 if length >= 7 && alternate_zero => {
-                let number = descriptor[2] & 0x0f;
-                let direction_in = descriptor[2] & 0x80 != 0;
-                let kind = descriptor[3] & 3;
-                if number == 0 || (kind != 2 && kind != 3) {
-                    pending_burst = None;
-                    last_context = None;
-                    continue;
-                }
-                let context = qca_context(number, direction_in);
-                if layout.endpoints[usize::from(context)].is_some() {
-                    return None;
-                }
-                let packet_size = u16::from_le_bytes([descriptor[4], descriptor[5]]) & 0x07ff;
-                if packet_size == 0 {
-                    return None;
-                }
-                let max_burst = if speed >= 4 {
-                    pending_burst.unwrap_or(0)
-                } else {
-                    0
-                };
-                pending_burst = None;
-                layout.endpoints[usize::from(context)] = Some(EndpointDescription {
-                    number,
-                    direction_in,
-                    bulk: kind == 2,
-                    packet_size,
-                    interval: descriptor[6],
-                    max_burst,
-                });
-                layout.len += 1;
-                last_context = Some(usize::from(context));
-            }
-            48 if length == 6 && alternate_zero => {
-                if let Some(context) = last_context {
-                    if let Some(endpoint) = layout.endpoints[context].as_mut() {
-                        if speed >= 4 {
-                            endpoint.max_burst = descriptor[2];
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (layout.len != 0).then_some(layout)
-}
-
 /// The polling interval of an interrupt endpoint as a power of two of 125 µs.
 fn interval(speed: u32, told: u8) -> u32 {
     match speed {
@@ -297,15 +155,18 @@ fn mouse_report(report: &[u8]) -> Option<MouseEvent> {
 }
 
 fn send_keys(events: KeyEvents) {
+    let saved = crate::sched::interrupt_save();
     for event in events.as_slice() {
         if event.extended {
             keyboard::take(0xe0);
         }
         keyboard::take(if event.pressed { event.scancode } else { event.scancode | 0x80 });
     }
+    crate::sched::interrupt_restore(saved);
 }
 
 fn send_mouse(event: MouseEvent) {
+    let saved = crate::sched::interrupt_save();
     mouse::enqueue(mouse::MouseEvent {
         dx: event.dx,
         dy: event.dy,
@@ -315,6 +176,28 @@ fn send_mouse(event: MouseEvent) {
         overflow: event.overflow,
         wheel: event.wheel,
     });
+    crate::sched::interrupt_restore(saved);
+}
+
+/// The storage device: its rings, and the transfer that is under way.
+struct Disk {
+    slot: u32,
+    interface: u8,
+    /// Endpoint numbers for input and output.
+    numbers: [u8; 2],
+    control: Ring,
+    /// Input and output.
+    rings: [Ring; 2],
+    buffer: u64,
+    /// The device context index and, once it has arrived, the completion.
+    waiting: Option<(u32, Option<(u32, u32)>)>,
+}
+
+impl Disk {
+    /// The device context index of an endpoint.
+    fn index(&self, input: bool) -> u32 {
+        2 * u32::from(self.numbers[usize::from(!input)]) + u32::from(input)
+    }
 }
 
 /// One interrupt endpoint of a keyboard or mouse.
@@ -424,6 +307,114 @@ impl Ring {
     }
 }
 
+#[derive(Clone, Copy)]
+struct QcaEndpointDescription {
+    direction_in: bool,
+    packet_size: u16,
+    interval: u8,
+    max_burst: u8,
+}
+
+struct QcaLayout {
+    configuration: u8,
+    endpoints: [Option<QcaEndpointDescription>; 32],
+    len: usize,
+}
+
+fn qca_context(number: u8, direction_in: bool) -> u8 {
+    2 * (number & 0x0f) + u8::from(direction_in)
+}
+
+fn round_down_power_of_two(value: u16) -> u16 {
+    if value == 0 { 0 } else { 1 << (15 - value.leading_zeros()) }
+}
+
+fn high_speed_bulk_interval(value: u8) -> u32 {
+    if value == 0 { 0 } else { (7 - value.leading_zeros()).min(15) }
+}
+
+/// Selects the bulk endpoints of the QCA configuration, not just any HID endpoints.
+fn parse_qca_descriptor(bytes: &[u8], speed: u32) -> Option<QcaLayout> {
+    if bytes.len() < 9 || bytes[0] != 9 || bytes[1] != 2 {
+        return None;
+    }
+    let total = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+    if total < 9 || total > bytes.len() || total > QCA_BUFFER_BYTES {
+        return None;
+    }
+    let mut layout = QcaLayout {
+        configuration: bytes[5],
+        endpoints: [const { None }; 32],
+        len: 0,
+    };
+    let mut descriptors = &bytes[9..total];
+    let mut interface_zero = false;
+    let mut last_context = None;
+    while !descriptors.is_empty() {
+        let length = usize::from(descriptors[0]);
+        if length < 2 || length > descriptors.len() {
+            return None;
+        }
+        let (descriptor, rest) = descriptors.split_at(length);
+        descriptors = rest;
+        match descriptor[1] {
+            4 if length == 9 => {
+                interface_zero = descriptor[3] == 0;
+                last_context = None;
+            }
+            5 if length >= 7 && interface_zero => {
+                let number = descriptor[2] & 0x0f;
+                let direction_in = descriptor[2] & 0x80 != 0;
+                let kind = descriptor[3] & 3;
+                if number == 0 || kind != 2 {
+                    last_context = None;
+                    continue;
+                }
+                let context = usize::from(qca_context(number, direction_in));
+                if layout.endpoints[context].is_some() {
+                    return None;
+                }
+                let packet_size = u16::from_le_bytes([descriptor[4], descriptor[5]]) & 0x07ff;
+                if packet_size == 0 {
+                    return None;
+                }
+                layout.endpoints[context] = Some(QcaEndpointDescription {
+                    direction_in,
+                    packet_size,
+                    interval: descriptor[6],
+                    max_burst: 0,
+                });
+                layout.len += 1;
+                last_context = Some(context);
+            }
+            48 if length == 6 && interface_zero => {
+                if let Some(context) = last_context {
+                    if speed >= 4 {
+                        if let Some(endpoint) = layout.endpoints[context].as_mut() {
+                            endpoint.max_burst = descriptor[2];
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (layout.len != 0).then_some(layout)
+}
+
+struct QcaEndpoint {
+    ring: Ring,
+    buffer: u64,
+    direction_in: bool,
+}
+
+struct QcaDevice {
+    slot: u32,
+    control: Ring,
+    io: u64,
+    endpoints: [Option<QcaEndpoint>; 32],
+}
+
 struct Controller {
     operational: u64,
     doorbells: u64,
@@ -436,7 +427,10 @@ struct Controller {
     event_next: usize,
     event_cycle: u32,
     inputs: [Option<Input>; MAX_INPUTS],
-    devices: [Option<UsbDevice>; MAX_DEVICES],
+    disk: Option<Disk>,
+    qca9377: Option<QcaDevice>,
+    /// The completion code of the last command or control transfer; 0 without one.
+    code: u32,
 }
 
 impl Controller {
@@ -500,6 +494,7 @@ impl Controller {
                 if event.control >> 10 & 0x3f == kind && event.parameter == request {
                     return Some(event);
                 }
+                self.handle(event);
             }
         }
         None
@@ -510,76 +505,124 @@ impl Controller {
         let request = self.commands.push(parameter, 0, control);
         compiler_fence(Ordering::SeqCst);
         self.write(self.doorbells, 0);
+        self.code = 0;
         let event = self.answer(TRB_COMMAND_COMPLETION, request)?;
+        self.code = event.status >> 24;
         (event.status >> 24 == SUCCESS).then_some(event.control >> 24)
     }
 
-    /// A control transfer on the default endpoint. The data direction is taken
-    /// from `bmRequestType`; the status stage has the opposite direction.
+    /// A control transfer on the default endpoint. The data direction comes from
+    /// the setup packet; both data and status completions are correlated by TRB address.
     fn control_transfer(
         &mut self,
         slot: u32,
         ring: &mut Ring,
         setup: [u8; 8],
         buffer: u64,
-    ) -> Result<usize, TransferError> {
+    ) -> Result<usize, Error> {
         let length = u32::from(u16::from_le_bytes([setup[6], setup[7]]));
-        if length > MAX_CONFIG_DESCRIPTOR as u32 {
-            return Err(TransferError::InvalidLength);
+        if length as usize > QCA_BUFFER_BYTES {
+            return Err(Error::Buffer);
         }
         let input = setup[0] & 0x80 != 0;
-        let transfer_type = if length == 0 { 0 } else if input { 3 << 16 } else { 2 << 16 };
-        ring.push(
-            u64::from_le_bytes(setup),
-            8,
-            TRB_SETUP << 10 | IMMEDIATE_DATA | transfer_type,
-        );
-        let mut data_request = 0;
-        if length != 0 {
-            let direction = if input { DIRECTION_IN } else { 0 };
-            let short = if input { INTERRUPT_ON_SHORT } else { 0 };
-            data_request = ring.push(buffer, length, TRB_DATA << 10 | direction | short);
-        }
+        let kind = if length == 0 {
+            0
+        } else if input {
+            3 << 16
+        } else {
+            2 << 16
+        };
+        ring.push(u64::from_le_bytes(setup), 8, TRB_SETUP << 10 | IMMEDIATE_DATA | kind);
+        let data_request = if length != 0 {
+            let direction = if input { DIRECTION_IN | INTERRUPT_ON_SHORT } else { 0 };
+            Some(ring.push(
+                buffer,
+                length,
+                TRB_DATA << 10 | direction | INTERRUPT_ON_COMPLETION,
+            ))
+        } else {
+            None
+        };
         let back = if length != 0 && input { 0 } else { DIRECTION_IN };
-        let status_request = ring.push(0, 0, TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back);
+        let status_request = ring.push(
+            0,
+            0,
+            TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back,
+        );
         compiler_fence(Ordering::SeqCst);
         self.write(self.doorbells + u64::from(slot) * 4, 1);
-        let start = timer::clock_us();
-        let mut actual = None;
-        while timer::clock_us().wrapping_sub(start) <= TIME_LIMIT_US {
+        self.code = 0;
+        let start = timer::ticks();
+        let mut data_done = data_request.is_none();
+        let mut status_done = false;
+        let mut actual = 0usize;
+        while timer::ticks().wrapping_sub(start) <= TIME_LIMIT {
             if let Some(event) = self.event() {
-                if event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
+                let transfer = event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
                     && event.control >> 24 == slot
-                    && event.control >> 16 & 0x1f == 1
-                    && (event.parameter == data_request || event.parameter == status_request)
-                {
-                    let status = event.status >> 24;
-                    if status != SUCCESS && status != SHORT_PACKET {
-                        return Err(TransferError::Stalled);
+                    && event.control >> 16 & 0x1f == 1;
+                let data_event = data_request.is_some_and(|request| event.parameter == request);
+                let status_event = event.parameter == status_request;
+                if transfer && (data_event || status_event) {
+                    self.code = event.status >> 24;
+                    if !matches!(self.code, SUCCESS | SHORT_PACKET) {
+                        return Err(if self.code == STALLED { Error::Stall } else { Error::Transfer });
                     }
-                    if event.parameter == data_request {
+                    if data_event {
                         let remaining = (event.status & 0x00ff_ffff) as usize;
-                        actual = Some((length as usize).saturating_sub(remaining));
-                    } else if event.parameter == status_request {
-                        // Linux keeps the length from a short data event and
-                        // otherwise reports the full requested length.
-                        return Ok(actual.unwrap_or(length as usize));
+                        actual = if self.code == SHORT_PACKET {
+                            (length as usize).saturating_sub(remaining)
+                        } else {
+                            length as usize
+                        };
+                        data_done = true;
+                    } else {
+                        status_done = true;
                     }
+                    if data_done && status_done {
+                        return Ok(actual);
+                    }
+                } else {
+                    self.handle(event);
                 }
+            } else {
+                core::hint::spin_loop();
             }
         }
-        Err(TransferError::Timeout)
+        Err(Error::Timeout)
     }
 
+    /// A control transfer on the default endpoint: reads up to 4096 bytes into
+    /// `buffer`, or with a length of 0 only sends the request.
     fn control(&mut self, slot: u32, ring: &mut Ring, setup: [u8; 8], buffer: u64) -> bool {
         self.control_transfer(slot, ring, setup, buffer).is_ok()
     }
 
-    /// Gives the device on a port an address and reports what it says it is.
-    fn describe(&mut self, port: u32, speed: u32) -> Option<()> {
-        let slot = self.command(0, TRB_ENABLE_SLOT << 10)?;
-        let (input, output, buffer) = (page()?, page()?, page()?);
-        let mut ring = Ring::new()?;
+    /// Gives the device on a port an address and reports what it says it is. On
+    /// failure, the step that did not work. After the first try, the device is asked
+    /// once before it gets its address, which some need.
+    fn describe(&mut self, port: u32, speed: u32, attempt: u32) -> Result<(), &'static str> {
+        let slot = self.command(0, TRB_ENABLE_SLOT << 10).ok_or("enable slot")?;
+        let done = self.describe_slot(slot, port, speed, attempt);
+        if done.is_err() {
+            let code = self.code;
+            let _ = self.command(0, TRB_DISABLE_SLOT << 10 | slot << 24);
+            self.code = code;
+        }
+        done
+    }
+
+    fn describe_slot(
+        &mut self,
+        slot: u32,
+        port: u32,
+        speed: u32,
+        attempt: u32,
+    ) -> Result<(), &'static str> {
+        const MEMORY: &str = "no memory";
+        let (input, output, buffer) =
+            (page().ok_or(MEMORY)?, page().ok_or(MEMORY)?, page().ok_or(MEMORY)?);
+        let mut ring = Ring::new().ok_or(MEMORY)?;
         store(self.contexts, slot as usize * 8, output);
         // Add the slot context and the control endpoint.
         store(input, 4, 3u32);
@@ -592,12 +635,24 @@ impl Controller {
         store(input, endpoint + 4, 3u32 << 1 | 4 << 3 | packet << 16);
         store(input, endpoint + 8, ring.page | u64::from(CYCLE));
         store(input, endpoint + 16, 8u32);
-        self.command(input, TRB_ADDRESS_DEVICE << 10 | slot << 24)?;
-
         // GET_DESCRIPTOR (device): the first 8 bytes hold the real packet size.
         let get = |length: u8| [0x80, 6, 0, 1, 0, 0, length, 0];
+        if attempt > 1 {
+            self.command(input, TRB_ADDRESS_DEVICE << 10 | BLOCK_SET_ADDRESS | slot << 24)
+                .ok_or("default address")?;
+            if !self.control(slot, &mut ring, get(8), buffer) {
+                return Err("descriptor without address");
+            }
+            // The ring goes on behind what has just been used.
+            let next = ring.page + (ring.next * size_of::<Trb>()) as u64;
+            store(input, endpoint + 8, next | u64::from(ring.cycle));
+        }
+        self.command(input, TRB_ADDRESS_DEVICE << 10 | slot << 24)
+            .ok_or("address device")?;
+        // The device may take its time before it answers at the new address.
+        pause(if attempt < TRIES { 2 } else { 20 });
         if !self.control(slot, &mut ring, get(8), buffer) {
-            return None;
+            return Err("short descriptor");
         }
         let told = u32::from(load::<u8>(buffer, 7));
         let told = if speed >= 4 { 1 << told.min(10) } else { told };
@@ -605,10 +660,11 @@ impl Controller {
             packet = told;
             store(input, 4, 2u32);
             store(input, endpoint + 4, 3u32 << 1 | 4 << 3 | packet << 16);
-            self.command(input, TRB_EVALUATE_CONTEXT << 10 | slot << 24)?;
+            self.command(input, TRB_EVALUATE_CONTEXT << 10 | slot << 24)
+                .ok_or("packet size")?;
         }
         if !self.control(slot, &mut ring, get(18), buffer) {
-            return None;
+            return Err("device descriptor");
         }
         let vendor = u16::from_le(load::<u16>(buffer, 8));
         let product = u16::from_le(load::<u16>(buffer, 10));
@@ -619,36 +675,55 @@ impl Controller {
             speed_name(speed)
         );
         if vendor == QCA9377_VENDOR && product == QCA9377_PRODUCT {
-            if let Some(device) = self.set_up_qca(slot, speed, &mut ring, input, output, buffer) {
-                if let Some(place) = self.devices.iter_mut().find(|place| place.is_none()) {
-                    *place = Some(device);
-                    let _ = write!(Console, ", QCA9377 Wi-Fi");
-                }
+            if let Some(device) = self.set_up_qca(slot, speed, &mut ring, input, buffer) {
+                self.qca9377 = Some(device);
+                let _ = write!(Console, ", QCA9377 Wi-Fi");
             } else {
                 let _ = write!(Console, ", cannot configure QCA9377");
             }
         } else {
-            self.set_up_inputs(slot, speed, &mut ring, input, buffer);
+            self.configure(slot, speed, ring, input, buffer);
         }
         let _ = writeln!(Console);
-        Some(())
+        Ok(())
     }
 
-    /// Configures the boot keyboard and mouse interfaces of a device, if it has any.
-    fn set_up_inputs(&mut self, slot: u32, speed: u32, ring: &mut Ring, input: u64, buffer: u64) {
+    /// Resets a port and waits until the device has recovered.
+    fn reset_port(&mut self, port: u32) {
+        self.set_port(port, PORT_RESET);
+        wait(|| self.port(port) & PORT_RESET == 0 && self.port(port) & ENABLED != 0);
+        pause(5);
+    }
+
+    /// Configures a device that is a storage device, a keyboard or a mouse.
+    fn configure(&mut self, slot: u32, speed: u32, mut ring: Ring, input: u64, buffer: u64) {
         let get = |length: u16| {
             let [low, high] = length.to_le_bytes();
             [0x80, 6, 0, 2, 0, 0, low, high]
         };
-        if !self.control(slot, ring, get(9), buffer) {
+        if !self.control(slot, &mut ring, get(9), buffer) {
             return;
         }
         let total = u16::from_le(load::<u16>(buffer, 2)).clamp(9, 4096);
-        if !self.control(slot, ring, get(total), buffer) {
+        if !self.control(slot, &mut ring, get(total), buffer) {
             return;
         }
         let descriptor =
             unsafe { core::slice::from_raw_parts(pointer::<u8>(buffer, 0), usize::from(total)) };
+        let valid = |packet: u16| match speed {
+            1 => matches!(packet, 8 | 16 | 32 | 64),
+            3 => packet == 512,
+            4.. => packet == 1024,
+            _ => false,
+        };
+        if self.disk.is_none() {
+            if let Ok(Some(found)) = find_storage(descriptor, valid) {
+                let done = self.set_up_disk(slot, speed, ring, input, found);
+                let text = if done { ", storage" } else { ", cannot configure" };
+                let _ = write!(Console, "{text}");
+                return;
+            }
+        }
         let Ok(found) = find_boot_hids(descriptor) else {
             return;
         };
@@ -687,7 +762,7 @@ impl Controller {
         let slot_context = self.context_size;
         store(input, slot_context, speed << 20 | last << 27);
         if self.command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24).is_none()
-            || !self.control(slot, ring, [0, 9, configuration, 0, 0, 0, 0, 0], buffer)
+            || !self.control(slot, &mut ring, [0, 9, configuration, 0, 0, 0, 0, 0], buffer)
         {
             let _ = write!(Console, ", cannot configure");
             return;
@@ -698,7 +773,7 @@ impl Controller {
             };
             // SET_PROTOCOL: the fixed boot reports.
             let boot = [0x21, 0x0b, 0, 0, hid.interface, 0, 0, 0];
-            if !self.control(slot, ring, boot, buffer) {
+            if !self.control(slot, &mut ring, boot, buffer) {
                 let _ = write!(Console, ", cannot select the boot protocol");
                 return;
             }
@@ -713,125 +788,6 @@ impl Controller {
                 *place = Some(input);
             }
         }
-    }
-
-    fn set_up_qca(
-        &mut self,
-        slot: u32,
-        speed: u32,
-        ring: &mut Ring,
-        input: u64,
-        output: u64,
-        buffer: u64,
-    ) -> Option<UsbDevice> {
-        let get = |length: u16| {
-            let [low, high] = length.to_le_bytes();
-            [0x80, 6, 0, 2, 0, 0, low, high]
-        };
-        match self.control_transfer(slot, ring, get(9), buffer) {
-            Ok(length) if length == 9 => {}
-            _ => return None,
-        }
-        let total = usize::from(u16::from_le_bytes([load::<u8>(buffer, 2), load::<u8>(buffer, 3)]));
-        if total < 9 || total > MAX_CONFIG_DESCRIPTOR {
-            return None;
-        }
-        match self.control_transfer(slot, ring, get(total as u16), buffer) {
-            Ok(length) if length == total => {}
-            _ => return None,
-        }
-        let descriptor = unsafe {
-            core::slice::from_raw_parts(pointer::<u8>(buffer, 0), total)
-        };
-        let layout = parse_qca_descriptor(descriptor, speed)?;
-        let mut endpoints: [Option<UsbEndpoint>; 32] = [const { None }; 32];
-        let mut add = 1u32;
-        let mut last = 1u32;
-        for context in 0..32 {
-            let Some(description) = layout.endpoints[context] else { continue };
-            let (Some(endpoint_ring), Some(endpoint_buffer)) = (Ring::new(), page()) else {
-                return None;
-            };
-            let packet_size = if speed == 3 && description.bulk {
-                512
-            } else if speed == 1 && description.bulk {
-                u32::from(round_down_power_of_two(description.packet_size))
-            } else {
-                u32::from(description.packet_size)
-            };
-            let packet_size = if speed == 1 && description.bulk {
-                packet_size.clamp(8, 64)
-            } else {
-                packet_size
-            };
-            let endpoint_type = match (description.bulk, description.direction_in) {
-                (true, true) => 6,
-                (true, false) => 2,
-                (false, true) => 7,
-                (false, false) => 3,
-            };
-            let endpoint_interval = if description.bulk {
-                if speed == 3 { high_speed_bulk_interval(description.interval) } else { 0 }
-            } else {
-                interval(speed, description.interval)
-            };
-            let at = (context as usize + 1) * self.context_size;
-            store(input, at, endpoint_interval << 16);
-            store(
-                input,
-                at + 4,
-                3u32 << 1
-                    | endpoint_type << 3
-                    | u32::from(description.max_burst) << 8
-                    | packet_size << 16,
-            );
-            store(input, at + 8, endpoint_ring.page | u64::from(CYCLE));
-            store(input, at + 16, packet_size << 16 | packet_size);
-            add |= 1 << context;
-            last = last.max(context as u32);
-            endpoints[context] = Some(UsbEndpoint {
-                ring: endpoint_ring,
-                buffer: endpoint_buffer,
-                number: description.number,
-                direction_in: description.direction_in,
-                bulk: description.bulk,
-                packet_size: description.packet_size,
-                max_burst: description.max_burst,
-            });
-        }
-        store(input, 4, add);
-        let slot_context = self.context_size;
-        let old = load::<u32>(input, slot_context);
-        store(input, slot_context, (old & !(0x1f << 27)) | last << 27);
-        if self.command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24).is_none()
-            || !self.control(
-                slot,
-                ring,
-                [0, 9, layout.configuration, 0, 0, 0, 0, 0],
-                buffer,
-            )
-        {
-            return None;
-        }
-        // EP0 was configured with `ring`; keep that exact ring in the device.
-        let control_ring = core::mem::replace(
-            ring,
-            Ring { page: 0, next: 0, cycle: CYCLE },
-        );
-        let mut device = UsbDevice {
-            slot,
-            speed,
-            configuration: layout.configuration,
-            control_ring,
-            input,
-            output,
-            io: buffer,
-            endpoints,
-            descriptor: [0; MAX_CONFIG_DESCRIPTOR],
-            descriptor_len: total,
-        };
-        device.descriptor[..total].copy_from_slice(descriptor);
-        Some(device)
     }
 
     /// Asks for the next report of one input.
@@ -849,37 +805,53 @@ impl Controller {
         self.write(self.doorbells + u64::from(slot) * 4, endpoint);
     }
 
-    /// Takes the reports that have arrived. True if there was input.
-    fn poll(&mut self, now_ms: u64) -> bool {
+    /// Deals with a completed transfer of an input or of the storage device. True
+    /// if it was input.
+    fn handle(&mut self, event: Trb) -> bool {
+        if event.control >> 10 & 0x3f != TRB_TRANSFER_EVENT {
+            return false;
+        }
+        let (slot, endpoint) = (event.control >> 24, event.control >> 16 & 0x1f);
+        let (code, left) = (event.status >> 24, event.status & 0x00ff_ffff);
+        if let Some(disk) = self.disk.as_mut() {
+            if let Some((waiting, result)) = disk.waiting.as_mut() {
+                if disk.slot == slot && *waiting == endpoint {
+                    *result = Some((code, left));
+                    return false;
+                }
+            }
+        }
+        let Some(index) = self.inputs.iter().position(|input| {
+            input
+                .as_ref()
+                .is_some_and(|input| input.slot == slot && input.endpoint == endpoint)
+        }) else {
+            return false;
+        };
+        let Some(input) = self.inputs[index].as_mut() else {
+            return false;
+        };
+        if matches!(code, SUCCESS | SHORT_PACKET) {
+            let count = input.length.saturating_sub(left);
+            input.report(count as usize, timer::ticks().wrapping_mul(10));
+            self.arm(index);
+        } else {
+            input.release();
+            self.inputs[index] = None;
+        }
+        true
+    }
+
+    /// Takes what has arrived. True if there was input.
+    fn poll(&mut self) -> bool {
         let mut any = false;
         for _ in 0..32 {
             let Some(event) = self.event() else {
                 break;
             };
-            if event.control >> 10 & 0x3f != TRB_TRANSFER_EVENT {
-                continue;
-            }
-            let (slot, endpoint) = (event.control >> 24, event.control >> 16 & 0x1f);
-            let Some(index) = self.inputs.iter().position(|input| {
-                input
-                    .as_ref()
-                    .is_some_and(|input| input.slot == slot && input.endpoint == endpoint)
-            }) else {
-                continue;
-            };
-            any = true;
-            let Some(input) = self.inputs[index].as_mut() else {
-                continue;
-            };
-            if matches!(event.status >> 24, SUCCESS | SHORT_PACKET) {
-                let count = input.length.saturating_sub(event.status & 0x00ff_ffff);
-                input.report(count as usize, now_ms);
-                self.arm(index);
-            } else {
-                input.release();
-                self.inputs[index] = None;
-            }
+            any |= self.handle(event);
         }
+        let now_ms = timer::ticks().wrapping_mul(10);
         for input in self.inputs.iter_mut().flatten() {
             if let Some(keys) = input.keyboard.as_mut() {
                 let events = keys.repeat(now_ms);
@@ -890,36 +862,194 @@ impl Controller {
         any
     }
 
-    fn device_control(
+    /// Configures the two bulk endpoints of a storage device.
+    fn set_up_disk(
         &mut self,
-        device: &mut UsbDevice,
+        slot: u32,
+        speed: u32,
+        control: Ring,
+        input: u64,
+        found: Endpoints,
+    ) -> bool {
+        let buffer = physical::allocate_block(BUFFER_ORDER)
+            .map(|pointer| pointer as u64 - physical::DIRECT_MAP);
+        let (Some(into), Some(out), Some(buffer)) = (Ring::new(), Ring::new(), buffer) else {
+            return false;
+        };
+        let disk = Disk {
+            slot,
+            interface: found.interface,
+            numbers: [found.input, found.output],
+            control,
+            rings: [into, out],
+            buffer,
+            waiting: None,
+        };
+        let mut add = 1u32;
+        let mut last = 1;
+        for (from, packet) in [(true, found.input_packet), (false, found.output_packet)] {
+            let index = disk.index(from);
+            let ring = &disk.rings[usize::from(!from)];
+            let at = (index as usize + 1) * self.context_size;
+            // Bulk OUT is type 2, bulk IN type 6; three tries.
+            let kind = if from { 6 } else { 2 };
+            store(input, at, 0u32);
+            store(input, at + 4, 3u32 << 1 | kind << 3 | (packet as u32) << 16);
+            store(input, at + 8, ring.page | u64::from(CYCLE));
+            store(input, at + 16, 3072u32);
+            add |= 1 << index;
+            last = last.max(index);
+        }
+        store(input, 4, add);
+        store(input, self.context_size, speed << 20 | last << 27);
+        self.disk = Some(disk);
+        let configured = self
+            .command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24)
+            .is_some();
+        let setup = [0, 9, found.configuration, 0, 0, 0, 0, 0];
+        if configured && self.disk_control(setup) {
+            return true;
+        }
+        self.disk = None;
+        false
+    }
+
+    /// A control request without data to the storage device.
+    fn disk_control(&mut self, setup: [u8; 8]) -> bool {
+        let Some(mut disk) = self.disk.take() else {
+            return false;
+        };
+        let done = self.control(disk.slot, &mut disk.control, setup, 0);
+        self.disk = Some(disk);
+        done
+    }
+
+    /// Configures the QCA9377's bulk endpoints and keeps its control ring alive.
+    fn set_up_qca(
+        &mut self,
+        slot: u32,
+        speed: u32,
+        ring: &mut Ring,
+        input: u64,
+        buffer: u64,
+    ) -> Option<QcaDevice> {
+        if self.qca9377.is_some() {
+            return None;
+        }
+        let get = |length: u16| {
+            let [low, high] = length.to_le_bytes();
+            [0x80, 6, 0, 2, 0, 0, low, high]
+        };
+        if self.control_transfer(slot, ring, get(9), buffer).ok()? != 9 {
+            return None;
+        }
+        let total = usize::from(u16::from_le_bytes([
+            load::<u8>(buffer, 2),
+            load::<u8>(buffer, 3),
+        ]));
+        if total < 9 || total > QCA_BUFFER_BYTES
+            || self.control_transfer(slot, ring, get(total as u16), buffer).ok()? != total
+        {
+            return None;
+        }
+        let mut descriptor = [0u8; QCA_BUFFER_BYTES];
+        for (index, byte) in descriptor[..total].iter_mut().enumerate() {
+            *byte = load::<u8>(buffer, index);
+        }
+        let layout = parse_qca_descriptor(&descriptor[..total], speed)?;
+        let mut endpoints: [Option<QcaEndpoint>; 32] = [const { None }; 32];
+        let mut add = 1u32;
+        let mut last = 1u32;
+        for context in 0..32 {
+            let Some(description) = layout.endpoints[context] else { continue };
+            let endpoint_ring = Ring::new()?;
+            let endpoint_buffer = page()?;
+            let packet_size = if speed == 3 {
+                512
+            } else if speed == 1 {
+                u32::from(round_down_power_of_two(description.packet_size)).clamp(8, 64)
+            } else {
+                u32::from(description.packet_size)
+            };
+            let endpoint_type = if description.direction_in { 6 } else { 2 };
+            let endpoint_interval = if speed == 3 {
+                high_speed_bulk_interval(description.interval)
+            } else {
+                0
+            };
+            let at = (context + 1) * self.context_size;
+            store(input, at, endpoint_interval << 16);
+            store(
+                input,
+                at + 4,
+                3u32 << 1
+                    | endpoint_type << 3
+                    | u32::from(description.max_burst) << 8
+                    | packet_size << 16,
+            );
+            store(input, at + 8, endpoint_ring.page | u64::from(CYCLE));
+            store(input, at + 16, packet_size << 16 | packet_size);
+            add |= 1 << context;
+            last = last.max(context as u32);
+            endpoints[context] = Some(QcaEndpoint {
+                ring: endpoint_ring,
+                buffer: endpoint_buffer,
+                direction_in: description.direction_in,
+            });
+        }
+        store(input, 4, add);
+        let slot_context = self.context_size;
+        let old = load::<u32>(input, slot_context);
+        store(input, slot_context, (old & !(0x1f << 27)) | last << 27);
+        if self
+            .command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24)
+            .is_none()
+            || !self.control(
+                slot,
+                ring,
+                [0, 9, layout.configuration, 0, 0, 0, 0, 0],
+                buffer,
+            )
+        {
+            return None;
+        }
+        let control = core::mem::replace(
+            ring,
+            Ring { page: 0, next: 0, cycle: CYCLE },
+        );
+        Some(QcaDevice {
+            slot,
+            control,
+            io: buffer,
+            endpoints,
+        })
+    }
+
+    fn qca_control_inner(
+        &mut self,
+        device: &mut QcaDevice,
         request: u8,
         value: u16,
         index: u16,
         data: &mut [u8],
         input: bool,
-    ) -> Result<usize, TransferError> {
-        if data.len() > MAX_CONFIG_DESCRIPTOR {
-            return Err(TransferError::InvalidLength);
+    ) -> Result<usize, Error> {
+        if data.len() > QCA_BUFFER_BYTES {
+            return Err(Error::Buffer);
         }
-        let length = data.len() as u16;
-        let setup = [
-            if input { 0xc0 } else { 0x40 },
+        let setup = Setup {
+            request_type: if input { 0xc0 } else { 0x40 },
             request,
-            value as u8,
-            (value >> 8) as u8,
-            index as u8,
-            (index >> 8) as u8,
-            length as u8,
-            (length >> 8) as u8,
-        ];
+            value,
+            index,
+        }
+        .bytes(data.len() as u16);
         if !input {
             for (offset, byte) in data.iter().enumerate() {
                 store(device.io, offset, *byte);
             }
         }
-        let result = self.control_transfer(device.slot, &mut device.control_ring, setup, device.io);
-        let actual = result?;
+        let actual = self.control_transfer(device.slot, &mut device.control, setup, device.io)?;
         if input {
             for (offset, byte) in data.iter_mut().enumerate().take(actual) {
                 *byte = load(device.io, offset);
@@ -928,29 +1058,29 @@ impl Controller {
         Ok(actual)
     }
 
-    fn device_bulk(
+    fn qca_bulk_inner(
         &mut self,
-        device: &mut UsbDevice,
+        device: &mut QcaDevice,
         address: u8,
         data: &mut [u8],
-        input: bool,
-    ) -> Result<usize, TransferError> {
-        if data.len() > MAX_CONFIG_DESCRIPTOR {
-            return Err(TransferError::InvalidLength);
+    ) -> Result<usize, Error> {
+        if data.len() > QCA_BUFFER_BYTES {
+            return Err(Error::Buffer);
         }
         if data.is_empty() {
             return Ok(0);
         }
+        let input = address & 0x80 != 0;
         let number = address & 0x0f;
-        if number == 0 || (address & 0x80 != 0) != input {
-            return Err(TransferError::InvalidEndpoint);
+        if number == 0 {
+            return Err(Error::Unsupported);
         }
-        let context = 2 * number + u8::from(input);
-        let Some(endpoint) = device.endpoints.get_mut(usize::from(context)).and_then(Option::as_mut) else {
-            return Err(TransferError::InvalidEndpoint);
+        let context = usize::from(qca_context(number, input));
+        let Some(endpoint) = device.endpoints.get_mut(context).and_then(Option::as_mut) else {
+            return Err(Error::Unsupported);
         };
-        if !endpoint.bulk || endpoint.direction_in != input {
-            return Err(TransferError::InvalidEndpoint);
+        if endpoint.direction_in != input {
+            return Err(Error::Unsupported);
         }
         if !input {
             for (offset, byte) in data.iter().enumerate() {
@@ -964,21 +1094,24 @@ impl Controller {
             TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | direction,
         );
         compiler_fence(Ordering::SeqCst);
-        self.write(self.doorbells + u64::from(device.slot) * 4, u32::from(context));
-        let start = timer::clock_us();
+        self.write(
+            self.doorbells + u64::from(device.slot) * 4,
+            context as u32,
+        );
+        let start = timer::ticks();
         let actual = loop {
-            if timer::clock_us().wrapping_sub(start) > TIME_LIMIT_US {
-                return Err(TransferError::Timeout);
+            if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
+                return Err(Error::Timeout);
             }
             if let Some(event) = self.event() {
                 if event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
                     && event.control >> 24 == device.slot
-                    && event.control >> 16 & 0x1f == u32::from(context)
+                    && event.control >> 16 & 0x1f == context as u32
                     && event.parameter == request
                 {
                     let status = event.status >> 24;
-                    if status != SUCCESS && status != SHORT_PACKET {
-                        return Err(TransferError::Stalled);
+                    if !matches!(status, SUCCESS | SHORT_PACKET) {
+                        return Err(if status == STALLED { Error::Stall } else { Error::Transfer });
                     }
                     let remaining = (event.status & 0x00ff_ffff) as usize;
                     break if status == SHORT_PACKET {
@@ -986,9 +1119,12 @@ impl Controller {
                     } else {
                         data.len()
                     };
+                } else {
+                    self.handle(event);
                 }
+            } else {
+                core::hint::spin_loop();
             }
-            core::hint::spin_loop();
         };
         if input {
             for (offset, byte) in data.iter_mut().enumerate().take(actual) {
@@ -1023,18 +1159,29 @@ impl Controller {
             found += 1;
             // USB 3 ports enable themselves; older ones need a reset.
             if self.port(port) & ENABLED == 0 {
-                self.set_port(port, PORT_RESET);
-                wait(|| self.port(port) & PORT_RESET == 0 && self.port(port) & ENABLED != 0);
-                pause(2);
+                self.reset_port(port);
             }
-            self.set_port(port, PORT_CHANGES);
-            let status = self.port(port);
-            if status & ENABLED == 0 {
-                let _ = writeln!(Console, "usb: port {port}: device does not answer a reset");
-                continue;
-            }
-            if self.describe(port, status >> 10 & 0xf).is_none() {
-                let _ = writeln!(Console, "usb: port {port}: cannot read the device");
+            for attempt in 1..=TRIES {
+                self.set_port(port, PORT_CHANGES);
+                let status = self.port(port);
+                let failed = if status & ENABLED == 0 {
+                    self.code = 0;
+                    Err("port reset")
+                } else {
+                    self.describe(port, status >> 10 & 0xf, attempt)
+                };
+                let Err(step) = failed else {
+                    break;
+                };
+                let _ = writeln!(
+                    Console,
+                    "usb: port {port}: cannot read the device ({step}, code {}), try {attempt}",
+                    self.code
+                );
+                if attempt < TRIES {
+                    pause(20);
+                    self.reset_port(port);
+                }
             }
         }
         let _ = writeln!(Console, "usb: {found} of {} ports in use", self.ports);
@@ -1115,7 +1262,9 @@ fn open() -> Result<Controller, &'static str> {
         event_next: 0,
         event_cycle: CYCLE,
         inputs: [const { None }; MAX_INPUTS],
-        devices: [const { None }; MAX_DEVICES],
+        disk: None,
+        qca9377: None,
+        code: 0,
     };
     if !controller.start() {
         return Err("the controller does not reset");
@@ -1155,42 +1304,275 @@ fn open() -> Result<Controller, &'static str> {
 /// Set once the inputs are armed; from then on only the timer touches the controller.
 static mut CONTROLLER: Option<Controller> = None;
 static READY: AtomicBool = AtomicBool::new(false);
-static QCA_BUSY: AtomicBool = AtomicBool::new(false);
 
-struct QcaBusyGuard;
+/// Halts the controller, if it was started. It would go on using memory.
+pub fn stop() {
+    if !READY.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: With interrupts off and `READY` cleared, nothing else uses it.
+    if let Some(controller) = unsafe { (*core::ptr::addr_of_mut!(CONTROLLER)).as_mut() } {
+        controller.set_operational(USB_COMMAND, 0);
+        // The clock stands still with interrupts off, so this counts.
+        for _ in 0..1_000_000 {
+            if controller.operational(USB_STATUS) & HALTED != 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+}
 
-impl QcaBusyGuard {
-    fn new() -> Result<Self, TransferError> {
-        if QCA_BUSY.swap(true, Ordering::AcqRel) {
-            Err(TransferError::Busy)
+/// Set while a thread uses the controller; the timer then leaves it alone.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Called at every timer tick. True if a keyboard or mouse sent something.
+pub fn poll() -> bool {
+    if !READY.load(Ordering::Acquire) || BUSY.load(Ordering::Acquire) {
+        return false;
+    }
+    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
+    controller.as_mut().is_some_and(Controller::poll)
+}
+
+/// Lets the storage protocol use the controller, from a thread.
+pub fn with_disk<R>(operation: impl FnOnce(&mut Host) -> R) -> Option<R> {
+    if !READY.load(Ordering::Acquire) {
+        return None;
+    }
+    let _busy = BusyGuard::new().ok()?;
+    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
+    controller.as_mut().map(|controller| operation(&mut Host(controller)))
+}
+
+pub struct Host<'a>(&'a mut Controller);
+
+impl StorageHost<Pipe> for Host<'_> {
+    fn bulk_step(
+        &mut self,
+        _: &Pipe,
+        transfer: &mut Transfer,
+        data: &mut [u8],
+    ) -> Result<Option<usize>, Error> {
+        if data.len() > BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let controller = &mut *self.0;
+        if !transfer.queued {
+            let disk = controller.disk.as_mut().ok_or(Error::Disconnected)?;
+            if !transfer.input {
+                for (index, byte) in data.iter().enumerate() {
+                    store(disk.buffer, index, *byte);
+                }
+            }
+            let (index, slot) = (disk.index(transfer.input), disk.slot);
+            disk.waiting = Some((index, None));
+            let ring = &mut disk.rings[usize::from(!transfer.input)];
+            ring.push(
+                disk.buffer,
+                data.len() as u32,
+                TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | INTERRUPT_ON_SHORT,
+            );
+            compiler_fence(Ordering::SeqCst);
+            controller.write(controller.doorbells + u64::from(slot) * 4, index);
+            transfer.queued = true;
+            return Ok(None);
+        }
+        controller.poll();
+        let disk = controller.disk.as_mut().ok_or(Error::Disconnected)?;
+        let Some((_, Some((code, left)))) = disk.waiting else {
+            return Ok(None);
+        };
+        disk.waiting = None;
+        transfer.queued = false;
+        transfer.moved = data.len().saturating_sub(left as usize);
+        match code {
+            SUCCESS | SHORT_PACKET => {
+                if transfer.input {
+                    for (index, byte) in data[..transfer.moved].iter_mut().enumerate() {
+                        *byte = load(disk.buffer, index);
+                    }
+                }
+                Ok(Some(transfer.moved))
+            }
+            STALLED => Err(Error::Stall),
+            _ => Err(Error::Transfer),
+        }
+    }
+
+    fn request(&mut self, _: &Pipe, setup: Setup) -> Result<(), Error> {
+        if self.0.disk_control(setup.bytes(0)) {
+            Ok(())
+        } else {
+            Err(Error::Transfer)
+        }
+    }
+
+    fn clear_halt(&mut self, pipe: &Pipe, input: bool) -> Result<(), Error> {
+        let disk = self.0.disk.as_ref().ok_or(Error::Disconnected)?;
+        let (slot, index) = (disk.slot, disk.index(input));
+        let number = disk.numbers[usize::from(!input)];
+        let ring = &disk.rings[usize::from(!input)];
+        let next = ring.page + (ring.next * size_of::<Trb>()) as u64 | u64::from(ring.cycle);
+        // Both commands fail on an endpoint that is not halted, which does no harm.
+        let _ = self.0.command(0, TRB_RESET_ENDPOINT << 10 | slot << 24 | index << 16);
+        self.request(
+            pipe,
+            Setup {
+                request_type: 0x02,
+                request: 1,
+                value: 0,
+                index: u16::from(number | if input { 0x80 } else { 0 }),
+            },
+        )?;
+        let _ = self.0.command(next, TRB_SET_DEQUEUE << 10 | slot << 24 | index << 16);
+        Ok(())
+    }
+
+    fn log(&mut self, message: core::fmt::Arguments) {
+        let _ = writeln!(Console, "usb: {message}");
+    }
+}
+
+struct BusyGuard;
+
+impl BusyGuard {
+    fn new() -> Result<Self, Error> {
+        if BUSY.swap(true, Ordering::AcqRel) {
+            Err(Error::Transfer)
         } else {
             Ok(Self)
         }
     }
 }
 
-impl Drop for QcaBusyGuard {
+impl Drop for BusyGuard {
     fn drop(&mut self) {
-        QCA_BUSY.store(false, Ordering::Release);
+        BUSY.store(false, Ordering::Release);
     }
 }
 
-/// Called at every timer tick. True if a keyboard or mouse sent something.
-pub fn poll() -> bool {
-    if !READY.load(Ordering::Acquire) || QCA_BUSY.load(Ordering::Acquire) {
-        return false;
+fn with_qca<R>(
+    operation: impl FnOnce(&mut Controller, &mut QcaDevice) -> Result<R, Error>,
+) -> Result<R, Error> {
+    if !READY.load(Ordering::Acquire) {
+        return Err(Error::Disconnected);
     }
+    let _busy = BusyGuard::new()?;
     let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    controller
-        .as_mut()
-        .is_some_and(|controller| controller.poll(timer::ticks().wrapping_mul(10)))
+    let Some(controller) = controller.as_mut() else {
+        return Err(Error::Disconnected);
+    };
+    let Some(mut device) = controller.qca9377.take() else {
+        return Err(Error::Disconnected);
+    };
+    let result = operation(controller, &mut device);
+    if result.is_ok() {
+        controller.qca9377 = Some(device);
+    }
+    result
+}
+
+/// A failed QCA transfer quarantines the device: its DMA buffers may still be active.
+/// Adapter between the hardware-independent QCA protocols and this controller.
+pub struct QcaTransport;
+
+impl crate::drivers::qca9377::Transport for QcaTransport {
+    type Error = Error;
+
+    fn control_out(
+        &mut self,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<usize, Error> {
+        if data.len() > QCA_BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let mut buffer = [0u8; QCA_BUFFER_BYTES];
+        buffer[..data.len()].copy_from_slice(data);
+        with_qca(|controller, device| {
+            controller.qca_control_inner(
+                device,
+                request,
+                value,
+                index,
+                &mut buffer[..data.len()],
+                false,
+            )
+        })
+    }
+
+    fn control_in(
+        &mut self,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        with_qca(|controller, device| {
+            controller.qca_control_inner(device, request, value, index, data, true)
+        })
+    }
+
+    fn bulk_out(&mut self, endpoint: u8, data: &[u8]) -> Result<usize, Error> {
+        if data.len() > QCA_BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let mut buffer = [0u8; QCA_BUFFER_BYTES];
+        buffer[..data.len()].copy_from_slice(data);
+        with_qca(|controller, device| {
+            controller.qca_bulk_inner(device, endpoint, &mut buffer[..data.len()])
+        })
+    }
+
+    fn bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<usize, Error> {
+        with_qca(|controller, device| controller.qca_bulk_inner(device, endpoint, data))
+    }
+}
+
+/// Asks the bootloader for target information without loading firmware.
+pub fn qca9377_probe() {
+    let mut transport = QcaTransport;
+    match crate::drivers::qca9377::bmi::Client::new(&mut transport).target_info() {
+        Ok(info) => {
+            let _ = writeln!(
+                Console,
+                "wifi: QCA9377 target version {:#x}, type {:#x}",
+                info.version, info.target_type
+            );
+        }
+        Err(error) => {
+            let _ = writeln!(Console, "wifi: QCA9377 target info failed: {:?}", error);
+        }
+    }
+}
+
+/// Does what [`report`] does while the system starts, if there is a controller and
+/// `/MantOS/conf/usb.yml` does not say `driver: off`.
+pub fn start() {
+    if pci::find_class(XHCI_CLASS).is_none() {
+        return;
+    }
+    // SAFETY: Only the shell thread reads settings once the system runs.
+    let on = unsafe {
+        settings::load::<Pc, _>(settings::USB, &mut Console, |text| {
+            settings::usb_driver(text).ok_or(settings::INCOMPLETE)
+        })
+    };
+    if on.unwrap_or(true) {
+        report();
+    } else {
+        let _ = writeln!(Console, "usb: switched off; the command usb starts it");
+    }
 }
 
 /// Takes the controller over and prints the devices at its ports. Once only.
 pub fn report() {
     static DONE: AtomicBool = AtomicBool::new(false);
     if DONE.swap(true, Ordering::Relaxed) {
-        let _ = writeln!(Console, "usb: already listed; restart to list again");
+        let _ = writeln!(Console, "usb: already running; the log shows the devices");
         return;
     }
     let _ = writeln!(Console, "usb: taking over the controller");
@@ -1200,146 +1582,17 @@ pub fn report() {
             for index in 0..MAX_INPUTS {
                 controller.arm(index);
             }
+            let interface = controller.disk.as_ref().map(|disk| disk.interface);
             unsafe { *core::ptr::addr_of_mut!(CONTROLLER) = Some(controller) };
             READY.store(true, Ordering::Release);
+            if let Some(interface) = interface {
+                usb_disk::mount(interface);
+            }
         }
         Err(reason) => {
             let _ = writeln!(Console, "usb: {reason}");
         }
     }
-}
-
-/// Vendor control transfer on the configured QCA9377 device.
-pub fn qca9377_control(
-    request: u8,
-    value: u16,
-    index: u16,
-    data: &mut [u8],
-    input: bool,
-) -> Result<usize, TransferError> {
-    let _busy = QcaBusyGuard::new()?;
-    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    let Some(controller) = controller.as_mut() else {
-        return Err(TransferError::Busy);
-    };
-    let Some(device_index) = controller.devices.iter().position(Option::is_some) else {
-        return Err(TransferError::NoDevice);
-    };
-    let mut device = controller.devices[device_index].take().unwrap();
-    let result = controller.device_control(
-        &mut device,
-        request,
-        value,
-        index,
-        data,
-        input,
-    );
-    // After a timeout or stall the old TRB may still be active. Do not reuse
-    // its DMA pages; a later enumeration is required instead of restoring it.
-    if !matches!(result, Err(TransferError::Timeout | TransferError::Stalled)) {
-        controller.devices[device_index] = Some(device);
-    }
-    result
-}
-
-/// Synchronous bulk transfer. The endpoint address includes its direction bit.
-pub fn qca9377_bulk(address: u8, data: &mut [u8]) -> Result<usize, TransferError> {
-    let input = address & 0x80 != 0;
-    let _busy = QcaBusyGuard::new()?;
-    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    let Some(controller) = controller.as_mut() else {
-        return Err(TransferError::Busy);
-    };
-    let Some(device_index) = controller.devices.iter().position(Option::is_some) else {
-        return Err(TransferError::NoDevice);
-    };
-    let mut device = controller.devices[device_index].take().unwrap();
-    let result = controller.device_bulk(&mut device, address, data, input);
-    if !matches!(result, Err(TransferError::Timeout | TransferError::Stalled)) {
-        controller.devices[device_index] = Some(device);
-    }
-    result
-}
-
-/// Adapter between the QCA protocol modules and the PC xHCI controller.
-pub struct QcaTransport;
-
-impl crate::drivers::qca9377::Transport for QcaTransport {
-    type Error = TransferError;
-
-    fn control_out(
-        &mut self,
-        request: u8,
-        value: u16,
-        index: u16,
-        data: &[u8],
-    ) -> Result<usize, Self::Error> {
-        if data.len() > MAX_CONFIG_DESCRIPTOR {
-            return Err(TransferError::InvalidLength);
-        }
-        let mut buffer = [0; MAX_CONFIG_DESCRIPTOR];
-        buffer[..data.len()].copy_from_slice(data);
-        qca9377_control(request, value, index, &mut buffer[..data.len()], false)
-    }
-
-    fn control_in(
-        &mut self,
-        request: u8,
-        value: u16,
-        index: u16,
-        data: &mut [u8],
-    ) -> Result<usize, Self::Error> {
-        qca9377_control(request, value, index, data, true)
-    }
-
-    fn bulk_out(&mut self, endpoint: u8, data: &[u8]) -> Result<usize, Self::Error> {
-        if data.len() > MAX_CONFIG_DESCRIPTOR {
-            return Err(TransferError::InvalidLength);
-        }
-        let mut buffer = [0; MAX_CONFIG_DESCRIPTOR];
-        buffer[..data.len()].copy_from_slice(data);
-        qca9377_bulk(endpoint, &mut buffer[..data.len()])
-    }
-
-    fn bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<usize, Self::Error> {
-        qca9377_bulk(endpoint, data)
-    }
-}
-
-pub fn qca9377_transport() -> QcaTransport { QcaTransport }
-
-/// Ask the bootloader for its target information without loading firmware.
-pub fn qca9377_probe() {
-    let mut transport = qca9377_transport();
-    match crate::drivers::qca9377::bmi::Client::new(&mut transport).target_info() {
-        Ok(info) => {
-            let _ = writeln!(
-                Console,
-                "wifi: QCA9377 target version {:#x}, type {:#x}",
-                info.version,
-                info.target_type
-            );
-        }
-        Err(error) => {
-            let _ = writeln!(Console, "wifi: QCA9377 target info failed: {:?}", error);
-        }
-    }
-}
-
-/// Copy the active QCA configuration descriptor into caller-provided storage.
-pub fn qca9377_descriptor(output: &mut [u8]) -> Result<usize, TransferError> {
-    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    let Some(controller) = controller.as_mut() else {
-        return Err(TransferError::Busy);
-    };
-    let Some(device) = controller.devices.iter().flatten().next() else {
-        return Err(TransferError::NoDevice);
-    };
-    if output.len() < device.descriptor_len {
-        return Err(TransferError::InvalidLength);
-    }
-    output[..device.descriptor_len].copy_from_slice(device.descriptor());
-    Ok(device.descriptor_len)
 }
 
 #[cfg(test)]
@@ -1396,9 +1649,9 @@ mod tests {
         assert_eq!(layout.len, 2);
         let input = layout.endpoints[usize::from(qca_context(1, true))].unwrap();
         let output = layout.endpoints[usize::from(qca_context(2, false))].unwrap();
-        assert!(input.bulk && input.direction_in);
+        assert!(input.direction_in);
         assert_eq!(input.max_burst, 3);
-        assert!(output.bulk && !output.direction_in);
+        assert!(!output.direction_in);
         assert_eq!(output.max_burst, 0);
     }
 
