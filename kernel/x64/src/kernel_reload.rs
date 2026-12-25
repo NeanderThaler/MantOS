@@ -59,10 +59,10 @@ fn update_pending() -> bool {
         .and_then(|mut files| {
             let disk = files.disk()?;
             // Nothing on a disk in memory outlives a restart, so nothing waits there.
-            if matches!(disk.shared().device(), crate::fs::PcDisk::Ram(_)) {
+            if matches!(disk.device(), crate::fs::PcDisk::Ram(_)) {
                 return None;
             }
-            state::read_state(disk.shared())
+            state::read_state(disk)
         })
         .is_some_and(|current| current.trial != state::STATE_STABLE)
 }

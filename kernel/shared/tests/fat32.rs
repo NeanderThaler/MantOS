@@ -2,7 +2,8 @@ use std::vec::Vec;
 
 use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use mantos_core::fat32::{DirectoryEntryInfo, Fat32, Fat32Error};
-use mantos_core::files::{FileError, FileSystem, ReadOnlyFileSystem};
+use mantos_core::files::{FileError, FileSystem, RamFileSystem, ReadOnlyFileSystem};
+use mantos_core::mounted::WithMount;
 use mantos_core::filesystem::WritableFileSystem;
 use mantos_core::lfn::short_name_checksum;
 use mantos_core::kernel_state::{self, State};
@@ -307,6 +308,7 @@ fn result_filesystem_preserves_path_type_eof_and_device_errors() {
     );
     assert_eq!(fat.read_range_result("HELLO.TXT", 5, &mut output), Ok(0));
     assert_eq!(fat.file_size_result("HELLO.TXT"), Ok(Some(5)));
+    assert_eq!(fat.file_size_result("missing"), Err(FileError::NotFound));
     assert_eq!(fat.is_directory_result(""), Ok(true));
     assert_eq!(fat.is_directory_result("missing"), Ok(false));
     assert_eq!(
@@ -327,6 +329,29 @@ fn result_filesystem_preserves_path_type_eof_and_device_errors() {
     assert_eq!(fat.is_directory_result("missing"), Err(FileError::Io));
     assert_eq!(
         fat.list_metadata_result("", &mut |_, _, _, _| {}),
+        Err(FileError::Io)
+    );
+}
+
+#[test]
+fn a_mounted_fat32_keeps_its_detailed_results() {
+    let mut files = WithMount::new(RamFileSystem::new(&[]), "sd");
+    files.mount(Box::leak(Box::new(mounted())));
+    let mut output = [0; 8];
+    assert_eq!(files.read_range_result("/sd/HELLO.TXT", 0, &mut output), Ok(5));
+    assert_eq!(&output[..5], b"hello");
+    assert_eq!(
+        files.read_range_result("/sd/missing", 0, &mut output),
+        Err(FileError::NotFound)
+    );
+    assert_eq!(files.is_directory_result("/sd"), Ok(true));
+
+    let mut broken = mounted();
+    broken.device_mut().fail_read_lba = Some(ROOT_LBA);
+    let mut files = WithMount::new(RamFileSystem::new(&[]), "sd");
+    files.mount(Box::leak(Box::new(broken)));
+    assert_eq!(
+        files.read_range_result("/sd/HELLO.TXT", 0, &mut output),
         Err(FileError::Io)
     );
 }
