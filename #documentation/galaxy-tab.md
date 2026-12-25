@@ -127,6 +127,16 @@ In MantOS a thread polls the controller, without interrupts:
 
 The values for the registers are those that LineageOS has while adb works, read with `devmem` and `i2cget`. A good run logs `USB: controller ID 0x5533200a`, some `USB: setup` lines, then `USB: port open` and `USB: shell in terminal 1`. Problems show as `USB: not available`, `the soft reset did not finish` or `command … status`; until the port opens, the link state and MUIC registers follow every 3 seconds.
 
+## A new kernel without flashing
+
+The running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi and starts it:
+
+```sh
+py kernel/arm/tab/push.py target/tab/tab-system.img 192.168.168.41 --env .env
+```
+
+In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next restart; then the one in the recovery partition runs again. A new kernel which crashes or hangs still leads to LineageOS.
+
 ## microSD card
 
 MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only one thing: the text of the kernel log into the sectors of an existing file `mantos/log.txt`. It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
