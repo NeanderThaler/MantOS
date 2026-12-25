@@ -80,6 +80,10 @@ python3 kernel/arm/tab/build.py --system --seconds 0 --idle 0    # stays until H
 
 The command `battery` in a shell or over telnet shows the charge and what flows out of or into the battery, to see what the tablet draws; unplug the cable for that. Telnet does not switch the screen on.
 
+The bootloader lets the charger take 475 mA from the cable, less than the running tablet needs. MantOS raises this and the charge current to the values of Samsung's kernel for a port which offers more (1000 mA) and for a wall charger (1800 mA from the cable, 2100 mA into the battery), and goes back when the cable is pulled or the fuel gauge is at 45 °C or more. The charge voltage is not touched.
+
+While the battery supplies the tablet, the screen comes on once at 10 % or less. At 2 % or 3.4 V for a minute MantOS switches the tablet off. It stays off until Power is pressed or a cable is plugged in, which starts it again. A PC port detected as a plain data port instead of a charging port keeps the bootloader's limit, and the running tablet then drains slowly despite the cable.
+
 After 30 seconds without a touch or button the screen goes off: MantOS blanks the panel and takes its power ([display.rs](../kernel/arm/rust/src/tab/display.rs)), while programs, Wi-Fi, telnet and the web server go on. A button switches it on again, which takes about 0.4 s, and does nothing else. A touch does not: without power to the panel the touch controller reports no finger. The panel forgets its colours without power, so MantOS sends them again. They are computed for each single panel; read them once in LineageOS and give the file to `build.py --gamma`, without which the screen stays on:
 
 ```powershell
