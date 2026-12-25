@@ -560,7 +560,14 @@ extern "C" fn message_receiver(argument: usize) {
     let mut buffer = [0u8; 64];
     match service.receive(&mut buffer, 1000) {
         Ok(request) => {
-            let answer = if index == 0 { b"one" } else { b"two" };
+            let answer = if request.len() == 1 && buffer[0] == b'a' {
+                b"one"
+            } else if request.len() == 1 && buffer[0] == b'b' {
+                b"two"
+            } else {
+                MESSAGE_RESULTS[index].store(0, Ordering::SeqCst);
+                return;
+            };
             MESSAGE_RESULTS[index].store(
                 u64::from(request.reply(answer).is_ok()) as usize,
                 Ordering::SeqCst,
