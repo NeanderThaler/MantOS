@@ -35,6 +35,11 @@ static NETWORK: File = File {
     strict: true,
     check: |text| NetworkConfig::parse(text, [0; 6]).map(|_| ()),
 };
+static USB: File = File {
+    path: settings::USB,
+    strict: true,
+    check: |text| settings::usb_driver(text).map(|_| ()).ok_or(settings::INCOMPLETE),
+};
 static STARTUP: File =
     File { path: settings::STARTUP, strict: true, check: settings::check_programs };
 static MODULES: File = File { path: modules::CONFIG, strict: true, check: modules::check };
