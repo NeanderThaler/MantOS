@@ -80,7 +80,7 @@ python3 kernel/arm/tab/build.py --system --seconds 0 --idle 0    # stays until H
 
 The command `battery` in a shell or over telnet shows the charge and what flows out of or into the battery, to see what the tablet draws; unplug the cable for that. Telnet does not switch the screen on.
 
-After 15 minutes without a touch or button the screen goes off: MantOS blanks the panel and takes its power ([display.rs](../kernel/arm/rust/src/tab/display.rs)), while programs, Wi-Fi, telnet and the web server go on. A button switches it on again, which takes about 3 s, and does nothing else. A touch does not: without power to the panel the touch controller reports no finger. The panel forgets its colours without power, so MantOS sends them again. They are computed for each single panel; read them once in LineageOS and give the file to `build.py --gamma`, without which the screen stays on:
+After 30 seconds without a touch or button the screen goes off: MantOS blanks the panel and takes its power ([display.rs](../kernel/arm/rust/src/tab/display.rs)), while programs, Wi-Fi, telnet and the web server go on. A button switches it on again, which takes about 3 s, and does nothing else. A touch does not: without power to the panel the touch controller reports no finger. The panel forgets its colours without power, so MantOS sends them again. They are computed for each single panel; read them once in LineageOS and give the file to `build.py --gamma`, without which the screen stays on:
 
 ```powershell
 adb root
