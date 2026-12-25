@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 117 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 118 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -316,7 +316,7 @@ The SDK wrappers are `memory_map(length)` and `memory_unmap(address, length)`. T
 
 ## Named services and shared memory
 
-Calls 70–77 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
+Calls 70–77 and 135 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap/discard, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -328,6 +328,7 @@ Calls 70–77 use the fixed-width descriptors in [`message_abi.rs`](../kernel/sh
 | 75 | `SYS_SHARE_CREATE` | `length: word`, `out: ptr` to `SharedInfo` | `0` and the handle/address/length in the output, or a negative error. Length is 1 byte to 16 MiB, rounded to pages. |
 | 76 | `SYS_SHARE_MAP` | `in: ptr` to `Share` | Mapped base address, or a negative error. The handle belongs to the caller and must not already be mapped. `Busy` leaves a failed handle for later unmap cleanup. |
 | 77 | `SYS_SHARE_UNMAP` | `in: ptr` to `Share` | `0` after unmapping and releasing the handle, or a negative error. `Busy` keeps the handle and its progress for a later retry. |
+| 135 | `SYS_SHARE_DISCARD` | `in: ptr` to `Share` | Starts nonblocking cleanup for `Drop` or failed creation. `Busy` leaves the handle queued for retry at a later syscall boundary; explicit unmap cancels the queue entry. |
 
 Errors are `-1` `InvalidArgument`, `-2` `NoService`, `-3` `NameTaken`, `-4` `Ended`, `-5` `Timeout`, `-6` `TooLong`, `-7` `Busy`, `-8` `InvalidHandle`, and `-9` `NoMemory`. A timeout of zero only looks; `u64::MAX` has no time limit. A request number is never reused. Shared pages are non-executable and survive the creator until the last process unmaps or ends.
 
