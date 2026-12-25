@@ -8,6 +8,8 @@
 //! The work for a decision does not depend on the number of threads.
 
 use core::mem::MaybeUninit;
+#[cfg(not(test))]
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::table::Table;
 
@@ -28,6 +30,12 @@ pub const EVENT_MESSAGE: u32 = 8;
 pub const EVENT_OTHER: u32 = 16;
 pub const EVENT_ALL: u32 = 31;
 const EVENT_KINDS: usize = 5;
+const NO_PROGRAM: u32 = u32::MAX;
+
+#[cfg(not(test))]
+static CURRENT_PROGRAM: AtomicU32 = AtomicU32::new(NO_PROGRAM);
+#[cfg(not(test))]
+static CURRENT_PROGRAM_ID: AtomicU32 = AtomicU32::new(0);
 
 /// Memory for more threads. See [`Scheduler::grow`].
 pub type Threads<C> = [Thread<C>; CHUNK];
@@ -52,6 +60,10 @@ pub struct Thread<C> {
     /// Neighbors in the list.
     next: Link,
     previous: Link,
+    /// The first process-table record of the program, or `NO_PROGRAM`.
+    program: u32,
+    /// The program's PID, used instead of the additional thread's number.
+    program_id: u32,
     /// The number of events of each kind when the thread last looked for them.
     seen: [u64; EVENT_KINDS],
     /// The event lists this thread belongs to.
@@ -148,6 +160,8 @@ impl<C: Copy> Scheduler<C> {
                 state: State::Empty,
                 listed: false,
                 id: 0,
+                program: NO_PROGRAM,
+                program_id: 0,
                 next: 0,
                 previous: 0,
                 seen: [0; EVENT_KINDS],
@@ -179,6 +193,51 @@ impl<C: Copy> Scheduler<C> {
     /// The number of the running process, or `None` in a kernel thread.
     pub fn current_process(&self) -> Option<usize> {
         process_of(self.current).filter(|_| self.state(self.current) != State::Empty)
+    }
+
+    /// The first record of the running program, without searching the process table.
+    pub fn current_program(&self) -> Option<usize> {
+        #[cfg(not(test))]
+        {
+            let program = CURRENT_PROGRAM.load(Ordering::Acquire);
+            return (program != NO_PROGRAM).then_some(program as usize);
+        }
+        #[cfg(test)]
+        {
+            let program = self.threads.get(self.current)?.program;
+            (program != NO_PROGRAM).then_some(program as usize)
+        }
+    }
+
+    fn publish_current(&self) {
+        #[cfg(not(test))]
+        {
+            let entry = &self.threads[self.current];
+            CURRENT_PROGRAM.store(entry.program, Ordering::Release);
+            CURRENT_PROGRAM_ID.store(entry.program_id, Ordering::Release);
+        }
+    }
+
+    /// Sets the program used by `current_program` while starting a user thread.
+    pub fn set_program(&mut self, thread: usize, program: usize, id: u32) {
+        let entry = &mut self.threads[thread];
+        entry.program = program as u32;
+        entry.program_id = id;
+    }
+
+    /// The PID of the running program, not of an additional thread.
+    pub fn current_program_id(&self) -> Option<u32> {
+        #[cfg(not(test))]
+        {
+            let program = CURRENT_PROGRAM.load(Ordering::Acquire);
+            return (program != NO_PROGRAM)
+                .then_some(CURRENT_PROGRAM_ID.load(Ordering::Acquire));
+        }
+        #[cfg(test)]
+        {
+            let thread = self.threads.get(self.current)?;
+            (thread.program != NO_PROGRAM).then_some(thread.program_id)
+        }
     }
 
     pub fn current_id(&self) -> u32 {
@@ -325,7 +384,8 @@ impl<C: Copy> Scheduler<C> {
             return false;
         }
         let entry = &mut self.threads[thread];
-        (entry.state, entry.id, entry.context) = (State::Empty, 0, context);
+        (entry.state, entry.id, entry.program, entry.program_id, entry.context) =
+            (State::Empty, 0, NO_PROGRAM, 0, context);
         true
     }
 
@@ -363,6 +423,7 @@ impl<C: Copy> Scheduler<C> {
         (self.ticks, self.idle_ticks) = (0, 0);
         self.current = self.take_first().unwrap_or(IDLE_THREAD);
         self.threads[self.current].state = State::Running;
+        self.publish_current();
         self.current
     }
 
@@ -405,6 +466,7 @@ impl<C: Copy> Scheduler<C> {
         }
         self.threads[to].state = State::Running;
         self.current = to;
+        self.publish_current();
         Some(Switch { from, to })
     }
 
@@ -574,6 +636,18 @@ pub unsafe fn used_stack(stack: *const usize, size: usize) -> usize {
     size - (unused + 1) * size_of::<usize>()
 }
 
+#[cfg(not(test))]
+pub fn current_program() -> Option<usize> {
+    let program = CURRENT_PROGRAM.load(Ordering::Acquire);
+    (program != NO_PROGRAM).then_some(program as usize)
+}
+
+#[cfg(not(test))]
+pub fn current_program_id() -> Option<u32> {
+    let program = CURRENT_PROGRAM.load(Ordering::Acquire);
+    (program != NO_PROGRAM).then_some(CURRENT_PROGRAM_ID.load(Ordering::Acquire))
+}
+
 fn process_of(thread: usize) -> Option<usize> {
     thread.checked_sub(FIRST_PROCESS_THREAD)
 }
@@ -703,6 +777,20 @@ mod tests {
         let order: [usize; 3] = core::array::from_fn(|_| scheduler.switch().unwrap().to);
         assert_eq!(order, [three, 0, two]);
         assert_ne!(scheduler.take_event(EVENT_ALL), 0);
+    }
+
+    #[test]
+    fn one_event_wakes_all_threads_waiting_for_it() {
+        let (first, second) = (FIRST_PROCESS_THREAD, FIRST_PROCESS_THREAD + 1);
+        let mut scheduler = running(&[first, second]);
+        assert_eq!(scheduler.switch().unwrap().to, first);
+        assert_eq!(scheduler.wait_event_kind(100, EVENT_MESSAGE), Wait::Reschedule);
+        assert_eq!(scheduler.switch().unwrap().to, second);
+        assert_eq!(scheduler.wait_event_kind(100, EVENT_MESSAGE), Wait::Reschedule);
+        assert_eq!(scheduler.switch().unwrap().to, 0);
+        scheduler.notify(EVENT_MESSAGE);
+        assert_eq!(scheduler.state(first), State::Ready);
+        assert_eq!(scheduler.state(second), State::Ready);
     }
 
     #[test]

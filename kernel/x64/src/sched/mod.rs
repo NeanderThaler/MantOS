@@ -170,8 +170,23 @@ pub fn spawn(entry: ThreadEntry) -> usize {
 /// Makes the thread of a process ready to enter its program. Returns `false` if
 /// there is no memory for it.
 pub fn spawn_user(process: usize, id: u32, start: UserStart, page_directory: u64) -> bool {
+    spawn_user_at(process, process, id, id, start, page_directory)
+}
+
+/// Makes an additional thread of a program ready to enter its program.
+pub fn spawn_user_at(
+    process: usize,
+    program: usize,
+    program_id: u32,
+    id: u32,
+    start: UserStart,
+    page_directory: u64,
+) -> bool {
     let thread = FIRST_PROCESS_THREAD + process;
     let flags = interrupt_save();
+    if scheduler().state(thread) == ProcessState::Exited {
+        reap_user(process);
+    }
     let stack = make_place(thread).then(|| physical::allocate_block(STACK_ORDER)).flatten();
     if let Some(stack) = stack {
         assert_eq!(scheduler().state(thread), ProcessState::Empty);
@@ -180,6 +195,7 @@ pub fn spawn_user(process: usize, id: u32, start: UserStart, page_directory: u64
         *context = Context { page_directory, stack, start, ..Context::EMPTY };
         let start = core::ptr::addr_of!(context.start) as u64;
         context.rsp = unsafe { prepare_stack(stack, user_mode_trampoline, start) };
+        scheduler().set_program(thread, program, program_id);
         scheduler().make_ready(thread, id);
         scheduler().notify(EVENT_PROCESS);
     }
@@ -214,6 +230,24 @@ pub fn current_process() -> Option<usize> {
     locked(|scheduler| scheduler.current_process())
 }
 
+#[cfg(not(test))]
+pub fn current_program() -> Option<usize> {
+    mantos_core::sched::current_program()
+}
+#[cfg(test)]
+pub fn current_program() -> Option<usize> {
+    locked(|scheduler| scheduler.current_program())
+}
+
+#[cfg(not(test))]
+pub fn current_program_id() -> Option<u32> {
+    mantos_core::sched::current_program_id()
+}
+#[cfg(test)]
+pub fn current_program_id() -> Option<u32> {
+    locked(|scheduler| scheduler.current_program_id())
+}
+
 pub fn current_slot() -> usize {
     locked(|scheduler| scheduler.current())
 }
@@ -237,6 +271,7 @@ unsafe fn activate_slot(index: usize) {
         KERNEL_PAGE_DIRECTORY
     };
     user::set_active(user_slot);
+    user::set_fs_base(if user_slot { context.start.thread_pointer } else { 0 });
     asm!("mov cr3, {}", in(reg) page_directory, options(nostack));
 }
 
@@ -342,7 +377,9 @@ pub fn start() -> ! {
 pub fn exit_current() -> ! {
     let _ = interrupt_save();
     let current = scheduler().current();
-    scheduler().end(current);
+    if scheduler().state(current) != ProcessState::Exited {
+        scheduler().end(current);
+    }
     schedule();
     loop {
         unsafe { asm!("sti; hlt", options(nostack)) };
