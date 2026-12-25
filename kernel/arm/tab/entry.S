@@ -26,6 +26,7 @@
 .equ PMU_INFORM3,   0x080c
 .equ WDT,           0x101d0000
 .equ WDT_COUNT,     20000               @ about 10 s at 66 MHz / 256 / 128
+.equ RELOADED,      0x524c4f44          @ in r0: MantOS started this kernel
 
 .ifndef HANG
 .equ HANG, 0
@@ -111,6 +112,10 @@ boot:
     @ software restart with the normal boot mode clears it. After a reset by the
     @ watchdog or the power button it starts this image again. Our own messages
     @ then are still there, as Linux has not run in between: go back at once.
+    @ Not so when the running MantOS started this kernel (reload.rs).
+    ldr     r0, =RELOADED
+    cmp     r5, r0
+    beq     take_over
     ldr     r0, =RAM_CONSOLE
     ldr     r1, [r0]
     ldr     r2, =0x43474244             @ "DBGC"

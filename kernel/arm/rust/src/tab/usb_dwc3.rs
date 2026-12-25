@@ -266,6 +266,19 @@ fn log_registers(core: &Mmio, phy: &Mmio, when: &str) {
     let _ = writeln!(Console);
 }
 
+/// Takes the controller off the bus and ends its writing to memory, for a
+/// kernel which starts without a reset.
+pub fn stop() {
+    // SAFETY: The registers are mapped at their addresses.
+    let mut core = unsafe { Mmio::new(BASE) };
+    if core.read(GSNPSID) >> 16 != 0x5533 {
+        return;
+    }
+    core.write(DCTL, DCTL_SOFT_RESET);
+    let start = micros();
+    while core.read(DCTL) & DCTL_SOFT_RESET != 0 && micros().wrapping_sub(start) < 100_000 {}
+}
+
 impl Dwc3 {
     /// Resets the controller and PHY and appears on the bus. The clock and PHY
     /// power must be on; see `usb_power.rs`. Returns `None` if the controller is

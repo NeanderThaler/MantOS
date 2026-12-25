@@ -20,6 +20,8 @@ pub mod keyboard;
 pub mod mct;
 pub mod pointer;
 pub mod ram_console;
+pub mod reload;
+pub mod reload_image;
 pub mod screen;
 pub mod sdio;
 pub mod sdmmc;
