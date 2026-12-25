@@ -79,7 +79,7 @@ impl mantos_core::console::Console for Console {
     /// Reads the USB keyboard, or on the tablet the on-screen keyboard, only for
     /// the process that owns the display.
     fn read_key() -> Option<u8> {
-        crate::screen::input_allowed(crate::sched::current_id())
+        crate::screen::input_allowed(crate::process::current_id())
             .then(crate::input::read_key)
             .flatten()
     }

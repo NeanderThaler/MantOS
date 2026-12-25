@@ -116,11 +116,19 @@ impl Target for Pi {
     }
 
     fn current_process() -> Option<usize> {
-        sched::current_process()
+        sched::current_program()
+    }
+
+    fn current_thread_process() -> usize {
+        sched::current_process().unwrap_or(0)
+    }
+
+    fn current_thread_number() -> u32 {
+        sched::current_id()
     }
 
     fn current_id() -> u32 {
-        sched::current_id()
+        sched::current_program_id().unwrap_or_else(sched::current_id)
     }
 
     fn process_state(process: usize) -> State {
@@ -137,6 +145,10 @@ impl Target for Pi {
 
     fn release() {
         sched::release();
+    }
+
+    fn clear_hold() {
+        sched::clear_hold();
     }
 
     fn block_current() {
@@ -170,6 +182,31 @@ impl Target for Pi {
             entry as usize,
             if memory.stack_top == 0 { memory::STACK_END as usize } else { memory.stack_top as usize },
             memory.page_directory as usize,
+            0,
+            0,
+        )
+    }
+
+    fn start_additional_thread(
+        thread: usize,
+        id: u32,
+        memory: &Process,
+        start: runtime::ThreadStart,
+    ) -> bool {
+        let (program, program_id) = runtime::locked::<Self, _>(|table| {
+            let program = table.program_index(thread);
+            (program, table.get(program).id)
+        });
+        sched::spawn_user_at(
+            thread,
+            program,
+            program_id,
+            id,
+            start.entry,
+            start.stack_top,
+            memory.page_directory as usize,
+            start.argument,
+            start.thread_pointer,
         )
     }
 
@@ -334,7 +371,7 @@ impl Target for Pi {
     }
 
     fn unmap_shared_page(id: u32, address: u64) -> bool {
-        record(id).is_some_and(|process| memory::unmap_shared(process, address))
+        record(id).is_some_and(|process| memory::unmap_shared(process, id, address))
     }
 
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
@@ -366,9 +403,17 @@ impl Target for Pi {
     }
 }
 
-/// The record of the running process, which stays at its place.
+pub fn current_process() -> Option<usize> {
+    <Pi as Target>::current_process()
+}
+
+pub fn current_id() -> u32 {
+    <Pi as Target>::current_id()
+}
+
+/// The record of the running program, which stays at its place.
 fn current_record() -> Option<*mut Process> {
-    let index = sched::current_process()?;
+    let index = current_process()?;
     Some(runtime::locked::<Pi, _>(|table| table.record(index)))
 }
 
@@ -386,11 +431,11 @@ pub fn account_tick(process: usize) {
 }
 
 fn graphics_info(address: u64) -> u64 {
-    screen::acquire(sched::current_id()).map_or(0, |canvas| graphics::info::<Pi>(canvas, address))
+    screen::acquire(current_id()).map_or(0, |canvas| graphics::info::<Pi>(canvas, address))
 }
 
 fn graphics_draw(address: u64, count: u64) -> u64 {
-    screen::canvas_of(sched::current_id())
+    screen::canvas_of(current_id())
         .map_or(0, |canvas| graphics::draw::<Pi>(canvas, address, count))
 }
 
@@ -457,10 +502,10 @@ fn battery_flow() -> u64 {
 
 /// Gives the next mouse event to the program that owns the screen.
 fn read_mouse(address: u64) -> u64 {
-    if screen::canvas_of(sched::current_id()).is_none() {
+    if screen::canvas_of(current_id()).is_none() {
         return 0;
     }
-    let Some(output) = Pi::user_memory(address, 10, true) else {
+    let Some(mut output) = Pi::user_buffer(address, 10, true) else {
         return 0;
     };
     let Some(event) = crate::input::read_mouse() else {
@@ -545,7 +590,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_GFX_INFO => graphics_info(first),
         SYS_GFX_DRAW => graphics_draw(first, second),
         SYS_GFX_PRESENT => {
-            screen::canvas_of(sched::current_id()).map_or(0, |canvas| screen::present(canvas).into())
+            screen::canvas_of(current_id()).map_or(0, |canvas| screen::present(canvas).into())
         }
         SYS_GFX_MOUSE => read_mouse(first),
         SYS_RANDOM => crate::random::call(first, second, third),
@@ -555,16 +600,16 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         #[cfg(feature = "tab")]
         SYS_KERNEL_INSTALL => install_kernel(first),
         #[cfg(feature = "tab")]
-        SYS_GFX_IMAGE => screen::canvas_of(sched::current_id())
+        SYS_GFX_IMAGE => screen::canvas_of(current_id())
             .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
         #[cfg(feature = "tab")]
-        SYS_GFX_MODE if first == GFX_MODE_SCALE => screen::canvas_of(sched::current_id())
+        SYS_GFX_MODE if first == GFX_MODE_SCALE => screen::canvas_of(current_id())
             .map_or(1, |canvas| canvas.scale().into()),
         #[cfg(feature = "tab")]
-        SYS_GFX_MODE => screen::set_mode(sched::current_id(), first, second).into(),
+        SYS_GFX_MODE => screen::set_mode(current_id(), first, second).into(),
         #[cfg(feature = "tab")]
         SYS_GFX_CURSOR => screen::move_cursor(
-            sched::current_id(),
+            current_id(),
             first as i32,
             second as i32,
             third as u32,
@@ -592,12 +637,12 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
     };
     #[cfg(feature = "tab")]
     if matches!(u64::from(number), SYS_GFX_DRAW | SYS_GFX_IMAGE) {
-        screen::drawn(sched::current_id(), started);
+        screen::drawn(current_id(), started);
     }
     result as u32
 }
 
-/// Ends a program that did something forbidden. The others continue.
+/// Ends the whole program after a forbidden operation in one of its threads.
 #[no_mangle]
 pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
     let name = match kind {
@@ -609,7 +654,7 @@ pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
     let _ = writeln!(
         Console,
         "\nProcess {} stopped: {name} at {instruction:#x}, address {:#x}",
-        sched::current_id(),
+        current_id(),
         crate::interrupts::fault_address(),
     );
     sched::clear_hold();
