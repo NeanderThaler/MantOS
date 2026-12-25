@@ -34,6 +34,11 @@ impl Platform {
         let mouse_ready = mouse::init();
         crate::arch::x86_64::idt::set_mouse_irq_enabled(mouse_ready);
         framebuffer::prepare();
+        crate::drivers::vga::write_str(if mouse_ready {
+            "mouse: PS/2 found\n"
+        } else {
+            "mouse: none (USB mice are not supported)\n"
+        });
     }
 
     fn device_transfer(&mut self) {

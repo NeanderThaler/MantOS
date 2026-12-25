@@ -31,7 +31,7 @@ The Makefile lists the C++ sources explicitly. `kernel.map` records the result. 
 - `BootMemory.cpp`, `Fat32.cpp`, `KernelSet.cpp`, and `Sha256.cpp` for boot data and kernel-set validation.
 - `Kernel.cpp` for `kernel_main()` and set selection, and `KernelState.cpp` for the checksummed boot record.
 - `Loader64.cpp` and `long_mode.asm` for the long-mode handoff.
-- `Graphics.cpp` for the QEMU DISPI probe.
+- `Graphics.cpp` for the QEMU DISPI probe and the VESA BIOS mode.
 - `drivers/Disk.cpp`, `drivers/Screen.cpp`, `drivers/Serialport.cpp`, and `cpu/ports.cpp` for the loader’s hardware access.
 
 The old `Kernel` object, shell, keyboard IRQ driver, timer, descriptor table, interrupt dispatcher, bump allocator, legacy formatting/string code, `kernelold.*`, `hdd.*`, and old boot-sector examples are not linked. They were removed.

@@ -444,7 +444,7 @@ extern "C" void kernel_main() {
         while (true) {}
     }
 
-    graphics_probe();
+    graphics_probe(serial);
     prepare_long_mode();
     enter_long_mode(KERNEL64_ADDRESS);
     while (true) {}
