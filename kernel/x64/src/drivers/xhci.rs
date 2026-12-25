@@ -402,12 +402,38 @@ fn parse_qca_descriptor(bytes: &[u8], speed: u32) -> Option<QcaLayout> {
     (layout.len != 0).then_some(layout)
 }
 
+struct QcaTransfer {
+    /// The data TRB and, for a packet-aligned OUT transfer, its empty successor.
+    requests: [u64; 2],
+    count: usize,
+    length: usize,
+    result: Option<(u32, u32)>,
+}
+
+impl QcaTransfer {
+    fn record(&mut self, event: Trb) {
+        if self.result.is_some()
+            || !self.requests[..self.count].contains(&event.parameter)
+        {
+            return;
+        }
+        let code = event.status >> 24;
+        let left = event.status & 0x00ff_ffff;
+        let last = self.requests[self.count - 1];
+        // Only the last TRB has IOC. An earlier successful TRB is not the end
+        // of a multi-TRB transfer; an error or a short packet ends it.
+        if event.parameter == last || code != SUCCESS || left != 0 {
+            self.result = Some((code, left));
+        }
+    }
+}
+
 struct QcaEndpoint {
     ring: Ring,
     buffer: u64,
     direction_in: bool,
-    /// A transfer in the queue, and its completion code and residue once done.
-    pending: Option<Option<(u32, u32)>>,
+    /// A transfer in the queue, and its completion once done.
+    pending: Option<QcaTransfer>,
 }
 
 struct QcaDevice {
@@ -835,8 +861,8 @@ impl Controller {
         if let Some(device) = self.qca9377.as_mut() {
             if device.slot == slot {
                 if let Some(Some(found)) = device.endpoints.get_mut(endpoint as usize) {
-                    if let Some(result @ None) = found.pending.as_mut() {
-                        *result = Some((code, left));
+                    if let Some(pending) = found.pending.as_mut() {
+                        pending.record(event);
                     }
                 }
                 return false;
@@ -1110,19 +1136,33 @@ impl Controller {
         let input = address & 0x80 != 0;
         let (slot, context, endpoint) = self.qca_endpoint(address)?;
         let direction = if input { DIRECTION_IN | INTERRUPT_ON_SHORT } else { 0 };
-        if !input && length % 512 == 0 {
-            endpoint.ring.push(endpoint.buffer, length as u32, TRB_NORMAL << 10);
-            endpoint
-                .ring
-                .push(endpoint.buffer, 0, TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION);
+        let mut requests = [0; 2];
+        let count = if !input && length % 512 == 0 {
+            requests[0] = endpoint.ring.push(
+                endpoint.buffer,
+                length as u32,
+                TRB_NORMAL << 10,
+            );
+            requests[1] = endpoint.ring.push(
+                endpoint.buffer,
+                0,
+                TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION,
+            );
+            2
         } else {
-            endpoint.ring.push(
+            requests[0] = endpoint.ring.push(
                 endpoint.buffer,
                 length as u32,
                 TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | direction,
             );
-        }
-        endpoint.pending = Some(None);
+            1
+        };
+        endpoint.pending = Some(QcaTransfer {
+            requests,
+            count,
+            length,
+            result: None,
+        });
         compiler_fence(Ordering::SeqCst);
         self.write(self.doorbells + u64::from(slot) * 4, context);
         Ok(())
@@ -1131,12 +1171,15 @@ impl Controller {
     /// The result of the queued transfer, if it is done: the bytes not moved.
     fn qca_done(&mut self, address: u8) -> Result<Option<usize>, Error> {
         let (_, _, endpoint) = self.qca_endpoint(address)?;
-        let Some(Some((code, left))) = endpoint.pending else {
+        let Some(pending) = endpoint.pending.take() else {
             return Ok(None);
         };
-        endpoint.pending = None;
+        let Some((code, left)) = pending.result else {
+            endpoint.pending = Some(pending);
+            return Ok(None);
+        };
         match code {
-            SUCCESS | SHORT_PACKET => Ok(Some(left as usize)),
+            SUCCESS | SHORT_PACKET => Ok(Some(pending.length.saturating_sub(left as usize))),
             STALLED => Err(Error::Stall),
             _ => Err(Error::Transfer),
         }
@@ -1158,8 +1201,8 @@ impl Controller {
         let start = timer::ticks();
         loop {
             self.poll_inner();
-            if self.qca_done(address)?.is_some() {
-                return Ok(data.len());
+            if let Some(moved) = self.qca_done(address)? {
+                return Ok(moved);
             }
             if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
                 return Err(Error::Timeout);
@@ -1179,10 +1222,10 @@ impl Controller {
             self.qca_queue(address, QCA_BUFFER_BYTES)?;
         }
         self.poll_inner();
-        let Some(left) = self.qca_done(address)? else {
+        let Some(moved) = self.qca_done(address)? else {
             return Ok(None);
         };
-        let moved = QCA_BUFFER_BYTES.saturating_sub(left).min(data.len());
+        let moved = moved.min(data.len());
         let buffer = self.qca_endpoint(address)?.2.buffer;
         for (offset, byte) in data[..moved].iter_mut().enumerate() {
             *byte = load(buffer, offset);
@@ -1638,7 +1681,7 @@ fn qca9377_connect() {
         let [a, b, c, d, e, f] = station.address;
         let _ = writeln!(Console, "wifi: address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
         station.create()?;
-        station.scan(&mut networks)
+        station.scan(&mut networks, &mut Console)
     });
     if let Err(error) = result {
         let _ = writeln!(Console, "wifi: {}", error.0);
@@ -1745,6 +1788,42 @@ mod tests {
         assert_eq!(first_packet_size(2), 8);
         assert_eq!(first_packet_size(3), 64);
         assert_eq!(first_packet_size(4), 512);
+    }
+
+    fn transfer_event(parameter: u64, code: u32, left: u32) -> Trb {
+        Trb {
+            parameter,
+            status: code << 24 | left,
+            control: TRB_TRANSFER_EVENT << 10,
+        }
+    }
+
+    #[test]
+    fn qca_transfer_waits_for_its_last_trb() {
+        let mut transfer = QcaTransfer {
+            requests: [0x1000, 0x1010],
+            count: 2,
+            length: 512,
+            result: None,
+        };
+        transfer.record(transfer_event(0x2000, SUCCESS, 0));
+        assert!(transfer.result.is_none());
+        transfer.record(transfer_event(0x1000, SUCCESS, 0));
+        assert!(transfer.result.is_none());
+        transfer.record(transfer_event(0x1010, SUCCESS, 0));
+        assert_eq!(transfer.result, Some((SUCCESS, 0)));
+    }
+
+    #[test]
+    fn qca_transfer_reports_a_short_write() {
+        let mut transfer = QcaTransfer {
+            requests: [0x1000, 0],
+            count: 1,
+            length: 100,
+            result: None,
+        };
+        transfer.record(transfer_event(0x1000, SHORT_PACKET, 25));
+        assert_eq!(transfer.result, Some((SHORT_PACKET, 25)));
     }
 
     #[test]
