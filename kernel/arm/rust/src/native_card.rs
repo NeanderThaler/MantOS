@@ -1,19 +1,21 @@
 //! The board side of the verified SD log, shared by the trial images.
 //!
-//! Selects the SD pins, starts the controller and card, and opens the log only
-//! at the location and marker built into the image. It never grants writes.
+//! Selects the SD pins, starts the controller and card, and opens the verified
+//! log or selects a stable kernel set from FAT32 p3. It never grants writes.
 
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    board,
+    board, boot_selection,
     card::{CardDiscovery, CardTransport, DiscoveredCard, Response, SettleState, TransportError},
     mmio::{Mmio, SD_HOST_WINDOW_SIZE},
     native_log::{open_verified, ExpectedLog, NativeLogError},
     preallocated_log::PreallocatedLog,
-    sdhost::{SdHost, SdHostCardTransport},
+    sdhost::{RegisterIo, SdHost, SdHostCardTransport},
 };
+use mantos_core::kernel_sets::{SetError, SetInfo};
+use mantos_core::kernel_state::Selection;
 
 const GPIO_BASE: usize = 0x2020_0000;
 const GPFSEL1: *mut u32 = (GPIO_BASE + 0x04) as *mut u32;
@@ -50,6 +52,14 @@ pub fn restart_requested() -> bool {
 /// Stops future refreshes without extending the watchdog's current deadline.
 pub fn request_restart() {
     RESTART_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+/// Selects a stable kernel set from FAT32 p3 without granting SD write access.
+pub fn select_stable<T: RegisterIo>(
+    host: SdHost<T>,
+    selection: Selection,
+) -> Result<(&'static str, SetInfo), SetError> {
+    boot_selection::select_stable_p3(host, selection)
 }
 
 /// Requests a reset with the watchdog's existing countdown. No new deadline

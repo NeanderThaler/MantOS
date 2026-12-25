@@ -3,6 +3,8 @@
 //! This is intentionally not connected to `system.rs`. A target adapter can
 //! later provide its mounted files without changing the selection rules.
 
+use mantos_core::block::BlockDevice;
+use mantos_core::fat32::Fat32;
 use mantos_core::files::FileSystem;
 use mantos_core::kernel_sets::{self, Folder, KernelSetFiles, SetError, SetInfo};
 use mantos_core::kernel_state::{self, Selection, State, STATE_STABLE};
@@ -124,6 +126,16 @@ pub fn select_stable_result<T: ResultFileSystemSource>(
     T::with_files(|files| select_stable_with_files(files, selection))?
 }
 
+/// Mounts FAT32 partition p3 read-only and selects its stable kernel set.
+pub fn select_stable_p3<B: BlockDevice>(
+    device: B,
+    selection: Selection,
+) -> Result<(&'static str, SetInfo), SetError> {
+    let mut fat = Fat32::mount_partition_at(device, 2).map_err(|_| SetError::Io)?;
+    let mut files = mantos_core::kernel_sets::FileSystemKernelSetFiles(&mut fat);
+    select_stable_with_files(&mut files, selection)
+}
+
 /// Selects through the real Pi files without starting a program or changing boot.
 #[cfg(target_arch = "arm")]
 pub fn select_pi_result() -> Result<(Folder, SetInfo), SetError> {
@@ -148,9 +160,13 @@ mod tests {
     use super::*;
     use crate::kernel_fixture;
     use crate::target::Pi;
+    use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
     use mantos_core::files::{FileError, RamEntry, RamFileSystem};
     use mantos_core::kernel_sets::{FileSystemKernelSetFiles, RamKernelSetFiles};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::vec;
+    use std::vec::Vec;
 
     std::thread_local! {
         static MOUNTED: RefCell<Option<RamFileSystem<'static>>> = RefCell::new(None);
@@ -775,5 +791,269 @@ mod tests {
             adapter.read_range("/MantOS/kernel/current/missing", 0, &mut output),
             Err(SetError::NotFound)
         );
+    }
+
+    const P3_START: u64 = 300;
+    const P3_SECTORS: u64 = 256;
+    const DEVICE_SECTORS: usize = (P3_START + P3_SECTORS) as usize;
+    const P3_FAT1: u64 = P3_START + 1;
+    const P3_FAT2: u64 = P3_FAT1 + 4;
+    const P3_DATA: u64 = P3_START + 9;
+    const FAT32_EOC: u32 = 0x0fff_fff8;
+
+    struct FakeFat32Device {
+        sectors: Vec<Sector>,
+        fail_read_lba: Option<u64>,
+        writes: Rc<Cell<usize>>,
+    }
+
+    impl FakeFat32Device {
+        fn new(sector_count: usize) -> Self {
+            Self {
+                sectors: vec![[0; SECTOR_SIZE]; sector_count],
+                fail_read_lba: None,
+                writes: Rc::new(Cell::new(0)),
+            }
+        }
+
+        fn set_sector(&mut self, lba: u64, sector: &Sector) {
+            self.sectors[lba as usize] = *sector;
+        }
+    }
+
+    impl BlockDevice for FakeFat32Device {
+        fn sector_count(&self) -> u64 {
+            self.sectors.len() as u64
+        }
+
+        fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+            if self.fail_read_lba == Some(lba) {
+                return Err(BlockError::ReadFailed);
+            }
+            let source = self
+                .sectors
+                .get(lba as usize)
+                .ok_or(BlockError::OutOfBounds)?;
+            buffer.copy_from_slice(source);
+            Ok(())
+        }
+
+        fn write_sector_data(&mut self, _: u64, _: &Sector) -> Result<(), BlockError> {
+            self.writes.set(self.writes.get() + 1);
+            Err(BlockError::WriteUnsupported)
+        }
+    }
+
+    fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn set_fat(device: &mut FakeFat32Device, fat_lba: u64, cluster: u32, value: u32) {
+        let offset = cluster as usize * 4;
+        let lba = fat_lba + (offset / SECTOR_SIZE) as u64;
+        let mut sector = device.sectors[lba as usize];
+        put_u32(&mut sector, offset % SECTOR_SIZE, value);
+        device.set_sector(lba, &sector);
+    }
+
+    fn data_lba(cluster: u32) -> u64 {
+        P3_DATA + u64::from(cluster - 2)
+    }
+
+    fn put_file(device: &mut FakeFat32Device, cluster: u32, contents: &[u8]) {
+        assert!(contents.len() <= SECTOR_SIZE);
+        for fat_lba in [P3_FAT1, P3_FAT2] {
+            set_fat(device, fat_lba, cluster, FAT32_EOC);
+        }
+        let mut sector = [0; SECTOR_SIZE];
+        sector[..contents.len()].copy_from_slice(contents);
+        device.set_sector(data_lba(cluster), &sector);
+    }
+
+    fn put_entry(
+        sector: &mut Sector,
+        slot: usize,
+        name: &[u8; 11],
+        attributes: u8,
+        cluster: u32,
+        size: usize,
+    ) {
+        let offset = slot * 32;
+        sector[offset..offset + 11].copy_from_slice(name);
+        sector[offset + 11] = attributes;
+        // FAT NT flags expose the lowercase names used by kernel-set manifests.
+        sector[offset + 12] = 0x18;
+        put_u16(sector, offset + 26, cluster as u16);
+        put_u32(sector, offset + 28, size as u32);
+    }
+
+    fn put_directory(device: &mut FakeFat32Device, cluster: u32) -> Sector {
+        for fat_lba in [P3_FAT1, P3_FAT2] {
+            set_fat(device, fat_lba, cluster, FAT32_EOC);
+        }
+        [0; SECTOR_SIZE]
+    }
+
+    fn fat32_p3_image() -> FakeFat32Device {
+        let mut device = FakeFat32Device::new(DEVICE_SECTORS);
+        let mut mbr = [0; SECTOR_SIZE];
+        let partition = 446 + 2 * 16;
+        mbr[partition] = 0x80;
+        mbr[partition + 4] = 0x0c;
+        put_u32(&mut mbr, partition + 8, P3_START as u32);
+        put_u32(&mut mbr, partition + 12, P3_SECTORS as u32);
+        mbr[510..512].copy_from_slice(&[0x55, 0xaa]);
+        device.set_sector(0, &mbr);
+
+        let mut bpb = [0; SECTOR_SIZE];
+        bpb[..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
+        put_u16(&mut bpb, 11, SECTOR_SIZE as u16);
+        bpb[13] = 1;
+        put_u16(&mut bpb, 14, 1);
+        bpb[16] = 2;
+        put_u32(&mut bpb, 32, P3_SECTORS as u32);
+        put_u32(&mut bpb, 36, 4);
+        put_u32(&mut bpb, 44, 2);
+        bpb[510..512].copy_from_slice(&[0x55, 0xaa]);
+        device.set_sector(P3_START, &bpb);
+
+        let mut root = put_directory(&mut device, 2);
+        put_entry(&mut root, 0, b"MANTOS     ", 0x10, 3, 0);
+        device.set_sector(data_lba(2), &root);
+        let mut mantos = put_directory(&mut device, 3);
+        put_entry(&mut mantos, 0, b"KERNEL     ", 0x10, 4, 0);
+        device.set_sector(data_lba(3), &mantos);
+        let mut kernel = put_directory(&mut device, 4);
+        put_entry(&mut kernel, 0, b"BOOT    ST8", 0x20, 7, SECTOR_SIZE);
+        put_entry(&mut kernel, 1, b"A          ", 0x10, 5, 0);
+        put_entry(&mut kernel, 2, b"B          ", 0x10, 6, 0);
+        device.set_sector(data_lba(4), &kernel);
+
+        for (cluster, first_cluster, set, modules) in [
+            (5, 8, SET, MODULES),
+            (6, 12, FALLBACK_SET, FALLBACK_MODULES),
+        ] {
+            let mut directory = put_directory(&mut device, cluster);
+            put_entry(&mut directory, 0, b"KERNEL  SYS", 0x20, first_cluster, 3);
+            put_entry(
+                &mut directory,
+                1,
+                b"SET     YML",
+                0x20,
+                first_cluster + 1,
+                set.len(),
+            );
+            put_entry(
+                &mut directory,
+                2,
+                b"MODULES YML",
+                0x20,
+                first_cluster + 2,
+                modules.len(),
+            );
+            put_entry(
+                &mut directory,
+                3,
+                b"A-MODULE   ",
+                0x20,
+                first_cluster + 3,
+                3,
+            );
+            device.set_sector(data_lba(cluster), &directory);
+            put_file(&mut device, first_cluster, b"abc");
+            put_file(&mut device, first_cluster + 1, set);
+            put_file(&mut device, first_cluster + 2, modules);
+            put_file(&mut device, first_cluster + 3, b"abc");
+        }
+        put_file(
+            &mut device,
+            7,
+            &stable_state(kernel_state::STATE_STABLE).encode(),
+        );
+        device
+    }
+
+    #[test]
+    fn stable_p3_selects_active_and_fallback_without_writes() {
+        for (selection, folder, version) in [
+            (Selection::Active, "a", "current-v1"),
+            (Selection::Fallback, "b", "fallback-v1"),
+        ] {
+            let device = fat32_p3_image();
+            let writes = Rc::clone(&device.writes);
+            let (selected, info) = select_stable_p3(device, selection).unwrap();
+            assert_eq!(selected, folder);
+            assert_eq!(info.version(), version);
+            assert_eq!(writes.get(), 0);
+        }
+    }
+
+    #[test]
+    fn stable_p3_rejects_missing_and_damaged_selected_sets() {
+        let mut missing = fat32_p3_image();
+        missing.set_sector(data_lba(7), &State::stable(7, 5, 4, 6).encode());
+        assert_eq!(
+            select_stable_p3(missing, Selection::Active),
+            Err(SetError::NotFound)
+        );
+
+        let mut damaged = fat32_p3_image();
+        let mut damaged_kernel = [0; SECTOR_SIZE];
+        damaged_kernel[..3].copy_from_slice(b"abd");
+        damaged.set_sector(data_lba(8), &damaged_kernel);
+        assert_eq!(
+            select_stable_p3(damaged, Selection::Active),
+            Err(SetError::ChecksumMismatch)
+        );
+    }
+
+    #[test]
+    fn stable_p3_maps_partition_mount_and_read_errors_to_io() {
+        assert_eq!(
+            select_stable_p3(FakeFat32Device::new(DEVICE_SECTORS), Selection::Active),
+            Err(SetError::Io)
+        );
+
+        let mut mount_error = fat32_p3_image();
+        mount_error.set_sector(P3_START, &[0; SECTOR_SIZE]);
+        assert_eq!(
+            select_stable_p3(mount_error, Selection::Active),
+            Err(SetError::Io)
+        );
+
+        let mut mount_read_error = fat32_p3_image();
+        mount_read_error.fail_read_lba = Some(0);
+        assert_eq!(
+            select_stable_p3(mount_read_error, Selection::Active),
+            Err(SetError::Io)
+        );
+
+        let mut file_read_error = fat32_p3_image();
+        file_read_error.fail_read_lba = Some(data_lba(7));
+        assert_eq!(
+            select_stable_p3(file_read_error, Selection::Active),
+            Err(SetError::Io)
+        );
+    }
+
+    #[test]
+    fn stable_p3_test_device_rejects_every_write() {
+        let device = fat32_p3_image();
+        let writes = Rc::clone(&device.writes);
+        let mut device = device;
+        assert_eq!(
+            device.write_sector(1, &[0; SECTOR_SIZE]),
+            Err(BlockError::WriteUnsupported)
+        );
+        assert_eq!(writes.get(), 1);
+
+        let device = fat32_p3_image();
+        let writes = Rc::clone(&device.writes);
+        select_stable_p3(device, Selection::Active).unwrap();
+        assert_eq!(writes.get(), 0);
     }
 }
