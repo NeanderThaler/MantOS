@@ -132,7 +132,7 @@ The values for the registers are those that LineageOS has while adb works, read 
 The running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi and starts it:
 
 ```sh
-py kernel/arm/tab/push.py target/tab/tab-system.img 192.168.168.41 --env .env
+py kernel/arm/tab/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env
 ```
 
 In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
