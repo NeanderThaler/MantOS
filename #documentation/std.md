@@ -14,7 +14,22 @@ The script copies the Rust sources to `$HOME/.cache/mantos-qa/std`, applies `too
 
 Run `python3 tools/std/check.py` for the PC checks. `check_arm.py` runs the ARMv6 checks through the emulated Pi, telnet, and a disposable USB stick. Emulator results are not physical-board tests.
 
-The current `stdhello` binary is 96,776 bytes on PC and 94,568 bytes on ARMv6.
+The crate examples have their own lockfile. After building `std`, compile them for both targets with:
+
+```sh
+bash tools/std/crates/build.sh
+```
+
+The 2026-12-24 build results and sizes below are for the crate examples.
+
+| Example | PC: build and emulated runtime | ARMv6: build and emulated runtime | PC bytes | ARMv6 bytes |
+| --- | --- | --- | ---: | ---: |
+| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 114,496 | 118,176 |
+| `serde_json_example` (`serde_json`) | Passed | Passed | 119,216 | 118,676 |
+| `regex_example` (`regex`) | Passed | Passed | 1,705,832 | 1,602,080 |
+| `pico_args_example` (`pico-args`) | Passed | Passed | 93,832 | 88,448 |
+
+The current `stdhello` binary is 96,592 bytes on PC and 95,276 bytes on ARMv6.
 
 ## What works
 
@@ -26,6 +41,9 @@ The current `stdhello` binary is 96,776 bytes on PC and 94,568 bytes on ARMv6.
 - TCP connect, read, write, listen, accept, and UDP bind/send/receive work with event waits and timeouts. Numeric IPv4 addresses work; the DNS resolver is included and needs a configured server. Accepted connections have no peer address, and a connected stream’s local port is unavailable. Peek, half-shutdown, and UDP sender information also return `Unsupported`.
 - `Command` supports arguments, environment changes, `env_clear`, a child working directory, inherited streams, spawn, status, wait, kill, `try_wait`, and `process::id`. Real pipes work for stdin, stdout, and stderr, including environment and directory changes together. `output()` and `wait_with_output()` drain both streams without temporary files or deadlock. Null streams and file redirection work. Exit statuses distinguish normal exit, kill, fault, and Ctrl+C. `std::io::pipe()` works; cloning a pipe end returns `Unsupported` because there is no dup call.
 - Panics write to the error stream and exit with status 1. Output failure is `BrokenPipe`.
+- Unmodified `lexopt`/`memchr`, `serde_json`, `regex`, and `pico-args` examples build for both targets and pass on the emulated PC and emulated Pi. By default the ARMv6 crate examples are not run; pass their directory to `check_arm.py` with `--crate-dir` to include all four in the emulated-Pi check.
+
+On 2026-12-24, the PC and ARMv6 QEMU checks passed, including files, recursive folders, relative paths, processes and real pipes, TCP/UDP, and panics. On 2026-12-25, the optional ARMv6 run passed all four crate examples as well. These results do not include a physical-board test.
 
 ## What is missing
 
