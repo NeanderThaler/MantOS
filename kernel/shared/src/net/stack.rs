@@ -801,6 +801,8 @@ pub struct Stack {
     queue: Queue,
     dhcp: DhcpClient,
     time: sntp::TimeClient,
+    /// When the time client may ask for its neighbor's address again.
+    next_time_arp: u64,
     automatic: bool,
     fallback: Option<Config>,
     dns: u32,
@@ -832,6 +834,7 @@ impl Stack {
             queue: Queue::EMPTY,
             dhcp: DhcpClient::new([0; 6]),
             time: sntp::TimeClient::new(),
+            next_time_arp: 0,
             automatic: false,
             fallback: None,
             dns: 0,
@@ -967,6 +970,7 @@ impl Stack {
         self.dns = settings.dns;
         self.dhcp = DhcpClient::new(config.mac);
         self.time.configure(settings.time, self.link == Link::Up, self.now);
+        self.next_time_arp = self.now;
         self.dhcp_bound = false;
         self.fallback_start = self.now;
         self.queue.clear();
@@ -1096,7 +1100,13 @@ impl Stack {
         if self.automatic && self.config.ip == 0 {
             return;
         }
-        let Some(mac) = self.resolve(destination_ip) else {
+        let Some(mac) = self.known_mac(self.next_hop(destination_ip)) else {
+            // Every use of the stack comes through here, also the one that takes a frame
+            // for the adapter: without a limit, there would always be another frame.
+            if self.now >= self.next_time_arp {
+                self.next_time_arp = self.now + RETRANSMIT_TICKS;
+                self.resolve(destination_ip);
+            }
             return;
         };
         let source = Endpoint { mac: self.config.mac, ip: self.config.ip, port: sntp::SERVER_PORT };
@@ -3666,6 +3676,46 @@ mod tests {
         let _ = sent(&mut unavailable);
         unavailable.set_time(0);
         assert!(sent(&mut unavailable).is_empty());
+    }
+
+    /// The adapter's thread takes frames until none is left, and each call sets the time.
+    fn sent_with_time(stack: &mut Stack, now: u64) -> Vec<Vec<u8>> {
+        let mut frames = Vec::new();
+        loop {
+            stack.set_time(now);
+            let Some(frame) = stack.frame_to_send() else {
+                return frames;
+            };
+            frames.push(frame.to_vec());
+            stack.frame_sent();
+            assert!(frames.len() < 10, "the stack never runs out of frames");
+        }
+    }
+
+    #[test]
+    fn a_silent_time_server_is_not_asked_for_endlessly() {
+        let mut stack = std::boxed::Box::new(Stack::new());
+        stack.configure_network(
+            NetworkConfig::fixed(ME)
+                .with_dns(PEER)
+                .with_time(sntp::TimeServer::parse("example.org").unwrap()),
+        );
+        stack.set_random_source(fixed_random);
+        stack.set_link(Link::Up);
+        let is_request = |frame: &Vec<u8>| get16(frame, 12) == 0x0806 && get16(frame, 20) == 1;
+        let first = sent_with_time(&mut stack, 1000);
+        assert_eq!(first.len(), 1);
+        assert!(is_request(&first[0]));
+        // Not again at once, but the first one may be lost.
+        assert!(sent_with_time(&mut stack, 1001).is_empty());
+        let second = sent_with_time(&mut stack, 1000 + RETRANSMIT_TICKS);
+        assert_eq!(second.len(), 1);
+        assert!(is_request(&second[0]));
+        // The answer lets the waiting question go at once.
+        stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 2));
+        let question = sent_with_time(&mut stack, 1001 + RETRANSMIT_TICKS);
+        assert_eq!(question.len(), 1);
+        assert_eq!(get16(&question[0], 12), 0x0800);
     }
 
     #[test]
