@@ -947,8 +947,49 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
                 });
             }
         }
-        _ => sys_write_error_str("Usage: kernel [status|install FILE]\n"),
+        Some(b"reload") => {
+            const USAGE: &str = "Usage: kernel reload FILE [SHA256]\n";
+            let (Some(file), digest, None) = (words.next(), words.next(), words.next()) else {
+                sys_write_error_str(USAGE);
+                return;
+            };
+            let digest = match digest.map(parse_digest) {
+                Some(None) => {
+                    sys_write_error_str(USAGE);
+                    return;
+                }
+                digest => digest.flatten(),
+            };
+            let mut resolved = [0u8; path::PATH_CAPACITY];
+            let Some(path) = path::resolve(cwd, file, &mut resolved)
+                .and_then(|length| path_text(&resolved[..length]))
+            else {
+                sys_write_error_str("kernel: invalid path\n");
+                return;
+            };
+            sys_write_str("Starting the new kernel. The connection ends now.\n");
+            sys_write_error_str(match sdk::kernel_reload(path, digest.as_ref()) {
+                -2 => "kernel: the file has another SHA-256\n",
+                -3 => "kernel: this is no tablet kernel\n",
+                _ => "kernel: the file cannot be started\n",
+            });
+        }
+        _ => sys_write_error_str("Usage: kernel [status|install FILE|reload FILE]\n"),
     }
+}
+
+/// Reads 64 hexadecimal digits.
+fn parse_digest(text: &[u8]) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (byte, pair) in digest.iter_mut().zip(text.chunks(2)) {
+        let high = char::from(pair[0]).to_digit(16)?;
+        let low = char::from(pair[1]).to_digit(16)?;
+        *byte = (high << 4 | low) as u8;
+    }
+    Some(digest)
 }
 
 fn set_search_path(
@@ -1289,7 +1330,7 @@ fn handle_simple_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, date, battery, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE]\n");
+        sys_write_str("Commands: help, exit, date, battery, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE|reload FILE]\n");
         return false;
     }
     if command_equals(command, b"battery") {

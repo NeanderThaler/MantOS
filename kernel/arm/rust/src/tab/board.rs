@@ -208,5 +208,14 @@ pub extern "Rust" fn mantos_tab_report_finish(stage: u32) -> ! {
     super::ui::switch_screen(true);
     super::storage::flush_log(true);
     super::usb_serial::flush();
+    #[cfg(all(target_arch = "arm", feature = "tab"))]
+    if stage == 0 {
+        // A kernel which waits starts instead of a reset. USB writes to memory by
+        // itself, so it stops first; the watchdog goes on.
+        mantos_tab_watchdog_feed();
+        super::usb_dwc3::stop();
+        // SAFETY: Interrupts are off and MantOS has ended.
+        unsafe { super::reload::run_if_waiting() };
+    }
     new_watchdog().reset()
 }
