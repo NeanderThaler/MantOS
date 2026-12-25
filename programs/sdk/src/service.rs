@@ -1,10 +1,11 @@
 //! Named services and shared pages, without an allocator.
 
 use crate::message_abi::{result, Call, MessageInfo, Receive, Reply, SharedInfo};
-use crate::{
-    call_raw, receive_raw, register_raw, reply_raw, share_create_raw, share_map_raw,
-    share_unmap_raw, unregister_raw,
-};
+use crate::{call_raw, receive_raw, register_raw, reply_raw, unregister_raw};
+#[cfg(not(test))]
+use crate::{share_create_raw, share_discard_raw, share_map_raw, share_unmap_raw};
+#[cfg(test)]
+use self::service_tests::{share_create_raw, share_discard_raw, share_map_raw, share_unmap_raw};
 
 pub use crate::message_abi::Error;
 
@@ -205,11 +206,7 @@ pub struct SharedMemory {
 }
 
 fn discard(handle: u64) {
-    let mut result = share_unmap_raw(handle);
-    while result == Error::Busy as i64 {
-        crate::yield_now();
-        result = share_unmap_raw(handle);
-    }
+    let _ = share_discard_raw(handle);
 }
 
 impl SharedMemory {
@@ -233,7 +230,7 @@ impl SharedMemory {
     }
 
     pub fn map(&mut self) -> Result<(), Error> {
-        if self.address != 0 {
+        if self.handle == 0 || self.address != 0 {
             return Err(Error::InvalidHandle);
         }
         let address = result(share_map_raw(self.handle))?;
@@ -259,10 +256,12 @@ impl SharedMemory {
 
     pub fn close(&mut self) -> Result<(), Error> {
         if self.handle == 0 {
+            self.address = 0;
             return Ok(());
         }
         result(share_unmap_raw(self.handle))?;
         self.handle = 0;
+        self.address = 0;
         Ok(())
     }
 }
@@ -272,5 +271,96 @@ impl Drop for SharedMemory {
         if self.handle != 0 {
             discard(self.handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod service_tests {
+    use super::SharedMemory;
+    use crate::message_abi::{Error, SharedInfo};
+    use std::cell::Cell;
+    use std::thread_local;
+
+    thread_local! {
+        static CREATE_STATUS: Cell<i64> = Cell::new(0);
+        static CREATE_HANDLE: Cell<u64> = Cell::new(1);
+        static MAP_STATUS: Cell<i64> = Cell::new(0x2000);
+        static UNMAP_STATUS: Cell<i64> = Cell::new(0);
+        static DISCARD_STATUS: Cell<i64> = Cell::new(0);
+        static UNMAP_CALLS: Cell<usize> = Cell::new(0);
+        static DISCARD_CALLS: Cell<usize> = Cell::new(0);
+    }
+
+    fn reset() {
+        CREATE_STATUS.with(|value| value.set(0));
+        CREATE_HANDLE.with(|value| value.set(1));
+        MAP_STATUS.with(|value| value.set(0x2000));
+        UNMAP_STATUS.with(|value| value.set(0));
+        DISCARD_STATUS.with(|value| value.set(0));
+        UNMAP_CALLS.with(|value| value.set(0));
+        DISCARD_CALLS.with(|value| value.set(0));
+    }
+
+    pub(super) fn share_create_raw(length: usize, output: *mut SharedInfo) -> i64 {
+        let status = CREATE_STATUS.with(Cell::get);
+        unsafe {
+            output.write(SharedInfo {
+                handle: CREATE_HANDLE.with(Cell::get),
+                address: 0x1000,
+                length: length as u64,
+            });
+        }
+        status
+    }
+
+    pub(super) fn share_map_raw(_handle: u64) -> i64 {
+        MAP_STATUS.with(Cell::get)
+    }
+
+    pub(super) fn share_unmap_raw(_handle: u64) -> i64 {
+        UNMAP_CALLS.with(|value| value.set(value.get() + 1));
+        UNMAP_STATUS.with(Cell::get)
+    }
+
+    pub(super) fn share_discard_raw(_handle: u64) -> i64 {
+        DISCARD_CALLS.with(|value| value.set(value.get() + 1));
+        DISCARD_STATUS.with(Cell::get)
+    }
+
+    #[test]
+    fn close_invalidates_address_and_preserves_busy_retry() {
+        reset();
+        let mut shared = SharedMemory::create(4096).unwrap();
+        assert_eq!(shared.as_slice().len(), 4096);
+        assert!(shared.as_mut_slice().is_some());
+
+        UNMAP_STATUS.with(|value| value.set(Error::Busy as i64));
+        assert_eq!(shared.close(), Err(Error::Busy));
+        assert_eq!(shared.as_slice().len(), 4096);
+
+        UNMAP_STATUS.with(|value| value.set(0));
+        shared.close().unwrap();
+        assert!(shared.as_slice().is_empty());
+        assert!(shared.as_mut_slice().is_none());
+        assert_eq!(shared.map(), Err(Error::InvalidHandle));
+        shared.close().unwrap();
+    }
+
+    #[test]
+    fn drop_and_failed_create_make_one_discard_attempt() {
+        reset();
+        UNMAP_STATUS.with(|value| value.set(Error::Busy as i64));
+        DISCARD_STATUS.with(|value| value.set(Error::Busy as i64));
+        let shared = SharedMemory::create(4096).unwrap();
+        drop(shared);
+        assert_eq!(DISCARD_CALLS.with(Cell::get), 1);
+        assert_eq!(UNMAP_CALLS.with(Cell::get), 0);
+
+        reset();
+        CREATE_STATUS.with(|value| value.set(Error::Busy as i64));
+        DISCARD_STATUS.with(|value| value.set(Error::Busy as i64));
+        assert!(matches!(SharedMemory::create(4096), Err(Error::Busy)));
+        assert_eq!(DISCARD_CALLS.with(Cell::get), 1);
+        assert_eq!(UNMAP_CALLS.with(Cell::get), 0);
     }
 }
