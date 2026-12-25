@@ -171,6 +171,12 @@ pub trait Target: Sized {
     fn interrupt_restore(saved: usize);
     fn enable_interrupts();
 
+    /// Whether the target has a playback backend which can consume audio streams.
+    /// Targets without one reject audio operations with `DeviceUnavailable`.
+    fn audio_backend_available() -> bool {
+        false
+    }
+
     fn current_thread() -> usize;
     /// The process-table record of the running thread, including additional threads.
     fn current_thread_process() -> usize;
@@ -1341,6 +1347,7 @@ pub(crate) mod tests {
         ticks: u64,
         messages: Messages,
         startable: bool,
+        audio_backend_available: bool,
         /// Blocks in use, and how many more there are.
         blocks: usize,
         available: usize,
@@ -1377,6 +1384,7 @@ pub(crate) mod tests {
             ticks: 0,
             messages: Messages::new(),
             startable: true,
+            audio_backend_available: true,
             blocks: 0,
             available: usize::MAX,
             map_fails: false,
@@ -1477,6 +1485,10 @@ pub(crate) mod tests {
 
     pub(crate) fn set_startable(value: bool) {
         machine(|machine| machine.startable = value);
+    }
+
+    pub(crate) fn set_audio_backend_available(value: bool) {
+        machine(|machine| machine.audio_backend_available = value);
     }
 
     pub(crate) fn crash_process(id: u32) {
@@ -1581,6 +1593,9 @@ pub(crate) mod tests {
         }
         fn enable_interrupts() {
             machine(|machine| machine.interrupts_disabled = false);
+        }
+        fn audio_backend_available() -> bool {
+            machine(|machine| machine.audio_backend_available)
         }
         fn log(text: &str) {
             machine(|machine| machine.printed.push_str(text));

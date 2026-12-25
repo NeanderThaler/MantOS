@@ -6,8 +6,9 @@
 use crate::audio_abi::{
     device_period, transition_buffered, AudioError, AudioFormat, AudioRequest, AudioStreamState,
     AUDIO_CLOSE, AUDIO_CONFIGURE, AUDIO_MAX_BUFFER_FRAMES, AUDIO_OPEN, AUDIO_SET_VOLUME,
-    AUDIO_STATE_CLOSED, AUDIO_STATE_DRAINING, AUDIO_STATE_PAUSED, AUDIO_STATE_READY,
-    AUDIO_STATE_RUNNING, AUDIO_STATE_STOPPED, AUDIO_STATUS, AUDIO_STOP, AUDIO_VOLUME_UNITY,
+    AUDIO_STATE_CLOSED, AUDIO_STATE_DRAINING, AUDIO_STATE_ERROR, AUDIO_STATE_PAUSED,
+    AUDIO_STATE_READY, AUDIO_STATE_RUNNING, AUDIO_STATE_STOPPED, AUDIO_STATUS, AUDIO_STOP,
+    AUDIO_VOLUME_UNITY,
     AUDIO_WRITE,
 };
 use crate::pages::PAGE_SIZE;
@@ -539,6 +540,21 @@ fn lifecycle_call<T: Target>(request: &AudioRequest, owner: u32) -> Result<u64, 
     })
 }
 
+fn unavailable<T: Target>(request: &AudioRequest) -> u64 {
+    if matches!(request.operation, AUDIO_OPEN | AUDIO_CONFIGURE | AUDIO_STATUS) {
+        let state = AudioStreamState {
+            handle: request.handle,
+            state: AUDIO_STATE_ERROR,
+            error: AudioError::DeviceUnavailable.code() as u64,
+            ..AudioStreamState::EMPTY
+        };
+        if !T::copy_to_user(request.state, record_bytes(&state)) {
+            return error(AudioError::InvalidBuffer);
+        }
+    }
+    error(AudioError::DeviceUnavailable)
+}
+
 pub fn call<T: Target>(address: u64) -> u64 {
     let mut request = AudioRequest::new(0);
     if address == 0 || !T::copy_from_user(address, bytes(&mut request)) {
@@ -559,6 +575,9 @@ pub fn call<T: Target>(address: u64) -> u64 {
     } else {
         None
     };
+    if !T::audio_backend_available() {
+        return unavailable::<T>(&request);
+    }
     let result = match request.operation {
         AUDIO_OPEN => open_call::<T>(&request, format.unwrap(), owner),
         AUDIO_CONFIGURE => configure_call::<T>(&request, format.unwrap(), owner),
@@ -615,6 +634,7 @@ mod tests {
         *audio = Audio::new();
         set_available(usize::MAX);
         set_startable(true);
+        crate::runtime::tests::set_audio_backend_available(true);
     }
 
     fn running_process(memory: &[u8]) -> (u32, usize) {
@@ -647,6 +667,36 @@ mod tests {
             dispatch::<Machine>(SYS_AUDIO, 1, 0, 0) as i64,
             AudioError::InvalidBuffer.code()
         );
+    }
+
+    #[test]
+    fn syscall_without_backend_reports_unavailable_without_opening_a_stream() {
+        reset_audio();
+        crate::runtime::tests::set_audio_backend_available(false);
+        let mut memory = vec![0u8; 512];
+        let (pid, index) = running_process(&memory);
+        let request_address = 1u64;
+        let format_address = 73u64;
+        let state_address = 105u64;
+        let mut request = AudioRequest::new(AUDIO_OPEN);
+        request.format = format_address;
+        request.state = state_address;
+        memory[1..73].copy_from_slice(bytes_of(&request));
+        memory[73..105].copy_from_slice(bytes_of(&AudioFormat::stereo_s16(48_000)));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        assert_eq!(
+            dispatch::<Machine>(SYS_AUDIO, request_address, 0, 0) as i64,
+            AudioError::DeviceUnavailable.code()
+        );
+        let state = &user_memory()[state_address as usize..state_address as usize + 104];
+        assert_eq!(u64::from_le_bytes(state[8..16].try_into().unwrap()), AUDIO_STATE_ERROR);
+        assert_eq!(
+            i64::from_le_bytes(state[88..96].try_into().unwrap()),
+            AudioError::DeviceUnavailable.code()
+        );
+        assert!(unsafe { &*audio() }.streams.iter().all(|stream| !stream.active));
+        reset_audio();
     }
 
     #[test]
