@@ -72,7 +72,26 @@ Where a finger comes down decides until it lifts, so a drag over the keyboard ty
 | Home, held 1.5 s | Restarts into LineageOS |
 | Volume Down, Power | Switches the view, like the View key |
 
-MantOS returns to LineageOS after Home is held, after 5 minutes without a touch or button, and at the latest after the time set with `--seconds`. [ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
+MantOS returns to LineageOS after Home is held, after 5 minutes without a touch or button, and at the latest after 10 minutes. `build.py --idle` and `--seconds` change the two times, and 0 turns a limit off:
+
+```sh
+python3 kernel/arm/tab/build.py --system --seconds 0 --idle 0    # stays until Home is held
+```
+
+The command `battery` in a shell or over telnet shows the charge and what flows out of or into the battery, to see what the tablet draws; unplug the cable for that. Telnet does not switch the screen on.
+
+After 30 seconds without a touch or button the screen goes off: MantOS blanks the panel and takes its power ([display.rs](../kernel/arm/rust/src/tab/display.rs)), while programs, Wi-Fi, telnet and the web server go on. A button switches it on again, which takes about 0.4 s, and does nothing else. A touch does not: without power to the panel the touch controller reports no finger. The panel forgets its colours without power, so MantOS sends them again. They are computed for each single panel; read them once in LineageOS and give the file to `build.py --gamma`, without which the screen stays on:
+
+```powershell
+adb root
+adb shell "dmesg -c >/dev/null; cat /sys/class/lcd/panel/gamma_table >/dev/null; dmesg" > target\tab\panel\gamma.txt
+```
+
+`build.py --screen-off` sets the time in seconds, and 0 leaves the screen on.
+
+Start such an image with `trial.py run … --stay`, which does not wait for LineageOS. Not tried for hours: whether the battery charges, and the screen being on. After several hours the log in RAM starts over at its beginning, and a reset by the watchdog or the power button may then start MantOS once more before LineageOS.
+
+[ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
 
 ## Wi-Fi
 
@@ -108,9 +127,36 @@ In MantOS a thread polls the controller, without interrupts:
 
 The values for the registers are those that LineageOS has while adb works, read with `devmem` and `i2cget`. A good run logs `USB: controller ID 0x5533200a`, some `USB: setup` lines, then `USB: port open` and `USB: shell in terminal 1`. Problems show as `USB: not available`, `the soft reset did not finish` or `command … status`; until the port opens, the link state and MUIC registers follow every 3 seconds.
 
+## Kernels on the card
+
+`kernel install FILE` writes a tablet image to the card, reads it back and marks it as the one to try ([kernel_store.rs](../kernel/arm/rust/src/tab/kernel_store.rs)). Writing takes about 15 s for an image of 2.2 MB, during which MantOS does nothing else. The files keep their size, so MantOS changes neither the FAT nor a directory ([card_files.rs](../kernel/arm/rust/src/tab/card_files.rs)). Make them once from LineageOS:
+
+```powershell
+adb root
+adb shell "cd /mnt/media_rw/XXXX-XXXX/mantos && mkdir -p kernel && cd kernel && dd if=/dev/zero of=a.img bs=1048576 count=3 && dd if=/dev/zero of=b.img bs=1048576 count=3 && for f in state a.sum b.sum; do dd if=/dev/zero of=$f bs=512 count=1; done; sync"
+```
+
+Running this again empties the kernels on the card.
+
+The MantOS in the recovery partition is also the loader: when it boots, it reads the kernel from the card, checks its size and SHA-256 and starts it from memory. A new kernel gets one trial start and stays only once it has a network address; without Wi-Fi firmware in the build, after a minute. If it fails, the installed MantOS takes over and leaves the card alone until the next boot; then the kernel before starts from the card, or the installed one if there is none. A confirmed kernel from the card is not reset for lack of a network. A kernel started with `kernel reload` or `push.py` does not look at the card.
+
+A kernel image holds the Wi-Fi and system passwords it was built with, so whoever takes the card can read them.
+
+## A new kernel without flashing
+
+The running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
+
+```sh
+py kernel/arm/tab/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env
+```
+
+In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
+
+`cat /tmp/previous.log` shows the end of the log of the run before, when no LineageOS ran in between: after a reload. It is not kept once that log has grown beyond 256 KiB and wrapped.
+
 ## microSD card
 
-MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only one thing: the text of the kernel log into the sectors of an existing file `mantos/log.txt`. It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
+MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only into the sectors of files which were made there beforehand: the text of the kernel log into `mantos/log.txt`, and kernels into `mantos/kernel` (see below). It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
 
 Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
 
@@ -137,7 +183,7 @@ The log is written once a second and when MantOS finishes. A watchdog reset lose
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
 - MantOS does not touch the internal storage.
-- On the microSD card it writes only the sectors of the log file.
+- On the microSD card it writes only the sectors of the log file and of the prepared kernel files.
 - Keep the TWRP image that was in the recovery partition, and put it back after the tests.
 - Every image restarts the tablet itself or arms the watchdog, and follows the two rules below.
 

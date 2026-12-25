@@ -2,7 +2,7 @@ use std::vec::Vec;
 
 use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use mantos_core::fat32::{DirectoryEntryInfo, Fat32, Fat32Error};
-use mantos_core::files::{FileError, ReadOnlyFileSystem};
+use mantos_core::files::{FileError, FileSystem, ReadOnlyFileSystem};
 use mantos_core::filesystem::WritableFileSystem;
 use mantos_core::lfn::short_name_checksum;
 use mantos_core::kernel_state::{self, State};
@@ -283,6 +283,52 @@ fn fill_root_through_end_slot(device: &mut FakeDevice) {
     next[..11].copy_from_slice(b"STALE   TXT");
     next[11] = 0x20;
     device.set_sector(DATA_LBA + 2, &next);
+}
+
+#[test]
+fn result_filesystem_preserves_path_type_eof_and_device_errors() {
+    let mut fat = mounted();
+    let mut output = [0; 8];
+    assert_eq!(
+        fat.read_range_result("missing", 0, &mut output),
+        Err(FileError::NotFound)
+    );
+    assert_eq!(
+        fat.read_range_result("", 0, &mut output),
+        Err(FileError::IsDirectory)
+    );
+    assert_eq!(
+        fat.read_range_result("HELLO.TXT/child", 0, &mut output),
+        Err(FileError::NotDirectory)
+    );
+    assert_eq!(
+        fat.read_range_result("/../HELLO.TXT", 0, &mut output),
+        Err(FileError::InvalidPath)
+    );
+    assert_eq!(fat.read_range_result("HELLO.TXT", 5, &mut output), Ok(0));
+    assert_eq!(fat.file_size_result("HELLO.TXT"), Ok(Some(5)));
+    assert_eq!(fat.is_directory_result(""), Ok(true));
+    assert_eq!(fat.is_directory_result("missing"), Ok(false));
+    assert_eq!(
+        fat.is_directory_result("HELLO.TXT"),
+        Err(FileError::NotDirectory)
+    );
+    assert_eq!(
+        fat.list_metadata_result("missing", &mut |_, _, _, _| {}),
+        Err(FileError::NotFound)
+    );
+
+    fat.device_mut().fail_read_lba = Some(ROOT_LBA);
+    assert_eq!(
+        fat.read_range_result("HELLO.TXT", 0, &mut output),
+        Err(FileError::Io)
+    );
+    assert_eq!(fat.file_size_result("HELLO.TXT"), Err(FileError::Io));
+    assert_eq!(fat.is_directory_result("missing"), Err(FileError::Io));
+    assert_eq!(
+        fat.list_metadata_result("", &mut |_, _, _, _| {}),
+        Err(FileError::Io)
+    );
 }
 
 fn mounted() -> Fat32<FakeDevice> {

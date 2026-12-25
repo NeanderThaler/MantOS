@@ -51,7 +51,7 @@ static mut FILES: PiFiles = WithMemoryFiles::new(
 )
 .keeping_saves(cfg!(feature = "tab"));
 /// The Raspberry Pi, as the shared process rules see it.
-pub enum Pi {}
+pub use crate::target::Pi;
 
 pub fn restart() -> ! {
     crate::native_card::request_restart();
@@ -482,6 +482,24 @@ fn battery() -> u64 {
     result
 }
 
+/// The voltage in mV in bits 16 and up, below it the current into the battery
+/// in mA as 16 bits with a sign, or -1. Fits into a 32-bit register.
+#[cfg(feature = "tab")]
+fn battery_flow() -> u64 {
+    use crate::tab::i2c::{BitBang, PINS_BASE};
+    use crate::tab::{usb_power, Mmio};
+
+    // SAFETY: The pin controller's registers are mapped at their address.
+    let pins = unsafe { Mmio::new(PINS_BASE) };
+    let mut gauge = BitBang::fuel_gauge(pins, usb_power::delay);
+    let status = interrupt_save();
+    let flow = crate::tab::battery::flow(&mut gauge);
+    interrupt_restore(status);
+    flow.map_or(u64::MAX, |(current, voltage)| {
+        u64::from(current as u16) | u64::from(voltage) << 16
+    })
+}
+
 /// Gives the next mouse event to the program that owns the screen.
 fn read_mouse(address: u64) -> u64 {
     if screen::canvas_of(current_id()).is_none() {
@@ -500,6 +518,61 @@ fn read_mouse(address: u64) -> u64 {
     bytes[8..].copy_from_slice(&event.wheel.to_le_bytes());
     unsafe { (*output).copy_from_slice(&bytes) };
     1
+}
+
+/// Writes the tablet kernel at `path` to the card. Returns 1 when written, -1 if
+/// it is no tablet kernel, -3 if the card failed, and -7 without prepared files.
+#[cfg(feature = "tab")]
+fn install_kernel(path: u64) -> u64 {
+    use crate::tab::{reload, storage};
+
+    let mut name = [0; 512];
+    let Some(name) = copy_path::<Pi>(path, &mut name) else {
+        return u64::MAX;
+    };
+    // SAFETY: Interrupts are disabled on the one core, so nobody else is here.
+    let stage = unsafe { reload::stage() };
+    let Some(Some(length)) = Pi::files(|files| files.read(name, stage)) else {
+        return u64::MAX;
+    };
+    if reload::check(&stage[..length], None).is_err() {
+        return u64::MAX;
+    }
+    match storage::install_kernel(stage, length) {
+        Ok(()) => 1,
+        Err(storage::NotInstalled::Card) => -3i64 as u64,
+        Err(storage::NotInstalled::NoFiles) => -7i64 as u64,
+    }
+}
+
+/// Takes the image at `path` into the stage and ends MantOS, after which it
+/// starts. Returns -1 if the file cannot be read, -2 if it has not the SHA-256
+/// at `digest`, and -3 if it is no tablet kernel.
+#[cfg(feature = "tab")]
+fn reload_kernel(path: u64, digest: u64) -> u64 {
+    use crate::tab::reload::{self, Rejected};
+
+    let mut name = [0; 512];
+    let Some(name) = copy_path::<Pi>(path, &mut name) else {
+        return u64::MAX;
+    };
+    let mut expected = [0; 32];
+    if digest != 0 && !Pi::copy_from_user(digest, &mut expected) {
+        return u64::MAX;
+    }
+    // SAFETY: Interrupts are disabled on the one core, so nobody else is here.
+    let stage = unsafe { reload::stage() };
+    let Some(Some(length)) = Pi::files(|files| files.read(name, stage)) else {
+        return u64::MAX;
+    };
+    match reload::check(&stage[..length], (digest != 0).then_some(&expected)) {
+        Ok(kernel) => {
+            reload::arm(kernel);
+            restart()
+        }
+        Err(Rejected::Digest) => -2i64 as u64,
+        Err(Rejected::Image(_)) => -3i64 as u64,
+    }
 }
 
 /// Runs with interrupts disabled on the kernel stack of the process.
@@ -522,6 +595,10 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_GFX_MOUSE => read_mouse(first),
         SYS_RANDOM => crate::random::call(first, second, third),
         SYS_RESTART => restart(),
+        #[cfg(feature = "tab")]
+        SYS_KERNEL_RELOAD => reload_kernel(first, second),
+        #[cfg(feature = "tab")]
+        SYS_KERNEL_INSTALL => install_kernel(first),
         #[cfg(feature = "tab")]
         SYS_GFX_IMAGE => screen::canvas_of(current_id())
             .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
@@ -549,7 +626,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_BATTERY => {
             #[cfg(feature = "tab")]
             {
-                battery()
+                if first == 1 { battery_flow() } else { battery() }
             }
             #[cfg(not(feature = "tab"))]
             {

@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 122 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 123 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`, and audio call 136 until a PC audio backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Audio call 136 also returns `AudioError::DeviceUnavailable` until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -131,8 +131,9 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event of any kind, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 94 | `SYS_WAIT_EVENT_KIND` | `ticks: u32`, `mask: u32` | Sleeps until an event in `mask` or for the deadline; returns `1` after an event or `0` when the time ran out. Bits are described under [Waiting for work](#waiting-for-work). |
+| 95 | `SYS_KERNEL_INSTALL` | `path: ptr` | PC: copies the kernel image at `path` to `next`, writes its size and SHA-256, and stages one trial; returns `0`. Galaxy Tab S: writes a tablet kernel to the prepared files on the microSD card, for one trial start at the next boot from recovery; returns `1`. Errors: `-1` if it is no kernel (also on other targets), `-3`/`-4` for a write/read error, `-5` while another update waits, `-6` if the disk is only in memory, `-7` if the card has no prepared files. |
+| 96 | `SYS_KERNEL_RELOAD` | `path: ptr`, `digest: ptr` | Galaxy Tab S only: ends MantOS and starts the tablet kernel image at `path` without a reset; does not return then. `digest` is `0` or points to the SHA-256 which the file must have. Returns `-1` if the file cannot be read (also on other targets), `-2` for another SHA-256, `-3` if it is no tablet kernel. |
 | 136 | `SYS_AUDIO` | `request: in ptr` | Versioned audio operation. The 72-byte `AudioRequest` contains `version`, `operation`, `handle`, `format`, `buffer`, `frames`, `volume`, `state`, and `reserved`, all `u64`. Returns `0`, a frame count, or a negative `AudioError`. Until a platform backend is registered, valid operations return `AudioError::DeviceUnavailable` (`-6`) after the request and supplied records have been checked. |
-| 95 | `SYS_KERNEL_INSTALL` | `path: ptr` | PC only: copies the kernel image at `path` to `next`, writes its size and SHA-256, and stages one trial. Returns `0`, `-1` if it is no kernel (also on other targets), `-3`/`-4` for a write/read error, `-5` while another update waits, or `-6` if the disk is only in memory. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Kept for older programs: fills the legacy 16-entry `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least 552 bytes. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
 | 80 | `SYS_INTERRUPTED` | — | Registers Ctrl+C handling on the first call. Returns `1` and clears the mark when Ctrl+C was pressed since the last call, otherwise `0`. The first unanswered Ctrl+C wakes the program; a second one ends it with status 130. |
@@ -299,7 +300,7 @@ These calls are available only in tablet images with the Broadcom Wi-Fi firmware
 | 85 | `SYS_WIFI_NETWORKS` | `out: ptr`, `capacity: word` | Copies up to `capacity` (maximum 64) 48-byte `WifiNetwork` records and returns their count; `-4` for an invalid output buffer. |
 | 86 | `SYS_WIFI_CONNECT` | `credentials: ptr` | Copies and validates a 104-byte `WifiCredentials`; returns `0` if queued, `-2` if busy, or `-1` for invalid input/unavailable hardware. Currently only WPA2-PSK (`security = 4`) with an 8–63 byte password is supported. |
 | 87 | `SYS_WIFI_STATUS` | `out: ptr` | Copies a 16-byte `WifiStatus`; returns `0`, or `-4` for an invalid output buffer. |
-| 100 | `SYS_BATTERY` | — | Battery percent in bits 0–7 and in bit 8 whether a cable supplies power, or `-1` if there is no battery or no reading is available. |
+| 100 | `SYS_BATTERY` | — | Battery percent in bits 0–7 and in bit 8 whether a cable supplies power, or `-1` if there is no battery or no reading is available. With argument 1: the voltage in mV from bit 16, and below it the average current into the battery in mA as a signed 16-bit number, negative while the battery supplies the tablet. |
 
 `WifiStatus.state` is `0` idle, `1` scanning, `2` connecting, `3` connected, `4` error, or `5` unavailable. `error` is zero without an error, `-1` for invalid input, `-2` for a busy operation, `-3` for a driver failure, and `-4` for a timeout/link loss. `count` is the number of records in the latest scan. `active` is the index of the connected network in that scan, or `u32::MAX` if unknown. Network security bits are WEP `1`, WPA-PSK `2`, WPA2-PSK `4`, WPA3-SAE `8`, 802.1X `16`, and OWE `32`; open networks have security `0`.
 
@@ -393,7 +394,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 122 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 123 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

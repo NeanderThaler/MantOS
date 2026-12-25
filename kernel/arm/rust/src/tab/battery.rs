@@ -7,6 +7,8 @@ use super::i2c::{Error, I2c};
 pub const FUEL_GAUGE: u8 = 0x36;
 const STATE_OF_CHARGE: u8 = 0x06;
 const CURRENT: u8 = 0x0a;
+const AVERAGE_CURRENT: u8 = 0x0b;
+const VOLTAGE: u8 = 0x09;
 
 /// The USB switch of the MAX77803; bit 6 of its second status register says that
 /// the cable supplies power.
@@ -58,6 +60,19 @@ pub fn read<G: I2c, P: I2c>(gauge: &mut G, power: &mut P) -> Result<Battery, Err
     Ok(Battery { percent, plugged, charger })
 }
 
+/// What flows into the battery in mA on average over some seconds, negative while it supplies the tablet, and
+/// its voltage in mV. The current assumes the usual sense resistor of 10 mOhm.
+pub fn flow<G: I2c>(gauge: &mut G) -> Result<(i32, u32), Error> {
+    let mut two_bytes = [0; 2];
+    // In 156.25 uA.
+    gauge.transfer(FUEL_GAUGE, &[AVERAGE_CURRENT], &mut two_bytes)?;
+    let current = i32::from(i16::from_le_bytes(two_bytes)) * 5 / 32;
+    // In 78.125 uV.
+    gauge.transfer(FUEL_GAUGE, &[VOLTAGE], &mut two_bytes)?;
+    let voltage = u32::from(u16::from_le_bytes(two_bytes)) * 5 / 64;
+    Ok((current, voltage))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +103,13 @@ mod tests {
         let mut power = Fake(&[(MUIC, 0x05, &[0x41]), (CHARGER, 0xb4, &[0x04])]);
         let battery = read(&mut gauge, &mut power).unwrap();
         assert_eq!((battery.percent, battery.plugged), (100, true));
+    }
+
+    #[test]
+    fn gives_current_and_voltage_in_milli_units() {
+        // -6400 and 51200 of the gauge's units.
+        let mut gauge = Fake(&[(FUEL_GAUGE, 0x0b, &[0x00, 0xe7]), (FUEL_GAUGE, 0x09, &[0x00, 0xc8])]);
+        assert_eq!(flow(&mut gauge), Ok((-1000, 4000)));
     }
 
     #[test]

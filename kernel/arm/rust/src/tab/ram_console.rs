@@ -52,6 +52,27 @@ pub unsafe fn text<'a>(base: *const u8) -> &'a [u8] {
     }
 }
 
+/// Where the entry code keeps the end of the log of the run before, in reserved
+/// RAM behind the kernel.
+pub const SAVED_LOG: usize = 0x2040_0000;
+const SAVED_LIMIT: usize = 64 * 1024;
+const SAVED_SIGNATURE: u32 = 0x5645_5250;
+
+/// The log which the entry code kept: a signature, the length and the text.
+///
+/// # Safety
+/// `base` is 4-byte aligned, with [`SAVED_LIMIT`] bytes behind two words which
+/// nothing changes while the text is used.
+pub unsafe fn saved<'a>(base: *const u8) -> Option<&'a [u8]> {
+    // SAFETY: Promised by the caller.
+    unsafe {
+        let signature = core::ptr::read_volatile(base.cast::<u32>());
+        let length = core::ptr::read_volatile(base.add(4).cast::<u32>()) as usize;
+        (signature == SAVED_SIGNATURE && length <= SAVED_LIMIT)
+            .then(|| core::slice::from_raw_parts(base.add(8), length))
+    }
+}
+
 pub struct RamConsole {
     base: *mut u8,
     /// Index in the data of the next byte.
@@ -344,5 +365,21 @@ mod tests {
         console.append(&text(LIMIT + 100, 0));
         assert_eq!(shown(&words), text(LIMIT, 100));
         assert_eq!(bytes(&words)[DATA_OFFSET + LIMIT], OLD);
+    }
+
+    #[test]
+    fn finds_the_log_which_the_entry_code_kept() {
+        #[repr(C)]
+        struct Kept(u32, u32, [u8; 4]);
+        let mut kept = Kept(SAVED_SIGNATURE, 4, *b"gone");
+        let base = core::ptr::addr_of!(kept).cast::<u8>();
+        // SAFETY: The lengths used lie inside the value.
+        assert_eq!(unsafe { saved(base) }, Some(&b"gone"[..]));
+        kept.1 = SAVED_LIMIT as u32 + 1;
+        // SAFETY: As above; a length which is refused is not used.
+        assert_eq!(unsafe { saved(core::ptr::addr_of!(kept).cast()) }, None);
+        kept = Kept(0, 4, *b"none");
+        // SAFETY: As above.
+        assert_eq!(unsafe { saved(core::ptr::addr_of!(kept).cast()) }, None);
     }
 }
