@@ -13,6 +13,7 @@ mod drivers;
 mod fault;
 mod fs;
 mod handoff;
+mod kernel_reload;
 mod kernel_update;
 mod net;
 mod process;
@@ -70,7 +71,10 @@ extern "C" fn kernel_main() -> ! {
     kernel_update::initialize_early(selected_set);
     arch::x86_64::boot::set_kernel_set(selected_set);
     serial::write_str("boot: kernel set=");
-    serial::write_str(match selected_set & 0x7fff {
+    if selected_set & kernel_update::RELOADED_BIT != 0 {
+        serial::write_str("(started by reload) ");
+    }
+    serial::write_str(match selected_set & kernel_update::SLOT_BITS {
         1 => "current",
         2 => "fallback",
         0 => "legacy",
@@ -153,6 +157,7 @@ extern "C" fn kernel_main() -> ! {
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
     let _ = mantos_core::file_calls::reload_layout::<process::Pc>();
+    kernel_update::watch();
     kernel_update::initialize(selected_set);
     unsafe { crate::net::configure_from_disk() };
 

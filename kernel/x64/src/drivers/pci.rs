@@ -51,6 +51,27 @@ pub fn write32(bus: u8, slot: u8, function: u8, offset: u8, value: u32) {
     outl(CONFIG_DATA, value);
 }
 
+/// Forbids every device but the bridges to read or write memory by itself. A
+/// driver allows it again when it sets its device up.
+pub fn stop_dma() {
+    const COMMAND: u8 = 0x04;
+    const BUS_MASTER: u16 = 1 << 2;
+    const BRIDGE: u32 = 0x06;
+    for (bus, slot) in (0..=255u8).flat_map(|bus| (0..32u8).map(move |slot| (bus, slot))) {
+        for function in 0..8u8 {
+            if read32(bus, slot, function, 0) & 0xffff == 0xffff
+                || read32(bus, slot, function, 0x08) >> 24 == BRIDGE
+            {
+                continue;
+            }
+            let command = read16(bus, slot, function, COMMAND);
+            if command & BUS_MASTER != 0 {
+                write16(bus, slot, function, COMMAND, command & !BUS_MASTER);
+            }
+        }
+    }
+}
+
 /// The first device with this class, subclass and programming interface.
 pub fn find_class(class: u32) -> Option<PciDevice> {
     for (bus, slot) in (0..=255u8).flat_map(|bus| (0..32u8).map(move |slot| (bus, slot))) {
