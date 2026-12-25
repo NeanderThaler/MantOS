@@ -6,6 +6,7 @@
 pub mod bmi;
 pub mod client;
 pub mod htc;
+pub mod htt;
 pub mod transport;
 pub mod wmi;
 
