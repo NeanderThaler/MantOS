@@ -10,8 +10,59 @@ The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optiona
 | `desktop.yml` | [Desktop](programs/desktop.md) | When it starts |
 | `password.yml` | [Telnetd](programs/telnetd.md), [fileserver](programs/fileserver.md), [passwd](programs/passwd.md) | At startup and for each new login |
 | `tunnel.yml`, `tunnel.key` | [Tunnel](programs/tunnel.md) | When it starts |
+| `modules.yml` | Kernel | At the start, and after a restart |
 
 On the PC the files are on the disk. `make copystuff` copies the examples from [config](../config/) there, but never over existing files. On the Raspberry Pi they are part of the image and cannot be changed while it runs; `kernel/arm/rust/build.py` writes them.
+
+## Host settings core
+
+The allocation-free crate in [programs/settings](../programs/settings/src/lib.rs) describes scalar settings and the startup/module lists with their name, YAML path, type and allowed values, default, short explanation, and whether they apply immediately or after a restart. Its document editor changes one value while preserving comments, line endings, and unrelated content. Values and the complete resulting file are validated before a storage write. Password and tunnel-key entries are secrets: reads report only whether a nonempty value is present, and this core refuses to change them.
+
+`PcStorage` adapts an existing `mantos_core::files::FileSystem` to the editor's `Files` trait. The caller supplies the mounted PC filesystem; the adapter does not open or write a disk itself. Since filesystem reads are mutable and `read == None` can mean missing, damaged, or too large, the adapter uses `file_size` for oversized inputs and, when no size is available, lists the parent directory to distinguish an absent entry from a read failure. `Files::read` therefore takes `&mut self`.
+
+`Mount` and `MountGuard` provide scoped, injected access to that filesystem. `with_storage` runs a callback with the unchanged `PcStorage`; `Ok(None)` means no mount, `Err(MountError::Failed)` means mount/guard acquisition failed, and `Ok(Some(result))` preserves the operation result. The mock tests cover guard release after operations and errors.
+
+A concrete PC lifecycle adapter is blocked by the current public API: `kernel/x64/src/fs/mod.rs` has `mount` and `file_system`, but no public unmount or reliable public mounted-state query. `file_system()` returns a guard even when no disk is mounted, and the disk accessor is crate-private. The injected interface is therefore implemented and host-tested without claiming a concrete PC backend.
+
+The `command` module provides the host-testable `settings list|info|get|set|reset` frontend. It parses an argument slice, writes command output and errors to a `fmt::Write`, and calls the catalog/editor through the mockable `Files` trait. `get` prints values or defaults and reports secrets only as `set`/`unset`; `set` and `reset` use the validated editor, while `list` and `info` describe the catalog. Invalid syntax, unknown names, invalid values, and backend failures produce errors without exposing secret contents.
+
+## Isolated shell dispatch adapter
+
+[programs/settings/src/shell.rs](../programs/settings/src/shell.rs) provides `dispatch(files, line, output)` for an msh-style `settings` command line. It returns `None` for unrelated commands and `Some(success)` after calling the existing `command::run` frontend with injected `Files` and a `fmt::Write` sink. The allocation-free parser handles quotes, escapes, empty values and the shell's argument limit; malformed settings input receives the frontend's static usage text, and pipeline/redirection operators are not executed implicitly. Output and backend failures return `false` without echoing arguments or secret values.
+
+This adapter is **not wired into `msh`**. The real shell currently uses SDK calls directly and has no injected `Files` backend. Connecting it requires a public PC mount/filesystem lifecycle API: `kernel/x64/src/fs/mod.rs` still lacks a public unmount and reliable mounted-state query. A direct SDK/storage wiring would be an untested detour and was deliberately not implemented. No shell, MCP, storage, mount, kernel, Pi, tablet or disk integration is included in this slice; the mock tests cover dispatch, parsing, errors and output failures only.
+
+## Isolated MCP/control-panel facade
+
+[programs/settings/src/facade.rs](../programs/settings/src/facade.rs) exposes a typed `Request` (`List`, `Info`, `Get`, `Set`, `Reset`) and `dispatch(files, request, output)`. It delegates to the same `command::run` frontend as the shell, so names, types, defaults, validation, output and errors remain identical. Structured `set` requests accept at most 128 values. Secrets are returned only as `set`/`unset` presence, and invalid names/values or backend failures do not echo input or secret contents.
+
+This is an isolated facade, **not a real MCP or control-panel transport**. No network server, authentication, UI, shell, storage, mount, kernel, Pi, tablet or disk integration is included. A concrete integration still needs the blocked public PC mount/filesystem lifecycle API and an explicit output/transport adapter; a direct SDK/storage detour was not implemented. Mock tests cover catalog operations, controlled changes, secret handling, consistent errors and request limits.
+
+The `lists` module validates the existing list-valued `startup.yml` and `modules.yml` formats with the allocation-free YAML reader. Startup commands need an absolute path, no control characters, and must fit the kernel's argument count and byte limits. Module names contain 1–31 lowercase ASCII letters, digits or `-`; duplicates and more than eight modules are refused. Empty `programs:` and `modules:` lists are allowed. Errors contain only a line and category, never a command or module value; secrets are never rendered.
+
+Startup programs and modules are integrated into the catalog and editor. `ListChange::Set` accepts a complete list and `ListChange::Reset` removes it; an explicitly empty list keeps its YAML header and reads as `[]`. The editor preserves comments and unrelated source content, including CRLF line endings, and validates the complete result before writing. The command frontend accepts comma-separated module names with `settings set modules one,two`. For startup, each `VALUE` is one complete command, for example `settings set startup /bin/webserver "/bin/top 5"`; `settings set startup ""` sets an empty list, and `settings reset startup` removes it. Startup commands can contain arguments, but validation errors never include their values.
+
+The `tunnel.yml` entries are `tunnel.server`, `tunnel.user`, `tunnel.host_key`, `tunnel.port`, `tunnel.remote_port`, and `tunnel.local_port`. The first three are required and have no defaults; `host_key` must be an Ed25519 SSH public-key line. The ports are nonzero `u16` values and default to `22`, `2323`, and `23`. All apply when the tunnel program starts. The tunnel program reads at most 511 bytes of `tunnel.yml`; larger documents are refused before reading or writing. Resetting an optional port removes its YAML entry and restores that default; resetting a required value is refused because it would make the file invalid. `tunnel.key` remains a separate secret setting and is not changed by this slice.
+
+## Host transaction core
+
+[programs/settings/src/transaction.rs](../programs/settings/src/transaction.rs) provides an allocation-free `no_std` transaction and recovery API over an injected `TransactionBackend`. A transaction stores both the old and new complete documents in redundant, checksummed journals, writes and syncs a temporary document, atomically renames it, and syncs the directory. Cleanup removes recovery records newest-first with directory syncs. Recovery accepts only a complete old or new document matching a valid journal; repeated recovery is supported. If both journals are damaged or disagree, recovery refuses to change files rather than guessing.
+
+`atomic_rename` and file/directory `sync` are **backend requirements, not MantOS primitives provided by this crate**. The in-memory tests simulate crashes and damaged journals; they do not establish durability on a real filesystem. A concrete backend must implement atomic replacement rename and durable file/directory synchronization, or this API cannot claim power-loss safety. No concrete PC/Pi adapter or real disk is included.
+
+## Desktop screen-size adapter
+
+`load_desktop` and `save_desktop` connect the paired `desktop.screen.width` and `desktop.screen.height` catalog entries through an injected `Files` implementation. Modern `desktop.yml` is read once with the existing 4096-byte limit; a missing modern file falls back to `/DESKTOP.CFG` and `/desktop.cfg`. Reading preserves the existing desktop behavior: both values must be present and numeric `u32` values, including values outside the new catalog ranges. Saving validates the pair against the catalog ranges and calls the shared editor once, preserving comments, CRLF and unrelated content. Existing incomplete or malformed modern files are refused rather than silently repaired.
+
+The desktop's private `settings` module now adapts `mantos_sdk` to the injected `Files` interface and delegates to `load_desktop`/`save_desktop`; its existing `load()`/`save()` call sites remain unchanged. The SDK adapter uses file status and, when necessary, a parent-directory listing to distinguish absent files from read failures. Saving creates the desktop folders when needed and performs one editor write, but does **not** claim atomic replacement or power-loss safety. Power-loss safety requires an explicit transactional backend implementing the separate transaction API requirements. Host tests use a simulated platform; no real UI or disk integration was run.
+
+This is not yet a completed shell command or storage service. The following remain open for #123/#102:
+
+- connecting the command frontend to `msh` and the typed facade to real MCP/control-panel transports after a public PC mount/filesystem lifecycle API and explicit transport/output adapters exist;
+- validating the desktop SDK adapter in QEMU and on physical hardware (no real UI/disk integration was run here);
+- implementing the concrete PC `Mount` adapter after a public mounted-state/unmount API exists, and read-only Pi/tablet backends (Pi/tablet storage is not implemented here);
+- implementing a concrete transaction backend with atomic replacement rename and durable file/directory synchronization;
+- applying network and other restart-dependent changes without a restart.
 
 ## Keyboard
 
@@ -50,7 +101,7 @@ programs:
   - /bin/top 5
 ```
 
-These programs start in the background after boot, in this order. Each entry is the full path and up to four arguments, separated by spaces. If one cannot be started, the others still are. `programs:` with nothing below starts none. Without the file, the web server starts and telnet starts only when a valid system password exists; on the Raspberry Pi `status` also starts.
+These programs start in the background after boot, in this order. Each entry is the full path followed by up to 128 arguments, separated by spaces; the arguments together may occupy at most 64 KiB including their separating spaces. If one cannot be started, the others still are. `programs:` with nothing below starts none. Without the file, the web server starts and telnet starts only when a valid system password exists; on the Raspberry Pi `status` also starts.
 
 If a startup program ends within 10 seconds of its start, the kernel writes one
 line to its log, including the command, elapsed seconds, and exit status. A CPU

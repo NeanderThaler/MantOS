@@ -1,0 +1,12 @@
+[package]
+name = "mantos-settings"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "mantos_settings"
+path = "src/lib.rs"
+
+[dependencies]
+mantos-core = { path = "../../kernel/shared" }
