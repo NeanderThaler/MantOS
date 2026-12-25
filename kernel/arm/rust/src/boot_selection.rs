@@ -5,6 +5,7 @@
 
 use mantos_core::files::FileSystem;
 use mantos_core::kernel_sets::{self, Folder, KernelSetFiles, SetError, SetInfo};
+use mantos_core::kernel_state::{self, Selection, State, STATE_STABLE};
 
 pub trait BootTarget {
     type Files: FileSystem;
@@ -68,11 +69,76 @@ fn select_with_files<F: FileSystem>(files: &mut F) -> Result<(Folder, SetInfo), 
     kernel_sets::select_set_with(&mut files)
 }
 
+fn read_stable_state<F: KernelSetFiles + ?Sized>(files: &mut F) -> Result<State, SetError> {
+    let mut sector = [0u8; mantos_core::block::SECTOR_SIZE];
+    let mut length = 0usize;
+    while length < sector.len() {
+        let count = files.read_range(kernel_state::PATH, length as u64, &mut sector[length..])?;
+        if count == 0 || count > sector.len() - length {
+            return Err(SetError::InvalidManifest);
+        }
+        length += count;
+    }
+    let mut extra = [0u8; 1];
+    if files.read_range(kernel_state::PATH, sector.len() as u64, &mut extra)? != 0 {
+        return Err(SetError::BufferTooSmall);
+    }
+    State::decode(&sector).ok_or(SetError::InvalidManifest)
+}
+
+fn select_stable_with_files<F: KernelSetFiles + ?Sized>(
+    files: &mut F,
+    selection: Selection,
+) -> Result<(&'static str, SetInfo), SetError> {
+    if !matches!(selection, Selection::Active | Selection::Fallback) {
+        return Err(SetError::InvalidSlot);
+    }
+    let state = read_stable_state(files)?;
+    if state.trial != STATE_STABLE {
+        return Err(SetError::InvalidSlot);
+    }
+    let folder = selection.folder(state).ok_or(SetError::InvalidSlot)?;
+    let info = match folder {
+        "current" => kernel_sets::load_set_with(files, Folder::Current),
+        "fallback" => kernel_sets::load_set_with(files, Folder::Fallback),
+        _ => kernel_sets::load_slot_with(files, folder),
+    }?;
+    Ok((folder, info))
+}
+
+/// Selects the active or fallback folder named by a stable `boot.st8` record.
+pub fn select_stable<T: BootTarget>(
+    selection: Selection,
+) -> Result<(&'static str, SetInfo), SetError> {
+    T::files(|files| {
+        let mut files = mantos_core::kernel_sets::FileSystemKernelSetFiles(files);
+        select_stable_with_files(&mut files, selection)
+    })
+    .unwrap_or(Err(SetError::Io))
+}
+
+/// Selects a stable set through a source with detailed filesystem errors.
+pub fn select_stable_result<T: ResultFileSystemSource>(
+    selection: Selection,
+) -> Result<(&'static str, SetInfo), SetError> {
+    T::with_files(|files| select_stable_with_files(files, selection))?
+}
+
 /// Selects through the real Pi files without starting a program or changing boot.
 #[cfg(target_arch = "arm")]
 pub fn select_pi_result() -> Result<(Folder, SetInfo), SetError> {
     <crate::target::Pi as mantos_core::runtime::Target>::files(|files| select_with_files(files))
         .unwrap_or(Err(SetError::Io))
+}
+
+/// Selects a stable ARM set through the real Pi files without starting a program.
+#[cfg(target_arch = "arm")]
+pub fn select_pi_stable_result(selection: Selection) -> Result<(&'static str, SetInfo), SetError> {
+    <crate::target::Pi as mantos_core::runtime::Target>::files(|files| {
+        let mut files = mantos_core::kernel_sets::FileSystemKernelSetFiles(files);
+        select_stable_with_files(&mut files, selection)
+    })
+    .unwrap_or(Err(SetError::Io))
 }
 
 #[cfg(test)]
@@ -404,6 +470,180 @@ mod tests {
                 .1
                 .version(),
             kernel_fixture::FALLBACK_VERSION
+        );
+    }
+
+    #[test]
+    fn stable_selection_loads_legacy_active_and_fallback_folders() {
+        let (folder, info) =
+            select_stable::<ArmBootTarget<GeneratedSource<false>>>(Selection::Active).unwrap();
+        assert_eq!(folder, "current");
+        assert_eq!(info.version(), kernel_fixture::CURRENT_VERSION);
+
+        let (folder, info) =
+            select_stable_result::<GeneratedSource<true>>(Selection::Fallback).unwrap();
+        assert_eq!(folder, "fallback");
+        assert_eq!(info.version(), kernel_fixture::FALLBACK_VERSION);
+    }
+
+    static NUMBERED: &[RamEntry] = &[
+        RamEntry::directory("a", CURRENT),
+        RamEntry::directory("b", FALLBACK),
+    ];
+    static NUMBERED_KERNEL: &[RamEntry] = &[RamEntry::directory("kernel", NUMBERED)];
+    static NUMBERED_ROOT: &[RamEntry] = &[RamEntry::directory("MantOS", NUMBERED_KERNEL)];
+    static DAMAGED: &[RamEntry] = &[
+        RamEntry::file("kernel.sys", b"abd"),
+        RamEntry::file("set.yml", SET),
+        RamEntry::file("modules.yml", MODULES),
+        RamEntry::file("a-module", b"abc"),
+    ];
+    static DAMAGED_KERNEL: &[RamEntry] = &[RamEntry::directory("a", DAMAGED)];
+    static DAMAGED_MANTOS: &[RamEntry] = &[RamEntry::directory("kernel", DAMAGED_KERNEL)];
+    static DAMAGED_ROOT: &[RamEntry] = &[RamEntry::directory("MantOS", DAMAGED_MANTOS)];
+
+    struct StableFiles {
+        files: RamKernelSetFiles<'static>,
+        state: [u8; 512],
+        state_length: usize,
+        fail_reads: bool,
+        fail_set_reads: bool,
+    }
+
+    impl StableFiles {
+        fn new(root: &'static [RamEntry], state: State) -> Self {
+            Self {
+                files: RamKernelSetFiles(RamFileSystem::new(root)),
+                state: state.encode(),
+                state_length: 512,
+                fail_reads: false,
+                fail_set_reads: false,
+            }
+        }
+    }
+
+    impl KernelSetFiles for StableFiles {
+        fn list(
+            &mut self,
+            path: &str,
+            entry: &mut dyn FnMut(&[u8], bool),
+        ) -> Result<bool, SetError> {
+            self.files.list(path, entry)
+        }
+
+        fn is_directory(&mut self, path: &str) -> Result<bool, SetError> {
+            self.files.is_directory(path)
+        }
+
+        fn read_range(
+            &mut self,
+            path: &str,
+            offset: u64,
+            output: &mut [u8],
+        ) -> Result<usize, SetError> {
+            if self.fail_reads {
+                return Err(SetError::Io);
+            }
+            if path != kernel_state::PATH {
+                if self.fail_set_reads {
+                    return Err(SetError::Io);
+                }
+                return self.files.read_range(path, offset, output);
+            }
+            let start = usize::try_from(offset)
+                .unwrap_or(self.state_length)
+                .min(self.state_length);
+            let count = output.len().min(self.state_length - start);
+            output[..count].copy_from_slice(&self.state[start..start + count]);
+            Ok(count)
+        }
+
+        fn file_size(&mut self, path: &str) -> Result<Option<u64>, SetError> {
+            self.files.file_size(path)
+        }
+    }
+
+    fn stable_state(trial: u8) -> State {
+        State {
+            trial,
+            ..State::stable(7, 3, 4, 5)
+        }
+    }
+
+    #[test]
+    fn stable_selection_loads_numbered_active_and_fallback_slots() {
+        let mut active = StableFiles::new(NUMBERED_ROOT, stable_state(kernel_state::STATE_STABLE));
+        let (folder, info) = select_stable_with_files(&mut active, Selection::Active).unwrap();
+        assert_eq!(folder, "a");
+        assert_eq!(info.version(), "current-v1");
+
+        let mut fallback =
+            StableFiles::new(NUMBERED_ROOT, stable_state(kernel_state::STATE_STABLE));
+        let (folder, info) = select_stable_with_files(&mut fallback, Selection::Fallback).unwrap();
+        assert_eq!(folder, "b");
+        assert_eq!(info.version(), "fallback-v1");
+    }
+
+    #[test]
+    fn stable_selection_rejects_missing_and_damaged_selected_sets() {
+        let mut missing = StableFiles::new(ROOT, stable_state(kernel_state::STATE_STABLE));
+        assert_eq!(
+            select_stable_with_files(&mut missing, Selection::Active),
+            Err(SetError::NotFound)
+        );
+
+        let mut damaged = StableFiles::new(DAMAGED_ROOT, stable_state(kernel_state::STATE_STABLE));
+        assert_eq!(
+            select_stable_with_files(&mut damaged, Selection::Active),
+            Err(SetError::ChecksumMismatch)
+        );
+    }
+
+    #[test]
+    fn stable_selection_rejects_invalid_staged_and_unsupported_states() {
+        let mut invalid = StableFiles::new(NUMBERED_ROOT, stable_state(kernel_state::STATE_STABLE));
+        invalid.state[8] ^= 1;
+        assert_eq!(
+            select_stable_with_files(&mut invalid, Selection::Active),
+            Err(SetError::InvalidManifest)
+        );
+
+        let mut staged = StableFiles::new(NUMBERED_ROOT, stable_state(kernel_state::STATE_STAGED));
+        assert_eq!(
+            select_stable_with_files(&mut staged, Selection::Active),
+            Err(SetError::InvalidSlot)
+        );
+
+        let mut candidate =
+            StableFiles::new(NUMBERED_ROOT, stable_state(kernel_state::STATE_STABLE));
+        assert_eq!(
+            select_stable_with_files(&mut candidate, Selection::Candidate),
+            Err(SetError::InvalidSlot)
+        );
+    }
+
+    #[test]
+    fn stable_selection_preserves_read_errors_and_rejects_short_records() {
+        let mut broken = StableFiles::new(NUMBERED_ROOT, stable_state(kernel_state::STATE_STABLE));
+        broken.fail_reads = true;
+        assert_eq!(
+            select_stable_with_files(&mut broken, Selection::Active),
+            Err(SetError::Io)
+        );
+
+        let mut broken_set =
+            StableFiles::new(NUMBERED_ROOT, stable_state(kernel_state::STATE_STABLE));
+        broken_set.fail_set_reads = true;
+        assert_eq!(
+            select_stable_with_files(&mut broken_set, Selection::Active),
+            Err(SetError::Io)
+        );
+
+        let mut short = StableFiles::new(NUMBERED_ROOT, stable_state(kernel_state::STATE_STABLE));
+        short.state_length = 511;
+        assert_eq!(
+            select_stable_with_files(&mut short, Selection::Active),
+            Err(SetError::InvalidManifest)
         );
     }
 
