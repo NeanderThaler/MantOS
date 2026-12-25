@@ -16,6 +16,7 @@ pub mod g2d;
 pub mod g2d_test;
 pub mod gic;
 pub mod i2c;
+pub mod kernel_store;
 pub mod keyboard;
 pub mod mct;
 pub mod pointer;
