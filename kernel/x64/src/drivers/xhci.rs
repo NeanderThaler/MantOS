@@ -54,6 +54,7 @@ const TRB_DATA: u32 = 3;
 const TRB_STATUS: u32 = 4;
 const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
+const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_RESET_ENDPOINT: u32 = 14;
@@ -76,6 +77,8 @@ const BUFFER_ORDER: usize = 2;
 const BUFFER_BYTES: usize = 4096 << BUFFER_ORDER;
 
 const RING_ENTRIES: usize = 256;
+/// Tries to read a device, each after a new reset of its port.
+const TRIES: u32 = 3;
 const MAX_SLOTS: u32 = 16;
 const MAX_INPUTS: usize = 8;
 /// Hundredths of a second.
@@ -312,6 +315,8 @@ struct Controller {
     event_cycle: u32,
     inputs: [Option<Input>; MAX_INPUTS],
     disk: Option<Disk>,
+    /// The completion code of the last command or control transfer; 0 without one.
+    code: u32,
 }
 
 impl Controller {
@@ -386,7 +391,9 @@ impl Controller {
         let request = self.commands.push(parameter, 0, control);
         compiler_fence(Ordering::SeqCst);
         self.write(self.doorbells, 0);
+        self.code = 0;
         let event = self.answer(TRB_COMMAND_COMPLETION, request)?;
+        self.code = event.status >> 24;
         (event.status >> 24 == SUCCESS).then_some(event.control >> 24)
     }
 
@@ -403,6 +410,7 @@ impl Controller {
         ring.push(0, 0, TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back);
         compiler_fence(Ordering::SeqCst);
         self.write(self.doorbells + u64::from(slot) * 4, 1);
+        self.code = 0;
         let start = timer::ticks();
         while timer::ticks().wrapping_sub(start) <= TIME_LIMIT {
             if let Some(event) = self.event() {
@@ -410,7 +418,8 @@ impl Controller {
                     && event.control >> 24 == slot
                     && event.control >> 16 & 0x1f == 1
                 {
-                    return matches!(event.status >> 24, SUCCESS | SHORT_PACKET);
+                    self.code = event.status >> 24;
+                    return matches!(self.code, SUCCESS | SHORT_PACKET);
                 }
                 self.handle(event);
             }
@@ -418,11 +427,24 @@ impl Controller {
         false
     }
 
-    /// Gives the device on a port an address and reports what it says it is.
-    fn describe(&mut self, port: u32, speed: u32) -> Option<()> {
-        let slot = self.command(0, TRB_ENABLE_SLOT << 10)?;
-        let (input, output, buffer) = (page()?, page()?, page()?);
-        let mut ring = Ring::new()?;
+    /// Gives the device on a port an address and reports what it says it is. On
+    /// failure, the step that did not work.
+    fn describe(&mut self, port: u32, speed: u32) -> Result<(), &'static str> {
+        let slot = self.command(0, TRB_ENABLE_SLOT << 10).ok_or("enable slot")?;
+        let done = self.describe_slot(slot, port, speed);
+        if done.is_err() {
+            let code = self.code;
+            let _ = self.command(0, TRB_DISABLE_SLOT << 10 | slot << 24);
+            self.code = code;
+        }
+        done
+    }
+
+    fn describe_slot(&mut self, slot: u32, port: u32, speed: u32) -> Result<(), &'static str> {
+        const MEMORY: &str = "no memory";
+        let (input, output, buffer) =
+            (page().ok_or(MEMORY)?, page().ok_or(MEMORY)?, page().ok_or(MEMORY)?);
+        let mut ring = Ring::new().ok_or(MEMORY)?;
         store(self.contexts, slot as usize * 8, output);
         // Add the slot context and the control endpoint.
         store(input, 4, 3u32);
@@ -435,12 +457,13 @@ impl Controller {
         store(input, endpoint + 4, 3u32 << 1 | 4 << 3 | packet << 16);
         store(input, endpoint + 8, ring.page | u64::from(CYCLE));
         store(input, endpoint + 16, 8u32);
-        self.command(input, TRB_ADDRESS_DEVICE << 10 | slot << 24)?;
+        self.command(input, TRB_ADDRESS_DEVICE << 10 | slot << 24)
+            .ok_or("address device")?;
 
         // GET_DESCRIPTOR (device): the first 8 bytes hold the real packet size.
         let get = |length: u8| [0x80, 6, 0, 1, 0, 0, length, 0];
         if !self.control(slot, &mut ring, get(8), buffer) {
-            return None;
+            return Err("short descriptor");
         }
         let told = u32::from(load::<u8>(buffer, 7));
         let told = if speed >= 4 { 1 << told.min(10) } else { told };
@@ -448,10 +471,11 @@ impl Controller {
             packet = told;
             store(input, 4, 2u32);
             store(input, endpoint + 4, 3u32 << 1 | 4 << 3 | packet << 16);
-            self.command(input, TRB_EVALUATE_CONTEXT << 10 | slot << 24)?;
+            self.command(input, TRB_EVALUATE_CONTEXT << 10 | slot << 24)
+                .ok_or("packet size")?;
         }
         if !self.control(slot, &mut ring, get(18), buffer) {
-            return None;
+            return Err("device descriptor");
         }
         let vendor = u16::from_le(load::<u16>(buffer, 8));
         let product = u16::from_le(load::<u16>(buffer, 10));
@@ -463,7 +487,14 @@ impl Controller {
         );
         self.configure(slot, speed, ring, input, buffer);
         let _ = writeln!(Console);
-        Some(())
+        Ok(())
+    }
+
+    /// Resets a port and waits until the device has recovered.
+    fn reset_port(&mut self, port: u32) {
+        self.set_port(port, PORT_RESET);
+        wait(|| self.port(port) & PORT_RESET == 0 && self.port(port) & ENABLED != 0);
+        pause(5);
     }
 
     /// Configures a device that is a storage device, a keyboard or a mouse.
@@ -720,18 +751,29 @@ impl Controller {
             found += 1;
             // USB 3 ports enable themselves; older ones need a reset.
             if self.port(port) & ENABLED == 0 {
-                self.set_port(port, PORT_RESET);
-                wait(|| self.port(port) & PORT_RESET == 0 && self.port(port) & ENABLED != 0);
-                pause(2);
+                self.reset_port(port);
             }
-            self.set_port(port, PORT_CHANGES);
-            let status = self.port(port);
-            if status & ENABLED == 0 {
-                let _ = writeln!(Console, "usb: port {port}: device does not answer a reset");
-                continue;
-            }
-            if self.describe(port, status >> 10 & 0xf).is_none() {
-                let _ = writeln!(Console, "usb: port {port}: cannot read the device");
+            for attempt in 1..=TRIES {
+                self.set_port(port, PORT_CHANGES);
+                let status = self.port(port);
+                let failed = if status & ENABLED == 0 {
+                    self.code = 0;
+                    Err("port reset")
+                } else {
+                    self.describe(port, status >> 10 & 0xf)
+                };
+                let Err(step) = failed else {
+                    break;
+                };
+                let _ = writeln!(
+                    Console,
+                    "usb: port {port}: cannot read the device ({step}, code {}), try {attempt}",
+                    self.code
+                );
+                if attempt < TRIES {
+                    pause(20);
+                    self.reset_port(port);
+                }
             }
         }
         let _ = writeln!(Console, "usb: {found} of {} ports in use", self.ports);
@@ -813,6 +855,7 @@ fn open() -> Result<Controller, &'static str> {
         event_cycle: CYCLE,
         inputs: [const { None }; MAX_INPUTS],
         disk: None,
+        code: 0,
     };
     if !controller.start() {
         return Err("the controller does not reset");
