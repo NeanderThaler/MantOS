@@ -106,11 +106,19 @@ impl Target for Pc {
     }
 
     fn current_process() -> Option<usize> {
-        crate::sched::current_process()
+        crate::sched::current_program()
+    }
+
+    fn current_thread_process() -> usize {
+        crate::sched::current_process().unwrap_or(0)
+    }
+
+    fn current_thread_number() -> u32 {
+        crate::sched::current_id()
     }
 
     fn current_id() -> u32 {
-        crate::sched::current_id()
+        crate::sched::current_program_id().unwrap_or_else(crate::sched::current_id)
     }
 
     fn process_state(process: usize) -> ProcessState {
@@ -127,6 +135,10 @@ impl Target for Pc {
 
     fn release() {
         crate::sched::release();
+    }
+
+    fn clear_hold() {
+        crate::sched::clear_hold();
     }
 
     fn block_current() {
@@ -154,8 +166,32 @@ impl Target for Pc {
     }
 
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
-        let start = UserStart { entry, stack: if memory.stack_top == 0 { memory::USER_STACK_TOP } else { memory.stack_top } };
+        let start = UserStart {
+            entry,
+            stack: if memory.stack_top == 0 { memory::USER_STACK_TOP } else { memory.stack_top },
+            argument: 0,
+            thread_pointer: 0,
+        };
         crate::sched::spawn_user(process, id, start, memory.page_directory)
+    }
+
+    fn start_additional_thread(
+        thread: usize,
+        id: u32,
+        memory: &Process,
+        start: runtime::ThreadStart,
+    ) -> bool {
+        let start = UserStart {
+            entry: start.entry as u64,
+            stack: start.stack_top as u64,
+            argument: start.argument as u64,
+            thread_pointer: start.thread_pointer as u64,
+        };
+        let (program, program_id) = locked(|table| {
+            let program = table.program_index(thread);
+            (program, table.get(program).id)
+        });
+        crate::sched::spawn_user_at(thread, program, program_id, id, start, memory.page_directory)
     }
 
     fn stop_thread(process: usize) {
@@ -288,7 +324,7 @@ impl Target for Pc {
     }
 
     fn unmap_shared_page(id: u32, address: u64) -> bool {
-        record(id).is_some_and(|process| anonymous::unmap_shared(process, address))
+        record(id).is_some_and(|process| anonymous::unmap_shared(process, id, address))
     }
 
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
@@ -309,9 +345,17 @@ fn locked<T>(operation: impl FnOnce(&mut ProcessTable) -> T) -> T {
     runtime::locked::<Pc, _>(operation)
 }
 
-/// The record of the running process, which stays at its place.
+pub fn current_process() -> Option<usize> {
+    <Pc as Target>::current_process()
+}
+
+pub fn current_id() -> u32 {
+    <Pc as Target>::current_id()
+}
+
+/// The record of the running program, which stays at its place.
 pub fn current_record() -> Option<*mut Process> {
-    let index = crate::sched::current_process()?;
+    let index = current_process()?;
     Some(locked(|table| table.record(index)))
 }
 

@@ -250,9 +250,17 @@ user_mode_trampoline:
     mov es, ax
     mov fs, ax
     mov gs, ax
+    ; Loading fs above cleared its base, which holds the thread pointer.
+    mov rax, [rsp]
+    mov rdx, [rax + 24]
+    mov eax, edx
+    shr rdx, 32
+    mov ecx, 0xc0000100         ; IA32_FS_BASE
+    wrmsr
     mov rax, [rsp]
     mov rdx, [rax]
     mov rcx, [rax + 8]
+    mov rdi, [rax + 16]
     push 0x1b
     push rcx
     pushfq
