@@ -26,7 +26,9 @@ SHARED_MANIFEST = kernel/shared/Cargo.toml kernel/shared/Cargo.lock
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
 MSH_ENTRY = $(MSH_DIR)/target/entry.o
-MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs $(MSH_DIR)/../sdk/src/*.rs)
+# The library of all settings checks them with the rules of the kernel.
+SETTINGS_SOURCES = $(wildcard programs/settings/src/*.rs) programs/settings/Cargo.toml $(SHARED_RS_SOURCES) $(SHARED_MANIFEST)
+MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs $(MSH_DIR)/../sdk/src/*.rs) $(SETTINGS_SOURCES)
 
 WORKER_DIR = programs/worker
 WORKER_ELF = $(WORKER_DIR)/target/x86_64-unknown-none/release/worker
@@ -59,7 +61,7 @@ PARENT_RS_SOURCES = $(wildcard $(PARENT_DIR)/src/*.rs $(PARENT_DIR)/../sdk/src/*
 DESKTOP_DIR = programs/desktop
 DESKTOP_ELF = $(DESKTOP_DIR)/target/x86_64-unknown-none/release/desktop
 DESKTOP_ENTRY = $(DESKTOP_DIR)/target/entry.o
-DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs $(DESKTOP_DIR)/../sdk/src/*.rs $(DESKTOP_DIR)/../gui/src/*.rs)
+DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs $(DESKTOP_DIR)/../sdk/src/*.rs $(DESKTOP_DIR)/../gui/src/*.rs) $(SETTINGS_SOURCES)
 
 CALCULATOR_DIR = programs/calculator
 CALCULATOR_ELF = $(CALCULATOR_DIR)/target/x86_64-unknown-none/release/calculator

@@ -150,6 +150,17 @@ impl NetworkConfig {
     }
 }
 
+impl NetworkConfig {
+    /// Reads an address of a machine and the length of its network part, as a mask.
+    pub fn parse_network(text: &str) -> Option<(u32, u32)> {
+        parse_network(text)
+    }
+
+    pub fn parse_address(text: &str) -> Option<u32> {
+        parse_address(text)
+    }
+}
+
 /// Reads an address and the length of its network part.
 fn parse_network(text: &str) -> Option<(u32, u32)> {
     let (address, bits) = text.split_once('/')?;
