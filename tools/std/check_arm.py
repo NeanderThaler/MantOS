@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--program", type=Path, required=True)
     parser.add_argument("--panic-program", type=Path, required=True)
     parser.add_argument("--test-program", type=Path, required=True)
+    parser.add_argument("--crate-dir", type=Path)
     parser.add_argument("--qemu", default="qemu-system-arm")
     parser.add_argument("--password", default="std-test-password")
     parser.add_argument("--run-dir", type=Path)
@@ -30,6 +31,19 @@ def main():
         parser.error("provide --image or use --build-image (which builds with --seconds 0)")
     check_system.PASSWORD = args.password.encode()
     cache = Path.home() / ".cache/mantos-qa/std"
+    crate_dir = args.crate_dir
+    crate_programs = {}
+    if crate_dir is not None:
+        crate_programs = {
+            "lexopt_memchr": ("/tmp/lexopt_memchr l hello", "lexopt l 2\r\n"),
+            "serde_json_example": ("/tmp/serde_json_example", "serde_json MantOS 3\r\n"),
+            "regex_example": ("/tmp/regex_example", "regex true\r\n"),
+            "pico_args_example": ("/tmp/pico_args_example --name MantOS", "pico-args MantOS\r\n"),
+        }
+        for name in crate_programs:
+            source = crate_dir / name
+            if not source.is_file():
+                parser.error(f"missing crate example: {source}")
     if args.build_image:
         env = os.environ.copy()
         env["MANTOS_PASSWORD"] = args.password
@@ -44,6 +58,8 @@ def main():
     make_usb_fat32(stick)
     for source, name in ((args.program, "stdhello"), (args.panic_program, "stdhello-panic"), (args.test_program, "stdtest")):
         subprocess.run(["mcopy", "-o", "-i", f"{stick}@@4096", str(source), f"::/{name}"], check=True)
+    for name in crate_programs:
+        subprocess.run(["mcopy", "-o", "-i", f"{stick}@@4096", str(crate_dir / name), f"::/{name}"], check=True)
     (directory / "stdin.txt").write_bytes(b"terminal\n")
     subprocess.run(["mcopy", "-o", "-i", f"{stick}@@4096", str(directory / "stdin.txt"), "::/stdin.txt"], check=True)
 
@@ -61,6 +77,10 @@ def main():
         user.expect("/tmp/stdtest files-test", "Hello from std: {}\r\nsum 385\r\nfiles ok\r\n")
         user.expect("/tmp/stdtest folder-test", "folder ok 3\r\n")
         user.expect("/tmp/stdtest relative-path-test", "relative paths ok\r\n")
+        for name, (command, expected) in crate_programs.items():
+            user.expect(f"cat < /usb/{name} > /tmp/{name}", "")
+            user.expect(command, expected)
+            user.expect(f"rm /tmp/{name}", "")
         output = user.command("/tmp/stdtest process-test")
         assert "process ok" in output, output
         print(output)
