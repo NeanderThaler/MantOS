@@ -10,6 +10,7 @@ pub(crate) mod board;
 pub mod battery;
 pub mod buttons;
 pub mod card_files;
+pub mod charger;
 pub mod cpu;
 pub mod display;
 pub mod g2d;
