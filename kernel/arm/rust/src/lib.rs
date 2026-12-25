@@ -34,6 +34,7 @@ pub mod preallocated_log;
 pub mod process;
 #[cfg(target_arch = "arm")]
 pub mod random;
+pub mod reload;
 #[cfg(target_arch = "arm")]
 pub mod sched;
 #[cfg(all(target_arch = "arm", not(feature = "tab")))]

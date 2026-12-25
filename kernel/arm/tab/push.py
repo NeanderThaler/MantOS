@@ -167,7 +167,8 @@ def reload_kernel(sock, digest):
         line = line.strip()
         if line and not line.startswith(b"msh>") and b"kernel reload" not in line:
             print(line.decode("utf-8", "replace"))
-    if b"SHA-256" in text or b"no tablet kernel" in text or b"cannot be started" in text:
+    if (b"SHA-256" in text or b"no tablet kernel" in text
+            or b"not a supported kernel image" in text or b"cannot be started" in text):
         raise PushError("kernel reload was refused; see the message above")
 
 

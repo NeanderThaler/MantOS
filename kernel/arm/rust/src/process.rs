@@ -3,6 +3,8 @@
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
+#[cfg(not(feature = "tab"))]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::graphics;
@@ -22,6 +24,10 @@ use crate::interrupts::{interrupt_restore, interrupt_save};
 use crate::{memory, network, sched, screen};
 
 static mut TABLE: ProcessTable = ProcessTable::new();
+#[cfg(not(feature = "tab"))]
+static RELOAD_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(feature = "tab"))]
+static RELOAD_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static mut TERMINALS: Terminals = Terminals::new();
 static mut MESSAGES: mantos_core::messages::Messages = mantos_core::messages::Messages::new();
 
@@ -57,6 +63,24 @@ pub fn restart() -> ! {
     crate::native_card::request_restart();
     sched::notify(EVENT_OTHER);
     runtime::exit::<Pi>(0)
+}
+
+#[cfg(not(feature = "tab"))]
+pub fn reload_requested() -> bool {
+    RELOAD_REQUESTED.load(Ordering::Acquire)
+}
+
+#[cfg(feature = "tab")]
+pub fn reload_requested() -> bool {
+    false
+}
+
+#[cfg(not(feature = "tab"))]
+fn request_reload() {
+    // The other system threads use this flag to stop feeding the watchdog too.
+    // Keep the existing deadline rather than extending it during the handoff.
+    RELOAD_REQUESTED.store(true, Ordering::Release);
+    sched::notify(EVENT_OTHER);
 }
 
 /// Sets the files that programs can read, including the programs themselves.
@@ -545,6 +569,55 @@ fn install_kernel(path: u64) -> u64 {
     }
 }
 
+/// Takes a raw Pi kernel into the stage and requests a handoff without reset.
+#[cfg(not(feature = "tab"))]
+fn reload_kernel(path: u64, digest: u64) -> u64 {
+    if RELOAD_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+        return -3i64 as u64;
+    }
+    let result = reload_kernel_inner(path, digest);
+    RELOAD_IN_PROGRESS.store(false, Ordering::Release);
+    result
+}
+
+#[cfg(not(feature = "tab"))]
+fn reload_kernel_inner(path: u64, digest: u64) -> u64 {
+    use crate::reload::{self, Refused};
+
+    let mut name = [0; 512];
+    let Some(name) = copy_path::<Pi>(path, &mut name) else {
+        return u64::MAX;
+    };
+    let mut expected = [0; 32];
+    if digest != 0 && !Pi::copy_from_user(digest, &mut expected) {
+        return u64::MAX;
+    }
+    // SAFETY: The reserved stage is owned by this request until it is armed.
+    let stage = unsafe { reload::stage() };
+    let result = Pi::files_at(name, |files| {
+        if files
+            .file_size(name)
+            .is_some_and(|size| size > reload::CAPACITY as u64)
+        {
+            return Ok(Err(reload::Rejected::Image(Refused::TooLarge)));
+        }
+        let Some(length) = files.read(name, stage) else {
+            return Err(());
+        };
+        Ok(reload::check(&stage[..length], (digest != 0).then_some(&expected)))
+    });
+    match result {
+        Some(Ok(Ok(kernel))) => {
+            reload::arm(kernel);
+            request_reload();
+            runtime::exit::<Pi>(0)
+        }
+        Some(Ok(Err(reload::Rejected::Digest))) => -2i64 as u64,
+        Some(Ok(Err(reload::Rejected::Image(_)))) => -3i64 as u64,
+        _ => u64::MAX,
+    }
+}
+
 /// Takes the image at `path` into the stage and ends MantOS, after which it
 /// starts. Returns -1 if the file cannot be read, -2 if it has not the SHA-256
 /// at `digest`, and -3 if it is no tablet kernel.
@@ -595,7 +668,6 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_GFX_MOUSE => read_mouse(first),
         SYS_RANDOM => crate::random::call(first, second, third),
         SYS_RESTART => restart(),
-        #[cfg(feature = "tab")]
         SYS_KERNEL_RELOAD => reload_kernel(first, second),
         #[cfg(feature = "tab")]
         SYS_KERNEL_INSTALL => install_kernel(first),
@@ -659,4 +731,19 @@ pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
     );
     sched::clear_hold();
     runtime::exit_with_reason::<Pi>(EXIT_FAULT, EndReason::Fault)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_usb_path;
+
+    #[test]
+    fn usb_paths_use_the_usb_filesystem() {
+        assert!(is_usb_path("/usb/kernel.img"));
+        assert!(is_usb_path("USB/kernel.img"));
+        assert!(is_usb_path("usb"));
+        assert!(!is_usb_path("/tmp/kernel.img"));
+        assert!(!is_usb_path("/usbc/kernel.img"));
+        assert!(!is_usb_path("/"));
+    }
 }

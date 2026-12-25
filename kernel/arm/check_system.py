@@ -10,6 +10,7 @@ is checked by check_display.py and on the board. Passing is not hardware evidenc
 """
 
 import argparse
+import hashlib
 import importlib.util
 import itertools
 import os
@@ -26,7 +27,7 @@ import threading
 import time
 import zlib
 
-from check_native_log import (PASSED, RETURN, ROOT, TIMER, WATCHDOG_SECONDS, Machine,
+from check_native_log import (DTB, PASSED, RETURN, ROOT, TIMER, WATCHDOG_SECONDS, Machine,
                               device_tree)
 from check_probe import read_symbols
 from check_selftest import patched
@@ -736,6 +737,84 @@ def make_usb_fat32(path):
                    check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
+def reload_keys(machine, text):
+    """Types a shell command through QEMU's German USB keyboard mapping."""
+    names = {" ": "spc", "/": "shift-7", ".": "dot", "-": "minus"}
+    for char in [*text, "\n"]:
+        key = "ret" if char == "\n" else names.get(char, char)
+        machine.call("human-monitor-command", **{"command-line": f"sendkey {key} 60"})
+        time.sleep(0.3)
+
+
+def reload_screen(machine):
+    pixels = machine.screen()
+    if pixels is None:
+        return None
+    lines = [read_line(pixels, y, 0).rstrip() for y in range(0, SIZE, 16)]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def wait_for_reload_prompt(machine, timeout=60, required=None):
+    deadline = time.monotonic() + timeout
+    lines = None
+    while time.monotonic() < deadline:
+        lines = reload_screen(machine)
+        if (lines and lines[-1].strip() == "msh>"
+                and (required is None or any(required in line for line in lines))):
+            return lines
+        time.sleep(0.1)
+    raise AssertionError(f"shell command did not finish: {lines}")
+
+
+def check_pi_reload(qemu, image, tree, directory, source):
+    """Starts the small raw Pi image through syscall 96 and verifies the handoff."""
+    early = image.parent.parent.parent / "armv6-none-eabi/mantos-arm.bin"
+    built = subprocess.run([sys.executable, ROOT / "kernel/arm/rust/build.py"],
+                           check=True, stdout=subprocess.PIPE, text=True).stdout
+    print(built.splitlines()[-1])
+    raw = early.read_bytes()
+    assert len(raw) % 4 == 0
+    expected = struct.unpack_from("<I", raw, 0x100)[0]
+    digest = hashlib.sha256(raw).hexdigest()
+    stick = directory / "stick.img"
+    make_usb_fat32(stick)
+    subprocess.run(["mcopy", "-i", f"{stick}@@4096", str(early), "::/kernel.img"],
+                   check=True)
+    before = hashlib.sha256(stick.read_bytes()).digest()
+    machine = System(qemu, image, tree, directory, keyboard=True, storage=stick)
+    try:
+        wait_for_reload_prompt(machine)
+        assert machine.word(0x8100) != expected, "test marker is not distinct"
+        reload_keys(machine, "ls")
+        deadline = time.monotonic() + 60
+        while not any("usb/" in line for line in reload_screen(machine) or []):
+            assert time.monotonic() < deadline, "USB stick did not appear"
+            time.sleep(0.1)
+        if source == "/tmp":
+            reload_keys(machine, "cp /usb/kernel.img /tmp/kernel.img")
+            lines = wait_for_reload_prompt(machine, required="cp /usb/kernel.img")
+            assert not any("Could not" in line for line in lines), lines
+        reload_keys(machine, f"kernel reload {source}/kernel.img {digest}")
+        deadline = time.monotonic() + 120
+        while machine.word(0x8100) != expected:
+            assert time.monotonic() < deadline, "replacement entry did not reach 0x8100"
+            time.sleep(0.1)
+        for offset in range(0, len(raw), 4):
+            wanted = struct.unpack_from("<I", raw, offset)[0]
+            actual = machine.word(0x8000 + offset)
+            assert actual == wanted, f"replacement differs at {offset:#x}: {actual:#x} != {wanted:#x}"
+        assert machine.word(0x300200) == DTB, "firmware DTB was not preserved"
+        assert machine.word(0x2010001C) & 0x20, "replacement kernel did not arm watchdog"
+    finally:
+        machine.process.kill()
+        machine.process.wait()
+    after = hashlib.sha256(stick.read_bytes()).digest()
+    assert before == after, "reload changed the USB stick"
+    print(f"      Pi reload from {source}: image, DTB, USB and watchdog-request checks passed")
+
+
 class StickUser(Neighbor):
     """Uses `/usb` through msh, once per start of the machine."""
 
@@ -1027,6 +1106,10 @@ def main():
             args.qemu, usb_storage, tree, path),
         "msh keeps files on a USB stick": lambda path: check_usb_files(
             args.qemu, unlimited, tree, path),
+        "Pi reload starts a raw kernel from USB": lambda path: check_pi_reload(
+            args.qemu, unlimited, tree, path, "/usb"),
+        "Pi reload starts a raw kernel from tmp": lambda path: check_pi_reload(
+            args.qemu, unlimited, tree, path, "/tmp"),
         "restart ends an unlimited run with a watchdog reset":
             lambda path: check_restart(args.qemu, unlimited, tree, path),
         "a display that fails to start is reported":

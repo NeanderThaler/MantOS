@@ -1492,10 +1492,10 @@ pub fn kernel_install(path: &str) -> i64 {
     signed_result(syscall1(SYS_KERNEL_INSTALL, pointer(buffer.as_ptr())))
 }
 
-/// Starts the tablet kernel image at `path` without a reset, if it has the
-/// SHA-256 `digest`, when one is given. Returns only on an error: -1 if the file
-/// cannot be read or the system cannot do this, -2 for another digest, -3 if it
-/// is no tablet kernel.
+/// Starts a supported Pi or tablet kernel image at `path` without a reset, if
+/// it has the SHA-256 `digest`, when one is given. Returns only on an error:
+/// -1 if the file cannot be read or the system cannot do this, -2 for another
+/// digest, -3 if it is not a supported kernel image.
 pub fn kernel_reload(path: &str, digest: Option<&[u8; 32]>) -> i64 {
     let mut buffer = [0u8; PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {

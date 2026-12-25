@@ -26,6 +26,13 @@ pub struct MemoryLayout {
     pub windows: &'static [(usize, usize, usize)],
 }
 
+/// Physical RAM reserved for a replacement Pi kernel.
+pub const PI_RELOAD_PHYSICAL: usize = 0x0050_0000;
+/// Kernel-only window for the replacement Pi kernel while the MMU is on.
+pub const PI_RELOAD_WINDOW: usize = 0x2100_0000;
+/// Capacity of the replacement Pi kernel window.
+pub const PI_RELOAD_CAPACITY: usize = 2 * MIB;
+
 /// Raspberry Pi 1. The firmware's device tree says how much of the RAM is its own.
 pub const PI: MemoryLayout = MemoryLayout {
     ram_start: 0,
@@ -34,7 +41,7 @@ pub const PI: MemoryLayout = MemoryLayout {
     ram_limit: 0x2000_0000,
     devices: (0x2000_0000, 0x2100_0000),
     kept: &[],
-    windows: &[],
+    windows: &[(PI_RELOAD_WINDOW, PI_RELOAD_PHYSICAL, PI_RELOAD_CAPACITY)],
 };
 
 /// Where the kernel sees the screen memory of the tablet and Android's

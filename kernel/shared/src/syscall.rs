@@ -120,8 +120,8 @@ pub const SYS_ENVIRONMENT: u64 = 103;
 pub const SYS_CURRENT_DIR: u64 = 104;
 pub const SYS_SET_CURRENT_DIR: u64 = 105;
 pub const SYS_KERNEL_INSTALL: u64 = 95;
-/// Tablet only: starts the kernel image at the path without a reset. The second
-/// argument is 0 or points to the SHA-256 which the file must have.
+/// Starts a supported Pi or tablet kernel image at the path without a reset.
+/// The second argument is 0 or points to the SHA-256 which the file must have.
 pub const SYS_KERNEL_RELOAD: u64 = 96;
 /// Battery percent in bits 0..7 and whether a cable supplies power in bit 8, or -1
 /// if there is no battery.
