@@ -5,6 +5,7 @@
 //! all parser and verifier storage is fixed-size and `no_std`.
 
 use crate::files::{FileError, FileSystem, RamEntryKind, RamFileSystem};
+use crate::kernel_state::FOLDERS;
 use crate::sha256::Sha256;
 use crate::yaml::{self, Value};
 
@@ -40,6 +41,7 @@ impl Folder {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetError {
     NotFound,
+    InvalidSlot,
     InvalidManifest,
     VersionMismatch,
     FileSetMismatch,
@@ -503,9 +505,9 @@ pub fn parse_modules_manifest(text: &str) -> Result<ModuleManifest, SetError> {
     })
 }
 
-fn file_path<'a>(folder: Folder, name: &str, output: &'a mut [u8; 128]) -> Option<&'a str> {
+fn file_path<'a>(folder: &str, name: &str, output: &'a mut [u8; 128]) -> Option<&'a str> {
     let prefix = b"/MantOS/kernel/";
-    let folder = folder.as_str().as_bytes();
+    let folder = folder.as_bytes();
     let name = name.as_bytes();
     let length = prefix.len() + folder.len() + 1 + name.len();
     if length > output.len() {
@@ -588,13 +590,17 @@ fn verify_file<F: KernelSetFiles + ?Sized>(
 
 fn check_file_set<F: KernelSetFiles + ?Sized>(
     files: &mut F,
-    folder: Folder,
+    folder: &str,
     modules: &ModuleManifest,
 ) -> Result<(), SetError> {
     let mut seen = [false; MAX_MODULES + 3];
     let mut count = 0usize;
     let mut valid = true;
-    if !files.list(folder.directory(), &mut |name, is_dir| {
+    let mut directory_storage = [0u8; 128];
+    let directory = file_path(folder, "", &mut directory_storage)
+        .map(|path| path.strip_suffix('/').unwrap_or(path))
+        .ok_or(SetError::InvalidSlot)?;
+    if !files.list(directory, &mut |name, is_dir| {
         if is_dir {
             valid = false;
             return;
@@ -656,6 +662,13 @@ pub fn load_set_with<F: KernelSetFiles + ?Sized>(
     files: &mut F,
     folder: Folder,
 ) -> Result<SetInfo, SetError> {
+    load_folder_with(files, folder.as_str())
+}
+
+fn load_folder_with<F: KernelSetFiles + ?Sized>(
+    files: &mut F,
+    folder: &str,
+) -> Result<SetInfo, SetError> {
     let mut path_storage = [0u8; 128];
     let path = file_path(folder, "set.yml", &mut path_storage).ok_or(SetError::InvalidManifest)?;
     let mut set_bytes = [0u8; SET_MANIFEST_CAPACITY];
@@ -691,6 +704,40 @@ pub fn load_set_with<F: KernelSetFiles + ?Sized>(
         )?;
     }
     Ok(SetInfo { manifest, modules })
+}
+
+fn slot_folder(name: &str) -> Option<&'static str> {
+    FOLDERS[3..].iter().copied().find(|folder| *folder == name)
+}
+
+/// Loads and verifies the named slot `a`, `b`, `c`, or `d`.
+pub fn load_slot<F: FileSystem>(files: &mut F, name: &str) -> Result<SetInfo, SetError> {
+    load_slot_with(&mut OptionKernelSetFiles(files), name)
+}
+
+/// Loads a named slot through detailed target-provided read errors.
+pub fn load_slot_with<F: KernelSetFiles + ?Sized>(
+    files: &mut F,
+    name: &str,
+) -> Result<SetInfo, SetError> {
+    let folder = slot_folder(name).ok_or(SetError::InvalidSlot)?;
+    load_folder_with(files, folder)
+}
+
+/// Loads and verifies slot number 3 (`a`) through 6 (`d`).
+pub fn load_slot_number<F: FileSystem>(files: &mut F, number: u8) -> Result<SetInfo, SetError> {
+    load_slot_number_with(&mut OptionKernelSetFiles(files), number)
+}
+
+/// Loads a numbered slot through detailed target-provided read errors.
+pub fn load_slot_number_with<F: KernelSetFiles + ?Sized>(
+    files: &mut F,
+    number: u8,
+) -> Result<SetInfo, SetError> {
+    if !(3..=6).contains(&number) {
+        return Err(SetError::InvalidSlot);
+    }
+    load_folder_with(files, FOLDERS[number as usize])
 }
 
 /// Selects a valid current set, or fallback only when current has no entries.
