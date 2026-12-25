@@ -130,7 +130,7 @@ are described in [raspberry-pi.md](raspberry-pi.md#results-on-the-board).
 - IPv4 fragmentation and reassembly are not implemented. IPv6, VLANs, and
   jumbo frames are not supported.
 - Socket calls are nonblocking. There are no blocking ones.
-- Only the e1000 PC driver and the Pi USB/serial adapters are present.
+- The PC drives the e1000 and Realtek adapters (RTL8168/8111, RTL8139C+); the Pi its USB and serial adapters.
 - Board and physical-NIC results are recorded in
   [raspberry-pi.md](raspberry-pi.md), not inferred from QEMU tests.
 - For later work, see [roadmap.md](roadmap.md).
