@@ -1,0 +1,12 @@
+//! Hardware-independent QCA9377 USB protocol support.
+//!
+//! A bus implementation supplies [`Transport`]. The protocol modules use fixed
+//! buffers and borrowed slices; they do not allocate or assume a USB host stack.
+
+pub mod bmi;
+pub mod client;
+pub mod htc;
+pub mod transport;
+pub mod wmi;
+
+pub use transport::Transport;

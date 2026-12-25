@@ -6,6 +6,7 @@ pub mod keyboard;
 pub mod mouse;
 pub mod nic;
 pub mod pci;
+pub mod qca9377;
 pub mod port;
 pub mod ram;
 pub mod rtl8168;
