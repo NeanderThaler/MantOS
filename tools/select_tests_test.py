@@ -1,6 +1,9 @@
+import ast
+import re
 import unittest
+from pathlib import Path
 
-from tools.select_tests import ALL, select
+from tools.select_tests import ALL, PI_PROGRAMS, TABLET_PROGRAMS, select
 
 
 class SelectTests(unittest.TestCase):
@@ -24,6 +27,23 @@ class SelectTests(unittest.TestCase):
 
     def test_an_emulated_pc_check_brings_its_build(self):
         self.assertEqual(select(["tools/fetch_qemu_test.py"]), ["docs", "pc-build", "pc-http"])
+
+    def test_a_program_of_the_pi_image_runs_on_both_machines(self):
+        self.assertEqual(
+            select(["programs/worker/src/main.rs"]),
+            ["docs", "unit", "pc-build", "pi-build", "pc-regression", "pi-system"],
+        )
+
+    def test_the_programs_of_the_pi_are_those_its_build_puts_into_the_image(self):
+        build = (Path(__file__).resolve().parents[1] / "kernel/arm/rust/build.py").read_text(encoding="utf-8")
+        names = ast.literal_eval(re.search(r"names = (\[[^\]]*?), \*extra\]", build)[1] + "]")
+        self.assertEqual(PI_PROGRAMS, set(names) | {"testmodule"})
+
+    def test_a_program_of_the_tablet_is_built_for_it(self):
+        build = (Path(__file__).resolve().parents[1] / "kernel/arm/tab/build.py").read_text(encoding="utf-8")
+        names = ast.literal_eval(re.search(r"extra=(\([^)]*\))", build)[1])
+        self.assertEqual(TABLET_PROGRAMS, set(names))
+        self.assertEqual(select(["programs/desktop/src/main.rs"]), ["docs", "unit", "pc-build", "pi-build"])
 
     def test_an_unknown_path_runs_everything(self):
         for path in ("Makefile", ".github/workflows/tests.yml", "tools/run_tests.sh", "new/file"):

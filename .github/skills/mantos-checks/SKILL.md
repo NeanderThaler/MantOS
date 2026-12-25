@@ -11,7 +11,7 @@ Run from Windows. The scripts run in WSL and test a copy, so the worktree stays 
 wsl.exe bash -l /mnt/c/Projects/WORKTREE/.github/skills/mantos-checks/check.sh /mnt/c/Projects/WORKTREE auto
 ```
 
-Use `auto` for a commit or a push. It runs only what the changes need, chosen by [tools/select_tests.py](../../../tools/select_tests.py). A pull request on GitHub runs the same choice; `master` runs everything, and so does a pull request with the label `full-tests`. Give a large merge that label. A path without a rule runs everything.
+Use `auto` for a commit or a push. It runs only what the changes need, chosen by [tools/select_tests.py](../../../tools/select_tests.py). A pull request on GitHub runs the same choice; `master` runs everything, and so does a pull request with the label `full-tests`. Give a large merge that label. A path without a rule runs everything. An emulated group which was not chosen has `(not run)` in its name; the other jobs show as skipped.
 
 | Mode | Covers | Time |
 | --- | --- | --- |
