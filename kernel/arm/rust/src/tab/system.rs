@@ -44,6 +44,9 @@ enum Stage {
     Memory = 1,
     Screen = 2,
     Status = 3,
+    /// A kernel on trial got no network address.
+    #[cfg_attr(not(wifi_firmware), allow(dead_code))]
+    Unreachable = 4,
 }
 
 macro_rules! program {
@@ -345,6 +348,10 @@ fn keep_previous_log() {
     }
 }
 
+/// How long a reloaded kernel may take to get a network address.
+#[cfg(wifi_firmware)]
+const NETWORK_TICKS: u64 = 180 * SECOND;
+
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let _ = writeln!(
@@ -388,6 +395,11 @@ fn run() -> Result<(), Stage> {
             address = ip;
             let [a, b, c, d] = ip.to_be_bytes();
             let _ = writeln!(Console, "Network: address {a}.{b}.{c}.{d}");
+        }
+        // A reloaded kernel without network could not be replaced from the PC.
+        #[cfg(wifi_firmware)]
+        if address == 0 && now >= NETWORK_TICKS && mantos_arm_smoke::tab::reload::is_trial() {
+            return Err(Stage::Unreachable);
         }
         if now >= (second + 1) * SECOND {
             second += 1;

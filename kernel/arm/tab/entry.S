@@ -27,6 +27,8 @@
 .equ WDT,           0x101d0000
 .equ WDT_COUNT,     20000               @ about 10 s at 66 MHz / 256 / 128
 .equ RELOADED,      0x524c4f44          @ in r0: MantOS started this kernel
+.equ TRIAL,         0x40100000          @ board.rs: a kernel started by reload runs
+.equ TRIAL_MARK,    0x54524941
 .equ SAVED,         0x20400000          @ the log of the run before: signature, length
 .equ SAVED_LIMIT,   0x10000             @ bytes of its end which are kept
 .equ LOG_WRAPS,     0x40000             @ ram_console.rs: LIMIT
@@ -103,6 +105,17 @@ boot:
     adr     r0, vectors
     mcr     p15, 0, r0, c12, c0, 0
 
+    @ Did a kernel which MantOS had started by reload run last? Only that kernel
+    @ itself leaves the mark: an installed one which fails must not take over
+    @ again and again.
+    ldr     r0, =TRIAL
+    ldr     r9, [r0]
+    ldr     r1, =RELOADED
+    cmp     r5, r1
+    movne   r1, #0
+    strne   r1, [r0]
+    dsb
+
     @ Whatever happens from here on, the next start is a normal one.
     ldr     r0, =PMU
     ldr     r1, =0x12345678             @ no charging-only mode
@@ -134,6 +147,9 @@ boot:
     ldreq   r2, =0x20534f54             @ "TOS "
     cmpeq   r1, r2
     bne     take_over
+    ldr     r1, =TRIAL_MARK
+    cmp     r9, r1                      @ a reloaded kernel failed: this one, installed,
+    beq     take_over                   @ starts instead
     say     text_back
     ldr     r0, =PMU
     ldr     r0, [r0, #PMU_RST_STAT]
@@ -319,6 +335,13 @@ failed:
     print_register text_dfar, r0
     mov     r0, #'\n'
     bl      put_char
+    @ A reloaded kernel waits for the watchdog, which leads to the installed
+    @ MantOS; a software restart would lead to LineageOS.
+    ldr     r0, =TRIAL
+    ldr     r0, [r0]
+    ldr     r1, =TRIAL_MARK
+    cmp     r0, r1
+    beq     .
     ldr     r0, =PMU
     mov     r1, #1
     str     r1, [r0, #PMU_SWRESET]
