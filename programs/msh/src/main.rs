@@ -973,7 +973,7 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
             sys_write_str("Starting the new kernel. The connection ends now.\n");
             sys_write_error_str(match sdk::kernel_reload(path, digest.as_ref()) {
                 -2 => "kernel: the file has another SHA-256\n",
-                -3 => "kernel: this is no tablet kernel\n",
+                -3 => "kernel: this is not a supported kernel image\n",
                 _ => "kernel: the file cannot be started\n",
             });
         }
