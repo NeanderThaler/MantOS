@@ -26,10 +26,11 @@ use mantos_arm_smoke::{
 };
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
-/// Set with `build.py --system --seconds`.
+/// Set with `build.py --system --seconds`; 0 means no limit.
 const RUN_TICKS: u64 = match option_env!("MANTOS_TAB_SECONDS") {
     None => 600 * SECOND,
     Some(text) => match u64::from_str_radix(text, 10) {
+        Ok(0) => u64::MAX,
         Ok(seconds) => seconds * SECOND,
         Err(_) => panic!("MANTOS_TAB_SECONDS is not a number"),
     },
@@ -43,6 +44,9 @@ enum Stage {
     Memory = 1,
     Screen = 2,
     Status = 3,
+    /// A kernel on trial got no network address.
+    #[cfg_attr(not(wifi_firmware), allow(dead_code))]
+    Unreachable = 4,
 }
 
 macro_rules! program {
@@ -326,6 +330,75 @@ fn probe_wifi() {
     }
 }
 
+/// Puts the log of the run before, if the entry code kept one, where a shell
+/// reads it.
+fn keep_previous_log() {
+    use mantos_arm_smoke::tab::ram_console::{saved, SAVED_LOG};
+    use mantos_core::files::FileSystem;
+    use mantos_core::runtime::Target;
+
+    // SAFETY: The memory is reserved, mapped at its address and only written
+    // before the kernel started.
+    let Some(text) = (unsafe { saved(SAVED_LOG as *const u8) }) else {
+        return;
+    };
+    let written = <Pi as Target>::files(|files| files.write("/tmp/previous.log", text));
+    if written != Some(true) {
+        let _ = writeln!(Console, "The log of the run before was not kept");
+    }
+}
+
+/// How long a reloaded kernel may take to get a network address.
+#[cfg(wifi_firmware)]
+const NETWORK_TICKS: u64 = 180 * SECOND;
+
+/// Starts the kernel on the card, if this is the installed one and there is one.
+/// A reloaded kernel does not look, nor does the installed one which took over
+/// from a failed kernel: it would start that one again and again.
+///
+/// # Safety
+/// Call once, after the card was mounted and before the first thread and USB.
+unsafe fn start_from_card() {
+    use mantos_arm_smoke::tab::reload::{self, Source};
+
+    if reload::is_trial() || reload::is_fallback() {
+        return;
+    }
+    // SAFETY: Nothing else runs yet.
+    let stage = unsafe { reload::stage() };
+    let Some(chosen) = storage::load_kernel(stage) else {
+        return;
+    };
+    let kernel = match reload::check(&stage[..chosen.length], None) {
+        Ok(kernel) => kernel,
+        Err(rejected) => {
+            let _ = writeln!(Console, "Kernel: the one on the card cannot start: {rejected:?}");
+            return;
+        }
+    };
+    let _ = writeln!(Console, "Kernel: starting the one on the card");
+    reload::arm(kernel);
+    reload::set_trial(true);
+    reload::set_source(if chosen.trial {
+        Source::CardTrial
+    } else {
+        Source::Card
+    });
+    // SAFETY: Interrupts are off before the first thread, and no device writes
+    // to memory by itself yet.
+    unsafe { reload::run_if_waiting() };
+}
+
+/// Keeps a new kernel from the card, which has shown that it works.
+fn confirm_card_kernel() {
+    use mantos_arm_smoke::tab::reload::{self, Source};
+
+    if reload::is_trial() && reload::source() == Source::CardTrial {
+        storage::confirm_kernel();
+        reload::set_source(Source::Card);
+    }
+}
+
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let _ = writeln!(
@@ -338,6 +411,11 @@ fn run() -> Result<(), Stage> {
     unsafe { platform::feed_watchdog() };
     if option_env!("MANTOS_TAB_G2D").is_some() {
         mantos_arm_smoke::tab::g2d_test::run();
+    }
+    keep_previous_log();
+    if mantos_arm_smoke::tab::reload::is_trial() {
+        // `push.py` looks for this line to tell this kernel from the installed one.
+        let _ = writeln!(Console, "Kernel: started by reload");
     }
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
     #[cfg(wifi_firmware)]
@@ -368,18 +446,41 @@ fn run() -> Result<(), Stage> {
             address = ip;
             let [a, b, c, d] = ip.to_be_bytes();
             let _ = writeln!(Console, "Network: address {a}.{b}.{c}.{d}");
+            if ip != 0 {
+                confirm_card_kernel();
+            }
+        }
+        // A new kernel without network could not be replaced from the PC. A
+        // confirmed one from the card may run where there is no network.
+        #[cfg(wifi_firmware)]
+        if address == 0
+            && now >= NETWORK_TICKS
+            && mantos_arm_smoke::tab::reload::is_trial()
+            && mantos_arm_smoke::tab::reload::source() != mantos_arm_smoke::tab::reload::Source::Card
+        {
+            return Err(Stage::Unreachable);
         }
         if now >= (second + 1) * SECOND {
             second += 1;
             unsafe { platform::feed_watchdog() };
-            if second % 5 == 0 {
-                let _ = writeln!(Console, "Running for {second} s of {} s", RUN_TICKS / SECOND);
+            if RUN_TICKS != u64::MAX {
+                if second % 5 == 0 {
+                    let _ = writeln!(Console, "Running for {second} s of {} s", RUN_TICKS / SECOND);
+                }
+            } else if second % 300 == 0 {
+                // Rarely, so that a long run does not soon fill the log.
+                let _ = writeln!(Console, "Running for {second} s");
             }
             if second == 5 {
                 crash_if_asked();
             }
             if second == 6 {
                 storage::start_program();
+            }
+            // Without Wi-Fi, running for a minute has to do.
+            #[cfg(not(wifi_firmware))]
+            if second == 60 {
+                confirm_card_kernel();
             }
             storage::flush_log(false);
         }
@@ -416,6 +517,7 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         interrupts::initialize();
         // Before any thread, which may use the power chip as well.
         storage::start();
+        start_from_card();
         ui::power_on();
         // A thread that does not start would only be missed much later.
         let spawn = |thread: extern "C" fn()| {

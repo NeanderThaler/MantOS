@@ -39,6 +39,24 @@ impl<F> WithMount<F> {
         let files = self.mounted.as_deref_mut()?;
         Some((files, rest))
     }
+
+    fn result_route<'a>(
+        &mut self,
+        path: &'a str,
+    ) -> Result<Option<(&mut dyn FileSystem, &'a str)>, FileError> {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+        if !first.eq_ignore_ascii_case(self.name) {
+            return Ok(None);
+        }
+        if rest.starts_with('/') {
+            return Err(FileError::InvalidPath);
+        }
+        match self.mounted.as_deref_mut() {
+            Some(files) => Ok(Some((files, rest))),
+            None => Ok(None),
+        }
+    }
 }
 
 impl<F: FileSystem> FileSystem for WithMount<F> {
@@ -61,27 +79,33 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
         self.inner.list(path, entry)
     }
 
-    fn list_metadata(
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
-        if let Some((files, rest)) = self.route(path) {
-            return files.list_metadata(rest, entry);
+    ) -> Result<(), FileError> {
+        if let Some((files, rest)) = self.result_route(path)? {
+            return files.list_metadata_result(rest, entry);
         }
         if matches!(path, "" | "/")
             && self.mounted.as_ref().is_some_and(|files| files.is_mounted())
         {
             let name = self.name.as_bytes();
-            let listed = self.inner.list_metadata(path, &mut |other, is_directory, size, time| {
-                if !other.eq_ignore_ascii_case(name) {
-                    entry(other, is_directory, size, time);
-                }
-            });
+            let result =
+                self.inner
+                    .list_metadata_result(path, &mut |other, is_directory, size, time| {
+                        if !other.eq_ignore_ascii_case(name) {
+                            entry(other, is_directory, size, time);
+                        }
+                    });
             entry(name, true, 0, 0);
-            return listed;
+            return result;
         }
-        self.inner.list_metadata(path, entry)
+        self.inner.list_metadata_result(path, entry)
     }
 
     fn folder_read(
@@ -147,16 +171,29 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        match self.route(path) {
-            Some((files, rest)) => files.read_range(rest, offset, output),
-            None => self.inner.read_range(path, offset, output),
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        match self.result_route(path)? {
+            Some((files, rest)) => files.read_range_result(rest, offset, output),
+            None => self.inner.read_range_result(path, offset, output),
         }
     }
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
-        match self.route(path) {
-            Some((files, rest)) => files.file_size(rest),
-            None => self.inner.file_size(path),
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        match self.result_route(path)? {
+            Some((files, rest)) => files.file_size_result(rest),
+            None => self.inner.file_size_result(path),
         }
     }
 
@@ -210,9 +247,13 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
-        match self.route(path) {
-            Some((files, rest)) => files.is_directory(rest),
-            None => self.inner.is_directory(path),
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        match self.result_route(path)? {
+            Some((files, rest)) => files.is_directory_result(rest),
+            None => self.inner.is_directory_result(path),
         }
     }
 

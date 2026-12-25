@@ -225,18 +225,43 @@ impl<B: BlockDevice> Fat16<B> {
     }
 
     fn directory(&mut self, path: &str) -> Result<Directory, Fat16Error> {
+        self.directory_result(path).map_err(|error| match error {
+            FileError::NotFound => Fat16Error::File(FileError::NotFound),
+            FileError::InvalidPath => Fat16Error::File(FileError::InvalidPath),
+            FileError::NotDirectory => Fat16Error::File(FileError::NotDirectory),
+            FileError::Io => Fat16Error::File(FileError::Io),
+            FileError::Corrupt => Fat16Error::Corrupt("directory"),
+            _ => Fat16Error::File(error),
+        })
+    }
+
+    fn directory_result(&mut self, path: &str) -> Result<Directory, FileError> {
         let path = directory_path(path)?;
         let mut directory = Directory::Root;
         if !path.is_empty() {
             for component in path.split('/') {
-                let info = self.find(directory, component)?;
+                let info = self
+                    .find(directory, component)
+                    .map_err(|error| match error {
+                        Fat16Error::File(error) => error,
+                        Fat16Error::Device(_) => FileError::Io,
+                        Fat16Error::Corrupt(_) => FileError::Corrupt,
+                    })?;
                 if info.attributes & ATTRIBUTE_DIRECTORY == 0 {
-                    return Err(FileError::NotDirectory.into());
+                    return Err(FileError::NotDirectory);
                 }
                 directory = Directory::Chain(info.first_cluster as u16);
             }
         }
         Ok(directory)
+    }
+
+    pub(crate) fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        match self.directory_result(path) {
+            Ok(_) => Ok(true),
+            Err(FileError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn file(&mut self, path: &str) -> Result<DirectoryEntryInfo, Fat16Error> {

@@ -9,16 +9,21 @@
 pub(crate) mod board;
 pub mod battery;
 pub mod buttons;
+pub mod card_files;
 pub mod cpu;
+pub mod display;
 pub mod g2d;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod g2d_test;
 pub mod gic;
 pub mod i2c;
+pub mod kernel_store;
 pub mod keyboard;
 pub mod mct;
 pub mod pointer;
 pub mod ram_console;
+pub mod reload;
+pub mod reload_image;
 pub mod screen;
 pub mod sdio;
 pub mod sdmmc;
