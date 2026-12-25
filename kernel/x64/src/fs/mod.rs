@@ -1,7 +1,7 @@
 use core::ops::{Deref, DerefMut};
 
 use mantos_core::block::BlockDevice;
-use mantos_core::files::FileSystem;
+use mantos_core::files::{FileError, FileSystem};
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::mounted::WithMount;
 
@@ -165,13 +165,17 @@ static mut FILE_SYSTEM: PcFiles =
     WithMemoryFiles::new(WithMount::new(None, "usb"), PcPages);
 
 /// Used through [`file_system`], so that only one thread needs the list of entries.
-impl FileSystem for Fat32<PcDisk> {
-    fn list_metadata(
+impl<B: BlockDevice> FileSystem for Fat32<B> {
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
-        FileSystem::list_metadata(&mut self.0, path, entry)
+    ) -> Result<(), FileError> {
+        FileSystem::list_metadata_result(&mut self.0, path, entry)
     }
 
     fn folder_read(
@@ -200,11 +204,24 @@ impl FileSystem for Fat32<PcDisk> {
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        self.read_file_range(path, offset, output)
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        FileSystem::read_range_result(&mut self.0, path, offset, output)
     }
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
-        self.0.file_size(path).ok()
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        FileSystem::file_size_result(&mut self.0, path)
     }
 
     fn file_time(&mut self, path: &str) -> Option<u64> {
@@ -236,7 +253,11 @@ impl FileSystem for Fat32<PcDisk> {
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
-        self.directory_exists(path)
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        FileSystem::is_directory_result(&mut self.0, path)
     }
 
     fn delete(&mut self, path: &str) -> bool {
@@ -363,4 +384,145 @@ pub fn file_system() -> Option<FileSystemGuard> {
     Some(FileSystemGuard {
         file_system: unsafe { &mut *core::ptr::addr_of_mut!(FILE_SYSTEM) },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::Fat32;
+    use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
+    use mantos_core::files::{FileError, FileSystem, RamFileSystem};
+    use mantos_core::mounted::WithMount;
+    use mantos_core::partition::Partition;
+    use std::boxed::Box;
+    use std::vec::Vec;
+
+    struct MockDevice {
+        sectors: Vec<Sector>,
+        fail_read_lba: Option<u64>,
+    }
+
+    fn put16(bytes: &mut [u8], offset: usize, value: u16) {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    impl MockDevice {
+        fn new() -> Self {
+            let mut sectors = std::vec![[0; SECTOR_SIZE]; 65];
+            let bpb = &mut sectors[1];
+            bpb[0..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
+            put16(bpb, 11, SECTOR_SIZE as u16);
+            bpb[13] = 1;
+            put16(bpb, 14, 1);
+            bpb[16] = 2;
+            put32(bpb, 32, 64);
+            put32(bpb, 36, 1);
+            put32(bpb, 44, 2);
+            bpb[510] = 0x55;
+            bpb[511] = 0xaa;
+
+            for fat_lba in [2, 3] {
+                put32(&mut sectors[fat_lba], 2 * 4, 0x0fff_ffff);
+                put32(&mut sectors[fat_lba], 3 * 4, 0x0fff_ffff);
+            }
+            let root = &mut sectors[4];
+            root[..11].copy_from_slice(b"HELLO   TXT");
+            root[11] = 0x20;
+            put16(root, 26, 3);
+            put32(root, 28, 3);
+            sectors[5][..3].copy_from_slice(b"abc");
+            Self {
+                sectors,
+                fail_read_lba: None,
+            }
+        }
+    }
+
+    impl BlockDevice for MockDevice {
+        fn sector_count(&self) -> u64 {
+            self.sectors.len() as u64
+        }
+
+        fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+            if self.fail_read_lba == Some(lba) {
+                return Err(BlockError::ReadFailed);
+            }
+            let source = self
+                .sectors
+                .get(lba as usize)
+                .ok_or(BlockError::OutOfBounds)?;
+            buffer.copy_from_slice(source);
+            Ok(())
+        }
+
+        fn write_sector_data(&mut self, _: u64, _: &Sector) -> Result<(), BlockError> {
+            Err(BlockError::WriteUnsupported)
+        }
+    }
+
+    fn mounted() -> Fat32<MockDevice> {
+        let partition = Partition::new(0, 0x0c, 1, 64).unwrap();
+        Fat32(mantos_core::fat32::Fat32::mount_partition(MockDevice::new(), partition).unwrap())
+    }
+
+    #[test]
+    fn pc_result_adapter_distinguishes_missing_files_and_io_errors() {
+        let mut files = mounted();
+        let mut output = [0; 4];
+        assert_eq!(
+            files.read_range_result("missing", 0, &mut output),
+            Err(FileError::NotFound)
+        );
+        assert_eq!(files.file_size_result("missing"), Err(FileError::NotFound));
+        assert_eq!(files.is_directory_result("missing"), Ok(false));
+        assert_eq!(
+            files.list_metadata_result("missing", &mut |_, _, _, _| {}),
+            Err(FileError::NotFound)
+        );
+
+        let mut files = mounted();
+        files.shared().device_mut().fail_read_lba = Some(4);
+        assert_eq!(
+            files.read_range_result("HELLO.TXT", 0, &mut output),
+            Err(FileError::Io)
+        );
+        assert_eq!(files.file_size_result("HELLO.TXT"), Err(FileError::Io));
+        assert_eq!(files.is_directory_result("missing"), Err(FileError::Io));
+        assert_eq!(
+            files.list_metadata_result("", &mut |_, _, _, _| {}),
+            Err(FileError::Io)
+        );
+    }
+
+    #[test]
+    fn pc_result_adapter_routes_mount_results() {
+        let mounted_files = Box::leak(Box::new(mounted()));
+        let mut files = WithMount::new(RamFileSystem::new(&[]), "sd");
+        files.mount(mounted_files);
+        let mut output = [0; 4];
+        assert_eq!(
+            files.read_range_result("/sd/HELLO.TXT", 0, &mut output),
+            Ok(3)
+        );
+        assert_eq!(&output[..3], b"abc");
+        assert_eq!(
+            files.read_range_result("/sd/missing", 0, &mut output),
+            Err(FileError::NotFound)
+        );
+        assert_eq!(files.is_directory_result("/sd"), Ok(true));
+
+        let mut broken = mounted();
+        broken.shared().device_mut().fail_read_lba = Some(4);
+        let mut routed = WithMount::new(RamFileSystem::new(&[]), "sd");
+        routed.mount(Box::leak(Box::new(broken)));
+        assert_eq!(
+            routed.read_range_result("/sd/HELLO.TXT", 0, &mut output),
+            Err(FileError::Io)
+        );
+    }
 }

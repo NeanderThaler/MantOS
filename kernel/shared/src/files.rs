@@ -69,6 +69,20 @@ pub trait FileSystem {
     ) -> bool {
         self.list(path, &mut |name, is_dir| entry(name, is_dir, 0, 0))
     }
+    /// Lists entry metadata without hiding path and I/O errors from legacy
+    /// implementations. Implementations with detailed errors should override
+    /// this method and make [`FileSystem::list_metadata`] a compatibility wrapper.
+    fn list_metadata_result(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> Result<(), FileError> {
+        if self.list_metadata(path, entry) {
+            Ok(())
+        } else {
+            Err(FileError::Io)
+        }
+    }
     /// Reads entries starting at an opaque cursor. The callback returns false
     /// when the output is full; the cursor then denotes the next entry.
     #[inline(never)]
@@ -117,9 +131,22 @@ pub trait FileSystem {
     fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize>;
     /// Reads from an offset until the output is full or the file ends.
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize>;
+    /// Reads from an offset while preserving detailed path and I/O errors.
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        self.read_range(path, offset, output).ok_or(FileError::Io)
+    }
     /// Returns the file length without reading its contents, when supported.
     fn file_size(&mut self, _path: &str) -> Option<u64> {
         None
+    }
+    /// Returns the file length while preserving detailed path and I/O errors.
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        Ok(self.file_size(path))
     }
     fn file_time(&mut self, _path: &str) -> Option<u64> {
         None
@@ -148,6 +175,15 @@ pub trait FileSystem {
     }
     fn is_file(&mut self, path: &str) -> bool;
     fn is_directory(&mut self, path: &str) -> bool;
+    /// Checks a directory while preserving detailed path and I/O errors.
+    /// `Ok(false)` means a genuinely missing directory, never an I/O failure.
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        if self.is_directory(path) {
+            Ok(true)
+        } else {
+            Err(FileError::Io)
+        }
+    }
     /// Deletes a file. Read-only file systems return `false`.
     fn delete(&mut self, path: &str) -> bool {
         let _ = path;
@@ -293,14 +329,16 @@ impl<'a> ReadOnlyFileSystem for RamFileSystem<'a> {
 }
 
 impl FileSystem for RamFileSystem<'_> {
-    fn list_metadata(
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
-        let Ok(entries) = self.list_entries(path) else {
-            return false;
-        };
+    ) -> Result<(), FileError> {
+        let entries = self.list_entries(path)?;
         for item in entries {
             let (is_dir, size) = match item.kind {
                 RamEntryKind::File(data) => (false, data.len() as u64),
@@ -308,7 +346,7 @@ impl FileSystem for RamFileSystem<'_> {
             };
             entry(item.name.as_bytes(), is_dir, size, 0);
         }
-        true
+        Ok(())
     }
 
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
@@ -326,15 +364,28 @@ impl FileSystem for RamFileSystem<'_> {
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        let data = self.open(path).ok()?;
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        let data = self.open(path)?;
         let start = usize::try_from(offset).map_or(data.len(), |offset| offset.min(data.len()));
         let length = output.len().min(data.len() - start);
         output[..length].copy_from_slice(&data[start..start + length]);
-        Some(length)
+        Ok(length)
     }
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
-        Some(self.open(path).ok()?.len() as u64)
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        self.open(path).map(|data| Some(data.len() as u64))
     }
 
     fn write(&mut self, _: &str, _: &[u8]) -> bool {
@@ -346,7 +397,15 @@ impl FileSystem for RamFileSystem<'_> {
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
-        self.list_entries(path).is_ok()
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        match self.list_entries(path) {
+            Ok(_) => Ok(true),
+            Err(FileError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }
 

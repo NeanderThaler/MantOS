@@ -2,7 +2,7 @@
 
 use core::ptr;
 
-use crate::files::{FileError, FileSystem};
+use crate::files::{directory_path, file_path, FileError, FileSystem};
 use crate::lfn::{case_insensitive_eq, long_entry_count, NAME_CAPACITY};
 use crate::pages::PAGE_SIZE;
 
@@ -133,6 +133,28 @@ impl<A: PageAllocator> MemoryFiles<A> {
         let name = valid_name(path)?;
         let link = self.find_link(name)?;
         Some(unsafe { *link })
+    }
+
+    fn find_result(&mut self, path: &str) -> Result<*mut FileRecord, FileError> {
+        let path = file_path(path)?;
+        let (name, rest) = path.split_once('/').unwrap_or((path, ""));
+        let name = valid_name(name).ok_or(FileError::InvalidPath)?;
+        let link = self.find_link(name).ok_or(FileError::NotFound)?;
+        let record = unsafe { *link };
+        if rest.is_empty() {
+            Ok(record)
+        } else {
+            Err(FileError::NotDirectory)
+        }
+    }
+
+    fn directory_result(&mut self, path: &str) -> Result<(), FileError> {
+        let path = directory_path(path)?;
+        if path.is_empty() {
+            return Ok(());
+        }
+        self.find_result(path)?;
+        Err(FileError::NotDirectory)
     }
 
     fn make_record(
@@ -478,15 +500,16 @@ fn extend_record<A: PageAllocator>(
     }
 
 impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
-    fn list_metadata(
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
-        let path = path.strip_prefix('/').unwrap_or(path);
-        if !path.is_empty() {
-            return false;
-        }
+    ) -> Result<(), FileError> {
+        self.directory_result(path)?;
         let mut record = self.first;
         while !record.is_null() {
             let item = unsafe { &*record };
@@ -498,7 +521,7 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
             );
             record = item.next;
         }
-        true
+        Ok(())
     }
 
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
@@ -539,10 +562,19 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        let record = self.find(path)?;
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        let record = self.find_result(path)?;
         let item = unsafe { &*record };
         if offset >= item.length as u64 || output.is_empty() {
-            return Some(0);
+            return Ok(0);
         }
         let mut skip = offset;
         let mut written = 0usize;
@@ -566,11 +598,16 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
             skip = 0;
             data = page.next;
         }
-        Some(written)
+        Ok(written)
     }
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
-        Some(unsafe { &*self.find(path)? }.length as u64)
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        self.find_result(path)
+            .map(|record| Some(unsafe { &*record }.length as u64))
     }
 
     fn file_time(&mut self, path: &str) -> Option<u64> {
@@ -691,7 +728,15 @@ impl<A: PageAllocator> FileSystem for MemoryFiles<A> {
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
-        matches!(path.strip_prefix('/').unwrap_or(path), "")
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        match self.directory_result(path) {
+            Ok(()) => Ok(true),
+            Err(FileError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn delete(&mut self, path: &str) -> bool {
@@ -803,14 +848,24 @@ impl<F: FileSystem> FileSystem for Option<F> {
             }
         }
     }
-    fn list_metadata(
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
+    ) -> Result<(), FileError> {
         match self {
-            Some(files) => files.list_metadata(path, entry),
-            None => root_path(path),
+            Some(files) => files.list_metadata_result(path, entry),
+            None if root_path(path) => {
+                let _ = entry;
+                Ok(())
+            }
+            None => {
+                directory_path(path)?;
+                Err(FileError::NotFound)
+            }
         }
     }
     fn folder_read(
@@ -833,10 +888,35 @@ impl<F: FileSystem> FileSystem for Option<F> {
         self.as_mut()?.read(path, output)
     }
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        self.as_mut()?.read_range(path, offset, output)
+        self.read_range_result(path, offset, output).ok()
+    }
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        match self {
+            Some(files) => files.read_range_result(path, offset, output),
+            None if root_path(path) => Err(FileError::IsDirectory),
+            None => {
+                file_path(path)?;
+                Err(FileError::NotFound)
+            }
+        }
     }
     fn file_size(&mut self, path: &str) -> Option<u64> {
-        self.as_mut()?.file_size(path)
+        self.file_size_result(path).ok().flatten()
+    }
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        match self {
+            Some(files) => files.file_size_result(path),
+            None if root_path(path) => Err(FileError::IsDirectory),
+            None => {
+                file_path(path)?;
+                Err(FileError::NotFound)
+            }
+        }
     }
     fn file_time(&mut self, path: &str) -> Option<u64> {
         self.as_mut()?.file_time(path)
@@ -862,7 +942,16 @@ impl<F: FileSystem> FileSystem for Option<F> {
         self.as_mut().is_some_and(|files| files.is_file(path))
     }
     fn is_directory(&mut self, path: &str) -> bool {
-        self.as_mut().is_some_and(|files| files.is_directory(path))
+        self.is_directory_result(path).unwrap_or(false)
+    }
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        match self {
+            Some(files) => files.is_directory_result(path),
+            None => {
+                directory_path(path)?;
+                Ok(root_path(path))
+            }
+        }
     }
     fn delete(&mut self, path: &str) -> bool {
         self.as_mut().is_some_and(|files| files.delete(path))
@@ -905,27 +994,33 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
         self.inner.list(path, entry)
     }
 
-    fn list_metadata(
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
+    ) -> Result<(), FileError> {
         if let Some(relative) = memory_path(path) {
             let Some(relative) = relative else {
-                return false;
+                return Err(FileError::InvalidPath);
             };
-            return self.memory.list_metadata(relative, entry);
+            return self.memory.list_metadata_result(relative, entry);
         }
         if root_path(path) {
-            let result = self.inner.list_metadata(path, &mut |name, is_directory, size, time| {
-                if !name.eq_ignore_ascii_case(b"tmp") {
-                    entry(name, is_directory, size, time);
-                }
-            });
+            let result =
+                self.inner
+                    .list_metadata_result(path, &mut |name, is_directory, size, time| {
+                        if !name.eq_ignore_ascii_case(b"tmp") {
+                            entry(name, is_directory, size, time);
+                        }
+                    });
             entry(b"tmp", true, 0, 0);
             return result;
         }
-        self.inner.list_metadata(path, entry)
+        self.inner.list_metadata_result(path, entry)
     }
 
     fn folder_read(
@@ -996,23 +1091,36 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
         match memory_path(path) {
-            Some(Some(relative)) => self.memory.read_range(relative, offset, output),
-            Some(None) => None,
+            Some(Some(relative)) => self.memory.read_range_result(relative, offset, output),
+            Some(None) => Err(FileError::InvalidPath),
             None => match self.kept(path) {
-                Some(name) => self.memory.read_range(name, offset, output),
-                None => self.inner.read_range(path, offset, output),
+                Some(name) => self.memory.read_range_result(name, offset, output),
+                None => self.inner.read_range_result(path, offset, output),
             },
         }
     }
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
         match memory_path(path) {
-            Some(Some(relative)) => self.memory.file_size(relative),
-            Some(None) => None,
+            Some(Some(relative)) => self.memory.file_size_result(relative),
+            Some(None) => Err(FileError::InvalidPath),
             None => match self.kept(path) {
-                Some(name) => self.memory.file_size(name),
-                None => self.inner.file_size(path),
+                Some(name) => self.memory.file_size_result(name),
+                None => self.inner.file_size_result(path),
             },
         }
     }
@@ -1085,13 +1193,17 @@ impl<F: FileSystem, A: PageAllocator> FileSystem for WithMemoryFiles<F, A> {
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
         if root_path(path) {
-            return true;
+            return Ok(true);
         }
         match memory_path(path) {
-            Some(Some(relative)) => self.memory.is_directory(relative),
-            Some(None) => false,
-            None => self.inner.is_directory(path),
+            Some(Some(relative)) => self.memory.is_directory_result(relative),
+            Some(None) => Err(FileError::InvalidPath),
+            None => self.inner.is_directory_result(path),
         }
     }
 

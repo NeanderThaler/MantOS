@@ -26,6 +26,13 @@
 .equ PMU_INFORM3,   0x080c
 .equ WDT,           0x101d0000
 .equ WDT_COUNT,     20000               @ about 10 s at 66 MHz / 256 / 128
+.equ RELOADED,      0x524c4f44          @ in r0: MantOS started this kernel
+.equ TRIAL,         0x40100000          @ board.rs: a kernel started by reload runs
+.equ TRIAL_MARK,    0x54524941
+.equ FALLBACK_MARK, 0x4641494c          @ in TRIAL: the installed kernel took over
+.equ SAVED,         0x20400000          @ the log of the run before: signature, length
+.equ SAVED_LIMIT,   0x10000             @ bytes of its end which are kept
+.equ LOG_WRAPS,     0x40000             @ ram_console.rs: LIMIT
 
 .ifndef HANG
 .equ HANG, 0
@@ -99,6 +106,22 @@ boot:
     adr     r0, vectors
     mcr     p15, 0, r0, c12, c0, 0
 
+    @ Did a kernel which MantOS had started by reload run last? Only that kernel
+    @ itself leaves the mark: an installed one which fails must not take over
+    @ again and again. The installed one which takes over learns it here, and
+    @ does not start the kernel on the card again (system.rs).
+    ldr     r0, =TRIAL
+    ldr     r9, [r0]
+    ldr     r1, =RELOADED
+    cmp     r5, r1
+    beq     1f
+    ldr     r1, =TRIAL_MARK
+    cmp     r9, r1
+    ldreq   r1, =FALLBACK_MARK
+    movne   r1, #0
+    str     r1, [r0]
+1:  dsb
+
     @ Whatever happens from here on, the next start is a normal one.
     ldr     r0, =PMU
     ldr     r1, =0x12345678             @ no charging-only mode
@@ -111,6 +134,10 @@ boot:
     @ software restart with the normal boot mode clears it. After a reset by the
     @ watchdog or the power button it starts this image again. Our own messages
     @ then are still there, as Linux has not run in between: go back at once.
+    @ Not so when the running MantOS started this kernel (reload.rs).
+    ldr     r0, =RELOADED
+    cmp     r5, r0
+    beq     take_over
     ldr     r0, =RAM_CONSOLE
     ldr     r1, [r0]
     ldr     r2, =0x43474244             @ "DBGC"
@@ -126,6 +153,9 @@ boot:
     ldreq   r2, =0x20534f54             @ "TOS "
     cmpeq   r1, r2
     bne     take_over
+    ldr     r1, =TRIAL_MARK
+    cmp     r9, r1                      @ a reloaded kernel failed: this one, installed,
+    beq     take_over                   @ starts instead
     say     text_back
     ldr     r0, =PMU
     ldr     r0, [r0, #PMU_RST_STAT]
@@ -143,6 +173,39 @@ boot:
     @ spoil the check bytes: the reader then reports blocks as beyond repair and
     @ shows the data as written.
 take_over:
+    @ Keep the end of a log of MantOS, for ram_console.rs: saved. A log which
+    @ has wrapped no longer begins with it and is not kept.
+    ldr     r0, =SAVED
+    mov     r1, #0
+    str     r1, [r0]                    @ nothing kept
+    ldr     r1, =RAM_CONSOLE
+    ldr     r2, [r1]
+    ldr     r3, =0x43474244             @ "DBGC"
+    cmp     r2, r3
+    bne     3f
+    ldr     r2, [r1, #12]
+    ldr     r3, =0x4e414d0a             @ "\nMAN"
+    cmp     r2, r3
+    bne     3f
+    ldr     r2, [r1, #8]                @ size
+    cmp     r2, #LOG_WRAPS
+    bhi     3f
+    add     r1, r1, #12
+    cmp     r2, #SAVED_LIMIT
+    subhi   r1, r1, #SAVED_LIMIT
+    addhi   r1, r1, r2
+    movhi   r2, #SAVED_LIMIT
+    str     r2, [r0, #4]
+    add     r3, r0, #8
+    b       2f
+1:  ldrb    r4, [r1], #1
+    strb    r4, [r3], #1
+2:  subs    r2, r2, #1
+    bge     1b
+    dsb
+    ldr     r1, =0x56455250             @ "PREV", last
+    str     r1, [r0]
+3:
     ldr     r0, =HEADER_PARITY
     ldr     r1, =0x5a5a5a5a
     mov     r2, #4
@@ -278,6 +341,13 @@ failed:
     print_register text_dfar, r0
     mov     r0, #'\n'
     bl      put_char
+    @ A reloaded kernel waits for the watchdog, which leads to the installed
+    @ MantOS; a software restart would lead to LineageOS.
+    ldr     r0, =TRIAL
+    ldr     r0, [r0]
+    ldr     r1, =TRIAL_MARK
+    cmp     r0, r1
+    beq     .
     ldr     r0, =PMU
     mov     r1, #1
     str     r1, [r0, #PMU_SWRESET]

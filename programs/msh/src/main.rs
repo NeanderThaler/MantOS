@@ -218,6 +218,56 @@ fn print_date() {
     }
 }
 
+/// The charge, and what the tablet draws from the battery right now.
+fn print_battery() {
+    let (Some(battery), Some((current, voltage))) = (sdk::battery(), sdk::battery_flow()) else {
+        sys_write_error_str("No battery can be measured\n");
+        return;
+    };
+    let cable = if battery.charging { "cable" } else { "no cable" };
+    let what = if current < 0 { "Drawing" } else { "Charging with" };
+    let current = current.unsigned_abs();
+    let milliwatts = u64::from(current) * u64::from(voltage) / 1000;
+    let mut line = Line::default();
+    let _ = core::fmt::Write::write_fmt(
+        &mut line,
+        format_args!(
+            "Battery: {} %, {cable}\n{what} {current} mA at {}.{:02} V ({}.{:02} W)\n",
+            battery.percent,
+            voltage / 1000,
+            voltage % 1000 / 10,
+            milliwatts / 1000,
+            milliwatts % 1000 / 10,
+        ),
+    );
+    sys_write_bytes(&line.text[..line.length]);
+}
+
+/// Formatted text of up to two lines.
+struct Line {
+    text: [u8; 128],
+    length: usize,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self {
+            text: [0; 128],
+            length: 0,
+        }
+    }
+}
+
+impl core::fmt::Write for Line {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.length + text.len();
+        let target = self.text.get_mut(self.length..end).ok_or(core::fmt::Error)?;
+        target.copy_from_slice(text.as_bytes());
+        self.length = end;
+        Ok(())
+    }
+}
+
 fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     if command.len() <= prefix.len() || command[..prefix.len()] != prefix[..] {
         return None;
@@ -892,14 +942,57 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
             } else {
                 sys_write_error_str(match result {
                     -1 => "kernel: installation failed: this is no kernel\n",
+                    1 => "kernel: written to the card. It gets one trial start at the next boot from recovery.\n",
+                    -7 => "kernel: installation failed: the card has no prepared kernel files\n",
                     -5 => "kernel: installation failed: another update waits for a restart\n",
                     -6 => "kernel: installation failed: this disk is only in memory\n",
                     _ => "kernel: installation failed: disk error\n",
                 });
             }
         }
-        _ => sys_write_error_str("Usage: kernel [status|install FILE]\n"),
+        Some(b"reload") => {
+            const USAGE: &str = "Usage: kernel reload FILE [SHA256]\n";
+            let (Some(file), digest, None) = (words.next(), words.next(), words.next()) else {
+                sys_write_error_str(USAGE);
+                return;
+            };
+            let digest = match digest.map(parse_digest) {
+                Some(None) => {
+                    sys_write_error_str(USAGE);
+                    return;
+                }
+                digest => digest.flatten(),
+            };
+            let mut resolved = [0u8; path::PATH_CAPACITY];
+            let Some(path) = path::resolve(cwd, file, &mut resolved)
+                .and_then(|length| path_text(&resolved[..length]))
+            else {
+                sys_write_error_str("kernel: invalid path\n");
+                return;
+            };
+            sys_write_str("Starting the new kernel. The connection ends now.\n");
+            sys_write_error_str(match sdk::kernel_reload(path, digest.as_ref()) {
+                -2 => "kernel: the file has another SHA-256\n",
+                -3 => "kernel: this is no tablet kernel\n",
+                _ => "kernel: the file cannot be started\n",
+            });
+        }
+        _ => sys_write_error_str("Usage: kernel [status|install FILE|reload FILE]\n"),
     }
+}
+
+/// Reads 64 hexadecimal digits.
+fn parse_digest(text: &[u8]) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (byte, pair) in digest.iter_mut().zip(text.chunks(2)) {
+        let high = char::from(pair[0]).to_digit(16)?;
+        let low = char::from(pair[1]).to_digit(16)?;
+        *byte = (high << 4 | low) as u8;
+    }
+    Some(digest)
 }
 
 fn set_search_path(
@@ -1240,7 +1333,11 @@ fn handle_simple_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, date, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
+        sys_write_str("Commands: help, exit, date, battery, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE|reload FILE], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
+        return false;
+    }
+    if command_equals(command, b"battery") {
+        print_battery();
         return false;
     }
     if command_equals(command, b"date") {
