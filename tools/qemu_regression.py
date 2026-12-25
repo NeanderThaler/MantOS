@@ -664,6 +664,51 @@ def _check_kernel_reload(telnet_port, serial, wait):
             _read_until(client, b"msh> ")
 
 
+def _check_watchdog(qemu, run_dir, disk, port, telnet_port, timeout):
+    """On a chipset with a watchdog, a reloaded kernel which hangs ends in the installed one."""
+    serial = run_dir / "serial-watchdog.log"
+    command = _qemu_command(qemu, serial, disk, port, telnet_port) + [
+        "-machine", "q35", "-global", "ICH9-LPC.noreboot=false",
+    ]
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+
+    def wait(start, needle, description):
+        # A hang lasts until the watchdog's timer has run out twice.
+        deadline = time.monotonic() + timeout + 60
+        while True:
+            try:
+                data = _wait_serial(serial, process, deadline, lambda data: needle in data[start:], description)
+                return data[start:]
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+    def reload(name, needle, description):
+        start = serial.stat().st_size
+        with _telnet(telnet_port, 20) as client:
+            client.sendall(f"kernel reload {name}\r\n".encode())
+            _read_until(client, b"The connection ends now.")
+            wait(start, needle, description)
+        return start
+
+    try:
+        wait(0, b"DHCP: lease acquired", "the network on q35")
+        start = reload("/reload.bin", b"boot: reloaded kernel confirmed", "a reloaded kernel to confirm itself")
+        wait(start, b"DHCP: lease acquired", "the network after the reload")
+        time.sleep(2)
+        began = time.monotonic()
+        start = reload("/hang.bin", b"boot: memory checkpoint", "the watchdog to end the hanging kernel")
+        if time.monotonic() - began < 20:
+            raise RuntimeError("the PC reset before the watchdog could have done it")
+        output = wait(start, b"DHCP: lease acquired", "the network after the watchdog")
+        if b"(started by reload)" in output:
+            raise RuntimeError("the watchdog did not end in the installed kernel")
+    finally:
+        _stop_process(process)
+        process.stdin.close()
+
+
 def _write_startup_list(disk, run_dir):
     """Another implementation of FAT32 must accept the folders made by MantOS."""
     startup = run_dir / "startup.yml"
@@ -729,6 +774,10 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
     _mcopy(copy, str(network), "::/MantOS/conf/network.yml")
     _prepare_modules(copy, run_dir)
     _mcopy(copy, str(kernel), "::/reload.bin")
+    # A whole image which only halts with interrupts off.
+    hang = run_dir / "hang.bin"
+    hang.write_bytes(b"\xfa\xf4\xeb\xfdMNTOSEND")
+    _mcopy(copy, str(hang), "::/hang.bin")
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
@@ -751,6 +800,13 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
         wait(0, prompt, "the first prompt")
         wait(0, b"DHCP: lease acquired", "the DHCP lease")
         time.sleep(1)
+        if only == "watchdog":
+            _monitor(process, "quit")
+            process.wait(timeout=5)
+            process.stdin.close()
+            _check_watchdog(qemu, run_dir, copy, port, telnet_port, timeout)
+            print("PASS: the watchdog ends a reloaded kernel which hangs")
+            return
         if only == "reload":
             _check_kernel_reload(telnet_port, serial, wait)
             print("PASS: kernel reload starts another kernel without a reset")
@@ -854,6 +910,8 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
         _monitor(process, "quit")
         process.wait(timeout=5)
         process.stdin.close()
+        _check_watchdog(qemu, run_dir, copy, port, telnet_port, timeout)
+        print("PASS: the watchdog ends a reloaded kernel which hangs")
         _write_startup_list(copy, run_dir)
         serial = run_dir / "serial-startup-list.log"
         command = _qemu_command(qemu, serial, copy, port, telnet_port)
@@ -916,7 +974,7 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per step")
     parser.add_argument("--artifacts", type=Path)
-    parser.add_argument("--only", choices=["reload"], help="run one check after the start")
+    parser.add_argument("--only", choices=["reload", "watchdog"], help="run one check after the start")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
         try:

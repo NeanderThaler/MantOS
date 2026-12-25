@@ -157,6 +157,7 @@ extern "C" fn kernel_main() -> ! {
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
     let _ = mantos_core::file_calls::reload_layout::<process::Pc>();
+    kernel_update::watch();
     kernel_update::initialize(selected_set);
     unsafe { crate::net::configure_from_disk() };
 

@@ -2,7 +2,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use mantos_core::kernel_state as state;
 
-use crate::drivers::{serial, timer, vga};
+use crate::drivers::{serial, tco, timer, vga};
 use crate::process::Pc;
 use crate::{fs, process};
 use mantos_core::runtime;
@@ -55,6 +55,20 @@ pub fn initialize_early(selected_set: u16) {
     TRIAL.store(selected_set & 0x8000 != 0, Ordering::Release);
     RELOADED.store(selected_set & RELOADED_BIT != 0, Ordering::Release);
     unsafe { SELECTED_SLOT = selected_slot(selected_set) };
+}
+
+/// Arms the watchdog for a trial, once device registers can be mapped. A
+/// reloaded kernel finds it armed by the one before.
+pub fn watch() {
+    let trial = TRIAL.load(Ordering::Acquire);
+    if !trial && !RELOADED.load(Ordering::Acquire) {
+        if tco::has_reset() {
+            report("boot: the watchdog reset the PC\n");
+        }
+        tco::stop();
+    } else if trial && !tco::arm() {
+        report("boot: no watchdog; a hanging kernel needs the reset button\n");
+    }
 }
 
 pub fn initialize(selected_set: u16) {
@@ -132,6 +146,8 @@ extern "C" fn confirm_thread() {
     crate::sched::wait_event_kind(500, 0);
     if RELOADED.load(Ordering::Acquire) {
         CONFIRMED.store(true, Ordering::Release);
+        tco::stop();
+        report("boot: reloaded kernel confirmed\n");
         return;
     }
     let current = unsafe { BOOT_STATE };
@@ -147,6 +163,7 @@ extern "C" fn confirm_thread() {
         process::restart();
     }
     CONFIRMED.store(true, Ordering::Release);
+    tco::stop();
     report(if state::commit(current).is_some_and(write_state) {
         "boot: update confirmed; current and fallback rotated\n"
     } else {
