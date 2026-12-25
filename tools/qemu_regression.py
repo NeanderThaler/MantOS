@@ -641,6 +641,29 @@ def _check_large_program(telnet_port):
           f"others waited at most {silence:.2f} s")
 
 
+def _check_kernel_reload(telnet_port, serial, wait):
+    """`kernel reload` refuses what is no kernel and starts one that is, twice."""
+    with _telnet(telnet_port, 20) as client:
+        client.sendall(b"kernel reload /bin/load\r\n")
+        reply = _read_until(client, b"msh> ")
+        if b"not a supported kernel" not in reply:
+            raise RuntimeError(f"kernel reload took a program for a kernel: {reply!r}")
+        client.sendall(b"kernel reload /reload.bin " + b"0" * 64 + b"\r\n")
+        if b"another SHA-256" not in _read_until(client, b"msh> "):
+            raise RuntimeError("kernel reload ignored the digest")
+    for number in (1, 2):
+        start = serial.stat().st_size
+        with _telnet(telnet_port, 20) as client:
+            client.sendall(b"kernel reload /reload.bin\r\n")
+            _read_until(client, b"The connection ends now.")
+            wait(start, b"(started by reload)", f"the reloaded kernel {number}")
+        wait(start, b"DHCP: lease acquired", f"the network after reload {number}")
+        time.sleep(2)
+        with _telnet(telnet_port, 20) as client:
+            client.sendall(b"ps\r\n")
+            _read_until(client, b"msh> ")
+
+
 def _write_startup_list(disk, run_dir):
     """Another implementation of FAT32 must accept the folders made by MantOS."""
     startup = run_dir / "startup.yml"
@@ -678,7 +701,7 @@ def _prepare_modules(disk, run_dir):
     _mcopy(disk, str(fallback), "::/MantOS/kernel/fallback/test-module")
 
 
-def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
+def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
     global PASSWORD, OLD_PASSWORD, NEW_PASSWORD
     PASSWORD = secrets.token_hex(16).encode()
     OLD_PASSWORD = PASSWORD
@@ -705,6 +728,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
     )
     _mcopy(copy, str(network), "::/MantOS/conf/network.yml")
     _prepare_modules(copy, run_dir)
+    _mcopy(copy, str(kernel), "::/reload.bin")
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
@@ -727,6 +751,13 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         wait(0, prompt, "the first prompt")
         wait(0, b"DHCP: lease acquired", "the DHCP lease")
         time.sleep(1)
+        if only == "reload":
+            _check_kernel_reload(telnet_port, serial, wait)
+            print("PASS: kernel reload starts another kernel without a reset")
+            _monitor(process, "quit")
+            process.wait(timeout=5)
+            process.stdin.close()
+            return
         start = serial.stat().st_size
         _type(process, "run /bin/parent\n")
         output = wait(start, b"process exited\n" + prompt, "the prompt after /bin/parent")
@@ -807,11 +838,16 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None):
         server_shell.close()
         print("PASS: killed web servers release their port, sockets and processes")
 
+        _check_kernel_reload(telnet_port, serial, wait)
+        print("PASS: kernel reload starts another kernel without a reset")
+
         start = serial.stat().st_size
         client = _telnet(telnet_port, 10)
         client.sendall(b"restart\r\n")
         output = wait(start, prompt, "the prompt after the restart command")
         client.close()
+        if b"(started by reload)" in output:
+            raise RuntimeError("the restart command did not start the installed kernel")
         if output.count(b"boot: memory checkpoint") != 1:
             raise RuntimeError("the kernel restarted more than once after the restart command")
         print("PASS: the restart command boots the kernel again")
@@ -880,10 +916,11 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per step")
     parser.add_argument("--artifacts", type=Path)
+    parser.add_argument("--only", choices=["reload"], help="run one check after the start")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
         try:
-            run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory), args.artifacts)
+            run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory), args.artifacts, args.only)
         except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.TimeoutExpired) as error:
             print(f"FAIL: {error}", file=sys.stderr)
             return 1
