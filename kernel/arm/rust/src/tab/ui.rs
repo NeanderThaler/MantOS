@@ -53,7 +53,7 @@ const GAMMA: Option<display::Gamma> = match option_env!("MANTOS_TAB_GAMMA") {
 /// without [`GAMMA`], as it would come back in wrong colours.
 const SCREEN_OFF_TICKS: u64 = match option_env!("MANTOS_TAB_SCREEN_OFF_SECONDS") {
     _ if GAMMA.is_none() => 0,
-    None => 900 * SECOND,
+    None => 30 * SECOND,
     Some(text) => match u64::from_str_radix(text, 10) {
         Ok(seconds) => seconds * SECOND,
         Err(_) => panic!("MANTOS_TAB_SCREEN_OFF_SECONDS is not a number"),

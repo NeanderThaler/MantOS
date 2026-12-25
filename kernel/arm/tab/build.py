@@ -122,7 +122,7 @@ def main():
                              "input (300); 0: never")
     parser.add_argument("--screen-off", type=int,
                         help="with --system: switch the screen off after this long without "
-                             "input (900); 0: never")
+                             "input (30); 0: never")
     parser.add_argument("--gamma", type=pathlib.Path,
                         help="with --system: the panel's gamma table; without it the screen "
                              "stays on")
