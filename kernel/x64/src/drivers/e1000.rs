@@ -199,7 +199,7 @@ fn write(offset: u32, value: u32) {
     unsafe { core::ptr::write_volatile((MMIO_BASE + u64::from(offset)) as *mut u32, value) }
 }
 
-fn map_mmio(physical: u64) -> Option<u64> {
+pub(crate) fn map_mmio(physical: u64) -> Option<u64> {
     if physical & (PAGE_SIZE - 1) != 0 {
         return None;
     }
@@ -211,7 +211,7 @@ fn map_mmio(physical: u64) -> Option<u64> {
     unsafe { PD_ADDRESS.add(pd_index).write(MMIO_PAGE_TABLE | 0x03) };
     for page in 0..MMIO_PAGES {
         let address = physical + page as u64 * PAGE_SIZE;
-        unsafe { table.add(page).write(address | 0x03) };
+        unsafe { table.add(page).write(address | 0x13) };
     }
     unsafe {
         core::arch::asm!(
@@ -261,8 +261,14 @@ fn checked_dma_window(
     Some((start, end.checked_sub(1)?))
 }
 
+/// The memory of both network drivers that their cards read and write.
 fn dma_window() -> Option<(u64, u64)> {
+    let [a, b, c, d] = crate::drivers::rtl8168::dma_regions();
     let regions = [
+        a,
+        b,
+        c,
+        d,
         (
             core::ptr::addr_of!(RX_RING) as u64,
             core::mem::size_of::<RxRing>(),

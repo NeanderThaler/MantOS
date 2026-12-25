@@ -8,7 +8,7 @@ use mantos_core::net::{diagnostics, frame, ipv4};
 use mantos_core::Ethernet;
 
 use super::{GATEWAY_IP, MY_IP, NETMASK};
-use crate::drivers::{e1000, timer};
+use crate::drivers::{nic, timer};
 
 #[cfg(all(not(test), target_os = "none"))]
 use crate::drivers::port::{inb, outw};
@@ -259,7 +259,7 @@ fn encode_event(
 }
 
 fn send_event(config: Config, sequence: u32) -> bool {
-    let local_mac = e1000::mac_address();
+    let local_mac = nic::mac_address();
     let mut wire = [0u8; frame::UDP_PREFIX + diagnostics::MAX_PACKET_LEN];
     let Some(length) = encode_event(
         config,
@@ -270,7 +270,7 @@ fn send_event(config: Config, sequence: u32) -> bool {
     ) else {
         return false;
     };
-    e1000::adapter()
+    nic::adapter()
         .transmit_frame(&wire[..length])
         .is_ok()
 }
@@ -281,7 +281,7 @@ fn send_ack(config: Config, token: &[u8; 20]) -> bool {
     payload[8..12].copy_from_slice(&config.run_id.to_be_bytes());
     payload[12..].copy_from_slice(token);
     let source = frame::Endpoint {
-        mac: e1000::mac_address(),
+        mac: nic::mac_address(),
         ip: MY_IP,
         port: LOCAL_PORT,
     };
@@ -294,7 +294,7 @@ fn send_ack(config: Config, token: &[u8; 20]) -> bool {
     let Some(length) = frame::encode_udp(&mut wire, source, destination, 6, &payload) else {
         return false;
     };
-    e1000::adapter()
+    nic::adapter()
         .transmit_frame(&wire[..length])
         .is_ok()
 }
@@ -316,7 +316,7 @@ pub fn init() {
     let Some(config) = read_config() else {
         return;
     };
-    if config.peer_mac == e1000::mac_address() {
+    if config.peer_mac == nic::mac_address() {
         return;
     }
     let start = timer::ticks();
@@ -375,7 +375,7 @@ pub fn receive_frame(wire: &[u8]) -> bool {
     if state() != State::AwaitChallenge || wire.len() < 14 {
         return false;
     }
-    let local_mac = e1000::mac_address();
+    let local_mac = nic::mac_address();
     if wire[..6] != local_mac
         || wire[6..12] != config.peer_mac
         || wire[12..14] != [0x08, 0x00]
