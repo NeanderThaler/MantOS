@@ -121,11 +121,30 @@ fn kernel_install(address: u64) -> u64 {
     result as u64
 }
 
+fn kernel_reload(address: u64, digest_address: u64) -> u64 {
+    let mut path = [0u8; PATH_CAPACITY];
+    let Some(path) = copy_path::<Pc>(address, &mut path) else {
+        return u64::MAX;
+    };
+    let mut digest = [0u8; 32];
+    if digest_address != 0 && !<Pc as Target>::copy_from_user(digest_address, &mut digest) {
+        return u64::MAX;
+    }
+    // Reading takes a while, and the clock must go on.
+    let saved = <Pc as Target>::interrupt_save();
+    <Pc as Target>::enable_interrupts();
+    let result = crate::kernel_reload::reload(path, (digest_address != 0).then_some(&digest));
+    let _ = <Pc as Target>::interrupt_save();
+    <Pc as Target>::interrupt_restore(saved);
+    result as u64
+}
+
 #[no_mangle]
 pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
     match number {
         SYS_MEMORY_MAP => crate::process::anonymous::map(arg1) as u64,
         SYS_MEMORY_UNMAP => crate::process::anonymous::unmap(arg1, arg2) as u64,
+        SYS_MEMORY_GUARD => crate::process::anonymous::guard(arg1) as u64,
         SYS_GFX_INFO => gfx_info(arg1),
         SYS_GFX_DRAW => gfx_draw(arg1, arg2),
         SYS_GFX_PRESENT => {
@@ -145,6 +164,7 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_RANDOM => crate::random::call(arg1, arg2, arg3),
         SYS_RESTART => crate::process::restart(),
         SYS_KERNEL_INSTALL => kernel_install(arg1),
+        SYS_KERNEL_RELOAD => kernel_reload(arg1, arg2),
         SYS_GFX_CURSOR => {
             let pid = crate::process::current_id();
             if !crate::drivers::framebuffer::owns_graphics(pid)

@@ -7,6 +7,7 @@ The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optiona
 | `keyboard.yml` | Kernel | At the start, and with the command `layout` |
 | `network.yml` | Kernel | At the start |
 | `startup.yml` | Kernel | At the start |
+| `usb.yml` | Kernel of the PC | At the start |
 | `desktop.yml` | [Desktop](programs/desktop.md) | When it starts |
 | `password.yml` | [Telnetd](programs/telnetd.md), [fileserver](programs/fileserver.md), [passwd](programs/passwd.md) | At startup and for each new login |
 | `tunnel.yml`, `tunnel.key` | [Tunnel](programs/tunnel.md) | When it starts |
@@ -71,6 +72,14 @@ dns: 192.168.178.1
 ```
 
 The number after `/` is the length of the network part, from 1 to 30. The gateway must be in the same network. The optional `time:` line names the SNTP server; the default is `pool.ntp.org`. A numeric IPv4 address can be used instead of a name, and `time: none` disables SNTP. More about this is in the [network guide](network.md).
+
+## USB
+
+```yaml
+driver: on
+```
+
+`on` is the default: the PC takes over its USB 3 controller at the start and drives keyboards, mice and a stick itself ([drivers](drivers.md#usb-on-the-pc-xhci)). `off` leaves it to the BIOS, for example for a keyboard behind a hub, which the driver does not reach. Then there is no `/usb`.
 
 ## Startup programs
 

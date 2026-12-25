@@ -12,6 +12,7 @@ The SDK is a shared `no_std` Rust library and a small set of build-time files fo
 | [target.rs](../../programs/sdk/src/target.rs) | Per-architecture traps and word conversion for x86-64 and ARMv6 |
 | [raw.rs](../../programs/sdk/src/raw.rs) | `unsafe` calls with caller-supplied addresses, for testing kernel pointer checks |
 | [abi.rs](../../programs/sdk/src/abi.rs) | C-compatible process, graphics, and mouse structures, constructors, and layout tests |
+| [audio.rs](../../programs/sdk/src/audio.rs) | Versioned PCM playback wrappers and shared audio ABI records |
 | [dns.rs](../../programs/sdk/src/dns.rs) | Allocation-free DNS query construction, answer parsing, and UDP resolution |
 | [http.rs](../../programs/sdk/src/http.rs) | URL parsing and streaming HTTP/1.0 and HTTP/1.1 responses (with `alloc`) |
 | [terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) | Shared terminal text model: wrapping, cursor, UTF-8, scrolling, editing, selection, and damage tracking |
@@ -26,6 +27,8 @@ The startup stub clears the direction flag and calls `app_main()` with the kerne
 ## Syscall wrappers
 
 See [Syscalls](../syscalls.md) for the complete kernel interface, including register order, return values and buffer limits. The SDK wraps every call and converts some results to Rust types.
+
+The `audio` module provides `open`, `configure`, `write`, `start`, `pause`, `resume`, `drain`, `stop`, `close`, `status`, and `set_volume` for the versioned PCM contract. `AudioFormat` and `AudioStreamState` use fixed-width records on both ARM and x86-64. Until a platform backend is registered, these wrappers return `AudioError::DeviceUnavailable`; they do not play audio yet. The playback core and test-tone program belong to #159 and #162.
 
 The library exposes console input/output, filesystem reads, writes, deletion, directory listing, existence and directory checks, `run`, `run_with_args`, `argument_count`, `argument`, `wait`, `wait_status`, `kill`, `processes_after`, `find_process`, `system_info`, `getpid`, `ticks`, `clock_us`, `date`, `yield_now`, `wait_event`, `wait_event_kind`, `memory_map`, `memory_unmap`, and `exit`. `write_bytes` and `write_str` use syscall 22 for atomic string output, falling back to individual `write_char` calls when the kernel returns `u64::MAX`. `processes_after` pages through `ProcessInfo` entries through syscall 62, `find_process` looks up one PID, and `system_info` uses syscall 61; `ticks` uses syscall 60. `clock_us` uses syscall 88 for microseconds since kernel start and never goes backwards. `date` uses syscall 89 and returns seconds since 1970-01-01 UTC, or `None` while the date is unknown. The raw `processes` wrapper retains syscall 23 for older programs. `wait_status` uses syscall 126 and returns the status of a program together with the reason of its end, `END_EXITED`, `END_KILLED`, `END_FAULT` or `END_INTERRUPT`, or the error of the call. `kill` terminates a PID through syscall 24. `write_unicode`, `write_vga`, `clear_screen`, `set_cursor`, and `reload_layout` cover the text console and keyboard layout (syscalls 7–11). Graphics wrappers provide `graphics_info`, `graphics_draw`, `graphics_present`, `graphics_cursor`, and `mouse_event`. Drawing accepts at most 256 commands per call. Terminal wrappers provide `terminal_create`, `terminal_bind`, `terminal_send`, `terminal_read`, `terminal_write`, `terminal_recv`, and `terminal_close` (syscalls 35–41); cursor movement uses syscall 42. `wait_event_kind` takes an event mask; the `EVENT_*` constants select keys and terminals, network, process start or end, messages, or other events.
 
@@ -66,10 +69,15 @@ The nonblocking TCP socket wrappers are `socket`, `bind`, `listen`, `accept`, `c
 
 `thread::spawn(function, argument, stack_bytes)` allocates a user stack and starts
 `function` with `argument` in the first argument register. It returns a `Thread`
-or a negative error. `Thread::join` waits for the thread and releases its user
-stack. `thread::current` returns the calling thread number and `thread::pointer`
-returns its TLS pointer. The PC exposes that pointer through `fs:0`; the Pi uses
-read-only TPIDRURO.
+or a negative error. The stack size is the requested size, rounded up to whole
+4 KiB pages, with at least one page. It does not grow. The first bytes of the
+stack's memory hold the start record of the thread. One more page below the
+stack is closed to the program, and touching it ends the program with
+`thread stack overflow`. A single function whose frame is larger than 4 KiB can
+jump over this page. `Thread::join` waits for the thread and releases the whole
+mapping, including the closed page. `thread::current` returns the calling thread
+number and `thread::pointer` returns its TLS pointer. The PC exposes that pointer
+through `fs:0`; the Pi uses read-only TPIDRURO.
 
 `thread::Mutex` provides a lock guard and `thread::Event` provides `wait`, `set`,
 `reset`, and `is_set`; both sleep on futexes rather than busy-waiting. The heap

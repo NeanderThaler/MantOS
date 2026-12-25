@@ -105,6 +105,7 @@ pub fn run() -> ! {
     let mut length = 0usize;
     let mut shift = false;
 
+    crate::drivers::xhci::start();
     serial::write_str("K> ");
     vga::write_str("K> ");
 
