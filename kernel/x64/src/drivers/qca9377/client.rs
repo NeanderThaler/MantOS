@@ -8,6 +8,7 @@ use super::htc::{
     self, ConnectResponse, ProtocolError, Ready, RxFrame, FLAG_NEED_CREDIT_UPDATE,
     MSG_CONNECT_SERVICE_RESPONSE, MSG_READY, SERVICE_HTT_DATA, SERVICE_WMI_CONTROL,
 };
+use super::htt;
 use super::transport::Transport;
 
 pub const USB_CTRL_OUT: u8 = 0x01;
@@ -19,6 +20,7 @@ pub enum Error<E> {
     Transport(E),
     ShortWrite { expected: usize, actual: usize },
     Protocol(ProtocolError),
+    HtProtocol(htt::Error),
     ServiceRejected(u8),
     NotConnected,
     NoCredits,
@@ -29,6 +31,12 @@ pub enum Error<E> {
 impl<E> From<ProtocolError> for Error<E> {
     fn from(error: ProtocolError) -> Self {
         Self::Protocol(error)
+    }
+}
+
+impl<E> From<htt::Error> for Error<E> {
+    fn from(error: htt::Error) -> Self {
+        Self::HtProtocol(error)
     }
 }
 
@@ -242,6 +250,22 @@ impl<'a, T: Transport> Client<'a, T> {
         }
         Ok(received)
     }
+
+    /// Negotiates only the HTT version. Firmware-specific WMI/HTT operation
+    /// versions still require the firmware's board data or reference logs.
+    pub fn verify_htt_version(
+        &mut self,
+        frame: &mut [u8],
+    ) -> Result<htt::Version, Error<T::Error>> {
+        self.send_htt(&htt::VERSION_REQUEST, frame)?;
+        for _ in 0..16 {
+            let received = self.receive_htt(frame)?;
+            if received.payload.first().copied() == Some(htt::VERSION_RESPONSE) {
+                return Ok(htt::parse_version_response(received.payload)?);
+            }
+        }
+        Err(Error::TooManyMessages)
+    }
 }
 
 #[cfg(test)]
@@ -350,5 +374,27 @@ mod tests {
         drop(client);
         assert_eq!(transport.writes.last().unwrap().0, USB_DATA_LP_OUT);
         assert!(credits.iter().all(|credits| *credits == 0));
+    }
+
+    #[test]
+    fn verifies_htt_version_and_skips_other_messages() {
+        let mut connected = [0; 8];
+        connected[0..2].copy_from_slice(&htc::MSG_CONNECT_SERVICE_RESPONSE.to_le_bytes());
+        connected[2..4].copy_from_slice(&SERVICE_HTT_DATA.to_le_bytes());
+        connected[5] = 3;
+        connected[6..8].copy_from_slice(&512u16.to_le_bytes());
+        let mut transport = Mock::new(vec![
+            frame(3, &connected),
+            frame(3, &[9, 1, 2, 3]),
+            frame(3, &[htt::VERSION_RESPONSE, 4, 2, 0]),
+        ]);
+        let mut client = Client::new(&mut transport);
+        let mut storage = [0; 512];
+        client.connect_htt(&mut storage).unwrap();
+        let version = client.verify_htt_version(&mut storage).unwrap();
+        assert_eq!(version, htt::Version { major: 2, minor: 4 });
+        let request = &transport.writes.last().unwrap().1;
+        assert_eq!(&request[8..12], &htt::VERSION_REQUEST);
+        assert_eq!(transport.writes.last().unwrap().0, USB_DATA_LP_OUT);
     }
 }
