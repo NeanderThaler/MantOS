@@ -3,6 +3,7 @@ use super::{physical, range};
 use mantos_core::extra_memory::{self, Area, PageTables, NOT_USER};
 use mantos_core::process::Process;
 use mantos_core::pages::PAGE_SIZE;
+use mantos_core::runtime::{self, ERROR_BUSY};
 
 const ENTRIES: usize = 512;
 const DYNAMIC_TABLE: u64 = 1 << 11;
@@ -381,16 +382,39 @@ pub fn physical_address(page_directory: u64, address: u64, write: bool) -> Optio
 
 pub fn shared_range(process: *mut Process, pages: usize) -> Option<u64> {
     let size = (pages as u64).checked_mul(PAGE_SIZE as u64)?;
-    extra_memory::find_range(&mut Tables::new(process), &area(process), size)
+    crate::sched::hold();
+    let flags = crate::sched::interrupt_save();
+    let range = extra_memory::find_range(&mut Tables::new(process), &area(process), size);
+    crate::sched::interrupt_restore(flags);
+    crate::sched::release();
+    range
 }
 
 pub fn map_shared(process: *mut Process, address: u64, page: u64, writable: bool) -> bool {
-    let flags = page_table::user_page(writable, false) | page_table::SHARED_PAGE;
-    map_physical(unsafe { (*process).page_directory }, address, page, flags, process, false)
+    crate::sched::hold();
+    let flags = crate::sched::interrupt_save();
+    let page_flags = page_table::user_page(writable, false) | page_table::SHARED_PAGE;
+    let mapped = map_physical(
+        unsafe { (*process).page_directory },
+        address,
+        page,
+        page_flags,
+        process,
+        false,
+    );
+    crate::sched::interrupt_restore(flags);
+    crate::sched::release();
+    mapped
 }
 
-pub fn unmap_shared(process: *mut Process, address: u64) -> bool {
-    unmap_entry(unsafe { (*process).page_directory }, address, process, true)
+pub fn unmap_shared(process: *mut Process, owner: u32, address: u64) -> bool {
+    crate::sched::hold();
+    let flags = crate::sched::interrupt_save();
+    let unmapped = !runtime::user_range_busy::<super::Pc>(owner, address, PAGE_SIZE)
+        && unmap_entry(unsafe { (*process).page_directory }, address, process, true);
+    crate::sched::interrupt_restore(flags);
+    crate::sched::release();
+    unmapped
 }
 
 fn area(process: *mut Process) -> Area {
@@ -403,6 +427,7 @@ fn area(process: *mut Process) -> Area {
 }
 
 pub fn map(length: u64) -> i64 {
+    crate::sched::hold();
     let flags = crate::sched::interrupt_save();
     let result = crate::process::current_record().map_or(NOT_USER, |process| {
         let mut area = area(process);
@@ -411,15 +436,22 @@ pub fn map(length: u64) -> i64 {
         address
     });
     crate::sched::interrupt_restore(flags);
+    crate::sched::release();
     result
 }
 
 pub fn unmap(address: u64, length: u64) -> i64 {
+    crate::sched::hold();
     let flags = crate::sched::interrupt_save();
-    let result = crate::process::current_record().map_or(NOT_USER, |process| {
-        extra_memory::unmap(&mut Tables::new(process), &area(process), address, length)
-    });
+    let result = if runtime::user_range_busy::<super::Pc>(crate::process::current_id(), address, length) {
+        i64::from(ERROR_BUSY)
+    } else {
+        crate::process::current_record().map_or(NOT_USER, |process| {
+            extra_memory::unmap(&mut Tables::new(process), &area(process), address, length)
+        })
+    };
     crate::sched::interrupt_restore(flags);
+    crate::sched::release();
     result
 }
 

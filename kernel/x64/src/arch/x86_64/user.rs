@@ -169,11 +169,13 @@ static mut GDT: Gdt64 = Gdt64::empty();
 pub struct UserStart {
     pub entry: u64,
     pub stack: u64,
+    pub argument: u64,
+    pub thread_pointer: u64,
 }
 
 impl UserStart {
     pub const fn empty() -> Self {
-        Self { entry: 0, stack: 0 }
+        Self { entry: 0, stack: 0, argument: 0, thread_pointer: 0 }
     }
 }
 
@@ -188,6 +190,27 @@ pub fn set_kernel_stack_top(stack_top: u64) {
         core::ptr::addr_of_mut!(TSS.rsp0).write_unaligned(stack_top);
     }
 }
+
+#[cfg(target_os = "none")]
+pub fn set_fs_base(pointer: u64) {
+    unsafe {
+        asm!(
+            "mov rcx, 0xc0000100",
+            "mov rax, r8",
+            "mov rdx, rax",
+            "shr rdx, 32",
+            "wrmsr",
+            in("r8") pointer,
+            out("rax") _,
+            out("rcx") _,
+            out("rdx") _,
+            options(nostack)
+        );
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+pub fn set_fs_base(_pointer: u64) {}
 
 pub fn is_active() -> bool {
     USER_ACTIVE.load(Ordering::Acquire)

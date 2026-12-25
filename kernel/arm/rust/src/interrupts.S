@@ -121,7 +121,10 @@ thread_trampoline:
 program_trampoline:
     mov r5, #0x150                  @ user mode; only interrupts enabled
     push {r4, r5}
-.irp register, r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12
+    ldr r0, [sp, #-28]              @ argument, seven words before this stack pointer
+    ldr r1, [sp, #-24]              @ thread pointer, six words before it
+    mcr p15, 0, r1, c13, c0, 3      @ TPIDRURO
+.irp register, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12
     mov \register, #0
 .endr
     rfeia sp!
