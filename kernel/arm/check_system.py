@@ -557,7 +557,10 @@ class System(Machine):
         if keyboard:
             extra += ("-device", "usb-kbd")
         if storage:
-            extra += ("-drive", f"if=none,id=stick,format=raw,file={storage}",
+            # QEMU ends with `usb_packet_is_inflight` if the driver stops a channel while
+            # the stick still works, and a flush of the image on a busy PC takes long
+            # enough for that. The image is thrown away, so it is never flushed.
+            extra += ("-drive", f"if=none,id=stick,format=raw,cache=unsafe,file={storage}",
                       "-device", "usb-storage,id=stick,drive=stick")
         # The keyboard of QEMU follows the real time, and hashing a password would take
         # too long in the slow virtual time.
