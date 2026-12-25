@@ -462,6 +462,11 @@ impl Ui {
 
     /// Reads the buttons and the touch screen. Returns whether the tablet should
     /// return to LineageOS.
+    /// Shows the screen, so that a warning on it is seen.
+    pub fn wake(&mut self, now: u64) {
+        self.blank.wake(now);
+    }
+
     pub fn poll(&mut self, now: u64) -> bool {
         if now < self.next_poll {
             return false;
