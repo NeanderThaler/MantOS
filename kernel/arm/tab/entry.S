@@ -27,6 +27,9 @@
 .equ WDT,           0x101d0000
 .equ WDT_COUNT,     20000               @ about 10 s at 66 MHz / 256 / 128
 .equ RELOADED,      0x524c4f44          @ in r0: MantOS started this kernel
+.equ SAVED,         0x20400000          @ the log of the run before: signature, length
+.equ SAVED_LIMIT,   0x10000             @ bytes of its end which are kept
+.equ LOG_WRAPS,     0x40000             @ ram_console.rs: LIMIT
 
 .ifndef HANG
 .equ HANG, 0
@@ -148,6 +151,39 @@ boot:
     @ spoil the check bytes: the reader then reports blocks as beyond repair and
     @ shows the data as written.
 take_over:
+    @ Keep the end of a log of MantOS, for ram_console.rs: saved. A log which
+    @ has wrapped no longer begins with it and is not kept.
+    ldr     r0, =SAVED
+    mov     r1, #0
+    str     r1, [r0]                    @ nothing kept
+    ldr     r1, =RAM_CONSOLE
+    ldr     r2, [r1]
+    ldr     r3, =0x43474244             @ "DBGC"
+    cmp     r2, r3
+    bne     3f
+    ldr     r2, [r1, #12]
+    ldr     r3, =0x4e414d0a             @ "\nMAN"
+    cmp     r2, r3
+    bne     3f
+    ldr     r2, [r1, #8]                @ size
+    cmp     r2, #LOG_WRAPS
+    bhi     3f
+    add     r1, r1, #12
+    cmp     r2, #SAVED_LIMIT
+    subhi   r1, r1, #SAVED_LIMIT
+    addhi   r1, r1, r2
+    movhi   r2, #SAVED_LIMIT
+    str     r2, [r0, #4]
+    add     r3, r0, #8
+    b       2f
+1:  ldrb    r4, [r1], #1
+    strb    r4, [r3], #1
+2:  subs    r2, r2, #1
+    bge     1b
+    dsb
+    ldr     r1, =0x56455250             @ "PREV", last
+    str     r1, [r0]
+3:
     ldr     r0, =HEADER_PARITY
     ldr     r1, =0x5a5a5a5a
     mov     r2, #4
