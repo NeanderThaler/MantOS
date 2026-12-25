@@ -4,6 +4,8 @@
 //! that with the rules of the [`ProcessTable`], in the order in which it is safe.
 
 use core::fmt::{self, Write};
+use core::marker::PhantomData;
+use core::ops::{Deref, DerefMut};
 
 use crate::blocks::order_for;
 use crate::console::Console;
@@ -11,7 +13,7 @@ use crate::files::FileSystem;
 use crate::messages::Messages;
 use crate::net::stack::Stack;
 use crate::process::{
-    EndReason, Error, Process, ProcessTable, Processes, Streams, Wait, EXIT_INTERRUPT,
+    EndReason, Error, Process, ProcessTable, Processes, Streams, Wait, ANY_THREAD, EXIT_INTERRUPT,
 };
 use crate::sched::{State, EVENT_KEY, FIRST_PROCESS_THREAD};
 use crate::terminal::Terminals;
@@ -95,6 +97,54 @@ impl TextSource for SliceText<'_> {
     }
 }
 
+/// The user-supplied starting context of one additional thread. Fields have the
+/// target word width, so the same layout is four 64-bit or four 32-bit words.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ThreadStart {
+    pub entry: usize,
+    pub stack_top: usize,
+    pub argument: usize,
+    pub thread_pointer: usize,
+}
+
+/// A user range kept mapped for the duration of a kernel operation.
+pub struct UserBuffer<T: Target> {
+    pointer: *mut [u8],
+    address: u64,
+    length: usize,
+    registered: bool,
+    target: PhantomData<T>,
+}
+
+impl<T: Target> UserBuffer<T> {
+    fn new(pointer: *mut [u8], address: u64, length: usize, registered: bool) -> Self {
+        Self { pointer, address, length, registered, target: PhantomData }
+    }
+}
+
+impl<T: Target> Deref for UserBuffer<T> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        unsafe { &*self.pointer }
+    }
+}
+
+impl<T: Target> DerefMut for UserBuffer<T> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        unsafe { &mut *self.pointer }
+    }
+}
+
+impl<T: Target> Drop for UserBuffer<T> {
+    fn drop(&mut self) {
+        if self.registered {
+            T::unregister_user_buffer(self.address, self.length);
+        }
+    }
+}
+
 /// What processes need from the processor and the drivers of a target.
 pub trait Target: Sized {
     type Files: FileSystem;
@@ -108,6 +158,10 @@ pub trait Target: Sized {
     fn enable_interrupts();
 
     fn current_thread() -> usize;
+    /// The process-table record of the running thread, including additional threads.
+    fn current_thread_process() -> usize;
+    /// The number returned by `THREAD_NUMBER` for the running thread.
+    fn current_thread_number() -> u32;
     /// Writes one kernel diagnostic line.
     fn log(text: &str);
     /// The number of the running process, or `None` in a kernel thread.
@@ -119,6 +173,8 @@ pub trait Target: Sized {
     fn hold();
     /// Releases one hold and performs a switch that waited for it.
     fn release();
+    /// Clears scheduler holds without performing a switch.
+    fn clear_hold();
     fn block_current();
     fn wake(thread: usize);
     fn wait_event(ticks: u32) -> bool;
@@ -131,6 +187,13 @@ pub trait Target: Sized {
     /// Makes the thread of a loaded process ready to run. Returns `false` if there
     /// is no memory for it.
     fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool;
+    /// Starts an additional thread in the address space of its program.
+    fn start_additional_thread(
+        thread: usize,
+        id: u32,
+        memory: &Process,
+        start: ThreadStart,
+    ) -> bool;
     /// Stops the thread of another process.
     fn stop_thread(process: usize);
     /// Makes the thread of an ended process available again.
@@ -194,9 +257,11 @@ pub trait Target: Sized {
         parent: Option<&Process>,
         arguments: &dyn TextSource,
         environment: &dyn TextSource,
+        working_directory: Option<&str>,
     ) -> Result<crate::process::Arguments, i32> {
         if arguments.len() > crate::process::ARGUMENT_BYTES
             || environment.len() > crate::process::ARGUMENT_BYTES
+            || working_directory.is_some_and(|path| path.len() >= crate::process::WORKING_DIRECTORY_CAPACITY)
         {
             return Err(ERROR_INVALID);
         }
@@ -230,9 +295,18 @@ pub trait Target: Sized {
         copy_source(arguments, base)?;
         let environment_base = base + arguments.len() as u64;
         copy_source(environment, environment_base)?;
-        let directory_length = if let Some(parent) = parent {
+        let directory_length = if let Some(path) = working_directory {
+            let length = path.len();
+            let mut bytes = [0; crate::process::WORKING_DIRECTORY_CAPACITY];
+            bytes[..length].copy_from_slice(path.as_bytes());
+            if !Self::write_process_context(process, directory, &bytes[..length + 1]) {
+                return Err(ERROR_NO_MEMORY);
+            }
+            length
+        } else if let Some(parent) = parent {
             let source = parent.context_address;
-            let length = parent.directory_length.min(crate::process::WORKING_DIRECTORY_CAPACITY - 1);
+            let length = (parent.arguments.directory_length as usize)
+                .min(crate::process::WORKING_DIRECTORY_CAPACITY - 1);
             let mut copied = 0;
             while copied <= length {
                 let count = (length + 1 - copied).min(64);
@@ -260,7 +334,7 @@ pub trait Target: Sized {
             count: arguments.count(),
             environment_address: environment_base,
             environment_count: environment.count(),
-            directory_length,
+            directory_length: directory_length as u32,
         })
     }
     fn free_memory(process: &Process);
@@ -339,6 +413,69 @@ pub trait Target: Sized {
     /// of length zero is always allowed. Valid until the process changes it.
     fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]>;
 
+    /// A registered user range, unregistered again when the guard is dropped.
+    fn user_buffer(address: u64, length: usize, write: bool) -> Option<UserBuffer<Self>> {
+        if length == 0 {
+            return Self::user_memory(address, 0, write)
+                .map(|pointer| UserBuffer::new(pointer, address, 0, false));
+        }
+        if length > u32::MAX as usize {
+            return None;
+        }
+        Self::hold();
+        let pointer = Self::user_memory(address, length, write);
+        let registration = pointer.map(|_| Self::register_user_buffer(address, length));
+        Self::release();
+        match registration {
+            Some(Some(true)) => Some(UserBuffer::new(pointer.unwrap(), address, length, true)),
+            Some(None) => Some(UserBuffer::new(pointer.unwrap(), address, length, false)),
+            _ => None,
+        }
+    }
+
+    /// `None` means no registration is needed, `Some(true)` means registered,
+    /// and `Some(false)` means that the range could not be registered.
+    fn register_user_buffer(address: u64, length: usize) -> Option<bool> {
+        #[cfg(not(test))]
+        if !ANY_THREAD.load(core::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let Some(program) = Self::current_process() else { return None };
+        let current = Self::current_thread_process();
+        locked::<Self, _>(|table| {
+            if !table.get(program).threaded {
+                return None;
+            }
+            let valid = current < table.len()
+                && table.get(current).id != 0
+                && table.program_index(current) == program;
+            let reserved = valid
+                && crate::messages::shared_range_busy::<Self>(
+                    table.get(program),
+                    address,
+                    length,
+                );
+            Some(valid && !reserved && table.register_user_range(current, address, length))
+        })
+    }
+
+    fn unregister_user_buffer(address: u64, length: usize) {
+        let current = Self::current_thread_process();
+        locked::<Self, _>(|table| {
+            if current < table.len() && table.get(current).id != 0 {
+                table.unregister_user_range(current, address, length);
+            }
+        });
+    }
+
+    /// Whether another thread of this program has a registered range overlapping
+    /// the range that is about to be unmapped.
+    fn user_range_busy(id: u32, address: u64, length: u64) -> bool {
+        locked::<Self, _>(|table| {
+            table.find(id).is_some_and(|program| table.user_range_busy(program, address, length))
+        })
+    }
+
     /// Whether the running process may write all of this memory.
     fn writable(address: u64, length: usize) -> bool {
         Self::user_memory(address, length, true).is_some()
@@ -346,15 +483,41 @@ pub trait Target: Sized {
 
     /// Copies from the running process, or returns `false` if it may not read it.
     fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
+        Self::hold();
         let input = Self::user_memory(address, output.len(), false);
-        input.map(|input| output.copy_from_slice(unsafe { &*input })).is_some()
+        let result = input.map(|input| output.copy_from_slice(unsafe { &*input })).is_some();
+        Self::release();
+        result
     }
 
     /// Copies to the running process, or returns `false` if it may not write it.
     fn copy_to_user(address: u64, input: &[u8]) -> bool {
+        Self::hold();
         let output = Self::user_memory(address, input.len(), true);
-        output.map(|output| unsafe { (*output).copy_from_slice(input) }).is_some()
+        let result = output.map(|output| unsafe { (*output).copy_from_slice(input) }).is_some();
+        Self::release();
+        result
     }
+}
+
+/// Releases records and kernel stacks of additional threads that have already
+/// left. The calling thread is never in this set.
+pub(crate) fn reap_finished_threads<T: Target>() {
+    locked::<T, _>(|table| {
+        if table.finished_threads() == 0 {
+            return;
+        }
+        let length = table.len();
+        for thread in 0..length {
+            if table.is_thread(thread)
+                && table.get(thread).state == State::Exited
+                && T::process_state(thread) == State::Exited
+            {
+                T::release_thread(thread);
+                table.remove_thread(thread);
+            }
+        }
+    });
 }
 
 /// Runs one operation on the table with interrupts disabled.
@@ -365,6 +528,10 @@ pub fn locked<T: Target, R>(operation: impl FnOnce(&mut ProcessTable) -> R) -> R
     result
 }
 
+pub fn user_range_busy<T: Target>(id: u32, address: u64, length: u64) -> bool {
+    T::user_range_busy(id, address, length)
+}
+
 fn code(error: Error) -> i32 {
     match error {
         Error::NotFound => ERROR_NOT_FOUND,
@@ -372,14 +539,51 @@ fn code(error: Error) -> i32 {
     }
 }
 
-/// Whether the thread of a process has ended, so that its stack is unused.
-fn stopped<T: Target>(process: usize) -> bool {
-    T::process_state(process) == State::Exited
+/// The state of a program across all of its threads.
+pub fn program_state<T: Target>(program: usize) -> State {
+    locked::<T, _>(|table| {
+        let mut state = State::Exited;
+        for thread in 0..table.len() {
+            if table.get(thread).id == 0 || table.program_index(thread) != program {
+                continue;
+            }
+            match T::process_state(thread) {
+                State::Running => return State::Running,
+                State::Ready => state = State::Ready,
+                State::Blocked if state == State::Exited => state = State::Blocked,
+                _ => {}
+            }
+        }
+        state
+    })
 }
 
-/// Frees an ended process and returns its record.
-fn reap<T: Target>(index: usize) -> Process {
+/// Whether every thread of a program has ended, so its address space is unused.
+fn stopped<T: Target>(program: usize) -> bool {
+    locked::<T, _>(|table| {
+        table.program_stopped(program, |thread| T::process_state(thread) == State::Exited)
+    })
+}
+
+/// Frees an ended program and all of its thread records and stacks.
+fn reap<T: Target>(index: usize) -> Option<Process> {
     let saved = T::interrupt_save();
+    if !stopped::<T>(index) {
+        T::interrupt_restore(saved);
+        return None;
+    }
+    let length = locked::<T, _>(|table| {
+        if table.additional_threads() == 0 { 0 } else { table.len() }
+    });
+    for thread in 0..length {
+        let additional = locked::<T, _>(|table| {
+            thread != index && table.is_thread(thread) && table.program_index(thread) == index
+        });
+        if additional {
+            locked::<T, _>(|table| table.remove_thread(thread));
+            T::release_thread(thread);
+        }
+    }
     let (process, _) = locked::<T, _>(|table| table.remove(index));
     let used = T::release_thread(index);
     T::free_memory(&process);
@@ -394,11 +598,11 @@ fn reap<T: Target>(index: usize) -> Process {
             T::STACK_SIZE
         );
     }
-    process
+    Some(process)
 }
 
 /// Makes sure that the table has a free place.
-fn make_place<T: Target>() -> Result<(), i32> {
+pub(crate) fn make_place<T: Target>() -> Result<(), i32> {
     if locked::<T, _>(|table| table.free_index()).is_some() {
         return Ok(());
     }
@@ -438,7 +642,38 @@ pub fn start_with_streams<T: Target>(
     streams: Streams,
 ) -> Result<(u32, u32), i32> {
     load_and_start::<T, _>(path, None, false, |program| {
-        let (id, index) = start_held::<T>(path, program, arguments, false, Some(streams), &[])?;
+        let (id, index) = start_held::<T>(path, program, arguments, false, Some(streams), &[], None)?;
+        Ok((id, locked::<T, _>(|table| table.get(index).pipeline)))
+    })
+}
+
+pub fn start_with_streams_context<T: Target>(
+    path: &str,
+    arguments: &dyn TextSource,
+    environment: &dyn TextSource,
+    streams: Streams,
+    working_directory: Option<&str>,
+) -> Result<(u32, u32), i32> {
+    if arguments.len() > crate::process::ARGUMENT_BYTES
+        || environment.len() > crate::process::ARGUMENT_BYTES
+    {
+        return Err(ERROR_INVALID);
+    }
+    if let Some(directory) = working_directory {
+        if !T::files_at(directory, |files| files.is_directory(directory)).unwrap_or(false) {
+            return Err(ERROR_NOT_FOUND);
+        }
+    }
+    load_and_start::<T, _>(path, None, false, |program| {
+        let (id, index) = start_held::<T>(
+            path,
+            program,
+            arguments,
+            false,
+            Some(streams),
+            environment,
+            working_directory,
+        )?;
         Ok((id, locked::<T, _>(|table| table.get(index).pipeline)))
     })
 }
@@ -461,7 +696,7 @@ fn start_inner<T: Target>(
         return Err(ERROR_INVALID);
     }
     load_and_start::<T, _>(path, saved, detached, |program| {
-        start_held::<T>(path, program, arguments, detached, streams, &[]).map(|(id, _)| id)
+        start_held::<T>(path, program, arguments, detached, streams, &[], None).map(|(id, _)| id)
     })
 }
 
@@ -476,7 +711,7 @@ pub fn start_context<T: Target>(
         return Err(ERROR_INVALID);
     }
     load_and_start::<T, _>(path, None, false, |program| {
-        start_held::<T>(path, program, arguments, false, None, environment).map(|(id, _)| id)
+        start_held::<T>(path, program, arguments, false, None, environment, None).map(|(id, _)| id)
     })
 }
 
@@ -498,7 +733,9 @@ fn load_and_start<T: Target, R>(
         set_busy::<T>();
     }
     while let Some(orphan) = locked::<T, _>(|table| table.orphan()) {
-        reap::<T>(orphan);
+        if reap::<T>(orphan).is_none() {
+            break;
+        }
     }
     let program = match saved {
         Some((first, length)) => T::load_memory(path, first, length),
@@ -521,13 +758,19 @@ fn start_held<T: Target>(
     detached: bool,
     streams: Option<Streams>,
     environment: &dyn TextSource,
+    working_directory: Option<&str>,
 ) -> Result<(u32, usize), i32> {
     make_place::<T>().inspect_err(|_| T::free_memory(&memory))?;
     let parent_record = (!detached).then(T::current_process).flatten()
         .map(|index| locked::<T, _>(|table| *table.get(index)));
-    let arguments = T::write_context(&mut memory, parent_record.as_ref(), arguments, environment);
+    let arguments = T::write_context(
+        &mut memory,
+        parent_record.as_ref(),
+        arguments,
+        environment,
+        working_directory,
+    );
     let arguments = arguments.inspect_err(|_| T::free_memory(&memory))?;
-    memory.directory_length = arguments.directory_length;
     let arguments = Some(arguments);
     // Kernel thread IDs are numbered separately and must not be mistaken for PIDs.
     let parent = (!detached).then(T::current_process).flatten();
@@ -543,6 +786,9 @@ fn start_held<T: Target>(
         }
     }
     if !T::start_thread(index, id, &memory, entry) {
+        if streams.is_some() {
+            crate::io::release_process::<T>(id);
+        }
         locked::<T, _>(|table| table.remove(index));
         T::free_memory(&memory);
         return Err(ERROR_NO_MEMORY);
@@ -561,7 +807,7 @@ pub fn start_startup<T: Target>(
 ) -> Result<u32, i32> {
     load_and_start::<T, _>(path, None, true, |program| {
         let (id, index) =
-            start_held::<T>(path, program, &SliceText(arguments), true, None, &[])?;
+            start_held::<T>(path, program, &SliceText(arguments), true, None, &[], None)?;
         locked::<T, _>(|table| table.startup(index, command, T::now()));
         Ok(id)
     })
@@ -606,14 +852,77 @@ pub fn exit<T: Target>(status: i32) -> ! {
     )
 }
 
+fn request_end<T: Target>(index: usize, status: i32, reason: EndReason) {
+    locked::<T, _>(|table| {
+        if table.additional_threads() == 0 {
+            unsafe { (*table.record(index)).ending.get_or_insert((status, reason)) };
+        } else {
+            for thread in 0..table.len() {
+                if table.get(thread).id != 0 && table.program_index(thread) == index {
+                    unsafe {
+                        (*table.record(thread)).ending.get_or_insert((status, reason));
+                    }
+                }
+            }
+        }
+        table.put_off_end(index, status, reason, true);
+    });
+}
+
+fn other_busy<T: Target>(index: usize, current: usize) -> bool {
+    locked::<T, _>(|table| {
+        table.has_running_thread(index, |thread| {
+            thread != current
+                && table.get(thread).busy
+                && T::process_state(thread) != State::Exited
+        })
+    })
+}
+
 /// Like [`exit`], for an end that the program did not choose itself.
 pub fn exit_with_reason<T: Target>(status: i32, reason: EndReason) -> ! {
-    if let Some(index) = T::current_process() {
-        crate::io::release_process::<T>(T::current_id());
-        crate::messages::release_process::<T>(T::current_id());
-        T::release_resources(T::current_id());
-        // No other thread may run until this one has stopped.
-        let _ = T::interrupt_save();
+    let _ = T::interrupt_save();
+    let Some(index) = T::current_process() else {
+        T::exit_thread()
+    };
+    let current = T::current_thread_process();
+    let length = locked::<T, _>(|table| {
+        if table.additional_threads() == 0 { 0 } else { table.len() }
+    });
+    let deferred = other_busy::<T>(index, current);
+    request_end::<T>(index, status, reason);
+    for thread in 0..length {
+        let other = locked::<T, _>(|table| {
+            thread != current
+                && table.get(thread).id != 0
+                && table.program_index(thread) == index
+        });
+        if other {
+            let busy = locked::<T, _>(|table| table.get(thread).busy);
+            if busy && deferred {
+                locked::<T, _>(|table| unsafe {
+                    (*table.record(thread)).ending.get_or_insert((status, reason));
+                });
+            } else {
+                T::stop_thread(thread);
+            }
+        }
+    }
+    if deferred {
+        if locked::<T, _>(|table| table.is_thread(current)) {
+            locked::<T, _>(|table| table.mark_thread_exited(current));
+        }
+        T::exit_thread()
+    }
+
+    // The parent is woken only here, after every other thread has stopped. The
+    // current thread stops immediately afterwards with interrupts disabled.
+    let already_ended = locked::<T, _>(|table| table.get(index).state == State::Exited);
+    if !already_ended {
+        let id = T::current_id();
+        crate::io::release_process::<T>(id);
+        crate::messages::release_process::<T>(id);
+        T::release_resources(id);
         report_startup_exit::<T>(index, status);
         if let Some(waiter) = locked::<T, _>(|table| table.end_with_reason(index, status, reason)) {
             T::wake(waiter);
@@ -640,7 +949,7 @@ fn wait_for<T: Target>(id: u32, early_interrupt: bool) -> Result<Process, i32> {
                 }
                 None
             }
-            Ok(Wait::Ended(index)) => Some(Ok(reap::<T>(index))),
+            Ok(Wait::Ended(index)) => reap::<T>(index).map(Ok),
             Err(error) => Some(Err(code(error))),
         };
         T::interrupt_restore(saved);
@@ -666,16 +975,18 @@ pub fn wait_status<T: Target>(id: u32) -> Result<(EndReason, i32), i32> {
 /// Lets the running program finish a driver operation: until [`finish_busy`], a kill
 /// or Ctrl+C is only noted. The operation must end by itself in bounded time.
 pub fn set_busy<T: Target>() {
-    if let Some(index) = T::current_process() {
+    if T::current_process().is_some() {
+        let index = T::current_thread_process();
         locked::<T, _>(|table| unsafe { (*table.record(index)).busy = true });
     }
 }
 
 /// Ends the running program now if it was killed since [`set_busy`].
 pub fn finish_busy<T: Target>() {
-    let Some(index) = T::current_process() else {
+    if T::current_process().is_none() {
         return;
-    };
+    }
+    let index = T::current_thread_process();
     let ending = locked::<T, _>(|table| {
         let process = unsafe { &mut *table.record(index) };
         process.busy = false;
@@ -709,19 +1020,51 @@ fn kill_with_reason<T: Target>(
     let result =
         locked::<T, _>(|table| table.prepare_kill(id, T::current_process(), stopped::<T>));
     if let Ok(index) = result {
-        if locked::<T, _>(|table| table.put_off_end(index, status, reason)) {
+        let length = locked::<T, _>(|table| table.len());
+        let busy = locked::<T, _>(|table| {
+            (0..length).any(|thread| {
+                table.get(thread).id != 0
+                    && table.program_index(thread) == index
+                    && table.get(thread).busy
+            })
+        });
+        if busy {
+            for thread in 0..length {
+                let member = locked::<T, _>(|table| {
+                    table.get(thread).id != 0 && table.program_index(thread) == index
+                });
+                if !member {
+                    continue;
+                }
+                let is_busy = locked::<T, _>(|table| table.get(thread).busy);
+                if is_busy {
+                    locked::<T, _>(|table| unsafe {
+                        (*table.record(thread)).ending.get_or_insert((status, reason));
+                    });
+                } else {
+                    T::stop_thread(thread);
+                }
+            }
+            locked::<T, _>(|table| table.put_off_end(index, status, reason, false));
             T::interrupt_restore(saved);
             return Ok(());
         }
         crate::io::release_process::<T>(id);
         crate::messages::release_process::<T>(id);
         T::release_resources(id);
-        T::stop_thread(index);
+        for thread in 0..length {
+            let member = locked::<T, _>(|table| {
+                table.get(thread).id != 0 && table.program_index(thread) == index
+            });
+            if member {
+                T::stop_thread(thread);
+            }
+        }
         report_startup_exit::<T>(index, status);
         match locked::<T, _>(|table| table.end_with_reason(index, status, reason)) {
             Some(waiter) => T::wake(waiter),
             None => {
-                reap::<T>(index);
+                let _ = reap::<T>(index);
             }
         }
     }
@@ -776,7 +1119,7 @@ fn interrupt_one<T: Target>(id: u32) -> InterruptResult {
     };
     match action {
         Some(false) => {
-            T::wake(FIRST_PROCESS_THREAD + index);
+            locked::<T, _>(|table| table.wake_threads(index, |thread| T::wake(thread)));
             T::notify(EVENT_KEY);
             InterruptResult::Marked
         }
@@ -923,12 +1266,21 @@ pub(crate) mod tests {
         blocks: usize,
         available: usize,
         map_fails: bool,
+        map_fails_at: Option<u64>,
         pause_kills: bool,
+        kill_on_wait: bool,
+        /// On the next wait, note whether this range is in use, then drain the pipe.
+        probe_range_on_wait: Option<(u32, u64, u32)>,
+        probed_range_busy: Option<bool>,
         /// Another thread kills this process while a program is loaded.
         load_kills: Option<u32>,
         module_files: bool,
         interrupts_disabled: bool,
         file_interrupts_enabled: bool,
+        futex_wake_on_wait: Option<u64>,
+        /// Changes the value on the second wait, without waking the waiter.
+        futex_change_on_wait: Option<(u64, u32, usize)>,
+        futex_wake_on_read: Option<u64>,
         freed: Vec<u64>,
         woken: Vec<usize>,
         /// Memory of the running process, from address zero.
@@ -949,11 +1301,18 @@ pub(crate) mod tests {
             blocks: 0,
             available: usize::MAX,
             map_fails: false,
+            map_fails_at: None,
             pause_kills: false,
+            kill_on_wait: false,
+            probe_range_on_wait: None,
+            probed_range_busy: None,
             load_kills: None,
             module_files: false,
             interrupts_disabled: false,
             file_interrupts_enabled: false,
+            futex_wake_on_wait: None,
+            futex_change_on_wait: None,
+            futex_wake_on_read: None,
             freed: Vec::new(),
             woken: Vec::new(),
             memory: Vec::new(),
@@ -986,6 +1345,18 @@ pub(crate) mod tests {
         machine(|machine| machine.ticks = ticks);
     }
 
+    pub(crate) fn wake_futex_on_wait(address: u64) {
+        machine(|machine| machine.futex_wake_on_wait = Some(address));
+    }
+
+    pub(crate) fn change_futex_on_wait(address: u64, value: u32) {
+        machine(|machine| machine.futex_change_on_wait = Some((address, value, 2)));
+    }
+
+    pub(crate) fn wake_futex_on_read(address: u64) {
+        machine(|machine| machine.futex_wake_on_read = Some(address));
+    }
+
     pub(crate) fn set_available(available: usize) {
         machine(|machine| machine.available = available);
     }
@@ -1010,7 +1381,12 @@ pub(crate) mod tests {
             let _ = kill::<Machine>(id);
             let _ = wait::<Machine>(id);
         }
-        machine(|machine| machine.messages = Messages::new());
+        machine(|machine| {
+            machine.messages = Messages::new();
+            machine.futex_wake_on_wait = None;
+            machine.futex_change_on_wait = None;
+            machine.futex_wake_on_read = None;
+        });
     }
 
     pub(crate) fn block_count() -> usize {
@@ -1041,8 +1417,27 @@ pub(crate) mod tests {
         machine(|machine| machine.map_fails = value);
     }
 
+    pub(crate) fn fail_map_at(address: Option<u64>) {
+        machine(|machine| machine.map_fails_at = address);
+    }
+
     pub(crate) fn kill_on_pause(value: bool) {
         machine(|machine| machine.pause_kills = value);
+    }
+
+    pub(crate) fn probe_range_on_wait(id: u32, address: u64, pipe: u32) {
+        machine(|machine| {
+            machine.probe_range_on_wait = Some((id, address, pipe));
+            machine.probed_range_busy = None;
+        });
+    }
+
+    pub(crate) fn probed_range_busy() -> Option<bool> {
+        machine(|machine| machine.probed_range_busy)
+    }
+
+    pub(crate) fn kill_on_wait(value: bool) {
+        machine(|machine| machine.kill_on_wait = value);
     }
 
     pub(crate) fn with_messages<R>(operation: impl FnOnce(&mut Messages) -> R) -> R {
@@ -1113,7 +1508,17 @@ pub(crate) mod tests {
             0
         }
         fn current_process() -> Option<usize> {
-            machine(|machine| machine.current)
+            machine(|machine| {
+                machine.current.filter(|index| {
+                    *index < machine.table.len() && machine.table.get(*index).id != 0
+                }).map(|index| machine.table.program_index(index))
+            })
+        }
+        fn current_thread_process() -> usize {
+            machine(|machine| machine.current.unwrap_or(0))
+        }
+        fn current_thread_number() -> u32 {
+            machine(|machine| machine.current_id)
         }
         fn current_id() -> u32 {
             machine(|machine| machine.current_id)
@@ -1124,6 +1529,7 @@ pub(crate) mod tests {
         fn yield_now() {}
         fn hold() {}
         fn release() {}
+        fn clear_hold() {}
         /// The other threads run, and process 0 ends meanwhile.
         fn block_current() {
             let waiter = locked::<Self, _>(|table| table.end(0, 42));
@@ -1140,6 +1546,40 @@ pub(crate) mod tests {
             ticks == 1
         }
         fn wait_event_kind(ticks: u32, _mask: u32) -> bool {
+            let change = machine(|machine| {
+                let action = machine.futex_change_on_wait.as_mut()?;
+                if action.2 == 1 {
+                    Some((action.0, action.1))
+                } else {
+                    action.2 -= 1;
+                    None
+                }
+            });
+            if let Some((address, value)) = change {
+                machine(|machine| {
+                    machine.futex_change_on_wait = None;
+                    let start = address as usize;
+                    machine.memory[start..start + 4].copy_from_slice(&value.to_le_bytes());
+                });
+            }
+            let wake = machine(|machine| machine.futex_wake_on_wait.take());
+            if let Some(address) = wake {
+                crate::thread::futex_wake::<Self>(address, u32::MAX);
+            }
+            let probe = machine(|machine| machine.probe_range_on_wait.take());
+            if let Some((id, address, pipe)) = probe {
+                let busy = user_range_busy::<Self>(id, address, 1);
+                machine(|machine| machine.probed_range_busy = Some(busy));
+                let mut output = [0; 64];
+                crate::io::read_handle::<Self>(pipe, &mut output, false);
+            }
+            let kill = machine(|machine| core::mem::take(&mut machine.kill_on_wait));
+            if kill {
+                let (index, id) = machine(|machine| (machine.current, machine.current_id));
+                machine(|machine| machine.current = None);
+                let _ = crate::runtime::kill::<Machine>(id);
+                machine(|machine| machine.current = index);
+            }
             Self::wait_event(ticks)
         }
         fn now() -> u64 {
@@ -1157,8 +1597,27 @@ pub(crate) mod tests {
                 machine.startable
             })
         }
+        fn start_additional_thread(
+            thread: usize,
+            _: u32,
+            _: &Process,
+            _: ThreadStart,
+        ) -> bool {
+            machine(|machine| {
+                if machine.startable {
+                    let length = machine.states.len().max(thread + 1);
+                    machine.states.resize(length, State::Empty);
+                    machine.states[thread] = State::Ready;
+                }
+                machine.startable
+            })
+        }
         fn stop_thread(process: usize) {
-            machine(|machine| machine.states[process] = State::Exited);
+            machine(|machine| {
+                let length = machine.states.len().max(process + 1);
+                machine.states.resize(length, State::Empty);
+                machine.states[process] = State::Exited;
+            });
         }
         const STACK_SIZE: usize = 16384;
         fn release_thread(process: usize) -> usize {
@@ -1284,8 +1743,10 @@ pub(crate) mod tests {
         fn shared_range(_: u32, _: usize) -> Option<u64> {
             Some(0x1000_0000)
         }
-        fn map_shared_page(_: u32, _: u64, _: *mut u8, _: bool) -> bool {
-            !machine(|machine| machine.map_fails)
+        fn map_shared_page(_: u32, address: u64, _: *mut u8, _: bool) -> bool {
+            !machine(|machine| {
+                machine.map_fails || machine.map_fails_at == Some(address)
+            })
         }
         fn unmap_shared_page(_: u32, _: u64) -> bool {
             true
@@ -1308,11 +1769,19 @@ pub(crate) mod tests {
             }
         }
         fn user_memory(address: u64, length: usize, _: bool) -> Option<*mut [u8]> {
-            machine(|machine| {
-                let start = usize::try_from(address).ok()?;
-                let memory = machine.memory.get_mut(start..start.checked_add(length)?);
-                memory.map(|memory| memory as *mut [u8])
-            })
+            let (pointer, wake) = machine(|machine| {
+                let Ok(start) = usize::try_from(address) else { return (None, None) };
+                let Some(end) = start.checked_add(length) else { return (None, None) };
+                let Some(memory) = machine.memory.get_mut(start..end) else {
+                    return (None, None);
+                };
+                let pointer = Some(memory as *mut [u8]);
+                (pointer, machine.futex_wake_on_read.take())
+            });
+            if let Some(address) = wake {
+                crate::thread::futex_wake::<Self>(address, u32::MAX);
+            }
+            pointer
         }
     }
 
@@ -1615,6 +2084,24 @@ pub(crate) mod tests {
         assert!(!interrupt::<Machine>(parent));
         assert!(is_running::<Machine>(parent));
         assert!(!is_running::<Machine>(child));
+    }
+
+    #[test]
+    fn reap_refuses_a_program_whose_thread_is_still_active() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(id);
+        let freed = machine(|machine| machine.freed.len());
+        locked::<Machine, _>(|table| {
+            table.end(index, 0);
+        });
+        assert!(reap::<Machine>(index).is_none());
+        machine(|machine| {
+            assert_eq!(machine.table.count(), 1);
+            assert_eq!(machine.freed.len(), freed);
+            machine.states[index] = State::Exited;
+        });
+        assert!(reap::<Machine>(index).is_some());
+        machine(|machine| assert_eq!(machine.table.count(), 0));
     }
 
     #[test]

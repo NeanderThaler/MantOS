@@ -66,7 +66,7 @@ fn write_stream<T: Target>(address: u64, length: u64, output: fn(&str), error: b
     });
     let capacity = if handle == 0 { WRITE_CAPACITY } else { crate::io::FILE_CHUNK as u64 };
     let bytes = (length <= capacity)
-        .then(|| T::user_memory(address, length as usize, false))
+        .then(|| T::user_buffer(address, length as usize, false))
         .flatten();
     let Some(bytes) = bytes else {
         return INVALID;

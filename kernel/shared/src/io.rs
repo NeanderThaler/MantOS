@@ -46,9 +46,13 @@ pub const STREAM_PIPE: u64 = 1;
 pub const STREAM_FILE_INPUT: u64 = 2;
 pub const STREAM_FILE_OUTPUT: u64 = 3;
 pub const STREAM_FILE_APPEND: u64 = 4;
+pub const STREAM_NULL: u64 = 5;
+const NULL_HANDLE: u32 = u32::MAX;
 
 const ERROR_WOULD_BLOCK: i64 = -2;
 const ERROR_IO: i64 = -3;
+const ERROR_PIPE_INVALID: i64 = -1;
+const ERROR_PIPE_CLOSED: i64 = -3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -501,6 +505,9 @@ pub fn release_process<T: Target>(pid: u32) {
 }
 
 fn valid_transfer<T: Target>(handle: u32) -> bool {
+    if handle == NULL_HANDLE {
+        return true;
+    }
     let owner = T::current_id();
     locked::<T, _>(|io| {
         if let Some(pipe) = find_pipe(io, handle) {
@@ -518,6 +525,9 @@ fn valid_transfer<T: Target>(handle: u32) -> bool {
 }
 
 fn attach_handle(io: &mut Io, handle: u32, child: u32) -> bool {
+    if handle == NULL_HANDLE {
+        return true;
+    }
     if let Some(pipe) = find_pipe(io, handle) {
         if handle & WRITE_END != 0 {
             if unsafe { (*pipe).write_owner == 0 } {
@@ -578,8 +588,23 @@ pub fn abort_streams<T: Target>(streams: Streams) {
     let owner = T::current_id();
     locked::<T, _>(|io| {
         for handle in [streams.input, streams.output, streams.error] {
-            if handle != 0 {
-                release_handle::<T>(io, handle, owner);
+            if handle == 0 || handle == NULL_HANDLE {
+                continue;
+            }
+            if let Some(pipe) = find_pipe(io, handle) {
+                let write = handle & WRITE_END != 0;
+                let owned = if write {
+                    unsafe { (*pipe).write_owner == owner && (*pipe).writers != 0 }
+                } else {
+                    unsafe { (*pipe).read_owner == owner && (*pipe).readers != 0 }
+                };
+                if owned {
+                    release_handle::<T>(io, handle, owner);
+                }
+            } else if let Some(file) = find_file(io, handle) {
+                if unsafe { (*file).owner == 0 } {
+                    release_handle::<T>(io, handle, owner);
+                }
             }
         }
     });
@@ -591,8 +616,22 @@ fn around(position: usize, capacity: usize) -> u32 {
     (if position >= capacity { position - capacity } else { position }) as u32
 }
 
-#[inline(never)]
 fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
+    pipe_write_owned::<T>(handle, bytes, true, None)
+}
+
+#[inline(never)]
+fn pipe_write_owned<T: Target>(
+    handle: u32,
+    bytes: &[u8],
+    wait: bool,
+    owner: Option<u32>,
+) -> Result<usize, i64> {
+    if owner.is_some_and(|owner| owner != T::current_id())
+        || owner.is_some() && handle & WRITE_END == 0
+    {
+        return Err(ERROR_PIPE_INVALID);
+    }
     let mut rest = bytes;
     let mut written = 0;
     let mut event = false;
@@ -602,10 +641,19 @@ fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
         buffer[..count].copy_from_slice(&rest[..count]);
         let result = locked::<T, _>(|io| {
             let Some(pipe) = find_pipe(io, handle) else {
-                return Err(ERROR_IO);
+                return Err(if owner.is_some() { ERROR_PIPE_INVALID } else { ERROR_IO });
             };
+            if let Some(owner) = owner {
+                if unsafe { (*pipe).write_owner != owner || (*pipe).writers == 0 } {
+                    return Err(ERROR_PIPE_INVALID);
+                }
+            }
             if unsafe { (*pipe).readers == 0 || (*pipe).writers == 0 } {
-                return Err(ERROR_IO);
+                return if owner.is_some() && unsafe { (*pipe).readers == 0 } {
+                    Err(ERROR_PIPE_CLOSED)
+                } else {
+                    Err(ERROR_IO)
+                };
             }
             let capacity = pipe_capacity();
             let free = capacity - unsafe { (*pipe).len } as usize;
@@ -621,6 +669,12 @@ fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
             Ok(count)
         });
         match result {
+            Ok(0) if !wait => {
+                if event {
+                    T::return_event(EVENT_KEY);
+                }
+                return if written == 0 { Err(ERROR_WOULD_BLOCK) } else { Ok(written) };
+            }
             Ok(0) => {
                 event |= T::wait_event_kind(u32::MAX, EVENT_KEY);
             }
@@ -643,6 +697,35 @@ fn pipe_write<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
 }
 
 fn pipe_read<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64 {
+    pipe_read_owned::<T>(handle, output, wait, None)
+}
+
+fn owned_pipe_end_valid<T: Target>(handle: u32, write: bool) -> bool {
+    if pipe_id(handle).is_none() || (handle & WRITE_END != 0) != write {
+        return false;
+    }
+    let owner = T::current_id();
+    locked::<T, _>(|io| {
+        let Some(pipe) = find_pipe(io, handle) else { return false };
+        if write {
+            unsafe { (*pipe).write_owner == owner && (*pipe).writers != 0 }
+        } else {
+            unsafe { (*pipe).read_owner == owner && (*pipe).readers != 0 }
+        }
+    })
+}
+
+fn pipe_read_owned<T: Target>(
+    handle: u32,
+    output: &mut [u8],
+    wait: bool,
+    owner: Option<u32>,
+) -> i64 {
+    if owner.is_some_and(|owner| owner != T::current_id())
+        || owner.is_some() && handle & WRITE_END != 0
+    {
+        return ERROR_PIPE_INVALID;
+    }
     if output.is_empty() {
         return 0;
     }
@@ -650,8 +733,13 @@ fn pipe_read<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64 {
     loop {
         let result = locked::<T, _>(|io| {
             let Some(pipe) = find_pipe(io, handle) else {
-                return Err(ERROR_IO);
+                return Err(if owner.is_some() { ERROR_PIPE_INVALID } else { ERROR_IO });
             };
+            if let Some(owner) = owner {
+                if unsafe { (*pipe).read_owner != owner || (*pipe).readers == 0 } {
+                    return Err(ERROR_PIPE_INVALID);
+                }
+            }
             if unsafe { (*pipe).readers == 0 } {
                 return Err(ERROR_IO);
             }
@@ -694,6 +782,120 @@ fn pipe_read<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64 {
             }
         }
     }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PipeRequest {
+    pub length: u64,
+    pub wait: u64,
+}
+
+fn pipe_request<T: Target>(address: u64) -> Option<PipeRequest> {
+    let mut request = PipeRequest { length: 0, wait: 0 };
+    T::copy_from_user(address, unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut request as *mut PipeRequest).cast::<u8>(),
+            size_of::<PipeRequest>(),
+        )
+    }).then_some(request)
+}
+
+fn pipe_call_error(error: i64) -> u64 {
+    error as u64
+}
+
+#[inline(never)]
+pub fn pipe_read_call<T: Target>(handle: u64, output: u64, request: u64) -> u64 {
+    let Ok(handle) = u32::try_from(handle) else { return pipe_call_error(ERROR_PIPE_INVALID) };
+    let Some(request) = pipe_request::<T>(request) else {
+        return pipe_call_error(ERROR_PIPE_INVALID);
+    };
+    if request.length > 64 * 1024 || request.wait > 1
+        || T::current_process().is_none()
+        || !owned_pipe_end_valid::<T>(handle, false)
+    {
+        return pipe_call_error(ERROR_PIPE_INVALID);
+    }
+    let length = request.length as usize;
+    if length == 0 {
+        return 0;
+    }
+    // Validate the whole range before the first read consumes any bytes.
+    if T::user_memory(output, length, true).is_none() {
+        return pipe_call_error(ERROR_PIPE_INVALID);
+    }
+    let owner = T::current_id();
+    let mut total = 0usize;
+    let mut buffer = [0; IO_CHUNK];
+    while total < length {
+        let wanted = (length - total).min(IO_CHUNK);
+        let result = pipe_read_owned::<T>(
+            handle,
+            &mut buffer[..wanted],
+            request.wait != 0 && total == 0,
+            Some(owner),
+        );
+        if result < 0 {
+            return if total == 0 { pipe_call_error(result) } else { total as u64 };
+        }
+        if result == 0 {
+            return total as u64;
+        }
+        let count = result as usize;
+        if !T::copy_to_user(output + total as u64, &buffer[..count]) {
+            return pipe_call_error(ERROR_PIPE_INVALID);
+        }
+        total += count;
+        if count < wanted {
+            break;
+        }
+    }
+    total as u64
+}
+
+#[inline(never)]
+pub fn pipe_write_call<T: Target>(handle: u64, input: u64, request: u64) -> u64 {
+    let Ok(handle) = u32::try_from(handle) else { return pipe_call_error(ERROR_PIPE_INVALID) };
+    let Some(request) = pipe_request::<T>(request) else {
+        return pipe_call_error(ERROR_PIPE_INVALID);
+    };
+    if request.length > 64 * 1024 || request.wait > 1
+        || T::current_process().is_none()
+        || !owned_pipe_end_valid::<T>(handle, true)
+    {
+        return pipe_call_error(ERROR_PIPE_INVALID);
+    }
+    let length = request.length as usize;
+    if length == 0 {
+        return 0;
+    }
+    // Keep the range mapped: the write may wait while another thread runs.
+    let Some(input) = T::user_buffer(input, length, false) else {
+        return pipe_call_error(ERROR_PIPE_INVALID);
+    };
+    let owner = T::current_id();
+    let mut total = 0usize;
+    while total < length {
+        let count = (length - total).min(IO_CHUNK);
+        match pipe_write_owned::<T>(
+            handle,
+            &input[total..total + count],
+            request.wait != 0,
+            Some(owner),
+        ) {
+            Ok(written) => {
+                if written == 0 {
+                    return if total == 0 { pipe_call_error(ERROR_WOULD_BLOCK) } else { total as u64 };
+                }
+                total += written;
+            }
+            Err(error) => {
+                return if total == 0 { pipe_call_error(error) } else { total as u64 };
+            }
+        }
+    }
+    total as u64
 }
 
 /// What a file operation needs, copied so that interrupts can stay on during it. The
@@ -1064,7 +1266,7 @@ pub fn read_file_call<T: Target>(handle: u64, output: u64, request: u64) -> u64 
             .is_some_and(|place| place.access & FILE_OPEN_READ as u32 != 0);
         return if valid { 0 } else { i64::from(ERROR_INVALID) as u64 };
     }
-    let Some(output) = T::user_memory(output, request.length as usize, true) else {
+    let Some(mut output) = T::user_buffer(output, request.length as usize, true) else {
         return i64::from(ERROR_INVALID) as u64;
     };
     file_read_at::<T>(handle, request.position, unsafe { &mut *output }) as u64
@@ -1088,7 +1290,7 @@ pub fn write_file_call<T: Target>(handle: u64, input: u64, request: u64) -> u64 
             .is_some_and(|place| place.access & FILE_OPEN_WRITE as u32 != 0);
         return if valid { 0 } else { i64::from(ERROR_INVALID) as u64 };
     }
-    let Some(input) = T::user_memory(input, request.length as usize, false) else {
+    let Some(input) = T::user_buffer(input, request.length as usize, false) else {
         return i64::from(ERROR_INVALID) as u64;
     };
     let time = T::date().unwrap_or(0);
@@ -1227,6 +1429,9 @@ fn read_console<T: Target>(wait: bool) -> i64 {
 }
 
 pub fn read_handle<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64 {
+    if handle == NULL_HANDLE {
+        return 0;
+    }
     if handle == 0 {
         return read_console::<T>(wait);
     }
@@ -1240,6 +1445,9 @@ pub fn read_handle<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64
 }
 
 pub fn write_handle<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> {
+    if handle == NULL_HANDLE {
+        return Ok(bytes.len());
+    }
     if handle == 0 || pipe_id(handle).is_none() && file_id(handle).is_none() {
         return Err(ERROR_IO);
     }
@@ -1281,6 +1489,7 @@ pub(crate) fn current_streams<T: Target>() -> Option<Streams> {
 fn prepare_stream<T: Target>(spec: StreamSpec, time: u64) -> Result<u32, i32> {
     match spec.kind {
         STREAM_CONSOLE => Ok(0),
+        STREAM_NULL => Ok(NULL_HANDLE),
         STREAM_PIPE => {
             let handle = u32::try_from(spec.handle).map_err(|_| ERROR_INVALID)?;
             if handle == 0 || !valid_transfer::<T>(handle) {
@@ -1395,7 +1604,20 @@ pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> 
         write_start_result::<T>(result_address, 0, ERROR_INVALID, 0);
         return 0;
     };
-    let path = launch.path();
+    run_stream_options::<T>(options, launch.path(), &launch, None, None, result_address)
+}
+
+pub fn run_stream_options<T: Target>(
+    options: StartOptions,
+    path: &str,
+    launch: &dyn runtime::TextSource,
+    environment: Option<&dyn runtime::TextSource>,
+    directory: Option<&str>,
+    result_address: u64,
+) -> u64 {
+    if !T::writable(result_address, size_of::<StartResult>()) {
+        return u64::MAX - 1;
+    }
     let time = if [options.input, options.output, options.error]
         .iter()
         .any(|spec| matches!(spec.kind, STREAM_FILE_OUTPUT | STREAM_FILE_APPEND))
@@ -1432,7 +1654,19 @@ pub fn run_stream_call<T: Target>(options_address: u64, result_address: u64) -> 
         }
     };
     let streams = Streams { input, output, error, pipeline: options.group as u32 };
-    match runtime::start_with_streams::<T>(path, &launch, streams) {
+    let started = if environment.is_none() && directory.is_none() {
+        runtime::start_with_streams::<T>(path, launch, streams)
+    } else {
+        let empty: [&str; 0] = [];
+        runtime::start_with_streams_context::<T>(
+            path,
+            launch,
+            environment.unwrap_or(&empty),
+            streams,
+            directory,
+        )
+    };
+    match started {
         Ok((pid, group)) => write_start_result::<T>(result_address, pid, 0, group),
         Err(error) => {
             abort_streams::<T>(streams);
@@ -1454,7 +1688,7 @@ pub fn read_stdin_call<T: Target>(address: u64, length: u64, wait: u64) -> u64 {
         return i64::from(ERROR_INVALID) as u64;
     };
     if file_id(streams.input).is_some() {
-        let Some(output) = T::user_memory(address, length as usize, true) else {
+        let Some(mut output) = T::user_buffer(address, length as usize, true) else {
             return u64::MAX - 1;
         };
         return read_handle::<T>(streams.input, unsafe { &mut *output }, wait != 0) as u64;
@@ -1695,6 +1929,21 @@ mod tests {
     }
 
     #[test]
+    fn another_thread_uses_the_programs_open_file() {
+        reset_processes();
+        let pid = runtime::start::<Machine>("/bin/good", &[]).unwrap();
+        let program = runtime::locked::<Machine, _>(|table| table.find(pid).unwrap());
+        let (thread, _) = runtime::locked::<Machine, _>(|table| table.add_thread(program));
+        set_running(Some(thread), b"/hello.txt\0");
+        set_current_id(pid);
+        let handle = open_file_call::<Machine>(0, FILE_OPEN_READ) as u32;
+        let mut output = [0; 32];
+        assert!(file_read::<Machine>(handle, &mut output) > 0);
+        assert_eq!(close_file_call::<Machine>(u64::from(handle)), 0);
+        reset_processes();
+    }
+
+    #[test]
     fn killed_program_releases_open_file_pages() {
         reset_processes();
         set_running(None, b"");
@@ -1806,7 +2055,7 @@ mod tests {
             memory[argv as usize + index * 8..argv as usize + index * 8 + 8]
                 .copy_from_slice(&pointer.to_le_bytes());
         }
-        let options = StartOptions {
+        let mut options = StartOptions {
             path,
             argv,
             argc: 4,
@@ -1854,6 +2103,213 @@ mod tests {
         assert_eq!(runtime::kill::<Machine>(pid), Ok(()));
         close(ends[0]);
         close(ends[1]);
+
+        let ends = create_pipe::<Machine>().unwrap();
+        options.input.handle = u64::from(ends[0]);
+        options.output.handle = u64::from(ends[1]);
+        let option_bytes = unsafe {
+            core::slice::from_raw_parts((&options as *const StartOptions).cast::<u8>(), size_of::<StartOptions>())
+        };
+        memory[options_address as usize..options_address as usize + option_bytes.len()]
+            .copy_from_slice(option_bytes);
+        runtime::tests::set_startable(false);
+        set_running(None, &memory);
+        assert_eq!(run_stream_call::<Machine>(options_address, result_address), 0);
+        let result = user_memory();
+        let error = i32::from_le_bytes(result[result_address as usize + 4..][..4].try_into().unwrap());
+        assert_eq!(error, ERROR_NO_MEMORY);
+        assert!(unsafe { (*io()).pipes }.is_null());
+        runtime::tests::set_startable(true);
+        reset_processes();
+    }
+
+    fn owned_pipe() -> (u32, usize, [u32; 2]) {
+        reset_processes();
+        set_running(None, b"");
+        let pid = runtime::start::<Machine>("/bin/good", &[]).unwrap();
+        let index = runtime::locked::<Machine, _>(|table| table.find(pid).unwrap());
+        set_running(Some(index), b"");
+        set_current_id(pid);
+        let ends = create_pipe::<Machine>().unwrap();
+        (pid, index, ends)
+    }
+
+    #[test]
+    fn owned_pipe_calls_preserve_order_and_report_full_empty_and_end() {
+        let (pid, _, ends) = owned_pipe();
+        let input: Vec<u8> = (0..pipe_capacity() + 100).map(|at| (at % 251) as u8).collect();
+        assert_eq!(pipe_write_owned::<Machine>(ends[1], &input, false, Some(pid)), Ok(pipe_capacity()));
+        assert_eq!(pipe_write_owned::<Machine>(ends[1], b"x", false, Some(pid)), Err(ERROR_WOULD_BLOCK));
+        let mut output = vec![0; pipe_capacity()];
+        assert_eq!(pipe_read_owned::<Machine>(ends[0], &mut output, false, Some(pid)), pipe_capacity() as i64);
+        assert_eq!(output, input[..pipe_capacity()]);
+        assert_eq!(pipe_read_owned::<Machine>(ends[0], &mut output[..1], false, Some(pid)), ERROR_WOULD_BLOCK);
+        set_current_id(pid + 1);
+        assert_eq!(pipe_read_owned::<Machine>(ends[0], &mut output[..1], false, Some(pid)), ERROR_PIPE_INVALID);
+        assert_eq!(pipe_write_owned::<Machine>(ends[1], b"x", false, Some(pid)), Err(ERROR_PIPE_INVALID));
+        set_current_id(pid);
+        close(ends[1]);
+        assert_eq!(pipe_read_owned::<Machine>(ends[0], &mut output[..1], false, Some(pid)), 0);
+        close(ends[0]);
+        close(ends[1]);
+        let ends = create_pipe::<Machine>().unwrap();
+        close(ends[0]);
+        assert_eq!(pipe_write_owned::<Machine>(ends[1], b"x", false, Some(pid)), Err(ERROR_PIPE_CLOSED));
+        close(ends[1]);
+        set_running(None, b"");
+        set_current_id(7);
+        reset_processes();
+    }
+
+    #[test]
+    fn a_waiting_pipe_write_keeps_its_input_mapped() {
+        let (pid, index, ends) = owned_pipe();
+        let full = vec![0; pipe_capacity()];
+        assert_eq!(pipe_write_owned::<Machine>(ends[1], &full, false, Some(pid)), Ok(pipe_capacity()));
+        let mut memory = vec![0; 512];
+        let request = PipeRequest { length: 4, wait: 1 };
+        memory[..16].copy_from_slice(unsafe {
+            core::slice::from_raw_parts((&request as *const PipeRequest).cast::<u8>(), 16)
+        });
+        runtime::locked::<Machine, _>(|table| table.add_thread(index));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        // While it waits, another thread ends the program's wait and looks at the range.
+        runtime::tests::probe_range_on_wait(pid, 32, ends[0]);
+        assert_eq!(pipe_write_call::<Machine>(u64::from(ends[1]), 32, 0), 4);
+        assert_eq!(runtime::tests::probed_range_busy(), Some(true));
+        assert!(!runtime::user_range_busy::<Machine>(pid, 32, 4));
+        close(ends[0]);
+        close(ends[1]);
+        set_running(None, b"");
+        set_current_id(7);
+        reset_processes();
+    }
+
+    #[test]
+    fn kill_while_waiting_releases_the_pipe() {
+        let (_, _, ends) = owned_pipe();
+        runtime::tests::kill_on_wait(true);
+        let mut byte = [0];
+        assert_eq!(pipe_read_owned::<Machine>(ends[0], &mut byte, true, Some(owner())), ERROR_PIPE_INVALID);
+        assert!(unsafe { (*io()).pipes }.is_null());
+        set_running(None, b"");
+        set_current_id(7);
+        reset_processes();
+    }
+
+    #[test]
+    fn pipe_syscalls_validate_ownership_and_do_not_consume_invalid_buffers() {
+        let (pid, index, ends) = owned_pipe();
+        let mut memory = vec![0; 512];
+        let sync = |memory: &Vec<u8>| {
+            set_running(Some(index), memory);
+            set_current_id(pid);
+        };
+        sync(&memory);
+        let request = PipeRequest { length: 3, wait: 0 };
+        memory[..16].copy_from_slice(unsafe {
+            core::slice::from_raw_parts((&request as *const PipeRequest).cast::<u8>(), 16)
+        });
+        memory[32..35].copy_from_slice(b"abc");
+        sync(&memory);
+        assert_eq!(pipe_write_call::<Machine>(u64::from(ends[1]), 32, 0), 3);
+        memory[64..67].fill(0);
+        sync(&memory);
+        assert_eq!(pipe_read_call::<Machine>(u64::from(ends[0]), 64, 0), 3);
+        assert_eq!(&user_memory()[64..67], b"abc");
+
+        memory[32] = b'x';
+        let request = PipeRequest { length: 2, wait: 0 };
+        memory[..16].copy_from_slice(unsafe {
+            core::slice::from_raw_parts((&request as *const PipeRequest).cast::<u8>(), 16)
+        });
+        sync(&memory);
+        assert_eq!(pipe_write_call::<Machine>(u64::from(ends[1]), 32, 0), 2);
+        let request = PipeRequest { length: 2, wait: 0 };
+        memory[..16].copy_from_slice(unsafe {
+            core::slice::from_raw_parts((&request as *const PipeRequest).cast::<u8>(), 16)
+        });
+        sync(&memory);
+        assert_eq!(pipe_read_call::<Machine>(u64::from(ends[0]), 511, 0), (-1i64) as u64);
+        let request = PipeRequest { length: 1, wait: 0 };
+        memory[..16].copy_from_slice(unsafe {
+            core::slice::from_raw_parts((&request as *const PipeRequest).cast::<u8>(), 16)
+        });
+        sync(&memory);
+        assert_eq!(pipe_read_call::<Machine>(u64::from(ends[0]), 64, 0), 1);
+        assert_eq!(user_memory()[64], b'x');
+        set_current_id(pid + 1);
+        assert_eq!(pipe_write_call::<Machine>(u64::from(ends[1]), 32, 0), (-1i64) as u64);
+        set_current_id(pid);
+        close(ends[0]);
+        close(ends[1]);
+        set_running(None, b"");
+        set_current_id(7);
+        reset_processes();
+    }
+
+    #[test]
+    fn start_call_copies_environment_and_explicit_directory() {
+        reset_processes();
+        let mut memory = vec![0; 1024];
+        for (offset, bytes) in [
+            (0, &b"/bin/good\0"[..]),
+            (16, &b"arg\0"[..]),
+            (96, &b"A=B\0"[..]),
+            (112, &b"/docs\0"[..]),
+        ] {
+            memory[offset..offset + bytes.len()].copy_from_slice(bytes);
+        }
+        memory[64..72].copy_from_slice(&16u64.to_le_bytes());
+        let options = StartOptions {
+            path: 0,
+            argv: 64,
+            argc: 1,
+            input: StreamSpec { kind: 0, handle: 0, path: 0 },
+            output: StreamSpec { kind: 0, handle: 0, path: 0 },
+            error: StreamSpec { kind: 0, handle: 0, path: 0 },
+            group: 0,
+        };
+        let options_address = 256u64;
+        let trailing_address = options_address + size_of::<StartOptions>() as u64;
+        let result_address = 512u64;
+        let option_bytes = unsafe {
+            core::slice::from_raw_parts((&options as *const StartOptions).cast::<u8>(), size_of::<StartOptions>())
+        };
+        memory[options_address as usize..options_address as usize + option_bytes.len()]
+            .copy_from_slice(option_bytes);
+        for (offset, value) in [(trailing_address, 96u64), (trailing_address + 8, 1), (trailing_address + 16, 112)] {
+            memory[offset as usize..offset as usize + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        set_running(None, &memory);
+        assert_eq!(crate::syscall::start_owned::<Machine>(options_address, result_address), 0);
+        let result = user_memory();
+        let pid = u32::from_le_bytes(result[result_address as usize..][..4].try_into().unwrap());
+        let error = i32::from_le_bytes(result[result_address as usize + 4..][..4].try_into().unwrap());
+        assert_eq!(error, 0);
+        let process_index = runtime::locked::<Machine, _>(|table| table.find(pid).unwrap());
+        let (process, arguments) = runtime::locked::<Machine, _>(|table| {
+            (*table.get(process_index), *table.arguments(process_index).unwrap())
+        });
+        let mut directory = [0; PATH_CAPACITY];
+        assert!(<Machine as Target>::read_context(
+            &process,
+            process.context_address,
+            &mut directory[..arguments.directory_length as usize + 1],
+        ));
+        assert_eq!(&directory[..arguments.directory_length as usize + 1], b"/docs\0");
+        let mut environment = [0; 4];
+        assert!(<Machine as Target>::read_context(
+            &process,
+            arguments.environment_address,
+            &mut environment,
+        ));
+        assert_eq!(&environment, b"A=B\0");
+        let mut argument = [0; 4];
+        assert_eq!(arguments.get::<Machine>(&process, 0, &mut argument), Some(3));
+        assert_eq!(&argument, b"arg\0");
+        assert_eq!(runtime::kill::<Machine>(pid), Ok(()));
         reset_processes();
     }
 }
