@@ -722,6 +722,24 @@ fn open() -> Result<Controller, &'static str> {
 static mut CONTROLLER: Option<Controller> = None;
 static READY: AtomicBool = AtomicBool::new(false);
 
+/// Halts the controller, if it was started. It would go on using memory.
+pub fn stop() {
+    if !READY.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: With interrupts off and `READY` cleared, nothing else uses it.
+    if let Some(controller) = unsafe { (*core::ptr::addr_of_mut!(CONTROLLER)).as_mut() } {
+        controller.set_operational(USB_COMMAND, 0);
+        // The clock stands still with interrupts off, so this counts.
+        for _ in 0..1_000_000 {
+            if controller.operational(USB_STATUS) & HALTED != 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+}
+
 /// Called at every timer tick. True if a keyboard or mouse sent something.
 pub fn poll() -> bool {
     if !READY.load(Ordering::Acquire) {
