@@ -1,4 +1,5 @@
 global bios_disk_read
+global bios_video_call
 global bios_disk_error
 global bios_protected_return
 
@@ -24,6 +25,8 @@ bios_disk_read:
     mov word [0x9804], 0
     mov word [0x9806], 0x6000
     mov word [0x981a], 3
+    mov byte [0x9819], 0
+bios_call:
     mov byte [0x9818], 0
 
     pushfd
@@ -80,6 +83,22 @@ bios_gdt_end:
 bios_gdt_descriptor:
     dw bios_gdt_end - bios_gdt_start - 1
     dd bios_gdt_start
+
+; bool bios_video_call(uint16_t* registers, uint8_t* output, uint32_t bytes)
+; Calls INT 10h with AX, BX and CX from `registers` and ES:DI at 0x60000, stores
+; AX back and copies `bytes` of that buffer to `output`.
+bios_video_call:
+    mov eax, [esp + 4]
+    mov edx, [eax]
+    mov [0x9830], edx
+    mov dx, [eax + 4]
+    mov [0x9834], dx
+    mov eax, [esp + 8]
+    mov [0x9810], eax
+    mov eax, [esp + 12]
+    mov [0x981c], eax
+    mov byte [0x9819], 1
+    jmp bios_call
 
 bios_disk_invalid:
     mov byte [0x9818], 4
@@ -145,6 +164,8 @@ bios_real_entry:
     ; Below the code, down to the BIOS data area: room for a USB BIOS.
     mov esp, 0x6000
     cld
+    cmp byte [0x9819], 1
+    je .video
     xor ax, ax
     mov ds, ax
     mov es, ax
@@ -199,6 +220,23 @@ bios_real_entry:
     dec cx
     mov [0x981a], cx
     jnz .real_retry
+    mov byte [0x9818], 3
+    jmp .done
+.video:
+    mov ax, 0x6000
+    mov es, ax
+    xor di, di
+    mov ax, [0x9830]
+    mov bx, [0x9832]
+    mov cx, [0x9834]
+    sti
+    int 0x10
+    cli
+    xor bx, bx
+    mov ds, bx
+    mov [0x9830], ax
+    cmp ax, 0x004f
+    je .ok
     mov byte [0x9818], 3
     jmp .done
 .unsupported:
