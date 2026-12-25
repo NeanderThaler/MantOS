@@ -77,6 +77,11 @@ fn each_program<'a>(text: &'a str, command: &mut dyn FnMut(&'a str)) -> Result<(
     })
 }
 
+/// Checks the text of [`STARTUP`]. An error is the number of the line.
+pub fn check_programs(text: &str) -> Result<(), usize> {
+    each_program(text, &mut |_| {})
+}
+
 /// A command is a path and its arguments, separated by spaces.
 fn start_program<T: Target>(command: &'static str) -> Option<u32> {
     let mut words = command.split(' ').filter(|word| !word.is_empty());
@@ -103,7 +108,7 @@ pub unsafe fn start_programs<T: Target>(
 ) {
     let text = load::<T, _>(STARTUP, log, |text| {
         // Nothing is started if there is an error further below.
-        each_program(text, &mut |_| {}).map(|()| text)
+        check_programs(text).map(|()| text)
     });
     let _ = each_program(text.unwrap_or(defaults), &mut |command| {
         match start_program::<T>(command) {
