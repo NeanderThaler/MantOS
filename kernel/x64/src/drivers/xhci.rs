@@ -1536,21 +1536,28 @@ impl crate::drivers::qca9377::Transport for QcaTransport {
     }
 }
 
-/// Asks the bootloader for target information without loading firmware.
+/// Uploads the firmware to the Wi-Fi stick, if the kernel was built with it.
 pub fn qca9377_probe() {
-    let mut transport = QcaTransport;
-    match crate::drivers::qca9377::bmi::Client::new(&mut transport).target_info() {
-        Ok(info) => {
-            let _ = writeln!(
-                Console,
-                "wifi: QCA9377 target version {:#x}, type {:#x}",
-                info.version, info.target_type
-            );
-        }
-        Err(error) => {
-            let _ = writeln!(Console, "wifi: QCA9377 target info failed: {:?}", error);
+    #[cfg(qca_firmware)]
+    {
+        use crate::drivers::qca9377::boot::{self, Firmware};
+        let file: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/firmware.bin"));
+        let board: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/board.bin"));
+        let Some(firmware) = Firmware::parse(file) else {
+            let _ = writeln!(Console, "wifi: the firmware file is damaged");
+            return;
+        };
+        match boot::start(&mut QcaTransport, &firmware, board) {
+            Ok(()) => {
+                let _ = writeln!(Console, "wifi: firmware started");
+            }
+            Err(error) => {
+                let _ = writeln!(Console, "wifi: firmware not started: {error:?}");
+            }
         }
     }
+    #[cfg(not(qca_firmware))]
+    let _ = writeln!(Console, "wifi: built without firmware for the QCA9377");
 }
 
 /// Does what [`report`] does while the system starts, if there is a controller and
@@ -1592,7 +1599,12 @@ pub fn report() {
             if let Some(interface) = interface {
                 usb_disk::mount(interface);
             }
-            qca9377_probe();
+            // SAFETY: As for `poll`; only the presence of the stick is read.
+            if unsafe { (*core::ptr::addr_of!(CONTROLLER)).as_ref() }
+                .is_some_and(|controller| controller.qca9377.is_some())
+            {
+                qca9377_probe();
+            }
         }
         Err(reason) => {
             let _ = writeln!(Console, "usb: {reason}");

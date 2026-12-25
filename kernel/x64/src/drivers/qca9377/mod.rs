@@ -4,6 +4,7 @@
 //! buffers and borrowed slices; they do not allocate or assume a USB host stack.
 
 pub mod bmi;
+pub mod boot;
 pub mod client;
 pub mod htc;
 pub mod transport;
