@@ -1,13 +1,14 @@
 //! USB host controller (xHCI) of the PC, polled.
 //!
 //! Takes the controller over, reports what is plugged into its root ports, and reads
-//! boot keyboards and mice at every timer tick. It runs only on request (`usb` in the
-//! kernel shell), because taking the controller over ends the BIOS emulation of USB
-//! keyboards and mice.
+//! boot keyboards and mice at every timer tick. It runs when the system starts, unless
+//! the settings switch it off. Taking the controller over ends the BIOS emulation of
+//! USB keyboards and mice.
 
 use core::fmt::Write;
 use core::sync::atomic::{compiler_fence, AtomicBool, Ordering};
 
+use mantos_core::settings;
 use mantos_core::usb::{Error, Setup};
 use mantos_core::usb_storage::{find_storage, Endpoints, StorageHost};
 use mantos_core::hid::{
@@ -18,7 +19,7 @@ use mantos_core::hid::{
 use crate::drivers::usb_disk::{self, Pipe, Transfer};
 use crate::drivers::{keyboard, mouse, pci, timer};
 use crate::fault::Console;
-use crate::process::physical;
+use crate::process::{physical, Pc};
 
 const XHCI_CLASS: u32 = 0x0c_03_30;
 const VENDOR_INTEL: u16 = 0x8086;
@@ -1046,11 +1047,30 @@ impl StorageHost<Pipe> for Host<'_> {
     }
 }
 
+/// Does what [`report`] does while the system starts, if there is a controller and
+/// `/MantOS/conf/usb.yml` does not say `driver: off`.
+pub fn start() {
+    if pci::find_class(XHCI_CLASS).is_none() {
+        return;
+    }
+    // SAFETY: Only the shell thread reads settings once the system runs.
+    let on = unsafe {
+        settings::load::<Pc, _>(settings::USB, &mut Console, |text| {
+            settings::usb_driver(text).ok_or(settings::INCOMPLETE)
+        })
+    };
+    if on.unwrap_or(true) {
+        report();
+    } else {
+        let _ = writeln!(Console, "usb: switched off; the command usb starts it");
+    }
+}
+
 /// Takes the controller over and prints the devices at its ports. Once only.
 pub fn report() {
     static DONE: AtomicBool = AtomicBool::new(false);
     if DONE.swap(true, Ordering::Relaxed) {
-        let _ = writeln!(Console, "usb: already listed; restart to list again");
+        let _ = writeln!(Console, "usb: already running; the log shows the devices");
         return;
     }
     let _ = writeln!(Console, "usb: taking over the controller");
