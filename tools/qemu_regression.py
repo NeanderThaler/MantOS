@@ -547,6 +547,9 @@ def _check_settings(telnet_port):
             return _read_until(client, b"\r\nmsh> ").split(b"\r\n", 1)[1]
 
         before = answer("cat /MantOS/conf/network.yml")
+        if not before.startswith(b"address: dhcp\r\n") or b"time: 10.0.2.2\r\n" not in before:
+            raise RuntimeError(f"network.yml has unexpected start: {before!r}")
+        without_time = before.replace(b"time: 10.0.2.2\r\n", b"", 1)
         for command, expected in (
             ("settings set network.time none", b"Saved. This applies after a restart."),
             ("settings get network.time", b"none\r\n"),
@@ -564,8 +567,14 @@ def _check_settings(telnet_port):
             if expected not in output:
                 raise RuntimeError(f"{command!r} answered {output!r}")
         after = answer("cat /MantOS/conf/network.yml")
-        if before != after and b"address: dhcp" in before:
-            raise RuntimeError(f"network.yml changed from {before!r} to {after!r}")
+        if after != without_time:
+            raise RuntimeError(f"network.yml changed from {without_time!r} to {after!r}")
+        output = answer("settings set network.time 10.0.2.2")
+        if b"Saved." not in output:
+            raise RuntimeError(f"settings set network.time answered {output!r}")
+        restored = answer("cat /MantOS/conf/network.yml")
+        if restored != before:
+            raise RuntimeError(f"network.yml changed from {before!r} to {restored!r}")
 
 
 def _check_large_program(telnet_port):
