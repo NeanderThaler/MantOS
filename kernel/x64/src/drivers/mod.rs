@@ -12,5 +12,6 @@ pub mod rtl8168;
 pub mod serial;
 pub mod text_mode;
 pub mod timer;
+pub mod usb_disk;
 pub mod vga;
 pub mod xhci;
