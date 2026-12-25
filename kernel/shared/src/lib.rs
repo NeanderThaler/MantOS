@@ -45,6 +45,8 @@ pub mod terminal_calls;
 pub mod text_log;
 pub mod thread;
 pub mod time;
+pub mod usb;
+pub mod usb_storage;
 pub mod usb_volume;
 pub mod volume;
 pub mod wifi;
