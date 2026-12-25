@@ -2824,11 +2824,15 @@ impl<B: BlockDevice> WritableFileSystem for Fat32<B> {
 }
 
 impl<B: BlockDevice> FileSystem for Fat32<B> {
-    fn list_metadata(
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
+    ) -> Result<(), FileError> {
         self.visit_directory(path, &mut |info| {
             let name = &info.name[..info.name_len];
             if name != b"." && name != b".." {
@@ -2840,7 +2844,6 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
                 );
             }
         })
-        .is_ok()
     }
 
     fn folder_read(
@@ -2875,11 +2878,26 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        self.read_file_range(path, offset, output).ok()
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        self.read_file_range(path, offset, output)
     }
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
-        Fat32::file_size(self, path).ok()
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        Fat32::file_size(self, path)
+            .map(Some)
+            .map_err(FileError::from)
     }
 
     fn file_time(&mut self, path: &str) -> Option<u64> {
@@ -2920,7 +2938,16 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
-        self.directory_exists(path)
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        let path = directory_path(path)?;
+        match self.find_directory(path) {
+            Ok(_) => Ok(true),
+            Err(Fat32Error::File(FileError::NotFound)) => Ok(false),
+            Err(error) => Err(FileError::from(error)),
+        }
     }
 
     fn delete(&mut self, path: &str) -> bool {
