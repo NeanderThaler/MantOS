@@ -223,7 +223,11 @@ impl<T: Transport> Operation<T> {
                 if signature != CSW_SIGNATURE || tag != self.tag || self.actual > self.expected {
                     return Err(Error::Transfer);
                 }
-                if residue as usize != self.expected - self.actual {
+                // A device which fails a command may fill up the data and report that
+                // none of it counts.
+                let residue = residue as usize;
+                let failed = self.csw[12] == 1;
+                if residue > self.expected || (!failed && residue != self.expected - self.actual) {
                     return Err(Error::Transfer);
                 }
                 match self.csw[12] {
@@ -717,4 +721,104 @@ pub fn find_storage(
 
 fn log_reject<T: Transport>(host: &mut impl StorageHost<T>, arguments: &core::fmt::Arguments) {
     host.log(format_args!("storage rejected: {arguments}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Copy)]
+    struct Pipe;
+
+    impl Transport for Pipe {
+        type Transfer = bool;
+
+        fn transfer(&self, input: bool) -> Result<bool, Error> {
+            Ok(input)
+        }
+
+        fn offset(_: &bool) -> usize {
+            0
+        }
+    }
+
+    /// A device which fails its first read with data that fills the whole request,
+    /// and gives no reason that anybody waits for.
+    #[derive(Default)]
+    struct Device {
+        command: u8,
+        tag: [u8; 4],
+        length: u32,
+        data_sent: bool,
+        reads: u32,
+    }
+
+    impl StorageHost<Pipe> for Device {
+        fn bulk_step(
+            &mut self,
+            _: &Pipe,
+            input: &mut bool,
+            data: &mut [u8],
+        ) -> Result<Option<usize>, Error> {
+            if !*input {
+                self.tag.copy_from_slice(&data[4..8]);
+                self.length = u32::from_le_bytes(data[8..12].try_into().unwrap());
+                self.command = data[15];
+                self.data_sent = false;
+                self.reads += u32::from(self.command == 0x28);
+                return Ok(Some(data.len()));
+            }
+            if self.length != 0 && !self.data_sent {
+                self.data_sent = true;
+                data.fill(0);
+                if self.command == 0x25 {
+                    data[3] = 99;
+                    data[6] = 2;
+                }
+                return Ok(Some(data.len()));
+            }
+            let failed = self.command == 0x28 && self.reads == 1;
+            data[..4].copy_from_slice(&CSW_SIGNATURE.to_le_bytes());
+            data[4..8].copy_from_slice(&self.tag);
+            let residue = if failed { self.length } else { 0 };
+            data[8..12].copy_from_slice(&residue.to_le_bytes());
+            data[12] = u8::from(failed);
+            Ok(Some(13))
+        }
+
+        fn request(&mut self, _: &Pipe, _: Setup) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn clear_halt(&mut self, _: &Pipe, _: bool) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn log(&mut self, _: core::fmt::Arguments) {}
+    }
+
+    fn until(
+        storage: &mut Storage<Pipe>,
+        device: &mut Device,
+        data: &mut [u8],
+    ) -> Result<Progress, Error> {
+        for _ in 0..100 {
+            match storage.step(device, data, 0)? {
+                Progress::Pending => {}
+                progress => return Ok(progress),
+            }
+        }
+        Err(Error::Timeout)
+    }
+
+    #[test]
+    fn a_failed_command_with_filled_up_data_keeps_the_device() {
+        let (mut storage, mut device) = (Storage::new(Pipe, 0), Device::default());
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::Initialized));
+        let mut sector = [0; 512];
+        storage.start(Request::Read, 0, 512).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut sector), Ok(Progress::CommandFailed));
+        storage.start(Request::Read, 0, 512).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut sector), Ok(Progress::CommandDone));
+    }
 }

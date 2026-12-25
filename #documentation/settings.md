@@ -77,9 +77,12 @@ The number after `/` is the length of the network part, from 1 to 30. The gatewa
 
 ```yaml
 driver: on
+write: off
 ```
 
 `on` is the default: the PC takes over its USB 3 controller at the start and drives keyboards, mice and a stick itself ([drivers](drivers.md#usb-on-the-pc-xhci)). `off` leaves it to the BIOS, for example for a keyboard behind a hub, which the driver does not reach. Then there is no `/usb`.
+
+`write: on` allows programs to change the files of a stick at `/usb`; the default is `off`. Writing is tried in QEMU only: a fault of the driver can damage the file system of the stick.
 
 ## Startup programs
 

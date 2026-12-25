@@ -66,19 +66,41 @@ pub fn keyboard_layout(text: &str) -> Option<Layout> {
     layout
 }
 
-/// Whether the PC drives its USB 3 controller itself.
-pub fn usb_driver(text: &str) -> Option<bool> {
-    let mut on = None;
+/// What the PC does with USB.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Usb {
+    /// Whether it drives its USB 3 controller itself.
+    pub driver: bool,
+    /// Whether a USB stick may be written to.
+    pub write: bool,
+}
+
+impl Default for Usb {
+    fn default() -> Self {
+        Self { driver: true, write: false }
+    }
+}
+
+/// Reads the text of [`USB`]; a value that is not in it keeps its default.
+pub fn usb(text: &str) -> Option<Usb> {
+    let mut usb = Usb::default();
+    let mut found = false;
     yaml::read(text, &mut |path, value| {
-        on = match (path, value) {
-            (["driver"], Value::Text("on")) => Some(true),
-            (["driver"], Value::Text("off")) => Some(false),
+        let on = match value {
+            Value::Text("on") => true,
+            Value::Text("off") => false,
             _ => return false,
         };
+        match path {
+            ["driver"] => usb.driver = on,
+            ["write"] => usb.write = on,
+            _ => return false,
+        }
+        found = true;
         true
     })
     .ok()?;
-    on
+    found.then_some(usb)
 }
 
 /// Reports each command below `programs`.
@@ -153,11 +175,14 @@ mod tests {
     }
 
     #[test]
-    fn the_usb_driver_is_switched_on_or_off() {
-        assert_eq!(usb_driver("driver: on\n"), Some(true));
-        assert_eq!(usb_driver("# no\ndriver: off"), Some(false));
-        for text in ["", "driver:", "driver: yes", "driver: on\nother: 1"] {
-            assert_eq!(usb_driver(text), None, "{text}");
+    fn usb_is_driven_and_not_written_to_by_default() {
+        let usb_of = |driver, write| Some(Usb { driver, write });
+        assert_eq!(usb("driver: on\n"), usb_of(true, false));
+        assert_eq!(usb("# no\ndriver: off"), usb_of(false, false));
+        assert_eq!(usb("write: on"), usb_of(true, true));
+        assert_eq!(usb("driver: off\nwrite: on"), usb_of(false, true));
+        for text in ["", "driver:", "driver: yes", "driver: on\nother: on"] {
+            assert_eq!(usb(text), None, "{text}");
         }
     }
 

@@ -1047,19 +1047,24 @@ impl StorageHost<Pipe> for Host<'_> {
     }
 }
 
+/// The USB settings, read by the shell thread.
+fn configured() -> settings::Usb {
+    // SAFETY: Only the shell thread reads settings once the system runs.
+    let found = unsafe {
+        settings::load::<Pc, _>(settings::USB, &mut Console, |text| {
+            settings::usb(text).ok_or(settings::INCOMPLETE)
+        })
+    };
+    found.unwrap_or_default()
+}
+
 /// Does what [`report`] does while the system starts, if there is a controller and
-/// `/MantOS/conf/usb.yml` does not say `driver: off`.
+/// the settings do not say `usb.driver: off`.
 pub fn start() {
     if pci::find_class(XHCI_CLASS).is_none() {
         return;
     }
-    // SAFETY: Only the shell thread reads settings once the system runs.
-    let on = unsafe {
-        settings::load::<Pc, _>(settings::USB, &mut Console, |text| {
-            settings::usb_driver(text).ok_or(settings::INCOMPLETE)
-        })
-    };
-    if on.unwrap_or(true) {
+    if configured().driver {
         report();
     } else {
         let _ = writeln!(Console, "usb: switched off; the command usb starts it");
@@ -1084,7 +1089,7 @@ pub fn report() {
             unsafe { *core::ptr::addr_of_mut!(CONTROLLER) = Some(controller) };
             READY.store(true, Ordering::Release);
             if let Some(interface) = interface {
-                usb_disk::mount(interface);
+                usb_disk::mount(interface, configured().write);
             }
         }
         Err(reason) => {
