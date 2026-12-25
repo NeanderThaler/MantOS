@@ -65,6 +65,19 @@ fn names_are_unique_and_defaults_are_valid() {
     }
 }
 
+#[test]
+fn the_usb_settings_share_one_file() {
+    let mut memory = Memory::default();
+    change(&mut memory, &[("usb.write", Some("on"))]).unwrap();
+    change(&mut memory, &[("usb.driver", Some("off"))]).unwrap();
+    assert_eq!(memory.get("usb.write").as_deref(), Some("on"));
+    assert_eq!(memory.get("usb.driver").as_deref(), Some("off"));
+    change(&mut memory, &[("usb.write", None)]).unwrap();
+    // Without it the default counts, and the other value stays.
+    assert_eq!(memory.get("usb.write"), None);
+    assert_eq!(memory.get("usb.driver").as_deref(), Some("off"));
+}
+
 /// The files that come with MantOS must be understood, and stay as they are.
 #[test]
 fn shipped_files_can_be_read_and_changed() {
