@@ -697,6 +697,15 @@ impl Controller {
         pause(5);
     }
 
+    fn power_cycle(&mut self, port: u32) {
+        let off = port_write(self.port(port), 0) & !PORT_POWER;
+        self.set_operational(PORTS + 0x10 * (port as usize - 1), off);
+        pause(50);
+        self.set_port(port, PORT_POWER);
+        wait(|| self.port(port) & CONNECTED != 0);
+        pause(50);
+    }
+
     /// Configures a device that is a storage device, a keyboard or a mouse.
     fn configure(&mut self, slot: u32, speed: u32, mut ring: Ring, input: u64, buffer: u64) {
         let get = |length: u16| {
@@ -1227,6 +1236,9 @@ impl Controller {
                     self.code
                 );
                 if attempt < TRIES {
+                    // A device whose firmware still runs from before a new
+                    // kernel may only answer after it has been without power.
+                    self.power_cycle(port);
                     pause(20);
                     self.reset_port(port);
                 }
@@ -1560,6 +1572,18 @@ impl crate::drivers::qca9377::Transport for QcaTransport {
         with_qca(|controller| controller.qca_send(endpoint, data))
     }
 
+    fn try_bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<Option<usize>, Error> {
+        with_qca(|controller| controller.qca_receive(endpoint, data))
+    }
+
+    fn pause(&mut self) {
+        pause(10);
+    }
+
+    fn now(&mut self) -> u64 {
+        timer::ticks()
+    }
+
     fn bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<usize, Error> {
         let start = timer::ticks();
         loop {
@@ -1599,49 +1623,33 @@ pub fn qca9377_probe() {
     let _ = writeln!(Console, "wifi: built without firmware for the QCA9377");
 }
 
-/// Connects the services of the started firmware.
+/// Starts the interface of the firmware and lists the networks it hears.
 #[cfg(qca_firmware)]
 fn qca9377_connect() {
-    use crate::drivers::qca9377::client::Client;
-    use crate::drivers::qca9377::htc::{SERVICE_HTT_DATA, SERVICE_WMI_CONTROL};
-    let mut transport = QcaTransport;
-    let mut client = Client::new(&mut transport);
-    let mut frame = [0; 2048];
-    let ready = match client.wait_ready(&mut frame) {
-        Ok(ready) => ready,
-        Err(error) => {
-            let _ = writeln!(Console, "wifi: the firmware does not answer: {error:?}");
-            return;
-        }
+    use crate::drivers::qca9377::station::{Networks, Station};
+    static mut TRANSPORT: QcaTransport = QcaTransport;
+    static mut FRAME: [u8; 4096] = [0; 4096];
+    // SAFETY: Only the thread which starts USB runs this, once.
+    let (transport, frame) = unsafe {
+        (&mut *core::ptr::addr_of_mut!(TRANSPORT), &mut *core::ptr::addr_of_mut!(FRAME))
     };
-    let _ = writeln!(Console, "wifi: ready, {ready:?}");
-    for service in [SERVICE_HTT_DATA, SERVICE_WMI_CONTROL] {
-        match client.connect_service(service, &mut frame) {
-            Ok(response) => {
-                let _ = writeln!(Console, "wifi: service {service:#x}: {response:?}");
-            }
-            Err(error) => {
-                let _ = writeln!(Console, "wifi: service {service:#x}: {error:?}");
-                return;
-            }
-        }
+    let mut networks = Networks::new();
+    let result = Station::start(transport, frame, &mut Console).and_then(|mut station| {
+        let [a, b, c, d, e, f] = station.address;
+        let _ = writeln!(Console, "wifi: address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
+        station.create()?;
+        station.scan(&mut networks)
+    });
+    if let Err(error) = result {
+        let _ = writeln!(Console, "wifi: {}", error.0);
     }
-    if let Err(error) = client.setup_complete(&mut frame) {
-        let _ = writeln!(Console, "wifi: setup: {error:?}");
-        return;
-    }
-    // What the firmware says next tells what it can do.
-    use crate::drivers::qca9377::Transport;
-    for _ in 0..4 {
-        match transport.bulk_in(0x82, &mut frame) {
-            Ok(length) => {
-                let _ = writeln!(Console, "wifi: event of {length} bytes: {:02x?}", &frame[..length.min(24)]);
-            }
-            Err(error) => {
-                let _ = writeln!(Console, "wifi: no more events: {error:?}");
-                break;
-            }
-        }
+    for network in networks.list.iter().flatten() {
+        let name = core::str::from_utf8(&network.ssid[..network.ssid_length]).unwrap_or("?");
+        let _ = writeln!(
+            Console,
+            "wifi: network '{name}' at {} MHz, signal {}",
+            network.frequency, network.snr
+        );
     }
 }
 

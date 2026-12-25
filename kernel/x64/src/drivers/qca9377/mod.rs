@@ -7,8 +7,11 @@ pub mod bmi;
 pub mod boot;
 pub mod client;
 pub mod htc;
+pub mod station;
+
 pub mod htt;
 pub mod transport;
 pub mod wmi;
+pub mod wmi_tlv;
 
 pub use transport::Transport;
