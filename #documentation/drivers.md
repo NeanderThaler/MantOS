@@ -40,13 +40,13 @@ The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as
 
 ## USB on the PC (xHCI)
 
-The driver lists what is plugged in, reads boot keyboards and mice, and reads one storage device. It runs only when `usb` is typed in the kernel shell, once per start, because it takes the controller away from the BIOS: what the BIOS showed as PS/2 devices stops, and only what the driver set up works afterwards. A PS/2 keyboard keeps working.
+The driver lists what is plugged in, reads boot keyboards and mice, and reads one storage device. It runs when the system starts, or when `usb` is typed in the kernel shell, once per start. It takes the controller away from the BIOS: what the BIOS showed as PS/2 devices stops, and only what the driver set up works afterwards, so keyboards and mice behind a hub stop working. A PS/2 keyboard keeps working. `settings set usb.driver off` ([settings](settings.md)) leaves the controller to the BIOS.
 
 It finds the controller by its PCI class, asks the BIOS to release it, moves the ports of Intel 7 and 8 series boards from the EHCI controllers to it, resets it, and prints vendor, product, class and speed of each device at a root port. Keyboards and mice are set to the boot protocol; their reports are read at every timer tick, decoded by the shared [hid.rs](../kernel/shared/src/hid.rs) and put into the same queues as PS/2 input. A fourth byte of a mouse report is taken as the wheel. Devices behind hubs and EHCI controllers are not read, keyboard LEDs stay off, and a device plugged in later is not seen. Everything is polled; its memory comes from the page allocator, and its registers are mapped uncached into the direct map.
 
 The first storage device (bulk-only, 512-byte sectors) with exactly one FAT32 partition appears at `/usb`, **read only**: [usb_disk.rs](../kernel/x64/src/drivers/usb_disk.rs) refuses every sector write, and [read_only.rs](../kernel/shared/src/read_only.rs) every change of a file. The protocol and the volume are the ones of the Pi. A read is polled to its end while the other programs wait; input and network go on. The system still runs from its copy in memory, also if this is the boot stick. Removal is not noticed; reads then fail. A device that cannot be read is tried three times, after the first one asked once before it gets its address; after the address the driver waits, which the card reader of the tested board needs. Read on that board from a USB 2 card reader.
 
-In QEMU: `-device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-mouse,bus=x.0`. QEMU then sends its keystrokes to the USB keyboard, so `usb` cannot be typed there.
+In QEMU: `-device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-mouse,bus=x.0`. QEMU then sends its keystrokes to the USB keyboard.
 
 ## USB HID input foundation
 
