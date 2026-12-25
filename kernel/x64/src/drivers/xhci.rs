@@ -1,13 +1,19 @@
 //! USB host controller (xHCI) of the PC, polled.
 //!
-//! First stage: take the controller over and report what is plugged into its root
-//! ports. It runs only on request (`usb` in the kernel shell), because taking the
-//! controller over ends the BIOS emulation of USB keyboards and mice.
+//! Takes the controller over, reports what is plugged into its root ports, and reads
+//! boot keyboards and mice at every timer tick. It runs only on request (`usb` in the
+//! kernel shell), because taking the controller over ends the BIOS emulation of USB
+//! keyboards and mice.
 
 use core::fmt::Write;
 use core::sync::atomic::{compiler_fence, AtomicBool, Ordering};
 
-use crate::drivers::{pci, timer};
+use mantos_core::hid::{
+    find_boot_hids, BootKeyboard, Endpoint, HidInterface, KeyEvents, MouseEvent,
+    BOOT_KEYBOARD_REPORT_LEN,
+};
+
+use crate::drivers::{keyboard, mouse, pci, timer};
 use crate::fault::Console;
 use crate::process::physical;
 
@@ -39,12 +45,14 @@ const PORT_KEEP: u32 = 0x0e00_c3e0;
 const PORT_CHANGES: u32 = 0x00fe_0000;
 
 // Transfer request blocks.
+const TRB_NORMAL: u32 = 1;
 const TRB_SETUP: u32 = 2;
 const TRB_DATA: u32 = 3;
 const TRB_STATUS: u32 = 4;
 const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
 const TRB_ADDRESS_DEVICE: u32 = 11;
+const TRB_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_EVALUATE_CONTEXT: u32 = 13;
 const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_COMMAND_COMPLETION: u32 = 33;
@@ -53,11 +61,13 @@ const TOGGLE_CYCLE: u32 = 1 << 1;
 const INTERRUPT_ON_COMPLETION: u32 = 1 << 5;
 const IMMEDIATE_DATA: u32 = 1 << 6;
 const DIRECTION_IN: u32 = 1 << 16;
+const INTERRUPT_ON_SHORT: u32 = 1 << 2;
 const SUCCESS: u32 = 1;
 const SHORT_PACKET: u32 = 13;
 
 const RING_ENTRIES: usize = 256;
 const MAX_SLOTS: u32 = 16;
+const MAX_INPUTS: usize = 8;
 /// Hundredths of a second.
 const TIME_LIMIT: u64 = 100;
 
@@ -107,6 +117,85 @@ fn speed_name(speed: u32) -> &'static str {
         3 => "high speed",
         4 => "super speed",
         _ => "faster than super speed",
+    }
+}
+
+/// The polling interval of an interrupt endpoint as a power of two of 125 µs.
+fn interval(speed: u32, told: u8) -> u32 {
+    match speed {
+        // Full and low speed tell milliseconds.
+        1 | 2 => (u32::from(told.max(1)) * 8).ilog2().clamp(3, 10),
+        _ => u32::from(told.clamp(1, 16)) - 1,
+    }
+}
+
+/// What a boot mouse sent. Most send the wheel as a fourth byte.
+fn mouse_report(report: &[u8]) -> Option<MouseEvent> {
+    let mut event = MouseEvent::from_boot_report(report).ok()?;
+    event.wheel = report.get(3).map_or(0, |steps| i16::from(*steps as i8));
+    Some(event)
+}
+
+fn send_keys(events: KeyEvents) {
+    for event in events.as_slice() {
+        if event.extended {
+            keyboard::take(0xe0);
+        }
+        keyboard::take(if event.pressed { event.scancode } else { event.scancode | 0x80 });
+    }
+}
+
+fn send_mouse(event: MouseEvent) {
+    mouse::enqueue(mouse::MouseEvent {
+        dx: event.dx,
+        dy: event.dy,
+        left: event.left,
+        right: event.right,
+        middle: event.middle,
+        overflow: event.overflow,
+        wheel: event.wheel,
+    });
+}
+
+/// One interrupt endpoint of a keyboard or mouse.
+struct Input {
+    slot: u32,
+    endpoint: u32,
+    ring: Ring,
+    buffer: u64,
+    length: u32,
+    /// `None` for a mouse.
+    keyboard: Option<BootKeyboard>,
+}
+
+impl Input {
+    /// A report of `count` bytes has arrived in the buffer.
+    fn report(&mut self, count: usize, now_ms: u64) {
+        let mut bytes = [0u8; BOOT_KEYBOARD_REPORT_LEN];
+        let count = count.min(bytes.len());
+        for (index, byte) in bytes[..count].iter_mut().enumerate() {
+            *byte = load(self.buffer, index);
+        }
+        match self.keyboard.as_mut() {
+            Some(keys) => {
+                if let Ok(events) = keys.decode(&bytes[..count], now_ms) {
+                    send_keys(events);
+                }
+            }
+            None => {
+                if let Some(event) = mouse_report(&bytes[..count]) {
+                    send_mouse(event);
+                }
+            }
+        }
+    }
+
+    /// The device is gone or fails: nothing stays pressed.
+    fn release(&mut self) {
+        match self.keyboard.as_mut() {
+            Some(keys) => send_keys(keys.release_all()),
+            None => send_mouse(MouseEvent::EMPTY),
+        }
     }
 }
 
@@ -176,7 +265,6 @@ impl Ring {
 }
 
 struct Controller {
-    registers: u64,
     operational: u64,
     doorbells: u64,
     runtime: u64,
@@ -187,6 +275,7 @@ struct Controller {
     events: u64,
     event_next: usize,
     event_cycle: u32,
+    inputs: [Option<Input>; MAX_INPUTS],
 }
 
 impl Controller {
@@ -264,20 +353,31 @@ impl Controller {
         (event.status >> 24 == SUCCESS).then_some(event.control >> 24)
     }
 
-    /// Reads up to 4096 bytes into `buffer` with a control transfer.
-    fn control_in(&mut self, slot: u32, ring: &mut Ring, setup: [u8; 8], buffer: u64) -> bool {
-        let length = u16::from_le_bytes([setup[6], setup[7]]);
-        ring.push(
-            u64::from_le_bytes(setup),
-            8,
-            TRB_SETUP << 10 | IMMEDIATE_DATA | 3 << 16,
-        );
-        ring.push(buffer, u32::from(length), TRB_DATA << 10 | DIRECTION_IN);
-        let status = ring.push(0, 0, TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION);
+    /// A control transfer on the default endpoint: reads up to 4096 bytes into
+    /// `buffer`, or with a length of 0 only sends the request.
+    fn control(&mut self, slot: u32, ring: &mut Ring, setup: [u8; 8], buffer: u64) -> bool {
+        let length = u32::from(u16::from_le_bytes([setup[6], setup[7]]));
+        let kind = if length == 0 { 0 } else { 3 << 16 };
+        ring.push(u64::from_le_bytes(setup), 8, TRB_SETUP << 10 | IMMEDIATE_DATA | kind);
+        if length != 0 {
+            ring.push(buffer, length, TRB_DATA << 10 | DIRECTION_IN);
+        }
+        let back = if length == 0 { DIRECTION_IN } else { 0 };
+        ring.push(0, 0, TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back);
         compiler_fence(Ordering::SeqCst);
         self.write(self.doorbells + u64::from(slot) * 4, 1);
-        self.answer(TRB_TRANSFER_EVENT, status)
-            .is_some_and(|event| matches!(event.status >> 24, SUCCESS | SHORT_PACKET))
+        let start = timer::ticks();
+        while timer::ticks().wrapping_sub(start) <= TIME_LIMIT {
+            if let Some(event) = self.event() {
+                if event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
+                    && event.control >> 24 == slot
+                    && event.control >> 16 & 0x1f == 1
+                {
+                    return matches!(event.status >> 24, SUCCESS | SHORT_PACKET);
+                }
+            }
+        }
+        false
     }
 
     /// Gives the device on a port an address and reports what it says it is.
@@ -301,7 +401,7 @@ impl Controller {
 
         // GET_DESCRIPTOR (device): the first 8 bytes hold the real packet size.
         let get = |length: u8| [0x80, 6, 0, 1, 0, 0, length, 0];
-        if !self.control_in(slot, &mut ring, get(8), buffer) {
+        if !self.control(slot, &mut ring, get(8), buffer) {
             return None;
         }
         let told = u32::from(load::<u8>(buffer, 7));
@@ -312,18 +412,157 @@ impl Controller {
             store(input, endpoint + 4, 3u32 << 1 | 4 << 3 | packet << 16);
             self.command(input, TRB_EVALUATE_CONTEXT << 10 | slot << 24)?;
         }
-        if !self.control_in(slot, &mut ring, get(18), buffer) {
+        if !self.control(slot, &mut ring, get(18), buffer) {
             return None;
         }
         let vendor = u16::from_le(load::<u16>(buffer, 8));
         let product = u16::from_le(load::<u16>(buffer, 10));
         let class = load::<u8>(buffer, 4);
-        let _ = writeln!(
+        let _ = write!(
             Console,
             "usb: port {port}: {vendor:04x}:{product:04x} class {class:02x}, {}",
             speed_name(speed)
         );
+        self.set_up_inputs(slot, speed, &mut ring, input, buffer);
+        let _ = writeln!(Console);
         Some(())
+    }
+
+    /// Configures the boot keyboard and mouse interfaces of a device, if it has any.
+    fn set_up_inputs(&mut self, slot: u32, speed: u32, ring: &mut Ring, input: u64, buffer: u64) {
+        let get = |length: u16| {
+            let [low, high] = length.to_le_bytes();
+            [0x80, 6, 0, 2, 0, 0, low, high]
+        };
+        if !self.control(slot, ring, get(9), buffer) {
+            return;
+        }
+        let total = u16::from_le(load::<u16>(buffer, 2)).clamp(9, 4096);
+        if !self.control(slot, ring, get(total), buffer) {
+            return;
+        }
+        let descriptor =
+            unsafe { core::slice::from_raw_parts(pointer::<u8>(buffer, 0), usize::from(total)) };
+        let Ok(found) = find_boot_hids(descriptor) else {
+            return;
+        };
+        let mut new: [Option<(Input, Endpoint)>; MAX_INPUTS] = [const { None }; MAX_INPUTS];
+        let free = self.inputs.iter().filter(|input| input.is_none()).count();
+        let (mut add, mut last, mut configuration) = (1u32, 1u32, 0);
+        for index in 0..found.len().min(free) {
+            let Some(hid) = found.get(index) else {
+                continue;
+            };
+            let endpoint = 2 * u32::from(hid.input.number) + 1;
+            let (Some(ring), Some(buffer)) = (Ring::new(), page()) else {
+                return;
+            };
+            let packet = u32::from(hid.input.max_packet_size);
+            let at = (endpoint as usize + 1) * self.context_size;
+            store(input, at, interval(speed, hid.input.interval) << 16);
+            // Interrupt IN, three tries.
+            store(input, at + 4, 3u32 << 1 | 7 << 3 | packet << 16);
+            store(input, at + 8, ring.page | u64::from(CYCLE));
+            store(input, at + 16, packet << 16 | packet);
+            add |= 1 << endpoint;
+            last = last.max(endpoint);
+            configuration = hid.configuration;
+            let keyboard = (hid.hid == HidInterface::Keyboard).then(BootKeyboard::new);
+            let length = packet;
+            new[index] = Some((
+                Input { slot, endpoint, ring, buffer, length, keyboard },
+                hid.input,
+            ));
+        }
+        if add == 1 {
+            return;
+        }
+        store(input, 4, add);
+        let slot_context = self.context_size;
+        store(input, slot_context, speed << 20 | last << 27);
+        if self.command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24).is_none()
+            || !self.control(slot, ring, [0, 9, configuration, 0, 0, 0, 0, 0], buffer)
+        {
+            let _ = write!(Console, ", cannot configure");
+            return;
+        }
+        for index in 0..found.len().min(free) {
+            let Some(hid) = found.get(index) else {
+                continue;
+            };
+            // SET_PROTOCOL: the fixed boot reports.
+            let boot = [0x21, 0x0b, 0, 0, hid.interface, 0, 0, 0];
+            if !self.control(slot, ring, boot, buffer) {
+                let _ = write!(Console, ", cannot select the boot protocol");
+                return;
+            }
+        }
+        for (input, _) in new.into_iter().flatten() {
+            let _ = write!(
+                Console,
+                ", {}",
+                if input.keyboard.is_some() { "keyboard" } else { "mouse" }
+            );
+            if let Some(place) = self.inputs.iter_mut().find(|place| place.is_none()) {
+                *place = Some(input);
+            }
+        }
+    }
+
+    /// Asks for the next report of one input.
+    fn arm(&mut self, index: usize) {
+        let Some(input) = self.inputs[index].as_mut() else {
+            return;
+        };
+        input.ring.push(
+            input.buffer,
+            input.length,
+            TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | INTERRUPT_ON_SHORT,
+        );
+        let (slot, endpoint) = (input.slot, input.endpoint);
+        compiler_fence(Ordering::SeqCst);
+        self.write(self.doorbells + u64::from(slot) * 4, endpoint);
+    }
+
+    /// Takes the reports that have arrived. True if there was input.
+    fn poll(&mut self, now_ms: u64) -> bool {
+        let mut any = false;
+        for _ in 0..32 {
+            let Some(event) = self.event() else {
+                break;
+            };
+            if event.control >> 10 & 0x3f != TRB_TRANSFER_EVENT {
+                continue;
+            }
+            let (slot, endpoint) = (event.control >> 24, event.control >> 16 & 0x1f);
+            let Some(index) = self.inputs.iter().position(|input| {
+                input
+                    .as_ref()
+                    .is_some_and(|input| input.slot == slot && input.endpoint == endpoint)
+            }) else {
+                continue;
+            };
+            any = true;
+            let Some(input) = self.inputs[index].as_mut() else {
+                continue;
+            };
+            if matches!(event.status >> 24, SUCCESS | SHORT_PACKET) {
+                let count = input.length.saturating_sub(event.status & 0x00ff_ffff);
+                input.report(count as usize, now_ms);
+                self.arm(index);
+            } else {
+                input.release();
+                self.inputs[index] = None;
+            }
+        }
+        for input in self.inputs.iter_mut().flatten() {
+            if let Some(keys) = input.keyboard.as_mut() {
+                let events = keys.repeat(now_ms);
+                any |= !events.is_empty();
+                send_keys(events);
+            }
+        }
+        any
     }
 
     fn start(&mut self) -> bool {
@@ -432,7 +671,6 @@ fn open() -> Result<Controller, &'static str> {
     }
     let no_memory = "no memory";
     let mut controller = Controller {
-        registers,
         operational: registers + length,
         doorbells: registers + u64::from(read(0x14) & !0x3),
         runtime: registers + u64::from(read(0x18) & !0x1f),
@@ -443,6 +681,7 @@ fn open() -> Result<Controller, &'static str> {
         events: page().ok_or(no_memory)?,
         event_next: 0,
         event_cycle: CYCLE,
+        inputs: [const { None }; MAX_INPUTS],
     };
     if !controller.start() {
         return Err("the controller does not reset");
@@ -479,6 +718,21 @@ fn open() -> Result<Controller, &'static str> {
     Ok(controller)
 }
 
+/// Set once the inputs are armed; from then on only the timer touches the controller.
+static mut CONTROLLER: Option<Controller> = None;
+static READY: AtomicBool = AtomicBool::new(false);
+
+/// Called at every timer tick. True if a keyboard or mouse sent something.
+pub fn poll() -> bool {
+    if !READY.load(Ordering::Acquire) {
+        return false;
+    }
+    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
+    controller
+        .as_mut()
+        .is_some_and(|controller| controller.poll(timer::ticks().wrapping_mul(10)))
+}
+
 /// Takes the controller over and prints the devices at its ports. Once only.
 pub fn report() {
     static DONE: AtomicBool = AtomicBool::new(false);
@@ -488,7 +742,14 @@ pub fn report() {
     }
     let _ = writeln!(Console, "usb: taking over the controller");
     match open() {
-        Ok(mut controller) => controller.scan(),
+        Ok(mut controller) => {
+            controller.scan();
+            for index in 0..MAX_INPUTS {
+                controller.arm(index);
+            }
+            unsafe { *core::ptr::addr_of_mut!(CONTROLLER) = Some(controller) };
+            READY.store(true, Ordering::Release);
+        }
         Err(reason) => {
             let _ = writeln!(Console, "usb: {reason}");
         }
@@ -511,6 +772,22 @@ mod tests {
         let status = CONNECTED | ENABLED | PORT_POWER | PORT_CHANGES;
         assert_eq!(port_write(status, PORT_RESET), PORT_POWER | PORT_RESET);
         assert_eq!(port_write(status, PORT_CHANGES), PORT_POWER | PORT_CHANGES);
+    }
+
+    #[test]
+    fn intervals_are_powers_of_two_of_125_microseconds() {
+        assert_eq!(interval(2, 10), 6);
+        assert_eq!(interval(1, 1), 3);
+        assert_eq!(interval(1, 255), 10);
+        assert_eq!(interval(3, 4), 3);
+        assert_eq!(interval(3, 0), 0);
+    }
+
+    #[test]
+    fn a_fourth_mouse_byte_is_the_wheel() {
+        assert_eq!(mouse_report(&[1, 2, 3, 0xff]).map(|event| event.wheel), Some(-1));
+        assert_eq!(mouse_report(&[0, 0, 0]).map(|event| event.wheel), Some(0));
+        assert_eq!(mouse_report(&[0, 0]), None);
     }
 
     #[test]
