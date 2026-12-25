@@ -13,3 +13,4 @@ pub mod serial;
 pub mod text_mode;
 pub mod timer;
 pub mod vga;
+pub mod xhci;
