@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 mantos-sdk = { path = "../sdk" }
+mantos-settings = { path = "../settings" }
 mantos-gui = { path = "../gui" }
 
 [profile.release]
