@@ -378,6 +378,7 @@ class Neighbor:
             print("PI PIPE/WAIT THREADS: ok")
         for command, expected in (
             (b"threads-fault", b"Program stopped by a fault"),
+            (b"stack-overflow", b"Program stopped by a fault"),
             (b"threads-exit", b"Program ended with status 7"),
         ):
             telnet.send(b"worker " + command + b"\r\n")

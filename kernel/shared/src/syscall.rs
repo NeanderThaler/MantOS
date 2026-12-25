@@ -64,6 +64,7 @@ pub const SYS_UDP_RECV: u64 = 47;
 pub const SYS_UDP_CLOSE: u64 = 48;
 pub const SYS_MEMORY_MAP: u64 = 49;
 pub const SYS_MEMORY_UNMAP: u64 = 50;
+pub const SYS_MEMORY_GUARD: u64 = 137;
 pub const SYS_TERMINAL_RESIZE: u64 = 51;
 pub const SYS_CONSOLE_SIZE: u64 = 52;
 pub const SYS_WAIT_EVENT: u64 = 53;

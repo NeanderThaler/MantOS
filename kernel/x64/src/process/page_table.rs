@@ -3,6 +3,8 @@ pub const WRITE: u64 = 1 << 1;
 pub const USER: u64 = 1 << 2;
 pub const PRESENT_USER: u64 = PRESENT | WRITE | USER;
 pub const SHARED_PAGE: u64 = 1 << 9;
+// Closed to the program, but its page belongs to it.
+pub const GUARD_PAGE: u64 = 1 << 10;
 pub const NOT_EXECUTE: u64 = 1 << 63;
 pub const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 pub const LARGE_PAGE: u64 = 1 << 7;
