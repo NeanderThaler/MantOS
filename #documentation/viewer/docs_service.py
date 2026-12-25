@@ -74,6 +74,7 @@ SECTIONS = {
         "runtime-module-updates": "Kernel modules",
         "msh-mcp-plan": "msh over MCP",
         "rust-plan": "Rust on MantOS",
+        "std": "Standard library trial",
     },
 }
 CURATED = {key + ".md": (section, title) for section, pages in SECTIONS.items() for key, title in pages.items()}

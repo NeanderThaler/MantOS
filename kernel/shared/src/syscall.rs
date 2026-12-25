@@ -138,6 +138,10 @@ pub const SYS_THREAD_EXIT: u64 = 128;
 pub const SYS_FUTEX_WAIT: u64 = 129;
 pub const SYS_FUTEX_WAKE: u64 = 130;
 pub const SYS_THREAD_NUMBER: u64 = 131;
+pub const SYS_PIPE_READ: u64 = 132;
+pub const SYS_PIPE_WRITE: u64 = 133;
+pub const SYS_START: u64 = 134;
+pub const SYS_SHARE_DISCARD: u64 = 135;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -158,6 +162,17 @@ fn negative(error: i32) -> u64 {
 /// Answers a call, or returns -1 for an unknown number.
 pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
     runtime::reap_finished_threads::<T>();
+    if number != SYS_SHARE_UNMAP && number != SYS_SHARE_DISCARD {
+        crate::messages::retry_discards::<T>();
+    }
+    let result = dispatch_inner::<T>(number, first, second, third);
+    if number != SYS_SHARE_DISCARD {
+        crate::messages::retry_discards::<T>();
+    }
+    result
+}
+
+fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
     match number {
         SYS_EXIT => runtime::exit::<T>(first as i32),
         SYS_RUN => started::<T>(run::<T>(first, 0, 0)),
@@ -169,6 +184,9 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_FUTEX_WAIT => crate::thread::futex_wait::<T>(first, second as u32, third as u32),
         SYS_FUTEX_WAKE => crate::thread::futex_wake::<T>(first, second as u32),
         SYS_THREAD_NUMBER => crate::thread::number::<T>(),
+        SYS_PIPE_READ => crate::io::pipe_read_call::<T>(first, second, third),
+        SYS_PIPE_WRITE => crate::io::pipe_write_call::<T>(first, second, third),
+        SYS_START => started::<T>(start_owned::<T>(first, second)),
         SYS_KILL => kill::<T>(first),
         SYS_INTERRUPTED => interrupted::<T>(),
         SYS_YIELD => {
@@ -215,6 +233,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_SHARE_CREATE => crate::messages::share_create::<T>(first, second) as u64,
         SYS_SHARE_MAP => crate::messages::share_map_call::<T>(first) as u64,
         SYS_SHARE_UNMAP => crate::messages::share_unmap_call::<T>(first) as u64,
+        SYS_SHARE_DISCARD => crate::messages::share_discard_call::<T>(first) as u64,
         SYS_DNS_SERVER => T::network(|stack| u64::from(stack.dns_server())),
         SYS_WRITE_CHAR => console::write_char::<T>(first as u8),
         SYS_WRITE_BYTES => console::write_bytes::<T>(first, second),
@@ -564,6 +583,74 @@ fn run_context<T: Target>(address: u64) -> u64 {
         Err(error @ (ERROR_FULL | ERROR_NOT_FOUND)) => negative(error),
         Err(_) => ERROR_INVALID_PATH,
     }
+}
+
+#[repr(C)]
+struct StartTrailing {
+    envp: u64,
+    envc: u64,
+    directory: u64,
+}
+
+#[inline(never)]
+pub(crate) fn start_owned<T: Target>(address: u64, result: u64) -> u64 {
+    let mut options = crate::io::StartOptions {
+        path: 0,
+        argv: 0,
+        argc: 0,
+        input: crate::io::StreamSpec { kind: 0, handle: 0, path: 0 },
+        output: crate::io::StreamSpec { kind: 0, handle: 0, path: 0 },
+        error: crate::io::StreamSpec { kind: 0, handle: 0, path: 0 },
+        group: 0,
+    };
+    if !T::copy_from_user(address, unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut options as *mut crate::io::StartOptions).cast::<u8>(),
+            size_of::<crate::io::StartOptions>(),
+        )
+    }) {
+        return ERROR_INVALID_PATH;
+    }
+    let trailing_address = match address.checked_add(size_of::<crate::io::StartOptions>() as u64) {
+        Some(address) => address,
+        None => return ERROR_INVALID_PATH,
+    };
+    let mut trailing = StartTrailing { envp: 0, envc: 0, directory: 0 };
+    if !T::copy_from_user(trailing_address, unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut trailing as *mut StartTrailing).cast::<u8>(),
+            size_of::<StartTrailing>(),
+        )
+    }) {
+        return ERROR_INVALID_PATH;
+    }
+    let Some(mut launch) = RunInput::<T>::new() else { return ERROR_INVALID_PATH };
+    if copy_path_input(&mut launch, options.path).is_none()
+        || copy_texts(&mut launch, options.argv, options.argc).is_none()
+    {
+        return ERROR_INVALID_PATH;
+    }
+    let Some(mut environment) = RunInput::<T>::new() else { return ERROR_INVALID_PATH };
+    if copy_packed(&mut environment, trailing.envp, trailing.envc).is_none() {
+        return ERROR_INVALID_PATH;
+    }
+    let mut directory_buffer = [0; PATH_CAPACITY];
+    let directory = if trailing.directory == 0 {
+        None
+    } else {
+        match copy_path::<T>(trailing.directory, &mut directory_buffer) {
+            Some(path) => Some(path),
+            None => return ERROR_INVALID_PATH,
+        }
+    };
+    crate::io::run_stream_options::<T>(
+        options,
+        launch.path(),
+        &launch,
+        Some(&environment),
+        directory,
+        result,
+    )
 }
 
 fn environment_count<T: Target>() -> u64 {

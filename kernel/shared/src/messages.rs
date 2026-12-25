@@ -132,6 +132,7 @@ struct Shared {
 
 struct Handle {
     next: *mut Handle,
+    discard_next: *mut Handle,
     owner: u32,
     number: u64,
     shared: *mut Shared,
@@ -141,12 +142,15 @@ struct Handle {
     step: usize,
     /// Rollback is needed after a failed create or map.
     failed: bool,
+    /// Cleanup was requested by Drop or failed creation.
+    discarding: bool,
 }
 
 pub struct Messages {
     services: *mut Service,
     next_request: u64,
     next_handle: u64,
+    discards: *mut Handle,
 }
 
 fn process<T: Target, R>(id: u32, operation: impl FnOnce(&mut Process) -> R) -> Option<R> {
@@ -225,6 +229,7 @@ impl Messages {
             services: core::ptr::null_mut(),
             next_request: 0,
             next_handle: 0,
+            discards: core::ptr::null_mut(),
         }
     }
 
@@ -400,6 +405,54 @@ impl Messages {
         });
     }
 
+    fn link_discard(&mut self, handle: *mut Handle) {
+        if unsafe { (*handle).discarding } {
+            return;
+        }
+        unsafe {
+            (*handle).discarding = true;
+            (*handle).discard_next = self.discards;
+        }
+        self.discards = handle;
+    }
+
+    fn unlink_discard(&mut self, handle: *mut Handle) {
+        if !unsafe { (*handle).discarding } {
+            return;
+        }
+        unlink(
+            &mut self.discards,
+            handle,
+            |place| unsafe { (*place).discard_next },
+            |previous, next| unsafe { (*previous).discard_next = next },
+        );
+        unsafe {
+            (*handle).discarding = false;
+            (*handle).discard_next = core::ptr::null_mut();
+        }
+    }
+
+    /// Selects one handle and moves it behind the others for round-robin retries.
+    fn rotate_discard(&mut self) -> Option<(u32, u64)> {
+        let handle = self.discards;
+        if handle.is_null() {
+            return None;
+        }
+        let next = unsafe { (*handle).discard_next };
+        let selected = unsafe { ((*handle).owner, (*handle).number) };
+        if next.is_null() {
+            return Some(selected);
+        }
+        self.discards = next;
+        unsafe { (*handle).discard_next = core::ptr::null_mut() };
+        let mut tail = self.discards;
+        while !unsafe { (*tail).discard_next }.is_null() {
+            tail = unsafe { (*tail).discard_next };
+        }
+        unsafe { (*tail).discard_next = handle };
+        Some(selected)
+    }
+
     fn unlink_handle<T: Target>(handle: *mut Handle) {
         let owner = unsafe { (*handle).owner };
         process::<T, _>(owner, |p| {
@@ -435,6 +488,7 @@ impl Messages {
         if handle.is_null() {
             return;
         }
+        self.unlink_discard(handle);
         Self::unlink_handle::<T>(handle);
         let shared = unsafe { (*handle).shared };
         unsafe { (*shared).references -= 1 };
@@ -539,6 +593,7 @@ impl Messages {
         let number = self.number(true).ok_or(Error::NoMemory)?;
         let handle = Self::allocate::<T, Handle>(Handle {
             next: core::ptr::null_mut(),
+            discard_next: core::ptr::null_mut(),
             owner: destination,
             number,
             shared: unsafe { (*source).shared },
@@ -547,6 +602,7 @@ impl Messages {
             state: UNMAPPED,
             step: 0,
             failed: false,
+            discarding: false,
         })
         .ok_or(Error::NoMemory)?;
         unsafe { (*(*source).shared).references += 1 };
@@ -930,12 +986,15 @@ impl Messages {
         }
     }
 
-    fn unmap_pages<T: Target>(owner: u32, number: u64) -> Result<()> {
+    fn unmap_pages<T: Target>(owner: u32, number: u64, deferred: bool) -> Result<()> {
         loop {
             let done = locked::<T, _>(|messages| {
                 let handle = messages
                     .handle::<T>(owner, number)
                     .ok_or(Error::InvalidHandle)?;
+                if deferred && !unsafe { (*handle).discarding } {
+                    return Err(Error::InvalidHandle);
+                }
                 let shared = unsafe { (*handle).shared };
                 if unsafe { (*handle).failed } {
                     if rollback_page::<T>(handle)? {
@@ -1438,6 +1497,7 @@ pub fn share_create<T: Target>(length: u64, output: u64) -> i64 {
         };
         let handle = match Messages::allocate::<T, Handle>(Handle {
             next: core::ptr::null_mut(),
+            discard_next: core::ptr::null_mut(),
             owner,
             number,
             shared,
@@ -1446,6 +1506,7 @@ pub fn share_create<T: Target>(length: u64, output: u64) -> i64 {
             state: CREATING,
             step: 0,
             failed: false,
+            discarding: false,
         }) {
             Some(handle) => handle,
             None => {
@@ -1507,9 +1568,50 @@ pub fn share_unmap_call<T: Target>(address: u64) -> i64 {
 }
 
 pub fn share_unmap<T: Target>(handle: u64) -> i64 {
-    let result = Messages::unmap_pages::<T>(T::current_id(), handle);
+    let owner = T::current_id();
+    locked::<T, _>(|messages| {
+        if let Some(handle) = messages.handle::<T>(owner, handle) {
+            messages.unlink_discard(handle);
+        }
+    });
+    let result = Messages::unmap_pages::<T>(owner, handle, false);
     T::notify(EVENT_MESSAGE);
     answer(result, |_| 0)
+}
+
+pub fn share_discard_call<T: Target>(address: u64) -> i64 {
+    match share_handle::<T>(address) {
+        Ok(handle) => share_discard::<T>(handle),
+        Err(error) => error as i64,
+    }
+}
+
+/// Starts cleanup without waiting for a thread that may hold a user buffer.
+/// A busy handle stays on the deferred list for a later syscall boundary.
+pub fn share_discard<T: Target>(handle: u64) -> i64 {
+    let owner = T::current_id();
+    let result = locked::<T, _>(|messages| -> Result<()> {
+        let handle = messages
+            .handle::<T>(owner, handle)
+            .ok_or(Error::InvalidHandle)?;
+        messages.link_discard(handle);
+        Ok(())
+    });
+    if let Err(error) = result {
+        return error as i64;
+    }
+    let result = Messages::unmap_pages::<T>(owner, handle, true);
+    T::notify(EVENT_MESSAGE);
+    answer(result, |_| 0)
+}
+
+/// Makes one bounded, round-robin attempt at a deferred handle.
+pub fn retry_discards<T: Target>() {
+    let next = locked::<T, _>(|messages| messages.rotate_discard());
+    if let Some((owner, number)) = next {
+        let _ = Messages::unmap_pages::<T>(owner, number, true);
+        T::notify(EVENT_MESSAGE);
+    }
 }
 
 #[path = "messages_tests.rs"]

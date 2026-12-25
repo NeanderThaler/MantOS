@@ -335,6 +335,43 @@ fn busy_create_can_be_unmapped_without_leaking_blocks() {
 }
 
 #[test]
+fn busy_failed_creation_is_discarded_after_the_buffer_is_released() {
+    crate::runtime::tests::reset_processes();
+    set_running(None, &[]);
+    let creator = process();
+    let program = crate::runtime::locked::<Machine, _>(|table| table.find(creator).unwrap());
+    let (thread, _) =
+        crate::runtime::locked::<Machine, _>(|table| table.add_thread(program));
+    let first = 0x1000_0000;
+    assert!(crate::runtime::locked::<Machine, _>(|table| {
+        table.register_user_range(thread, first, PAGE_SIZE as usize)
+    }));
+    set_running(Some(program), &vec![0; 8192]);
+    set_current_id(creator);
+    let before = message_blocks();
+    crate::runtime::tests::fail_map_at(Some(first + PAGE_SIZE as u64));
+    assert_eq!(
+        share_create::<Machine>(2 * PAGE_SIZE as u64, 3072),
+        Error::Busy as i64
+    );
+    let bytes = user_memory();
+    let info: SharedInfo = unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(3072).cast()) };
+    crate::runtime::tests::fail_map_at(None);
+    assert_eq!(
+        share_discard::<Machine>(info.handle),
+        Error::Busy as i64
+    );
+    crate::runtime::locked::<Machine, _>(|table| {
+        table.unregister_user_range(thread, first, PAGE_SIZE as usize);
+        table.remove_thread(thread);
+    });
+    retry_discards::<Machine>();
+    assert_eq!(message_blocks(), before);
+    release(creator);
+    assert_eq!(message_blocks(), before);
+}
+
+#[test]
 fn busy_unmap_can_be_retried_without_losing_the_handle() {
     crate::runtime::tests::reset_processes();
     set_running(None, &[]);
@@ -359,6 +396,275 @@ fn busy_unmap_can_be_retried_without_losing_the_handle() {
         table.unregister_user_range(thread, info.address, PAGE_SIZE as usize);
         table.remove_thread(thread);
     });
+    assert_eq!(share_unmap::<Machine>(info.handle), 0);
+    assert_eq!(message_blocks(), before);
+    release(creator);
+    assert_eq!(message_blocks(), before);
+}
+
+#[test]
+fn busy_discard_is_retried_after_the_buffer_is_released() {
+    crate::runtime::tests::reset_processes();
+    set_running(None, &[]);
+    let creator = process();
+    let program = crate::runtime::locked::<Machine, _>(|table| table.find(creator).unwrap());
+    let (thread, _) =
+        crate::runtime::locked::<Machine, _>(|table| table.add_thread(program));
+    set_running(Some(program), &vec![0; 8192]);
+    set_current_id(creator);
+    let before = message_blocks();
+    assert_eq!(share_create::<Machine>(PAGE_SIZE as u64, 3072), 0);
+    let bytes = user_memory();
+    let info: SharedInfo = unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(3072).cast()) };
+    assert!(crate::runtime::locked::<Machine, _>(|table| {
+        table.register_user_range(thread, info.address, PAGE_SIZE as usize)
+    }));
+    assert_eq!(
+        share_discard::<Machine>(info.handle),
+        Error::Busy as i64
+    );
+    assert!(message_blocks() > before);
+    assert_eq!(
+        crate::syscall::dispatch::<Machine>(crate::syscall::SYS_YIELD, 0, 0, 0),
+        0
+    );
+    assert!(message_blocks() > before);
+    crate::runtime::locked::<Machine, _>(|table| {
+        table.unregister_user_range(thread, info.address, PAGE_SIZE as usize);
+        table.remove_thread(thread);
+    });
+    let invalid = Share {
+        handle: u64::MAX,
+    };
+    let bytes = memory(&invalid, &[]);
+    set_running(Some(program), &bytes);
+    set_current_id(creator);
+    assert_eq!(
+        crate::syscall::dispatch::<Machine>(crate::syscall::SYS_SHARE_UNMAP, 1024, 0, 0)
+            as i64,
+        Error::InvalidHandle as i64
+    );
+    assert_eq!(message_blocks(), before);
+    release(creator);
+    assert_eq!(message_blocks(), before);
+}
+
+#[test]
+fn process_exit_removes_a_deferred_handle() {
+    crate::runtime::tests::reset_processes();
+    set_running(None, &[]);
+    let creator = process();
+    let program = crate::runtime::locked::<Machine, _>(|table| table.find(creator).unwrap());
+    let (thread, _) =
+        crate::runtime::locked::<Machine, _>(|table| table.add_thread(program));
+    set_running(Some(program), &vec![0; 8192]);
+    set_current_id(creator);
+    let before = message_blocks();
+    assert_eq!(share_create::<Machine>(PAGE_SIZE as u64, 3072), 0);
+    let bytes = user_memory();
+    let info: SharedInfo = unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(3072).cast()) };
+    assert!(crate::runtime::locked::<Machine, _>(|table| {
+        table.register_user_range(thread, info.address, PAGE_SIZE as usize)
+    }));
+    assert_eq!(
+        share_discard::<Machine>(info.handle),
+        Error::Busy as i64
+    );
+    release(creator);
+    retry_discards::<Machine>();
+    crate::runtime::locked::<Machine, _>(|table| {
+        table.unregister_user_range(thread, info.address, PAGE_SIZE as usize);
+        table.remove_thread(thread);
+    });
+    assert_eq!(message_blocks(), before);
+}
+
+#[test]
+fn process_exit_removes_all_busy_handles_after_round_robin_retries() {
+    crate::runtime::tests::reset_processes();
+    set_running(None, &[]);
+    let owner = process();
+    let program = crate::runtime::locked::<Machine, _>(|table| table.find(owner).unwrap());
+    let (first_thread, _) =
+        crate::runtime::locked::<Machine, _>(|table| table.add_thread(program));
+    let (second_thread, _) =
+        crate::runtime::locked::<Machine, _>(|table| table.add_thread(program));
+    let (third_thread, _) =
+        crate::runtime::locked::<Machine, _>(|table| table.add_thread(program));
+    set_running(Some(program), &vec![0; 8192]);
+    set_current_id(owner);
+    let before = message_blocks();
+    let threads = [first_thread, second_thread, third_thread];
+    let mut infos = Vec::new();
+    let mut base = 0;
+
+    for index in 0..3 {
+        assert_eq!(share_create::<Machine>(PAGE_SIZE as u64, 3072), 0);
+        let bytes = user_memory();
+        let mut info: SharedInfo =
+            unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(3072).cast()) };
+        if index == 0 {
+            base = info.address;
+        }
+        info.address = base + index as u64 * PAGE_SIZE as u64;
+        with_messages(|messages| {
+            let handle = messages.handle::<Machine>(owner, info.handle).unwrap();
+            unsafe { (*handle).address = info.address };
+        });
+        assert!(crate::runtime::locked::<Machine, _>(|table| {
+            table.register_user_range(threads[index], info.address, PAGE_SIZE as usize)
+        }));
+        infos.push(info);
+    }
+
+    // Push the queue into a non-trivial order while every handle is Busy.
+    for index in [1, 2, 0] {
+        assert_eq!(
+            share_discard::<Machine>(infos[index].handle),
+            Error::Busy as i64
+        );
+    }
+    let deferred_order = || {
+        with_messages(|messages| {
+            let mut order = Vec::new();
+            let mut handle = messages.discards;
+            while !handle.is_null() {
+                order.push(unsafe { (*handle).number });
+                handle = unsafe { (*handle).discard_next };
+            }
+            order
+        })
+    };
+    let mut expected = vec![infos[0].handle, infos[2].handle, infos[1].handle];
+    assert_eq!(deferred_order(), expected);
+    let with_all_busy = message_blocks();
+    assert!(with_all_busy > before);
+
+    // Every retry selects the next handle, even though none can make progress.
+    for _ in 0..3 {
+        let selected = expected.remove(0);
+        retry_discards::<Machine>();
+        expected.push(selected);
+        assert_eq!(deferred_order(), expected);
+    }
+    assert_eq!(message_blocks(), with_all_busy);
+
+    release(owner);
+    with_messages(|messages| {
+        assert!(messages.discards.is_null());
+        for info in &infos {
+            assert!(messages.handle::<Machine>(owner, info.handle).is_none());
+        }
+    });
+    retry_discards::<Machine>();
+    crate::runtime::locked::<Machine, _>(|table| {
+        for (index, thread) in threads.into_iter().enumerate() {
+            table.unregister_user_range(thread, infos[index].address, PAGE_SIZE as usize);
+            table.remove_thread(thread);
+        }
+    });
+    assert_eq!(message_blocks(), before);
+    release(owner);
+    assert_eq!(message_blocks(), before);
+}
+
+#[test]
+fn busy_discard_retries_later_handles() {
+    crate::runtime::tests::reset_processes();
+    set_running(None, &[]);
+    let creator = process();
+    let program = crate::runtime::locked::<Machine, _>(|table| table.find(creator).unwrap());
+    let (first_thread, _) =
+        crate::runtime::locked::<Machine, _>(|table| table.add_thread(program));
+    let (second_thread, _) =
+        crate::runtime::locked::<Machine, _>(|table| table.add_thread(program));
+    set_running(Some(program), &vec![0; 8192]);
+    set_current_id(creator);
+    let before = message_blocks();
+
+    assert_eq!(share_create::<Machine>(PAGE_SIZE as u64, 3072), 0);
+    let bytes = user_memory();
+    let first: SharedInfo =
+        unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(3072).cast()) };
+    assert_eq!(share_create::<Machine>(PAGE_SIZE as u64, 3072), 0);
+    let bytes = user_memory();
+    let second: SharedInfo =
+        unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(3072).cast()) };
+    let second_address = first.address + PAGE_SIZE as u64;
+    with_messages(|messages| {
+        let handle = messages.handle::<Machine>(creator, second.handle).unwrap();
+        unsafe { (*handle).address = second_address };
+    });
+    assert!(crate::runtime::locked::<Machine, _>(|table| {
+        table.register_user_range(first_thread, first.address, PAGE_SIZE as usize)
+            && table.register_user_range(second_thread, second_address, PAGE_SIZE as usize)
+    }));
+
+    // Queue the permanently busy first handle ahead of the second handle.
+    assert_eq!(
+        share_discard::<Machine>(second.handle),
+        Error::Busy as i64
+    );
+    assert_eq!(
+        share_discard::<Machine>(first.handle),
+        Error::Busy as i64
+    );
+    let with_both = message_blocks();
+    crate::runtime::locked::<Machine, _>(|table| {
+        table.unregister_user_range(second_thread, second_address, PAGE_SIZE as usize);
+        table.remove_thread(second_thread);
+    });
+
+    retry_discards::<Machine>();
+    assert_eq!(message_blocks(), with_both);
+    retry_discards::<Machine>();
+    assert!(message_blocks() < with_both);
+    with_messages(|messages| {
+        assert!(messages.handle::<Machine>(creator, first.handle).is_some());
+        assert!(messages.handle::<Machine>(creator, second.handle).is_none());
+    });
+
+    crate::runtime::locked::<Machine, _>(|table| {
+        table.unregister_user_range(first_thread, first.address, PAGE_SIZE as usize);
+        table.remove_thread(first_thread);
+    });
+    retry_discards::<Machine>();
+    assert_eq!(message_blocks(), before);
+    release(creator);
+    assert_eq!(message_blocks(), before);
+}
+
+#[test]
+fn explicit_unmap_cancels_deferred_cleanup() {
+    crate::runtime::tests::reset_processes();
+    set_running(None, &[]);
+    let creator = process();
+    let program = crate::runtime::locked::<Machine, _>(|table| table.find(creator).unwrap());
+    let (thread, _) =
+        crate::runtime::locked::<Machine, _>(|table| table.add_thread(program));
+    set_running(Some(program), &vec![0; 8192]);
+    set_current_id(creator);
+    let before = message_blocks();
+    assert_eq!(share_create::<Machine>(PAGE_SIZE as u64, 3072), 0);
+    let bytes = user_memory();
+    let info: SharedInfo = unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(3072).cast()) };
+    assert!(crate::runtime::locked::<Machine, _>(|table| {
+        table.register_user_range(thread, info.address, PAGE_SIZE as usize)
+    }));
+    assert_eq!(
+        share_discard::<Machine>(info.handle),
+        Error::Busy as i64
+    );
+    assert_eq!(
+        share_unmap::<Machine>(info.handle),
+        Error::Busy as i64
+    );
+    crate::runtime::locked::<Machine, _>(|table| {
+        table.unregister_user_range(thread, info.address, PAGE_SIZE as usize);
+        table.remove_thread(thread);
+    });
+    retry_discards::<Machine>();
+    assert!(message_blocks() > before);
     assert_eq!(share_unmap::<Machine>(info.handle), 0);
     assert_eq!(message_blocks(), before);
     release(creator);
