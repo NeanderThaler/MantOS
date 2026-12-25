@@ -843,7 +843,7 @@ impl Controller {
     }
 
     /// Takes what has arrived. True if there was input.
-    fn poll(&mut self) -> bool {
+    fn poll_inner(&mut self) -> bool {
         let mut any = false;
         for _ in 0..32 {
             let Some(event) = self.event() else {
@@ -1328,11 +1328,15 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Called at every timer tick. True if a keyboard or mouse sent something.
 pub fn poll() -> bool {
-    if !READY.load(Ordering::Acquire) || BUSY.load(Ordering::Acquire) {
+    if !READY.load(Ordering::Acquire) {
         return false;
     }
+    let _busy = match BusyGuard::new() {
+        Ok(guard) => guard,
+        Err(_) => return false,
+    };
     let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    controller.as_mut().is_some_and(Controller::poll)
+    controller.as_mut().is_some_and(Controller::poll_inner)
 }
 
 /// Lets the storage protocol use the controller, from a thread.
@@ -1378,7 +1382,7 @@ impl StorageHost<Pipe> for Host<'_> {
             transfer.queued = true;
             return Ok(None);
         }
-        controller.poll();
+        controller.poll_inner();
         let disk = controller.disk.as_mut().ok_or(Error::Disconnected)?;
         let Some((_, Some((code, left)))) = disk.waiting else {
             return Ok(None);
