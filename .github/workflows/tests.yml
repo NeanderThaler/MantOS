@@ -41,6 +41,7 @@ jobs:
             groups=$(python3 tools/select_tests.py --base "$BASE" --json)
           fi
           echo "groups=$groups" | tee -a "$GITHUB_OUTPUT"
+          echo "Chosen checks: $groups" >> "$GITHUB_STEP_SUMMARY"
 
   unit:
     needs: select
@@ -126,9 +127,9 @@ jobs:
         run: tools/run_tests.sh docs
 
   emulated:
-    name: emulated ${{ matrix.group }}
+    name: emulated ${{ matrix.group }}${{ !contains(fromJSON(needs.select.outputs.groups), matrix.group) && ' (not run)' || '' }}
     needs: select
-    # A group which is not chosen only says so.
+    # A group which is not chosen only says so, in its name.
     env:
       CHOSEN: ${{ contains(fromJSON(needs.select.outputs.groups), matrix.group) }}
     # The QEMU of 24.04 does not have the bus of the small display.

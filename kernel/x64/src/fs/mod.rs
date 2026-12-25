@@ -3,6 +3,7 @@ use core::ops::{Deref, DerefMut};
 use mantos_core::block::BlockDevice;
 use mantos_core::files::{FileError, FileSystem};
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
+use mantos_core::mounted::WithMount;
 
 use crate::drivers::ata::AtaDrive;
 use crate::drivers::ram::RamDisk;
@@ -158,8 +159,10 @@ impl PageAllocator for PcPages {
     }
 }
 
-pub type PcFiles = WithMemoryFiles<Option<Fat32<PcDisk>>, PcPages>;
-static mut FILE_SYSTEM: PcFiles = WithMemoryFiles::new(None, PcPages);
+/// The boot disk, and a USB stick at `usb` once the `usb` command has found one.
+pub type PcFiles = WithMemoryFiles<WithMount<Option<Fat32<PcDisk>>>, PcPages>;
+static mut FILE_SYSTEM: PcFiles =
+    WithMemoryFiles::new(WithMount::new(None, "usb"), PcPages);
 
 /// Used through [`file_system`], so that only one thread needs the list of entries.
 impl<B: BlockDevice> FileSystem for Fat32<B> {
@@ -281,7 +284,7 @@ pub struct FileSystemGuard {
 
 impl FileSystemGuard {
     pub(crate) fn disk(&mut self) -> Option<&mut Fat32<PcDisk>> {
-        self.file_system.inner_mut().as_mut()
+        self.file_system.inner_mut().inner.as_mut()
     }
 
     pub fn read_file(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
@@ -356,9 +359,16 @@ impl Drop for FileSystemGuard {
 
 pub fn mount(device: PcDisk) -> bool {
     unsafe {
-        *(*core::ptr::addr_of_mut!(FILE_SYSTEM)).inner_mut() = Fat32::mount(device);
-        (*core::ptr::addr_of!(FILE_SYSTEM)).inner().is_some()
+        (*core::ptr::addr_of_mut!(FILE_SYSTEM)).inner_mut().inner = Fat32::mount(device);
+        (*core::ptr::addr_of!(FILE_SYSTEM)).inner().inner.is_some()
     }
+}
+
+/// Shows the files of a USB stick in `/usb`.
+pub fn mount_usb(files: &'static mut dyn FileSystem) {
+    crate::sched::hold();
+    unsafe { (*core::ptr::addr_of_mut!(FILE_SYSTEM)).inner_mut().mount(files) };
+    crate::sched::release();
 }
 
 pub fn flush_disk() {
