@@ -1,6 +1,7 @@
 #!/bin/bash
-# usage: check.sh WORKTREE [quick|pc|full|pc-boot|pc-regression|pc-http|pi-display|pi-system|pi-storage|pi-network]
+# usage: check.sh WORKTREE [auto|quick|pc|full|pc-boot|pc-regression|pc-http|pi-display|pi-system|pi-storage|pi-network]
 # Tests a copy of a worktree, so that work can go on in it once "copied" is shown.
+#   auto   only what the changes since origin/master need (tools/select_tests.py)
 #   quick  tests of the shared code and the PC kernel, builds of all kernels (2 min)
 #   pc     also the Pi's host tests, all programs, and the PC in QEMU (8 min)
 #   full   also every emulated check of the Pi (20 min)
@@ -142,7 +143,7 @@ run_pi_checks() {
 }
 
 case "$mode" in
-  quick|pc|full|pc-boot|pc-regression|pc-http) ;;
+  auto|quick|pc|full|pc-boot|pc-regression|pc-http) ;;
   pi-display) checks="$PI_DISPLAY_CHECKS" ;;
   pi-system) checks="$PI_SYSTEM_CHECKS" ;;
   pi-storage) checks="$PI_STORAGE_CHECKS" ;;
@@ -150,7 +151,7 @@ case "$mode" in
   *) echo "unknown mode: $mode"; exit 2 ;;
 esac
 
-host_checks
+[ "$mode" = auto ] || host_checks
 [ "$mode" = quick ] && finish
 
 # Too many large checks at once overload the PC, and the emulators miss their time limits.
@@ -160,8 +161,66 @@ take_place() {
   done
   return 1
 }
-take_place || { echo "waiting for another check"; until take_place; do sleep 5; done; }
+wait_for_place() {
+  take_place || { echo "waiting for another check"; until take_place; do sleep 5; done; }
+}
 artifacts=$W/artifacts/$(basename "$tree")
+
+# The files changed since the worktree left origin/master, committed or not. A
+# worktree made on Windows names its repository by a Windows path, which only
+# git.exe can follow.
+changed_files() (
+  cd "$tree" || exit 1
+  git=git
+  git rev-parse -q --verify HEAD > /dev/null 2>&1 || git=git.exe
+  base=$($git merge-base HEAD origin/master | tr -d '\r')
+  [ -n "$base" ] || exit 1
+  { $git diff --name-only --no-renames "$base" && $git ls-files --others --exclude-standard; } | tr -d '\r'
+)
+
+want() { case " $groups " in *" $1 "*) ;; *) return 1 ;; esac; }
+
+auto_checks() {
+  files=$(changed_files) || { echo "FAIL  cannot tell what changed"; fail=1; return; }
+  groups=$(printf '%s\n' "$files" | python3 tools/select_tests.py --stdin) || { fail=1; return; }
+  echo "selected: $groups"
+  want docs && run "documentation and system calls" bash tools/run_tests.sh docs
+  if want pc-build; then
+    run "PC kernel" make kernel64_image
+  fi
+  if want pi-build; then
+    for image in --system --selftest --hid; do
+      run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 kernel/arm/rust/build.py $image
+    done
+    run "tablet kernel" python3 kernel/arm/tab/build.py --system
+  fi
+  wait_for_place
+  if want unit; then
+    tests kernel/shared
+    tests kernel/x64
+    pc_host_check
+    program_checks
+  elif want pc-build; then
+    run "all programs" make $disk_targets
+  fi
+  if want pc-boot || want pc-regression || want pc-http; then
+    prepare_disk
+    [ -f "$disk" ] || return
+    want pc-boot && pc_qemu_boot_check
+    want pc-regression && pc_regression_check
+    want pc-http && pc_http_check
+  fi
+  want pi-display && run_pi_checks $PI_DISPLAY_CHECKS
+  want pi-system && run_pi_checks $PI_SYSTEM_CHECKS
+  want pi-storage && run_pi_checks $PI_STORAGE_CHECKS
+  want pi-network && run_pi_checks $PI_NETWORK_CHECKS
+}
+
+if [ "$mode" = auto ]; then
+  auto_checks
+  finish
+fi
+wait_for_place
 
 case "$mode" in
   pi-*) run_pi_checks $checks; finish ;;

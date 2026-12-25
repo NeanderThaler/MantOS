@@ -132,6 +132,19 @@ ATA remains QEMU-tested, not physically validated.
 For the boot sequence and disk layout, see [Boot process and disk layout](boot.md).
 For the whole system, see [Architecture](architecture.md).
 
+## Reload
+
+`kernel reload FILE [SHA256]` starts another kernel without a reset. [kernel_reload.rs](../kernel/x64/src/kernel_reload.rs) reads the file into memory and checks the digest, when one is given, the size and the end mark. It then flushes the disk, leaves a graphics mode, masks the interrupt controllers, halts the USB controller and forbids every PCI device but the bridges to access memory. A short piece of code in low memory (`reload_trampoline` in [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm)) copies the image to 1 MiB, rebuilds the page tables of the pre-kernel and jumps into it.
+
+- All programs end. Startup programs and modules start again as after a restart.
+- Nothing is written to the disk. After a reset the installed kernel starts. To keep a kernel, use `kernel install`.
+- A fault of the new kernel in its first seconds resets the PC. A new kernel which hangs needs the reset button.
+- It is refused while an installed update waits for its trial.
+- The log of the new kernel says `(started by reload)`.
+- A RAM disk (BIOS start) keeps its files across a reload.
+
+To try a new kernel on a running PC: send the file to `/tmp` with the file server, then `kernel reload /tmp/kernel.bin`.
+
 ## Known limits
 
 - The ATA/IDE driver is only tested in QEMU, not on a real PC.
