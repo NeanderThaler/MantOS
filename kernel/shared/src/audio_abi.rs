@@ -114,8 +114,12 @@ impl AudioRequest {
         }
         match self.operation {
             AUDIO_OPEN => {
-                if self.handle == 0 && self.format != 0 && self.buffer == 0
-                    && self.frames == 0 && self.volume == 0 && self.state != 0
+                if self.handle == 0
+                    && self.format != 0
+                    && self.buffer == 0
+                    && self.frames == 0
+                    && self.volume == 0
+                    && self.state != 0
                 {
                     Ok(())
                 } else {
@@ -123,8 +127,12 @@ impl AudioRequest {
                 }
             }
             AUDIO_CONFIGURE => {
-                if self.handle != 0 && self.format != 0 && self.buffer == 0
-                    && self.frames == 0 && self.volume == 0 && self.state != 0
+                if self.handle != 0
+                    && self.format != 0
+                    && self.buffer == 0
+                    && self.frames == 0
+                    && self.volume == 0
+                    && self.state != 0
                 {
                     Ok(())
                 } else {
@@ -135,18 +143,19 @@ impl AudioRequest {
                 if self.handle == 0 || self.format != 0 || self.volume != 0 || self.state != 0 {
                     return Err(AudioError::InvalidArgument);
                 }
-                if self.frames > AUDIO_MAX_BUFFER_FRAMES
-                    || (self.frames != 0 && self.buffer == 0)
-                {
+                if self.frames > AUDIO_MAX_BUFFER_FRAMES || (self.frames != 0 && self.buffer == 0) {
                     Err(AudioError::InvalidBuffer)
                 } else {
                     Ok(())
                 }
             }
-            AUDIO_START | AUDIO_PAUSE | AUDIO_RESUME | AUDIO_DRAIN | AUDIO_STOP
-            | AUDIO_CLOSE => {
-                if self.handle != 0 && self.format == 0 && self.buffer == 0
-                    && self.frames == 0 && self.volume == 0 && self.state == 0
+            AUDIO_START | AUDIO_PAUSE | AUDIO_RESUME | AUDIO_DRAIN | AUDIO_STOP | AUDIO_CLOSE => {
+                if self.handle != 0
+                    && self.format == 0
+                    && self.buffer == 0
+                    && self.frames == 0
+                    && self.volume == 0
+                    && self.state == 0
                 {
                     Ok(())
                 } else {
@@ -154,8 +163,12 @@ impl AudioRequest {
                 }
             }
             AUDIO_STATUS => {
-                if self.handle != 0 && self.format == 0 && self.buffer == 0
-                    && self.frames == 0 && self.volume == 0 && self.state != 0
+                if self.handle != 0
+                    && self.format == 0
+                    && self.buffer == 0
+                    && self.frames == 0
+                    && self.volume == 0
+                    && self.state != 0
                 {
                     Ok(())
                 } else if self.state == 0 {
@@ -165,8 +178,12 @@ impl AudioRequest {
                 }
             }
             AUDIO_SET_VOLUME => {
-                if self.handle != 0 && self.format == 0 && self.buffer == 0
-                    && self.frames == 0 && self.volume <= AUDIO_VOLUME_UNITY && self.state == 0
+                if self.handle != 0
+                    && self.format == 0
+                    && self.buffer == 0
+                    && self.frames == 0
+                    && self.volume <= AUDIO_VOLUME_UNITY
+                    && self.state == 0
                 {
                     Ok(())
                 } else {
@@ -216,8 +233,10 @@ impl AudioFormat {
     }
 
     pub fn validate(&self) -> Result<(), AudioError> {
-        if self.sample_rate == 0 || self.sample_rate > AUDIO_MAX_SAMPLE_RATE
-            || self.channels == 0 || self.channels > AUDIO_MAX_CHANNELS
+        if self.sample_rate == 0
+            || self.sample_rate > AUDIO_MAX_SAMPLE_RATE
+            || self.channels == 0
+            || self.channels > AUDIO_MAX_CHANNELS
             || !matches!(self.bits_per_sample, 8 | 16 | 24 | 32)
         {
             return Err(AudioError::UnsupportedFormat);
@@ -364,7 +383,11 @@ pub fn encode_sample(sample: i32, bits: u64, output: &mut [u8]) -> Result<(), Au
             return Err(AudioError::InvalidArgument);
         }
     }
-    let mask = if bits == 32 { u32::MAX } else { (1u32 << bits) - 1 };
+    let mask = if bits == 32 {
+        u32::MAX
+    } else {
+        (1u32 << bits) - 1
+    };
     let raw = (sample as u32) & mask;
     for (index, byte) in output.iter_mut().enumerate() {
         *byte = (raw >> (index * 8)) as u8;
@@ -375,11 +398,7 @@ pub fn encode_sample(sample: i32, bits: u64, output: &mut [u8]) -> Result<(), Au
 /// Adds a volume-scaled input stream to an output stream with signed 16-bit
 /// saturation. Lengths must match and volume has 16 fractional bits, with unity
 /// at 65,536.
-pub fn mix_i16_into(
-    output: &mut [i16],
-    input: &[i16],
-    volume: u64,
-) -> Result<(), AudioError> {
+pub fn mix_i16_into(output: &mut [i16], input: &[i16], volume: u64) -> Result<(), AudioError> {
     if output.len() != input.len() {
         return Err(AudioError::InvalidBuffer);
     }
@@ -400,26 +419,40 @@ pub fn mix_i16_into(
     Ok(())
 }
 
-/// Pure lifecycle rules shared by the playback core and its tests.
+/// Pure lifecycle rules shared by the stream table and its tests.
 pub fn transition(state: u64, operation: u64) -> Result<u64, AudioError> {
+    transition_buffered(state, operation, 0)
+}
+
+/// `buffered` is the number of queued frames. Draining is complete only when
+/// the backend has consumed that queue; an empty queue completes immediately.
+pub fn transition_buffered(state: u64, operation: u64, buffered: u64) -> Result<u64, AudioError> {
     match (state, operation) {
         (AUDIO_STATE_CLOSED, AUDIO_OPEN) => Ok(AUDIO_STATE_READY),
-        (AUDIO_STATE_READY, AUDIO_CONFIGURE)
-        | (AUDIO_STATE_STOPPED, AUDIO_CONFIGURE) => Ok(AUDIO_STATE_READY),
+        (AUDIO_STATE_READY, AUDIO_CONFIGURE) | (AUDIO_STATE_STOPPED, AUDIO_CONFIGURE) => {
+            Ok(AUDIO_STATE_READY)
+        }
         (AUDIO_STATE_READY, AUDIO_START) | (AUDIO_STATE_STOPPED, AUDIO_START) => {
             Ok(AUDIO_STATE_RUNNING)
         }
         (AUDIO_STATE_RUNNING, AUDIO_PAUSE) => Ok(AUDIO_STATE_PAUSED),
         (AUDIO_STATE_PAUSED, AUDIO_RESUME) => Ok(AUDIO_STATE_RUNNING),
         (AUDIO_STATE_RUNNING, AUDIO_DRAIN) | (AUDIO_STATE_PAUSED, AUDIO_DRAIN) => {
-            Ok(AUDIO_STATE_DRAINING)
+            Ok(if buffered == 0 {
+                AUDIO_STATE_READY
+            } else {
+                AUDIO_STATE_DRAINING
+            })
         }
         (AUDIO_STATE_READY, AUDIO_STOP)
         | (AUDIO_STATE_RUNNING, AUDIO_STOP)
         | (AUDIO_STATE_PAUSED, AUDIO_STOP)
         | (AUDIO_STATE_DRAINING, AUDIO_STOP) => Ok(AUDIO_STATE_STOPPED),
         (state, AUDIO_WRITE)
-            if matches!(state, AUDIO_STATE_READY | AUDIO_STATE_RUNNING | AUDIO_STATE_PAUSED) =>
+            if matches!(
+                state,
+                AUDIO_STATE_READY | AUDIO_STATE_RUNNING | AUDIO_STATE_PAUSED
+            ) =>
         {
             Ok(state)
         }
@@ -428,6 +461,31 @@ pub fn transition(state: u64, operation: u64) -> Result<u64, AudioError> {
         }
         (state, AUDIO_CLOSE) if state != AUDIO_STATE_CLOSED => Ok(AUDIO_STATE_CLOSED),
         _ => Err(AudioError::InvalidState),
+    }
+}
+
+/// The deterministic result of one device period. The backend supplies the
+/// period length; this function only changes the hardware-independent queue.
+pub fn device_period(
+    state: u64,
+    buffered: &mut u64,
+    position: &mut u64,
+    underruns: &mut u64,
+    period_frames: u64,
+) -> Result<u64, AudioError> {
+    if state != AUDIO_STATE_RUNNING && state != AUDIO_STATE_DRAINING {
+        return Err(AudioError::InvalidState);
+    }
+    let consumed = period_frames.min(*buffered);
+    *buffered -= consumed;
+    *position = position.saturating_add(consumed);
+    if consumed < period_frames {
+        *underruns = underruns.saturating_add(1);
+    }
+    if state == AUDIO_STATE_DRAINING && *buffered == 0 {
+        Ok(AUDIO_STATE_READY)
+    } else {
+        Ok(state)
     }
 }
 
@@ -473,8 +531,16 @@ mod tests {
     fn pcm_conversion_round_trips_and_sign_extends() {
         for bits in [8, 16, 24, 32] {
             let width = sample_width(bits).unwrap();
-            let maximum = if bits == 32 { i32::MAX } else { (1i32 << (bits - 1)) - 1 };
-            let minimum = if bits == 32 { i32::MIN } else { -(1i32 << (bits - 1)) };
+            let maximum = if bits == 32 {
+                i32::MAX
+            } else {
+                (1i32 << (bits - 1)) - 1
+            };
+            let minimum = if bits == 32 {
+                i32::MIN
+            } else {
+                -(1i32 << (bits - 1))
+            };
             for sample in [minimum, -1, 0, 1, maximum] {
                 let mut bytes = [0u8; 4];
                 encode_sample(sample, bits, &mut bytes[..width]).unwrap();
@@ -482,9 +548,15 @@ mod tests {
             }
         }
         let mut bytes = [0u8; 2];
-        assert_eq!(encode_sample(128, 8, &mut bytes[..1]), Err(AudioError::InvalidArgument));
+        assert_eq!(
+            encode_sample(128, 8, &mut bytes[..1]),
+            Err(AudioError::InvalidArgument)
+        );
         assert_eq!(decode_sample(&bytes, 16), Ok(0));
-        assert_eq!(decode_sample(&bytes[..1], 16), Err(AudioError::InvalidBuffer));
+        assert_eq!(
+            decode_sample(&bytes[..1], 16),
+            Err(AudioError::InvalidBuffer)
+        );
     }
 
     #[test]
@@ -497,22 +569,104 @@ mod tests {
         let mut output = [1_000i16];
         mix_i16_into(&mut output, &[2_000], AUDIO_VOLUME_UNITY / 2).unwrap();
         assert_eq!(output, [2_000]);
-        assert_eq!(mix_i16_into(&mut output, &[], AUDIO_VOLUME_UNITY), Err(AudioError::InvalidBuffer));
-        assert_eq!(mix_i16_into(&mut output, &[0], AUDIO_VOLUME_UNITY + 1), Err(AudioError::InvalidArgument));
+        assert_eq!(
+            mix_i16_into(&mut output, &[], AUDIO_VOLUME_UNITY),
+            Err(AudioError::InvalidBuffer)
+        );
+        assert_eq!(
+            mix_i16_into(&mut output, &[0], AUDIO_VOLUME_UNITY + 1),
+            Err(AudioError::InvalidArgument)
+        );
     }
 
     #[test]
     fn lifecycle_rejects_invalid_transitions() {
-        assert_eq!(transition(AUDIO_STATE_CLOSED, AUDIO_START), Err(AudioError::InvalidState));
+        assert_eq!(
+            transition_buffered(AUDIO_STATE_CLOSED, AUDIO_START, 0),
+            Err(AudioError::InvalidState)
+        );
         let mut state = transition(AUDIO_STATE_CLOSED, AUDIO_OPEN).unwrap();
         state = transition(state, AUDIO_START).unwrap();
         state = transition(state, AUDIO_PAUSE).unwrap();
         state = transition(state, AUDIO_RESUME).unwrap();
-        state = transition(state, AUDIO_DRAIN).unwrap();
+        state = transition_buffered(state, AUDIO_DRAIN, 4).unwrap();
+        assert_eq!(state, AUDIO_STATE_DRAINING);
         state = transition(state, AUDIO_STOP).unwrap();
         state = transition(state, AUDIO_CLOSE).unwrap();
         assert_eq!(state, AUDIO_STATE_CLOSED);
-        assert_eq!(transition(AUDIO_STATE_READY, AUDIO_PAUSE), Err(AudioError::InvalidState));
+        assert_eq!(
+            transition(AUDIO_STATE_READY, AUDIO_PAUSE),
+            Err(AudioError::InvalidState)
+        );
+        assert_eq!(
+            transition_buffered(AUDIO_STATE_READY, AUDIO_DRAIN, 0),
+            Err(AudioError::InvalidState)
+        );
+        assert_eq!(
+            transition_buffered(AUDIO_STATE_RUNNING, AUDIO_DRAIN, 0),
+            Ok(AUDIO_STATE_READY)
+        );
+    }
+
+    #[test]
+    fn device_period_consumes_frames_and_counts_underruns_once() {
+        let (mut buffered, mut position, mut underruns) = (3, 10, 0);
+        assert_eq!(
+            device_period(
+                AUDIO_STATE_RUNNING,
+                &mut buffered,
+                &mut position,
+                &mut underruns,
+                2
+            ),
+            Ok(AUDIO_STATE_RUNNING)
+        );
+        assert_eq!((buffered, position, underruns), (1, 12, 0));
+        assert_eq!(
+            device_period(
+                AUDIO_STATE_RUNNING,
+                &mut buffered,
+                &mut position,
+                &mut underruns,
+                2
+            ),
+            Ok(AUDIO_STATE_RUNNING)
+        );
+        assert_eq!((buffered, position, underruns), (0, 13, 1));
+        assert_eq!(
+            device_period(
+                AUDIO_STATE_RUNNING,
+                &mut buffered,
+                &mut position,
+                &mut underruns,
+                2
+            ),
+            Ok(AUDIO_STATE_RUNNING)
+        );
+        assert_eq!((buffered, position, underruns), (0, 13, 2));
+        assert_eq!(
+            device_period(
+                AUDIO_STATE_PAUSED,
+                &mut buffered,
+                &mut position,
+                &mut underruns,
+                2
+            ),
+            Err(AudioError::InvalidState)
+        );
+
+        let (mut buffered, mut position, mut underruns) = (2, 0, 0);
+        assert_eq!(
+            device_period(
+                AUDIO_STATE_DRAINING,
+                &mut buffered,
+                &mut position,
+                &mut underruns,
+                2
+            ),
+            Ok(AUDIO_STATE_READY)
+        );
+        assert_eq!((buffered, position, underruns), (0, 2, 0));
     }
 
     #[test]
@@ -542,6 +696,9 @@ mod tests {
         request.handle = 1;
         request.volume = AUDIO_VOLUME_UNITY + 1;
         assert_eq!(request.validate(), Err(AudioError::InvalidArgument));
-        assert_eq!(AudioRequest::new(99).validate(), Err(AudioError::InvalidArgument));
+        assert_eq!(
+            AudioRequest::new(99).validate(),
+            Err(AudioError::InvalidArgument)
+        );
     }
 }
