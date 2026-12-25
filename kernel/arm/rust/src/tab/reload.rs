@@ -64,6 +64,37 @@ pub fn arm((offset, length): (usize, usize)) {
     LENGTH.store(length, SeqCst);
 }
 
+/// A word in the RAM console, which survives a reset, behind the log. It holds
+/// [`TRIAL_MARK`] while a kernel runs which MantOS started by reload; see
+/// `entry.S`.
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+const TRIAL: usize = super::ram_console::PHYSICAL_BASE + 0x10_0000;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+const TRIAL_MARK: u32 = 0x5452_4941;
+
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+fn trial_word() -> *mut u32 {
+    crate::platform::window_address(TRIAL) as *mut u32
+}
+
+/// Whether this kernel was started by reload. If it fails, the installed one
+/// starts again.
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub fn is_trial() -> bool {
+    // SAFETY: The window is mapped and nothing else uses the word.
+    unsafe { core::ptr::read_volatile(trial_word()) == TRIAL_MARK }
+}
+
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub(crate) fn set_trial(trial: bool) {
+    // SAFETY: As in `is_trial`; the window is not cached.
+    unsafe { core::ptr::write_volatile(trial_word(), if trial { TRIAL_MARK } else { 0 }) };
+}
+
+pub fn is_waiting() -> bool {
+    LENGTH.load(SeqCst) != 0
+}
+
 /// Starts the waiting kernel, or returns if none waits.
 ///
 /// # Safety

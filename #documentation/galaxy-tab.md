@@ -135,7 +135,7 @@ The running MantOS can start another tablet image from memory, without LineageOS
 py kernel/arm/tab/push.py target/tab/tab-system.img 192.168.168.41 --env .env
 ```
 
-In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next restart; then the one in the recovery partition runs again. A new kernel which crashes or hangs still leads to LineageOS.
+In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
 
 `cat /tmp/previous.log` shows the end of the log of the run before, when no LineageOS ran in between: after a reload. It is not kept once that log has grown beyond 256 KiB and wrapped.
 
