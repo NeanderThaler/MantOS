@@ -404,16 +404,36 @@ impl<B: BlockDevice> Volume<B> {
     }
 }
 
+fn fat16_file_error(error: Fat16Error) -> FileError {
+    match error {
+        Fat16Error::File(error) => error,
+        Fat16Error::Device(_) => FileError::Io,
+        Fat16Error::Corrupt(_) => FileError::Corrupt,
+    }
+}
+
+fn exfat_file_error(error: ExFatError) -> FileError {
+    match error {
+        ExFatError::File(error) => error,
+        ExFatError::Device(_) | ExFatError::Unsupported(_) => FileError::Io,
+        ExFatError::Corrupt(_) => FileError::Corrupt,
+    }
+}
+
 impl<B: BlockDevice> FileSystem for Volume<B> {
-    fn list_metadata(
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
+    ) -> Result<(), FileError> {
         match &mut self.format {
-            Format::Fat32(fs) => FileSystem::list_metadata(fs, path, entry),
-            Format::Fat16(fs) => fs.list_metadata(path, entry).is_ok(),
-            Format::ExFat(fs) => fs.list_metadata(path, entry).is_ok(),
+            Format::Fat32(fs) => FileSystem::list_metadata_result(fs, path, entry),
+            Format::Fat16(fs) => fs.list_metadata(path, entry).map_err(fat16_file_error),
+            Format::ExFat(fs) => fs.list_metadata(path, entry).map_err(exfat_file_error),
         }
     }
 
@@ -483,18 +503,35 @@ impl<B: BlockDevice> FileSystem for Volume<B> {
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
         match &mut self.format {
-            Format::Fat32(fs) => fs.read_file_range(path, offset, output).ok(),
-            Format::Fat16(fs) => fs.read_range(path, offset, output).ok(),
-            Format::ExFat(fs) => fs.read_range(path, offset, output).ok(),
+            Format::Fat32(fs) => FileSystem::read_range_result(fs, path, offset, output),
+            Format::Fat16(fs) => fs
+                .read_range(path, offset, output)
+                .map_err(fat16_file_error),
+            Format::ExFat(fs) => fs
+                .read_range(path, offset, output)
+                .map_err(exfat_file_error),
         }
     }
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
         match &mut self.format {
-            Format::Fat32(fs) => fs.file_size(path).ok(),
-            Format::Fat16(fs) => fs.file_size(path).ok(),
-            Format::ExFat(fs) => fs.file_size(path).ok(),
+            Format::Fat32(fs) => FileSystem::file_size_result(fs, path),
+            Format::Fat16(fs) => fs.file_size(path).map(Some).map_err(fat16_file_error),
+            Format::ExFat(fs) => fs.file_size(path).map(Some).map_err(exfat_file_error),
         }
     }
 
@@ -541,10 +578,14 @@ impl<B: BlockDevice> FileSystem for Volume<B> {
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
         match &mut self.format {
-            Format::Fat32(fs) => fs.directory_exists(path),
-            Format::Fat16(fs) => fs.is_directory(path),
-            Format::ExFat(fs) => fs.is_directory(path),
+            Format::Fat32(fs) => FileSystem::is_directory_result(fs, path),
+            Format::Fat16(fs) => fs.is_directory_result(path),
+            Format::ExFat(fs) => fs.is_directory_result(path),
         }
     }
 }
