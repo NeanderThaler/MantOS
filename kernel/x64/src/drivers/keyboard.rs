@@ -1,5 +1,6 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::drivers::mouse;
 use crate::drivers::port::inb;
 use mantos_core::keyboard_layout::{alt_gr_code, Layout};
 
@@ -56,7 +57,7 @@ impl AltGrState {
     }
 }
 
-// The IRQ handler is the sole producer and `read` is the sole consumer.
+// The interrupt handlers, which do not nest, are the only producers and `read` is the sole consumer.
 static mut SCANCODES: [u8; QUEUE_CAPACITY] = [0; QUEUE_CAPACITY];
 static mut ALT_GR_STATE: AltGrState = AltGrState::new();
 static HEAD: AtomicUsize = AtomicUsize::new(0);
@@ -70,8 +71,33 @@ pub fn init() {
     }
 }
 
-pub fn on_irq() {
-    let scancode = inb(0x60);
+const STATUS_PORT: u16 = 0x64;
+const OUTPUT_FULL: u8 = 0x01;
+const FROM_MOUSE: u8 = 0x20;
+
+/// Takes what waits in the PS/2 controller, from keyboard and mouse. Their interrupt
+/// handlers and the timer call this: on real hardware an interrupt can be missing,
+/// and a byte that stays there stops the keyboard too.
+pub fn drain_controller() -> bool {
+    let mut any = false;
+    for _ in 0..16 {
+        let status = inb(STATUS_PORT);
+        if status & OUTPUT_FULL == 0 {
+            break;
+        }
+        let byte = inb(0x60);
+        if status & FROM_MOUSE != 0 {
+            mouse::process_byte(byte);
+        } else {
+            take(byte);
+        }
+        any = true;
+    }
+    any
+}
+
+/// Queues a scancode, from the PS/2 controller or a USB keyboard.
+pub(crate) fn take(scancode: u8) {
     let state = unsafe { &mut *core::ptr::addr_of_mut!(ALT_GR_STATE) };
     let (bytes, len) = state.feed(scancode, layout());
     let head = HEAD.load(Ordering::Relaxed);

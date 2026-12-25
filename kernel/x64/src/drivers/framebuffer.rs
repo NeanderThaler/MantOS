@@ -1,9 +1,10 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use mantos_core::font;
 use mantos_core::graphics::{self, Canvas, GraphicsInfo};
 
 use crate::drivers::port::{inw, outw};
-use crate::drivers::text_mode;
+use crate::drivers::{text_mode, vga};
 
 const GRAPHICS_INFO_ADDRESS: usize = 0x8000;
 const GRAPHICS_INFO_MAGIC: u32 = 0x4D474658;
@@ -22,7 +23,9 @@ const LARGE_PAGE_SIZE: u64 = 0x200000;
 const FRAME_CAPACITY: u64 = 8 * LARGE_PAGE_SIZE;
 const FRAMEBUFFER_VIRTUAL: u64 = 0x20000000;
 const BACK_BUFFER_PHYSICAL: u64 = 0x1000000;
-const BACK_BUFFER_VIRTUAL: u64 = 0x30000000;
+/// Outside the addresses of processes (`process::range`), whose page tables leave
+/// out the kernel's mappings there.
+const BACK_BUFFER_VIRTUAL: u64 = 0x22000000;
 const MEMORY_MAP_COUNT_ADDRESS: usize = 0x94000;
 const MEMORY_MAP_ENTRIES_ADDRESS: usize = 0x94004;
 const MEMORY_MAP_ENTRY_SIZE: usize = 24;
@@ -42,6 +45,16 @@ const DISPI_X_OFFSET: u16 = 8;
 const DISPI_Y_OFFSET: u16 = 9;
 const DISPI_MEMORY_64K: u16 = 10;
 const DISPI_ENABLED_LFB: u16 = 0x41;
+/// The boot loader set this mode through the BIOS; it cannot be changed.
+const FIXED_MODE: u32 = 2;
+
+const CONSOLE_COLUMNS: usize = 80;
+const CONSOLE_ROWS: usize = 25;
+const CONSOLE_CELLS: usize = CONSOLE_COLUMNS * CONSOLE_ROWS;
+const CONSOLE_COLOR: u32 = 0x55ff55;
+/// What is on the screen; `NOT_DRAWN` forces a cell to be drawn.
+static mut DRAWN: [u16; CONSOLE_CELLS] = [NOT_DRAWN; CONSOLE_CELLS];
+const NOT_DRAWN: u16 = 0xffff;
 
 /// The display mode that the boot loader has set.
 #[repr(C)]
@@ -118,11 +131,24 @@ impl DisplayMode {
         u64::from(self.pitch) * u64::from(self.height)
     }
 
+    fn fixed(&self) -> bool {
+        self.flags == FIXED_MODE
+    }
+
+    /// The QEMU adapter always starts at the usual size; the BIOS has what it has.
+    fn size_allowed(&self) -> bool {
+        if !self.fixed() {
+            return self.width == TARGET_WIDTH && self.height == TARGET_HEIGHT;
+        }
+        (MIN_WIDTH..=MAX_WIDTH).contains(&self.width)
+            && (MIN_HEIGHT..=MAX_HEIGHT).contains(&self.height)
+            && self.pitch <= MAX_WIDTH * 4
+    }
+
     fn valid(&self) -> bool {
         self.magic == GRAPHICS_INFO_MAGIC
             && self.version == GRAPHICS_INFO_VERSION
-            && self.width == TARGET_WIDTH
-            && self.height == TARGET_HEIGHT
+            && self.size_allowed()
             && self.bpp == 32
             && self.pitch >= self.width * 4
             && self.framebuffer_address() != 0
@@ -305,14 +331,14 @@ fn read_info() -> Option<DisplayMode> {
 }
 
 /// Maps `FRAME_CAPACITY` bytes with large pages, which need no page tables.
-fn map_frame(virtual_address: u64, physical: u64) -> bool {
+fn map_frame(virtual_address: u64, physical: u64, flags: u64) -> bool {
     const PRESENT_WRITE_LARGE: u64 = 0x83;
     if physical % LARGE_PAGE_SIZE != 0 {
         return false;
     }
     for offset in (0..FRAME_CAPACITY).step_by(LARGE_PAGE_SIZE as usize) {
         let index = ((virtual_address + offset) / LARGE_PAGE_SIZE % 512) as usize;
-        unsafe { PD_ADDRESS.add(index).write((physical + offset) | PRESENT_WRITE_LARGE) };
+        unsafe { PD_ADDRESS.add(index).write((physical + offset) | PRESENT_WRITE_LARGE | flags) };
     }
     true
 }
@@ -339,6 +365,26 @@ fn activate_dispi(info: &DisplayMode) -> bool {
         && dispi_read(DISPI_BPP) == info.bpp as u16
 }
 
+/// The page table bit that selects entry 1 of the PAT.
+const WRITE_THROUGH: u64 = 1 << 3;
+
+/// Makes entry 1 of the PAT write-combining. The BIOS marks video memory as
+/// uncached, which makes drawing a whole screen very slow.
+#[cfg(all(not(test), target_os = "none"))]
+fn enable_write_combining() {
+    const PAT: u32 = 0x277;
+    unsafe {
+        let low: u32;
+        let high: u32;
+        core::arch::asm!("rdmsr", in("ecx") PAT, out("eax") low, out("edx") high);
+        let low = (low & !0xff00) | 0x0100;
+        core::arch::asm!("wrmsr", in("ecx") PAT, in("eax") low, in("edx") high);
+    }
+}
+
+#[cfg(any(test, not(target_os = "none")))]
+fn enable_write_combining() {}
+
 pub fn prepare() -> bool {
     if INITIALIZED.load(Ordering::Acquire) {
         return true;
@@ -349,15 +395,107 @@ pub fn prepare() -> bool {
     let Some(back_physical) = find_back_buffer() else {
         return false;
     };
+    let flags = if info.fixed() {
+        enable_write_combining();
+        WRITE_THROUGH
+    } else {
+        0
+    };
     if info.frame_size() > FRAME_CAPACITY - text_mode::MEMORY_SIZE as u64
-        || !map_frame(FRAMEBUFFER_VIRTUAL, info.framebuffer_address())
-        || !map_frame(BACK_BUFFER_VIRTUAL, back_physical)
+        || !map_frame(FRAMEBUFFER_VIRTUAL, info.framebuffer_address(), flags)
+        || !map_frame(BACK_BUFFER_VIRTUAL, back_physical, 0)
     {
         return false;
     }
     use_info(info);
     INITIALIZED.store(true, Ordering::Release);
+    if info.fixed() {
+        vga::use_shadow();
+        clear_screen();
+        let mut line = [0u8; 32];
+        vga::write_str(describe(&mut line, info.width, info.height));
+    }
     true
+}
+
+fn describe(line: &mut [u8; 32], width: u32, height: u32) -> &str {
+    use core::fmt::Write;
+    struct Line<'a>(&'a mut [u8; 32], usize);
+    impl Write for Line<'_> {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            let end = self.1 + text.len();
+            self.0.get_mut(self.1..end).ok_or(core::fmt::Error)?.copy_from_slice(text.as_bytes());
+            self.1 = end;
+            Ok(())
+        }
+    }
+    let mut writer = Line(line, 0);
+    let _ = writeln!(writer, "display: {width}x{height}");
+    let length = writer.1;
+    core::str::from_utf8(&line[..length]).unwrap_or("")
+}
+
+/// Whether the text console is drawn by the kernel.
+fn draws_console() -> bool {
+    get().is_some_and(|framebuffer| framebuffer.mode.fixed())
+}
+
+/// Blanks the screen and lets the console be drawn anew.
+fn clear_screen() {
+    if let Some(framebuffer) = get() {
+        framebuffer.canvas.fill(framebuffer.canvas.bounds(), 0);
+    }
+    unsafe { (*core::ptr::addr_of_mut!(DRAWN)).fill(NOT_DRAWN) };
+}
+
+/// Brings the console back over whatever a program shows, so that the message of
+/// a stopped kernel can be read.
+pub fn show_console() {
+    if !draws_console() {
+        return;
+    }
+    GRAPHICS_OWNER.store(0, Ordering::Release);
+    clear_screen();
+    refresh_console();
+}
+
+/// Draws the cells of the text console that have changed, unless a program has
+/// the screen. Called for every timer tick.
+pub fn refresh_console() {
+    if !draws_console() || graphics_owner() != 0 {
+        return;
+    }
+    let Some(framebuffer) = get() else { return };
+    let (width, height) = (framebuffer.mode.width, framebuffer.mode.height);
+    let glyph_width = font::WIDTH as u32;
+    let glyph_height = font::HEIGHT as u32;
+    let text_width = CONSOLE_COLUMNS as u32 * glyph_width;
+    let text_height = CONSOLE_ROWS as u32 * glyph_height;
+    let scale = (width / text_width).min(height / text_height).max(1);
+    let left = width.saturating_sub(text_width * scale) / 2;
+    let top = height.saturating_sub(text_height * scale) / 2;
+    let drawn = unsafe { &mut *core::ptr::addr_of_mut!(DRAWN) };
+    for (index, shown) in drawn.iter_mut().enumerate() {
+        let cell = vga::cell(index);
+        if cell == *shown {
+            continue;
+        }
+        *shown = cell;
+        let glyph = font::glyph(u32::from(cell & 0xff));
+        let x = left + (index % CONSOLE_COLUMNS) as u32 * glyph_width * scale;
+        let y = top + (index / CONSOLE_COLUMNS) as u32 * glyph_height * scale;
+        for row in 0..glyph_height * scale {
+            let line = row / scale;
+            let mut bits = glyph.map_or(0, |glyph| glyph[line as usize]);
+            if cell & 0x8000 != 0 && line + 2 >= glyph_height {
+                bits = 0xff;
+            }
+            for column in 0..glyph_width * scale {
+                let set = bits & (0x80 >> (column / scale)) != 0;
+                framebuffer.canvas.write_pixel(x + column, y + row, if set { CONSOLE_COLOR } else { 0 });
+            }
+        }
+    }
 }
 
 fn use_info(mode: DisplayMode) {
@@ -377,6 +515,9 @@ pub fn supports_mode(width: u32, height: u32) -> bool {
         return false;
     }
     let Some(framebuffer) = get() else { return false };
+    if framebuffer.mode.fixed() {
+        return (width, height) == (framebuffer.mode.width, framebuffer.mode.height);
+    }
     framebuffer.mode.resized(width, height).is_some_and(|mode| {
         mode.frame_size() <= u64::from(dispi_read(DISPI_MEMORY_64K)) * 0x10000
     })
@@ -392,6 +533,9 @@ pub fn set_mode(width: u32, height: u32) -> bool {
     let old = framebuffer.mode;
     if (old.width, old.height) == (width, height) {
         return true;
+    }
+    if old.fixed() {
+        return false;
     }
     let Some(new) = old.resized(width, height) else {
         return false;
@@ -420,9 +564,11 @@ pub fn ensure_initialized() -> bool {
     let Some(framebuffer) = get() else {
         return false;
     };
-    unsafe { text_mode::save(framebuffer.canvas.base() as u64, TEXT_STORAGE) };
-    if !activate_dispi(&framebuffer.mode) {
-        return false;
+    if !framebuffer.mode.fixed() {
+        unsafe { text_mode::save(framebuffer.canvas.base() as u64, TEXT_STORAGE) };
+        if !activate_dispi(&framebuffer.mode) {
+            return false;
+        }
     }
     DISPLAY_ACTIVE.store(true, Ordering::Release);
     true
@@ -491,7 +637,7 @@ pub fn release_graphics(pid: u32) {
     if !owns_graphics(pid) {
         return;
     }
-    if DISPLAY_ACTIVE.swap(false, Ordering::AcqRel) {
+    if DISPLAY_ACTIVE.swap(false, Ordering::AcqRel) && !draws_console() {
         if let Some(framebuffer) = get() {
             dispi_write(DISPI_ENABLE, 0);
             unsafe { text_mode::restore(framebuffer.canvas.base() as u64, TEXT_STORAGE) };
@@ -501,12 +647,26 @@ pub fn release_graphics(pid: u32) {
             }
         }
     }
+    if draws_console() {
+        clear_screen();
+    }
     GRAPHICS_OWNER.store(0, Ordering::Release);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mode_of_the_bios_may_have_another_size() {
+        let mut info = test_info();
+        (info.width, info.height, info.pitch) = (1280, 1024, 1280 * 4);
+        assert!(!info.valid());
+        info.flags = FIXED_MODE;
+        assert!(info.valid());
+        info.width = 640;
+        assert!(!info.valid());
+    }
 
     fn test_info() -> DisplayMode {
         let mut info = DisplayMode::EMPTY;

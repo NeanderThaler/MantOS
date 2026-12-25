@@ -1,4 +1,4 @@
-//! The network of the PC: the shared [`Stack`] on the e1000 adapter.
+//! The network of the PC: the shared [`Stack`] on the Ethernet adapter.
 
 mod qemu_diagnostics;
 
@@ -8,7 +8,7 @@ pub(crate) use mantos_core::net::{checksum, frame};
 use mantos_core::net::stack::{Config, Link, NetworkConfig, Stack};
 use mantos_core::{settings, Ethernet};
 
-use crate::drivers::{e1000, timer};
+use crate::drivers::{nic, timer, vga};
 use crate::process::Pc;
 
 // QEMU's DHCP server uses these addresses; the fixed values are only a fallback.
@@ -40,7 +40,7 @@ fn finish(stack: &mut Stack) {
     // What the adapter cannot take now follows at the next tick.
     while stack
         .frame_to_send()
-        .is_some_and(|frame| e1000::adapter().transmit_frame(frame).is_ok())
+        .is_some_and(|frame| nic::adapter().transmit_frame(frame).is_ok())
     {
         stack.frame_sent();
     }
@@ -60,6 +60,31 @@ fn report_address(stack: &Stack) {
     let source = if current.1 { "lease acquired" } else { "fallback address" };
     let [a, b, c, d] = current.0.to_be_bytes();
     let _ = write!(Serial, "DHCP: {source}\nDHCP: address {a}.{b}.{c}.{d}\n");
+    // A real PC often has no serial cable: show the address on the screen, too.
+    let _ = write!(Screen, "net: address {a}.{b}.{c}.{d}\n");
+}
+
+struct Screen;
+
+impl Write for Screen {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        vga::write_str(text);
+        Ok(())
+    }
+}
+
+/// Follows the cable of an adapter that reports it.
+fn watch_link() {
+    static mut LAST: Option<bool> = None;
+    let Some(up) = nic::link_up() else {
+        return;
+    };
+    if unsafe { LAST } == Some(up) {
+        return;
+    }
+    unsafe { LAST = Some(up) };
+    let _ = write!(Screen, "net: link {}\n", if up { "up" } else { "down" });
+    with_stack(|stack| stack.set_link(if up { Link::Up } else { Link::Down }));
 }
 
 pub struct Serial;
@@ -82,7 +107,7 @@ pub fn receive_frame(frame: &[u8]) {
 
 pub fn init() -> bool {
     let flags = crate::sched::interrupt_save();
-    let ready = e1000::init();
+    let ready = nic::init();
     unsafe { INITIALIZED = ready };
     let date = crate::drivers::cmos::read();
     with_stack(|stack| {
@@ -90,7 +115,7 @@ pub fn init() -> bool {
             stack.set_date(seconds, timer::clock_us());
         }
         if ready {
-            let mac = e1000::mac_address();
+            let mac = nic::mac_address();
             let fallback = Config { mac, ip: MY_IP, netmask: NETMASK, gateway: GATEWAY_IP };
             let settings = NetworkConfig::automatic(mac, Some(fallback))
                 .with_dns(DNS_IP)
@@ -100,6 +125,8 @@ pub fn init() -> bool {
         }
     });
     if ready {
+        let [a, b, c, d, e, f] = nic::mac_address();
+        let _ = write!(Screen, "net: adapter {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}\n");
         qemu_diagnostics::init();
     }
     crate::sched::interrupt_restore(flags);
@@ -114,7 +141,7 @@ pub unsafe fn configure_from_disk() {
     if !initialized() {
         return;
     }
-    let mac = e1000::mac_address();
+    let mac = nic::mac_address();
     let read = |text| NetworkConfig::parse(text, mac).map(NetworkConfig::with_default_time);
     if let Some(config) = settings::load::<Pc, _>(settings::NETWORK, &mut Serial, read) {
         with_stack(|stack| {
@@ -131,7 +158,7 @@ pub fn initialized() -> bool {
 pub fn on_irq() {
     let flags = crate::sched::interrupt_save();
     if unsafe { INITIALIZED } {
-        e1000::on_irq();
+        crate::drivers::e1000::on_irq();
     }
     crate::sched::interrupt_restore(flags);
 }
@@ -140,7 +167,8 @@ pub fn on_irq() {
 pub fn poll() {
     let flags = crate::sched::interrupt_save();
     if unsafe { INITIALIZED } {
-        e1000::poll();
+        watch_link();
+        nic::poll();
         with_stack(|stack| {
             stack.poll();
             if stack.config().ip == MY_IP {
