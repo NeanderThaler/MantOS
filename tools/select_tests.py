@@ -27,6 +27,14 @@ PI_AREAS = [
     (("ethernet", "network", "smsc"), PI_NETWORK),
     (("display", "hdmi", "spi", "st7789", "screen", "selftest"), PI_DISPLAY),
 ]
+# The programs in the image of the Pi (kernel/arm/rust/build.py), which its
+# emulated system check starts.
+PI_PROGRAMS = {
+    "console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent",
+    "passwd", "ping", "status", "telnetd", "testmodule", "top", "tunnel", "webserver", "worker",
+}
+# What the image of the tablet has besides (kernel/arm/tab/build.py).
+TABLET_PROGRAMS = {"calculator", "desktop", "notepad", "wifi"}
 # Programs which only the desktop uses; no emulated check starts them.
 DESKTOP_PROGRAMS = {"calculator", "desktop", "notepad", "settings"}
 
@@ -66,11 +74,14 @@ def _for_path(path):
         program = path.split("/")[1]
         if program in ("sdk", "gui"):
             return {UNIT, PC_BUILD, PI_BUILD, PC_REGRESSION, PI_SYSTEM}
-        if program == "fetch":
-            return {UNIT, PC_BUILD, PC_HTTP}
-        if program in DESKTOP_PROGRAMS:
-            return {UNIT, PC_BUILD}
-        return {UNIT, PC_BUILD, PC_REGRESSION}
+        groups = {UNIT, PC_BUILD}
+        if program not in DESKTOP_PROGRAMS:
+            groups.add(PC_HTTP if program == "fetch" else PC_REGRESSION)
+        if program in PI_PROGRAMS:
+            groups |= {PI_BUILD, PI_SYSTEM}
+        if program in TABLET_PROGRAMS:
+            groups.add(PI_BUILD)
+        return groups
     if path.startswith("tools/pc_boot"):
         return {UNIT, PC_BUILD, PC_BOOT}
     if path == "tools/qemu_regression.py":
