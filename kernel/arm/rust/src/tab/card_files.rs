@@ -118,7 +118,8 @@ mod tests {
         let image: Vec<u8> = (0..1500u32).map(|byte| byte as u8).collect();
         assert!(install(&mut store, &image));
         let mut buffer = std::vec![0; 2048];
-        assert_eq!(choose(&mut store, &mut buffer), Some(image.len()));
+        let chosen = choose(&mut store, &mut buffer).map(|chosen| chosen.length);
+        assert_eq!(chosen, Some(image.len()));
         assert_eq!(&buffer[..image.len()], &image[..]);
         // Longer than the file.
         assert!(!store.write("a.img", &[0; 4 * SECTOR_SIZE + 1]));

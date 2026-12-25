@@ -146,21 +146,35 @@ pub fn check_trial<S: Store>(store: &mut S, buffer: &mut [u8]) -> bool {
     read_slot(store, state.trial, buffer).is_some()
 }
 
-/// Reads the kernel which shall start into `buffer` and returns its length. A
-/// new one is marked as tried before it is returned, so it starts once.
-pub fn choose<S: Store>(store: &mut S, buffer: &mut [u8]) -> Option<usize> {
+/// The kernel which [`choose`] read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chosen {
+    pub length: usize,
+    /// It is new and has to be confirmed to stay.
+    pub trial: bool,
+}
+
+/// Reads the kernel which shall start into `buffer`. A new one is marked as
+/// tried before it is returned, so it starts once.
+pub fn choose<S: Store>(store: &mut S, buffer: &mut [u8]) -> Option<Chosen> {
     let mut state = read_state(store);
     if state.trial <= 1 && !state.tried {
         state.tried = true;
         if write_state(store, state) {
             if let Some(length) = read_slot(store, state.trial, buffer) {
-                return Some(length);
+                return Some(Chosen {
+                    length,
+                    trial: true,
+                });
             }
         }
     }
     for slot in [state.current, state.previous] {
         if let Some(length) = read_slot(store, slot, buffer) {
-            return Some(length);
+            return Some(Chosen {
+                length,
+                trial: false,
+            });
         }
     }
     None
@@ -237,11 +251,12 @@ mod tests {
     }
     fn is(store: &mut Memory, image: &[u8]) -> bool {
         let mut buffer = [0; 256];
-        choose(store, &mut buffer) == Some(image.len()) && buffer[..image.len()] == image[..]
+        let chosen = choose(store, &mut buffer).map(|chosen| chosen.length);
+        chosen == Some(image.len()) && buffer[..image.len()] == image[..]
     }
     fn good(store: &mut Memory, a: &[u8], b: &[u8]) -> bool {
         let mut buffer = [0; 256];
-        let Some(length) = choose(store, &mut buffer) else {
+        let Some(Chosen { length, .. }) = choose(store, &mut buffer) else {
             return false;
         };
         a == &buffer[..length] || b == &buffer[..length]
@@ -287,6 +302,16 @@ mod tests {
             let _ = confirm(&mut store);
             assert!(good(&mut store, &[1; 32], &[2; 64]), "confirm {n}");
         }
+    }
+
+    #[test]
+    fn only_the_first_start_of_a_new_kernel_is_a_trial() {
+        let mut store = pair();
+        let mut buffer = [0; 256];
+        let trial = |length, trial| Some(Chosen { length, trial });
+        assert_eq!(choose(&mut store, &mut buffer), trial(64, true));
+        // It was not confirmed, so the kernel before starts from now on.
+        assert_eq!(choose(&mut store, &mut buffer), trial(32, false));
     }
 
     #[test]
