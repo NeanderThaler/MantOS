@@ -6,6 +6,8 @@
 
 use core::fmt::Write;
 
+use super::battery;
+use super::charger::Charger;
 use super::i2c::{BitBang, Error, I2c, PINS_BASE};
 use super::{mct, Mmio, Registers};
 use crate::console::Console;
@@ -19,6 +21,8 @@ const SAFEOUT_CONTROL: u8 = 0xc6;
 const SAFEOUT1_ON: u8 = 1 << 6;
 /// ID, three status, charger detection, three control and control 4.
 const MUIC_DUMP: [u8; 9] = [0x00, 0x04, 0x05, 0x06, 0x0a, 0x0c, 0x0d, 0x0e, 0x16];
+/// The charger's interrupt mask, states and settings.
+const CHARGER_DUMP: core::ops::RangeInclusive<u8> = 0xb1..=0xc3;
 const CTRL1: u8 = 0x0c;
 const CTRL2: u8 = 0x0d;
 /// Both data lines to the processor, not to the modem, audio or UART.
@@ -73,6 +77,38 @@ fn read(address: u8, register: u8) -> Result<u8, Error> {
     Ok(value[0])
 }
 
+/// One step of [`Charger`], logging what it changes.
+pub fn charge(charger: &mut Charger) {
+    // SAFETY: The pin controller's registers are mapped at their address.
+    let pins = || unsafe { Mmio::new(PINS_BASE) };
+    let mut gauge = BitBang::fuel_gauge(pins(), delay);
+    let mut power = BitBang::max77803(pins(), delay);
+    let status = interrupt_save();
+    let result = charger.step(&mut gauge, &mut power);
+    interrupt_restore(status);
+    if let Ok(Some(set)) = result {
+        let _ = write!(Console, "Charger: input {} mA, charge {} mA", set.input_ma, set.charge_ma);
+        let _ = match set.degrees {
+            Some(degrees) => writeln!(Console, ", {degrees} C"),
+            None => writeln!(Console, ", temperature unknown"),
+        };
+    }
+}
+
+/// The battery's charge in percent, its voltage in mV and the average current
+/// into it in mA, if the fuel gauge answers.
+pub fn battery_state() -> Option<(u8, u32, i32)> {
+    // SAFETY: The pin controller's registers are mapped at their address.
+    let pins = || unsafe { Mmio::new(PINS_BASE) };
+    let mut gauge = BitBang::fuel_gauge(pins(), delay);
+    let mut power = BitBang::max77803(pins(), delay);
+    let status = interrupt_save();
+    let state = battery::read(&mut gauge, &mut power)
+        .and_then(|read| battery::flow(&mut gauge).map(|(ma, mv)| (read.percent, mv, ma)));
+    interrupt_restore(status);
+    state.ok()
+}
+
 /// Sets and clears bits of a register, writing only if that changes it.
 fn update(address: u8, register: u8, clear: u8, set: u8) {
     let result = read(address, register).and_then(|old| {
@@ -108,9 +144,27 @@ pub fn log_switch(when: &str) {
     let _ = writeln!(Console);
 }
 
+/// The registers of the charger from 0xb1, in one line. Only reads them.
+pub fn log_charger() {
+    let _ = write!(Console, "Charger: from b1");
+    for register in CHARGER_DUMP {
+        match read(CHARGER, register) {
+            Ok(value) => {
+                let _ = write!(Console, " {value:02x}");
+            }
+            Err(error) => {
+                let _ = write!(Console, " {error:?}");
+                break;
+            }
+        }
+    }
+    let _ = writeln!(Console);
+}
+
 /// Connects the data lines and powers the controller. Safe to repeat.
 pub fn prepare() {
     log_switch("found");
+    log_charger();
     match read(CHARGER, SAFEOUT_CONTROL) {
         Ok(value) => {
             let _ = writeln!(Console, "USB: MAX77803 SAFEOUT={value:#04x}");
