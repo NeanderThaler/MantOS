@@ -106,6 +106,7 @@ const SYS_REPLY: u64 = 74;
 const SYS_SHARE_CREATE: u64 = 75;
 const SYS_SHARE_MAP: u64 = 76;
 const SYS_SHARE_UNMAP: u64 = 77;
+const SYS_SHARE_DISCARD: u64 = 135;
 const SYS_LOG_READ: u64 = 78;
 const SYS_RESTART: u64 = 79;
 const SYS_INTERRUPTED: u64 = 80;
@@ -278,6 +279,11 @@ pub(crate) fn share_map_raw(handle: u64) -> i64 {
 pub(crate) fn share_unmap_raw(handle: u64) -> i64 {
     let share = message_abi::Share { handle };
     signed_result(syscall1(SYS_SHARE_UNMAP, pointer(&share)))
+}
+
+pub(crate) fn share_discard_raw(handle: u64) -> i64 {
+    let share = message_abi::Share { handle };
+    signed_result(syscall1(SYS_SHARE_DISCARD, pointer(&share)))
 }
 
 pub fn write_char(byte: u8) {

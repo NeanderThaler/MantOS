@@ -138,6 +138,7 @@ pub const SYS_THREAD_EXIT: u64 = 128;
 pub const SYS_FUTEX_WAIT: u64 = 129;
 pub const SYS_FUTEX_WAKE: u64 = 130;
 pub const SYS_THREAD_NUMBER: u64 = 131;
+pub const SYS_SHARE_DISCARD: u64 = 135;
 
 pub const PATH_CAPACITY: usize = 512;
 /// The program must offer this much space to read a whole file.
@@ -158,6 +159,17 @@ fn negative(error: i32) -> u64 {
 /// Answers a call, or returns -1 for an unknown number.
 pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
     runtime::reap_finished_threads::<T>();
+    if number != SYS_SHARE_UNMAP && number != SYS_SHARE_DISCARD {
+        crate::messages::retry_discards::<T>();
+    }
+    let result = dispatch_inner::<T>(number, first, second, third);
+    if number != SYS_SHARE_DISCARD {
+        crate::messages::retry_discards::<T>();
+    }
+    result
+}
+
+fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
     match number {
         SYS_EXIT => runtime::exit::<T>(first as i32),
         SYS_RUN => started::<T>(run::<T>(first, 0, 0)),
@@ -215,6 +227,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
         SYS_SHARE_CREATE => crate::messages::share_create::<T>(first, second) as u64,
         SYS_SHARE_MAP => crate::messages::share_map_call::<T>(first) as u64,
         SYS_SHARE_UNMAP => crate::messages::share_unmap_call::<T>(first) as u64,
+        SYS_SHARE_DISCARD => crate::messages::share_discard_call::<T>(first) as u64,
         SYS_DNS_SERVER => T::network(|stack| u64::from(stack.dns_server())),
         SYS_WRITE_CHAR => console::write_char::<T>(first as u8),
         SYS_WRITE_BYTES => console::write_bytes::<T>(first, second),
