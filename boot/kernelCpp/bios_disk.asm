@@ -46,19 +46,22 @@ bios_disk_read:
     lgdt [bios_gdt_descriptor]
     mov esi, 0x10000
     mov edi, 0x6000
-    mov ecx, 0x100
+    mov ecx, 0x200
     cld
     rep movsb
     jmp 0x08:bios_pm16_entry
 
 [bits 16]
 bios_pm16_entry:
-    mov ax, 0x10
+    ; Real mode keeps the limits and sizes of the segments, so use 16-bit ones.
+    mov ax, 0x20
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
     mov ss, ax
+    ; The BIOS needs its interrupt table at address 0, whatever was loaded before.
+    lidt [dword 0x6000 + (bios_real_idt - bios_real_entry)]
     mov eax, cr0
     mov [0x9910], eax
     and eax, 0x7ffffffe
@@ -72,6 +75,7 @@ bios_gdt_start:
     dq 0x000f9a000000ffff
     dq 0x00cf92000000ffff
     dq 0x00cf9a000000ffff
+    dq 0x000092000000ffff
 bios_gdt_end:
 bios_gdt_descriptor:
     dw bios_gdt_end - bios_gdt_start - 1
@@ -138,7 +142,8 @@ bios_real_entry:
     mov fs, ax
     mov gs, ax
     mov ss, ax
-    mov esp, 0x7000
+    ; Below the code, down to the BIOS data area: room for a USB BIOS.
+    mov esp, 0x6000
     cld
     xor ax, ax
     mov ds, ax
@@ -146,9 +151,15 @@ bios_real_entry:
     mov ah, 0x41
     mov bx, 0x55aa
     mov dl, [0x9002]
+    mov di, 0xb800
+    mov gs, di
+    mov word [gs:158], 0x0e31
     sti
     int 0x13
     cli
+    mov di, 0xb800
+    mov gs, di
+    mov word [gs:158], 0x0e32
     jc .unsupported
     cmp bx, 0xaa55
     jne .unsupported
@@ -161,9 +172,17 @@ bios_real_entry:
     mov si, 0x9800
     mov ah, 0x42
     mov dl, [0x9002]
+    mov di, 0xb800
+    mov gs, di
+    mov word [gs:158], 0x0e33
     sti
     int 0x13
     cli
+    pushf
+    mov di, 0xb800
+    mov gs, di
+    mov word [gs:158], 0x0e34
+    popf
     pushf
     xor ax, ax
     mov ds, ax
@@ -196,3 +215,6 @@ bios_real_entry:
     mov eax, [0x9910]
     mov cr0, eax
     jmp 0x08:bios_protected_return
+bios_real_idt:
+    dw 0x3ff
+    dd 0

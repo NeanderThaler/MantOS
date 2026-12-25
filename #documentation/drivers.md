@@ -24,6 +24,8 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads, writes, and flushes. Every wait treats status `ERR` or device fault `DF` as an error.
 - [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
+- [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
+- [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever of the two adapters is there.
 - [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
