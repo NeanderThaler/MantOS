@@ -16,6 +16,7 @@ use mantos_core::keyboard_layout::layout_name;
 use mantos_core::runtime;
 
 use super::buttons::{self, Buttons};
+use super::display::{self, Blank};
 use super::i2c::{self, BitBang, Controller, I2c};
 use super::keyboard::{self, Keyboard, Output};
 use super::pointer::Pointer;
@@ -40,6 +41,22 @@ const IDLE_TICKS: u64 = match option_env!("MANTOS_TAB_IDLE_SECONDS") {
         Ok(0) => u64::MAX,
         Ok(seconds) => seconds * SECOND,
         Err(_) => panic!("MANTOS_TAB_IDLE_SECONDS is not a number"),
+    },
+};
+/// The colours of this tablet's panel, from `build.py --system --gamma`.
+const GAMMA: Option<display::Gamma> = match option_env!("MANTOS_TAB_GAMMA") {
+    None => None,
+    Some(text) => Some(display::parse_gamma(text)),
+};
+/// Without input for this long, the screen goes off. Set with
+/// `build.py --system --screen-off`; 0 leaves it on. It stays on as well
+/// without [`GAMMA`], as it would come back in wrong colours.
+const SCREEN_OFF_TICKS: u64 = match option_env!("MANTOS_TAB_SCREEN_OFF_SECONDS") {
+    _ if GAMMA.is_none() => 0,
+    None => 900 * SECOND,
+    Some(text) => match u64::from_str_radix(text, 10) {
+        Ok(seconds) => seconds * SECOND,
+        Err(_) => panic!("MANTOS_TAB_SCREEN_OFF_SECONDS is not a number"),
     },
 };
 /// Home held this long returns to LineageOS.
@@ -187,6 +204,24 @@ fn pointer() -> Pointer {
 fn push_mouse(event: MouseEvent) {
     input::push(InputEvent::Mouse(event));
     sched::notify(mantos_core::sched::EVENT_KEY);
+}
+
+/// Switches the panel, and returns whether that worked.
+pub fn switch_screen(on: bool) -> bool {
+    let mut dsim = unsafe { Mmio::new(display::BASE) };
+    let mut pins = unsafe { Mmio::new(display::PINS_BASE) };
+    let done = if on {
+        // Without values the screen never went off, and only "on" is sent.
+        let gamma = GAMMA.unwrap_or([0; 34]);
+        let done = display::switch_on(&mut dsim, &mut pins, &gamma, delay);
+        // A panel which lost its power needs the picture again.
+        screen::keep_refreshing(&mut unsafe { Mmio::new(screen::TRIGCON) });
+        done
+    } else {
+        display::switch_off(&mut dsim, &mut pins, delay)
+    };
+    log!("screen {}: {}", if on { "on" } else { "off" }, if done { "ok" } else { "failed" });
+    done
 }
 
 /// How long the desktop took to draw and the screen to show it.
@@ -372,6 +407,9 @@ pub struct Ui {
     home_since: Option<u64>,
     /// When the tablet was last used.
     used: u64,
+    blank: Blank,
+    /// What the panel was last told.
+    screen_off: bool,
     next_poll: u64,
     next_counts: u64,
     /// Looks for reports which the driver does not understand.
@@ -413,6 +451,8 @@ impl Ui {
             held: 0xf,
             home_since: None,
             used: now,
+            blank: Blank::new(SCREEN_OFF_TICKS, now),
+            screen_off: false,
             next_poll: now,
             next_counts: now + 10 * SECOND,
             next_report: now,
@@ -434,6 +474,12 @@ impl Ui {
         let mut leave = self.poll_buttons(now);
         self.poll_touch(now);
         self.draw_keyboard();
+        self.blank.tick(now);
+        let off = self.blank.is_off();
+        // A failed "on" is tried again, so that the screen does not stay dark.
+        if off != self.screen_off && (switch_screen(!off) || off) {
+            self.screen_off = off;
+        }
         if now - self.used >= IDLE_TICKS {
             log!(
                 "no input for {} s: returning to LineageOS",
@@ -464,6 +510,12 @@ impl Ui {
         // Two equal samples make a change, against bouncing.
         let stable = next == self.sample;
         self.sample = next;
+        if stable && self.blank.input(display::BUTTONS, next != 0, now) {
+            // It only woke the screen.
+            self.held = next;
+            self.used = now;
+            self.home_since = None;
+        }
         if stable && next != self.held {
             let (down, up) = (next & !self.held, self.held & !next);
             self.held = next;
@@ -551,6 +603,9 @@ impl Ui {
         if count != 0 {
             self.used = now;
         }
+        // A touch which wakes the screen reaches no program.
+        let ignore = self.blank.input(display::TOUCH, count != 0, now);
+        let count = if ignore { 0 } else { count };
         if self.counts.touches == 0 && count == 0 && self.reports < 5 && now >= self.next_report {
             self.next_report = now + SECOND / 2;
             self.reports += u32::from(self.touch_screen.log_unread_report());

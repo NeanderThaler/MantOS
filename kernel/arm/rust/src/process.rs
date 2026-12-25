@@ -437,6 +437,24 @@ fn battery() -> u64 {
     result
 }
 
+/// The voltage in mV in bits 16 and up, below it the current into the battery
+/// in mA as 16 bits with a sign, or -1. Fits into a 32-bit register.
+#[cfg(feature = "tab")]
+fn battery_flow() -> u64 {
+    use crate::tab::i2c::{BitBang, PINS_BASE};
+    use crate::tab::{usb_power, Mmio};
+
+    // SAFETY: The pin controller's registers are mapped at their address.
+    let pins = unsafe { Mmio::new(PINS_BASE) };
+    let mut gauge = BitBang::fuel_gauge(pins, usb_power::delay);
+    let status = interrupt_save();
+    let flow = crate::tab::battery::flow(&mut gauge);
+    interrupt_restore(status);
+    flow.map_or(u64::MAX, |(current, voltage)| {
+        u64::from(current as u16) | u64::from(voltage) << 16
+    })
+}
+
 /// Gives the next mouse event to the program that owns the screen.
 fn read_mouse(address: u64) -> u64 {
     if screen::canvas_of(sched::current_id()).is_none() {
@@ -504,7 +522,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_BATTERY => {
             #[cfg(feature = "tab")]
             {
-                battery()
+                if first == 1 { battery_flow() } else { battery() }
             }
             #[cfg(not(feature = "tab"))]
             {

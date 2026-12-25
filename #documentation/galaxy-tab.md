@@ -78,7 +78,18 @@ MantOS returns to LineageOS after Home is held, after 5 minutes without a touch 
 python3 kernel/arm/tab/build.py --system --seconds 0 --idle 0    # stays until Home is held
 ```
 
-Start such an image with `trial.py run … --stay`, which does not wait for LineageOS. Not tried for hours: whether the battery charges, and the screen being on all the time. After several hours the log in RAM starts over at its beginning, and a reset by the watchdog or the power button may then start MantOS once more before LineageOS.
+The command `battery` in a shell or over telnet shows the charge and what flows out of or into the battery, to see what the tablet draws; unplug the cable for that. Telnet does not switch the screen on.
+
+After 15 minutes without a touch or button the screen goes off: MantOS blanks the panel and takes its power ([display.rs](../kernel/arm/rust/src/tab/display.rs)), while programs, Wi-Fi, telnet and the web server go on. A button switches it on again, which takes about 3 s, and does nothing else. A touch does not: without power to the panel the touch controller reports no finger. The panel forgets its colours without power, so MantOS sends them again. They are computed for each single panel; read them once in LineageOS and give the file to `build.py --gamma`, without which the screen stays on:
+
+```powershell
+adb root
+adb shell "dmesg -c >/dev/null; cat /sys/class/lcd/panel/gamma_table >/dev/null; dmesg" > target\tab\panel\gamma.txt
+```
+
+`build.py --screen-off` sets the time in seconds, and 0 leaves the screen on.
+
+Start such an image with `trial.py run … --stay`, which does not wait for LineageOS. Not tried for hours: whether the battery charges, and the screen being on. After several hours the log in RAM starts over at its beginning, and a reset by the watchdog or the power button may then start MantOS once more before LineageOS.
 
  [ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
 

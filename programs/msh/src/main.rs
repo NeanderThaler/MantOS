@@ -217,6 +217,56 @@ fn print_date() {
     }
 }
 
+/// The charge, and what the tablet draws from the battery right now.
+fn print_battery() {
+    let (Some(battery), Some((current, voltage))) = (sdk::battery(), sdk::battery_flow()) else {
+        sys_write_error_str("No battery can be measured\n");
+        return;
+    };
+    let cable = if battery.charging { "cable" } else { "no cable" };
+    let what = if current < 0 { "Drawing" } else { "Charging with" };
+    let current = current.unsigned_abs();
+    let milliwatts = u64::from(current) * u64::from(voltage) / 1000;
+    let mut line = Line::default();
+    let _ = core::fmt::Write::write_fmt(
+        &mut line,
+        format_args!(
+            "Battery: {} %, {cable}\n{what} {current} mA at {}.{:02} V ({}.{:02} W)\n",
+            battery.percent,
+            voltage / 1000,
+            voltage % 1000 / 10,
+            milliwatts / 1000,
+            milliwatts % 1000 / 10,
+        ),
+    );
+    sys_write_bytes(&line.text[..line.length]);
+}
+
+/// Formatted text of up to two lines.
+struct Line {
+    text: [u8; 128],
+    length: usize,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self {
+            text: [0; 128],
+            length: 0,
+        }
+    }
+}
+
+impl core::fmt::Write for Line {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.length + text.len();
+        let target = self.text.get_mut(self.length..end).ok_or(core::fmt::Error)?;
+        target.copy_from_slice(text.as_bytes());
+        self.length = end;
+        Ok(())
+    }
+}
+
 fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     if command.len() <= prefix.len() || command[..prefix.len()] != prefix[..] {
         return None;
@@ -1239,7 +1289,11 @@ fn handle_simple_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, date, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE]\n");
+        sys_write_str("Commands: help, exit, date, battery, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE]\n");
+        return false;
+    }
+    if command_equals(command, b"battery") {
+        print_battery();
         return false;
     }
     if command_equals(command, b"date") {
