@@ -129,7 +129,7 @@ The values for the registers are those that LineageOS has while adb works, read 
 
 ## Kernels on the card
 
-`kernel install FILE` writes a tablet image to the card, reads it back and marks it as the one to try ([kernel_store.rs](../kernel/arm/rust/src/tab/kernel_store.rs)). **Nothing starts it yet:** the loader is still missing. The files keep their size, so MantOS changes neither the FAT nor a directory ([card_files.rs](../kernel/arm/rust/src/tab/card_files.rs)). Make them once from LineageOS:
+`kernel install FILE` writes a tablet image to the card, reads it back and marks it as the one to try ([kernel_store.rs](../kernel/arm/rust/src/tab/kernel_store.rs)). **Nothing starts it yet:** the loader is still missing. Writing takes about 15 s for an image of 2.2 MB, during which MantOS does nothing else. The files keep their size, so MantOS changes neither the FAT nor a directory ([card_files.rs](../kernel/arm/rust/src/tab/card_files.rs)). Make them once from LineageOS:
 
 ```powershell
 adb root
@@ -140,7 +140,7 @@ Running this again empties the kernels on the card.
 
 ## A new kernel without flashing
 
-The running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi and starts it:
+The running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
 
 ```sh
 py kernel/arm/tab/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env

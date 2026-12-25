@@ -108,10 +108,12 @@ struct Storage {
     volume: Volume<LogOnly<Reported>>,
     log: Option<LogFile>,
     /// The sectors of the kernel files, if all of them were prepared.
-    kernel: Option<[Runs; 5]>,
+    kernel: Option<&'static [Runs; 5]>,
 }
 
 static mut STORAGE: Option<Storage> = None;
+/// Not on the boot stack, which the tables of five files would fill.
+static mut KERNEL_FILES: [Runs; 5] = [Runs::EMPTY; 5];
 /// Set while the card is in use, so that a crash inside does not use it again.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -340,8 +342,14 @@ fn open_log(volume: &mut Volume<LogOnly<Reported>>) -> Option<LogFile> {
 }
 
 /// Finds the kernel files and allows writing their sectors.
-fn open_kernel_files(volume: &mut Volume<LogOnly<Reported>>) -> Option<[Runs; 5]> {
-    let mut files = [Runs::EMPTY; 5];
+///
+/// # Safety
+/// Call once, before the first thread runs.
+unsafe fn open_kernel_files(
+    volume: &mut Volume<LogOnly<Reported>>,
+) -> Option<&'static [Runs; 5]> {
+    // SAFETY: Only this one call uses the tables until it returns them.
+    let files = unsafe { &mut *addr_of_mut!(KERNEL_FILES) };
     for (runs, name) in files.iter_mut().zip(card_files::NAMES) {
         let mut path = [0; 32];
         let folder = b"mantos/kernel/";
@@ -360,7 +368,7 @@ fn open_kernel_files(volume: &mut Volume<LogOnly<Reported>>) -> Option<[Runs; 5]
             }
         }
     }
-    for runs in &files {
+    for runs in files.iter() {
         if !volume.device_mut().allow_also(runs) {
             say!("Card: the kernel files are in too many pieces");
             return None;
@@ -434,7 +442,8 @@ pub unsafe fn start() {
     show_directory(&mut volume, "mantos");
     show_directory(&mut volume, "mantos/bin");
     let log = open_log(&mut volume);
-    let kernel = open_kernel_files(&mut volume);
+    // SAFETY: The caller calls this function once, before the first thread.
+    let kernel = unsafe { open_kernel_files(&mut volume) };
     say!(
         "Card: ready after {} ms",
         micros().wrapping_sub(began) / 1000
