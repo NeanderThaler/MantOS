@@ -14,6 +14,7 @@
 ## Issues and pull requests
 
 - Use the [github skill](skills/github/SKILL.md) to track larger tasks as issues and to open pull requests. Its helper reads `GITHUB_MANTOS_PAT` from `.env`; never print or commit the token.
+- Read the [coordination board](https://github.com/NeanderThaler/MantOS/issues/143) before starting, claim an issue with a comment in that issue, and open a draft pull request with the first push.
 - The repository is public, and so is everything posted there. One pull request into `master` groups a milestone; the coordinating agent may merge it once everything in it is tested.
 
 ## Windows and WSL
