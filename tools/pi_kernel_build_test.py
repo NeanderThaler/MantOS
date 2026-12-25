@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
+import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
@@ -11,6 +13,23 @@ from pi_kernel_install_test import MockDisk
 
 
 class PiKernelBuildTests(unittest.TestCase):
+    def test_system_build_requires_a_valid_password_before_compilation(self):
+        script = Path(__file__).resolve().parents[1] / "kernel/arm/rust/build.py"
+        for password in (None, "", "short", "x" * 129):
+            with self.subTest(password=password):
+                environment = os.environ.copy()
+                environment.pop("MANTOS_PASSWORD", None)
+                if password is not None:
+                    environment["MANTOS_PASSWORD"] = password
+                result = subprocess.run(
+                    [sys.executable, str(script), "--system"],
+                    env=environment, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("MANTOS_PASSWORD", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("Compiling", result.stdout + result.stderr)
+
     def test_build_command_uses_existing_system_builder_arguments(self):
         command = build.build_command(
             script="build.py", seconds=0, address="dhcp", test_modules=True,
