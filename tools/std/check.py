@@ -42,7 +42,8 @@ def connect(port):
     deadline = time.monotonic() + 15
     while True:
         try:
-            return _telnet(port, 20, PASSWORD)
+            # Creating and listing 100 files takes about 35 s on the emulated disk.
+            return _telnet(port, 90, PASSWORD)
         except (OSError, RuntimeError):
             if time.monotonic() >= deadline:
                 raise
