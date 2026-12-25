@@ -1,0 +1,54 @@
+import ast
+import re
+import unittest
+from pathlib import Path
+
+from tools.select_tests import ALL, PI_PROGRAMS, TABLET_PROGRAMS, select
+
+
+class SelectTests(unittest.TestCase):
+    def test_documentation_needs_only_its_checks(self):
+        self.assertEqual(select(["#documentation/kernel.md", "README.md"]), ["docs"])
+
+    def test_a_pc_kernel_change_leaves_the_pi_alone(self):
+        self.assertEqual(
+            select(["kernel/x64/src/kernel_reload.rs"]),
+            ["docs", "unit", "pc-build", "pc-regression"],
+        )
+
+    def test_a_tablet_change_needs_no_emulator(self):
+        self.assertEqual(select(["kernel/arm/rust/src/tab/charger.rs"]), ["docs", "unit", "pi-build"])
+
+    def test_a_pi_driver_runs_its_emulated_group(self):
+        self.assertEqual(
+            select(["kernel\\arm\\rust\\src\\usb_storage.rs"]),
+            ["docs", "unit", "pi-build", "pi-system", "pi-storage"],
+        )
+
+    def test_an_emulated_pc_check_brings_its_build(self):
+        self.assertEqual(select(["tools/fetch_qemu_test.py"]), ["docs", "pc-build", "pc-http"])
+
+    def test_a_program_of_the_pi_image_runs_on_both_machines(self):
+        self.assertEqual(
+            select(["programs/worker/src/main.rs"]),
+            ["docs", "unit", "pc-build", "pi-build", "pc-regression", "pi-system"],
+        )
+
+    def test_the_programs_of_the_pi_are_those_its_build_puts_into_the_image(self):
+        build = (Path(__file__).resolve().parents[1] / "kernel/arm/rust/build.py").read_text(encoding="utf-8")
+        names = ast.literal_eval(re.search(r"names = (\[[^\]]*?), \*extra\]", build)[1] + "]")
+        self.assertEqual(PI_PROGRAMS, set(names) | {"testmodule"})
+
+    def test_a_program_of_the_tablet_is_built_for_it(self):
+        build = (Path(__file__).resolve().parents[1] / "kernel/arm/tab/build.py").read_text(encoding="utf-8")
+        names = ast.literal_eval(re.search(r"extra=(\([^)]*\))", build)[1])
+        self.assertEqual(TABLET_PROGRAMS, set(names))
+        self.assertEqual(select(["programs/desktop/src/main.rs"]), ["docs", "unit", "pc-build", "pi-build"])
+
+    def test_an_unknown_path_runs_everything(self):
+        for path in ("Makefile", ".github/workflows/tests.yml", "tools/run_tests.sh", "new/file"):
+            self.assertEqual(select([path, "README.md"]), ALL, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

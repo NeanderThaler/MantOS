@@ -12,6 +12,7 @@ use crate::yaml::{self, Value};
 pub const KEYBOARD: &str = "/MantOS/conf/keyboard.yml";
 pub const NETWORK: &str = "/MantOS/conf/network.yml";
 pub const STARTUP: &str = "/MantOS/conf/startup.yml";
+pub const USB: &str = "/MantOS/conf/usb.yml";
 const CAPACITY: usize = 4096;
 
 /// Returned instead of a line if a value is missing, or does not fit to another one.
@@ -63,6 +64,21 @@ pub fn keyboard_layout(text: &str) -> Option<Layout> {
     })
     .ok()?;
     layout
+}
+
+/// Whether the PC drives its USB 3 controller itself.
+pub fn usb_driver(text: &str) -> Option<bool> {
+    let mut on = None;
+    yaml::read(text, &mut |path, value| {
+        on = match (path, value) {
+            (["driver"], Value::Text("on")) => Some(true),
+            (["driver"], Value::Text("off")) => Some(false),
+            _ => return false,
+        };
+        true
+    })
+    .ok()?;
+    on
 }
 
 /// Reports each command below `programs`.
@@ -133,6 +149,15 @@ mod tests {
         assert_eq!(keyboard_layout("layout: 'de'"), Some(Layout::German));
         for text in ["", "layout:", "layout: fr", "layout: de\nother: 1", "layout=de"] {
             assert_eq!(keyboard_layout(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_usb_driver_is_switched_on_or_off() {
+        assert_eq!(usb_driver("driver: on\n"), Some(true));
+        assert_eq!(usb_driver("# no\ndriver: off"), Some(false));
+        for text in ["", "driver:", "driver: yes", "driver: on\nother: 1"] {
+            assert_eq!(usb_driver(text), None, "{text}");
         }
     }
 
