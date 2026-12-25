@@ -1,0 +1,539 @@
+//! ARM boot-set selection through a small target interface.
+//!
+//! This is intentionally not connected to `system.rs`. A target adapter can
+//! later provide its mounted files without changing the selection rules.
+
+use mantos_core::files::FileSystem;
+use mantos_core::kernel_sets::{self, Folder, KernelSetFiles, SetError, SetInfo};
+
+pub trait BootTarget {
+    type Files: FileSystem;
+
+    fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
+}
+
+/// Provides the files of an ARM target without starting any process.
+pub trait FileSystemSource {
+    type Files: FileSystem;
+
+    fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
+}
+
+/// Provides result-based kernel-set access without changing `FileSystem`.
+pub trait ResultFileSystemSource {
+    type Files: KernelSetFiles;
+
+    fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Result<R, SetError>;
+}
+
+/// Adapts an injected filesystem source to the boot-selection interface.
+pub struct ArmBootTarget<S>(core::marker::PhantomData<S>);
+
+impl<S> ArmBootTarget<S> {
+    pub const fn new() -> Self {
+        Self(core::marker::PhantomData)
+    }
+}
+
+impl<S: FileSystemSource> BootTarget for ArmBootTarget<S> {
+    type Files = S::Files;
+
+    fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+        S::with_files(operation)
+    }
+}
+
+#[cfg(target_arch = "arm")]
+impl FileSystemSource for crate::target::Pi {
+    type Files = crate::process::PiFiles;
+
+    fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+        <Self as mantos_core::runtime::Target>::files(operation)
+    }
+}
+
+/// Selects and verifies the ARM boot set without starting a program.
+pub fn select<T: BootTarget>() -> Result<(Folder, SetInfo), SetError> {
+    T::files(|files| kernel_sets::select_set(files)).unwrap_or(Err(SetError::Io))
+}
+
+/// Selects through a source with detailed mount and filesystem errors.
+pub fn select_result<T: ResultFileSystemSource>() -> Result<(Folder, SetInfo), SetError> {
+    T::with_files(|files| kernel_sets::select_set_with(files))?
+}
+
+#[cfg(any(target_arch = "arm", test))]
+fn select_with_files<F: FileSystem>(files: &mut F) -> Result<(Folder, SetInfo), SetError> {
+    let mut files = mantos_core::kernel_sets::FileSystemKernelSetFiles(files);
+    kernel_sets::select_set_with(&mut files)
+}
+
+/// Selects through the real Pi files without starting a program or changing boot.
+#[cfg(target_arch = "arm")]
+pub fn select_pi_result() -> Result<(Folder, SetInfo), SetError> {
+    <crate::target::Pi as mantos_core::runtime::Target>::files(|files| select_with_files(files))
+        .unwrap_or(Err(SetError::Io))
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::kernel_fixture;
+    use crate::target::Pi;
+    use mantos_core::files::{FileError, RamEntry, RamFileSystem};
+    use mantos_core::kernel_sets::{FileSystemKernelSetFiles, RamKernelSetFiles};
+    use std::cell::RefCell;
+
+    std::thread_local! {
+        static MOUNTED: RefCell<Option<RamFileSystem<'static>>> = RefCell::new(None);
+    }
+
+    impl FileSystemSource for Pi {
+        type Files = RamFileSystem<'static>;
+
+        fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+            MOUNTED.with(|mounted| {
+                let mut mounted = mounted.borrow_mut();
+                let files = mounted.as_mut()?;
+                Some(operation(files))
+            })
+        }
+    }
+
+    fn mount_mock(files: Option<RamFileSystem<'static>>) {
+        MOUNTED.with(|mounted| *mounted.borrow_mut() = files);
+    }
+
+    const SET: &[u8] = b"version: current-v1\nkernel: kernel.sys\nsize: 3\nsha256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n";
+    const FALLBACK_SET: &[u8] = b"version: fallback-v1\nkernel: kernel.sys\nsize: 3\nsha256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n";
+    const MODULES: &[u8] = b"version: current-v1\nmodules:\n  a-module:\n    size: 3\n    sha256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n";
+    const FALLBACK_MODULES: &[u8] = b"version: fallback-v1\nmodules:\n  a-module:\n    size: 3\n    sha256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n";
+
+    static CURRENT: &[RamEntry] = &[
+        RamEntry::file("kernel.sys", b"abc"),
+        RamEntry::file("set.yml", SET),
+        RamEntry::file("modules.yml", MODULES),
+        RamEntry::file("a-module", b"abc"),
+    ];
+    static FALLBACK: &[RamEntry] = &[
+        RamEntry::file("kernel.sys", b"abc"),
+        RamEntry::file("set.yml", FALLBACK_SET),
+        RamEntry::file("modules.yml", FALLBACK_MODULES),
+        RamEntry::file("a-module", b"abc"),
+    ];
+    static KERNEL: &[RamEntry] = &[
+        RamEntry::directory("current", CURRENT),
+        RamEntry::directory("fallback", FALLBACK),
+    ];
+    static MANTOS: &[RamEntry] = &[RamEntry::directory("kernel", KERNEL)];
+    static ROOT: &[RamEntry] = &[RamEntry::directory("MantOS", MANTOS)];
+    static FALLBACK_KERNEL: &[RamEntry] = &[RamEntry::directory("fallback", FALLBACK)];
+    static FALLBACK_MANTOS: &[RamEntry] = &[RamEntry::directory("kernel", FALLBACK_KERNEL)];
+    static FALLBACK_ROOT: &[RamEntry] = &[RamEntry::directory("MantOS", FALLBACK_MANTOS)];
+
+    struct MockTarget<const CURRENT_PRESENT: bool>;
+
+    impl<const CURRENT_PRESENT: bool> BootTarget for MockTarget<CURRENT_PRESENT> {
+        type Files = RamFileSystem<'static>;
+
+        fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+            let root = if CURRENT_PRESENT { ROOT } else { FALLBACK_ROOT };
+            Some(operation(&mut RamFileSystem::new(root)))
+        }
+    }
+
+    struct MissingTarget;
+
+    impl BootTarget for MissingTarget {
+        type Files = RamFileSystem<'static>;
+
+        fn files<R>(_: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+            None
+        }
+    }
+
+    struct MockSource<const MOUNTED: bool>;
+
+    impl<const MOUNTED: bool> FileSystemSource for MockSource<MOUNTED> {
+        type Files = RamFileSystem<'static>;
+
+        fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+            if !MOUNTED {
+                return None;
+            }
+            Some(operation(&mut RamFileSystem::new(ROOT)))
+        }
+    }
+
+    struct ResultRamFiles(RamFileSystem<'static>);
+
+    impl KernelSetFiles for ResultRamFiles {
+        fn list(
+            &mut self,
+            path: &str,
+            entry: &mut dyn FnMut(&[u8], bool),
+        ) -> Result<bool, SetError> {
+            Ok(self.0.list(path, entry))
+        }
+
+        fn is_directory(&mut self, path: &str) -> Result<bool, SetError> {
+            Ok(self.0.is_directory(path))
+        }
+
+        fn read_range(
+            &mut self,
+            path: &str,
+            offset: u64,
+            output: &mut [u8],
+        ) -> Result<usize, SetError> {
+            match self.0.read_range(path, offset, output) {
+                Some(count) => Ok(count),
+                None if self.0.is_file(path) => Err(SetError::Io),
+                None => Err(SetError::NotFound),
+            }
+        }
+
+        fn file_size(&mut self, path: &str) -> Result<Option<u64>, SetError> {
+            Ok(self.0.file_size(path))
+        }
+    }
+
+    struct ResultRamSource<const MOUNTED: bool>;
+
+    impl<const MOUNTED: bool> ResultFileSystemSource for ResultRamSource<MOUNTED> {
+        type Files = ResultRamFiles;
+
+        fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Result<R, SetError> {
+            if !MOUNTED {
+                return Err(SetError::Io);
+            }
+            Ok(operation(&mut ResultRamFiles(RamFileSystem::new(ROOT))))
+        }
+    }
+
+    struct ResultMockSource;
+
+    impl ResultFileSystemSource for ResultMockSource {
+        type Files = ResultMockFiles;
+
+        fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Result<R, SetError> {
+            Ok(operation(&mut ResultMockFiles))
+        }
+    }
+
+    struct ResultMockFiles;
+
+    impl KernelSetFiles for ResultMockFiles {
+        fn list(&mut self, _: &str, _: &mut dyn FnMut(&[u8], bool)) -> Result<bool, SetError> {
+            Ok(true)
+        }
+
+        fn is_directory(&mut self, _: &str) -> Result<bool, SetError> {
+            Ok(true)
+        }
+
+        fn read_range(
+            &mut self,
+            path: &str,
+            offset: u64,
+            output: &mut [u8],
+        ) -> Result<usize, SetError> {
+            match path {
+                "missing" => Err(SetError::NotFound),
+                "broken" => Err(SetError::Io),
+                "empty" => Ok(0),
+                "data" if offset >= 3 => Ok(0),
+                "data" => {
+                    let count = output.len().min(3 - offset as usize);
+                    output[..count]
+                        .copy_from_slice(&b"abc"[offset as usize..offset as usize + count]);
+                    Ok(count)
+                }
+                _ => Err(SetError::NotFound),
+            }
+        }
+    }
+
+    fn read_mock(path: &str, offset: u64, output: &mut [u8]) -> Result<usize, SetError> {
+        ResultMockSource::with_files(|files| files.read_range(path, offset, output))?
+    }
+
+    struct FailingFiles(RamFileSystem<'static>);
+
+    impl FileSystem for FailingFiles {
+        fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
+            self.0.list(path, entry)
+        }
+
+        fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
+            self.0.read(path, output)
+        }
+
+        fn read_range(&mut self, _: &str, _: u64, _: &mut [u8]) -> Option<usize> {
+            None
+        }
+
+        fn file_size(&mut self, path: &str) -> Option<u64> {
+            self.0.file_size(path)
+        }
+
+        fn is_file(&mut self, path: &str) -> bool {
+            self.0.is_file(path)
+        }
+
+        fn is_directory(&mut self, path: &str) -> bool {
+            self.0.is_directory(path)
+        }
+
+        fn write(&mut self, _: &str, _: &[u8]) -> bool {
+            false
+        }
+    }
+
+    struct FailingSource;
+
+    impl FileSystemSource for FailingSource {
+        type Files = FailingFiles;
+
+        fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+            Some(operation(&mut FailingFiles(RamFileSystem::new(ROOT))))
+        }
+    }
+
+    #[test]
+    fn arm_adapter_uses_a_successful_mount() {
+        assert_eq!(
+            select::<ArmBootTarget<MockSource<true>>>().unwrap().0,
+            Folder::Current
+        );
+    }
+
+    #[test]
+    fn arm_adapter_reports_a_missing_mount() {
+        assert_eq!(
+            select::<ArmBootTarget<MockSource<false>>>(),
+            Err(SetError::Io)
+        );
+    }
+
+    #[test]
+    fn arm_adapter_maps_read_errors_to_io() {
+        assert_eq!(select::<ArmBootTarget<FailingSource>>(), Err(SetError::Io));
+    }
+
+    #[test]
+    fn complete_arm_fixture_selects_after_mount() {
+        mount_mock(Some(RamFileSystem::new(ROOT)));
+        let (folder, info) = select::<ArmBootTarget<Pi>>().unwrap();
+        assert_eq!(folder, Folder::Current);
+        assert_eq!(info.version(), "current-v1");
+        assert_eq!(info.modules.entries().len(), 1);
+
+        mount_mock(Some(RamFileSystem::new(FALLBACK_ROOT)));
+        let (folder, info) = select::<ArmBootTarget<Pi>>().unwrap();
+        assert_eq!(folder, Folder::Fallback);
+        assert_eq!(info.version(), "fallback-v1");
+
+        mount_mock(None);
+        assert_eq!(select::<ArmBootTarget<Pi>>(), Err(SetError::Io));
+    }
+
+    struct GeneratedSource<const FALLBACK: bool>;
+
+    impl<const FALLBACK: bool> FileSystemSource for GeneratedSource<FALLBACK> {
+        type Files = RamFileSystem<'static>;
+
+        fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
+            let mut files = if FALLBACK {
+                kernel_fixture::fallback_filesystem()
+            } else {
+                kernel_fixture::filesystem()
+            };
+            Some(operation(&mut files))
+        }
+    }
+
+    impl<const FALLBACK: bool> ResultFileSystemSource for GeneratedSource<FALLBACK> {
+        type Files = RamKernelSetFiles<'static>;
+
+        fn with_files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Result<R, SetError> {
+            let files = if FALLBACK {
+                kernel_fixture::fallback_filesystem()
+            } else {
+                kernel_fixture::filesystem()
+            };
+            Ok(operation(&mut RamKernelSetFiles(files)))
+        }
+    }
+
+    #[test]
+    fn generated_fixture_drives_existing_boot_and_result_selection() {
+        let mut state = [0; 512];
+        assert_eq!(
+            kernel_fixture::filesystem().read("/MantOS/kernel/boot.st8", &mut state),
+            Some(512)
+        );
+        assert_eq!(&state[..8], b"MNTKST1\0");
+
+        assert_eq!(
+            select_result::<GeneratedSource<false>>()
+                .unwrap()
+                .1
+                .version(),
+            kernel_fixture::CURRENT_VERSION
+        );
+        assert_eq!(
+            select_result::<GeneratedSource<true>>()
+                .unwrap()
+                .1
+                .version(),
+            kernel_fixture::FALLBACK_VERSION
+        );
+        assert_eq!(
+            select::<ArmBootTarget<GeneratedSource<false>>>()
+                .unwrap()
+                .1
+                .version(),
+            kernel_fixture::CURRENT_VERSION
+        );
+        assert_eq!(
+            select::<ArmBootTarget<GeneratedSource<true>>>()
+                .unwrap()
+                .1
+                .version(),
+            kernel_fixture::FALLBACK_VERSION
+        );
+    }
+
+    #[test]
+    fn result_adapter_selects_and_reports_a_missing_mount() {
+        assert_eq!(
+            select_result::<ResultRamSource<true>>().unwrap().0,
+            Folder::Current
+        );
+        assert_eq!(select_result::<ResultRamSource<false>>(), Err(SetError::Io));
+    }
+
+    #[test]
+    fn result_adapter_preserves_read_errors_eof_and_empty_files() {
+        let mut output = [0; 8];
+        assert_eq!(read_mock("data", 0, &mut output), Ok(3));
+        assert_eq!(read_mock("data", 3, &mut output), Ok(0));
+        assert_eq!(read_mock("empty", 0, &mut output), Ok(0));
+        assert_eq!(
+            read_mock("missing", 0, &mut output),
+            Err(SetError::NotFound)
+        );
+        assert_eq!(read_mock("broken", 0, &mut output), Err(SetError::Io));
+    }
+
+    #[test]
+    fn selects_current_or_fallback_through_the_target_adapter() {
+        assert_eq!(select::<MockTarget<true>>().unwrap().0, Folder::Current);
+        assert_eq!(select::<MockTarget<false>>().unwrap().0, Folder::Fallback);
+        assert_eq!(select::<MissingTarget>(), Err(SetError::Io));
+    }
+
+    struct PiResultMock {
+        files: RamFileSystem<'static>,
+        fail_reads: bool,
+    }
+
+    impl FileSystem for PiResultMock {
+        fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
+            self.files.list(path, entry)
+        }
+
+        fn list_metadata_result(
+            &mut self,
+            path: &str,
+            entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+        ) -> Result<(), FileError> {
+            self.files.list_metadata_result(path, entry)
+        }
+
+        fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
+            self.files.read(path, output)
+        }
+
+        fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+            self.files.read_range(path, offset, output)
+        }
+
+        fn read_range_result(
+            &mut self,
+            path: &str,
+            offset: u64,
+            output: &mut [u8],
+        ) -> Result<usize, FileError> {
+            if self.fail_reads {
+                return Err(FileError::Io);
+            }
+            self.files.read_range_result(path, offset, output)
+        }
+
+        fn file_size(&mut self, path: &str) -> Option<u64> {
+            self.files.file_size(path)
+        }
+
+        fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+            self.files.file_size_result(path)
+        }
+
+        fn is_file(&mut self, path: &str) -> bool {
+            self.files.is_file(path)
+        }
+
+        fn is_directory(&mut self, path: &str) -> bool {
+            self.files.is_directory(path)
+        }
+
+        fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+            self.files.is_directory_result(path)
+        }
+
+        fn write(&mut self, _: &str, _: &[u8]) -> bool {
+            false
+        }
+    }
+
+    fn select_pi_mock(files: &mut PiResultMock) -> Result<(Folder, SetInfo), SetError> {
+        select_with_files(files)
+    }
+
+    #[test]
+    fn pi_result_helper_preserves_not_found_io_and_eof() {
+        let mut missing = PiResultMock {
+            files: RamFileSystem::new(&[]),
+            fail_reads: false,
+        };
+        assert_eq!(select_pi_mock(&mut missing), Err(SetError::NotFound));
+
+        let mut broken = PiResultMock {
+            files: RamFileSystem::new(ROOT),
+            fail_reads: true,
+        };
+        assert_eq!(select_pi_mock(&mut broken), Err(SetError::Io));
+
+        let mut complete = PiResultMock {
+            files: RamFileSystem::new(ROOT),
+            fail_reads: false,
+        };
+        let (folder, info) = select_pi_mock(&mut complete).unwrap();
+        assert_eq!(folder, Folder::Current);
+        assert_eq!(info.version(), "current-v1");
+
+        let mut adapter = FileSystemKernelSetFiles(&mut complete.files);
+        let mut output = [0; 4];
+        assert_eq!(
+            adapter.read_range("/MantOS/kernel/current/kernel.sys", 3, &mut output),
+            Ok(0)
+        );
+        assert_eq!(
+            adapter.read_range("/MantOS/kernel/current/missing", 0, &mut output),
+            Err(SetError::NotFound)
+        );
+    }
+}

@@ -396,18 +396,43 @@ impl<B: BlockDevice> ExFat<B> {
     }
 
     fn directory(&mut self, path: &str) -> Result<Chain, ExFatError> {
+        self.directory_result(path).map_err(|error| match error {
+            FileError::NotFound => ExFatError::File(FileError::NotFound),
+            FileError::InvalidPath => ExFatError::File(FileError::InvalidPath),
+            FileError::NotDirectory => ExFatError::File(FileError::NotDirectory),
+            FileError::Io => ExFatError::File(FileError::Io),
+            FileError::Corrupt => ExFatError::Corrupt("directory"),
+            _ => ExFatError::File(error),
+        })
+    }
+
+    fn directory_result(&mut self, path: &str) -> Result<Chain, FileError> {
         let path = directory_path(path)?;
         let mut directory = self.root_chain();
         if !path.is_empty() {
             for component in path.split('/') {
-                let node = self.find(directory, component)?;
+                let node = self
+                    .find(directory, component)
+                    .map_err(|error| match error {
+                        ExFatError::File(error) => error,
+                        ExFatError::Device(_) | ExFatError::Unsupported(_) => FileError::Io,
+                        ExFatError::Corrupt(_) => FileError::Corrupt,
+                    })?;
                 if !node.is_directory() {
-                    return Err(FileError::NotDirectory.into());
+                    return Err(FileError::NotDirectory);
                 }
                 directory = node.chain;
             }
         }
         Ok(directory)
+    }
+
+    pub(crate) fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        match self.directory_result(path) {
+            Ok(_) => Ok(true),
+            Err(FileError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn file(&mut self, path: &str) -> Result<Node, ExFatError> {

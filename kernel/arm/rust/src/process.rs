@@ -51,7 +51,7 @@ static mut FILES: PiFiles = WithMemoryFiles::new(
 )
 .keeping_saves(cfg!(feature = "tab"));
 /// The Raspberry Pi, as the shared process rules see it.
-pub enum Pi {}
+pub use crate::target::Pi;
 
 pub fn restart() -> ! {
     crate::native_card::request_restart();
