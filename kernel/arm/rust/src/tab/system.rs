@@ -327,6 +327,24 @@ fn probe_wifi() {
     }
 }
 
+/// Puts the log of the run before, if the entry code kept one, where a shell
+/// reads it.
+fn keep_previous_log() {
+    use mantos_arm_smoke::tab::ram_console::{saved, SAVED_LOG};
+    use mantos_core::files::FileSystem;
+    use mantos_core::runtime::Target;
+
+    // SAFETY: The memory is reserved, mapped at its address and only written
+    // before the kernel started.
+    let Some(text) = (unsafe { saved(SAVED_LOG as *const u8) }) else {
+        return;
+    };
+    let written = <Pi as Target>::files(|files| files.write("/tmp/previous.log", text));
+    if written != Some(true) {
+        let _ = writeln!(Console, "The log of the run before was not kept");
+    }
+}
+
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let _ = writeln!(
@@ -340,6 +358,7 @@ fn run() -> Result<(), Stage> {
     if option_env!("MANTOS_TAB_G2D").is_some() {
         mantos_arm_smoke::tab::g2d_test::run();
     }
+    keep_previous_log();
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
     #[cfg(wifi_firmware)]
     {

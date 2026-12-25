@@ -137,6 +137,8 @@ py kernel/arm/tab/push.py target/tab/tab-system.img 192.168.168.41 --env .env
 
 In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next restart; then the one in the recovery partition runs again. A new kernel which crashes or hangs still leads to LineageOS.
 
+`cat /tmp/previous.log` shows the end of the log of the run before, when no LineageOS ran in between: after a reload. It is not kept once that log has grown beyond 256 KiB and wrapped.
+
 ## microSD card
 
 MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only one thing: the text of the kernel log into the sectors of an existing file `mantos/log.txt`. It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
