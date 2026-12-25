@@ -3,9 +3,9 @@
 //!
 //! The panel (S6TNMR7) hangs on the MIPI DSI controller 1, which the bootloader
 //! leaves running, and its power is switched by the pin GPG1(2). Off means the
-//! command "display off" and then no power. "Display on" alone does not bring
-//! the picture back: the panel must lose its power, and the link to it must be
-//! started again, as Samsung's kernel does it: the lanes off, power on, the
+//! command "display off", no power and the lanes of the link off. "Display on" alone
+//! does not bring the picture back: the panel must lose its power, and the link
+//! to it must be started again, as Samsung's kernel does it: power on, the
 //! lanes on, then the fast clock, a reset of the controller's data path and
 //! "display on". The panel then has its own default colours and brightness, so
 //! the values which Samsung's driver sends follow: the gamma values, which are
@@ -47,13 +47,14 @@ const DISPLAY_ON: u32 = 0x29;
 const TRIES: u32 = 100_000;
 /// Microseconds from "display off" until the power goes.
 const BLANKING: u32 = 200_000;
-/// Microseconds for the steps of switching on, as they worked on the tablet:
-/// without power at least, from power to the lanes, the panel's start, and
-/// before and after the reset.
+/// Microseconds without power and link until the panel can start again. Spent
+/// when switching off, so that nobody waits for it. 100 ms were not enough.
 const DISCHARGE: u32 = 1_000_000;
-const LANES_AFTER_POWER: u32 = 100_000;
-const START: u32 = 1_000_000;
-const SETTLE: u32 = 500_000;
+/// Microseconds for the steps of switching on: from power to the lanes, the
+/// panel's start, and before and after the reset. The user waits for their sum.
+const LANES_AFTER_POWER: u32 = 20_000;
+const START: u32 = 200_000;
+const SETTLE: u32 = 100_000;
 /// Between two long commands.
 const BETWEEN: u32 = 2_000;
 
@@ -133,7 +134,7 @@ fn set_power<R: Registers>(pins: &mut R, on: bool) {
     pins.sync();
 }
 
-/// Blanks the panel and takes its power. `dsim` starts at [`BASE`], `pins` at
+/// Blanks the panel and takes its power and its link. `dsim` starts at [`BASE`], `pins` at
 /// [`PINS_BASE`], and `delay` waits for microseconds. Leaves the power on if the
 /// controller is stuck.
 pub fn switch_off<R: Registers>(dsim: &mut R, pins: &mut R, delay: fn(u32)) -> bool {
@@ -142,6 +143,10 @@ pub fn switch_off<R: Registers>(dsim: &mut R, pins: &mut R, delay: fn(u32)) -> b
     }
     delay(BLANKING);
     set_power(pins, false);
+    change(dsim, CLKCTRL, HS_CLOCK, 0);
+    change(dsim, CLKCTRL, CLOCK_LANES, 0);
+    change(dsim, CONFIG, LANES, 0);
+    delay(DISCHARGE);
     true
 }
 
@@ -152,7 +157,7 @@ fn change<R: Registers>(dsim: &mut R, offset: usize, clear: u32, set: u32) {
 }
 
 /// Gives the panel its power back and shows the picture in the colours of
-/// `gamma`, which takes about 3 s. A panel which has power only gets
+/// `gamma`, which takes about 0.4 s. A panel which has power only gets
 /// "display on".
 pub fn switch_on<R: Registers>(
     dsim: &mut R,
@@ -162,18 +167,14 @@ pub fn switch_on<R: Registers>(
 ) -> bool {
     let lost_power = pins.read(GPG1_DAT) & POWER == 0;
     if lost_power {
-        let clocks = dsim.read(CLKCTRL);
-        let config = dsim.read(CONFIG);
-        change(dsim, CLKCTRL, HS_CLOCK, 0);
-        change(dsim, CLKCTRL, CLOCK_LANES, 0);
-        change(dsim, CONFIG, LANES, 0);
-        delay(DISCHARGE);
+        // Not read back: a kernel which was reloaded while the screen was off
+        // finds them off.
         set_power(pins, true);
         delay(LANES_AFTER_POWER);
-        change(dsim, CONFIG, LANES, config & LANES);
-        change(dsim, CLKCTRL, CLOCK_LANES, clocks & CLOCK_LANES);
+        change(dsim, CONFIG, LANES, LANES);
+        change(dsim, CLKCTRL, CLOCK_LANES, CLOCK_LANES);
         delay(START);
-        change(dsim, CLKCTRL, HS_CLOCK, clocks & HS_CLOCK);
+        change(dsim, CLKCTRL, HS_CLOCK, HS_CLOCK);
         delay(SETTLE);
         dsim.write(SWRST, FUNCTION_RESET);
         dsim.sync();
@@ -249,10 +250,22 @@ mod tests {
 
     #[test]
     fn switches_off_by_command_and_power() {
-        let mut dsim = Bank::with(&[(FIFOCTRL, HEADER_FIFO_EMPTY)]);
+        let mut dsim = Bank::with(&[
+            (FIFOCTRL, HEADER_FIFO_EMPTY),
+            (CLKCTRL, 0x91f8_0007),
+            (CONFIG, 0x1660_707f),
+        ]);
         let mut pins = Bank::with(&[(GPG1_DAT, 0x84)]);
         assert!(switch_off(&mut dsim, &mut pins, no_delay));
-        assert_eq!(dsim.writes, [(PKTHDR, 0x2805)]);
+        assert_eq!(
+            dsim.writes,
+            [
+                (PKTHDR, 0x2805),
+                (CLKCTRL, 0x11f8_0007),
+                (CLKCTRL, 0x1000_0007),
+                (CONFIG, 0x1660_7060),
+            ]
+        );
         assert_eq!(pins.writes, [(GPG1_DAT, 0x80)]);
     }
 
@@ -260,18 +273,15 @@ mod tests {
     fn switches_on_with_power_and_a_new_link() {
         let mut dsim = Bank::with(&[
             (FIFOCTRL, EMPTY),
-            (CLKCTRL, 0x91f8_0007),
-            (CONFIG, 0x1660_707f),
+            (CLKCTRL, 0x1000_0007),
+            (CONFIG, 0x1660_7060),
         ]);
         let mut pins = Bank::with(&[(GPG1_DAT, 0x80)]);
         assert!(switch_on(&mut dsim, &mut pins, &GAMMA, no_delay));
         assert_eq!(pins.writes, [(GPG1_DAT, 0x84)]);
         assert_eq!(
-            dsim.writes[..8],
+            dsim.writes[..5],
             [
-                (CLKCTRL, 0x11f8_0007),
-                (CLKCTRL, 0x1000_0007),
-                (CONFIG, 0x1660_7060),
                 (CONFIG, 0x1660_707f),
                 (CLKCTRL, 0x11f8_0007),
                 (CLKCTRL, 0x91f8_0007),
@@ -280,7 +290,7 @@ mod tests {
             ]
         );
         // The unlocking, the gamma values in nine words, and the rest.
-        let headers: std::vec::Vec<u32> = dsim.writes[8..]
+        let headers: std::vec::Vec<u32> = dsim.writes[5..]
             .iter()
             .filter(|&&(offset, _)| offset == PKTHDR)
             .map(|&(_, header)| header)
@@ -290,7 +300,7 @@ mod tests {
             [0x339, 0x339, 0x339, 0x2239, 0x339, 0x239, 0x239]
         );
         let sent = dsim.writes.len();
-        assert_eq!(sent, 8 + 7 + 3 + 9 + 1 + 2);
+        assert_eq!(sent, 5 + 7 + 3 + 9 + 1 + 2);
         // With power already there, only the command follows.
         assert!(switch_on(&mut dsim, &mut pins, &GAMMA, no_delay));
         assert_eq!((pins.writes.len(), dsim.writes.len()), (1, sent + 1));
