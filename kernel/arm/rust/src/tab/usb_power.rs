@@ -6,6 +6,7 @@
 
 use core::fmt::Write;
 
+use super::battery;
 use super::charger::Charger;
 use super::i2c::{BitBang, Error, I2c, PINS_BASE};
 use super::{mct, Mmio, Registers};
@@ -92,6 +93,20 @@ pub fn charge(charger: &mut Charger) {
             None => writeln!(Console, ", temperature unknown"),
         };
     }
+}
+
+/// The battery's charge in percent, its voltage in mV and the average current
+/// into it in mA, if the fuel gauge answers.
+pub fn battery_state() -> Option<(u8, u32, i32)> {
+    // SAFETY: The pin controller's registers are mapped at their address.
+    let pins = || unsafe { Mmio::new(PINS_BASE) };
+    let mut gauge = BitBang::fuel_gauge(pins(), delay);
+    let mut power = BitBang::max77803(pins(), delay);
+    let status = interrupt_save();
+    let state = battery::read(&mut gauge, &mut power)
+        .and_then(|read| battery::flow(&mut gauge).map(|(ma, mv)| (read.percent, mv, ma)));
+    interrupt_restore(status);
+    state.ok()
 }
 
 /// Sets and clears bits of a register, writing only if that changes it.
