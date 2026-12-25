@@ -697,11 +697,11 @@ pub fn pipe_write(handle: u32, input: &[u8], wait: bool) -> i64 {
 }
 
 /// Starts with streams, environment and an optional working directory.
-pub fn run_start(options: &StartContextOptions, mut result: &mut StartResult) -> i64 {
+pub fn run_start(options: &StartContextOptions, result: &mut StartResult) -> i64 {
     signed_result(syscall2(
         SYS_START,
         pointer(core::ptr::addr_of!(options.options)),
-        mut_pointer(core::ptr::addr_of_mut!(result)),
+        mut_pointer(result as *mut StartResult),
     ))
 }
 
