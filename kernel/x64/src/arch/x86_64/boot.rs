@@ -128,8 +128,11 @@ pub fn initialize(
                 InitStage::Memory => crate::process::physical::init(),
                 InitStage::Dma => {}
                 InitStage::Interrupts => platform.interrupts(),
-                // The PC has no independent watchdog to arm.
-                InitStage::Watchdog => {}
+                // Start software progress tracking after the PC timer is ready.
+                InitStage::Watchdog => crate::watchdog::initialize(
+                    crate::kernel_update::is_trial(),
+                )
+                .map_err(|_| ())?,
                 InitStage::DeviceTransfer => platform.device_transfer(),
             }
             Ok(())

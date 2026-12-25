@@ -88,6 +88,109 @@ in [implementation.md](implementation.md#kernel-shell). The
 The older C++ shell and approximately 10 kHz busy-wait timer belong to the
 [pre-kernel](pre-kernel.md).
 
+## Watchdog progress monitor
+
+The hardware-independent [progress monitor](../kernel/shared/src/watchdog.rs)
+tracks a boot trial's last heartbeat, deadline expiry, and confirmation. The PC
+adapter in [watchdog.rs](../kernel/x64/src/watchdog.rs) starts it from
+`InitStage::Watchdog` after `timer::init()` for candidate kernels. It records
+explicit boot and confirmation heartbeats and checks the deadline before the
+existing filesystem/program success gates confirm a trial. The timeout is 30
+seconds of `timer::clock_us()`. Calls are serialized with interrupts disabled.
+An expired or uninitialized monitor never sets `CONFIRMED`. The existing
+filesystem/program failure branch still calls `process::restart()`; deadline
+expiry only reports and returns without resetting or selecting a kernel. The
+trial record therefore remains unchanged. On the next boot, the pre-kernel's
+existing rollback selection starts the active kernel (fallback if necessary),
+and the returned-kernel path records the rollback instead of retrying the
+candidate automatically. An initialization failure stops PC initialization;
+without a monitor, confirmation is denied.
+
+The shared [watchdog.rs](../kernel/shared/src/watchdog.rs) also contains a
+host-tested `FallbackController` for a future independent device. Only its
+`IndependentWatchdog` device-timeout input requests `Rollback`; the rollback
+callback is one-shot and cannot be cancelled by later confirmation. Confirmation
+disarms future decisions, stable kernels and the software-only monitor never
+request a reset. The PC `PcFallback<D>` adapter connects that policy to an
+injected rollback callback representing the existing `kernel_update` trial
+path; its host tests use a mock device and count exactly one callback. No device
+is instantiated and no new reset is wired. A concrete driver must provide the
+`IndependentWatchdog` implementation and a validated callback to the existing
+`process::restart()` rollback path before this adapter can be enabled.
+The host-testable `BootProgress::take_timeout()` boundary reports one rollback
+request when the software deadline expires and never again afterwards.
+Confirmation disarms it. It performs no clock read itself beyond the monitor,
+performs no I/O, and has no caller in the PC kernel yet. It is not a timer
+interrupt fallback and must not be described as one. A future caller needs a
+validated reset/rollback callback; until then no reset is requested.
+
+One targeted QEMU 10.2.1 `update-hang` run reached `boot: next update-hang` and
+remained hung until the test terminated QEMU. No rollback or recovery boot
+occurred without a manual reset; no second QEMU boot was run.
+
+A normal PC has no universal watchdog interface that can be found safely by
+probing ports. Chipset and firmware controllers need platform-specific PCI or
+firmware discovery. The local QEMU 10.2.1 device list exposes two emulated
+options, neither of which is a generic PC device:
+
+- `i6300esb` is an Intel 6300ESB PCI watchdog. Its 16-byte MMIO BAR and PCI
+  configuration registers implement two timer stages, keepalive/reload and an
+  enable/disable lock. QEMU 10.2.1 does not deliver its stage-one interrupt;
+  timeout action also depends on `-watchdog-action`. Discovery, BAR assignment,
+  configuration, timeout, acknowledgement and disable-on-confirmation must be
+  implemented and tested before use.
+- `ib700` is an iBASE 700 ISA watchdog at fixed I/O ports `0x441` (disable on
+  any write) and `0x443` (enable; the low nibble selects a 30 down to 0 second
+  timeout in QEMU's model). This is QEMU-specific emulation, not evidence of a
+  device on a normal PC.
+
+The discrete [watchdog_pci.rs](../kernel/shared/src/watchdog_pci.rs) module is
+a read-only discovery/parser API for the QEMU model. Its `PciConfig` reads a
+256-byte in-memory configuration image; `discover_i6300esb` checks vendor
+`0x8086`, device `0x25ab`, class `0x088000`, header type zero, and a 32-bit
+memory BAR0. The result exposes the BAR base and the QEMU model's `0x10`-byte
+MMIO span as model metadata, not as a BAR-size probe. The module performs no
+MMIO/PIO access and does not arm, reset, or configure a timer interrupt. It is
+intentionally not declared in `lib.rs` or called by the kernel in this slice;
+a matching parser result is not a claim about physical hardware or a working
+watchdog. The focused host tests are in
+[tests/watchdog_pci.rs](../kernel/shared/tests/watchdog_pci.rs).
+
+The same discrete module also provides an injected `PciConfigAccess` interface
+for host-tested enumeration and assignment. `enumerate_i6300esb` scans BDFs,
+reads a matching device's 256-byte configuration, and rejects ambiguous or
+unsafe matches. `BarAllocator` reserves caller-supplied 32-bit MMIO windows and
+allocates only aligned free ranges. `assign_i6300esb` probes BAR0, restores the
+original value, and writes an assigned base only after successful allocation.
+Every restore is read back and compared with the original value, and the final
+assigned value is read back and compared as well. A failed restore verification
+is unsafe and requires manual recovery inspection; it is never represented as a
+guaranteed restoration. Read/write/restore/verification failures return no
+assignment and release the temporary allocation. These operations use only the
+injected access trait and in-memory mocks. They do not perform real PCI, MMIO,
+or port I/O, arm/reset a watchdog, or prove the existence of physical hardware.
+The module remains deliberately disconnected from productive kernel code in
+this slice.
+
+Discovery and assignment are separate from the later driver integration. A
+driver still needs real platform PCI enumeration and access, timeout/acknowledgement
+handling, disable-on-confirmation, and a validated rollback callback. In
+particular, the investigated QEMU 10.2.1 implementation does not deliver the
+i6300esb stage-one interrupt, and `-watchdog-action` determines the timeout
+action. Neither fact is changed by this parser or by an in-memory assignment.
+
+The PC kernel has no independent watchdog driver or device wiring yet. A driver
+must define discovery, MMIO/PIO access, timeout and acknowledgement semantics,
+and reset behavior, then be validated with the selected emulator and hardware.
+No unvalidated reset or software timeout is wired as a hardware watchdog.
+
+This adapter also starts only after the pre-kernel has entered the Rust kernel,
+so it cannot cover an early candidate hang. A software progress check cannot
+detect a CPU stopped with interrupts disabled, a hung interrupt handler, or a
+timer that no longer advances. Those cases need an independent hardware or QEMU
+watchdog; a timer-interrupt fallback could only cover hangs where progress
+checks and the clock still run, and would still require a validated rollback.
+
 ## Files
 
 Programs and the kernel use one file system: the FAT32 disk, and

@@ -20,6 +20,7 @@ mod program;
 mod random;
 mod sched;
 mod shell;
+mod watchdog;
 
 #[cfg(any(test, not(target_os = "none")))]
 mod host_stubs;
@@ -154,10 +155,12 @@ extern "C" fn kernel_main() -> ! {
     serial::write(b'\n');
     let _ = mantos_core::file_calls::reload_layout::<process::Pc>();
     kernel_update::initialize(selected_set);
+    crate::watchdog::heartbeat();
     unsafe { crate::net::configure_from_disk() };
 
     arch::x86_64::idt::enable_interrupts();
     mantos_core::modules::initialize::<process::Pc>();
+    crate::watchdog::heartbeat();
 
     let start = timer::ticks();
     let mut spins = 0u32;

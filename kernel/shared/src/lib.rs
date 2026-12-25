@@ -46,6 +46,7 @@ pub mod text_log;
 pub mod time;
 pub mod usb_volume;
 pub mod volume;
+pub mod watchdog;
 pub mod wifi;
 pub mod yaml;
 

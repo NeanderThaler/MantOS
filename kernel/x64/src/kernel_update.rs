@@ -6,6 +6,7 @@ use crate::drivers::{serial, timer, vga};
 use crate::process::Pc;
 use crate::{fs, process};
 use mantos_core::runtime;
+use mantos_core::watchdog::WatchdogState;
 
 static mut BOOT_STATE: state::State = state::State::stable(0, 0, 1, 3);
 /// This kernel is the update that is tried.
@@ -47,6 +48,10 @@ fn selected_slot(selected_set: u16) -> u8 {
 pub fn initialize_early(selected_set: u16) {
     TRIAL.store(selected_set & 0x8000 != 0, Ordering::Release);
     unsafe { SELECTED_SLOT = selected_slot(selected_set) };
+}
+
+pub fn is_trial() -> bool {
+    TRIAL.load(Ordering::Acquire)
 }
 
 pub fn initialize(selected_set: u16) {
@@ -121,6 +126,7 @@ fn programs_work() -> bool {
 }
 
 extern "C" fn confirm_thread() {
+    crate::watchdog::heartbeat();
     crate::sched::wait_event_kind(500, 0);
     let current = unsafe { BOOT_STATE };
     if !TRIAL.load(Ordering::Acquire) {
@@ -133,6 +139,15 @@ extern "C" fn confirm_thread() {
         // The record still says that the trial runs, so the next start uses the old kernel.
         report("boot: update did not confirm; restarting previous kernel\n");
         process::restart();
+    }
+    // Keep the established failure path ahead of the new deadline gate.
+    if crate::watchdog::deadline() == Some(WatchdogState::Expired) {
+        report("boot: update confirmation deadline expired; trial not confirmed\n");
+        return;
+    }
+    if crate::watchdog::confirm() != Some(WatchdogState::Confirmed) {
+        report("boot: update was not confirmed before its deadline\n");
+        return;
     }
     CONFIRMED.store(true, Ordering::Release);
     report(if state::commit(current).is_some_and(write_state) {
