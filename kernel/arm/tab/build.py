@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import os
 import pathlib
+import re
 import subprocess
 import time
 
@@ -85,6 +86,19 @@ def network_settings(path):
     return settings
 
 
+def panel_gamma(path):
+    """The gamma values for 162 cd/m2 from the kernel log of LineageOS after
+    reading /sys/class/lcd/panel/gamma_table, as hexadecimal digits."""
+    rows = []
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        values = re.findall(r"0x([0-9a-f]{2}),", line)
+        if len(values) == 34 and values[0] == "83":
+            rows.append("".join(values))
+    if len(rows) < 62:
+        raise SystemExit(f"{path} does not hold the panel's gamma table")
+    return rows[51]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=pathlib.Path, default=HERE.parents[2] / "target" / "tab")
@@ -102,7 +116,16 @@ def main():
                              "in this file; the image then holds its key")
     parser.add_argument("--mac", help="with --wifi: the tablet's Wi-Fi address")
     parser.add_argument("--seconds", type=int,
-                        help="with --system: restart into Android after this time (600)")
+                        help="with --system: restart into Android after this time (600); 0: never")
+    parser.add_argument("--idle", type=int,
+                        help="with --system: restart into Android after this long without "
+                             "input (300); 0: never")
+    parser.add_argument("--screen-off", type=int,
+                        help="with --system: switch the screen off after this long without "
+                             "input (30); 0: never")
+    parser.add_argument("--gamma", type=pathlib.Path,
+                        help="with --system: the panel's gamma table; without it the screen "
+                             "stays on")
     parser.add_argument("--g2d", action="store_true",
                         help="with --system: try the 2D accelerator first")
     args = parser.parse_args()
@@ -114,8 +137,14 @@ def main():
         os.environ.update(network_settings(args.env))
     if args.mac:
         os.environ["MANTOS_WIFI_MAC"] = args.mac
-    if args.seconds:
+    if args.seconds is not None:
         os.environ["MANTOS_TAB_SECONDS"] = str(args.seconds)
+    if args.idle is not None:
+        os.environ["MANTOS_TAB_IDLE_SECONDS"] = str(args.idle)
+    if args.screen_off is not None:
+        os.environ["MANTOS_TAB_SCREEN_OFF_SECONDS"] = str(args.screen_off)
+    if args.gamma:
+        os.environ["MANTOS_TAB_GAMMA"] = panel_gamma(args.gamma)
     if args.g2d:
         os.environ["MANTOS_TAB_G2D"] = "1"
     if args.crash:

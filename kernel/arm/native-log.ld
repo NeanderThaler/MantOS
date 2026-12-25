@@ -17,7 +17,7 @@ SECTIONS
     }
     .stack (NOLOAD) : ALIGN(8) {
         __stack_bottom = .;
-        . += 16384;
+        . += DEFINED(STACK_BYTES) ? STACK_BYTES : 16384;
         __stack_top = .;
     }
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }

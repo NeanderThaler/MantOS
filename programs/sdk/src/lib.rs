@@ -133,6 +133,7 @@ const SYS_ENVIRONMENT: u64 = 103;
 const SYS_CURRENT_DIR: u64 = 104;
 const SYS_SET_CURRENT_DIR: u64 = 105;
 const SYS_KERNEL_INSTALL: u64 = 95;
+const SYS_KERNEL_RELOAD: u64 = 96;
 const SYS_BATTERY: u64 = 100;
 const SYS_FS_RENAME: u64 = 106;
 const SYS_FS_SET_LENGTH: u64 = 107;
@@ -1166,6 +1167,16 @@ pub fn battery() -> Option<Battery> {
     })
 }
 
+/// The current into the battery in mA, negative while it supplies the device,
+/// and its voltage in mV. `None` if the system cannot measure them.
+pub fn battery_flow() -> Option<(i32, u32)> {
+    let result = signed_result(syscall1(SYS_BATTERY, from_u8(1)));
+    if result < 0 {
+        return None;
+    }
+    Some((i32::from(result as u16 as i16), (result >> 16) as u32))
+}
+
 pub fn graphics_present() -> bool {
     result_equals(syscall1(SYS_GFX_PRESENT, ZERO), 1)
 }
@@ -1479,6 +1490,19 @@ pub fn kernel_install(path: &str) -> i64 {
         return -1;
     }
     signed_result(syscall1(SYS_KERNEL_INSTALL, pointer(buffer.as_ptr())))
+}
+
+/// Starts the tablet kernel image at `path` without a reset, if it has the
+/// SHA-256 `digest`, when one is given. Returns only on an error: -1 if the file
+/// cannot be read or the system cannot do this, -2 for another digest, -3 if it
+/// is no tablet kernel.
+pub fn kernel_reload(path: &str, digest: Option<&[u8; 32]>) -> i64 {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return -1;
+    }
+    let digest = digest.map_or(ZERO, |digest| pointer(digest.as_ptr()));
+    signed_result(syscall2(SYS_KERNEL_RELOAD, pointer(buffer.as_ptr()), digest))
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> bool {
