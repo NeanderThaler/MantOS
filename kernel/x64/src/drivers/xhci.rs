@@ -1592,6 +1592,7 @@ pub fn report() {
             if let Some(interface) = interface {
                 usb_disk::mount(interface);
             }
+            qca9377_probe();
         }
         Err(reason) => {
             let _ = writeln!(Console, "usb: {reason}");
