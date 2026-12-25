@@ -646,7 +646,7 @@ def _check_kernel_reload(telnet_port, serial, wait):
     with _telnet(telnet_port, 20) as client:
         client.sendall(b"kernel reload /bin/load\r\n")
         reply = _read_until(client, b"msh> ")
-        if b"no kernel" not in reply:
+        if b"not a supported kernel" not in reply:
             raise RuntimeError(f"kernel reload took a program for a kernel: {reply!r}")
         client.sendall(b"kernel reload /reload.bin " + b"0" * 64 + b"\r\n")
         if b"another SHA-256" not in _read_until(client, b"msh> "):
