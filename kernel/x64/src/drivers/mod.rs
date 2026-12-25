@@ -9,6 +9,7 @@ pub mod pci;
 pub mod port;
 pub mod ram;
 pub mod rtl8168;
+pub mod rtl8851bu;
 pub mod serial;
 pub mod tco;
 pub mod text_mode;

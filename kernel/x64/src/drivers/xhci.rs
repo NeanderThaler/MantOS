@@ -17,6 +17,8 @@ use mantos_core::hid::{
 };
 
 use crate::drivers::usb_disk::{self, Pipe, Transfer};
+use crate::drivers::rtl8851bu::descriptor::{parse_configuration, Direction};
+use crate::drivers::rtl8851bu::matching::matches_vendor_device;
 use crate::drivers::{keyboard, mouse, pci, timer};
 use crate::fault::Console;
 use crate::process::{physical, Pc};
@@ -83,6 +85,8 @@ const RING_ENTRIES: usize = 256;
 const TRIES: u32 = 3;
 const MAX_SLOTS: u32 = 16;
 const MAX_INPUTS: usize = 8;
+const RTW89_BUFFER_BYTES: usize = 20 * 1024;
+const RTW89_RX_ORDER: usize = 3;
 /// Hundredths of a second.
 const TIME_LIMIT: u64 = 100;
 
@@ -239,6 +243,16 @@ impl Input {
     }
 }
 
+/// Allocates and zeroes a naturally aligned DMA block. Orders up to three are
+/// supported by the physical allocator and stay within one 64 KiB line.
+fn dma_block(order: usize) -> Option<u64> {
+    let block = physical::allocate_block(order)? as u64 - physical::DIRECT_MAP;
+    for offset in (0..(4096usize << order)).step_by(8) {
+        store(block, offset, 0u64);
+    }
+    Some(block)
+}
+
 /// A zeroed page for the controller, as its address and as a pointer.
 fn page() -> Option<u64> {
     let page = physical::allocate_page()?;
@@ -304,6 +318,31 @@ impl Ring {
     }
 }
 
+fn rtw89_context(number: u8, direction_in: bool) -> u8 {
+    2 * (number & 0x0f) + u8::from(direction_in)
+}
+
+fn round_down_power_of_two(value: u16) -> u16 {
+    if value == 0 { 0 } else { 1 << (15 - value.leading_zeros()) }
+}
+
+fn high_speed_bulk_interval(value: u8) -> u32 {
+    if value == 0 { 0 } else { (7 - value.leading_zeros()).min(15) }
+}
+
+struct RtlEndpoint {
+    ring: Ring,
+    buffer: u64,
+    direction_in: bool,
+}
+
+struct RtlDevice {
+    slot: u32,
+    control: Ring,
+    io: u64,
+    endpoints: [Option<RtlEndpoint>; 32],
+}
+
 struct Controller {
     operational: u64,
     doorbells: u64,
@@ -317,6 +356,7 @@ struct Controller {
     event_cycle: u32,
     inputs: [Option<Input>; MAX_INPUTS],
     disk: Option<Disk>,
+    rtl8851bu: Option<RtlDevice>,
     /// The completion code of the last command or control transfer; 0 without one.
     code: u32,
 }
@@ -399,34 +439,91 @@ impl Controller {
         (event.status >> 24 == SUCCESS).then_some(event.control >> 24)
     }
 
-    /// A control transfer on the default endpoint: reads up to 4096 bytes into
-    /// `buffer`, or with a length of 0 only sends the request.
-    fn control(&mut self, slot: u32, ring: &mut Ring, setup: [u8; 8], buffer: u64) -> bool {
+    /// A control transfer on the default endpoint. The data direction comes from
+    /// the setup packet; both data and status completions are correlated by TRB address.
+    fn control_transfer(
+        &mut self,
+        slot: u32,
+        ring: &mut Ring,
+        setup: [u8; 8],
+        buffer: u64,
+    ) -> Result<usize, Error> {
         let length = u32::from(u16::from_le_bytes([setup[6], setup[7]]));
-        let kind = if length == 0 { 0 } else { 3 << 16 };
-        ring.push(u64::from_le_bytes(setup), 8, TRB_SETUP << 10 | IMMEDIATE_DATA | kind);
-        if length != 0 {
-            ring.push(buffer, length, TRB_DATA << 10 | DIRECTION_IN);
+        if length as usize > BUFFER_BYTES {
+            return Err(Error::Buffer);
         }
-        let back = if length == 0 { DIRECTION_IN } else { 0 };
-        ring.push(0, 0, TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back);
+        let input = setup[0] & 0x80 != 0;
+        let kind = if length == 0 {
+            0
+        } else if input {
+            3 << 16
+        } else {
+            2 << 16
+        };
+        ring.push(u64::from_le_bytes(setup), 8, TRB_SETUP << 10 | IMMEDIATE_DATA | kind);
+        let data_request = if length != 0 {
+            let direction = if input { DIRECTION_IN | INTERRUPT_ON_SHORT } else { 0 };
+            Some(ring.push(
+                buffer,
+                length,
+                TRB_DATA << 10 | direction | INTERRUPT_ON_COMPLETION,
+            ))
+        } else {
+            None
+        };
+        let back = if length != 0 && input { 0 } else { DIRECTION_IN };
+        let status_request = ring.push(
+            0,
+            0,
+            TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back,
+        );
         compiler_fence(Ordering::SeqCst);
         self.write(self.doorbells + u64::from(slot) * 4, 1);
         self.code = 0;
         let start = timer::ticks();
+        let mut data_done = data_request.is_none();
+        let mut status_done = false;
+        let mut actual = 0usize;
         while timer::ticks().wrapping_sub(start) <= TIME_LIMIT {
             if let Some(event) = self.event() {
-                if event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
+                let transfer = event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
                     && event.control >> 24 == slot
-                    && event.control >> 16 & 0x1f == 1
-                {
+                    && event.control >> 16 & 0x1f == 1;
+                let data_event = data_request.is_some_and(|request| event.parameter == request);
+                let status_event = event.parameter == status_request;
+                if transfer && (data_event || status_event) {
                     self.code = event.status >> 24;
-                    return matches!(self.code, SUCCESS | SHORT_PACKET);
+                    if !matches!(self.code, SUCCESS | SHORT_PACKET) {
+                        return Err(if self.code == STALLED { Error::Stall } else { Error::Transfer });
+                    }
+                    if data_event {
+                        let remaining = (event.status & 0x00ff_ffff) as usize;
+                        actual = if self.code == SHORT_PACKET {
+                            (length as usize).saturating_sub(remaining)
+                        } else {
+                            length as usize
+                        };
+                        data_done = true;
+                    } else {
+                        status_done = true;
+                    }
+                    if data_done && status_done {
+                        return Ok(actual);
+                    }
+                } else {
+                    self.handle(event);
                 }
-                self.handle(event);
+            } else {
+                core::hint::spin_loop();
             }
         }
-        false
+        Err(Error::Timeout)
+    }
+
+    /// A control transfer on the default endpoint: reads up to 4096 bytes into
+    /// `buffer`, or with a length of 0 only sends the request.
+    fn control(&mut self, slot: u32, ring: &mut Ring, setup: [u8; 8], buffer: u64) -> bool {
+        self.control_transfer(slot, ring, setup, buffer).is_ok()
     }
 
     /// Gives the device on a port an address and reports what it says it is. On
@@ -505,7 +602,16 @@ impl Controller {
             "usb: port {port}: {vendor:04x}:{product:04x} class {class:02x}, {}",
             speed_name(speed)
         );
-        self.configure(slot, speed, ring, input, buffer);
+        if matches_vendor_device(vendor, product) {
+            if let Some(device) = self.set_up_rtw89(slot, speed, &mut ring, input, buffer) {
+                self.rtl8851bu = Some(device);
+                let _ = write!(Console, ", RTL8851BU Wi-Fi");
+            } else {
+                let _ = write!(Console, ", cannot configure RTL8851BU");
+            }
+        } else {
+            self.configure(slot, speed, ring, input, buffer);
+        }
         let _ = writeln!(Console);
         Ok(())
     }
@@ -665,7 +771,7 @@ impl Controller {
     }
 
     /// Takes what has arrived. True if there was input.
-    fn poll(&mut self) -> bool {
+    fn poll_inner(&mut self) -> bool {
         let mut any = false;
         for _ in 0..32 {
             let Some(event) = self.event() else {
@@ -744,6 +850,272 @@ impl Controller {
         let done = self.control(disk.slot, &mut disk.control, setup, 0);
         self.disk = Some(disk);
         done
+    }
+
+    /// Configures the RTL8851BU's bulk endpoints and keeps its control ring alive.
+    fn set_up_rtw89(
+        &mut self,
+        slot: u32,
+        speed: u32,
+        ring: &mut Ring,
+        input: u64,
+        buffer: u64,
+    ) -> Option<RtlDevice> {
+        if self.rtl8851bu.is_some() {
+            return None;
+        }
+        let get = |length: u16| {
+            let [low, high] = length.to_le_bytes();
+            [0x80, 6, 0, 2, 0, 0, low, high]
+        };
+        if self.control_transfer(slot, ring, get(9), buffer).ok()? != 9 {
+            return None;
+        }
+        let total = usize::from(u16::from_le_bytes([
+            load::<u8>(buffer, 2),
+            load::<u8>(buffer, 3),
+        ]));
+        if total < 9 || total > 4096
+            || self.control_transfer(slot, ring, get(total as u16), buffer).ok()? != total
+        {
+            return None;
+        }
+        let configuration = load::<u8>(buffer, 5);
+        let mut descriptor_bytes = [0u8; 4096];
+        if total > descriptor_bytes.len() {
+            return None;
+        }
+        for (index, byte) in descriptor_bytes[..total].iter_mut().enumerate() {
+            *byte = load::<u8>(buffer, index);
+        }
+        let config = parse_configuration(&descriptor_bytes[..total]).ok()?;
+        let control_io = dma_block(RTW89_RX_ORDER)?;
+        let mut endpoints: [Option<RtlEndpoint>; 32] = [const { None }; 32];
+        let mut add = 1u32;
+        let mut last = 1u32;
+        for description in config.bulk_in().iter().chain(config.bulk_out()) {
+            let direction_in = description.direction == Direction::In;
+            let context = usize::from(rtw89_context(description.number, direction_in));
+            let endpoint_ring = Ring::new()?;
+            let endpoint_buffer = dma_block(RTW89_RX_ORDER)?;
+            let packet_size = if speed == 3 {
+                512
+            } else if speed == 1 {
+                u32::from(round_down_power_of_two(description.packet_size)).clamp(8, 64)
+            } else {
+                u32::from(description.packet_size)
+            };
+            let endpoint_type = if direction_in { 6 } else { 2 };
+            let endpoint_interval = if speed == 3 {
+                high_speed_bulk_interval(description.interval)
+            } else {
+                0
+            };
+            let max_burst = if speed >= 4 {
+                description.max_burst.unwrap_or(0)
+            } else {
+                0
+            };
+            let at = (context + 1) * self.context_size;
+            store(input, at, endpoint_interval << 16);
+            store(
+                input,
+                at + 4,
+                3u32 << 1
+                    | endpoint_type << 3
+                    | u32::from(max_burst) << 8
+                    | packet_size << 16,
+            );
+            store(input, at + 8, endpoint_ring.page | u64::from(CYCLE));
+            store(input, at + 16, packet_size << 16 | packet_size);
+            add |= 1 << context;
+            last = last.max(context as u32);
+            endpoints[context] = Some(RtlEndpoint {
+                ring: endpoint_ring,
+                buffer: endpoint_buffer,
+                direction_in,
+            });
+        }
+        store(input, 4, add);
+        let slot_context = self.context_size;
+        let old = load::<u32>(input, slot_context);
+        store(input, slot_context, (old & !(0x1f << 27)) | last << 27);
+        if self
+            .command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24)
+            .is_none()
+            || !self.control(
+                slot,
+                ring,
+                [0, 9, configuration, 0, 0, 0, 0, 0],
+                buffer,
+            )
+        {
+            return None;
+        }
+        let control = core::mem::replace(
+            ring,
+            Ring { page: 0, next: 0, cycle: CYCLE },
+        );
+        Some(RtlDevice {
+            slot,
+            control,
+            io: control_io,
+            endpoints,
+        })
+    }
+
+    fn rtw89_control_in_inner(
+        &mut self,
+        device: &mut RtlDevice,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        if data.len() > BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let setup = Setup {
+            request_type: 0xc0,
+            request,
+            value,
+            index,
+        }
+        .bytes(data.len() as u16);
+        let actual = self.control_transfer(device.slot, &mut device.control, setup, device.io)?;
+        for (offset, byte) in data.iter_mut().enumerate().take(actual) {
+            *byte = load(device.io, offset);
+        }
+        Ok(actual)
+    }
+
+    fn rtw89_control_out_inner(
+        &mut self,
+        device: &mut RtlDevice,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<usize, Error> {
+        if data.len() > BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let setup = Setup {
+            request_type: 0x40,
+            request,
+            value,
+            index,
+        }
+        .bytes(data.len() as u16);
+        for (offset, byte) in data.iter().enumerate() {
+            store(device.io, offset, *byte);
+        }
+        self.control_transfer(device.slot, &mut device.control, setup, device.io)
+    }
+
+    fn rtw89_bulk_transfer(
+        &mut self,
+        device: &mut RtlDevice,
+        address: u8,
+        length: usize,
+        input: bool,
+    ) -> Result<usize, Error> {
+        if length > RTW89_BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        if (address & 0x80 != 0) != input {
+            return Err(Error::Unsupported);
+        }
+        if length == 0 {
+            return Ok(0);
+        }
+        let number = address & 0x0f;
+        if number == 0 {
+            return Err(Error::Unsupported);
+        }
+        let context = usize::from(rtw89_context(number, input));
+        let Some(endpoint) = device.endpoints.get_mut(context).and_then(Option::as_mut) else {
+            return Err(Error::Unsupported);
+        };
+        if endpoint.direction_in != input {
+            return Err(Error::Unsupported);
+        }
+        let direction = if input { DIRECTION_IN | INTERRUPT_ON_SHORT } else { 0 };
+        let request = endpoint.ring.push(
+            endpoint.buffer,
+            length as u32,
+            TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | direction,
+        );
+        compiler_fence(Ordering::SeqCst);
+        self.write(
+            self.doorbells + u64::from(device.slot) * 4,
+            context as u32,
+        );
+        let start = timer::ticks();
+        let actual = loop {
+            if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
+                return Err(Error::Timeout);
+            }
+            if let Some(event) = self.event() {
+                if event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
+                    && event.control >> 24 == device.slot
+                    && event.control >> 16 & 0x1f == context as u32
+                    && event.parameter == request
+                {
+                    let status = event.status >> 24;
+                    if !matches!(status, SUCCESS | SHORT_PACKET) {
+                        return Err(if status == STALLED { Error::Stall } else { Error::Transfer });
+                    }
+                    let remaining = (event.status & 0x00ff_ffff) as usize;
+                    break if status == SHORT_PACKET {
+                        length.saturating_sub(remaining)
+                    } else {
+                        length
+                    };
+                } else {
+                    self.handle(event);
+                }
+            } else {
+                core::hint::spin_loop();
+            }
+        };
+        Ok(actual)
+    }
+
+    fn rtw89_bulk_in_inner(
+        &mut self,
+        device: &mut RtlDevice,
+        address: u8,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        let actual = self.rtw89_bulk_transfer(device, address, data.len(), true)?;
+        let context = usize::from(rtw89_context(address & 0x0f, true));
+        let endpoint = device.endpoints[context].as_ref().ok_or(Error::Unsupported)?;
+        for (offset, byte) in data.iter_mut().enumerate().take(actual) {
+            *byte = load(endpoint.buffer, offset);
+        }
+        Ok(actual)
+    }
+
+    fn rtw89_bulk_out_inner(
+        &mut self,
+        device: &mut RtlDevice,
+        address: u8,
+        data: &[u8],
+    ) -> Result<usize, Error> {
+        if data.len() > RTW89_BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let context = usize::from(rtw89_context(address & 0x0f, false));
+        let endpoint = device.endpoints.get_mut(context).and_then(Option::as_mut)
+            .ok_or(Error::Unsupported)?;
+        if endpoint.direction_in {
+            return Err(Error::Unsupported);
+        }
+        for (offset, byte) in data.iter().enumerate() {
+            store(endpoint.buffer, offset, *byte);
+        }
+        self.rtw89_bulk_transfer(device, address, data.len(), false)
     }
 
     fn start(&mut self) -> bool {
@@ -875,6 +1247,7 @@ fn open() -> Result<Controller, &'static str> {
         event_cycle: CYCLE,
         inputs: [const { None }; MAX_INPUTS],
         disk: None,
+        rtl8851bu: None,
         code: 0,
     };
     if !controller.start() {
@@ -939,11 +1312,15 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Called at every timer tick. True if a keyboard or mouse sent something.
 pub fn poll() -> bool {
-    if !READY.load(Ordering::Acquire) || BUSY.load(Ordering::Acquire) {
+    if !READY.load(Ordering::Acquire) {
         return false;
     }
+    let _busy = match BusyGuard::new() {
+        Ok(guard) => guard,
+        Err(_) => return false,
+    };
     let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    controller.as_mut().is_some_and(Controller::poll)
+    controller.as_mut().is_some_and(Controller::poll_inner)
 }
 
 /// Lets the storage protocol use the controller, from a thread.
@@ -951,11 +1328,9 @@ pub fn with_disk<R>(operation: impl FnOnce(&mut Host) -> R) -> Option<R> {
     if !READY.load(Ordering::Acquire) {
         return None;
     }
-    BUSY.store(true, Ordering::Release);
+    let _busy = BusyGuard::new().ok()?;
     let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    let result = controller.as_mut().map(|controller| operation(&mut Host(controller)));
-    BUSY.store(false, Ordering::Release);
-    result
+    controller.as_mut().map(|controller| operation(&mut Host(controller)))
 }
 
 pub struct Host<'a>(&'a mut Controller);
@@ -991,7 +1366,7 @@ impl StorageHost<Pipe> for Host<'_> {
             transfer.queued = true;
             return Ok(None);
         }
-        controller.poll();
+        controller.poll_inner();
         let disk = controller.disk.as_mut().ok_or(Error::Disconnected)?;
         let Some((_, Some((code, left)))) = disk.waiting else {
             return Ok(None);
@@ -1044,6 +1419,127 @@ impl StorageHost<Pipe> for Host<'_> {
 
     fn log(&mut self, message: core::fmt::Arguments) {
         let _ = writeln!(Console, "usb: {message}");
+    }
+}
+
+struct BusyGuard;
+
+impl BusyGuard {
+    fn new() -> Result<Self, Error> {
+        if BUSY.swap(true, Ordering::AcqRel) {
+            Err(Error::Transfer)
+        } else {
+            Ok(Self)
+        }
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn with_rtw89<R>(
+    operation: impl FnOnce(&mut Controller, &mut RtlDevice) -> Result<R, Error>,
+) -> Result<R, Error> {
+    if !READY.load(Ordering::Acquire) {
+        return Err(Error::Disconnected);
+    }
+    let _busy = BusyGuard::new()?;
+    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
+    let Some(controller) = controller.as_mut() else {
+        return Err(Error::Disconnected);
+    };
+    let Some(mut device) = controller.rtl8851bu.take() else {
+        return Err(Error::Disconnected);
+    };
+    let result = operation(controller, &mut device);
+    if result.is_ok() {
+        controller.rtl8851bu = Some(device);
+    }
+    result
+}
+
+/// A failed RTW89 transfer quarantines the device: its DMA buffers may still be active.
+/// Adapter between the hardware-independent RTW89 protocols and this controller.
+pub struct RtlTransport;
+
+impl crate::drivers::rtl8851bu::Transport for RtlTransport {
+    type Error = Error;
+
+    fn control_out(
+        &mut self,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<usize, Error> {
+        with_rtw89(|controller, device| {
+            controller.rtw89_control_out_inner(device, request, value, index, data)
+        })
+    }
+
+    fn control_in(
+        &mut self,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        with_rtw89(|controller, device| {
+            controller.rtw89_control_in_inner(device, request, value, index, data)
+        })
+    }
+
+    fn bulk_out(&mut self, endpoint: u8, data: &[u8]) -> Result<usize, Error> {
+        with_rtw89(|controller, device| {
+            controller.rtw89_bulk_out_inner(device, endpoint, data)
+        })
+    }
+
+    fn bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<usize, Error> {
+        with_rtw89(|controller, device| {
+            controller.rtw89_bulk_in_inner(device, endpoint, data)
+        })
+    }
+}
+
+/// Reports the configured Realtek endpoints without sending chip commands.
+pub fn rtl8851bu_probe() {
+    let result = (|| -> Result<(), Error> {
+        if !READY.load(Ordering::Acquire) {
+            return Err(Error::Disconnected);
+        }
+        let _busy = BusyGuard::new()?;
+        let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
+        let Some(device) = controller
+            .as_mut()
+            .and_then(|controller| controller.rtl8851bu.as_ref())
+        else {
+            return Err(Error::Disconnected);
+        };
+        let mut inputs = 0;
+        let mut outputs = 0;
+        for (context, endpoint) in device.endpoints.iter().enumerate() {
+            if endpoint.is_some() {
+                let number = context / 2;
+                if context & 1 == 0 {
+                    outputs += 1;
+                    let _ = writeln!(Console, "wifi: RTL8851BU bulk OUT endpoint {number}");
+                } else {
+                    inputs += 1;
+                    let _ = writeln!(Console, "wifi: RTL8851BU bulk IN endpoint {number}");
+                }
+            }
+        }
+        if inputs == 0 || outputs == 0 {
+            return Err(Error::Descriptor);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = writeln!(Console, "wifi: RTL8851BU probe failed: {error:?}");
     }
 }
 
@@ -1133,5 +1629,17 @@ mod tests {
         assert_eq!(first_packet_size(2), 8);
         assert_eq!(first_packet_size(3), 64);
         assert_eq!(first_packet_size(4), 512);
+    }
+
+    #[test]
+    fn rtw89_context_and_timing_helpers_match_xhci() {
+        assert_eq!(rtw89_context(1, false), 2);
+        assert_eq!(rtw89_context(1, true), 3);
+        assert_eq!(rtw89_context(15, true), 31);
+        assert_eq!(round_down_power_of_two(48), 32);
+        assert_eq!(round_down_power_of_two(64), 64);
+        assert_eq!(high_speed_bulk_interval(0), 0);
+        assert_eq!(high_speed_bulk_interval(3), 1);
+        assert_eq!(high_speed_bulk_interval(4), 2);
     }
 }
