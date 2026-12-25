@@ -1103,6 +1103,16 @@ pub fn battery() -> Option<Battery> {
     })
 }
 
+/// The current into the battery in mA, negative while it supplies the device,
+/// and its voltage in mV. `None` if the system cannot measure them.
+pub fn battery_flow() -> Option<(i32, u32)> {
+    let result = signed_result(syscall1(SYS_BATTERY, from_u8(1)));
+    if result < 0 {
+        return None;
+    }
+    Some((i32::from(result as u16 as i16), (result >> 16) as u32))
+}
+
 pub fn graphics_present() -> bool {
     result_equals(syscall1(SYS_GFX_PRESENT, ZERO), 1)
 }

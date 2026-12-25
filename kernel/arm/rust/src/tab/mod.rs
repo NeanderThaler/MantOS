@@ -10,6 +10,7 @@ pub(crate) mod board;
 pub mod battery;
 pub mod buttons;
 pub mod cpu;
+pub mod display;
 pub mod g2d;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod g2d_test;
