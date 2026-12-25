@@ -77,6 +77,28 @@ impl Bounce {
     }
 }
 
+/// Stops DMA without waiting for a USB thread or resetting the controller.
+/// Returns false if the channel does not quiesce within a short bound.
+#[cfg(all(target_arch = "arm", not(feature = "tab")))]
+pub fn stop() -> bool {
+    write(GINTMSK, 0);
+    write(HCINTMSK, 0);
+    let channel = read(HCCHAR);
+    if channel & CHENA != 0 {
+        write(HCCHAR, channel | CHENA | CHDIS);
+        barrier();
+        let start = clock();
+        while read(HCCHAR) & CHENA != 0 || read(HCINT) & HALTED == 0 {
+            if clock().wrapping_sub(start) >= 10_000 {
+                return false;
+            }
+        }
+    }
+    write(GAHBCFG, 0);
+    barrier();
+    read(HCCHAR) & CHENA == 0
+}
+
 fn host_phy_config(current: u32) -> u32 {
     (current & !(0x407f_83f8 | GUSBCFG_TIMING_MASK)) | (1 << 29) | GUSBCFG_HOST_TIMING
 }

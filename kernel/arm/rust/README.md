@@ -64,6 +64,12 @@ The assembly preserves the firmware arguments, sets the stack, clears BSS and ca
 
 For the full kernel, programs start at virtual address `0x400000`. Their stacks start at `0x700000`, below `0x800000`, and grow on demand. Extra memory is mapped from virtual `0x40000000`. The kernel keeps the first 8 MiB of RAM; on the Pi, programs cannot see it. Physical memory comes from the validated device tree; the Pi currently offers about 440 MiB. Device memory is not cached.
 
+## Reloading a Pi kernel
+
+`kernel reload FILE [SHA256]` uses syscall 96 to stage a raw Pi kernel from `/tmp` or `/usb` and start it without a reset or SD-card write. The file must start with the ARMv6 `cpsid if` entry instruction used by `start.S`; an optional SHA-256 is checked before the handoff. While the MMU is on, the image occupies the kernel-only, uncached window at virtual `0x21000000`, backed by physical RAM `0x00500000` (2 MiB). The handoff translates that window back to the physical address after disabling the MMU and preserves the firmware DTB in `r2`.
+
+If the replacement kernel crashes or hangs, stopping watchdog refreshes lets the existing watchdog reset the board to the normal system. `make arm-system-check` includes reload tests for both `/usb` and `/tmp`; they verify the image, DTB and unchanged USB stick in QEMU, but are not evidence for physical hardware. Every real-Pi run follows the recovery rules and requires separate approval.
+
 ## Processor and board code
 
 [cpu.rs](src/cpu.rs) holds what differs between the ARM1176 (ARMv6) and the Cortex-A15 (ARMv7-A): barriers, wait for interrupt, cache and translation maintenance. [build.rs](build.rs) sets `cfg(armv7)` from the target. [platform](src/platform/mod.rs) holds what differs between the boards: the memory layout, and in [pi.rs](src/platform/pi.rs) or [tab.rs](src/platform/tab.rs) the console, interrupt controller, tick, time, watchdog and report. The feature `tab` selects the tablet. The other drivers in `src` are still those of the Pi; `mantos-system` does not run on the tablet.

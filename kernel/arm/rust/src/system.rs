@@ -16,6 +16,8 @@ use mantos_core::{runtime, settings};
 use mantos_arm_smoke::hdmi;
 #[cfg(feature = "usb-thread")]
 use mantos_arm_smoke::usb_files;
+#[cfg(not(feature = "tab"))]
+use mantos_arm_smoke::{dwc, reload};
 use mantos_arm_smoke::{
     board, console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
@@ -208,7 +210,7 @@ fn run() -> Result<(), Stage> {
     let mut answered = ticks();
     let mut renewed = 0;
     loop {
-        if native_card::restart_requested() {
+        if native_card::restart_requested() || process::reload_requested() {
             return Ok(());
         }
         let now = ticks();
@@ -228,7 +230,7 @@ fn run() -> Result<(), Stage> {
         let alive = || mantos_arm_smoke::usb_watchdog::has_progressed();
         #[cfg(not(feature = "usb-thread"))]
         let alive = || true;
-        if now >= renewed + SECOND && alive() {
+        if now >= renewed + SECOND && alive() && !process::reload_requested() {
             renewed = now;
             unsafe {
                 native_log_feed_watchdog();
@@ -258,6 +260,18 @@ extern "C" fn first() {
     #[cfg(feature = "usb-storage-write")]
     usb_thread::storage_diagnostic();
     let result = run();
+    #[cfg(not(feature = "tab"))]
+    if result.is_ok() && reload::is_waiting() {
+        let _ = interrupt_save();
+        set_result(RESULT_PASSED);
+        if dwc::stop() {
+            // SAFETY: Interrupts are off and USB DMA has been stopped.
+            unsafe { reload::run_if_waiting() };
+        }
+        // Do not let the USB thread start another transfer after a failed stop.
+        // The hardware watchdog still resets to the normal Linux entry.
+        loop {}
+    }
     usb_thread::report_round_times();
     match result {
         // `status` goes on until the watchdog resets the board.

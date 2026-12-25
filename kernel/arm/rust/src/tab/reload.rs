@@ -6,62 +6,36 @@
 //! MMU off and leaves the rest to a few instructions outside it, which copy the
 //! new kernel over the running one and jump there.
 
-use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-
-use mantos_core::sha256::Sha256;
-
 use super::reload_image::{self, Refused};
 
 /// Where the image waits: in the reserved RAM behind the kernel, below the
 /// picture of the desktop, in cached memory.
-pub const STAGE: usize = 0x2050_0000;
-/// The last page holds the code which copies.
-const COPIER: usize = STAGE + CAPACITY;
+pub const STAGE: usize = crate::reload::TABLET_STAGE;
 /// The largest image file.
-pub const CAPACITY: usize = (3 << 20) - 4096;
+pub const CAPACITY: usize = crate::reload::TABLET_CAPACITY;
+const COPIER: usize = crate::reload::TABLET_COPIER;
 
-/// The kernel within the stage, and its length or 0 while none waits.
-static START: AtomicUsize = AtomicUsize::new(0);
-static LENGTH: AtomicUsize = AtomicUsize::new(0);
+pub type Rejected = crate::reload::Rejected<Refused>;
+pub use crate::reload::digest_of;
 
 /// Room for an image file. Forgets an image which waited.
 ///
 /// # Safety
 /// On the tablet only, and only one caller may use the room at a time.
 pub unsafe fn stage() -> &'static mut [u8] {
-    LENGTH.store(0, SeqCst);
-    // SAFETY: The memory is mapped at its address and nothing else uses it.
-    unsafe { core::slice::from_raw_parts_mut(STAGE as *mut u8, CAPACITY) }
-}
-
-/// Why a staged image cannot start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rejected {
-    /// It is not the file which was meant.
-    Digest,
-    Image(Refused),
-}
-
-fn digest_of(file: &[u8]) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(file);
-    hash.finish()
+    // SAFETY: The tablet reserves this range and has one staging caller.
+    unsafe { crate::reload::stage_at(STAGE, CAPACITY) }
 }
 
 /// Returns where the kernel is within `file`, and its length, if the file has
 /// the SHA-256 `digest`, when one is given, and is a tablet kernel.
 pub fn check(file: &[u8], digest: Option<&[u8; 32]>) -> Result<(usize, usize), Rejected> {
-    if digest.is_some_and(|digest| digest_of(file) != *digest) {
-        return Err(Rejected::Digest);
-    }
-    let kernel = reload_image::kernel_of(file).map_err(Rejected::Image)?;
-    Ok((kernel.as_ptr() as usize - file.as_ptr() as usize, kernel.len()))
+    crate::reload::check_with(file, digest, reload_image::kernel_of)
 }
 
 /// Lets the kernel which [`check`] found in the stage start at the next restart.
-pub fn arm((offset, length): (usize, usize)) {
-    START.store(STAGE + offset, SeqCst);
-    LENGTH.store(length, SeqCst);
+pub fn arm(kernel: (usize, usize)) {
+    crate::reload::arm_at(STAGE, kernel);
 }
 
 /// A word in the RAM console, which survives a reset, behind the log. It holds
@@ -148,7 +122,7 @@ pub fn set_trial(trial: bool) {
 }
 
 pub fn is_waiting() -> bool {
-    LENGTH.load(SeqCst) != 0
+    crate::reload::is_waiting()
 }
 
 /// Starts the waiting kernel, or returns if none waits.
@@ -158,10 +132,9 @@ pub fn is_waiting() -> bool {
 /// which write to memory by themselves must be stopped.
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub unsafe fn run_if_waiting() {
-    let length = LENGTH.load(SeqCst);
-    if length == 0 {
+    let Some((source, length)) = crate::reload::waiting() else {
         return;
-    }
+    };
     extern "C" {
         static mantos_reload_copy: u8;
         static mantos_reload_copy_end: u8;
@@ -173,7 +146,7 @@ pub unsafe fn run_if_waiting() {
         let code = core::ptr::addr_of!(mantos_reload_copy);
         let size = core::ptr::addr_of!(mantos_reload_copy_end) as usize - code as usize;
         core::ptr::copy_nonoverlapping(code, COPIER as *mut u8, size);
-        mantos_reload_jump(START.load(SeqCst), LOAD_ADDRESS, length, COPIER)
+        mantos_reload_jump(source, LOAD_ADDRESS, length, COPIER)
     }
 }
 

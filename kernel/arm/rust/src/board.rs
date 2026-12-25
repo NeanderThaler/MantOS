@@ -27,6 +27,14 @@ const MAX_DT_RANGES: usize = 16;
 const MAX_REFERENCE_BYTES: usize = 32;
 const MAX_PINCTRL_NAMES_BYTES: usize = 64;
 
+/// The reserved word after the 512-byte USB bounce buffer in the Pi system image.
+/// This is outside BSS, which the entry code clears on every start.
+#[cfg(all(target_arch = "arm", not(feature = "tab")))]
+pub const RELOAD_DTB: usize = 0x0030_0200;
+/// The full Pi system image reserves the first 8 MiB.
+#[cfg(all(target_arch = "arm", not(feature = "tab")))]
+const SYSTEM_IMAGE_END: u64 = 0x0080_0000;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SdHostDtError {
     InvalidTree,
@@ -755,8 +763,16 @@ pub unsafe fn check_tree_with_image_end(
     {
         return Err(Error::Descriptor);
     }
-    tree_matches(core::slice::from_raw_parts(address as *const u8, size), image_end)
-        .ok_or(Error::Unsupported)
+    let initialization = tree_matches(
+        core::slice::from_raw_parts(address as *const u8, size),
+        image_end,
+    )
+    .ok_or(Error::Unsupported)?;
+    #[cfg(all(target_arch = "arm", not(feature = "tab")))]
+    if image_end == SYSTEM_IMAGE_END {
+        core::ptr::write_volatile(RELOAD_DTB as *mut usize, address);
+    }
+    Ok(initialization)
 }
 
 /// The bytes of a device tree.
