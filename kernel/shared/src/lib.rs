@@ -35,6 +35,7 @@ pub mod partition;
 pub mod process;
 pub mod random;
 pub mod runtime;
+pub mod read_only;
 pub mod sched;
 pub mod settings;
 pub mod sha256;
