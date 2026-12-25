@@ -172,7 +172,7 @@ fn decode_packet(packet: &[u8]) -> Option<MouseEvent> {
     })
 }
 
-fn enqueue(event: MouseEvent) {
+pub(crate) fn enqueue(event: MouseEvent) {
     let head = HEAD.load(Ordering::Relaxed);
     let tail = TAIL.load(Ordering::Acquire);
     if head.wrapping_sub(tail) >= QUEUE_CAPACITY {
@@ -227,7 +227,7 @@ pub fn init() -> bool {
     ready
 }
 
-fn process_byte(byte: u8) {
+pub(crate) fn process_byte(byte: u8) {
     let index = PACKET_INDEX.load(Ordering::Relaxed);
     if index == 0 && byte & PACKET_SYNC == 0 {
         return;
@@ -248,16 +248,6 @@ fn process_byte(byte: u8) {
     let packet = unsafe { &*core::ptr::addr_of!(PACKET) };
     if let Some(event) = decode_packet(&packet[..length]) {
         enqueue(event);
-    }
-}
-
-pub fn on_irq() {
-    for _ in 0..16 {
-        let status = inb(STATUS_PORT);
-        if status & STATUS_OUTPUT_FULL == 0 || status & STATUS_MOUSE_DATA == 0 {
-            break;
-        }
-        process_byte(inb(DATA_PORT));
     }
 }
 

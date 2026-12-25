@@ -126,6 +126,28 @@ pub fn init() {
     crate::sched::interrupt_restore(flags);
 }
 
+/// Maps the registers of a device, uncached, into the direct map, which all address
+/// spaces share. The direct map otherwise holds memory only.
+pub fn map_device(address: u64, length: u64) -> Option<u64> {
+    let end = address.checked_add(length)?;
+    if address == 0 || end > DIRECT_MAP_LIMIT || !unsafe { INITIALIZED } {
+        return None;
+    }
+    let mut block = address & !(DIRECT_MAP_BLOCK_SIZE - 1);
+    while block < end {
+        let directory = DIRECT_PD_BASE + block / DIRECT_MAP_GIB * PAGE_SIZE;
+        let index = (block % DIRECT_MAP_GIB / DIRECT_MAP_BLOCK_SIZE) as usize;
+        // Write-through and cache-disable.
+        unsafe { (directory as *mut u64).add(index).write(block | DIRECT_PAGE_FLAGS | 0x18) };
+        block += DIRECT_MAP_BLOCK_SIZE;
+    }
+    #[cfg(all(not(test), target_os = "none"))]
+    unsafe {
+        core::arch::asm!("mov rax, cr3", "mov cr3, rax", out("rax") _, options(nostack));
+    }
+    Some(DIRECT_MAP + address)
+}
+
 pub fn map_page(page: u64) -> u64 {
     if !unsafe { INITIALIZED } || page & (PAGE_SIZE - 1) != 0 || page >= DIRECT_MAP_LIMIT {
         return 0;

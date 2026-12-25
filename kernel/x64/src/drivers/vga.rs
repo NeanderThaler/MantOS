@@ -10,6 +10,29 @@ const VGA_MEMORY: *mut u16 = 0xb8000 as *mut u16;
 const LIGHT_GREEN_ON_BLACK: u16 = 0x0a << 8;
 
 static CURSOR: AtomicUsize = AtomicUsize::new(0);
+/// Where the cells are when the screen is in graphics mode and has no text memory.
+static SHADOW: AtomicUsize = AtomicUsize::new(0);
+static mut SHADOW_CELLS: [u16; CELL_COUNT] = [0; CELL_COUNT];
+
+fn cells() -> *mut u16 {
+    match SHADOW.load(Ordering::Relaxed) {
+        0 => VGA_MEMORY,
+        address => address as *mut u16,
+    }
+}
+
+/// Keeps the console in memory from now on; [`cell`] reads it for drawing.
+pub fn use_shadow() {
+    let shadow = unsafe { core::ptr::addr_of_mut!(SHADOW_CELLS).cast::<u16>() };
+    SHADOW.store(shadow as usize, Ordering::Relaxed);
+    clear();
+}
+
+/// The character at a place, with the top bit set where the cursor is.
+pub fn cell(index: usize) -> u16 {
+    let byte = unsafe { core::ptr::read_volatile(cells().add(index % CELL_COUNT)) } & 0xff;
+    byte | if CURSOR.load(Ordering::Relaxed) == index { 0x8000 } else { 0 }
+}
 
 fn set_cursor_unlocked(index: usize) {
     CURSOR.store(index, Ordering::Relaxed);
@@ -27,7 +50,7 @@ pub fn set_cursor_position(row: usize, column: usize) -> bool {
 fn write_cell(index: usize, byte: u8) {
     unsafe {
         core::ptr::write_volatile(
-            VGA_MEMORY.add(index),
+            cells().add(index),
             u16::from(byte) | LIGHT_GREEN_ON_BLACK,
         );
     }
@@ -38,9 +61,9 @@ fn scroll() {
     for row in 1..HEIGHT {
         for column in 0..WIDTH {
             let source = row * WIDTH + column;
-            let value = unsafe { core::ptr::read_volatile(VGA_MEMORY.add(source)) };
+            let value = unsafe { core::ptr::read_volatile(cells().add(source)) };
             unsafe {
-                core::ptr::write_volatile(VGA_MEMORY.add(source - WIDTH), value);
+                core::ptr::write_volatile(cells().add(source - WIDTH), value);
             }
         }
     }

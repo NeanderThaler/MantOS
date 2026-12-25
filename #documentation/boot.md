@@ -50,7 +50,7 @@ The pre-kernel reads kernel sets through its ATA/IDE driver first. It supports 6
 
 If ATA/IDE has no valid kernel set, the pre-kernel tries the BIOS disk with INT 13h AH=42h. A short real-mode thunk uses the BIOS drive number, bounded retries, and a bounce buffer below 1 MiB. It restores the protected-mode descriptors, segments, stack, and interrupts before returning. The BIOS path reads the same FAT32 and kernel-set files as ATA/IDE.
 
-For a BIOS boot, `next` is ignored because the RAM snapshot cannot persist the trial record. The pre-kernel copies the used part of the partition into RAM. It finds the highest used FAT32 cluster, includes the FAT and reserved sectors, and copies at most 256 MiB and half of the usable RAM. If memory allows, the RAM disk gets up to 64 MiB more for new files. The destination is checked against E820 and the boot reservations. The kernel receives the address, size, and first sector in a checked handoff at `0x9010`. A RAM disk then provides the filesystem; its changes are lost at restart. The copy prints progress dots on the serial port.
+For a BIOS boot, `next` is ignored because the RAM snapshot cannot persist the trial record. The pre-kernel copies the used part of the partition into RAM. It finds the highest used FAT32 cluster, includes the FAT and reserved sectors, and copies at most 1 GiB and half of the usable RAM. If memory allows, the RAM disk gets up to 64 MiB more for new files. The destination is checked against E820 and the boot reservations. The kernel receives the address, size, and first sector in a checked handoff at `0x9010`. A RAM disk then provides the filesystem; its changes are lost at restart. The copy prints progress dots on the serial port.
 
 ## Failure behavior
 
