@@ -172,7 +172,7 @@ fn decode_packet(packet: &[u8]) -> Option<MouseEvent> {
     })
 }
 
-fn enqueue(event: MouseEvent) {
+pub(crate) fn enqueue(event: MouseEvent) {
     let head = HEAD.load(Ordering::Relaxed);
     let tail = TAIL.load(Ordering::Acquire);
     if head.wrapping_sub(tail) >= QUEUE_CAPACITY {

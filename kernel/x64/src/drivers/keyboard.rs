@@ -57,7 +57,7 @@ impl AltGrState {
     }
 }
 
-// The IRQ handler is the sole producer and `read` is the sole consumer.
+// The interrupt handlers, which do not nest, are the only producers and `read` is the sole consumer.
 static mut SCANCODES: [u8; QUEUE_CAPACITY] = [0; QUEUE_CAPACITY];
 static mut ALT_GR_STATE: AltGrState = AltGrState::new();
 static HEAD: AtomicUsize = AtomicUsize::new(0);
@@ -96,7 +96,8 @@ pub fn drain_controller() -> bool {
     any
 }
 
-fn take(scancode: u8) {
+/// Queues a scancode, from the PS/2 controller or a USB keyboard.
+pub(crate) fn take(scancode: u8) {
     let state = unsafe { &mut *core::ptr::addr_of_mut!(ALT_GR_STATE) };
     let (bytes, len) = state.feed(scancode, layout());
     let head = HEAD.load(Ordering::Relaxed);
