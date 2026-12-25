@@ -1,0 +1,215 @@
+import importlib.util
+import io
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+CHECK_ARM = Path(__file__).resolve().with_name("check_arm.py")
+CRATE_NAMES = (
+    "lexopt_memchr",
+    "serde_json_example",
+    "regex_example",
+    "pico_args_example",
+)
+CRATE_CALLS = [
+    ("expect", "cat < /usb/lexopt_memchr > /tmp/lexopt_memchr", ""),
+    ("expect", "/tmp/lexopt_memchr l hello", "lexopt l 2\r\n"),
+    ("expect", "rm /tmp/lexopt_memchr", ""),
+    ("expect", "cat < /usb/serde_json_example > /tmp/serde_json_example", ""),
+    ("expect", "/tmp/serde_json_example", "serde_json MantOS 3\r\n"),
+    ("expect", "rm /tmp/serde_json_example", ""),
+    ("expect", "cat < /usb/regex_example > /tmp/regex_example", ""),
+    ("expect", "/tmp/regex_example", "regex true\r\n"),
+    ("expect", "rm /tmp/regex_example", ""),
+    ("expect", "cat < /usb/pico_args_example > /tmp/pico_args_example", ""),
+    ("expect", "/tmp/pico_args_example --name MantOS", "pico-args MantOS\r\n"),
+    ("expect", "rm /tmp/pico_args_example", ""),
+]
+
+
+class FakeUser:
+    def __init__(self, calls):
+        self.calls = calls
+        self.fail_on = None
+        self.error = None
+
+    def expect(self, text, answer):
+        self.calls.append(("expect", text, answer))
+        if text == self.fail_on:
+            raise self.error
+
+    def command(self, text):
+        self.calls.append(("command", text))
+        if text == self.fail_on:
+            raise self.error
+        return {
+            "/tmp/stdtest time-test": "time sleep-ok wall-ok",
+            "/tmp/stdtest process-test": "process ok",
+            "/tmp/stdhello-panic": "stdhello panic\nProgram ended with status 1",
+        }.get(text, "")
+
+
+class Harness:
+    def __init__(self):
+        self.calls = []
+        self.commands = []
+        self.checked = []
+        self.system_calls = []
+        self.stick_user_calls = []
+        self.usb_calls = []
+        self.process_calls = []
+        self.user = FakeUser(self.calls)
+        self.thread_alive = False
+        self.join_timeouts = []
+
+    def stick_user(self, directory, session):
+        self.stick_user_calls.append((directory, session))
+        self.user.thread = types.SimpleNamespace(
+            start=self.start_session(session),
+            join=self.join,
+            is_alive=lambda: self.thread_alive,
+        )
+        return self.user
+
+    def start_session(self, session):
+        def start():
+            try:
+                session(self.user)
+            except Exception as error:
+                self.user.error = error
+
+        return start
+
+    def join(self, timeout):
+        self.join_timeouts.append(timeout)
+
+    def system(self, *args, **kwargs):
+        self.system_calls.append((args, kwargs))
+        return types.SimpleNamespace(
+            process=types.SimpleNamespace(
+                kill=lambda: self.process_calls.append("kill"),
+                wait=lambda: self.process_calls.append("wait"),
+            )
+        )
+
+    def make_usb_fat32(self, path):
+        self.usb_calls.append(path)
+
+
+def load_checker(harness):
+    native = types.ModuleType("check_native_log")
+    native.device_tree = lambda: None
+    system = types.ModuleType("check_system")
+    system.PASSWORD = b""
+    system.StickUser = harness.stick_user
+    system.System = harness.system
+    system.make_usb_fat32 = harness.make_usb_fat32
+    spec = importlib.util.spec_from_file_location("check_arm_under_test", CHECK_ARM)
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {
+        "check_native_log": native,
+        "check_system": system,
+    }), mock.patch.object(sys, "path", list(sys.path)):
+        spec.loader.exec_module(module)
+    return module
+
+
+class CheckArmTest(unittest.TestCase):
+    def setUp(self):
+        self.harness = Harness()
+        self.checker = load_checker(self.harness)
+
+    def run_checker(self, crate_dir=None, missing=None):
+        self.harness.calls.clear()
+        self.harness.commands.clear()
+        self.harness.checked.clear()
+        self.harness.system_calls.clear()
+        self.harness.stick_user_calls.clear()
+        self.harness.usb_calls.clear()
+        self.harness.process_calls.clear()
+        self.harness.join_timeouts.clear()
+        argv = [
+            "check_arm.py", "--image", "image", "--program", "program",
+            "--panic-program", "panic", "--test-program", "test",
+            "--run-dir", "/mock/run",
+        ]
+        if crate_dir is not None:
+            argv += ["--crate-dir", str(crate_dir)]
+
+        def record(command, **kwargs):
+            self.harness.commands.append(command)
+
+        def is_file(path):
+            self.harness.checked.append(path)
+            return path.name != missing
+
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(self.checker.subprocess, "run", side_effect=record), \
+                mock.patch.object(Path, "mkdir", return_value=None), \
+                mock.patch.object(Path, "write_bytes", return_value=0), \
+                mock.patch.object(Path, "is_file", new=is_file):
+            self.checker.main()
+
+    def crate_copies(self):
+        return [
+            command for command in self.harness.commands
+            if command[0] == "mcopy"
+            and command[-1].rsplit("/", 1)[-1] in CRATE_NAMES
+        ]
+
+    def crate_calls(self):
+        return [
+            call for call in self.harness.calls
+            if any(name in call[1] for name in CRATE_NAMES)
+        ]
+
+    def test_omitted_crate_dir_performs_no_crate_operations(self):
+        self.run_checker()
+        self.assertEqual(self.harness.checked, [])
+        self.assertEqual(self.crate_copies(), [])
+        self.assertEqual(self.crate_calls(), [])
+
+    def test_supplied_crate_dir_validates_copies_runs_and_cleans_up(self):
+        crate_dir = Path("crate-dir")
+        self.run_checker(crate_dir)
+        self.assertEqual(
+            self.harness.checked,
+            [crate_dir / name for name in CRATE_NAMES],
+        )
+        self.assertEqual(
+            [command[-1].rsplit("/", 1)[-1] for command in self.crate_copies()],
+            list(CRATE_NAMES),
+        )
+        self.assertEqual(self.crate_calls(), CRATE_CALLS)
+
+    def test_missing_crate_artifact_fails_before_usb_or_system_operations(self):
+        crate_dir = Path("crate-dir")
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit) as raised:
+                self.run_checker(crate_dir, missing="lexopt_memchr")
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(self.harness.checked, [crate_dir / "lexopt_memchr"])
+        self.assertEqual(self.harness.commands, [])
+        self.assertEqual(self.harness.usb_calls, [])
+        self.assertEqual(self.harness.stick_user_calls, [])
+        self.assertEqual(self.harness.system_calls, [])
+
+    def test_session_error_still_kills_and_waits_for_qemu(self):
+        self.harness.user.fail_on = "/tmp/stdhello alpha beta alpha"
+        self.harness.user.error = RuntimeError("session failed")
+        with self.assertRaisesRegex(AssertionError, "session failed"):
+            self.run_checker()
+        self.assertEqual(self.harness.process_calls, ["kill", "wait"])
+
+    def test_join_timeout_still_kills_and_waits_for_qemu(self):
+        with mock.patch.object(self.harness, "thread_alive", True):
+            with self.assertRaisesRegex(AssertionError, "ARM session did not end"):
+                self.run_checker()
+        self.assertEqual(self.harness.join_timeouts, [300])
+        self.assertEqual(self.harness.process_calls, ["kill", "wait"])
+
+
+if __name__ == "__main__":
+    unittest.main()
