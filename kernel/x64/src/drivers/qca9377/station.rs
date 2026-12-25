@@ -12,11 +12,12 @@ const FRAME_BYTES: usize = 4096;
 /// The one virtual device.
 const VDEV: u32 = 0;
 const STATION: u32 = 2;
-const SCAN_ID: u32 = 0xa001;
+const SCAN_ID: u32 = 0xa000;
+const SCAN_REQUESTOR_ID: u32 = 0xa001;
 
 const SCAN_COMPLETED: u32 = 2;
-/// A scan of all channels takes a few seconds.
-const SCAN_TIME: u64 = 1500;
+/// The firmware allows 20 seconds; the reference adds 200 ms for its events.
+const SCAN_TIME: u64 = 2020;
 /// How often a message is asked for before giving up; each try waits a while.
 const PATIENCE: u32 = 30;
 
@@ -255,26 +256,13 @@ where
     }
 
     /// Listens on all channels and asks who is there.
-    pub fn scan(&mut self, networks: &mut Networks) -> Result<(), Failed> {
+    pub fn scan(
+        &mut self,
+        networks: &mut Networks,
+        log: &mut impl Write,
+    ) -> Result<(), Failed> {
         let mut bytes = [0; 256];
-        let mut command = Command::new(&mut bytes, wmi::START_SCAN);
-        command.element(wmi::TAG_START_SCAN, 100);
-        command.words(&[
-            SCAN_ID, SCAN_ID, VDEV, 1, // IDs, device, low priority
-            0x1f, 50, 150, 50, 500, // events, dwell and rest times
-            0, 0, 0, 20_000, 5, 0x32, // times, flags: statistics, probe requests
-            0, 0, 1, 1, 0, 3, // burst, channels, addresses, names, IEs, probes
-        ]);
-        command.address(&[0; 6]);
-        command.address(&[0; 6]);
-        command.element(wmi::ARRAY_UINT32, 0);
-        // One empty name: any network.
-        command.element(wmi::ARRAY_FIXED_STRUCT, 36);
-        command.words(&[0; 9]);
-        command.element(wmi::ARRAY_FIXED_STRUCT, 8);
-        command.address(&[0xff; 6]);
-        command.element(wmi::ARRAY_BYTE, 0);
-        self.send(command)?;
+        self.send(start_scan_command(&mut bytes))?;
         let mut event = [0; 2048];
         let start = self.client.now();
         let (mut beacons, mut others) = (0, 0);
@@ -296,7 +284,7 @@ where
             } else if id == wmi::SCAN_EVENT {
                 let scan = wmi::find(elements, wmi::TAG_SCAN_EVENT).unwrap_or(&[]);
                 let _ = writeln!(
-                    crate::fault::Console,
+                    log,
                     "wifi: scan event {:#x}, reason {}",
                     wmi::word(scan, 0),
                     wmi::word(scan, 1)
@@ -307,16 +295,37 @@ where
             } else {
                 others += 1;
                 if others <= 3 {
-                    let _ = writeln!(crate::fault::Console, "wifi: event {id:#x} of {length} bytes");
+                    let _ = writeln!(log, "wifi: event {id:#x} of {length} bytes");
                 }
             }
         }
         let _ = writeln!(
-            crate::fault::Console,
+            log,
             "wifi: {beacons} management frames, {others} other events"
         );
         Err(Failed("the scan did not finish"))
     }
+}
+
+fn start_scan_command<'a>(bytes: &'a mut [u8; 256]) -> Command<'a> {
+    let mut command = Command::new(bytes, wmi::START_SCAN);
+    command.element(wmi::TAG_START_SCAN, 100);
+    command.words(&[
+        SCAN_ID, SCAN_REQUESTOR_ID, VDEV, 1, // IDs, device, low priority
+        0x1f, 50, 150, 50, 500, // events, dwell and rest times
+        0, 0, 0, 20_000, 5, 0x32, // times, flags: statistics, probe requests
+        0, 0, 1, 1, 0, 3, // burst, channels, addresses, names, IEs, probes
+    ]);
+    command.address(&[0; 6]);
+    command.address(&[0; 6]);
+    command.element(wmi::ARRAY_UINT32, 0);
+    // One empty name: any network.
+    command.element(wmi::ARRAY_FIXED_STRUCT, 36);
+    command.words(&[0; 9]);
+    command.element(wmi::ARRAY_FIXED_STRUCT, 8);
+    command.address(&[0xff; 6]);
+    command.element(wmi::ARRAY_BYTE, 0);
+    command
 }
 
 /// The description of a channel, as scan list and start of a device want it.
@@ -333,7 +342,179 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use std::vec;
     use std::vec::Vec;
+
+    struct Mock {
+        writes: Vec<(u8, Vec<u8>)>,
+        reads: Vec<Vec<u8>>,
+        read_index: usize,
+        now: u64,
+        completion_at: Option<u64>,
+        completion: Option<Vec<u8>>,
+    }
+
+    impl Mock {
+        fn new(reads: Vec<Vec<u8>>) -> Self {
+            Self {
+                writes: vec![],
+                reads,
+                read_index: 0,
+                now: 0,
+                completion_at: None,
+                completion: None,
+            }
+        }
+    }
+
+    impl Transport for Mock {
+        type Error = ();
+
+        fn control_out(&mut self, _: u8, _: u16, _: u16, data: &[u8]) -> Result<usize, ()> {
+            Ok(data.len())
+        }
+        fn control_in(&mut self, _: u8, _: u16, _: u16, _: &mut [u8]) -> Result<usize, ()> {
+            Ok(0)
+        }
+        fn bulk_out(&mut self, endpoint: u8, data: &[u8]) -> Result<usize, ()> {
+            self.writes.push((endpoint, data.to_vec()));
+            Ok(data.len())
+        }
+        fn bulk_in(&mut self, _: u8, data: &mut [u8]) -> Result<usize, ()> {
+            let response = &self.reads[self.read_index];
+            self.read_index += 1;
+            let length = core::cmp::min(response.len(), data.len());
+            data[..length].copy_from_slice(&response[..length]);
+            Ok(length)
+        }
+        fn try_bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<Option<usize>, ()> {
+            if self.read_index == self.reads.len() {
+                if let Some(at) = self.completion_at {
+                    if self.now < at {
+                        self.now += 100;
+                        return Ok(None);
+                    }
+                    if let Some(response) = self.completion.take() {
+                        self.reads.push(response);
+                    }
+                } else {
+                    self.now += 100;
+                    return Ok(None);
+                }
+            }
+            self.bulk_in(endpoint, data).map(Some)
+        }
+        fn pause(&mut self) {
+            self.now += 10;
+        }
+        fn now(&mut self) -> u64 {
+            self.now
+        }
+    }
+
+    fn frame(endpoint: u8, payload: &[u8]) -> Vec<u8> {
+        let mut frame = vec![0; super::super::htc::HEADER_LEN + payload.len()];
+        frame[0] = endpoint;
+        frame[2..4].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        frame[super::super::htc::HEADER_LEN..].copy_from_slice(payload);
+        frame
+    }
+
+    fn connected(service: u16, endpoint: u8) -> Vec<u8> {
+        let mut response = [0; 8];
+        response[0..2].copy_from_slice(&super::super::htc::MSG_CONNECT_SERVICE_RESPONSE.to_le_bytes());
+        response[2..4].copy_from_slice(&service.to_le_bytes());
+        response[5] = endpoint;
+        response[6..8].copy_from_slice(&512u16.to_le_bytes());
+        frame(endpoint, &response)
+    }
+
+    fn ready() -> Vec<u8> {
+        let mut response = [0; 8];
+        response[0..2].copy_from_slice(&super::super::htc::MSG_READY.to_le_bytes());
+        response[2..4].copy_from_slice(&16u16.to_le_bytes());
+        response[4..6].copy_from_slice(&256u16.to_le_bytes());
+        response[6] = 9;
+        frame(0, &response)
+    }
+
+    fn service_ready() -> Vec<u8> {
+        let mut payload = vec![0; 4];
+        payload[0..4].copy_from_slice(&wmi::SERVICE_READY_EVENT.to_le_bytes());
+        payload.extend_from_slice(&76u16.to_le_bytes());
+        payload.extend_from_slice(&wmi::TAG_SERVICE_READY.to_le_bytes());
+        payload.extend_from_slice(&[0; 76]);
+        payload.extend_from_slice(&0u16.to_le_bytes());
+        payload.extend_from_slice(&wmi::ARRAY_UINT32.to_le_bytes());
+        frame(2, &payload)
+    }
+
+    fn ready_event() -> Vec<u8> {
+        let mut payload = vec![0; 4];
+        payload[0..4].copy_from_slice(&wmi::READY_EVENT.to_le_bytes());
+        payload.extend_from_slice(&36u16.to_le_bytes());
+        payload.extend_from_slice(&wmi::TAG_READY.to_le_bytes());
+        payload.extend_from_slice(&[0; 36]);
+        frame(2, &payload)
+    }
+
+    fn scan_completed() -> Vec<u8> {
+        let mut payload = vec![0; 4];
+        payload[0..4].copy_from_slice(&wmi::SCAN_EVENT.to_le_bytes());
+        payload.extend_from_slice(&24u16.to_le_bytes());
+        payload.extend_from_slice(&wmi::TAG_SCAN_EVENT.to_le_bytes());
+        payload.extend_from_slice(&SCAN_COMPLETED.to_le_bytes());
+        payload.extend_from_slice(&[0; 20]);
+        frame(2, &payload)
+    }
+
+    #[test]
+    fn scan_uses_reference_ids_and_waits_for_a_late_completion() {
+        let mut bytes = [0; 256];
+        let command = start_scan_command(&mut bytes).finish().unwrap();
+        let scan = wmi::find(&command[4..], wmi::TAG_START_SCAN).unwrap();
+        assert_eq!(wmi::word(scan, 0), SCAN_ID);
+        assert_eq!(wmi::word(scan, 1), SCAN_REQUESTOR_ID);
+
+        let mut transport = Mock::new(vec![
+            ready(),
+            connected(SERVICE_HTT_DATA, 3),
+            connected(SERVICE_WMI_CONTROL, 2),
+            service_ready(),
+            ready_event(),
+        ]);
+        transport.completion_at = Some(3100);
+        transport.completion = Some(scan_completed());
+        transport.now = 1500;
+        let mut frame = [0; FRAME_BYTES];
+        let mut log = std::string::String::new();
+        let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+        let mut networks = Networks::new();
+        station.scan(&mut networks, &mut log).unwrap();
+        let sent = &transport.writes.last().unwrap().1;
+        let payload = &sent[super::super::htc::HEADER_LEN..];
+        let scan = wmi::find(&payload[4..], wmi::TAG_START_SCAN).unwrap();
+        assert_eq!(wmi::word(scan, 0), SCAN_ID);
+        assert_eq!(wmi::word(scan, 1), SCAN_REQUESTOR_ID);
+    }
+
+    #[test]
+    fn scan_times_out_without_a_completion_event() {
+        let mut transport = Mock::new(vec![
+            ready(),
+            connected(SERVICE_HTT_DATA, 3),
+            connected(SERVICE_WMI_CONTROL, 2),
+            service_ready(),
+            ready_event(),
+        ]);
+        transport.now = 1500;
+        let mut frame = [0; FRAME_BYTES];
+        let mut log = std::string::String::new();
+        let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+        let mut networks = Networks::new();
+        assert!(station.scan(&mut networks, &mut log).is_err());
+        assert!(log.contains("the scan did not finish") || log.contains("management frames"));
+    }
 
     #[test]
     fn a_beacon_names_its_network() {
