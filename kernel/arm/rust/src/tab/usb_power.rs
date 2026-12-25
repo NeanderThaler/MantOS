@@ -19,6 +19,8 @@ const SAFEOUT_CONTROL: u8 = 0xc6;
 const SAFEOUT1_ON: u8 = 1 << 6;
 /// ID, three status, charger detection, three control and control 4.
 const MUIC_DUMP: [u8; 9] = [0x00, 0x04, 0x05, 0x06, 0x0a, 0x0c, 0x0d, 0x0e, 0x16];
+/// The charger's interrupt mask, states and settings.
+const CHARGER_DUMP: core::ops::RangeInclusive<u8> = 0xb1..=0xc3;
 const CTRL1: u8 = 0x0c;
 const CTRL2: u8 = 0x0d;
 /// Both data lines to the processor, not to the modem, audio or UART.
@@ -108,9 +110,27 @@ pub fn log_switch(when: &str) {
     let _ = writeln!(Console);
 }
 
+/// The registers of the charger from 0xb1, in one line. Only reads them.
+pub fn log_charger() {
+    let _ = write!(Console, "Charger: from b1");
+    for register in CHARGER_DUMP {
+        match read(CHARGER, register) {
+            Ok(value) => {
+                let _ = write!(Console, " {value:02x}");
+            }
+            Err(error) => {
+                let _ = write!(Console, " {error:?}");
+                break;
+            }
+        }
+    }
+    let _ = writeln!(Console);
+}
+
 /// Connects the data lines and powers the controller. Safe to repeat.
 pub fn prepare() {
     log_switch("found");
+    log_charger();
     match read(CHARGER, SAFEOUT_CONTROL) {
         Ok(value) => {
             let _ = writeln!(Console, "USB: MAX77803 SAFEOUT={value:#04x}");
