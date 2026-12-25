@@ -340,6 +340,10 @@ class Neighbor:
                 "ls": b"bin/\r\nwww/\r\nhello.txt\r\nMantOS/\r\ntmp/\r\n", "cat /HELLO.txt": b"Hello\r\n",
                 "hello": b"Hello from MantOS!\r\n", "cd www": b"", "pwd": b"/www\r\n",
                 "nothing": b"Executable not found\r\n",
+                "settings get keyboard.layout": b"de\r\n",
+                # The settings are part of the image.
+                "settings set network.time none":
+                    b"settings: cannot write /MantOS/conf/network.yml\r\n",
                 "cp /bin/hello /tmp/copy": b"", "/tmp/copy": b"Hello from MantOS!\r\n",
                 "rm /tmp/copy": b"", "ls /tmp": b"",
                 "demo worker 1 1 40000": b"",
