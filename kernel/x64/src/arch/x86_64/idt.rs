@@ -193,7 +193,8 @@ extern "C" fn irq0_handler() {
     timer::on_irq();
     crate::net::poll();
     crate::drivers::framebuffer::refresh_console();
-    if keyboard::drain_controller() {
+    // Both run: `|` does not stop at the first true.
+    if keyboard::drain_controller() | crate::drivers::xhci::poll() {
         crate::sched::notify(mantos_core::sched::EVENT_KEY);
     }
     outb(0x20, 0x20);

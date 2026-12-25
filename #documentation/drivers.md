@@ -26,6 +26,7 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
 - [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
 - [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever of the two adapters is there.
+- [xhci.rs](../kernel/x64/src/drivers/xhci.rs): USB 3 host controller of the PC, see below. Tested in QEMU, and on an Intel 8 series board with a USB mouse.
 - [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
@@ -36,6 +37,14 @@ These Rust kernel drivers are implemented and exercised in QEMU. ATA and physica
 The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes three-byte packets, or four-byte ones if the mouse has a wheel, and queues relative movement, wheel steps and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
 
 The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as characters are typed. Backspace erases the previous character cell and moves the cursor back, including at a wrapped line boundary. Shift press and release scancodes are tracked so uppercase path components can be entered.
+
+## USB on the PC (xHCI)
+
+The driver lists what is plugged in and reads boot keyboards and mice. It runs only when `usb` is typed in the kernel shell, once per start, because it takes the controller away from the BIOS: what the BIOS showed as PS/2 devices stops, and only what the driver set up works afterwards. A PS/2 keyboard keeps working.
+
+It finds the controller by its PCI class, asks the BIOS to release it, moves the ports of Intel 7 and 8 series boards from the EHCI controllers to it, resets it, and prints vendor, product, class and speed of each device at a root port. Keyboards and mice are set to the boot protocol; their reports are read at every timer tick, decoded by the shared [hid.rs](../kernel/shared/src/hid.rs) and put into the same queues as PS/2 input. A fourth byte of a mouse report is taken as the wheel. Devices behind hubs and EHCI controllers are not read, keyboard LEDs stay off, and a device plugged in later is not seen. Everything is polled; its memory comes from the page allocator, and its registers are mapped uncached into the direct map.
+
+In QEMU: `-device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-mouse,bus=x.0`. QEMU then sends its keystrokes to the USB keyboard, so `usb` cannot be typed there.
 
 ## USB HID input foundation
 
