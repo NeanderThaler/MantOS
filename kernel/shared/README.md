@@ -6,6 +6,8 @@
 
 | Module | One-line purpose |
 | --- | --- |
+| [audio.rs](src/audio.rs) | Process-owned PCM streams, bounded playback buffers, and syscall 136 |
+| [audio_abi.rs](src/audio_abi.rs) | Versioned audio records, PCM conversion, mixing, and lifecycle rules |
 | [block.rs](src/block.rs) | Checked 512-byte block-device operations |
 | [blocks.rs](src/blocks.rs) | Physical block allocation and coalescing |
 | [boot.rs](src/boot.rs) | Validated boot memory windows and initialization stages |
@@ -50,6 +52,7 @@ The library uses errors as values. Target implementations must still handle hard
 - [sched::Scheduler](src/sched.rs) decides threads; each target saves registers and switches.
 - [process::ProcessTable](src/process.rs) keeps records; each target loads programs and manages memory.
 - [net::stack::Stack](src/net/stack.rs) owns ARP, ping, TCP and UDP. Target drivers supply frames and time.
+- [audio](src/audio.rs) owns process-scoped PCM streams and bounded queues. Hardware playback remains the responsibility of target-specific drivers.
 - [graphics](src/graphics.rs) draws in memory; each target presents its own display.
 - [files](src/files.rs) defines read-only access; the Pi uses embedded RAM files.
 - [block](src/block.rs), [partition](src/partition.rs) and [fat32](src/fat32.rs) let a target provide block storage.
