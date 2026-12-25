@@ -423,6 +423,25 @@ extern "C" fn fault_worker(_: usize) {
     unsafe { core::ptr::read_volatile(KERNEL_ADDRESS as *const u8) };
 }
 
+#[inline(never)]
+fn overflow_frame(depth: usize) -> usize {
+    let mut bytes = [0u8; 512];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        unsafe { core::ptr::write_volatile(byte, index as u8) };
+    }
+    let result = overflow_frame(depth.wrapping_add(1));
+    let mut sum = result;
+    for byte in bytes {
+        sum = sum.wrapping_add(unsafe { core::ptr::read_volatile(&byte) } as usize);
+    }
+    core::hint::black_box(sum)
+}
+
+extern "C" fn stack_overflow_worker(_: usize) {
+    let result = overflow_frame(0);
+    core::hint::black_box(result);
+}
+
 extern "C" fn exit_worker(_: usize) {
     sdk::exit(7);
 }
@@ -823,7 +842,11 @@ fn race_mode() -> u64 {
 }
 
 fn single_thread_mode(function: extern "C" fn(usize)) -> u64 {
-    let thread = match sdk::thread::spawn(function, 0, 4096) {
+    single_thread_mode_with_stack(function, 4096)
+}
+
+fn single_thread_mode_with_stack(function: extern "C" fn(usize), stack_bytes: usize) -> u64 {
+    let thread = match sdk::thread::spawn(function, 0, stack_bytes) {
         Ok(thread) => thread,
         Err(_) => return 1,
     };
@@ -831,6 +854,12 @@ fn single_thread_mode(function: extern "C" fn(usize)) -> u64 {
         return 1;
     }
     1
+}
+
+fn stack_overflow_mode() -> u64 {
+    let result = single_thread_mode_with_stack(stack_overflow_worker, 8192);
+    sdk::write_str("stack-overflow ignored\n");
+    result
 }
 
 fn join_threads(threads: &mut [Option<sdk::thread::Thread>], count: usize) -> bool {
@@ -924,6 +953,9 @@ pub extern "C" fn app_main() -> u64 {
         }
         if &argument[..length] == b"threads-fault" {
             return single_thread_mode(fault_worker);
+        }
+        if &argument[..length] == b"stack-overflow" {
+            return stack_overflow_mode();
         }
         if &argument[..length] == b"threads-exit" {
             return single_thread_mode(exit_worker);

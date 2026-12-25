@@ -24,7 +24,7 @@ With `worker threads COUNT`, it starts COUNT threads (up to 200). Each thread
 allocates and releases memory and adds 1000 to one counter under a mutex. The
 main thread joins all of them and prints `threads-ok` only when the result is
 exact. `worker threads-fault` faults in a second thread and ends the program with
-status 139; `worker threads-exit` exits from a second thread with status 7 and ends all threads.
+status 139; `worker stack-overflow` starts a thread with an 8192-byte stack whose function recurses until it touches the closed page below the stack; `worker threads-exit` exits from a second thread with status 7 and ends all threads.
 
 The regression commands `worker race`, `worker pipe`, `worker wait-threads`,
 `worker message-threads`, and `worker udp-threads` check concurrent file I/O with

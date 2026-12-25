@@ -70,10 +70,18 @@ extern "C" fn exception_handler(frame: &ExceptionFrame) {
     } else {
         write!(Console, "\nKernel stopped: ")
     };
+    let reason = if process_fault
+        && frame.vector == PAGE_FAULT
+        && crate::process::anonymous::is_guard(fault_address())
+    {
+        "thread stack overflow"
+    } else {
+        name(frame.vector)
+    };
     let _ = write!(
         Console,
         "{} (vector {}, error {:#x}) at {:#x}",
-        name(frame.vector),
+        reason,
         frame.vector,
         frame.error,
         frame.rip

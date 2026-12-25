@@ -194,6 +194,7 @@ def _check_thread_ends(telnet_port):
     with _telnet(telnet_port, 30) as client:
         for command, expected in (
             (b"threads-fault", b"Program stopped by a fault"),
+            (b"stack-overflow", b"Program stopped by a fault"),
             (b"threads-exit", b"Program ended with status 7"),
         ):
             client.sendall(b"worker " + command + b"\r\n")
