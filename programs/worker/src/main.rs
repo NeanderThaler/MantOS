@@ -397,6 +397,11 @@ static UDP_FDS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static UDP_WAITING: AtomicUsize = AtomicUsize::new(0);
 
 extern "C" fn thread_worker(_: usize) {
+    // The thread pointer must work from the first instruction on.
+    let pointer = sdk::thread::pointer();
+    if pointer == 0 || unsafe { (pointer as *const usize).read_volatile() } != pointer {
+        return;
+    }
     #[cfg(feature = "alloc")]
     {
         let mut data = alloc::vec![0u8; 128];

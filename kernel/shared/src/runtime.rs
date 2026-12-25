@@ -1269,6 +1269,9 @@ pub(crate) mod tests {
         map_fails_at: Option<u64>,
         pause_kills: bool,
         kill_on_wait: bool,
+        /// On the next wait, note whether this range is in use, then drain the pipe.
+        probe_range_on_wait: Option<(u32, u64, u32)>,
+        probed_range_busy: Option<bool>,
         /// Another thread kills this process while a program is loaded.
         load_kills: Option<u32>,
         module_files: bool,
@@ -1301,6 +1304,8 @@ pub(crate) mod tests {
             map_fails_at: None,
             pause_kills: false,
             kill_on_wait: false,
+            probe_range_on_wait: None,
+            probed_range_busy: None,
             load_kills: None,
             module_files: false,
             interrupts_disabled: false,
@@ -1418,6 +1423,17 @@ pub(crate) mod tests {
 
     pub(crate) fn kill_on_pause(value: bool) {
         machine(|machine| machine.pause_kills = value);
+    }
+
+    pub(crate) fn probe_range_on_wait(id: u32, address: u64, pipe: u32) {
+        machine(|machine| {
+            machine.probe_range_on_wait = Some((id, address, pipe));
+            machine.probed_range_busy = None;
+        });
+    }
+
+    pub(crate) fn probed_range_busy() -> Option<bool> {
+        machine(|machine| machine.probed_range_busy)
     }
 
     pub(crate) fn kill_on_wait(value: bool) {
@@ -1549,6 +1565,13 @@ pub(crate) mod tests {
             let wake = machine(|machine| machine.futex_wake_on_wait.take());
             if let Some(address) = wake {
                 crate::thread::futex_wake::<Self>(address, u32::MAX);
+            }
+            let probe = machine(|machine| machine.probe_range_on_wait.take());
+            if let Some((id, address, pipe)) = probe {
+                let busy = user_range_busy::<Self>(id, address, 1);
+                machine(|machine| machine.probed_range_busy = Some(busy));
+                let mut output = [0; 64];
+                crate::io::read_handle::<Self>(pipe, &mut output, false);
             }
             let kill = machine(|machine| core::mem::take(&mut machine.kill_on_wait));
             if kill {

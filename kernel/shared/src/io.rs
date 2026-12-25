@@ -870,10 +870,10 @@ pub fn pipe_write_call<T: Target>(handle: u64, input: u64, request: u64) -> u64 
     if length == 0 {
         return 0;
     }
-    let Some(input) = T::user_memory(input, length, false) else {
+    // Keep the range mapped: the write may wait while another thread runs.
+    let Some(input) = T::user_buffer(input, length, false) else {
         return pipe_call_error(ERROR_PIPE_INVALID);
     };
-    let input = unsafe { &*input };
     let owner = T::current_id();
     let mut total = 0usize;
     while total < length {
@@ -2155,6 +2155,31 @@ mod tests {
         let ends = create_pipe::<Machine>().unwrap();
         close(ends[0]);
         assert_eq!(pipe_write_owned::<Machine>(ends[1], b"x", false, Some(pid)), Err(ERROR_PIPE_CLOSED));
+        close(ends[1]);
+        set_running(None, b"");
+        set_current_id(7);
+        reset_processes();
+    }
+
+    #[test]
+    fn a_waiting_pipe_write_keeps_its_input_mapped() {
+        let (pid, index, ends) = owned_pipe();
+        let full = vec![0; pipe_capacity()];
+        assert_eq!(pipe_write_owned::<Machine>(ends[1], &full, false, Some(pid)), Ok(pipe_capacity()));
+        let mut memory = vec![0; 512];
+        let request = PipeRequest { length: 4, wait: 1 };
+        memory[..16].copy_from_slice(unsafe {
+            core::slice::from_raw_parts((&request as *const PipeRequest).cast::<u8>(), 16)
+        });
+        runtime::locked::<Machine, _>(|table| table.add_thread(index));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        // While it waits, another thread ends the program's wait and looks at the range.
+        runtime::tests::probe_range_on_wait(pid, 32, ends[0]);
+        assert_eq!(pipe_write_call::<Machine>(u64::from(ends[1]), 32, 0), 4);
+        assert_eq!(runtime::tests::probed_range_busy(), Some(true));
+        assert!(!runtime::user_range_busy::<Machine>(pid, 32, 4));
+        close(ends[0]);
         close(ends[1]);
         set_running(None, b"");
         set_current_id(7);
