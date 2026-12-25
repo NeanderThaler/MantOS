@@ -64,6 +64,7 @@ const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_COMMAND_COMPLETION: u32 = 33;
 const CYCLE: u32 = 1;
 const TOGGLE_CYCLE: u32 = 1 << 1;
+const BLOCK_SET_ADDRESS: u32 = 1 << 9;
 const INTERRUPT_ON_COMPLETION: u32 = 1 << 5;
 const IMMEDIATE_DATA: u32 = 1 << 6;
 const DIRECTION_IN: u32 = 1 << 16;
@@ -428,10 +429,11 @@ impl Controller {
     }
 
     /// Gives the device on a port an address and reports what it says it is. On
-    /// failure, the step that did not work.
-    fn describe(&mut self, port: u32, speed: u32) -> Result<(), &'static str> {
+    /// failure, the step that did not work. After the first try, the device is asked
+    /// once before it gets its address, which some need.
+    fn describe(&mut self, port: u32, speed: u32, attempt: u32) -> Result<(), &'static str> {
         let slot = self.command(0, TRB_ENABLE_SLOT << 10).ok_or("enable slot")?;
-        let done = self.describe_slot(slot, port, speed);
+        let done = self.describe_slot(slot, port, speed, attempt);
         if done.is_err() {
             let code = self.code;
             let _ = self.command(0, TRB_DISABLE_SLOT << 10 | slot << 24);
@@ -440,7 +442,13 @@ impl Controller {
         done
     }
 
-    fn describe_slot(&mut self, slot: u32, port: u32, speed: u32) -> Result<(), &'static str> {
+    fn describe_slot(
+        &mut self,
+        slot: u32,
+        port: u32,
+        speed: u32,
+        attempt: u32,
+    ) -> Result<(), &'static str> {
         const MEMORY: &str = "no memory";
         let (input, output, buffer) =
             (page().ok_or(MEMORY)?, page().ok_or(MEMORY)?, page().ok_or(MEMORY)?);
@@ -457,11 +465,22 @@ impl Controller {
         store(input, endpoint + 4, 3u32 << 1 | 4 << 3 | packet << 16);
         store(input, endpoint + 8, ring.page | u64::from(CYCLE));
         store(input, endpoint + 16, 8u32);
-        self.command(input, TRB_ADDRESS_DEVICE << 10 | slot << 24)
-            .ok_or("address device")?;
-
         // GET_DESCRIPTOR (device): the first 8 bytes hold the real packet size.
         let get = |length: u8| [0x80, 6, 0, 1, 0, 0, length, 0];
+        if attempt > 1 {
+            self.command(input, TRB_ADDRESS_DEVICE << 10 | BLOCK_SET_ADDRESS | slot << 24)
+                .ok_or("default address")?;
+            if !self.control(slot, &mut ring, get(8), buffer) {
+                return Err("descriptor without address");
+            }
+            // The ring goes on behind what has just been used.
+            let next = ring.page + (ring.next * size_of::<Trb>()) as u64;
+            store(input, endpoint + 8, next | u64::from(ring.cycle));
+        }
+        self.command(input, TRB_ADDRESS_DEVICE << 10 | slot << 24)
+            .ok_or("address device")?;
+        // The device may take its time before it answers at the new address.
+        pause(if attempt < TRIES { 2 } else { 20 });
         if !self.control(slot, &mut ring, get(8), buffer) {
             return Err("short descriptor");
         }
@@ -760,7 +779,7 @@ impl Controller {
                     self.code = 0;
                     Err("port reset")
                 } else {
-                    self.describe(port, status >> 10 & 0xf)
+                    self.describe(port, status >> 10 & 0xf, attempt)
                 };
                 let Err(step) = failed else {
                     break;
