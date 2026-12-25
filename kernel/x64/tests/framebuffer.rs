@@ -18,6 +18,16 @@ mod text_mode;
 mod drivers {
     pub(crate) use super::text_mode;
 
+    pub mod vga {
+        pub fn use_shadow() {}
+
+        pub fn write_str(_: &str) {}
+
+        pub fn cell(_: usize) -> u16 {
+            0
+        }
+    }
+
     pub mod port {
         pub fn inb(_: u16) -> u8 {
             0

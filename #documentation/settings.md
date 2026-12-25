@@ -13,6 +13,37 @@ The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optiona
 
 On the PC the files are on the disk. `make copystuff` copies the examples from [config](../config/) there, but never over existing files. On the Raspberry Pi they are part of the image and cannot be changed while it runs; `kernel/arm/rust/build.py` writes them.
 
+## Change settings
+
+The [shell](programs/msh.md) knows every setting by a name, which is the file and the names in it:
+
+```text
+settings                                      all settings
+settings info network.time                    what it means and which values it takes
+settings get network.time                     only the value
+settings set network.time none
+settings set startup.programs "/bin/webserver, /bin/top 5"
+settings reset network.time                   back to the default
+```
+
+- **Wrong values are refused** with a reason, and the file stays as it is. The complete file is checked with the rules of the kernel before it is saved.
+- **Settings that depend on each other** are changed in one command. A fixed address cannot have a fallback, for example, so remove that first:
+
+```text
+settings reset network.fallback network.gateway network.dns
+settings set network.address 192.168.178.36/24 network.gateway 192.168.178.1 network.dns 192.168.178.1
+```
+
+- **Comments and everything else in the file stay.** Only if `reset` removes the last value, the file is deleted, because an empty file can mean something else than none.
+- **A power loss** leaves the old or the new file on a FAT32 disk.
+- **Secrets** (`password`, `tunnel.key`) are only shown as set or not set. Change them with [passwd](programs/passwd.md) and [tunnel](programs/tunnel.md).
+- The keyboard layout applies at once. The command says for each other setting when it applies.
+- On the Raspberry Pi and the Galaxy Tab S the files are part of the image, so settings can be read there but not saved.
+
+Settings that are still only in the older files `/keyboard.conf` and `/DESKTOP.CFG` are not shown.
+
+Programs use the library [programs/settings](../programs/settings/src/lib.rs) for this. Its [table](../programs/settings/src/table.rs) describes each setting once; a new setting belongs there, too.
+
 ## Keyboard
 
 ```yaml

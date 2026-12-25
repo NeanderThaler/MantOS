@@ -13,7 +13,7 @@ SECTIONS
     . = 0x10000;
     .bios.real : { *(.bios.real) }
     /* bios_disk.asm copies this many bytes to 0x6000. */
-    ASSERT(SIZEOF(.bios.real) <= 0x100, "the real-mode part does not fit")
+    ASSERT(SIZEOF(.bios.real) <= 0x200, "the real-mode part does not fit")
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 

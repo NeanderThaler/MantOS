@@ -7,6 +7,9 @@ constexpr uint32_t GRAPHICS_INFO_ADDRESS = 0x8000;
 constexpr uint32_t GRAPHICS_INFO_MAGIC = 0x4D474658;
 constexpr uint32_t GRAPHICS_INFO_VERSION = 1;
 
+/// The mode stays as the BIOS set it; the kernel draws the text console itself.
+constexpr uint32_t GRAPHICS_FIXED_MODE = 2;
+
 struct GraphicsInfo {
     uint32_t magic;
     uint32_t version;
@@ -25,6 +28,8 @@ struct GraphicsInfo {
     uint32_t flags;
 };
 
-void graphics_probe();
+class SerialPort;
+
+void graphics_probe(SerialPort& serial);
 
 #endif
