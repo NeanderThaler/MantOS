@@ -202,7 +202,7 @@ The check covers timer speed, preemption, registers, sleep, wake-ups, thread reu
 
 ## MantOS with the status display
 
-The environment variable `MANTOS_PASSWORD` sets the [system password](../../../%23documentation/settings.md#system-password) of the image, which contains only its hash. Without it, `telnetd` and `fileserver` do not start. The script for the board takes the variable from the `.env` file of the main folder, or makes up a password for each image.
+The environment variable `MANTOS_PASSWORD` sets the [system password](../../../%23documentation/settings.md#system-password) of the image, which contains only its hash. A `--system` build refuses to run without it, because `telnetd` and `fileserver` need it. The script for the board takes the variable from the `.env` file of the main folder, or makes up a password for each image.
 
 `MANTOS_TUNNEL` and `MANTOS_TUNNEL_KEY` add the [SSH tunnel](../../../%23documentation/programs/tunnel.md#raspberry-pi) with its settings and key.
 

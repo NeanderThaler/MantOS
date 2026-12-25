@@ -104,7 +104,7 @@ The desktop writes this file when you choose another **Screen size** in the menu
 One password protects every way into MantOS over the network: the shell with [telnetd](programs/telnetd.md) and the files with [fileserver](programs/fileserver.md). Without it, both do not start. The web server and the keyboard need no password.
 
 - **PC:** set or change it with [passwd](programs/passwd.md).
-- **Raspberry Pi:** the password is part of the image. Set `MANTOS_PASSWORD` when you [build it](../kernel/arm/rust/README.md#mantos-with-the-status-display).
+- **Raspberry Pi:** the password is part of the image. Set `MANTOS_PASSWORD` when you [build it](../kernel/arm/rust/README.md#mantos-with-the-status-display); a system build without it stops with an error.
 
 `password.yml` contains only a hash, from which nobody can read the password:
 

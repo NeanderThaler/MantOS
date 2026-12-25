@@ -372,6 +372,14 @@ if __name__ == "__main__":
             parser.error("--address must be 'dhcp' or an IPv4 address with a prefix")
     if kernel and args.check:
         parser.error("use kernel/arm/check_selftest.py or check_system.py")
+    if args.system:
+        password = os.environ.get("MANTOS_PASSWORD")
+        if password is None:
+            parser.error("MANTOS_PASSWORD must be set for --system (8 to 128 bytes); "
+                         "set it in the environment; board_build.sh can read the main "
+                         "folder's .env file")
+        if not 8 <= len(password.encode()) <= 128:
+            parser.error("MANTOS_PASSWORD must contain 8 to 128 bytes")
     if args.seconds == 0:
         if not args.system:
             parser.error("--seconds 0 requires --system")
