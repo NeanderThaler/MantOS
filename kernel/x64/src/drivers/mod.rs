@@ -10,6 +10,7 @@ pub mod port;
 pub mod ram;
 pub mod rtl8168;
 pub mod serial;
+pub mod tco;
 pub mod text_mode;
 pub mod timer;
 pub mod usb_disk;

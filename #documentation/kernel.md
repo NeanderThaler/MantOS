@@ -138,10 +138,20 @@ For the whole system, see [Architecture](architecture.md).
 
 - All programs end. Startup programs and modules start again as after a restart.
 - Nothing is written to the disk. After a reset the installed kernel starts. To keep a kernel, use `kernel install`.
-- A fault of the new kernel in its first seconds resets the PC. A new kernel which hangs needs the reset button.
+- A fault of the new kernel in its first seconds resets the PC.
+- A new kernel which hangs is reset by the watchdog of the chipset after about 40 seconds, and the installed one starts. See below.
 - It is refused while an installed update waits for its trial.
 - The log of the new kernel says `(started by reload)`.
 - A RAM disk (BIOS start) keeps its files across a reload.
+
+### Watchdog
+
+[tco.rs](../kernel/x64/src/drivers/tco.rs) drives the TCO watchdog of Intel's ICH9 (QEMU with `-machine q35 -global ICH9-LPC.noreboot=false`) and 8 series chipsets (the PC of #142). It is armed before `kernel reload` and early in a trial of `kernel install`, and stopped when the new kernel confirms itself, 5 seconds after its scheduler starts. The timer runs for 20 seconds; the PC resets when it has run out twice.
+
+- Without such a chipset, or if the board forbids the reset, the kernel says `boot: no watchdog` and a hanging kernel needs the reset button. There is no software fallback yet.
+- A hang of the trial before `watch()`, in the start of memory and devices, is not covered; after `kernel reload` it is.
+- A hang after the confirmation is not noticed.
+- A kernel without this driver, reloaded by one with it, is reset after 40 seconds.
 
 To try a new kernel on a running PC: send the file to `/tmp` with the file server, then `kernel reload /tmp/kernel.bin`.
 

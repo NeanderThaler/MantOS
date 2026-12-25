@@ -148,7 +148,7 @@ pub fn reload(path: &str, digest: Option<&[u8; 32]>) -> i64 {
 /// Brings the devices to rest and jumps into the staged image.
 #[cfg(all(not(test), target_os = "none"))]
 fn start(stage: &Stage) -> ! {
-    use crate::drivers::{framebuffer, pci, port, serial, xhci};
+    use crate::drivers::{framebuffer, pci, port, serial, tco, xhci};
 
     /// Low memory which neither the boot stages nor the kernel use after the start.
     const TRAMPOLINE: usize = 0x6000;
@@ -170,6 +170,10 @@ fn start(stage: &Stage) -> ! {
     port::outb(0xa1, 0xff);
     xhci::stop();
     pci::stop_dma();
+    // Resets the PC unless the new kernel confirms itself.
+    if !tco::arm() {
+        serial::write_str("boot: no watchdog; a hanging kernel needs the reset button\n");
+    }
     // SAFETY: Both addresses are identity-mapped low memory, interrupts are off,
     // and the trampoline never returns. The list and its pages are in the direct
     // map, which the kernel's page tables, loaded by the trampoline, have.
