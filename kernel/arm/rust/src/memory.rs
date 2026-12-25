@@ -1006,25 +1006,25 @@ mod tests {
 
     #[test]
     fn guarded_pages_stay_mapped_until_they_are_released() {
-        let mut space = space(3);
-        assert!(space.map(0x4000_0000));
-        assert!(space.map(0x4000_1000));
-        assert!(space.guard_page(0x4000_0000));
-        assert!(space.guard_page(0x4000_0000));
-        assert!(!space.guard_page(0x4000_3000));
-        assert!(space.map_shared(0x4000_3000, 0x200_0000, true));
-        assert!(!space.guard_page(0x4000_3000));
-        assert!(space.is_guard(0x4000_0000));
-        assert!(!space.is_guard(0x4000_1000));
-        assert!(!space.is_guard(0x4000_3000));
-        assert!(!space.allows(0x4000_0000, PAGE, false));
-        assert!(space.allows(0x4000_1000, PAGE, true));
-        assert!(!space.is_free(0x4000_0000));
-        assert!(space.is_mapped(0x4000_0000));
-        assert!(space.unmap(0x4000_0000));
-        assert!(space.unmap(0x4000_1000));
-        assert!(space.unmap_shared(0x4000_3000));
-        assert!(space.pages.pages.is_empty());
+        let mut guarded = space(3);
+        assert!(guarded.map(0x4000_0000));
+        assert!(guarded.map(0x4000_1000));
+        assert!(guarded.guard_page(0x4000_0000));
+        assert!(guarded.guard_page(0x4000_0000));
+        assert!(!guarded.guard_page(0x4000_3000));
+        assert!(guarded.map_shared(0x4000_3000, 0x200_0000, true));
+        assert!(!guarded.guard_page(0x4000_3000));
+        assert!(guarded.is_guard(0x4000_0000));
+        assert!(!guarded.is_guard(0x4000_1000));
+        assert!(!guarded.is_guard(0x4000_3000));
+        assert!(!guarded.allows(0x4000_0000, PAGE, false));
+        assert!(guarded.allows(0x4000_1000, PAGE, true));
+        assert!(!guarded.is_free(0x4000_0000));
+        assert!(guarded.is_mapped(0x4000_0000));
+        assert!(guarded.unmap(0x4000_0000));
+        assert!(guarded.unmap(0x4000_1000));
+        assert!(guarded.unmap_shared(0x4000_3000));
+        assert!(guarded.pages.pages.is_empty());
 
         let mut released = space(2);
         assert!(released.map(0x4000_0000));
