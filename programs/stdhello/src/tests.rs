@@ -1,0 +1,578 @@
+use std::collections::BTreeMap;
+use std::io::{Read, Seek, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+#[cfg(target_arch = "x86_64")]
+const FILE_TEST_PATH: &str = "/std-test.txt";
+#[cfg(target_arch = "x86_64")]
+const FILE_TEST_RENAMED: &str = "/std-test-renamed.txt";
+#[cfg(target_arch = "x86_64")]
+const FILE_TEST_DIR: &str = "/std-test-dir";
+#[cfg(target_arch = "x86_64")]
+const RELATIVE_TEST_DIR: &str = "/";
+#[cfg(target_arch = "x86_64")]
+const RELATIVE_TEST_PATH: &str = "/std-relative.txt";
+#[cfg(target_arch = "arm")]
+const FILE_TEST_PATH: &str = "/usb/std-test.txt";
+#[cfg(target_arch = "arm")]
+const FILE_TEST_RENAMED: &str = "/usb/std-test-renamed.txt";
+#[cfg(target_arch = "arm")]
+const FILE_TEST_DIR: &str = "/usb/std-test-dir";
+#[cfg(target_arch = "arm")]
+const RELATIVE_TEST_DIR: &str = "/usb";
+#[cfg(target_arch = "arm")]
+const RELATIVE_TEST_PATH: &str = "/usb/std-relative.txt";
+#[cfg(target_arch = "x86_64")]
+const CHILD_TEST_PATH: &str = "/std-child.txt";
+#[cfg(target_arch = "arm")]
+const CHILD_TEST_PATH: &str = "/tmp/std-child.txt";
+#[cfg(target_arch = "x86_64")]
+const SELF_PATH: &str = "/bin/stdtest";
+#[cfg(target_arch = "arm")]
+const SELF_PATH: &str = "/tmp/stdtest";
+#[cfg(target_arch = "x86_64")]
+const FOLDER_TEST_DIR: &str = "/std-folder-test";
+#[cfg(target_arch = "arm")]
+const FOLDER_TEST_DIR: &str = "/usb/std-folder-test";
+#[cfg(target_arch = "x86_64")]
+const STREAM_INPUT_PATH: &str = "/std-stream-input.txt";
+#[cfg(target_arch = "x86_64")]
+const STREAM_OUTPUT_PATH: &str = "/std-stream-output.txt";
+#[cfg(target_arch = "arm")]
+const STREAM_INPUT_PATH: &str = "/usb/std-stream-input.txt";
+#[cfg(target_arch = "arm")]
+const STREAM_OUTPUT_PATH: &str = "/usb/std-stream-output.txt";
+
+#[cfg(target_arch = "x86_64")]
+const PATH_TEST_ROOT: &str = "/std-path-test";
+#[cfg(target_arch = "arm")]
+const PATH_TEST_ROOT: &str = "/usb/std-path-test";
+
+fn relative_path_test() -> std::io::Result<()> {
+    let before = std::env::current_dir()?;
+    let _ = std::fs::remove_dir_all(PATH_TEST_ROOT);
+    std::fs::create_dir_all(PATH_TEST_ROOT)?;
+    std::env::set_current_dir(PATH_TEST_ROOT)?;
+    std::fs::create_dir_all("dir")?;
+    std::fs::create_dir_all("sub")?;
+    std::fs::write("dir/a.txt", b"dir")?;
+    std::env::set_current_dir("sub")?;
+    let sub = format!("{PATH_TEST_ROOT}/sub");
+    assert_eq!(std::env::current_dir()?, std::path::Path::new(&sub));
+    std::fs::write("a.txt", b"sub")?;
+    assert_eq!(std::fs::read("./a.txt")?, b"sub");
+    assert_eq!(std::fs::read("../dir/a.txt")?, b"dir");
+
+    std::env::set_current_dir(PATH_TEST_ROOT)?;
+    let output = Command::new(SELF_PATH)
+        .arg("show-cwd")
+        .current_dir("sub")
+        .output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("cwd={sub}\n"));
+
+    std::fs::rename("sub/a.txt", "dir/b.txt")?;
+    assert_eq!(std::fs::read("dir/b.txt")?, b"sub");
+    assert!(std::fs::metadata("dir")?.is_dir());
+    let mut found = false;
+    for entry in std::fs::read_dir("dir")? {
+        found |= entry?.file_name() == "b.txt";
+    }
+    assert!(found);
+    std::fs::remove_file("dir/b.txt")?;
+    std::fs::create_dir_all("sub/nested")?;
+    std::fs::remove_dir_all("sub")?;
+    std::fs::remove_dir_all("dir")?;
+    std::env::set_current_dir(before)?;
+    std::fs::remove_dir(PATH_TEST_ROOT)?;
+    println!("relative paths ok");
+    Ok(())
+}
+
+fn file_test() -> std::io::Result<()> {
+    let _ = std::fs::remove_file(FILE_TEST_PATH);
+    let _ = std::fs::remove_file(FILE_TEST_RENAMED);
+    let _ = std::fs::remove_dir(FILE_TEST_DIR);
+    {
+        let mut file = std::fs::File::create(FILE_TEST_PATH)?;
+        file.write_all(b"abc")?;
+    }
+    let error = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(FILE_TEST_PATH)
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(FILE_TEST_PATH)?;
+        file.seek(std::io::SeekFrom::Start(1))?;
+        file.write_all(b"Z")?;
+        file.set_len(2)?;
+        file.seek(std::io::SeekFrom::Start(0))?;
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        assert_eq!(data, b"aZ");
+        assert_eq!(file.metadata()?.len(), 2);
+    }
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(FILE_TEST_PATH)?;
+        file.write_all(b"!")?;
+    }
+    assert_eq!(std::fs::read(FILE_TEST_PATH)?, b"aZ!");
+    std::fs::rename(FILE_TEST_PATH, FILE_TEST_RENAMED)?;
+    assert!(!std::fs::exists(FILE_TEST_PATH)?);
+    assert!(std::fs::exists(FILE_TEST_RENAMED)?);
+    assert_eq!(std::fs::metadata(FILE_TEST_RENAMED)?.len(), 3);
+    assert_eq!(
+        std::fs::remove_dir(FILE_TEST_RENAMED).unwrap_err().kind(),
+        std::io::ErrorKind::NotADirectory
+    );
+    std::fs::remove_file(FILE_TEST_RENAMED)?;
+    assert_eq!(
+        std::fs::remove_file(FILE_TEST_RENAMED).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    std::fs::create_dir(FILE_TEST_DIR)?;
+    assert!(std::fs::metadata(FILE_TEST_DIR)?.is_dir());
+    assert_eq!(
+        std::fs::create_dir(FILE_TEST_DIR).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        std::fs::remove_file(FILE_TEST_DIR).unwrap_err().kind(),
+        std::io::ErrorKind::IsADirectory
+    );
+    std::fs::remove_dir(FILE_TEST_DIR)?;
+    assert!(!std::fs::exists(FILE_TEST_DIR)?);
+    let before = std::env::current_dir()?;
+    std::env::set_current_dir(RELATIVE_TEST_DIR)?;
+    {
+        let mut file = std::fs::File::create("std-relative.txt")?;
+        file.write_all(b"abc")?;
+        file.set_len(2)?;
+        assert_eq!(file.metadata()?.len(), 2);
+    }
+    std::env::set_current_dir(before)?;
+    assert_eq!(std::fs::read(RELATIVE_TEST_PATH)?, b"ab");
+    std::fs::remove_file(RELATIVE_TEST_PATH)?;
+    Ok(())
+}
+
+fn http_test(port: u16) -> std::io::Result<()> {
+    let address: SocketAddr = format!("10.0.2.2:{port}").parse().unwrap();
+    let resolved = ("10.0.2.2", port).to_socket_addrs()?.collect::<Vec<_>>();
+    assert_eq!(resolved, [address]);
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
+    assert_eq!(stream.peer_addr()?, address);
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response)?;
+    let header_end = response.windows(4).position(|part| part == b"\r\n\r\n").unwrap();
+    assert!(response.starts_with(b"HTTP/1.0 200") || response.starts_with(b"HTTP/1.1 200"));
+    assert_eq!(response.len() - header_end - 4, 200 * 1024);
+    stream.shutdown(Shutdown::Both)?;
+    println!("http ok {}", response.len() - header_end - 4);
+    Ok(())
+}
+
+fn listen_test() -> std::io::Result<()> {
+    let listener = TcpListener::bind("0.0.0.0:8080")?;
+    println!("listen ready {}", listener.local_addr()?.port());
+    let mut stream = listener.incoming().next().unwrap()?;
+    assert_eq!(stream.peer_addr().unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+    let mut request = [0u8; 64];
+    let count = stream.read(&mut request)?;
+    assert!(count > 0);
+    stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello")?;
+    stream.shutdown(Shutdown::Both)?;
+    println!("listen ok");
+    Ok(())
+}
+
+fn udp_test(port: u16) -> std::io::Result<()> {
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let destination: SocketAddr = format!("10.0.2.2:{port}").parse().unwrap();
+    assert_eq!(socket.send_to(b"ping", &destination)?, 4);
+    let mut answer = [0u8; 32];
+    let (count, peer) = socket.recv_from(&mut answer)?;
+    assert_eq!(peer, destination);
+    assert_eq!(&answer[..count], b"pong");
+    println!("udp ok");
+    Ok(())
+}
+
+fn folder_test() -> std::io::Result<()> {
+    let _ = std::fs::remove_dir_all(FOLDER_TEST_DIR);
+    let nested = format!("{FOLDER_TEST_DIR}/one/two");
+    std::fs::create_dir_all(&nested)?;
+    let count = if cfg!(target_arch = "arm") { 3 } else { 100 };
+    for index in 0..count {
+        std::fs::write(format!("{FOLDER_TEST_DIR}/file-{index}"), [index as u8])?;
+    }
+    let mut names = Vec::new();
+    let mut directories = 0;
+    for entry in std::fs::read_dir(FOLDER_TEST_DIR)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if entry.file_type()?.is_dir() {
+            directories += 1;
+        } else {
+            assert_eq!(metadata.len(), 1);
+            names.push(entry.file_name());
+        }
+    }
+    assert_eq!(directories, 1);
+    assert_eq!(names.len(), count);
+    assert!(names.contains(&std::ffi::OsString::from("file-0")));
+    assert!(names.contains(&std::ffi::OsString::from(format!("file-{}", count - 1))));
+    assert!(std::fs::read_dir(&nested)?.next().is_none());
+    std::fs::remove_dir_all(FOLDER_TEST_DIR)?;
+    assert!(!std::fs::exists(FOLDER_TEST_DIR)?);
+    println!("folder ok {count}");
+    Ok(())
+}
+
+fn file_timing() -> std::io::Result<()> {
+    let directory = if cfg!(target_arch = "arm") { "/usb/std-timing" } else { "/std-timing" };
+    let _ = std::fs::remove_dir_all(directory);
+    std::fs::create_dir(directory)?;
+    let prefix = format!("{directory}/");
+    let mut paths = Vec::new();
+    let start = std::time::Instant::now();
+    for index in 0..100 {
+        let path = format!("{prefix}{index}");
+        std::fs::File::create(&path).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("create {path}: {error}"))
+        })?;
+        paths.push(path);
+    }
+    let created = start.elapsed();
+    let start = std::time::Instant::now();
+    for (index, path) in paths.iter().enumerate() {
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("open {path}: {error}"))
+        })?;
+        file.write_all(&[index as u8]).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("write {path}: {error}"))
+        })?;
+    }
+    let written = start.elapsed();
+    let start = std::time::Instant::now();
+    for path in &paths {
+        std::fs::remove_file(path).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("delete {path}: {error}"))
+        })?;
+    }
+    let deleted = start.elapsed();
+    std::fs::remove_dir(directory)?;
+    println!(
+        "timing create-us={} write-us={} delete-us={} total-us={}",
+        created.as_micros() / 100,
+        written.as_micros() / 100,
+        deleted.as_micros() / 100,
+        (created + written + deleted).as_micros() / 100,
+    );
+    Ok(())
+}
+
+fn process_test() -> std::io::Result<()> {
+    let executable = SELF_PATH;
+    let before = std::env::current_dir()?;
+    let status = Command::new(&executable)
+        .arg("child-test")
+        .arg("one")
+        .arg("two")
+        .env("STD_TEST_VALUE", "present")
+        .current_dir(RELATIVE_TEST_DIR)
+        .status()?;
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(std::env::current_dir()?, before);
+    let text = std::fs::read_to_string(CHILD_TEST_PATH)?;
+    assert!(text.contains("one") && text.contains("two") && text.contains("value=present"));
+    assert!(text.contains(&format!("cwd={}", RELATIVE_TEST_DIR)));
+    let status = Command::new(&executable)
+        .arg("child-test")
+        .env_clear()
+        .status()?;
+    assert_eq!(status.code(), Some(0));
+    let text = std::fs::read_to_string(CHILD_TEST_PATH)?;
+    assert!(text.contains("value=missing"));
+    let status = Command::new(&executable).arg("fail-child").status()?;
+    assert_eq!(status.code(), Some(7));
+    assert_eq!(status.to_string(), "exit status: 7");
+    let status = Command::new(&executable).arg("negative-child").status()?;
+    assert_eq!(status.code(), Some(-4));
+    assert_eq!(status.to_string(), "exit status: -4");
+    let mut child = Command::new(&executable).arg("child-test").spawn()?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        std::thread::yield_now();
+    };
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(child.try_wait()?.unwrap().code(), Some(0));
+    let output = Command::new(&executable).arg("large-output").output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.len(), 200 * 1024);
+    assert_eq!(output.stderr.len(), 200 * 1024);
+    let child = Command::new(&executable)
+        .arg("large-output")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let output = child.wait_with_output()?;
+    assert_eq!(output.stdout.len(), 200 * 1024);
+    assert_eq!(output.stderr.len(), 200 * 1024);
+    let status = Command::new(&executable)
+        .arg("fail-child")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    assert_eq!(status.code(), Some(7));
+    std::fs::write(STREAM_INPUT_PATH, b"stream input")?;
+    let input = std::fs::File::open(STREAM_INPUT_PATH)?;
+    let output_file = std::fs::File::create(STREAM_OUTPUT_PATH)?;
+    let status = Command::new(&executable)
+        .arg("copy-input")
+        .stdin(Stdio::from(input))
+        .stdout(Stdio::from(output_file))
+        .status()?;
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(std::fs::read(STREAM_OUTPUT_PATH)?, b"stream input");
+    let mut child = Command::new(&executable)
+        .arg("copy-input")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(b"pipe input")?;
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"pipe input");
+
+    let input = vec![b'z'; 200 * 1024];
+    let (reader, writer) = std::io::pipe()?;
+    let mut feeder = Command::new(&executable)
+        .arg("feed-input")
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::null())
+        .spawn()?;
+    let child = Command::new(&executable)
+        .arg("copy-input")
+        .stdin(Stdio::from(reader))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, input);
+    assert!(output.stderr.is_empty());
+    assert_eq!(feeder.wait()?.code(), Some(0));
+
+    let mut child = Command::new(&executable)
+        .arg("context-pipe")
+        .env("STD_TEST_VALUE", "present")
+        .current_dir(RELATIVE_TEST_DIR)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(b"context input")?;
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("value=present"));
+    assert!(text.contains(&format!("cwd={}", RELATIVE_TEST_DIR)));
+    assert!(text.contains("input=context input"));
+    assert!(output.stderr.is_empty());
+
+    let mut child = Command::new(&executable)
+        .arg("early-child")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().unwrap();
+    child.wait()?;
+    let error = stdin.write(b"late").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+
+    let (mut reader, writer) = std::io::pipe()?;
+    let mut child = Command::new(&executable)
+        .arg("large-output")
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut transferred = Vec::new();
+    reader.read_to_end(&mut transferred)?;
+    assert_eq!(child.wait()?.code(), Some(0));
+    assert_eq!(transferred.len(), 200 * 1024);
+    println!("pipes ok");
+    std::fs::remove_file(STREAM_INPUT_PATH)?;
+    std::fs::remove_file(STREAM_OUTPUT_PATH)?;
+    println!("process ok");
+    Ok(())
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("fail-child") {
+        std::process::exit(7);
+    }
+    if std::env::args().nth(1).as_deref() == Some("negative-child") {
+        std::process::exit(-4);
+    }
+    if std::env::args().nth(1).as_deref() == Some("large-output") {
+        std::io::stdout().write_all(&vec![b'o'; 200 * 1024]).unwrap();
+        std::io::stderr().write_all(&vec![b'e'; 200 * 1024]).unwrap();
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("early-child") {
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("context-pipe") {
+        let mut input = Vec::new();
+        std::io::stdin().read_to_end(&mut input).unwrap();
+        let value = std::env::var("STD_TEST_VALUE").unwrap_or_else(|_| "missing".into());
+        let cwd = std::env::current_dir().unwrap();
+        println!("value={value};cwd={};input={}", cwd.display(), String::from_utf8_lossy(&input));
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("copy-input") {
+        let mut buffer = [0u8; 4096];
+        loop {
+            let count = std::io::stdin().read(&mut buffer).unwrap();
+            if count == 0 {
+                break;
+            }
+            std::io::stdout().write_all(&buffer[..count]).unwrap();
+        }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("feed-input") {
+        std::io::stdout().write_all(&vec![b'z'; 200 * 1024]).unwrap();
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("show-cwd") {
+        println!("cwd={}", std::env::current_dir().unwrap().display());
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("child-test") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        let value = std::env::var("STD_TEST_VALUE").unwrap_or_else(|_| "missing".into());
+        let cwd = std::env::current_dir().unwrap();
+        std::fs::write(
+            CHILD_TEST_PATH,
+            format!("args={args:?};value={value};cwd={}", cwd.display()),
+        )
+        .unwrap();
+        return;
+    }
+    match std::env::args().nth(1).as_deref() {
+        Some("process-test") => {
+            process_test().unwrap();
+            return;
+        }
+        Some("folder-test") => {
+            folder_test().unwrap();
+            return;
+        }
+        Some("relative-path-test") => {
+            relative_path_test().unwrap();
+            return;
+        }
+        Some("file-timing") => {
+            file_timing().unwrap();
+            return;
+        }
+        Some("http-test") => {
+            let port = std::env::args().nth(2).unwrap().parse().unwrap();
+            http_test(port).unwrap();
+            return;
+        }
+        Some("listen-test") => {
+            listen_test().unwrap();
+            return;
+        }
+        Some("udp-test") => {
+            let port = std::env::args().nth(2).unwrap().parse().unwrap();
+            udp_test(port).unwrap();
+            return;
+        }
+        _ => {}
+    }
+    let read_stdin = std::env::args().any(|arg| arg == "read-stdin");
+    let time_test = std::env::args().any(|arg| arg == "time-test");
+    let env_test = std::env::args().any(|arg| arg == "env-test");
+    let files_test = std::env::args().any(|arg| arg == "files-test");
+    let folder_test_requested = std::env::args().any(|arg| arg == "folder-test");
+    let long_argument = std::env::args().find(|arg| arg.len() >= 512);
+    let read_long_result = std::env::args().any(|arg| arg == "read-long-result");
+    let mut words: BTreeMap<String, usize> = BTreeMap::new();
+    for word in std::env::args().skip(1)
+        .filter(|word| {
+            word.len() < 512 && word != "read-stdin" && word != "time-test"
+                && word != "env-test" && word != "files-test"
+                && word != "read-long-result"
+        })
+    {
+        *words.entry(word).or_default() += 1;
+    }
+    println!("Hello from std: {words:?}");
+    let numbers: Vec<u64> = (1..=10).map(|n| n * n).collect();
+    println!("sum {}", numbers.iter().sum::<u64>());
+    if read_stdin {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        println!("stdin {}", line.trim_end());
+    }
+    if let Some(argument) = long_argument {
+        std::fs::write("/long-argument.txt", argument.as_bytes()).unwrap();
+        println!("long-arg {}", argument.len());
+    }
+    if read_long_result {
+        let data = std::fs::read("/long-argument.txt").unwrap();
+        println!("long-result {}", data.len());
+    }
+    if files_test {
+        file_test().unwrap();
+        println!("files ok");
+    }
+    if folder_test_requested {
+        folder_test().unwrap();
+    }
+    if env_test {
+        let variables: Vec<_> = std::env::vars_os().collect();
+        let var_ok = variables.first().is_some_and(|(key, value)| {
+            std::env::var(key).ok().as_deref() == value.to_str()
+        });
+        let before = std::env::current_dir().unwrap();
+        std::env::set_current_dir("/").unwrap();
+        let cwd_ok = std::env::current_dir().unwrap() == std::path::Path::new("/");
+        std::env::set_current_dir(before).unwrap();
+        println!(
+            "env {} {} {}",
+            if var_ok { "var-ok" } else { "var-bad" },
+            if cwd_ok { "cwd-ok" } else { "cwd-bad" },
+            variables.len()
+        );
+    }
+    if time_test {
+        let start = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let slept = start.elapsed() >= std::time::Duration::from_millis(20);
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        println!(
+            "time {} {}",
+            if slept { "sleep-ok" } else { "sleep-bad" },
+            if wall.as_secs() > 0 { "wall-ok" } else { "wall-unknown" }
+        );
+    }
+}

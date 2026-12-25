@@ -66,7 +66,7 @@ extern "C" fn exception_handler(frame: &ExceptionFrame) {
     }
     let process_fault = is_process_fault(frame.vector, frame.cs);
     let _ = if process_fault {
-        write!(Console, "\nProcess {} stopped: ", crate::sched::current_id())
+        write!(Console, "\nProcess {} stopped: ", crate::process::current_id())
     } else {
         write!(Console, "\nKernel stopped: ")
     };

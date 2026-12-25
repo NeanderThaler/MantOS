@@ -7,15 +7,18 @@ memory, interrupt, and driver operations through [runtime.rs](../kernel/shared/s
 
 ## Process and thread records
 
-- The scheduler has two kernel-thread slots, one idle slot, and one thread slot
-  for each process.
-- Process records grow in chunks of 64 entries. Thread records grow in chunks of
-  64 entries. The table limit is 65,536 processes, but available RAM normally
-  ends first.
-- A process has a nonzero ID, a parent ID, a state, an exit status, CPU ticks, a
+- The scheduler has kernel-thread slots, one idle slot, and one slot for each
+  user thread. The first thread of a program uses its process record; additional
+  threads have their own records and 32 KiB kernel stacks.
+- Process and thread records grow in chunks of 64 entries. Additional thread
+  records share the first record's page tables but are not listed as programs.
+  The table limit is 65,536 records, but available RAM normally ends first.
+- A program has a nonzero PID, a parent ID, a state, an exit status, CPU ticks, a
   terminal, three standard-stream handles (input, output, and error), a pipeline
   group, a page directory, and counts of its memory pages. Handle zero means the
-  existing console; other handles identify a pipe end or redirected file.
+  existing console; other handles identify a pipe end or redirected file. Every
+  thread record names its program, so files, terminals, arguments, environment,
+  and memory accounting belong to the program rather than to one thread.
 - A process name is at most 16 bytes. A process can have four arguments, each
   shorter than 512 bytes.
 - States are `Empty`, `Ready`, `Running`, `Blocked`, and `Exited`.
@@ -40,9 +43,13 @@ meanwhile. A held thread must not wait or end itself; it may end others.
 
 The target calls scheduler methods with interrupts disabled. On the PC, the
 [PC scheduler](../kernel/x64/src/sched/mod.rs) switches `CR3`, updates the TSS,
-and saves the register context. Each thread has a 32 KiB ring-0 stack with a
-guard word. When a program ends, the kernel log says so if it used more than three
-quarters of its stack; the tests fail then. The PC timer runs at 100 Hz. The [Pi scheduler](../kernel/arm/rust/src/sched.rs)
+and saves the register context and FS base. Each thread has a 32 KiB ring-0 stack
+with a guard word. The first thread's TLS pointer is zero. An additional thread
+gets its pointer from `THREAD_START`; the PC reads it with `fs:0`, which contains
+the pointer itself. On the Pi, TPIDRURO (`c13, c0, 3`) is saved and restored at
+every switch and is readable by the program. When a program ends, the kernel log
+says so if a thread used more than three quarters of its stack; the tests fail
+then. The PC timer runs at 100 Hz. The [Pi scheduler](../kernel/arm/rust/src/sched.rs)
 uses the same shared rules and 32 KiB stacks, but switches ARM address spaces
 and caches.
 
@@ -64,20 +71,30 @@ target operations. Starting a program loads its image, reserves its records and
 arguments, and makes its thread ready. A failed start releases the partial
 allocations.
 
-`wait` blocks until the selected process ends and returns its status. The kernel
+`wait` blocks until the selected program ends and returns its status. The kernel
 shell has no wait-all command because permanent servers would keep it blocked.
-`kill` ends another process with status `-1`. Ctrl+C ends every member of a
+`kill` ends another program with status `-1`. Ctrl+C ends every member of a
 foreground pipeline group. Exiting releases graphics ownership, sockets,
-terminals, pipe ends, and redirected files immediately. Memory is released after
-the process thread has stopped. Orphaned processes are reaped when the runtime checks
-them.
+terminals, pipe ends, and redirected files once for the whole program. Memory is
+released only after every thread has left the address space. Orphaned programs
+are reaped when the runtime checks them.
+
+Calls 127–131 create and inspect threads and implement futexes. `THREAD_START`
+uses a program-supplied user stack and TLS pointer. `THREAD_EXIT` ends only the
+calling thread unless it is the last one. Before a nonzero join address is set
+to a 32-bit zero and its waiters are woken, the thread is no longer scheduled;
+it can then finish on its kernel stack without touching its user stack again.
+`FUTEX_WAIT` checks and registers a waiter
+without a lost-wake window, and `FUTEX_WAKE` wakes waiters of the same program and
+address. `SYS_EXIT`, kill, Ctrl+C, and a fault end all threads of the program.
+A thread number is not a PID and cannot be used with `SYS_WAIT` or `SYS_KILL`.
 
 The kernel shell commands are listed in [implementation.md](implementation.md).
 The system call numbers and data layouts are in [syscalls.md](syscalls.md).
 
 ## Memory on the PC
 
-Each PC process has its own page-table tree. Its fixed virtual ranges are:
+Each PC program has its own page-table tree, shared by all of its threads. Its fixed virtual ranges are:
 
 | Range | Use |
 | --- | --- |

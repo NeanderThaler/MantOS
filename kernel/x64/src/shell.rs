@@ -86,7 +86,7 @@ pub fn read_keyboard() -> Option<u8> {
     let flags = crate::sched::interrupt_save();
     let desktop_pid = DESKTOP_PID.load(Ordering::Acquire);
     let desktop_running = desktop_pid != 0 && crate::process::is_running(desktop_pid);
-    let current_pid = crate::sched::current_id();
+    let current_pid = crate::process::current_id();
     let allowed = ( !desktop_running || current_pid == desktop_pid )
         && crate::drivers::framebuffer::input_allowed(current_pid);
     let result = if allowed { keyboard::read() } else { None };

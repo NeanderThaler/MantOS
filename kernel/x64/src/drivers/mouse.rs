@@ -270,7 +270,16 @@ pub fn dropped() -> usize {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+
+    /// The queue and the packet state exist once: one test at a time uses them.
+    static QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn use_queue() -> std::sync::MutexGuard<'static, ()> {
+        QUEUE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     #[test]
     fn decodes_positive_movement_and_buttons() {
@@ -314,6 +323,7 @@ mod tests {
 
     #[test]
     fn assembles_packets_and_resynchronizes() {
+        let _queue = use_queue();
         TAIL.store(0, Ordering::Relaxed);
         HEAD.store(0, Ordering::Relaxed);
         PACKET_INDEX.store(0, Ordering::Relaxed);
@@ -344,6 +354,7 @@ mod tests {
 
     #[test]
     fn bounds_the_event_queue() {
+        let _queue = use_queue();
         TAIL.store(0, Ordering::Relaxed);
         HEAD.store(0, Ordering::Relaxed);
         DROPPED.store(0, Ordering::Relaxed);
