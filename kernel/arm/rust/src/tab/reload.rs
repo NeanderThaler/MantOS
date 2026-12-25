@@ -72,6 +72,61 @@ const TRIAL: usize = super::ram_console::PHYSICAL_BASE + 0x10_0000;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 const TRIAL_MARK: u32 = 0x5452_4941;
 
+/// In the same word: a reloaded kernel failed, and the installed one which took
+/// over leaves the card alone; see `entry.S`.
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+const FALLBACK_MARK: u32 = 0x4641_494c;
+
+/// Where the running kernel came from, in the word behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The recovery partition or `kernel reload`.
+    Other,
+    /// The card, for the first time: it has to be confirmed.
+    CardTrial,
+    /// The card.
+    Card,
+}
+
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+const CARD_TRIAL_MARK: u32 = 0x4341_5254;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+const CARD_MARK: u32 = 0x4341_5244;
+
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+fn source_word() -> *mut u32 {
+    crate::platform::window_address(TRIAL + 4) as *mut u32
+}
+
+/// Only meaningful while [`is_trial`] says true.
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub fn source() -> Source {
+    // SAFETY: As in `is_trial`.
+    match unsafe { core::ptr::read_volatile(source_word()) } {
+        CARD_TRIAL_MARK => Source::CardTrial,
+        CARD_MARK => Source::Card,
+        _ => Source::Other,
+    }
+}
+
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub fn set_source(source: Source) {
+    let mark = match source {
+        Source::Other => 0,
+        Source::CardTrial => CARD_TRIAL_MARK,
+        Source::Card => CARD_MARK,
+    };
+    // SAFETY: As in `is_trial`; the window is not cached.
+    unsafe { core::ptr::write_volatile(source_word(), mark) };
+}
+
+/// Whether this is the installed kernel after a reloaded one failed.
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+pub fn is_fallback() -> bool {
+    // SAFETY: As in `is_trial`.
+    unsafe { core::ptr::read_volatile(trial_word()) == FALLBACK_MARK }
+}
+
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 fn trial_word() -> *mut u32 {
     crate::platform::window_address(TRIAL) as *mut u32
@@ -86,7 +141,8 @@ pub fn is_trial() -> bool {
 }
 
 #[cfg(all(target_arch = "arm", feature = "tab"))]
-pub(crate) fn set_trial(trial: bool) {
+pub fn set_trial(trial: bool) {
+    set_source(Source::Other);
     // SAFETY: As in `is_trial`; the window is not cached.
     unsafe { core::ptr::write_volatile(trial_word(), if trial { TRIAL_MARK } else { 0 }) };
 }

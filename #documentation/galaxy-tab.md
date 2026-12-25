@@ -129,7 +129,7 @@ The values for the registers are those that LineageOS has while adb works, read 
 
 ## Kernels on the card
 
-`kernel install FILE` writes a tablet image to the card, reads it back and marks it as the one to try ([kernel_store.rs](../kernel/arm/rust/src/tab/kernel_store.rs)). **Nothing starts it yet:** the loader is still missing. Writing takes about 15 s for an image of 2.2 MB, during which MantOS does nothing else. The files keep their size, so MantOS changes neither the FAT nor a directory ([card_files.rs](../kernel/arm/rust/src/tab/card_files.rs)). Make them once from LineageOS:
+`kernel install FILE` writes a tablet image to the card, reads it back and marks it as the one to try ([kernel_store.rs](../kernel/arm/rust/src/tab/kernel_store.rs)). Writing takes about 15 s for an image of 2.2 MB, during which MantOS does nothing else. The files keep their size, so MantOS changes neither the FAT nor a directory ([card_files.rs](../kernel/arm/rust/src/tab/card_files.rs)). Make them once from LineageOS:
 
 ```powershell
 adb root
@@ -137,6 +137,10 @@ adb shell "cd /mnt/media_rw/XXXX-XXXX/mantos && mkdir -p kernel && cd kernel && 
 ```
 
 Running this again empties the kernels on the card.
+
+The MantOS in the recovery partition is also the loader: when it boots, it reads the kernel from the card, checks its size and SHA-256 and starts it from memory. A new kernel gets one trial start and stays only once it has a network address; without Wi-Fi firmware in the build, after a minute. If it fails, the installed MantOS takes over and leaves the card alone until the next boot; then the kernel before starts from the card, or the installed one if there is none. A confirmed kernel from the card is not reset for lack of a network. A kernel started with `kernel reload` or `push.py` does not look at the card.
+
+A kernel image holds the Wi-Fi and system passwords it was built with, so whoever takes the card can read them.
 
 ## A new kernel without flashing
 

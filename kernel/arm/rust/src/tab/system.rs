@@ -352,6 +352,53 @@ fn keep_previous_log() {
 #[cfg(wifi_firmware)]
 const NETWORK_TICKS: u64 = 180 * SECOND;
 
+/// Starts the kernel on the card, if this is the installed one and there is one.
+/// A reloaded kernel does not look, nor does the installed one which took over
+/// from a failed kernel: it would start that one again and again.
+///
+/// # Safety
+/// Call once, after the card was mounted and before the first thread and USB.
+unsafe fn start_from_card() {
+    use mantos_arm_smoke::tab::reload::{self, Source};
+
+    if reload::is_trial() || reload::is_fallback() {
+        return;
+    }
+    // SAFETY: Nothing else runs yet.
+    let stage = unsafe { reload::stage() };
+    let Some(chosen) = storage::load_kernel(stage) else {
+        return;
+    };
+    let kernel = match reload::check(&stage[..chosen.length], None) {
+        Ok(kernel) => kernel,
+        Err(rejected) => {
+            let _ = writeln!(Console, "Kernel: the one on the card cannot start: {rejected:?}");
+            return;
+        }
+    };
+    let _ = writeln!(Console, "Kernel: starting the one on the card");
+    reload::arm(kernel);
+    reload::set_trial(true);
+    reload::set_source(if chosen.trial {
+        Source::CardTrial
+    } else {
+        Source::Card
+    });
+    // SAFETY: Interrupts are off before the first thread, and no device writes
+    // to memory by itself yet.
+    unsafe { reload::run_if_waiting() };
+}
+
+/// Keeps a new kernel from the card, which has shown that it works.
+fn confirm_card_kernel() {
+    use mantos_arm_smoke::tab::reload::{self, Source};
+
+    if reload::is_trial() && reload::source() == Source::CardTrial {
+        storage::confirm_kernel();
+        reload::set_source(Source::Card);
+    }
+}
+
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let _ = writeln!(
@@ -399,10 +446,18 @@ fn run() -> Result<(), Stage> {
             address = ip;
             let [a, b, c, d] = ip.to_be_bytes();
             let _ = writeln!(Console, "Network: address {a}.{b}.{c}.{d}");
+            if ip != 0 {
+                confirm_card_kernel();
+            }
         }
-        // A reloaded kernel without network could not be replaced from the PC.
+        // A new kernel without network could not be replaced from the PC. A
+        // confirmed one from the card may run where there is no network.
         #[cfg(wifi_firmware)]
-        if address == 0 && now >= NETWORK_TICKS && mantos_arm_smoke::tab::reload::is_trial() {
+        if address == 0
+            && now >= NETWORK_TICKS
+            && mantos_arm_smoke::tab::reload::is_trial()
+            && mantos_arm_smoke::tab::reload::source() != mantos_arm_smoke::tab::reload::Source::Card
+        {
             return Err(Stage::Unreachable);
         }
         if now >= (second + 1) * SECOND {
@@ -421,6 +476,11 @@ fn run() -> Result<(), Stage> {
             }
             if second == 6 {
                 storage::start_program();
+            }
+            // Without Wi-Fi, running for a minute has to do.
+            #[cfg(not(wifi_firmware))]
+            if second == 60 {
+                confirm_card_kernel();
             }
             storage::flush_log(false);
         }
@@ -457,6 +517,7 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         interrupts::initialize();
         // Before any thread, which may use the power chip as well.
         storage::start();
+        start_from_card();
         ui::power_on();
         // A thread that does not start would only be missed much later.
         let spawn = |thread: extern "C" fn()| {

@@ -29,6 +29,7 @@
 .equ RELOADED,      0x524c4f44          @ in r0: MantOS started this kernel
 .equ TRIAL,         0x40100000          @ board.rs: a kernel started by reload runs
 .equ TRIAL_MARK,    0x54524941
+.equ FALLBACK_MARK, 0x4641494c          @ in TRIAL: the installed kernel took over
 .equ SAVED,         0x20400000          @ the log of the run before: signature, length
 .equ SAVED_LIMIT,   0x10000             @ bytes of its end which are kept
 .equ LOG_WRAPS,     0x40000             @ ram_console.rs: LIMIT
@@ -107,14 +108,19 @@ boot:
 
     @ Did a kernel which MantOS had started by reload run last? Only that kernel
     @ itself leaves the mark: an installed one which fails must not take over
-    @ again and again.
+    @ again and again. The installed one which takes over learns it here, and
+    @ does not start the kernel on the card again (system.rs).
     ldr     r0, =TRIAL
     ldr     r9, [r0]
     ldr     r1, =RELOADED
     cmp     r5, r1
+    beq     1f
+    ldr     r1, =TRIAL_MARK
+    cmp     r9, r1
+    ldreq   r1, =FALLBACK_MARK
     movne   r1, #0
-    strne   r1, [r0]
-    dsb
+    str     r1, [r0]
+1:  dsb
 
     @ Whatever happens from here on, the next start is a normal one.
     ldr     r0, =PMU

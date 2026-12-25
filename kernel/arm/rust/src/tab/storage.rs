@@ -407,6 +407,38 @@ pub fn install_kernel(stage: &mut [u8], length: usize) -> Result<(), NotInstalle
     result
 }
 
+/// Reads the kernel on the card which shall start into `stage`, or `None` if
+/// there is none that reads back as it was written.
+pub fn load_kernel(stage: &mut [u8]) -> Option<kernel_store::Chosen> {
+    let began = micros();
+    let chosen = with(|storage| {
+        let files = storage.kernel?;
+        let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
+        kernel_store::choose(&mut store, stage)
+    })??;
+    say!(
+        "Card: kernel of {} bytes read in {} ms{}",
+        chosen.length,
+        micros().wrapping_sub(began) / 1000,
+        if chosen.trial { ", on trial" } else { "" }
+    );
+    Some(chosen)
+}
+
+/// Keeps the kernel on the card which is on trial.
+pub fn confirm_kernel() {
+    let confirmed = with(|storage| {
+        let files = storage.kernel?;
+        let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
+        Some(kernel_store::confirm(&mut store))
+    });
+    if confirmed == Some(Some(true)) {
+        say!("Card: the kernel is confirmed");
+    } else {
+        say!("Card: the kernel could not be confirmed");
+    }
+}
+
 /// Reads the card and mounts it at `/sd`. Says what it found.
 ///
 /// # Safety
