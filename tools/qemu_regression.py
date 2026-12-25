@@ -535,7 +535,7 @@ def _check_folders(telnet_port, disk):
             capture_output=True,
             text=True,
         ).stdout
-        if not re.search(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}", info):
+        if not re.search(r"\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}", info):
             raise RuntimeError(f"mdir did not show the written timestamp: {info!r}")
 
 
