@@ -941,6 +941,8 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
             } else {
                 sys_write_error_str(match result {
                     -1 => "kernel: installation failed: this is no kernel\n",
+                    1 => "kernel: written to the card. No loader starts it yet.\n",
+                    -7 => "kernel: installation failed: the card has no prepared kernel files\n",
                     -5 => "kernel: installation failed: another update waits for a restart\n",
                     -6 => "kernel: installation failed: this disk is only in memory\n",
                     _ => "kernel: installation failed: disk error\n",
