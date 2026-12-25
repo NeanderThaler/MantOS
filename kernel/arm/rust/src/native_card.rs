@@ -3,8 +3,8 @@
 //! Selects the SD pins, starts the controller and card, and opens the log only
 //! at the location and marker built into the image. It never grants writes.
 
-use core::sync::atomic::{AtomicBool, Ordering};
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     board,
@@ -260,21 +260,33 @@ impl Report {
 /// # Safety
 /// Call once at boot, with the MMU and D-cache off as the firmware leaves them
 /// and no other user of the SD host. `image_end` is the linker's stack top.
-pub unsafe fn open(
+pub unsafe fn initialize(
     dtb: usize,
     image_end: u64,
-    config: &LogConfig,
-) -> Result<(NativeLog, DiscoveredCard), Stage> {
+) -> Result<(SdHost<Mmio>, DiscoveredCard), Stage> {
     validate_device_tree(dtb, image_end)?;
     select_sd_pins();
     let mmio = Mmio::sd_host().map_err(|_| Stage::Controller)?;
     let mut host = SdHost::new(mmio, 1, true, UNUSED_POLL_COUNT);
     let card = select_card(&mut host)?;
-    let log = open_verified(host, PARTITION_INDEX, LOG_NAME, config.expected()).map_err(
-        |error| match error {
-            NativeLogError::MarkerMismatch => Stage::Marker,
-            _ => Stage::Log,
-        },
-    )?;
+    Ok((host, card))
+}
+
+/// # Safety
+/// Call once at boot, with the MMU and D-cache off as the firmware leaves them
+/// and no other user of the SD host. `image_end` is the linker's stack top.
+pub unsafe fn open(
+    dtb: usize,
+    image_end: u64,
+    config: &LogConfig,
+) -> Result<(NativeLog, DiscoveredCard), Stage> {
+    let (host, card) = initialize(dtb, image_end)?;
+    let log =
+        open_verified(host, PARTITION_INDEX, LOG_NAME, config.expected()).map_err(|error| {
+            match error {
+                NativeLogError::MarkerMismatch => Stage::Marker,
+                _ => Stage::Log,
+            }
+        })?;
     Ok((log, card))
 }
