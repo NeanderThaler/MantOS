@@ -108,7 +108,8 @@ UDP port 123 when a network address is available. The server comes from the
 optional `time:` key in `network.yml`, defaulting to `pool.ntp.org`; `time: none` disables it. A reply is
 accepted only from the expected server and port, in server mode, with nonzero
 stratum and the random originate timestamp that was sent. Errors are retried
-with growing pauses; a successful server is asked again once a day. The date
+with growing pauses; a successful server is asked again once a day. While the
+server or gateway does not answer ARP, it is asked twice a second at most. The date
 is unknown until CMOS or SNTP supplies it. No test needs internet access.
 
 ## Ping
