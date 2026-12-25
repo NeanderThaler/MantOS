@@ -18,7 +18,7 @@ pub struct MouseEvent {
 }
 
 fn gfx_info(pointer: u64) -> u64 {
-    let pid = crate::sched::current_id();
+    let pid = crate::process::current_id();
     if pid == 0 || !crate::drivers::framebuffer::acquire_graphics(pid) {
         return 0;
     }
@@ -34,7 +34,7 @@ fn gfx_info(pointer: u64) -> u64 {
 }
 
 fn gfx_draw(pointer: u64, count: u64) -> u64 {
-    if !crate::drivers::framebuffer::owns_graphics(crate::sched::current_id()) {
+    if !crate::drivers::framebuffer::owns_graphics(crate::process::current_id()) {
         return 0;
     }
     if !crate::drivers::framebuffer::prepare() {
@@ -49,7 +49,7 @@ fn gfx_draw(pointer: u64, count: u64) -> u64 {
 /// Draws an image of palette numbers. The palette holds 256 colors in the
 /// format of the framebuffer.
 fn gfx_image(pointer: u64, pixels: u64, palette_pointer: u64) -> u64 {
-    if !crate::drivers::framebuffer::owns_graphics(crate::sched::current_id()) {
+    if !crate::drivers::framebuffer::owns_graphics(crate::process::current_id()) {
         return 0;
     }
     let Some(framebuffer) = crate::drivers::framebuffer::get() else {
@@ -67,12 +67,12 @@ fn gfx_mode(width: u64, height: u64) -> u64 {
     if check_only {
         return u64::from(crate::drivers::framebuffer::supports_mode(width, height));
     }
-    let allowed = crate::drivers::framebuffer::owns_graphics(crate::sched::current_id());
+    let allowed = crate::drivers::framebuffer::owns_graphics(crate::process::current_id());
     u64::from(allowed && crate::drivers::framebuffer::set_mode(width, height))
 }
 
 fn gfx_mouse(pointer: u64) -> u64 {
-    if !crate::drivers::framebuffer::owns_graphics(crate::sched::current_id())
+    if !crate::drivers::framebuffer::owns_graphics(crate::process::current_id())
         || !crate::process::memory::valid_user_range(
             pointer,
             core::mem::size_of::<MouseEvent>(),
@@ -129,7 +129,7 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_GFX_INFO => gfx_info(arg1),
         SYS_GFX_DRAW => gfx_draw(arg1, arg2),
         SYS_GFX_PRESENT => {
-            if !crate::drivers::framebuffer::owns_graphics(crate::sched::current_id())
+            if !crate::drivers::framebuffer::owns_graphics(crate::process::current_id())
                 || !crate::drivers::framebuffer::ensure_initialized()
             {
                 0
@@ -146,7 +146,7 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_RESTART => crate::process::restart(),
         SYS_KERNEL_INSTALL => kernel_install(arg1),
         SYS_GFX_CURSOR => {
-            let pid = crate::sched::current_id();
+            let pid = crate::process::current_id();
             if !crate::drivers::framebuffer::owns_graphics(pid)
                 || !crate::drivers::framebuffer::ensure_initialized()
             {

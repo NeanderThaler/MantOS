@@ -167,7 +167,7 @@ pub fn folder_read<T: Target>(path: u64, request: u64, output: u64) -> u64 {
 
 pub fn read<T: Target>(path: u64, output: u64) -> u64 {
     with_path::<T>(path, |files, path| {
-        let Some(output) = T::user_memory(output, READ_CAPACITY, true) else {
+        let Some(mut output) = T::user_buffer(output, READ_CAPACITY, true) else {
             return Some(ERROR_INVALID_OUTPUT);
         };
         files.read(path, unsafe { &mut *output }).map(|length| length as u64)
@@ -185,9 +185,9 @@ pub fn read_range<T: Target>(path: u64, range: u64, output: u64) -> u64 {
         let range = u128::from_le_bytes(bytes);
         let (offset, length) = (range as u64, (range >> 64) as u64);
         let output = (length <= READ_CAPACITY as u64)
-            .then(|| T::user_memory(output, length as usize, true))
+            .then(|| T::user_buffer(output, length as usize, true))
             .flatten();
-        let Some(output) = output else {
+        let Some(mut output) = output else {
             return Some(ERROR_INVALID_OUTPUT);
         };
         files.read_range(path, offset, unsafe { &mut *output }).map(|length| length as u64)
@@ -200,7 +200,7 @@ pub fn write<T: Target>(path: u64, input: u64, length: u64) -> u64 {
     with_path::<T>(path, |files, path| {
         let input = usize::try_from(length)
             .ok()
-            .and_then(|length| T::user_memory(input, length, false));
+            .and_then(|length| T::user_buffer(input, length, false));
         let Some(input) = input else {
             return Some(ERROR_INVALID_OUTPUT);
         };
