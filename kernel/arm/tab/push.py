@@ -171,6 +171,30 @@ def reload_kernel(sock, digest):
         raise PushError("kernel reload was refused; see the message above")
 
 
+def read_until_quiet(sock, quiet=3):
+    """Everything until nothing more arrives for `quiet` seconds. The log may
+    itself contain a prompt, so a prompt does not end it."""
+    sock.settimeout(quiet)
+    data = b""
+    try:
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    except socket.timeout:
+        pass
+    return strip_telnet(data)
+
+
+def check_started_by_reload(sock):
+    """A new kernel which fails gives way to the installed one, which answers
+    just as well. Only a kernel which a reload started logs this line."""
+    sock.sendall(b"log\r\n")
+    if b"Kernel: started by reload" not in read_until_quiet(sock):
+        raise PushError("the new kernel failed; the installed one runs again (see /tmp/previous.log)")
+
+
 def wait_for_new_kernel(host, password, timeout=180):
     """Logs in again. The file server which was started before is gone in a new
     kernel. The new kernel's own message never arrives: it jumps too soon."""
@@ -182,11 +206,11 @@ def wait_for_new_kernel(host, password, timeout=180):
             time.sleep(2)
             continue
         try:
-            processes = shell_command(sock, "ps")
+            if b"fileserver" in shell_command(sock, "ps"):
+                raise PushError("the old kernel still runs")
+            check_started_by_reload(sock)
         finally:
             sock.close()
-        if b"fileserver" in processes:
-            raise PushError("the old kernel still runs")
         return
     raise PushError("no answer from the tablet; look at its screen")
 

@@ -366,6 +366,10 @@ fn run() -> Result<(), Stage> {
         mantos_arm_smoke::tab::g2d_test::run();
     }
     keep_previous_log();
+    if mantos_arm_smoke::tab::reload::is_trial() {
+        // `push.py` looks for this line to tell this kernel from the installed one.
+        let _ = writeln!(Console, "Kernel: started by reload");
+    }
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
     #[cfg(wifi_firmware)]
     {
