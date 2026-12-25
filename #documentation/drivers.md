@@ -26,7 +26,7 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
 - [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
 - [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever of the two adapters is there.
-- [xhci.rs](../kernel/x64/src/drivers/xhci.rs): USB 3 host controller of the PC, see below. Listing tested on an Intel 8 series board, keyboard and mouse in QEMU only.
+- [xhci.rs](../kernel/x64/src/drivers/xhci.rs): USB 3 host controller of the PC, see below. Tested in QEMU, and on an Intel 8 series board with a USB mouse.
 - [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
