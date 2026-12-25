@@ -120,6 +120,9 @@ pub const SYS_ENVIRONMENT: u64 = 103;
 pub const SYS_CURRENT_DIR: u64 = 104;
 pub const SYS_SET_CURRENT_DIR: u64 = 105;
 pub const SYS_KERNEL_INSTALL: u64 = 95;
+/// Tablet only: starts the kernel image at the path without a reset. The second
+/// argument is 0 or points to the SHA-256 which the file must have.
+pub const SYS_KERNEL_RELOAD: u64 = 96;
 /// Battery percent in bits 0..7 and whether a cable supplies power in bit 8, or -1
 /// if there is no battery.
 pub const SYS_BATTERY: u64 = 100;
@@ -264,7 +267,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_FILE_CLOSE => crate::io::close_file_call::<T>(first),
         SYS_FILE_STATUS => crate::io::file_status_call::<T>(first, second),
         SYS_FOLDER_READ => file_calls::folder_read::<T>(first, second, third),
-        SYS_KERNEL_INSTALL => u64::MAX,
+        SYS_KERNEL_INSTALL | SYS_KERNEL_RELOAD => u64::MAX,
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
         SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,
         SYS_TERMINAL_SEND => terminal_calls::send::<T>(first, second) as u64,

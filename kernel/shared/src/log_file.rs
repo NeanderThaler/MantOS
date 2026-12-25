@@ -106,6 +106,8 @@ impl Runs {
 pub struct LogOnly<B> {
     device: B,
     allowed: Runs,
+    /// Sectors of further prepared files, see [`LogOnly::allow_also`].
+    also: Runs,
 }
 
 impl<B: BlockDevice> LogOnly<B> {
@@ -113,7 +115,17 @@ impl<B: BlockDevice> LogOnly<B> {
         Self {
             device,
             allowed: Runs::EMPTY,
+            also: Runs::EMPTY,
         }
+    }
+
+    /// Allows writes to the sectors of another prepared file, such as one which
+    /// [`runs_of`] found. Returns `false` if there are too many ranges or one is
+    /// allowed already.
+    pub fn allow_also(&mut self, runs: &Runs) -> bool {
+        runs.ranges()
+            .iter()
+            .all(|&(first, sectors)| self.also.add(first, sectors))
     }
 
     /// For messages; it cannot write.
@@ -136,15 +148,16 @@ impl<B: BlockDevice> BlockDevice for LogOnly<B> {
     }
 
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
-        if !self.allowed.contains(lba) {
+        if !self.allowed.contains(lba) && !self.also.contains(lba) {
             return Err(BlockError::WriteUnsupported);
         }
         self.device.write_sector(lba, buffer)
     }
 }
 
-/// The sectors of a prepared log file: the whole sectors of its written size.
-pub fn find<B: BlockDevice>(volume: &mut Volume<B>, path: &str) -> Result<Runs, LogError> {
+/// The sectors of a file, the whole sectors of its written size, and how many
+/// they are.
+pub fn runs_of<B: BlockDevice>(volume: &mut Volume<B>, path: &str) -> Result<Runs, LogError> {
     let mut runs = Runs::EMPTY;
     let mut fits = true;
     let size = volume
@@ -154,10 +167,19 @@ pub fn find<B: BlockDevice>(volume: &mut Volume<B>, path: &str) -> Result<Runs, 
         return Err(LogError::TooFragmented);
     }
     let sectors = size / SECTOR_SIZE as u64;
-    if sectors < MIN_SECTORS || sectors > runs.sectors() {
+    if sectors == 0 || sectors > runs.sectors() {
         return Err(LogError::TooSmall);
     }
     runs.truncate(sectors);
+    Ok(runs)
+}
+
+/// The sectors of a prepared log file: the whole sectors of its written size.
+pub fn find<B: BlockDevice>(volume: &mut Volume<B>, path: &str) -> Result<Runs, LogError> {
+    let runs = runs_of(volume, path)?;
+    if runs.sectors() < MIN_SECTORS {
+        return Err(LogError::TooSmall);
+    }
     Ok(runs)
 }
 

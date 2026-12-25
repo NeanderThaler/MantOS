@@ -7,6 +7,7 @@ use core::ptr::addr_of_mut;
 use super::gic::{self, Gic};
 use super::mct::{self, Mct, TICK_INTERRUPT};
 use super::ram_console::{self, RamConsole};
+use super::reload::{self, is_trial, set_trial};
 use super::screen::{self, Console};
 use super::watchdog::{self, Watchdog};
 use super::Mmio;
@@ -43,6 +44,15 @@ fn new_watchdog() -> Watchdog<Mmio, Mmio> {
 
 fn log_address() -> *mut u8 {
     window_address(ram_console::PHYSICAL_BASE) as *mut u8
+}
+
+/// Ends a kernel on trial so that the installed MantOS starts: after a reset by
+/// the watchdog the bootloader starts the recovery partition again, while a
+/// software reset leads to LineageOS. Call with interrupts disabled.
+fn leave_to_watchdog() -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 /// Runs `action` with the log, once it is open.
@@ -189,9 +199,13 @@ pub extern "Rust" fn mantos_tab_crash_reset() -> ! {
     // The crash message also goes to the PC.
     super::usb_serial::flush();
     mantos_tab_watchdog_feed();
+    super::ui::switch_screen(true);
     crate::screen::show_log();
     let start = mantos_tab_now();
     while mantos_tab_now().wrapping_sub(start) < CRASH_SECONDS * 1_000_000 {}
+    if is_trial() {
+        leave_to_watchdog();
+    }
     new_watchdog().reset()
 }
 
@@ -203,7 +217,24 @@ pub extern "Rust" fn mantos_tab_report_finish(stage: u32) -> ! {
             _ => writeln!(log, "\nMANTOS failed at stage {stage}"),
         };
     });
+    // LineageOS expects a panel which shows its picture.
+    super::ui::switch_screen(true);
     super::storage::flush_log(true);
     super::usb_serial::flush();
+    if stage != 0 && is_trial() {
+        mantos_tab_watchdog_feed();
+        leave_to_watchdog();
+    }
+    #[cfg(all(target_arch = "arm", feature = "tab"))]
+    if stage == 0 {
+        // A kernel which waits starts instead of a reset. USB writes to memory by
+        // itself, so it stops first; the watchdog goes on.
+        mantos_tab_watchdog_feed();
+        super::usb_dwc3::stop();
+        set_trial(reload::is_waiting());
+        // SAFETY: Interrupts are off and MantOS has ended.
+        unsafe { reload::run_if_waiting() };
+    }
+    set_trial(false);
     new_watchdog().reset()
 }

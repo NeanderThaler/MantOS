@@ -77,6 +77,9 @@ fn link_for_the_tablet() {
         // Where the bootloader puts the kernel, and the end of its first four MiB.
         println!("{bin}=--defsym=LOAD_ADDRESS=0x20008000");
         println!("{bin}=--defsym=IMAGE_LIMIT=0x20400000");
+        // Mounting the card keeps large tables on the boot stack: more than
+        // 30 KiB at once. With too little, it overwrites the kernel's data.
+        println!("{bin}=--defsym=STACK_BYTES=0x10000");
         println!("{bin}=-T{}", script.display());
     }
 }
