@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod board;
+pub mod boot_selection;
 pub use mantos_core::{block, fat32, filesystem, partition};
 pub mod card;
 #[cfg(target_arch = "arm")]
@@ -60,9 +61,12 @@ pub mod usb_files;
 pub mod usb_thread;
 /// Drivers of the Galaxy Tab S.
 pub mod tab;
+pub mod target;
 
 #[cfg(test)]
 mod driver_contracts;
+#[cfg(test)]
+mod kernel_fixture;
 
 #[cfg(any(target_arch = "arm", test))]
 pub mod discovery;

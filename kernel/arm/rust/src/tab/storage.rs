@@ -138,12 +138,17 @@ impl FileSystem for Files {
         with(|storage| storage.volume.list(path, entry)).unwrap_or(false)
     }
 
-    fn list_metadata(
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
-        with(|storage| storage.volume.list_metadata(path, entry)).unwrap_or(false)
+    ) -> Result<(), FileError> {
+        with(|storage| storage.volume.list_metadata_result(path, entry))
+            .unwrap_or(Err(FileError::Io))
     }
 
     fn folder_read(
@@ -161,11 +166,25 @@ impl FileSystem for Files {
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        with(|storage| storage.volume.read_range(path, offset, output))?
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        with(|storage| storage.volume.read_range_result(path, offset, output))
+            .unwrap_or(Err(FileError::Io))
     }
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
-        with(|storage| storage.volume.file_size(path))?
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        with(|storage| storage.volume.file_size_result(path)).unwrap_or(Err(FileError::Io))
     }
 
     fn file_time(&mut self, path: &str) -> Option<u64> {
@@ -181,7 +200,11 @@ impl FileSystem for Files {
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
-        with(|storage| storage.volume.is_directory(path)).unwrap_or(false)
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        with(|storage| storage.volume.is_directory_result(path)).unwrap_or(Err(FileError::Io))
     }
 }
 

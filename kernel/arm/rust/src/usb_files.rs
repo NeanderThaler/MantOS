@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use mantos_core::block::{validate_sectors, BlockDevice, BlockError, Sector};
 use mantos_core::fat32::Fat32;
-use mantos_core::files::FileSystem;
+use mantos_core::files::{FileError, FileSystem};
 use mantos_core::runtime;
 use mantos_core::sched::EVENT_OTHER;
 use mantos_core::usb_volume::UsbVolume;
@@ -125,12 +125,16 @@ impl FileSystem for Below<'_> {
         self.0.list(self.path(path), entry)
     }
 
-    fn list_metadata(
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
         &mut self,
         path: &str,
         entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> bool {
-        FileSystem::list_metadata(self.0, self.path(path), entry)
+    ) -> Result<(), FileError> {
+        FileSystem::list_metadata_result(self.0, self.path(path), entry)
     }
 
     fn folder_read(
@@ -147,11 +151,24 @@ impl FileSystem for Below<'_> {
     }
 
     fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        self.0.read_range(self.path(path), offset, output)
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        FileSystem::read_range_result(self.0, self.path(path), offset, output)
     }
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
-        Fat32::file_size(self.0, self.path(path)).ok()
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        FileSystem::file_size_result(self.0, self.path(path))
     }
 
     fn file_time(&mut self, path: &str) -> Option<u64> {
@@ -183,7 +200,11 @@ impl FileSystem for Below<'_> {
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
-        self.0.is_directory(self.path(path))
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        FileSystem::is_directory_result(self.0, self.path(path))
     }
 
     fn delete(&mut self, path: &str) -> bool {

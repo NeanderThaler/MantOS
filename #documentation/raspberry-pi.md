@@ -178,6 +178,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-24 | Folders of any size, the time of files, the reason for the end of a program, an unchanged crate from crates.io | **Passed** | `ls -l` shows the time of a new file; a crash is named; 100 KB compressed and unpacked twice in 0.5 s; up 3,226 to 4,049 KB/s, down 3,532 to 4,320 KB/s; messages: 0.23 ms for a small one, 50 ms for 1 MiB; 201 programs in 0.7 s; `cf983e30eeb9…` |
 | 2026-12-24 | Milestone 3 merged with `tunnel`, which was in the image but not configured | **Passed** | Up 3,244 to 3,959 KB/s, down 3,577 to 4,068 KB/s; 2.1 MB of memory in use; messages: 0.16 ms for a small one, 50 ms for 1 MiB; 201 programs in 0.6 s; `7ef0ec5e842e…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
+| 2026-12-25 | Read-only backup of p3 before kernel-set work | Passed | Archive checksum and contents verified; p3 unmounted; no writes |
 
 ### Read-only SD log probe (2026-12-22; passed)
 

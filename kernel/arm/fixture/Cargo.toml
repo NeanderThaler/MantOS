@@ -1,0 +1,26 @@
+[package]
+name = "mantos-pi-kernel-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[lib]
+name = "mantos_pi_kernel_fixture"
+path = "src/fixture.rs"
+
+[[bin]]
+name = "mantos-pi-kernel-fixture"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+mantos-core = { path = "../../shared" }
+mantos-arm-smoke = { path = "../rust" }
+
+[profile.release]
+codegen-units = 1
+opt-level = 1
+debug = false
+panic = "abort"
