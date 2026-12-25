@@ -1,6 +1,6 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 123 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 124 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`, and audio call 136 until a PC audio backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Audio call 136 also returns `AudioError::DeviceUnavailable` until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
@@ -312,12 +312,15 @@ The [anonymous-memory implementation](../kernel/x64/src/process/anonymous.rs) an
 | --- | --- | --- | --- |
 | 49 | `SYS_MEMORY_MAP` | `length: word` | Allocates zeroed, user-accessible pages and returns the mapped base address. |
 | 50 | `SYS_MEMORY_UNMAP` | `address: word`, `length: word` | Frees a completely mapped anonymous range and returns `0` on success. |
+| 137 | `SYS_MEMORY_GUARD` | `address: word` | Closes one page of extra memory to its program without freeing it. |
 
 Call 49 rejects zero or overflowing lengths with `-1`. If no free range can be found it returns `-3`; page or page-table allocation failure returns `-2` and rolls back any pages mapped by that call.
 
 Call 50 requires a nonzero length and a page-aligned address in the anonymous range; the complete rounded-up interval must also remain below `1 << 47`. Invalid lengths, addresses, alignment, or overflow return `-1`. Any address not backed by an anonymous data page in the caller's current page tables returns `-4`. The entire range is checked before unmapping begins, so an unmapped page does not cause a partial unmap. Both calls return `-5` if either the current user process or its page directory is unavailable. Call 50 also returns `-5` (busy) without changing the mapping when another thread of the program is using any part of the range in a system call. Shared-message unmapping reports its busy error as `-7`. Process exit reclaims all remaining anonymous pages and page-table pages; there is no fixed allocation-size ceiling.
 
-The SDK wrappers are `memory_map(length)` and `memory_unmap(address, length)`. The [Memory Lab](programs/demo.md) demonstrates map/fill/verify/yield/unmap cycles and reallocating after a partial free.
+Call 137 takes the address of one page of extra memory and closes it to the program. The page stays allocated and mapped with its physical address, but the program can neither read nor write it. Nobody else receives this address. Unmapping still frees the page as part of its range, process exit frees it, and the page counters do not change. The call returns `0` when the page is closed, including when it was already closed; `INVALID` (`-1`) for an address that is not page-aligned or is outside the extra-memory area; `NOT_MAPPED` (`-4`) if there is no own page of extra memory at that address, including a shared page; `ERROR_BUSY` (`-5`) if the range is busy exactly as in call 50; `NOT_USER` (`-5`) without a current user process. The SDK wrapper is `memory_guard(address)`. A fault at a page closed this way can report `thread stack overflow` when it is below a thread stack.
+
+The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and `memory_guard(address)`. The [Memory Lab](programs/demo.md) demonstrates map/fill/verify/yield/unmap cycles and reallocating after a partial free.
 
 ## Named services and shared memory
 
@@ -394,7 +397,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 123 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 124 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

@@ -144,6 +144,7 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
     match number {
         SYS_MEMORY_MAP => crate::process::anonymous::map(arg1) as u64,
         SYS_MEMORY_UNMAP => crate::process::anonymous::unmap(arg1, arg2) as u64,
+        SYS_MEMORY_GUARD => crate::process::anonymous::guard(arg1) as u64,
         SYS_GFX_INFO => gfx_info(arg1),
         SYS_GFX_DRAW => gfx_draw(arg1, arg2),
         SYS_GFX_PRESENT => {

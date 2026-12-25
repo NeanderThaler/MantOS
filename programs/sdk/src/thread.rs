@@ -69,7 +69,8 @@ extern "C" fn thread_entry(call: usize) {
     exit_thread(join);
 }
 
-/// Starts a function on a new stack in this program's address space.
+/// Starts a function on a new stack in this program's address space. One page
+/// below the stack is closed, so a thread that needs more ends the program.
 pub fn spawn(
     function: extern "C" fn(usize),
     argument: usize,
@@ -82,11 +83,20 @@ pub fn spawn(
     else {
         return Err(-1);
     };
-    let stack = crate::memory_map(stack_bytes);
-    if stack <= 0 {
-        return Err(stack);
+    let Some(mapping_bytes) = stack_bytes.checked_add(PAGE_SIZE) else {
+        return Err(-1);
+    };
+    let mapping = crate::memory_map(mapping_bytes);
+    if mapping <= 0 {
+        return Err(mapping);
     }
-    let stack = stack as usize;
+    let mapping = mapping as usize;
+    let stack = mapping + PAGE_SIZE;
+    let result = crate::memory_guard(mapping);
+    if result < 0 {
+        let _ = crate::memory_unmap(mapping, mapping_bytes);
+        return Err(result);
+    }
     let call = stack;
     let tls = stack + 3 * core::mem::size_of::<usize>();
     let join = stack + 4 * core::mem::size_of::<usize>();
@@ -105,13 +115,13 @@ pub fn spawn(
     };
     let number = signed_result(syscall1(SYS_THREAD_START, ptr(&start)));
     if number < 0 {
-        crate::memory_unmap(stack, stack_bytes);
+        crate::memory_unmap(mapping, mapping_bytes);
         return Err(number);
     }
     Ok(Thread {
         number: number as usize,
-        stack,
-        stack_bytes,
+        stack: mapping,
+        stack_bytes: mapping_bytes,
         join,
     })
 }

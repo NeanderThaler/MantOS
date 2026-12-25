@@ -587,6 +587,8 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         }
         SYS_MEMORY_UNMAP => current_record()
             .map_or(NOT_USER, |process| memory::unmap(process, first, second)) as u64,
+        SYS_MEMORY_GUARD => current_record()
+            .map_or(NOT_USER, |process| memory::guard(process, first)) as u64,
         SYS_GFX_INFO => graphics_info(first),
         SYS_GFX_DRAW => graphics_draw(first, second),
         SYS_GFX_PRESENT => {
@@ -645,9 +647,15 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
 /// Ends the whole program after a forbidden operation in one of its threads.
 #[no_mangle]
 pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
+    let address = crate::interrupts::fault_address();
     let name = match kind {
         1 => "undefined instruction",
         3 => "forbidden jump",
+        4 if current_record()
+            .is_some_and(|process| memory::is_guard(process, address)) =>
+        {
+            "thread stack overflow"
+        }
         4 => "forbidden memory access",
         _ => "CPU exception",
     };
@@ -655,7 +663,7 @@ pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
         Console,
         "\nProcess {} stopped: {name} at {instruction:#x}, address {:#x}",
         current_id(),
-        crate::interrupts::fault_address(),
+        address,
     );
     sched::clear_hold();
     runtime::exit_with_reason::<Pi>(EXIT_FAULT, EndReason::Fault)
