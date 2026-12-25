@@ -108,7 +108,11 @@ impl<'a, T: Transport> Client<'a, T> {
         if actual > frame.len() {
             return Err(ProtocolError::LengthMismatch.into());
         }
-        let received = htc::decode_rx_frame(&frame[..actual])?;
+        self.take_credits(&frame[..actual])
+    }
+
+    fn take_credits<'b>(&mut self, frame: &'b [u8]) -> Result<RxFrame<'b>, Error<T::Error>> {
+        let received = htc::decode_rx_frame(frame)?;
         for record in htc::Records::new(received.trailer) {
             let record = record?;
             if record.id == htc::RECORD_CREDITS {
@@ -228,6 +232,36 @@ impl<'a, T: Transport> Client<'a, T> {
             return Err(Error::UnexpectedEndpoint);
         }
         Ok(received)
+    }
+
+    /// The payload of a WMI event which has arrived. Credits are taken from
+    /// every message; messages of other services give an empty payload.
+    pub fn try_receive_wmi<'b>(
+        &mut self,
+        frame: &'b mut [u8],
+    ) -> Result<Option<&'b [u8]>, Error<T::Error>> {
+        let endpoint = self.wmi_endpoint.ok_or(Error::NotConnected)?;
+        let Some(actual) = self
+            .transport
+            .try_bulk_in(USB_DATA_IN, frame)
+            .map_err(Error::Transport)?
+        else {
+            return Ok(None);
+        };
+        let received = self.take_credits(&frame[..actual.min(frame.len())])?;
+        Ok(Some(if received.endpoint == endpoint {
+            received.payload
+        } else {
+            &[]
+        }))
+    }
+
+    pub fn pause(&mut self) {
+        self.transport.pause();
+    }
+
+    pub fn now(&mut self) -> u64 {
+        self.transport.now()
     }
 
     pub fn connect_htt(&mut self, frame: &mut [u8]) -> Result<ConnectResponse, Error<T::Error>> {

@@ -29,4 +29,21 @@ pub trait Transport {
     fn bulk_out(&mut self, endpoint: u8, data: &[u8]) -> Result<usize, Self::Error>;
 
     fn bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<usize, Self::Error>;
+
+    /// What has arrived, without waiting for it.
+    fn try_bulk_in(
+        &mut self,
+        endpoint: u8,
+        data: &mut [u8],
+    ) -> Result<Option<usize>, Self::Error> {
+        self.bulk_in(endpoint, data).map(Some)
+    }
+
+    /// Lets some time pass, while something is expected.
+    fn pause(&mut self) {}
+
+    /// Time in hundredths of a second.
+    fn now(&mut self) -> u64 {
+        0
+    }
 }
