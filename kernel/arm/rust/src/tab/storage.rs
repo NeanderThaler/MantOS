@@ -1,8 +1,8 @@
 //! The microSD card: its files in `/sd`, where programs can also start, and a
 //! copy of the kernel log in the prepared file `mantos/log.txt` on it.
 //!
-//! The card is only read, except for the sectors of that one file (see
-//! [`mantos_core::log_file`]). The internal eMMC is not touched. A card which is
+//! The card is only read, except for the sectors of that file and of the
+//! prepared kernel files (see [`mantos_core::log_file`] and [`card_files`]). The internal eMMC is not touched. A card which is
 //! missing, unreadable or removed leaves MantOS running without `/sd`.
 
 use core::fmt::Write;
@@ -11,11 +11,13 @@ use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use mantos_core::block::{BlockDevice, BlockError, Sector};
 use mantos_core::files::{FileError, FileSystem};
-use mantos_core::log_file::{self, LogError, LogFile, LogOnly};
+use mantos_core::log_file::{self, LogError, LogFile, LogOnly, Runs};
 use mantos_core::runtime;
 use mantos_core::volume::{self, Volume, VolumeInfo};
 
+use super::card_files::{self, CardFiles};
 use super::i2c::{self, BitBang};
+use super::kernel_store;
 use super::sdmmc::{self, SdCard, WritableSdCard};
 use super::{mct, ram_console, Mmio};
 use crate::console::Console;
@@ -105,6 +107,8 @@ impl BlockDevice for Reported {
 struct Storage {
     volume: Volume<LogOnly<Reported>>,
     log: Option<LogFile>,
+    /// The sectors of the kernel files, if all of them were prepared.
+    kernel: Option<[Runs; 5]>,
 }
 
 static mut STORAGE: Option<Storage> = None;
@@ -335,6 +339,66 @@ fn open_log(volume: &mut Volume<LogOnly<Reported>>) -> Option<LogFile> {
     }
 }
 
+/// Finds the kernel files and allows writing their sectors.
+fn open_kernel_files(volume: &mut Volume<LogOnly<Reported>>) -> Option<[Runs; 5]> {
+    let mut files = [Runs::EMPTY; 5];
+    for (runs, name) in files.iter_mut().zip(card_files::NAMES) {
+        let mut path = [0; 32];
+        let folder = b"mantos/kernel/";
+        path[..folder.len()].copy_from_slice(folder);
+        path[folder.len()..][..name.len()].copy_from_slice(name.as_bytes());
+        let path = core::str::from_utf8(&path[..folder.len() + name.len()]).ok()?;
+        match log_file::runs_of(volume, path) {
+            Ok(found) => *runs = found,
+            Err(LogError::Volume(error)) if volume::not_found(&error) => {
+                say!("Card: no file /sd/{path}, so no kernel on the card");
+                return None;
+            }
+            Err(error) => {
+                say!("Card: /sd/{path} cannot be used: {error:?}");
+                return None;
+            }
+        }
+    }
+    for runs in &files {
+        if !volume.device_mut().allow_also(runs) {
+            say!("Card: the kernel files are in too many pieces");
+            return None;
+        }
+    }
+    say!("Card: kernel files found in /sd/mantos/kernel");
+    Some(files)
+}
+
+/// Why a kernel was not written to the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotInstalled {
+    /// There is no card, or the files were not prepared.
+    NoFiles,
+    /// Writing or reading back failed.
+    Card,
+}
+
+/// Writes the kernel image in the first `length` bytes of `stage` to the card as
+/// the one to try, and reads it back into `stage`. Takes seconds, with
+/// interrupts off.
+pub fn install_kernel(stage: &mut [u8], length: usize) -> Result<(), NotInstalled> {
+    let began = micros();
+    let result = with(|storage| {
+        let files = storage.kernel.as_ref().ok_or(NotInstalled::NoFiles)?;
+        let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
+        let written = kernel_store::install(&mut store, &stage[..length])
+            && kernel_store::check_trial(&mut store, stage);
+        written.then_some(()).ok_or(NotInstalled::Card)
+    })
+    .unwrap_or(Err(NotInstalled::NoFiles));
+    say!(
+        "Card: kernel of {length} bytes: {result:?} after {} ms",
+        micros().wrapping_sub(began) / 1000
+    );
+    result
+}
+
 /// Reads the card and mounts it at `/sd`. Says what it found.
 ///
 /// # Safety
@@ -370,6 +434,7 @@ pub unsafe fn start() {
     show_directory(&mut volume, "mantos");
     show_directory(&mut volume, "mantos/bin");
     let log = open_log(&mut volume);
+    let kernel = open_kernel_files(&mut volume);
     say!(
         "Card: ready after {} ms",
         micros().wrapping_sub(began) / 1000
@@ -377,7 +442,7 @@ pub unsafe fn start() {
     static mut FILES: Files = Files;
     // SAFETY: Called once, before the first thread.
     unsafe {
-        *addr_of_mut!(STORAGE) = Some(Storage { volume, log });
+        *addr_of_mut!(STORAGE) = Some(Storage { volume, log, kernel });
         process::mount_card(&mut *addr_of_mut!(FILES));
     }
 }

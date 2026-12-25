@@ -127,6 +127,17 @@ In MantOS a thread polls the controller, without interrupts:
 
 The values for the registers are those that LineageOS has while adb works, read with `devmem` and `i2cget`. A good run logs `USB: controller ID 0x5533200a`, some `USB: setup` lines, then `USB: port open` and `USB: shell in terminal 1`. Problems show as `USB: not available`, `the soft reset did not finish` or `command … status`; until the port opens, the link state and MUIC registers follow every 3 seconds.
 
+## Kernels on the card
+
+`kernel install FILE` writes a tablet image to the card, reads it back and marks it as the one to try ([kernel_store.rs](../kernel/arm/rust/src/tab/kernel_store.rs)). **Nothing starts it yet:** the loader is still missing. The files keep their size, so MantOS changes neither the FAT nor a directory ([card_files.rs](../kernel/arm/rust/src/tab/card_files.rs)). Make them once from LineageOS:
+
+```powershell
+adb root
+adb shell "cd /mnt/media_rw/XXXX-XXXX/mantos && mkdir -p kernel && cd kernel && dd if=/dev/zero of=a.img bs=1048576 count=3 && dd if=/dev/zero of=b.img bs=1048576 count=3 && for f in state a.sum b.sum; do dd if=/dev/zero of=$f bs=512 count=1; done; sync"
+```
+
+Running this again empties the kernels on the card.
+
 ## A new kernel without flashing
 
 The running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi and starts it:
@@ -141,7 +152,7 @@ In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next
 
 ## microSD card
 
-MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only one thing: the text of the kernel log into the sectors of an existing file `mantos/log.txt`. It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
+MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only into the sectors of files which were made there beforehand: the text of the kernel log into `mantos/log.txt`, and kernels into `mantos/kernel` (see below). It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
 
 Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
 
@@ -168,7 +179,7 @@ The log is written once a second and when MantOS finishes. A watchdog reset lose
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
 - MantOS does not touch the internal storage.
-- On the microSD card it writes only the sectors of the log file.
+- On the microSD card it writes only the sectors of the log file and of the prepared kernel files.
 - Keep the TWRP image that was in the recovery partition, and put it back after the tests.
 - Every image restarts the tablet itself or arms the watchdog, and follows the two rules below.
 

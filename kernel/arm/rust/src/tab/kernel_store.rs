@@ -12,11 +12,14 @@ const STATE: &str = "state";
 /// No slot.
 const NONE: u8 = 255;
 
-/// A folder on the microSD card which holds whole files.
+/// Files which keep their size, such as prepared files on the card. A file of
+/// one sector is written as a whole or not at all; a longer one may be left half
+/// written, which its digest shows.
 pub trait Store {
-    /// Reads a whole file into `buffer`, or returns `None` if it is missing.
+    /// Reads a file from its start until `buffer` or the file ends, and returns
+    /// the bytes read, or `None` if it cannot.
     fn read(&mut self, name: &str, buffer: &mut [u8]) -> Option<usize>;
-    /// Atomically replaces one whole file.
+    /// Writes `data` at the start of a file, which keeps what is behind it.
     fn write(&mut self, name: &str, data: &[u8]) -> bool;
 }
 
@@ -79,7 +82,7 @@ fn sum_bytes(image: &[u8]) -> [u8; 40] {
 }
 
 fn read_state<S: Store>(store: &mut S) -> State {
-    let mut bytes = [0; 16];
+    let mut bytes = [0; 8];
     let Some(length) = store.read(STATE, &mut bytes) else {
         return State::EMPTY;
     };
@@ -98,12 +101,9 @@ fn read_slot<S: Store>(store: &mut S, slot: u8, buffer: &mut [u8]) -> Option<usi
     if store.read(sum_name(slot), &mut sum)? != sum.len() {
         return None;
     }
-    let size = u64::from_le_bytes(sum[..8].try_into().ok()?);
-    if size > buffer.len() as u64 {
-        return None;
-    }
-    let length = store.read(image_name(slot), buffer)?;
-    if length as u64 != size {
+    let size = usize::try_from(u64::from_le_bytes(sum[..8].try_into().ok()?)).ok()?;
+    let length = store.read(image_name(slot), buffer.get_mut(..size)?)?;
+    if length != size {
         return None;
     }
     let hash = digest(&buffer[..length]);
@@ -138,6 +138,12 @@ pub fn install<S: Store>(store: &mut S, image: &[u8]) -> bool {
         tried: false,
     };
     write_state(store, next)
+}
+
+/// Whether the trial reads back as it was written. Uses `buffer` for it.
+pub fn check_trial<S: Store>(store: &mut S, buffer: &mut [u8]) -> bool {
+    let state = read_state(store);
+    read_slot(store, state.trial, buffer).is_some()
 }
 
 /// Reads the kernel which shall start into `buffer` and returns its length. A
@@ -215,11 +221,9 @@ mod tests {
     impl Store for Memory {
         fn read(&mut self, name: &str, buffer: &mut [u8]) -> Option<usize> {
             let file = self.files.get(name)?;
-            if file.len() > buffer.len() {
-                return None;
-            }
-            buffer[..file.len()].copy_from_slice(file);
-            Some(file.len())
+            let length = file.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&file[..length]);
+            Some(length)
         }
         fn write(&mut self, name: &str, data: &[u8]) -> bool {
             self.writes += 1;
@@ -283,5 +287,14 @@ mod tests {
             let _ = confirm(&mut store);
             assert!(good(&mut store, &[1; 32], &[2; 64]), "confirm {n}");
         }
+    }
+
+    #[test]
+    fn a_half_written_image_is_not_started() {
+        let mut store = pair();
+        assert!(check_trial(&mut store, &mut [0; 256]));
+        store.files.get_mut("b.img").unwrap()[40] ^= 1;
+        assert!(!check_trial(&mut store, &mut [0; 256]));
+        assert!(is(&mut store, &[1; 32]));
     }
 }

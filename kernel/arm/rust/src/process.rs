@@ -475,6 +475,31 @@ fn read_mouse(address: u64) -> u64 {
     1
 }
 
+/// Writes the tablet kernel at `path` to the card. Returns 1 when written, -1 if
+/// it is no tablet kernel, -3 if the card failed, and -7 without prepared files.
+#[cfg(feature = "tab")]
+fn install_kernel(path: u64) -> u64 {
+    use crate::tab::{reload, storage};
+
+    let mut name = [0; 512];
+    let Some(name) = copy_path::<Pi>(path, &mut name) else {
+        return u64::MAX;
+    };
+    // SAFETY: Interrupts are disabled on the one core, so nobody else is here.
+    let stage = unsafe { reload::stage() };
+    let Some(Some(length)) = Pi::files(|files| files.read(name, stage)) else {
+        return u64::MAX;
+    };
+    if reload::check(&stage[..length], None).is_err() {
+        return u64::MAX;
+    }
+    match storage::install_kernel(stage, length) {
+        Ok(()) => 1,
+        Err(storage::NotInstalled::Card) => -3i64 as u64,
+        Err(storage::NotInstalled::NoFiles) => -7i64 as u64,
+    }
+}
+
 /// Takes the image at `path` into the stage and ends MantOS, after which it
 /// starts. Returns -1 if the file cannot be read, -2 if it has not the SHA-256
 /// at `digest`, and -3 if it is no tablet kernel.
@@ -527,6 +552,8 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_RESTART => restart(),
         #[cfg(feature = "tab")]
         SYS_KERNEL_RELOAD => reload_kernel(first, second),
+        #[cfg(feature = "tab")]
+        SYS_KERNEL_INSTALL => install_kernel(first),
         #[cfg(feature = "tab")]
         SYS_GFX_IMAGE => screen::canvas_of(sched::current_id())
             .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
