@@ -6,6 +6,7 @@
 
 use core::fmt::Write;
 
+use super::charger::Charger;
 use super::i2c::{BitBang, Error, I2c, PINS_BASE};
 use super::{mct, Mmio, Registers};
 use crate::console::Console;
@@ -73,6 +74,24 @@ fn read(address: u8, register: u8) -> Result<u8, Error> {
     let mut value = [0];
     i2c(address, &[register], &mut value)?;
     Ok(value[0])
+}
+
+/// One step of [`Charger`], logging what it changes.
+pub fn charge(charger: &mut Charger) {
+    // SAFETY: The pin controller's registers are mapped at their address.
+    let pins = || unsafe { Mmio::new(PINS_BASE) };
+    let mut gauge = BitBang::fuel_gauge(pins(), delay);
+    let mut power = BitBang::max77803(pins(), delay);
+    let status = interrupt_save();
+    let result = charger.step(&mut gauge, &mut power);
+    interrupt_restore(status);
+    if let Ok(Some(set)) = result {
+        let _ = write!(Console, "Charger: input {} mA, charge {} mA", set.input_ma, set.charge_ma);
+        let _ = match set.degrees {
+            Some(degrees) => writeln!(Console, ", {degrees} C"),
+            None => writeln!(Console, ", temperature unknown"),
+        };
+    }
 }
 
 /// Sets and clears bits of a register, writing only if that changes it.
