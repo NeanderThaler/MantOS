@@ -14,6 +14,7 @@ use core::panic::PanicInfo;
 mod editor;
 mod path;
 mod pipeline;
+mod settings;
 
 #[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
@@ -1239,7 +1240,7 @@ fn handle_simple_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, date, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE]\n");
+        sys_write_str("Commands: help, exit, date, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
         return false;
     }
     if command_equals(command, b"date") {
@@ -1408,6 +1409,14 @@ fn handle_simple_command(
     }
     if let Some(argument) = command_argument(command, b"kernel ") {
         kernel_command(argument, &cwd[..*cwd_length]);
+        return false;
+    }
+    if command_equals(command, b"settings") {
+        unsafe { LAST_STATUS = settings::run(b"") };
+        return false;
+    }
+    if let Some(argument) = command_argument(command, b"settings ") {
+        unsafe { LAST_STATUS = settings::run(argument) };
         return false;
     }
     if command_equals(command, b"module") {

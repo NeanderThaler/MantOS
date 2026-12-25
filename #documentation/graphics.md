@@ -8,12 +8,15 @@ display. Programs use the graphics system calls listed in
 ## PC framebuffer
 
 The 32-bit [pre-kernel graphics probe](../boot/kernelCpp/Graphics.cpp) records
-the QEMU DISPI mode at `0x8000`. The Rust
+the QEMU DISPI mode at `0x8000`. On other adapters it sets the largest mode up to
+1920×1080 with 32-bit pixels through the VESA BIOS and records that instead. The
+kernel cannot change such a mode: it stays in it, draws the 80×25 text console
+itself, and maps the framebuffer write-combining. The Rust
 [framebuffer driver](../kernel/x64/src/drivers/framebuffer.rs) validates that
 record and maps the linear framebuffer at virtual address `0x20000000`.
 
 The back buffer uses physical address `0x1000000` and virtual address
-`0x30000000`. Each buffer mapping reserves 16 MiB. The actual frame size is
+`0x22000000`, outside the addresses of processes. Each buffer mapping reserves 16 MiB. The actual frame size is
 `pitch × height`; the initial mode is 1920×1080 with 32-bit pixels. Other modes
 from 800×600 to 2560×1600 are accepted when the width is a multiple of eight
 and the frame fits.

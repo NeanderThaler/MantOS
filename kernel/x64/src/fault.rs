@@ -18,6 +18,7 @@ impl fmt::Write for Console {
 
 /// Stops the CPU with interrupts disabled.
 pub fn halt() -> ! {
+    crate::drivers::framebuffer::show_console();
     loop {
         unsafe { asm!("cli", "hlt", options(nostack)) };
     }

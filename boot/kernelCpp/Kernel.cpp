@@ -55,7 +55,7 @@ const uint64_t RAM_HANDOFF_ADDRESS = 0x9010;
 const uint64_t RAM_HANDOFF_SIZE = 56;
 const uint64_t RAM_HANDOFF_MAGIC = 0x4d414e534f424952ULL;
 const uint32_t RAM_HANDOFF_FLAG = 1;
-const uint64_t MAX_RAM_COPY = 256ULL * 1024 * 1024;
+const uint64_t MAX_RAM_COPY = 1024ULL * 1024 * 1024;
 /// For files that programs write to the RAM disk.
 const uint64_t RAM_DISK_ROOM = 64ULL * 1024 * 1024;
 const uint64_t PAGE_ALIGNMENT = 4096;
@@ -256,7 +256,17 @@ bool copy_bios_partition(Fat32Reader& fat, Screen& screen, SerialPort& serial) {
             return false;
         }
         done += chunk;
-        if (++calls % 32 == 0) serial.write_byte('.');
+        if (++calls % 32 == 0) {
+            serial.write_byte('.');
+            char progress[] = "boot: copied     MiB";
+            uint32_t mebibytes = done / 2048;
+            for (uint32_t at = 16; at >= 13; --at) {
+                progress[at] = (char)('0' + mebibytes % 10);
+                mebibytes /= 10;
+                if (mebibytes == 0) break;
+            }
+            screen.replaceCurrentLine(progress);
+        }
     }
     for (uint64_t place = used; place < bytes; place += 4) {
         *reinterpret_cast<uint32_t*>((uint32_t)(address + place)) = 0;
@@ -396,11 +406,13 @@ extern "C" void kernel_main() {
         report(screen, serial, "boot: no usable kernel sets; trying legacy kernel");
     }
     if (!selected) {
+        report(screen, serial, "boot: reading the disk through the BIOS");
         uint64_t bios_sectors = bios_partition_sectors();
         if (bios_sectors == 0) report_bios_error(screen, serial);
         bool bios_mounted = bios_sectors != 0 &&
                             bios_fat.mount(0, bios_read, bios_sectors);
         if (!bios_mounted) report_bios_error(screen, serial);
+        else report(screen, serial, "boot: BIOS disk mounted, loading the kernel");
         if (bios_mounted && boot_layout_usable()) {
             Fat32File bios_next;
             if (bios_fat.find("/MantOS/kernel/next/kernel.sys", bios_next)) {
@@ -432,7 +444,7 @@ extern "C" void kernel_main() {
         while (true) {}
     }
 
-    graphics_probe();
+    graphics_probe(serial);
     prepare_long_mode();
     enter_long_mode(KERNEL64_ADDRESS);
     while (true) {}

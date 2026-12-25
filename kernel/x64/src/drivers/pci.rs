@@ -46,18 +46,18 @@ pub fn interrupt_line(bus: u8, slot: u8, function: u8) -> u8 {
 }
 
 pub fn find(vendor: u16, device: u16) -> Option<PciDevice> {
-    for slot in 0..32u8 {
+    for (bus, slot) in (0..=255u8).flat_map(|bus| (0..32u8).map(move |slot| (bus, slot))) {
         for function in 0..8u8 {
-            let id = read32(0, slot, function, 0);
+            let id = read32(bus, slot, function, 0);
             if id & 0xffff != u32::from(vendor) || (id >> 16) != u32::from(device) {
                 continue;
             }
             return Some(PciDevice {
-                bus: 0,
+                bus,
                 slot,
                 function,
-                bar0: read32(0, slot, function, 0x10),
-                command: read16(0, slot, function, 0x04),
+                bar0: read32(bus, slot, function, 0x10),
+                command: read16(bus, slot, function, 0x04),
             });
         }
     }
