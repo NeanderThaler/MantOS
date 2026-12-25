@@ -1,9 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 121 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 123 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
-- **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
+- **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`, and audio call 136 until a PC audio backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Audio call 136 also returns `AudioError::DeviceUnavailable` until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
 
@@ -132,7 +132,8 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event of any kind, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
 | 94 | `SYS_WAIT_EVENT_KIND` | `ticks: u32`, `mask: u32` | Sleeps until an event in `mask` or for the deadline; returns `1` after an event or `0` when the time ran out. Bits are described under [Waiting for work](#waiting-for-work). |
 | 95 | `SYS_KERNEL_INSTALL` | `path: ptr` | PC: copies the kernel image at `path` to `next`, writes its size and SHA-256, and stages one trial; returns `0`. Galaxy Tab S: writes a tablet kernel to the prepared files on the microSD card, for one trial start at the next boot from recovery; returns `1`. Errors: `-1` if it is no kernel (also on other targets), `-3`/`-4` for a write/read error, `-5` while another update waits, `-6` if the disk is only in memory, `-7` if the card has no prepared files. |
-| 96 | `SYS_KERNEL_RELOAD` | `path: ptr`, `digest: ptr` | Galaxy Tab S only: ends MantOS and starts the tablet kernel image at `path` without a reset; does not return then. `digest` is `0` or points to the SHA-256 which the file must have. Returns `-1` if the file cannot be read (also on other targets), `-2` for another SHA-256, `-3` if it is no tablet kernel. |
+| 96 | `SYS_KERNEL_RELOAD` | `path: ptr`, `digest: ptr` | Galaxy Tab S and PC: ends MantOS and starts the kernel image of this machine at `path` without a reset; does not return then. `digest` is `0` or points to the SHA-256 which the file must have. Returns `-1` if the file cannot be read (also on other targets), `-2` for another SHA-256, `-3` if it is no tablet kernel. |
+| 136 | `SYS_AUDIO` | `request: in ptr` | Versioned audio operation. The 72-byte `AudioRequest` contains `version`, `operation`, `handle`, `format`, `buffer`, `frames`, `volume`, `state`, and `reserved`, all `u64`. Returns `0`, a frame count, or a negative `AudioError`. Until a platform backend is registered, valid operations return `AudioError::DeviceUnavailable` (`-6`) after the request and supplied records have been checked. |
 | 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Kept for older programs: fills the legacy 16-entry `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least 552 bytes. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
 | 80 | `SYS_INTERRUPTED` | — | Registers Ctrl+C handling on the first call. Returns `1` and clears the mark when Ctrl+C was pressed since the last call, otherwise `0`. The first unanswered Ctrl+C wakes the program; a second one ends it with status 130. |
@@ -338,7 +339,7 @@ Errors are `-1` `InvalidArgument`, `-2` `NoService`, `-3` `NameTaken`, `-4` `End
 
 ## Structures
 
-All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
+All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs), except the audio records, which are defined in [`audio_abi.rs`](../kernel/shared/src/audio_abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
 
 | Structure | Layout on both x86-64 and ARMv6 |
 | --- | --- |
@@ -356,8 +357,25 @@ All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offse
 | `WifiNetwork` | `ssid[32]@0`, `bssid[6]@32`, `ssid_length:u8@38`, `channel:u8@39`, `rssi:i16@40`, two padding bytes, `security:u32@44`; size/alignment 48/4. |
 | `WifiCredentials` | `ssid[32]@0`, `ssid_length:u8@32`, `password[64]@33`, `password_length:u8@97`, two padding bytes, `security:u32@100`; size/alignment 104/4. |
 | `WifiStatus` | `state:u32@0`, `error:i32@4`, `count:u32@8`, `active:u32@12`; size/alignment 16/4. `active` is `u32::MAX` when no scanned network is active. |
+| `AudioRequest` | Nine `u64` fields at offsets 0–64 in declaration order (`version`, `operation`, `handle`, `format`, `buffer`, `frames`, `volume`, `state`, `reserved`); size/alignment 72/8. Used by call 136. |
+| `AudioFormat` | Four `u64` fields at offsets 0–24 (`sample_rate`, `channels`, `bits_per_sample`, `channel_order`); size/alignment 32/8. |
+| `AudioStreamState` | Thirteen `u64` fields at offsets 0–96 in declaration order; size/alignment 104/8. Used by audio open/configure/status. |
+| `AudioMix` | `format:AudioFormat@0`, `volume:u64@32`, `reserved:u64@40`; size/alignment 48/8. |
+| `AudioTiming` | Four `u64` fields at offsets 0–24 (`sample_rate`, `frames`, `start_us`, `duration_us`); size/alignment 32/8. |
 
-Shared compile-time assertions in `abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target.
+Shared compile-time assertions in `abi.rs` and `audio_abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target.
+
+## Audio contract
+
+Call 136 uses the versioned records above. `AudioFormat` describes signed little-endian PCM samples with 8, 16, 24, or 32 bits per sample, 1–8 channels, and a sample rate from 1 to 384,000 Hz. `channel_order` contains one four-bit channel identifier per channel, starting at the least significant nibble; identifiers 0–7 are left, right, center, LFE, surround left, surround right, side left, and side right. Unused nibbles and duplicate identifiers are invalid. A frame contains `channels * bits_per_sample / 8` bytes.
+
+The operations are open, configure, write, start, pause, resume, drain, stop, close, status, and set volume. A stream starts in `AUDIO_STATE_READY`, can run, pause, resume, drain, stop, and close; invalid transitions return `AudioError::InvalidState` (`-7`). `AUDIO_VOLUME_UNITY` is 65,536; volume is limited to 0–65,536. Mixing uses signed 16-bit samples, scales with 64-bit intermediate arithmetic, and saturates at the signed 16-bit limits. `AudioStreamState` reports queued and consumed frames plus underrun and overrun counters. Its `error` field contains a signed `AudioError` code in two's-complement `u64` representation.
+
+The playback core (#159) owns bounded kernel buffers. Each stream has a fixed capacity of at most 65,536 frames; a write is limited to that many whole frames and must fit the stream's frame size and the caller's readable buffer. The buffer never grows beyond its capacity. Writes are nonblocking: if fewer frames fit than requested, the kernel accepts the available prefix, returns its frame count, and increments `overruns` by the rejected remainder. If no frame fits, it returns `AudioError::Busy` (`-5`) and counts all requested frames as overruns. A zero-length write returns `0`.
+
+When a running stream has no queued frame at a device period, the backend outputs silence for that period and increments `underruns`; it does not stop the stream. `AUDIO_STATE_DRAINING` rejects writes and becomes `AUDIO_STATE_READY` when the queue is empty. `AUDIO_STOP` can interrupt draining and produces `AUDIO_STATE_STOPPED`. These rules are implemented and tested by #159, not by a hardware driver.
+
+A stream handle belongs to the process that opened it. When that process exits, is killed, or faults, the core must stop its streams, discard their queued frames, release their bounded buffers, and invalidate their handles. This cleanup is part of #159; this ABI package defines the required behavior but does not yet provide a stream table or device backend. Until then, valid calls return `AudioError::DeviceUnavailable` (`-6`). Capture, Bluetooth, HDMI audio, headset detection, DSP/ASRC/EQ, and runtime driver replacement are outside this contract.
 
 ## Direct traps, entry stubs, and 64-bit assumptions
 
@@ -376,7 +394,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 97 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
+The SDK has wrappers for all 123 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

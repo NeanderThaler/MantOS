@@ -2,10 +2,15 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use mantos_core::kernel_state as state;
 
-use crate::drivers::{serial, timer, vga};
+use crate::drivers::{serial, tco, timer, vga};
 use crate::process::Pc;
 use crate::{fs, process};
 use mantos_core::runtime;
+
+/// In the boot word: `kernel reload` started this kernel.
+pub const RELOADED_BIT: u16 = 0x4000;
+/// The bits of the boot word which name the kernel set.
+pub const SLOT_BITS: u16 = 0x3fff;
 
 static mut BOOT_STATE: state::State = state::State::stable(0, 0, 1, 3);
 /// This kernel is the update that is tried.
@@ -13,6 +18,8 @@ static TRIAL: AtomicBool = AtomicBool::new(false);
 /// An update failed, and this is the kernel from before.
 static RETURNED: AtomicBool = AtomicBool::new(false);
 static CONFIRMED: AtomicBool = AtomicBool::new(false);
+/// `kernel reload` started this kernel.
+static RELOADED: AtomicBool = AtomicBool::new(false);
 static mut SELECTED_SLOT: u8 = u8::MAX;
 
 pub fn report(text: &str) {
@@ -35,7 +42,7 @@ fn write_state(value: state::State) -> bool {
 }
 
 fn selected_slot(selected_set: u16) -> u8 {
-    let slot = selected_set & 0x7fff;
+    let slot = selected_set & SLOT_BITS;
     match slot {
         1 => 0,
         2 => 1,
@@ -46,7 +53,22 @@ fn selected_slot(selected_set: u16) -> u8 {
 
 pub fn initialize_early(selected_set: u16) {
     TRIAL.store(selected_set & 0x8000 != 0, Ordering::Release);
+    RELOADED.store(selected_set & RELOADED_BIT != 0, Ordering::Release);
     unsafe { SELECTED_SLOT = selected_slot(selected_set) };
+}
+
+/// Arms the watchdog for a trial, once device registers can be mapped. A
+/// reloaded kernel finds it armed by the one before.
+pub fn watch() {
+    let trial = TRIAL.load(Ordering::Acquire);
+    if !trial && !RELOADED.load(Ordering::Acquire) {
+        if tco::has_reset() {
+            report("boot: the watchdog reset the PC\n");
+        }
+        tco::stop();
+    } else if trial && !tco::arm() {
+        report("boot: no watchdog; a hanging kernel needs the reset button\n");
+    }
 }
 
 pub fn initialize(selected_set: u16) {
@@ -122,6 +144,12 @@ fn programs_work() -> bool {
 
 extern "C" fn confirm_thread() {
     crate::sched::wait_event_kind(500, 0);
+    if RELOADED.load(Ordering::Acquire) {
+        CONFIRMED.store(true, Ordering::Release);
+        tco::stop();
+        report("boot: reloaded kernel confirmed\n");
+        return;
+    }
     let current = unsafe { BOOT_STATE };
     if !TRIAL.load(Ordering::Acquire) {
         if state::rollback(current).is_some_and(write_state) {
@@ -135,6 +163,7 @@ extern "C" fn confirm_thread() {
         process::restart();
     }
     CONFIRMED.store(true, Ordering::Release);
+    tco::stop();
     report(if state::commit(current).is_some_and(write_state) {
         "boot: update confirmed; current and fallback rotated\n"
     } else {
@@ -143,7 +172,10 @@ extern "C" fn confirm_thread() {
 }
 
 pub fn spawn_confirmation() {
-    if TRIAL.load(Ordering::Acquire) || RETURNED.load(Ordering::Acquire) {
+    if TRIAL.load(Ordering::Acquire)
+        || RETURNED.load(Ordering::Acquire)
+        || RELOADED.load(Ordering::Acquire)
+    {
         crate::sched::spawn(confirm_thread);
     }
 }
@@ -316,10 +348,15 @@ pub fn install(source: &str) -> i64 {
 }
 
 pub fn fault_reset() {
-    if CONFIRMED.load(Ordering::Acquire) || !TRIAL.load(Ordering::Acquire) {
+    let trial = TRIAL.load(Ordering::Acquire);
+    if CONFIRMED.load(Ordering::Acquire) || !(trial || RELOADED.load(Ordering::Acquire)) {
         return;
     }
-    report("boot: kernel fault before update confirmation; next boot rolls back\n");
+    report(if trial {
+        "boot: kernel fault before update confirmation; next boot rolls back\n"
+    } else {
+        "boot: fault in the reloaded kernel; the installed one starts next\n"
+    });
     report("boot: resetting PC\n");
     timer::delay_milliseconds(2000);
     process::restart_without_flush();
