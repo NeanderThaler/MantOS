@@ -127,8 +127,6 @@ fn parse_structure(
     let mut branch: &[u8] = b"";
     let mut root_seen = false;
     let mut root_open = false;
-    let mut ended = false;
-
     loop {
         let token = word(structure, position)?;
         position = position.checked_add(4)?;
@@ -225,13 +223,12 @@ fn parse_structure(
                 if depth != 0 || !root_seen || root_open {
                     return None;
                 }
-                ended = true;
                 break;
             }
             _ => return None,
         }
     }
-    if !ended || !structure.get(position..)?.iter().all(|byte| *byte == 0) {
+    if !structure.get(position..)?.iter().all(|byte| *byte == 0) {
         return None;
     }
     Some(())

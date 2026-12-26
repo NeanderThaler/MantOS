@@ -526,7 +526,7 @@ fn creates_a_file_in_the_final_directory_slot() {
 
 #[test]
 fn updates_only_the_active_fat_when_mirroring_is_disabled() {
-    let mut fat = mounted();
+    let fat = mounted();
     let inactive_before = fat_copy_snapshot(&fat, FAT_LBA);
     let device = fat.into_inner();
     let bpb = PARTITION_LBA as usize * SECTOR_SIZE;

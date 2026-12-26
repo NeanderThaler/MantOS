@@ -16,6 +16,8 @@ use super::{mct, Mmio, Registers};
 
 #[path = "wifi_chip.rs"]
 mod chip;
+// Only the hardware code loads the firmware.
+#[cfg_attr(not(any(target_arch = "arm", test)), allow(dead_code))]
 #[path = "wifi_fw.rs"]
 mod firmware;
 #[path = "wifi_nvram.rs"]
