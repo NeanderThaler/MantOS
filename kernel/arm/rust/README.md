@@ -12,7 +12,6 @@ Every command below builds locally. It does not stage a file or reboot the Pi. A
 | `mantos-arm.bin` | Early Rust entry and two long ACT flashes | `make arm-check` |
 | `mantos-log-probe.bin`, `mantos-log-write.bin` | Read-only log probe; `WRITE=1` appends one record | `make arm-native-log-check` |
 | `mantos-display.bin` | Draw and read back an ST7789 test picture | `make arm-display-check` |
-| `mantos-hid.bin` | Enumerate USB HID devices and fill input queues | Build only; a USB model is needed next |
 | `mantos-ethernet.bin` | USB Ethernet diagnostic with a configured peer | `make arm-ethernet-check` |
 | `mantos-ethernet-log.bin` | Ethernet diagnostic with up to ten SD log records | `make arm-ethernet-log-check` |
 | `mantos-selftest.bin` | Threads, memory protection and the PC test programs | `make arm-selftest-check` |
@@ -51,7 +50,7 @@ make arm-check
 
 ## Firmware layout and code organization
 
-The firmware enters at physical address `0x8000` in ARM state. Both linker scripts reserve a 16 KiB stack. [kernel.ld](../kernel.ld) limits the early image, BSS and stack to 64 KiB. [native-log.ld](../native-log.ld) gives self-test and system images a 3 MiB limit; native-log, HID and logged-Ethernet images have a 256 KiB limit. [build.rs](build.rs) selects the script and limit.
+The firmware enters at physical address `0x8000` in ARM state. Both linker scripts reserve a 16 KiB stack. [kernel.ld](../kernel.ld) limits the early image, BSS and stack to 64 KiB. [native-log.ld](../native-log.ld) gives self-test and system images a 3 MiB limit; native-log and logged-Ethernet images have a 256 KiB limit. [build.rs](build.rs) selects the script and limit.
 
 - [board.rs](src/board.rs) and [mmio.rs](src/mmio.rs): device tree, watchdog and registers.
 - [gpio.rs](src/gpio.rs), [spi.rs](src/spi.rs) and [st7789.rs](src/st7789.rs): display drivers.
@@ -142,16 +141,6 @@ The image resets and initializes the 240×240 panel, draws the test picture, rea
 Use the common report table above: steady means pass, and one to four groups mean initialization, drawing, panel status or pixels.
 
 To verify a later approved run from Linux, [pi_panel.py](../../../tools/pi_panel.py) fills the panel, reads it back and can show the last picture without writing pixels. [check_display.py](../check_display.py) saves the pixels predicted by the emulator.
-
-## USB HID diagnostic
-
-```sh
-make arm-hid
-```
-
-This builds `mantos-hid.bin` under `target/hid/`. It enumerates a root device or the B+ hub, polls boot keyboard and mouse reports, and fills the bounded input queues through [input.rs](src/input.rs). It does not start the scheduler or install input system calls. It is not an end-to-end input service.
-
-`build.py --hid --check` is intentionally unsupported. A USB peripheral model is required before adding that check. The image writes `HID_RESULT` for inspection and then stalls, so the watchdog resets it after about 12 seconds. No physical USB input pass is claimed here.
 
 ## Ethernet diagnostics
 
