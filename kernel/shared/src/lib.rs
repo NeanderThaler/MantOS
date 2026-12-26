@@ -41,6 +41,7 @@ pub mod random;
 pub mod runtime;
 pub mod read_only;
 pub mod sched;
+pub mod screen;
 pub mod settings;
 pub mod sha256;
 pub mod switching;
