@@ -174,6 +174,8 @@ fn free_table<P: Pages>(pages: &mut P, table: u64, level: usize) {
 
 /// Frees all memory of the program except the first table. It must not run any
 /// more.
+// Its tables are not in CR3, and loading CR3 empties the processor's caches (no PCID
+// is used). So the processor cannot use them, and they may be freed in any order.
 pub fn release<P: Pages>(pages: &mut P, root: u64) {
     for index in 0..256 {
         if let Some(entry) = pages.read(root, index) {
@@ -252,9 +254,10 @@ impl<P: Pages> AddressSpace<P> {
             {
                 break;
             }
+            // The processor may use the table until it forgets it, and `free` writes into it.
+            self.pages.forget(address);
             self.pages.free(table);
             unsafe { (*self.process).page_table_pages -= 1 };
-            self.pages.forget(address);
         }
     }
 
