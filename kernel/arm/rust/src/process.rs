@@ -6,6 +6,7 @@ use core::ptr::addr_of_mut;
 
 use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::graphics;
+use mantos_core::input::{mouse_bytes, MOUSE_EVENT_BYTES};
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
 use mantos_core::process::{EndReason, Process, ProcessTable, EXIT_FAULT};
@@ -505,17 +506,13 @@ fn read_mouse(address: u64) -> u64 {
     if screen::canvas_of(current_id()).is_none() {
         return 0;
     }
-    let Some(mut output) = Pi::user_buffer(address, 10, true) else {
+    let Some(mut output) = Pi::user_buffer(address, MOUSE_EVENT_BYTES, true) else {
         return 0;
     };
     let Some(event) = crate::input::read_mouse() else {
         return 0;
     };
-    let mut bytes = [0; 10];
-    bytes[..2].copy_from_slice(&event.dx.to_le_bytes());
-    bytes[2..4].copy_from_slice(&event.dy.to_le_bytes());
-    bytes[4..8].copy_from_slice(&[event.left, event.right, event.middle, event.overflow].map(u8::from));
-    bytes[8..].copy_from_slice(&event.wheel.to_le_bytes());
+    let bytes = mouse_bytes(event);
     unsafe { (*output).copy_from_slice(&bytes) };
     1
 }
