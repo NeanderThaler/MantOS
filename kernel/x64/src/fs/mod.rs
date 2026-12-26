@@ -124,6 +124,7 @@ pub fn mount_usb(files: &'static mut dyn FileSystem) {
     crate::sched::release();
 }
 
+#[cfg(all(not(test), target_os = "none"))]
 pub fn flush_disk() {
     if let Some(mut files) = file_system() {
         if let Some(disk) = files.disk() {

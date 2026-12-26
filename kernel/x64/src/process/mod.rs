@@ -235,10 +235,6 @@ pub fn start(path: &str) -> Result<u32, i32> {
     runtime::start::<Pc>(path, &[])
 }
 
-pub fn exit_active(status: i32) -> ! {
-    runtime::exit::<Pc>(status)
-}
-
 pub fn fault_active() -> ! {
     runtime::exit_with_reason::<Pc>(EXIT_FAULT, EndReason::Fault)
 }

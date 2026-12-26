@@ -248,6 +248,8 @@ impl Target for Pi {
     }
 
     fn files_at<R>(path: &str, operation: impl FnOnce(&mut dyn FileSystem) -> R) -> Option<R> {
+        #[cfg(not(feature = "usb-thread"))]
+        let _ = path;
         #[cfg(feature = "usb-thread")]
         if is_usb_path(path) {
             let saved = interrupt_save();
@@ -378,7 +380,7 @@ fn read_mouse(address: u64) -> u64 {
         return 0;
     };
     let bytes = mouse_bytes(event);
-    unsafe { (*output).copy_from_slice(&bytes) };
+    (*output).copy_from_slice(&bytes);
     1
 }
 
