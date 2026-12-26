@@ -1,3 +1,5 @@
+use mantos_core::pages::PAGE_SIZE;
+
 pub const IMAGE_START: u64 = 0x400000;
 pub const IMAGE_END: u64 = 0x500000;
 pub const LARGE_IMAGE_START: u64 = 0x10000000;
@@ -11,6 +13,13 @@ pub const CONTEXT_END: u64 = CONTEXT_START + 34 * 4096;
 pub const IMAGE_LIMIT: u64 = 128 * 1024 * 1024;
 pub const ANON_START: u64 = 1 << 39;
 pub const USER_CANONICAL_END: u64 = 1 << 47;
+
+/// Whether a program may get stack at this address. The lowest page of a stack
+/// stays closed.
+pub fn stack_page_allowed(address: u64) -> bool {
+    (address >= STACK_START + PAGE_SIZE && address < STACK_END)
+        || (address >= LARGE_STACK_START + PAGE_SIZE && address < LARGE_STACK_END)
+}
 
 pub fn valid_interval(address: u64, length: usize) -> bool {
     if length == 0 {
@@ -52,6 +61,26 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_stack_addresses_above_the_guard_page_can_grow() {
+        assert!(!stack_page_allowed(0));
+        assert!(!stack_page_allowed(STACK_START));
+        assert!(!stack_page_allowed(STACK_START + PAGE_SIZE - 1));
+        assert!(stack_page_allowed(STACK_START + PAGE_SIZE));
+        assert!(stack_page_allowed(STACK_START + PAGE_SIZE + 1));
+        assert!(stack_page_allowed(STACK_END - 1));
+        assert!(!stack_page_allowed(STACK_END));
+        assert!(!stack_page_allowed(u64::MAX));
+    }
+
+    #[test]
+    fn anonymous_range_is_canonical_and_page_aligned() {
+        assert_eq!(ANON_START, 1u64 << 39);
+        assert_eq!(USER_CANONICAL_END, 1u64 << 47);
+        assert!(valid_interval(ANON_START, PAGE_SIZE as usize));
+        assert!(!valid_interval(USER_CANONICAL_END - 1, 2));
+    }
 
     #[test]
     fn accepts_image_and_stack_boundaries() {
