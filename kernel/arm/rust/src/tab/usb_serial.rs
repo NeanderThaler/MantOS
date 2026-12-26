@@ -14,6 +14,7 @@ use mantos_core::terminal::Terminals;
 use super::ram_console::{self, Reader};
 use super::usb_cdc::Cdc;
 use super::usb_dwc3::Dwc3;
+use super::charger::Charger;
 use super::usb_power::{self, micros};
 use crate::console::Console;
 use crate::interrupts::{interrupt_restore, interrupt_save};
@@ -250,6 +251,8 @@ pub fn flush() {
 
 pub extern "C" fn thread() {
     usb_power::prepare();
+    let mut charger = Charger::new();
+    let mut charged_at = micros();
     let Some(usb) = Dwc3::start() else {
         let _ = writeln!(Console, "USB: not available");
         return;
@@ -263,6 +266,10 @@ pub extern "C" fn thread() {
     let mut reports = 0;
     loop {
         let busy = with_port(Port::step).unwrap_or(false);
+        if micros().wrapping_sub(charged_at) >= 1_000_000 {
+            charged_at = micros();
+            usb_power::charge(&mut charger);
+        }
         // While no program on the PC listens, say now and then how far it got.
         if reports < 10 && micros().wrapping_sub(report_at) >= 3_000_000 {
             report_at = micros();

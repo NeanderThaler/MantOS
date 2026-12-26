@@ -22,7 +22,10 @@ use mantos_arm_smoke::{
     memory, native_card, network, platform,
     process::{self, Pi},
     sched, screen,
-    tab::{storage, ui},
+    tab::{
+        battery_guard::{self, Action, Guard},
+        storage, ui, usb_power, Mmio,
+    },
 };
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
@@ -399,6 +402,27 @@ fn confirm_card_kernel() {
     }
 }
 
+/// Warns of a low battery, and switches off before it is empty.
+fn guard_battery(guard: &mut Guard, ui: &mut ui::Ui, now: u64) {
+    let Some((percent, mv, ma)) = usb_power::battery_state() else {
+        return;
+    };
+    match guard.step(percent, mv, ma) {
+        Some(Action::Warn) => {
+            let _ = writeln!(Console, "Battery: low, {percent} %");
+            ui.wake(now);
+        }
+        Some(Action::SwitchOff) => {
+            let _ = writeln!(Console, "Battery: empty ({percent} %, {mv} mV); switching off");
+            storage::flush_log(true);
+            ui::switch_screen(false);
+            // SAFETY: The power management unit is mapped at its address.
+            battery_guard::power_off(&mut unsafe { Mmio::new(battery_guard::PMU_BASE) });
+        }
+        None => {}
+    }
+}
+
 fn run() -> Result<(), Stage> {
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
     let _ = writeln!(
@@ -424,11 +448,14 @@ fn run() -> Result<(), Stage> {
         let _ = runtime::start::<Pi>("/bin/telnetd", &[]);
     }
     let mut ui = ui::Ui::new(ticks());
+    let mut guard = Guard::new();
     let mut scheduled = SCHEDULE.iter().peekable();
     let mut pictures = screen::pictures();
     let mut answered = ticks();
     let mut second = 0;
     let mut address = 0;
+    #[cfg(wifi_firmware)]
+    let mut reached = false;
     loop {
         let now = ticks();
         if screen::pictures() != pictures {
@@ -447,13 +474,18 @@ fn run() -> Result<(), Stage> {
             let [a, b, c, d] = ip.to_be_bytes();
             let _ = writeln!(Console, "Network: address {a}.{b}.{c}.{d}");
             if ip != 0 {
+                #[cfg(wifi_firmware)]
+                {
+                    reached = true;
+                }
                 confirm_card_kernel();
             }
         }
-        // A new kernel without network could not be replaced from the PC. A
+        // A new kernel without network could not be replaced from the PC. One
+        // which has had an address works, even if the Wi-Fi drops later, and a
         // confirmed one from the card may run where there is no network.
         #[cfg(wifi_firmware)]
-        if address == 0
+        if !reached
             && now >= NETWORK_TICKS
             && mantos_arm_smoke::tab::reload::is_trial()
             && mantos_arm_smoke::tab::reload::source() != mantos_arm_smoke::tab::reload::Source::Card
@@ -483,6 +515,9 @@ fn run() -> Result<(), Stage> {
                 confirm_card_kernel();
             }
             storage::flush_log(false);
+            if second % 10 == 0 {
+                guard_battery(&mut guard, &mut ui, now);
+            }
         }
         if let Some(&(_, path, arguments)) = scheduled.next_if(|&&(start, ..)| now >= start * SECOND)
         {

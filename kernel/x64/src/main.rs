@@ -26,6 +26,7 @@ mod shell;
 mod host_stubs;
 
 use drivers::{ata::AtaDrive, serial, timer, vga};
+use mantos_core::files::FileSystem;
 
 extern "C" fn shell_thread() {
     shell::run();
@@ -148,7 +149,7 @@ extern "C" fn kernel_main() -> ! {
     };
     let fat_ok = if fat_ok {
         fs::file_system()
-            .and_then(|mut fat| fat.read_file("KERNEL.SYS", &mut file_data))
+            .and_then(|mut fat| fat.read("KERNEL.SYS", &mut file_data))
             .is_some()
     } else {
         false

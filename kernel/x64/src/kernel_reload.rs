@@ -1,14 +1,17 @@
 //! `kernel reload`: starts another kernel image without a reset. Nothing is
 //! written to the disk, so after a reset the installed kernel starts again.
 
+#[cfg(all(not(test), target_os = "none"))]
 use mantos_core::files::FileSystem;
 use mantos_core::kernel_state as state;
+#[cfg(any(test, target_os = "none"))]
 use mantos_core::sha256::Sha256;
 
 /// The image is loaded here, and it and its BSS stay below the boot stack.
 const LOAD_ADDRESS: u64 = 0x10_0000;
 const LIMIT: u64 = 0x2e_0000 - LOAD_ADDRESS;
 /// The end of a whole kernel image.
+#[cfg(any(test, target_os = "none"))]
 const END_MARK: &[u8; 8] = b"MNTOSEND";
 const PAGE: usize = 4096;
 /// The pages of the largest image, listed in one further page.
@@ -16,16 +19,20 @@ const PAGES: usize = LIMIT as usize / PAGE;
 const _: () = assert!(PAGES * 8 <= PAGE);
 
 pub const UNREADABLE: i64 = -1;
+#[cfg(any(test, target_os = "none"))]
 pub const WRONG_DIGEST: i64 = -2;
+#[cfg(any(test, target_os = "none"))]
 pub const NOT_A_KERNEL: i64 = -3;
 
 /// Looks at an image piece by piece: its size, its end and its SHA-256.
+#[cfg(any(test, target_os = "none"))]
 pub struct Check {
     hash: Sha256,
     length: u64,
     end: [u8; 8],
 }
 
+#[cfg(any(test, target_os = "none"))]
 impl Check {
     pub fn new() -> Self {
         Self { hash: Sha256::new(), length: 0, end: [0; 8] }
@@ -59,10 +66,10 @@ fn update_pending() -> bool {
         .and_then(|mut files| {
             let disk = files.disk()?;
             // Nothing on a disk in memory outlives a restart, so nothing waits there.
-            if matches!(disk.shared().device(), crate::fs::PcDisk::Ram(_)) {
+            if matches!(disk.device(), crate::fs::PcDisk::Ram(_)) {
                 return None;
             }
-            state::read_state(disk.shared())
+            state::read_state(disk)
         })
         .is_some_and(|current| current.trial != state::STATE_STABLE)
 }

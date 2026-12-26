@@ -229,6 +229,12 @@ impl Blank {
         ignore
     }
 
+    /// Switches the screen on, as an input does.
+    pub fn wake(&mut self, now: u64) {
+        self.off = false;
+        self.used = now;
+    }
+
     pub fn tick(&mut self, now: u64) {
         if self.after != 0 && now - self.used >= self.after {
             self.off = true;
