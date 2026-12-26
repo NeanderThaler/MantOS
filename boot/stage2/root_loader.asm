@@ -1,3 +1,7 @@
+; The pre-kernel's page tables start here (Loader64.cpp); a loaded file must end
+; below. A test of the kernel (page_tables.rs) compares the address.
+%define PAGE_TABLES_START 0x70000
+
 ; Load the root file named in SI (11 bytes) to a linear address in EDX.
 ; DS must be zero. The file size and chain are checked before entry.
 root_read_sector:
@@ -163,7 +167,7 @@ root_load_file:
     mov eax, edx
     add eax, [loader_size]
     jc loader_error
-    cmp eax, 0x70000
+    cmp eax, PAGE_TABLES_START
     ja loader_error
     mov dword [loader_steps], 0
     mov dword [loader_done], 0

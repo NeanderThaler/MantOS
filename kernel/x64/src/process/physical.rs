@@ -1,3 +1,4 @@
+use crate::arch::x86_64::page_tables::KERNEL_PML4;
 use mantos_core::blocks::{BlockAccess, BlockAllocator};
 use mantos_core::pages::{MemoryRegion, PAGE_SIZE};
 
@@ -6,7 +7,6 @@ pub(crate) const DIRECT_MAP_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
 const DIRECT_MAP_BLOCK_SIZE: u64 = 2 * 1024 * 1024;
 const DIRECT_MAP_GIB: u64 = 1024 * 1024 * 1024;
 const DIRECT_MAP_PML4_INDEX: usize = 256;
-const KERNEL_PML4: u64 = 0x70000;
 const DIRECT_PDPT: u64 = 0x80_0000;
 const DIRECT_PD_BASE: u64 = DIRECT_PDPT + PAGE_SIZE;
 const DIRECT_TABLES_END: u64 = 0x84_1000;
