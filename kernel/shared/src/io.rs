@@ -1748,7 +1748,7 @@ mod tests {
     use std::vec::Vec;
 
     fn owner() -> u32 {
-        <Machine as Target>::current_id()
+        <Machine as crate::switching::Threads>::current_id()
     }
 
     fn close(handle: u32) {

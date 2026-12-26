@@ -16,6 +16,7 @@ use crate::process::{
     EndReason, Error, Process, ProcessTable, Processes, Streams, Wait, ANY_THREAD, EXIT_INTERRUPT,
 };
 use crate::sched::{State, EVENT_KEY, FIRST_PROCESS_THREAD};
+use crate::switching::Threads;
 use crate::terminal::Terminals;
 
 // Results of the system calls that start, wait for and stop processes.
@@ -146,60 +147,12 @@ impl<T: Target> Drop for UserBuffer<T> {
 }
 
 /// What processes need from the processor and the drivers of a target.
-pub trait Target: Sized {
+pub trait Target: Threads {
     type Files: FileSystem;
     type Console: Console;
-    /// The size of the kernel stack of each thread.
-    const STACK_SIZE: usize;
 
-    /// Disables interrupts and returns the previous state.
-    fn interrupt_save() -> usize;
-    fn interrupt_restore(saved: usize);
-    fn enable_interrupts();
-
-    fn current_thread() -> usize;
-    /// The process-table record of the running thread, including additional threads.
-    fn current_thread_process() -> usize;
-    /// The number returned by `THREAD_NUMBER` for the running thread.
-    fn current_thread_number() -> u32;
     /// Writes one kernel diagnostic line.
     fn log(text: &str);
-    /// The number of the running process, or `None` in a kernel thread.
-    fn current_process() -> Option<usize>;
-    fn current_id() -> u32;
-    fn process_state(process: usize) -> State;
-    fn yield_now();
-    /// Prevents a thread switch without disabling interrupts.
-    fn hold();
-    /// Releases one hold and performs a switch that waited for it.
-    fn release();
-    /// Clears scheduler holds without performing a switch.
-    fn clear_hold();
-    fn block_current();
-    fn wake(thread: usize);
-    fn wait_event(ticks: u32) -> bool;
-    /// Like [`wait_event`](Self::wait_event), but only for the kinds in `mask`.
-    fn wait_event_kind(ticks: u32, mask: u32) -> bool;
-    /// Tells the threads interested in one event kind that it may have changed.
-    fn notify(kind: u32);
-    /// Keeps events for the next wait of the running thread.
-    fn return_event(mask: u32);
-    /// Makes the thread of a loaded process ready to run. Returns `false` if there
-    /// is no memory for it.
-    fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool;
-    /// Starts an additional thread in the address space of its program.
-    fn start_additional_thread(
-        thread: usize,
-        id: u32,
-        memory: &Process,
-        start: ThreadStart,
-    ) -> bool;
-    /// Stops the thread of another process.
-    fn stop_thread(process: usize);
-    /// Makes the thread of an ended process available again.
-    /// Returns how many bytes of its kernel stack the thread used at most.
-    fn release_thread(process: usize) -> usize;
-    fn exit_thread() -> !;
 
     /// Used with interrupts disabled, and not kept across a switch.
     fn table() -> *mut ProcessTable;
@@ -341,15 +294,9 @@ pub trait Target: Sized {
     /// Releases everything a process holds except its memory.
     fn release_resources(id: u32);
 
-    /// Memory for the kernel: `4096 << order` bytes, aligned to their size.
-    fn allocate_block(order: usize) -> Option<*mut u8>;
-    fn free_block(block: *mut u8, order: usize);
-
     /// All memory for processes and their records, and how much of it is in use.
     fn total_memory() -> u64;
     fn used_memory() -> u64;
-    /// All timer ticks and those spent idle.
-    fn cpu_stats() -> (u64, u64);
     fn now() -> u64 {
         Self::cpu_stats().0
     }
@@ -1229,6 +1176,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::files::{RamEntry, RamFileSystem};
+    use crate::switching::Hardware;
     use std::boxed::Box;
     use std::cell::RefCell;
     use std::string::String;
@@ -1484,10 +1432,7 @@ pub(crate) mod tests {
         std::alloc::Layout::from_size_align(4096 << order, 4096 << order).unwrap()
     }
 
-    impl Target for Machine {
-        type Files = RamFileSystem<'static>;
-        type Console = Self;
-
+    impl Hardware for Machine {
         fn interrupt_save() -> usize {
             machine(|machine| {
                 let saved = usize::from(machine.interrupts_disabled);
@@ -1501,11 +1446,29 @@ pub(crate) mod tests {
         fn enable_interrupts() {
             machine(|machine| machine.interrupts_disabled = false);
         }
-        fn log(text: &str) {
-            machine(|machine| machine.printed.push_str(text));
+        fn allocate_block(order: usize) -> Option<*mut u8> {
+            machine(|machine| {
+                machine.available = machine.available.checked_sub(1)?;
+                machine.blocks += 1;
+                Some(unsafe { std::alloc::alloc(block_layout(order)) })
+            })
         }
+        fn free_block(block: *mut u8, order: usize) {
+            machine(|machine| machine.blocks -= 1);
+            unsafe { std::alloc::dealloc(block, block_layout(order)) };
+        }
+    }
+
+    impl Threads for Machine {
+        const STACK_SIZE: usize = 16384;
         fn current_thread() -> usize {
             0
+        }
+        fn current_thread_process() -> usize {
+            machine(|machine| machine.current.unwrap_or(0))
+        }
+        fn current_thread_number() -> u32 {
+            machine(|machine| machine.current_id)
         }
         fn current_process() -> Option<usize> {
             machine(|machine| {
@@ -1513,12 +1476,6 @@ pub(crate) mod tests {
                     *index < machine.table.len() && machine.table.get(*index).id != 0
                 }).map(|index| machine.table.program_index(index))
             })
-        }
-        fn current_thread_process() -> usize {
-            machine(|machine| machine.current.unwrap_or(0))
-        }
-        fn current_thread_number() -> u32 {
-            machine(|machine| machine.current_id)
         }
         fn current_id() -> u32 {
             machine(|machine| machine.current_id)
@@ -1582,11 +1539,11 @@ pub(crate) mod tests {
             }
             Self::wait_event(ticks)
         }
-        fn now() -> u64 {
-            machine(|machine| machine.ticks)
-        }
         fn notify(_kind: u32) {}
         fn return_event(_mask: u32) {}
+        fn cpu_stats() -> (u64, u64) {
+            (100, 25)
+        }
         fn start_thread(process: usize, _: u32, _: &Process, _: u64) -> bool {
             machine(|machine| {
                 if machine.startable {
@@ -1599,6 +1556,7 @@ pub(crate) mod tests {
         }
         fn start_additional_thread(
             thread: usize,
+            _: usize,
             _: u32,
             _: &Process,
             _: ThreadStart,
@@ -1619,7 +1577,6 @@ pub(crate) mod tests {
                 machine.states[process] = State::Exited;
             });
         }
-        const STACK_SIZE: usize = 16384;
         fn release_thread(process: usize) -> usize {
             machine(|machine| {
                 assert_eq!(machine.states[process], State::Exited, "still uses its stack");
@@ -1629,6 +1586,18 @@ pub(crate) mod tests {
         }
         fn exit_thread() -> ! {
             panic!("thread ended")
+        }
+    }
+
+    impl Target for Machine {
+        type Files = RamFileSystem<'static>;
+        type Console = Self;
+
+        fn log(text: &str) {
+            machine(|machine| machine.printed.push_str(text));
+        }
+        fn now() -> u64 {
+            machine(|machine| machine.ticks)
         }
         fn table() -> *mut ProcessTable {
             machine(|machine| &mut machine.table as *mut ProcessTable)
@@ -1679,17 +1648,6 @@ pub(crate) mod tests {
             machine(|machine| machine.freed.push(process.page_directory));
         }
         fn release_resources(_: u32) {}
-        fn allocate_block(order: usize) -> Option<*mut u8> {
-            machine(|machine| {
-                machine.available = machine.available.checked_sub(1)?;
-                machine.blocks += 1;
-                Some(unsafe { std::alloc::alloc(block_layout(order)) })
-            })
-        }
-        fn free_block(block: *mut u8, order: usize) {
-            machine(|machine| machine.blocks -= 1);
-            unsafe { std::alloc::dealloc(block, block_layout(order)) };
-        }
         fn total_memory() -> u64 {
             1 << 24
         }
@@ -1697,9 +1655,6 @@ pub(crate) mod tests {
             locked::<Self, _>(|table| {
                 table.used().map(|index| table.get(index).memory_bytes()).sum()
             })
-        }
-        fn cpu_stats() -> (u64, u64) {
-            (100, 25)
         }
         /// The only machine on its network: it receives what it sends.
         fn network<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
