@@ -4,7 +4,7 @@
 //! Tables made here carry [`page_table::DYNAMIC_TABLE`]. Only these are changed
 //! and freed; other entries belong to the kernel.
 
-use mantos_core::extra_memory::PageTables;
+use mantos_core::extra_memory::{Area, PageTables};
 use mantos_core::process::Process;
 
 use super::page_table::{
@@ -27,6 +27,8 @@ pub trait Pages {
     fn forget(&mut self, address: u64);
     /// Lets waiting interrupts happen.
     fn pause(&mut self) {}
+    /// The bytes that all programs share.
+    fn memory(&self) -> u64;
 }
 
 fn indices(address: u64) -> [usize; 4] {
@@ -311,20 +313,53 @@ impl<P: Pages> AddressSpace<P> {
         self.pages.forget(address);
         if !shared {
             self.pages.free(entry & ADDRESS_MASK);
-            unsafe { (*self.process).extra_pages -= 1 };
         }
         self.prune_empty_tables(address);
         true
     }
+}
 
-    /// Removes a shared mapping without freeing its page.
-    pub fn unmap_shared(&mut self, address: u64) -> bool {
+impl<P: Pages> PageTables for AddressSpace<P> {
+    fn record(&mut self) -> *mut Process {
+        self.process
+    }
+
+    fn area(&mut self) -> Area {
+        Area {
+            start: range::ANON_START,
+            end: range::USER_CANONICAL_END,
+            next: unsafe { (*self.process).extra_next },
+            memory: self.pages.memory(),
+        }
+    }
+
+    fn is_free(&mut self, address: u64) -> bool {
+        self.state(address) == PageState::Free
+    }
+
+    fn is_mapped(&mut self, address: u64) -> bool {
+        self.own_leaf(address)
+            .is_some_and(|(_, entry)| user_entry(entry) || guard_entry(entry))
+    }
+
+    fn map(&mut self, address: u64, writable: bool, executable: bool) -> bool {
+        self.map_new(address, page_table::user_page(writable, executable))
+    }
+
+    fn unmap(&mut self, address: u64) -> bool {
+        self.remove(address, false)
+    }
+
+    fn share(&mut self, address: u64, page: u64, writable: bool) -> bool {
+        let flags = page_table::user_page(writable, false) | page_table::SHARED_PAGE;
+        self.map_page(address, page, flags)
+    }
+
+    fn unshare(&mut self, address: u64) -> bool {
         self.remove(address, true)
     }
 
-    /// Closes a page to the program without freeing it. Returns false if the
-    /// program has no page of its own there.
-    pub fn guard_page(&mut self, address: u64) -> bool {
+    fn guard(&mut self, address: u64) -> bool {
         let Some((table, entry)) = self.own_leaf(address) else { return false };
         if entry & PRESENT == 0
             || entry & page_table::SHARED_PAGE != 0
@@ -343,47 +378,20 @@ impl<P: Pages> AddressSpace<P> {
         true
     }
 
-    pub fn is_guard(&self, address: u64) -> bool {
+    fn is_guarded(&mut self, address: u64) -> bool {
         self.own_leaf(address).is_some_and(|(_, entry)| guard_entry(entry))
     }
 
-    /// Adds the page of stack at this address, which may be there already.
-    /// Returns false if the program cannot continue. It counts as extra memory.
-    pub fn grow_stack(&mut self, address: u64) -> bool {
-        if !range::stack_page_allowed(address) {
-            return false;
-        }
-        if loaded_physical(&self.pages, self.root, address).is_some() {
-            return true;
-        }
-        if !self.map_new(address, page_table::user_page(true, false)) {
-            return false;
-        }
-        unsafe { (*self.process).extra_pages += 1 };
-        true
-    }
-}
-
-impl<P: Pages> PageTables for AddressSpace<P> {
-    fn is_free(&mut self, address: u64) -> bool {
-        self.state(address) == PageState::Free
+    fn may_access(&mut self, address: u64, write: bool) -> bool {
+        physical_address(&self.pages, self.root, address, write).is_some()
     }
 
-    fn is_mapped(&mut self, address: u64) -> bool {
-        self.own_leaf(address)
-            .is_some_and(|(_, entry)| user_entry(entry) || guard_entry(entry))
+    fn is_stack(&mut self, address: u64) -> bool {
+        range::stack_page_allowed(address)
     }
 
-    fn map(&mut self, address: u64) -> bool {
-        if !self.map_new(address, page_table::user_page(true, false)) {
-            return false;
-        }
-        unsafe { (*self.process).extra_pages += 1 };
-        true
-    }
-
-    fn unmap(&mut self, address: u64) -> bool {
-        self.remove(address, false)
+    fn has_stack_page(&mut self, address: u64) -> bool {
+        loaded_physical(&self.pages, self.root, address).is_some()
     }
 
     fn pause(&mut self) {
