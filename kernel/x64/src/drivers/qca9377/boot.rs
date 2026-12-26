@@ -194,6 +194,8 @@ impl<T: Transport> Boot<'_, '_, T> {
 }
 
 /// Uploads the firmware and starts it. It then announces itself over HTC.
+/// Keep the BMI command buffers out of the USB probe's stack frame.
+#[inline(never)]
 pub fn start<T: Transport>(
     transport: &mut T,
     firmware: &Firmware,
