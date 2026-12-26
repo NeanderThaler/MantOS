@@ -16,6 +16,7 @@ use super::reload_image::{self, Refused};
 /// picture of the desktop, in cached memory.
 pub const STAGE: usize = 0x2050_0000;
 /// The last page holds the code which copies.
+#[cfg(all(target_arch = "arm", feature = "tab"))]
 const COPIER: usize = STAGE + CAPACITY;
 /// The largest image file.
 pub const CAPACITY: usize = (3 << 20) - 4096;

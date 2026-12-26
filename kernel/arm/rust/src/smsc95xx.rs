@@ -155,6 +155,8 @@ pub fn prepare(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(),
 }
 
 /// Configures and negotiates an adapter for the finite Ethernet trial.
+// Only mantos-ethernet uses it, not the system's USB thread.
+#[cfg_attr(feature = "usb-thread", allow(dead_code))]
 pub fn init(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(), Error> {
     prepare(host, device, mac)?;
     for _ in 0..100 {
@@ -197,7 +199,7 @@ pub fn check_link(host: &mut impl Host, device: Device, active: bool) -> Result<
 }
 
 /// Device registers, then PHY registers, for diagnostics. Changes no settings.
-#[cfg(any(test, feature = "ethernet-log"))]
+#[cfg(feature = "ethernet-log")]
 pub fn snapshot(host: &mut impl Host, device: Device) -> Result<[(&'static str, u32); 12], Error> {
     let mut regs = Registers {
         host,

@@ -284,6 +284,7 @@ fn check_stack_depth(depth: usize) -> bool {
 }
 
 #[inline(never)]
+#[allow(unconditional_recursion)] // The overflow is what is tested.
 fn overflow_stack() -> bool {
     let mut byte = 0u8;
     unsafe { core::ptr::write_volatile(&mut byte, 1) };

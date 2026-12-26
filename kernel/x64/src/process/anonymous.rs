@@ -297,10 +297,6 @@ pub fn map_loaded(
     map_physical(page_directory, address, page, flags, process, false)
 }
 
-pub fn dynamic_root(page_directory: u64, index: usize) -> bool {
-    read(page_directory, index).is_some_and(is_dynamic_table)
-}
-
 pub fn new_page_directory(process: *mut Process) -> Option<u64> {
     let root = physical::allocate_page()?;
     if !physical::zero_page(root) {

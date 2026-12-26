@@ -1,5 +1,4 @@
 pub use mantos_core::elf;
-pub mod loader;
 
 pub fn spawn(path: &str) -> Result<u32, ()> {
     crate::process::start(path).map_err(|_| ())

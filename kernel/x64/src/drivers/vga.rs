@@ -23,7 +23,7 @@ fn cells() -> *mut u16 {
 
 /// Keeps the console in memory from now on; [`cell`] reads it for drawing.
 pub fn use_shadow() {
-    let shadow = unsafe { core::ptr::addr_of_mut!(SHADOW_CELLS).cast::<u16>() };
+    let shadow = core::ptr::addr_of_mut!(SHADOW_CELLS).cast::<u16>();
     SHADOW.store(shadow as usize, Ordering::Relaxed);
     clear();
 }
