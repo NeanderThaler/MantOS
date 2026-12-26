@@ -375,6 +375,8 @@ The shared playback core in [`audio.rs`](../kernel/shared/src/audio.rs) owns bou
 
 When a running stream has no queued frame at a device period, the backend should output silence for that period and increment `underruns`; it should not stop the stream. `AUDIO_STATE_DRAINING` rejects writes and becomes `AUDIO_STATE_READY` when the queue is empty. `AUDIO_STOP` can interrupt draining and produces `AUDIO_STATE_STOPPED`. The shared core implements and tests these rules; target-specific playback drivers are not included.
 
+A target can register one kernel playback backend with `register_backend`. Its `poll` callback receives a consistent snapshot of the active streams and may call `consume` for a listed handle. The callback runs without the stream-table lock and with interrupts restored to the caller's state; it must be bounded and nonblocking. Reentrant polling and backend removal during the callback return `Busy`. A handle closed or released during the callback is rejected by `consume`; consumption also returns `Busy` while a writer is active. No target currently registers a backend, so the syscall behavior remains `DeviceUnavailable` until a playback driver is added.
+
 A stream handle belongs to the process that opened it. When that process exits, is killed, or faults, the core stops its streams, discards their queued frames, releases their bounded buffers, and invalidates their handles. The shared stream table and process cleanup are implemented, but no target playback driver consumes the queues yet. Capture, Bluetooth, HDMI audio, headset detection, DSP/ASRC/EQ, and runtime driver replacement are outside this contract.
 
 ## Direct traps, entry stubs, and 64-bit assumptions
