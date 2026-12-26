@@ -21,6 +21,18 @@ const MAX_STREAMS: usize = 64;
 const BUFFER_ORDER: usize = 3;
 const BUFFER_BYTES: usize = PAGE_SIZE as usize * (1 << BUFFER_ORDER);
 
+/// A target playback backend. The shared core owns stream state and PCM rings;
+/// the backend owns only device state and hardware access.
+pub trait AudioBackend {
+    /// Receives a snapshot of all active streams. A handle absent from a later
+    /// snapshot has been closed, including by process exit. The callback runs
+    /// without the stream-table lock and may call [`consume`] for a listed handle.
+    /// It must be bounded and nonblocking. Call [`poll`] from a kernel thread,
+    /// not from an interrupt handler; interrupts are restored to their caller's
+    /// state around the callback.
+    fn poll(&mut self, streams: &[AudioStreamState]) -> Result<(), AudioError>;
+}
+
 #[derive(Clone, Copy)]
 struct Stream {
     active: bool,
@@ -93,6 +105,10 @@ impl Stream {
 pub struct Audio {
     streams: [Stream; MAX_STREAMS],
     next_handle: u64,
+    // Polling takes the backend out of the table so the callback can lock the
+    // table again through `consume` or process cleanup.
+    backend: Option<&'static mut dyn AudioBackend>,
+    polling: bool,
 }
 
 impl Audio {
@@ -100,7 +116,35 @@ impl Audio {
         Self {
             streams: [Stream::EMPTY; MAX_STREAMS],
             next_handle: 1,
+            backend: None,
+            polling: false,
         }
+    }
+
+    fn snapshots(&self, output: &mut [AudioStreamState]) -> usize {
+        let mut count = 0;
+        for stream in self.streams.iter().filter(|stream| stream.active) {
+            if count == output.len() {
+                break;
+            }
+            output[count] = stream.snapshot();
+            count += 1;
+        }
+        count
+    }
+
+    fn begin_poll(&mut self) -> Result<&'static mut dyn AudioBackend, AudioError> {
+        if self.polling {
+            return Err(AudioError::Busy);
+        }
+        let backend = self.backend.take().ok_or(AudioError::DeviceUnavailable)?;
+        self.polling = true;
+        Ok(backend)
+    }
+
+    fn end_poll(&mut self, backend: &'static mut dyn AudioBackend) {
+        self.backend = Some(backend);
+        self.polling = false;
     }
 
     fn find(&self, handle: u64, owner: u32) -> Option<usize> {
@@ -119,7 +163,11 @@ impl Audio {
         let frame_size = format
             .frame_size()
             .map_err(|_| AudioError::UnsupportedFormat)? as usize;
-        let Some(index) = self.streams.iter().position(|stream| !stream.active) else {
+        let Some(index) = self
+            .streams
+            .iter()
+            .position(|stream| !stream.active && !stream.writing)
+        else {
             return Err(AudioError::NoMemory);
         };
         let buffer = T::allocate_block(BUFFER_ORDER).ok_or(AudioError::NoMemory)?;
@@ -293,6 +341,9 @@ impl Audio {
     fn consume(&mut self, handle: u64, output: &mut [u8]) -> Result<u64, AudioError> {
         let index = self.find_handle(handle).ok_or(AudioError::InvalidHandle)?;
         let stream = &mut self.streams[index];
+        if stream.writing {
+            return Err(AudioError::Busy);
+        }
         if stream.state != AUDIO_STATE_RUNNING && stream.state != AUDIO_STATE_DRAINING {
             return Err(AudioError::InvalidState);
         }
@@ -366,6 +417,69 @@ fn locked<T: Target, R>(operation: impl FnOnce(&mut Audio) -> R) -> R {
     let result = operation(unsafe { &mut *audio() });
     T::interrupt_restore(saved);
     result
+}
+
+/// Registers the one playback backend of a target. Call it once during target
+/// initialization, before starting programs.
+pub fn register_backend<T: Target>(
+    backend: &'static mut dyn AudioBackend,
+) -> Result<(), AudioError> {
+    locked::<T, _>(|audio| {
+        if audio.polling || audio.backend.is_some() {
+            return Err(AudioError::Busy);
+        }
+        audio.backend = Some(backend);
+        Ok(())
+    })
+}
+
+/// Removes the registered backend. The backend must remain alive until this
+/// call returns; an active poll rejects it.
+pub fn unregister_backend<T: Target>() -> Result<(), AudioError> {
+    locked::<T, _>(|audio| {
+        if audio.polling {
+            return Err(AudioError::Busy);
+        }
+        audio.backend = None;
+        Ok(())
+    })
+}
+
+/// Whether a playback backend is registered.
+pub fn backend_available<T: Target>() -> bool {
+    locked::<T, _>(|audio| audio.backend.is_some() || audio.polling)
+}
+
+/// Polls the registered backend with a consistent snapshot of the stream table.
+/// The backend can call [`consume`] from the callback. A closed handle then
+/// returns `InvalidHandle`, so process exit and close-during-write are safe.
+pub fn poll<T: Target>() -> Result<(), AudioError> {
+    let saved = T::interrupt_save();
+    let backend = match unsafe { &mut *audio() }.begin_poll() {
+        Ok(backend) => backend,
+        Err(error) => {
+            T::interrupt_restore(saved);
+            return Err(error);
+        }
+    };
+    let mut states = [AudioStreamState::EMPTY; MAX_STREAMS];
+    let count = unsafe { &*audio() }.snapshots(&mut states);
+    T::interrupt_restore(saved);
+
+    // No table reference is live during the callback. `consume` and process
+    // cleanup can therefore lock the table again; a closed handle is rejected.
+    let result = backend.poll(&states[..count]);
+
+    locked::<T, _>(|audio| audio.end_poll(backend));
+    result
+}
+
+#[cfg(test)]
+fn reset_backend<T: Target>() {
+    locked::<T, _>(|audio| {
+        audio.backend = None;
+        audio.polling = false;
+    });
 }
 
 pub fn release_process<T: Target>(owner: u32) {
@@ -515,6 +629,7 @@ fn lifecycle_call<T: Target>(request: &AudioRequest, owner: u32) -> Result<u64, 
         let stream = &mut audio.streams[index];
         if stream.writing {
             if request.operation == AUDIO_CLOSE {
+                stream.active = false;
                 stream.close_pending = true;
                 return Ok(0);
             }
@@ -601,10 +716,11 @@ mod tests {
     };
     use crate::runtime;
     use crate::runtime::tests::{
-        block_count, reset_processes, set_available, set_current_id, set_running, set_startable,
-        user_memory, Machine,
+        block_count, interrupts_disabled, reset_processes, set_available, set_current_id,
+        set_running, set_startable, user_memory, Machine,
     };
     use crate::syscall::{dispatch, SYS_AUDIO};
+    use std::boxed::Box;
     use std::vec;
     use std::vec::Vec;
 
@@ -625,6 +741,7 @@ mod tests {
 
     fn reset_audio() {
         reset_processes();
+        reset_backend::<Machine>();
         let audio = unsafe { &mut *audio() };
         for index in 0..MAX_STREAMS {
             if audio.streams[index].active {
@@ -646,6 +763,317 @@ mod tests {
         set_running(Some(index), memory);
         set_current_id(pid);
         (pid, index)
+    }
+
+    #[derive(Default)]
+    struct MockState {
+        calls: usize,
+        snapshots: Vec<AudioStreamState>,
+        consume: bool,
+        reenter_poll: bool,
+        unregister: bool,
+        release: bool,
+        close: bool,
+        error: Option<AudioError>,
+        interrupts_disabled: bool,
+    }
+
+    struct MockBackend {
+        state: std::rc::Rc<std::cell::RefCell<MockState>>,
+    }
+
+    impl MockBackend {
+        fn new() -> (Self, std::rc::Rc<std::cell::RefCell<MockState>>) {
+            let state = std::rc::Rc::new(std::cell::RefCell::new(MockState::default()));
+            (Self { state: state.clone() }, state)
+        }
+    }
+
+    impl AudioBackend for MockBackend {
+        fn poll(&mut self, streams: &[AudioStreamState]) -> Result<(), AudioError> {
+            let (consume_pcm, reenter_poll, unregister, release, close, error) = {
+                let mut state = self.state.borrow_mut();
+                state.calls += 1;
+                state.snapshots = streams.to_vec();
+                state.interrupts_disabled = interrupts_disabled();
+                (
+                    state.consume,
+                    state.reenter_poll,
+                    state.unregister,
+                    state.release,
+                    state.close,
+                    state.error,
+                )
+            };
+            if consume_pcm {
+                let mut output = [0x5au8; 8];
+                let consumed = consume::<Machine>(streams[0].handle, &mut output)?;
+                assert_eq!(consumed, 2);
+                assert_eq!(output, [0x5a; 8]);
+            }
+            if reenter_poll {
+                assert_eq!(poll::<Machine>(), Err(AudioError::Busy));
+            }
+            if unregister {
+                assert_eq!(unregister_backend::<Machine>(), Err(AudioError::Busy));
+                assert!(backend_available::<Machine>());
+            }
+            if release {
+                release_process::<Machine>(7);
+                assert_eq!(
+                    consume::<Machine>(streams[0].handle, &mut [0; 8]),
+                    Err(AudioError::InvalidHandle)
+                );
+            }
+            if close {
+                let table = unsafe { &mut *audio() };
+                let index = table.find_handle(streams[0].handle).unwrap();
+                table.streams[index].writing = true;
+                table.free::<Machine>(index);
+                assert!(table.streams[index].close_pending);
+                assert_eq!(table.finish_write::<Machine>(index, Ok(0)), Ok(0));
+                assert!(!table.streams[index].active);
+            }
+            match error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        }
+    }
+
+    fn register_mock(backend: &'static mut MockBackend) {
+        assert_eq!(register_backend::<Machine>(backend), Ok(()));
+        assert!(backend_available::<Machine>());
+    }
+
+    fn open_running_stream() -> u64 {
+        let audio = unsafe { &mut *audio() };
+        let handle = audio
+            .allocate::<Machine>(7, AudioFormat::stereo_s16(48_000))
+            .unwrap();
+        let index = audio.find(handle, 7).unwrap();
+        audio.streams[index].state = AUDIO_STATE_RUNNING;
+        assert_eq!(audio.write(index, &[0x5a; 8]), Ok(2));
+        handle
+    }
+
+    #[test]
+    fn backend_registration_and_unavailable_polling_are_checked() {
+        reset_audio();
+        assert_eq!(poll::<Machine>(), Err(AudioError::DeviceUnavailable));
+        assert!(!backend_available::<Machine>());
+
+        let (backend, state) = MockBackend::new();
+        register_mock(Box::leak(Box::new(backend)));
+        assert_eq!(poll::<Machine>(), Ok(()));
+        assert_eq!(state.borrow().calls, 1);
+        assert!(state.borrow().snapshots.is_empty());
+        assert!(!state.borrow().interrupts_disabled);
+
+        let (other, _) = MockBackend::new();
+        assert_eq!(
+            register_backend::<Machine>(Box::leak(Box::new(other))),
+            Err(AudioError::Busy)
+        );
+        assert_eq!(unregister_backend::<Machine>(), Ok(()));
+        assert!(!backend_available::<Machine>());
+        assert_eq!(poll::<Machine>(), Err(AudioError::DeviceUnavailable));
+        reset_audio();
+    }
+
+    #[test]
+    fn backend_receives_snapshots_and_can_consume_from_callback() {
+        reset_audio();
+        let handle = open_running_stream();
+        let (backend, state) = MockBackend::new();
+        state.borrow_mut().consume = true;
+        register_mock(Box::leak(Box::new(backend)));
+        assert_eq!(poll::<Machine>(), Ok(()));
+        let state = state.borrow();
+        assert_eq!(state.calls, 1);
+        assert_eq!(state.snapshots.len(), 1);
+        assert_eq!(state.snapshots[0].handle, handle);
+        assert_eq!(state.snapshots[0].state, AUDIO_STATE_RUNNING);
+        assert_eq!(state.snapshots[0].buffered_frames, 2);
+        assert_eq!(state.snapshots[0].sample_rate, 48_000);
+        assert_eq!(state.snapshots[0].channels, 2);
+        assert_eq!(state.snapshots[0].bits_per_sample, 16);
+        assert_eq!(state.snapshots[0].channel_order, 0x10);
+        assert_eq!(state.snapshots[0].volume, AUDIO_VOLUME_UNITY);
+        drop(state);
+        let table = unsafe { &*audio() };
+        let index = table.find_handle(handle).unwrap();
+        assert_eq!(table.streams[index].len, 0);
+        assert_eq!(table.streams[index].position, 2);
+        assert_eq!(table.streams[index].underruns, 0);
+        reset_audio();
+    }
+
+    #[test]
+    fn backend_rejects_reentrant_poll_and_unregistration() {
+        reset_audio();
+        let (backend, state) = MockBackend::new();
+        state.borrow_mut().reenter_poll = true;
+        state.borrow_mut().unregister = true;
+        register_mock(Box::leak(Box::new(backend)));
+        assert_eq!(poll::<Machine>(), Ok(()));
+        assert_eq!(state.borrow().calls, 1);
+        assert_eq!(unregister_backend::<Machine>(), Ok(()));
+        reset_audio();
+    }
+
+    #[test]
+    fn backend_observes_process_release_and_close_during_write() {
+        reset_audio();
+        open_running_stream();
+        let (backend, state) = MockBackend::new();
+        state.borrow_mut().release = true;
+        register_mock(Box::leak(Box::new(backend)));
+        assert_eq!(poll::<Machine>(), Ok(()));
+        assert!(unsafe { &*audio() }
+            .streams
+            .iter()
+            .all(|stream| !stream.active));
+        reset_audio();
+
+        let handle = open_running_stream();
+        let (backend, state) = MockBackend::new();
+        state.borrow_mut().close = true;
+        register_mock(Box::leak(Box::new(backend)));
+        assert_eq!(poll::<Machine>(), Ok(()));
+        assert!(unsafe { &*audio() }
+            .streams
+            .iter()
+            .all(|stream| !stream.active));
+        assert_eq!(
+            consume::<Machine>(handle, &mut [0; 8]),
+            Err(AudioError::InvalidHandle)
+        );
+        reset_audio();
+    }
+
+    #[test]
+    fn closed_stream_slot_is_not_reused_until_write_finishes() {
+        reset_audio();
+        let mut table = Audio::new();
+        let handles = (0..MAX_STREAMS)
+            .map(|_| {
+                table
+                    .allocate::<Machine>(7, AudioFormat::stereo_s16(48_000))
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let index = table.find_handle(handles[0]).unwrap();
+        table.streams[index].writing = true;
+        table.free::<Machine>(index);
+        assert!(table.streams[index].close_pending);
+        assert_eq!(
+            table.allocate::<Machine>(7, AudioFormat::stereo_s16(48_000)),
+            Err(AudioError::NoMemory)
+        );
+        assert_eq!(table.finish_write::<Machine>(index, Ok(0)), Ok(0));
+        assert!(!table.streams[index].active);
+        let replacement = table
+            .allocate::<Machine>(7, AudioFormat::stereo_s16(48_000))
+            .unwrap();
+        let replacement_index = table.find_handle(replacement).unwrap();
+        table.free::<Machine>(replacement_index);
+        for index in 0..MAX_STREAMS {
+            if table.streams[index].active {
+                table.free::<Machine>(index);
+            }
+        }
+        reset_audio();
+    }
+
+    #[test]
+    fn close_during_write_invalidates_handle_and_defers_buffer_release() {
+        reset_audio();
+        let before = block_count();
+        let handle = open_running_stream();
+        assert_eq!(block_count(), before + 1);
+        let index = {
+            let table = unsafe { &mut *audio() };
+            let index = table.find_handle(handle).unwrap();
+            table.streams[index].writing = true;
+            index
+        };
+        let mut request = AudioRequest::new(AUDIO_CLOSE);
+        request.handle = handle;
+        assert_eq!(lifecycle_call::<Machine>(&request, 7), Ok(0));
+        let table = unsafe { &mut *audio() };
+        assert!(table.find_handle(handle).is_none());
+        assert!(table.streams[index].close_pending);
+        assert_eq!(block_count(), before + 1);
+        assert_eq!(table.finish_write::<Machine>(index, Ok(2)), Ok(2));
+        assert_eq!(block_count(), before);
+        assert!(!table.streams[index].active);
+        reset_audio();
+    }
+
+    #[test]
+    fn consume_rejects_a_stream_while_its_writer_is_active() {
+        reset_audio();
+        let handle = open_running_stream();
+        let table = unsafe { &mut *audio() };
+        let index = table.find_handle(handle).unwrap();
+        table.streams[index].writing = true;
+        assert_eq!(
+            table.consume(handle, &mut [0; 8]),
+            Err(AudioError::Busy)
+        );
+        assert_eq!(table.streams[index].len, 8);
+        assert_eq!(table.streams[index].tail, 0);
+        table.streams[index].writing = false;
+        assert_eq!(table.consume(handle, &mut [0; 8]), Ok(2));
+        reset_audio();
+    }
+
+    #[test]
+    fn backend_callback_can_finish_drain_and_restore_interrupts() {
+        reset_audio();
+        let handle = open_running_stream();
+        locked::<Machine, _>(|table| {
+            let index = table.find_handle(handle).unwrap();
+            table.streams[index].state =
+                transition_buffered(AUDIO_STATE_RUNNING, AUDIO_DRAIN, 2).unwrap();
+        });
+        let (backend, state) = MockBackend::new();
+        state.borrow_mut().consume = true;
+        register_mock(Box::leak(Box::new(backend)));
+        assert!(!interrupts_disabled());
+        assert_eq!(poll::<Machine>(), Ok(()));
+        assert!(!interrupts_disabled());
+        locked::<Machine, _>(|table| {
+            let index = table.find_handle(handle).unwrap();
+            table.streams[index].state = AUDIO_STATE_DRAINING;
+            table.streams[index].head = 0;
+            table.streams[index].tail = 0;
+            table.streams[index].len = 8;
+        });
+        let saved = Machine::interrupt_save();
+        assert_eq!(poll::<Machine>(), Ok(()));
+        assert!(interrupts_disabled());
+        Machine::interrupt_restore(saved);
+        locked::<Machine, _>(|table| {
+            let index = table.find_handle(handle).unwrap();
+            assert_eq!(table.streams[index].state, AUDIO_STATE_READY);
+            assert_eq!(table.streams[index].len, 0);
+        });
+        reset_audio();
+    }
+
+    #[test]
+    fn backend_error_is_returned_and_registration_is_restored() {
+        reset_audio();
+        let (backend, state) = MockBackend::new();
+        state.borrow_mut().error = Some(AudioError::DeviceUnavailable);
+        register_mock(Box::leak(Box::new(backend)));
+        assert_eq!(poll::<Machine>(), Err(AudioError::DeviceUnavailable));
+        assert!(backend_available::<Machine>());
+        assert_eq!(poll::<Machine>(), Err(AudioError::DeviceUnavailable));
+        assert_eq!(state.borrow().calls, 2);
+        reset_audio();
     }
 
     #[test]

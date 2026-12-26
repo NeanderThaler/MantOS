@@ -171,10 +171,11 @@ pub trait Target: Sized {
     fn interrupt_restore(saved: usize);
     fn enable_interrupts();
 
-    /// Whether the target has a playback backend which can consume audio streams.
-    /// Targets without one reject audio operations with `DeviceUnavailable`.
+    /// Whether the target has a registered playback backend which can consume
+    /// audio streams. Targets without one reject audio operations with
+    /// `DeviceUnavailable`.
     fn audio_backend_available() -> bool {
-        false
+        crate::audio::backend_available::<Self>()
     }
 
     fn current_thread() -> usize;
@@ -1460,6 +1461,10 @@ pub(crate) mod tests {
         machine(|machine| machine.file_interrupts_enabled)
     }
 
+    pub(crate) fn interrupts_disabled() -> bool {
+        machine(|machine| machine.interrupts_disabled)
+    }
+
     pub(crate) fn reset_processes() {
         let ids = locked::<Machine, _>(|table| {
             table
@@ -1596,6 +1601,7 @@ pub(crate) mod tests {
         }
         fn audio_backend_available() -> bool {
             machine(|machine| machine.audio_backend_available)
+                || crate::audio::backend_available::<Self>()
         }
         fn log(text: &str) {
             machine(|machine| machine.printed.push_str(text));
