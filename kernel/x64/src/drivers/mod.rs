@@ -16,3 +16,7 @@ pub mod timer;
 pub mod usb_disk;
 pub mod vga;
 pub mod xhci;
+
+/// Keys and mouse events for the programs. The producers are the interrupt
+/// handlers, which do not nest, and the USB driver with interrupts off.
+pub static INPUT: mantos_core::input::Input = mantos_core::input::Input::new();
