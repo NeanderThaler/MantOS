@@ -8,6 +8,8 @@ use core::cell::RefCell;
 use core::ptr::{addr_of, addr_of_mut};
 
 use mantos_core::graphics::{Canvas, GraphicsInfo};
+use mantos_core::hid::MouseEvent;
+use mantos_core::screen::{Claim, Owners, Screen};
 
 use crate::board;
 use crate::driver::{DriverError, TimeSource};
@@ -44,8 +46,8 @@ pub static mut SCREEN_SHOWN: [u16; SIZE * SIZE] = [0; SIZE * SIZE];
 /// Not zero while [`SCREEN_SHOWN`] changes from one picture to the next.
 #[no_mangle]
 pub static mut SCREEN_SENDING: u32 = 0;
-/// The process that draws, or zero.
-static mut OWNER: u32 = 0;
+/// The process that draws.
+static OWNER: Owners<1> = Owners::new();
 static mut PICTURES: u32 = 0;
 
 pub struct Timer;
@@ -118,9 +120,9 @@ pub unsafe fn initialize() -> Result<(), DriverError> {
 
 /// Gives the screen to a process, unless another one has it or there is none.
 pub fn acquire(process: u32) -> Option<&'static Canvas> {
+    // SAFETY: Only `initialize` writes them, before the first program starts.
     unsafe {
-        if OWNER == 0 && process != 0 && (*addr_of!(PANEL)).is_some() {
-            OWNER = process;
+        if (*addr_of!(PANEL)).is_some() && OWNER.claim(0, process) == Claim::New {
             let canvas = &*addr_of!(CANVAS);
             // The last owner may have been stopped while its picture was sent.
             canvas.mark_dirty(canvas.bounds());
@@ -131,21 +133,42 @@ pub fn acquire(process: u32) -> Option<&'static Canvas> {
 
 /// The picture, if this process has the screen.
 pub fn canvas_of(process: u32) -> Option<&'static Canvas> {
-    unsafe { (process != 0 && OWNER == process).then(|| &*addr_of!(CANVAS)) }
+    // SAFETY: As for `acquire`.
+    OWNER.owns(0, process).then(|| unsafe { &*addr_of!(CANVAS) })
 }
 
 /// Matches the PC console rule: with no owner, input is available; otherwise
 /// only the owner may read it.
 pub fn input_allowed(process: u32) -> bool {
-    process != 0 && unsafe { OWNER == 0 || OWNER == process }
+    OWNER.input_open(0, process)
 }
 
 /// The last picture stays visible.
 pub fn release(process: u32) {
-    unsafe {
-        if OWNER == process {
-            OWNER = 0;
-        }
+    OWNER.release(process);
+}
+
+/// The screen, as the graphics calls of programs see it. It has no images of
+/// palette numbers, no other sizes and no pointer.
+pub struct Display;
+
+impl Screen for Display {
+    const IMAGES: bool = false;
+
+    fn acquire(process: u32) -> Option<&'static Canvas> {
+        acquire(process)
+    }
+
+    fn canvas_of(process: u32) -> Option<&'static Canvas> {
+        canvas_of(process)
+    }
+
+    fn present(canvas: &'static Canvas) -> bool {
+        present(canvas)
+    }
+
+    fn read_mouse() -> Option<MouseEvent> {
+        crate::input::read_mouse()
     }
 }
 

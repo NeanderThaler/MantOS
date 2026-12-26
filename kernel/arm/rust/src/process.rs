@@ -5,20 +5,20 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use mantos_core::files::{FileSystem, RamFileSystem};
-use mantos_core::graphics;
-use mantos_core::input::{mouse_bytes, MOUSE_EVENT_BYTES};
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
 use mantos_core::process::{EndReason, Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
 use mantos_core::mounted::WithMount;
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
-use mantos_core::sched::{State, EVENT_OTHER};
+use mantos_core::sched::EVENT_OTHER;
+use mantos_core::switching::Threads;
 use mantos_core::syscall::*;
 use mantos_core::terminal::Terminals;
 use mantos_core::terminal_calls;
 
 use crate::console::Console;
+#[cfg(any(feature = "tab", feature = "usb-thread"))]
 use crate::interrupts::{interrupt_restore, interrupt_save};
 use crate::{memory, network, sched, screen};
 
@@ -94,133 +94,8 @@ pub fn is_usb_path(path: &str) -> bool {
 impl Target for Pi {
     type Files = PiFiles;
     type Console = Console;
-    const STACK_SIZE: usize = sched::STACK_SIZE;
-
-    fn interrupt_save() -> usize {
-        interrupt_save() as usize
-    }
-
-    fn interrupt_restore(saved: usize) {
-        interrupt_restore(saved as u32);
-    }
-
     fn log(text: &str) {
         let _ = core::fmt::Write::write_str(&mut Console, text);
-    }
-
-    fn enable_interrupts() {
-        crate::interrupts::enable_interrupts();
-    }
-
-    fn current_thread() -> usize {
-        sched::current_slot()
-    }
-
-    fn current_process() -> Option<usize> {
-        sched::current_program()
-    }
-
-    fn current_thread_process() -> usize {
-        sched::current_process().unwrap_or(0)
-    }
-
-    fn current_thread_number() -> u32 {
-        sched::current_id()
-    }
-
-    fn current_id() -> u32 {
-        sched::current_program_id().unwrap_or_else(sched::current_id)
-    }
-
-    fn process_state(process: usize) -> State {
-        sched::process_state(process)
-    }
-
-    fn yield_now() {
-        sched::yield_now();
-    }
-
-    fn hold() {
-        sched::hold();
-    }
-
-    fn release() {
-        sched::release();
-    }
-
-    fn clear_hold() {
-        sched::clear_hold();
-    }
-
-    fn block_current() {
-        sched::block_current();
-    }
-
-    fn wake(thread: usize) {
-        sched::wake(thread);
-    }
-
-    fn wait_event(ticks: u32) -> bool {
-        sched::wait_event(ticks)
-    }
-
-    fn wait_event_kind(ticks: u32, mask: u32) -> bool {
-        sched::wait_event_kind(ticks, mask)
-    }
-
-    fn notify(kind: u32) {
-        sched::notify(kind);
-    }
-
-    fn return_event(mask: u32) {
-        sched::return_event(mask);
-    }
-
-    fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
-        sched::spawn_user(
-            process,
-            id,
-            entry as usize,
-            if memory.stack_top == 0 { memory::STACK_END as usize } else { memory.stack_top as usize },
-            memory.page_directory as usize,
-            0,
-            0,
-        )
-    }
-
-    fn start_additional_thread(
-        thread: usize,
-        id: u32,
-        memory: &Process,
-        start: runtime::ThreadStart,
-    ) -> bool {
-        let (program, program_id) = runtime::locked::<Self, _>(|table| {
-            let program = table.program_index(thread);
-            (program, table.get(program).id)
-        });
-        sched::spawn_user_at(
-            thread,
-            program,
-            program_id,
-            id,
-            start.entry,
-            start.stack_top,
-            memory.page_directory as usize,
-            start.argument,
-            start.thread_pointer,
-        )
-    }
-
-    fn stop_thread(process: usize) {
-        sched::kill_user(process);
-    }
-
-    fn release_thread(process: usize) -> usize {
-        sched::reap_user(process)
-    }
-
-    fn exit_thread() -> ! {
-        sched::exit_current()
     }
 
     fn table() -> *mut ProcessTable {
@@ -254,36 +129,11 @@ impl Target for Pi {
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
         let _ = path;
         if length == 0 || length as u64 > memory::IMAGE_LIMIT { return Err(ERROR_INVALID); }
-        memory::load_reader(|offset, output| {
-            let mut page = first;
-            for _ in 0..offset / 4080 {
-                if page == 0 { return None; }
-                page = unsafe { *(page as *const u64) };
-            }
-            let mut within = (offset % 4080) as usize;
-            let count = output.len().min(length.saturating_sub(offset as usize));
-            let mut copied = 0;
-            while copied < count {
-                if within == 4080 {
-                    if page == 0 { return None; }
-                    page = unsafe { *(page as *const u64) };
-                    within = 0;
-                }
-                if page == 0 { return None; }
-                let amount = (count - copied).min(4080 - within);
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        (page as *const u8).add(16 + within),
-                        output.as_mut_ptr().add(copied),
-                        amount,
-                    );
-                }
-                copied += amount;
-                within += amount;
-            }
-            Some(copied)
-        }, length as u64)
-        .map_err(|error| match error {
+        // Safety: `first` is the saved chain of whole pages.
+        let read = |offset, output: &mut [u8]| unsafe {
+            mantos_core::modules::read_chain(first, length, offset, output, Self::page_pointer)
+        };
+        memory::load_reader(read, length as u64).map_err(|error| match error {
             memory::LoadError::Invalid => ERROR_INVALID,
             memory::LoadError::NotFound => ERROR_NOT_FOUND,
             memory::LoadError::NoMemory => ERROR_NO_MEMORY,
@@ -308,24 +158,12 @@ impl Target for Pi {
         terminal_calls::release_process::<Self>(id);
     }
 
-    fn allocate_block(order: usize) -> Option<*mut u8> {
-        memory::allocate_block(order)
-    }
-
-    fn free_block(block: *mut u8, order: usize) {
-        memory::free_block(block, order);
-    }
-
     fn total_memory() -> u64 {
         memory::total()
     }
 
     fn used_memory() -> u64 {
         memory::used_pages() * memory::PAGE as u64
-    }
-
-    fn cpu_stats() -> (u64, u64) {
-        sched::cpu_stats()
     }
 
     fn clock_us() -> u64 {
@@ -407,11 +245,11 @@ impl Target for Pi {
 }
 
 pub fn current_process() -> Option<usize> {
-    <Pi as Target>::current_process()
+    <Pi as Threads>::current_process()
 }
 
 pub fn current_id() -> u32 {
-    <Pi as Target>::current_id()
+    <Pi as Threads>::current_id()
 }
 
 /// The record of the running program, which stays at its place.
@@ -431,15 +269,6 @@ pub(crate) fn grow_stack(address: u32) -> bool {
 
 pub fn account_tick(process: usize) {
     runtime::locked::<Pi, _>(|table| table.account_tick(process));
-}
-
-fn graphics_info(address: u64) -> u64 {
-    screen::acquire(current_id()).map_or(0, |canvas| graphics::info::<Pi>(canvas, address))
-}
-
-fn graphics_draw(address: u64, count: u64) -> u64 {
-    screen::canvas_of(current_id())
-        .map_or(0, |canvas| graphics::draw::<Pi>(canvas, address, count))
 }
 
 #[cfg(feature = "tab")]
@@ -501,22 +330,6 @@ fn battery_flow() -> u64 {
     flow.map_or(u64::MAX, |(current, voltage)| {
         u64::from(current as u16) | u64::from(voltage) << 16
     })
-}
-
-/// Gives the next mouse event to the program that owns the screen.
-fn read_mouse(address: u64) -> u64 {
-    if screen::canvas_of(current_id()).is_none() {
-        return 0;
-    }
-    let Some(mut output) = Pi::user_buffer(address, MOUSE_EVENT_BYTES, true) else {
-        return 0;
-    };
-    let Some(event) = crate::input::read_mouse() else {
-        return 0;
-    };
-    let bytes = mouse_bytes(event);
-    (*output).copy_from_slice(&bytes);
-    1
 }
 
 /// Writes the tablet kernel at `path` to the card. Returns 1 when written, -1 if
@@ -588,34 +401,12 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
             .map_or(NOT_USER, |process| memory::unmap(process, first, second)) as u64,
         SYS_MEMORY_GUARD => current_record()
             .map_or(NOT_USER, |process| memory::guard(process, first)) as u64,
-        SYS_GFX_INFO => graphics_info(first),
-        SYS_GFX_DRAW => graphics_draw(first, second),
-        SYS_GFX_PRESENT => {
-            screen::canvas_of(current_id()).map_or(0, |canvas| screen::present(canvas).into())
-        }
-        SYS_GFX_MOUSE => read_mouse(first),
         SYS_RANDOM => crate::random::call(first, second, third),
         SYS_RESTART => restart(),
         #[cfg(feature = "tab")]
         SYS_KERNEL_RELOAD => reload_kernel(first, second),
         #[cfg(feature = "tab")]
         SYS_KERNEL_INSTALL => install_kernel(first),
-        #[cfg(feature = "tab")]
-        SYS_GFX_IMAGE => screen::canvas_of(current_id())
-            .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
-        #[cfg(feature = "tab")]
-        SYS_GFX_MODE if first == GFX_MODE_SCALE => screen::canvas_of(current_id())
-            .map_or(1, |canvas| canvas.scale().into()),
-        #[cfg(feature = "tab")]
-        SYS_GFX_MODE => screen::set_mode(current_id(), first, second).into(),
-        #[cfg(feature = "tab")]
-        SYS_GFX_CURSOR => screen::move_cursor(
-            current_id(),
-            first as i32,
-            second as i32,
-            third as u32,
-        )
-        .into(),
         #[cfg(feature = "tab")]
         SYS_WIFI_SCAN => crate::tab::wifi_control::scan(),
         #[cfg(feature = "tab")]
@@ -634,7 +425,9 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
                 u64::MAX
             }
         }
-        number => dispatch::<Pi>(number, first, second, third),
+        number => {
+            mantos_core::screen::dispatch::<Pi, screen::Display>(number, first, second, third)
+        }
     };
     #[cfg(feature = "tab")]
     if matches!(u64::from(number), SYS_GFX_DRAW | SYS_GFX_IMAGE) {
