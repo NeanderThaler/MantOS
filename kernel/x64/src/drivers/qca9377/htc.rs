@@ -132,9 +132,10 @@ pub fn decode_rx_frame(frame: &[u8]) -> Result<RxFrame<'_>, ProtocolError> {
     if payload_len + HEADER_LEN > MAX_FRAME_LEN {
         return Err(ProtocolError::FrameTooLarge);
     }
-    if frame.len() != payload_len + HEADER_LEN {
+    if frame.len() < payload_len + HEADER_LEN {
         return Err(ProtocolError::LengthMismatch);
     }
+    let frame = &frame[..payload_len + HEADER_LEN];
     let flags = frame[1];
     let trailer_present = flags & RX_FLAG_TRAILER_PRESENT != 0;
     let trailer_len = if trailer_present {
@@ -508,7 +509,7 @@ mod tests {
             Err(ProtocolError::TruncatedHeader)
         );
         let mut frame = [0; 12];
-        frame[2] = 5;
+        frame[2] = 13;
         assert_eq!(decode_rx_frame(&frame), Err(ProtocolError::LengthMismatch));
         let mut frame = [0; 16];
         frame[1] = RX_FLAG_TRAILER_PRESENT;
@@ -523,6 +524,19 @@ mod tests {
         trailer_only[2] = 4;
         trailer_only[4] = 4;
         assert!(decode_rx_frame(&trailer_only).is_ok());
+    }
+
+    #[test]
+    fn usb_padding_is_not_part_of_the_htc_frame() {
+        let mut frame = [0xaa; 20];
+        frame[0] = 2;
+        frame[1] = 0;
+        frame[2..4].copy_from_slice(&4u16.to_le_bytes());
+        frame[4] = 0;
+        frame[8..12].copy_from_slice(&[1, 2, 3, 4]);
+        let received = decode_rx_frame(&frame).unwrap();
+        assert_eq!(received.payload, &[1, 2, 3, 4]);
+        assert!(received.trailer.is_empty());
     }
 
     #[test]
