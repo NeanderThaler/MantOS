@@ -5,6 +5,7 @@
     {"name": "messages", "target": "messages_image", "output": "messages"},
     {"name": "testmodule", "target": "testmodule_image", "output": "testmodule"},
     {"name": "hello", "target": "hello_image", "output": "hello"},
+    {"name": "audiotest", "target": "audiotest_image", "output": "audiotest"},
     {"name": "parent", "target": "parent_image", "output": "parent"},
     {"name": "desktop", "target": "desktop_image", "output": "desktop"},
     {"name": "calculator", "target": "calculator_image", "output": "calc"},

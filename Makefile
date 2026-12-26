@@ -51,6 +51,11 @@ HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
 HELLO_ENTRY = $(HELLO_DIR)/target/entry.o
 HELLO_RS_SOURCES = $(wildcard $(HELLO_DIR)/src/*.rs $(HELLO_DIR)/../sdk/src/*.rs)
 
+AUDIOTEST_DIR = programs/audiotest
+AUDIOTEST_ELF = $(AUDIOTEST_DIR)/target/x86_64-unknown-none/release/audiotest
+AUDIOTEST_ENTRY = $(AUDIOTEST_DIR)/target/entry.o
+AUDIOTEST_RS_SOURCES = $(wildcard $(AUDIOTEST_DIR)/src/*.rs $(AUDIOTEST_DIR)/../sdk/src/*.rs)
+
 LARGETEST_DIR = programs/largetest
 
 PARENT_DIR = programs/parent
@@ -313,6 +318,16 @@ $(HELLO_ENTRY): $(HELLO_DIR)/../sdk/src/entry.asm
 
 $(HELLO_ELF): $(HELLO_RS_SOURCES) $(HELLO_ENTRY) $(HELLO_DIR)/../sdk/linker.ld $(HELLO_DIR)/Cargo.toml $(HELLO_DIR)/.cargo/config.toml
 	cd $(HELLO_DIR) && cargo build --release --locked
+
+.PHONY: audiotest_image
+audiotest_image: $(AUDIOTEST_ELF)
+
+$(AUDIOTEST_ENTRY): $(AUDIOTEST_DIR)/../sdk/src/entry.asm
+	mkdir -p $(AUDIOTEST_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(AUDIOTEST_ELF): $(AUDIOTEST_RS_SOURCES) $(AUDIOTEST_ENTRY) $(AUDIOTEST_DIR)/../sdk/linker.ld $(AUDIOTEST_DIR)/Cargo.toml $(AUDIOTEST_DIR)/.cargo/config.toml
+	cd $(AUDIOTEST_DIR) && cargo build --release --locked
 
 .PHONY: parent_image
 parent_image: $(PARENT_ELF)

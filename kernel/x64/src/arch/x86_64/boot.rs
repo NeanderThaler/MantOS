@@ -30,6 +30,7 @@ impl Platform {
     }
 
     fn device_transfer(&mut self) {
+        crate::drivers::ac97::start();
         self.network_ready = crate::net::init();
         if self.network_ready {
             // E1000 discovers its IRQ line during initialization, after the IDT

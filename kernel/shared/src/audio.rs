@@ -24,6 +24,11 @@ const BUFFER_BYTES: usize = PAGE_SIZE as usize * (1 << BUFFER_ORDER);
 /// A target playback backend. The shared core owns stream state and PCM rings;
 /// the backend owns only device state and hardware access.
 pub trait AudioBackend {
+    /// Whether this device can play the requested PCM format without conversion.
+    fn supports_format(&self, _format: AudioFormat) -> bool {
+        true
+    }
+
     /// Receives a snapshot of all active streams. A handle absent from a later
     /// snapshot has been closed, including by process exit. The callback runs
     /// without the stream-table lock and may call [`consume`] for a listed handle.
@@ -532,6 +537,15 @@ fn open_call<T: Target>(
     owner: u32,
 ) -> Result<u64, AudioError> {
     let mut output = state_output::<T>(request.state)?;
+    let supported = locked::<T, _>(|audio| {
+        audio
+            .backend
+            .as_deref()
+            .map_or(true, |backend| backend.supports_format(format))
+    });
+    if !supported {
+        return Err(AudioError::UnsupportedFormat);
+    }
     locked::<T, _>(|audio| {
         let handle = audio.allocate::<T>(owner, format)?;
         let index = audio.find(handle, owner).unwrap();
@@ -546,6 +560,15 @@ fn configure_call<T: Target>(
     owner: u32,
 ) -> Result<u64, AudioError> {
     let mut output = state_output::<T>(request.state)?;
+    let supported = locked::<T, _>(|audio| {
+        audio
+            .backend
+            .as_deref()
+            .map_or(true, |backend| backend.supports_format(format))
+    });
+    if !supported {
+        return Err(AudioError::UnsupportedFormat);
+    }
     locked::<T, _>(|audio| -> Result<u64, AudioError> {
         let index = audio
             .find(request.handle, owner)
