@@ -1,6 +1,14 @@
+use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use mantos_core::settings;
+
 use crate::drivers::{keyboard, serial, vga};
+use crate::net::Serial;
+use crate::process::Pc;
+
+/// Used without `/MantOS/conf/startup.yml`.
+const DEFAULT_PROGRAMS: &str = "programs:\n  - /bin/webserver\n  - /bin/telnetd\n";
 
 static DESKTOP_PID: AtomicU32 = AtomicU32::new(0);
 
@@ -78,7 +86,7 @@ pub fn read_keyboard() -> Option<u8> {
     let flags = crate::sched::interrupt_save();
     let desktop_pid = DESKTOP_PID.load(Ordering::Acquire);
     let desktop_running = desktop_pid != 0 && crate::process::is_running(desktop_pid);
-    let current_pid = crate::sched::current_id();
+    let current_pid = crate::process::current_id();
     let allowed = ( !desktop_running || current_pid == desktop_pid )
         && crate::drivers::framebuffer::input_allowed(current_pid);
     let result = if allowed { keyboard::read() } else { None };
@@ -87,20 +95,17 @@ pub fn read_keyboard() -> Option<u8> {
 }
 
 pub fn run() -> ! {
-    if crate::net::initialized() {
-        match crate::program::spawn("/bin/webserver") {
-            Ok(_) => serial::write_str("WEBSERVER STARTED\n"),
-            Err(()) => serial::write_str("WEBSERVER SPAWN FAILED\n"),
-        }
-        match crate::program::spawn("/bin/telnetd") {
-            Ok(_) => serial::write_str("TELNETD STARTED\n"),
-            Err(()) => serial::write_str("TELNETD SPAWN FAILED\n"),
-        }
+    // SAFETY: Only this thread reads settings, and the network is ready by now.
+    unsafe {
+        settings::start_programs::<Pc>(DEFAULT_PROGRAMS, &mut Serial, &mut |command, process| {
+            let _ = writeln!(Serial, "started {command}, process {process}");
+        });
     }
     let mut command = [0u8; 256];
     let mut length = 0usize;
     let mut shift = false;
 
+    crate::drivers::xhci::start();
     serial::write_str("K> ");
     vga::write_str("K> ");
 
@@ -127,15 +132,6 @@ pub fn run() -> ! {
                                 serial::write_str("Could not spawn process\n");
                                 vga::write_str("Could not spawn process\n");
                             }
-                        }
-                    } else if command_equals(&command[..length], b"waitall") {
-                        handled = true;
-                        if crate::process::waitall().is_ok() {
-                            serial::write_str("processes reaped\n");
-                            vga::write_str("processes reaped\n");
-                        } else {
-                            serial::write_str("Could not wait for processes\n");
-                            vga::write_str("Could not wait for processes\n");
                         }
                     } else if let Some(path) = command_argument(&command[..length], b"run ") {
                         handled = true;
@@ -174,6 +170,9 @@ pub fn run() -> ! {
                                 }
                             }
                         }
+                    } else if command_equals(&command[..length], b"usb") {
+                        handled = true;
+                        crate::drivers::xhci::report();
                     } else if command_equals(&command[..length], b"msh") {
                         handled = true;
                         match crate::program::start_msh() {
@@ -188,7 +187,7 @@ pub fn run() -> ! {
                         }
                     } else if command_equals(&command[..length], b"layout") {
                         handled = true;
-                        if crate::keyboard_config::reload() {
+                        if mantos_core::file_calls::reload_layout::<crate::process::Pc>() {
                             write_layout_status();
                         } else {
                             serial::write_str("Could not reload keyboard layout\n");
@@ -196,67 +195,23 @@ pub fn run() -> ! {
                         }
                     } else if command_equals(&command[..length], b"ps") {
                         handled = true;
-                        let processes = crate::process::snapshot();
-                        let mut count = 0;
-                        for process in processes
-                            .iter()
-                            .filter(|process| process.state != crate::process::ProcessState::Empty)
-                        {
-                            count += 1;
+                        let mut last = 0;
+                        while let Some((id, state)) = crate::process::next_after(last) {
+                            last = id;
                             serial::write_str("pid=");
                             vga::write_str("pid=");
-                            write_pid(process.id);
+                            write_pid(id);
                             serial::write_str(" state=");
                             vga::write_str(" state=");
-                            let state = process_state_name(process.state);
+                            let state = process_state_name(state);
                             serial::write_str(state);
                             vga::write_str(state);
                             serial::write(b'\n');
                             vga::write_char(b'\n');
                         }
-                        if count == 0 {
+                        if last == 0 {
                             serial::write_str("no processes\n");
                             vga::write_str("no processes\n");
-                        }
-                    } else if let Some(path) = command_argument(&command[..length], b"modload ") {
-                        handled = true;
-                        let result = crate::modules::load(path);
-                        if result == 0 {
-                            serial::write_str("Module loaded\n");
-                            vga::write_str("Module loaded\n");
-                        } else {
-                            serial::write_str("Module load failed\n");
-                            vga::write_str("Module load failed\n");
-                        }
-                    } else if let Some(path) = command_argument(&command[..length], b"modunload ") {
-                        handled = true;
-                        let result = crate::modules::unload(path);
-                        if result == 0 {
-                            serial::write_str("Module unloaded\n");
-                            vga::write_str("Module unloaded\n");
-                        } else {
-                            serial::write_str("Module unload failed\n");
-                            vga::write_str("Module unload failed\n");
-                        }
-                    } else if let Some(path) = command_argument(&command[..length], b"modreload ") {
-                        handled = true;
-                        let result = crate::modules::reload(path);
-                        if result == 0 {
-                            serial::write_str("Module reloaded\n");
-                            vga::write_str("Module reloaded\n");
-                        } else {
-                            serial::write_str("Module reload failed\n");
-                            vga::write_str("Module reload failed\n");
-                        }
-                    } else if let Some(path) = command_argument(&command[..length], b"modscan ") {
-                        handled = true;
-                        let result = crate::modules::load_all(path);
-                        if result >= 0 {
-                            serial::write_str("Module scan completed\n");
-                            vga::write_str("Module scan completed\n");
-                        } else {
-                            serial::write_str("Module scan failed\n");
-                            vga::write_str("Module scan failed\n");
                         }
                     }
                     if !handled && length != 0 {
@@ -284,7 +239,7 @@ pub fn run() -> ! {
                 }
             }
         } else {
-            crate::sched::wait_event(u32::MAX);
+            mantos_core::modules::kernel_wait::<crate::process::Pc>(u32::MAX);
         }
     }
 }

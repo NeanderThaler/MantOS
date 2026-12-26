@@ -2,7 +2,27 @@
 
 `desktop` is a separate user-mode graphical process. It uses the [MantOS SDK](sdk.md) to query the framebuffer, draw through kernel syscalls, and consume keyboard and mouse events. The kernel shell starts `/bin/desktop`; the process is not part of the text-mode `msh` shell.
 
-It opens with a welcome screen. Click **New shell** or press F2 to open a terminal window with its own `msh`. The menu can also open one that starts the text editor or the process list. Up to four windows can be open at once, because the kernel has four terminals.
+It opens with a welcome screen. Choose a program from the **MantOS menu** at the left of the taskbar, or press F2 to open a terminal window with its own `msh`. The menu offers shells, the graphical **Calculator**, **Notepad** and **Wi-Fi**, the text editor and the process list. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
+
+## Design
+
+The look is called Nightfall ([theme.rs](../../programs/gui/src/theme.rs)): a dark green desktop, windows `#07110f`, taskbar `#07130f`, idle title bars `#0d251e`, the focused one `#174534`, dividers `#24493a`, the focus edge `#4b7f56`, text `#f1f7ee`, muted text `#a4b8af` and the lime accent `#bcfa73`. All windows float freely; there is no tiled mode.
+
+| Part | Size in pixels of the screen size |
+| --- | --- |
+| Taskbar, flush with the bottom | 56 high |
+| Menu button | 172 wide, 72 below a screen width of 1200 |
+| Running windows, from the left | 44 high, up to 180 wide |
+| System area at the right | 340 wide, 184 below 1200 |
+| Icons in the taskbar and menu | 24 × 24, 16 × 16 below 1200 |
+| Title bar | 38 high |
+| Title bar buttons | 44 wide each |
+| Corner that resizes | 32 × 32, not for a window filling the screen |
+| Menu rows | 44 high, screen sizes 36 |
+
+One rectangle per control is used both for painting and for clicks. A test builds a reference scene at 1280×800 with Notepad at 1/1/58/65 percent of the space above the taskbar, Calculator at 67/2/32/96 and a shell in front at 10/57/54/43, and checks that it fits and that small changes repaint only part of the screen.
+
+Windows, the System panel, the menu and the taskbar's buttons have smooth corners, and windows, panel and menu cast a soft shadow, deeper for the window in front. The kernel mixes both into the picture at full resolution (draw commands `ROUNDED` and `SHADOW` of [call 19](../syscalls.md)). A window filling the screen or a half of it has no shadow.
 
 ## Controls
 
@@ -12,7 +32,9 @@ It opens with a welcome screen. Click **New shell** or press F2 to open a termin
 | F2 | Open a shell |
 | F3 | Go to the next window |
 | F4 | Fill the screen with the active window, or put it back |
-| F6 | Change the layout: grid, one large window beside the rest, cascade |
+| F6 | Arrange the windows once: grid, one large window beside the rest, cascade |
+| F7 | Open the graphical notepad |
+| F8 | Open the graphical calculator |
 | F9 | Close the active window |
 | F10 | End all shells and return to the text console |
 | Esc | Close the menu |
@@ -25,21 +47,22 @@ The function keys, scrolling, copying and pasting never reach a shell. Ctrl+C do
 
 With the mouse:
 
-- drag a title bar to move a window, or to the left, right or top edge of the screen to fill that half or the whole screen;
+- drag a title bar to move a window, or to the left, right or top edge of the screen to fill that half or the whole screen; other windows stay where they are;
 - drag the bottom-right corner to resize a window;
-- use the title-bar buttons to hide, fill the screen, or close;
+- use the title-bar buttons to hide, fill the screen or put it back, or close;
 - drag over text to select it, and click to remove the selection;
 - right-click a window to copy its selection, or to paste if nothing is selected;
 - turn the wheel to scroll through earlier output of the window under the pointer, active or not;
-- click a shell in the taskbar to show it, or the active one to hide it;
-- use the three taskbar icons to arrange all visible windows;
-- click the process count to open the System panel.
+- click a window in the taskbar to show it, or the active one to hide it; a hidden one is only outlined there;
+- click calculator or notepad buttons with the mouse, or use their keyboard controls;
+- use Notepad's **Plain** and **Preview** buttons or F5 to switch between editing and read-only Markdown view;
+- click the system area at the right of the taskbar to open the System panel.
 
 While selecting, turn the wheel or move the pointer above or below the window to reach more text. Copying joins lines that were only broken to fit the window, and leaves out empty space at line ends. The selection stays on its text while the window scrolls, and disappears when that text changes. Pasted line ends act like Enter, so **every complete pasted line runs as a command** in a shell.
 
-To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/DESKTOP.CFG`.
+To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/MantOS/conf/desktop.yml`, see [Settings](../settings.md).
 
-The System panel lists processes with their CPU time and updates once a second. The kernel does not report program names, so only the desktop and its own shells have one.
+The system area of the taskbar shows the number of processes, on wide screens the used memory, and a Wi-Fi sign while the Wi-Fi is logged in; on the Galaxy Tab also the battery, with its percentage on wide screens and a bolt in it while a cable supplies power; nothing is shown that the system does not report. There is no clock, because the kernel only knows the time since the start. The System panel shows the process count as `Processes  N` and the used and total memory, lists active processes by PID with their CPU time, and updates once a second. It retains 16 entries and uses the last visible row for the number more when necessary. The kernel does not report program names, so only the desktop and the programs of its own windows have one.
 
 Programs started from a shell, such as `top` and `hello`, read and write in its window. Closing a window ends its shell and every program started there. A window also closes when its shell ends.
 
@@ -55,7 +78,7 @@ A host test paints many changes this way and compares each result with a complet
 
 Apart from the wallpaper, everything is made of filled rectangles and 8×16 bitmap characters. There is no transparency or smoothing. The kernel draws the characters, so one costs a single command. The [draw commands](../syscalls.md#graphics-and-mouse) are part of the syscall reference.
 
-The [terminal model](../../programs/desktop/src/terminal_screen.rs) wraps text at the width of its window, up to 320 columns and 96 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again.
+The [terminal model](../../programs/sdk/src/terminal_screen.rs) wraps text at the width of its window, up to 320 columns and 96 rows. It decodes UTF-8 and shows Latin-1 characters, including umlauts; others are skipped. Of the ANSI escape sequences, it follows cursor movement (`ESC[row;columnH`), clearing the screen (`ESC[2J`) and clearing the rest of a line (`ESC[K`), and ignores the others. Resizing does not wrap old text again.
 
 Each terminal keeps 512 lines, of which up to 416 are scrollback. While you are scrolled back, a small bar at the right shows the position, and new output does not move the text.
 
@@ -69,15 +92,29 @@ A terminal holds 128 keys. When it is full, the desktop continues once the progr
 
 ## Window sizes
 
-The desktop reports each window's columns and rows to the kernel, so that programs such as the editor can use the whole window.
+The desktop reports each terminal window's columns and rows to the kernel, so that programs such as the editor can use the whole window. Graphical windows instead receive their content dimensions through the GUI protocol.
+
+## Graphical applications
+
+The **Calculator** menu starts `/bin/calc` directly, without a shell. **Notepad** starts `/bin/notepad` the same way. On the Galaxy Tab, **Wi-Fi** starts `/bin/wifi`, where nearby networks, signal strength, a password and connection status can be used. The desktop paints their frames and routes mouse and keyboard events through the existing terminal byte channels. The shared `mantos-gui` toolkit defines the drawing and framing format; see the [calculator guide](calculator.md#gui-toolkit-and-ipc) and [notepad guide](notepad.md). The desktop remains the exclusive framebuffer owner, and closing the window ends the application.
+
+Calculator-sized frames use the original 128-command payload. Applications can opt into larger frames with dynamically mapped desktop storage and GUI text-run commands. The desktop expands UTF-8 text runs into clipped glyph commands, so the notepad can render a full text window without a second framebuffer owner or a new kernel ABI.
 
 ## Screen sizes
 
-The menu offers 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200 and 2560×1440. Without a saved choice, the desktop uses 1920×1080. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
+The menu offers those of 1024×768, 1280×720, 1280×800, 1280×1024, 1360×768, 1440×900, 1600×900, 1680×1050, 1920×1080, 1920×1200, 2560×1440 and 2560×1600 that the display supports. The [Galaxy Tab S](../galaxy-tab.md) offers none: there the desktop works with 1280×800 and the screen draws it with 2560×1600 pixels, so the menu has no **Screen size**. Without a saved choice, the desktop keeps the size the system starts with, 1920×1080 on the PC. If the display does not support a size, nothing changes. 1366×768 is missing because QEMU's display only accepts widths that are a multiple of 8.
 
-`/DESKTOP.CFG` contains one line, such as `resolution=1280x720`. You can edit it, also with other sizes from 800×600 to 2560×1600. Those have no wallpaper unless you add one.
+`/MantOS/conf/desktop.yml` contains the size of the screen:
 
-When the size changes, windows that fill the screen or half of it do so again, an arrangement is repeated, and all other windows are moved so that they stay visible. Below a width of 1200, the taskbar uses shorter texts.
+```yaml
+screen:
+  width: 1280
+  height: 720
+```
+
+You can edit it, also with other sizes from 800×600 to 2560×1600. Those have no wallpaper unless you add one.
+
+When the size changes, windows that fill the screen or half of it do so again, an arrangement made with F6 is repeated, and all other windows are moved so that they stay visible. Below a width of 1200, the taskbar is more compact.
 
 ## Wallpapers
 
@@ -91,9 +128,9 @@ To offer another size, add it to `SIZES` in that script and in [scene.rs](../../
 
 ## Logo and font
 
-The logo and the taskbar icon are tables of rectangles in [assets](../../programs/desktop/assets/), generated by [make_desktop_assets.py](../../tools/make_desktop_assets.py). The logo is scaled to the screen. Run the script again after changing a design value and commit its output.
+The logo and the taskbar icon are tables of rectangles in [assets](../../programs/desktop/assets/), generated by [make_desktop_assets.py](../../tools/make_desktop_assets.py). The logo is scaled to the screen. On a screen with two pixels per program pixel, such as the Galaxy Tab, the icons, the crosses of the windows, the taskbar mark and the battery are smooth shapes drawn at full resolution ([icons.rs](../../programs/desktop/src/icons.rs), `icons.dat` from the same script). Run the script again after changing a design value and commit its output.
 
-The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus, converted with [make_font.py](../../tools/make_font.py). The line below the logo uses its 12×24 size. Spleen has a BSD 2-Clause license: distribute [SPLEEN-LICENSE.txt](../../kernel/x64/assets/SPLEEN-LICENSE.txt) with MantOS images.
+The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus, converted with [make_font.py](../../tools/make_font.py). The line below the logo uses its 12×24 size. Spleen has a BSD 2-Clause license: distribute [SPLEEN-LICENSE.txt](../../kernel/shared/assets/SPLEEN-LICENSE.txt) with MantOS images.
 
 ## Source map
 
@@ -102,20 +139,37 @@ The font is [Spleen](https://github.com/fcambus/spleen) 8×16 by Frederic Cambus
 | [main.rs](../../programs/desktop/src/main.rs) | Process entry, graphics query, and panic handling |
 | [desktop.rs](../../programs/desktop/src/desktop.rs) | Main loop, keys, mouse, and shell processes |
 | [scene.rs](../../programs/desktop/src/scene.rs) | Appearance, clickable areas, and repaint areas |
-| [session_manager.rs](../../programs/desktop/src/session_manager.rs) | Window order, movement, resizing, snapping, hiding, and layouts |
+| [session_manager.rs](../../programs/desktop/src/session_manager.rs) | Terminal and GUI window order, movement, resizing, snapping, hiding, and layouts |
+| [gui_screen.rs](../../programs/desktop/src/gui_screen.rs) | Incremental GUI frame decoding and latest-frame storage |
 | [wallpaper.rs](../../programs/desktop/src/wallpaper.rs), [bmp.rs](../../programs/desktop/src/bmp.rs) | Loading and painting the wallpaper |
 | [logo.rs](../../programs/desktop/src/logo.rs) | Logo and the arrangement of the welcome screen |
 | [settings.rs](../../programs/desktop/src/settings.rs) | The saved screen size |
 | [canvas.rs](../../programs/desktop/src/canvas.rs) | Colors, text, and draw-command batches |
-| [terminal_screen.rs](../../programs/desktop/src/terminal_screen.rs) | Terminal text, wrapping, scrolling, editing, and selecting |
+| [terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) | Shared terminal text, wrapping, scrolling, editing, and selecting |
 | [clipboard.rs](../../programs/desktop/src/clipboard.rs) | Copied text and pasting it as keys |
-| [geometry.rs](../../programs/desktop/src/geometry.rs) | Rectangles |
+| [geometry.rs](../../programs/desktop/src/geometry.rs) | Re-export of the shared GUI rectangle type |
 
-See the [window manager plan](../window-manager-plan.md) and [graphics plan](../graphics.md) for the architecture and remaining work.
+See [Graphics](../graphics.md) for the way from here to the screen.
+
+## When changing something
+
+- Kernel code that produces work for a program must wake the waiting programs (`sched::notify`). A program must look for all its work before it waits.
+- The codes `0x60` to `0x67` stand for characters that need AltGr. The keyboard driver creates them, and the desktop pastes with them.
+- Assets end in `.dat`, because `.gitignore` excludes `*.bin`. The `.gitattributes` files beside them keep Git from changing their bytes.
+- After changing the design, run `python3 tools/make_wallpapers.py` or `python3 tools/make_desktop_assets.py` and commit the output.
+- The Spleen font requires [its license text](../../kernel/shared/assets/SPLEEN-LICENSE.txt) to be distributed with MantOS images.
+
+## Known limits
+
+- Ctrl+C does not stop programs that were started with `spawn`, nor programs in the text console. Such a program also competes with the shell for keys.
+- The editor redraws its whole window after every key, and the mouse wheel does not scroll its file.
+- AltGr does not type `€`, `²`, `³` or `µ`.
+- Resizing does not wrap old text again.
+- Only tested with the display adapter and mouse of QEMU, not on a real PC.
 
 ## Build, test and install
 
-Run `make desktop_image` from the repository root to build the executable. The normal `copystuff` target installs it as `/bin/desktop` in `mantoshdd.img`, and the wallpapers in `/wallpapers`. The desktop and the kernel must be updated together, because older kernels refuse the character and clip commands.
+Run `make desktop_image`, `make calculator_image`, and `make notepad_image` from the repository root to build the executables. The normal `copystuff` target installs them as `/bin/desktop`, `/bin/calc`, and `/bin/notepad` in `mantoshdd.img`, and the wallpapers in `/wallpapers`. The desktop and the kernel must be updated together, because older kernels refuse the character and clip commands.
 
 Run the tests on the host in `programs/desktop`. This target needs no C compiler:
 

@@ -14,6 +14,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import conformance as conformance
+from kernel_set import KernelSetError, parse_list
 import pi_boot_trace as trace
 import pi_diagnostics as diagnostics
 
@@ -103,25 +104,52 @@ def native_exchange(network, *, challenge_run=None, ack_token=None,
 
 
 class ConformanceTests(unittest.TestCase):
-    def test_x86_disk_copy_gets_padded_kernel_without_touching_source(self):
+    def test_x86_disk_copy_gets_kernel_set_without_touching_source(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
             root = Path(temporary)
             disk = root / "source.img"
             kernel = root / "kernel.bin"
-            original_disk = bytes(range(256)) * 2048
+            original_disk = bytes(range(256)) * 4096
             original_kernel = b"kernel" * 10
             disk.write_bytes(original_disk)
             kernel.write_bytes(original_kernel)
-            copy = conformance._prepare_x86_disk(disk, kernel, root)
-            patched = copy.read_bytes()
+            with mock.patch.object(conformance, "DiskSets") as sets, \
+                    mock.patch.object(conformance, "_install_stage1") as stage1, \
+                    mock.patch.object(conformance, "_install_stage2") as stage2:
+                copy = conformance._prepare_x86_disk(disk, kernel, root)
+            stage1.assert_called_once_with(copy, root)
+            stage2.assert_called_once_with(root, sets.return_value)
             self.assertEqual(disk.read_bytes(), original_disk)
             self.assertEqual(kernel.read_bytes(), original_kernel)
-            self.assertEqual(patched[512:512 + len(original_kernel)], original_kernel)
-            self.assertEqual(patched[512 + len(original_kernel):512 + conformance.KERNEL_CAPACITY],
-                             bytes(conformance.KERNEL_CAPACITY - len(original_kernel)))
-            self.assertEqual(patched[:512], original_disk[:512])
-            self.assertEqual(patched[512 + conformance.KERNEL_CAPACITY:],
-                             original_disk[512 + conformance.KERNEL_CAPACITY:])
+            self.assertEqual(copy.read_bytes(), original_disk)
+            sets.return_value.install.assert_called_once_with(kernel, "conformance")
+
+    def test_stage1_rejects_partition_over_legacy_slot(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            disk = root / "early.img"
+            data = bytearray(2048 * 512)
+            data[510:512] = b"\x55\xaa"
+            data[446 + 4] = 0x0c
+            struct.pack_into("<I", data, 446 + 8, 9)
+            disk.write_bytes(data)
+
+            def fake_nasm(command, **kwargs):
+                output = Path(command[command.index("-o") + 1])
+                output.write_bytes(bytes(512 if command[1].endswith("boot_stage1.asm") else 4096))
+
+            with mock.patch.object(conformance.subprocess, "run", side_effect=fake_nasm):
+                with self.assertRaises(ValueError):
+                    conformance._install_stage1(disk, root)
+
+    def test_kernel_set_parser_rejects_blank_and_comment_lines(self):
+        valid = (b"version: test\nkernel: kernel.sys\nsize: 1\n"
+                 b"sha256: " + b"0" * 64 + b"\n")
+        self.assertEqual(parse_list(valid)["version"], "test")
+        for invalid in (b"\n" + valid, b"# comment\n" + valid,
+                        valid.replace(b"kernel:", b"\nkernel:", 1)):
+            with self.assertRaises(KernelSetError):
+                parse_list(invalid)
 
     def test_serial_requires_exact_sdk_sequence(self):
         good = (conformance.HELLO_COMMAND + "\r\nHello from MantOS!\r\n"
@@ -527,13 +555,16 @@ class ConformanceTests(unittest.TestCase):
             root = Path(temporary)
             disk = root / "disk"
             kernel = root / "kernel"
-            disk.write_bytes(bytes(range(256)) * 2048)
+            disk.write_bytes(bytes(range(256)) * 4096)
             kernel.write_bytes(b"kernel")
             artifacts = {key: conformance._artifact(path) for key, path in
                          (("x86_disk", disk), ("x86_kernel", kernel))}
             args = types.SimpleNamespace(qemu="qemu-test", qemu_timeout=1,
                                          qemu_network_timeout=0.25)
-            with mock.patch.object(conformance.qemu_network_probe, "new_run_id",
+            with mock.patch.object(conformance, "DiskSets"), \
+                    mock.patch.object(conformance, "_install_stage1"), \
+                    mock.patch.object(conformance, "_install_stage2"), \
+                    mock.patch.object(conformance.qemu_network_probe, "new_run_id",
                                    return_value=0x01020304), \
                     mock.patch.object(conformance.qemu_network_probe, "run_qemu",
                                       side_effect=conformance.qemu_network_probe.ProbeError(

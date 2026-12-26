@@ -1,82 +1,127 @@
-# Implemented features and limitations
+# Implementation
 
-## Implemented features
+This page describes the features and commands in the current source. The
+[architecture guide](architecture.md) explains the boot and memory layout. The
+[roadmap](roadmap.md) describes later work.
 
-| Feature | Implementation | Notes |
+## Features on both machines
+
+| Feature | PC (x86-64) | Raspberry Pi 1 B+ (ARMv6) |
 | --- | --- | --- |
-| Protected mode | GDT, `CR0.PE`, far jump, 32-bit segments | No paging or user-mode transition |
-| GDT | Five entries: null, kernel code/data, user code/data | Kernel descriptors are used in the current kernel |
-| IDT | 256 entries with exception stubs 0–31, IRQ stubs, spurious-IRQ stubs 39 and 47, and `int 0x80` | PIC remapped to `0x20`/`0x28` |
-| Fault handling | A CPU fault in user mode ends that process with status 139; kernel faults and panics report and halt | See [Kernel](kernel.md#faults-and-panics) |
-| Interrupt dispatch | Register save/restore, C++ handler table, PIC EOI | Drivers register callbacks |
-| ATA/IDE PIO | 28/48-bit LBA reads, multi-sector reads, and whole-sector writes | Hardware validation pending |
-| VGA text output | 80×25 buffer at `0xB8000` | Light-green on black, cursor control, scrolling |
-| Keyboard | PS/2 port `0x60`, IRQ1, scancode set 1 | Selectable English/German QWERTZ layouts and Shift handling |
-| Serial | COM1 at `0x3F8` | 38400 baud, 8N1; byte/word/dword output helpers |
-| Timer | PIT IRQ0 | Approximately 10 kHz tick; busy-wait `sleep()` |
-| Memory map | BIOS E820 collection | Displayed by `meminfo` |
-| Allocation | Bump allocator starting counter at `0x200000` | 4 KiB granularity; no free list |
-| Shell | Keyboard-driven command line | `cls`, `meminfo`, process and desktop commands |
-| Graphics | QEMU DISPI framebuffer and separate user-mode desktop | Screen sizes up to 2560×1440, batched drawing, wallpapers from disk, clipped bitmap text, dirty-region presentation, mouse input, and return to the text console |
-| Networking | PCI/e1000, ARP/IPv4, TCP, and UDP | Polling and legacy-PIC IRQ completion; UDP syscalls 43–48; QEMU DNS exchange validated |
-| Process memory | E820-checked reusable 64-bit process slots | Eight slots with checked reuse; general page allocation remains future work |
-| C++ support | `new`/`delete`, pure-virtual stub | Allocation uses the bump allocator |
-| Formatting | Minimal `snprintf`/`vsnprintf` | `%d`, `%u`, `%x`, `%X`, `%c`, `%s`, simple zero padding |
-| Rust-subset compiler | `mrustc` user process and x86-64 ELF64 generator | Default or explicit input/output paths; not full `rustc` |
+| Boot | 64-bit Rust kernel after the 32-bit pre-kernel | ARMv6 Rust firmware |
+| Processes | Shared scheduler and private page tables | Shared scheduler, ARM MMU, and RAM programs |
+| Files | FAT32 reads and writes | Kernel image and `/tmp` in memory; one FAT32 USB stick at `/usb` |
+| Files in memory | `/tmp`, empty after a restart | `/tmp`, empty after a restart |
+| Network | e1000, ARP, IPv4, TCP, UDP, DHCP, and DNS settings | USB Ethernet or serial link with the same shared stack |
+| Graphics | DISPI framebuffer and user-mode desktop | ST7789 display with `status` or a shell; kernel messages over HDMI |
+| Input | PS/2 keyboard and mouse | USB keyboards and mice, also behind the hub |
+| Shells | `K>` kernel shell and user-mode `msh` | `msh` over telnet, and with a USB keyboard on the small display |
+| Settings | YAML files in `/MantOS/conf` on the disk | The same files, part of the kernel image |
+| Modules | [Module manager](modules.md) with fallback versions | The same |
+| Storage | ATA/IDE and native SATA/AHCI; USB boot with a volatile RAM disk snapshot | USB FAT32 at `/usb`; separate SD log images exist |
+| Compiler | `mrustc` sample program | Not included in the system image |
+
+The 32-bit pre-kernel's protected mode, legacy GDT and IDT, old drivers, bump
+allocator, `cls` and `meminfo` commands, and approximately 10 kHz timer are
+described in [pre-kernel.md](pre-kernel.md); they are not the runtime kernel.
 
 ## Kernel shell
 
-The shell prompt is `K>`. It accepts printable characters, backspace, and Enter. Commands are case-sensitive.
+The Rust [shell](../kernel/x64/src/shell.rs) uses the `K>` prompt. Commands are
+case-sensitive. The command buffer is 256 bytes. It accepts printable characters,
+backspace, and Enter. An unrecognized nonempty command prints `Unknown command`.
 
 | Command | Behavior |
 | --- | --- |
-| `cls` | Clears the VGA text buffer and resets the cursor |
-| `meminfo` | Prints the E820 entries captured during boot |
-| Anything else | Prints `Unknown Command: <command>` |
+| `spawn <path>` | Start a program in the background and print its PID |
+| `run <path>` | Run a program and wait for it to exit |
+| `msh` | Start the user-mode MantOS Shell and wait |
+| `desktop` | Start the desktop program without blocking the shell; reject a duplicate |
+| `ps` | List process IDs and states |
+| `layout` | Reload the keyboard configuration and report the keyboard layout |
 
-The shell has a 64-byte command buffer. It supports `spawn <path>` for background processes, `waitall` for blocking until all current processes exit and reaping them, `run <path>` for a waited process, `msh` as a compatibility launcher, `desktop` to start `/bin/desktop` without blocking the shell and reject duplicate instances, `ps` for PID/state reporting, and the existing module commands. Eight user-process slots are available; a ninth spawn while all are occupied returns an error.
-
-## MantOS Shell
-
-The 64-bit user-mode `msh` program supports filesystem navigation through `ls [path]`, `cat <path>`, `cd [path]`, and `pwd`, in addition to `help`, `exit`, and `layout`. Paths may be absolute or relative and `.` and `..` components are normalized by the shell. FAT32 long filenames are decoded with exact-case matching; entries without a valid long name use ASCII case-insensitive short-name matching. The disk image includes `/hello.txt` as a small file for testing `cat`.
-
-`msh` executes programs through `SYS_RUN` and `SYS_WAIT`. Its default `PATH` is `/bin`; bare names are searched in colon-separated directories, while names containing `/` are resolved directly. `path` or `PATH` displays the search path, and `path <dirs>` or `PATH=<dirs>` changes it. Commands run in the foreground and wait for the child process to exit. `spawn <executable>` starts a background process and prints its PID; `wait <pid>` waits for that process and prints its exit status. The `/bin/top` monitor provides `refresh`, `kill <pid>`, and `quit` commands for process, memory, and CPU statistics.
-
-The `edit [file]` and `nano [file]` commands open a full-screen UTF-8 console editor with a 64 KiB buffer. It supports cursor movement, Home/End, Page Up/Page Down, Backspace, Delete, Enter, and Tab. Existing LF and CRLF newline styles are preserved independently when saving. **Ctrl+O** saves (promoting an untitled buffer to a named file when needed), and **Ctrl+X** exits, with a second **Ctrl+X** confirming unsaved changes. Existing files can be overwritten; new files use 8.3 names in existing directories.
-
-The `layout` command reloads `/keyboard.conf` and reports the active English or German QWERTZ layout. German is the built-in default; the file accepts `layout=de` or `layout=en`.
-
-Both the kernel shell and `msh` keep the VGA hardware cursor synchronized with typed text. Backspace erases the previous character and repositions the cursor, including when a command wraps to another screen row.
+The [MantOS Shell guide](programs/msh.md) lists the user shell commands.
+`msh` provides file navigation, program execution, `spawn`, `wait`, `ps`,
+`kill`, the console editor, and keyboard-layout selection. Its default search
+path is `/bin`.
 
 ## Diagnostics and debugging
 
-At the start of `kernel_main()`, the kernel writes the word `0xDDD0` to the serial port. In the QEMU command used by `runMant`, COM1 is redirected to `serial.log`; the little-endian bytes are `d0 dd`.
+The PC writes diagnostic text to COM1 and VGA. `runMant` redirects COM1 to a
+log file. The Rust kernel writes `K6` at startup. Boot, filesystem, timer,
+and network checks also write short serial markers; see
+[main.rs](../kernel/x64/src/main.rs).
 
-The `runDebug` target builds `kernel.elf`, starts QEMU paused with a GDB server on `localhost:1234`, loads its symbols, and attaches GDB. The normal `runMant` target does not start a debugger.
+`runDebug` starts QEMU paused with a GDB server on port 1234 and loads the
+32-bit pre-kernel symbols from its ELF image. It does not attach Rust kernel
+symbols. `qemu-regression` runs the PC regression script with `QEMU_DISK`; the
+disk must contain current programs. See the [Makefile](../Makefile) for the
+commands.
+
+Pi emulation checks use the `arm-*-check` targets in the
+[Makefile](../Makefile). Board recovery, image staging, and diagnostic records
+are described in [raspberry-pi.md](raspberry-pi.md#how-to-do-a-run).
 
 ## Host-side Rust tests
 
-From the `kernel/x64`, `programs/desktop`, or `programs/msh` directory in WSL, run `cargo test --target x86_64-unknown-linux-gnu` with a host C toolchain installed. The hosted entry shims allow Cargo to build both unit and integration tests; they are not used by the `x86_64-unknown-none` freestanding release build.
+From [kernel/x64](../kernel/x64/), [programs/desktop](../programs/desktop/), or
+[programs/msh](../programs/msh/) in WSL, run:
 
-## Known limitations
+```sh
+cargo test --target x86_64-unknown-linux-gnu
+```
 
-- **Storage:** ATA/IDE PIO reads and whole-sector writes are implemented, but still need QEMU and physical-hardware validation.
-- **Filesystem:** FAT32 file writes support existing files and new 8.3 files in existing directories; shell file APIs use fixed buffers. Long names are limited to 20 LFN entries and 255 UTF-8 bytes, with exact short-name fallback when LFN validation fails. Disk writes still need QEMU and physical-hardware validation.
-- **Memory:** the legacy 32-bit `free()` is a no-op and its bump allocator ignores E820. The 64-bit process loader uses an E820-checked first-fit slot pool and reuses slots after reaping; a general page allocator remains unimplemented.
-- **CPU state:** A20 is not explicitly enabled and paging is not used.
-- **Compiler:** `mrustc` supports only `fn main()` and `print("...");` statements with basic string escapes. Full Rust, the standard library, and self-compiling the kernel remain future work.
-- **Execution model:** the current `master` has reusable kernel-thread slots and eight user processes with private image/stack mappings. `spawn`, `waitall`, `run`, `msh`, `ps`, and user-initiated `SYS_RUN`/`SYS_WAIT` are available. QEMU tests cover timer preemption, parent/child status propagation, invalid pointers, repeated lifecycle cleanup, and independent graphical shell windows. The desktop routes focused keyboard input through terminal queues; comprehensive console/driver locking and a general E820-aware page allocator remain unimplemented.
-- **Bootloader portability:** stage 1 uses CHS reads, limited partition-LBA bits, and a fixed 24-sector load. Stage 2's FAT32 cluster handling is experimental.
-- **Input/output:** keyboard handling supports English and German QWERTZ through `/keyboard.conf`, but not every modifier or international key; serial output is primarily diagnostic rather than a complete console.
-- **Legacy code:** several old source files are present but excluded from the current Makefile build, including `boot/kernelCpp/kernelold.c`, `boot/kernelCpp/drivers/hdd.c`, `boot/kernelCpp/cpu/interrupt.asm`, and the old `bootsect` variants.
+A host C toolchain is needed for crates that link hosted tests. The hosted entry
+shims are not used by the freestanding `x86_64-unknown-none` release build.
 
-## Current build artifacts
+From the repository root, run the complete host-side suite with:
 
-| Artifact | Purpose |
-| --- | --- |
-| `boot_stage1.bin` | Stage 1 bytes written to image sector 0 |
-| `boot_stage2.sys` | Stage 2 copied as `BOOT2.SYS` |
-| `kernel.bin` | Flat kernel binary linked at `0xB200` |
-| `kernel.sys` | Protected-mode stub followed by `kernel.bin`; copied as `KERNEL.SYS` |
-| `kernel.elf` | Symbolic kernel image for debugging |
-| `mantoshdd.img` | Raw disk image containing the MBR and FAT32 partition |
+```sh
+bash tools/run_tests.sh
+```
+
+Pass `unit`, `pc-build`, `pi-build`, or `docs` to select parts. The script runs
+shared, x64, ARM, and test-bearing program crates, PC and Pi image builds,
+syscall and documentation checks, and hardware-independent Python tests. ARM
+host tests use an isolated source copy without firmware binaries. QEMU and
+physical-hardware tests are separate. The [tests workflow](../.github/workflows/tests.yml)
+runs the same script.
+
+## Emulated CI tests
+
+`make copystuff` now calls `tools/make_disk.py` instead of mounting a disk. The
+script creates a 64 MiB raw image with an MBR and one FAT32 partition at sector
+2048, then installs the boot stages, kernel set, programs, settings, web files,
+and wallpapers with mtools. It builds missing prerequisites with the existing
+Make targets. An existing image is updated on a copy and atomically replaced;
+existing `/MantOS/conf` files and owner files are preserved. `tools/pc_disk_manifest.json`
+is the single list of program and file inputs. No root, loop device, or mount is needed.
+
+The checks skill accepts `pc-boot`, `pc-regression`, and `pc-http` for separate
+PC QEMU runs, and `pi-display`, `pi-system`, `pi-storage`, and `pi-network` for
+the Pi checks. GitHub runs these as independent jobs with a 15-minute limit.
+If no image is supplied, the PC modes create one from the current build. Failure
+logs and available QEMU screenshots are retained as workflow artifacts for seven
+days. They run on Ubuntu 26.04, because the QEMU of 24.04 does not emulate the bus
+of the small display.
+
+## Known limits
+
+- **Storage:** the ATA/IDE driver is only tested in QEMU, not on a real PC. FAT32 writes support existing files, new
+  8.3 files, folders and deletion in existing directories. The Pi system image mounts one FAT32 USB partition at `/usb`; physical-stick behavior is not tested.
+- **Memory:** the legacy 32-bit `free()` is a no-op. The Rust allocators use
+  E820 or the device-tree memory map and reserve kernel and device ranges.
+- **CPU state:** the pre-kernel does not explicitly enable A20. The Rust PC
+  kernel does use paging; the Pi kernel uses the ARM MMU and caches.
+- **Compiler:** `mrustc` supports a small Rust subset and is not full `rustc`.
+  It is not included in the Pi system image.
+- **Execution:** the system is single-CPU. Console and driver locking is not
+  complete. Both targets apply ELF segment permissions to user pages and
+  syscall buffer accesses.
+- **Pi input:** the HID decoder and queues are present, but the system image
+  does not provide an end-to-end local USB keyboard service.
+- **Pi lifetime:** the system image uses a watchdog time limit, and its memory files are lost at a restart. Files on a mounted USB stick persist. Board trials have separate recovery rules.
+- **Bootloader portability:** stage 1 uses CHS reads and a fixed load size.
+  Stage 2 FAT32 cluster handling is experimental.
+- **Legacy files:** some old sources are excluded from the current build. See
+  [pre-kernel.md](pre-kernel.md) for their role.

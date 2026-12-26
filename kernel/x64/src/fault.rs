@@ -18,8 +18,9 @@ impl fmt::Write for Console {
 
 /// Stops the CPU with interrupts disabled.
 pub fn halt() -> ! {
+    crate::drivers::framebuffer::show_console();
     loop {
-        unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+        unsafe { asm!("cli", "hlt", options(nostack)) };
     }
 }
 
@@ -36,5 +37,6 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     if !PANICKING.swap(true, Ordering::Relaxed) {
         let _ = writeln!(Console, "\nKernel {}", info);
     }
+    crate::kernel_update::fault_reset();
     halt()
 }

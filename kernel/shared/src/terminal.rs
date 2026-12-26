@@ -41,6 +41,12 @@ struct Terminal {
 }
 
 impl Terminal {
+    fn clear(&mut self) {
+        // All-zero is a valid terminal, and writing it in place avoids a large
+        // temporary on the 16 KiB kernel stack.
+        unsafe { core::ptr::write_bytes(self, 0, 1) };
+    }
+
     // All zero, so that the table needs no space in the kernel image.
     const EMPTY: Self = Self {
         active: false,
@@ -109,11 +115,10 @@ impl Terminals {
     /// Opens a terminal and returns its number.
     pub fn create(&mut self, owner: u32) -> Option<u64> {
         let index = self.terminals.iter().position(|terminal| !terminal.active)?;
-        self.terminals[index] = Terminal {
-            active: true,
-            owner,
-            ..Terminal::EMPTY
-        };
+        let terminal = &mut self.terminals[index];
+        terminal.clear();
+        terminal.active = true;
+        terminal.owner = owner;
         Some(index as u64 + 1)
     }
 
@@ -181,6 +186,33 @@ impl Terminals {
         } else {
             None
         }
+    }
+
+    /// Whether the shell has not read a Ctrl+C yet. Then all input is dropped.
+    pub fn take_interrupt(&mut self, id: u64, shell: u32) -> bool {
+        const CONTROL: u8 = 0x1d;
+        const CONTROL_RELEASED: u8 = 0x9d;
+        const C: u8 = 0x2e;
+        let Ok(index) = index(id) else {
+            return false;
+        };
+        let terminal = &self.terminals[index];
+        if !terminal.active || terminal.shell != shell {
+            return false;
+        }
+        let mut control = false;
+        for offset in 0..terminal.input_len {
+            match terminal.input[(terminal.input_tail + offset) % INPUT_CAPACITY] {
+                CONTROL => control = true,
+                CONTROL_RELEASED => control = false,
+                C if control => {
+                    self.clear_input(id);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     pub fn clear_input(&mut self, id: u64) {
@@ -252,7 +284,7 @@ impl Terminals {
 
     /// Closes a terminal. The target must then end the programs that use it.
     pub fn close(&mut self, id: u64, owner: u32) -> Result<(), Error> {
-        *self.owned(id, owner)? = Terminal::EMPTY;
+        self.owned(id, owner)?.clear();
         Ok(())
     }
 
@@ -265,7 +297,7 @@ impl Terminals {
                 continue;
             }
             if terminal.owner == pid {
-                *terminal = Terminal::EMPTY;
+                terminal.clear();
                 *closed = true;
             } else if terminal.shell == pid {
                 terminal.shell = 0;
@@ -346,6 +378,24 @@ mod tests {
         assert_eq!(terminals.read_input(1, SHELL, &mut input), Ok(INPUT_CAPACITY - 101));
         assert!(terminals.take_changed());
         assert_eq!(terminals.read_key(1), None);
+    }
+
+    #[test]
+    fn an_unread_interrupt_is_found_once() {
+        let mut terminals = connected();
+        let type_keys = |terminals: &mut Terminals, scancodes: &[u8]| {
+            for &scancode in scancodes {
+                terminals.send(1, OWNER, scancode).unwrap();
+            }
+        };
+        type_keys(&mut terminals, &[0x2e, 0x1d, 0x9d, 0x2e]);
+        assert!(!terminals.take_interrupt(1, SHELL), "C without Ctrl");
+        assert_eq!(terminals.read_key(1), Some(0x2e), "nothing was dropped");
+        type_keys(&mut terminals, &[0x1d, 0x2e, 0x9d, 0x10]);
+        assert!(!terminals.take_interrupt(1, OWNER));
+        assert!(terminals.take_interrupt(1, SHELL));
+        assert_eq!(terminals.read_key(1), None);
+        assert!(!terminals.take_interrupt(1, SHELL));
     }
 
     #[test]

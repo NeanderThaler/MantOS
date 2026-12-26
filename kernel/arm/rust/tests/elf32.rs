@@ -274,7 +274,7 @@ fn rejects_virtual_address_and_buffer_range_overflow() {
     put_u32(&mut bytes, PROGRAM_OFFSET + 20, 8);
     let parsed = parse_elf32(&bytes).unwrap();
     let mut load_buffer = [0xa5; 8];
-    assert!(load_segments(&parsed, &bytes, &mut load_buffer, u32::MAX - 3,).is_none());
+    assert!(load_segments(&parsed, &bytes, &mut load_buffer, u64::from(u32::MAX) - 3,).is_none());
     assert_eq!(load_buffer, [0xa5; 8]);
 
     let mut bytes = image(1);
@@ -283,7 +283,7 @@ fn rejects_virtual_address_and_buffer_range_overflow() {
     assert!(parse_elf32(&bytes).is_none());
 
     let mut parsed = parse_elf32(&image(1)).unwrap();
-    parsed.segments[0].vaddr = u32::MAX - 3;
+    parsed.segments[0].vaddr = u64::from(u32::MAX) - 3;
     parsed.segments[0].mem_size = 8;
     let bytes = image(1);
     let mut load_buffer = [0xa5; 16];

@@ -41,6 +41,24 @@ WRITE_BOOT = "257604d4-3bc9-42a9-ac7a-cd6bf25839d7"
 WRITE_SIZE = 52001
 WRITE_DIGEST = "55693848aa57f7aa45dd1fdd00fe967f93f3f4fb2d5dba56e7b9878ec5fada5c"
 
+# Draws and reads back the ST7789 test picture. Contains no SD card code; expires
+# with this Linux boot like the trials above.
+DISPLAY_BOOT = "b403cde7-f1da-4f07-a4c1-73b709f900df"
+DISPLAY_SIZE = 23613
+DISPLAY_DIGEST = "32cffe3f65f0a95d5c8d4421ea8fd34489d026f61afb1d108256e2f4e6aab0b4"
+
+# Runs threads and programs in memory only. No SD card, USB or network code; expires
+# with this Linux boot like the trials above.
+SELFTEST_BOOT = "c0a4f8ea-b3f9-47a8-b2e4-c03aa7bbbb5e"
+SELFTEST_SIZE = 77456
+SELFTEST_DIGEST = "fbc106f26b0df8334d1038f66964ae1e7b6566bc6315f0bfa6a8355759bc8c59"
+
+# MantOS with the status program on the display, for five minutes. No SD card, USB
+# or network code; expires with this Linux boot like the trials above.
+SYSTEM_BOOT = "d9b772a8-a651-4898-9cc6-6a5020a414b8"
+SYSTEM_SIZE = 1386552
+SYSTEM_DIGEST = "7ef0ec5e842e50a88a712fb497607631b33a8735d4fa8861ab491c72c5e6d99d"
+
 
 def require(ok, message):
     if not ok:
@@ -80,7 +98,8 @@ def check_linux():
     require(states == ["active"] * len(units), "required Linux services not active")
 
 
-def run(action, apply, expected_boot, ethernet=False, probe=False, write=False):
+def run(action, apply, expected_boot, ethernet=False, probe=False, write=False,
+        display=False, selftest=False, system=False):
     state = board_state()
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     if apply:
@@ -95,6 +114,18 @@ def run(action, apply, expected_boot, ethernet=False, probe=False, write=False):
         if action in ("stage", "test"):
             require(boot == WRITE_BOOT, "SD log write trial boot expired")
         size, digest, name = WRITE_SIZE, WRITE_DIGEST, "mantos-log-write.bin"
+    elif display:
+        if action in ("stage", "test"):
+            require(boot == DISPLAY_BOOT, "display trial boot expired")
+        size, digest, name = DISPLAY_SIZE, DISPLAY_DIGEST, "mantos-display.bin"
+    elif selftest:
+        if action in ("stage", "test"):
+            require(boot == SELFTEST_BOOT, "self-test trial boot expired")
+        size, digest, name = SELFTEST_SIZE, SELFTEST_DIGEST, "mantos-selftest.bin"
+    elif system:
+        if action in ("stage", "test"):
+            require(boot == SYSTEM_BOOT, "system trial boot expired")
+        size, digest, name = SYSTEM_SIZE, SYSTEM_DIGEST, "mantos-system.bin"
     else:
         size, digest, name = SIZE, DIGEST, "mantos-arm.bin"
     args = (FIRMWARE, LINUX, size, digest)
@@ -131,6 +162,9 @@ def main():
     image.add_argument("--ethernet", action="store_true", help="use the separately pinned Ethernet trial")
     image.add_argument("--probe", action="store_true", help="use the pinned read-only SD log probe")
     image.add_argument("--write", action="store_true", help="use the pinned one-record SD log write")
+    image.add_argument("--display", action="store_true", help="use the pinned ST7789 test picture")
+    image.add_argument("--selftest", action="store_true", help="use the pinned kernel self-test")
+    image.add_argument("--system", action="store_true", help="use the pinned MantOS with the status display")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--boot-id", help="required for any change; use the current Linux boot ID")
     args = parser.parse_args()
@@ -149,7 +183,8 @@ def main():
         fd = os.open(FIRMWARE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run(args.action, args.apply, args.boot_id, args.ethernet, args.probe, args.write)
+            run(args.action, args.apply, args.boot_id, args.ethernet, args.probe, args.write,
+                args.display, args.selftest, args.system)
         finally:
             os.close(fd)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

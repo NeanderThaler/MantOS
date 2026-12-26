@@ -29,8 +29,27 @@ exception_vectors:
 .endm
     fault_entry undefined_instruction, 1, 4
     fault_entry prefetch_abort, 3, 4
-    fault_entry data_abort, 4, 8
+    fault_entry kernel_data_abort, 4, 8
     fault_entry fast_interrupt, 5, 4
+
+@ A program may continue after this one, if it only needed more stack. The stack of
+@ its thread is empty while it runs, but one of the kernel may be broken.
+data_abort:
+    ldr sp, =fault_stack_top
+    push {r0}
+    mrs r0, spsr
+    tst r0, #0xf
+    pop {r0}
+    bne kernel_data_abort
+    sub lr, lr, #8
+    srsdb sp!, #0x13
+    cps #0x13
+    push {r0-r3, r12, lr}
+    ldr r0, [sp, #24]               @ the faulting instruction, which is repeated
+    bl program_data_abort
+    clrex
+    pop {r0-r3, r12, lr}
+    rfeia sp!
 
 @ r7 is the number, r0 to r2 are the arguments and r0 is the result. The compiler
 @ preserves the other registers, except those saved here.
@@ -102,14 +121,17 @@ thread_trampoline:
 program_trampoline:
     mov r5, #0x150                  @ user mode; only interrupts enabled
     push {r4, r5}
-.irp register, r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12
+    ldr r0, [sp, #-28]              @ argument, seven words before this stack pointer
+    ldr r1, [sp, #-24]              @ thread pointer, six words before it
+    mcr p15, 0, r1, c13, c0, 3      @ TPIDRURO
+.irp register, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12
     mov \register, #0
 .endr
     rfeia sp!
 
 .section .bss.fault_stack, "aw", %nobits
 .align 3
-    .skip 1024
+    .skip 4096                      @ enough to format a report
 fault_stack_top:
 
 .global exception_vectors

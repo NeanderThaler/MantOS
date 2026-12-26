@@ -3,11 +3,19 @@
 ## Session handoff
 
 - Start with `git status --short --branch`, `git log`, and `git diff`; preserve commits and untracked work from other agents.
-- [plan.md](<../#documentation/plan.md>) is an existing 64-bit kernel plan. Do not delete or rewrite it during unrelated 32-bit tasks.
+- The [roadmap](<../#documentation/roadmap.md>) gives the goal, the milestones and the rules for the board; open tasks are issues on GitHub. Do not write handoff or status files into the repository; keep the guides and issues current instead.
+- The Pi's SD card cannot be replaced and also starts Linux. Read the [rules for the board](<../#documentation/raspberry-pi.md#recovery-rules-for-every-phase>) before anything that touches it.
 - Delegate only independent, bounded work. Give each subagent explicit file ownership, validation expectations, and a no-commit/no-push default.
 - Review the actual diff and status after delegation; subagents may make unrelated edits or commits.
 - Avoid destructive reset and clean operations. Use `git show` and `git diff` for non-destructive inspection and recovery.
-- Commit and push only when explicitly requested.
+- Commit and push only when explicitly requested. The [coordinator](agents/mantos-coordinator.agent.md) has this permission for its own branches.
+- For larger work use the coordinator; it gives parts to [workers](agents/mantos-worker.agent.md) and follows issues and pull requests. The skills [mantos-checks](skills/mantos-checks/SKILL.md), [github](skills/github/SKILL.md) and [raspberry-pi](skills/raspberry-pi/SKILL.md) contain its scripts.
+
+## Issues and pull requests
+
+- Use the [github skill](skills/github/SKILL.md) to track larger tasks as issues and to open pull requests. Its helper reads `GITHUB_MANTOS_PAT` from `.env`; never print or commit the token.
+- Read the [coordination board](https://github.com/NeanderThaler/MantOS/issues/143) before starting, claim an issue with a comment in that issue, and open a draft pull request with the first push.
+- The repository is public, and so is everything posted there. One pull request into `master` groups a milestone; the coordinating agent may merge it once everything in it is tested.
 
 ## Windows and WSL
 

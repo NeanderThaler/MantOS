@@ -1,18 +1,21 @@
 //! The board side of the verified SD log, shared by the trial images.
 //!
-//! Selects the SD pins, starts the controller and card, and opens the log only
-//! at the location and marker built into the image. It never grants writes.
+//! Selects the SD pins, starts the controller and card, and opens the verified
+//! log or selects a stable kernel set from FAT32 p3. It never grants writes.
 
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    board,
+    board, boot_selection,
     card::{CardDiscovery, CardTransport, DiscoveredCard, Response, SettleState, TransportError},
     mmio::{Mmio, SD_HOST_WINDOW_SIZE},
     native_log::{open_verified, ExpectedLog, NativeLogError},
     preallocated_log::PreallocatedLog,
-    sdhost::{SdHost, SdHostCardTransport},
+    sdhost::{RegisterIo, SdHost, SdHostCardTransport},
 };
+use mantos_core::kernel_sets::{SetError, SetInfo};
+use mantos_core::kernel_state::Selection;
 
 const GPIO_BASE: usize = 0x2020_0000;
 const GPFSEL1: *mut u32 = (GPIO_BASE + 0x04) as *mut u32;
@@ -40,6 +43,34 @@ const LOG_NAME: &str = "/MANTOS.LOG";
 /// Microseconds from entry to the latest refresh by [`Report`].
 #[no_mangle]
 pub static mut NATIVE_LOG_LAST_FEED: u32 = 0;
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn restart_requested() -> bool {
+    RESTART_REQUESTED.load(Ordering::Relaxed)
+}
+
+/// Stops future refreshes without extending the watchdog's current deadline.
+pub fn request_restart() {
+    RESTART_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+/// Selects a stable kernel set from FAT32 p3 without granting SD write access.
+pub fn select_stable<T: RegisterIo>(
+    host: SdHost<T>,
+    selection: Selection,
+) -> Result<(&'static str, SetInfo), SetError> {
+    boot_selection::select_stable_p3(host, selection)
+}
+
+/// Requests a reset with the watchdog's existing countdown. No new deadline
+/// is written, so this cannot extend the time left on a hung kernel.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern "C" fn native_log_reset_watchdog() {
+    let control = read_volatile(PM_RSTC) & 0x00ff_ffcf;
+    write_volatile(PM_RSTC, PM_PASSWORD | control | PM_FULL_RESET);
+    board::drain();
+}
 
 /// The step that failed, also the number of LED flashes that reports it.
 #[derive(Clone, Copy)]
@@ -124,6 +155,9 @@ fn delay_us(duration: u32) {
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern "C" fn native_log_feed_watchdog() {
+    if restart_requested() {
+        return;
+    }
     board::drain();
     write_volatile(PM_WDOG, PM_PASSWORD | (WATCHDOG_SECONDS << 16));
     let control = read_volatile(PM_RSTC) & 0x00ff_ffcf;
@@ -236,21 +270,33 @@ impl Report {
 /// # Safety
 /// Call once at boot, with the MMU and D-cache off as the firmware leaves them
 /// and no other user of the SD host. `image_end` is the linker's stack top.
-pub unsafe fn open(
+pub unsafe fn initialize(
     dtb: usize,
     image_end: u64,
-    config: &LogConfig,
-) -> Result<(NativeLog, DiscoveredCard), Stage> {
+) -> Result<(SdHost<Mmio>, DiscoveredCard), Stage> {
     validate_device_tree(dtb, image_end)?;
     select_sd_pins();
     let mmio = Mmio::sd_host().map_err(|_| Stage::Controller)?;
     let mut host = SdHost::new(mmio, 1, true, UNUSED_POLL_COUNT);
     let card = select_card(&mut host)?;
-    let log = open_verified(host, PARTITION_INDEX, LOG_NAME, config.expected()).map_err(
-        |error| match error {
-            NativeLogError::MarkerMismatch => Stage::Marker,
-            _ => Stage::Log,
-        },
-    )?;
+    Ok((host, card))
+}
+
+/// # Safety
+/// Call once at boot, with the MMU and D-cache off as the firmware leaves them
+/// and no other user of the SD host. `image_end` is the linker's stack top.
+pub unsafe fn open(
+    dtb: usize,
+    image_end: u64,
+    config: &LogConfig,
+) -> Result<(NativeLog, DiscoveredCard), Stage> {
+    let (host, card) = initialize(dtb, image_end)?;
+    let log =
+        open_verified(host, PARTITION_INDEX, LOG_NAME, config.expected()).map_err(|error| {
+            match error {
+                NativeLogError::MarkerMismatch => Stage::Marker,
+                _ => Stage::Log,
+            }
+        })?;
     Ok((log, card))
 }

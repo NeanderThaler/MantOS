@@ -115,7 +115,7 @@ pub fn init() {
         base: core::ptr::addr_of!(IDT) as u64,
     };
     unsafe {
-        asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack));
+        asm!("lidt [{}]", in(reg) &pointer, options(nostack));
     }
 }
 
@@ -164,14 +164,14 @@ pub fn configure_network_irq() {
 
 pub fn enable_interrupts() {
     unsafe {
-        asm!("sti", options(nomem, nostack));
+        asm!("sti", options(nostack));
     }
 }
 
 pub fn irq_save() -> u64 {
     let flags: u64;
     unsafe {
-        asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem));
+        asm!("pushfq", "pop {}", "cli", out(reg) flags);
     }
     flags
 }
@@ -184,7 +184,7 @@ pub fn irq_restore(flags: u64) {
 
 pub fn disable_interrupts() {
     unsafe {
-        asm!("cli", options(nomem, nostack));
+        asm!("cli", options(nostack));
     }
 }
 
@@ -192,21 +192,26 @@ pub fn disable_interrupts() {
 extern "C" fn irq0_handler() {
     timer::on_irq();
     crate::net::poll();
+    crate::drivers::framebuffer::refresh_console();
+    // Both run: `|` does not stop at the first true.
+    if keyboard::drain_controller() | crate::drivers::xhci::poll() {
+        crate::sched::notify(mantos_core::sched::EVENT_KEY);
+    }
     outb(0x20, 0x20);
     crate::sched::on_timer_tick();
 }
 
 #[no_mangle]
 extern "C" fn irq1_handler() {
-    keyboard::on_irq();
-    crate::sched::notify();
+    keyboard::drain_controller();
+    crate::sched::notify(mantos_core::sched::EVENT_KEY);
     outb(0x20, 0x20);
 }
 
 #[no_mangle]
 extern "C" fn irq12_handler() {
-    mouse::on_irq();
-    crate::sched::notify();
+    keyboard::drain_controller();
+    crate::sched::notify(mantos_core::sched::EVENT_KEY);
     outb(0xa0, 0x20);
     outb(0x20, 0x20);
 }

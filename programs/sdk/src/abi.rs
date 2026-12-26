@@ -1,4 +1,19 @@
-pub const MAX_PROCESSES: usize = 8;
+/// A resumable position in the kernel text log.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LogCursor {
+    pub position: u64,
+    pub lost: u32,
+    pub reserved: u32,
+}
+
+impl LogCursor {
+    pub const fn new() -> Self {
+        Self { position: 0, lost: 0, reserved: 0 }
+    }
+}
+
+pub const PROCESS_NAME_CAPACITY: usize = 16;
 /// Exit status of a process that the kernel stopped after a CPU fault.
 pub const EXIT_FAULT: i64 = 139;
 /// Exit status of a process that was stopped with Ctrl+C.
@@ -8,6 +23,20 @@ pub const PROCESS_READY: u64 = 1;
 pub const PROCESS_RUNNING: u64 = 2;
 pub const PROCESS_BLOCKED: u64 = 3;
 pub const PROCESS_EXITED: u64 = 4;
+
+/// Why a program ended: by itself, by a kill, by a fault, or by Ctrl+C.
+pub const END_EXITED: u32 = 1;
+pub const END_KILLED: u32 = 2;
+pub const END_FAULT: u32 = 3;
+pub const END_INTERRUPT: u32 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ended {
+    /// One of the `END_` values.
+    pub reason: u32,
+    pub status: i32,
+}
 
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
@@ -44,20 +73,6 @@ impl SystemInfo {
         memory_total_bytes: 0,
         total_ticks: 0,
         idle_ticks: 0,
-    };
-}
-
-#[repr(C, align(8))]
-#[derive(Clone, Copy)]
-pub struct ProcessSnapshot {
-    pub processes: [ProcessInfo; MAX_PROCESSES],
-    pub system: SystemInfo,
-}
-
-impl ProcessSnapshot {
-    pub const EMPTY: Self = Self {
-        processes: [ProcessInfo::EMPTY; MAX_PROCESSES],
-        system: SystemInfo::EMPTY,
     };
 }
 
@@ -113,6 +128,50 @@ impl DrawCommand {
     pub const GLYPH: u32 = 2;
     /// Limits the following commands of the same batch to a rectangle.
     pub const CLIP: u32 = 3;
+    /// A rectangle with smooth corners: the radius in bits 8..15, bit 16 to round
+    /// only the upper corners.
+    pub const ROUNDED: u32 = 4;
+    /// A soft shadow around a rectangle: the blur in bits 8..15, the strength in
+    /// bits 16..23.
+    pub const SHADOW: u32 = 5;
+
+    pub const fn rounded(
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        radius: u8,
+        top_only: bool,
+        color: u32,
+    ) -> Self {
+        Self {
+            kind: Self::ROUNDED | (radius as u32) << 8 | (top_only as u32) << 16,
+            x,
+            y,
+            width,
+            height,
+            color,
+        }
+    }
+
+    pub const fn shadow(
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        blur: u8,
+        strength: u8,
+        color: u32,
+    ) -> Self {
+        Self {
+            kind: Self::SHADOW | (blur as u32) << 8 | (strength as u32) << 16,
+            x,
+            y,
+            width,
+            height,
+            color,
+        }
+    }
 
     pub const fn rect(x: i32, y: i32, width: i32, height: i32, color: u32) -> Self {
         Self {
@@ -171,6 +230,70 @@ pub struct Image {
     pub stride: u32,
 }
 
+/// There is no working network adapter.
+pub const LINK_MISSING: u32 = 0;
+/// The network cable is not connected.
+pub const LINK_DOWN: u32 = 1;
+pub const LINK_UP: u32 = 2;
+
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct NetworkInfo {
+    pub ip: u32,
+    pub netmask: u32,
+    pub gateway: u32,
+    pub link: u32,
+    /// Frames since the start.
+    pub received: u64,
+    pub sent: u64,
+}
+
+impl NetworkInfo {
+    pub const EMPTY: Self = Self {
+        ip: 0,
+        netmask: 0,
+        gateway: 0,
+        link: LINK_MISSING,
+        received: 0,
+        sent: 0,
+    };
+}
+
+/// Text such as `192.168.1.5`.
+pub struct AddressText {
+    bytes: [u8; 15],
+    length: usize,
+}
+
+impl AddressText {
+    pub fn new(ip: u32) -> Self {
+        let mut text = Self {
+            bytes: [0; 15],
+            length: 0,
+        };
+        for (index, part) in ip.to_be_bytes().into_iter().enumerate() {
+            if index != 0 {
+                text.push(b'.');
+            }
+            for divisor in [100, 10, 1] {
+                if part >= divisor || divisor == 1 {
+                    text.push(b'0' + part / divisor % 10);
+                }
+            }
+        }
+        text
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.bytes[self.length] = byte;
+        self.length += 1;
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
+}
+
 /// A part of a file.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
@@ -205,6 +328,8 @@ impl MouseEvent {
 }
 
 const _: () = {
+    assert!(core::mem::size_of::<NetworkInfo>() == 32);
+    assert!(core::mem::offset_of!(NetworkInfo, received) == 16);
     assert!(core::mem::size_of::<ProcessInfo>() == 32);
     assert!(core::mem::align_of::<ProcessInfo>() == 8);
     assert!(core::mem::offset_of!(ProcessInfo, id) == 0);
@@ -218,10 +343,6 @@ const _: () = {
     assert!(core::mem::offset_of!(SystemInfo, memory_total_bytes) == 16);
     assert!(core::mem::offset_of!(SystemInfo, total_ticks) == 24);
     assert!(core::mem::offset_of!(SystemInfo, idle_ticks) == 32);
-    assert!(core::mem::size_of::<ProcessSnapshot>() == 296);
-    assert!(core::mem::align_of::<ProcessSnapshot>() == 8);
-    assert!(core::mem::offset_of!(ProcessSnapshot, processes) == 0);
-    assert!(core::mem::offset_of!(ProcessSnapshot, system) == 256);
     assert!(core::mem::size_of::<GraphicsInfo>() == 36);
     assert!(core::mem::align_of::<GraphicsInfo>() == 4);
     assert!(core::mem::offset_of!(GraphicsInfo, width) == 0);
@@ -283,7 +404,6 @@ mod tests {
         assert_eq!(size_of::<ProcessInfo>(), offset);
         assert_eq!(align_of::<ProcessInfo>(), 8);
         assert_eq!(align_of::<SystemInfo>(), 8);
-        assert_eq!(align_of::<ProcessSnapshot>(), 8);
 
         offset = 0;
         for field in [
@@ -297,16 +417,6 @@ mod tests {
             offset += size_of::<u64>();
         }
         assert_eq!(size_of::<SystemInfo>(), offset);
-
-        assert_eq!(offset_of!(ProcessSnapshot, processes), 0);
-        assert_eq!(
-            offset_of!(ProcessSnapshot, system),
-            size_of::<[ProcessInfo; MAX_PROCESSES]>()
-        );
-        assert_eq!(
-            size_of::<ProcessSnapshot>(),
-            size_of::<[ProcessInfo; MAX_PROCESSES]>() + size_of::<SystemInfo>()
-        );
     }
 
     #[test]

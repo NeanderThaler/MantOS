@@ -5,6 +5,7 @@ use crate::drivers::pci;
 
 const VENDOR_INTEL: u16 = 0x8086;
 const DEVICE_E1000: u16 = 0x100e;
+const DEVICE_E1000E: u16 = 0x10d3;
 const PCI_COMMAND: u8 = 0x04;
 const PCI_COMMAND_MEMORY: u16 = 1 << 1;
 const PCI_COMMAND_BUS_MASTER: u16 = 1 << 2;
@@ -25,6 +26,8 @@ const TDBAH: u32 = 0x3804;
 const TDLEN: u32 = 0x3808;
 const TDH: u32 = 0x3810;
 const TDT: u32 = 0x3818;
+const RXDCTL: u32 = 0x2828;
+const TXDCTL: u32 = 0x3828;
 const RAL0: u32 = 0x5400;
 const RAH0: u32 = 0x5404;
 const ICR: u32 = 0x00c0;
@@ -44,6 +47,7 @@ const IMS_RXDMT0: u32 = 1 << 4;
 const IMS_RXO: u32 = 1 << 6;
 const IMS_RXT0: u32 = 1 << 7;
 const DESCRIPTOR_DD: u8 = 1;
+const QUEUE_ENABLE: u32 = 1 << 25;
 const TX_CMD: u8 = (1 << 0) | (1 << 3);
 const IRQ_MASK: u32 = IMS_TXDW
     | IMS_TXQE
@@ -186,11 +190,20 @@ fn read(offset: u32) -> u32 {
     unsafe { core::ptr::read_volatile((MMIO_BASE + u64::from(offset)) as *const u32) }
 }
 
+#[cfg(test)]
+static mut TEST_WRITE_COUNT: usize = 0;
+
+#[cfg(test)]
+fn write(_offset: u32, _value: u32) {
+    unsafe { TEST_WRITE_COUNT += 1 };
+}
+
+#[cfg(not(test))]
 fn write(offset: u32, value: u32) {
     unsafe { core::ptr::write_volatile((MMIO_BASE + u64::from(offset)) as *mut u32, value) }
 }
 
-fn map_mmio(physical: u64) -> Option<u64> {
+pub(crate) fn map_mmio(physical: u64) -> Option<u64> {
     if physical & (PAGE_SIZE - 1) != 0 {
         return None;
     }
@@ -202,14 +215,14 @@ fn map_mmio(physical: u64) -> Option<u64> {
     unsafe { PD_ADDRESS.add(pd_index).write(MMIO_PAGE_TABLE | 0x03) };
     for page in 0..MMIO_PAGES {
         let address = physical + page as u64 * PAGE_SIZE;
-        unsafe { table.add(page).write(address | 0x03) };
+        unsafe { table.add(page).write(address | 0x13) };
     }
     unsafe {
         core::arch::asm!(
             "mov rax, cr3",
             "mov cr3, rax",
             out("rax") _,
-            options(nomem, nostack)
+            options(nostack)
         );
     }
     Some(MMIO_VIRTUAL)
@@ -252,8 +265,14 @@ fn checked_dma_window(
     Some((start, end.checked_sub(1)?))
 }
 
+/// The memory of the Intel and Realtek network drivers that their cards read and write.
 fn dma_window() -> Option<(u64, u64)> {
+    let [a, b, c, d] = crate::drivers::rtl8168::dma_regions();
     let regions = [
+        a,
+        b,
+        c,
+        d,
         (
             core::ptr::addr_of!(RX_RING) as u64,
             core::mem::size_of::<RxRing>(),
@@ -310,13 +329,21 @@ pub fn init() -> bool {
     if unsafe { INITIALIZED } {
         return true;
     }
-    let Some(device) = pci::find(VENDOR_INTEL, DEVICE_E1000) else {
+    if let Some(device) = pci::find(VENDOR_INTEL, DEVICE_E1000) {
+        if init_device(device, false) {
+            return true;
+        }
+    }
+    if let Some(device) = pci::find(VENDOR_INTEL, DEVICE_E1000E) {
+        return init_device(device, true);
+    }
+    false
+}
+
+fn init_device(device: pci::PciDevice, e1000e: bool) -> bool {
+    let Some(physical) = pci::memory_bar(&device, 0x10) else {
         return false;
     };
-    if device.bar0 == 0 || device.bar0 & 0x6 != 0 {
-        return false;
-    }
-    let physical = u64::from(device.bar0 & !0xf);
     let Some(base) = map_mmio(physical) else {
         return false;
     };
@@ -348,7 +375,11 @@ pub fn init() -> bool {
     write(IMS, 0);
     let _ = read(ICR);
     unsafe {
-        IRQ_LINE = pci::interrupt_line(device.bus, device.slot, device.function);
+        IRQ_LINE = if e1000e {
+            0xff
+        } else {
+            pci::interrupt_line(device.bus, device.slot, device.function)
+        };
     }
     let ral = read(RAL0);
     let rah = read(RAH0);
@@ -403,6 +434,10 @@ pub fn init() -> bool {
     write(RDT, (RX_COUNT - 1) as u32);
     write(TCTL, TCTL_EN | TCTL_PSP | (0x10 << 4) | (64 << 12));
     write(TIPG, 10 | (8 << 10) | (6 << 20));
+    if e1000e {
+        write(RXDCTL, read(RXDCTL) | QUEUE_ENABLE);
+        write(TXDCTL, read(TXDCTL) | QUEUE_ENABLE);
+    }
     write(TDT, 0);
     unsafe { INITIALIZED = true };
     true
@@ -544,7 +579,8 @@ fn complete_transmits() {
         }
     }
     set_ring_state(state);
-    write(TDH, state.tx_tail as u32);
+    // The card advances TDH while sending. Software only queues with TDT and
+    // retires descriptors after their DD bit; writing TDH here can corrupt a run.
 }
 
 pub fn poll() {
@@ -580,6 +616,17 @@ mod tests {
         assert_eq!(state.tx_tail, 0);
         state.tx_head = 0;
         assert!(!advance_tx_tail(&mut state, true));
+    }
+
+    #[test]
+    fn completion_does_not_write_the_card_head_register() {
+        unsafe {
+            TX_HEAD = 0;
+            TX_TAIL = 0;
+            TEST_WRITE_COUNT = 0;
+        }
+        complete_transmits();
+        assert_eq!(unsafe { TEST_WRITE_COUNT }, 0);
     }
 
     #[test]

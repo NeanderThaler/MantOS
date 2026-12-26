@@ -31,16 +31,49 @@ test = false
 bench = false
 
 [[bin]]
+name = "mantos-hid"
+path = "src/hid_input.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "mantos-selftest"
 path = "src/selftest.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "mantos-system"
+path = "src/system.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "mantos-tablet"
+path = "src/tab/system.rs"
+required-features = ["tab"]
+test = false
+bench = false
+
 [features]
+# The Samsung Galaxy Tab S instead of the Raspberry Pi; build for armv7a-none-eabi.
+tab = []
 # Compiles the one-record append into mantos-native-log. Off: the image only reads.
 native-log-write = []
 # Saves the Ethernet trial checkpoints of mantos-ethernet to the SD log.
 ethernet-log = []
+# Frames over the second serial port instead of USB, for QEMU.
+serial-network = []
+# The threaded system USB service and its diagnostics.
+usb-thread = []
+# Show USB diagnostics on the ST7789 if the network does not start.
+usb-diagnosis = []
+test-modules = []
+# Allows the USB-storage diagnostic to write one sector. Never enable in the normal image.
+usb-storage-write = []
+# Runs the disposable FAT32 persistence diagnostic in the system image.
+# Mirror the kernel console to the firmware framebuffer (system image only).
+hdmi = []
 
 [dependencies]
 mantos-core = { path = "../../shared" }

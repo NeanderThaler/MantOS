@@ -1,13 +1,9 @@
 # Syscalls
 
-Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 58 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and the calls about processes are [shared](../kernel/shared/src/syscall.rs).
+Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 124 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
-- **PC:** all calls work. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** calls 0, 1, 4, 8, 14–17, 22, 24, 32–34 and 53 [work](../kernel/arm/rust/src/process.rs), so far [in QEMU only](../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs). All others return `-1`.
-
-## Module ABI boundary
-
-Trusted ring-0 kernel modules use the separate C ABI described in the [Module ABI guide](module-abi.md), not the syscall table below. Its export slots are function addresses, not syscall numbers, and its current format is x86-64-only. The ARMv6 system calls do not implement or redefine that module ABI; isolated or user-space modules require a separate checked interface and target-specific design.
+- **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`, and audio call 136 until a PC audio backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Audio call 136 also returns `AudioError::DeviceUnavailable` until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
 
@@ -53,7 +49,7 @@ A program that polls for input should not call `SYS_YIELD` in a loop, because th
 2. If there was none, call `SYS_WAIT_EVENT`.
 3. Start again.
 
-Events are keys, mouse movement, terminal input, output and size changes, received network packets, broken connections, and the start or end of a process. Every waiting program wakes up for every event and looks for itself. The kernel remembers an event that arrives between steps 1 and 2, and then step 2 returns at once. Repeat step 1 until it finds nothing, because several events are remembered as one. Pass a limit if the program also has timeouts.
+Events are keys, mouse movement, terminal input, output and size changes, received network packets, broken connections, and the start or end of a process. `SYS_WAIT_EVENT` (53) waits for every kind and wakes every waiting program. `SYS_WAIT_EVENT_KIND` (94) takes an event mask and wakes only programs interested in one of those kinds. The bits are 1 for keys and terminals, 2 for network, 4 for process start or end, 8 for messages, and 16 for other events. A mask of zero waits only for the deadline. The kernel remembers events of each kind that arrive between steps 1 and 2, and then step 2 returns at once. Repeat step 1 until it finds nothing, because several events are remembered as one. Pass a limit if the program also has timeouts.
 
 ## Console and keyboard
 
@@ -62,21 +58,30 @@ The console of a process is either the VGA text screen with the keyboard, or a [
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
 | 1 | `SYS_WRITE_CHAR` | `byte: u8` | Writes to the console; returns the zero-extended byte. |
-| 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if none is waiting. Without a terminal, also `0` while the desktop runs. |
+| 2 | `SYS_READ_CHAR` | — | Zero-extended raw scancode, or `0` if none is waiting. Without a terminal, also `0` while the desktop runs; on the Pi the display owner receives keys (or all processes when no owner exists). |
 | 6 | `SYS_TRANSLATE` | `scancode: u8`, `shift: word` | Unicode scalar, or `0` if unmapped; nonzero `shift` means pressed. Codes `0x60` to `0x67` are not real keys: the driver sends them for [AltGr](drivers.md#keyboard-layouts), and the desktop [pastes](programs/desktop.md#copying-and-pasting) with them. |
-| 7 | `SYS_LAYOUT_RELOAD` | — | Reloads configuration; returns layout ID or `-1`. |
+| 7 | `SYS_LAYOUT_RELOAD` | — | Reloads `/MantOS/conf/keyboard.yml`; returns layout ID or `-1`. |
 | 8 | `SYS_WRITE_UNICODE` | `scalar: u32` | Writes to the console; returns scalar or `-1` for invalid Unicode. |
 | 9 | `SYS_CLEAR_SCREEN` | — | Clears the console and moves its cursor to the top left; returns `0`. |
 | 10 | `SYS_SET_CURSOR` | `row: word`, `column: word` | Moves the cursor, counting from zero; returns `0`, or `-1` outside the console. |
 | 11 | `SYS_WRITE_VGA` | `in: ptr`, `length: word` | Writes UTF-8 to the console but never to serial; returns byte count or `-1`. |
 | 22 | `SYS_WRITE_BYTES` | `in: ptr`, `length: word` | Writes UTF-8 to the console; returns byte count or `-1`. |
 | 52 | `SYS_CONSOLE_SIZE` | — | Visible size as `columns << 16 \| rows`; 80×25 for VGA. |
+| 78 | `SYS_LOG_READ` | `cursor: in/out ptr`, `out: ptr`, `capacity: word` | Copies formatted kernel log text and advances the cursor; returns its byte count or `-2` for a bad buffer. |
+
+Call 78 uses a 16-byte `LogCursor` with `position: u64`, `lost: u32`, and
+`reserved: u32` (alignment 8). The position counts stored bytes. The kernel
+returns a plain copy from that position, clamps it to the retained ring if
+necessary, sets `lost` when text was overwritten, and updates the position to
+the next unread byte. A new cursor starts at zero. Timestamps such as
+`[   12.34] ` are stored at each line beginning when the line is written. At
+most 4,096 bytes are returned per call; the SDK wrapper is `read_log`.
 
 Calls 11 and 22 accept at most 4,096 bytes per call. A zero length returns zero. Writing to a terminal waits while it is full, so no output is lost; writes return `-1` once the terminal is closed. For keyboard input, read a scancode first, track modifier state, then translate printable keys. See the [shell guide](programs/msh.md).
 
 ## Filesystem
 
-The [filesystem handlers](../kernel/x64/src/arch/x86_64/fs_syscall.rs) take a pointer to a NUL-terminated UTF-8 path. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
+The [filesystem handlers](../kernel/shared/src/file_calls.rs) take a pointer to a NUL-terminated UTF-8 path. A filesystem path is at most 512 bytes before its terminator. **Calls 3 and 4 have no capacity argument.** The kernel checks the entire fixed output range even for short results.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -85,9 +90,25 @@ The [filesystem handlers](../kernel/x64/src/arch/x86_64/fs_syscall.rs) take a po
 | 5 | `SYS_FS_IS_DIR` | `path: ptr` | `1` for directory, otherwise `0`. |
 | 12 | `SYS_FS_EXISTS` | `path: ptr` | `1` for existing file, otherwise `0`. |
 | 13 | `SYS_FS_WRITE` | `path: ptr`, `in: ptr`, `length: word` | `0` on successful write, not byte count. |
+| 66 | `SYS_FS_DELETE` | `path: ptr` | `1` if a file or empty directory was deleted, `0` if it could not be deleted. Nonempty directories and read-only files are not deleted. |
 | 55 | `SYS_FS_READ_RANGE` | `path: ptr`, `range: ptr`, `out: ptr` | Reads the part described by a 16-byte `FileRange`; returns the byte count, `0` past the end. |
+| 108 | `SYS_FILE_OPEN` | `path: ptr`, `flags: word` | Returns a program-owned handle, or a negative error. Flags: read 1, write 2, create 4, exclusive 8, truncate 16, append 32. |
+| 109 | `SYS_FILE_READ` | `handle: word`, `out: ptr`, `request: in ptr` | Reads at `request.position` for at most `request.length` bytes and advances the handle. At most 65,536 bytes. |
+| 120 | `SYS_FILE_WRITE` | `handle: word`, `in: ptr`, `request: in ptr` | Writes `request.length` bytes at `request.position`; extends with zeroes and advances the handle. At most 65,536 bytes. |
+| 121 | `SYS_FILE_SEEK` | `handle: word`, `request: in/out ptr` | `request.length` says from where: 0 start, 1 current position, 2 end. `request.position` is the distance, signed, and gets the new position. Returns `0`. |
+| 122 | `SYS_FILE_CLOSE` | `handle: word` | Closes an owned handle; returns `0` or `-1`. |
+| 123 | `SYS_FILE_STATUS` | `path: ptr`, `out: ptr` | Writes a 24-byte `FileStatus` with `size: u64`, `kind: u64` (1 file, 2 directory), and `time: u64`; returns `0`. |
+| 124 | `SYS_FOLDER_READ` | `path: ptr`, `request: in/out ptr`, `out: ptr` | Reads a page of directory entries using a 24-byte request record; returns `0` or a negative error. |
+
+A whole-file write by name (call 13) replaces the contents without invalidating an open handle: subsequent operations see the new content, and positions beyond its new end return zero bytes. Delete and rename still invalidate handles, including handles below a renamed or deleted parent folder.
+
+Calls 108–122 use a 16-byte `FileRequest` with two `u64` fields, `position` and `length`, in program memory so ARMv6 can pass positions through three 32-bit registers. Call 123 uses the 24-byte `FileStatus` described above. A handle belongs only to its opening program and is closed when that program exits, including a kill or fault. It cannot be inherited or closed by another program. Two programs may open the same file; each filesystem operation completes before the next one. After delete or rename, the handle returns an error and never follows the name to another entry. At most 64 opened files per program; exceeding the limit returns `-2`. Invalid handles, access, positions, and buffers return `-1`; missing or changed entries return `-4`; filesystem failures return `-3`.
+
+Call 124 uses `cursor: u64`, `capacity: u64`, and `returned: u64` in program memory. Start with cursor zero and the output capacity; the kernel updates the cursor and the number of entries returned. Each entry is `size: u64`, `time: u64`, `kind: u32`, `name_length: u32`, then UTF-8 name bytes and zero padding to an 8-byte boundary. Times are seconds since 1970-01-01 UTC, with zero for unknown. FAT timestamps are local clock fields without a zone and are treated as UTC; they are rounded down to two seconds. Call again until `returned` is zero. A folder may change between calls, so entries can be missed or repeated. Invalid cursors and buffers fail; a capacity too small for one entry returns `-4` without advancing. No folder remains open in the kernel.
 
 Use call 55 for files that may be larger than 64 KiB. It reads at most 65,536 bytes at once, and fewer only at the end of the file.
+
+`/tmp` is a flat, writable, case-insensitive memory filesystem on both machines. Names keep their spelling, contain at most 255 UTF-16 code units and 511 UTF-8 bytes, and follow the same FAT name rules as disk files. Its contents and metadata use order-0 pages, are limited to one quarter of total machine memory, and are lost at a restart. Nothing in `/tmp` is written to the SD card or FAT disk. On the PC, `/tmp` also works when no disk is mounted; other paths still need the disk. Programs can be loaded from `/tmp`, and call 66 deletes files. Calls 64 and 65 are intentionally undocumented and reserved.
 
 Check for negative results first: `-1` invalid path, `-2` invalid buffer, `-3` filesystem operation failed, `-4` directory output failed, `-5` filesystem not mounted.
 
@@ -99,19 +120,68 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | --- | --- | --- | --- |
 | 0 | `SYS_EXIT` | `status: i32` (low 32 bits) | Ends process with signed 32-bit status; does not return. |
 | 14 | `SYS_RUN` | `path: ptr` | Starts executable; returns PID or negative error. |
-| 15 | `SYS_WAIT` | `pid: u32` | Blocks until exit; returns signed 32-bit exit status, `-4` not found, or `-5` busy. |
+| 15 | `SYS_WAIT` | `pid: u32` | Blocks until exit; returns signed 32-bit exit status, `-4` not found, or `-5` busy. A negative status looks like an error; call 126 separates them. |
+| 126 | `SYS_WAIT_STATUS` | `id: word`, `out: ptr` | Blocks until exit; writes `{ reason: u32, status: i32 }` and returns `0`, or a negative error if there is no such child. `reason` is 1 for an end by itself, 2 for a kill, 3 for a fault, or 4 for Ctrl+C. |
+| 127 | `SYS_THREAD_START` | `start: in ptr` | Starts a thread in this program. `start` contains `entry`, `stack_top`, `argument`, and `thread_pointer` as target words. Returns its thread number or a negative error. |
+| 128 | `SYS_THREAD_EXIT` | `address: word` | Ends only the calling thread. After it is no longer scheduled, a nonzero address receives a 32-bit zero and wakes its futex waiters; the last thread ends the program with status 0. |
+| 129 | `SYS_FUTEX_WAIT` | `address: ptr`, `expected: u32`, `ticks: u32` | Sleeps if the 32-bit value still equals `expected`. Returns 0 when woken, 1 for a different value, 2 for timeout, or a negative error. Zero ticks means no limit. |
+| 130 | `SYS_FUTEX_WAKE` | `address: ptr`, `count: u32` | Wakes at most `count` waiters of this program and address and returns their number. |
+| 131 | `SYS_THREAD_NUMBER` | — | Returns the calling thread number; the first thread returns the PID. |
 | 16 | `SYS_YIELD` | — | Gives scheduler a chance to run another task; returns `0` on resumption. |
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
-| 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
-| 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Fills `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least its size. |
+| 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event of any kind, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |
+| 94 | `SYS_WAIT_EVENT_KIND` | `ticks: u32`, `mask: u32` | Sleeps until an event in `mask` or for the deadline; returns `1` after an event or `0` when the time ran out. Bits are described under [Waiting for work](#waiting-for-work). |
+| 95 | `SYS_KERNEL_INSTALL` | `path: ptr` | PC: copies the kernel image at `path` to `next`, writes its size and SHA-256, and stages one trial; returns `0`. Galaxy Tab S: writes a tablet kernel to the prepared files on the microSD card, for one trial start at the next boot from recovery; returns `1`. Errors: `-1` if it is no kernel (also on other targets), `-3`/`-4` for a write/read error, `-5` while another update waits, `-6` if the disk is only in memory, `-7` if the card has no prepared files. |
+| 96 | `SYS_KERNEL_RELOAD` | `path: ptr`, `digest: ptr` | Galaxy Tab S and PC: ends MantOS and starts the kernel image of this machine at `path` without a reset; does not return then. `digest` is `0` or points to the SHA-256 which the file must have. Returns `-1` if the file cannot be read (also on other targets), `-2` for another SHA-256, `-3` if it is no tablet kernel. |
+| 136 | `SYS_AUDIO` | `request: in ptr` | Versioned audio operation. The 72-byte `AudioRequest` contains `version`, `operation`, `handle`, `format`, `buffer`, `frames`, `volume`, `state`, and `reserved`, all `u64`. Returns `0`, a frame count, or a negative `AudioError`. Until a platform backend is registered, valid operations return `AudioError::DeviceUnavailable` (`-6`) after the request and supplied records have been checked. |
+| 23 | `SYS_PS` | `out: ptr`, `capacity: word` | Kept for older programs: fills the legacy 16-entry `ProcessSnapshot`; returns `1` success or `0` failure. Capacity must be at least 552 bytes. |
 | 24 | `SYS_KILL` | `pid: u32` | `0` success, `-4` missing/exited PID, or `-5` busy target such as caller. |
-| 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains `count` little-endian pointers (up to four), 64-bit on x86-64 and 32-bit on ARMv6. |
+| 80 | `SYS_INTERRUPTED` | — | Registers Ctrl+C handling on the first call. Returns `1` and clears the mark when Ctrl+C was pressed since the last call, otherwise `0`. The first unanswered Ctrl+C wakes the program; a second one ends it with status 130. |
+| 79 | `SYS_RESTART` | — | Ends MantOS and resets the machine; does not return. The PC flushes the disk and resets through the keyboard controller, with a triple fault as fallback. The Pi stops watchdog refreshes so its existing watchdog resets the board. |
+| 81 | `SYS_MODULE_STATUS` | `operation: word`, `name: in ptr` | `0=alive`, `1=ready`, `2=register`; called by the module process. Returns `0` or a negative service error. |
+| 82 | `SYS_MODULE_CONTROL` | `operation: word`, `name: in ptr`, `path: in ptr` | `1=start`, `2=stop`, `3=replace`; path is used only for replace. Returns `0` or a negative error. |
+| 83 | `SYS_MODULE_LIST` | `after: word`, `out: ptr`, `capacity: word` | Copies up to eight fixed-width `ModuleInfo` records after a configuration slot index; returns their count. |
+| 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains up to 128 little-endian pointers, 64-bit on x86-64 and 32-bit on ARMv6; total text is at most 64 KiB. |
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
 | 34 | `SYS_ARGUMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies zero-based argument including NUL; returns length excluding NUL, `-2` invalid index/buffer, or `-4` absent. |
+| 60 | `SYS_TICKS` | `out: ptr` | Copies timer ticks since startup as one `u64`; returns `0`, or `-2` for bad output. |
+| 88 | `SYS_CLOCK` | `out: ptr` | Copies microseconds since kernel start as one `u64`; never goes backwards. Returns `0`, or `-2` for bad output. |
+| 89 | `SYS_DATE` | `out: ptr` | Copies seconds since 1970-01-01 UTC as one `u64`; returns `0`, `-2` for bad output, or `-4` if the date is not known yet. |
+| 61 | `SYS_SYSTEM_INFO` | `out: ptr` | Copies the five `u64` fields of `SystemInfo`; returns `0`, or `-2` for bad output. |
+| 62 | `SYS_PROCESS_LIST` | `after: u32`, `out: ptr`, `capacity: word` | Copies up to `capacity` and at most 32 `ProcessInfo` entries with IDs greater than `after`, in ascending ID order; returns their number, `0` if none remain, or `-2` for bad output. |
+| 63 | `SYS_DNS_SERVER` | — | Returns the IPv4 address of the configured DNS server as a number, or `0` if none is known. |
+| 101 | `SYS_RUN_CONTEXT` | `options: in ptr` | Starts with arguments and `KEY=VALUE` environment strings. The five-`u64` record contains `path`, `argv`, `argc`, `envp`, and `envc`; returns PID or a negative error. |
+| 102 | `SYS_ENVIRONMENT_COUNT` | — | Number of environment strings in this process. |
+| 103 | `SYS_ENVIRONMENT` | `index: word`, `out: ptr`, `capacity: word` | Copies an environment string including NUL; returns its length, `-2` for a bad buffer, or `-4` if absent. |
+| 104 | `SYS_CURRENT_DIR` | `out: ptr`, `capacity: word` | Copies the inherited working directory including NUL; returns its length or a negative error. |
+| 105 | `SYS_SET_CURRENT_DIR` | `path: in ptr` | Sets the current process directory after checking that it exists; children inherit it. Returns `0` or `-1`. |
 
-A process that the kernel stops after a CPU fault has exit status `139`, exposed as `EXIT_FAULT` in the SDK. Programs can also return this value themselves, so the console report is the authoritative record.
+On the PC, `SYS_CLOCK` uses an invariant TSC calibrated twice against a 20 ms
+PIT channel-2 one-shot with interrupts disabled. Without invariant TSC it uses
+PIT ticks and the latched counter between ticks; a pending tick can briefly hold
+that fallback. If interrupts stay off across a PIT wrap, it cannot reconstruct
+the missed wrap and clamps instead of going backwards. The Pi extends its 1 MHz
+counter from every raw sample, including timer interrupts and clock reads.
+
+A process that the kernel stops after a CPU fault has exit status `139`, exposed as `EXIT_FAULT` in the SDK. A program can also return this value itself; only call 126 tells the difference.
 
 Launch errors are `-1` for invalid input or other load failure, `-2` for a full process table, and `-4` for not found. For call 34, capacity must include the terminator and cannot exceed 512 bytes. See [processes and scheduling](process.md) and the [parent process example](programs/parent.md).
+
+## Pipes and redirection
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 90 | `SYS_PIPE_CREATE` | `out: ptr`, `close: u32` | With `close=0`, writes read/write ends as two `u32` values and returns `0`. With nonzero `close`, closes that pipe end and returns `0`; only the owner of an untransferred end may close it. |
+| 91 | `SYS_RUN_STREAM` | `options: in ptr`, `result: out ptr` | Starts with explicit streams. The result record contains `pid: u32`, `error: i32`, and `group: u32`; launch errors are in `error`, separately from the PID. |
+| 132 | `SYS_PIPE_READ` | `handle: word`, `out: ptr`, `request: ptr to { length: u64, wait: u64 }` | Reads at most 64 KiB from an owned read end. Returns the count, `0` at end, `-2` if empty and `wait=0`, or `-1` for a wrong handle or buffer. |
+| 133 | `SYS_PIPE_WRITE` | `handle: word`, `in: ptr`, `request: ptr to { length: u64, wait: u64 }` | Writes to an owned write end; partial writes are allowed. Returns the count, `-2` when nonblocking and full, `-3` if all readers are closed, or `-1` for a wrong handle or buffer. |
+| 134 | `SYS_START` | `options: in ptr`, `result: out ptr` | Like call 91, followed by `envp`, `envc`, and a nullable directory pointer. `argv` uses call 91's pointer convention; `envp` uses call 101's packed-string convention. |
+| 92 | `SYS_READ_STDIN` | `out: ptr`, `capacity: word`, `wait: word` | Reads at most 1,024 bytes from standard input. Returns a byte count, `0` at end, `-2` when nonblocking input is empty, or a negative error. |
+| 93 | `SYS_WRITE_ERROR` | `in: ptr`, `length: word` | Writes to the error stream, normally the terminal rather than the data pipe; returns a byte count or `-1`. |
+
+Call 91 uses a fixed C layout made of `u64` fields: `path`, `argv`, `argc`, three `StreamSpec` values (`input`, `output`, `error`), and `group`. Each `StreamSpec` contains `kind`, `handle`, and `path`, all `u64`. Kind 0 is the console, 1 is a transferred pipe end, 2 is file input, 3 is truncating file output, 4 is append output, and 5 discards input or output without a file. File `path` points to a NUL-terminated UTF-8 path. `argv` follows call 32's pointer convention. A zero group asks the kernel to create a group; its ID is returned in the result. Programs in one group are all ended by Ctrl+C. For these newly started grouped processes, call 15 returns a nonnegative exit status; launch and wait errors remain negative. Old calls keep their existing behavior. Call 134 starts with that record and then three `u64` fields: `envp`, `envc`, and `directory`; a zero directory inherits the parent's folder.
+
+A pipe holds one allocator page. A full pipe waits for a reader, an empty pipe waits for a writer, a closed reader makes writes fail, and the last closed writer gives end-of-input. File output uses a whole-file write for the first truncating chunk and atomic append for later chunks and `>>`, in large chunks. File input uses ranged reads and then returns end. Filesystem operations run with interrupts enabled. All stream resources are released on exit, kill, and fault. Diagnostics use call 93 and remain on the error stream, normally the terminal, rather than entering a data pipe or redirected output file.
 
 ## Graphics and mouse
 
@@ -124,8 +194,9 @@ The [desktop](programs/desktop.md) acquires exclusive graphics ownership through
 | 20 | `SYS_GFX_PRESENT` | — | Presents the back buffer. |
 | 21 | `SYS_GFX_MOUSE` | `out: ptr` | Copies a 10-byte `MouseEvent`; also returns `0` if no event is available. |
 | 42 | `SYS_GFX_CURSOR` | `x: i32`, `y: i32`, `color: u32` | Moves/colors graphical cursor overlay. Current dispatcher truncates `x` and `y` from register slots to `i32`; proposed callers must sign-extend to their word width. |
-| 56 | `SYS_GFX_IMAGE` | `image: ptr`, `pixels: ptr`, `palette: ptr` | Draws one byte per pixel through 256 `u32` colors. The 20-byte `Image` holds the place, the size (up to 4096 each way) and the distance between rows. |
-| 57 | `SYS_GFX_MODE` | `width: u32`, `height: u32` | Changes the screen size. Afterwards, call 18 again and draw everything. After a `0`, nothing has changed. |
+| 56 | `SYS_GFX_IMAGE` | `image: ptr`, `pixels: ptr`, `palette: ptr` | Draws one byte per pixel through 256 `u32` colors. The 20-byte `Image` holds the place, the size (up to 4096 each way) and the distance between rows. If the screen has more pixels than the program (see 57), bit 31 of that distance says that place and size are in screen pixels. |
+| 57 | `SYS_GFX_MODE` | `width: u32`, `height: u32` | Changes the screen size. Afterwards, call 18 again and draw everything. After a `0`, nothing has changed. With bit 31 set in the width, it only returns whether the size fills the screen; the desktop offers only such sizes. With width `1 << 30`, it only returns how many screen pixels one pixel of the program covers in each direction: 2 on the Galaxy Tab S, else 0, which means 1. |
+| 58 | `SYS_PROCESS_NAME` | `id: u32`, `out: ptr`, `capacity: word` | Copies the program name of a process, at most 16 bytes, without a final zero. Returns its length, `-4` for a missing process or `-2` for bad output. |
 
 Sizes from 800×600 to 2560×1600 are possible if the width is a multiple of 8 and the display has enough memory. Each program starts with 1920×1080.
 
@@ -137,12 +208,14 @@ A batch with an unknown command kind is refused as a whole.
 | 1 | `PIXEL` | Sets one pixel; `width` and `height` are ignored. |
 | 2 | `GLYPH` | Draws one 8×16 character without a background. `width` is its Latin-1 code; `height` is ignored. Characters outside `0x20`–`0x7e` and `0xa0`–`0xff` draw nothing. |
 | 3 | `CLIP` | Limits the following commands of the same batch to a rectangle; `color` is ignored. |
+| 4 | `ROUNDED` | Fills a rectangle with smooth corners. Bits 8–15 of the kind hold the radius; with bit 16, only the upper corners are round. |
+| 5 | `SHADOW` | Mixes `color` into the picture around a rectangle, fading out within the blur (bits 8–15) of its edges, with the strength (bits 16–23, up to 255). Further inside the rectangle, nothing changes. |
 
 When the process that owns graphics ends, the kernel turns the graphics mode off and restores the text screen.
 
 ## Terminals
 
-The [terminal service](../kernel/shared/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. Programs started by the shell share its terminal through the [console calls](#console-and-keyboard). The [terminal handlers](../kernel/x64/src/arch/x86_64/terminal_syscall.rs) transfer at most 2,048 bytes per call.
+The [terminal service](../kernel/shared/src/terminal.rs) connects an owner, normally the desktop, to a bound shell. Input flows from owner to shell; output flows back. Programs started by the shell share its terminal through the [console calls](#console-and-keyboard). The [terminal handlers](../kernel/shared/src/terminal_calls.rs) transfer at most 2,048 bytes per call.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -156,7 +229,7 @@ The [terminal service](../kernel/shared/src/terminal.rs) connects an owner, norm
 | 51 | `SYS_TERMINAL_RESIZE` | `id: word`, `columns: word`, `rows: word` | Owner reports the visible size, 1 to 65,535 each; returns `0` on success. |
 | 54 | `SYS_TERMINAL_INTERRUPT` | `id: word` | Owner ends the foreground program, as Ctrl+C should, and drops the input it has not read; returns `0`, or `-1` if there is none. |
 
-The foreground program is the one the bound shell waits for with call 15, together with any program that this one waits for. After call 54 their exit status is 130. The shell itself keeps running.
+The foreground program is the one the bound shell waits for with call 15, together with any program that this one waits for. After call 54 their exit status is 130. The shell itself keeps running. A program that has registered call 80 instead receives the first Ctrl+C as a mark; if it is waiting for a child, the mark stops at that program and its parent keeps waiting until the child ends.
 
 Calls 9 and 10 reach the owner as ANSI sequences: `ESC[2J` followed by `ESC[H`, and `ESC[row;columnH` counting from one. Owners must interpret both.
 
@@ -166,7 +239,7 @@ When a process ends for any reason, the kernel closes the terminals it owns, whi
 
 ## TCP sockets
 
-The [network interface](../kernel/x64/src/arch/x86_64/net_syscall.rs) is nonblocking. For TCP and UDP, `-2` means **would block**: yield and retry later. Other errors include `-1` for an operation or state error, `-3` for invalid parameters and `-4` for an invalid buffer. The syscall transfer limit is 2,048 bytes.
+The [network interface](../kernel/shared/src/net/calls.rs) is nonblocking. For TCP and UDP, `-2` means **would block**: yield and retry later. Other errors include `-1` for an operation or state error, `-3` for invalid parameters and `-4` for an invalid buffer. The syscall transfer limit is 2,048 bytes.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -177,12 +250,17 @@ The [network interface](../kernel/x64/src/arch/x86_64/net_syscall.rs) is nonbloc
 | 29 | `SYS_NET_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Bytes copied, or `0` when closed and drained. |
 | 30 | `SYS_NET_SEND` | `fd: word`, `in: ptr`, `length: word` | Bytes queued for transmission, not delivery confirmation. |
 | 31 | `SYS_NET_CLOSE` | `fd: word` | Releases the descriptor; returns `0`. The connection finishes in the background and is reset after 10 seconds if the peer does not respond. |
+| 67 | `SYS_NET_CONNECT` | `fd: word`, `ipv4: u32`, `port: u16` | Starts a TCP connection from a socket descriptor, or reports its state. Returns `-2` while connecting, `0` when connected, `-4` refused, `-5` timeout, or `-6` for no route, cable, or address; invalid descriptors return `-3`. |
+| 68 | `SYS_FS_MAKE_DIR` | `path: ptr` | `1` if a directory was created, `0` otherwise. |
+| 106 | `SYS_FS_RENAME` | `from: ptr`, `to: ptr` | `1` if the entry was renamed, `0` otherwise. The destination must not exist. A power loss can leave both names briefly; the destination is written before the source is invalidated, so never both are missing. Both visible names may temporarily reference the same cluster chain; moving a folder between parents can also leave its `..` entry at either the old or new parent. A later completed operation does not repair that metadata, so filesystem-check tools can report it after such an interrupted rename. |
+| 107 | `SYS_FS_SET_LENGTH` | `path: ptr`, `length: word` | `1` if the file was resized, `0` otherwise. Extending a file zero-fills the added bytes. |
+| 69 | `SYS_RANDOM` | `out: ptr`, `length: word`, `hardware_only: word` | Fills at most 256 bytes with random bytes mixed from the target entropy source and time; returns `1` on success or `0` on failure. Without a generator (tablet, PC without RDRAND) only the time differs, which is not enough for secret keys; a nonzero `hardware_only` makes the call fail there instead. |
 
 A TCP or UDP descriptor belongs to the process that opened it; any other process gets `-3`. When a process ends for any reason, the kernel closes its remaining descriptors and resets their TCP connections. Closing a listener resets connections that nobody accepted yet. A program that needs queued data delivered must therefore call `SYS_NET_CLOSE` before it exits.
 
 The kernel has 12 TCP sockets in total, including listeners. Each listener holds up to four connections that are unfinished or waiting for `SYS_NET_ACCEPT`; further ones are ignored until the client retries. A connection is reset when its peer leaves data or a handshake step unacknowledged for about 10 seconds. An idle connection never times out in the kernel, so servers need their own deadlines.
 
-See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) for examples of the listening sequence.
+See the [webserver](programs/webserver.md), [fileserver](programs/fileserver.md), and [telnetd](programs/telnetd.md) for examples of the listening sequence.
 
 ## UDP sockets
 
@@ -195,7 +273,36 @@ See the [webserver](programs/webserver.md) and [telnetd](programs/telnetd.md) fo
 | 47 | `SYS_UDP_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Returns datagram bytes copied, without sender address or port. |
 | 48 | `SYS_UDP_CLOSE` | `fd: word` | Releases UDP descriptor; returns `0` on success. |
 
-Bind before connecting. Sending can return `-2` while the [network stack](../kernel/x64/src/net/mod.rs) resolves the next hop.
+## Network state
+
+| No. | Name | Arguments | Result and notes |
+| ---: | --- | --- | --- |
+| 59 | `SYS_NET_INFO` | `out: ptr` | Copies a 32-byte `NetworkInfo` with the address of this machine, the state of the adapter and the frames since the start. Returns `0`, or `-4` for bad output. |
+
+Bind before connecting. Sending can return `-2` while the [network stack](../kernel/shared/src/net/stack.rs) resolves the next hop.
+
+## ICMP echo
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 64 | `SYS_PING_SEND` | `ipv4: u32`, `sequence: u16` | Sends one request with a fixed 32-byte payload; returns `0` when queued, `-2` while ARP, the frame queue, or DHCP address resolution is pending, or `-1` for an unavailable network, route, or full table. Pinging the machine's own address is answered locally without ARP or a NIC. |
+| 65 | `SYS_PING_RECEIVE` | — | Returns the next answered sequence belonging to the calling process, or `-2` if none is ready. |
+
+Each process has one fixed table entry with a unique identifier and a small ring of requests. A reply must have a valid checksum, type 0/code 0, the expected identifier, source address, sequence, and payload; duplicates are ignored. Sending to a new address clears that process's old requests. The entry is released when the process ends. Destination-unreachable messages are not used by this interface.
+
+## Wireless networks (Galaxy Tab)
+
+These calls are available only in tablet images with the Broadcom Wi-Fi firmware. Other targets return `-1`; a tablet image without firmware reports `WIFI_STATE_UNAVAILABLE`. Scan and connect are asynchronous: the calls only queue work for the wireless thread and never wait for firmware or a WPA handshake.
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 84 | `SYS_WIFI_SCAN` | — | `0` if queued, `-2` if another wireless operation is active, or `-1` if unavailable. |
+| 85 | `SYS_WIFI_NETWORKS` | `out: ptr`, `capacity: word` | Copies up to `capacity` (maximum 64) 48-byte `WifiNetwork` records and returns their count; `-4` for an invalid output buffer. |
+| 86 | `SYS_WIFI_CONNECT` | `credentials: ptr` | Copies and validates a 104-byte `WifiCredentials`; returns `0` if queued, `-2` if busy, or `-1` for invalid input/unavailable hardware. Currently only WPA2-PSK (`security = 4`) with an 8–63 byte password is supported. |
+| 87 | `SYS_WIFI_STATUS` | `out: ptr` | Copies a 16-byte `WifiStatus`; returns `0`, or `-4` for an invalid output buffer. |
+| 100 | `SYS_BATTERY` | — | Battery percent in bits 0–7 and in bit 8 whether a cable supplies power, or `-1` if there is no battery or no reading is available. With argument 1: the voltage in mV from bit 16, and below it the average current into the battery in mA as a signed 16-bit number, negative while the battery supplies the tablet. |
+
+`WifiStatus.state` is `0` idle, `1` scanning, `2` connecting, `3` connected, `4` error, or `5` unavailable. `error` is zero without an error, `-1` for invalid input, `-2` for a busy operation, `-3` for a driver failure, and `-4` for a timeout/link loss. `count` is the number of records in the latest scan. `active` is the index of the connected network in that scan, or `u32::MAX` if unknown. Network security bits are WEP `1`, WPA-PSK `2`, WPA2-PSK `4`, WPA3-SAE `8`, 802.1X `16`, and OWE `32`; open networks have security `0`.
 
 ## Anonymous memory
 
@@ -205,29 +312,73 @@ The [anonymous-memory implementation](../kernel/x64/src/process/anonymous.rs) an
 | --- | --- | --- | --- |
 | 49 | `SYS_MEMORY_MAP` | `length: word` | Allocates zeroed, user-accessible pages and returns the mapped base address. |
 | 50 | `SYS_MEMORY_UNMAP` | `address: word`, `length: word` | Frees a completely mapped anonymous range and returns `0` on success. |
+| 137 | `SYS_MEMORY_GUARD` | `address: word` | Closes one page of extra memory to its program without freeing it. |
 
 Call 49 rejects zero or overflowing lengths with `-1`. If no free range can be found it returns `-3`; page or page-table allocation failure returns `-2` and rolls back any pages mapped by that call.
 
-Call 50 requires a nonzero length and a page-aligned address in the anonymous range; the complete rounded-up interval must also remain below `1 << 47`. Invalid lengths, addresses, alignment, or overflow return `-1`. Any address not backed by an anonymous data page in the caller's current page tables returns `-4`. The entire range is checked before unmapping begins, so an unmapped page does not cause a partial unmap. Both calls return `-5` if either the current user process or its page directory is unavailable. Process exit reclaims all remaining anonymous pages and page-table pages; there is no fixed allocation-size ceiling.
+Call 50 requires a nonzero length and a page-aligned address in the anonymous range; the complete rounded-up interval must also remain below `1 << 47`. Invalid lengths, addresses, alignment, or overflow return `-1`. Any address not backed by an anonymous data page in the caller's current page tables returns `-4`. The entire range is checked before unmapping begins, so an unmapped page does not cause a partial unmap. Both calls return `-5` if either the current user process or its page directory is unavailable. Call 50 also returns `-5` (busy) without changing the mapping when another thread of the program is using any part of the range in a system call. Shared-message unmapping reports its busy error as `-7`. Process exit reclaims all remaining anonymous pages and page-table pages; there is no fixed allocation-size ceiling.
 
-The SDK wrappers are `memory_map(length)` and `memory_unmap(address, length)`. The [Memory Lab](programs/demo.md) demonstrates map/fill/verify/yield/unmap cycles and reallocating after a partial free.
+Call 137 takes the address of one page of extra memory and closes it to the program. The page stays allocated and mapped with its physical address, but the program can neither read nor write it. Nobody else receives this address. Unmapping still frees the page as part of its range, process exit frees it, and the page counters do not change. The call returns `0` when the page is closed, including when it was already closed; `INVALID` (`-1`) for an address that is not page-aligned or is outside the extra-memory area; `NOT_MAPPED` (`-4`) if there is no own page of extra memory at that address, including a shared page; `ERROR_BUSY` (`-5`) if the range is busy exactly as in call 50; `NOT_USER` (`-5`) without a current user process. The SDK wrapper is `memory_guard(address)`. A fault at a page closed this way can report `thread stack overflow` when it is below a thread stack.
+
+The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and `memory_guard(address)`. The [Memory Lab](programs/demo.md) demonstrates map/fill/verify/yield/unmap cycles and reallocating after a partial free.
+
+## Named services and shared memory
+
+Calls 70–77 and 135 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap/discard, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 70 | `SYS_REGISTER` | `in: ptr` to 32-byte name | `0`, or a negative service error. |
+| 71 | `SYS_UNREGISTER` | `in: ptr` to 32-byte name | `0`, or a negative service error. |
+| 72 | `SYS_CALL` | `in: ptr` to `Call` | Answer length, or a negative service error. |
+| 73 | `SYS_RECEIVE` | `in: ptr` to `Receive` | Not negative, or a negative service error. The request number is in `MessageInfo`. |
+| 74 | `SYS_REPLY` | `in: ptr` to `Reply` | `0`, or a negative service error. |
+| 75 | `SYS_SHARE_CREATE` | `length: word`, `out: ptr` to `SharedInfo` | `0` and the handle/address/length in the output, or a negative error. Length is 1 byte to 16 MiB, rounded to pages. |
+| 76 | `SYS_SHARE_MAP` | `in: ptr` to `Share` | Mapped base address, or a negative error. The handle belongs to the caller and must not already be mapped. `Busy` leaves a failed handle for later unmap cleanup. |
+| 77 | `SYS_SHARE_UNMAP` | `in: ptr` to `Share` | `0` after unmapping and releasing the handle, or a negative error. `Busy` keeps the handle and its progress for a later retry. |
+| 135 | `SYS_SHARE_DISCARD` | `in: ptr` to `Share` | Starts nonblocking cleanup for `Drop` or failed creation. `Busy` leaves the handle queued for retry at a later syscall boundary; explicit unmap cancels the queue entry. |
+
+Errors are `-1` `InvalidArgument`, `-2` `NoService`, `-3` `NameTaken`, `-4` `Ended`, `-5` `Timeout`, `-6` `TooLong`, `-7` `Busy`, `-8` `InvalidHandle`, and `-9` `NoMemory`. A timeout of zero only looks; `u64::MAX` has no time limit. A request number is never reused. Shared pages are non-executable and survive the creator until the last process unmaps or ends.
 
 ## Structures
 
-All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
+All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs), except the audio records, which are defined in [`audio_abi.rs`](../kernel/shared/src/audio_abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
 
 | Structure | Layout on both x86-64 and ARMv6 |
 | --- | --- |
+| `LogCursor` | `position:u64@0`, `lost:u32@8`, `reserved:u32@12`; size/alignment 16/8. Used by call 78. |
 | `ProcessInfo` | Four `u64` fields: `id@0`, `state@8`, `memory_bytes@16`, `cpu_ticks@24`; size/alignment 32/8. |
 | `SystemInfo` | Five `u64` fields at offsets 0, 8, 16, 24, 32 in declaration order (`process_count`, `memory_used_bytes`, `memory_total_bytes`, `total_ticks`, `idle_ticks`); size/alignment 40/8. |
-| `ProcessSnapshot` | Eight `ProcessInfo` entries at offset 0 (256 bytes), then `system@256`; size/alignment 296/8. No pointer-sized fields or architecture-dependent padding. |
+| `ProcessSnapshot` | Legacy call 23 only: sixteen `ProcessInfo` entries at offset 0 (512 bytes), then the five system fields at offset 512; size/alignment 552/8. |
+| `ModuleInfo` | `name:[u8;32]@0`, `state:u64@32`, `version:u64@40`, `process:u64@48`, `failures:u64@56`, `elapsed:u64@64`; size/alignment 72/8. States are off=0, starting=1, running=2; versions current=1, fallback=2. Used by call 83. |
+| `NetworkInfo` | `u32` fields `ip`, `netmask`, `gateway`, `link` at offsets 0–12 (`link`: 0 no adapter, 1 no cable, 2 connected), then `u64` `received@16` and `sent@24`; size/alignment 32/8. |
 | `GraphicsInfo` | Nine `u32` fields at offsets 0, 4, …, 32 in declaration order (`width`, `height`, `pitch`, `red_mask`, `red_shift`, `green_mask`, `green_shift`, `blue_mask`, `blue_shift`); size/alignment 36/4. |
 | `DrawCommand` | `kind:u32@0`, `x:i32@4`, `y:i32@8`, `width:i32@12`, `height:i32@16`, `color:u32@20`; size/alignment 24/4. |
 | `Image` | `x:i32@0`, `y:i32@4`, `width:i32@8`, `height:i32@12`, `stride:u32@16`; size/alignment 20/4. |
 | `FileRange` | `offset:u64@0`, `length:u64@8`; size/alignment 16/8. |
 | `MouseEvent` | `dx:i16@0`, `dy:i16@2`, `left:u8@4`, `right:u8@5`, `middle:u8@6`, `overflow:u8@7`, `wheel:i16@8`; size/alignment 10/2. `wheel` counts steps, positive away from the user; `dy` is positive upwards. |
+| `WifiNetwork` | `ssid[32]@0`, `bssid[6]@32`, `ssid_length:u8@38`, `channel:u8@39`, `rssi:i16@40`, two padding bytes, `security:u32@44`; size/alignment 48/4. |
+| `WifiCredentials` | `ssid[32]@0`, `ssid_length:u8@32`, `password[64]@33`, `password_length:u8@97`, two padding bytes, `security:u32@100`; size/alignment 104/4. |
+| `WifiStatus` | `state:u32@0`, `error:i32@4`, `count:u32@8`, `active:u32@12`; size/alignment 16/4. `active` is `u32::MAX` when no scanned network is active. |
+| `AudioRequest` | Nine `u64` fields at offsets 0–64 in declaration order (`version`, `operation`, `handle`, `format`, `buffer`, `frames`, `volume`, `state`, `reserved`); size/alignment 72/8. Used by call 136. |
+| `AudioFormat` | Four `u64` fields at offsets 0–24 (`sample_rate`, `channels`, `bits_per_sample`, `channel_order`); size/alignment 32/8. |
+| `AudioStreamState` | Thirteen `u64` fields at offsets 0–96 in declaration order; size/alignment 104/8. Used by audio open/configure/status. |
+| `AudioMix` | `format:AudioFormat@0`, `volume:u64@32`, `reserved:u64@40`; size/alignment 48/8. |
+| `AudioTiming` | Four `u64` fields at offsets 0–24 (`sample_rate`, `frames`, `start_us`, `duration_us`); size/alignment 32/8. |
 
-Shared compile-time assertions in `abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target.
+Shared compile-time assertions in `abi.rs` and `audio_abi.rs` check these sizes, alignments, and field offsets on every target. The 64-bit counters therefore cannot be truncated by a 32-bit target.
+
+## Audio contract
+
+Call 136 uses the versioned records above. `AudioFormat` describes signed little-endian PCM samples with 8, 16, 24, or 32 bits per sample, 1–8 channels, and a sample rate from 1 to 384,000 Hz. `channel_order` contains one four-bit channel identifier per channel, starting at the least significant nibble; identifiers 0–7 are left, right, center, LFE, surround left, surround right, side left, and side right. Unused nibbles and duplicate identifiers are invalid. A frame contains `channels * bits_per_sample / 8` bytes.
+
+The operations are open, configure, write, start, pause, resume, drain, stop, close, status, and set volume. A stream starts in `AUDIO_STATE_READY`, can run, pause, resume, drain, stop, and close; invalid transitions return `AudioError::InvalidState` (`-7`). `AUDIO_VOLUME_UNITY` is 65,536; volume is limited to 0–65,536. Mixing uses signed 16-bit samples, scales with 64-bit intermediate arithmetic, and saturates at the signed 16-bit limits. `AudioStreamState` reports queued and consumed frames plus underrun and overrun counters. Its `error` field contains a signed `AudioError` code in two's-complement `u64` representation.
+
+The playback core (#159) owns bounded kernel buffers. Each stream has a fixed capacity of at most 65,536 frames; a write is limited to that many whole frames and must fit the stream's frame size and the caller's readable buffer. The buffer never grows beyond its capacity. Writes are nonblocking: if fewer frames fit than requested, the kernel accepts the available prefix, returns its frame count, and increments `overruns` by the rejected remainder. If no frame fits, it returns `AudioError::Busy` (`-5`) and counts all requested frames as overruns. A zero-length write returns `0`.
+
+When a running stream has no queued frame at a device period, the backend outputs silence for that period and increments `underruns`; it does not stop the stream. `AUDIO_STATE_DRAINING` rejects writes and becomes `AUDIO_STATE_READY` when the queue is empty. `AUDIO_STOP` can interrupt draining and produces `AUDIO_STATE_STOPPED`. These rules are implemented and tested by #159, not by a hardware driver.
+
+A stream handle belongs to the process that opened it. When that process exits, is killed, or faults, the core must stop its streams, discard their queued frames, release their bounded buffers, and invalidate their handles. This cleanup is part of #159; this ABI package defines the required behavior but does not yet provide a stream table or device backend. Until then, valid calls return `AudioError::DeviceUnavailable` (`-6`). Capture, Bluetooth, HDMI audio, headset detection, DSP/ASRC/EQ, and runtime driver replacement are outside this contract.
 
 ## Direct traps, entry stubs, and 64-bit assumptions
 
@@ -238,7 +389,7 @@ This is an inventory of what programs depend on for each processor.
 | [SDK traps](../programs/sdk/src/target.rs) | The only application trap site. Inline assembly is selected per architecture: `int 0x80` on [x86-64](../programs/sdk/src/target_x86_64.rs) and `svc #0` on [ARM](../programs/sdk/src/target_arm.rs). Raw values use the target word width. |
 | [SDK entry](../programs/sdk/src/entry.asm) | NASM `[bits 64]`, fixed `RSP = 0x800000`, and `int 0x80` after `app_main`. On ARM the start code is in [target_arm.rs](../programs/sdk/src/target_arm.rs), and the kernel sets the stack. |
 | [`mrustc` generated code](../programs/mrustc/src/compiler.rs) | Emits ELF64/x86-64 headers, 64-bit addresses/lengths, `MOV r64, imm64`, and raw `CD 80` trap/exit bytes. This is generated application code, so it does not appear as an inline-asm site. |
-| [SDK ELF validator](../programs/sdk/validate_elf.py) | Accepts only ELF64, little-endian x86-64 (`EM_X86_64 = 62`) with 64-byte headers and 56-byte program headers. Programs for ARM are checked only by the [kernel's loader](../kernel/arm/rust/src/elf32.rs). |
+| [SDK ELF validator](../programs/sdk/validate_elf.py) | Accepts only ELF64, little-endian x86-64 (`EM_X86_64 = 62`) with 64-byte headers and 56-byte program headers. Programs for ARM are checked only by the [kernel's loader](../kernel/shared/src/elf.rs). |
 | [Application linker script](../programs/sdk/linker.ld) | Every image starts at `0x400000`, with the stack top at `0x800000`. [ARM has its own script](../programs/sdk/linker_arm.ld), which puts code and data on separate pages. |
 | [Process API return types](../programs/sdk/src/lib.rs) | Public wrappers and several applications use `u64`/`i64` for descriptors, PIDs, terminal IDs, and results. The SDK converts them at the target boundary. |
 
@@ -246,7 +397,7 @@ Every program uses the SDK's traps, entry stub and linker script; `check_syscall
 
 ## SDK coverage and verification
 
-The SDK has wrappers for all 58 calls, also for those that the Pi does not answer yet.
+The SDK has wrappers for all 124 calls, also for those that the Pi does not answer yet. Call 23 remains available through its raw-buffer compatibility wrapper for older programs.
 
 Run the host contract check from the repository root:
 

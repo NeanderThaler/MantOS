@@ -1,8 +1,10 @@
-//! Checks the kernel on the Pi: threads on the shared scheduler, protected memory,
-//! and the same programs as on the PC. Uses no storage, USB or network.
+//! Checks the kernel on the Pi or the tablet: threads on the shared scheduler,
+//! protected memory, and the same programs as on the PC. Uses no storage, USB or
+//! network.
 //!
-//! The result is shown like that of the SD log images: steady light and a reset
-//! after 60 seconds, or flashes that count the failed [`Stage`].
+//! The Pi shows the result like the SD log images: steady light and a reset after
+//! 60 seconds, or flashes that count the failed [`Stage`]. On the tablet,
+//! [`platform::report_finish`] records it.
 #![no_std]
 #![no_main]
 
@@ -10,13 +12,14 @@ use core::ptr::{addr_of_mut, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
 use mantos_core::files::{RamEntry, RamFileSystem};
-use mantos_core::runtime::{self, Target};
+use mantos_core::runtime;
+#[cfg(feature = "tab")]
+use mantos_core::runtime::Target;
 
 use mantos_arm_smoke::{
-    board, console,
+    console, cpu,
     interrupts::{self, interrupt_restore, interrupt_save, TICKS_PER_SECOND},
-    memory,
-    native_card::{native_log_feed_watchdog, Report},
+    memory, platform,
     process::{self, Pi},
     sched::{self, State, SPAWN_ERROR},
 };
@@ -49,7 +52,7 @@ macro_rules! program {
 static FILES: [RamEntry; 2] = [
     RamEntry::directory(
         "bin",
-        &[program!("hello"), program!("parent"), program!("worker")],
+        &[program!("demo"), program!("hello"), program!("parent"), program!("worker")],
     ),
     RamEntry::file("hello.txt", b"Hello\n"),
 ];
@@ -57,7 +60,9 @@ static FILES: [RamEntry; 2] = [
 /// Zero while running, `RESULT_PASSED`, or the failed [`Stage`].
 #[no_mangle]
 pub static mut SELFTEST_RESULT: u32 = 0;
-static mut REPORT: Option<Report> = None;
+/// How long the programs took. The watchdog waits 12 seconds for them.
+#[no_mangle]
+pub static mut SELFTEST_PROGRAM_MICROS: u32 = 0;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static CORRUPTED: AtomicBool = AtomicBool::new(false);
@@ -131,9 +136,9 @@ fn ticks() -> u32 {
 
 /// Gives the processor to others until the condition holds.
 fn within(micros: u32, condition: impl Fn() -> bool) -> bool {
-    let start = board::now();
+    let start = platform::now();
     while !condition() {
-        if board::now().wrapping_sub(start) > micros {
+        if platform::now().wrapping_sub(start) > micros {
             return false;
         }
         sched::yield_now();
@@ -173,26 +178,26 @@ extern "C" fn wait_for_wake() {
 }
 
 extern "C" fn short_life() {
-    LAST_ID.store(sched::current_id(), SeqCst);
+    LAST_ID.store(process::current_id(), SeqCst);
 }
 
 /// The tick has the right speed even though no thread gives way.
 fn check_timer() -> Result<(), Stage> {
-    let start = board::now();
+    let start = platform::now();
     let first = ticks();
     while ticks().wrapping_sub(first) < 20 {
-        require(board::now().wrapping_sub(start) < SECOND, Stage::Timer)?;
+        require(platform::now().wrapping_sub(start) < SECOND, Stage::Timer)?;
     }
-    let elapsed = board::now().wrapping_sub(start);
+    let elapsed = platform::now().wrapping_sub(start);
     require(elapsed.abs_diff(20 * TICK_MICROS) <= 2 * TICK_MICROS, Stage::Timer)
 }
 
 fn check_preemption() -> Result<(), Stage> {
     let other = sched::spawn(busy);
     require(other != SPAWN_ERROR, Stage::Preemption)?;
-    let start = board::now();
+    let start = platform::now();
     keep_busy(1, || {
-        TURNS.load(SeqCst) >= 40 || board::now().wrapping_sub(start) > SECOND
+        TURNS.load(SeqCst) >= 40 || platform::now().wrapping_sub(start) > SECOND
     });
     require(TURNS.load(SeqCst) >= 40, Stage::Preemption)?;
     STOP.store(true, SeqCst);
@@ -207,9 +212,9 @@ fn check_preemption() -> Result<(), Stage> {
 fn check_sleep() -> Result<(), Stage> {
     sched::wait_event(0); // clears earlier events
     let idle = sched::cpu_stats().1;
-    let start = board::now();
+    let start = platform::now();
     require(!sched::wait_event(20), Stage::Sleep)?;
-    let elapsed = board::now().wrapping_sub(start);
+    let elapsed = platform::now().wrapping_sub(start);
     require(elapsed.abs_diff(20 * TICK_MICROS) <= 2 * TICK_MICROS, Stage::Sleep)?;
     require(sched::cpu_stats().1 - idle >= 18, Stage::Sleep)
 }
@@ -224,12 +229,12 @@ fn check_wake() -> Result<(), Stage> {
     let ended = |other| within(SECOND, || sched::state(other) == State::Exited);
 
     let other = waiting(wait_for_notify)?;
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
     require(ended(other) && WOKEN.load(SeqCst) == 1, Stage::Wake)?;
 
     // An event is not enough for a thread that waits for something else.
     let other = waiting(wait_for_wake)?;
-    sched::notify();
+    sched::notify(mantos_core::sched::EVENT_OTHER);
     sched::wait_event(0);
     sched::wait_event(3);
     require(sched::state(other) == State::Blocked, Stage::Wake)?;
@@ -254,10 +259,11 @@ fn check_reuse() -> Result<(), Stage> {
 
 /// Programs reach their own memory, and nothing else.
 fn check_memory() -> Result<(), Stage> {
-    const CASES: [(u32, bool, bool); 8] = [
+    const CASES: [(u32, bool, bool); 9] = [
         (memory::IMAGE_START, false, true),
         (memory::IMAGE_START, true, false),
-        (memory::STACK_START, true, true),
+        (memory::STACK_START, true, false),
+        (memory::STACK_END - 0x4000, true, true),
         (memory::STACK_END - 4, true, true),
         (0x1000, false, false),
         (0x60_0000, false, false),
@@ -305,7 +311,22 @@ fn check_programs() -> Result<(), Stage> {
     check(runtime::kill::<Pi>(workers[1]) == Ok(()))?;
     check(runtime::wait::<Pi>(workers[0]) == Ok(42) && runtime::wait::<Pi>(workers[2]) == Ok(42))?;
     check(runtime::locked::<Pi, _>(|table| table.count()) == 0)?;
-    check((0..8).all(|process| Pi::process_state(process) == State::Empty))
+    // The kernel keeps the memory of its tables.
+    let used = memory::used_pages();
+
+    // More than the kernel once had places for.
+    let mut programs = [0; 40];
+    for id in &mut programs {
+        *id = start("/bin/hello")?;
+    }
+    check(programs.iter().all(|&id| runtime::wait::<Pi>(id) == Ok(0)))?;
+
+    // Requests, fills, verifies and returns memory, twice at the same time.
+    let users = ["1", "2"].map(|seed| {
+        runtime::start::<Pi>("/bin/demo", &["worker", seed, "2", "50000"]).unwrap_or(0)
+    });
+    require(users.iter().all(|&id| runtime::wait::<Pi>(id) == Ok(0)), Stage::Memory)?;
+    require(memory::used_pages() == used, Stage::Memory)
 }
 
 fn finish(result: Result<(), Stage>) -> ! {
@@ -317,8 +338,8 @@ fn finish(result: Result<(), Stage>) -> ! {
     unsafe {
         let result = if failed == 0 { RESULT_PASSED } else { failed };
         write_volatile(addr_of_mut!(SELFTEST_RESULT), result);
-        board::drain();
-        (*addr_of_mut!(REPORT)).take().unwrap().finish(failed)
+        cpu::drain();
+        platform::report_finish(failed)
     }
 }
 
@@ -338,27 +359,30 @@ extern "C" fn first() {
 /// timer keeps running, so a later fault would shorten the time to the reset.
 extern "C" fn last() {
     let ended = within(SECOND, || sched::state(0) == State::Exited);
-    // Programs take a while. Each group must finish within one watchdog period.
-    let next = || unsafe { native_log_feed_watchdog() };
-    finish(
-        require(ended && sched::current_slot() == 1, Stage::Reuse)
-            .map(|()| next())
-            .and_then(|()| check_memory())
-            .and_then(|()| check_programs()),
-    )
+    if !ended || sched::current_slot() != 1 {
+        finish(Err(Stage::Reuse));
+    }
+    unsafe { platform::feed_watchdog() };
+    let start = platform::now();
+    let result = check_memory().and_then(|()| check_programs());
+    let elapsed = platform::now().wrapping_sub(start);
+    unsafe { write_volatile(addr_of_mut!(SELFTEST_PROGRAM_MICROS), elapsed) };
+    finish(result)
 }
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
     unsafe {
-        *addr_of_mut!(REPORT) = Some(Report::start());
+        platform::report_start();
         // The firmware must leave the memory of the kernel and programs alone.
-        if board::check_tree_with_image_end(dtb, memory::MEMORY_END as u64).is_err() {
+        if !platform::check_boot(dtb) {
             finish(Err(Stage::Memory));
         }
         console::initialize();
         process::mount(RamFileSystem::new(&FILES));
-        memory::initialize();
+        if !memory::initialize(dtb) {
+            finish(Err(Stage::Memory));
+        }
         interrupts::initialize();
         sched::spawn(first);
         sched::start()
@@ -366,7 +390,7 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
 }
 
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
+fn panic(info: &core::panic::PanicInfo) -> ! {
     let _ = interrupt_save();
-    loop {}
+    platform::panic(info)
 }

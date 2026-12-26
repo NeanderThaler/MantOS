@@ -1,7 +1,14 @@
 pub const IMAGE_START: u64 = 0x400000;
 pub const IMAGE_END: u64 = 0x500000;
+pub const LARGE_IMAGE_START: u64 = 0x10000000;
+pub const LARGE_IMAGE_END: u64 = LARGE_IMAGE_START + 128 * 1024 * 1024;
 pub const STACK_START: u64 = 0x700000;
 pub const STACK_END: u64 = 0x800000;
+pub const LARGE_STACK_END: u64 = 0x3080_0000;
+pub const LARGE_STACK_START: u64 = LARGE_STACK_END - 8 * 1024 * 1024;
+pub const CONTEXT_START: u64 = 0x3090_0000;
+pub const CONTEXT_END: u64 = CONTEXT_START + 34 * 4096;
+pub const IMAGE_LIMIT: u64 = 128 * 1024 * 1024;
 pub const ANON_START: u64 = 1 << 39;
 pub const USER_CANONICAL_END: u64 = 1 << 47;
 
@@ -14,7 +21,9 @@ pub fn valid_interval(address: u64, length: usize) -> bool {
         None => return false,
     };
     (address >= IMAGE_START && end <= IMAGE_END)
+        || (address >= LARGE_IMAGE_START && end <= LARGE_IMAGE_END)
         || (address >= STACK_START && end <= STACK_END)
+        || (address >= LARGE_STACK_START && end <= CONTEXT_END)
         || (address >= ANON_START && end <= USER_CANONICAL_END)
 }
 
@@ -58,13 +67,15 @@ mod tests {
         assert!(!valid_interval(0, 1));
         assert!(!valid_interval(0x1000, 1));
         assert!(!valid_interval(IMAGE_END, 1));
+        assert!(!valid_interval(LARGE_IMAGE_END, 1));
         assert!(!valid_interval(STACK_START - 1, 1));
         assert!(!valid_interval(STACK_END, 1));
+        assert!(!valid_interval(LARGE_STACK_START - 1, 1));
         assert!(!valid_interval(u64::MAX, 2));
-        assert!(!valid_interval(IMAGE_END - 1, 2));
+        assert!(!valid_interval(LARGE_IMAGE_END - 1, 2));
         assert!(!valid_interval(
-            STACK_START,
-            (STACK_END - STACK_START + 1) as usize
+            LARGE_STACK_START,
+            (CONTEXT_END - LARGE_STACK_START + 1) as usize
         ));
     }
 

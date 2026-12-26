@@ -1,56 +1,48 @@
 # MantOS documentation
 
-MantOS is a hobby operating system. The current PC boot path uses a 32-bit C++ kernelCPP [pre-kernel/intermediary](pre-kernel.md) and one-way loader to enter a 64-bit Rust kernel. The [immediate next steps](immediate-next-steps.md) bring x86-64 and Raspberry Pi ARMv6 into one shared kernel and release process. The Pi currently runs experimental probes, not the full OS.
+MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Model B+ (ARMv6). Both machines run the same kernel logic and the same programs. A port to the Galaxy Tab S uses the same kernel. The [roadmap](roadmap.md) shows what comes next.
 
 ## System
 
-- [Architecture](architecture.md): component responsibilities, memory layout, Rust kernel initialization order, pre-kernel handoff, and the build pipeline.
-- [Boot process and disk layout](boot.md): the MBR, FAT32 loading stages, protected-mode transition, and transfer to the kernelCPP pre-kernel.
-- [Pre-kernel and 32-bit intermediary](pre-kernel.md): the 32-bit C++ `boot/kernelCpp` one-way loader, boot handoff, legacy drivers/libc, and allocator role; it is not the runtime kernel.
-- [64-bit Rust kernel](kernel.md): runtime kernel entry, initialization, memory management, shell, and timer after the pre-kernel handoff.
-- [Syscalls](syscalls.md): the x86-64 calling convention, syscall numbers, arguments, return values, and limits.
-- [Module ABI](module-abi.md): the current trusted ring-0 x86-64 module format v1, context and export layouts, entry points, capabilities, and isolation limits.
-- [Drivers](drivers.md): separate 64-bit Rust kernel drivers and legacy kernelCPP pre-kernel drivers, plus hardware ports.
-- [Implemented features and limitations](implementation.md): a feature inventory, shell commands, debugging information, and known gaps.
+- [Architecture](architecture.md): the parts of the system, memory layout and build.
+- [Processes and threads](process.md): programs in private memory, the scheduler, waiting and ending.
+- [Executables](executables.md): the format of programs and how they start.
+- [Network](network.md): from the network card to the calls of programs.
+- [Graphics](graphics.md): how pictures get on the screen, and the window system.
+- [System calls](syscalls.md): every call with its arguments and results.
+- [Named services and shared memory](messages.md): requests, replies, timeouts and shared pages.
+- [Program modules and fallback](modules.md): supervised services, recovery and replacement.
+- [Settings](settings.md): keyboard, desktop, network and startup files in `/MantOS/conf`.
+- [Features and limitations](implementation.md): what works, the commands of the shells, debugging and tests.
+
+## PC
+
+- [Boot process and disk layout](boot.md): from the BIOS to the kernel.
+- [Pre-kernel](pre-kernel.md): the 32-bit C++ part that loads the 64-bit kernel.
+- [64-bit kernel](kernel.md): startup, memory, faults and the kernel shell.
+- [Drivers](drivers.md): hardware of the PC.
+
+## Raspberry Pi
+
+- [Raspberry Pi](raspberry-pi.md): the hardware, the rules that protect the board, and all runs on it.
+- [Small display](st7789-display.md): wiring and findings.
+- [Images and tests](../kernel/arm/rust/README.md): how to build and check them.
+
+## Galaxy Tab S
+
+- [Galaxy Tab S](galaxy-tab.md): the port, the rules that protect the tablet and all runs on it.
 
 ## Programs
 
-The [program guides](programs/index.md) cover the applications installed in `/bin` and the shared SDK.
+The [program guides](programs/index.md) cover all programs and the [SDK](programs/sdk.md).
 
-- **Desktop and shell:** [Desktop](programs/desktop.md), [MantOS Shell](programs/msh.md), [Process monitor](programs/top.md).
-- **Examples and process tests:** [Hello](programs/hello.md), [Parent](programs/parent.md), [Worker](programs/worker.md).
-- **Network services:** [Webserver](programs/webserver.md), [Telnetd](programs/telnetd.md).
-- **Development tools:** [mrustc](programs/mrustc.md), [User-program SDK](programs/sdk.md).
+## Plans
 
-## Development plans
-
-Start with [Immediate next steps](immediate-next-steps.md) for the overall work packages, dependencies, parallel assignments and release criteria. The plans below cover individual subsystems and distinguish implemented milestones from proposed work.
-
-- [64-bit kernel plan](plan.md): the planned boot, kernel, driver, filesystem, multithreading, module, and program-execution architecture and repository layout.
-- [Processes and multithreading plan](process.md): the process model, private address spaces, unified scheduler, syscall ABI, validated eight-process milestone, and implementation phases.
-- [Executables and user-program ABI plan](executables.md): the proposed static ELF64 profile, memory layout, startup and syscall contracts, SDK, and implementation phases.
-- [Networking plan](network.md): the QEMU e1000, Ethernet, IPv4, ARP, TCP, socket syscall, HTTP-server, and telnet-shell implementation and remaining phases.
-- [Graphics and window manager plan](graphics.md): the proposed 1920×1080 framebuffer, software renderer, input, compositor, and window-manager architecture.
-- [Multiple-shell window manager plan](window-manager-plan.md): the implemented terminal windows, taskbar, keyboard routing, resizing, cleanup, and cursor-overlay design.
-- [msh MCP wrapper plan](msh-mcp-plan.md): a proposed MCP-only `msh` wrapper for shell commands, application keyboard input, and captured output.
-- [Raspberry Pi plan](raspberry-pi-plan.md): tested Linux-first boot and watchdog recovery, ARMv6 work packages and the path to UDP diagnostics.
-- [Raspberry Pi GPIO and ST7789 driver plan](mantos-display-driver-plan.md): work packages and milestones for mockable GPIO/SPI drivers, display bring-up, offline validation, and later OS integration.
-- [Raspberry Pi desktop plan](raspberry-pi-desktop-plan.md): steps from an HDMI picture to the Nightfall desktop with USB keyboard and mouse, and the board trials.
-- [Runtime module updates and rollback](runtime-module-updates.md): proposed user-space module lifecycle, AI-requested rollback, automatic crash recovery, and restart-gated fallback replacement.
-- [Native compiler and linker toolchain](toolchain-plan.md): deferred PCC and linker porting, plus the separate long-term evaluation of a native Rust toolchain.
-
-## At a glance
-
-| Area | Current implementation |
-| --- | --- |
-| CPU | 64-bit Rust kernel GDT/IDT and IRQ support; separate legacy 32-bit pre-kernel GDT/IDT and exception/IRQ support |
-| Storage | BIOS CHS bootloader reads, Rust ATA/IDE PIO and FAT32 support, long filenames, and file writing; legacy pre-kernel ATA support for loading |
-| Display | Rust VGA text and double-buffered QEMU DISPI framebuffer, 1920×1080 by default, with a separate desktop process |
-| Input | Rust PS/2 keyboard with selectable English/German QWERTZ layouts and a mouse event queue |
-| Memory | BIOS E820 map, Rust process allocators, and a separate legacy pre-kernel bump allocator |
-| Time | Rust 100 Hz PIT timer; separate legacy pre-kernel approximately 10 kHz busy-wait timer |
-| Diagnostics | Rust and legacy pre-kernel COM1 serial port at 38400 baud, 8N1 |
-| Shell | Rust `K>` kernel shell and `msh>` user shell with filesystem, editor, process, layout, and desktop commands |
+- [Roadmap](roadmap.md): milestones and rules.
+- [Kernel modules](runtime-module-updates.md): drivers and services as programs that can crash and be replaced.
+- [msh over MCP](msh-mcp-plan.md): a shell for AI clients; a proposal.
+- [Rust on MantOS](rust-plan.md): from `alloc` over the standard library to `rustc`.
+- [Standard library on MantOS](std.md): output, allocation, arguments, stdin, time, environment, files, exit, and panic; includes limits and next steps.
 
 ## Quick start
 
@@ -61,7 +53,7 @@ cd /mnt/c/Projects/MantOS
 bash run.sh
 ```
 
-[run.sh](../run.sh) checks for `mantoshdd.img` and executes `make runMant`. The Makefile mounts the partition to copy the boot files, so WSL root access or an interactive `sudo` password may be required. See [the repository README](../README.md) for toolchain details.
+[run.sh](../run.sh) checks for `mantoshdd.img` and executes `make runMant`. The Makefile creates or updates the image with mtools, without mounting it or requiring root. See [the repository README](../README.md) for toolchain details.
 
 ## Source map
 
@@ -71,12 +63,11 @@ bash run.sh
 | [boot/stage1/](../boot/stage1/) | MBR loader and real-mode helpers |
 | [boot/stage2/](../boot/stage2/) | FAT32 loader, GDT, and protected-mode switch |
 | [boot/kernelCpp/](../boot/kernelCpp/) | 32-bit C++ pre-kernel/intermediary and one-way loader, with legacy CPU, drivers, libc, and entry assembly; not the runtime kernel |
-| [boot/kernelCpp/cpu/](../boot/kernelCpp/cpu/) | Legacy pre-kernel GDT/IDT, interrupt stubs and dispatch, and port I/O |
-| [boot/kernelCpp/drivers/](../boot/kernelCpp/drivers/) | Legacy pre-kernel VGA screen, PS/2 keyboard, serial port, and ATA/IDE disk support |
-| [boot/kernelCpp/libc/](../boot/kernelCpp/libc/) | Legacy pre-kernel freestanding memory, string, formatting, and C++ helpers |
+| [boot/kernelCpp/cpu/](../boot/kernelCpp/cpu/) | Port I/O used by the pre-kernel |
+| [boot/kernelCpp/drivers/](../boot/kernelCpp/drivers/) | Pre-kernel VGA screen, serial port, and ATA/IDE disk support |
 | [programs/](../programs/) | User-mode desktop, shell, examples, process tests, `top` monitor, and SDK; see [program guides](programs/index.md) |
 
-Files such as `boot/stage1/bootsect.asm`, `boot/stage1/bootsect_hello.asm`, `boot/kernelCpp/cpu/interrupt.asm`, `boot/kernelCpp/kernelold.c`, and `boot/kernelCpp/drivers/hdd.c` are legacy or unused by the current Makefile build.
+The Makefile links only the pre-kernel sources it lists. `kernel.map` shows the retained code; the old runtime object model and unused boot examples were removed.
 
 ## Documentation viewer
 

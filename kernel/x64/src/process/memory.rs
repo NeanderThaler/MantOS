@@ -1,34 +1,14 @@
-use super::allocator;
-use super::page_table::PRESENT_USER;
-use super::{page_table, range};
+pub use super::allocator::PAGE_SIZE;
+use super::page_table::ADDRESS_MASK;
+use super::{page_table, physical, range};
+use mantos_core::files::FileSystem;
+use mantos_core::process::Process;
 
-pub use allocator::{MAX_SLOTS, PAGE_SIZE, SLOT_STRIDE};
-use crate::drivers::block::BlockDevice;
-use crate::fs::Fat32;
+pub use range::STACK_END as USER_STACK_TOP;
 
-pub use range::{IMAGE_END as USER_END, IMAGE_START as USER_START, STACK_END as USER_STACK_TOP};
-
-pub const PROCESS_POOL_SIZE: u64 = MAX_SLOTS as u64 * SLOT_STRIDE;
-const IMAGE_SIZE: u64 = 0x100000;
-const STACK_SIZE: u64 = 0x100000;
-const PAGE_TABLE_PAGES: usize = 37;
-const KERNEL_PD: *const u64 = 0x72000 as *const u64;
-const KERNEL_PAGE_TABLES: *const u64 = 0x73000 as *const u64;
-const KERNEL_PAGE_TABLE_COUNT: usize = 32;
-const PROGRAM_BUFFER_SIZE: usize = 262144;
-
-static mut PROGRAM_BUFFER: [u8; PROGRAM_BUFFER_SIZE] = [0; PROGRAM_BUFFER_SIZE];
-static mut SLOT_BASES: [u64; MAX_SLOTS] = [0; MAX_SLOTS];
-static mut SLOT_USED: [bool; MAX_SLOTS] = [false; MAX_SLOTS];
-
-pub struct LoadedImage {
-    pub slot: usize,
-    pub entry: u64,
-    pub page_directory: u64,
-    pub image_pages: u32,
-    pub stack_pages: u32,
-    pub page_table_pages: u32,
-}
+const KERNEL_PAGE_DIRECTORY: u64 = 0x70000;
+const PF_X: u32 = 1;
+const PF_W: u32 = 2;
 
 #[derive(Clone, Copy)]
 pub enum LoadError {
@@ -37,207 +17,197 @@ pub enum LoadError {
     Invalid,
 }
 
-fn image_physical(slot: usize) -> u64 {
-    unsafe { SLOT_BASES[slot] }
+pub fn stack_page_allowed(address: u64) -> bool {
+    (address >= range::STACK_START + PAGE_SIZE && address < range::STACK_END)
+        || (address >= range::LARGE_STACK_START + PAGE_SIZE
+            && address < range::LARGE_STACK_END)
 }
 
-fn stack_physical(slot: usize) -> u64 {
-    image_physical(slot) + IMAGE_SIZE
+fn image_page_flags(flags: u32) -> u64 {
+    page_table::user_page(flags & PF_W != 0, flags & PF_X != 0)
 }
 
-fn page_tables_physical(slot: usize) -> u64 {
-    image_physical(slot) + IMAGE_SIZE + STACK_SIZE
-}
-
-pub fn kernel_stack_top(slot: usize) -> u64 {
-    crate::sched::kernel_stack_top(crate::sched::USER_SLOT_BASE + slot)
-}
-
-unsafe fn zero_page(address: u64) {
-    core::ptr::write_bytes(address as *mut u8, 0, PAGE_SIZE as usize);
-}
-
-unsafe fn copy_page(source: *const u64, destination: *mut u64) {
-    core::ptr::copy_nonoverlapping(source, destination, 512);
-}
-
-unsafe fn build_page_tables(slot: usize) -> u64 {
-    let tables = page_tables_physical(slot) as *mut u64;
-    let pml4 = tables;
-    let pdpt = tables.add(512);
-    let pd = pdpt.add(512);
-    let image_pt = tables.add((3 + KERNEL_PAGE_TABLE_COUNT) * 512);
-    let stack_pt = image_pt.add(512);
-
-    for page in 0..PAGE_TABLE_PAGES {
-        zero_page((tables as u64) + page as u64 * PAGE_SIZE);
+/// Loads a program. Returns the record of its memory and its first address.
+/// Loads a program piece by piece. Other threads may run in between.
+#[inline(never)]
+pub fn load_reader(
+    mut read: impl FnMut(u64, &mut [u8]) -> Option<usize>,
+    file_length: u64,
+) -> Result<(Process, u64), LoadError> {
+    let mut process = Process {
+        extra_next: range::ANON_START,
+        stack_top: 0,
+        context_address: range::CONTEXT_START,
+        ..Process::EMPTY
+    };
+    let directory = super::anonymous::new_page_directory(&mut process)
+        .ok_or(LoadError::NoMemory)?;
+    process.page_directory = directory;
+    let scratch_page = match physical::allocate_page() {
+        Some(page) => page,
+        None => {
+            super::anonymous::release(directory);
+            physical::free_page(directory);
+            return Err(LoadError::NoMemory);
+        }
+    };
+    if !physical::zero_page(scratch_page) {
+        physical::free_page(scratch_page);
+        super::anonymous::release(directory);
+        physical::free_page(directory);
+        return Err(LoadError::NoMemory);
     }
-
-    pml4.write((pdpt as u64) | PRESENT_USER);
-    pdpt.write((pd as u64) | PRESENT_USER);
-    for index in 0..512 {
-        pd.add(index).write(core::ptr::read(KERNEL_PD.add(index)));
-    }
-    for table in 0..KERNEL_PAGE_TABLE_COUNT {
-        copy_page(
-            KERNEL_PAGE_TABLES.add(table * 512),
-            tables.add((table + 3) * 512),
-        );
-    }
-
-    pd.add(2).write((image_pt as u64) | PRESENT_USER);
-    pd.add(3).write((stack_pt as u64) | PRESENT_USER);
-
-    // Keep supervisor mappings outside the image/stack ranges, including module slots.
-    copy_page(KERNEL_PAGE_TABLES.add(2 * 512), image_pt);
-    copy_page(KERNEL_PAGE_TABLES.add(3 * 512), stack_pt);
-    for index in 256..512 {
-        image_pt.add(index).write(core::ptr::read(image_pt.add(index)) & !0x04);
-    }
-    for index in 0..256 {
-        stack_pt.add(index).write(core::ptr::read(stack_pt.add(index)) & !0x04);
-    }
-
-    let image = image_physical(slot);
-    let stack = stack_physical(slot);
-    for index in 0..256 {
-        image_pt
-            .add(index)
-            .write((image + index as u64 * PAGE_SIZE) | PRESENT_USER);
-        stack_pt
-            .add(256 + index)
-            .write((stack + index as u64 * PAGE_SIZE) | PRESENT_USER);
-    }
-
-    pml4 as u64
-}
-
-fn load_into_slot<B: BlockDevice>(
-    fs: &mut Fat32<B>,
-    path: &str,
-    slot: usize,
-) -> Result<LoadedImage, LoadError> {
-    let bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(PROGRAM_BUFFER) as *mut u8,
-            PROGRAM_BUFFER_SIZE,
+    let scratch = unsafe {
+        &mut *(physical::kernel_pointer(scratch_page).unwrap() as *mut crate::program::elf::StreamBuffers)
+    };
+    let mut entry = 0;
+    let result = (|| {
+        let image = crate::program::elf::load_stream_with_length_scratch(
+            |offset, output| read(offset, output),
+            file_length,
+            range::IMAGE_START,
+            range::IMAGE_END,
+            range::LARGE_IMAGE_START,
+            range::IMAGE_LIMIT,
+            |address, flags| {
+                if super::anonymous::loaded_physical(directory, address).is_some() {
+                    return true;
+                }
+                crate::sched::handle_pending();
+                let page = physical::allocate_page();
+                let Some(page) = page else { return false };
+                if !physical::zero_page(page)
+                    || !super::anonymous::map_loaded(
+                        directory,
+                        address,
+                        page,
+                        image_page_flags(flags),
+                        &mut process,
+                    )
+                {
+                    physical::free_page(page);
+                    return false;
+                }
+                process.image_pages += 1;
+                true
+            },
+            |address, load| {
+                super::anonymous::loaded_physical(directory, address)
+                    .and_then(physical::kernel_pointer)
+                    .is_some_and(|page| {
+                        load(unsafe { core::slice::from_raw_parts_mut(page, PAGE_SIZE as usize) })
+                    })
+            },
+            scratch,
         )
-    };
-    let size = fs.read_file(path, bytes).ok_or(LoadError::NotFound)?;
-    let image = crate::program::elf::parse_elf64(&bytes[..size]).ok_or(LoadError::Invalid)?;
-    if image.entry < USER_START || image.entry >= USER_END {
-        return Err(LoadError::Invalid);
+        .ok_or(LoadError::Invalid)?;
+        entry = image.entry;
+        let large = !image.lies_within(range::IMAGE_START, range::IMAGE_END);
+        process.stack_top = if large { range::LARGE_STACK_END } else { range::STACK_END };
+        for index in 0..4u32 {
+            let address = process.stack_top - (index + 1) as u64 * PAGE_SIZE;
+            let page = physical::allocate_page().ok_or(LoadError::NoMemory)?;
+            if !physical::zero_page(page)
+                || !super::anonymous::map_loaded(
+                    directory,
+                    address,
+                    page,
+                    super::page_table::user_page(true, false),
+                    &mut process,
+                )
+            {
+                physical::free_page(page);
+                return Err(LoadError::NoMemory);
+            }
+            process.stack_pages += 1;
+        }
+        Ok((process, entry))
+    })();
+    physical::free_page(scratch_page);
+    if result.is_err() {
+        super::anonymous::release(directory);
+        physical::free_page(directory);
     }
-
-    for index in 0..image.segment_count {
-        let segment = image.segments[index];
-        if segment.mem_size == 0 {
-            continue;
-        }
-        let segment_end = segment
-            .vaddr
-            .checked_add(segment.mem_size)
-            .ok_or(LoadError::Invalid)?;
-        if segment.vaddr < USER_START || segment_end > USER_END {
-            return Err(LoadError::Invalid);
-        }
-        let file_end = segment
-            .file_offset
-            .checked_add(segment.file_size)
-            .ok_or(LoadError::Invalid)?;
-        if file_end > size as u64 || segment.file_size > segment.mem_size {
-            return Err(LoadError::Invalid);
-        }
-    }
-
-    let image_physical = image_physical(slot);
-    let stack_physical = stack_physical(slot);
-    let kernel_stack_base = kernel_stack_top(slot) - crate::sched::STACK_SIZE;
-    unsafe {
-        core::ptr::write_bytes(image_physical as *mut u8, 0, IMAGE_SIZE as usize);
-        core::ptr::write_bytes(stack_physical as *mut u8, 0, STACK_SIZE as usize);
-        core::ptr::write_bytes(kernel_stack_base as *mut u8, 0, crate::sched::STACK_SIZE as usize);
-    }
-
-    let page_directory = unsafe { build_page_tables(slot) };
-    for index in 0..image.segment_count {
-        let segment = image.segments[index];
-        if segment.mem_size == 0 {
-            continue;
-        }
-        let destination = image_physical + (segment.vaddr - USER_START);
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr().add(segment.file_offset as usize),
-                destination as *mut u8,
-                segment.file_size as usize,
-            );
-        }
-    }
-
-    Ok(LoadedImage {
-        slot,
-        entry: image.entry,
-        page_directory,
-        image_pages: (IMAGE_SIZE / PAGE_SIZE) as u32,
-        stack_pages: (STACK_SIZE / PAGE_SIZE) as u32,
-        page_table_pages: PAGE_TABLE_PAGES as u32,
-    })
+    result
 }
 
-pub fn load_process_image<B: BlockDevice>(
-    fs: &mut Fat32<B>,
-    path: &str,
-    slot: usize,
-) -> Result<LoadedImage, LoadError> {
-    if slot >= MAX_SLOTS {
-        return Err(LoadError::Invalid);
-    }
-
-    let flags = crate::sched::interrupt_save();
-    let bases = unsafe { &*core::ptr::addr_of!(SLOT_BASES) };
-    let used = unsafe { &*core::ptr::addr_of!(SLOT_USED) };
-    if used[slot] {
-        crate::sched::interrupt_restore(flags);
-        return Err(LoadError::Invalid);
-    }
-    let Some(base) = allocator::allocate_slot(slot, bases, used) else {
-        let was_used = used[slot];
-        crate::sched::interrupt_restore(flags);
-        return if was_used {
-            Err(LoadError::Invalid)
-        } else {
-            Err(LoadError::NoMemory)
-        };
-    };
-    unsafe {
-        SLOT_BASES[slot] = base;
-        SLOT_USED[slot] = true;
-    }
-    crate::sched::interrupt_restore(flags);
-
-    let loaded = load_with_kernel_address_space(|| load_into_slot(fs, path, slot));
-    if loaded.is_err() {
-        let flags = crate::sched::interrupt_save();
-        unsafe {
-            SLOT_USED[slot] = false;
-            SLOT_BASES[slot] = 0;
+/// Empty pages for what a program gets from its parent. See `Target::map_context`.
+pub fn map_context(process: &mut Process, pages: u32) -> bool {
+    for index in 0..pages {
+        let address = process.context_address + u64::from(index) * PAGE_SIZE;
+        let Some(page) = physical::allocate_page() else { return false };
+        let directory = process.page_directory;
+        let flags = super::page_table::user_page(true, false);
+        if !physical::zero_page(page)
+            || !super::anonymous::map_loaded(directory, address, page, flags, process)
+        {
+            physical::free_page(page);
+            return false;
         }
-        crate::sched::interrupt_restore(flags);
+        process.context_pages += 1;
     }
-    loaded
+    true
 }
 
-pub fn release_process(slot: usize, page_directory: u64) {
-    if slot >= MAX_SLOTS {
+/// The size of a program file, if it is not too large.
+pub fn program_length<F: FileSystem>(fs: &mut F, path: &str) -> Result<u64, LoadError> {
+    if !fs.is_file(path) {
+        return Err(LoadError::NotFound);
+    }
+    fs.file_size(path).filter(|&length| length <= range::IMAGE_LIMIT).ok_or(LoadError::Invalid)
+}
+
+#[inline(never)]
+pub fn load_process_memory(
+    first: u64,
+    length: usize,
+) -> Result<(Process, u64), LoadError> {
+    if length == 0 || length as u64 > range::IMAGE_LIMIT { return Err(LoadError::Invalid); }
+    load_reader(|offset, output| {
+        let mut page = first;
+            for _ in 0..offset / 4080 {
+                let mapped = physical::kernel_pointer(page)?;
+                page = unsafe { *(mapped as *const u64) };
+                if page == 0 { return None; }
+            }
+            let mut within = (offset % 4080) as usize;
+            let count = output.len().min(length.saturating_sub(offset as usize));
+            let mut copied = 0;
+            while copied < count {
+                if within == 4080 {
+                    let mapped = physical::kernel_pointer(page)?;
+                    page = unsafe { *(mapped as *const u64) };
+                    within = 0;
+                    if page == 0 { return None; }
+                }
+                let mapped = physical::kernel_pointer(page)?;
+                let amount = (count - copied).min(4080 - within);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        mapped.add(16 + within),
+                        output.as_mut_ptr().add(copied),
+                        amount,
+                    );
+                }
+                copied += amount;
+                within += amount;
+            }
+        Some(copied)
+    }, length as u64)
+}
+
+pub fn release_process(page_directory: u64) {
+    if page_directory == 0 {
         return;
     }
-    super::anonymous::release(page_directory, slot);
     let flags = crate::sched::interrupt_save();
-    unsafe {
-        SLOT_USED[slot] = false;
-        SLOT_BASES[slot] = 0;
+    if current_cr3() & ADDRESS_MASK == page_directory & ADDRESS_MASK {
+        unsafe {
+            core::arch::asm!("mov cr3, rax", in("rax") KERNEL_PAGE_DIRECTORY, options(nostack));
+        }
     }
+    super::anonymous::release(page_directory);
+    physical::free_page(page_directory);
     crate::sched::interrupt_restore(flags);
 }
 
@@ -249,22 +219,37 @@ fn current_cr3() -> u64 {
     value
 }
 
-fn load_with_kernel_address_space<T>(load: impl FnOnce() -> T) -> T {
+pub fn grow_stack(address: u64) -> bool {
+    crate::sched::hold();
+    if !stack_page_allowed(address) {
+        crate::sched::release();
+        return false;
+    }
     let flags = crate::sched::interrupt_save();
-    let user_active = crate::arch::x86_64::user::is_active();
-    let previous = current_cr3();
-    if user_active {
-        unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") 0x70000u64, options(nomem, nostack));
+    let result = crate::process::current_record().is_some_and(|process| {
+        let process = unsafe { &mut *process };
+        if super::anonymous::loaded_physical(process.page_directory, address).is_some() {
+            return true;
         }
-    }
-    let result = load();
-    if user_active {
-        unsafe {
-            core::arch::asm!("mov cr3, rax", in("rax") previous, options(nomem, nostack));
+        let page = physical::allocate_page();
+        let Some(page) = page else { return false };
+        if !physical::zero_page(page)
+            || !super::anonymous::map_loaded(
+                process.page_directory,
+                address,
+                page,
+                page_table::user_page(true, false),
+                process,
+            )
+        {
+            physical::free_page(page);
+            return false;
         }
-    }
+        process.extra_pages += 1;
+        true
+    });
     crate::sched::interrupt_restore(flags);
+    crate::sched::release();
     result
 }
 
@@ -277,33 +262,38 @@ fn user_page_mapped(address: u64) -> bool {
 }
 
 pub fn valid_user_range(address: u64, length: usize) -> bool {
-    crate::arch::x86_64::user::is_active() && range::mapped_range(address, length, user_page_mapped)
+    crate::arch::x86_64::user::is_active()
+        && range::mapped_range(address, length, |page| {
+            user_page_mapped(page) || grow_stack(page)
+        })
 }
 
-pub fn copy_from_user(address: u64, output: &mut [u8]) -> bool {
-    if output.is_empty() {
-        return true;
-    }
-    if !valid_user_range(address, output.len()) {
-        return false;
-    }
-    unsafe {
-        core::ptr::copy_nonoverlapping(address as *const u8, output.as_mut_ptr(), output.len());
-    }
-    true
+pub fn valid_user_range_write(address: u64, length: usize, write: bool) -> bool {
+    crate::arch::x86_64::user::is_active()
+        && range::mapped_range(address, length, |page| {
+            if stack_page_allowed(page) {
+                grow_stack(page);
+            }
+            super::anonymous::physical_address(current_cr3(), page, write).is_some()
+        })
 }
 
 pub fn copy_to_user(address: u64, input: &[u8]) -> bool {
     if input.is_empty() {
         return true;
     }
-    if !valid_user_range(address, input.len()) {
-        return false;
-    }
-    unsafe {
-        core::ptr::copy_nonoverlapping(input.as_ptr(), address as *mut u8, input.len());
-    }
-    true
+    crate::sched::hold();
+    let result = (|| {
+        if !valid_user_range_write(address, input.len(), true) {
+            return false;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(input.as_ptr(), address as *mut u8, input.len());
+        }
+        true
+    })();
+    crate::sched::release();
+    result
 }
 
 #[cfg(test)]
@@ -311,35 +301,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slots_have_disjoint_layouts() {
-        for slot in 0..MAX_SLOTS {
-            let image = 0x800000 + slot as u64 * SLOT_STRIDE;
-            let stack = image + IMAGE_SIZE;
-            let tables = stack + STACK_SIZE;
-            let kernel_stack_limit = kernel_stack_top(slot);
-            let kernel_stack_base = kernel_stack_limit - crate::sched::STACK_SIZE;
-            assert_eq!(stack - image, IMAGE_SIZE);
-            assert_eq!(tables - stack, STACK_SIZE);
-            assert_eq!(
-                kernel_stack_base,
-                crate::sched::KERNEL_STACK_BASE
-                    + (crate::sched::USER_SLOT_BASE + slot) as u64 * crate::sched::STACK_SIZE
-            );
-            assert!(kernel_stack_limit
-                <= crate::sched::KERNEL_STACK_BASE
-                    + crate::sched::MAX_THREADS as u64 * crate::sched::STACK_SIZE);
-            if slot + 1 < MAX_SLOTS {
-                let next_kernel_stack_base = kernel_stack_top(slot + 1) - crate::sched::STACK_SIZE;
-                assert!(kernel_stack_limit <= next_kernel_stack_base);
-                assert!(tables + PAGE_TABLE_PAGES as u64 * PAGE_SIZE <= image + SLOT_STRIDE);
-            }
-        }
+    fn elf_flags_control_user_page_permissions() {
+        assert_eq!(image_page_flags(4), page_table::user_page(false, false));
+        assert_eq!(image_page_flags(5), page_table::user_page(false, true));
+        assert_eq!(image_page_flags(6), page_table::user_page(true, false));
+        assert_eq!(image_page_flags(7), page_table::user_page(true, true));
     }
 
     #[test]
-    fn user_ranges_match_page_table_indices() {
-        assert_eq!((USER_START >> 21) & 0x1ff, 2);
-        assert_eq!(((USER_STACK_TOP - PAGE_SIZE) >> 21) & 0x1ff, 3);
-        assert_eq!(((USER_STACK_TOP - PAGE_SIZE) >> 12) & 0x1ff, 511);
+    fn only_stack_addresses_above_the_guard_page_can_grow() {
+        assert!(!stack_page_allowed(0));
+        assert!(!stack_page_allowed(range::STACK_START));
+        assert!(!stack_page_allowed(range::STACK_START + PAGE_SIZE - 1));
+        assert!(stack_page_allowed(range::STACK_START + PAGE_SIZE));
+        assert!(stack_page_allowed(range::STACK_START + PAGE_SIZE + 1));
+        assert!(stack_page_allowed(range::STACK_END - 1));
+        assert!(!stack_page_allowed(range::STACK_END));
+        assert!(!stack_page_allowed(u64::MAX));
     }
 }

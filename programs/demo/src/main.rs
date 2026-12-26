@@ -486,16 +486,14 @@ fn controller() -> u64 {
     let mut effect = 0u32;
     let mut previous_total_ticks = 0u64;
     let mut previous_cpu = [0u64; WORKER_COUNT];
-    let mut snapshot = sdk::ProcessSnapshot::EMPTY;
     let mut running = true;
 
     while running {
-        if sdk::processes(&mut snapshot) {
-            let total_ticks = snapshot.system.total_ticks;
-            for (index, worker) in workers.iter_mut().enumerate() {
-                if let Some(process) = snapshot.processes.iter().find(|process| {
-                    process.id == u64::from(worker.pid) && process.state != sdk::PROCESS_EMPTY
-                }) {
+        let system = sdk::system_info();
+        let total_ticks = system.total_ticks;
+        for (index, worker) in workers.iter_mut().enumerate() {
+            if let Some(process) = sdk::find_process(u64::from(worker.pid)) {
+                if process.state != sdk::PROCESS_EMPTY {
                     worker.memory = process.memory_bytes;
                     worker.cpu = process.cpu_ticks;
                     let delta = total_ticks.saturating_sub(previous_total_ticks);
@@ -508,10 +506,10 @@ fn controller() -> u64 {
                     previous_cpu[index] = process.cpu_ticks;
                 }
             }
-            previous_total_ticks = total_ticks;
-            samples[next_sample] = snapshot.system.memory_used_bytes;
-            next_sample = (next_sample + 1) % GRAPH_SAMPLES;
         }
+        previous_total_ticks = total_ticks;
+        samples[next_sample] = system.memory_used_bytes;
+        next_sample = (next_sample + 1) % GRAPH_SAMPLES;
 
         let mut renderer = Renderer::new(info);
         draw_background(&mut renderer, frame, effect, &stars);
@@ -550,7 +548,9 @@ fn controller() -> u64 {
         frame = frame.wrapping_add(1);
 
         match sdk::read_char() {
-            0 => sdk::yield_now(),
+            0 => {
+                sdk::wait_event(1);
+            }
             1 => running = false,
             0x39 => effect = (effect + 1) % 3,
             0x02 => effect = 0,

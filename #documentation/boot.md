@@ -5,91 +5,86 @@
 ```mermaid
 sequenceDiagram
     participant BIOS
-    participant S1 as BIOS stage 1
-    participant S2 as BIOS stage 2
+    participant MBR as Stage 1 MBR
+    participant S1 as Stage 1 continuation
+    participant S2 as Stage 2
     participant PM as Protected-mode stub
-    participant PK as kernelCPP pre-kernel
+    participant PK as C++ pre-kernel
     participant RK as 64-bit Rust kernel
-    BIOS->>S1: Load MBR at 0x7C00
+    BIOS->>MBR: Load sector 0 at 0x7C00
+    MBR->>S1: Read eight sectors before FAT32
     S1->>S2: Load BOOT2.SYS at 0xA000
     S2->>PM: Load KERNEL.SYS at 0xB000
-    PM->>PM: Enter 32-bit protected mode
-    PM->>PK: Call C++ kernel_main() at 0xB200
-    PK->>PK: Read 256 sectors from LBA 1 to 0x100000
-    PK->>PK: Prepare paging and enter long mode
-    PK->>RK: Jump to Rust _start at 0x100000
-    RK->>RK: Set RSP and call Rust kernel_main()
+    PM->>PK: Enter protected mode
+    PK->>PK: Verify current, then fallback
+    PK->>RK: Enter long mode at 0x100000
 ```
 
-## Disk image contract
+## Disk layout
 
-The current workflow expects a raw image named `mantoshdd.img` with this layout:
+The raw image has an MBR partition table and a FAT32 partition starting at sector 2048 in newly created images. `BOOT2.SYS` and `KERNEL.SYS` are in the partition root. `/MantOS/kernel/current` and `/MantOS/kernel/fallback` contain the 64-bit kernel image and its `set.yml` list. Updates use `/next`, `a`–`d`, and the checksummed `/MantOS/kernel/boot.st8` record to rotate complete sets without renaming folders.
 
-- A BIOS-compatible MBR partition table.
-- An active (bootable) primary partition.
-- The partition starts at sector 2048, which is byte offset 1,048,576.
-- The partition contains a FAT32 filesystem.
-- `BOOT2.SYS` and `KERNEL.SYS` are files in the FAT32 root directory.
-- The first sector contains the stage 1 bootloader while retaining the partition table.
+Stage 1 code is limited to 446 bytes in sector 0. The partition table begins at byte 446. An eight-sector continuation immediately before the FAT32 partition is loaded at `0xC000`. The installer rejects partitions without this space. The legacy recovery slot at LBA 1 is unchanged.
 
-The Makefile's `copystuff` target mounts the partition using a loop-device offset of 1,048,576 bytes. `copyboot.py` then writes the assembled stage 1 bytes to sector 0.
+Use `tools/make_disk.py` for disposable images. Tests do not write the owner’s `mantoshdd.img`.
 
-## Stage 1: MBR loader
+## MBR and FAT32 host tool
 
-[Stage 1](../boot/stage1/boot_stage1.asm) is assembled with `org 0x7c00`, the conventional BIOS entry address. It performs these steps:
+For a complete MantOS installation use [tools/make_disk.py](../tools/make_disk.py) or `make copystuff`; they install the boot files, programs, and kernel sets. [tools/disk_image.py](../tools/disk_image.py) is a lower-level raw-image tool for partition operations and formatting an existing partition. `format-fat32` erases that partition's existing files and does **not** install a bootloader or MantOS kernel sets. Use it only on a disposable image or a partition whose contents you intend to erase.
 
-1. Sets a stack at `0x9000` and saves the BIOS boot drive in `0x9002`.
-2. Reads sector 0 into the buffer at `0xA000`.
-3. Checks the first MBR partition entry for the active flag `0x80`.
-4. Reads the partition's starting LBA and loads its boot sector.
-5. Reads FAT32 BPB values: sectors per cluster, reserved sectors, FAT count, bytes per sector, and sectors per FAT.
-6. Searches directory entries for the 8.3 name `BOOT2.SYS`.
-7. Reads 24 sectors into `0xA000` and jumps to stage 2.
+The 64-bit kernel separately exposes its block-device-based MBR API in [mbr.rs](../kernel/x64/src/drivers/mbr.rs). The tool accesses raw images directly with Python's standard library; it does not invoke shell partition commands, loop devices, or mounts.
 
-Stage 1 uses BIOS INT 13 CHS reads. Its partition LBA handling is limited to the low 16 bits, and the `BOOT2.SYS` read is a fixed 24-sector operation rather than a complete file-size/FAT-chain implementation.
+```bash
+python3 tools/disk_image.py list mantoshdd.img
+python3 tools/disk_image.py create mantoshdd.img 1 0x83 4096 2048
+python3 tools/disk_image.py resize mantoshdd.img 1 4096
+python3 tools/disk_image.py delete mantoshdd.img 1
+python3 tools/disk_image.py format-fat32 mantoshdd.img 0
+```
 
-## Stage 2: memory map and boot-image loader
+Indices 0–3 select primary MBR slots. Types 0x05, 0x0f, 0x85, and the GPT protective type 0xee are rejected. Mutations validate the image bounds, MBR LBA range, overlaps, slot state, and signature before writing sector 0. Resizing changes only the partition entry's sector count; the start LBA remains unchanged. It does not resize, move, or reformat an existing filesystem.
 
-[Stage 2](../boot/stage2/boot_stage2.asm) is loaded at `0xA000`.
+`format-fat32` requires an existing primary partition of type 0x0b or 0x0c and never modifies the MBR. It writes a 512-byte-sector FAT32 BPB, backup boot sector, FSInfo sectors, two FATs, and an empty root cluster. A standards-compliant FAT32 volume needs at least 65,525 data clusters, so smaller partitions are rejected rather than producing FAT12/16 or an invalid FAT32 layout. Use `--sectors-per-cluster` to select an explicit power of two from 1 through 128. Partition and filesystem changes must be made while the image is not mounted or in use.
 
-1. Prints a BIOS text-mode message.
-2. Calls BIOS INT 15 E820 to collect memory regions. The 16-bit count is stored at `0x9100`; entries begin at `0x9104` and use 24-byte records. Pre-kernel and Rust kernel readers must load the count as `u16`; the following two bytes are padding, not part of the count.
-3. Reads the MBR and partition boot sector again to recover the partition layout.
-4. Searches the FAT32 root directory for `KERNEL.SYS`.
-5. Reads the file's cluster data into `0xB000`, with code intended to follow subsequent FAT clusters.
-6. Jumps to `0xB000`, where the protected-mode stub begins.
+Run the focused host tests with:
 
-The FAT32 loading path is experimental. In particular, CHS geometry, 16-bit values, directory scanning, and cluster-chain handling should be reviewed before using the bootloader with large or differently formatted images.
+```bash
+cd kernel/x64 && cargo test --target x86_64-unknown-linux-gnu --test mbr
+cd ../.. && python3 -m unittest tools.disk_image_test -v
+```
 
-## Protected-mode stub
+## Stage 1
 
-`KERNEL.SYS` is the concatenation of `boot/stage2/bootkernel.bin` and the flat `kernel.bin`. The stub starts at `0xB000` and the 32-bit pre-kernel code starts at `0xB200`. The raw 64-bit Rust kernel image is written separately to LBA 1.
+The MBR and continuation use INT 13h AH=41h to check extended reads and AH=42h with a disk address packet. They keep the BIOS drive number from DL, retry a failed read three times with a reset, and use at most 127 sectors per call without crossing a 64 KiB border. Missing extensions and failed reads produce a message.
 
-[bootkernel.asm](../boot/stage2/bootkernel.asm) and [switch_pm.asm](../boot/stage2/switch_pm.asm) perform the transition:
+The continuation reads the FAT32 BPB, finds `BOOT2.SYS`, and follows its cluster chain into `0xA000`. It supports multi-sector root directories and clusters of multiple sectors. Geometry, FAT capacity, cluster numbers, chain length, loops, file size, and end-of-chain are checked. A bad chain ends with `stage 1 FAT32 error`.
 
-1. Disable interrupts with `cli`.
-2. Load the boot-time GDT.
-3. Set the protected-mode bit in `CR0`.
-4. Far-jump to 32-bit code and load the data segment registers.
-5. Call the protected-mode entry point.
+## Stage 2
 
-The stub prints a protected-mode message through VGA memory and calls the pre-kernel entry at `0xB200`.
+Stage 2 is limited to 4,096 bytes. It sets all data segments and the stack, clears the direction flag, checks A20, and collects E820 records. If A20 is off, it tries the BIOS call, keyboard controller, and port 92h. Controller waits are bounded. `tools/pc_boot_qemu_test.py` starts with A20 off once for each of the three ways.
 
-## Pre-kernel entry and one-way handoff
+E820 accepts 20-byte and 24-byte entries. A set carry flag (that answer holds no entry) or `EBX=0` ends the list. Zero-length and short entries are skipped. At most 128 records are saved. The count is at `0x94000`; fixed 24-byte records start at `0x94004`.
 
-[kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets `ESP` to `0x00E00000` and calls the C++ `kernel_main()` function in the [kernelCPP pre-kernel](pre-kernel.md). The current function reads the raw 64-bit Rust kernel from LBA 1, prepares identity mappings, enters long mode, and jumps to the Rust `_start` entry at `0x100000`. It is a one-way handoff: the pre-kernel is not the runtime kernel and does not resume after the jump.
+Stage 2 follows the `KERNEL.SYS` cluster chain into `0xB000`. It checks the complete chain, including extra clusters after the declared file size. Errors produce `stage2 FAT32 error`.
 
-The Rust kernel later initializes its own 64-bit IDT and user-mode support. The legacy C++ GDT, IDT, drivers, shell, and allocator details are documented in the [pre-kernel guide](pre-kernel.md).
+## Protected mode and pre-kernel
+
+The protected-mode stub is one sector. It loads the boot GDT, enters 32-bit protected mode, sets all segment registers, and updates the stack with interrupts disabled. `kernel_entry.asm` sets `ESP` to `0x03000000`, clears BSS, and calls the C++ `kernel_main()`. The E820 check reserves the 128 KiB stack below that top.
+
+The pre-kernel reads kernel sets through its ATA/IDE driver first. It supports 64-bit LBAs and loads up to 40 MiB at `0x100000`. It validates list size, file size, cluster bounds, loops, SHA-256, and the image-end magic. It tries the recorded active set, a staged update once, then `fallback`, then the legacy recovery image. A running or rolled-back trial starts the previous active set and reports the recovery.
+
+If ATA/IDE has no valid kernel set, the pre-kernel tries the BIOS disk with INT 13h AH=42h. A short real-mode thunk uses the BIOS drive number, bounded retries, and a bounce buffer below 1 MiB. It restores the protected-mode descriptors, segments, stack, and interrupts before returning. The BIOS path reads the same FAT32 and kernel-set files as ATA/IDE.
+
+For a BIOS boot, `next` is ignored because the BIOS-selected trial record cannot be persisted by the pre-kernel. The pre-kernel copies the used part of the partition into RAM. It finds the highest used FAT32 cluster, includes the FAT and reserved sectors, and copies at most 1 GiB and half of the usable RAM. If memory allows, the RAM disk gets up to 64 MiB more for new files. The destination is checked against E820 and the boot reservations. The kernel receives the address, size, and first sector in a checked handoff at `0x9010`. The runtime kernel prefers native SATA/AHCI when available and uses this RAM disk only as a fallback; fallback changes are lost at restart. The copy prints progress dots on the serial port.
 
 ## Failure behavior
 
-The bootloader contains explicit error paths for a missing active partition, an unreadable disk sector, and a missing boot file. These paths generally write a diagnostic value and enter an infinite loop rather than returning to the BIOS. The exact behavior depends on the stage and the failing operation.
+Boot failures stop with a clear message. A bad MBR, missing extended disk calls, failed retries, invalid FAT geometry, a missing file, a bad cluster, a loop, or a damaged chain does not return to the BIOS.
 
 ## Related files
 
-- [copyboot.py](../copyboot.py): writes stage 1 into the disk image.
-- [Makefile](../Makefile): assembles, links, copies, and runs the image.
-- [Pre-kernel and 32-bit intermediary](pre-kernel.md): C++ boot handoff, legacy drivers/libc, and allocator role.
-- [64-bit Rust kernel](kernel.md): runtime entry and initialization.
-- [Architecture](architecture.md): memory map and build pipeline.
-- [Implemented features](implementation.md): runtime services and known limitations.
+- [Stage 1](../boot/stage1/): MBR, continuation, and extended disk reads.
+- [Stage 2](../boot/stage2/): FAT32 loader, E820, A20, and protected-mode transition.
+- [Pre-kernel](pre-kernel.md): C++ kernel-set loader and long-mode handoff.
+- [Makefile](../Makefile): boot targets and fixed-size checks.
+- [Image tools](../tools/make_disk.py): disposable image creation.

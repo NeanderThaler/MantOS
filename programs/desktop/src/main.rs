@@ -17,12 +17,13 @@ mod canvas;
 mod clipboard;
 mod desktop;
 mod geometry;
+mod gui_screen;
+mod icons;
 mod label;
 mod logo;
 mod scene;
 mod session_manager;
 mod settings;
-mod terminal_screen;
 mod wallpaper;
 
 #[cfg(all(not(test), target_os = "none"))]

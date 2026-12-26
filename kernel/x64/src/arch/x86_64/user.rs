@@ -169,11 +169,13 @@ static mut GDT: Gdt64 = Gdt64::empty();
 pub struct UserStart {
     pub entry: u64,
     pub stack: u64,
+    pub argument: u64,
+    pub thread_pointer: u64,
 }
 
 impl UserStart {
     pub const fn empty() -> Self {
-        Self { entry: 0, stack: 0 }
+        Self { entry: 0, stack: 0, argument: 0, thread_pointer: 0 }
     }
 }
 
@@ -189,6 +191,27 @@ pub fn set_kernel_stack_top(stack_top: u64) {
     }
 }
 
+#[cfg(target_os = "none")]
+pub fn set_fs_base(pointer: u64) {
+    unsafe {
+        asm!(
+            "mov rcx, 0xc0000100",
+            "mov rax, r8",
+            "mov rdx, rax",
+            "shr rdx, 32",
+            "wrmsr",
+            in("r8") pointer,
+            out("rax") _,
+            out("rcx") _,
+            out("rdx") _,
+            options(nostack)
+        );
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+pub fn set_fs_base(_pointer: u64) {}
+
 pub fn is_active() -> bool {
     USER_ACTIVE.load(Ordering::Acquire)
 }
@@ -196,8 +219,6 @@ pub fn is_active() -> bool {
 pub fn init() {
     USER_ACTIVE.store(false, Ordering::Relaxed);
     unsafe {
-        core::ptr::addr_of_mut!(TSS.rsp0)
-            .write_unaligned(crate::sched::kernel_stack_top(crate::sched::IDLE_INDEX));
         core::ptr::addr_of_mut!(TSS.ist1).write_unaligned(
             core::ptr::addr_of!(FAULT_STACK) as u64 + FAULT_STACK_SIZE as u64,
         );
@@ -207,7 +228,7 @@ pub fn init() {
             limit: (size_of::<Gdt64>() - 1) as u16,
             base: core::ptr::addr_of!(GDT) as u64,
         };
-        asm!("lgdt [{}]", in(reg) &pointer, options(readonly, nostack));
+        asm!("lgdt [{}]", in(reg) &pointer, options(nostack));
         asm!("ltr ax", in("ax") 0x28u16, options(nostack));
     }
 }

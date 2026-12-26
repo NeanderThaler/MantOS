@@ -8,19 +8,52 @@
 | --- | --- |
 | `help` | List the available commands |
 | `exit` | Leave the shell |
-| `ls [path]` | List a directory, defaulting to the current directory |
-| `cat <path>` | Write a file's contents to the console |
+| `ls [path]` | List every entry in a directory, defaulting to the current directory |
+| `ls -l [path]` | List size, modification time as `YYYY-MM-DD HH:MM`, and name |
+| `cat [path]` | Copy standard input to output, or write a file's contents |
+| `grep TEXT` | Print input lines containing `TEXT` |
+| `cp FROM TO` | Copy a file of any size. If it fails in the middle, the target stays incomplete |
+| `rm FILE...` | Delete each file and report failures |
+| `mkdir FOLDER` | Create a folder with a short name in one that exists |
 | `cd [path]` | Change directory; no argument selects `/` |
 | `pwd` | Print the current directory |
 | `edit [file]`, `nano [file]` | Open the full-screen console editor |
-| `layout` | Reload `/keyboard.conf` and report the active layout |
+| `layout` | Reload `/MantOS/conf/keyboard.yml` and report the active layout |
 | `path` or `PATH` | Display the executable search path |
 | `path <dirs>`, `PATH=<dirs>` | Replace the colon-separated executable search path |
 | `<executable> [args...]` | Resolve and run a program with optional whitespace-separated arguments, then wait for it |
 | `spawn <executable>` | Start a background process and print its PID |
 | `wait <pid>` | Wait for a process and print its exit status |
+| `ps` | List the running programs with their numbers |
+| `kill <pid>` | End a program |
+| `log` | Print the retained kernel log with its stored timestamps |
+| `log -f` | Follow new kernel log text until Ctrl+C |
+| `kernel status` | Show active, fallback, candidate, and incoming kernel manifests |
+| `kernel install FILE` | Copy a kernel to `next` with SHA-256 and size, then stage one trial (PC only) |
+| `settings [list [START]]` | List all [settings](../settings.md#change-settings), or those whose names begin with `START` |
+| `settings info NAME` | Explain a setting: value, allowed values, default and when it applies |
+| `settings get NAME` | Print only the value |
+| `settings set NAME VALUE...` | Check and save one or more settings of the same file |
+| `settings reset NAME...` | Go back to the defaults |
+| `restart` | End MantOS and reset the machine |
+
+`log` starts at the oldest retained text. If the 16 KiB ring has overwritten
+text, it prints `[... text lost ...]` once for that gap. `log -f` waits for more
+text and accepts Ctrl+C to return to the prompt. `restart` flushes the PC disk
+and resets through the keyboard controller, with a triple-fault fallback; on the
+Pi it lets the existing watchdog reset the board. An unlimited Pi run can be built explicitly with
+`build.py --system --seconds 0`; the usual board scripts retain their 60-second
+limit.
+
+Use `cp /bin/hello /tmp/hello` and then `/tmp/hello` to run a program from the memory filesystem. `/tmp` is lost at restart and is never written to the SD card. `rm` cannot delete directories.
 
 The default search path is `/bin`. A bare command is searched in each colon-separated directory; a name containing `/` is resolved directly. An empty search-path entry denotes the current directory. Paths may be absolute or relative, and `.` and `..` components are normalized by [path.rs](../../programs/msh/src/path.rs).
+
+## Pipes and file redirection
+
+Use `|`, `>`, `>>`, and `<`, with or without spaces. Several pipeline stages can be connected in one line. Operators inside single or double quotes are ordinary text. Missing commands or file names are reported instead of starting a partial pipeline.
+
+`ls | grep txt` connects the built-in `ls` to `grep`. Built-ins run in a hidden stage of `msh`, so they work on either side of a pipe and with redirection too. `status > /tmp/a.txt` replaces the file, `status >> /tmp/a.txt` appends, and `cat < /tmp/a.txt` reads it. Output is written in chunks, not one disk write per byte. Usage, path, and I/O diagnostics go to the error stream, normally the terminal, not into a pipe or redirected file. The pipeline status is the last stage's status. Ctrl+C ends the whole pipeline.
 
 ## In a desktop window
 
@@ -34,7 +67,7 @@ A program started with `spawn` shares the window too, but Ctrl+C does not stop i
 
 The [msh MCP wrapper plan](../msh-mcp-plan.md) describes a separate MCP-only mode for executing shell commands, sending keyboard input to foreground applications, and retrieving their output. It is a design document, not an implemented feature, and does not change ordinary interactive `msh` startup.
 
-Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_WITH_ARGS` when arguments are present, followed by `SYS_WAIT`. For example, `mrustc /compiler/hello.rs /bin/hello` passes both paths to the compiler. A nonzero exit status is reported by the shell. `spawn` returns immediately with `pid=<number>`, and `wait` reports `exit status=<number>`.
+Foreground execution uses `SYS_RUN` for programs without arguments or `SYS_RUN_WITH_ARGS` when arguments are present, followed by `SYS_WAIT_STATUS`. For example, `mrustc /compiler/hello.rs /bin/hello` passes both paths to the compiler. A fault prints `Program stopped by a fault`, a kill prints `Program was killed`, and any other nonzero status prints `Program ended with status N`, including negative statuses. `spawn` returns immediately with `pid=<number>`, and `wait` reports `exit status=<number>` using the same separate status record.
 
 ## Console editor
 
@@ -50,6 +83,7 @@ The editor in [editor.rs](../../programs/msh/src/editor.rs) provides a UTF-8 con
 | --- | --- |
 | [main.rs](../../programs/msh/src/main.rs) | Console wrappers, command dispatch, process execution, and shell input loop |
 | [editor.rs](../../programs/msh/src/editor.rs) | UTF-8 document editing, rendering, navigation, and saving |
+| [settings.rs](../../programs/msh/src/settings.rs) | The command `settings` |
 | [path.rs](../../programs/msh/src/path.rs) | Path normalization and executable search-path resolution |
 | [SDK entry.asm](../../programs/sdk/src/entry.asm), [linker.ld](../../programs/sdk/linker.ld) | Shared startup stub and static ELF layout |
 

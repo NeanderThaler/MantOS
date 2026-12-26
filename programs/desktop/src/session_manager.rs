@@ -4,13 +4,35 @@ use crate::geometry::Rect;
 
 pub const MAX_WINDOWS: usize = 4;
 pub const TITLE_HEIGHT: i32 = 38;
+/// The width of each of the three title bar buttons.
+pub const TITLE_BUTTON: i32 = 44;
+/// The corner of a window that resizes it.
+const RESIZE_GRIP: i32 = 32;
+pub const GUI_MIN_WIDTH: i32 = 384;
+pub const GUI_MIN_HEIGHT: i32 = 480;
+const GUI_DEFAULT_HEIGHT: i32 = 520;
 /// Space around the text of a terminal window.
 pub const TEXT_X: i32 = 14;
 pub const TEXT_Y: i32 = 48;
 const TEXT_RIGHT: i32 = 14;
 const TEXT_BOTTOM: i32 = 12;
-/// The shadow lies outside the window, on the right and below.
-pub const SHADOW: i32 = 8;
+/// The shadow of a window fades out this far around it, shifted down.
+pub const SHADOW_BLUR: i32 = 12;
+pub const SHADOW_DROP: i32 = 5;
+
+/// Returns a rectangle together with the shadow it casts.
+pub fn shadow_bounds(rect: Rect) -> Rect {
+    if rect.is_empty() {
+        return rect;
+    }
+    let Rect { x, y, width, height } = rect;
+    Rect::new(
+        x - SHADOW_BLUR,
+        y - SHADOW_BLUR + SHADOW_DROP,
+        width + 2 * SHADOW_BLUR,
+        height + 2 * SHADOW_BLUR,
+    )
+}
 
 const MIN_WIDTH: i32 = 384;
 const MIN_HEIGHT: i32 = 200;
@@ -29,10 +51,25 @@ pub const fn window_size(columns: i32, rows: i32) -> (i32, i32) {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WindowKind {
+    Terminal,
+    Calculator,
+    Notepad,
+    Wifi,
+}
+
+impl WindowKind {
+    pub const fn is_gui(self) -> bool {
+        matches!(self, Self::Calculator | Self::Notepad | Self::Wifi)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Window {
-    /// The terminal number, 1 to 4. It is also the shell's name.
+    /// The terminal number, 1 to 4. It is also the window's IPC identifier.
     pub id: u64,
     pub pid: u32,
+    pub kind: WindowKind,
     pub rect: Rect,
     /// Where the window returns to after filling the screen or a half of it.
     pub restore: Option<Rect>,
@@ -43,6 +80,7 @@ impl Window {
     const EMPTY: Self = Self {
         id: 0,
         pid: 0,
+        kind: WindowKind::Terminal,
         rect: Rect::EMPTY,
         restore: None,
         hidden: false,
@@ -50,8 +88,7 @@ impl Window {
 
     /// The window with its shadow.
     pub fn outer(&self) -> Rect {
-        let Rect { x, y, width, height } = self.rect;
-        Rect::new(x, y, width + SHADOW, height + SHADOW)
+        shadow_bounds(self.rect)
     }
 
     pub fn columns(&self) -> usize {
@@ -163,6 +200,37 @@ impl WindowManager {
         let rect = self.staggered((60, 50), (id - 1) as i32, (230, 90));
         self.layout = None;
         self.windows[self.len] = Window { id, pid, rect, ..Window::EMPTY };
+        self.len += 1;
+        true
+    }
+
+    #[cfg(test)]
+    pub fn open_gui(&mut self, id: u64, pid: u32) -> bool {
+        self.open_gui_kind(id, pid, WindowKind::Calculator)
+    }
+
+    #[cfg(test)]
+    pub fn set_rect(&mut self, id: u64, rect: Rect) {
+        let index = self.position(id).unwrap();
+        self.windows[index].rect = rect;
+    }
+
+    pub fn open_gui_kind(&mut self, id: u64, pid: u32, kind: WindowKind) -> bool {
+        if self.len == MAX_WINDOWS || id == 0 || self.position(id).is_some() {
+            return false;
+        }
+        let mut rect = self.staggered((60, 50), (id - 1) as i32, (230, 90));
+        rect.width = GUI_MIN_WIDTH;
+        rect.height = GUI_DEFAULT_HEIGHT;
+        let rect = self.fit(rect);
+        self.layout = None;
+        self.windows[self.len] = Window {
+            id,
+            pid,
+            kind,
+            rect,
+            ..Window::EMPTY
+        };
         self.len += 1;
         true
     }
@@ -294,6 +362,11 @@ impl WindowManager {
         for (place, id) in order[..count].iter().enumerate() {
             let rect = self.place(layout, place as i32, count as i32);
             if let Some(index) = self.position(*id) {
+                if self.windows[index].kind.is_gui()
+                    && (rect.width < GUI_MIN_WIDTH || rect.height < GUI_MIN_HEIGHT)
+                {
+                    continue;
+                }
                 self.windows[index].rect = rect;
                 self.windows[index].restore = None;
             }
@@ -345,14 +418,15 @@ impl WindowManager {
             return Press::Outside;
         };
         let from_right = rect.right() - x;
-        if y < rect.y + TITLE_HEIGHT && from_right <= 124 {
-            match from_right {
-                ..=44 => return self.close(id).map_or(Press::Inside, Press::Close),
-                45..=84 => {
-                    self.focus(id);
-                    self.zoom(id);
-                }
-                _ => self.hide(id),
+        if y < rect.y + TITLE_HEIGHT && from_right <= 3 * TITLE_BUTTON {
+            if from_right <= TITLE_BUTTON {
+                return self.close(id).map_or(Press::Inside, Press::Close);
+            }
+            if from_right <= 2 * TITLE_BUTTON {
+                self.focus(id);
+                self.zoom(id);
+            } else {
+                self.hide(id);
             }
             return Press::Inside;
         }
@@ -364,7 +438,10 @@ impl WindowManager {
                 offset_y: y - rect.y,
                 start: Some((x, y)),
             };
-        } else if from_right <= 24 && rect.bottom() - y <= 24 {
+        } else if rect != self.area
+            && from_right <= RESIZE_GRIP
+            && rect.bottom() - y <= RESIZE_GRIP
+        {
             self.drag = Drag::Resize {
                 id,
                 offset_x: from_right,
@@ -416,8 +493,15 @@ impl WindowManager {
                 let Some(index) = self.position(id) else { return };
                 let window = &mut self.windows[index];
                 let rect = window.rect;
+                let minimum_height = if window.kind.is_gui() {
+                    GUI_MIN_HEIGHT
+                } else {
+                    MIN_HEIGHT
+                };
                 let width = (x + offset_x - rect.x).min(area.right() - rect.x).max(MIN_WIDTH);
-                let height = (y + offset_y - rect.y).min(area.bottom() - rect.y).max(MIN_HEIGHT);
+                let height = (y + offset_y - rect.y)
+                    .min(area.bottom() - rect.y)
+                    .max(minimum_height);
                 if (width, height) != (rect.width, rect.height) {
                     self.layout = None;
                     window.rect = Rect::new(rect.x, rect.y, width, height);
@@ -524,6 +608,37 @@ mod tests {
         manager.drag_to(9000, 9000);
         assert_eq!(rect(&manager, 1).right(), AREA.right());
         assert_eq!(rect(&manager, 1).bottom(), AREA.bottom());
+    }
+
+    #[test]
+    fn raising_a_window_keeps_the_others_in_place() {
+        let mut manager = manager(4);
+        let before = [1, 2, 3, 4].map(|id| rect(&manager, id));
+        let first = before[0];
+        manager.press(first.x + 20, first.y + 10);
+        manager.release();
+        assert_eq!(manager.focused().unwrap().id, 1);
+        assert_eq!([1, 2, 3, 4].map(|id| rect(&manager, id)), before);
+    }
+
+    #[test]
+    fn a_drag_ends_with_the_release_or_the_window() {
+        let mut manager = manager(2);
+        let before = rect(&manager, 2);
+        manager.press(before.x + 100, before.y + 10);
+        // Released below the work area, over the taskbar.
+        manager.drag_to(before.x + 100, AREA.bottom() + 40);
+        manager.release();
+        let dropped = rect(&manager, 2);
+        assert_eq!(dropped.bottom(), AREA.bottom());
+        manager.drag_to(10, 10);
+        assert_eq!(rect(&manager, 2), dropped);
+
+        manager.press(dropped.x + 100, dropped.y + 10);
+        manager.close(2).unwrap();
+        let first = rect(&manager, 1);
+        manager.drag_to(900, 500);
+        assert_eq!(rect(&manager, 1), first);
     }
 
     #[test]
@@ -635,5 +750,25 @@ mod tests {
         assert_eq!(window.text_position(1900, 1000), (24, 80));
         let corner = (window.rect.right() - 5, window.rect.bottom() - 5);
         assert_eq!(manager.press(corner.0, corner.1), Press::Inside);
+    }
+
+    #[test]
+    fn gui_windows_keep_a_usable_content_area() {
+        let mut manager = WindowManager::new(AREA);
+        assert!(manager.open_gui(1, 21));
+        let window = manager.window(1).unwrap();
+        assert_eq!(window.kind, WindowKind::Calculator);
+        assert!(window.rect.width >= GUI_MIN_WIDTH);
+        assert!(window.rect.height >= GUI_MIN_HEIGHT);
+        let corner = (window.rect.right() - 5, window.rect.bottom() - 5);
+        assert_eq!(manager.press(corner.0, corner.1), Press::Inside);
+        manager.drag_to(-1000, -1000);
+        assert!(manager.window(1).unwrap().rect.height >= GUI_MIN_HEIGHT);
+
+        let mut small = WindowManager::new(Rect::new(0, 0, 800, 500));
+        assert!(small.open_gui(1, 22));
+        let before = small.window(1).unwrap().rect;
+        small.arrange(Layout::Grid);
+        assert_eq!(small.window(1).unwrap().rect, before);
     }
 }

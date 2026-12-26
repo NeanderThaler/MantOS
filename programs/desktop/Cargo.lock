@@ -3,7 +3,20 @@
 version = 4
 
 [[package]]
+name = "mantos-core"
+version = "0.1.0"
+
+[[package]]
 name = "mantos-desktop"
+version = "0.1.0"
+dependencies = [
+ "mantos-gui",
+ "mantos-sdk",
+ "mantos-settings",
+]
+
+[[package]]
+name = "mantos-gui"
 version = "0.1.0"
 dependencies = [
  "mantos-sdk",
@@ -12,3 +25,11 @@ dependencies = [
 [[package]]
 name = "mantos-sdk"
 version = "0.1.0"
+
+[[package]]
+name = "mantos-settings"
+version = "0.1.0"
+dependencies = [
+ "mantos-core",
+ "mantos-sdk",
+]

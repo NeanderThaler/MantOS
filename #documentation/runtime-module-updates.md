@@ -1,12 +1,55 @@
 # Runtime kernel-module updates and rollback
 
-**Status:** proposed, not implemented.
+**Status:** the module manager and PC kernel-set trials work. AI-requested updates, the journal and signatures are not implemented.
 
 ## Purpose and schedule
 
 This plan describes runtime updates to MantOS kernel modules, AI-requested rollback, automatic recovery after a module crash, and restart-gated fallback replacement.
 
-The project roadmap schedules this work **after stable native Raspberry Pi Ethernet** (WP08 in [Immediate next steps](immediate-next-steps.md)). The user-mode runtime work from WP09–WP11 is also a technical prerequisite. This document does not make stable Ethernet a dependency of the earlier networking milestones, and it does not authorize changing the current module ABI before the isolation work is complete.
+The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines run the same programs in private memory. The work starts once the kernels no longer limit the number of programs, because every module needs a process.
+
+## Where modules run
+
+**A module is a separate program by default.** If it crashes, the kernel ends it, frees everything it had and starts its fallback. The rest of the system goes on.
+
+**A module moves into the kernel only if measurements show that it is too slow outside.** Drawing on the screen is the first candidate to measure.
+
+| | Separate program | Inside the kernel |
+| --- | --- | --- |
+| A crash | ends the module; its fallback starts | stops the system |
+| Load, unload, replace | while MantOS runs | with a new kernel and a restart |
+| Fallback | its version in `/MantOS/kernel/fallback`, in memory since boot | the kernel in `/MantOS/kernel/fallback`, started at boot |
+| Speed | each request passes between programs | a function call |
+
+- **Same interface in both places.** The logic of a module is a library without system calls or hardware access of its own. A thin layer connects it either to messages or directly to the kernel. The shared [network stack](../kernel/shared/src/net/stack.rs) already has this shape. A module can so move without a rewrite.
+- **Never a module:** scheduler, memory, processes, messages, the module manager, and the timer and watchdog that detect a hanging module.
+- **Program format:** modules are ordinary ELF programs with additional rights, built from one source for each machine.
+- **Fallbacks are in memory from boot on.** A crashed disk driver cannot be loaded again from its own disk.
+- **Devices that write to memory by themselves** (DMA), such as USB and network adapters, can damage the kernel even from a separate program. The Pi has no hardware against that, and the PC would need its IOMMU. For these the kernel checks and sets the memory addresses itself, and they become modules last.
+
+## Files on the disk
+
+```text
+/MantOS/kernel
+    /current     kernel and modules that normally run
+    /fallback    the last set that is known to work
+    /next        a new set that has not started successfully yet; usually absent
+```
+
+- Each folder is a **complete set**: one kernel, its modules, and a list with version, size and checksum of each file. A module from one set never runs with the kernel of another one by accident, because the list names the version of the interface.
+- **Boot:** the PC loader reads and verifies the kernel of the role selected by `boot.st8`. Loading all modules of both sets is future module work; it is not part of this boot step.
+- **A single module crashes:** its version from `fallback` starts. The files on the disk stay as they are.
+- **The kernel crashes or hangs at the start:** the next boot uses `fallback`.
+- **Update:** a new set goes to `next` and is checked. The next restart tries it once. If it reports success, `current` becomes `fallback` and `next` becomes `current`. If not, `next` is ignored and `current` starts again. Nothing ever writes to the files of the running set.
+- The slot roles change in one checksummed sector: `/MantOS/kernel/boot.st8`. Folder contents are copied to a free slot before the role record changes; folders are not renamed.
+
+| | PC | Raspberry Pi |
+| --- | --- | --- |
+| Who loads the set | the 32-bit pre-kernel reads and validates the kernel and `set.yml` in the first FAT32 partition | the firmware, from the first partition; it can take the kernel from a folder and load one more file with the modules |
+| Trying a set once | a note on the disk, written before the start and removed after success | the one-time boot of the firmware (`tryboot`) |
+| A hanging kernel | needs a watchdog; without one, a person restarts the PC | the watchdog resets the board |
+
+On the PC the pre-kernel checks the file size and SHA-256 before entering long mode. A bad or missing `current` selects `fallback`; if both are bad, a valid legacy image in the old fixed slot is tried. The old 512 KiB file limit is gone. The pre-kernel allows up to 40 MiB at `0x100000`, with an E820 usability check; its boot stack is reserved at `0x02FE0000..0x03000000`. The 64-bit kernel reports the selected set on the serial port. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
 
 ## Goals
 
@@ -27,9 +70,9 @@ The project roadmap schedules this work **after stable native Raspberry Pi Ether
 
 ## Current starting point
 
-The current [Module ABI v1 guide](module-abi.md) documents trusted, position-independent x86-64 modules with a C ABI. The current [module loader](../kernel/x64/src/modules/loader.rs) copies images into fixed kernel slots and directly calls module entry points. The [module ABI](../kernel/x64/include/mantos/module_abi.h) exposes raw port I/O, placeholder allocation and memory-mapping functions, serial output, and driver registration, while the driver registry retains direct operation pointers.
+Modules are ordinary programs in private address spaces. The existing process, address-space, user-transition, and syscall work in [Processes and multithreading](process.md) and [Syscalls](syscalls.md) provides the foundations for starting, isolating, and replacing them.
 
-Those mechanisms are not sufficient for AI-controlled runtime updates. The existing process, address-space, user-transition, and syscall work in [Processes and multithreading](process.md) and [Syscalls](syscalls.md) provides reusable foundations, but the module ABI and driver callback model must be replaced before user-space modules can be safe.
+The phase-2 manager supervises ordinary programs in private address spaces and retains fallback images in kernel-owned pages, not direct code pointers into module memory. AI-requested updates, journals and signatures remain separate later phases.
 
 ## Control model
 
@@ -125,56 +168,68 @@ The AI agent itself should run as an untrusted user-space service. Its rollback 
 
 ## Implementation phases
 
-### Phase 0 — Prerequisites and initial scope
+Updates that an AI agent requests, signatures and the journal come last. Until then a person or a program on the machine starts, stops and replaces modules, and nothing about modules survives a restart.
 
-- Confirm stable native Raspberry Pi Ethernet and the WP11 user-mode runtime before scheduling the feature.
-- Reuse shared startup, filesystem, process, and syscall work rather than creating a second kernel.
-- Start with one module, one active generation, one fallback generation, and one pending fallback generation.
-- Keep the existing ring-0 modules available only as a migration baseline; do not expose them to the AI update agent.
+### Phase 1 — Messages and shared memory
 
-**Exit criterion:** the prerequisites and initial scope are recorded, and the existing WP08/WP11 evidence remains valid.
+See the [service and shared-memory guide](messages.md) for the current interface, errors and limits.
 
-### Phase 1 — User-space module ABI
+- Programs send requests to a named service and wait for the answer. The kernel tells a service who is asking.
+- Two programs can share pages, so that frames, pictures and file contents need no copy through the kernel.
+- When either side ends, the other one gets an error instead of waiting forever.
 
-- Replace raw exports and direct driver callbacks with checked service requests and kernel brokers.
-- Run module code in isolated user processes on the supported targets.
-- Add fault handling, watchdog termination, and cleanup.
-- Update the module format and ABI documentation, including [MODULE_FORMAT.md](../kernel/x64/MODULE_FORMAT.md).
+**Exit criterion:** tests on both machines, and measured times for a request and for moving 1 MB, on QEMU and on the board.
 
-**Exit criterion:** a deliberately crashing or hanging user-space module is terminated without affecting the kernel, other modules, or user programs. Raw port-I/O and direct callback tests are rejected.
+### Phase 2 — Module manager and fallback
 
-### Phase 2 — Generation and transaction manager
+Implemented in `kernel/shared/src/modules.rs`: fixed module records, boot-cached fallback pages, deadline polling in the permanent PC and ARM kernel loops, interrupt-on scheduler holds, service handoff in the message registry, and the `module` shell command. The manager uses no dedicated kernel thread. See [the module guide](modules.md) for the current interface.
 
-- Add immutable generation records for active, candidate, fallback, pending fallback, and failed states.
-- Implement validation, journaling, activation, termination, and audit operations.
-- Make the kernel manager the only component allowed to mutate module state.
+- Start, stop and replace a module; list modules with their state and version.
+- Detect crashes, failed starts and hanging modules. Then start its version from `/MantOS/kernel/fallback`, which is in memory.
+- After repeated failures the module stays off, so that nothing restarts forever.
+- A replacement gets the service only after it has started successfully.
+- Remove the old module format, its loader and the driver registry.
 
-**Exit criterion:** host-side tests cover every state transition, stale requests, invalid artifacts, interrupted journals, and cleanup after partial initialization.
+**Exit criterion:** a test module that crashes, hangs or fails to start is replaced by its fallback, while other programs keep running, on both machines.
 
-### Phase 3 — Requested and automatic rollback
+### Phase 3 — The network as first real module
 
-- Add the AI rollback request with module ID, expected generation, request ID, and capability check.
-- Connect CPU-fault and watchdog detection to the same kernel rollback routine.
-- Keep the fallback generation fixed throughout runtime operations.
+- The network stack runs as a module; the adapter stays in the kernel and passes frames through shared memory.
+- Compare speed and processor use with today. Decide by the numbers where it stays.
 
-**Exit criterion:** tests prove both AI-requested rollback and automatic rollback without an AI request, including stale-request rejection and fallback-failure recovery mode.
+**Exit criterion:** web server, `telnetd` and UDP work as before. After a forced crash the network comes back by itself, and new connections work.
 
-### Phase 4 — Restart-gated fallback replacement
+### Phase 4 — Access to devices, then display, keyboard and FAT32
 
-- Add privileged staging of a pending fallback and boot-time promotion.
-- Implement journal recovery and invalid-pending-image handling.
-- Test restart behavior separately from runtime rollback.
+- A module can get the registers and interrupts of one device, and nothing else.
+- Move the display, keyboard and FAT32, one at a time, each with a fallback and a measurement.
 
-**Exit criterion:** a staged fallback is not used before restart, is promoted after a valid restart, and does not replace the fallback when the pending transaction is incomplete or corrupt.
+**Exit criterion:** each one can be replaced while MantOS runs. A crash of FAT32 never damages the disk; its writes already keep the old data until they are complete.
 
-### Phase 5 — AI integration and rollout
+### Phase 5 — USB and network adapters
 
-- Connect the AI update agent to candidate submission, activation requests, and rollback requests only.
-- Build and test generated code in a sandbox before submission.
-- Add audit records, rate limits, and a recovery console for operator intervention.
-- Roll out one module at a time; do not enable unrestricted multi-module updates.
+- The kernel owns the memory that these devices write to, and checks every address.
 
-**Exit criterion:** end-to-end tests pass on QEMU and, for the shared-target claim, on the native Raspberry Pi with stable Ethernet. QEMU results and physical-board results are reported separately.
+**Exit criterion:** a crash of the driver ends in a restarted device, with the same checks on the board as before.
+
+### Phase 6 — A fallback for the kernel itself
+
+Implemented for PC ATA/IDE disks; modules still come from the running image set.
+
+- `/MantOS/kernel/boot.st8` is a preallocated 512-byte record with magic, sequence, three slot IDs, state and checksum. Slots are `current`, `fallback`, `next`, and `a`–`d`; old disks without the record keep working.
+- Installation writes `next/kernel.sys` and `next/set.yml` with SHA-256, copies them to a free slot, flushes, then writes `staged`. The active and fallback slots are never overwritten. Power loss before the record commit leaves the old bootable set.
+- The pre-kernel writes `running` before loading and trying a staged candidate once. A confirmed candidate becomes active, the old active becomes fallback, and the old fallback becomes the free slot. A failed candidate is marked rolled back; the next boot starts the old active set and reports it on screen and serial/log.
+- The new kernel confirms itself after five seconds if it can read its own files and a program runs and ends correctly; then the record changes. A panic or fault before that shows its message for two seconds and restarts the PC; the record still says that the trial runs, so the old kernel starts. If that one is damaged too, `fallback` starts.
+- A hanging candidate needs a manual reset: a normal PC has no reliable watchdog here. After that reset the rolled-back active set starts without help.
+- A start through the BIOS (USB, SATA) works from a copy in memory. It uses the kernel that the record names, ignores `next` with a message, and `kernel install` refuses. `kernel status` and `kernel install FILE` are in msh; install uses PC syscall 95.
+- Host tests simulate power loss after every state-record sector write. QEMU covers good, crashing, hanging, and damaged candidates, also with a damaged current kernel, followed by a working boot. `tools/kernel_set.py install`, which `make` uses, writes `current` and resets the record; the kernel that started last becomes `fallback`.
+
+### Phase 7 — Updates requested by an AI agent
+
+- Generations, journal, signatures, rights and audit records as described above.
+- Replace a fallback only with a restart.
+
+**Exit criterion:** the validation matrix below passes on QEMU and on the board, reported separately.
 
 ## Validation matrix
 
@@ -205,4 +260,4 @@ Each target needs its own evidence. Host tests do not prove native Pi behavior, 
 - A staged fallback becomes active only after a restart and valid journal/image checks.
 - User-space module faults are contained, and no direct ring-0 callbacks remain in the AI module path.
 - The validation matrix has explicit results for QEMU and the native Raspberry Pi, with stable Ethernet regression checks.
-- [Immediate next steps](immediate-next-steps.md), the [documentation index](index.md), and the documentation viewer catalog are synchronized.
+- The [roadmap](roadmap.md) and the guides are current.

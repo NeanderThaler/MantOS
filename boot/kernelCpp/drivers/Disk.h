@@ -34,6 +34,7 @@ class Disk{
       void init(uint8_t devno);
       bool read(uint64_t sector, uint8_t* buffer, uint32_t buffersize);
       bool write(uint64_t sector, const uint8_t* buffer, uint32_t buffersize);
+      uint64_t sector_count() const { return info.reserved ? info.size : 0; }
 };
 
 #endif

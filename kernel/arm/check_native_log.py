@@ -35,9 +35,10 @@ FIRST_CLUSTER = 100
 MARKER, RUN = 0x4D4B5231, 0x52554E31
 PASSED = 0x600D0000
 BOARD, CARD, LOG, WRONG_MARKER = 1, 3, 4, 5
-STUB, DTB = 0x100000, 0x1BF00000
+STUB, DTB = 0x1BE00000, 0x1BF00000  # above the kernel, whose image may pass 1 MiB
 ARMING_END = struct.pack("<2I", 0xE584301C, 0xEE070F9A)  # str r3, [r4, #PM_RSTC]; drain
 GPIO, ACT, EXTERNAL_LED = 0x20200000, 1 << 15, 1 << 13
+TIMER = 0x20003004
 PM_RSTC, PM_WDOG, WATCHDOG_SECONDS = 0x2010001C, 0x20100024, 12
 RETURN = struct.pack("<I", 0xE12FFF1E)  # bx lr
 
@@ -184,7 +185,7 @@ class Machine:
     """One QEMU run, controlled over QMP."""
 
     def __init__(self, qemu, image, tree, card, directory, feed=False,
-                 result="NATIVE_LOG_RESULT", serial="null", extra=()):
+                 result="NATIVE_LOG_RESULT", serial="null", extra=(), icount="shift=8,sleep=off"):
         raw = image.read_bytes()
         symbols = subprocess.check_output(
             ["readelf", "-sW", image.with_suffix(".elf")], text=True)
@@ -193,6 +194,7 @@ class Machine:
             return int(re.search(rf"^\s*\d+: (\w+) .* {name}$", symbols, re.M)[1], 16)
 
         self.result = symbol(result)
+        self.symbol = symbol
         self.last_feed = symbol("NATIVE_LOG_LAST_FEED")
         if not feed:
             at = symbol("native_log_feed_watchdog") - 0x8000
@@ -209,12 +211,14 @@ class Machine:
                    "-monitor", "none", "-qmp", "stdio",
                    # Keep registers readable after a reset request, and run the
                    # virtual clock faster than real time.
-                   "-action", "reboot=shutdown,shutdown=pause", "-icount", "shift=8,sleep=off",
+                   "-action", "reboot=shutdown,shutdown=pause",
                    "-d", "guest_errors", "-trace", "sdcard_*command", "-D", self.trace,
                    "-device", f"loader,file={stub},addr={STUB},force-raw=on",
                    "-device", f"loader,file={image},addr=0x8000,force-raw=on",
                    "-device", f"loader,file={dtb},addr={DTB},force-raw=on",
                    "-device", f"loader,addr={STUB},cpu-num=0", *extra]
+        if icount is not None:
+            command += ["-icount", icount]
         if card:
             command += ["-drive", f"if=sd,format=raw,file={card}"]
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -253,11 +257,10 @@ class Machine:
             assert self.word(GPIO + 0x10) >> 21 & 7 == 1, "ACT LED is not an output"
             assert self.word(GPIO + 0x04) >> 9 & 7 == 1, "GPIO13 is not an output"
             # The refreshes must stop so that the reset arrives at the coded time.
-            fed = -1
-            while (latest := self.word(self.last_feed)) != fed:
+            # Only the clock of the machine counts; on a busy PC it runs slowly.
+            while self.word(TIMER) - (fed := self.word(self.last_feed)) < 3_000_000:
                 assert time.monotonic() < deadline + 120, "the watchdog is refreshed forever"
-                fed = latest
-                time.sleep(1)
+                time.sleep(0.2)
             self.call("quit")
             self.process.wait(10)
         finally:

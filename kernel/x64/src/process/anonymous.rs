@@ -1,19 +1,13 @@
-use super::allocator::PAGE_SIZE;
 use super::page_table::{self, PageState, ADDRESS_MASK, PRESENT, PRESENT_USER};
 use super::{physical, range};
+use mantos_core::extra_memory::{self, Area, PageTables, INVALID, NOT_MAPPED, NOT_USER};
+use mantos_core::process::Process;
+use mantos_core::pages::PAGE_SIZE;
+use mantos_core::runtime::{self, ERROR_BUSY};
 
 const ENTRIES: usize = 512;
 const DYNAMIC_TABLE: u64 = 1 << 11;
 const TABLE_FLAGS: u64 = PRESENT_USER | DYNAMIC_TABLE;
-const INVALID: i64 = -1;
-const NO_MEMORY: i64 = -2;
-const ADDRESS_SPACE_FULL: i64 = -3;
-const NOT_MAPPED: i64 = -4;
-const NOT_USER: i64 = -5;
-
-static mut NEXT_ADDRESS: [u64; super::MAX_PROCESSES] = [range::ANON_START; super::MAX_PROCESSES];
-static mut DATA_PAGES: [u64; super::MAX_PROCESSES] = [0; super::MAX_PROCESSES];
-static mut TABLE_PAGES: [u64; super::MAX_PROCESSES] = [0; super::MAX_PROCESSES];
 
 fn indices(address: u64) -> [usize; 4] {
     [
@@ -30,6 +24,16 @@ fn read(table: u64, index: usize) -> Option<u64> {
 
 fn write(table: u64, index: usize, value: u64) -> bool {
     physical::write_entry_checked(table, index, value)
+}
+
+fn user_entry(entry: u64) -> bool {
+    entry & PRESENT != 0 && entry & page_table::USER != 0
+}
+
+fn guard_entry(entry: u64) -> bool {
+    entry & PRESENT != 0
+        && entry & page_table::GUARD_PAGE != 0
+        && entry & page_table::USER == 0
 }
 
 fn invalidate(address: u64) {
@@ -53,7 +57,7 @@ fn state(page_directory: u64, address: u64) -> PageState {
             if entry & PRESENT == 0 {
                 return PageState::Free;
             }
-            return if entry & PRESENT_USER == PRESENT_USER {
+            return if user_entry(entry) {
                 PageState::Mapped
             } else {
                 PageState::Occupied
@@ -78,7 +82,7 @@ fn is_dynamic_table(entry: u64) -> bool {
         && entry & DYNAMIC_TABLE != 0
 }
 
-fn ensure_table(parent: u64, index: usize, slot: usize) -> Option<u64> {
+fn ensure_table(parent: u64, index: usize, process: *mut Process) -> Option<u64> {
     let entry = read(parent, index).unwrap_or(0);
     if entry & PRESENT != 0 {
         return is_dynamic_table(entry).then_some(entry & ADDRESS_MASK);
@@ -92,7 +96,7 @@ fn ensure_table(parent: u64, index: usize, slot: usize) -> Option<u64> {
         physical::free_page(table);
         return None;
     }
-    unsafe { TABLE_PAGES[slot] = TABLE_PAGES[slot].saturating_add(1) };
+    unsafe { (*process).page_table_pages += 1 };
     Some(table)
 }
 
@@ -100,7 +104,7 @@ fn table_is_empty(table: u64) -> bool {
     (0..ENTRIES).all(|entry| read(table, entry).map_or(false, |value| value & PRESENT == 0))
 }
 
-fn prune_empty_tables(page_directory: u64, address: u64, slot: usize) {
+fn prune_empty_tables(page_directory: u64, address: u64, process: *mut Process) {
     let index = indices(address);
     let mut parents = [page_directory, 0, 0];
     let mut children = [0u64; 3];
@@ -123,91 +127,58 @@ fn prune_empty_tables(page_directory: u64, address: u64, slot: usize) {
             break;
         }
         physical::free_page(table);
-        unsafe { TABLE_PAGES[slot] = TABLE_PAGES[slot].saturating_sub(1) };
+        unsafe { (*process).page_table_pages -= 1 };
         invalidate(address);
     }
 }
 
-fn map_one(page_directory: u64, address: u64, slot: usize) -> bool {
+fn map_physical(
+    page_directory: u64,
+    address: u64,
+    data: u64,
+    flags: u64,
+    process: *mut Process,
+    anonymous: bool,
+) -> bool {
     if state(page_directory, address) != PageState::Free {
         return false;
     }
+    let index = indices(address);
+    let mapped = (|| {
+        let pdpt = ensure_table(page_directory, index[0], process)?;
+        let pd = ensure_table(pdpt, index[1], process)?;
+        let pt = ensure_table(pd, index[2], process)?;
+        write(pt, index[3], data | flags).then_some(())
+    })();
+    if mapped.is_none() {
+        prune_empty_tables(page_directory, address, process);
+        return false;
+    }
+    invalidate(address);
+    if anonymous {
+        unsafe { (*process).extra_pages += 1 };
+    }
+    true
+}
+
+fn map_one(page_directory: u64, address: u64, process: *mut Process) -> bool {
     let Some(data) = physical::allocate_page() else { return false };
     if !physical::zero_page(data) {
         physical::free_page(data);
         return false;
     }
-
-    let index = indices(address);
-    let Some(pdpt) = ensure_table(page_directory, index[0], slot) else {
+    if !map_physical(
+        page_directory,
+        address,
+        data,
+        page_table::user_page(true, false),
+        process,
+        true,
+    ) {
         physical::free_page(data);
-        prune_empty_tables(page_directory, address, slot);
-        return false;
-    };
-    let Some(pd) = ensure_table(pdpt, index[1], slot) else {
-        physical::free_page(data);
-        prune_empty_tables(page_directory, address, slot);
-        return false;
-    };
-    let Some(pt) = ensure_table(pd, index[2], slot) else {
-        physical::free_page(data);
-        prune_empty_tables(page_directory, address, slot);
-        return false;
-    };
-    if !write(pt, index[3], data | PRESENT_USER) {
-        physical::free_page(data);
-        prune_empty_tables(page_directory, address, slot);
         return false;
     }
-    invalidate(address);
-    unsafe { DATA_PAGES[slot] = DATA_PAGES[slot].saturating_add(1) };
     true
-}
-
-fn range_is_free(page_directory: u64, start: u64, pages: u64) -> bool {
-    (0..pages).all(|offset| {
-        let Some(address) = start.checked_add(offset * PAGE_SIZE) else { return false };
-        state(page_directory, address) == PageState::Free
-    })
-}
-
-fn find_range(page_directory: u64, slot: usize, pages: u64) -> Option<u64> {
-    let stored = unsafe { NEXT_ADDRESS[slot] };
-    let first = if stored >= range::ANON_START && stored < range::USER_CANONICAL_END {
-        stored
-    } else {
-        range::ANON_START
-    };
-    let mut candidate = first;
-    let mut wrapped = false;
-    loop {
-        if candidate == first && wrapped {
-            return None;
-        }
-        if candidate >= range::USER_CANONICAL_END {
-            if wrapped {
-                return None;
-            }
-            candidate = range::ANON_START;
-            wrapped = true;
-            continue;
-        }
-        let Some(end) = candidate.checked_add(pages.checked_mul(PAGE_SIZE)?) else {
-            return None;
-        };
-        if end > range::USER_CANONICAL_END {
-            if wrapped {
-                return None;
-            }
-            candidate = range::ANON_START;
-            wrapped = true;
-            continue;
-        }
-        if range_is_free(page_directory, candidate, pages) {
-            return Some(candidate);
-        }
-        candidate = candidate.checked_add(PAGE_SIZE)?;
-    }
 }
 
 fn anonymous_data_page(page_directory: u64, address: u64) -> Option<u64> {
@@ -227,167 +198,335 @@ fn anonymous_data_page(page_directory: u64, address: u64) -> Option<u64> {
         return None;
     }
     let entry = read(pd_entry & ADDRESS_MASK, index[3])?;
-    (entry & PRESENT != 0 && entry & PRESENT_USER == PRESENT_USER)
-        .then_some(entry & ADDRESS_MASK)
+    (user_entry(entry) || guard_entry(entry)).then_some(entry & ADDRESS_MASK)
 }
 
-fn unmap_one(page_directory: u64, address: u64, slot: usize) -> bool {
+fn unmap_entry(page_directory: u64, address: u64, process: *mut Process, shared: bool) -> bool {
     let index = indices(address);
-    let Some(pml4_entry) = read(page_directory, index[0]) else { return false };
-    if !is_dynamic_table(pml4_entry) {
+    let mut table = page_directory;
+    for level in 0..3 {
+        let Some(entry) = read(table, index[level]) else { return false };
+        if !is_dynamic_table(entry) { return false; }
+        table = entry & ADDRESS_MASK;
+    }
+    let Some(entry) = read(table, index[3]) else { return false };
+    let allowed = if shared {
+        entry & page_table::USER != 0
+    } else {
+        user_entry(entry) || guard_entry(entry)
+    };
+    if entry & PRESENT == 0
+        || !allowed
+        || (entry & page_table::SHARED_PAGE != 0) != shared
+    {
         return false;
     }
-    let pdpt = pml4_entry & ADDRESS_MASK;
-    let Some(pdpt_entry) = read(pdpt, index[1]) else { return false };
-    if !is_dynamic_table(pdpt_entry) {
-        return false;
-    }
-    let pd = pdpt_entry & ADDRESS_MASK;
-    let Some(pd_entry) = read(pd, index[2]) else { return false };
-    if !is_dynamic_table(pd_entry) {
-        return false;
-    }
-    let pt = pd_entry & ADDRESS_MASK;
-    let Some(entry) = read(pt, index[3]) else { return false };
-    if entry & PRESENT_USER != PRESENT_USER || entry & PRESENT == 0 {
-        return false;
-    }
-    if !write(pt, index[3], 0) {
-        return false;
-    }
+    if !write(table, index[3], 0) { return false; }
     invalidate(address);
-    physical::free_page(entry & ADDRESS_MASK);
-    unsafe { DATA_PAGES[slot] = DATA_PAGES[slot].saturating_sub(1) };
-    prune_empty_tables(page_directory, address, slot);
+    if !shared {
+        physical::free_page(entry & ADDRESS_MASK);
+        unsafe { (*process).extra_pages -= 1 };
+    }
+    prune_empty_tables(page_directory, address, process);
     true
 }
 
-fn unmap_range(page_directory: u64, start: u64, pages: u64, slot: usize) -> bool {
-    // From the end, because looking for entries left in a table stops at the
-    // first one. From the start, large ranges would take seconds.
-    for offset in (0..pages).rev() {
-        let Some(address) = start.checked_add(offset * PAGE_SIZE) else { return false };
-        if !unmap_one(page_directory, address, slot) {
-            return false;
+fn unmap_one(page_directory: u64, address: u64, process: *mut Process) -> bool {
+    unmap_entry(page_directory, address, process, false)
+}
+
+struct Tables {
+    page_directory: u64,
+    process: *mut Process,
+}
+
+impl Tables {
+    fn new(process: *mut Process) -> Self {
+        Self { page_directory: unsafe { (*process).page_directory }, process }
+    }
+}
+
+impl PageTables for Tables {
+    fn is_free(&mut self, address: u64) -> bool {
+        state(self.page_directory, address) == PageState::Free
+    }
+
+    fn is_mapped(&mut self, address: u64) -> bool {
+        anonymous_data_page(self.page_directory, address).is_some()
+    }
+
+    fn map(&mut self, address: u64) -> bool {
+        map_one(self.page_directory, address, self.process)
+    }
+
+    fn unmap(&mut self, address: u64) -> bool {
+        unmap_one(self.page_directory, address, self.process)
+    }
+
+    fn pause(&mut self) {
+        crate::sched::handle_pending();
+    }
+}
+
+pub fn loaded_physical(page_directory: u64, address: u64) -> Option<u64> {
+    let index = indices(address);
+    let mut table = page_directory;
+    for level in 0..4 {
+        let entry = read(table, index[level])?;
+        if level == 3 {
+            return user_entry(entry).then_some(entry & ADDRESS_MASK);
+        }
+        if entry & PRESENT == 0
+            || entry & PRESENT_USER != PRESENT_USER
+            || entry & page_table::LARGE_PAGE != 0
+        {
+            return None;
+        }
+        table = entry & ADDRESS_MASK;
+    }
+    None
+}
+
+pub fn map_loaded(
+    page_directory: u64,
+    address: u64,
+    page: u64,
+    flags: u64,
+    process: *mut Process,
+) -> bool {
+    map_physical(page_directory, address, page, flags, process, false)
+}
+
+pub fn new_page_directory(process: *mut Process) -> Option<u64> {
+    let root = physical::allocate_page()?;
+    if !physical::zero_page(root) {
+        physical::free_page(root);
+        return None;
+    }
+    let pdpt = physical::allocate_page();
+    let Some(pdpt) = pdpt else {
+        physical::free_page(root);
+        return None;
+    };
+    let pd = physical::allocate_page();
+    let Some(pd) = pd else {
+        physical::free_page(root);
+        physical::free_page(pdpt);
+        return None;
+    };
+    if !physical::zero_page(pdpt)
+        || !physical::zero_page(pd)
+        || !write(pdpt, 0, pd | TABLE_FLAGS)
+        || !write(root, 0, pdpt | TABLE_FLAGS)
+    {
+        physical::free_page(root);
+        physical::free_page(pdpt);
+        physical::free_page(pd);
+        return None;
+    }
+    for index in 0..ENTRIES {
+        let address = index as u64 * (1 << 21);
+        let end = address + (1 << 21);
+        let overlaps = |start: u64, stop: u64| address < stop && end > start;
+        let process_range = overlaps(range::IMAGE_START, range::IMAGE_END)
+            || overlaps(range::STACK_START, range::STACK_END)
+            || overlaps(range::LARGE_IMAGE_START, range::LARGE_IMAGE_END)
+            || overlaps(range::LARGE_STACK_START, range::CONTEXT_END);
+        let entry = if process_range { 0 } else { read(0x72000, index).unwrap_or(0) };
+        if !write(pd, index, entry) {
+            physical::free_page(root);
+            physical::free_page(pdpt);
+            physical::free_page(pd);
+            return None;
         }
     }
-    true
+    for index in 256..ENTRIES {
+        let Some(entry) = read(0x70000, index) else {
+            physical::free_page(root);
+            physical::free_page(pdpt);
+            physical::free_page(pd);
+            return None;
+        };
+        if !write(root, index, entry) {
+            physical::free_page(root);
+            physical::free_page(pdpt);
+            physical::free_page(pd);
+            return None;
+        }
+    }
+    unsafe { (*process).page_table_pages += 3 };
+    Some(root)
 }
 
-pub fn reset(slot: usize) {
-    if slot >= super::MAX_PROCESSES {
-        return;
+pub fn physical_address(page_directory: u64, address: u64, write: bool) -> Option<u64> {
+    if !range::valid_interval(address, 1) {
+        return None;
     }
-    unsafe {
-        NEXT_ADDRESS[slot] = range::ANON_START;
-        DATA_PAGES[slot] = 0;
-        TABLE_PAGES[slot] = 0;
+    let index = indices(address);
+    let mut table = page_directory;
+    for level in 0..4 {
+        let entry = read(table, index[level])?;
+        if level == 3 {
+            if entry & PRESENT == 0
+                || entry & 0x04 == 0
+                || (write && entry & PRESENT_USER != PRESENT_USER)
+            {
+                return None;
+            }
+            return Some(entry & ADDRESS_MASK);
+        }
+        if entry & PRESENT == 0
+            || entry & PRESENT_USER != PRESENT_USER
+            || entry & page_table::LARGE_PAGE != 0
+        {
+            return None;
+        }
+        table = entry & ADDRESS_MASK;
     }
+    None
 }
 
-pub fn memory_usage(slot: usize) -> (u64, u64) {
-    if slot >= super::MAX_PROCESSES {
-        return (0, 0);
-    }
+pub fn shared_range(process: *mut Process, pages: usize) -> Option<u64> {
+    let size = (pages as u64).checked_mul(PAGE_SIZE as u64)?;
+    crate::sched::hold();
     let flags = crate::sched::interrupt_save();
-    let usage = unsafe { (DATA_PAGES[slot], TABLE_PAGES[slot]) };
+    let range = extra_memory::find_range(&mut Tables::new(process), &area(process), size);
     crate::sched::interrupt_restore(flags);
-    usage
+    crate::sched::release();
+    range
+}
+
+pub fn map_shared(process: *mut Process, address: u64, page: u64, writable: bool) -> bool {
+    crate::sched::hold();
+    let flags = crate::sched::interrupt_save();
+    let page_flags = page_table::user_page(writable, false) | page_table::SHARED_PAGE;
+    let mapped = map_physical(
+        unsafe { (*process).page_directory },
+        address,
+        page,
+        page_flags,
+        process,
+        false,
+    );
+    crate::sched::interrupt_restore(flags);
+    crate::sched::release();
+    mapped
+}
+
+pub fn unmap_shared(process: *mut Process, owner: u32, address: u64) -> bool {
+    crate::sched::hold();
+    let flags = crate::sched::interrupt_save();
+    let unmapped = !runtime::user_range_busy::<super::Pc>(owner, address, PAGE_SIZE)
+        && unmap_entry(unsafe { (*process).page_directory }, address, process, true);
+    crate::sched::interrupt_restore(flags);
+    crate::sched::release();
+    unmapped
+}
+
+fn area(process: *mut Process) -> Area {
+    Area {
+        start: range::ANON_START,
+        end: range::USER_CANONICAL_END,
+        next: unsafe { (*process).extra_next },
+        memory: physical::usable_memory_bytes(),
+    }
 }
 
 pub fn map(length: u64) -> i64 {
-    if length == 0 {
-        return INVALID;
-    }
+    crate::sched::hold();
     let flags = crate::sched::interrupt_save();
-    let Some((page_directory, slot)) = crate::process::current_address_space() else {
-        crate::sched::interrupt_restore(flags);
-        return NOT_USER;
-    };
-    let Some(pages) = length
-        .checked_add(PAGE_SIZE - 1)
-        .map(|value| value / PAGE_SIZE)
-    else {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    };
-    if pages == 0 {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    }
-    let Some(bytes) = pages.checked_mul(PAGE_SIZE) else {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    };
-    if bytes > range::USER_CANONICAL_END - range::ANON_START {
-        crate::sched::interrupt_restore(flags);
-        return ADDRESS_SPACE_FULL;
-    }
-
-    let result = (|| {
-        let Some(start) = find_range(page_directory, slot, pages) else {
-            return ADDRESS_SPACE_FULL;
-        };
-        for offset in 0..pages {
-            let address = start + offset * PAGE_SIZE;
-            if !map_one(page_directory, address, slot) {
-                let mapped = offset;
-                if mapped != 0 {
-                    let _ = unmap_range(page_directory, start, mapped, slot);
-                }
-                return NO_MEMORY;
-            }
-        }
-        unsafe { NEXT_ADDRESS[slot] = start + pages * PAGE_SIZE };
-        start as i64
-    })();
+    let result = crate::process::current_record().map_or(NOT_USER, |process| {
+        let mut area = area(process);
+        let address = extra_memory::map(&mut Tables::new(process), &mut area, length);
+        unsafe { (*process).extra_next = area.next };
+        address
+    });
     crate::sched::interrupt_restore(flags);
+    crate::sched::release();
     result
 }
 
 pub fn unmap(address: u64, length: u64) -> i64 {
-    if address < range::ANON_START
-        || address & (PAGE_SIZE - 1) != 0
-        || length == 0
-        || address >= range::USER_CANONICAL_END
-    {
-        return INVALID;
-    }
+    crate::sched::hold();
     let flags = crate::sched::interrupt_save();
-    let Some((page_directory, slot)) = crate::process::current_address_space() else {
-        crate::sched::interrupt_restore(flags);
-        return NOT_USER;
+    let result = if runtime::user_range_busy::<super::Pc>(crate::process::current_id(), address, length) {
+        i64::from(ERROR_BUSY)
+    } else {
+        crate::process::current_record().map_or(NOT_USER, |process| {
+            extra_memory::unmap(&mut Tables::new(process), &area(process), address, length)
+        })
     };
-    let Some(pages) = length
-        .checked_add(PAGE_SIZE - 1)
-        .map(|value| value / PAGE_SIZE)
-    else {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    };
-    let Some(end) = address.checked_add(pages.checked_mul(PAGE_SIZE).unwrap_or(u64::MAX)) else {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    };
-    if pages == 0 || end > range::USER_CANONICAL_END {
-        crate::sched::interrupt_restore(flags);
-        return INVALID;
-    }
+    crate::sched::interrupt_restore(flags);
+    crate::sched::release();
+    result
+}
 
-    let result = (|| {
-        for offset in 0..pages {
-            if anonymous_data_page(page_directory, address + offset * PAGE_SIZE).is_none() {
+pub fn guard(address: u64) -> i64 {
+    crate::sched::hold();
+    let flags = crate::sched::interrupt_save();
+    let result = if runtime::user_range_busy::<super::Pc>(crate::process::current_id(), address, PAGE_SIZE) {
+        i64::from(ERROR_BUSY)
+    } else {
+        crate::process::current_record().map_or(NOT_USER, |process| {
+            let area = area(process);
+            if address < area.start || address >= area.end || address & (PAGE_SIZE - 1) != 0 {
+                return INVALID;
+            }
+            let page_directory = unsafe { (*process).page_directory };
+            let index = indices(address);
+            let mut table = page_directory;
+            for level in 0..3 {
+                let Some(entry) = read(table, index[level]) else {
+                    return NOT_MAPPED;
+                };
+                if !is_dynamic_table(entry) {
+                    return NOT_MAPPED;
+                }
+                table = entry & ADDRESS_MASK;
+            }
+            let Some(entry) = read(table, index[3]) else {
+                return NOT_MAPPED;
+            };
+            if entry & PRESENT == 0
+                || entry & page_table::SHARED_PAGE != 0
+                || (!user_entry(entry) && !guard_entry(entry))
+            {
                 return NOT_MAPPED;
             }
-        }
-        if unmap_range(page_directory, address, pages, slot) {
-            0
-        } else {
-            NOT_MAPPED
-        }
-    })();
+            if guard_entry(entry) {
+                return 0;
+            }
+            if write(table, index[3], (entry & !page_table::USER) | page_table::GUARD_PAGE) {
+                invalidate(address);
+                0
+            } else {
+                NOT_MAPPED
+            }
+        })
+    };
     crate::sched::interrupt_restore(flags);
+    crate::sched::release();
     result
+}
+
+pub fn is_guard(address: u64) -> bool {
+    crate::process::current_record().is_some_and(|process| {
+        anonymous_data_page(unsafe { (*process).page_directory }, address)
+            .is_some_and(|_| {
+                let index = indices(address);
+                let mut table = unsafe { (*process).page_directory };
+                for level in 0..3 {
+                    let Some(entry) = read(table, index[level]) else {
+                        return false;
+                    };
+                    if !is_dynamic_table(entry) {
+                        return false;
+                    }
+                    table = entry & ADDRESS_MASK;
+                }
+                read(table, index[3]).is_some_and(guard_entry)
+            })
+    })
 }
 
 fn free_dynamic_table(table: u64, level: usize) {
@@ -397,7 +536,9 @@ fn free_dynamic_table(table: u64, level: usize) {
             continue;
         }
         if level == 3 {
-            if entry & PRESENT_USER == PRESENT_USER {
+            if (entry & page_table::USER != 0 || guard_entry(entry))
+                && entry & page_table::SHARED_PAGE == 0
+            {
                 physical::free_page(entry & ADDRESS_MASK);
             }
         } else if is_dynamic_table(entry) {
@@ -408,10 +549,7 @@ fn free_dynamic_table(table: u64, level: usize) {
     physical::free_page(table);
 }
 
-pub fn release(page_directory: u64, slot: usize) {
-    if slot >= super::MAX_PROCESSES || page_directory == 0 {
-        return;
-    }
+pub fn release(page_directory: u64) {
     let flags = crate::sched::interrupt_save();
     for root_index in 0..256 {
         if let Some(root) = read(page_directory, root_index) {
@@ -422,13 +560,30 @@ pub fn release(page_directory: u64, slot: usize) {
             }
         }
     }
-    reset(slot);
     crate::sched::interrupt_restore(flags);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::allocator::PAGE_SIZE;
+
+    #[test]
+    fn read_only_user_pages_are_mapped_data() {
+        assert!(user_entry(0x1000 | page_table::user_page(false, false)));
+        assert!(user_entry(0x1000 | page_table::user_page(true, false)));
+        assert!(!user_entry(0x1000 | page_table::PRESENT));
+    }
+
+    #[test]
+    fn guard_pages_are_present_but_not_user_pages() {
+        let guard = 0x1000 | PRESENT | page_table::GUARD_PAGE;
+        assert!(guard_entry(guard));
+        assert!(!guard_entry(guard | page_table::USER));
+        assert!(!guard_entry(page_table::GUARD_PAGE));
+        assert!(!guard_entry(0x1000 | page_table::user_page(false, false)));
+        assert!(!user_entry(guard));
+    }
 
     #[test]
     fn anonymous_range_is_canonical_and_page_aligned() {
@@ -436,10 +591,5 @@ mod tests {
         assert_eq!(range::USER_CANONICAL_END, 1u64 << 47);
         assert!(range::valid_interval(range::ANON_START, PAGE_SIZE as usize));
         assert!(!range::valid_interval(range::USER_CANONICAL_END - 1, 2));
-    }
-
-    #[test]
-    fn usage_ignores_invalid_slots() {
-        assert_eq!(memory_usage(crate::process::MAX_PROCESSES), (0, 0));
     }
 }

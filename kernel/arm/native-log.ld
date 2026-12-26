@@ -4,7 +4,8 @@ OUTPUT_ARCH(arm)
 
 SECTIONS
 {
-    . = 0x8000;
+    PROVIDE(LOAD_ADDRESS = 0x8000);
+    . = LOAD_ADDRESS;
     .text : { KEEP(*(.text.entry)) *(.text .text.*) }
     .rodata : { *(.rodata .rodata.*) }
     .data : { *(.data .data.*) }
@@ -16,10 +17,10 @@ SECTIONS
     }
     .stack (NOLOAD) : ALIGN(8) {
         __stack_bottom = .;
-        . += 16384;
+        . += DEFINED(STACK_BYTES) ? STACK_BYTES : 16384;
         __stack_top = .;
     }
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }
 }
-ASSERT(_start == 0x8000, "Firmware must enter at the first instruction")
+ASSERT(_start == LOAD_ADDRESS, "Firmware must enter at the first instruction")
 ASSERT(__stack_top <= IMAGE_LIMIT, "The image exceeds the window set in build.rs")

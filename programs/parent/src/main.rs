@@ -57,10 +57,21 @@ pub extern "C" fn app_main() -> u64 {
         sdk::write_str("parent empty write failed\n");
         return 1;
     }
-    let faulting = sdk::run_with_args("/bin/worker", &["fault"]);
-    if faulting <= 0 || sdk::wait(faulting as u32) != sdk::EXIT_FAULT {
-        sdk::write_str("parent fault isolation failed\n");
-        return 1;
+    for mode in [
+        "fault",
+        "execute-data",
+        "execute-stack",
+        "execute-heap",
+        "write-code",
+        "write-rodata",
+    ] {
+        let faulting = sdk::run_with_args("/bin/worker", &[mode]);
+        if faulting <= 0 || sdk::wait(faulting as u32) != sdk::EXIT_FAULT {
+            sdk::write_str("parent fault isolation failed: ");
+            sdk::write_str(mode);
+            sdk::write_str("\n");
+            return 1;
+        }
     }
     if sdk::wait(pid as u32) != -4 {
         sdk::write_str("parent missing wait failed\n");

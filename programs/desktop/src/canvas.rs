@@ -43,6 +43,9 @@ pub struct Canvas<S: Surface> {
     len: usize,
     failed: bool,
     region: Rect,
+    clip: Rect,
+    /// How many pixels the screen has for each one of the program.
+    pub scale: u32,
 }
 
 impl<S: Surface> Canvas<S> {
@@ -54,6 +57,8 @@ impl<S: Surface> Canvas<S> {
             len: 0,
             failed: false,
             region: Rect::EMPTY,
+            clip: Rect::EMPTY,
+            scale: 1,
         }
     }
 
@@ -67,6 +72,15 @@ impl<S: Surface> Canvas<S> {
 
     pub fn begin(&mut self, region: Rect) {
         self.region = region.intersect(self.screen());
+        self.clip = self.region;
+        self.len = 0;
+    }
+
+    /// Changes the clip for subsequent commands without losing the damage
+    /// region used to decide whether a window needs repainting.
+    pub fn set_clip(&mut self, area: Rect) {
+        self.finish();
+        self.clip = area.intersect(self.region).intersect(self.screen());
         self.len = 0;
     }
 
@@ -85,7 +99,7 @@ impl<S: Surface> Canvas<S> {
         }
         if self.len == 0 {
             // The kernel forgets the clip rectangle after every batch.
-            let Rect { x, y, width, height } = self.region;
+            let Rect { x, y, width, height } = self.clip;
             self.commands[0] = sdk::DrawCommand::clip(x, y, width, height);
             self.len = 1;
         }
@@ -94,23 +108,63 @@ impl<S: Surface> Canvas<S> {
     }
 
     pub fn rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: Color) {
-        if !Rect::new(x, y, width, height).intersects(self.region) {
+        if !Rect::new(x, y, width, height).intersects(self.clip) {
             return;
         }
         let color = self.info.rgb(color[0], color[1], color[2]);
         self.push(sdk::DrawCommand::rect(x, y, width, height, color));
     }
 
-    /// Paints the region with the same part of a picture that covers the screen.
-    pub fn image(&mut self, pixels: &[u8], width: usize, palette: &[u32; 256]) {
+    /// Paints a picture with `scale()` pixels for each one of the program in each
+    /// direction, as far as the clip allows. Its bytes pick colors of the palette.
+    pub fn picture(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        pixels: &[u8],
+        palette: &[Color; 256],
+    ) {
+        let visible = Rect::new(x, y, width, height).intersect(self.clip);
+        if visible.is_empty() {
+            return;
+        }
+        let palette = palette.map(|[red, green, blue]| self.info.rgb(red, green, blue));
+        // Commands collected so far come first.
+        self.finish();
+        let factor = self.scale as i32;
+        let stride = width * factor;
+        let start = (visible.y - y) * factor * stride + (visible.x - x) * factor;
+        let image = sdk::Image {
+            x: visible.x * factor,
+            y: visible.y * factor,
+            width: visible.width * factor,
+            height: visible.height * factor,
+            stride: stride as u32 | if factor > 1 { sdk::IMAGE_NATIVE } else { 0 },
+        };
+        self.failed |= !self.surface.image(&image, &pixels[start as usize..], &palette);
+    }
+
+    /// Paints the region with the same part of a picture that covers the screen,
+    /// which has `scale` pixels for each one of the program in each direction.
+    pub fn image(&mut self, pixels: &[u8], width: usize, palette: &[u32; 256], scale: u32) {
         let Rect { x, y, width: columns, height: rows } = self.region;
-        let start = y as usize * width + x as usize;
+        let start = (y as usize * width + x as usize) * scale as usize;
         if self.region.is_empty() || start >= pixels.len() {
             return;
         }
         // Commands collected so far come first.
         self.finish();
-        let image = sdk::Image { x, y, width: columns, height: rows, stride: width as u32 };
+        let factor = scale as i32;
+        let stride = width as u32 | if scale > 1 { sdk::IMAGE_NATIVE } else { 0 };
+        let image = sdk::Image {
+            x: x * factor,
+            y: y * factor,
+            width: columns * factor,
+            height: rows * factor,
+            stride,
+        };
         self.failed |= !self.surface.image(&image, &pixels[start..], palette);
     }
 
@@ -122,25 +176,33 @@ impl<S: Surface> Canvas<S> {
         self.rect(x + width - thickness, y + thickness, thickness, height - 2 * thickness, color);
     }
 
-    /// Fills a rectangle whose top, and optionally bottom, corners are rounded.
-    /// `corner` holds how far each of the outermost rows is moved in.
-    pub fn rounded(&mut self, area: Rect, corner: &[i32], bottom: bool, color: Color) {
-        let Rect { x, y, width, height } = area;
-        for (row, inset) in corner.iter().enumerate() {
-            let row = row as i32;
-            self.rect(x + inset, y + row, width - 2 * inset, 1, color);
-            if bottom {
-                self.rect(x + inset, y + height - 1 - row, width - 2 * inset, 1, color);
-            }
+    /// Fills a rectangle with smooth corners of `radius` pixels, only the upper
+    /// two if `top_only`.
+    pub fn rounded(&mut self, area: Rect, radius: u8, top_only: bool, color: Color) {
+        if !area.intersects(self.clip) {
+            return;
         }
-        let rows = corner.len() as i32;
-        let below = if bottom { rows } else { 0 };
-        self.rect(x, y + rows, width, height - rows - below, color);
+        let Rect { x, y, width, height } = area;
+        let color = self.info.rgb(color[0], color[1], color[2]);
+        self.push(sdk::DrawCommand::rounded(x, y, width, height, radius, top_only, color));
+    }
+
+    /// Casts a soft black shadow around a rectangle, fading out within `blur` of
+    /// its edges.
+    pub fn shadow(&mut self, area: Rect, blur: u8, strength: u8) {
+        let reach = i32::from(blur);
+        let Rect { x, y, width, height } = area;
+        let whole = Rect::new(x - reach, y - reach, width + 2 * reach, height + 2 * reach);
+        if !whole.intersects(self.clip) {
+            return;
+        }
+        let black = self.info.rgb(0, 0, 0);
+        self.push(sdk::DrawCommand::shadow(x, y, width, height, blur, strength, black));
     }
 
     pub fn character(&mut self, x: i32, y: i32, character: u8, color: Color) {
         if character == b' '
-            || !Rect::new(x, y, CHARACTER_WIDTH, LINE_HEIGHT).intersects(self.region)
+            || !Rect::new(x, y, CHARACTER_WIDTH, LINE_HEIGHT).intersects(self.clip)
         {
             return;
         }
@@ -161,11 +223,6 @@ impl<S: Surface> Canvas<S> {
         self.text(x, top, text.as_bytes(), color);
     }
 
-    pub fn centered_label(&mut self, area: Rect, text: &str, color: Color) {
-        let x = area.x + (area.width - text_width(text)) / 2;
-        self.label(x, area.y, area.height, text, color);
-    }
-
     pub fn right_label(&mut self, right: i32, y: i32, height: i32, text: &str, color: Color) {
         self.label(right - text_width(text), y, height, text, color);
     }
@@ -175,7 +232,41 @@ pub fn text_width(text: &str) -> i32 {
     text.len() as i32 * CHARACTER_WIDTH
 }
 
-/// Row insets of a rounded corner with a radius of 7, 6 and 5 pixels.
-pub const CORNER_7: [i32; 4] = [4, 3, 2, 1];
-pub const CORNER_6: [i32; 4] = [4, 2, 1, 1];
-pub const CORNER_5: [i32; 3] = [3, 1, 1];
+/// Corner radii of windows, their insides and the buttons of the taskbar.
+pub const RADIUS_FRAME: u8 = 7;
+pub const RADIUS_INSIDE: u8 = 6;
+pub const RADIUS_BUTTON: u8 = 5;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Recorder(std::vec::Vec<(sdk::Image, u8)>);
+
+    impl Surface for &mut Recorder {
+        fn submit(&mut self, _: &[sdk::DrawCommand]) -> bool {
+            true
+        }
+
+        fn image(&mut self, image: &sdk::Image, pixels: &[u8], _: &[u32; 256]) -> bool {
+            self.0.push((*image, pixels[0]));
+            true
+        }
+    }
+
+    #[test]
+    fn a_picture_is_cut_to_the_clip_in_screen_pixels() {
+        let mut recorder = Recorder(std::vec::Vec::new());
+        let info = sdk::GraphicsInfo { width: 100, height: 100, ..sdk::GraphicsInfo::EMPTY };
+        let mut canvas = Canvas::new(info, &mut recorder);
+        canvas.scale = 2;
+        canvas.begin(Rect::new(12, 21, 50, 50));
+        // Each byte tells its place in the 8x8 screen pixels of the picture.
+        let pixels: [u8; 64] = core::array::from_fn(|place| place as u8);
+        canvas.picture(10, 20, 4, 4, &pixels, &[[0; 3]; 256]);
+        assert!(canvas.finish());
+        let (image, first) = recorder.0[0];
+        assert_eq!((image.x, image.y, image.width, image.height), (24, 42, 4, 6));
+        assert_eq!((image.stride, first), (8 | sdk::IMAGE_NATIVE, 2 * 8 + 4));
+    }
+}

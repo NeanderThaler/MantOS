@@ -1,10 +1,11 @@
 # Telnetd process
 
-`telnetd` is a basic user-mode telnet server for the 64-bit kernel's QEMU `e1000` network path. The kernel shell starts it automatically alongside `webserver` when networking is available. It listens on `10.0.2.15:23` and provides a remote `mantos>` shell. If the port is already in use, for example because the copy started at boot is still running, the program ends with a message.
+`telnetd` lets you use the MantOS shell from another computer, on the PC and on the Raspberry Pi. It starts automatically and listens on port 23. Each client gets a terminal with its own [msh](msh.md), so all commands of the shell work, including its editor.
 
-The server supports basic telnet negotiation, line editing with backspace, CRLF input, and up to three independent sessions. Its shell commands are `help`, `exit`, `ls [path]`, `cat <path>`, `cd [path]`, `pwd`, `ps`, `spawn <executable>`, `wait <pid>`, and direct executable names with optional whitespace-separated arguments, such as `mrustc /compiler/hello.rs /bin/hello`. It is intentionally smaller than the console `msh` shell: it does not provide the editor, keyboard-layout commands, or a full terminal emulator.
+**Telnet requires the system password and does not encrypt the connection.** Everyone who can reach port 23 can try the password. Use it only in networks you trust.
 
-For host access through QEMU user networking, forward a host port to guest port 23:
+- **Raspberry Pi:** `telnet 192.168.178.36`, or the address that the display shows next to `NET`.
+- **PC in QEMU:** forward a port of the host to port 23, then use `telnet 127.0.0.1 2323`:
 
 ```sh
 qemu-system-x86_64 -hda mantoshdd.img \
@@ -12,8 +13,21 @@ qemu-system-x86_64 -hda mantoshdd.img \
   -device e1000,netdev=net0
 ```
 
-Then connect with a telnet client, for example `telnet 127.0.0.1 2323`, or use a raw TCP client that filters telnet negotiation bytes. The guest address is `10.0.2.15:23`. The [webserver](webserver.md) remains available at <http://127.0.0.1:8080/> when both forwards are configured.
+Windows has a telnet client as an optional feature. PuTTY works as well, with the connection type Telnet.
 
-The implementation uses the SDK's nonblocking socket wrappers. One loop serves all sessions, so a running program or `wait` in one session does not block the others. A fourth client gets `Too many sessions`. A session closes after 10 minutes without input or output, and disconnecting ends the program running in its foreground. Two limits remain: output is sent with a blocking loop, so a client that stops reading can delay the others for about 10 seconds until the kernel resets it, and a session that waits for a program has no time limit.
+## Behavior
 
-This is a basic remote-shell service without authentication or encryption; it is intended for the local QEMU environment.
+- **Ctrl+C** ends the program that the shell waits for. The arrow keys, Home, End, Page Up, Page Down, Delete and Esc work in the editor.
+- **Characters** are typed on the keyboard layout of MantOS, because programs expect keys. Characters that the layout does not have are dropped.
+- **Window size:** clients that report it, as most do, get a console of that size.
+- **Password:** the server starts with `Password: `. Typed characters are not echoed. Only the correct password starts `msh`. Three wrong passwords close that connection. Five wrong passwords in a row from any client refuse new logins for 10 seconds.
+- **Sessions:** two authenticated shell sessions can be open. Unauthenticated login attempts have separate bounded slots and close after 30 seconds, so they cannot occupy a shell forever. A further client gets `Too many sessions`.
+- **End:** `exit`, a closed connection, or 10 minutes without input and output end the shell and the program it waits for.
+
+Without a valid `/MantOS/conf/password.yml`, telnetd does not start: it reports `telnetd: no system password; set one with passwd`, or says that the invalid file must be deleted first. Run [passwd](passwd.md) to create it on the PC. On the Pi, rebuild the image with `MANTOS_PASSWORD` because files outside `/tmp` are read-only.
+
+If port 23 is already in use, for example because the copy started at boot is still running, the program ends with a message.
+
+## Source
+
+[keys.rs](../../programs/telnetd/src/keys.rs) turns the bytes of the client into keys and scancodes. [main.rs](../../programs/telnetd/src/main.rs) moves input and output between the connections and the [terminals](../syscalls.md#terminals). One loop serves all sessions without waiting for any of them.

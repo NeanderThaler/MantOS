@@ -1,0 +1,205 @@
+name: tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: mantos-tests-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MANTOS_QA: ${{ github.workspace }}/target/qa
+
+jobs:
+  # A pull request runs what its changes need; `master`, a run by hand and a pull
+  # request with the label `full-tests` run everything.
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      groups: ${{ steps.select.outputs.groups }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - id: select
+        env:
+          FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-tests') }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$FULL" = true ]; then
+            groups=$(python3 tools/select_tests.py --all --json)
+          else
+            groups=$(python3 tools/select_tests.py --base "$BASE" --json)
+          fi
+          echo "groups=$groups" | tee -a "$GITHUB_OUTPUT"
+          echo "Chosen checks: $groups" >> "$GITHUB_STEP_SUMMARY"
+
+  unit:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.groups), 'unit')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install host linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential dosfstools mtools python3
+      - name: Cache Rust downloads and toolchains
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.rustup/toolchains
+          key: mantos-rust-${{ github.job }}
+          restore-keys: mantos-rust-
+      - name: Install Rust toolchains
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-unknown-linux-gnu --toolchain stable
+          rustup toolchain install nightly-2026-12-01 --profile minimal
+      - name: Run unit tests
+        run: tools/run_tests.sh unit
+
+  pc-build:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.groups), 'pc-build')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install PC build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends make nasm binutils python3
+      - name: Cache Rust downloads and toolchains
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.rustup/toolchains
+          key: mantos-rust-${{ github.job }}
+          restore-keys: mantos-rust-
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-unknown-none --toolchain stable
+      - name: Build PC images
+        run: tools/run_tests.sh pc-build
+
+  pi-build:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.groups), 'pi-build')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install Pi build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils binutils-arm-linux-gnueabihf python3
+      - name: Cache Rust downloads and toolchains
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.rustup/toolchains
+          key: mantos-rust-${{ github.job }}
+          restore-keys: mantos-rust-
+      - name: Install Rust toolchain
+        run: rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
+      - name: Build Pi images
+        run: tools/run_tests.sh pi-build
+
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install Python
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3 dosfstools mtools
+      - name: Run documentation checks
+        run: tools/run_tests.sh docs
+
+  emulated:
+    name: emulated ${{ matrix.group }}${{ !contains(fromJSON(needs.select.outputs.groups), matrix.group) && ' (not run)' || '' }}
+    needs: select
+    # A group which is not chosen only says so, in its name.
+    env:
+      CHOSEN: ${{ contains(fromJSON(needs.select.outputs.groups), matrix.group) }}
+    # The QEMU of 24.04 does not have the bus of the small display.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: pc-boot
+            packages: build-essential make nasm binutils g++-i686-linux-gnu binutils-i686-linux-gnu dosfstools mtools qemu-system-x86 python3 rsync
+            toolchain: pc
+          - group: pc-regression
+            packages: build-essential make nasm binutils g++-i686-linux-gnu binutils-i686-linux-gnu dosfstools mtools qemu-system-x86 python3 rsync
+            toolchain: pc
+          - group: pc-http
+            packages: build-essential make nasm binutils g++-i686-linux-gnu binutils-i686-linux-gnu dosfstools mtools qemu-system-x86 python3 rsync
+            toolchain: pc
+          - group: pi-display
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
+            toolchain: pi
+          - group: pi-system
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf dosfstools mtools python3 python3-unicorn qemu-system-arm rsync
+            toolchain: pi
+          - group: pi-storage
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf python3 python3-unicorn qemu-system-arm rsync
+            toolchain: pi
+          - group: pi-network
+            packages: build-essential make binutils binutils-arm-linux-gnueabihf dosfstools mtools python3 python3-unicorn qemu-system-arm rsync
+            toolchain: pi-host
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: env.CHOSEN == 'true'
+      - name: Install emulation tools
+        if: env.CHOSEN == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ${{ matrix.packages }}
+      - name: Cache Rust downloads and toolchains
+        if: env.CHOSEN == 'true'
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.rustup/toolchains
+          key: mantos-rust-${{ github.job }}-${{ matrix.group }}
+          restore-keys: mantos-rust-
+      - name: Install Rust toolchain
+        if: env.CHOSEN == 'true'
+        run: |
+          if [ '${{ matrix.toolchain }}' = pc ]; then
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+            rustup target add x86_64-unknown-linux-gnu x86_64-unknown-none --toolchain stable
+          elif [ '${{ matrix.toolchain }}' = pi ]; then
+            rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
+          else
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+            rustup target add x86_64-unknown-linux-gnu --toolchain stable
+            rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
+          fi
+      - name: Run ${{ matrix.group }} checks
+        if: env.CHOSEN == 'true'
+        run: bash .github/skills/mantos-checks/check.sh "$GITHUB_WORKSPACE" "${{ matrix.group }}"
+      - name: Keep failure logs and screenshots
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.group }}-logs
+          path: |
+            ${{ github.workspace }}/target/qa/checks/*.log
+            ${{ github.workspace }}/target/qa/artifacts/**
+          if-no-files-found: ignore
+          retention-days: 7

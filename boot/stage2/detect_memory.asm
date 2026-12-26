@@ -1,47 +1,77 @@
-mmap_ent equ 0x9100             ; the number of entries will be stored at 0x8000
 do_e820:
-    mov di, 0x9104          ; Set di to 0x8004. Otherwise this code will get stuck in `int 0x15` after some entries are fetched
-	xor ebx, ebx		; ebx must be 0 to start
-	xor bp, bp		; keep an entry count in bp
-	mov edx, 0x0534D4150	; Place "SMAP" into edx
-	mov eax, 0xe820
-	mov [es:di + 20], dword 1	; force a valid ACPI 3.X entry
-	mov ecx, 24		; ask for 24 bytes
-	int 0x15
-	jc short .failed	; carry set on first call means "unsupported function"
-	mov edx, 0x0534D4150	; Some BIOSes apparently trash this register?
-	cmp eax, edx		; on success, eax must have been reset to "SMAP"
-	jne short .failed
-	test ebx, ebx		; ebx = 0 implies list is only 1 entry long (worthless)
-	je short .failed
-	jmp short .jmpin
-.e820lp:
-	mov eax, 0xe820		; eax, ecx get trashed on every int 0x15 call
-	mov [es:di + 20], dword 1	; force a valid ACPI 3.X entry
-	mov ecx, 24		; ask for 24 bytes again
-	int 0x15
-	jc short .e820f		; carry set means "end of list already reached"
-	mov edx, 0x0534D4150	; repair potentially trashed register
-.jmpin:
-	jcxz .skipent		; skip any 0 length entries
-	cmp cl, 20		; got a 24 byte ACPI 3.X response?
-	jbe short .notext
-	test byte [es:di + 20], 1	; if so: is the "ignore this data" bit clear?
-	je short .skipent
-.notext:
-	mov ecx, [es:di + 8]	; get lower uint32_t of memory region length
-	or ecx, [es:di + 12]	; "or" it with upper uint32_t to test for zero
-	jz .skipent		; if length uint64_t is 0, skip entry
-	inc bp			; got a good entry: ++count, move to next storage spot
-	mov [mmap_ent], bp	; store the entry count
-	add di, 24
-.skipent:
-	test ebx, ebx		; if ebx resets to 0, list is complete
-	jne short .e820lp
-	jmp after_memorymap
-.e820f:
-	clc			; there is "jc" on end of list to this point, so the carry must be cleared
-	ret
-.failed:
-	stc			; "function unsupported" error exit
-	ret
+    xor ax, ax
+    mov ds, ax
+    mov ax, 0x9400
+    mov es, ax
+    mov word [es:0], 0
+    mov word [e820_slot], 0
+    mov dword [e820_next], 0
+    mov dword [e820_calls], 0
+.e820_loop:
+    mov eax, [e820_calls]
+    cmp eax, 256
+    jae .finished
+    inc dword [e820_calls]
+    movzx eax, word [e820_slot]
+    cmp eax, 128
+    jae .finished
+    imul eax, 24
+    add eax, 4
+    mov di, ax
+    mov ax, 0x9400
+    mov es, ax
+    mov dword [es:di+20], 1
+    mov eax, 0xe820
+    mov ecx, 24
+    mov edx, 0x534d4150
+    mov ebx, [e820_next]
+    int 0x15
+    pushf
+    push eax
+    xor ax, ax
+    mov ds, ax
+    mov ax, 0x9400
+    mov es, ax
+    mov [e820_next], ebx
+    mov [e820_length], cx
+    pop eax
+    mov [e820_result], eax
+    popf
+    jc .finished            ; the end of the list; this answer holds no entry
+    mov eax, [e820_result]
+    mov edx, 0x534d4150
+    cmp eax, edx
+    jne .finished
+    movzx eax, word [e820_length]
+    test eax, eax
+    jz .next
+    cmp eax, 20
+    jb .next
+    cmp eax, 24
+    ja .next
+    movzx eax, word [e820_slot]
+    imul eax, 24
+    add eax, 4
+    mov di, ax
+    mov eax, [es:di+8]
+    or eax, [es:di+12]
+    jz .next
+    mov dword [es:di+20], 0
+    movzx eax, word [es:0]
+    inc ax
+    mov [es:0], ax
+    inc word [e820_slot]
+.next:
+    mov eax, [e820_next]
+    test eax, eax
+    jz .finished
+    jmp .e820_loop
+.finished:
+    clc
+    jmp after_memorymap
+
+e820_next: dd 0
+e820_result: dd 0
+e820_length: dw 0
+e820_slot: dw 0
+e820_calls: dd 0

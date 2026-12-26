@@ -1,301 +1,221 @@
-# ARMv6 Rust smoke object and early kernel
+# ARMv6 Rust images
 
-The `no_std` library exports two C ABI functions for validating the toolchain. Only the separate [kernel binary](src/kernel.rs) is intended for a firmware trial. Both are local builds; neither command below stages or executes an image on the Pi.
+These images run on the Raspberry Pi 1 Model B+; the same kernel also [builds for the Galaxy Tab S](#galaxy-tab-s). The source is in [src](src), the shared rules are in [kernel/shared](../../shared), and the board procedure is in [Raspberry Pi](../../../%23documentation/raspberry-pi.md#recovery-rules-for-every-phase).
 
-## Driver contracts (WP-D1)
+Every command below builds locally. It does not stage a file or reboot the Pi. A board run needs the exact reviewed image and the manual launcher.
 
-The `driver`, `gpio`, `spi`, and `st7789` modules define hardware-independent contracts and configuration validation for the planned Raspberry Pi display work. Host mocks in `src/driver_contracts.rs` and the SPI tests verify the contracts with `cargo test --lib`; device initialization and protocol implementations remain separate work packages.
+## Images
 
-## GPIO driver (WP-D2)
+| Image | Purpose | Main check |
+| --- | --- | --- |
+| `smoke.o`, `smoke.elf` | Two C ABI functions for toolchain tests | `make arm-check` |
+| `mantos-arm.bin` | Early Rust entry and two long ACT flashes | `make arm-check` |
+| `mantos-log-probe.bin`, `mantos-log-write.bin` | Read-only log probe; `WRITE=1` appends one record | `make arm-native-log-check` |
+| `mantos-display.bin` | Draw and read back an ST7789 test picture | `make arm-display-check` |
+| `mantos-hid.bin` | Enumerate USB HID devices and fill input queues | Build only; a USB model is needed next |
+| `mantos-ethernet.bin` | USB Ethernet diagnostic with a configured peer | `make arm-ethernet-check` |
+| `mantos-ethernet-log.bin` | Ethernet diagnostic with up to ten SD log records | `make arm-ethernet-log-check` |
+| `mantos-selftest.bin` | Threads, memory protection and the PC test programs | `make arm-selftest-check` |
+| `mantos-system.bin` | Status display, web server, telnet shell and other programs | `make arm-system-check` |
 
-`gpio::GpioDriver` implements validated pin mode, input, and output operations over a mockable register transport. The ARM adapter is available as `mmio::Mmio::gpio()` and uses checked, identity-mapped volatile register access. Tests cover neighboring-bit preservation, alternate-function mapping, output/level banks, invalid pins, and I/O errors.
-
-## SPI0 driver (WP-D3)
-
-`spi::SpiDriver` implements mode/clock configuration, GPIO chip select, bounded 64-byte-FIFO polling transfers, write-only draining, and full-duplex transfers over a mockable register transport. `configure_spi0_pins` selects ALT0 for GPIO9/10/11 (MISO/MOSI/SCLK) and configures GPIO8 as a software chip-select output. The ARM adapter is available as `mmio::Mmio::spi()`; no DMA, native-chip-select, or physical SPI0 test is implied. Transfers larger than the 16-bit DLEN field are rejected and must be chunked by the display layer.
-
-## ST7789 protocol (WP-D4)
-
-`st7789::St7789Driver` implements reset and initialization sequencing, D/C command/data switching, configurable rotation/offsets/inversion/BGR (90°/270° restricted to square panels), RGB565 big-endian conversion, address windows, clipping, and chunked streaming pixel writes. It uses the `SpiBus`, `Gpio`, and `TimeSource` contracts and keeps a fixed 4 KiB pixel block rather than allocating a full frame buffer. Host tests cover initialization, reset/backlight polarity, address windows, RGB565 output, chunk boundaries, clipping, and I/O failure cleanup. No physical display test or firmware entry point is included yet.
-
-## Display firmware (WP-D5)
-
-From the repository root, `make arm-display` builds the isolated ST7789 image, and `make arm-display-check` also runs it under ARM1176 Unicorn with a GPIO/SPI/timer model. Outputs are under `target/display/` and `target/display-test/`; the existing ARM and Ethernet output directories are unchanged. The image initializes a 240×240 display, streams a white screen and then six vertical color bars using a fixed 4 KiB buffer, records `DISPLAY_RESULT`, and enters a final self-branch without refreshing the watchdog. The checker validates initialization, all address windows and pixel bytes, SPI byte accounting, and the final loop. It does not stage boot files, upload an image, reboot the Pi, or prove physical display operation.
-
-Current offline display candidate: `target/display/armv6-none-eabi/mantos-display.bin`, **13,652 bytes**, SHA-256 `eec64adfbe765e20c521b83af1056710052a4352055e1194c448e80bd5890009`. This identifies the tested offline image only; it is not authorization for deployment or a physical trial.
-
-## Offline failure injection (WP-D6)
-
-`make arm-display-check` runs the normal display model plus two failure scenarios against the same image. A stuck timer must produce `DISPLAY_RESULT = 0x103` without starting an SPI transfer; a controller that never reports FIFO readiness must also return `0x103` within the 100,000-poll bound. The normal model additionally checks GPIO pin modes, mode-0 clock/divider settings, chip-select transitions, every address window, all RGB565 bytes, and the final self-branch. Host tests cover invalid configurations, reset/backlight polarity, short/chunked transfers, and injected I/O errors. These are offline checks only; physical recovery and display validation still require separate approval.
+The binary names come from [Cargo.toml](Cargo.toml). [build.py](build.py) selects the entry point, features, output directory and image size limit. The root [Makefile](../../../Makefile) exposes the commands.
 
 ## Prerequisites
 
-- Linux or WSL with Python 3.10+, GNU Make, `rustup`, `cargo`, GNU `readelf`, `arm-linux-gnueabihf` binutils and a working host C linker. The cross-binutils prefix does not select the Rust ABI. If `cc` is not available, configure Cargo's host linker (for example `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` on x86-64). The host linker builds Cargo build scripts only.
-- For `arm-check`, use Python with Unicorn 2.1.4 and GNU `sha256sum`. Put user-local tools, shared libraries and Python packages on `PATH`, `LD_LIBRARY_PATH` and `PYTHONPATH` as needed. No machine-specific paths are built in.
-- The pinned toolchain and its Rust sources, installed without changing the default:
+Use Linux or WSL with Python 3.10+, GNU Make, `rustup`, `cargo`, GNU `readelf`, `arm-linux-gnueabihf` binutils and a host C linker. Put user-local tools and Python packages on `PATH`, `LD_LIBRARY_PATH` and `PYTHONPATH` as needed.
 
-  ```sh
-  rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
-  ```
+Install the pinned compiler and its sources:
 
-The pinned compiler is `rustc 1.102.0-nightly (75a3786af 2026-11-30)`. The target is `armv6-none-eabi`; the build explicitly selects `arm1176jzf-s`. `-Zbuild-std=core` builds `core` from the pinned `rust-src`, so no target standard-library package is needed. The crate uses the in-tree [`mantos-core`](../../shared) path dependency; no external crates are required.
+```sh
+rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
+```
 
-## Build and inspect
+The target is `armv6-none-eabi` with CPU `arm1176jzf-s` and the soft-float ABI. The build uses `-Zbuild-std=core`, so `rust-src` is required. The [shared library](../../shared) is an in-tree path dependency. No external Rust crate is required.
 
-From the repository root, with the pinned toolchain available through `rustup`:
+`arm-check` also needs Python Unicorn 2.1.4 and `sha256sum`. QEMU checks need `qemu-system-arm`. The native-log and logged-Ethernet card checks need `dosfstools`. With dependencies cached, `CARGO_NET_OFFLINE=true` prevents downloads.
+
+## Smoke object and early LED image
+
+From the repository root:
 
 ```sh
 make arm-build
 make arm-check
 ```
 
-The [build driver](build.py) extracts `target/armv6-none-eabi/smoke.o` from the exact Cargo archive and links `smoke.elf` with the matching compiler builtins. The output root defaults to this crate's `target` directory; set `CARGO_TARGET_DIR` to choose another. The first build may need Cargo registry access to prepare `core`. With the dependencies cached, `CARGO_NET_OFFLINE=true make arm-check` runs without external downloads.
+`arm-build` extracts `smoke.o` from the exact Cargo archive and links `smoke.elf`. It checks ELF32 little-endian ARM1176 attributes and calls to `__aeabi_fmul` and `__aeabi_fadd`. The linked executable must be EABI5 soft-float. A relocatable object does not carry the executable's float ABI flag.
 
-`arm-check` verifies the independent assembly reference image and executes the two linked Rust functions under an ARM1176 emulator with arguments and results in `r0`. It also checks the raw Rust firmware and runs the host preflight, staging, launcher and receiver tests. The smoke ELF has no firmware entry, watchdog or startup stack; **never boot it**.
+`arm-check` runs the two functions in Unicorn with arguments and results in `r0`. It also checks the assembly reference, the Rust firmware and the host tool tests. `smoke.elf` has no firmware entry, watchdog or startup stack. **Never boot it.**
 
-## Firmware trial boundary
+`mantos-arm.bin` is the separate early kernel. Its [entry assembly](../start.S) arms a 12-second watchdog before optional setup. [kernel.rs](src/kernel.rs) saves the firmware device-tree pointer, shows two long ACT flashes and deliberately stalls. Panic and an unexpected return never refresh the watchdog. It initializes no storage, USB or network device.
 
-The firmware candidate is `target/armv6-none-eabi/mantos-arm.bin`. The [build script](build.rs) assembles the Rust variant of [start.S](../start.S); the [kernel linker script](../kernel.ld) fixes the entry at `0x8000` and limits the early RAM footprint including BSS and a 16 KiB stack to 64 KiB. The assembly-only reference remains position-independent and separately tested.
+## Firmware layout and code organization
 
-The watchdog is armed before BSS initialization. Rust records but does not dereference the firmware DT pointer. GPIO47 shows two long flashes (one second off, 2.5 seconds on, twice), then stays off. The kernel deliberately stalls until the 12-second watchdog expires. Panic, a frozen timer, or an unexpected return must never refresh it. No storage, USB or network device is initialized. See the [Raspberry Pi plan](../../../%23documentation/raspberry-pi-plan.md) for the separate hardware gate.
+The firmware enters at physical address `0x8000` in ARM state. Both linker scripts reserve a 16 KiB stack. [kernel.ld](../kernel.ld) limits the early image, BSS and stack to 64 KiB. [native-log.ld](../native-log.ld) gives self-test and system images a 3 MiB limit; native-log, HID and logged-Ethernet images have a 256 KiB limit. [build.rs](build.rs) selects the script and limit.
 
-## Separate native SD logging images
+- [board.rs](src/board.rs) and [mmio.rs](src/mmio.rs): device tree, watchdog and registers.
+- [gpio.rs](src/gpio.rs), [spi.rs](src/spi.rs) and [st7789.rs](src/st7789.rs): display drivers.
+- [card.rs](src/card.rs), [sdhost.rs](src/sdhost.rs), [native_card.rs](src/native_card.rs), [native_log.rs](src/native_log.rs) and [preallocated_log.rs](src/preallocated_log.rs): verified SD log access.
+- [dwc.rs](src/dwc.rs), [usb.rs](src/usb.rs), [discovery.rs](src/discovery.rs), [enumerate.rs](src/enumerate.rs) and [smsc95xx.rs](src/smsc95xx.rs): USB and Ethernet.
+- [interrupts.rs](src/interrupts.rs), [sched.rs](src/sched.rs), [memory.rs](src/memory.rs), [memory_map.rs](src/memory_map.rs), [process.rs](src/process.rs), [network.rs](src/network.rs), [screen.rs](src/screen.rs) and [hdmi.rs](src/hdmi.rs): kernel runtime and target devices. The system image alone enables the HDMI feature; the hardware-independent text cells and tests are in `kernel/shared/src/hdmi_text.rs`, and the shared kernel log is in `kernel/shared/src/text_log.rs`.
+- [cpu.rs](src/cpu.rs) and [platform](src/platform/mod.rs): [processor and board code](#processor-and-board-code).
 
-`mantos-native-log` is separate from the LED and Ethernet firmware. **Both passed on the board on 2026-12-22, once each with their final images.** The Pi's card cannot be replaced, so the trial has two images:
+The assembly preserves the firmware arguments, sets the stack, clears BSS and calls Rust. The device-tree pointer arrives in `r0`. The MMU and data cache are off at entry. Do not remove the ARMv6 write-buffer drain before peripheral changes.
 
-| Image | What it does |
-| --- | --- |
-| `mantos-log-probe.bin` (default) | Starts the card, finds `/MANTOS.LOG` and checks its marker. Contains no SD write code; the build fails if it does. |
-| `mantos-log-write.bin` (`WRITE=1`) | Does the same, then appends one record. |
+For the full kernel, programs start at virtual address `0x400000`. Their stacks start at `0x700000`, below `0x800000`, and grow on demand. Extra memory is mapped from virtual `0x40000000`. The kernel keeps the first 8 MiB of RAM; on the Pi, programs cannot see it. Physical memory comes from the validated device tree; the Pi currently offers about 440 MiB. Device memory is not cached.
 
-### Prepare and build
+## Processor and board code
 
-[mlgr_log_prepare.py](../../../tools/mlgr_log_prepare.py) creates the file from Linux and reports where it is on the card. Both steps on the Pi need separate operator approval.
+[cpu.rs](src/cpu.rs) holds what differs between the ARM1176 (ARMv6) and the Cortex-A15 (ARMv7-A): barriers, wait for interrupt, cache and translation maintenance. [build.rs](build.rs) sets `cfg(armv7)` from the target. [platform](src/platform/mod.rs) holds what differs between the boards: the memory layout, and in [pi.rs](src/platform/pi.rs) or [tab.rs](src/platform/tab.rs) the console, interrupt controller, tick, time, watchdog and report. The feature `tab` selects the tablet. The other drivers in `src` are still those of the Pi; `mantos-system` does not run on the tablet.
+
+## Galaxy Tab S
+
+The library builds with:
 
 ```sh
-python3 tools/mlgr_log_prepare.py create /mnt/mantos-p3/MANTOS.LOG --marker-run-id 1297830449
-# unmount p3 first
-sudo python3 tools/mlgr_log_prepare.py locate /dev/mmcblk0
-make arm-native-log RUN_ID=1 LOG_LBA=<first_lba> LOG_SLOTS=<slots> MARKER_RUN_ID=<marker_run_id>
+cargo +nightly-2026-12-01 build --manifest-path kernel/arm/rust/Cargo.toml --lib --release --locked --target armv7a-none-eabi -Zbuild-std=core --features tab
 ```
 
-The location, slot count and marker are built into the image. **It stops before writing unless all of these match the card:**
+[tab.rs](src/platform/tab.rs) lists the `mantos_tab_*` functions that the kernel needs from the drivers in [src/tab](src/tab/mod.rs); [board.rs](src/tab/board.rs) defines them.
 
-- The file is in MBR partition 3, contiguous, 2 to 64 slots long, and at the recorded sector.
-- Slot 0 holds the marker that Linux wrote.
-- The write goes to the next free slot. The SD driver refuses every other sector.
+The only tablet image so far is the self-test, built with `make tab-selftest` and linked at `0x20008000`. Its `_start` comes from [entry.S](../tab/entry.S), which turns off the MMU and data cache, clears `.bss` and calls `mantos_arm_entry`. How to run it on the tablet is in [Galaxy Tab S](../../../%23documentation/galaxy-tab.md).
 
-After the write, the image polls CMD13 until the card has finished programming, then reads the slot back. It never creates files, changes FAT or directory data, or uses DMA.
+| Memory of the tablet | Kernel address | Mapping |
+| --- | --- | --- |
+| RAM `0x20000000`–`0x40000000` | same | cached; the first 8 MiB are the kernel's |
+| `0x20200000`–`0x20300000`, for DMA | same | not cached |
+| `0x25F00000`–`0x26500000`, logs that survive a restart | same | not cached, never handed out |
+| Devices `0x10000000`–`0x15000000` | same | device memory |
+| Screen, physical `0x67000000`–`0x68000000` | `0x18000000` | not cached |
+| ram_console, physical `0x40000000`–`0x40200000` | `0x1A000000` | not cached |
 
-### Read the result
+All of it is closed to programs, and only the first MiB of RAM is executable. The last two addresses work only while the MMU is on; `platform::window_address` returns the right one.
 
-The green ACT LED and an optional LED on GPIO13 (physical pin 33, with a series resistor) show the same signal. Every run starts with one long flash (1.5 seconds), which means Rust is running. The time from entry to the reset carries the same result, so it can also be measured from the network by comparing with an ordinary reboot.
+## Native SD log images
 
-| Light after the long flash | Reset after | Meaning |
+[Linux creates and locates the log](../../../%23documentation/raspberry-pi.md#the-log-on-the-card). Unmount p3 before reading its layout. Then build with a new run ID and the exact location:
+
+```sh
+make arm-native-log RUN_ID=1 LOG_LBA=<first_lba> LOG_SLOTS=<slots> MARKER_RUN_ID=<marker_run_id>
+make arm-native-log WRITE=1 RUN_ID=2 LOG_LBA=<first_lba> LOG_SLOTS=<slots> MARKER_RUN_ID=<marker_run_id>
+```
+
+The default image is `mantos-log-probe.bin`. It contains no SD write code, and the build fails if one appears. `WRITE=1` produces `mantos-log-write.bin` and appends one record. Both check the partition, contiguous file, sector, slot count and marker before writing. Only the next free slot is allowed.
+
+Test both images on QEMU with a generated card:
+
+```sh
+make arm-native-log-check
+make arm-native-log-check DTB=board.dtb
+```
+
+The check compares the whole card after each boot. Add `--mbr` and `--p3` through `check_native_log.py` to use copies of the real layout. QEMU does not model card busy time, torn writes or watchdog delay.
+
+Both images show one long entry flash on ACT GPIO47 and an optional LED on GPIO13, physical pin 33, with a series resistor. The result uses the common report table below.
+
+| ACT result | Reset after | Stage meanings |
 | --- | --- | --- |
 | Steady | 60 s | Passed |
-| Groups of 1 flash | 90 s | Device tree not accepted |
-| Groups of 2 | 120 s | SD controller setup failed |
-| Groups of 3 | 150 s | Card not detected or not supported |
-| Groups of 4 | 180 s | Log missing, moved, fragmented or full |
-| Groups of 5 | 210 s | Marker missing or different |
-| Groups of 6 | 240 s | Write or readback failed |
-| Dark | 12 s | Crashed or stuck |
+| 1 group | 90 s | Device tree, timer, preemption, display setup or memory map, depending on image |
+| 2 groups | 120 s | SD controller, registers, drawing or display setup |
+| 3 groups | 150 s | Card, sleep, panel status or `status` updates |
+| 4 groups | 180 s | Log layout, wake-ups or wrong pixels |
+| 5 groups | 210 s | Marker, thread reuse or Ethernet NIC setup |
+| 6 groups | 240 s | Write/readback, thread/programs or Ethernet frame I/O |
+| 7 groups | 270 s | Self-test memory or unusable Ethernet log |
+| 8 groups | 300 s | Self-test programs |
+| Dark | about 12 s | Crashed or stuck |
 
-The image refreshes the watchdog only while it shows a result, and stops 12 seconds before the listed time.
+A group repeats with a pause. Refreshing stops 12 seconds before the listed reset. Native-log stages 1–6 are device tree, SD controller, card, log layout, marker and write/readback. Logged Ethernet stages 1–6 are device tree, mailbox, USB host, hub/NIC, NIC setup and frame I/O.
 
-### Check in QEMU
+## Standalone display image
 
 ```sh
-make arm-native-log-check                      # needs qemu-system-arm and dosfstools
-make arm-native-log-check DTB=board.dtb        # use a device tree captured from the board
+make arm-display
+make arm-display-check
 ```
 
-[check_native_log.py](../check_native_log.py) runs both images on QEMU's `raspi1ap` machine with an 8 GiB card laid out like the real one, and compares the whole card after each boot. It also checks both LEDs and the reset time. QEMU does not model card busy time, torn writes or the watchdog delay. The [pipeline tests](tests/native_log_pipeline.rs) cover the first two with a mock. See [the Raspberry Pi plan](../../../%23documentation/raspberry-pi-plan.md) before any board trial.
+The image resets and initializes the 240×240 panel, draws the test picture, reads status and every eighth pixel row, and writes a diagnostic record outside the visible area. It has no SD card code and does not use GPIO18. See the [display facts](../../../%23documentation/st7789-display.md#board-findings-2026-12-22).
+
+`arm-display-check` compares every modeled pixel, the record, pin modes and reset time. It injects a stopped timer, stuck SPI, silent panel and wrong pixels. The model cannot prove the backlight or physical SPI connection.
+
+Use the common report table above: steady means pass, and one to four groups mean initialization, drawing, panel status or pixels.
+
+To verify a later approved run from Linux, [pi_panel.py](../../../tools/pi_panel.py) fills the panel, reads it back and can show the last picture without writing pixels. [check_display.py](../check_display.py) saves the pixels predicted by the emulator.
+
+## USB HID diagnostic
+
+```sh
+make arm-hid
+```
+
+This builds `mantos-hid.bin` under `target/hid/`. It enumerates a root device or the B+ hub, polls boot keyboard and mouse reports, and fills the bounded input queues through [input.rs](src/input.rs). It does not start the scheduler or install input system calls. It is not an end-to-end input service.
+
+`build.py --hid --check` is intentionally unsupported. A USB peripheral model is required before adding that check. The image writes `HID_RESULT` for inspection and then stalls, so the watchdog resets it after about 12 seconds. No physical USB input pass is claimed here.
+
+## Ethernet diagnostics
+
+Run the offline tests from the repository root:
+
+```sh
+make arm-ethernet-check
+make arm-ethernet-log-check
+```
+
+The first target runs shared and Rust tests plus the Unicorn model in [check_ethernet.py](../check_ethernet.py). The model supplies a device tree, mailbox, DWC controller, LAN9514 hub, Ethernet chip and a temporary loopback receiver. It cannot prove PHY timing, power, DMA coherency or delivery on the wire.
+
+Build a configured image with distinct on-link addresses, the receiver MAC and a fresh nonzero run ID:
+
+```sh
+make arm-ethernet LOCAL_IP=192.0.2.1 PEER_IP=192.0.2.2 PEER_MAC=02:00:00:00:00:02 RUN_ID=16909060
+```
+
+The output is `target/ethernet/armv6-none-eabi/mantos-ethernet.bin`, with its own `network.bin`. The example uses documentation addresses and is not a board authorization. Build the logged variant directly with the log layout from the board page:
+
+```sh
+python3 kernel/arm/rust/build.py --ethernet --sd-log --local-ip 192.0.2.1 --peer-ip 192.0.2.2 --peer-mac 02:00:00:00:00:02 --run-id 16909060 --log-lba <first_lba> --log-slots <slots> --marker-run-id <marker_run_id>
+```
+
+This produces `mantos-ethernet-log.bin` in the logged-Ethernet output directory.
+
+The plain image shows groups of ACT flashes for stages 1–6: device tree, mailbox, USB host, hub/NIC, NIC setup and frame I/O. Steady light means the local stage completed. The watchdog still resets it after about 12 seconds. The logged image uses the long-entry-flash report table above, with pass at 60 seconds and failure at 60 + 30 × stage seconds.
+
+The logged image opens the verified log before USB and requires ten free slots. It saves at most ten records. A card failure stops logging but does not stop the network test. Each record restarts the watchdog only after a verified write. See [the log format](../../../%23documentation/raspberry-pi.md#the-log-on-the-card).
 
 ## Kernel self-test: threads and programs
 
-`mantos-selftest` holds the parts of the kernel that run programs on the Pi. The rules come from [kernel/shared](../../shared/README.md) and are the same as on the PC. **It has run in QEMU only, not on the board.**
-
-| File | What it does |
-| --- | --- |
-| [interrupts.rs](src/interrupts.rs), [interrupts.S](src/interrupts.S) | Timer tick, faults, system calls and switching between threads |
-| [sched.rs](src/sched.rs) | Threads for the [shared scheduler](../../shared/src/sched.rs) |
-| [memory.rs](src/memory.rs) | Address spaces and caches |
-| [process.rs](src/process.rs) | Programs and their system calls |
-| [console.rs](src/console.rs) | Text output on the serial port |
-
-- **Threads:** channel 3 of the system timer interrupts 100 times per second. All other interrupt sources are off. Each thread has a 16 KiB kernel stack. If one was overrun, the kernel stops at the next switch.
-- **Memory:** a program sees itself at `0x400000` and its 1 MiB stack below `0x800000`, like on the PC. Unlike there, its code is read-only and its data cannot be executed. The kernel and device registers are closed to it.
-- **Limits:** the kernel uses the first 32 MiB: 1 MiB for itself, and from 16 MiB a fixed 2 MiB for each of the eight processes.
-- **Faults:** a fault in a program ends only that program, with status 139. One in the kernel is saved in `KERNEL_FAULT`, and the watchdog resets the board.
-- **System calls:** starting, waiting for and stopping programs, arguments, writing text, reading a file, sleeping and yielding. All others return `-1`. See [Syscalls](../../../%23documentation/syscalls.md).
-
-`make arm-selftest` builds the image. It cross-builds `hello`, `parent` and `worker` from the same sources as for the PC and puts them into the image as files. It uses no storage, USB or network. The lights and reset time work as for the SD images:
-
-| Groups of flashes | Reset after | Failed check |
-| --- | --- | --- |
-| None, steady light | 60 s | None |
-| 1 | 90 s | The timer has the right speed |
-| 2 | 120 s | Two threads that never give way take turns |
-| 3 | 150 s | They keep their registers and flags |
-| 4 | 180 s | A thread sleeps for the requested time |
-| 5 | 210 s | Events and wake-ups reach the right thread |
-| 6 | 240 s | Threads end, and 100 others take their place |
-| 7 | 270 s | The firmware leaves the needed memory free, and the processor protects it |
-| 8 | 300 s | `hello`, `parent` and three `worker` at once run, one of them is stopped |
+`mantos-selftest` runs the shared scheduler and process rules with ARM threads, caches and protected memory. It embeds `demo`, `hello`, `parent` and `worker` from the same sources as the PC. It uses no storage, USB or network.
 
 ```sh
-make arm-selftest-check                          # needs qemu-system-arm
-python3 kernel/arm/check_selftest.py --show      # also print what the programs wrote
+make arm-selftest
+make arm-selftest-check
+python3 kernel/arm/check_selftest.py --show
 ```
 
-[check_selftest.py](../check_selftest.py) runs the image in QEMU. It also checks that a dead timer is reported and that a fault in the kernel is recorded. **QEMU does not model caches,** so a missing cache operation would show only on the board.
+The check covers timer speed, preemption, registers, sleep, wake-ups, thread reuse, memory protection and programs. QEMU does not model caches, so a missing cache operation needs a board check. The board result is in [Kernel self-test](../../../%23documentation/raspberry-pi.md#kernel-self-test-2026-12-22-passed). Use the common report table above for the eight stages.
 
-## ABI checks
+## MantOS with the status display
 
-The ELF32 little-endian ARMv6 object identifies `arm1176jzf-s` and calls `__aeabi_fmul` and `__aeabi_fadd`. [Arm's ELF specification](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst) defines `EF_ARM_ABI_FLOAT_SOFT` for executables and shared objects, not relocatable objects. The object flag `0x05000000` is therefore not a failure. Check the GNU-linked ELF for `0x05000200` (EABI5, soft-float) and reject VFP register argument passing. The execution test verifies the base calling convention on this sample, not a complete kernel.
+The environment variable `MANTOS_PASSWORD` sets the [system password](../../../%23documentation/settings.md#system-password) of the image, which contains only its hash. Without it, `telnetd` and `fileserver` do not start. The script for the board takes the variable from the `.env` file of the main folder, or makes up a password for each image.
 
-## Ethernet trial with an SD log
+`MANTOS_TUNNEL` and `MANTOS_TUNNEL_KEY` add the [SSH tunnel](../../../%23documentation/programs/tunnel.md#raspberry-pi) with its settings and key.
 
-`--ethernet --sd-log` builds `mantos-ethernet-log.bin`: the Ethernet experiment below, plus up to ten records in the verified SD log. **It passed on the board on 2026-12-22:** the PC received all six events and a verified reply. It opens the log before touching USB and stops if the log is unusable or has fewer than ten free slots. The SD driver refuses every sector except those ten slots.
-
-| Record stage | Saved after | Diagnostic values |
-| --- | --- | --- |
-| 1 | Device tree accepted | Device tree address |
-| 2 | Each firmware request: revision, MAC address, USB power | Raw reply, mailbox status, response codes and time in microseconds (hexadecimal) |
-| 3 | USB host setup | Controller ID, features, reset, interrupt and port registers |
-| 4 | Hub and network chip found | Endpoints, port state, last USB request and its result |
-| 5 | Network chip setup | Chip, FIFO, MAC and PHY registers |
-| 6 | Frame exchange | The same, plus frames sent and received |
-
-`error_code` is zero, or `0x100` plus the [USB error number](src/usb.rs). A missing record means the board hung in that step. If the card fails, logging stops and the network trial continues. The watchdog restarts after each record, so a hang still resets the board within about 12 seconds. The LEDs and reset time work as for the SD images: steady for success, stages 2 to 6 as above, and seven flashes for an unusable log.
+`mantos-system` starts the programs of its [startup list](../../../%23documentation/settings.md#startup-programs): [status](../../../%23documentation/programs/status.md) on the ST7789, [webserver](../../../%23documentation/programs/webserver.md), [telnetd](../../../%23documentation/programs/telnetd.md) and [fileserver](../../../%23documentation/programs/fileserver.md), plus scheduled demonstration programs. Files, [settings](../../../%23documentation/settings.md) and the web page are part of the image; only `/tmp` in memory is writable. The image has no SD card code.
 
 ```sh
-make arm-ethernet-log-check               # needs qemu-system-arm, dosfstools and Unicorn
-python3 kernel/arm/check_ethernet_log.py --show   # also print every record
+make arm-system
+make arm-system-check
+python3 kernel/arm/check_system.py --pictures pictures
 ```
 
-[check_ethernet_log.py](../check_ethernet_log.py) runs the image on the Ethernet simulator with an SD card model, covering success and each network fault. It then runs the image on QEMU's SD controller. It compares the whole card every time.
-
-## Separate Ethernet experiment
-
-Run `make arm-ethernet-check` from the repository root to exercise the USB and network code locally. The [Unicorn model](../check_ethernet.py) supplies a simulated B+ device tree, power mailbox, DWC controller, LAN9514 hub and Ethernet function. It inspects raw bulk transfers and delivers decoded UDP payloads only to a temporary loopback socket. It cannot establish real PHY timing, power, DMA coherency or packet delivery on the wire.
-
-The current WP06 slice covers MANT event encoding and SMSC adapter work alongside the shared E1000 path; it is not full platform initialization, a shared socket runtime, or a new physical pass. The [WP03 offline harness](../../../%23documentation/immediate-next-steps.md#reproduce-the-offline-checks) records the exact command and evidence limits. WP02 remains blocked: there is no guaranteed RAM retention after reset and no safe physical checkpoint observation.
-
-`make arm-ethernet LOCAL_IP=192.0.2.1 PEER_IP=192.0.2.2 PEER_MAC=02:00:00:00:00:02 RUN_ID=16909060` is a build-only example with documentation addresses. For any later isolated-LAN trial, reserve an unused source address and supply the actual on-link receiver IPv4 address and unicast MAC, plus a new nonzero 32-bit run ID. The firmware gets its own MAC from the board. Destination UDP port is 5000, source 5001. The configured image is `target/ethernet/armv6-none-eabi/mantos-ethernet.bin`; tests use `target/ethernet-test/` instead.
-
-This is not the LED candidate. Never rename it to bypass the launcher's pinned hash. The two builds do not change the boot volume or initiate a reboot.
-
-### Linux-assisted wire fixture
-
-The [payload source](../../../tools/pi_wire_payload.rs) and [test driver](../../../tools/pi_wire_test.py) are a Linux-assisted fixture, not a firmware image. On 2026-12-21, run `1538106117` on the real B+ used a nonprivileged ARMv6 ELF from fresh `/dev/shm` tmpfs, linked to the same `mantos_core::net::diagnostics` codec. Six distinct MANT messages and the random `MWCH0001`/`MWACK001` exchange matched over `192.168.178.36:5001` (eth0 100/full) to PC `192.168.178.27:5000` and back. Linux supplied UDP/IP/Ethernet/USB and Python replies; this is not native MantOS USB, firmware boot or Ethernet proof. The payload uses only Linux EABI `write` and `exit`; it does not access MMIO. All seven baseline hashes stayed intact on the same Linux boot, with no reboot or deployment.
-
-From the repository root on ARM Linux, use a fresh target directory and build the shared libraries and payload from the same release artifacts. The commands below create no upload or deployment script:
+The root target uses a 60-second limit and the default network settings. For explicit options, call the builder directly:
 
 ```sh
-set -eu
-export CARGO_TARGET_DIR="$PWD/kernel/arm/rust/target/wire-fixture"
-test ! -e "$CARGO_TARGET_DIR"  # choose a new suffix when repeating
-make arm-ethernet-check
-release="$CARGO_TARGET_DIR/ethernet-test/armv6-none-eabi/release/build"
-core=$(find "$release/core" -path '*/out/libcore-*.rlib' -print -quit)
-builtins=$(find "$release/compiler_builtins" -path '*/out/libcompiler_builtins-*.rlib' -print -quit)
-mantos=$(find "$release/mantos-core" -path '*/out/libmantos_core-*.rlib' -print -quit)
-test -n "$core" && test -n "$builtins" && test -n "$mantos"
-out="$CARGO_TARGET_DIR/payload"
-mkdir -p "$out"
-export MANTOS_WIRE_RUN=20261221  # new local fixture ID; replace all three uses when repeating
-rustc +nightly-2026-12-01 --edition=2021 --target armv6-none-eabi \
-  -Ctarget-cpu=arm1176jzf-s -Cpanic=abort -Copt-level=1 --emit=obj \
-  --extern core="$core" --extern compiler_builtins="$builtins" \
-  --extern mantos_core="$mantos" \
-  -L "dependency=${core%/*}" -L "dependency=${builtins%/*}" \
-  -L "dependency=${mantos%/*}" \
-  -o "$out/pi_wire_payload.o" tools/pi_wire_payload.rs
-lld=$(find "$(rustc +nightly-2026-12-01 --print sysroot)/lib/rustlib" -path '*/bin/rust-lld' -print -quit)
-test -n "$lld"
-"$lld" -flavor gnu -e _start -o "$out/pi_wire_payload.elf" \
-  --image-base=0x10000 --gc-sections --no-relax "$out/pi_wire_payload.o" \
-  "$core" "$builtins" "$mantos"
-readelf -h -l "$out/pi_wire_payload.elf"
+python3 kernel/arm/rust/build.py --system --seconds 60 --address 192.168.178.36/24 --gateway 192.168.178.1 --dns 192.168.178.1
 ```
 
-Do not mix libraries from different target directories or toolchains. The ELF must be a regular, executable, non-setuid file. For an isolated test, use two reserved addresses in the same private `/24`; the following loopback pair is an offline-only alternative. Start the receiver in one terminal, then run the sender in another. The sender executes the supplied ELF and checks all six records before exchanging one random `MWCH0001` challenge and one `MWACK001` reply:
+Use `--address dhcp` for automatic configuration. The allowed run time is 10 to 86400 seconds. Explicitly passing `--seconds 0` with `--system` removes the time limit and runs until `restart`; the watchdog is still refreshed only by working code, and a restart request does not extend its deadline. The board scripts keep the 60-second default.
 
-```sh
-# Receiver terminal (offline loopback example):
-python3 tools/pi_wire_test.py receive --local 127.0.0.1 --peer 127.0.0.2 \
-  --run-id 20261221 --timeout 60
+QEMU uses the `serial-network` feature to send frames over the second serial port. The normal image must also work without the network chip. QEMU has no ST7789, so it checks the drawing commands, not the physical panel. The same check also takes an HDMI `screendump` and verifies the fixed header and web-server text; a patched run refuses HDMI and must continue normally. Real HDMI output, firmware-specific pitch/depth and board timing still need a separate approved board run.
 
-# Sender terminal on the same ARM Linux host:
-out="$PWD/kernel/arm/rust/target/wire-fixture/payload"
-python3 tools/pi_wire_test.py send --local 127.0.0.2 --peer 127.0.0.1 \
-  --run-id 20261221 --payload "$out/pi_wire_payload.elf" --timeout 60
-```
-
-For a separately approved isolated-LAN run, replace both ends with the reserved local/peer addresses and use the same fresh run ID. To reproduce the tmpfs launch property, use a fresh temporary path in the sender terminal and remove it after the bounded test:
-
-```sh
-out="$PWD/kernel/arm/rust/target/wire-fixture/payload"
-tmp_payload=/dev/shm/pi_wire_payload.elf
-install -m 0755 "$out/pi_wire_payload.elf" "$tmp_payload"
-python3 tools/pi_wire_test.py send --local 127.0.0.2 --peer 127.0.0.1 \
-  --run-id 20261221 --payload "$tmp_payload" --timeout 60
-status=$?
-rm -f "$tmp_payload"
-test "$status" -eq 0
-```
-
-No command in this fixture stages boot files, uploads firmware, or requests a reboot. A loopback pass is not physical wire or native MantOS evidence.
-
-### Replay the exact configured image offline
-
-From the repository root in WSL after `make arm-ethernet`, keep the ELF, raw image and 18-byte `network.bin` from the same build:
-
-```sh
-out="${CARGO_TARGET_DIR:-kernel/arm/rust/target}/ethernet"
-python3 kernel/arm/check_ethernet.py "$out/armv6-none-eabi/mantos-ethernet.bin" \
-    --kernel-elf "$out/armv6-none-eabi/release/mantos-ethernet" \
-    --network "$out/network.bin"
-```
-
-The fixture specifies local and peer IPv4 addresses, peer MAC and run ID. The simulator validates the generated frame headers against those values but uses loopback only for the six diagnostic events. Physical delivery and automatic recovery are separate tests.
-
-### Export and inspect Ethernet checkpoints
-
-After `make arm-ethernet-check`, run from the repository root using a new output directory:
-
-```sh
-out="${CARGO_TARGET_DIR:-kernel/arm/rust/target}/ethernet-test"
-python3 kernel/arm/check_ethernet.py "$out/armv6-none-eabi/mantos-ethernet.bin" \
-    --kernel-elf "$out/armv6-none-eabi/release/mantos-ethernet" \
-    --network "$out/network.bin" --trace-dir "$out/traces-1"
-python3 tools/pi_boot_trace.py "$out/traces-1/sim-16909060-link-up.bin" --expect-run 16909060 --all
-```
-
-The emulator reads the linked `MANTOS_TRACE` symbol, validates the ARM-generated checkpoints with the host decoder and exports one 512-byte snapshot per scenario. Use a fresh directory to avoid overwriting previous evidence. The `link-down` example reports a stage 5 link error and exits 1 as intended. No snapshot is written by the Pi to the SD card; the buffer has no guaranteed retention after reset.
-
-## WP02 observation
-
-**Result: blocked; no physical run was attempted and no capture tooling was added.** The existing decoder tests pass (`py tools\pi_boot_trace_test.py`: 8 tests). This is an offline decoder result only.
-
-### Evidence and blockers
-
-- `MANTOS_TRACE` is a 512-byte BSS buffer. It is readable by Unicorn during emulation, but ordinary RAM has no guaranteed retention after watchdog reset. There is no physical snapshot from either Ethernet trial, no SD access, and no confirmed persistent pstore/ramoops region. Reading it after Linux returns would not prove anything about the trial.
-- The only currently implemented independent signal is the B+ ACT LED on GPIO47. It is not a header pin, the operator cannot observe it reliably, and its stage pattern contains no run ID. A camera or logic analyzer would require new, unapproved hardware and a safe connection; even then it could establish only a stage pattern, not a run-specific checkpoint.
-- There is no serial console or UART capture path. Adding UART output would require a firmware change, which is outside WP02 and this task.
-- No JTAG probe, debug connection, host debugger, pinout, or validated non-intrusive ARM1176 memory-capture procedure is present in the repository or hardware record. Supplying one would require coordinator approval. Emulation, UDP silence, host timestamps, Linux boot IDs, reset status, and SSH recovery are not substitutes for physical checkpoint evidence.
-- Any physical trial still needs separate exact-image authorization, one-shot `tryboot`, power-cycle recovery, and all existing preflight checks. This section does not authorize a third blind reboot, boot changes, SD writes, RAM reservation, kexec, or device access.
-
-### Actionable acquisition protocol after new approval and hardware
-
-A possible future route is **non-intrusive external JTAG capture of `MANTOS_TRACE` while the exact trial image is running**, before USB enumeration and before watchdog reset. This is a conditional acquisition plan, not evidence that such a probe or connection is available. The coordinator must first provide and approve the probe, B+ debug wiring/pinout, host software, and a validated capture method that does not halt the CPU, write memory, alter the watchdog, or change boot media. If any of those cannot be established, stop here; do not improvise a connection or boot.
-
-1. From the exact reviewed ELF, record the `MANTOS_TRACE` address and verify that the ELF, raw image, and size match the separately approved trial. Choose a fresh nonzero 32-bit run ID. Do not infer an address from a different build.
-2. Before the separately approved one-shot reboot, start continuous JTAG capture and verify that it can read the complete 512-byte buffer without stopping the CPU. Capture must include the selected reset, BSS clearing, Rust entry, and the first checkpoint. A capture started only after reset or after USB success is not acceptable.
-3. Accept evidence only if the uninterrupted capture shows `MANTOS_TRACE` becoming all zero after the selected reset and then obtaining a valid checkpoint with the expected fresh run ID. Require at least two identical, complete reads of that snapshot, or an equivalent debugger-validated coherent read. Export the bytes as a regular local file; do not pass a JTAG or other device path to `pi_boot_trace.py`.
-4. Decode offline with the expected run ID, for example `python3 tools/pi_boot_trace.py capture.bin --expect-run RUN_ID --all`. Exit 2 means invalid/stale evidence. Exit 1 can mean a valid partial or failed prefix, so preserve the raw bytes and inspect the reported stage rather than treating every nonzero exit as corruption. Stage 0 is sufficient for Rust-entry evidence; later stages must not be inferred from an absent packet.
-5. Reject the capture if there is any gap between the zero transition and the new snapshot, the buffer was already nonzero without an observed reset/clear, reads differ or tear, CRC/format validation fails, run IDs are zero, stale, or mixed, stage/sequence order is invalid, or the expected run ID is absent. A repeated old run ID, a single unverified read, or a valid-looking record without the observed zero transition is ambiguous and must not be promoted.
-6. Stop hardware work on any missing probe/capture prerequisite, capture gap, ambiguous evidence, need to halt or modify the target, unexpected boot/storage change, or loss of approved power-cycle recovery. Make no retry. Follow the coordinator's approved recovery procedure; afterwards verify Linux and file hashes, but do not present recovery, timestamps, or boot IDs as checkpoint proof.
+The ACT report uses the same long-entry-flash format. One group and 90 seconds means a bad memory map; two groups and 120 seconds means display setup failed; three groups and 150 seconds means `status` stopped or did not update for five seconds. A pass ends after the configured run time, then the watchdog returns to Linux about 12 seconds later. See the [board results](../../../%23documentation/raspberry-pi.md#results-on-the-board).

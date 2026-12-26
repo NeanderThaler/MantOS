@@ -1,40 +1,87 @@
 #![no_std]
 
 pub mod board;
-pub mod block;
+pub mod boot_selection;
+pub use mantos_core::{block, fat32, filesystem, partition};
 pub mod card;
 #[cfg(target_arch = "arm")]
+pub mod clock;
+#[cfg(target_arch = "arm")]
 pub mod console;
+#[cfg(target_arch = "arm")]
+pub mod cpu;
 pub mod driver;
-pub mod elf32;
-pub mod fat32;
-pub mod filesystem;
+#[cfg(any(target_arch = "arm", test))]
+#[allow(dead_code)]
+pub mod dwc;
+pub use mantos_core::elf as elf32;
 pub mod gpio;
+#[cfg(any(test, all(target_arch = "arm", feature = "hdmi")))]
+pub mod hdmi;
 #[cfg(target_arch = "arm")]
 pub mod interrupts;
-pub mod lfn;
+// The host library has no hardware code which uses it.
+#[cfg_attr(not(any(target_arch = "arm", test)), allow(dead_code))]
 pub mod memory;
+pub mod memory_map;
 pub mod mmio;
 #[cfg(target_arch = "arm")]
 pub mod native_card;
 pub mod native_log;
-pub mod partition;
-pub mod preallocated_log;
 #[cfg(target_arch = "arm")]
+pub mod network;
+pub mod platform;
+pub mod preallocated_log;
+#[cfg(any(target_arch = "arm", feature = "usb-thread"))]
 pub mod process;
 #[cfg(target_arch = "arm")]
+pub mod random;
+#[cfg(target_arch = "arm")]
 pub mod sched;
-pub mod sd;
+#[cfg(all(target_arch = "arm", not(feature = "tab")))]
+pub mod screen;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+#[path = "tab/picture.rs"]
+pub mod screen;
 pub mod sdhost;
+#[cfg(all(target_arch = "arm", feature = "usb-thread", not(feature = "serial-network")))]
+mod smsc95xx;
 pub mod spi;
 pub mod st7789;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_diagnosis;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_service;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_storage;
+#[cfg(feature = "usb-thread")]
+pub mod usb_watchdog;
+#[cfg(feature = "usb-thread")]
+pub mod usb_files;
+#[cfg(feature = "usb-thread")]
+pub mod usb_thread;
+/// Drivers of the Galaxy Tab S.
+pub mod tab;
+pub mod target;
 
 #[cfg(test)]
 mod driver_contracts;
+#[cfg(test)]
+mod kernel_fixture;
 
-#[cfg(target_arch = "arm")]
+#[cfg(any(target_arch = "arm", test))]
+pub mod discovery;
+#[cfg(any(target_arch = "arm", test))]
+pub mod enumerate;
+#[cfg(any(target_arch = "arm", test))]
+pub mod hid;
+#[cfg(any(target_arch = "arm", test))]
+pub mod input;
+#[cfg(any(target_arch = "arm", test))]
 #[allow(dead_code)]
-mod usb;
+pub mod usb;
+#[cfg(any(target_arch = "arm", test))]
+pub mod usb_descriptors;
 
 #[no_mangle]
 pub extern "C" fn mantos_arm_smoke(value: u32) -> u32 {

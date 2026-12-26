@@ -16,13 +16,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MANTIS = ROOT / "programs" / "desktop" / "assets" / "mantis.txt"
-FONT = ROOT / "kernel" / "x64" / "assets" / "spleen-8x16.dat"
+FONT = ROOT / "kernel" / "shared" / "assets" / "spleen-8x16.dat"
 OUTPUT = ROOT / "programs" / "desktop" / "wallpapers"
 
 # Keep this list and SIZES in programs/desktop/src/scene.rs the same.
 SIZES = [
     (1024, 768), (1280, 720), (1280, 800), (1280, 1024), (1360, 768), (1440, 900),
-    (1600, 900), (1680, 1050), (1920, 1080), (1920, 1200), (2560, 1440),
+    (1600, 900), (1680, 1050), (1920, 1080), (1920, 1200), (2560, 1440), (2560, 1600),
 ]
 # The design is made for 1920x1080. The taskbar covers the rows below GROUND.
 WIDTH, GROUND = 1920, 1024

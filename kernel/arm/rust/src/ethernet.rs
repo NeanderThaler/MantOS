@@ -2,17 +2,21 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+// The trial has its own copy of the library's drivers and uses only a part.
 #[cfg(target_arch = "arm")]
+#[allow(dead_code)]
 mod board;
 mod boot_trace;
-#[cfg_attr(test, allow(dead_code))] // Host tests cannot initialize the MMIO registers.
+#[allow(dead_code)]
 mod dwc;
 mod enumerate;
 #[cfg(any(test, feature = "ethernet-log"))]
 #[cfg_attr(test, allow(dead_code))]
 mod ethernet_log;
 mod smsc95xx;
+#[allow(dead_code)]
 mod usb;
+mod usb_descriptors;
 
 use frame::Endpoint;
 use mantos_core::net::{diagnostics, frame, ipv4};
@@ -358,7 +362,15 @@ mod firmware {
         let mac = recorder.checkpoint(2, power, |_| 0)?;
         let trial = Trial::from_config(mac, config);
 
-        let host = dwc::Dwc::init();
+        // The linker script and the board check reserve this low-RAM window.
+        const DMA_END: usize = if cfg!(feature = "ethernet-log") { 0x40000 } else { 0x18000 };
+        static mut DMA: dwc::Bounce = dwc::Bounce::new();
+        let buffer = addr_of_mut!(DMA);
+        let host = if (0x8000..=DMA_END - size_of::<dwc::Bounce>()).contains(&(buffer as usize)) {
+            dwc::Dwc::init(buffer, None).and_then(dwc::Dwc::require_high_speed)
+        } else {
+            Err(Error::Buffer)
+        };
         #[cfg(feature = "ethernet-log")]
         {
             let mut text = Text::new("USB host");
@@ -367,7 +379,7 @@ mod firmware {
         }
         let mut host = recorder.checkpoint(3, host, |_| 0)?;
 
-        let device = enumerate::ethernet(&mut host);
+        let device = enumerate::ethernet_and_hub(&mut host).map(|(device, _)| device);
         let device_word =
             |d: &Device| u32::from_le_bytes([d.address, d.bulk_in, d.bulk_out, 0]);
         #[cfg(feature = "ethernet-log")]

@@ -1,0 +1,561 @@
+//! The microSD card: its files in `/sd`, where programs can also start, and a
+//! copy of the kernel log in the prepared file `mantos/log.txt` on it.
+//!
+//! The card is only read, except for the sectors of that file and of the
+//! prepared kernel files (see [`mantos_core::log_file`] and [`card_files`]). The internal eMMC is not touched. A card which is
+//! missing, unreadable or removed leaves MantOS running without `/sd`.
+
+use core::fmt::Write;
+use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+use mantos_core::block::{BlockDevice, BlockError, Sector};
+use mantos_core::files::{FileError, FileSystem};
+use mantos_core::log_file::{self, LogError, LogFile, LogOnly, Runs};
+use mantos_core::runtime;
+use mantos_core::volume::{self, Volume, VolumeInfo};
+
+use super::card_files::{self, CardFiles};
+use super::i2c::{self, BitBang};
+use super::kernel_store;
+use super::sdmmc::{self, SdCard, WritableSdCard};
+use super::{mct, ram_console, Mmio};
+use crate::console::Console;
+use crate::interrupts::{interrupt_restore, interrupt_save};
+use crate::platform::{self, window_address};
+use crate::process::{self, Pi};
+
+const LOG_PATH: &str = "mantos/log.txt";
+const PROGRAM: &str = "/sd/mantos/bin/hello";
+/// Sectors of the log written in one call of [`flush_log`] at most.
+const FLUSH_SECTORS: u32 = 64;
+/// Failed transfers which are reported.
+const REPORTS: u32 = 10;
+
+macro_rules! say {
+    ($($text:tt)*) => {
+        let _ = writeln!(Console, $($text)*);
+    };
+}
+
+/// Microseconds of the system timer.
+fn micros() -> u32 {
+    // SAFETY: The timer's registers are mapped at their physical address.
+    mct::Mct::new(unsafe { Mmio::new(mct::BASE) }).micros() as u32
+}
+
+fn delay(duration: u32) {
+    let start = micros();
+    while micros().wrapping_sub(start) < duration {}
+}
+
+fn feed_watchdog() {
+    // SAFETY: Nothing else uses the watchdog meanwhile.
+    unsafe { platform::feed_watchdog() };
+}
+
+type Slot = SdCard<Mmio, fn() -> u32>;
+
+/// The card, which reports the transfers that fail and tries each read twice.
+struct Reported {
+    card: WritableSdCard<Mmio, fn() -> u32>,
+    reports: u32,
+}
+
+impl Reported {
+    fn report(&mut self) {
+        if let Some(failure) = self.card.card().failure() {
+            if self.reports < REPORTS {
+                self.reports += 1;
+                let [rintsts, status, tcbcnt, tbbcnt] = failure.state;
+                say!(
+                    "Card: CMD{} of sector {} failed ({}): {:?}, RINTSTS={rintsts:#x} \
+                     STATUS={status:#x} TCBCNT={tcbcnt} TBBCNT={tbbcnt}",
+                    failure.command,
+                    failure.lba,
+                    failure.count,
+                    failure.error
+                );
+            }
+        }
+    }
+}
+
+impl BlockDevice for Reported {
+    fn sector_count(&self) -> u64 {
+        self.card.sector_count()
+    }
+
+    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        let mut result = self.card.read_sector(lba, buffer);
+        if result.is_err() {
+            self.report();
+            result = self.card.read_sector(lba, buffer);
+        }
+        result
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        let result = self.card.write_sector(lba, buffer);
+        if result.is_err() {
+            self.report();
+        }
+        result
+    }
+}
+
+struct Storage {
+    volume: Volume<LogOnly<Reported>>,
+    log: Option<LogFile>,
+    /// The sectors of the kernel files, if all of them were prepared.
+    kernel: Option<&'static [Runs; 5]>,
+}
+
+static mut STORAGE: Option<Storage> = None;
+/// Not on the boot stack, which the tables of five files would fill.
+static mut KERNEL_FILES: [Runs; 5] = [Runs::EMPTY; 5];
+/// Set while the card is in use, so that a crash inside does not use it again.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Runs `operation` on the mounted card, with interrupts disabled.
+fn with<R>(operation: impl FnOnce(&mut Storage) -> R) -> Option<R> {
+    let status = interrupt_save();
+    let mut result = None;
+    if !BUSY.swap(true, SeqCst) {
+        // SAFETY: Interrupts are disabled and `BUSY` keeps a second use out.
+        result = unsafe { (*addr_of_mut!(STORAGE)).as_mut() }.map(operation);
+        BUSY.store(false, SeqCst);
+    }
+    interrupt_restore(status);
+    result
+}
+
+/// The card's files, as programs see them in `/sd`.
+struct Files;
+
+impl FileSystem for Files {
+    fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
+        with(|storage| storage.volume.list(path, entry)).unwrap_or(false)
+    }
+
+    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
+        self.list_metadata_result(path, entry).is_ok()
+    }
+
+    fn list_metadata_result(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> Result<(), FileError> {
+        with(|storage| storage.volume.list_metadata_result(path, entry))
+            .unwrap_or(Err(FileError::Io))
+    }
+
+    fn folder_read(
+        &mut self,
+        path: &str,
+        cursor: &mut u64,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+    ) -> Result<(usize, bool), FileError> {
+        with(|storage| storage.volume.folder_read(path, cursor, entry))
+            .unwrap_or(Err(FileError::Io))
+    }
+
+    fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
+        with(|storage| storage.volume.read(path, output))?
+    }
+
+    fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+        self.read_range_result(path, offset, output).ok()
+    }
+
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        with(|storage| storage.volume.read_range_result(path, offset, output))
+            .unwrap_or(Err(FileError::Io))
+    }
+
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        self.file_size_result(path).ok().flatten()
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        with(|storage| storage.volume.file_size_result(path)).unwrap_or(Err(FileError::Io))
+    }
+
+    fn file_time(&mut self, path: &str) -> Option<u64> {
+        with(|storage| storage.volume.file_time(path))?
+    }
+
+    fn write(&mut self, _: &str, _: &[u8]) -> bool {
+        false
+    }
+
+    fn is_file(&mut self, path: &str) -> bool {
+        with(|storage| storage.volume.is_file(path)).unwrap_or(false)
+    }
+
+    fn is_directory(&mut self, path: &str) -> bool {
+        self.is_directory_result(path).unwrap_or(false)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        with(|storage| storage.volume.is_directory_result(path)).unwrap_or(Err(FileError::Io))
+    }
+}
+
+/// Switches the card's supply off and on again. Reports what the regulators were.
+fn power_cycle(card: &mut Slot) {
+    card.power_off();
+    // SAFETY: The PMIC's pins are mapped, and no other thread runs yet.
+    let mut pmic = BitBang::pmic(unsafe { Mmio::new(i2c::PINS_BASE) }, delay);
+    let before = sdmmc::card_rails(&mut pmic);
+    let off = sdmmc::disable_card_supply(&mut pmic);
+    delay(100_000);
+    let on = sdmmc::enable_card_rails(&mut pmic);
+    delay(10_000);
+    let after = sdmmc::card_rails(&mut pmic);
+    say!("Card: regulators LDO13, LDO19 were {before:02x?}, now {after:02x?}");
+    if let Err(error) = off.and(on) {
+        say!("Card: the power chip did not answer: {error:?}");
+    }
+}
+
+/// Powers the card up and identifies it.
+fn identify() -> Option<Slot> {
+    // SAFETY: The registers are mapped, and only this module uses the slot.
+    let mut card = unsafe { SdCard::new(micros as fn() -> u32) };
+    if !card.card_present() {
+        say!("Card: none in the slot");
+        return None;
+    }
+    for attempt in 1..=2 {
+        power_cycle(&mut card);
+        feed_watchdog();
+        match card.init() {
+            Ok(()) => return Some(card),
+            Err(error) => {
+                let [rintsts, status, ..] = card.controller_state();
+                say!(
+                    "Card: start {attempt} failed: {error:?}, RINTSTS={rintsts:#x} \
+                     STATUS={status:#x}"
+                );
+            }
+        }
+    }
+    None
+}
+
+fn describe(card: &Slot) {
+    let identity = card.identity();
+    let [w0, w1, w2, w3] = identity.cid;
+    let text = |byte: u32| match byte as u8 {
+        byte @ b' '..=b'~' => byte as char,
+        _ => '?',
+    };
+    let date = w0 >> 8 & 0xfff;
+    say!(
+        "Card: maker {:#04x} {}{} \"{}{}{}{}{}\" rev {}.{} serial {:#010x} made {}/{}",
+        w3 >> 24,
+        text(w3 >> 16),
+        text(w3 >> 8),
+        text(w3),
+        text(w2 >> 24),
+        text(w2 >> 16),
+        text(w2 >> 8),
+        text(w2),
+        w1 >> 28,
+        w1 >> 24 & 0xf,
+        w1 << 8 | w0 >> 24,
+        date & 0xf,
+        2000 + (date >> 4)
+    );
+    let sectors = card.sector_count();
+    say!(
+        "Card: {sectors} sectors ({} MiB), {}, OCR {:#010x}, {} kHz, 4 data lines",
+        sectors >> 11,
+        if identity.ocr & 1 << 30 != 0 {
+            "SDHC/SDXC"
+        } else {
+            "SDSC"
+        },
+        identity.ocr,
+        identity.clock_hz / 1000
+    );
+}
+
+/// Prints the volumes and returns the first that MantOS can read.
+fn find_volume(card: &mut Reported) -> Option<VolumeInfo> {
+    let mut chosen = None;
+    let scanned = volume::scan(card, &mut |info| {
+        say!(
+            "Card: partition table {:?}, volume {}: sector {}, {} sectors, type {:#04x}: {}",
+            info.table,
+            info.number,
+            info.start,
+            info.sectors,
+            info.type_code,
+            info.kind
+        );
+        if chosen.is_none() && info.kind.is_supported() {
+            chosen = Some(*info);
+        }
+    });
+    if let Err(error) = scanned {
+        say!("Card: the partition table cannot be read: {error:?}");
+        return None;
+    }
+    if chosen.is_none() {
+        say!("Card: nothing that MantOS can read; nothing is written");
+    }
+    chosen
+}
+
+fn show_directory(volume: &mut Volume<LogOnly<Reported>>, path: &str) {
+    const SHOWN: u32 = 24;
+    let _ = write!(Console, "Card: /sd/{path}:");
+    let mut count = 0;
+    let found = volume.list(path, &mut |name, is_directory| {
+        count += 1;
+        if count <= SHOWN {
+            let name = core::str::from_utf8(name).unwrap_or("?");
+            let _ = write!(Console, " {name}{}", if is_directory { "/" } else { "" });
+        }
+    });
+    match found {
+        true if count > SHOWN => {
+            say!(" ... ({count} entries)");
+        }
+        true => {
+            say!(" ({count} entries)");
+        }
+        false => {
+            say!(" not there");
+        }
+    }
+    feed_watchdog();
+}
+
+fn open_log(volume: &mut Volume<LogOnly<Reported>>) -> Option<LogFile> {
+    let result = log_file::find(volume, LOG_PATH).and_then(|runs| {
+        let file = LogFile::open(volume.device_mut(), runs)?;
+        say!(
+            "Card: log /sd/{LOG_PATH}: {} bytes in {} pieces from sector {}",
+            runs.sectors() * 512,
+            runs.ranges().len(),
+            runs.ranges()[0].0
+        );
+        Ok(file)
+    });
+    match result {
+        Ok(file) => Some(file),
+        Err(LogError::Volume(error)) if volume::not_found(&error) => {
+            say!("Card: no file /sd/{LOG_PATH}, so no log on the card");
+            None
+        }
+        Err(error) => {
+            say!("Card: no log on the card: {error:?}");
+            None
+        }
+    }
+}
+
+/// Finds the kernel files and allows writing their sectors.
+///
+/// # Safety
+/// Call once, before the first thread runs.
+unsafe fn open_kernel_files(
+    volume: &mut Volume<LogOnly<Reported>>,
+) -> Option<&'static [Runs; 5]> {
+    // SAFETY: Only this one call uses the tables until it returns them.
+    let files = unsafe { &mut *addr_of_mut!(KERNEL_FILES) };
+    for (runs, name) in files.iter_mut().zip(card_files::NAMES) {
+        let mut path = [0; 32];
+        let folder = b"mantos/kernel/";
+        path[..folder.len()].copy_from_slice(folder);
+        path[folder.len()..][..name.len()].copy_from_slice(name.as_bytes());
+        let path = core::str::from_utf8(&path[..folder.len() + name.len()]).ok()?;
+        match log_file::runs_of(volume, path) {
+            Ok(found) => *runs = found,
+            Err(LogError::Volume(error)) if volume::not_found(&error) => {
+                say!("Card: no file /sd/{path}, so no kernel on the card");
+                return None;
+            }
+            Err(error) => {
+                say!("Card: /sd/{path} cannot be used: {error:?}");
+                return None;
+            }
+        }
+    }
+    for runs in files.iter() {
+        if !volume.device_mut().allow_also(runs) {
+            say!("Card: the kernel files are in too many pieces");
+            return None;
+        }
+    }
+    say!("Card: kernel files found in /sd/mantos/kernel");
+    Some(files)
+}
+
+/// Why a kernel was not written to the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotInstalled {
+    /// There is no card, or the files were not prepared.
+    NoFiles,
+    /// Writing or reading back failed.
+    Card,
+}
+
+/// Writes the kernel image in the first `length` bytes of `stage` to the card as
+/// the one to try, and reads it back into `stage`. Takes seconds, with
+/// interrupts off.
+pub fn install_kernel(stage: &mut [u8], length: usize) -> Result<(), NotInstalled> {
+    let began = micros();
+    let result = with(|storage| {
+        let files = storage.kernel.as_ref().ok_or(NotInstalled::NoFiles)?;
+        let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
+        let written = kernel_store::install(&mut store, &stage[..length])
+            && kernel_store::check_trial(&mut store, stage);
+        written.then_some(()).ok_or(NotInstalled::Card)
+    })
+    .unwrap_or(Err(NotInstalled::NoFiles));
+    say!(
+        "Card: kernel of {length} bytes: {result:?} after {} ms",
+        micros().wrapping_sub(began) / 1000
+    );
+    result
+}
+
+/// Reads the kernel on the card which shall start into `stage`, or `None` if
+/// there is none that reads back as it was written.
+pub fn load_kernel(stage: &mut [u8]) -> Option<kernel_store::Chosen> {
+    let began = micros();
+    let chosen = with(|storage| {
+        let files = storage.kernel?;
+        let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
+        kernel_store::choose(&mut store, stage)
+    })??;
+    say!(
+        "Card: kernel of {} bytes read in {} ms{}",
+        chosen.length,
+        micros().wrapping_sub(began) / 1000,
+        if chosen.trial { ", on trial" } else { "" }
+    );
+    Some(chosen)
+}
+
+/// Keeps the kernel on the card which is on trial.
+pub fn confirm_kernel() {
+    let confirmed = with(|storage| {
+        let files = storage.kernel?;
+        let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
+        Some(kernel_store::confirm(&mut store))
+    });
+    if confirmed == Some(Some(true)) {
+        say!("Card: the kernel is confirmed");
+    } else {
+        say!("Card: the kernel could not be confirmed");
+    }
+}
+
+/// Reads the card and mounts it at `/sd`. Says what it found.
+///
+/// # Safety
+/// Call once, before the first thread runs, with memory protection on.
+pub unsafe fn start() {
+    let began = micros();
+    let Some(card) = identify() else {
+        return;
+    };
+    describe(&card);
+    let mut card = Reported {
+        card: card.allow_writes(),
+        reports: 0,
+    };
+    feed_watchdog();
+    let Some(info) = find_volume(&mut card) else {
+        return;
+    };
+    let mut volume = match Volume::mount(LogOnly::new(card), info) {
+        Ok(volume) => volume,
+        Err(error) => {
+            say!("Card: mounting failed: {error:?}");
+            return;
+        }
+    };
+    let (sectors, clusters) = volume.clusters();
+    say!(
+        "Card: mounted {} at /sd, {clusters} clusters of {} KiB",
+        info.kind,
+        sectors / 2
+    );
+    show_directory(&mut volume, "");
+    show_directory(&mut volume, "mantos");
+    show_directory(&mut volume, "mantos/bin");
+    let log = open_log(&mut volume);
+    // SAFETY: The caller calls this function once, before the first thread.
+    let kernel = unsafe { open_kernel_files(&mut volume) };
+    say!(
+        "Card: ready after {} ms",
+        micros().wrapping_sub(began) / 1000
+    );
+    static mut FILES: Files = Files;
+    // SAFETY: Called once, before the first thread.
+    unsafe {
+        *addr_of_mut!(STORAGE) = Some(Storage { volume, log, kernel });
+        process::mount_card(&mut *addr_of_mut!(FILES));
+    }
+}
+
+/// Starts `/sd/mantos/bin/hello`, if the card has it.
+pub fn start_program() {
+    if !with(|storage| storage.volume.is_file("mantos/bin/hello")).unwrap_or(false) {
+        say!("Card: no program {PROGRAM}");
+        return;
+    }
+    let began = micros();
+    match runtime::start::<Pi>(PROGRAM, &[]) {
+        Ok(id) => {
+            say!(
+                "Card: started {PROGRAM} as process {id}, loaded in {} ms",
+                micros().wrapping_sub(began) / 1000
+            );
+        }
+        Err(error) => {
+            say!("Card: {PROGRAM} did not start: {error}");
+        }
+    }
+}
+
+/// Writes new text of the kernel log into the log file on the card, a limited
+/// amount of it unless `all`.
+pub fn flush_log(all: bool) {
+    let limit = if all { u32::MAX } else { FLUSH_SECTORS };
+    for _ in 0..limit {
+        let more = with(|storage| {
+            let Some(log) = storage.log.as_mut() else {
+                return false;
+            };
+            // SAFETY: The log was opened at this address, and `board` ends it
+            // before it wraps.
+            let text = unsafe {
+                ram_console::text(window_address(ram_console::PHYSICAL_BASE) as *const u8)
+            };
+            log.step(storage.volume.device_mut(), text)
+                .unwrap_or_else(|error| {
+                    // Never again: the card may be another one now.
+                    storage.log = None;
+                    say!("Card: writing the log failed, stopped: {error:?}");
+                    false
+                })
+        });
+        if more != Some(true) {
+            break;
+        }
+        feed_watchdog();
+    }
+}

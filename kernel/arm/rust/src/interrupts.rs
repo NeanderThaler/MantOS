@@ -1,29 +1,19 @@
-//! Exceptions, the interrupt controller and the timer tick of the BCM2835.
+//! Exceptions and the timer tick. [`crate::platform`] has the interrupt
+//! controller and timer of the board, [`crate::cpu`] the processor.
 
 use core::arch::{asm, global_asm};
-use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
+use core::ptr::{addr_of, addr_of_mut, write_volatile};
 
-use crate::{board, sched};
+use crate::{cpu, platform, sched};
+
+pub use crate::cpu::{fault_address, wait_for_interrupt};
 
 global_asm!(include_str!("interrupts.S"), options(raw));
 
 pub const TICKS_PER_SECOND: u32 = 100;
-const TICK_MICROS: u32 = 1_000_000 / TICKS_PER_SECOND;
+pub(crate) const TICK_MICROS: u32 = 1_000_000 / TICKS_PER_SECOND;
 
-// The firmware uses channels 0 and 2 of the system timer.
-const TIMER_CHANNEL: u32 = 1 << 3;
-const TIMER_STATUS: *mut u32 = 0x2000_3000 as *mut u32;
-const TIMER_COMPARE_3: *mut u32 = 0x2000_3018 as *mut u32;
-
-const IRQ_PENDING_1: *const u32 = 0x2000_b204 as *const u32;
-const FIQ_CONTROL: *mut u32 = 0x2000_b20c as *mut u32;
-const IRQ_ENABLE_1: *mut u32 = 0x2000_b210 as *mut u32;
-const IRQ_DISABLE_1: *mut u32 = 0x2000_b21c as *mut u32;
-const IRQ_DISABLE_2: *mut u32 = 0x2000_b220 as *mut u32;
-const IRQ_DISABLE_BASIC: *mut u32 = 0x2000_b224 as *mut u32;
-
-const INTERRUPTS_DISABLED: u32 = 1 << 7;
-const HIGH_VECTORS: u32 = 1 << 13;
+pub(crate) const INTERRUPTS_DISABLED: u32 = 1 << 7;
 
 /// Why and where the kernel stopped. `kind` is zero until then; 1 to 5 are an
 /// undefined instruction, a system call by the kernel, a failed instruction fetch, a failed
@@ -60,10 +50,16 @@ pub fn interrupt_restore(status: u32) {
     }
 }
 
-/// Sleeps until an interrupt is pending, even while interrupts are disabled.
-pub fn wait_for_interrupt() {
-    board::drain();
-    unsafe { asm!("mcr p15, 0, {}, c7, c0, 4", in(reg) 0u32, options(nostack)) };
+pub fn enable_interrupts() {
+    unsafe { asm!("cpsie i", options(nostack)) };
+}
+
+/// Lets waiting interrupts happen in the middle of a long operation. Another
+/// thread may run meanwhile, or stop this one.
+pub fn handle_pending() {
+    let status = interrupt_save();
+    unsafe { cpu::let_interrupts_happen() };
+    interrupt_restore(status);
 }
 
 /// Installs the exception handlers and starts the tick. No interrupt arrives
@@ -71,91 +67,77 @@ pub fn wait_for_interrupt() {
 ///
 /// # Safety
 /// Call once, in supervisor mode with interrupts disabled. Nothing else may use
-/// interrupts or channel 3 of the system timer.
+/// interrupts or the timer of the tick.
 pub unsafe fn initialize() {
+    install_vectors();
+
+    cpu::drain();
+    platform::interrupts_initialize();
+    start_timer();
+    crate::clock::start();
+    cpu::drain();
+}
+
+/// Handles the kernel's own faults from here on.
+///
+/// # Safety
+/// As for [`initialize`].
+pub(crate) unsafe fn install_vectors() {
     extern "C" {
         static exception_vectors: u8;
     }
-    let mut control: u32;
-    asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) control, options(nostack));
-    control &= !HIGH_VECTORS;
-    asm!(
-        "mcr p15, 0, {control}, c1, c0, 0",
-        "mcr p15, 0, {vectors}, c12, c0, 0",
-        "mcr p15, 0, {zero}, c7, c5, 4", // use both from the next instruction on
-        control = in(reg) control,
-        vectors = in(reg) addr_of!(exception_vectors),
-        zero = in(reg) 0u32,
-        options(nostack),
-    );
-
-    board::drain();
-    // The firmware may have left its own interrupts enabled.
-    write_volatile(FIQ_CONTROL, 0);
-    write_volatile(IRQ_DISABLE_1, u32::MAX);
-    write_volatile(IRQ_DISABLE_2, u32::MAX);
-    write_volatile(IRQ_DISABLE_BASIC, u32::MAX);
-    start_timer();
-    board::drain();
+    cpu::set_vectors(addr_of!(exception_vectors));
 }
 
 /// The checks replace this function to simulate a dead timer.
 #[no_mangle]
 #[inline(never)]
 unsafe extern "C" fn start_timer() {
-    set_next_tick(board::now());
-    write_volatile(IRQ_ENABLE_1, TIMER_CHANNEL);
-}
-
-/// Plans the tick after `previous`. A tick that is already over would only come
-/// when the counter wraps after 71 minutes, so late ones start a new rhythm.
-unsafe fn set_next_tick(previous: u32) {
-    let mut next = previous.wrapping_add(TICK_MICROS);
-    write_volatile(TIMER_STATUS, TIMER_CHANNEL);
-    write_volatile(TIMER_COMPARE_3, next);
-    while next.wrapping_sub(board::now()) as i32 <= 0 {
-        next = board::now().wrapping_add(TICK_MICROS);
-        write_volatile(TIMER_COMPARE_3, next);
-    }
+    platform::tick_start();
 }
 
 /// Runs with interrupts disabled on the stack of the interrupted thread, which
 /// may have been in the middle of accessing another device.
 #[no_mangle]
 unsafe extern "C" fn kernel_interrupt() {
-    board::drain();
-    let tick = read_volatile(IRQ_PENDING_1) & TIMER_CHANNEL != 0;
+    cpu::drain();
+    let tick = platform::tick_acknowledge();
+    cpu::drain();
     if tick {
-        set_next_tick(read_volatile(TIMER_COMPARE_3));
-    }
-    board::drain();
-    if tick {
+        crate::clock::now_us();
         sched::on_timer_tick();
     }
 }
 
-/// The memory address that the last forbidden access used.
-pub fn fault_address() -> u32 {
-    let address: u32;
-    unsafe { asm!("mrc p15, 0, {}, c6, c0, 0", out(reg) address, options(nostack)) };
-    address
+/// Whether the last forbidden access found nothing at its address.
+fn nothing_there() -> bool {
+    // The large stack crosses the 4 MiB of one table, so the next may be missing, too.
+    const TRANSLATION_OF_SECTION: u32 = 0b0101;
+    const TRANSLATION_OF_PAGE: u32 = 0b0111;
+    // Bit 10 belongs to the kind of fault as well.
+    matches!(cpu::fault_status() & 0x40f, TRANSLATION_OF_SECTION | TRANSLATION_OF_PAGE)
 }
 
-/// Records the fault and stops. The watchdog then resets the board.
+/// Returns if the program can repeat the instruction. Otherwise it ends.
+#[no_mangle]
+extern "C" fn program_data_abort(instruction: u32) {
+    const DATA_ACCESS: u32 = 4;
+    if !nothing_there() || !crate::process::grow_stack(fault_address()) {
+        crate::process::process_fault(DATA_ACCESS, instruction);
+    }
+}
+
+/// Records the fault and stops, as the board does it.
 #[no_mangle]
 unsafe extern "C" fn kernel_fault(kind: u32, instruction: u32) -> ! {
-    let status: u32;
-    asm!("mrc p15, 0, {}, c5, c0, 0", out(reg) status, options(nostack));
-    write_volatile(
-        addr_of_mut!(KERNEL_FAULT),
-        Fault {
-            kind,
-            instruction,
-            status,
-            address: fault_address(),
-            thread: sched::current_slot() as u32,
-        },
-    );
-    board::drain();
-    loop {}
+    let fault = Fault {
+        kind,
+        instruction,
+        status: cpu::fault_status(),
+        address: fault_address(),
+        thread: sched::current_slot() as u32,
+    };
+    write_volatile(addr_of_mut!(KERNEL_FAULT), fault);
+    cpu::drain();
+    platform::kernel_fault(&*addr_of!(KERNEL_FAULT))
 }

@@ -1,6 +1,7 @@
 """Cross-build the ARMv6 smoke object and check its linked calling convention."""
 
 import argparse
+import base64
 import hashlib
 import ipaddress
 import json
@@ -23,7 +24,8 @@ def output(*args):
 
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
-          selftest=False):
+          kernel=None, serial_network=False, hid=False, usb_diagnosis=False, test_modules=False,
+          usb_storage_write=False):
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -75,12 +77,18 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     print(f"Verified ARM1176 soft-float: {obj} and {elf} (not firmware)")
     if native_log:
         name = "mantos-native-log"
-    elif selftest:
-        name = "mantos-selftest"
+    elif kernel:
+        name = kernel
+    elif hid:
+        name = "mantos-hid"
     else:
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
-    feature = "native-log-write" if write else "ethernet-log" if sd_log else None
-    features = ["--features", feature] if feature else []
+    selected = [name for name, enabled in (
+        ("native-log-write", write), ("ethernet-log", sd_log), ("serial-network", serial_network),
+        ("hdmi", kernel == "mantos-system"), ("usb-thread", kernel == "mantos-system"),
+        ("usb-diagnosis", usb_diagnosis), ("test-modules", test_modules),
+        ("usb-storage-write", usb_storage_write)) if enabled]
+    features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
         Path(item["executable"]) for item in map(json.loads, messages.splitlines())
@@ -97,38 +105,154 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
         if ("write_sector" in output(PREFIX + "nm", firmware)) != write:
             sys.exit(f"{name}: SD write code must be present only in the write image")
-    if sd_log or selftest:
-        name = "mantos-selftest" if selftest else "mantos-ethernet-log"
+    if sd_log or kernel:
+        name = f"{kernel}-serial" if serial_network else kernel or "mantos-ethernet-log"
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
+    if kernel and re.search("sdhost", output(PREFIX + "nm", firmware)):
+        sys.exit(f"{name} must not contain SD card code")
     image = obj.with_name(name + ".bin")
     subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
     data = image.read_bytes()
-    maximum_size = 262144 if native_log or sd_log or selftest else 65536
+    maximum_size = 2 << 20 if kernel else 262144 if native_log or sd_log else 65536
     if not 0 < len(data) <= maximum_size:
         sys.exit(f"Invalid firmware size: {len(data)} (maximum {maximum_size})")
     print(f"Trial image: {image} ({len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()})")
     return elf, firmware, image
 
 
-def build_programs(directory):
-    """Cross-build the PC's programs from the same sources, for the self-test."""
+def update(path, content):
+    """Write a file only if it changed, so that Cargo does not build again."""
+    if not path.exists() or path.read_bytes() != content:
+        path.write_bytes(content)
+
+
+def settings_files(address, gateway, dns, startup, test_modules=False):
+    network = f"address: {address}\n"
+    if str(address) != "dhcp":
+        network += f"gateway: {gateway}\ndns: {dns}\n"
+    if time_server := os.environ.get("MANTOS_TIME"):
+        network += f"time: {time_server}\n"
+    files = {
+        "keyboard.yml": "layout: de\n",
+        "network.yml": network,
+        "startup.yml": "programs:\n" + "".join(f"  - {command}\n" for command in startup),
+    }
+    if test_modules:
+        files["modules.yml"] = "modules:\n  - test-module\n  - missing-module\n"
+    password = os.environ.get("MANTOS_PASSWORD")
+    if password is not None:
+        password_bytes = password.encode()
+        if not 8 <= len(password_bytes) <= 128:
+            raise ValueError("MANTOS_PASSWORD must contain 8 to 128 bytes")
+        salt = os.urandom(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password_bytes, salt, 20000)
+        files["password.yml"] = (
+            "algorithm: pbkdf2-sha256\niterations: 20000\n"
+            f"salt: {salt.hex()}\nhash: {digest.hex()}\n"
+        )
+    tunnel = os.environ.get("MANTOS_TUNNEL")
+    if tunnel:
+        key = os.environ.get("MANTOS_TUNNEL_KEY")
+        if not key:
+            raise ValueError("MANTOS_TUNNEL needs MANTOS_TUNNEL_KEY")
+        files["tunnel.yml"] = Path(tunnel).read_text(encoding="utf-8")
+        files["tunnel.key"] = ssh_key_seed(key).hex() + "\n"
+        if "/bin/tunnel" not in startup:
+            files["startup.yml"] += "  - /bin/tunnel\n"
+    return files
+
+
+def build_large_program(directory, name):
+    """Cross-build a program that does not fit into the usual 1 MiB, for the tests."""
+    script = ROOT.parents[2] / "programs/sdk/linker_arm_large.ld"
+    flags = ["-Ctarget-cpu=arm1176jzf-s", "-Crelocation-model=static", f"-Clink-arg=-T{script}",
+             "-Clink-arg=-zmax-page-size=4096"]
+    subprocess.run([
+        "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
+        "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
+        "--target-dir", directory / "program-build", "-Zbuild-std=core",
+    ], check=True, env=os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
+                                     "CARGO_PROFILE_RELEASE_STRIP": "true"})
+    return directory / "program-build" / TARGET / "release" / name
+
+
+def ssh_key_seed(path):
+    """The secret of an Ed25519 key without passphrase, as ssh-keygen writes it."""
+    error = ValueError(f"{path} is not an Ed25519 key without passphrase")
+    lines = Path(path).read_text(encoding="ascii").splitlines()
+    data = base64.b64decode("".join(line for line in lines if not line.startswith("-")))
+    magic = b"openssh-key-v1\0"
+    if not data.startswith(magic):
+        raise error
+    offset = len(magic)
+
+    def number():
+        nonlocal offset
+        offset += 4
+        return int.from_bytes(data[offset - 4:offset], "big")
+
+    def string():
+        nonlocal offset
+        length = number()
+        offset += length
+        return data[offset - length:offset]
+
+    if (string(), string(), string(), number()) != (b"none", b"none", b"", 1):
+        raise error
+    string()  # the public key
+    data, offset = string(), 0
+    number(), number()  # check numbers
+    if string() != b"ssh-ed25519":
+        raise error
+    string()  # the public key again
+    secret = string()
+    if len(secret) != 64:
+        raise error
+    return secret[:32]
+
+
+def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=()):
+    """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
     script = ROOT.parents[2] / "programs/sdk/linker_arm.ld"
     flags = ["-Ctarget-cpu=arm1176jzf-s", "-Crelocation-model=static", f"-Clink-arg=-T{script}",
-             "-Clink-arg=-zmax-page-size=4096"]
+             "-Clink-arg=-zmax-page-size=4096", '--cfg=getrandom_backend="custom"']
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    for name in ("hello", "parent", "worker"):
+    names = ["console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "tunnel", "webserver", "worker", *extra]
+    if test_modules:
+        names.append("testmodule")
+    for name in names:
+        features = ["--features", "alloc"] if name in ("fetch", "worker") else []
+        build_std = "core,alloc" if name in ("fetch", "notepad", "worker") else "core"
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
-            "--target-dir", directory / "program-build", "-Zbuild-std=core",
+            "--target-dir", directory / "program-build", "-Zbuild-std=" + build_std, *features,
         ], check=True, env=environment)
-        built = (directory / "program-build" / TARGET / "release" / name).read_bytes()
-        copy = programs / name
-        if not copy.exists() or copy.read_bytes() != built:
-            copy.write_bytes(built)
+        update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
+    if test_modules:
+        fallback_env = environment.copy()
+        subprocess.run([
+            "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
+            "--manifest-path", ROOT.parents[2] / "programs/testmodule/Cargo.toml",
+            "--target-dir", directory / "program-build-fallback", "-Zbuild-std=core",
+            "--features", "fallback",
+        ], check=True, env=fallback_env)
+        update(programs / "testmodule-fallback",
+               (directory / "program-build-fallback" / TARGET / "release/testmodule").read_bytes())
+        update(programs / "testmodule-current", (programs / "testmodule").read_bytes())
+    update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
+    settings = settings_files(address, gateway, dns, startup, test_modules)
+    for name, content in settings.items():
+        update(programs / name, content.encode())
+    for name in ("password.yml", "tunnel.yml", "tunnel.key"):
+        if name not in settings:
+            (programs / name).unlink(missing_ok=True)
+    # Without a password or tunnel there are no such files, so the list is not fixed.
+    entries = "".join(f'setting!("{name}"),\n' for name in settings)
+    (programs / "settings.rs").write_text(f"RamEntry::directory(\"conf\", &[\n{entries}])\n")
     os.environ["MANTOS_PROGRAMS"] = str(programs)
 
 
@@ -209,17 +333,58 @@ if __name__ == "__main__":
     parser.add_argument("--display", action="store_true", help="build the isolated ST7789 bring-up image")
     parser.add_argument("--selftest", action="store_true",
                         help="build the kernel self-test with threads and programs")
+    parser.add_argument("--system", action="store_true",
+                        help="build MantOS with the status program on the ST7789 display")
+    parser.add_argument("--test-modules", action="store_true",
+                        help="with --system: include the current/fallback test module")
+    parser.add_argument("--serial-network", action="store_true",
+                        help="with --system: use the second serial port as network, for QEMU")
+    parser.add_argument("--usb-diagnosis", action="store_true",
+                        help="with --system: show USB diagnostics if the network does not start")
+    parser.add_argument("--usb-storage-write", action="store_true",
+                        help="with --system: enable the USB-stick write diagnostic")
+    parser.add_argument("--startup", nargs="+", metavar="COMMAND",
+                        default=["/bin/status", "/bin/webserver", "/bin/telnetd", "/bin/fileserver"],
+                        help="with --system: programs that start after boot")
+    parser.add_argument("--address", default="192.168.178.36/24",
+                        help="with --system: 'dhcp' or address of the Pi and network length")
+    parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
+    parser.add_argument("--dns", type=ipaddress.IPv4Address, default="192.168.178.1")
+    parser.add_argument("--seconds", type=int, default=60,
+                        help="with --system: time until restart; 0 waits for the restart command")
+    parser.add_argument("--hid", action="store_true", help="build the isolated USB HID diagnostic image")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-mac")
     parser.add_argument("--run-id", type=int)
     args = parser.parse_args()
-    if args.ethernet + args.native_log + args.display + args.selftest > 1:
-        parser.error("choose only one of --ethernet, --native-log, --display and --selftest")
+    if args.ethernet + args.native_log + args.display + args.selftest + args.system + args.hid > 1:
+        parser.error("choose only one of --ethernet, --native-log, --display, --selftest, --system and --hid")
     if args.native_log and args.check:
         parser.error("test the native SD logger with kernel/arm/check_native_log.py")
-    if args.selftest and args.check:
-        parser.error("run the self-test with kernel/arm/check_selftest.py")
+    if args.hid and args.check:
+        parser.error("the HID diagnostic needs a USB model before --check is supported")
+    kernel = "mantos-selftest" if args.selftest else "mantos-system" if args.system else None
+    if args.address != "dhcp":
+        try:
+            args.address = ipaddress.IPv4Interface(args.address)
+        except ValueError:
+            parser.error("--address must be 'dhcp' or an IPv4 address with a prefix")
+    if kernel and args.check:
+        parser.error("use kernel/arm/check_selftest.py or check_system.py")
+    if args.seconds == 0:
+        if not args.system:
+            parser.error("--seconds 0 requires --system")
+    elif not 10 <= args.seconds <= 86400:
+        parser.error("--seconds must be 0 with --system, or from 10 to 86400")
+    if args.serial_network and not args.system:
+        parser.error("--serial-network requires --system")
+    if args.usb_storage_write and not args.system:
+        parser.error("--usb-storage-write requires --system")
+    if args.usb_diagnosis and not args.system:
+        parser.error("--usb-diagnosis requires --system")
+    if args.usb_diagnosis and args.serial_network:
+        parser.error("choose --usb-diagnosis or --serial-network")
     log_options = any(x is not None for x in (args.log_lba, args.log_slots, args.marker_run_id))
     if args.write and not args.native_log or args.sd_log and not args.ethernet:
         parser.error("--write requires --native-log, and --sd-log requires --ethernet")
@@ -236,9 +401,12 @@ if __name__ == "__main__":
         parser.error("--run-id requires a non-check --ethernet or --native-log build")
     os.environ["LC_ALL"] = "C"
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
-    if args.selftest:
-        directory /= "selftest"
-        build_programs(directory)
+    if kernel:
+        directory /= "kernel"
+        build_programs(directory, args.address, args.gateway, args.dns, args.startup, args.test_modules)
+        os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)
+    if args.hid:
+        directory /= "hid"
     if args.display:
         directory /= "display-test" if args.check else "display"
     if args.ethernet:
@@ -260,12 +428,14 @@ if __name__ == "__main__":
         os.environ["MANTOS_LOG_CONFIG"] = str(config_path)
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
-                                        args.sd_log, args.display, args.selftest)
+                                        args.sd_log, args.display, kernel, args.serial_network,
+                                        args.hid, args.usb_diagnosis, args.test_modules,
+                                        args.usb_storage_write)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
                                 "--kernel-elf", firmware], check=True)
-                for fault in ("timer-stuck", "spi-stuck"):
+                for fault in ("timer-stuck", "spi-stuck", "panel-silent", "pixel-error"):
                     subprocess.run([sys.executable, ROOT.parent / "check_display.py", image,
                                     "--kernel-elf", firmware, "--fault", fault], check=True)
             else:

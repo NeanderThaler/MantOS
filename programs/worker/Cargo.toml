@@ -7,8 +7,14 @@ edition = "2021"
 name = "worker"
 path = "src/main.rs"
 
+[features]
+default = []
+alloc = ["mantos-sdk/alloc", "miniz_oxide"]
+
 [dependencies]
 mantos-sdk = { path = "../sdk" }
+# miniz_oxide 0.8.9, MIT OR Zlib OR Apache-2.0, needs only alloc and is unchanged.
+miniz_oxide = { version = "=0.8.9", optional = true, default-features = false, features = ["with-alloc"] }
 
 [profile.release]
 panic = "abort"

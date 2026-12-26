@@ -8,22 +8,25 @@ extern crate std;
 fn main() {}
 
 mod arch;
+mod console;
 mod drivers;
 mod fault;
 mod fs;
-mod keyboard_config;
-mod modules;
+mod handoff;
+mod kernel_reload;
+mod kernel_update;
 mod net;
 mod process;
 mod program;
+mod random;
 mod sched;
 mod shell;
-mod terminal;
 
 #[cfg(any(test, not(target_os = "none")))]
 mod host_stubs;
 
 use drivers::{ata::AtaDrive, serial, timer, vga};
+use mantos_core::files::FileSystem;
 
 extern "C" fn shell_thread() {
     shell::run();
@@ -34,6 +37,22 @@ fn serial_hex(value: u64) {
     for shift in (0..16).rev() {
         serial::write(HEX[((value >> (shift * 4)) & 0xf) as usize]);
     }
+}
+
+fn ram_handoff_is_usable(description: &handoff::RamHandoff) -> bool {
+    let Some(end) = description.address.checked_add(description.bytes) else {
+        return false;
+    };
+    if description.address >= crate::process::physical::DIRECT_MAP_LIMIT
+        || end > crate::process::physical::DIRECT_MAP_LIMIT
+        || crate::process::physical::range_overlaps_reserved(description.address, end)
+    {
+        return false;
+    }
+    let Some(entries) = process::allocator::memory_map() else {
+        return false;
+    };
+    process::allocator::range_is_usable(entries, description.address, end)
 }
 
 fn log_boot_checkpoint(checkpoint: &mantos_core::boot::Checkpoint) {
@@ -49,12 +68,42 @@ fn log_boot_checkpoint(checkpoint: &mantos_core::boot::Checkpoint) {
 #[no_mangle]
 extern "C" fn kernel_main() -> ! {
     serial::init();
+    let selected_set = unsafe { core::ptr::read_volatile(0x9004 as *const u16) };
+    kernel_update::initialize_early(selected_set);
+    serial::write_str("boot: kernel set=");
+    if selected_set & kernel_update::RELOADED_BIT != 0 {
+        serial::write_str("(started by reload) ");
+    }
+    serial::write_str(match selected_set & kernel_update::SLOT_BITS {
+        1 => "current",
+        2 => "fallback",
+        0 => "legacy",
+        3 => "slot a",
+        4 => "slot b",
+        5 => "slot c",
+        6 => "slot d",
+        _ => "unknown",
+    });
+    serial::write_str("\n");
     serial::write_str("K6\n");
 
     vga::clear();
     vga::write_str("MantOS 64");
 
     process::allocator::init();
+    let ram_handoff = match handoff::read() {
+        Ok(value) => value,
+        Err(_) => {
+            serial::write_str("boot: invalid RAM disk handoff; startup stopped\n");
+            loop { core::hint::spin_loop(); }
+        }
+    };
+    if let Some(description) = &ram_handoff {
+        if !ram_handoff_is_usable(description) {
+            serial::write_str("boot: invalid RAM disk range; startup stopped\n");
+            loop { core::hint::spin_loop(); }
+        }
+    }
     let initialization = match drivers::e1000::network_checkpoint()
         .and_then(arch::x86_64::boot::validate)
     {
@@ -84,39 +133,43 @@ extern "C" fn kernel_main() -> ! {
         }
     };
 
-    let mut ata = AtaDrive::new();
-    ata.init();
-    let mut sector = [0u8; 512];
-    let ata_ok = ata.read_sector(0, &mut sector) && sector[510] == 0x55 && sector[511] == 0xaa;
-    serial::write(if ata_ok { b'A' } else { b'a' });
-    serial::write(b'\n');
-
     let mut file_data = [0u8; 65536];
-    let fat_ok = if fs::mount(ata) {
+    let ahci = drivers::ahci::AhciDrive::new();
+    let ahci_mounted = ahci.is_some_and(|disk| fs::mount(fs::PcDisk::Ahci(disk)));
+    if ahci_mounted {
+        serial::write_str("boot: AHCI disk mounted\n");
+    }
+    let fat_ok = if ahci_mounted {
+        true
+    } else if let Some(description) = ram_handoff {
+        serial::write_str("boot: RAM disk changes are lost at restart\n");
+        vga::write_str("RAM disk: changes are lost at restart\n");
+        fs::mount(fs::PcDisk::Ram(drivers::ram::RamDisk::new(description)))
+    } else {
+        let mut ata = AtaDrive::new();
+        ata.init();
+        let mut sector = [0u8; 512];
+        let ata_ok = ata.read_sector(0, &mut sector) && sector[510] == 0x55 && sector[511] == 0xaa;
+        serial::write(if ata_ok { b'A' } else { b'a' });
+        serial::write(b'\n');
+        fs::mount(fs::PcDisk::Ata(ata))
+    };
+    let fat_ok = if fat_ok {
         fs::file_system()
-            .and_then(|mut fat| fat.read_file("KERNEL.SYS", &mut file_data))
+            .and_then(|mut fat| fat.read("KERNEL.SYS", &mut file_data))
             .is_some()
     } else {
         false
     };
     serial::write(if fat_ok { b'F' } else { b'f' });
     serial::write(b'\n');
-    let _ = keyboard_config::reload();
-    terminal::init();
-
-    let module_path = "/modules/example.mod";
-    let module_load = modules::load(module_path);
-    serial::write(if module_load == 0 { b'L' } else { b'l' });
-    let module_unload = modules::unload(module_path);
-    serial::write(if module_unload == 0 { b'U' } else { b'u' });
-    let module_reload = modules::reload(module_path);
-    serial::write(if module_reload == 0 { b'R' } else { b'r' });
-    let module_final_unload = modules::unload(module_path);
-    serial::write(if module_final_unload == 0 { b'X' } else { b'x' });
-
-    serial::write(b'\n');
+    let _ = mantos_core::file_calls::reload_layout::<process::Pc>();
+    kernel_update::watch();
+    kernel_update::initialize(selected_set);
+    unsafe { crate::net::configure_from_disk() };
 
     arch::x86_64::idt::enable_interrupts();
+    mantos_core::modules::initialize::<process::Pc>();
 
     let start = timer::ticks();
     let mut spins = 0u32;
@@ -132,53 +185,8 @@ extern "C" fn kernel_main() -> ! {
     }
     serial::write(b'\n');
 
-    let driver_path = "/modules/driver.mod";
-    let driver_load = modules::load(driver_path);
-    serial::write(if driver_load == 0 { b'D' } else { b'd' });
-    let driver_write = crate::drivers::registry::write("example", b'W');
-    serial::write(if driver_write == 0 { b'W' } else { b'w' });
-    let driver_acquire = crate::drivers::registry::acquire("example");
-    let driver_busy = if driver_acquire {
-        modules::unload(driver_path)
-    } else {
-        -1
-    };
-    serial::write(if driver_busy == -3 { b'B' } else { b'b' });
-    if driver_acquire {
-        crate::drivers::registry::release("example");
-    }
-    let driver_interrupt = crate::drivers::registry::enter_interrupt("example");
-    let driver_interrupt_busy = if driver_interrupt {
-        modules::unload(driver_path)
-    } else {
-        -1
-    };
-    serial::write(if driver_interrupt_busy == -3 { b'N' } else { b'n' });
-    if driver_interrupt {
-        crate::drivers::registry::leave_interrupt("example");
-    }
-    let driver_unload = modules::unload(driver_path);
-    serial::write(if driver_unload == 0 { b'U' } else { b'u' });
-    let driver_reload = modules::reload(driver_path);
-    serial::write(if driver_reload == 0 { b'R' } else { b'r' });
-    let driver_write_reload = crate::drivers::registry::write("example", b'V');
-    serial::write(if driver_write_reload == 0 { b'V' } else { b'v' });
-    let driver_final_unload = modules::unload(driver_path);
-    serial::write(if driver_final_unload == 0 { b'X' } else { b'x' });
-    let discovered = modules::load_all("/modules");
-    serial::write(if discovered == 2 { b'S' } else { b's' });
-    let discovery_example_unload = modules::unload("/modules/example.mod");
-    let discovery_driver_unload = modules::unload("/modules/driver.mod");
-    serial::write(
-        if discovery_example_unload == 0 && discovery_driver_unload == 0 {
-            b'X'
-        } else {
-            b'x'
-        },
-    );
-    serial::write(b'\n');
-
     sched::spawn(shell_thread);
+    kernel_update::spawn_confirmation();
     arch::x86_64::idt::disable_interrupts();
     sched::start();
 }

@@ -1,7 +1,13 @@
-//! BCM2835 DWC OTG: one polled buffer-DMA channel, high-speed traffic only.
+//! BCM2835 DWC OTG: one polled buffer-DMA channel for Ethernet and HID.
 
-use crate::usb::{Device, Error, Host, Setup};
-use core::ptr::{addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
+use crate::usb::{Device, Error, Host, Route, Setup, Speed};
+use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
+
+pub mod engine;
+pub mod engine_run;
+pub mod split;
+#[cfg(any(target_arch = "arm", test))]
+mod split_adapter;
 
 const BASE: usize = 0x2098_0000;
 #[cfg(target_arch = "arm")]
@@ -19,6 +25,7 @@ const GHWCFG3: usize = 0x04c;
 const HPTXFSIZ: usize = 0x100;
 const HCFG: usize = 0x400;
 const HFIR: usize = 0x404;
+const HFNUM: usize = 0x408;
 const HPRT: usize = 0x440;
 const HCCHAR: usize = 0x500;
 const HCSPLT: usize = 0x504;
@@ -48,21 +55,26 @@ const DATA1: u32 = 2 << 29;
 const SETUP: u32 = 3 << 29;
 const PING: u32 = 1 << 31;
 const ONE_PACKET: u32 = 1 << 19;
+/// Time for everything between two calls of [`Dwc::renew`].
 const LIFETIME_US: u32 = 9_000_000;
-const PACKET_US: u32 = 100_000;
+/// Time for one packet. Other threads may run in between.
+const PACKET_US: u32 = 400_000;
 const BULK_MPS: usize = 512;
-/// End of the low-RAM window reserved by the linker script and the board check.
-const DMA_END: usize = if cfg!(feature = "ethernet-log") { 0x40000 } else { 0x18000 };
 const GUSBCFG_TIMING_MASK: u32 = 0x7 | (0xf << 10);
 const GUSBCFG_HOST_TIMING: u32 = 0x7 | (9 << 10);
 const HS_FRAME_INTERVAL: u32 = 125 * 60 - 1;
+const FS_LS_FRAME_INTERVAL: u32 = 1000 * 60 - 1;
 
+/// Memory for one packet, shared with the controller.
 #[repr(align(64))]
-struct Bounce([u8; BULK_MPS]);
-static mut DMA: Bounce = Bounce([0; BULK_MPS]);
+#[allow(dead_code)] // Used through a pointer.
+pub struct Bounce([u8; BULK_MPS]);
 
-fn buffer() -> *mut u8 {
-    unsafe { addr_of_mut!(DMA.0).cast() }
+#[allow(dead_code)] // The kernel uses reserved memory instead.
+impl Bounce {
+    pub const fn new() -> Self {
+        Self([0; BULK_MPS])
+    }
 }
 
 fn host_phy_config(current: u32) -> u32 {
@@ -103,11 +115,15 @@ fn poll(
     loop {
         let time = now();
         let elapsed = time.wrapping_sub(start);
-        if time.wrapping_sub(started) >= LIFETIME_US || elapsed >= limit || frozen >= 8192 {
+        if time.wrapping_sub(started) >= LIFETIME_US || frozen >= 8192 {
             return Err(Error::Timeout);
         }
+        // Look before giving up: another thread may have used all the time.
         if ready(elapsed) {
             return Ok(());
+        }
+        if elapsed >= limit {
+            return Err(Error::Timeout);
         }
         frozen = if time == last { frozen + 1 } else { 0 };
         last = time;
@@ -118,10 +134,30 @@ fn port() -> Result<(), Error> {
     let state = read(HPRT);
     if state & (CONNECTED | ENABLED | OVERCURRENT) != (CONNECTED | ENABLED) {
         Err(Error::Disconnected)
-    } else if state & SPEED != 0 {
+    } else if ((state & SPEED) >> 17) >= 2 {
         Err(Error::Unsupported)
     } else {
         Ok(())
+    }
+}
+
+fn root_port_speed() -> Result<Speed, Error> {
+    let state = read(HPRT);
+    if state & (CONNECTED | ENABLED | OVERCURRENT) != (CONNECTED | ENABLED) {
+        return Err(Error::Disconnected);
+    }
+    match (state & SPEED) >> 17 {
+        0 => Ok(Speed::High),
+        1 => Ok(Speed::Full),
+        2 => Ok(Speed::Low),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+fn frame_interval(speed: Speed, current: u32) -> u32 {
+    match speed {
+        Speed::High => high_speed_hfir(current),
+        Speed::Full | Speed::Low => (current & !0xffff) | FS_LS_FRAME_INTERVAL,
     }
 }
 
@@ -165,8 +201,13 @@ pub fn registers() -> [(&'static str, u32); 8] {
 
 pub struct Dwc {
     pub activity: Activity,
+    pub nak: u32,
+    pub nyet: u32,
+    buffer: *mut u8,
+    pause: Option<fn(u32)>,
     started: u32,
     poisoned: bool,
+    storage_packet: bool,
     // Per address, OUT in bits 0..15, IN in bits 16..31.
     data1: [u32; 128],
     ping: [u16; 128],
@@ -175,19 +216,23 @@ pub struct Dwc {
 impl Dwc {
     /// # Safety
     /// Call once with exclusive ownership of the powered BCM2835 USB block,
-    /// identity-mapped low RAM, the system timer running and caches disabled.
-    pub unsafe fn init() -> Result<Self, Error> {
+    /// identity-mapped low RAM and the system timer running. Nothing else may use
+    /// the buffer, and the processor must not cache it.
+    ///
+    /// `pause` can let others work during longer waits, given in microseconds.
+    pub unsafe fn init(buffer: *mut Bounce, pause: Option<fn(u32)>) -> Result<Self, Error> {
         let mut host = Self {
             activity: Activity::default(),
+            nak: 0,
+            nyet: 0,
+            buffer: buffer.cast(),
+            pause,
             started: clock(),
             poisoned: false,
+            storage_packet: false,
             data1: [0; 128],
             ping: [0; 128],
         };
-        // The linker and board DT checks reserve this low-RAM window.
-        if !(0x8000..=DMA_END - BULK_MPS).contains(&(buffer() as usize)) {
-            return Err(Error::Buffer);
-        }
         let hw = read(GHWCFG2);
         if read(GSNPSID) >> 12 != 0x4f542
             || (hw >> 3) & 3 != 2
@@ -241,10 +286,30 @@ impl Dwc {
         write(HPRT, POWER);
         reset?;
         host.delay_us(20_000)?;
-        port()?;
-        // HFIR resets to a 1 ms interval; high speed needs 125 us microframes.
-        write(HFIR, high_speed_hfir(read(HFIR)));
+        let root_speed = root_port_speed()?;
+        if root_speed != Speed::High {
+            write(HCFG, 1 << 2);
+        }
+        // HFIR resets to a 1 ms interval; high speed needs 125 us microframes,
+        // while a directly attached FS/LS device needs a 1 ms frame.
+        write(HFIR, frame_interval(root_speed, read(HFIR)));
         Ok(host)
+    }
+
+    /// The hub of the board, which leads to the network chip, is always fast.
+    /// Only a keyboard or mouse may be slower.
+    #[allow(dead_code)]
+    pub fn require_high_speed(self) -> Result<Self, Error> {
+        match root_port_speed()? {
+            Speed::High => Ok(self),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    /// Starts the time for the next operations.
+    #[allow(dead_code)]
+    pub fn renew(&mut self) {
+        self.started = clock();
     }
 
     fn wait_reg(&self, reg: usize, mask: u32, value: u32) -> Result<(), Error> {
@@ -296,9 +361,10 @@ impl Dwc {
             }
             port()?;
             write(HCCHAR, channel);
+            write(HCSPLT, 0);
             write(HCINT, 0x7ff);
             write(HCTSIZ, size | ONE_PACKET | if *ping { PING } else { 0 });
-            write(HCDMA, buffer() as u32 | 0x8000_0000);
+            write(HCDMA, self.buffer as u32 | 0x8000_0000);
             barrier();
             write(HCCHAR, channel | CHENA);
             let result = poll(self.started, remaining, clock, |_| {
@@ -315,12 +381,22 @@ impl Dwc {
             let irq = read(HCINT);
             self.activity.interrupts = irq;
             self.activity.transfer_size = read(HCTSIZ);
+            if irq & NAK != 0 {
+                self.nak = self.nak.saturating_add(1);
+            }
+            if irq & NYET != 0 {
+                self.nyet = self.nyet.saturating_add(1);
+            }
             port()?;
             result?;
             let input = channel & IN != 0;
             *ping = !input && size & SETUP != SETUP && irq & NYET != 0;
             match completion(irq, size, read(HCTSIZ), input)? {
-                Some(bytes) => return Ok(Some(bytes)),
+                Some(bytes) => {
+                    #[cfg(feature = "usb-thread")]
+                    crate::usb_watchdog::progress();
+                    return Ok(Some(bytes));
+                }
                 None if poll_in => return Ok(None),
                 None => {
                     *ping = !input && size & SETUP != SETUP;
@@ -369,7 +445,7 @@ impl Dwc {
         loop {
             let count = (len - offset).min(mps);
             if let Data::Out(src) = &data {
-                unsafe { copy_nonoverlapping(src.as_ptr().add(offset), buffer(), count) };
+                unsafe { copy_nonoverlapping(src.as_ptr().add(offset), self.buffer, count) };
             }
             let size = if input { mps } else { count };
             let mut ping = !input && pid != SETUP && self.ping[addr] & (1 << ep) != 0;
@@ -391,7 +467,7 @@ impl Dwc {
                 return Err(Error::Buffer);
             }
             if let Data::In(dst) = &mut data {
-                unsafe { copy_nonoverlapping(buffer(), dst.as_mut_ptr().add(offset), actual) };
+                unsafe { copy_nonoverlapping(self.buffer, dst.as_mut_ptr().add(offset), actual) };
             }
             offset += actual;
             if offset == len || actual < mps {
@@ -430,28 +506,91 @@ fn completion(irq: u32, size: u32, residual: u32, input: bool) -> Result<Option<
 }
 
 impl Host for Dwc {
+    fn controller_failed(&self) -> bool {
+        self.poisoned
+    }
+
+    fn renew(&mut self) {
+        self.started = clock();
+    }
+
     fn control(&mut self, address: u8, setup: Setup, data: &mut [u8]) -> Result<usize, Error> {
-        let len = u16::try_from(data.len()).map_err(|_| Error::Buffer)?;
-        self.activity.address = address;
-        self.activity.setup = setup.bytes(len);
-        self.activity.controls += 1;
-        self.transfer(address, Stage::Setup, Data::Out(&setup.bytes(len)))?;
-        let input = len != 0 && setup.request_type & 0x80 != 0;
-        let actual = if len == 0 {
-            0
-        } else if input {
-            self.transfer(address, Stage::Control, Data::In(data))?
-        } else {
-            self.transfer(address, Stage::Control, Data::Out(data))?
-        };
-        let status = if input {
-            Data::Out(&[])
-        } else {
-            Data::In(&mut [])
-        };
-        self.transfer(address, Stage::Control, status)?;
-        self.reset_toggles(address, setup);
-        Ok(actual)
+        let result = (|| {
+            let len = u16::try_from(data.len()).map_err(|_| Error::Buffer)?;
+            self.activity.address = address;
+            self.activity.setup = setup.bytes(len);
+            self.activity.controls += 1;
+            self.transfer(address, Stage::Setup, Data::Out(&setup.bytes(len)))?;
+            let input = len != 0 && setup.request_type & 0x80 != 0;
+            let actual = if len == 0 {
+                0
+            } else if input {
+                self.transfer(address, Stage::Control, Data::In(data))?
+            } else {
+                self.transfer(address, Stage::Control, Data::Out(data))?
+            };
+            let status = if input {
+                Data::Out(&[])
+            } else {
+                Data::In(&mut [])
+            };
+            self.transfer(address, Stage::Control, status)?;
+            self.reset_toggles(address, setup);
+            Ok(actual)
+        })();
+        #[cfg(feature = "usb-thread")]
+        if let Err(error) = result {
+            #[cfg(target_arch = "arm")]
+            let (hcsplt, hprt) = (read(HCSPLT), read(HPRT));
+            #[cfg(not(target_arch = "arm"))]
+            let (hcsplt, hprt) = (0, 0);
+            crate::usb_diagnosis::with_log(|log| {
+                log.failure(
+                    crate::usb_diagnosis::time_ms(),
+                    "control",
+                    self.activity.setup,
+                    self.activity.interrupts,
+                    self.activity.transfer_size,
+                    hcsplt,
+                    hprt,
+                    error as u32,
+                )
+            });
+        }
+        result
+    }
+
+    fn routed_control(
+        &mut self,
+        route: Route,
+        address: u8,
+        setup: Setup,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        split_adapter::routed_control(self, route, address, setup, data)
+    }
+
+    fn bulk_step(
+        &mut self,
+        transfer: &mut engine_run::Run,
+        data: &mut [u8],
+    ) -> Result<Option<usize>, Error> {
+        split_adapter::bulk_step(self, transfer, data)
+    }
+
+    fn root_route(&mut self) -> Result<Route, Error> {
+        split_adapter::root_route()
+    }
+
+    fn interrupt_in(
+        &mut self,
+        route: Route,
+        address: u8,
+        endpoint: u8,
+        max_packet_size: usize,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        split_adapter::interrupt_in(self, route, address, endpoint, max_packet_size, data)
     }
 
     fn bulk_out(&mut self, device: Device, data: &[u8]) -> Result<(), Error> {
@@ -471,7 +610,18 @@ impl Host for Dwc {
     }
 
     fn delay_us(&mut self, us: u32) -> Result<(), Error> {
-        poll(self.started, u32::MAX, clock, |elapsed| elapsed >= us)
+        let start = clock();
+        if let Some(pause) = self.pause.filter(|_| us >= 10_000) {
+            pause(us);
+        }
+        let result = poll(self.started, u32::MAX, clock, |_| {
+            clock().wrapping_sub(start) >= us
+        });
+        #[cfg(feature = "usb-thread")]
+        if result.is_ok() {
+            crate::usb_watchdog::progress();
+        }
+        result
     }
 }
 
@@ -509,6 +659,9 @@ mod tests {
         assert_eq!(host_phy_config(0x8000_0a00), 0xa000_2407);
         assert_eq!(high_speed_hfir(60_000), 7_499);
         assert_eq!(high_speed_hfir(0x0001_ea60), 0x0001_1d4b);
+        assert_eq!(frame_interval(Speed::High, 60_000), 7_499);
+        assert_eq!(frame_interval(Speed::Full, 60_000), 59_999);
+        assert_eq!(frame_interval(Speed::Low, 0x0001_0000), 0x0001_ea5f);
     }
 
     #[test]
@@ -521,8 +674,14 @@ mod tests {
         assert_eq!(completion(HALTED | NYET, 512, 0, false), Ok(Some(512)));
         assert_eq!(completion(HALTED | NAK, 64, 0, false), Ok(None));
         assert_eq!(completion(HALTED | NAK, 64, ONE_PACKET, false), Ok(None));
-        assert_eq!(completion(HALTED | NAK | NYET, 512, 0, false), Ok(Some(512)));
-        assert_eq!(completion(HALTED | NYET | STALL, 512, 0, false), Err(Error::Stall));
+        assert_eq!(
+            completion(HALTED | NAK | NYET, 512, 0, false),
+            Ok(Some(512))
+        );
+        assert_eq!(
+            completion(HALTED | NYET | STALL, 512, 0, false),
+            Err(Error::Stall)
+        );
         assert_eq!(
             completion(HALTED | NYET | AHB_ERROR, 512, 0, false),
             Err(Error::Transfer)
@@ -537,9 +696,14 @@ mod tests {
     #[test]
     fn clearing_halt_only_resets_the_selected_endpoint_and_direction() {
         let mut host = Dwc {
+            buffer: core::ptr::null_mut(),
+            pause: None,
             activity: Activity::default(),
+            nak: 0,
+            nyet: 0,
             started: 0,
             poisoned: false,
+            storage_packet: false,
             data1: [0x0002_0006; 128],
             ping: [6; 128],
         };
@@ -560,9 +724,14 @@ mod tests {
     #[test]
     fn reject_invalid_channels_and_oversize_before_dma() {
         let mut host = Dwc {
+            buffer: core::ptr::null_mut(),
+            pause: None,
             activity: Activity::default(),
+            nak: 0,
+            nyet: 0,
             started: 0,
             poisoned: false,
+            storage_packet: false,
             data1: [0; 128],
             ping: [0; 128],
         };
