@@ -28,6 +28,12 @@ mod drivers {
         }
     }
 
+    pub mod mouse {
+        pub fn read() -> Option<mantos_core::hid::MouseEvent> {
+            None
+        }
+    }
+
     pub mod port {
         pub fn inb(_: u16) -> u8 {
             0
