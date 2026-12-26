@@ -121,11 +121,12 @@ mount routing, plus real FAT32 device errors. Host tests connect the adapter
 only to in-memory mocks; the ARM-only `select_pi_result` helper uses the same
 adapter locally around the borrowed real `PiFiles`, without calling boot.
 
-The target adapters in `kernel/arm/rust/src/usb_files.rs` (`Below`),
-`kernel/arm/rust/src/tab/storage.rs` (`Files`) and `kernel/x64/src/fs/mod.rs`
-(`Fat32`) delegate the four result methods to their detailed Fat32/Volume APIs;
-their legacy methods remain compatibility wrappers. Focused PC host tests cover
-missing files versus injected I/O errors and `/sd` mount routing. The USB
+The target adapters in `kernel/arm/rust/src/usb_files.rs` (`Below`) and
+`kernel/arm/rust/src/tab/storage.rs` (`Files`) delegate the four result methods
+to their detailed Fat32/Volume APIs; their legacy methods remain compatibility
+wrappers. The PC uses the shared `Fat32` directly, without an adapter. Host
+tests of the shared FAT32 cover missing files versus injected I/O errors and
+`/sd` mount routing. The USB
 `Name` visibility stub and test-only legacy mocks still have only Option/bool
 APIs. In particular, `Name::file_size_result` retains the conservative default
 `Ok(None)` instead of inventing a detailed error; a real detailed `/usb` mount

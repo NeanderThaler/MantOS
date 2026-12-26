@@ -1,5 +1,8 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use mantos_core::block::BlockDevice;
+use mantos_core::fat32::Fat32;
+use mantos_core::files::FileSystem;
 use mantos_core::kernel_state as state;
 
 use crate::drivers::{serial, tco, timer, vga};
@@ -29,16 +32,13 @@ pub fn report(text: &str) {
 
 fn read_state() -> Option<state::State> {
     let mut files = fs::file_system()?;
-    state::read_state(files.disk()?.shared())
+    state::read_state(files.disk()?)
 }
 
 fn write_state(value: state::State) -> bool {
     let Some(mut files) = fs::file_system() else { return false };
     let Some(disk) = files.disk() else { return false };
-    if state::write_state(disk.shared(), value).is_err() {
-        return false;
-    }
-    files.disk().is_some_and(|disk| disk.flush())
+    state::write_state(disk, value).is_ok() && disk.device_mut().flush().is_ok()
 }
 
 fn selected_slot(selected_set: u16) -> u8 {
@@ -84,7 +84,7 @@ pub fn initialize(selected_set: u16) {
 /// Nothing on this disk outlives a restart.
 fn on_ram_disk() -> bool {
     fs::file_system()
-        .and_then(|mut files| files.disk().map(|disk| matches!(disk.shared().device(), fs::PcDisk::Ram(_))))
+        .and_then(|mut files| files.disk().map(|disk| matches!(disk.device(), fs::PcDisk::Ram(_))))
         .unwrap_or(false)
 }
 
@@ -111,7 +111,7 @@ fn filesystem_usable(current: state::State) -> bool {
     let mut path = [0u8; 40];
     let path = set_path(&mut path, folder);
     let mut bytes = [0u8; 512];
-    fs::file_system().and_then(|mut files| files.read_file(path, &mut bytes)).is_some()
+    fs::file_system().and_then(|mut files| files.read(path, &mut bytes)).is_some()
 }
 
 fn any_program_running() -> bool {
@@ -252,8 +252,8 @@ fn full_slot_path<'a>(folder: u8, name: &str, output: &'a mut [u8; 40]) -> Optio
     core::str::from_utf8(&output[..at]).ok()
 }
 
-fn remove_if_present(disk: &mut crate::fs::Fat32<crate::fs::PcDisk>, path: &str) -> bool {
-    !disk.file_exists(path) || disk.delete_file(path)
+fn remove_if_present(disk: &mut Fat32<fs::PcDisk>, path: &str) -> bool {
+    !disk.file_exists(path) || disk.delete_file(path).is_ok()
 }
 
 /// Copies a kernel into a free slot, to be tried at the next start. Returns 0, -1 for a
@@ -269,20 +269,21 @@ pub fn install(source: &str) -> i64 {
     }
     let Some(mut files) = fs::file_system() else { return -4 };
     let Some(disk) = files.disk() else { return -4 };
-    let Some(size) = disk.file_size(source) else { return -4 };
+    let size = disk.file_size(source).ok().and_then(|size| u32::try_from(size).ok());
+    let Some(size) = size else { return -4 };
     if size < 8 || size > 40 * 1024 * 1024 {
         return -1;
     }
     let mut end = [0u8; 8];
-    if disk.read_file_range(source, u64::from(size - 8), &mut end) != Some(8) ||
+    if disk.read_file_range(source, u64::from(size - 8), &mut end) != Ok(8) ||
         &end != b"MNTOSEND" {
         return -1;
     }
-    let current = match state::read_state(disk.shared()) {
+    let current = match state::read_state(disk) {
         Some(current) => current,
         None if !disk.file_exists(state::PATH) => {
             let initial = state::State::stable(0, 0, 1, 3);
-            if disk.shared().write_file(state::PATH, &initial.encode()).is_err() || !disk.flush() {
+            if disk.write_file(state::PATH, &initial.encode()).is_err() || disk.device_mut().flush().is_err() {
                 return -3;
             }
             initial
@@ -297,7 +298,7 @@ pub fn install(source: &str) -> i64 {
     let mut offset = 0u64;
     while offset < u64::from(size) {
         let count = match disk.read_file_range(source, offset, buffer) {
-            Some(count) if count != 0 => count,
+            Ok(count) if count != 0 => count,
             _ => return -4,
         };
         hash.update(&buffer[..count]);
@@ -308,15 +309,15 @@ pub fn install(source: &str) -> i64 {
         !remove_if_present(disk, "/MantOS/kernel/next/set.yml") {
         return -3;
     }
-    if !disk.directory_exists("/MantOS/kernel/next") && !disk.create_directory("/MantOS/kernel/next") {
+    if !disk.directory_exists("/MantOS/kernel/next") && disk.create_directory("/MantOS/kernel/next").is_err() {
         return -3;
     }
-    if !disk.copy_file(source, "/MantOS/kernel/next/kernel.sys") {
+    if disk.copy_file(source, "/MantOS/kernel/next/kernel.sys").is_err() {
         return -3;
     }
     let mut manifest = [0u8; 256];
     let Some(manifest) = make_manifest(&mut manifest, size, &digest) else { return -1 };
-    if !disk.write_file("/MantOS/kernel/next/set.yml", manifest.as_bytes()) {
+    if disk.write_file("/MantOS/kernel/next/set.yml", manifest.as_bytes()).is_err() {
         return -3;
     }
     let mut candidate = None;
@@ -337,11 +338,11 @@ pub fn install(source: &str) -> i64 {
             return -3;
         }
     }
-    if state::copy_slot(disk.shared(), 2, candidate).is_err() {
+    if state::copy_slot(disk, 2, candidate).is_err() {
         return -3;
     }
     let Some(staged) = state::stage(current, candidate) else { return -3 };
-    if state::write_state(disk.shared(), staged).is_err() || !disk.flush() {
+    if state::write_state(disk, staged).is_err() || disk.device_mut().flush().is_err() {
         return -3;
     }
     0
