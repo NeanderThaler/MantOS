@@ -32,6 +32,7 @@ pub const IMAGE_LIMIT: u64 = 64 * 1024 * 1024;
 /// except the lowest one: a program that needs even more must not go on.
 pub const STACK_PAGES: u32 = 4;
 /// Extra memory ends at 2 GiB, so that its addresses are positive numbers.
+#[cfg(target_arch = "arm")]
 const EXTRA_START: u64 = 0x4000_0000;
 const EXTRA_END: u64 = 0x8000_0000;
 /// Memory from here on is handed out.
@@ -50,7 +51,9 @@ const SECTIONS: usize = 2048;
 const TABLES: usize = 4;
 const ENTRIES: usize = TABLES * SECTION_PAGES;
 
+#[cfg(target_arch = "arm")]
 const PF_X: u32 = 1;
+#[cfg(target_arch = "arm")]
 const PF_W: u32 = 2;
 
 // Descriptors in the ARMv6 format without subpages, which is also the short
@@ -378,7 +381,6 @@ mod hardware {
 
     use super::*;
     use crate::cpu::{self, write_back};
-    use crate::elf32::parse_elf32;
     use crate::interrupts::{handle_pending, interrupt_restore, interrupt_save};
     use crate::memory_map::MemoryMap;
     use crate::platform;
@@ -604,10 +606,9 @@ mod hardware {
         let process_pointer = &mut process as *mut Process;
         let scratch = unsafe { &mut *(scratch_page as *mut mantos_core::elf::StreamBuffers) };
         let result = (|| {
-            let mut space = space_of(process_pointer);
+            let space = space_of(process_pointer);
             space.sections.0.copy_from_slice(unsafe { &(*addr_of!(KERNEL)).0 });
             space.pages.publish(&space.sections.0);
-            let mut entry = 0;
             let image = mantos_core::elf::load_stream_with_length_scratch(
                 |offset, output| read(offset, output),
                 file_length,
@@ -644,7 +645,7 @@ mod hardware {
                 },
                 scratch,
             ).ok_or(LoadError::Invalid)?;
-            entry = image.entry;
+            let entry = image.entry;
             // Programs are ARM code, not Thumb.
             if entry % 4 != 0 {
                 return Err(LoadError::Invalid);

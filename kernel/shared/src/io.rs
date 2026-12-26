@@ -1269,7 +1269,7 @@ pub fn read_file_call<T: Target>(handle: u64, output: u64, request: u64) -> u64 
     let Some(mut output) = T::user_buffer(output, request.length as usize, true) else {
         return i64::from(ERROR_INVALID) as u64;
     };
-    file_read_at::<T>(handle, request.position, unsafe { &mut *output }) as u64
+    file_read_at::<T>(handle, request.position, &mut *output) as u64
 }
 
 #[inline(never)]
@@ -1294,7 +1294,7 @@ pub fn write_file_call<T: Target>(handle: u64, input: u64, request: u64) -> u64 
         return i64::from(ERROR_INVALID) as u64;
     };
     let time = T::date().unwrap_or(0);
-    match file_write_at::<T>(handle, request.position, unsafe { &*input }, time) {
+    match file_write_at::<T>(handle, request.position, &*input, time) {
         Ok(count) => count as u64,
         Err(error) => error as u64,
     }
@@ -1691,7 +1691,7 @@ pub fn read_stdin_call<T: Target>(address: u64, length: u64, wait: u64) -> u64 {
         let Some(mut output) = T::user_buffer(address, length as usize, true) else {
             return u64::MAX - 1;
         };
-        return read_handle::<T>(streams.input, unsafe { &mut *output }, wait != 0) as u64;
+        return read_handle::<T>(streams.input, &mut *output, wait != 0) as u64;
     }
     let mut total = 0usize;
     let mut buffer = [0; IO_CHUNK];

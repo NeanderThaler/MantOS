@@ -13,9 +13,11 @@ use crate::files::FileSystem;
 use crate::messages::Messages;
 use crate::net::stack::Stack;
 use crate::process::{
-    EndReason, Error, Process, ProcessTable, Processes, Streams, Wait, ANY_THREAD, EXIT_INTERRUPT,
+    EndReason, Error, Process, ProcessTable, Processes, Streams, Wait, EXIT_INTERRUPT,
 };
-use crate::sched::{State, EVENT_KEY, FIRST_PROCESS_THREAD};
+#[cfg(not(test))]
+use crate::process::ANY_THREAD;
+use crate::sched::{State, EVENT_KEY};
 use crate::switching::Threads;
 use crate::terminal::Terminals;
 
@@ -1176,6 +1178,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::files::{RamEntry, RamFileSystem};
+    use crate::sched::FIRST_PROCESS_THREAD;
     use crate::switching::Hardware;
     use std::boxed::Box;
     use std::cell::RefCell;

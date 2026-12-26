@@ -4,6 +4,7 @@
 use core::fmt::Write;
 
 use crate::dwc::Activity;
+#[cfg(feature = "ethernet-log")]
 use crate::usb::Error;
 
 /// Start, up to five firmware requests, USB host, enumeration, NIC setup and
