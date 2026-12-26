@@ -1,13 +1,10 @@
 use super::address_space::{self, AddressSpace, Pages};
 use super::page_table::ADDRESS_MASK;
 use super::{memory, physical, range, Pc};
+use crate::arch::x86_64::page_tables::{KERNEL_PD, KERNEL_PML4};
 use mantos_core::loader::{Layout, ProgramLoader};
 use mantos_core::process::Process;
 use mantos_core::program_memory::ProgramMemory;
-
-/// The tables of the kernel that all programs see too.
-const KERNEL_PML4: u64 = 0x70000;
-const KERNEL_PD: u64 = 0x72000;
 
 /// The physical memory of the PC.
 pub struct Ram;

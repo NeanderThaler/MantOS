@@ -4,26 +4,30 @@ This page describes the features and commands in the current source. The
 [architecture guide](architecture.md) explains the boot and memory layout. The
 [roadmap](roadmap.md) describes later work.
 
-## Features on both machines
+## Features of the three machines
 
-| Feature | PC (x86-64) | Raspberry Pi 1 B+ (ARMv6) |
-| --- | --- | --- |
-| Boot | 64-bit Rust kernel after the 32-bit pre-kernel | ARMv6 Rust firmware |
-| Processes | Shared scheduler and private page tables | Shared scheduler, ARM MMU, and RAM programs |
-| Files | FAT32 reads and writes | Kernel image and `/tmp` in memory; one FAT32 USB stick at `/usb` |
-| Files in memory | `/tmp`, empty after a restart | `/tmp`, empty after a restart |
-| Network | e1000, ARP, IPv4, TCP, UDP, DHCP, and DNS settings | USB Ethernet or serial link with the same shared stack |
-| Graphics | DISPI framebuffer and user-mode desktop | ST7789 display with `status` or a shell; kernel messages over HDMI |
-| Input | PS/2 keyboard and mouse | USB keyboards and mice, also behind the hub |
-| Shells | `K>` kernel shell and user-mode `msh` | `msh` over telnet, and with a USB keyboard on the small display |
-| Settings | YAML files in `/MantOS/conf` on the disk | The same files, part of the kernel image |
-| Modules | [Module manager](modules.md) with fallback versions | The same |
-| Storage | ATA/IDE PIO; USB/SATA BIOS boot with a volatile RAM disk snapshot | USB FAT32 at `/usb`; separate SD log images exist |
-| Compiler | `mrustc` sample program | Not included in the system image |
+| Feature | PC (x86-64) | Raspberry Pi 1 B+ (ARMv6) | Galaxy Tab S (ARMv7-A) |
+| --- | --- | --- | --- |
+| Boot | 64-bit Rust kernel after the 32-bit pre-kernel | ARM Rust kernel as firmware, started once from Linux | The same ARM kernel in the recovery partition |
+| Processes | Shared scheduler and private page tables | The same, with the ARM MMU | As on the Pi |
+| Files | FAT32 reads and writes on the boot disk; a USB stick read-only at `/usb` | Files of the kernel image; one writable FAT32 USB stick at `/usb` | Files of the kernel image; the microSD card read-only at `/sd` (FAT32, FAT16, exFAT) |
+| Files in memory | `/tmp`, empty after a restart | The same | `/tmp`; also files saved elsewhere in the image, until a restart |
+| Storage drivers | ATA/IDE PIO; USB/SATA BIOS boot with a RAM disk snapshot; USB mass storage | USB mass storage; the SD card only in separate log images | microSD controller |
+| Network | e1000 or Realtek; ARP, IPv4, TCP, UDP, DHCP, and DNS settings | USB Ethernet (a serial link in QEMU) with the same shared stack | Wi-Fi with WPA2-PSK and the same shared stack; needs the chip's firmware |
+| Graphics | DISPI or VESA framebuffer and user-mode desktop | ST7789 display with `status` or a shell; kernel messages over HDMI | 2560×1600 panel with the 2D accelerator and the desktop |
+| Input | PS/2 keyboard and mouse; USB keyboards and mice on xHCI | USB keyboards and mice, also behind the hub | Touch, on-screen keyboard and buttons |
+| Shells | `K>` kernel shell and user-mode `msh` | `msh` over telnet, and with a USB keyboard on the small display | `msh` over telnet, over the USB cable and in the desktop |
+| Settings | YAML files in `/MantOS/conf` on the disk | The same files, part of the kernel image | As on the Pi, but the programs which start are fixed |
+| Modules | [Module manager](modules.md) with fallback versions | The same | Not started |
+| New kernel from inside MantOS | `kernel install` and `kernel reload` | No | `kernel install` and `kernel reload` |
+| Compiler | `mrustc` sample program | Not included in the system image | Not included |
 
-The 32-bit pre-kernel's protected mode, legacy GDT and IDT, old drivers, bump
-allocator, `cls` and `meminfo` commands, and approximately 10 kHz timer are
-described in [pre-kernel.md](pre-kernel.md); they are not the runtime kernel.
+Telnet and the file server start only with a
+[system password](settings.md#system-password). The tablet's hardware and its
+limits are in [galaxy-tab.md](galaxy-tab.md).
+
+The 32-bit [pre-kernel](pre-kernel.md) only loads the runtime kernel; it has no
+shell of its own.
 
 ## Kernel shell
 
@@ -39,6 +43,7 @@ backspace, and Enter. An unrecognized nonempty command prints `Unknown command`.
 | `desktop` | Start the desktop program without blocking the shell; reject a duplicate |
 | `ps` | List process IDs and states |
 | `layout` | Reload the keyboard configuration and report the keyboard layout |
+| `usb` | Report what the USB controller found |
 
 The [MantOS Shell guide](programs/msh.md) lists the user shell commands.
 `msh` provides file navigation, program execution, `spawn`, `wait`, `ps`,
@@ -81,7 +86,8 @@ bash tools/run_tests.sh
 ```
 
 Pass `unit`, `pc-build`, `pi-build`, or `docs` to select parts. The script runs
-shared, x64, ARM, and test-bearing program crates, PC and Pi image builds,
+shared, x64, ARM, and test-bearing program crates, PC, Pi and tablet image
+builds,
 syscall and documentation checks, and hardware-independent Python tests. ARM
 host tests use an isolated source copy without firmware binaries. QEMU and
 physical-hardware tests are separate. The [tests workflow](../.github/workflows/tests.yml)
@@ -107,21 +113,21 @@ of the small display.
 
 ## Known limits
 
-- **Storage:** the ATA/IDE driver is only tested in QEMU, not on a real PC. FAT32 writes support existing files, new
-  8.3 files, folders and deletion in existing directories. The Pi system image mounts one FAT32 USB partition at `/usb`; physical-stick behavior is not tested.
-- **Memory:** the legacy 32-bit `free()` is a no-op. The Rust allocators use
-  E820 or the device-tree memory map and reserve kernel and device ranges.
-- **CPU state:** the pre-kernel does not explicitly enable A20. The Rust PC
-  kernel does use paging; the Pi kernel uses the ARM MMU and caches.
+- **Storage:** the ATA/IDE driver is only tested in QEMU, not on a real PC.
+  The Pi mounts one FAT32 USB partition at `/usb`; a physical stick is not
+  tested on the board. The PC only reads a stick, and the tablet writes on its
+  card only into files prepared for the log and for kernels.
+- **Memory:** the Rust allocators use the E820 map, the device tree or, on the
+  tablet, a fixed map, and reserve kernel and device ranges.
+- **CPU state:** stage 2 of the PC enables A20; the pre-kernel relies on it. The
+  Rust PC kernel uses paging; the ARM kernel uses the MMU and caches.
 - **Compiler:** `mrustc` supports a small Rust subset and is not full `rustc`.
-  It is not included in the Pi system image.
+  It is only on the PC.
 - **Execution:** the system is single-CPU. Console and driver locking is not
-  complete. Both targets apply ELF segment permissions to user pages and
+  complete. All targets apply ELF segment permissions to user pages and
   syscall buffer accesses.
-- **Pi input:** the HID decoder and queues are present, but the system image
-  does not provide an end-to-end local USB keyboard service.
-- **Pi lifetime:** the system image uses a watchdog time limit, and its memory files are lost at a restart. Files on a mounted USB stick persist. Board trials have separate recovery rules.
-- **Bootloader portability:** stage 1 uses CHS reads and a fixed load size.
-  Stage 2 FAT32 cluster handling is experimental.
-- **Legacy files:** some old sources are excluded from the current build. See
-  [pre-kernel.md](pre-kernel.md) for their role.
+- **Input:** a USB mouse is not tested on the Pi board.
+- **Lifetime:** the Pi system image uses a watchdog time limit and the tablet
+  image returns to LineageOS after a time; files in memory are lost at a restart.
+  Files on a mounted USB stick persist. Board trials have separate recovery rules.
+- **Bootloader:** stage 1 and stage 2 need extended BIOS disk reads and FAT32.
