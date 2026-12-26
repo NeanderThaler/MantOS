@@ -154,7 +154,7 @@ pub fn image<T: Target>(canvas: &Canvas, address: u64, pixels: u64, palette: u64
         return 0;
     };
     // SAFETY: The program may read all of it, and it does not run meanwhile.
-    let source = unsafe { &*source };
+    let source = &*source;
     canvas.draw_scaled((x, y, width, height), source, stride as usize, &colors, scale);
     1
 }

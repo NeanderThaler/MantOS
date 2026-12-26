@@ -1,20 +1,8 @@
-use core::sync::atomic::{AtomicU16, Ordering};
-
 use mantos_core::boot::{self, Checkpoint, Initialization, InitStage};
 use mantos_core::{MemoryError, MemoryRange};
 
 use crate::drivers::{framebuffer, keyboard, mouse, timer};
 use crate::process::allocator::{self, MemoryRegion};
-
-static KERNEL_SET: AtomicU16 = AtomicU16::new(0);
-
-pub fn set_kernel_set(value: u16) {
-    KERNEL_SET.store(value, Ordering::Release);
-}
-
-pub fn kernel_set() -> u16 {
-    KERNEL_SET.load(Ordering::Acquire)
-}
 
 pub struct Platform {
     network_ready: bool,
