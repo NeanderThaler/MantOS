@@ -6,7 +6,8 @@
 //! the addresses from 4 to 8 MiB are hidden while a process runs. RAM that starts
 //! at 0 has the kernel image there, which therefore keeps the first 8 MiB.
 
-use mantos_core::extra_memory::PageTables;
+use mantos_core::extra_memory::{self, Area, PageTables, Stack};
+use mantos_core::process::Process;
 
 use crate::platform::{MemoryLayout, LAYOUT};
 
@@ -32,7 +33,6 @@ pub const IMAGE_LIMIT: u64 = 64 * 1024 * 1024;
 /// except the lowest one: a program that needs even more must not go on.
 pub const STACK_PAGES: u32 = 4;
 /// Extra memory ends at 2 GiB, so that its addresses are positive numbers.
-#[cfg(target_arch = "arm")]
 const EXTRA_START: u64 = 0x4000_0000;
 const EXTRA_END: u64 = 0x8000_0000;
 /// Memory from here on is handed out.
@@ -160,12 +160,15 @@ pub trait Pages {
     fn forget(&self);
     /// Lets waiting interrupts happen.
     fn pause(&self) {}
+    /// The bytes that all programs share.
+    fn memory(&self) -> u64;
 }
 
 pub struct AddressSpace<'a, P> {
     sections: &'a mut Sections,
     pages: P,
-    tables: *mut u32,
+    /// The record which counts the tables and the extra pages.
+    process: *mut Process,
 }
 
 /// Whether a program may get stack at this address.
@@ -203,7 +206,7 @@ impl<P: Pages> AddressSpace<'_, P> {
             Some(table) => table,
             None => {
                 let Some(table) = self.pages.allocate() else { return false };
-                unsafe { *self.tables += 1 };
+                unsafe { (*self.process).page_table_pages += 1 };
                 self.connect(address, Some(table));
                 table
             }
@@ -239,7 +242,7 @@ impl<P: Pages> AddressSpace<'_, P> {
         self.pages.forget();
         // Only now can no table walk reach the table any more.
         if empty {
-            unsafe { *self.tables -= 1 };
+            unsafe { (*self.process).page_table_pages -= 1 };
             self.pages.free(table);
         }
         if !shared {
@@ -283,17 +286,8 @@ impl<P: Pages> AddressSpace<'_, P> {
     /// Removes a shared mapping without freeing its physical page.
     fn unmap_shared(&mut self, address: u32) -> bool { self.unmap_entry(address, true) }
 
-    /// Adds the page of stack at this address. Returns `false` if there is one
-    /// already, if none may be there, or if there is no memory.
-    fn grow_stack(&mut self, address: u32) -> bool {
-        is_stack(address)
-            && self.entry(address) == 0
-            && self.map_page(address, true, false).is_some()
-    }
-
-    /// Adds the pages of stack that a program names but has not used yet. Returns
-    /// their number.
-    fn prepare_stack(&mut self, address: u64, length: usize) -> u64 {
+    /// Adds the pages of stack that a program names but has not used yet.
+    fn prepare_stack(&mut self, address: u64, length: usize) {
         let (start, stack_end) = if address >= u64::from(LARGE_STACK_START) {
             (address, u64::from(LARGE_STACK_END))
         } else {
@@ -301,8 +295,9 @@ impl<P: Pages> AddressSpace<'_, P> {
         };
         let start = start & !(PAGE as u64 - 1);
         let end = address.saturating_add(length as u64).min(stack_end);
-        let pages = (start..end).step_by(PAGE);
-        pages.filter(|&page| self.grow_stack(page as u32)).count() as u64
+        for page in (start..end).step_by(PAGE) {
+            extra_memory::grow_stack(self, page);
+        }
     }
 
     /// Frees all memory of the program. It must not run any more.
@@ -318,33 +313,28 @@ impl<P: Pages> AddressSpace<'_, P> {
             }
             self.connect(address, None);
             self.pages.free(table);
-            unsafe { *self.tables -= 1 };
+            unsafe { (*self.process).page_table_pages -= 1 };
         }
-        unsafe { *self.tables = 0 };
+        unsafe { (*self.process).page_table_pages = 0 };
     }
 
     /// Whether the program may read, or also write, all of this memory. The
     /// kernel itself could access more, so it must ask first.
-    pub fn allows(&self, address: u64, length: usize, write: bool) -> bool {
-        let Some(end) = address.checked_add(length as u64) else {
-            return false;
-        };
-        let mut next = address;
-        while next < end {
-            if next >= EXTRA_END {
-                return false;
-            }
-            let access = self.entry(next as u32) & PAGE_ACCESS;
-            if access != PAGE_USER_WRITE && (write || access != PAGE_USER_READ) {
-                return false;
-            }
-            next = (next | (PAGE as u64 - 1)) + 1;
-        }
-        true
+    pub fn allows(&mut self, address: u64, length: usize, write: bool) -> bool {
+        extra_memory::may_access(self, address, length, write)
     }
 }
 
 impl<P: Pages> PageTables for AddressSpace<'_, P> {
+    fn record(&mut self) -> *mut Process {
+        self.process
+    }
+
+    fn area(&mut self) -> Area {
+        let next = unsafe { (*self.process).extra_next };
+        Area { start: EXTRA_START, end: EXTRA_END, next, memory: self.pages.memory() }
+    }
+
     fn is_free(&mut self, address: u64) -> bool {
         self.entry(address as u32) == 0
     }
@@ -353,12 +343,45 @@ impl<P: Pages> PageTables for AddressSpace<'_, P> {
         self.entry(address as u32) != 0
     }
 
-    fn map(&mut self, address: u64) -> bool {
-        self.map_page(address as u32, true, false).is_some()
+    fn map(&mut self, address: u64, writable: bool, executable: bool) -> bool {
+        self.map_page(address as u32, writable, executable).is_some()
     }
 
     fn unmap(&mut self, address: u64) -> bool {
         self.unmap_page(address as u32)
+    }
+
+    fn share(&mut self, address: u64, page: u64, writable: bool) -> bool {
+        u32::try_from(address)
+            .is_ok_and(|address| self.map_shared(address, page as u32, writable))
+    }
+
+    fn unshare(&mut self, address: u64) -> bool {
+        u32::try_from(address).is_ok_and(|address| self.unmap_shared(address))
+    }
+
+    fn guard(&mut self, address: u64) -> bool {
+        self.guard_page(address as u32)
+    }
+
+    fn is_guarded(&mut self, address: u64) -> bool {
+        self.is_guard(address as u32)
+    }
+
+    fn may_access(&mut self, address: u64, write: bool) -> bool {
+        if address >= EXTRA_END {
+            return false;
+        }
+        let access = self.entry(address as u32) & PAGE_ACCESS;
+        access == PAGE_USER_WRITE || (!write && access == PAGE_USER_READ)
+    }
+
+    fn is_stack(&mut self, address: u64) -> bool {
+        u32::try_from(address).is_ok_and(is_stack)
+    }
+
+    fn has_stack_page(&mut self, address: u64) -> bool {
+        self.entry(address as u32) != 0
     }
 
     fn pause(&mut self) {
@@ -374,10 +397,8 @@ mod hardware {
     use core::ptr::{addr_of, addr_of_mut};
 
     use mantos_core::blocks::{order_for, BlockAccess, BlockAllocator};
-    use mantos_core::extra_memory::{self, Area};
     use mantos_core::pages::MemoryRegion;
-    use mantos_core::runtime::{self, ERROR_BUSY};
-    use mantos_core::process::Process;
+    use mantos_core::program_memory::{self, ProgramMemory};
 
     use super::*;
     use crate::cpu::{self, write_back};
@@ -401,7 +422,7 @@ mod hardware {
     static mut ALLOCATOR: BlockAllocator = BlockAllocator::new();
 
     /// All memory of the board, at its physical address.
-    struct Ram;
+    pub struct Ram;
 
     impl BlockAccess for Ram {
         fn read(&mut self, page: u64, word: usize) -> u64 {
@@ -457,19 +478,31 @@ mod hardware {
         fn pause(&self) {
             handle_pending();
         }
+
+        fn memory(&self) -> u64 {
+            total()
+        }
     }
 
     const SPACE_ORDER: usize = order_for(size_of::<Sections>());
 
-    fn space(directory: usize, tables: *mut u32) -> AddressSpace<'static, Ram> {
-        AddressSpace { sections: unsafe { &mut *(directory as *mut Sections) }, pages: Ram, tables }
+    fn space(directory: usize, process: *mut Process) -> AddressSpace<'static, Ram> {
+        AddressSpace { sections: unsafe { &mut *(directory as *mut Sections) }, pages: Ram, process }
     }
 
     fn space_of(process: *mut Process) -> AddressSpace<'static, Ram> {
-        space(
-            unsafe { (*process).page_directory } as usize,
-            unsafe { core::ptr::addr_of_mut!((*process).page_table_pages) },
-        )
+        space(unsafe { (*process).page_directory } as usize, process)
+    }
+
+    impl ProgramMemory for crate::process::Pi {
+        type Tables = AddressSpace<'static, Ram>;
+
+        fn with_tables<R>(
+            process: *mut Process,
+            operation: impl FnOnce(&mut Self::Tables) -> R,
+        ) -> R {
+            operation(&mut space_of(process))
+        }
     }
 
     /// Memory for the kernel: `4096 << order` bytes, aligned to their size.
@@ -694,129 +727,9 @@ mod hardware {
         free_block(directory as *mut u8, SPACE_ORDER);
     }
 
-    fn area(process: *mut Process) -> Area {
-        let next = unsafe { (*process).extra_next };
-        Area { start: EXTRA_START, end: EXTRA_END, next, memory: total() }
-    }
-
-    pub fn shared_range(process: *mut Process, pages: usize) -> Option<u64> {
-        let size = (pages as u64).checked_mul(PAGE as u64)?;
-        crate::sched::hold();
-        let status = interrupt_save();
-        let range = extra_memory::find_range(&mut space_of(process), &area(process), size);
-        interrupt_restore(status);
-        crate::sched::release();
-        range
-    }
-
-    pub fn map_shared(process: *mut Process, address: u64, page: *mut u8, writable: bool) -> bool {
-        if address > u32::MAX as u64 {
-            return false;
-        }
-        crate::sched::hold();
-        let status = interrupt_save();
-        let mapped = space_of(process).map_shared(address as u32, page as u32, writable);
-        interrupt_restore(status);
-        crate::sched::release();
-        mapped
-    }
-
-    pub fn unmap_shared(process: *mut Process, owner: u32, address: u64) -> bool {
-        if address > u32::MAX as u64 {
-            return false;
-        }
-        crate::sched::hold();
-        let status = interrupt_save();
-        let unmapped = !runtime::user_range_busy::<crate::process::Pi>(owner, address, PAGE as u64)
-            && space_of(process).unmap_shared(address as u32);
-        interrupt_restore(status);
-        crate::sched::release();
-        unmapped
-    }
-
-    /// Lets the running process have more memory. See [`extra_memory::map`].
-    pub fn map(process: *mut Process, length: u64) -> i64 {
-        crate::sched::hold();
-        let status = interrupt_save();
-        let mut area = area(process);
-        let address = extra_memory::map(&mut space_of(process), &mut area, length);
-        if address > 0 {
-            unsafe {
-                (*process).extra_next = area.next;
-                (*process).extra_pages += length.div_ceil(PAGE as u64);
-            }
-        }
-        interrupt_restore(status);
-        crate::sched::release();
-        address
-    }
-
-    /// Takes extra memory back. See [`extra_memory::unmap`].
-    pub fn unmap(process: *mut Process, address: u64, length: u64) -> i64 {
-        crate::sched::hold();
-        let status = interrupt_save();
-        let result = if runtime::user_range_busy::<crate::process::Pi>(
-            crate::process::current_id(),
-            address,
-            length,
-        ) {
-            i64::from(ERROR_BUSY)
-        } else {
-            let area = area(process);
-            extra_memory::unmap(&mut space_of(process), &area, address, length)
-        };
-        if result == 0 {
-            unsafe { (*process).extra_pages -= length.div_ceil(PAGE as u64) };
-        }
-        interrupt_restore(status);
-        crate::sched::release();
-        result
-    }
-
-    /// Closes one page of extra memory to its program.
-    pub fn guard(process: *mut Process, address: u64) -> i64 {
-        crate::sched::hold();
-        let status = interrupt_save();
-        let result = if runtime::user_range_busy::<crate::process::Pi>(
-            crate::process::current_id(),
-            address,
-            PAGE as u64,
-        ) {
-            i64::from(ERROR_BUSY)
-        } else {
-            let area = area(process);
-            if address & (PAGE as u64 - 1) != 0 || address < area.start || address >= area.end {
-                extra_memory::INVALID
-            } else {
-                let mut space = space_of(process);
-                if !space.is_mapped(address) || !space.guard_page(address as u32) {
-                    extra_memory::NOT_MAPPED
-                } else {
-                    0
-                }
-            }
-        };
-        interrupt_restore(status);
-        crate::sched::release();
-        result
-    }
-
-    pub fn is_guard(process: *mut Process, address: u32) -> bool {
-        let status = interrupt_save();
-        let guarded = space_of(process).is_guard(address);
-        interrupt_restore(status);
-        guarded
-    }
-
     /// Gives a program more stack. Returns `false` if it cannot continue.
-    pub fn grow_stack(process: *mut Process, address: u32) -> bool {
-        crate::sched::hold();
-        let status = interrupt_save();
-        let grown = space_of(process).grow_stack(address);
-        unsafe { (*process).extra_pages += u64::from(grown) };
-        interrupt_restore(status);
-        crate::sched::release();
-        grown
+    pub fn grow_stack(address: u32) -> bool {
+        program_memory::grow_stack::<crate::process::Pi>(address.into()) == Stack::Grown
     }
 
     /// All pages of programs, and of the kernel for them.
@@ -837,8 +750,7 @@ mod hardware {
         crate::sched::hold();
         let status = interrupt_save();
         let mut space = space_of(process);
-        let grown = space.prepare_stack(address, length);
-        unsafe { (*process).extra_pages += grown };
+        space.prepare_stack(address, length);
         let allowed = space.allows(address, length, write);
         interrupt_restore(status);
         crate::sched::release();
@@ -916,14 +828,26 @@ mod tests {
 
         fn publish(&self, _: &[u32]) {}
         fn forget(&self) {}
+
+        fn memory(&self) -> u64 {
+            1 << 30
+        }
     }
 
     fn space(limit: usize) -> AddressSpace<'static, Fake> {
         AddressSpace {
             sections: Box::leak(Box::new(Sections([0; SECTIONS]))),
             pages: Fake { limit, next: 0x100_0000, pages: BTreeMap::new() },
-            tables: Box::leak(Box::new(0)),
+            process: Box::leak(Box::new(Process::EMPTY)),
         }
+    }
+
+    fn counted(space: &AddressSpace<'static, Fake>) -> u64 {
+        unsafe { (*space.process).extra_pages }
+    }
+
+    fn grow(space: &mut AddressSpace<'static, Fake>, address: u32) -> Stack {
+        extra_memory::grow_stack(space, address.into())
     }
 
     #[test]
@@ -969,21 +893,24 @@ mod tests {
     fn a_stack_grows_down_to_its_guard_page() {
         let mut space = space(9);
         space.map_page(STACK_END - 0x1000, true, false).unwrap();
-        assert!(!space.grow_stack(STACK_END - 1), "it is there already");
-        assert!(space.grow_stack(STACK_END - 0x3001));
+        assert_eq!(grow(&mut space, STACK_END - 1), Stack::There);
+        assert_eq!(grow(&mut space, STACK_END - 0x3001), Stack::Grown);
         assert!(space.entry(STACK_END - 0x4000) != 0);
         // The program names memory from inside one page to inside another.
-        assert_eq!(space.prepare_stack(0x7f_cfff, 0x3000), 2);
+        space.prepare_stack(0x7f_cfff, 0x3000);
+        assert_eq!(counted(&space), 3, "one before and two now");
         assert!(space.allows(0x7f_cfff, 0x3000, true));
         for outside in [STACK_START, STACK_START + 0xfff, STACK_END, STACK_START - 1, 0] {
-            assert!(!space.grow_stack(outside), "{outside:#x}");
+            assert_eq!(grow(&mut space, outside), Stack::Refused, "{outside:#x}");
         }
-        assert_eq!(space.prepare_stack(0, 0x40_0000), 0);
-        assert_eq!(space.prepare_stack(STACK_END.into(), usize::MAX), 0);
-        assert!(space.grow_stack(STACK_START + 0x1000));
+        space.prepare_stack(0, 0x40_0000);
+        space.prepare_stack(STACK_END.into(), usize::MAX);
+        assert_eq!(counted(&space), 3);
+        assert_eq!(grow(&mut space, STACK_START + 0x1000), Stack::Grown);
         // No memory: four pages of stack, one for their table, and four others.
         while space.pages.allocate().is_some() {}
-        assert!(!space.grow_stack(STACK_START + 0x2000));
+        assert_eq!(grow(&mut space, STACK_START + 0x2000), Stack::Refused);
+        assert_eq!(counted(&space), 4);
         assert_eq!(space.entry(STACK_START + 0x2000), 0);
     }
 
@@ -992,10 +919,10 @@ mod tests {
         let mut space = space(4);
         assert!(!space.unmap_page(0x4000_0000));
         for address in [0x4000_0000, 0x403f_f000] {
-            assert!(space.map(address));
+            assert!(space.map(address, true, false));
         }
         // Another table and its page would need two.
-        assert!(!space.map(0x4040_0000));
+        assert!(!space.map(0x4040_0000, true, false));
         assert_eq!(space.pages.pages.len(), 3, "a failure leaves nothing behind");
         assert!(space.unmap(0x403f_f000));
         assert!(!space.unmap(0x403f_f000));
@@ -1008,8 +935,8 @@ mod tests {
     #[test]
     fn guarded_pages_stay_mapped_until_they_are_released() {
         let mut guarded = space(3);
-        assert!(guarded.map(0x4000_0000));
-        assert!(guarded.map(0x4000_1000));
+        assert!(guarded.map(0x4000_0000, true, false));
+        assert!(guarded.map(0x4000_1000, true, false));
         assert!(guarded.guard_page(0x4000_0000));
         assert!(guarded.guard_page(0x4000_0000));
         assert!(!guarded.guard_page(0x4000_3000));
@@ -1028,7 +955,7 @@ mod tests {
         assert!(guarded.pages.pages.is_empty());
 
         let mut released = space(2);
-        assert!(released.map(0x4000_0000));
+        assert!(released.map(0x4000_0000, true, false));
         assert!(released.guard_page(0x4000_0000));
         released.release();
         assert!(released.pages.pages.is_empty());

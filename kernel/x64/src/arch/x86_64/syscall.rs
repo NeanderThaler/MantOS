@@ -1,5 +1,6 @@
 //! Reads the registers of a system call and answers those that need a PC driver.
 
+use mantos_core::program_memory;
 use mantos_core::runtime::Target;
 use mantos_core::switching::Hardware;
 use mantos_core::screen;
@@ -43,9 +44,9 @@ fn kernel_reload(address: u64, digest_address: u64) -> u64 {
 #[no_mangle]
 pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
     match number {
-        SYS_MEMORY_MAP => crate::process::anonymous::map(arg1) as u64,
-        SYS_MEMORY_UNMAP => crate::process::anonymous::unmap(arg1, arg2) as u64,
-        SYS_MEMORY_GUARD => crate::process::anonymous::guard(arg1) as u64,
+        SYS_MEMORY_MAP => program_memory::map::<Pc>(arg1) as u64,
+        SYS_MEMORY_UNMAP => program_memory::unmap::<Pc>(arg1, arg2) as u64,
+        SYS_MEMORY_GUARD => program_memory::guard::<Pc>(arg1) as u64,
         SYS_RANDOM => crate::random::call(arg1, arg2, arg3),
         SYS_RESTART => crate::process::restart(),
         SYS_KERNEL_INSTALL => kernel_install(arg1),

@@ -1,9 +1,11 @@
 pub use super::allocator::PAGE_SIZE;
 use super::page_table::ADDRESS_MASK;
 use super::range::stack_page_allowed;
-use super::{page_table, physical, range};
+use super::{page_table, physical, range, Pc};
+use mantos_core::extra_memory::Stack;
 use mantos_core::files::FileSystem;
 use mantos_core::process::Process;
+use mantos_core::program_memory;
 
 pub use range::STACK_END as USER_STACK_TOP;
 
@@ -166,17 +168,7 @@ fn current_cr3() -> u64 {
 }
 
 pub fn grow_stack(address: u64) -> bool {
-    crate::sched::hold();
-    if !stack_page_allowed(address) {
-        crate::sched::release();
-        return false;
-    }
-    let flags = crate::sched::interrupt_save();
-    let result = crate::process::current_record()
-        .is_some_and(|process| super::anonymous::grow_stack(process, address));
-    crate::sched::interrupt_restore(flags);
-    crate::sched::release();
-    result
+    program_memory::grow_stack::<Pc>(address) != Stack::Refused
 }
 
 fn user_page_mapped(address: u64) -> bool {
