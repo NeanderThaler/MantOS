@@ -1942,21 +1942,42 @@ pub fn qca9377_probe() {
 }
 
 /// Starts the interface of the firmware and lists the networks it hears.
+/// Keep its protocol buffers out of the USB probe's stack frame.
 #[cfg(qca_firmware)]
+#[inline(never)]
 fn qca9377_connect() {
     use crate::drivers::qca9377::station::{Networks, Station};
     static mut TRANSPORT: QcaTransport = QcaTransport;
     static mut FRAME: [u8; 4096] = [0; 4096];
+    static mut MESSAGES: [[u8; 4096]; 4] = [[0; 4096]; 4];
+    static mut MESSAGE_SERVICES: [crate::drivers::qca9377::client::Service; 4] =
+        [crate::drivers::qca9377::client::Service::Other(0); 4];
+    static mut MESSAGE_LENGTHS: [usize; 4] = [0; 4];
+    static mut NETWORKS: Networks = Networks::new();
     // SAFETY: Only the thread which starts USB runs this, once.
-    let (transport, frame) = unsafe {
-        (&mut *core::ptr::addr_of_mut!(TRANSPORT), &mut *core::ptr::addr_of_mut!(FRAME))
+    let (transport, frame, messages, message_services, message_lengths, networks) = unsafe {
+        (
+            &mut *core::ptr::addr_of_mut!(TRANSPORT),
+            &mut *core::ptr::addr_of_mut!(FRAME),
+            &mut *core::ptr::addr_of_mut!(MESSAGES),
+            &mut *core::ptr::addr_of_mut!(MESSAGE_SERVICES),
+            &mut *core::ptr::addr_of_mut!(MESSAGE_LENGTHS),
+            &mut *core::ptr::addr_of_mut!(NETWORKS),
+        )
     };
-    let mut networks = Networks::new();
-    let result = Station::start(transport, frame, &mut Console).and_then(|mut station| {
+    let result = Station::start(
+        transport,
+        frame,
+        messages,
+        message_services,
+        message_lengths,
+        &mut Console,
+    )
+    .and_then(|mut station| {
         let [a, b, c, d, e, f] = station.address;
         let _ = writeln!(Console, "wifi: address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
         station.create()?;
-        station.scan(&mut networks, &mut Console)
+        station.scan(networks, &mut Console)
     });
     if let Err(error) = result {
         let _ = writeln!(Console, "wifi: {}", error.0);

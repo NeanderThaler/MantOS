@@ -54,9 +54,9 @@ const ALLOW_VHT: u32 = 1 << 12;
 pub struct Station<'a, T: Transport> {
     client: Client<'a, T>,
     frame: &'a mut [u8; FRAME_BYTES],
-    messages: [MessageBuffer; MESSAGE_QUEUE],
-    message_services: [client::Service; MESSAGE_QUEUE],
-    message_lengths: [usize; MESSAGE_QUEUE],
+    messages: &'a mut [MessageBuffer; MESSAGE_QUEUE],
+    message_services: &'a mut [client::Service; MESSAGE_QUEUE],
+    message_lengths: &'a mut [usize; MESSAGE_QUEUE],
     message_first: usize,
     message_count: usize,
     pub address: [u8; 6],
@@ -130,9 +130,14 @@ where
     T::Error: core::fmt::Debug,
 {
     /// Connects the services of the started firmware and initializes it.
+    /// Keep the message queue out of the caller's stack frame.
+    #[inline(never)]
     pub fn start(
         transport: &'a mut T,
         frame: &'a mut [u8; FRAME_BYTES],
+        messages: &'a mut [MessageBuffer; MESSAGE_QUEUE],
+        message_services: &'a mut [client::Service; MESSAGE_QUEUE],
+        message_lengths: &'a mut [usize; MESSAGE_QUEUE],
         log: &mut impl Write,
     ) -> Result<Self, Failed> {
         let mut client = Client::new(transport);
@@ -147,9 +152,9 @@ where
         let mut station = Self {
             client,
             frame,
-            messages: [[0; MESSAGE_BYTES]; MESSAGE_QUEUE],
-            message_services: [client::Service::Other(0); MESSAGE_QUEUE],
-            message_lengths: [0; MESSAGE_QUEUE],
+            messages,
+            message_services,
+            message_lengths,
             message_first: 0,
             message_count: 0,
             address: [0; 6],
@@ -849,8 +854,19 @@ mod tests {
         transport.completion = Some(scan_event(SCAN_COMPLETED | 0x4, 0));
         transport.now = 1500;
         let mut frame = [0; FRAME_BYTES];
+        let mut messages = [[0; MESSAGE_BYTES]; MESSAGE_QUEUE];
+        let mut message_services = [client::Service::Other(0); MESSAGE_QUEUE];
+        let mut message_lengths = [0; MESSAGE_QUEUE];
         let mut log = std::string::String::new();
-        let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+        let mut station = Station::start(
+            &mut transport,
+            &mut frame,
+            &mut messages,
+            &mut message_services,
+            &mut message_lengths,
+            &mut log,
+        )
+        .unwrap();
         let mut networks = Networks::new();
         station.scan(&mut networks, &mut log).unwrap();
         let scans: Vec<_> = transport
@@ -878,8 +894,19 @@ mod tests {
         ]);
         transport.now = 1500;
         let mut frame = [0; FRAME_BYTES];
+        let mut messages = [[0; MESSAGE_BYTES]; MESSAGE_QUEUE];
+        let mut message_services = [client::Service::Other(0); MESSAGE_QUEUE];
+        let mut message_lengths = [0; MESSAGE_QUEUE];
         let mut log = std::string::String::new();
-        let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+        let mut station = Station::start(
+            &mut transport,
+            &mut frame,
+            &mut messages,
+            &mut message_services,
+            &mut message_lengths,
+            &mut log,
+        )
+        .unwrap();
         let mut networks = Networks::new();
         assert!(station.scan(&mut networks, &mut log).is_err());
         assert!(log.contains("the scan did not finish") || log.contains("management frames"));
@@ -936,8 +963,19 @@ mod tests {
             version,
         ]);
         let mut frame = [0; FRAME_BYTES];
+        let mut messages = [[0; MESSAGE_BYTES]; MESSAGE_QUEUE];
+        let mut message_services = [client::Service::Other(0); MESSAGE_QUEUE];
+        let mut message_lengths = [0; MESSAGE_QUEUE];
         let mut log = std::string::String::new();
-        let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+        let mut station = Station::start(
+            &mut transport,
+            &mut frame,
+            &mut messages,
+            &mut message_services,
+            &mut message_lengths,
+            &mut log,
+        )
+        .unwrap();
         assert_eq!(station.message_count, 2);
         let (id, length) = station
             .take_message(client::Service::Wmi, Some(0x7777))
@@ -963,9 +1001,19 @@ mod tests {
             frame(3, &[htt::VERSION_RESPONSE, 1, 3, 0]),
         ]);
         let mut frame = [0; FRAME_BYTES];
+        let mut messages = [[0; MESSAGE_BYTES]; MESSAGE_QUEUE];
+        let mut message_services = [client::Service::Other(0); MESSAGE_QUEUE];
+        let mut message_lengths = [0; MESSAGE_QUEUE];
         let mut log = std::string::String::new();
         assert_eq!(
-            Station::start(&mut transport, &mut frame, &mut log)
+            Station::start(
+                &mut transport,
+                &mut frame,
+                &mut messages,
+                &mut message_services,
+                &mut message_lengths,
+                &mut log,
+            )
                 .err()
                 .map(|error| error.0),
             Some("unsupported HTT version")
@@ -986,8 +1034,19 @@ mod tests {
                 scan_event(SCAN_COMPLETED, reason),
             ]);
             let mut frame = [0; FRAME_BYTES];
+            let mut messages = [[0; MESSAGE_BYTES]; MESSAGE_QUEUE];
+            let mut message_services = [client::Service::Other(0); MESSAGE_QUEUE];
+            let mut message_lengths = [0; MESSAGE_QUEUE];
             let mut log = std::string::String::new();
-            let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+            let mut station = Station::start(
+                &mut transport,
+                &mut frame,
+                &mut messages,
+                &mut message_services,
+                &mut message_lengths,
+                &mut log,
+            )
+            .unwrap();
             let mut networks = Networks::new();
             let result = station.scan(&mut networks, &mut log);
             match expected {
@@ -1009,8 +1068,19 @@ mod tests {
             wmi_event(wmi::SCAN_EVENT, &element(wmi::TAG_SCAN_EVENT, &[2, 0, 0, 0])),
         ]);
         let mut frame = [0; FRAME_BYTES];
+        let mut messages = [[0; MESSAGE_BYTES]; MESSAGE_QUEUE];
+        let mut message_services = [client::Service::Other(0); MESSAGE_QUEUE];
+        let mut message_lengths = [0; MESSAGE_QUEUE];
         let mut log = std::string::String::new();
-        let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+        let mut station = Station::start(
+            &mut transport,
+            &mut frame,
+            &mut messages,
+            &mut message_services,
+            &mut message_lengths,
+            &mut log,
+        )
+        .unwrap();
         let mut networks = Networks::new();
         assert_eq!(
             station.scan(&mut networks, &mut log).unwrap_err().0,
