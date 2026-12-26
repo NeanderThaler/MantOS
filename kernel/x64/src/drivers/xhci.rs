@@ -164,15 +164,7 @@ fn send_keys(events: KeyEvents) {
 
 fn send_mouse(event: MouseEvent) {
     let saved = crate::sched::interrupt_save();
-    mouse::enqueue(mouse::MouseEvent {
-        dx: event.dx,
-        dy: event.dy,
-        left: event.left,
-        right: event.right,
-        middle: event.middle,
-        overflow: event.overflow,
-        wheel: event.wheel,
-    });
+    mouse::enqueue(event);
     crate::sched::interrupt_restore(saved);
 }
 

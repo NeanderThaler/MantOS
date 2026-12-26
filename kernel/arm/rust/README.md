@@ -149,7 +149,7 @@ To verify a later approved run from Linux, [pi_panel.py](../../../tools/pi_panel
 make arm-hid
 ```
 
-This builds `mantos-hid.bin` under `target/hid/`. It enumerates a root device or the B+ hub, polls boot keyboard and mouse reports, and fills the bounded input queues in [input.rs](src/input.rs). It does not start the scheduler or install input system calls. It is not an end-to-end input service.
+This builds `mantos-hid.bin` under `target/hid/`. It enumerates a root device or the B+ hub, polls boot keyboard and mouse reports, and fills the bounded input queues through [input.rs](src/input.rs). It does not start the scheduler or install input system calls. It is not an end-to-end input service.
 
 `build.py --hid --check` is intentionally unsupported. A USB peripheral model is required before adding that check. The image writes `HID_RESULT` for inspection and then stalls, so the watchdog resets it after about 12 seconds. No physical USB input pass is claimed here.
 
