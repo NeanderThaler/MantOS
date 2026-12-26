@@ -33,6 +33,7 @@
 | [process.rs](src/process.rs) | Process records and lifecycle rules |
 | [runtime.rs](src/runtime.rs) | Process operations through the target interface |
 | [sched.rs](src/sched.rs) | Thread scheduling, sleeping, waking and events |
+| [screen.rs](src/screen.rs) | Which program has the screen, and the graphics calls |
 | [switching.rs](src/switching.rs) | Starting, switching and ending threads on a machine |
 | [syscall.rs](src/syscall.rs) | System-call numbers and shared dispatch |
 | [table.rs](src/table.rs) | Growing tables whose entries never move |

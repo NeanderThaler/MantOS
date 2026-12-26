@@ -13,6 +13,8 @@ use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use mantos_core::font::LargeFont;
 use mantos_core::graphics::{self, Canvas, DirtyRegion, GraphicsInfo, CURSOR_SIZE};
+use mantos_core::hid::MouseEvent;
+use mantos_core::screen::{Claim, Owners, Screen};
 
 use crate::console::Console;
 use crate::driver::DriverError;
@@ -40,7 +42,7 @@ const STATUS: usize = 1;
 
 static mut STATUS_PIXELS: [u32; SIZE * SIZE] = [0; SIZE * SIZE];
 static mut CANVASES: [Canvas; 2] = [Canvas::EMPTY, Canvas::EMPTY];
-static mut OWNERS: [u32; 2] = [0; 2];
+static OWNERS: Owners<2> = Owners::new();
 /// One enlarged row, filled and copied with interrupts disabled.
 static mut LINE: [u32; SIZE * SCALE] = [0; SIZE * SCALE];
 /// The process which gets the desktop's picture.
@@ -152,7 +154,7 @@ pub fn reserve_desktop(process: u32) {
 
 /// Whether what is typed on the keyboard is for this process.
 pub fn input_allowed(process: u32) -> bool {
-    unsafe { process != 0 && OWNERS[DESKTOP] == process }
+    OWNERS.owns(DESKTOP, process)
 }
 
 /// Gives a picture to a process, unless another one has it or there is none.
@@ -163,8 +165,7 @@ pub fn acquire(process: u32) -> Option<&'static Canvas> {
         } else {
             STATUS
         };
-        if OWNERS[number] == 0 && process != 0 && READY {
-            OWNERS[number] = process;
+        if READY && OWNERS.claim(number, process) == Claim::New {
             let canvas = &(*addr_of!(CANVASES))[number];
             canvas.mark_dirty(canvas.bounds());
         }
@@ -174,13 +175,9 @@ pub fn acquire(process: u32) -> Option<&'static Canvas> {
 
 /// The picture of this process, if it has one.
 pub fn canvas_of(process: u32) -> Option<&'static Canvas> {
-    unsafe {
-        let owners = &*addr_of!(OWNERS);
-        let number = owners
-            .iter()
-            .position(|&owner| owner == process && process != 0)?;
-        Some(&(*addr_of!(CANVASES))[number])
-    }
+    let number = OWNERS.picture_of(process)?;
+    // SAFETY: Only `initialize` writes the canvases, before programs can own one.
+    Some(unsafe { &(*addr_of!(CANVASES))[number] })
 }
 
 /// The desktop's picture, if it is this process'.
@@ -190,12 +187,36 @@ fn desktop_of(process: u32) -> Option<&'static Canvas> {
 
 /// The last picture stays visible.
 pub fn release(process: u32) {
-    unsafe {
-        for owner in &mut *addr_of_mut!(OWNERS) {
-            if *owner == process {
-                *owner = 0;
-            }
-        }
+    OWNERS.release(process);
+}
+
+/// The screen, as the graphics calls of programs see it. The desktop's picture
+/// always fills it, so no other size is offered.
+pub struct Display;
+
+impl Screen for Display {
+    fn acquire(process: u32) -> Option<&'static Canvas> {
+        acquire(process)
+    }
+
+    fn canvas_of(process: u32) -> Option<&'static Canvas> {
+        canvas_of(process)
+    }
+
+    fn present(canvas: &'static Canvas) -> bool {
+        present(canvas)
+    }
+
+    fn read_mouse() -> Option<MouseEvent> {
+        crate::input::read_mouse()
+    }
+
+    fn scale(process: u32) -> Option<u32> {
+        Some(canvas_of(process).map_or(1, Canvas::scale))
+    }
+
+    fn move_cursor(process: u32, x: i32, y: i32, color: u32) -> bool {
+        move_cursor(process, x, y, color)
     }
 }
 
@@ -420,11 +441,6 @@ pub fn present(canvas: &Canvas) -> bool {
     canvas.clear_dirty();
     unsafe { write_volatile(addr_of_mut!(PICTURES), PICTURES.wrapping_add(1)) };
     true
-}
-
-/// The desktop's picture always fills the screen, so no other size is offered.
-pub fn set_mode(_process: u32, _width: u64, _height: u64) -> bool {
-    false
 }
 
 /// Shows what changed and moves the pointer.

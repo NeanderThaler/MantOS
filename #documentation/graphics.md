@@ -5,6 +5,10 @@ works on a canvas in memory. The target owns the canvas and presents it to a
 display. Programs use the graphics system calls listed in
 [syscalls.md](syscalls.md#graphics-and-mouse).
 
+[screen.rs](../kernel/shared/src/screen.rs) decides which program has the screen
+and answers these calls. Each machine only provides the `Screen` trait: the
+picture of a program, presenting it, and the mode and pointer where it has them.
+
 ## PC framebuffer
 
 The 32-bit [pre-kernel graphics probe](../boot/kernelCpp/Graphics.cpp) records

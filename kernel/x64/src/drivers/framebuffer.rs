@@ -1,10 +1,12 @@
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use mantos_core::font;
 use mantos_core::graphics::{self, Canvas, GraphicsInfo};
+use mantos_core::hid::MouseEvent;
+use mantos_core::screen::{Claim, Owners, Screen};
 
 use crate::drivers::port::{inw, outw};
-use crate::drivers::{text_mode, vga};
+use crate::drivers::{mouse, text_mode, vga};
 
 const GRAPHICS_INFO_ADDRESS: usize = 0x8000;
 const GRAPHICS_INFO_MAGIC: u32 = 0x4D474658;
@@ -301,7 +303,7 @@ static mut FRAMEBUFFER: Framebuffer = Framebuffer::EMPTY;
 static mut CURSOR_POSITION: (i32, i32, u32) = (0, 0, 0);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
-static GRAPHICS_OWNER: AtomicU32 = AtomicU32::new(0);
+static OWNER: Owners<1> = Owners::new();
 
 /// The text screen is stored behind the largest possible frame while graphics
 /// are active.
@@ -446,7 +448,7 @@ pub fn show_console() {
     if !draws_console() {
         return;
     }
-    GRAPHICS_OWNER.store(0, Ordering::Release);
+    OWNER.clear();
     clear_screen();
     refresh_console();
 }
@@ -584,35 +586,19 @@ pub fn move_cursor(x: i32, y: i32, color: u32) -> bool {
 }
 
 pub fn acquire_graphics(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    let owner = GRAPHICS_OWNER.load(Ordering::Acquire);
-    if owner == pid {
-        return true;
-    }
-    if owner != 0 {
-        return false;
-    }
-    GRAPHICS_OWNER
-        .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
+    OWNER.claim(0, pid) != Claim::Refused
 }
 
 pub fn owns_graphics(pid: u32) -> bool {
-    pid != 0 && GRAPHICS_OWNER.load(Ordering::Acquire) == pid
+    OWNER.owns(0, pid)
 }
 
 pub fn input_allowed(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    let owner = GRAPHICS_OWNER.load(Ordering::Acquire);
-    owner == 0 || owner == pid
+    OWNER.input_open(0, pid)
 }
 
 pub fn graphics_owner() -> u32 {
-    GRAPHICS_OWNER.load(Ordering::Acquire)
+    OWNER.owner(0)
 }
 
 /// Gives up graphics and returns to the text screen if `pid` was using them.
@@ -633,7 +619,51 @@ pub fn release_graphics(pid: u32) {
     if draws_console() {
         clear_screen();
     }
-    GRAPHICS_OWNER.store(0, Ordering::Release);
+    OWNER.release(pid);
+}
+
+/// The screen, as the graphics calls of programs see it. The picture of a
+/// program is the back buffer.
+pub struct Display;
+
+impl Screen for Display {
+    fn acquire(pid: u32) -> Option<&'static Canvas> {
+        if !acquire_graphics(pid) {
+            return None;
+        }
+        let framebuffer = prepare().then(get).flatten();
+        if framebuffer.is_none() {
+            release_graphics(pid);
+        }
+        framebuffer.map(Framebuffer::back_buffer)
+    }
+
+    fn canvas_of(pid: u32) -> Option<&'static Canvas> {
+        if !owns_graphics(pid) || !prepare() {
+            return None;
+        }
+        get().map(Framebuffer::back_buffer)
+    }
+
+    fn present(_: &'static Canvas) -> bool {
+        ensure_initialized() && get().is_some_and(Framebuffer::present)
+    }
+
+    fn read_mouse() -> Option<MouseEvent> {
+        mouse::read()
+    }
+
+    fn supports_mode(width: u32, height: u32) -> bool {
+        supports_mode(width, height)
+    }
+
+    fn set_mode(pid: u32, width: u32, height: u32) -> bool {
+        owns_graphics(pid) && set_mode(width, height)
+    }
+
+    fn move_cursor(pid: u32, x: i32, y: i32, color: u32) -> bool {
+        owns_graphics(pid) && ensure_initialized() && move_cursor(x, y, color)
+    }
 }
 
 #[cfg(test)]
