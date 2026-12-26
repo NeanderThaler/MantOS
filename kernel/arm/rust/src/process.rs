@@ -131,36 +131,11 @@ impl Target for Pi {
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
         let _ = path;
         if length == 0 || length as u64 > memory::IMAGE_LIMIT { return Err(ERROR_INVALID); }
-        memory::load_reader(|offset, output| {
-            let mut page = first;
-            for _ in 0..offset / 4080 {
-                if page == 0 { return None; }
-                page = unsafe { *(page as *const u64) };
-            }
-            let mut within = (offset % 4080) as usize;
-            let count = output.len().min(length.saturating_sub(offset as usize));
-            let mut copied = 0;
-            while copied < count {
-                if within == 4080 {
-                    if page == 0 { return None; }
-                    page = unsafe { *(page as *const u64) };
-                    within = 0;
-                }
-                if page == 0 { return None; }
-                let amount = (count - copied).min(4080 - within);
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        (page as *const u8).add(16 + within),
-                        output.as_mut_ptr().add(copied),
-                        amount,
-                    );
-                }
-                copied += amount;
-                within += amount;
-            }
-            Some(copied)
-        }, length as u64)
-        .map_err(|error| match error {
+        // Safety: `first` is the saved chain of whole pages.
+        let read = |offset, output: &mut [u8]| unsafe {
+            mantos_core::modules::read_chain(first, length, offset, output, Self::page_pointer)
+        };
+        memory::load_reader(read, length as u64).map_err(|error| match error {
             memory::LoadError::Invalid => ERROR_INVALID,
             memory::LoadError::NotFound => ERROR_NOT_FOUND,
             memory::LoadError::NoMemory => ERROR_NO_MEMORY,
