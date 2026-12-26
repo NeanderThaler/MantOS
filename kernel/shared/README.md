@@ -7,7 +7,7 @@
 | Module | One-line purpose |
 | --- | --- |
 | [audio.rs](src/audio.rs) | Process-owned PCM streams, bounded playback buffers, and syscall 136 |
-| [audio_abi.rs](src/audio_abi.rs) | Versioned audio records, PCM conversion, mixing, and lifecycle rules |
+| [audio_abi.rs](src/audio_abi.rs) | Versioned audio records, PCM conversion, volume scaling, mixing, and lifecycle rules |
 | [block.rs](src/block.rs) | Checked 512-byte block-device operations |
 | [blocks.rs](src/blocks.rs) | Physical block allocation and coalescing |
 | [boot.rs](src/boot.rs) | Validated boot memory windows and initialization stages |

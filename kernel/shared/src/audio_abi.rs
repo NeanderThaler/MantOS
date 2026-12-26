@@ -395,6 +395,25 @@ pub fn encode_sample(sample: i32, bits: u64, output: &mut [u8]) -> Result<(), Au
     Ok(())
 }
 
+/// Scales signed 16-bit PCM samples in place with signed 64-bit intermediate
+/// arithmetic and signed 16-bit saturation. Volume has 16 fractional bits, with
+/// unity at 65,536.
+pub fn scale_i16(pcm: &mut [u8], volume: u64) -> Result<(), AudioError> {
+    if pcm.len() % 2 != 0 {
+        return Err(AudioError::InvalidBuffer);
+    }
+    if volume > AUDIO_VOLUME_UNITY {
+        return Err(AudioError::InvalidArgument);
+    }
+    for sample in pcm.chunks_exact_mut(2) {
+        let value = i16::from_le_bytes([sample[0], sample[1]]);
+        let scaled = (i64::from(value) * volume as i64) / AUDIO_VOLUME_UNITY as i64;
+        let scaled = scaled.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+        sample.copy_from_slice(&scaled.to_le_bytes());
+    }
+    Ok(())
+}
+
 /// Adds a volume-scaled input stream to an output stream with signed 16-bit
 /// saturation. Lengths must match and volume has 16 fractional bits, with unity
 /// at 65,536.
@@ -555,6 +574,24 @@ mod tests {
         assert_eq!(decode_sample(&bytes, 16), Ok(0));
         assert_eq!(
             decode_sample(&bytes[..1], 16),
+            Err(AudioError::InvalidBuffer)
+        );
+    }
+
+    #[test]
+    fn scaling_pcm_bytes_handles_volume_limits_and_saturation() {
+        let mut pcm = [0x00, 0x80, 0xff, 0x7f, 0xd6, 0xff];
+        scale_i16(&mut pcm, AUDIO_VOLUME_UNITY / 2).unwrap();
+        assert_eq!(pcm, [0x00, 0xc0, 0xff, 0x3f, 0xeb, 0xff]);
+
+        scale_i16(&mut pcm, 0).unwrap();
+        assert_eq!(pcm, [0; 6]);
+        assert_eq!(
+            scale_i16(&mut pcm, AUDIO_VOLUME_UNITY + 1),
+            Err(AudioError::InvalidArgument)
+        );
+        assert_eq!(
+            scale_i16(&mut [0], AUDIO_VOLUME_UNITY),
             Err(AudioError::InvalidBuffer)
         );
     }

@@ -236,12 +236,7 @@ impl Backend {
         };
         let consumed = audio::consume::<Pc>(playback.handle, &mut output).unwrap_or(0);
         if playback.stream.volume != mantos_core::audio_abi::AUDIO_VOLUME_UNITY {
-            for sample in output.chunks_exact_mut(2) {
-                let value = i16::from_le_bytes([sample[0], sample[1]]);
-                let scaled = (i32::from(value) * playback.stream.volume as i32
-                    / mantos_core::audio_abi::AUDIO_VOLUME_UNITY as i32) as i16;
-                sample.copy_from_slice(&scaled.to_le_bytes());
-            }
+            let _ = mantos_core::audio_abi::scale_i16(&mut output, playback.stream.volume);
         }
         playback.position += consumed as usize;
         unsafe { core::ptr::copy_nonoverlapping(output.as_ptr(), period(index), PERIOD_BYTES) };
