@@ -117,7 +117,8 @@ impl HidDevice {
     }
 
     /// Selects the HID boot protocol and reports input only when it changes.
-    pub fn initialize(&mut self, host: &mut impl Host) -> Result<(), Error> {
+    #[cfg(test)]
+    fn initialize(&mut self, host: &mut impl Host) -> Result<(), Error> {
         while !self.initialize_step(host)? {}
         Ok(())
     }
