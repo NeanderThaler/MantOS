@@ -16,6 +16,7 @@ const ANON: u64 = range::ANON_START;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Event {
+    Write(u64, usize, u64),
     Forget(u64),
     Free(u64),
 }
@@ -73,6 +74,7 @@ impl Pages for Fake {
     }
 
     fn write(&mut self, table: u64, index: usize, entry: u64) -> bool {
+        self.events.push(Event::Write(table, index, entry));
         self.pages.get_mut(&table).map(|page| page[index] = entry).is_some()
     }
 
@@ -141,16 +143,36 @@ fn mapped_pages_and_empty_tables_are_free_again() {
     let page = loaded_physical(&space.pages, space.root, ANON).unwrap();
     assert_eq!(physical_address(&space.pages, space.root, ANON, true), Some(page));
 
-    space.pages.events.clear();
     assert!(space.unmap(ANON));
     assert!(!space.unmap(ANON));
-    // The translation is forgotten before the page is free.
-    assert_eq!(space.pages.events, [Event::Forget(ANON), Event::Free(page)]);
     assert_eq!(counts(&space), (1, 6));
     assert!(space.unmap(ANON + PAGE_SIZE));
     assert_eq!(counts(&space), (0, 3));
     assert_eq!(space.pages.used(), 3);
     assert!(space.is_free(ANON));
+    release_all(&mut space);
+}
+
+#[test]
+fn an_entry_is_removed_and_forgotten_before_its_memory_is_free() {
+    let mut space = space(99);
+    assert!(space.map(ANON));
+    let index = indices(ANON);
+    let tables = walk(&space.pages, space.root, ANON, is_dynamic_table).tables;
+    let page = loaded_physical(&space.pages, space.root, ANON).unwrap();
+    space.pages.events.clear();
+    assert!(space.unmap(ANON));
+    // The page, then the three tables from the lowest up.
+    let freed = [page, tables[3], tables[2], tables[1]];
+    let expected: Vec<Event> = (0..4)
+        .rev()
+        .zip(freed)
+        .flat_map(|(level, memory)| {
+            let removed = Event::Write(tables[level], index[level], 0);
+            [removed, Event::Forget(ANON), Event::Free(memory)]
+        })
+        .collect();
+    assert_eq!(space.pages.events, expected);
     release_all(&mut space);
 }
 
@@ -198,7 +220,7 @@ fn guarded_pages_stay_until_they_are_removed() {
     space.pages.events.clear();
     assert!(space.guard_page(ANON));
     assert!(space.guard_page(ANON));
-    assert_eq!(space.pages.events, [Event::Forget(ANON)]);
+    assert!(matches!(space.pages.events[..], [Event::Write(..), Event::Forget(ANON)]));
     assert!(space.is_guard(ANON) && !space.is_guard(ANON + PAGE_SIZE));
     assert!(space.is_mapped(ANON) && !space.is_free(ANON));
     assert_eq!(loaded_physical(&space.pages, space.root, ANON), None);
