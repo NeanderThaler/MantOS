@@ -37,6 +37,7 @@ pub mod net;
 pub mod pages;
 pub mod partition;
 pub mod process;
+pub mod program_memory;
 pub mod random;
 pub mod runtime;
 pub mod read_only;
