@@ -31,6 +31,16 @@ fn hardware_word() -> Option<u64> {
 }
 
 /// Random bytes that are good enough for secret keys, or nothing.
+pub fn hardware_bytes(output: &mut [u8]) -> bool {
+    for part in output.chunks_mut(32) {
+        let Some(bytes) = hardware() else {
+            return false;
+        };
+        part.copy_from_slice(&bytes[..part.len()]);
+    }
+    true
+}
+
 fn hardware() -> Option<[u8; 32]> {
     let mut bytes = [0; 32];
     for part in bytes.chunks_exact_mut(8) {

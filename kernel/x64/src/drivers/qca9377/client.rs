@@ -40,6 +40,28 @@ impl<E> From<htt::Error> for Error<E> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RxInfo {
+    pub actual: usize,
+    pub endpoint: u8,
+    pub flags: u8,
+    pub payload_len: u16,
+    pub trailer_len: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Service {
+    Wmi,
+    Htt,
+    Other(u8),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Received<'a> {
+    pub service: Service,
+    pub payload: &'a [u8],
+}
+
 pub struct Client<'a, T: Transport> {
     transport: &'a mut T,
     sequences: [u8; 9],
@@ -47,6 +69,7 @@ pub struct Client<'a, T: Transport> {
     ready: Option<Ready>,
     wmi_endpoint: Option<u8>,
     htt_endpoint: Option<u8>,
+    last_rx: RxInfo,
 }
 
 impl<'a, T: Transport> Client<'a, T> {
@@ -58,11 +81,16 @@ impl<'a, T: Transport> Client<'a, T> {
             ready: None,
             wmi_endpoint: None,
             htt_endpoint: None,
+            last_rx: RxInfo::default(),
         }
     }
 
     pub fn ready(&self) -> Option<Ready> {
         self.ready
+    }
+
+    pub fn last_rx(&self) -> RxInfo {
+        self.last_rx
     }
 
     fn send_frame(
@@ -113,6 +141,14 @@ impl<'a, T: Transport> Client<'a, T> {
 
     fn take_credits<'b>(&mut self, frame: &'b [u8]) -> Result<RxFrame<'b>, Error<T::Error>> {
         let received = htc::decode_rx_frame(frame)?;
+        self.last_rx = RxInfo {
+            actual: frame.len(),
+            endpoint: received.endpoint,
+            flags: received.flags,
+            payload_len: u16::try_from(received.payload.len() + received.trailer.len())
+                .unwrap_or(u16::MAX),
+            trailer_len: received.trailer.len().min(u8::MAX as usize) as u8,
+        };
         for record in htc::Records::new(received.trailer) {
             let record = record?;
             if record.id == htc::RECORD_CREDITS {
@@ -234,13 +270,14 @@ impl<'a, T: Transport> Client<'a, T> {
         Ok(received)
     }
 
-    /// The payload of a WMI event which has arrived. Credits are taken from
-    /// every message; messages of other services give an empty payload.
-    pub fn try_receive_wmi<'b>(
+    /// Receives one HTC message and identifies its service. Credit records are
+    /// processed for every message, including messages for other services.
+    pub fn try_receive<'b>(
         &mut self,
         frame: &'b mut [u8],
-    ) -> Result<Option<&'b [u8]>, Error<T::Error>> {
-        let endpoint = self.wmi_endpoint.ok_or(Error::NotConnected)?;
+    ) -> Result<Option<Received<'b>>, Error<T::Error>> {
+        let wmi = self.wmi_endpoint.ok_or(Error::NotConnected)?;
+        let htt = self.htt_endpoint.ok_or(Error::NotConnected)?;
         let Some(actual) = self
             .transport
             .try_bulk_in(USB_DATA_IN, frame)
@@ -249,11 +286,24 @@ impl<'a, T: Transport> Client<'a, T> {
             return Ok(None);
         };
         let received = self.take_credits(&frame[..actual.min(frame.len())])?;
-        Ok(Some(if received.endpoint == endpoint {
-            received.payload
+        let service = if received.endpoint == wmi {
+            Service::Wmi
+        } else if received.endpoint == htt {
+            Service::Htt
         } else {
-            &[]
+            return Ok(Some(Received {
+                service: Service::Other(received.endpoint),
+                payload: received.payload,
+            }));
+        };
+        Ok(Some(Received {
+            service,
+            payload: received.payload,
         }))
+    }
+
+    pub fn wmi_endpoint(&self) -> Option<u8> {
+        self.wmi_endpoint
     }
 
     pub fn pause(&mut self) {
@@ -292,13 +342,22 @@ impl<'a, T: Transport> Client<'a, T> {
         frame: &mut [u8],
     ) -> Result<htt::Version, Error<T::Error>> {
         self.send_htt(&htt::VERSION_REQUEST, frame)?;
-        for _ in 0..16 {
-            let received = self.receive_htt(frame)?;
+        let start = self.now();
+        loop {
+            if self.now().wrapping_sub(start) > 300 {
+                return Err(Error::TooManyMessages);
+            }
+            let Some(received) = self.try_receive(frame)? else {
+                self.pause();
+                continue;
+            };
+            if received.service != Service::Htt {
+                continue;
+            }
             if received.payload.first().copied() == Some(htt::VERSION_RESPONSE) {
                 return Ok(htt::parse_version_response(received.payload)?);
             }
         }
-        Err(Error::TooManyMessages)
     }
 }
 
@@ -411,20 +470,33 @@ mod tests {
     }
 
     #[test]
-    fn verifies_htt_version_and_skips_other_messages() {
-        let mut connected = [0; 8];
-        connected[0..2].copy_from_slice(&htc::MSG_CONNECT_SERVICE_RESPONSE.to_le_bytes());
-        connected[2..4].copy_from_slice(&SERVICE_HTT_DATA.to_le_bytes());
-        connected[5] = 3;
-        connected[6..8].copy_from_slice(&512u16.to_le_bytes());
+    fn verifies_htt_version() {
+        let mut ready = [0; 8];
+        ready[0..2].copy_from_slice(&htc::MSG_READY.to_le_bytes());
+        ready[2..4].copy_from_slice(&16u16.to_le_bytes());
+        ready[4..6].copy_from_slice(&256u16.to_le_bytes());
+        ready[6] = 9;
+        let mut htt_connected = [0; 8];
+        htt_connected[0..2].copy_from_slice(&htc::MSG_CONNECT_SERVICE_RESPONSE.to_le_bytes());
+        htt_connected[2..4].copy_from_slice(&SERVICE_HTT_DATA.to_le_bytes());
+        htt_connected[5] = 3;
+        htt_connected[6..8].copy_from_slice(&512u16.to_le_bytes());
+        let mut wmi_connected = [0; 8];
+        wmi_connected[0..2].copy_from_slice(&htc::MSG_CONNECT_SERVICE_RESPONSE.to_le_bytes());
+        wmi_connected[2..4].copy_from_slice(&SERVICE_WMI_CONTROL.to_le_bytes());
+        wmi_connected[5] = 2;
+        wmi_connected[6..8].copy_from_slice(&256u16.to_le_bytes());
         let mut transport = Mock::new(vec![
-            frame(3, &connected),
-            frame(3, &[9, 1, 2, 3]),
+            frame(0, &ready),
+            frame(3, &htt_connected),
+            frame(2, &wmi_connected),
             frame(3, &[htt::VERSION_RESPONSE, 4, 2, 0]),
         ]);
         let mut client = Client::new(&mut transport);
         let mut storage = [0; 512];
+        client.wait_ready(&mut storage).unwrap();
         client.connect_htt(&mut storage).unwrap();
+        client.connect_service(SERVICE_WMI_CONTROL, &mut storage).unwrap();
         let version = client.verify_htt_version(&mut storage).unwrap();
         assert_eq!(version, htt::Version { major: 2, minor: 4 });
         let request = &transport.writes.last().unwrap().1;

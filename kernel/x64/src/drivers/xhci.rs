@@ -85,7 +85,15 @@ const MAX_SLOTS: u32 = 16;
 const MAX_INPUTS: usize = 8;
 const QCA9377_VENDOR: u16 = 0x057c;
 const QCA9377_PRODUCT: u16 = 0x8602;
+const AVM_STORAGE_PRODUCT: u16 = 0x62ff;
 const QCA_BUFFER_BYTES: usize = 4096;
+/// The AVM storage mode accepts one bulk CBW-like command to leave that mode.
+/// It is not a SCSI command and has no data stage or required CSW response.
+const AVM_MODE_SWITCH: [u8; 31] = [
+    0x55, 0x53, 0x42, 0x43, 0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x06, 0x1b, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
 /// Hundredths of a second.
 const TIME_LIMIT: u64 = 100;
 
@@ -325,6 +333,84 @@ fn qca_context(number: u8, direction_in: bool) -> u8 {
     2 * (number & 0x0f) + u8::from(direction_in)
 }
 
+/// The AVM installation mode is a CD-ROM interface, not a SCSI disk interface.
+/// Its two bulk endpoints are nevertheless the ones used by usb-modeswitch.
+fn find_avm_endpoints(bytes: &[u8], speed: u32) -> Result<Option<Endpoints>, Error> {
+    if bytes.len() < 9 || bytes[0] != 9 || bytes[1] != 2 {
+        return Err(Error::Descriptor);
+    }
+    let total = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+    if total < 9 || total > bytes.len() || total > QCA_BUFFER_BYTES {
+        return Err(Error::Descriptor);
+    }
+    let valid = |packet: u16| match speed {
+        1 => matches!(packet, 8 | 16 | 32 | 64),
+        3 => packet == 512,
+        4.. => packet == 1024,
+        _ => false,
+    };
+    let mut active = false;
+    let mut interface = 0;
+    let mut input = None;
+    let mut output = None;
+    let mut input_packet = 0;
+    let mut output_packet = 0;
+    let mut offset = 9;
+    while offset < total {
+        let length = usize::from(bytes[offset]);
+        if length < 2 || offset + length > total {
+            return Err(Error::Descriptor);
+        }
+        let descriptor = &bytes[offset..offset + length];
+        if descriptor[1] == 4 {
+            if length != 9 {
+                return Err(Error::Descriptor);
+            }
+            active = descriptor[5] == 8 && descriptor[6] == 2;
+            if active {
+                interface = descriptor[2];
+                input = None;
+                output = None;
+            }
+        } else if descriptor[1] == 5 && active {
+            if length != 7 || descriptor[3] != 2 {
+                return Err(Error::Descriptor);
+            }
+            let number = descriptor[2] & 0x0f;
+            let packet = u16::from_le_bytes([descriptor[4], descriptor[5]]);
+            if number == 0 || !valid(packet) {
+                return Err(Error::Unsupported);
+            }
+            if descriptor[2] & 0x80 != 0 {
+                if input.replace(number).is_some() {
+                    return Err(Error::Descriptor);
+                }
+                input_packet = usize::from(packet);
+            } else {
+                if output.replace(number).is_some() {
+                    return Err(Error::Descriptor);
+                }
+                output_packet = usize::from(packet);
+            }
+        }
+        offset += length;
+    }
+    if !active {
+        return Ok(None);
+    }
+    let (Some(input), Some(output)) = (input, output) else {
+        return Ok(None);
+    };
+    Ok(Some(Endpoints {
+        configuration: bytes[5],
+        interface,
+        input,
+        output,
+        input_packet,
+        output_packet,
+    }))
+}
+
 fn round_down_power_of_two(value: u16) -> u16 {
     if value == 0 { 0 } else { 1 << (15 - value.leading_zeros()) }
 }
@@ -443,6 +529,25 @@ struct QcaDevice {
     endpoints: [Option<QcaEndpoint>; 32],
 }
 
+/// A temporary bulk-only connection used before the AVM stick changes mode.
+/// It is deliberately separate from the mounted storage device.
+struct AvmDevice {
+    slot: u32,
+    control: Ring,
+    /// Endpoint numbers for input and output, and their rings.
+    numbers: [u8; 2],
+    packets: [usize; 2],
+    rings: [Ring; 2],
+    buffer: u64,
+    waiting: Option<(u32, Option<(u32, u32)>)>,
+}
+
+impl AvmDevice {
+    fn context(&self, input: bool) -> u32 {
+        u32::from(qca_context(self.numbers[usize::from(!input)], input))
+    }
+}
+
 struct Controller {
     operational: u64,
     doorbells: u64,
@@ -457,6 +562,7 @@ struct Controller {
     inputs: [Option<Input>; MAX_INPUTS],
     disk: Option<Disk>,
     qca9377: Option<QcaDevice>,
+    avm: Option<AvmDevice>,
     /// The completion code of the last command or control transfer; 0 without one.
     code: u32,
 }
@@ -629,10 +735,11 @@ impl Controller {
     /// Gives the device on a port an address and reports what it says it is. On
     /// failure, the step that did not work. After the first try, the device is asked
     /// once before it gets its address, which some need.
-    fn describe(&mut self, port: u32, speed: u32, attempt: u32) -> Result<(), &'static str> {
+    /// `Ok(true)` means that the AVM stick was told to leave storage mode.
+    fn describe(&mut self, port: u32, speed: u32, attempt: u32) -> Result<bool, &'static str> {
         let slot = self.command(0, TRB_ENABLE_SLOT << 10).ok_or("enable slot")?;
         let done = self.describe_slot(slot, port, speed, attempt);
-        if done.is_err() {
+        if done.is_err() || matches!(&done, Ok(true)) {
             let code = self.code;
             let _ = self.command(0, TRB_DISABLE_SLOT << 10 | slot << 24);
             self.code = code;
@@ -646,7 +753,7 @@ impl Controller {
         port: u32,
         speed: u32,
         attempt: u32,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         const MEMORY: &str = "no memory";
         let (input, output, buffer) =
             (page().ok_or(MEMORY)?, page().ok_or(MEMORY)?, page().ok_or(MEMORY)?);
@@ -709,11 +816,23 @@ impl Controller {
             } else {
                 let _ = write!(Console, ", cannot configure QCA9377");
             }
+        } else if vendor == QCA9377_VENDOR && product == AVM_STORAGE_PRODUCT {
+            let result = self.switch_avm(slot, speed, ring, input, buffer);
+            match result {
+                Ok(()) => {
+                    let _ = writeln!(Console, ", AVM mode switch sent");
+                    return Ok(true);
+                }
+                Err(error) => {
+                    let _ = writeln!(Console, ", AVM mode switch failed: {error:?}");
+                    return Err("AVM mode switch");
+                }
+            }
         } else {
             self.configure(slot, speed, ring, input, buffer);
         }
         let _ = writeln!(Console);
-        Ok(())
+        Ok(false)
     }
 
     /// Resets a port and waits until the device has recovered.
@@ -868,6 +987,16 @@ impl Controller {
                 return false;
             }
         }
+        if let Some(device) = self.avm.as_mut() {
+            if device.slot == slot {
+                if let Some((waiting, result)) = device.waiting.as_mut() {
+                    if *waiting == endpoint {
+                        *result = Some((code, left));
+                    }
+                }
+                return false;
+            }
+        }
         let Some(index) = self.inputs.iter().position(|input| {
             input
                 .as_ref()
@@ -969,6 +1098,139 @@ impl Controller {
         let done = self.control(disk.slot, &mut disk.control, setup, 0);
         self.disk = Some(disk);
         done
+    }
+
+    /// Sends the AVM storage-mode command without taking over the mounted disk.
+    fn switch_avm(
+        &mut self,
+        slot: u32,
+        speed: u32,
+        mut control: Ring,
+        input: u64,
+        buffer: u64,
+    ) -> Result<(), Error> {
+        if self.avm.is_some() {
+            return Err(Error::Transfer);
+        }
+        let get = |length: u16| {
+            let [low, high] = length.to_le_bytes();
+            [0x80, 6, 0, 2, 0, 0, low, high]
+        };
+        if self.control_transfer(slot, &mut control, get(9), buffer)? != 9 {
+            return Err(Error::Descriptor);
+        }
+        let total = usize::from(u16::from_le_bytes([
+            load::<u8>(buffer, 2),
+            load::<u8>(buffer, 3),
+        ]));
+        if total < 9 || total > QCA_BUFFER_BYTES
+            || self.control_transfer(slot, &mut control, get(total as u16), buffer)? != total
+        {
+            return Err(Error::Descriptor);
+        }
+        let mut descriptor = [0u8; QCA_BUFFER_BYTES];
+        for (index, byte) in descriptor[..total].iter_mut().enumerate() {
+            *byte = load::<u8>(buffer, index);
+        }
+        let found = find_avm_endpoints(&descriptor[..total], speed)?
+            .ok_or(Error::Unsupported)?;
+        let block = physical::allocate_block(BUFFER_ORDER)
+            .map(|pointer| pointer as u64 - physical::DIRECT_MAP)
+            .ok_or(Error::Buffer)?;
+        let (Some(into), Some(out)) = (Ring::new(), Ring::new()) else {
+            return Err(Error::Buffer);
+        };
+        let device = AvmDevice {
+            slot,
+            control,
+            numbers: [found.input, found.output],
+            packets: [found.input_packet, found.output_packet],
+            rings: [into, out],
+            buffer: block,
+            waiting: None,
+        };
+        let mut add = 1u32;
+        let mut last = 1u32;
+        for from in [true, false] {
+            let context = device.context(from);
+            let ring = &device.rings[usize::from(!from)];
+            let at = (context as usize + 1) * self.context_size;
+            let packet = device.packets[usize::from(from)];
+            let kind = if from { 6 } else { 2 };
+            store(input, at, 0u32);
+            store(input, at + 4, 3u32 << 1 | kind << 3 | (packet as u32) << 16);
+            store(input, at + 8, ring.page | u64::from(CYCLE));
+            store(input, at + 16, 3072u32);
+            add |= 1 << context;
+            last = last.max(context);
+        }
+        store(input, 4, add);
+        store(input, self.context_size, speed << 20 | last << 27);
+        self.avm = Some(device);
+        let configured = self
+            .command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24)
+            .is_some();
+        let setup = [0, 9, found.configuration, 0, 0, 0, 0, 0];
+        let selected = configured && self.avm_control(setup);
+        if !selected {
+            self.avm = None;
+            return Err(Error::Transfer);
+        }
+        let result = self.avm_send(&AVM_MODE_SWITCH);
+        self.avm = None;
+        result
+    }
+
+    fn avm_control(&mut self, setup: [u8; 8]) -> bool {
+        let Some(mut device) = self.avm.take() else {
+            return false;
+        };
+        let done = self.control(device.slot, &mut device.control, setup, 0);
+        self.avm = Some(device);
+        done
+    }
+
+    fn avm_send(&mut self, data: &[u8]) -> Result<(), Error> {
+        if data.len() > BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let (buffer, context, slot) = {
+            let device = self.avm.as_mut().ok_or(Error::Disconnected)?;
+            for (index, byte) in data.iter().enumerate() {
+                store(device.buffer, index, *byte);
+            }
+            (device.buffer, device.context(false), device.slot)
+        };
+        let ring = &mut self.avm.as_mut().ok_or(Error::Disconnected)?.rings[1];
+        ring.push(
+            buffer,
+            data.len() as u32,
+            TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | INTERRUPT_ON_SHORT,
+        );
+        self.avm.as_mut().ok_or(Error::Disconnected)?.waiting = Some((context, None));
+        compiler_fence(Ordering::SeqCst);
+        self.write(self.doorbells + u64::from(slot) * 4, context);
+        let start = timer::ticks();
+        loop {
+            self.poll_inner();
+            let device = self.avm.as_mut().ok_or(Error::Disconnected)?;
+            let Some((_, result)) = device.waiting else {
+                return Err(Error::Timeout);
+            };
+            let Some((code, left)) = result else {
+                if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
+                    return Err(Error::Timeout);
+                }
+                core::hint::spin_loop();
+                continue;
+            };
+            device.waiting = None;
+            if code == SUCCESS || code == SHORT_PACKET {
+                let moved = data.len().saturating_sub(left as usize);
+                return (moved == data.len()).then_some(()).ok_or(Error::Transfer);
+            }
+            return Err(if code == STALLED { Error::Stall } else { Error::Transfer });
+        }
     }
 
     /// Configures the QCA9377's bulk endpoints and keeps its control ring alive.
@@ -1264,20 +1526,32 @@ impl Controller {
             for attempt in 1..=TRIES {
                 self.set_port(port, PORT_CHANGES);
                 let status = self.port(port);
-                let failed = if status & ENABLED == 0 {
+                let result = if status & ENABLED == 0 {
                     self.code = 0;
                     Err("port reset")
                 } else {
                     self.describe(port, status >> 10 & 0xf, attempt)
                 };
-                let Err(step) = failed else {
-                    break;
-                };
-                let _ = writeln!(
-                    Console,
-                    "usb: port {port}: cannot read the device ({step}, code {}), try {attempt}",
-                    self.code
-                );
+                match result {
+                    Ok(true) => {
+                        // The stick changes its product ID and enumerates again.
+                        pause(100);
+                        if self.port(port) & CONNECTED == 0 {
+                            self.power_cycle(port);
+                        } else if self.port(port) & ENABLED == 0 {
+                            self.reset_port(port);
+                        }
+                        continue;
+                    }
+                    Ok(false) => break,
+                    Err(step) => {
+                        let _ = writeln!(
+                            Console,
+                            "usb: port {port}: cannot read the device ({step}, code {}), try {attempt}",
+                            self.code
+                        );
+                    }
+                }
                 if attempt < TRIES {
                     // A device whose firmware still runs from before a new
                     // kernel may only answer after it has been without power.
@@ -1367,6 +1641,7 @@ fn open() -> Result<Controller, &'static str> {
         inputs: [const { None }; MAX_INPUTS],
         disk: None,
         qca9377: None,
+        avm: None,
         code: 0,
     };
     if !controller.start() {
@@ -1824,6 +2099,38 @@ mod tests {
         };
         transfer.record(transfer_event(0x1000, SHORT_PACKET, 25));
         assert_eq!(transfer.result, Some((SHORT_PACKET, 25)));
+    }
+
+    #[test]
+    fn avm_cdrom_descriptor_selects_its_bulk_endpoints() {
+        let bytes = [
+            9, 2, 32, 0, 1, 1, 0, 0xc0, 50, 9, 4, 0, 0, 2, 8, 2, 0x50, 0,
+            7, 5, 0x83, 2, 0, 2, 0, 7, 5, 0x04, 2, 0, 2, 1,
+        ];
+        let found = find_avm_endpoints(&bytes, 3).unwrap().unwrap();
+        assert_eq!(found.interface, 0);
+        assert_eq!(found.input, 3);
+        assert_eq!(found.output, 4);
+        assert_eq!(found.input_packet, 512);
+        assert_eq!(found.output_packet, 512);
+        assert_eq!(qca_context(found.input, true), 7);
+        assert_eq!(qca_context(found.output, false), 8);
+    }
+
+    #[test]
+    fn avm_parser_rejects_other_interfaces_and_bad_descriptors() {
+        let other = [
+            9, 2, 18, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 8, 6, 0x50, 0,
+        ];
+        assert_eq!(find_avm_endpoints(&other, 3), Ok(None));
+        assert_eq!(find_avm_endpoints(&[9, 2, 9], 3), Err(Error::Descriptor));
+        let mut bad = [
+            9, 2, 32, 0, 1, 1, 0, 0xc0, 50, 9, 4, 0, 0, 2, 8, 2, 0x50, 0,
+            7, 5, 0x83, 2, 0, 2, 0, 7, 5, 0x04, 2, 0, 2, 1,
+        ];
+        bad[23] = 0;
+        bad[24] = 0;
+        assert_eq!(find_avm_endpoints(&bad, 3), Err(Error::Unsupported));
     }
 
     #[test]

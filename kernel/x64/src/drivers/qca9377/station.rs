@@ -5,16 +5,25 @@ use core::fmt::Write;
 
 use super::client::{self, Client};
 use super::htc::{SERVICE_HTT_DATA, SERVICE_WMI_CONTROL};
+use super::htt;
 use super::transport::Transport;
 use super::wmi_tlv::{self as wmi, Command};
 
 const FRAME_BYTES: usize = 4096;
+const MESSAGE_BYTES: usize = FRAME_BYTES;
+const MESSAGE_QUEUE: usize = 4;
+type MessageBuffer = [u8; MESSAGE_BYTES];
 /// The one virtual device.
 const VDEV: u32 = 0;
 const STATION: u32 = 2;
 const SCAN_ID: u32 = 0xa000;
 const SCAN_REQUESTOR_ID: u32 = 0xa001;
+const SERVICE_READY_BYTES: usize = 104;
+const HAL_REG_CAPABILITIES_BYTES: usize = 36;
+const WLAN_HOST_MEM_REQ_BYTES: usize = 16;
+const SERVICE_MAP_BYTES: usize = 128;
 
+const SCAN_STARTED: u32 = 1;
 const SCAN_COMPLETED: u32 = 2;
 /// The firmware allows 20 seconds; the reference adds 200 ms for its events.
 const SCAN_TIME: u64 = 2020;
@@ -35,12 +44,21 @@ const CHANNELS: [(u16, bool); 32] = [
 ];
 const MODE_11A: u32 = 0;
 const MODE_11G: u32 = 1;
+const HT40_PLUS: u32 = 1 << 6;
 const PASSIVE: u32 = 1 << 7;
+const ADHOC_ALLOWED: u32 = 1 << 8;
 const RADAR: u32 = 1 << 10;
+const ALLOW_HT: u32 = 1 << 11;
+const ALLOW_VHT: u32 = 1 << 12;
 
 pub struct Station<'a, T: Transport> {
     client: Client<'a, T>,
     frame: &'a mut [u8; FRAME_BYTES],
+    messages: [MessageBuffer; MESSAGE_QUEUE],
+    message_services: [client::Service; MESSAGE_QUEUE],
+    message_lengths: [usize; MESSAGE_QUEUE],
+    message_first: usize,
+    message_count: usize,
     pub address: [u8; 6],
 }
 
@@ -126,22 +144,32 @@ where
             .connect_service(SERVICE_WMI_CONTROL, frame)
             .map_err(|_| Failed("no control service"))?;
         client.setup_complete(frame).map_err(|_| Failed("HTC setup"))?;
-        let mut station = Self { client, frame, address: [0; 6] };
+        let mut station = Self {
+            client,
+            frame,
+            messages: [[0; MESSAGE_BYTES]; MESSAGE_QUEUE],
+            message_services: [client::Service::Other(0); MESSAGE_QUEUE],
+            message_lengths: [0; MESSAGE_QUEUE],
+            message_first: 0,
+            message_count: 0,
+            address: [0; 6],
+        };
         station.initialize(log)?;
+        let version = station.verify_htt_version()?;
+        let _ = writeln!(log, "wifi: HTT {}.{}", version.major, version.minor);
         Ok(station)
     }
 
     /// Sends a command. Without credits the messages of the firmware are read
-    /// until it has given some back; events among them are passed over.
+    /// until it has given some back; events are kept for the next wait.
     fn send(&mut self, command: Command) -> Result<(), Failed> {
         let command = command.finish().ok_or(Failed("command too long"))?;
-        let mut unused = [0; 2048];
         let mut quiet = 0;
         loop {
             match self.client.send_wmi(command, self.frame) {
                 Ok(()) => return Ok(()),
                 Err(client::Error::NoCredits) if quiet < PATIENCE => {
-                    if self.event(&mut unused)?.is_none() {
+                    if !self.receive_message()? {
                         quiet += 1;
                         self.client.pause();
                     }
@@ -158,55 +186,167 @@ where
         }
     }
 
-    /// The next WMI event, if one has arrived: its ID and length. It is at the
-    /// front of `event` then. Messages for HTC and HTT are dealt with here.
-    fn event(&mut self, event: &mut [u8]) -> Result<Option<(u32, usize)>, Failed> {
-        let Some(payload) = self
-            .client
-            .try_receive_wmi(self.frame)
-            .map_err(|_| Failed("cannot receive"))?
-        else {
-            return Ok(None);
-        };
-        if payload.len() < 4 || payload.len() - 4 > event.len() {
-            return Ok(None);
+    /// Takes a queued message without discarding messages for other waits.
+    /// For WMI, `wanted` is an event ID; for HTT it is a message type.
+    fn take_message(
+        &mut self,
+        service: client::Service,
+        wanted: Option<u32>,
+    ) -> Option<(u32, usize)> {
+        if self.message_count == 0 {
+            return None;
         }
-        let id = wmi::word(payload, 0) & 0x00ff_ffff;
-        event[..payload.len() - 4].copy_from_slice(&payload[4..]);
-        Ok(Some((id, payload.len() - 4)))
+        let offset = (0..self.message_count).find(|offset| {
+            let index = (self.message_first + offset) % MESSAGE_QUEUE;
+            self.message_services[index] == service
+                && match service {
+                    client::Service::Wmi => wanted.is_none_or(|wanted| {
+                        wmi::word(&self.messages[index], 0) & 0x00ff_ffff == wanted
+                    }),
+                    client::Service::Htt => wanted.is_none_or(|wanted| {
+                        wanted <= u32::from(u8::MAX)
+                            && self.messages[index].first().copied() == Some(wanted as u8)
+                    }),
+                    client::Service::Other(_) => wanted.is_none(),
+                }
+        })?;
+        let index = (self.message_first + offset) % MESSAGE_QUEUE;
+        let length = self.message_lengths[index];
+        let id = if service == client::Service::Wmi {
+            wmi::word(&self.messages[index], 0) & 0x00ff_ffff
+        } else {
+            0
+        };
+        let start = if service == client::Service::Wmi { 4 } else { 0 };
+        let payload_length = length.checked_sub(start)?;
+        self.frame[..payload_length]
+            .copy_from_slice(&self.messages[index][start..length]);
+        for next in offset..self.message_count - 1 {
+            let from = (self.message_first + next + 1) % MESSAGE_QUEUE;
+            let to = (self.message_first + next) % MESSAGE_QUEUE;
+            self.messages[to] = self.messages[from];
+            self.message_services[to] = self.message_services[from];
+            self.message_lengths[to] = self.message_lengths[from];
+        }
+        self.message_count -= 1;
+        Some((id, payload_length))
     }
 
-    fn wait_for(&mut self, wanted: u32, event: &mut [u8]) -> Result<usize, Failed> {
+    /// Receives one message and queues it without interpreting or dropping it.
+    /// A full queue stops further reads instead of losing a message.
+    fn receive_message(&mut self) -> Result<bool, Failed> {
+        if self.message_count == MESSAGE_QUEUE {
+            return Err(Failed("message queue is full"));
+        }
+        let Some(received) = self
+            .client
+            .try_receive(self.frame)
+            .map_err(|_| Failed("cannot receive"))?
+        else {
+            return Ok(false);
+        };
+        let payload = received.payload;
+        if payload.len() > MESSAGE_BYTES
+            || (received.service == client::Service::Wmi && payload.len() < 4)
+        {
+            return Err(Failed("invalid received message"));
+        }
+        let index = (self.message_first + self.message_count) % MESSAGE_QUEUE;
+        self.messages[index][..payload.len()].copy_from_slice(payload);
+        self.message_services[index] = received.service;
+        self.message_lengths[index] = payload.len();
+        self.message_count += 1;
+        Ok(true)
+    }
+
+    /// The next WMI event, if one has arrived: its ID and length. It is at the
+    /// front of `event` then. Other messages stay queued for their protocol.
+    fn event(&mut self) -> Result<Option<(u32, usize)>, Failed> {
+        if let Some(event) = self.take_message(client::Service::Wmi, None) {
+            return Ok(Some(event));
+        }
+        if !self.receive_message()? {
+            return Ok(None);
+        }
+        Ok(self.take_message(client::Service::Wmi, None))
+    }
+
+    fn wait_for(&mut self, wanted: u32) -> Result<usize, Failed> {
         let mut quiet = 0;
         while quiet < PATIENCE {
-            match self.event(event)? {
-                Some((id, length)) if id == wanted => return Ok(length),
-                Some(_) => {}
-                None => {
-                    quiet += 1;
-                    self.client.pause();
-                }
+            if let Some((_, length)) = self.take_message(client::Service::Wmi, Some(wanted)) {
+                return Ok(length);
+            }
+            if !self.receive_message()? {
+                quiet += 1;
+                self.client.pause();
             }
         }
         Err(Failed("an expected event did not come"))
     }
 
+    /// Negotiates HTT through the same queue as WMI, preserving unrelated
+    /// events and HTT messages for the protocol integration. Only the observed
+    /// HTT 3.44 layout is accepted by this driver.
+    fn verify_htt_version(&mut self) -> Result<htt::Version, Failed> {
+        self.client
+            .send_htt(&htt::VERSION_REQUEST, self.frame)
+            .map_err(|_| Failed("cannot request HTT version"))?;
+        let start = self.client.now();
+        let mut quiet = 0;
+        loop {
+            if self.client.now().wrapping_sub(start) > 300 || quiet >= PATIENCE {
+                return Err(Failed("HTT version negotiation timed out"));
+            }
+            if let Some((_, length)) = self.take_message(
+                client::Service::Htt,
+                Some(u32::from(htt::VERSION_RESPONSE)),
+            ) {
+                let version = htt::parse_version_response(&self.frame[..length])
+                    .map_err(|_| Failed("invalid or unsupported HTT version"))?;
+                if version != (htt::Version { major: 3, minor: 44 }) {
+                    return Err(Failed("unsupported HTT version"));
+                }
+                return Ok(version);
+            }
+            if !self.receive_message()? {
+                quiet += 1;
+                self.client.pause();
+            }
+        }
+    }
+
     fn initialize(&mut self, log: &mut impl Write) -> Result<(), Failed> {
-        let mut event = [0; 1600];
-        let length = self.wait_for(wmi::SERVICE_READY_EVENT, &mut event)?;
-        let elements = &event[..length];
-        let ready = wmi::find(elements, wmi::TAG_SERVICE_READY)
-            .ok_or(Failed("unexpected service ready event"))?;
-        let services = wmi::find(elements, wmi::ARRAY_UINT32).unwrap_or(&[]);
-        // Services RX_FULL_REORDER and MGMT_TX_WMI.
+        let length = self.wait_for(wmi::SERVICE_READY_EVENT)?;
+        let (ready, services, memory_requests) = validate_service_ready(&self.frame[..length])?;
         let reorder = wmi::has_service(services, 65);
-        let memory_requests = wmi::word(ready, 18);
+        let management_htt = wmi::has_service(services, 75);
+        let management_wmi = wmi::has_service(services, 76);
+        let peer_assoc = wmi::has_service(services, 79);
         let _ = writeln!(
             log,
-            "wifi: firmware build {}, management by WMI {}, full reorder {reorder}, {memory_requests} memory requests",
+            "wifi: firmware build {}, services: reorder {reorder}, mgmt HTT {management_htt}, mgmt WMI {management_wmi}, peer assoc {peer_assoc}, {memory_requests} memory requests, map {} bytes",
             wmi::word(ready, 0),
-            wmi::has_service(services, 76),
+            services.len(),
         );
+        #[cfg(not(test))]
+        {
+            let _ = writeln!(log, "wifi: service-ready TLVs:");
+            for element in wmi::Elements::new(&self.frame[..length]) {
+                let (tag, value) = element
+                    .map_err(|_| Failed("invalid service ready event"))?;
+                let _ = writeln!(log, "wifi: tag {tag:#x}, length {}", value.len());
+                if tag == wmi::ARRAY_UINT32 {
+                    for (index, word) in value.chunks_exact(4).take(32).enumerate() {
+                        let _ = writeln!(
+                            log,
+                            "wifi: service map word {index}: {:#010x}",
+                            u32::from_le_bytes(word.try_into().unwrap())
+                        );
+                    }
+                }
+            }
+        }
         let offloaded = if reorder { 4 } else { 0 };
         let mut bytes = [0; 256];
         let mut command = Command::new(&mut bytes, wmi::INIT);
@@ -224,8 +364,8 @@ where
         ]);
         command.element(wmi::ARRAY_STRUCT, 0);
         self.send(command)?;
-        let length = self.wait_for(wmi::READY_EVENT, &mut event)?;
-        let ready = wmi::find(&event[..length], wmi::TAG_READY)
+        let length = self.wait_for(wmi::READY_EVENT)?;
+        let ready = wmi::find(&self.frame[..length], wmi::TAG_READY)
             .filter(|ready| ready.len() >= 36)
             .ok_or(Failed("unexpected ready event"))?;
         if wmi::word(ready, 8) != 0 {
@@ -235,7 +375,9 @@ where
         Ok(())
     }
 
-    /// Creates the station device and tells the firmware which channels exist.
+    /// Creates and starts the station device and tells the firmware which
+    /// channels exist. The reference driver waits for the start response before
+    /// it submits a scan.
     pub fn create(&mut self) -> Result<(), Failed> {
         let mut bytes = [0; 1600];
         let mut command = Command::new(&mut bytes, wmi::SCAN_CHANNEL_LIST);
@@ -252,26 +394,51 @@ where
         command.element(wmi::TAG_VDEV_CREATE, 20);
         command.words(&[VDEV, STATION, 0]);
         command.address(&self.address);
-        self.send(command)
+        self.send(command)?;
+
+        let mut bytes = [0; 128];
+        let command = start_vdev_command(&mut bytes);
+        self.send(command)?;
+        let length = self.wait_for(wmi::VDEV_START_RESP_EVENT)?;
+        check_vdev_start_response(&self.frame[..length])
     }
 
-    /// Listens on all channels and asks who is there.
+    /// Listens on all channels and asks who is there. The reference driver
+    /// scans one band at a time and supplies the frequencies explicitly.
     pub fn scan(
         &mut self,
         networks: &mut Networks,
         log: &mut impl Write,
     ) -> Result<(), Failed> {
+        for band in 0..2 {
+            self.scan_band(band, networks, log)?;
+        }
+        Ok(())
+    }
+
+    fn scan_band(
+        &mut self,
+        band: usize,
+        networks: &mut Networks,
+        log: &mut impl Write,
+    ) -> Result<(), Failed> {
         let mut bytes = [0; 256];
-        self.send(start_scan_command(&mut bytes))?;
-        let mut event = [0; 2048];
-        let start = self.client.now();
+        let command = start_scan_command(&mut bytes, band);
+        let _ = writeln!(
+            log,
+            "wifi: scan band {band} command {} bytes",
+            command.as_slice().len()
+        );
+        self.send(command)?;
+        let mut start = self.client.now();
         let (mut beacons, mut others) = (0, 0);
+        let mut completed = false;
         while self.client.now().wrapping_sub(start) < SCAN_TIME {
-            let Some((id, length)) = self.event(&mut event)? else {
+            let Some((id, length)) = self.event()? else {
                 self.client.pause();
                 continue;
             };
-            let elements = &event[..length];
+            let elements = &self.frame[..length];
             if id == wmi::MGMT_RX_EVENT {
                 beacons += 1;
                 if let (Some(head), Some(frame)) = (
@@ -282,15 +449,31 @@ where
                     networks.add(&frame[..length], wmi::word(head, 0), wmi::word(head, 1));
                 }
             } else if id == wmi::SCAN_EVENT {
-                let scan = wmi::find(elements, wmi::TAG_SCAN_EVENT).unwrap_or(&[]);
-                let _ = writeln!(
-                    log,
-                    "wifi: scan event {:#x}, reason {}",
-                    wmi::word(scan, 0),
-                    wmi::word(scan, 1)
-                );
-                if wmi::word(scan, 0) == SCAN_COMPLETED {
-                    return Ok(());
+                let scan = wmi::find(elements, wmi::TAG_SCAN_EVENT)
+                    .filter(|scan| scan.len() >= 8)
+                    .ok_or(Failed("invalid scan event"))?;
+                let event_type = wmi::word(scan, 0);
+                if event_type & (SCAN_STARTED | SCAN_COMPLETED) != 0 {
+                    let _ = writeln!(
+                        log,
+                        "wifi: scan event {:#x}, reason {}, freq {}, request {:#x}, id {:#x}, vdev {}",
+                        event_type,
+                        wmi::word(scan, 1),
+                        wmi::word(scan, 2),
+                        wmi::word(scan, 3),
+                        wmi::word(scan, 4),
+                        wmi::word(scan, 5)
+                    );
+                }
+                if event_type & SCAN_STARTED != 0 {
+                    start = self.client.now();
+                }
+                if event_type & SCAN_COMPLETED != 0 {
+                    if wmi::word(scan, 1) != 0 {
+                        return Err(Failed("the scan failed"));
+                    }
+                    completed = true;
+                    break;
                 }
             } else {
                 others += 1;
@@ -301,27 +484,96 @@ where
         }
         let _ = writeln!(
             log,
-            "wifi: {beacons} management frames, {others} other events"
+            "wifi: band {band}: {beacons} management frames, {others} other events"
         );
-        Err(Failed("the scan did not finish"))
+        if completed {
+            Ok(())
+        } else {
+            Err(Failed("the scan did not finish"))
+        }
     }
 }
 
-fn start_scan_command<'a>(bytes: &'a mut [u8; 256]) -> Command<'a> {
+fn validate_service_ready(elements: &[u8]) -> Result<(&[u8], &[u8], u32), Failed> {
+    let ready = wmi::find(elements, wmi::TAG_SERVICE_READY)
+        .filter(|ready| ready.len() >= SERVICE_READY_BYTES)
+        .ok_or(Failed("unexpected service ready event"))?;
+    wmi::find(elements, wmi::TAG_HAL_REG_CAPABILITIES)
+        .filter(|capabilities| capabilities.len() >= HAL_REG_CAPABILITIES_BYTES)
+        .ok_or(Failed("missing HAL capabilities"))?;
+    let memory = wmi::find(elements, wmi::ARRAY_STRUCT)
+        .ok_or(Failed("missing host memory requests"))?;
+    let mut memory_requests = 0;
+    let mut requests = wmi::Elements::new(memory);
+    for request in &mut requests {
+        let (tag, request) = request.map_err(|_| Failed("truncated host memory requests"))?;
+        if tag != wmi::TAG_WLAN_HOST_MEM_REQ || request.len() < WLAN_HOST_MEM_REQ_BYTES {
+            return Err(Failed("invalid host memory request"));
+        }
+        memory_requests += 1;
+    }
+    if !requests.is_valid() {
+        return Err(Failed("truncated host memory requests"));
+    }
+    // USB firmware can announce requests without supplying host chunks.
+    if memory_requests > wmi::word(ready, 18) as usize {
+        return Err(Failed("too many host memory requests"));
+    }
+    let services = wmi::find(elements, wmi::ARRAY_UINT32)
+        .filter(|services| services.len() >= SERVICE_MAP_BYTES && services.len() % 4 == 0)
+        .ok_or(Failed("missing or truncated service map"))?;
+    Ok((ready, services, wmi::word(ready, 18)))
+}
+
+fn start_vdev_command<'a>(bytes: &'a mut [u8; 128]) -> Command<'a> {
+    let mut command = Command::new(bytes, wmi::VDEV_START_REQUEST);
+    command.element(wmi::TAG_VDEV_START_REQUEST, 72);
+    // A station has no beacon interval or DTIM period before association.
+    command.words(&[VDEV, 0, 0, 0, 0]);
+    command.words(&[0; 9]);
+    command.words(&[0; 4]);
+    command.element(wmi::TAG_CHANNEL, 24);
+    channel(&mut command, CHANNELS[0].0, CHANNELS[0].1);
+    command.element(wmi::ARRAY_STRUCT, 0);
+    command
+}
+
+fn check_vdev_start_response(elements: &[u8]) -> Result<(), Failed> {
+    let response = wmi::find(elements, wmi::TAG_VDEV_START_RESPONSE)
+        .filter(|response| response.len() >= 16)
+        .ok_or(Failed("unexpected VDEV start response"))?;
+    if wmi::word(response, 0) != VDEV || wmi::word(response, 3) != 0 {
+        return Err(Failed("the firmware refused to start the station"));
+    }
+    Ok(())
+}
+
+fn start_scan_command<'a>(bytes: &'a mut [u8; 256], band: usize) -> Command<'a> {
+    let mut frequencies = [0; CHANNELS.len()];
+    for (target, (frequency, _)) in frequencies.iter_mut().zip(CHANNELS) {
+        *target = frequency;
+    }
+    let channels = if band == 0 {
+        &frequencies[..13]
+    } else {
+        &frequencies[13..]
+    };
     let mut command = Command::new(bytes, wmi::START_SCAN);
     command.element(wmi::TAG_START_SCAN, 100);
     command.words(&[
         SCAN_ID, SCAN_REQUESTOR_ID, VDEV, 1, // IDs, device, low priority
-        0x1f, 50, 150, 50, 500, // events, dwell and rest times
-        0, 0, 0, 20_000, 5, 0x32, // times, flags: statistics, probe requests
-        0, 0, 1, 1, 0, 3, // burst, channels, addresses, names, IEs, probes
+        0x11f, 50, 150, 50, 500, // events, dwell and rest times
+        0, 0, 0, 20_000, 5, 0x31, // times, flags: statistics, passive, probe filter
+    0, channels.len() as u32, 0, 1, 0, 3, // burst, channels, names, addresses, IEs, probes
     ]);
     command.address(&[0; 6]);
     command.address(&[0; 6]);
-    command.element(wmi::ARRAY_UINT32, 0);
-    // One empty name: any network.
-    command.element(wmi::ARRAY_FIXED_STRUCT, 36);
-    command.words(&[0; 9]);
+    command.element(wmi::ARRAY_UINT32, channels.len() * 4);
+    for frequency in channels {
+        command.word(u32::from(*frequency));
+    }
+    // No SSID: a passive wildcard scan, as in the reference driver.
+    command.element(wmi::ARRAY_FIXED_STRUCT, 0);
     command.element(wmi::ARRAY_FIXED_STRUCT, 8);
     command.address(&[0xff; 6]);
     command.element(wmi::ARRAY_BYTE, 0);
@@ -331,7 +583,10 @@ fn start_scan_command<'a>(bytes: &'a mut [u8; 256]) -> Command<'a> {
 /// The description of a channel, as scan list and start of a device want it.
 fn channel(command: &mut Command, frequency: u16, radar: bool) {
     let mode = if frequency < 3000 { MODE_11G } else { MODE_11A };
-    let flags = if radar { PASSIVE | RADAR } else { 0 };
+    let mut flags = ADHOC_ALLOWED | ALLOW_HT | ALLOW_VHT;
+    if radar {
+        flags |= PASSIVE | RADAR;
+    }
     let frequency = u32::from(frequency);
     // Powers are in half dBm: 20 dBm.
     command.words(&[frequency, frequency, 0, mode | flags, 40 << 8 | 40 << 16, 40 << 8]);
@@ -381,6 +636,10 @@ mod tests {
             Ok(data.len())
         }
         fn bulk_in(&mut self, _: u8, data: &mut [u8]) -> Result<usize, ()> {
+            if self.read_index == self.reads.len() {
+                self.now += 100;
+                return Ok(0);
+            }
             let response = &self.reads[self.read_index];
             self.read_index += 1;
             let length = core::cmp::min(response.len(), data.len());
@@ -394,7 +653,7 @@ mod tests {
                         self.now += 100;
                         return Ok(None);
                     }
-                    if let Some(response) = self.completion.take() {
+                    if let Some(response) = self.completion.clone() {
                         self.reads.push(response);
                     }
                 } else {
@@ -438,15 +697,27 @@ mod tests {
         frame(0, &response)
     }
 
-    fn service_ready() -> Vec<u8> {
-        let mut payload = vec![0; 4];
-        payload[0..4].copy_from_slice(&wmi::SERVICE_READY_EVENT.to_le_bytes());
-        payload.extend_from_slice(&76u16.to_le_bytes());
-        payload.extend_from_slice(&wmi::TAG_SERVICE_READY.to_le_bytes());
-        payload.extend_from_slice(&[0; 76]);
-        payload.extend_from_slice(&0u16.to_le_bytes());
-        payload.extend_from_slice(&wmi::ARRAY_UINT32.to_le_bytes());
+    fn service_ready_elements(memory: &[u8], services: &[u8]) -> Vec<u8> {
+        let mut elements = Vec::new();
+        elements.extend(element(wmi::TAG_SERVICE_READY, &[0; SERVICE_READY_BYTES]));
+        elements.extend(element(
+            wmi::TAG_HAL_REG_CAPABILITIES,
+            &[0; HAL_REG_CAPABILITIES_BYTES],
+        ));
+        elements.extend(element(wmi::ARRAY_STRUCT, memory));
+        elements.extend(element(wmi::ARRAY_UINT32, services));
+        elements
+    }
+
+    fn service_ready_frame(elements: &[u8]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&wmi::SERVICE_READY_EVENT.to_le_bytes());
+        payload.extend_from_slice(elements);
         frame(2, &payload)
+    }
+
+    fn service_ready() -> Vec<u8> {
+        service_ready_frame(&service_ready_elements(&[], &[0; SERVICE_MAP_BYTES]))
     }
 
     fn ready_event() -> Vec<u8> {
@@ -458,44 +729,141 @@ mod tests {
         frame(2, &payload)
     }
 
-    fn scan_completed() -> Vec<u8> {
+    fn scan_event(event_type: u32, reason: u32) -> Vec<u8> {
         let mut payload = vec![0; 4];
         payload[0..4].copy_from_slice(&wmi::SCAN_EVENT.to_le_bytes());
         payload.extend_from_slice(&24u16.to_le_bytes());
         payload.extend_from_slice(&wmi::TAG_SCAN_EVENT.to_le_bytes());
-        payload.extend_from_slice(&SCAN_COMPLETED.to_le_bytes());
-        payload.extend_from_slice(&[0; 20]);
+        payload.extend_from_slice(&event_type.to_le_bytes());
+        payload.extend_from_slice(&reason.to_le_bytes());
+        payload.extend_from_slice(&[0; 16]);
         frame(2, &payload)
     }
 
-    #[test]
-    fn scan_uses_reference_ids_and_waits_for_a_late_completion() {
-        let mut bytes = [0; 256];
-        let command = start_scan_command(&mut bytes).finish().unwrap();
-        let scan = wmi::find(&command[4..], wmi::TAG_START_SCAN).unwrap();
-        assert_eq!(wmi::word(scan, 0), SCAN_ID);
-        assert_eq!(wmi::word(scan, 1), SCAN_REQUESTOR_ID);
+    fn wmi_event(id: u32, elements: &[u8]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&id.to_le_bytes());
+        payload.extend_from_slice(elements);
+        frame(2, &payload)
+    }
 
+    fn element(tag: u16, value: &[u8]) -> Vec<u8> {
+        let mut element = Vec::new();
+        element.extend_from_slice(&(value.len() as u16).to_le_bytes());
+        element.extend_from_slice(&tag.to_le_bytes());
+        element.extend_from_slice(value);
+        element
+    }
+
+    #[test]
+    fn vdev_start_matches_the_reference_layout_and_checks_its_response() {
+        let mut bytes = [0; 128];
+        let command = start_vdev_command(&mut bytes).finish().unwrap();
+        assert_eq!(wmi::word(command, 0), wmi::VDEV_START_REQUEST);
+        let elements: Vec<_> = wmi::Elements::new(&command[4..])
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(elements.len(), 3);
+        assert_eq!(elements[0].0, wmi::TAG_VDEV_START_REQUEST);
+        assert_eq!(elements[0].1.len(), 72);
+        assert_eq!(wmi::word(elements[0].1, 0), VDEV);
+        assert_eq!(wmi::word(elements[0].1, 1), 0);
+        assert_eq!(wmi::word(elements[0].1, 2), 0);
+        assert_eq!(wmi::word(elements[0].1, 3), 0);
+        assert_eq!(elements[1].0, wmi::TAG_CHANNEL);
+        assert_eq!(elements[1].1.len(), 24);
+        assert_eq!(wmi::word(elements[1].1, 0), 2412);
+        assert_eq!(elements[2].0, wmi::ARRAY_STRUCT);
+        assert_eq!(elements[2].1, []);
+
+        let mut response = [0; 20];
+        response[0..2].copy_from_slice(&16u16.to_le_bytes());
+        response[2..4].copy_from_slice(&wmi::TAG_VDEV_START_RESPONSE.to_le_bytes());
+        response[4..8].copy_from_slice(&VDEV.to_le_bytes());
+        assert!(check_vdev_start_response(&response).is_ok());
+        response[16..20].copy_from_slice(&1u32.to_le_bytes());
+        assert!(check_vdev_start_response(&response).is_err());
+        assert!(check_vdev_start_response(&response[..16]).is_err());
+    }
+
+    #[test]
+    fn channels_match_the_reference_flags_and_power_layout() {
+        let mut bytes = [0; 28];
+        let mut command = Command::new(&mut bytes, wmi::SCAN_CHANNEL_LIST);
+        channel(&mut command, 2412, false);
+        let value = command.finish().unwrap();
+        assert_eq!(value.len(), 28);
+        assert_eq!(wmi::word(&value[4..], 0), 2412);
+        assert_eq!(wmi::word(&value[4..], 3), MODE_11G | ADHOC_ALLOWED | ALLOW_HT | ALLOW_VHT);
+        assert_eq!(&value[20..24], &[0, 40, 40, 0]);
+        assert_eq!(&value[24..28], &[0, 40, 0, 0]);
+
+        let mut bytes = [0; 28];
+        let mut command = Command::new(&mut bytes, wmi::SCAN_CHANNEL_LIST);
+        channel(&mut command, 5260, true);
+        let value = command.finish().unwrap();
+        assert_eq!(wmi::word(&value[4..], 3), MODE_11A | ADHOC_ALLOWED | ALLOW_HT | ALLOW_VHT | PASSIVE | RADAR);
+    }
+
+    #[test]
+    fn scan_uses_reference_ids_and_explicit_band_channels() {
+        for (band, count, first, last) in [(0usize, 13usize, 2412, 2472), (1, 19, 5180, 5700)] {
+            let mut bytes = [0; 256];
+            let command = start_scan_command(&mut bytes, band).finish().unwrap();
+            let scan = wmi::find(&command[4..], wmi::TAG_START_SCAN).unwrap();
+            assert_eq!(scan.len(), 100);
+            assert_eq!(wmi::word(scan, 0), SCAN_ID);
+            assert_eq!(wmi::word(scan, 1), SCAN_REQUESTOR_ID);
+            assert_eq!(wmi::word(scan, 4), 0x11f);
+            assert_eq!(wmi::word(scan, 14), 0x31);
+            assert_eq!(wmi::word(scan, 16), count as u32);
+            assert_eq!(wmi::word(scan, 17), 0);
+            assert_eq!(wmi::word(scan, 18), 1);
+            assert_eq!(wmi::word(scan, 19), 0);
+            assert_eq!(wmi::word(scan, 20), 3);
+            let elements: Vec<_> = wmi::Elements::new(&command[4..])
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(elements.len(), 5);
+            assert_eq!(elements[1].1.len(), count * 4);
+            assert_eq!(wmi::word(elements[1].1, 0), first);
+            assert_eq!(wmi::word(elements[1].1, count - 1), last);
+            assert_eq!(command.len(), 132 + count * 4);
+            assert!(elements[2].1.is_empty());
+            assert_eq!(elements[3].1.len(), 8);
+            assert_eq!(elements[4].1.len(), 0);
+        }
+    }
+
+    #[test]
+    fn scan_waits_for_completion_on_each_band() {
         let mut transport = Mock::new(vec![
             ready(),
             connected(SERVICE_HTT_DATA, 3),
             connected(SERVICE_WMI_CONTROL, 2),
             service_ready(),
             ready_event(),
+            frame(3, &[htt::VERSION_RESPONSE, 44, 3, 0]),
         ]);
         transport.completion_at = Some(3100);
-        transport.completion = Some(scan_completed());
+        transport.completion = Some(scan_event(SCAN_COMPLETED | 0x4, 0));
         transport.now = 1500;
         let mut frame = [0; FRAME_BYTES];
         let mut log = std::string::String::new();
         let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
         let mut networks = Networks::new();
         station.scan(&mut networks, &mut log).unwrap();
-        let sent = &transport.writes.last().unwrap().1;
-        let payload = &sent[super::super::htc::HEADER_LEN..];
-        let scan = wmi::find(&payload[4..], wmi::TAG_START_SCAN).unwrap();
-        assert_eq!(wmi::word(scan, 0), SCAN_ID);
-        assert_eq!(wmi::word(scan, 1), SCAN_REQUESTOR_ID);
+        let scans: Vec<_> = transport
+            .writes
+            .iter()
+            .filter_map(|(_, frame)| {
+                let payload = &frame[super::super::htc::HEADER_LEN..];
+                wmi::find(&payload[4..], wmi::TAG_START_SCAN)
+            })
+            .collect();
+        assert_eq!(scans.len(), 2);
+        assert_eq!(wmi::word(scans[0], 16), 13);
+        assert_eq!(wmi::word(scans[1], 16), 19);
     }
 
     #[test]
@@ -506,6 +874,7 @@ mod tests {
             connected(SERVICE_WMI_CONTROL, 2),
             service_ready(),
             ready_event(),
+            frame(3, &[htt::VERSION_RESPONSE, 44, 3, 0]),
         ]);
         transport.now = 1500;
         let mut frame = [0; FRAME_BYTES];
@@ -514,6 +883,139 @@ mod tests {
         let mut networks = Networks::new();
         assert!(station.scan(&mut networks, &mut log).is_err());
         assert!(log.contains("the scan did not finish") || log.contains("management frames"));
+    }
+
+    #[test]
+    fn service_ready_accepts_empty_memory_and_rejects_bad_nested_data() {
+        let valid = service_ready_elements(&[], &[0; SERVICE_MAP_BYTES]);
+        assert!(validate_service_ready(&valid).is_ok());
+
+        let mut truncated = valid.clone();
+        truncated.pop();
+        assert!(validate_service_ready(&truncated).is_err());
+
+        let mut nested = service_ready_elements(&[4, 0], &[0; SERVICE_MAP_BYTES]);
+        nested.truncate(nested.len() - SERVICE_MAP_BYTES - 4);
+        assert!(validate_service_ready(&nested).is_err());
+
+        let short_map = service_ready_elements(&[], &[0; SERVICE_MAP_BYTES - 4]);
+        assert!(validate_service_ready(&short_map).is_err());
+
+        let wrong_tag = service_ready_elements(
+            &element(wmi::TAG_READY, &[0; 16]),
+            &[0; SERVICE_MAP_BYTES],
+        );
+        assert!(validate_service_ready(&wrong_tag).is_err());
+
+        let short_request = service_ready_elements(
+            &element(wmi::TAG_WLAN_HOST_MEM_REQ, &[0; 8]),
+            &[0; SERVICE_MAP_BYTES],
+        );
+        assert!(validate_service_ready(&short_request).is_err());
+
+        let truncated_request = service_ready_elements(
+            &[16, 0, 0x22, 0, 1, 2],
+            &[0; SERVICE_MAP_BYTES],
+        );
+        assert!(validate_service_ready(&truncated_request).is_err());
+    }
+
+    #[test]
+    fn version_wait_preserves_unrelated_wmi_and_htt_messages() {
+        let unrelated_wmi = wmi_event(0x7777, &element(wmi::TAG_READY, &[1, 2, 3, 4]));
+        let unrelated_htt = frame(3, &[9, 8, 7, 6, 5]);
+        let version = frame(3, &[htt::VERSION_RESPONSE, 44, 3, 0]);
+        let mut transport = Mock::new(vec![
+            ready(),
+            connected(SERVICE_HTT_DATA, 3),
+            connected(SERVICE_WMI_CONTROL, 2),
+            service_ready(),
+            ready_event(),
+            unrelated_wmi,
+            unrelated_htt,
+            version,
+        ]);
+        let mut frame = [0; FRAME_BYTES];
+        let mut log = std::string::String::new();
+        let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+        assert_eq!(station.message_count, 2);
+        let (id, length) = station
+            .take_message(client::Service::Wmi, Some(0x7777))
+            .unwrap();
+        assert_eq!(id, 0x7777);
+        assert_eq!(length, 8);
+        assert_eq!(&station.frame[..length], &[4, 0, 35, 0, 1, 2, 3, 4]);
+        let (_, length) = station
+            .take_message(client::Service::Htt, Some(9))
+            .unwrap();
+        assert_eq!(&station.frame[..length], &[9, 8, 7, 6, 5]);
+        assert_eq!(station.message_count, 0);
+    }
+
+    #[test]
+    fn version_wait_rejects_unsupported_versions() {
+        let mut transport = Mock::new(vec![
+            ready(),
+            connected(SERVICE_HTT_DATA, 3),
+            connected(SERVICE_WMI_CONTROL, 2),
+            service_ready(),
+            ready_event(),
+            frame(3, &[htt::VERSION_RESPONSE, 1, 3, 0]),
+        ]);
+        let mut frame = [0; FRAME_BYTES];
+        let mut log = std::string::String::new();
+        assert_eq!(
+            Station::start(&mut transport, &mut frame, &mut log)
+                .err()
+                .map(|error| error.0),
+            Some("unsupported HTT version")
+        );
+    }
+
+    #[test]
+    fn scan_completion_reason_is_checked() {
+        for (reason, expected) in [(0, None), (7, Some("the scan failed"))] {
+            let mut transport = Mock::new(vec![
+                ready(),
+                connected(SERVICE_HTT_DATA, 3),
+                connected(SERVICE_WMI_CONTROL, 2),
+                service_ready(),
+                ready_event(),
+                frame(3, &[htt::VERSION_RESPONSE, 44, 3, 0]),
+                scan_event(SCAN_COMPLETED, reason),
+                scan_event(SCAN_COMPLETED, reason),
+            ]);
+            let mut frame = [0; FRAME_BYTES];
+            let mut log = std::string::String::new();
+            let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+            let mut networks = Networks::new();
+            let result = station.scan(&mut networks, &mut log);
+            match expected {
+                Some(error) => assert_eq!(result.unwrap_err().0, error),
+                None => assert!(result.is_ok()),
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_scan_completion_is_not_success() {
+        let mut transport = Mock::new(vec![
+            ready(),
+            connected(SERVICE_HTT_DATA, 3),
+            connected(SERVICE_WMI_CONTROL, 2),
+            service_ready(),
+            ready_event(),
+            frame(3, &[htt::VERSION_RESPONSE, 44, 3, 0]),
+            wmi_event(wmi::SCAN_EVENT, &element(wmi::TAG_SCAN_EVENT, &[2, 0, 0, 0])),
+        ]);
+        let mut frame = [0; FRAME_BYTES];
+        let mut log = std::string::String::new();
+        let mut station = Station::start(&mut transport, &mut frame, &mut log).unwrap();
+        let mut networks = Networks::new();
+        assert_eq!(
+            station.scan(&mut networks, &mut log).unwrap_err().0,
+            "invalid scan event"
+        );
     }
 
     #[test]
