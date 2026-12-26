@@ -66,6 +66,14 @@ impl Caller for Kernel {
         assert_eq!(id, ID);
         state(|state| state.busy.is_some_and(|busy| (address..address + length).contains(&busy)))
     }
+
+    fn allocate_work_page() -> Option<(u64, *mut u8)> {
+        unimplemented!("only the loader needs it")
+    }
+
+    fn free_work_page(_: u64) {
+        unimplemented!("only the loader needs it")
+    }
 }
 
 impl ProgramMemory for Kernel {
@@ -77,6 +85,16 @@ impl ProgramMemory for Kernel {
             state.calls.push("tables");
             operation(&mut state.tables)
         })
+    }
+
+    fn loaded_page(_: &Process, _: u64) -> Option<*mut u8> {
+        unimplemented!("the fake pages have no memory")
+    }
+
+    fn free_memory(_: &Process) {}
+
+    fn user_memory(_: u64, _: usize, _: bool) -> Option<*mut [u8]> {
+        None
     }
 }
 
@@ -129,17 +147,18 @@ fn without_a_program_there_is_no_memory() {
 
 #[test]
 fn shared_pages_are_not_counted_and_stay_while_in_use() {
-    assert_eq!(shared_range::<Kernel>(ID + 1, 1), None);
-    assert_eq!(shared_range::<Kernel>(ID, usize::MAX), None);
-    let address = shared_range::<Kernel>(ID, 1).unwrap();
-    assert!(!map_shared::<Kernel>(ID + 1, address, 3, true));
-    assert!(map_shared::<Kernel>(ID, address, 3, true));
-    assert!(!map_shared::<Kernel>(ID, address, 3, true));
+    let page = core::ptr::without_provenance_mut(3);
+    assert_eq!(Kernel::shared_range(ID + 1, 1), None);
+    assert_eq!(Kernel::shared_range(ID, usize::MAX), None);
+    let address = Kernel::shared_range(ID, 1).unwrap();
+    assert!(!Kernel::map_shared_page(ID + 1, address, page, true));
+    assert!(Kernel::map_shared_page(ID, address, page, true));
+    assert!(!Kernel::map_shared_page(ID, address, page, true));
     state(|state| state.busy = Some(address));
-    assert!(!unmap_shared::<Kernel>(ID, address));
+    assert!(!Kernel::unmap_shared_page(ID, address));
     state(|state| state.busy = None);
-    assert!(unmap_shared::<Kernel>(ID, address));
-    assert!(!unmap_shared::<Kernel>(ID, address));
+    assert!(Kernel::unmap_shared_page(ID, address));
+    assert!(!Kernel::unmap_shared_page(ID, address));
     assert_eq!(counted(), 0);
 }
 

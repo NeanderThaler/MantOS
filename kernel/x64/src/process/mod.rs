@@ -11,17 +11,15 @@ pub mod page_table;
 pub mod physical;
 pub mod range;
 
-use mantos_core::files::FileSystem;
+use mantos_core::loader;
 use mantos_core::net::stack::Stack;
 use mantos_core::process::ProcessTable;
-use mantos_core::program_memory;
 use mantos_core::runtime::{self, Target};
 use mantos_core::switching::Threads;
 use mantos_core::terminal::Terminals;
 use mantos_core::terminal_calls;
 
 pub use mantos_core::process::{EndReason, Process, EXIT_FAULT};
-pub use mantos_core::runtime::{ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
 pub use mantos_core::sched::State as ProcessState;
 
 static mut TABLE: ProcessTable = ProcessTable::new();
@@ -93,47 +91,11 @@ impl Target for Pc {
     }
 
     fn load(path: &str) -> Result<(Process, u64), i32> {
-        let length = Self::files_with_interrupts(|files| memory::program_length(files, path));
-        length
-            .unwrap_or(Err(memory::LoadError::NotFound))
-            .and_then(|length| {
-                memory::load_reader(
-                    |offset, output| {
-                        let read = |files: &mut Self::Files| {
-                            FileSystem::read_range(files, path, offset, output)
-                        };
-                        Self::files_with_interrupts(read).flatten()
-                    },
-                    length,
-                )
-            })
-            .map_err(|error| match error {
-                memory::LoadError::NotFound => ERROR_NOT_FOUND,
-                memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-                memory::LoadError::Invalid => ERROR_INVALID,
-            })
+        loader::load_path::<Self>(path)
     }
 
-    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
-        let _ = path;
-        memory::load_process_memory(first, length).map_err(|error| match error {
-            memory::LoadError::NotFound => ERROR_NOT_FOUND,
-            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-            memory::LoadError::Invalid => ERROR_INVALID,
-        })
-    }
-
-    fn map_context(process: &mut Process, pages: u32) -> bool {
-        memory::map_context(process, pages)
-    }
-
-    fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
-        let page = anonymous::loaded_physical(process.page_directory, address)?;
-        physical::kernel_pointer(page).map(|pointer| unsafe { pointer.add((address & 0xfff) as usize) })
-    }
-
-    fn free_memory(process: &Process) {
-        memory::release_process(process.page_directory);
+    fn load_memory(_path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
+        loader::load_chain::<Self>(first, length)
     }
 
     fn release_resources(id: u32) {
@@ -185,30 +147,10 @@ impl Target for Pc {
         crate::sched::handle_pending();
     }
 
-    fn shared_range(id: u32, pages: usize) -> Option<u64> {
-        program_memory::shared_range::<Self>(id, pages)
-    }
-
-    fn map_shared_page(id: u32, address: u64, page: *mut u8, writable: bool) -> bool {
-        program_memory::map_shared::<Self>(id, address, page as u64, writable)
-    }
-
-    fn unmap_shared_page(id: u32, address: u64) -> bool {
-        program_memory::unmap_shared::<Self>(id, address)
-    }
-
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
         crate::fs::file_system().map(|mut files| operation(&mut files))
     }
 
-    /// Programs can write everything that they can read.
-    fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]> {
-        if length == 0 {
-            return Some(&mut []);
-        }
-        memory::valid_user_range_write(address, length, write)
-            .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
-    }
 }
 
 fn locked<T>(operation: impl FnOnce(&mut ProcessTable) -> T) -> T {
@@ -250,6 +192,7 @@ pub fn next_after(id: u32) -> Option<(u32, ProcessState)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mantos_core::runtime::ERROR_NOT_FOUND;
 
     #[test]
     fn unknown_processes_are_reported() {
