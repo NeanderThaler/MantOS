@@ -3,6 +3,7 @@
 
 use core::fmt::Write;
 
+pub mod address_space;
 pub mod allocator;
 pub mod anonymous;
 pub mod memory;
