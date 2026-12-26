@@ -48,7 +48,7 @@ pub fn start<T: Target>(address: u64) -> u64 {
         }
         let (thread, id) = runtime::locked::<T, _>(|table| table.add_thread(program));
         let memory = runtime::locked::<T, _>(|table| *table.get(program));
-        if !T::start_additional_thread(thread, id, &memory, start) {
+        if !T::start_additional_thread(thread, program, id, &memory, start) {
             runtime::locked::<T, _>(|table| table.remove_thread(thread));
             return error(ERROR_NO_MEMORY);
         }

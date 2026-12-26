@@ -1,6 +1,7 @@
 //! Nonblocking wireless requests shared by user programs and the Wi-Fi thread.
 
 use mantos_core::runtime::Target;
+use mantos_core::switching::Hardware;
 use mantos_core::wifi::{
     WifiCredentials, WifiNetwork, WifiStatus, MAX_NETWORKS, STATE_CONNECTING, STATE_IDLE,
     STATE_SCANNING, STATE_UNAVAILABLE, SECURITY_WPA2_PSK,

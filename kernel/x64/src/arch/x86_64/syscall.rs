@@ -1,6 +1,7 @@
 //! Reads the registers of a system call and answers those that need a PC driver.
 
 use mantos_core::runtime::Target;
+use mantos_core::switching::Hardware;
 use mantos_core::graphics;
 use mantos_core::input::{mouse_bytes, MOUSE_EVENT_BYTES};
 use mantos_core::syscall::*;
@@ -79,11 +80,11 @@ fn kernel_install(address: u64) -> u64 {
         return u64::MAX;
     };
     // Copying takes a while, and the clock must go on.
-    let saved = <Pc as Target>::interrupt_save();
-    <Pc as Target>::enable_interrupts();
+    let saved = <Pc as Hardware>::interrupt_save();
+    <Pc as Hardware>::enable_interrupts();
     let result = crate::kernel_update::install(path);
-    let _ = <Pc as Target>::interrupt_save();
-    <Pc as Target>::interrupt_restore(saved);
+    let _ = <Pc as Hardware>::interrupt_save();
+    <Pc as Hardware>::interrupt_restore(saved);
     result as u64
 }
 
@@ -97,11 +98,11 @@ fn kernel_reload(address: u64, digest_address: u64) -> u64 {
         return u64::MAX;
     }
     // Reading takes a while, and the clock must go on.
-    let saved = <Pc as Target>::interrupt_save();
-    <Pc as Target>::enable_interrupts();
+    let saved = <Pc as Hardware>::interrupt_save();
+    <Pc as Hardware>::enable_interrupts();
     let result = crate::kernel_reload::reload(path, (digest_address != 0).then_some(&digest));
-    let _ = <Pc as Target>::interrupt_save();
-    <Pc as Target>::interrupt_restore(saved);
+    let _ = <Pc as Hardware>::interrupt_save();
+    <Pc as Hardware>::interrupt_restore(saved);
     result as u64
 }
 
