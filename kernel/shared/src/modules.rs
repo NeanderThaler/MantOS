@@ -18,7 +18,9 @@ pub const CONFIG: &str = "/MantOS/conf/modules.yml";
 pub const MAX_MODULES: usize = 8;
 pub const MAX_IMAGE: usize = 256 * 1024;
 const PAGE: usize = 4096;
+/// A saved program is a chain of pages. A page starts with the address of the next one, or 0.
 const HEADER: usize = 16;
+/// The bytes of the program in each page of the chain, after the header.
 const DATA: usize = PAGE - HEADER;
 const SECOND: u64 = 100;
 const READY: u64 = 5 * SECOND;
@@ -188,6 +190,49 @@ fn free_pages<T: Target>(mut page: u64) {
         T::free_page(page);
         page = next;
     }
+}
+
+/// Reads `output` at `offset` from a program of `length` bytes in a chain of pages.
+/// Returns the number of bytes copied, or `None` if the chain ends too early.
+///
+/// # Safety
+/// `page_pointer` must return a pointer to a whole page for `first` and each following page.
+pub unsafe fn read_chain(
+    first: u64,
+    length: usize,
+    offset: u64,
+    output: &mut [u8],
+    page_pointer: impl Fn(u64) -> Option<*mut u8>,
+) -> Option<usize> {
+    let next = |page| {
+        let pointer = page_pointer(page)?;
+        Some(unsafe { *(pointer as *const u64) }).filter(|&next| next != 0)
+    };
+    let mut page = first;
+    for _ in 0..offset / DATA as u64 {
+        page = next(page)?;
+    }
+    let mut within = (offset % DATA as u64) as usize;
+    let count = output.len().min(length.saturating_sub(offset as usize));
+    let mut copied = 0;
+    while copied < count {
+        if within == DATA {
+            page = next(page)?;
+            within = 0;
+        }
+        let pointer = page_pointer(page)?;
+        let amount = (count - copied).min(DATA - within);
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                pointer.add(HEADER + within),
+                output.as_mut_ptr().add(copied),
+                amount,
+            );
+        }
+        copied += amount;
+        within += amount;
+    }
+    Some(copied)
 }
 
 fn read_fallback<T: Target>(module: &mut Module, prefix: &str) -> bool {
@@ -819,6 +864,78 @@ mod tests {
         assert_eq!(status(pid, 2), 0);
         assert_eq!(status(pid, 1), 0);
         pid
+    }
+
+    fn program_byte(index: usize) -> u8 {
+        (index % 251) as u8
+    }
+
+    /// A chain of full pages. The address of a page is its number, starting with 1.
+    fn chain(count: usize) -> Vec<Vec<u64>> {
+        let mut pages = vec![vec![0u64; PAGE / 8]; count];
+        for (number, page) in pages.iter_mut().enumerate() {
+            page[0] = if number + 1 < count { number as u64 + 2 } else { 0 };
+            let bytes =
+                unsafe { core::slice::from_raw_parts_mut(page.as_mut_ptr().cast::<u8>(), PAGE) };
+            for (index, byte) in bytes[HEADER..].iter_mut().enumerate() {
+                *byte = program_byte(number * DATA + index);
+            }
+        }
+        pages
+    }
+
+    fn read(pages: &[Vec<u64>], length: usize, offset: usize, size: usize) -> Option<Vec<u8>> {
+        let mut output = vec![0; size];
+        let count = unsafe {
+            read_chain(1, length, offset as u64, &mut output, |page| {
+                let page = pages.get(usize::try_from(page).ok()?.checked_sub(1)?)?;
+                Some(page.as_ptr() as *mut u8)
+            })
+        }?;
+        output.truncate(count);
+        Some(output)
+    }
+
+    fn program(range: core::ops::Range<usize>) -> Vec<u8> {
+        range.map(program_byte).collect()
+    }
+
+    #[test]
+    fn chain_is_read_at_the_edge_of_a_page() {
+        let pages = chain(2);
+        let length = 2 * DATA;
+        assert_eq!(read(&pages, length, DATA - 1, 1), Some(program(DATA - 1..DATA)));
+        assert_eq!(read(&pages, length, DATA - 1, 2), Some(program(DATA - 1..DATA + 1)));
+        assert_eq!(read(&pages, length, DATA, 3), Some(program(DATA..DATA + 3)));
+        // A read which ends at the edge needs no further page.
+        assert_eq!(read(&chain(1), DATA, DATA - 4, 4), Some(program(DATA - 4..DATA)));
+    }
+
+    #[test]
+    fn chain_is_read_over_several_pages() {
+        let pages = chain(4);
+        let length = 3 * DATA + 100;
+        assert_eq!(read(&pages, length, 0, length), Some(program(0..length)));
+        assert_eq!(read(&pages, length, 100, 2 * DATA), Some(program(100..2 * DATA + 100)));
+        // The end of the program limits the read.
+        assert_eq!(read(&pages, length, length - 10, 64), Some(program(length - 10..length)));
+    }
+
+    #[test]
+    fn chain_which_ends_too_early_is_refused() {
+        let pages = chain(2);
+        let length = 3 * DATA;
+        assert_eq!(read(&pages, length, 0, length), None);
+        assert_eq!(read(&pages, length, 2 * DATA - 1, 2), None);
+        assert_eq!(read(&pages, length, 2 * DATA, 1), None);
+        assert_eq!(read(&pages, length, 5 * DATA, 1), None);
+    }
+
+    #[test]
+    fn chain_of_length_zero_has_no_bytes() {
+        assert_eq!(read(&chain(1), 0, 0, 16), Some(Vec::new()));
+        assert_eq!(read(&chain(1), 1, 1, 16), Some(Vec::new()));
+        assert_eq!(read(&chain(1), 1, 0, 0), Some(Vec::new()));
     }
 
     #[test]
