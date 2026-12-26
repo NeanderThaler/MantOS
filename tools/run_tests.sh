@@ -154,7 +154,7 @@ run_docs() {
     run_item docs/syscall-abi python3 tools/check_syscall_abi.py
     run_item docs/python-tools env PYTHONPATH="tools${PYTHONPATH:+:$PYTHONPATH}" \
         python3 -m unittest \
-        tools.conformance_test tools.make_disk_test tools.mlgr_decode_test tools.mlgr_log_prepare_test \
+        tools.check_results_test tools.conformance_test tools.make_disk_test tools.mlgr_decode_test tools.mlgr_log_prepare_test \
         tools.mlgr_slot_decode_test tools.pi_boot_trace_test tools.pi_diagnostics_test \
         tools.pi_launch_test tools.pi_preflight_test tools.pi_trial_test \
         tools.pi_wire_test_test tools.qemu_network_probe_test tools.select_tests_test tools.pi_stick_test

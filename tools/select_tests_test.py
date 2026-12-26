@@ -46,7 +46,8 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(select(["programs/desktop/src/main.rs"]), ["docs", "unit", "pc-build", "pi-build"])
 
     def test_an_unknown_path_runs_everything(self):
-        for path in ("Makefile", ".github/workflows/tests.yml", "tools/run_tests.sh", "new/file"):
+        for path in ("Makefile", ".github/workflows/tests.yml", "tools/run_tests.sh", "new/file",
+                     ".github/skills/mantos-checks/classify.py", ".github/skills/mantos-checks/results.sh"):
             self.assertEqual(select([path, "README.md"]), ALL, path)
 
 

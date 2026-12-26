@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use mantos_core::block::{validate_sectors, BlockDevice, BlockError, Sector};
 use mantos_core::fat32::Fat32;
 use mantos_core::read_only::ReadOnly;
-use mantos_core::runtime::Target;
+use mantos_core::switching::Hardware;
 use mantos_core::usb_storage::{Progress, Request, Storage, Transport, MAX_TRANSFER};
 use mantos_core::usb_volume::{Generation, UsbVolume};
 

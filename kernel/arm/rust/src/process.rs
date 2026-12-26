@@ -13,12 +13,14 @@ use mantos_core::process::{EndReason, Process, ProcessTable, EXIT_FAULT};
 use mantos_core::extra_memory::NOT_USER;
 use mantos_core::mounted::WithMount;
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
-use mantos_core::sched::{State, EVENT_OTHER};
+use mantos_core::sched::EVENT_OTHER;
+use mantos_core::switching::Threads;
 use mantos_core::syscall::*;
 use mantos_core::terminal::Terminals;
 use mantos_core::terminal_calls;
 
 use crate::console::Console;
+#[cfg(any(feature = "tab", feature = "usb-thread"))]
 use crate::interrupts::{interrupt_restore, interrupt_save};
 use crate::{memory, network, sched, screen};
 
@@ -94,133 +96,8 @@ pub fn is_usb_path(path: &str) -> bool {
 impl Target for Pi {
     type Files = PiFiles;
     type Console = Console;
-    const STACK_SIZE: usize = sched::STACK_SIZE;
-
-    fn interrupt_save() -> usize {
-        interrupt_save() as usize
-    }
-
-    fn interrupt_restore(saved: usize) {
-        interrupt_restore(saved as u32);
-    }
-
     fn log(text: &str) {
         let _ = core::fmt::Write::write_str(&mut Console, text);
-    }
-
-    fn enable_interrupts() {
-        crate::interrupts::enable_interrupts();
-    }
-
-    fn current_thread() -> usize {
-        sched::current_slot()
-    }
-
-    fn current_process() -> Option<usize> {
-        sched::current_program()
-    }
-
-    fn current_thread_process() -> usize {
-        sched::current_process().unwrap_or(0)
-    }
-
-    fn current_thread_number() -> u32 {
-        sched::current_id()
-    }
-
-    fn current_id() -> u32 {
-        sched::current_program_id().unwrap_or_else(sched::current_id)
-    }
-
-    fn process_state(process: usize) -> State {
-        sched::process_state(process)
-    }
-
-    fn yield_now() {
-        sched::yield_now();
-    }
-
-    fn hold() {
-        sched::hold();
-    }
-
-    fn release() {
-        sched::release();
-    }
-
-    fn clear_hold() {
-        sched::clear_hold();
-    }
-
-    fn block_current() {
-        sched::block_current();
-    }
-
-    fn wake(thread: usize) {
-        sched::wake(thread);
-    }
-
-    fn wait_event(ticks: u32) -> bool {
-        sched::wait_event(ticks)
-    }
-
-    fn wait_event_kind(ticks: u32, mask: u32) -> bool {
-        sched::wait_event_kind(ticks, mask)
-    }
-
-    fn notify(kind: u32) {
-        sched::notify(kind);
-    }
-
-    fn return_event(mask: u32) {
-        sched::return_event(mask);
-    }
-
-    fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
-        sched::spawn_user(
-            process,
-            id,
-            entry as usize,
-            if memory.stack_top == 0 { memory::STACK_END as usize } else { memory.stack_top as usize },
-            memory.page_directory as usize,
-            0,
-            0,
-        )
-    }
-
-    fn start_additional_thread(
-        thread: usize,
-        id: u32,
-        memory: &Process,
-        start: runtime::ThreadStart,
-    ) -> bool {
-        let (program, program_id) = runtime::locked::<Self, _>(|table| {
-            let program = table.program_index(thread);
-            (program, table.get(program).id)
-        });
-        sched::spawn_user_at(
-            thread,
-            program,
-            program_id,
-            id,
-            start.entry,
-            start.stack_top,
-            memory.page_directory as usize,
-            start.argument,
-            start.thread_pointer,
-        )
-    }
-
-    fn stop_thread(process: usize) {
-        sched::kill_user(process);
-    }
-
-    fn release_thread(process: usize) -> usize {
-        sched::reap_user(process)
-    }
-
-    fn exit_thread() -> ! {
-        sched::exit_current()
     }
 
     fn table() -> *mut ProcessTable {
@@ -283,24 +160,12 @@ impl Target for Pi {
         terminal_calls::release_process::<Self>(id);
     }
 
-    fn allocate_block(order: usize) -> Option<*mut u8> {
-        memory::allocate_block(order)
-    }
-
-    fn free_block(block: *mut u8, order: usize) {
-        memory::free_block(block, order);
-    }
-
     fn total_memory() -> u64 {
         memory::total()
     }
 
     fn used_memory() -> u64 {
         memory::used_pages() * memory::PAGE as u64
-    }
-
-    fn cpu_stats() -> (u64, u64) {
-        sched::cpu_stats()
     }
 
     fn clock_us() -> u64 {
@@ -382,11 +247,11 @@ impl Target for Pi {
 }
 
 pub fn current_process() -> Option<usize> {
-    <Pi as Target>::current_process()
+    <Pi as Threads>::current_process()
 }
 
 pub fn current_id() -> u32 {
-    <Pi as Target>::current_id()
+    <Pi as Threads>::current_id()
 }
 
 /// The record of the running program, which stays at its place.
