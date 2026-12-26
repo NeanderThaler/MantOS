@@ -21,6 +21,7 @@
 | [font.rs](src/font.rs) | The 8×16 bitmap font |
 | [graphics.rs](src/graphics.rs) | Canvases, rectangles, characters, images and dirty regions |
 | [hid.rs](src/hid.rs) | USB HID descriptors, keyboards and mouse reports |
+| [input.rs](src/input.rs) | Keyboard and mouse queues, AltGr and the bytes of a mouse event |
 | [keyboard_layout.rs](src/keyboard_layout.rs) | English and German set-1 scancode translation |
 | [lfn.rs](src/lfn.rs) | FAT directory entries and long file names |
 | [log.rs](src/log.rs) | Bounded MLGR diagnostic records and streams |
