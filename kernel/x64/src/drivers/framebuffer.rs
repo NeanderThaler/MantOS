@@ -5,6 +5,7 @@ use mantos_core::graphics::{self, Canvas, GraphicsInfo};
 use mantos_core::hid::MouseEvent;
 use mantos_core::screen::{Claim, Owners, Screen};
 
+use crate::arch::x86_64::page_tables::KERNEL_PD;
 use crate::drivers::port::{inw, outw};
 use crate::drivers::{mouse, text_mode, vga};
 
@@ -32,7 +33,7 @@ const MEMORY_MAP_COUNT_ADDRESS: usize = 0x94000;
 const MEMORY_MAP_ENTRIES_ADDRESS: usize = 0x94004;
 const MEMORY_MAP_ENTRY_SIZE: usize = 24;
 const MAX_MEMORY_MAP_ENTRIES: usize = 128;
-const PD_ADDRESS: *mut u64 = 0x72000 as *mut u64;
+const PD_ADDRESS: *mut u64 = KERNEL_PD as *mut u64;
 const DISPI_INDEX: u16 = 0x1CE;
 const DISPI_DATA: u16 = 0x1CF;
 const DISPI_ID: u16 = 0;

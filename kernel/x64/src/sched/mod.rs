@@ -8,13 +8,13 @@ use mantos_core::runtime::ThreadStart;
 use mantos_core::sched::{Scheduler, FIRST_PROCESS_THREAD};
 use mantos_core::switching::{self, Context, Hardware, Machine, ThreadEntry, Threads};
 
+use crate::arch::x86_64::page_tables::KERNEL_PML4;
 use crate::arch::x86_64::user::{self, UserStart};
 use crate::process::{memory, physical, Pc};
 
 pub const STACK_SIZE: u64 = 32768;
 /// The lowest word of each stack. A thread that overwrites it used too much.
 const STACK_GUARD: u64 = 0x5afe_57ac_5afe_57ac;
-const KERNEL_PAGE_DIRECTORY: u64 = 0x70000;
 
 /// What a thread needs while it does not run.
 #[derive(Clone, Copy)]
@@ -86,7 +86,7 @@ unsafe fn activate_slot(index: usize, context: *const Context<Registers>) {
         user::set_kernel_stack_top(context.stack as u64 + STACK_SIZE);
         context.registers.page_directory
     } else {
-        KERNEL_PAGE_DIRECTORY
+        KERNEL_PML4
     };
     user::set_active(user_slot);
     user::set_fs_base(if user_slot { context.registers.start.thread_pointer } else { 0 });
