@@ -185,7 +185,22 @@ A pipe holds one allocator page. A full pipe waits for a reader, an empty pipe w
 
 ## Graphics and mouse
 
-The [desktop](programs/desktop.md) acquires exclusive graphics ownership through call 18. The other graphics calls require that ownership. Use the [SDK ABI structures](../programs/sdk/src/abi.rs) for the exact field layouts. Graphics calls return `1` on success and `0` on failure.
+The [desktop](programs/desktop.md) acquires exclusive graphics ownership through call 18. The other graphics calls require that ownership, except the two questions of call 57. Use the [SDK ABI structures](../programs/sdk/src/abi.rs) for the exact field layouts. Graphics calls return `1` on success and `0` on failure.
+
+[screen.rs](../kernel/shared/src/screen.rs) answers these calls on every machine:
+
+| Case | PC | Raspberry Pi | Galaxy Tab S |
+| --- | --- | --- | --- |
+| Pictures | One | One | Two: the desktop's, and one for any other program |
+| No screen | `0` | `0` | `0` |
+| No free picture for call 18, or no picture for the other calls | `0` | `0` | `0` |
+| Bad pointer, unknown drawing command, too many commands | `0`, nothing is drawn; after call 18 the screen belongs to the program nevertheless | the same | the same |
+| Function which the machine does not have | — | `0` for calls 42, 56 and 57 | `0` for a change of the size (57) |
+| Question whether a size fills the screen (57) | Answered without ownership | `0` | `0` |
+| Question how many pixels one covers (57) | `0`, as for any unsupported size | `0` | `2` for the desktop's picture, else `1` |
+| Mouse events (21) | For the owner | For the owner | For a program with either picture |
+| Keyboard input | For the owner, or any program while there is none | the same | For the owner of the desktop's picture |
+| The owner ends | The text screen returns | The last picture stays | The last picture stays |
 
 | ID | Call | Inputs (types) | Result: `1` success, `0` failure |
 | --- | --- | --- | --- |
