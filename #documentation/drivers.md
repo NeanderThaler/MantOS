@@ -48,6 +48,12 @@ The first storage device (bulk-only, 512-byte sectors) with exactly one FAT32 pa
 
 In QEMU: `-device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-mouse,bus=x.0`. QEMU then sends its keystrokes to the USB keyboard.
 
+The experimental QCA9377 USB driver also configures the stick's bulk endpoints. Its
+firmware and board data are local build inputs, not repository files; see
+[QCA9377 USB firmware](qca9377-firmware.md) for the pinned source, hashes, license
+texts, and build commands. Firmware startup was verified on the physical stick;
+clean scanning and the current driver changes still need validation.
+
 ## USB HID input foundation
 
 [kernel/shared/src/hid.rs](../kernel/shared/src/hid.rs) contains hardware-independent boot HID descriptor parsing, keyboard report diffing, USB-to-PS/2 key translation, signed boot mouse reports, and typematic repeat. The PC keyboard hardware repeats held keys; the Pi generates the same press scancodes after 500 ms, then every 40 ms. The ARM [HID class](../kernel/arm/rust/src/hid.rs), [discovery layer](../kernel/arm/rust/src/discovery.rs), and [DWC transport](../kernel/arm/rust/src/dwc.rs) implement boot protocol setup, direct and hub-routed control/interrupt transfers, EP0 negotiation, and hub-port enumeration.

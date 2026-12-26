@@ -83,6 +83,17 @@ const RING_ENTRIES: usize = 256;
 const TRIES: u32 = 3;
 const MAX_SLOTS: u32 = 16;
 const MAX_INPUTS: usize = 8;
+const QCA9377_VENDOR: u16 = 0x057c;
+const QCA9377_PRODUCT: u16 = 0x8602;
+const AVM_STORAGE_PRODUCT: u16 = 0x62ff;
+const QCA_BUFFER_BYTES: usize = 4096;
+/// The AVM storage mode accepts one bulk CBW-like command to leave that mode.
+/// It is not a SCSI command and has no data stage or required CSW response.
+const AVM_MODE_SWITCH: [u8; 31] = [
+    0x55, 0x53, 0x42, 0x43, 0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x06, 0x1b, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
 /// Hundredths of a second.
 const TIME_LIMIT: u64 = 100;
 
@@ -296,6 +307,239 @@ impl Ring {
     }
 }
 
+#[derive(Clone, Copy)]
+struct QcaEndpointDescription {
+    direction_in: bool,
+    packet_size: u16,
+    interval: u8,
+    max_burst: u8,
+}
+
+struct QcaLayout {
+    configuration: u8,
+    endpoints: [Option<QcaEndpointDescription>; 32],
+    len: usize,
+}
+
+fn qca_context(number: u8, direction_in: bool) -> u8 {
+    2 * (number & 0x0f) + u8::from(direction_in)
+}
+
+/// The AVM installation mode is a CD-ROM interface, not a SCSI disk interface.
+/// Its two bulk endpoints are nevertheless the ones used by usb-modeswitch.
+fn find_avm_endpoints(bytes: &[u8], speed: u32) -> Result<Option<Endpoints>, Error> {
+    if bytes.len() < 9 || bytes[0] != 9 || bytes[1] != 2 {
+        return Err(Error::Descriptor);
+    }
+    let total = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+    if total < 9 || total > bytes.len() || total > QCA_BUFFER_BYTES {
+        return Err(Error::Descriptor);
+    }
+    let valid = |packet: u16| match speed {
+        1 => matches!(packet, 8 | 16 | 32 | 64),
+        3 => packet == 512,
+        4.. => packet == 1024,
+        _ => false,
+    };
+    let mut active = false;
+    let mut interface = 0;
+    let mut input = None;
+    let mut output = None;
+    let mut input_packet = 0;
+    let mut output_packet = 0;
+    let mut offset = 9;
+    while offset < total {
+        let length = usize::from(bytes[offset]);
+        if length < 2 || offset + length > total {
+            return Err(Error::Descriptor);
+        }
+        let descriptor = &bytes[offset..offset + length];
+        if descriptor[1] == 4 {
+            if length != 9 {
+                return Err(Error::Descriptor);
+            }
+            active = descriptor[5] == 8 && descriptor[6] == 2;
+            if active {
+                interface = descriptor[2];
+                input = None;
+                output = None;
+            }
+        } else if descriptor[1] == 5 && active {
+            if length != 7 || descriptor[3] != 2 {
+                return Err(Error::Descriptor);
+            }
+            let number = descriptor[2] & 0x0f;
+            let packet = u16::from_le_bytes([descriptor[4], descriptor[5]]);
+            if number == 0 || !valid(packet) {
+                return Err(Error::Unsupported);
+            }
+            if descriptor[2] & 0x80 != 0 {
+                if input.replace(number).is_some() {
+                    return Err(Error::Descriptor);
+                }
+                input_packet = usize::from(packet);
+            } else {
+                if output.replace(number).is_some() {
+                    return Err(Error::Descriptor);
+                }
+                output_packet = usize::from(packet);
+            }
+        }
+        offset += length;
+    }
+    if !active {
+        return Ok(None);
+    }
+    let (Some(input), Some(output)) = (input, output) else {
+        return Ok(None);
+    };
+    Ok(Some(Endpoints {
+        configuration: bytes[5],
+        interface,
+        input,
+        output,
+        input_packet,
+        output_packet,
+    }))
+}
+
+fn round_down_power_of_two(value: u16) -> u16 {
+    if value == 0 { 0 } else { 1 << (15 - value.leading_zeros()) }
+}
+
+fn high_speed_bulk_interval(value: u8) -> u32 {
+    if value == 0 { 0 } else { (7 - value.leading_zeros()).min(15) }
+}
+
+/// Selects the bulk endpoints of the QCA configuration, not just any HID endpoints.
+fn parse_qca_descriptor(bytes: &[u8], speed: u32) -> Option<QcaLayout> {
+    if bytes.len() < 9 || bytes[0] != 9 || bytes[1] != 2 {
+        return None;
+    }
+    let total = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+    if total < 9 || total > bytes.len() || total > QCA_BUFFER_BYTES {
+        return None;
+    }
+    let mut layout = QcaLayout {
+        configuration: bytes[5],
+        endpoints: [const { None }; 32],
+        len: 0,
+    };
+    let mut descriptors = &bytes[9..total];
+    let mut interface_zero = false;
+    let mut last_context = None;
+    while !descriptors.is_empty() {
+        let length = usize::from(descriptors[0]);
+        if length < 2 || length > descriptors.len() {
+            return None;
+        }
+        let (descriptor, rest) = descriptors.split_at(length);
+        descriptors = rest;
+        match descriptor[1] {
+            4 if length == 9 => {
+                interface_zero = descriptor[3] == 0;
+                last_context = None;
+            }
+            5 if length >= 7 && interface_zero => {
+                let number = descriptor[2] & 0x0f;
+                let direction_in = descriptor[2] & 0x80 != 0;
+                let kind = descriptor[3] & 3;
+                if number == 0 || kind != 2 {
+                    last_context = None;
+                    continue;
+                }
+                let context = usize::from(qca_context(number, direction_in));
+                if layout.endpoints[context].is_some() {
+                    return None;
+                }
+                let packet_size = u16::from_le_bytes([descriptor[4], descriptor[5]]) & 0x07ff;
+                if packet_size == 0 {
+                    return None;
+                }
+                layout.endpoints[context] = Some(QcaEndpointDescription {
+                    direction_in,
+                    packet_size,
+                    interval: descriptor[6],
+                    max_burst: 0,
+                });
+                layout.len += 1;
+                last_context = Some(context);
+            }
+            48 if length == 6 && interface_zero => {
+                if let Some(context) = last_context {
+                    if speed >= 4 {
+                        if let Some(endpoint) = layout.endpoints[context].as_mut() {
+                            endpoint.max_burst = descriptor[2];
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (layout.len != 0).then_some(layout)
+}
+
+struct QcaTransfer {
+    /// The data TRB and, for a packet-aligned OUT transfer, its empty successor.
+    requests: [u64; 2],
+    count: usize,
+    length: usize,
+    result: Option<(u32, u32)>,
+}
+
+impl QcaTransfer {
+    fn record(&mut self, event: Trb) {
+        if self.result.is_some()
+            || !self.requests[..self.count].contains(&event.parameter)
+        {
+            return;
+        }
+        let code = event.status >> 24;
+        let left = event.status & 0x00ff_ffff;
+        let last = self.requests[self.count - 1];
+        // Only the last TRB has IOC. An earlier successful TRB is not the end
+        // of a multi-TRB transfer; an error or a short packet ends it.
+        if event.parameter == last || code != SUCCESS || left != 0 {
+            self.result = Some((code, left));
+        }
+    }
+}
+
+struct QcaEndpoint {
+    ring: Ring,
+    buffer: u64,
+    direction_in: bool,
+    /// A transfer in the queue, and its completion once done.
+    pending: Option<QcaTransfer>,
+}
+
+struct QcaDevice {
+    slot: u32,
+    control: Ring,
+    io: u64,
+    endpoints: [Option<QcaEndpoint>; 32],
+}
+
+/// A temporary bulk-only connection used before the AVM stick changes mode.
+/// It is deliberately separate from the mounted storage device.
+struct AvmDevice {
+    slot: u32,
+    control: Ring,
+    /// Endpoint numbers for input and output, and their rings.
+    numbers: [u8; 2],
+    packets: [usize; 2],
+    rings: [Ring; 2],
+    buffer: u64,
+    waiting: Option<(u32, Option<(u32, u32)>)>,
+}
+
+impl AvmDevice {
+    fn context(&self, input: bool) -> u32 {
+        u32::from(qca_context(self.numbers[usize::from(!input)], input))
+    }
+}
+
 struct Controller {
     operational: u64,
     doorbells: u64,
@@ -309,6 +553,8 @@ struct Controller {
     event_cycle: u32,
     inputs: [Option<Input>; MAX_INPUTS],
     disk: Option<Disk>,
+    qca9377: Option<QcaDevice>,
+    avm: Option<AvmDevice>,
     /// The completion code of the last command or control transfer; 0 without one.
     code: u32,
 }
@@ -391,43 +637,101 @@ impl Controller {
         (event.status >> 24 == SUCCESS).then_some(event.control >> 24)
     }
 
-    /// A control transfer on the default endpoint: reads up to 4096 bytes into
-    /// `buffer`, or with a length of 0 only sends the request.
-    fn control(&mut self, slot: u32, ring: &mut Ring, setup: [u8; 8], buffer: u64) -> bool {
+    /// A control transfer on the default endpoint. The data direction comes from
+    /// the setup packet; both data and status completions are correlated by TRB address.
+    fn control_transfer(
+        &mut self,
+        slot: u32,
+        ring: &mut Ring,
+        setup: [u8; 8],
+        buffer: u64,
+    ) -> Result<usize, Error> {
         let length = u32::from(u16::from_le_bytes([setup[6], setup[7]]));
-        let kind = if length == 0 { 0 } else { 3 << 16 };
-        ring.push(u64::from_le_bytes(setup), 8, TRB_SETUP << 10 | IMMEDIATE_DATA | kind);
-        if length != 0 {
-            ring.push(buffer, length, TRB_DATA << 10 | DIRECTION_IN);
+        if length as usize > QCA_BUFFER_BYTES {
+            return Err(Error::Buffer);
         }
-        let back = if length == 0 { DIRECTION_IN } else { 0 };
-        ring.push(0, 0, TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back);
+        let input = setup[0] & 0x80 != 0;
+        let kind = if length == 0 {
+            0
+        } else if input {
+            3 << 16
+        } else {
+            2 << 16
+        };
+        ring.push(u64::from_le_bytes(setup), 8, TRB_SETUP << 10 | IMMEDIATE_DATA | kind);
+        let data_request = if length != 0 {
+            let direction = if input { DIRECTION_IN | INTERRUPT_ON_SHORT } else { 0 };
+            Some(ring.push(
+                buffer,
+                length,
+                TRB_DATA << 10 | direction | INTERRUPT_ON_COMPLETION,
+            ))
+        } else {
+            None
+        };
+        let back = if length != 0 && input { 0 } else { DIRECTION_IN };
+        let status_request = ring.push(
+            0,
+            0,
+            TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back,
+        );
         compiler_fence(Ordering::SeqCst);
         self.write(self.doorbells + u64::from(slot) * 4, 1);
         self.code = 0;
         let start = timer::ticks();
+        let mut data_done = data_request.is_none();
+        let mut status_done = false;
+        let mut actual = 0usize;
         while timer::ticks().wrapping_sub(start) <= TIME_LIMIT {
             if let Some(event) = self.event() {
-                if event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
+                let transfer = event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
                     && event.control >> 24 == slot
-                    && event.control >> 16 & 0x1f == 1
-                {
+                    && event.control >> 16 & 0x1f == 1;
+                let data_event = data_request.is_some_and(|request| event.parameter == request);
+                let status_event = event.parameter == status_request;
+                if transfer && (data_event || status_event) {
                     self.code = event.status >> 24;
-                    return matches!(self.code, SUCCESS | SHORT_PACKET);
+                    if !matches!(self.code, SUCCESS | SHORT_PACKET) {
+                        return Err(if self.code == STALLED { Error::Stall } else { Error::Transfer });
+                    }
+                    if data_event {
+                        let remaining = (event.status & 0x00ff_ffff) as usize;
+                        actual = if self.code == SHORT_PACKET {
+                            (length as usize).saturating_sub(remaining)
+                        } else {
+                            length as usize
+                        };
+                        data_done = true;
+                    } else {
+                        status_done = true;
+                    }
+                    if data_done && status_done {
+                        return Ok(actual);
+                    }
+                } else {
+                    self.handle(event);
                 }
-                self.handle(event);
+            } else {
+                core::hint::spin_loop();
             }
         }
-        false
+        Err(Error::Timeout)
+    }
+
+    /// A control transfer on the default endpoint: reads up to 4096 bytes into
+    /// `buffer`, or with a length of 0 only sends the request.
+    fn control(&mut self, slot: u32, ring: &mut Ring, setup: [u8; 8], buffer: u64) -> bool {
+        self.control_transfer(slot, ring, setup, buffer).is_ok()
     }
 
     /// Gives the device on a port an address and reports what it says it is. On
     /// failure, the step that did not work. After the first try, the device is asked
     /// once before it gets its address, which some need.
-    fn describe(&mut self, port: u32, speed: u32, attempt: u32) -> Result<(), &'static str> {
+    /// `Ok(true)` means that the AVM stick was told to leave storage mode.
+    fn describe(&mut self, port: u32, speed: u32, attempt: u32) -> Result<bool, &'static str> {
         let slot = self.command(0, TRB_ENABLE_SLOT << 10).ok_or("enable slot")?;
         let done = self.describe_slot(slot, port, speed, attempt);
-        if done.is_err() {
+        if done.is_err() || matches!(&done, Ok(true)) {
             let code = self.code;
             let _ = self.command(0, TRB_DISABLE_SLOT << 10 | slot << 24);
             self.code = code;
@@ -441,7 +745,7 @@ impl Controller {
         port: u32,
         speed: u32,
         attempt: u32,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         const MEMORY: &str = "no memory";
         let (input, output, buffer) =
             (page().ok_or(MEMORY)?, page().ok_or(MEMORY)?, page().ok_or(MEMORY)?);
@@ -497,9 +801,30 @@ impl Controller {
             "usb: port {port}: {vendor:04x}:{product:04x} class {class:02x}, {}",
             speed_name(speed)
         );
-        self.configure(slot, speed, ring, input, buffer);
+        if vendor == QCA9377_VENDOR && product == QCA9377_PRODUCT {
+            if let Some(device) = self.set_up_qca(slot, speed, &mut ring, input, buffer) {
+                self.qca9377 = Some(device);
+                let _ = write!(Console, ", QCA9377 Wi-Fi");
+            } else {
+                let _ = write!(Console, ", cannot configure QCA9377");
+            }
+        } else if vendor == QCA9377_VENDOR && product == AVM_STORAGE_PRODUCT {
+            let result = self.switch_avm(slot, speed, ring, input, buffer);
+            match result {
+                Ok(()) => {
+                    let _ = writeln!(Console, ", AVM mode switch sent");
+                    return Ok(true);
+                }
+                Err(error) => {
+                    let _ = writeln!(Console, ", AVM mode switch failed: {error:?}");
+                    return Err("AVM mode switch");
+                }
+            }
+        } else {
+            self.configure(slot, speed, ring, input, buffer);
+        }
         let _ = writeln!(Console);
-        Ok(())
+        Ok(false)
     }
 
     /// Resets a port and waits until the device has recovered.
@@ -507,6 +832,15 @@ impl Controller {
         self.set_port(port, PORT_RESET);
         wait(|| self.port(port) & PORT_RESET == 0 && self.port(port) & ENABLED != 0);
         pause(5);
+    }
+
+    fn power_cycle(&mut self, port: u32) {
+        let off = port_write(self.port(port), 0) & !PORT_POWER;
+        self.set_operational(PORTS + 0x10 * (port as usize - 1), off);
+        pause(50);
+        self.set_port(port, PORT_POWER);
+        wait(|| self.port(port) & CONNECTED != 0);
+        pause(50);
     }
 
     /// Configures a device that is a storage device, a keyboard or a mouse.
@@ -635,6 +969,26 @@ impl Controller {
                 }
             }
         }
+        if let Some(device) = self.qca9377.as_mut() {
+            if device.slot == slot {
+                if let Some(Some(found)) = device.endpoints.get_mut(endpoint as usize) {
+                    if let Some(pending) = found.pending.as_mut() {
+                        pending.record(event);
+                    }
+                }
+                return false;
+            }
+        }
+        if let Some(device) = self.avm.as_mut() {
+            if device.slot == slot {
+                if let Some((waiting, result)) = device.waiting.as_mut() {
+                    if *waiting == endpoint {
+                        *result = Some((code, left));
+                    }
+                }
+                return false;
+            }
+        }
         let Some(index) = self.inputs.iter().position(|input| {
             input
                 .as_ref()
@@ -657,7 +1011,7 @@ impl Controller {
     }
 
     /// Takes what has arrived. True if there was input.
-    fn poll(&mut self) -> bool {
+    fn poll_inner(&mut self) -> bool {
         let mut any = false;
         for _ in 0..32 {
             let Some(event) = self.event() else {
@@ -738,6 +1092,402 @@ impl Controller {
         done
     }
 
+    /// Sends the AVM storage-mode command without taking over the mounted disk.
+    fn switch_avm(
+        &mut self,
+        slot: u32,
+        speed: u32,
+        mut control: Ring,
+        input: u64,
+        buffer: u64,
+    ) -> Result<(), Error> {
+        if self.avm.is_some() {
+            return Err(Error::Transfer);
+        }
+        let get = |length: u16| {
+            let [low, high] = length.to_le_bytes();
+            [0x80, 6, 0, 2, 0, 0, low, high]
+        };
+        if self.control_transfer(slot, &mut control, get(9), buffer)? != 9 {
+            return Err(Error::Descriptor);
+        }
+        let total = usize::from(u16::from_le_bytes([
+            load::<u8>(buffer, 2),
+            load::<u8>(buffer, 3),
+        ]));
+        if total < 9 || total > QCA_BUFFER_BYTES
+            || self.control_transfer(slot, &mut control, get(total as u16), buffer)? != total
+        {
+            return Err(Error::Descriptor);
+        }
+        let mut descriptor = [0u8; QCA_BUFFER_BYTES];
+        for (index, byte) in descriptor[..total].iter_mut().enumerate() {
+            *byte = load::<u8>(buffer, index);
+        }
+        let found = find_avm_endpoints(&descriptor[..total], speed)?
+            .ok_or(Error::Unsupported)?;
+        let block = physical::allocate_block(BUFFER_ORDER)
+            .map(|pointer| pointer as u64 - physical::DIRECT_MAP)
+            .ok_or(Error::Buffer)?;
+        let (Some(into), Some(out)) = (Ring::new(), Ring::new()) else {
+            return Err(Error::Buffer);
+        };
+        let device = AvmDevice {
+            slot,
+            control,
+            numbers: [found.input, found.output],
+            packets: [found.input_packet, found.output_packet],
+            rings: [into, out],
+            buffer: block,
+            waiting: None,
+        };
+        let mut add = 1u32;
+        let mut last = 1u32;
+        for from in [true, false] {
+            let context = device.context(from);
+            let ring = &device.rings[usize::from(!from)];
+            let at = (context as usize + 1) * self.context_size;
+            let packet = device.packets[usize::from(from)];
+            let kind = if from { 6 } else { 2 };
+            store(input, at, 0u32);
+            store(input, at + 4, 3u32 << 1 | kind << 3 | (packet as u32) << 16);
+            store(input, at + 8, ring.page | u64::from(CYCLE));
+            store(input, at + 16, 3072u32);
+            add |= 1 << context;
+            last = last.max(context);
+        }
+        store(input, 4, add);
+        store(input, self.context_size, speed << 20 | last << 27);
+        self.avm = Some(device);
+        let configured = self
+            .command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24)
+            .is_some();
+        let setup = [0, 9, found.configuration, 0, 0, 0, 0, 0];
+        let selected = configured && self.avm_control(setup);
+        if !selected {
+            self.avm = None;
+            return Err(Error::Transfer);
+        }
+        let result = self.avm_send(&AVM_MODE_SWITCH);
+        self.avm = None;
+        result
+    }
+
+    fn avm_control(&mut self, setup: [u8; 8]) -> bool {
+        let Some(mut device) = self.avm.take() else {
+            return false;
+        };
+        let done = self.control(device.slot, &mut device.control, setup, 0);
+        self.avm = Some(device);
+        done
+    }
+
+    fn avm_send(&mut self, data: &[u8]) -> Result<(), Error> {
+        if data.len() > BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let (buffer, context, slot) = {
+            let device = self.avm.as_mut().ok_or(Error::Disconnected)?;
+            for (index, byte) in data.iter().enumerate() {
+                store(device.buffer, index, *byte);
+            }
+            (device.buffer, device.context(false), device.slot)
+        };
+        let ring = &mut self.avm.as_mut().ok_or(Error::Disconnected)?.rings[1];
+        ring.push(
+            buffer,
+            data.len() as u32,
+            TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | INTERRUPT_ON_SHORT,
+        );
+        self.avm.as_mut().ok_or(Error::Disconnected)?.waiting = Some((context, None));
+        compiler_fence(Ordering::SeqCst);
+        self.write(self.doorbells + u64::from(slot) * 4, context);
+        let start = timer::ticks();
+        loop {
+            self.poll_inner();
+            let device = self.avm.as_mut().ok_or(Error::Disconnected)?;
+            let Some((_, result)) = device.waiting else {
+                return Err(Error::Timeout);
+            };
+            let Some((code, left)) = result else {
+                if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
+                    return Err(Error::Timeout);
+                }
+                core::hint::spin_loop();
+                continue;
+            };
+            device.waiting = None;
+            if code == SUCCESS || code == SHORT_PACKET {
+                let moved = data.len().saturating_sub(left as usize);
+                return (moved == data.len()).then_some(()).ok_or(Error::Transfer);
+            }
+            return Err(if code == STALLED { Error::Stall } else { Error::Transfer });
+        }
+    }
+
+    /// Configures the QCA9377's bulk endpoints and keeps its control ring alive.
+    fn set_up_qca(
+        &mut self,
+        slot: u32,
+        speed: u32,
+        ring: &mut Ring,
+        input: u64,
+        buffer: u64,
+    ) -> Option<QcaDevice> {
+        if self.qca9377.is_some() {
+            return None;
+        }
+        let get = |length: u16| {
+            let [low, high] = length.to_le_bytes();
+            [0x80, 6, 0, 2, 0, 0, low, high]
+        };
+        if self.control_transfer(slot, ring, get(9), buffer).ok()? != 9 {
+            return None;
+        }
+        let total = usize::from(u16::from_le_bytes([
+            load::<u8>(buffer, 2),
+            load::<u8>(buffer, 3),
+        ]));
+        if total < 9 || total > QCA_BUFFER_BYTES
+            || self.control_transfer(slot, ring, get(total as u16), buffer).ok()? != total
+        {
+            return None;
+        }
+        let mut descriptor = [0u8; QCA_BUFFER_BYTES];
+        for (index, byte) in descriptor[..total].iter_mut().enumerate() {
+            *byte = load::<u8>(buffer, index);
+        }
+        let layout = parse_qca_descriptor(&descriptor[..total], speed)?;
+        let mut endpoints: [Option<QcaEndpoint>; 32] = [const { None }; 32];
+        let mut add = 1u32;
+        let mut last = 1u32;
+        for context in 0..32 {
+            let Some(description) = layout.endpoints[context] else { continue };
+            let endpoint_ring = Ring::new()?;
+            let endpoint_buffer = page()?;
+            let packet_size = if speed == 3 {
+                512
+            } else if speed == 1 {
+                u32::from(round_down_power_of_two(description.packet_size)).clamp(8, 64)
+            } else {
+                u32::from(description.packet_size)
+            };
+            let endpoint_type = if description.direction_in { 6 } else { 2 };
+            let endpoint_interval = if speed == 3 {
+                high_speed_bulk_interval(description.interval)
+            } else {
+                0
+            };
+            let at = (context + 1) * self.context_size;
+            store(input, at, endpoint_interval << 16);
+            store(
+                input,
+                at + 4,
+                3u32 << 1
+                    | endpoint_type << 3
+                    | u32::from(description.max_burst) << 8
+                    | packet_size << 16,
+            );
+            store(input, at + 8, endpoint_ring.page | u64::from(CYCLE));
+            store(input, at + 16, packet_size << 16 | packet_size);
+            add |= 1 << context;
+            last = last.max(context as u32);
+            endpoints[context] = Some(QcaEndpoint {
+                ring: endpoint_ring,
+                buffer: endpoint_buffer,
+                direction_in: description.direction_in,
+                pending: None,
+            });
+        }
+        store(input, 4, add);
+        let slot_context = self.context_size;
+        let old = load::<u32>(input, slot_context);
+        store(input, slot_context, (old & !(0x1f << 27)) | last << 27);
+        if self
+            .command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24)
+            .is_none()
+            || !self.control(
+                slot,
+                ring,
+                [0, 9, layout.configuration, 0, 0, 0, 0, 0],
+                buffer,
+            )
+        {
+            return None;
+        }
+        let control = core::mem::replace(
+            ring,
+            Ring { page: 0, next: 0, cycle: CYCLE },
+        );
+        Some(QcaDevice {
+            slot,
+            control,
+            io: buffer,
+            endpoints,
+        })
+    }
+
+    fn qca_control_inner(
+        &mut self,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &mut [u8],
+        input: bool,
+    ) -> Result<usize, Error> {
+        if data.len() > QCA_BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let device = self.qca9377.as_mut().ok_or(Error::Disconnected)?;
+        let (slot, io) = (device.slot, device.io);
+        // The ring is taken out, so that events which arrive meanwhile can still
+        // be noted at the device.
+        let mut ring = core::mem::replace(
+            &mut device.control,
+            Ring { page: 0, next: 0, cycle: CYCLE },
+        );
+        let setup = Setup {
+            request_type: if input { 0xc0 } else { 0x40 },
+            request,
+            value,
+            index,
+        }
+        .bytes(data.len() as u16);
+        if !input {
+            for (offset, byte) in data.iter().enumerate() {
+                store(io, offset, *byte);
+            }
+        }
+        let result = self.control_transfer(slot, &mut ring, setup, io);
+        if let Some(device) = self.qca9377.as_mut() {
+            device.control = ring;
+        }
+        let actual = result?;
+        if input {
+            for (offset, byte) in data.iter_mut().enumerate().take(actual) {
+                *byte = load(io, offset);
+            }
+        }
+        Ok(actual)
+    }
+
+    fn qca_endpoint(&mut self, address: u8) -> Result<(u32, u32, &mut QcaEndpoint), Error> {
+        let input = address & 0x80 != 0;
+        let context = qca_context(address & 0x0f, input);
+        let device = self.qca9377.as_mut().ok_or(Error::Disconnected)?;
+        let slot = device.slot;
+        match device.endpoints.get_mut(usize::from(context)).and_then(Option::as_mut) {
+            Some(endpoint) if address & 0x0f != 0 && endpoint.direction_in == input => {
+                Ok((slot, u32::from(context), endpoint))
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    /// Queues a transfer of `length` bytes of the endpoint's buffer. A length
+    /// which fills the last packet is ended by an empty one.
+    fn qca_queue(&mut self, address: u8, length: usize) -> Result<(), Error> {
+        let input = address & 0x80 != 0;
+        let (slot, context, endpoint) = self.qca_endpoint(address)?;
+        let direction = if input { DIRECTION_IN | INTERRUPT_ON_SHORT } else { 0 };
+        let mut requests = [0; 2];
+        let count = if !input && length % 512 == 0 {
+            requests[0] = endpoint.ring.push(
+                endpoint.buffer,
+                length as u32,
+                TRB_NORMAL << 10,
+            );
+            requests[1] = endpoint.ring.push(
+                endpoint.buffer,
+                0,
+                TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION,
+            );
+            2
+        } else {
+            requests[0] = endpoint.ring.push(
+                endpoint.buffer,
+                length as u32,
+                TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | direction,
+            );
+            1
+        };
+        endpoint.pending = Some(QcaTransfer {
+            requests,
+            count,
+            length,
+            result: None,
+        });
+        compiler_fence(Ordering::SeqCst);
+        self.write(self.doorbells + u64::from(slot) * 4, context);
+        Ok(())
+    }
+
+    /// The result of the queued transfer, if it is done: the bytes not moved.
+    fn qca_done(&mut self, address: u8) -> Result<Option<usize>, Error> {
+        let (_, _, endpoint) = self.qca_endpoint(address)?;
+        let Some(pending) = endpoint.pending.take() else {
+            return Ok(None);
+        };
+        let Some((code, left)) = pending.result else {
+            endpoint.pending = Some(pending);
+            return Ok(None);
+        };
+        match code {
+            SUCCESS | SHORT_PACKET => Ok(Some(pending.length.saturating_sub(left as usize))),
+            STALLED => Err(Error::Stall),
+            _ => Err(Error::Transfer),
+        }
+    }
+
+    fn qca_send(&mut self, address: u8, data: &[u8]) -> Result<usize, Error> {
+        if data.is_empty() || data.len() > QCA_BUFFER_BYTES || address & 0x80 != 0 {
+            return Err(Error::Unsupported);
+        }
+        let (_, _, endpoint) = self.qca_endpoint(address)?;
+        if endpoint.pending.is_some() {
+            return Err(Error::Transfer);
+        }
+        let buffer = endpoint.buffer;
+        for (offset, byte) in data.iter().enumerate() {
+            store(buffer, offset, *byte);
+        }
+        self.qca_queue(address, data.len())?;
+        let start = timer::ticks();
+        loop {
+            self.poll_inner();
+            if let Some(moved) = self.qca_done(address)? {
+                return Ok(moved);
+            }
+            if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
+                return Err(Error::Timeout);
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// What has arrived at an input endpoint, if anything. The endpoint then
+    /// waits for the next message.
+    fn qca_receive(&mut self, address: u8, data: &mut [u8]) -> Result<Option<usize>, Error> {
+        if address & 0x80 == 0 {
+            return Err(Error::Unsupported);
+        }
+        let (_, _, endpoint) = self.qca_endpoint(address)?;
+        if endpoint.pending.is_none() {
+            self.qca_queue(address, QCA_BUFFER_BYTES)?;
+        }
+        self.poll_inner();
+        let Some(moved) = self.qca_done(address)? else {
+            return Ok(None);
+        };
+        let moved = moved.min(data.len());
+        let buffer = self.qca_endpoint(address)?.2.buffer;
+        for (offset, byte) in data[..moved].iter_mut().enumerate() {
+            *byte = load(buffer, offset);
+        }
+        self.qca_queue(address, QCA_BUFFER_BYTES)?;
+        Ok(Some(moved))
+    }
+
     fn start(&mut self) -> bool {
         self.set_operational(USB_COMMAND, self.operational(USB_COMMAND) & !RUN);
         if !wait(|| self.operational(USB_STATUS) & HALTED != 0) {
@@ -768,21 +1518,36 @@ impl Controller {
             for attempt in 1..=TRIES {
                 self.set_port(port, PORT_CHANGES);
                 let status = self.port(port);
-                let failed = if status & ENABLED == 0 {
+                let result = if status & ENABLED == 0 {
                     self.code = 0;
                     Err("port reset")
                 } else {
                     self.describe(port, status >> 10 & 0xf, attempt)
                 };
-                let Err(step) = failed else {
-                    break;
-                };
-                let _ = writeln!(
-                    Console,
-                    "usb: port {port}: cannot read the device ({step}, code {}), try {attempt}",
-                    self.code
-                );
+                match result {
+                    Ok(true) => {
+                        // The stick changes its product ID and enumerates again.
+                        pause(100);
+                        if self.port(port) & CONNECTED == 0 {
+                            self.power_cycle(port);
+                        } else if self.port(port) & ENABLED == 0 {
+                            self.reset_port(port);
+                        }
+                        continue;
+                    }
+                    Ok(false) => break,
+                    Err(step) => {
+                        let _ = writeln!(
+                            Console,
+                            "usb: port {port}: cannot read the device ({step}, code {}), try {attempt}",
+                            self.code
+                        );
+                    }
+                }
                 if attempt < TRIES {
+                    // A device whose firmware still runs from before a new
+                    // kernel may only answer after it has been without power.
+                    self.power_cycle(port);
                     pause(20);
                     self.reset_port(port);
                 }
@@ -867,6 +1632,8 @@ fn open() -> Result<Controller, &'static str> {
         event_cycle: CYCLE,
         inputs: [const { None }; MAX_INPUTS],
         disk: None,
+        qca9377: None,
+        avm: None,
         code: 0,
     };
     if !controller.start() {
@@ -931,11 +1698,15 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Called at every timer tick. True if a keyboard or mouse sent something.
 pub fn poll() -> bool {
-    if !READY.load(Ordering::Acquire) || BUSY.load(Ordering::Acquire) {
+    if !READY.load(Ordering::Acquire) {
         return false;
     }
+    let _busy = match BusyGuard::new() {
+        Ok(guard) => guard,
+        Err(_) => return false,
+    };
     let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    controller.as_mut().is_some_and(Controller::poll)
+    controller.as_mut().is_some_and(Controller::poll_inner)
 }
 
 /// Lets the storage protocol use the controller, from a thread.
@@ -943,11 +1714,9 @@ pub fn with_disk<R>(operation: impl FnOnce(&mut Host) -> R) -> Option<R> {
     if !READY.load(Ordering::Acquire) {
         return None;
     }
-    BUSY.store(true, Ordering::Release);
+    let _busy = BusyGuard::new().ok()?;
     let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    let result = controller.as_mut().map(|controller| operation(&mut Host(controller)));
-    BUSY.store(false, Ordering::Release);
-    result
+    controller.as_mut().map(|controller| operation(&mut Host(controller)))
 }
 
 pub struct Host<'a>(&'a mut Controller);
@@ -983,7 +1752,7 @@ impl StorageHost<Pipe> for Host<'_> {
             transfer.queued = true;
             return Ok(None);
         }
-        controller.poll();
+        controller.poll_inner();
         let disk = controller.disk.as_mut().ok_or(Error::Disconnected)?;
         let Some((_, Some((code, left)))) = disk.waiting else {
             return Ok(None);
@@ -1039,6 +1808,182 @@ impl StorageHost<Pipe> for Host<'_> {
     }
 }
 
+struct BusyGuard;
+
+impl BusyGuard {
+    fn new() -> Result<Self, Error> {
+        if BUSY.swap(true, Ordering::AcqRel) {
+            Err(Error::Transfer)
+        } else {
+            Ok(Self)
+        }
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn with_qca<R>(
+    operation: impl FnOnce(&mut Controller) -> Result<R, Error>,
+) -> Result<R, Error> {
+    if !READY.load(Ordering::Acquire) {
+        return Err(Error::Disconnected);
+    }
+    // The timer may be at the controller just now; it is done shortly.
+    let start = timer::ticks();
+    let _busy = loop {
+        match BusyGuard::new() {
+            Ok(guard) => break guard,
+            Err(error) if timer::ticks().wrapping_sub(start) > TIME_LIMIT => return Err(error),
+            Err(_) => core::hint::spin_loop(),
+        }
+    };
+    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
+    operation(controller.as_mut().ok_or(Error::Disconnected)?)
+}
+
+/// Adapter between the hardware-independent QCA protocols and this controller.
+pub struct QcaTransport;
+
+impl crate::drivers::qca9377::Transport for QcaTransport {
+    type Error = Error;
+
+    fn control_out(
+        &mut self,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<usize, Error> {
+        if data.len() > QCA_BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let mut buffer = [0u8; QCA_BUFFER_BYTES];
+        buffer[..data.len()].copy_from_slice(data);
+        with_qca(|controller| {
+            controller.qca_control_inner(request, value, index, &mut buffer[..data.len()], false)
+        })
+    }
+
+    fn control_in(
+        &mut self,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        with_qca(|controller| controller.qca_control_inner(request, value, index, data, true))
+    }
+
+    fn bulk_out(&mut self, endpoint: u8, data: &[u8]) -> Result<usize, Error> {
+        with_qca(|controller| controller.qca_send(endpoint, data))
+    }
+
+    fn try_bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<Option<usize>, Error> {
+        with_qca(|controller| controller.qca_receive(endpoint, data))
+    }
+
+    fn pause(&mut self) {
+        pause(10);
+    }
+
+    fn now(&mut self) -> u64 {
+        timer::ticks()
+    }
+
+    fn bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<usize, Error> {
+        let start = timer::ticks();
+        loop {
+            if let Some(length) = with_qca(|controller| controller.qca_receive(endpoint, data))? {
+                return Ok(length);
+            }
+            if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
+                return Err(Error::Timeout);
+            }
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// Uploads the firmware to the Wi-Fi stick, if the kernel was built with it.
+pub fn qca9377_probe() {
+    #[cfg(qca_firmware)]
+    {
+        use crate::drivers::qca9377::boot::{self, Firmware};
+        let file: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/firmware.bin"));
+        let board: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/board.bin"));
+        let Some(firmware) = Firmware::parse(file) else {
+            let _ = writeln!(Console, "wifi: the firmware file is damaged");
+            return;
+        };
+        match boot::start(&mut QcaTransport, &firmware, board) {
+            Ok(()) => {
+                let _ = writeln!(Console, "wifi: firmware started");
+                qca9377_connect();
+            }
+            Err(error) => {
+                let _ = writeln!(Console, "wifi: firmware not started: {error:?}");
+            }
+        }
+    }
+    #[cfg(not(qca_firmware))]
+    let _ = writeln!(Console, "wifi: built without firmware for the QCA9377");
+}
+
+/// Starts the interface of the firmware and lists the networks it hears.
+/// Keep its protocol buffers out of the USB probe's stack frame.
+#[cfg(qca_firmware)]
+#[inline(never)]
+fn qca9377_connect() {
+    use crate::drivers::qca9377::station::{Networks, Station};
+    static mut TRANSPORT: QcaTransport = QcaTransport;
+    static mut FRAME: [u8; 4096] = [0; 4096];
+    static mut MESSAGES: [[u8; 4096]; 4] = [[0; 4096]; 4];
+    static mut MESSAGE_SERVICES: [crate::drivers::qca9377::client::Service; 4] =
+        [crate::drivers::qca9377::client::Service::Other(0); 4];
+    static mut MESSAGE_LENGTHS: [usize; 4] = [0; 4];
+    static mut NETWORKS: Networks = Networks::new();
+    // SAFETY: Only the thread which starts USB runs this, once.
+    let (transport, frame, messages, message_services, message_lengths, networks) = unsafe {
+        (
+            &mut *core::ptr::addr_of_mut!(TRANSPORT),
+            &mut *core::ptr::addr_of_mut!(FRAME),
+            &mut *core::ptr::addr_of_mut!(MESSAGES),
+            &mut *core::ptr::addr_of_mut!(MESSAGE_SERVICES),
+            &mut *core::ptr::addr_of_mut!(MESSAGE_LENGTHS),
+            &mut *core::ptr::addr_of_mut!(NETWORKS),
+        )
+    };
+    let result = Station::start(
+        transport,
+        frame,
+        messages,
+        message_services,
+        message_lengths,
+        &mut Console,
+    )
+    .and_then(|mut station| {
+        let [a, b, c, d, e, f] = station.address;
+        let _ = writeln!(Console, "wifi: address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
+        station.create()?;
+        station.scan(networks, &mut Console)
+    });
+    if let Err(error) = result {
+        let _ = writeln!(Console, "wifi: {}", error.0);
+    }
+    for network in networks.list.iter().flatten() {
+        let name = core::str::from_utf8(&network.ssid[..network.ssid_length]).unwrap_or("?");
+        let _ = writeln!(
+            Console,
+            "wifi: network '{name}' at {} MHz, signal {}",
+            network.frequency, network.snr
+        );
+    }
+}
+
 /// Does what [`report`] does while the system starts, if there is a controller and
 /// `/MantOS/conf/usb.yml` does not say `driver: off`.
 pub fn start() {
@@ -1077,6 +2022,12 @@ pub fn report() {
             READY.store(true, Ordering::Release);
             if let Some(interface) = interface {
                 usb_disk::mount(interface);
+            }
+            // SAFETY: As for `poll`; only the presence of the stick is read.
+            if unsafe { (*core::ptr::addr_of!(CONTROLLER)).as_ref() }
+                .is_some_and(|controller| controller.qca9377.is_some())
+            {
+                qca9377_probe();
             }
         }
         Err(reason) => {
@@ -1125,5 +2076,101 @@ mod tests {
         assert_eq!(first_packet_size(2), 8);
         assert_eq!(first_packet_size(3), 64);
         assert_eq!(first_packet_size(4), 512);
+    }
+
+    fn transfer_event(parameter: u64, code: u32, left: u32) -> Trb {
+        Trb {
+            parameter,
+            status: code << 24 | left,
+            control: TRB_TRANSFER_EVENT << 10,
+        }
+    }
+
+    #[test]
+    fn qca_transfer_waits_for_its_last_trb() {
+        let mut transfer = QcaTransfer {
+            requests: [0x1000, 0x1010],
+            count: 2,
+            length: 512,
+            result: None,
+        };
+        transfer.record(transfer_event(0x2000, SUCCESS, 0));
+        assert!(transfer.result.is_none());
+        transfer.record(transfer_event(0x1000, SUCCESS, 0));
+        assert!(transfer.result.is_none());
+        transfer.record(transfer_event(0x1010, SUCCESS, 0));
+        assert_eq!(transfer.result, Some((SUCCESS, 0)));
+    }
+
+    #[test]
+    fn qca_transfer_reports_a_short_write() {
+        let mut transfer = QcaTransfer {
+            requests: [0x1000, 0],
+            count: 1,
+            length: 100,
+            result: None,
+        };
+        transfer.record(transfer_event(0x1000, SHORT_PACKET, 25));
+        assert_eq!(transfer.result, Some((SHORT_PACKET, 25)));
+    }
+
+    #[test]
+    fn avm_cdrom_descriptor_selects_its_bulk_endpoints() {
+        let bytes = [
+            9, 2, 32, 0, 1, 1, 0, 0xc0, 50, 9, 4, 0, 0, 2, 8, 2, 0x50, 0,
+            7, 5, 0x83, 2, 0, 2, 0, 7, 5, 0x04, 2, 0, 2, 1,
+        ];
+        let found = find_avm_endpoints(&bytes, 3).unwrap().unwrap();
+        assert_eq!(found.interface, 0);
+        assert_eq!(found.input, 3);
+        assert_eq!(found.output, 4);
+        assert_eq!(found.input_packet, 512);
+        assert_eq!(found.output_packet, 512);
+        assert_eq!(qca_context(found.input, true), 7);
+        assert_eq!(qca_context(found.output, false), 8);
+    }
+
+    #[test]
+    fn avm_parser_rejects_other_interfaces_and_bad_descriptors() {
+        let other = [
+            9, 2, 18, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 8, 6, 0x50, 0,
+        ];
+        assert_eq!(find_avm_endpoints(&other, 3), Ok(None));
+        assert_eq!(find_avm_endpoints(&[9, 2, 9], 3), Err(Error::Descriptor));
+        let mut bad = [
+            9, 2, 32, 0, 1, 1, 0, 0xc0, 50, 9, 4, 0, 0, 2, 8, 2, 0x50, 0,
+            7, 5, 0x83, 2, 0, 2, 0, 7, 5, 0x04, 2, 0, 2, 1,
+        ];
+        bad[23] = 0;
+        bad[24] = 0;
+        assert_eq!(find_avm_endpoints(&bad, 3), Err(Error::Unsupported));
+    }
+
+    #[test]
+    fn qca_descriptor_selects_bulk_endpoints_by_direction() {
+        let mut bytes = [0u8; 38];
+        bytes[..9].copy_from_slice(&[9, 2, 38, 0, 1, 1, 0, 0x80, 50]);
+        bytes[9..18].copy_from_slice(&[9, 4, 0, 0, 8, 0xff, 0, 0, 0]);
+        bytes[18..25].copy_from_slice(&[7, 5, 0x81, 2, 0, 2, 0]);
+        bytes[25..31].copy_from_slice(&[6, 48, 3, 0, 0, 0]);
+        bytes[31..38].copy_from_slice(&[7, 5, 0x02, 2, 0, 2, 0]);
+        let layout = parse_qca_descriptor(&bytes, 4).unwrap();
+        assert_eq!(layout.len, 2);
+        let input = layout.endpoints[usize::from(qca_context(1, true))].unwrap();
+        let output = layout.endpoints[usize::from(qca_context(2, false))].unwrap();
+        assert!(input.direction_in);
+        assert_eq!(input.max_burst, 3);
+        assert!(!output.direction_in);
+        assert_eq!(output.max_burst, 0);
+    }
+
+    #[test]
+    fn malformed_qca_descriptors_are_rejected() {
+        assert!(parse_qca_descriptor(&[9, 2, 9], 3).is_none());
+        assert_eq!(round_down_power_of_two(48), 32);
+        assert_eq!(round_down_power_of_two(64), 64);
+        assert_eq!(high_speed_bulk_interval(0), 0);
+        assert_eq!(high_speed_bulk_interval(3), 1);
+        assert_eq!(high_speed_bulk_interval(4), 2);
     }
 }
