@@ -42,6 +42,7 @@ pub mod read_only;
 pub mod sched;
 pub mod settings;
 pub mod sha256;
+pub mod switching;
 pub mod syscall;
 pub mod table;
 pub mod terminal;

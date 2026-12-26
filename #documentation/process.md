@@ -41,17 +41,28 @@ program work this way; redirected file I/O also runs with interrupts enabled,
 outside the short stream-handle locks. The last `release` does a switch that was due
 meanwhile. A held thread must not wait or end itself; it may end others.
 
-The target calls scheduler methods with interrupts disabled. On the PC, the
-[PC scheduler](../kernel/x64/src/sched/mod.rs) switches `CR3`, updates the TSS,
-and saves the register context and FS base. Each thread has a 32 KiB ring-0 stack
-with a guard word. The first thread's TLS pointer is zero. An additional thread
-gets its pointer from `THREAD_START`; the PC reads it with `fs:0`, which contains
-the pointer itself. On the Pi, TPIDRURO (`c13, c0, 3`) is saved and restored at
-every switch and is readable by the program. When a program ends, the kernel log
-says so if a thread used more than three quarters of its stack; the tests fail
-then. The PC timer runs at 100 Hz. The [Pi scheduler](../kernel/arm/rust/src/sched.rs)
-uses the same shared rules and 32 KiB stacks, but switches ARM address spaces
-and caches.
+[sched.rs](../kernel/shared/src/sched.rs) only decides which thread runs.
+[switching.rs](../kernel/shared/src/switching.rs) does the work around a decision,
+once for both kernels: it starts and ends threads, keeps their stacks, holds,
+blocks, wakes, waits for events and counts ticks. It calls the scheduler with
+interrupts disabled. Each kernel implements two small traits for it, `Hardware`
+(interrupts and memory blocks) and `Machine` (the context of a thread, preparing a
+stack, switching the address space and registers, the idle thread and the access
+to its scheduler). Every `Machine` then has the trait `Threads`, which the shared
+process rules use.
+
+The idle thread stays per machine, because the order "check, then wait" differs:
+the PC enables interrupts and halts in one step, the Pi waits with interrupts
+disabled. On the PC, the [PC scheduler](../kernel/x64/src/sched/mod.rs) switches
+`CR3`, updates the TSS, and saves the register context and FS base. Each thread has
+a 32 KiB ring-0 stack with a guard word. The first thread's TLS pointer is zero.
+An additional thread gets its pointer from `THREAD_START`; the PC reads it with
+`fs:0`, which contains the pointer itself. On the Pi, TPIDRURO (`c13, c0, 3`) is
+saved and restored at every switch and is readable by the program. When a program
+ends, the kernel log says so if a thread used more than three quarters of its
+stack; the tests fail then. The PC timer runs at 100 Hz. The
+[Pi scheduler](../kernel/arm/rust/src/sched.rs) uses the same shared code and
+32 KiB stacks, but switches ARM address spaces and caches.
 
 ```mermaid
 flowchart LR

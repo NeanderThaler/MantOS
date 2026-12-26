@@ -36,8 +36,9 @@ See [Processes and threads](process.md) for scheduling and address spaces, and
 | [drivers/](../kernel/x64/src/drivers/) | PC hardware drivers |
 | [fs/](../kernel/x64/src/fs/) and [fat32.rs](../kernel/shared/src/fat32.rs) | FAT32 mounting, files, and directories |
 | [process/](../kernel/x64/src/process/) | Process memory, allocation, and page mapping |
-| [sched/mod.rs](../kernel/x64/src/sched/mod.rs) | PC context switches for the shared scheduler |
+| [sched/mod.rs](../kernel/x64/src/sched/mod.rs) | What the PC adds to the shared threads: stacks, page tables, the switch |
 | [shared sched.rs](../kernel/shared/src/sched.rs) | Scheduler rules shared with the Pi |
+| [shared switching.rs](../kernel/shared/src/switching.rs) | Starting, switching and ending threads, shared with the Pi |
 | [program/](../kernel/x64/src/program/) | Executable loading support |
 | [net/](../kernel/x64/src/net/) | PC network adapter and shared-stack integration |
 | [shell.rs](../kernel/x64/src/shell.rs) | Rust kernel shell and `K>` prompt |

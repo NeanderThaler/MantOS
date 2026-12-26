@@ -14,10 +14,9 @@ use mantos_core::files::FileSystem;
 use mantos_core::net::stack::Stack;
 use mantos_core::process::ProcessTable;
 use mantos_core::runtime::{self, Target};
+use mantos_core::switching::Threads;
 use mantos_core::terminal::Terminals;
 use mantos_core::terminal_calls;
-
-use crate::arch::x86_64::user::UserStart;
 
 pub use mantos_core::process::{EndReason, Process, EXIT_FAULT};
 pub use mantos_core::runtime::{ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
@@ -83,127 +82,8 @@ pub fn restart_without_flush() -> ! {
 impl Target for Pc {
     type Files = crate::fs::PcFiles;
     type Console = crate::console::Console;
-    const STACK_SIZE: usize = crate::sched::STACK_SIZE as usize;
-
-    fn interrupt_save() -> usize {
-        crate::sched::interrupt_save() as usize
-    }
-
-    fn interrupt_restore(saved: usize) {
-        crate::sched::interrupt_restore(saved as u64);
-    }
-
     fn log(text: &str) {
         let _ = crate::net::Serial.write_str(text);
-    }
-
-    fn enable_interrupts() {
-        crate::arch::x86_64::idt::enable_interrupts();
-    }
-
-    fn current_thread() -> usize {
-        crate::sched::current_slot()
-    }
-
-    fn current_process() -> Option<usize> {
-        crate::sched::current_program()
-    }
-
-    fn current_thread_process() -> usize {
-        crate::sched::current_process().unwrap_or(0)
-    }
-
-    fn current_thread_number() -> u32 {
-        crate::sched::current_id()
-    }
-
-    fn current_id() -> u32 {
-        crate::sched::current_program_id().unwrap_or_else(crate::sched::current_id)
-    }
-
-    fn process_state(process: usize) -> ProcessState {
-        crate::sched::process_state(process)
-    }
-
-    fn yield_now() {
-        crate::sched::yield_now();
-    }
-
-    fn hold() {
-        crate::sched::hold();
-    }
-
-    fn release() {
-        crate::sched::release();
-    }
-
-    fn clear_hold() {
-        crate::sched::clear_hold();
-    }
-
-    fn block_current() {
-        crate::sched::block_current();
-    }
-
-    fn wake(thread: usize) {
-        crate::sched::wake(thread);
-    }
-
-    fn wait_event(ticks: u32) -> bool {
-        crate::sched::wait_event(ticks)
-    }
-
-    fn wait_event_kind(ticks: u32, mask: u32) -> bool {
-        crate::sched::wait_event_kind(ticks, mask)
-    }
-
-    fn notify(kind: u32) {
-        crate::sched::notify(kind);
-    }
-
-    fn return_event(mask: u32) {
-        crate::sched::return_event(mask);
-    }
-
-    fn start_thread(process: usize, id: u32, memory: &Process, entry: u64) -> bool {
-        let start = UserStart {
-            entry,
-            stack: if memory.stack_top == 0 { memory::USER_STACK_TOP } else { memory.stack_top },
-            argument: 0,
-            thread_pointer: 0,
-        };
-        crate::sched::spawn_user(process, id, start, memory.page_directory)
-    }
-
-    fn start_additional_thread(
-        thread: usize,
-        id: u32,
-        memory: &Process,
-        start: runtime::ThreadStart,
-    ) -> bool {
-        let start = UserStart {
-            entry: start.entry as u64,
-            stack: start.stack_top as u64,
-            argument: start.argument as u64,
-            thread_pointer: start.thread_pointer as u64,
-        };
-        let (program, program_id) = locked(|table| {
-            let program = table.program_index(thread);
-            (program, table.get(program).id)
-        });
-        crate::sched::spawn_user_at(thread, program, program_id, id, start, memory.page_directory)
-    }
-
-    fn stop_thread(process: usize) {
-        crate::sched::kill_user(process);
-    }
-
-    fn release_thread(process: usize) -> usize {
-        crate::sched::reap_user(process)
-    }
-
-    fn exit_thread() -> ! {
-        crate::sched::exit_current()
     }
 
     fn table() -> *mut ProcessTable {
@@ -260,24 +140,12 @@ impl Target for Pc {
         terminal_calls::release_process::<Self>(id);
     }
 
-    fn allocate_block(order: usize) -> Option<*mut u8> {
-        physical::allocate_block(order)
-    }
-
-    fn free_block(block: *mut u8, order: usize) {
-        physical::free_block(block, order);
-    }
-
     fn total_memory() -> u64 {
         physical::usable_memory_bytes()
     }
 
     fn used_memory() -> u64 {
         physical::used_memory_bytes()
-    }
-
-    fn cpu_stats() -> (u64, u64) {
-        crate::sched::cpu_stats()
     }
 
     fn clock_us() -> u64 {
@@ -346,11 +214,11 @@ fn locked<T>(operation: impl FnOnce(&mut ProcessTable) -> T) -> T {
 }
 
 pub fn current_process() -> Option<usize> {
-    <Pc as Target>::current_process()
+    <Pc as Threads>::current_process()
 }
 
 pub fn current_id() -> u32 {
-    <Pc as Target>::current_id()
+    <Pc as Threads>::current_id()
 }
 
 /// The record of the running program, which stays at its place.
@@ -391,7 +259,7 @@ pub fn is_running(pid: u32) -> bool {
 pub fn next_after(id: u32) -> Option<(u32, ProcessState)> {
     locked(|table| {
         let index = table.next_after(id)?;
-        Some((table.get(index).id, crate::sched::process_state(index)))
+        Some((table.get(index).id, Pc::process_state(index)))
     })
 }
 

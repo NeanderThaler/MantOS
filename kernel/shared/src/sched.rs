@@ -38,7 +38,7 @@ static CURRENT_PROGRAM: AtomicU32 = AtomicU32::new(NO_PROGRAM);
 static CURRENT_PROGRAM_ID: AtomicU32 = AtomicU32::new(0);
 
 /// Memory for more threads. See [`Scheduler::grow`].
-pub type Threads<C> = [Thread<C>; CHUNK];
+pub type Places<C> = [Thread<C>; CHUNK];
 
 /// The state of a thread, and of the process it runs.
 #[repr(u8)]
@@ -152,7 +152,7 @@ impl<C: Copy> Scheduler<C> {
     }
 
     /// Adds places for threads. Returns `false` if there can be no more.
-    pub fn grow(&mut self, memory: &'static mut MaybeUninit<Threads<C>>, context: C) -> bool {
+    pub fn grow(&mut self, memory: &'static mut MaybeUninit<Places<C>>, context: C) -> bool {
         let places = memory.as_mut_ptr().cast::<Thread<C>>();
         for index in 0..CHUNK {
             let empty = Thread {

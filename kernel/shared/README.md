@@ -32,6 +32,7 @@
 | [process.rs](src/process.rs) | Process records and lifecycle rules |
 | [runtime.rs](src/runtime.rs) | Process operations through the target interface |
 | [sched.rs](src/sched.rs) | Thread scheduling, sleeping, waking and events |
+| [switching.rs](src/switching.rs) | Starting, switching and ending threads on a machine |
 | [syscall.rs](src/syscall.rs) | System-call numbers and shared dispatch |
 | [table.rs](src/table.rs) | Growing tables whose entries never move |
 | [terminal.rs](src/terminal.rs) | Terminal ownership, input and output queues |
@@ -44,10 +45,10 @@ The library uses errors as values. Target implementations must still handle hard
 
 ## How both kernels connect
 
-[runtime::Target](src/runtime.rs) is the main target interface. It provides interrupts, threads, memory, files, terminals and access to the network stack. The shared process and system-call code calls it with interrupts disabled. The target performs the returned switch, wait, wake-up or memory operation.
+[runtime::Target](src/runtime.rs) is the main target interface. It provides memory, files, terminals and access to the network stack, and includes [switching::Threads](src/switching.rs) for interrupts and threads. The shared process and system-call code calls it with interrupts disabled. The target performs the returned switch, wait, wake-up or memory operation.
 
 - The PC implements `Target` for `Pc` in [kernel/x64/src/process/mod.rs](../x64/src/process/mod.rs). The Pi implements it for `Pi` in [kernel/arm/rust/src/process.rs](../arm/rust/src/process.rs).
-- [sched::Scheduler](src/sched.rs) decides threads; each target saves registers and switches.
+- [sched::Scheduler](src/sched.rs) decides threads; [switching::Machine](src/switching.rs) is what each target adds to save registers and switch.
 - [process::ProcessTable](src/process.rs) keeps records; each target loads programs and manages memory.
 - [net::stack::Stack](src/net/stack.rs) owns ARP, ping, TCP and UDP. Target drivers supply frames and time.
 - [graphics](src/graphics.rs) draws in memory; each target presents its own display.
