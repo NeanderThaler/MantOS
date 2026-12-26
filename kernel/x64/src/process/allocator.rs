@@ -1,4 +1,4 @@
-pub use mantos_core::pages::{MemoryRegion, PAGE_SIZE};
+pub use mantos_core::pages::MemoryRegion;
 pub const MAX_MEMORY_MAP_ENTRIES: usize = 128;
 
 const MEMORY_MAP_COUNT_ADDRESS: usize = 0x94000;

@@ -5,12 +5,13 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use mantos_core::files::{FileSystem, RamFileSystem};
+use mantos_core::loader::{self, LoadError};
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
-use mantos_core::process::{EndReason, Process, ProcessTable, EXIT_FAULT};
 use mantos_core::program_memory;
+use mantos_core::process::{EndReason, Process, ProcessTable, EXIT_FAULT};
 use mantos_core::mounted::WithMount;
-use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
+use mantos_core::runtime::{self, Target};
 use mantos_core::sched::EVENT_OTHER;
 use mantos_core::switching::Threads;
 use mantos_core::syscall::*;
@@ -105,51 +106,14 @@ impl Target for Pi {
     fn load(path: &str) -> Result<(Process, u64), i32> {
         // The programs of the image are in memory already.
         let program = Self::files(|files| files.inner().inner.inner.open(path).ok()).flatten();
-        let loaded = match program {
-            Some(program) => memory::load(program),
-            None => Self::files_with_interrupts(|files| memory::program_length(files, path))
-                .unwrap_or(Err(memory::LoadError::NotFound))
-                .and_then(|length| {
-                    memory::load_reader(
-                        |offset, output| {
-                            let read = |files: &mut PiFiles| files.read_range(path, offset, output);
-                            Self::files_with_interrupts(read).flatten()
-                        },
-                        length,
-                    )
-                }),
-        };
-        loaded.map_err(|error| match error {
-            memory::LoadError::Invalid => ERROR_INVALID,
-            memory::LoadError::NotFound => ERROR_NOT_FOUND,
-            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-        })
+        match program {
+            Some(program) => loader::load_bytes::<Self>(program).map_err(LoadError::code),
+            None => loader::load_path::<Self>(path),
+        }
     }
 
-    fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
-        let _ = path;
-        if length == 0 || length as u64 > memory::IMAGE_LIMIT { return Err(ERROR_INVALID); }
-        // Safety: `first` is the saved chain of whole pages.
-        let read = |offset, output: &mut [u8]| unsafe {
-            mantos_core::modules::read_chain(first, length, offset, output, Self::page_pointer)
-        };
-        memory::load_reader(read, length as u64).map_err(|error| match error {
-            memory::LoadError::Invalid => ERROR_INVALID,
-            memory::LoadError::NotFound => ERROR_NOT_FOUND,
-            memory::LoadError::NoMemory => ERROR_NO_MEMORY,
-        })
-    }
-
-    fn map_context(process: &mut Process, pages: u32) -> bool {
-        memory::map_context(process, pages)
-    }
-
-    fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
-        memory::context_pointer(process as *const Process as *mut Process, address)
-    }
-
-    fn free_memory(process: &Process) {
-        memory::release(process);
+    fn load_memory(_path: &str, first: u64, length: usize) -> Result<(Process, u64), i32> {
+        loader::load_chain::<Self>(first, length)
     }
 
     fn release_resources(id: u32) {
@@ -201,18 +165,6 @@ impl Target for Pi {
         crate::interrupts::handle_pending();
     }
 
-    fn shared_range(id: u32, pages: usize) -> Option<u64> {
-        program_memory::shared_range::<Self>(id, pages)
-    }
-
-    fn map_shared_page(id: u32, address: u64, page: *mut u8, writable: bool) -> bool {
-        program_memory::map_shared::<Self>(id, address, page as u64, writable)
-    }
-
-    fn unmap_shared_page(id: u32, address: u64) -> bool {
-        program_memory::unmap_shared::<Self>(id, address)
-    }
-
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
         sched::hold();
         let result = operation(unsafe { &mut *addr_of_mut!(FILES) });
@@ -235,13 +187,6 @@ impl Target for Pi {
         Self::files_with_interrupts(|files| operation(files))
     }
 
-    fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]> {
-        if length == 0 {
-            return Some(&mut []);
-        }
-        memory::allows(current_record()?, address, length, write)
-            .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
-    }
 }
 
 pub fn current_process() -> Option<usize> {
@@ -250,12 +195,6 @@ pub fn current_process() -> Option<usize> {
 
 pub fn current_id() -> u32 {
     <Pi as Threads>::current_id()
-}
-
-/// The record of the running program, which stays at its place.
-fn current_record() -> Option<*mut Process> {
-    let index = current_process()?;
-    Some(runtime::locked::<Pi, _>(|table| table.record(index)))
 }
 
 /// Gives the running program one more page of stack, if the address is there.

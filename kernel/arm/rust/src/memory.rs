@@ -29,9 +29,6 @@ pub const CONTEXT_START: u32 = 0x1580_0000;
 #[cfg(not(feature = "tab"))]
 pub const CONTEXT_START: u32 = 0x3890_0000;
 pub const IMAGE_LIMIT: u64 = 64 * 1024 * 1024;
-/// Pages of stack that a program starts with. It gets others once it uses them,
-/// except the lowest one: a program that needs even more must not go on.
-pub const STACK_PAGES: u32 = 4;
 /// Extra memory ends at 2 GiB, so that its addresses are positive numbers.
 const EXTRA_START: u64 = 0x4000_0000;
 const EXTRA_END: u64 = 0x8000_0000;
@@ -50,11 +47,6 @@ const SECTIONS: usize = 2048;
 /// One page holds the tables of four neighboring sections.
 const TABLES: usize = 4;
 const ENTRIES: usize = TABLES * SECTION_PAGES;
-
-#[cfg(target_arch = "arm")]
-const PF_X: u32 = 1;
-#[cfg(target_arch = "arm")]
-const PF_W: u32 = 2;
 
 // Descriptors in the ARMv6 format without subpages, which is also the short
 // format of ARMv7.
@@ -398,7 +390,8 @@ mod hardware {
 
     use mantos_core::blocks::{order_for, BlockAccess, BlockAllocator};
     use mantos_core::pages::MemoryRegion;
-    use mantos_core::program_memory::{self, ProgramMemory};
+    use mantos_core::loader::{Layout, ProgramLoader};
+    use mantos_core::program_memory::{self, Caller, ProgramMemory};
 
     use super::*;
     use crate::cpu::{self, write_back};
@@ -503,6 +496,70 @@ mod hardware {
         ) -> R {
             operation(&mut space_of(process))
         }
+
+        fn loaded_page(process: &Process, address: u64) -> Option<*mut u8> {
+            let address = u32::try_from(address).ok()?;
+            let physical = space_of(process as *const Process as *mut Process).entry(address) & ADDRESS;
+            (physical != 0).then_some(physical as usize as *mut u8)
+        }
+
+        /// No other thread of the program may run meanwhile.
+        fn free_memory(process: &Process) {
+            let directory = process.page_directory as usize;
+            // Its last switch has already activated another space.
+            let active = unsafe { ACTIVE };
+            assert_ne!(active, directory);
+            space_of(process as *const Process as *mut Process).release();
+            free_block(directory as *mut u8, SPACE_ORDER);
+        }
+
+        fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]> {
+            if length == 0 {
+                return Some(&mut []);
+            }
+            allows(Self::running()?, address, length, write)
+                .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
+        }
+    }
+
+    impl ProgramLoader for crate::process::Pi {
+        const LAYOUT: Layout = Layout {
+            image_start: IMAGE_START as u64,
+            image_end: IMAGE_START as u64 + SECTION as u64,
+            large_image_start: LARGE_IMAGE_START as u64,
+            image_limit: IMAGE_LIMIT,
+            stack_end: STACK_END as u64,
+            large_stack_end: LARGE_STACK_END as u64,
+            context_start: CONTEXT_START as u64,
+            extra_start: EXTRA_START,
+        };
+        const PAUSE_AT_EVERY_PAGE: bool = true;
+
+        fn new_space(process: *mut Process) -> bool {
+            let Some(directory) = allocate_block(SPACE_ORDER) else { return false };
+            // Safety: the loader's record.
+            unsafe {
+                (*process).page_directory = directory as u64;
+                (*process).page_table_pages = 1 << SPACE_ORDER;
+            }
+            let space = space_of(process);
+            space.sections.0.copy_from_slice(unsafe { &(*addr_of!(KERNEL)).0 });
+            space.pages.publish(&space.sections.0);
+            true
+        }
+
+        fn page_filled(page: *mut u8) {
+            write_back(page as usize, PAGE);
+        }
+
+        fn image_loaded() {
+            forget_instructions();
+        }
+
+        /// Programs are ARM code, not Thumb.
+        fn may_start_at(entry: u64) -> bool {
+            entry % 4 == 0
+        }
     }
 
     /// Memory for the kernel: `4096 << order` bytes, aligned to their size.
@@ -578,155 +635,6 @@ mod hardware {
         cpu::set_table(space);
     }
 
-    #[derive(Clone, Copy)]
-    pub enum LoadError {
-        Invalid,
-        NotFound,
-        NoMemory,
-    }
-
-    /// Builds the address space of a process from an executable retained in the
-    /// kernel image. It uses the same bounded reader as file-backed programs.
-    pub fn load(file: &[u8]) -> Result<(Process, u64), LoadError> {
-        load_reader(
-            |offset, output| {
-                let start = usize::try_from(offset).ok()?;
-                if start >= file.len() {
-                    return Some(0);
-                }
-                let count = output.len().min(file.len() - start);
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        file.as_ptr().add(start),
-                        output.as_mut_ptr(),
-                        count,
-                    );
-                }
-                Some(count)
-            },
-            file.len() as u64,
-        )
-    }
-
-    #[inline(never)]
-    pub fn load_reader(
-        mut read: impl FnMut(u64, &mut [u8]) -> Option<usize>,
-        file_length: u64,
-    ) -> Result<(Process, u64), LoadError> {
-        let scratch_page = match allocate_block(0) {
-            Some(page) => page,
-            None => return Err(LoadError::NoMemory),
-        };
-        if !zero_page(scratch_page as u64) {
-            free_block(scratch_page, 0);
-            return Err(LoadError::NoMemory);
-        }
-        let directory = match allocate_block(SPACE_ORDER) {
-            Some(directory) => directory,
-            None => {
-                free_block(scratch_page, 0);
-                return Err(LoadError::NoMemory);
-            }
-        };
-        let mut process = Process {
-            page_directory: directory as u64,
-            page_table_pages: 1 << SPACE_ORDER,
-            stack_top: 0,
-            context_address: u64::from(CONTEXT_START),
-            extra_next: EXTRA_START,
-            ..Process::EMPTY
-        };
-        let process_pointer = &mut process as *mut Process;
-        let scratch = unsafe { &mut *(scratch_page as *mut mantos_core::elf::StreamBuffers) };
-        let result = (|| {
-            let space = space_of(process_pointer);
-            space.sections.0.copy_from_slice(unsafe { &(*addr_of!(KERNEL)).0 });
-            space.pages.publish(&space.sections.0);
-            let image = mantos_core::elf::load_stream_with_length_scratch(
-                |offset, output| read(offset, output),
-                file_length,
-                u64::from(IMAGE_START),
-                u64::from(IMAGE_START) + SECTION as u64,
-                u64::from(LARGE_IMAGE_START),
-                IMAGE_LIMIT,
-                |address, flags| {
-                    handle_pending();
-                    let mut space = space_of(process_pointer);
-                    if space.table(address as u32).is_some()
-                        && space.entry(address as u32) != 0
-                    {
-                        return true;
-                    }
-                    if space.entry(address as u32) != 0 {
-                        return false;
-                    }
-                    let Some(page) = space.map_page(
-                        address as u32,
-                        flags & PF_W != 0,
-                        flags & PF_X != 0,
-                    ) else { return false };
-                    process.image_pages += 1;
-                    let _ = page;
-                    true
-                },
-                |address, load| {
-                    let page = (space_of(process_pointer).entry(address as u32) & ADDRESS) as usize;
-                    let loaded = page != 0
-                        && load(unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE) });
-                    write_back(page, PAGE);
-                    loaded
-                },
-                scratch,
-            ).ok_or(LoadError::Invalid)?;
-            let entry = image.entry;
-            // Programs are ARM code, not Thumb.
-            if entry % 4 != 0 {
-                return Err(LoadError::Invalid);
-            }
-            let large = !image.lies_within(
-                u64::from(IMAGE_START),
-                u64::from(IMAGE_START) + SECTION as u64,
-            );
-            process.stack_top = u64::from(if large { LARGE_STACK_END } else { STACK_END });
-            for index in 0..4u32 {
-                let address = process.stack_top as u32 - (index + 1) * PAGE as u32;
-                if space_of(process_pointer).map_page(address, true, false).is_none() {
-                    return Err(LoadError::NoMemory);
-                }
-                process.stack_pages += 1;
-            }
-            forget_instructions();
-            Ok((process, entry))
-        })();
-        free_block(scratch_page, 0);
-        if result.is_err() {
-            space_of(process_pointer).release();
-            free_block(directory, SPACE_ORDER);
-        }
-        result
-    }
-
-    /// The size of a program file, if it is not too large.
-    pub fn program_length<F: mantos_core::files::FileSystem>(
-        files: &mut F,
-        path: &str,
-    ) -> Result<u64, LoadError> {
-        if !files.is_file(path) {
-            return Err(LoadError::NotFound);
-        }
-        files.file_size(path).filter(|&length| length <= IMAGE_LIMIT).ok_or(LoadError::Invalid)
-    }
-
-    /// Frees the memory of an ended process. No other thread may run meanwhile.
-    pub fn release(process: &Process) {
-        let directory = process.page_directory as usize;
-        // Its last switch has already activated another space.
-        let active = unsafe { ACTIVE };
-        assert_ne!(active, directory);
-        space_of(process as *const Process as *mut Process).release();
-        free_block(directory as *mut u8, SPACE_ORDER);
-    }
-
     /// Gives a program more stack. Returns `false` if it cannot continue.
     pub fn grow_stack(address: u32) -> bool {
         program_memory::grow_stack::<crate::process::Pi>(address.into()) == Stack::Grown
@@ -755,28 +663,6 @@ mod hardware {
         interrupt_restore(status);
         crate::sched::release();
         allowed
-    }
-
-    /// Empty pages for what a program gets from its parent. See `Target::map_context`.
-    pub fn map_context(process: &mut Process, pages: u32) -> bool {
-        for index in 0..pages {
-            let address = process.context_address as u32 + index * PAGE as u32;
-            if space_of(process).map_page(address, true, false).is_none() {
-                return false;
-            }
-            process.context_pages += 1;
-        }
-        true
-    }
-
-    pub fn context_pointer(process: *mut Process, address: u64) -> Option<*mut u8> {
-        if address > u32::MAX as u64 { return None; }
-        let status = interrupt_save();
-        let physical = space_of(process).entry(address as u32) & ADDRESS;
-        interrupt_restore(status);
-        (physical != 0).then(|| unsafe {
-            (physical as usize as *mut u8).add((address as usize) & (PAGE - 1))
-        })
     }
 
     /// Asks the processor whether a program could access an address in the

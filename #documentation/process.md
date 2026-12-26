@@ -161,7 +161,7 @@ memory that the process list shows.
   counted.
 - A table is counted when it is made and no longer when it is empty and freed.
   On the PC this includes the three tables of a new program. On ARM it includes
-  the four pages of the first table, and one page holds the tables of 4 MiB.
+  the two pages of the first table, and one page holds the tables of 4 MiB.
 - `extra_pages` changes with each page, in the shared code which changes the
   tables ([extra_memory.rs](../kernel/shared/src/extra_memory.rs)). During a
   long call, the count already holds a part of it; after a failed call it is as
@@ -176,9 +176,30 @@ extra memory and guard pages, the shared pages and stack growth once for both
 kernels: it holds the thread, disables interrupts, asks whether the kernel still
 uses the memory and then changes the tables through the trait `PageTables`. Each
 kernel implements that trait with its own entry format, cache and translation
-buffer handling and address layout, and says with `ProgramMemory` how to reach
-the tables of a program. The loader and the pages for arguments are still per
-kernel.
+buffer handling and address layout.
+
+`ProgramMemory` is the memory part of the interface to a kernel: how to reach the
+tables of a program, freeing all of its memory, the memory that a system call may
+use, and, done once for both, the pages for arguments and the shared pages.
+
+## Loading a program
+
+[loader.rs](../kernel/shared/src/loader.rs) loads programs for both kernels. It
+takes a work page for the ELF headers, makes an address space, maps the pages of
+the load segments, fills them, and adds four pages of stack. After a failure it
+frees all of it. A missing page of the image ends the parser like a broken file
+does, so the start fails as invalid and not as out of memory.
+
+Each kernel says with `ProgramLoader` what is its own:
+
+| | PC | Pi and tablet |
+| --- | --- | --- |
+| Largest program | 128 MiB | 64 MiB |
+| New address space | Three tables | Copy of the kernel's sections, then published |
+| After writing to a page | Nothing | The data cache writes it back |
+| After loading | Nothing | The instruction cache is emptied |
+| First address | Any | A multiple of 4 (ARM code) |
+| Waiting interrupts get through | Before a page is added | At every page of every segment |
 
 ## Large programs
 
@@ -192,7 +213,7 @@ kernel.
   is complete. If the file is replaced meanwhile, the new program may be a mixture
   of both, which harms only itself. Modules are loaded without a switch.
 - All ranges and overlaps are checked before pages are allocated. After any
-  failure, all pages are freed.
+  failure, all pages are freed; see [loading a program](#loading-a-program).
 - Arguments and the environment may have 64 KiB each. They lie behind the working
   directory in memory of the new process, which gets only the pages that they
   need: usually one. Calls 33 and 34 read arguments as before; calls 101–105 start

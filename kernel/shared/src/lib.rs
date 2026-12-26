@@ -25,6 +25,7 @@ pub mod keyboard_layout;
 pub mod kernel_sets;
 pub mod kernel_state;
 pub mod lfn;
+pub mod loader;
 pub mod log;
 pub mod log_file;
 pub mod memory_files;
