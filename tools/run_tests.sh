@@ -144,7 +144,6 @@ run_pc_build() {
 run_pi_build() {
     run_item pi-build/system python3 kernel/arm/rust/build.py --system
     run_item pi-build/selftest python3 kernel/arm/rust/build.py --selftest
-    run_item pi-build/hid python3 kernel/arm/rust/build.py --hid
     # The tablet shares the code of the ARM kernel.
     run_item pi-build/tablet python3 kernel/arm/tab/build.py --system
 }
