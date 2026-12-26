@@ -19,6 +19,7 @@ pub mod graphics;
 pub mod hid;
 pub mod hdmi_config;
 pub mod hdmi_text;
+pub mod input;
 pub mod io;
 pub mod keyboard_layout;
 pub mod kernel_sets;

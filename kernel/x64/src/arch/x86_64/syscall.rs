@@ -2,20 +2,10 @@
 
 use mantos_core::runtime::Target;
 use mantos_core::graphics;
+use mantos_core::input::{mouse_bytes, MOUSE_EVENT_BYTES};
 use mantos_core::syscall::*;
 
 use crate::process::Pc;
-
-#[repr(C)]
-pub struct MouseEvent {
-    pub dx: i16,
-    pub dy: i16,
-    pub left: u8,
-    pub right: u8,
-    pub middle: u8,
-    pub overflow: u8,
-    pub wheel: i16,
-}
 
 fn gfx_info(pointer: u64) -> u64 {
     let pid = crate::process::current_id();
@@ -73,38 +63,14 @@ fn gfx_mode(width: u64, height: u64) -> u64 {
 
 fn gfx_mouse(pointer: u64) -> u64 {
     if !crate::drivers::framebuffer::owns_graphics(crate::process::current_id())
-        || !crate::process::memory::valid_user_range(
-            pointer,
-            core::mem::size_of::<MouseEvent>(),
-        )
+        || !crate::process::memory::valid_user_range(pointer, MOUSE_EVENT_BYTES)
     {
         return 0;
     }
     let Some(event) = crate::drivers::mouse::read() else {
         return 0;
     };
-    let event = MouseEvent {
-        dx: event.dx,
-        dy: event.dy,
-        left: u8::from(event.left),
-        right: u8::from(event.right),
-        middle: u8::from(event.middle),
-        overflow: u8::from(event.overflow),
-        wheel: event.wheel,
-    };
-    if crate::process::memory::copy_to_user(
-        pointer,
-        unsafe {
-            core::slice::from_raw_parts(
-                core::ptr::addr_of!(event) as *const u8,
-                core::mem::size_of::<MouseEvent>(),
-            )
-        },
-    ) {
-        1
-    } else {
-        0
-    }
+    u64::from(crate::process::memory::copy_to_user(pointer, &mouse_bytes(event)))
 }
 
 fn kernel_install(address: u64) -> u64 {
