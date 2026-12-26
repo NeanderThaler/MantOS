@@ -24,6 +24,7 @@
 | [input.rs](src/input.rs) | Keyboard and mouse queues, AltGr and the bytes of a mouse event |
 | [keyboard_layout.rs](src/keyboard_layout.rs) | English and German set-1 scancode translation |
 | [lfn.rs](src/lfn.rs) | FAT directory entries and long file names |
+| [loader.rs](src/loader.rs) | Loading a program into a new address space |
 | [log.rs](src/log.rs) | Bounded MLGR diagnostic records and streams |
 | [log_file.rs](src/log_file.rs) | A text log in the sectors of one prepared file, and nothing else |
 | [mounted.rs](src/mounted.rs) | Another file system in a folder such as `/sd` |
@@ -31,7 +32,7 @@
 | [pages.rs](src/pages.rs) | Physical memory regions described by firmware |
 | [partition.rs](src/partition.rs) | MBR and FAT32 partition geometry |
 | [process.rs](src/process.rs) | Process records and lifecycle rules |
-| [program_memory.rs](src/program_memory.rs) | Memory calls, guard and shared pages of a running program |
+| [program_memory.rs](src/program_memory.rs) | The memory of programs: calls, guard, shared and argument pages |
 | [runtime.rs](src/runtime.rs) | Process operations through the target interface |
 | [sched.rs](src/sched.rs) | Thread scheduling, sleeping, waking and events |
 | [screen.rs](src/screen.rs) | Which program has the screen, and the graphics calls |
@@ -48,11 +49,11 @@ The library uses errors as values. Target implementations must still handle hard
 
 ## How both kernels connect
 
-[runtime::Target](src/runtime.rs) is the main target interface. It provides memory, files, terminals and access to the network stack, and includes [switching::Threads](src/switching.rs) for interrupts and threads. The shared process and system-call code calls it with interrupts disabled. The target performs the returned switch, wait, wake-up or memory operation.
+[runtime::Target](src/runtime.rs) is the main target interface. It provides memory, files, terminals and access to the network stack, and includes [switching::Threads](src/switching.rs) for interrupts and threads. The shared process and system-call code calls it with interrupts disabled. The target performs the returned switch, wait, wake-up or memory operation. Its memory part is a trait of its own, [program_memory::ProgramMemory](src/program_memory.rs), and [loader::ProgramLoader](src/loader.rs) holds what a target does its own way when it loads a program.
 
 - The PC implements `Target` for `Pc` in [kernel/x64/src/process/mod.rs](../x64/src/process/mod.rs). The Pi implements it for `Pi` in [kernel/arm/rust/src/process.rs](../arm/rust/src/process.rs).
 - [sched::Scheduler](src/sched.rs) decides threads; [switching::Machine](src/switching.rs) is what each target adds to save registers and switch.
-- [process::ProcessTable](src/process.rs) keeps records; each target loads programs and manages memory.
+- [process::ProcessTable](src/process.rs) keeps records; [loader](src/loader.rs) and [program_memory](src/program_memory.rs) manage their memory through the page tables of each target.
 - [net::stack::Stack](src/net/stack.rs) owns ARP, ping, TCP and UDP. Target drivers supply frames and time.
 - [graphics](src/graphics.rs) draws in memory; each target presents its own display.
 - [files](src/files.rs) defines read-only access; the Pi uses embedded RAM files.

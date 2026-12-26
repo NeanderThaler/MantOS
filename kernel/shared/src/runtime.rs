@@ -12,6 +12,7 @@ use crate::console::Console;
 use crate::files::FileSystem;
 use crate::messages::Messages;
 use crate::net::stack::Stack;
+use crate::program_memory::ProgramMemory;
 use crate::process::{
     EndReason, Error, Process, ProcessTable, Processes, Streams, Wait, EXIT_INTERRUPT,
 };
@@ -149,7 +150,7 @@ impl<T: Target> Drop for UserBuffer<T> {
 }
 
 /// What processes need from the processor and the drivers of a target.
-pub trait Target: Threads {
+pub trait Target: Threads + ProgramMemory {
     type Files: FileSystem;
     type Console: Console;
 
@@ -163,10 +164,6 @@ pub trait Target: Threads {
     fn load(path: &str) -> Result<(Process, u64), i32>;
     /// Loads an ELF image retained in allocator-owned pages.
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32>;
-    /// Gives a loaded program empty pages from its `context_address` on. After a
-    /// failure, [`free_memory`](Self::free_memory) frees those that it got.
-    fn map_context(process: &mut Process, pages: u32) -> bool;
-    fn context_pointer(process: &Process, address: u64) -> Option<*mut u8>;
     fn write_process_context(process: &Process, address: u64, input: &[u8]) -> bool {
         let base = process.context_address;
         let Some(relative) = address.checked_sub(base) else { return false };
@@ -292,7 +289,6 @@ pub trait Target: Threads {
             directory_length: directory_length as u32,
         })
     }
-    fn free_memory(process: &Process);
     /// Releases everything a process holds except its memory.
     fn release_resources(id: u32);
 
@@ -328,11 +324,6 @@ pub trait Target: Threads {
     fn zero_page(page: u64) -> bool;
     /// Lets pending interrupts and thread switches happen between memory steps.
     fn pause();
-    /// Finds a free user range for `pages` shared pages.
-    fn shared_range(process: u32, pages: usize) -> Option<u64>;
-    fn map_shared_page(process: u32, address: u64, page: *mut u8, writable: bool) -> bool;
-    fn unmap_shared_page(process: u32, address: u64) -> bool;
-
     /// Lets an operation use the files without a thread switch. The caller's
     /// interrupt state is preserved. Returns `None` if there are none.
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R>;
@@ -357,10 +348,6 @@ pub trait Target: Threads {
         Self::interrupt_restore(saved);
         result
     }
-
-    /// Memory of the running process, if it may read it, or also write it. Memory
-    /// of length zero is always allowed. Valid until the process changes it.
-    fn user_memory(address: u64, length: usize, write: bool) -> Option<*mut [u8]>;
 
     /// A registered user range, unregistered again when the guard is dropped.
     fn user_buffer(address: u64, length: usize, write: bool) -> Option<UserBuffer<Self>> {
@@ -1592,6 +1579,60 @@ pub(crate) mod tests {
         }
     }
 
+    /// The machine has no page tables: its pages for arguments are one buffer.
+    impl ProgramMemory for Machine {
+        type Tables = crate::extra_memory::fake::Fake;
+
+        fn with_tables<R>(_: *mut Process, _: impl FnOnce(&mut Self::Tables) -> R) -> R {
+            unimplemented!("the machine has no page tables")
+        }
+        fn loaded_page(_: &Process, _: u64) -> Option<*mut u8> {
+            unimplemented!("the machine has no page tables")
+        }
+        fn map_context(process: &mut Process, pages: u32) -> bool {
+            process.context_pages = pages;
+            true
+        }
+        fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
+            machine(|machine| {
+                let offset = (address - process.context_address) as usize;
+                if offset >= machine.context.len() {
+                    machine.context.resize((offset / 4096 + 1) * 4096, 0);
+                }
+                Some(unsafe { machine.context.as_mut_ptr().add(offset) })
+            })
+        }
+        fn free_memory(process: &Process) {
+            machine(|machine| machine.freed.push(process.page_directory));
+        }
+        fn shared_range(_: u32, _: usize) -> Option<u64> {
+            Some(0x1000_0000)
+        }
+        fn map_shared_page(_: u32, address: u64, _: *mut u8, _: bool) -> bool {
+            !machine(|machine| {
+                machine.map_fails || machine.map_fails_at == Some(address)
+            })
+        }
+        fn unmap_shared_page(_: u32, _: u64) -> bool {
+            true
+        }
+        fn user_memory(address: u64, length: usize, _: bool) -> Option<*mut [u8]> {
+            let (pointer, wake) = machine(|machine| {
+                let Ok(start) = usize::try_from(address) else { return (None, None) };
+                let Some(end) = start.checked_add(length) else { return (None, None) };
+                let Some(memory) = machine.memory.get_mut(start..end) else {
+                    return (None, None);
+                };
+                let pointer = Some(memory as *mut [u8]);
+                (pointer, machine.futex_wake_on_read.take())
+            });
+            if let Some(address) = wake {
+                crate::thread::futex_wake::<Self>(address, u32::MAX);
+            }
+            pointer
+        }
+    }
+
     impl Target for Machine {
         type Files = RamFileSystem<'static>;
         type Console = Self;
@@ -1633,22 +1674,6 @@ pub(crate) mod tests {
                 ..Process::EMPTY
             };
             Ok((Process { page_directory: 0x7000, ..pages }, 0x400000))
-        }
-        fn map_context(process: &mut Process, pages: u32) -> bool {
-            process.context_pages = pages;
-            true
-        }
-        fn context_pointer(process: &Process, address: u64) -> Option<*mut u8> {
-            machine(|machine| {
-                let offset = (address - process.context_address) as usize;
-                if offset >= machine.context.len() {
-                    machine.context.resize((offset / 4096 + 1) * 4096, 0);
-                }
-                Some(unsafe { machine.context.as_mut_ptr().add(offset) })
-            })
-        }
-        fn free_memory(process: &Process) {
-            machine(|machine| machine.freed.push(process.page_directory));
         }
         fn release_resources(_: u32) {}
         fn total_memory() -> u64 {
@@ -1698,17 +1723,6 @@ pub(crate) mod tests {
                 crate::messages::release_process::<Self>(id);
             }
         }
-        fn shared_range(_: u32, _: usize) -> Option<u64> {
-            Some(0x1000_0000)
-        }
-        fn map_shared_page(_: u32, address: u64, _: *mut u8, _: bool) -> bool {
-            !machine(|machine| {
-                machine.map_fails || machine.map_fails_at == Some(address)
-            })
-        }
-        fn unmap_shared_page(_: u32, _: u64) -> bool {
-            true
-        }
         fn terminals() -> *mut Terminals {
             std::thread_local! {
                 static TERMINALS: *mut Terminals = Box::into_raw(Box::new(Terminals::new()));
@@ -1725,21 +1739,6 @@ pub(crate) mod tests {
             } else {
                 Some(operation(&mut crate::files::example_image()))
             }
-        }
-        fn user_memory(address: u64, length: usize, _: bool) -> Option<*mut [u8]> {
-            let (pointer, wake) = machine(|machine| {
-                let Ok(start) = usize::try_from(address) else { return (None, None) };
-                let Some(end) = start.checked_add(length) else { return (None, None) };
-                let Some(memory) = machine.memory.get_mut(start..end) else {
-                    return (None, None);
-                };
-                let pointer = Some(memory as *mut [u8]);
-                (pointer, machine.futex_wake_on_read.take())
-            });
-            if let Some(address) = wake {
-                crate::thread::futex_wake::<Self>(address, u32::MAX);
-            }
-            pointer
         }
     }
 
