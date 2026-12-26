@@ -38,9 +38,10 @@ pub fn read_mouse() -> Option<MouseEvent> {
     unsafe { INPUT.read_mouse() }
 }
 
-pub fn reset() {
-    // SAFETY: It is called before input is read or produced, and by tests which
-    // hold the test lock.
+/// Empties the queues between tests.
+#[cfg(test)]
+pub(crate) fn reset() {
+    // SAFETY: Only tests call it, and they hold the test lock.
     unsafe {
         INPUT.reset_keys();
         INPUT.reset_mouse();

@@ -263,7 +263,8 @@ fn set_port_feature(host: &mut impl Host, hub: u8, port: u8, feature: u16) -> Re
 /// `Ok(None)` means no device should be created on this port (empty,
 /// disconnected, or over-current). The caller remains responsible for unique
 /// addresses and for deciding which discovered classes to keep.
-pub fn enumerate_hub_port(
+#[cfg(test)]
+fn enumerate_hub_port(
     host: &mut impl Host,
     hub: &HubInfo,
     port: u8,
