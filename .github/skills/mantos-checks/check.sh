@@ -7,6 +7,7 @@
 #   full   also every emulated check of the Pi (20 min)
 # The CI modes run only their named PC or Pi emulation checks.
 source "$(dirname "$0")/env.sh"
+skill=$(realpath "$(dirname "$0")")
 unset CARGO_TARGET_DIR
 tree=$(realpath "$1") || exit 1
 mode=${2:-quick}
@@ -20,26 +21,10 @@ rsync -a --delete --exclude .git --exclude target/ --exclude build/ \
   --exclude entry.o --exclude '*.bin' --exclude '*.elf' --exclude '*.img' "$tree/" "$C/" || exit 1
 echo "copied $(basename "$tree")"
 cd "$C" || exit 1
-fail=0
 host=x86_64-unknown-linux-gnu
 disk_targets=$(python3 -c 'import json; print(" ".join(x["target"] for x in json.load(open("tools/pc_disk_manifest.json"))["programs"]))')
-run() {
-  name=$1; shift
-  safe=$(printf '%s' "$name" | tr ' /' '__')
-  log="$C.$safe.log"
-  if "$@" > "$log" 2>&1; then
-    echo "ok    $name $(awk '/test result/ {p += $4} END {if (p) print p " passed"}' "$log")" \
-      "$(grep 'scenarios passed' "$log")"
-  else
-    echo "FAIL  $name"
-    grep -E -A9 '^error|panicked|FAILED|Error:' "$log" | head -40
-    tail -5 "$log"
-    cp "$log" "$C.failed.log"
-    fail=1
-  fi
-}
+source "$skill/results.sh"
 tests() { run "tests $1" bash -c "cd $1 && cargo test --target $host --no-fail-fast"; }
-finish() { [ $fail = 0 ] && echo "ALL OK" || echo "SOME CHECKS FAILED (log: $C.failed.log)"; exit $fail; }
 
 host_checks() {
   case "$mode" in pi-*) return ;; esac
@@ -89,17 +74,17 @@ pc_host_check() {
 }
 
 pc_qemu_boot_check() {
-  run "start of the PC in QEMU" python3 tools/pc_boot_qemu_test.py \
+  emulated traceback "$artifacts/pc-boot" "start of the PC in QEMU" python3 tools/pc_boot_qemu_test.py \
     --disk "$disk" --kernel kernel/x64/kernel64.bin --artifacts "$artifacts/pc-boot"
 }
 
 pc_regression_check() {
-  run "PC in QEMU" python3 tools/qemu_regression.py \
+  emulated regression "$artifacts/pc-regression" "PC in QEMU" python3 tools/qemu_regression.py \
     --disk "$disk" --kernel kernel/x64/kernel64.bin --artifacts "$artifacts/pc-regression"
 }
 
 pc_http_check() {
-  run "HTTP in QEMU" python3 tools/fetch_qemu_test.py \
+  emulated traceback "$artifacts/pc-http" "HTTP in QEMU" python3 tools/fetch_qemu_test.py \
     --disk "$disk" --kernel kernel/x64/kernel64.bin \
     --program programs/fetch/target/x86_64-unknown-none/release/fetch \
     --mcopy mcopy --artifacts "$artifacts/pc-http"
@@ -134,11 +119,15 @@ ALL_PI_CHECKS="$PI_DISPLAY_CHECKS $PI_SYSTEM_CHECKS $PI_STORAGE_CHECKS $PI_NETWO
 
 run_pi_checks() {
   for check in "$@"; do
-    if [ "$check" = arm-system-check ]; then
-      run "$check" make arm-system-check PICTURES="$artifacts/pi-system"
-    else
-      run "$check" make "$check"
-    fi
+    # The others run on a model of the processor, which has no time limits.
+    case "$check" in
+      arm-system-check)
+        emulated scenarios "$artifacts/pi-system" "$check" make "$check" PICTURES="$artifacts/pi-system" ;;
+      arm-selftest-check|arm-native-log-check|arm-ethernet-log-check)
+        emulated scenarios "$artifacts/$check" "$check" make "$check" ;;
+      *)
+        run "$check" make "$check" ;;
+    esac
   done
 }
 
@@ -154,16 +143,6 @@ esac
 [ "$mode" = auto ] || host_checks
 [ "$mode" = quick ] && finish
 
-# Too many large checks at once overload the PC, and the emulators miss their time limits.
-take_place() {
-  for lock in /tmp/mantos-heavy-3.lock /tmp/mantos-heavy-2.lock /tmp/mantos-heavy.lock; do
-    exec 8> $lock && flock -n 8 && return
-  done
-  return 1
-}
-wait_for_place() {
-  take_place || { echo "waiting for another check"; until take_place; do sleep 5; done; }
-}
 artifacts=$W/artifacts/$(basename "$tree")
 
 # The files changed since the worktree left origin/master, committed or not. A
@@ -194,7 +173,8 @@ auto_checks() {
     done
     run "tablet kernel" python3 kernel/arm/tab/build.py --system
   fi
-  wait_for_place
+  # Documentation and the Pi's images alone are no heavy run.
+  case " $groups " in *" unit "*|*" pc-"*|*" pi-display "*|*" pi-system "*|*" pi-storage "*|*" pi-network "*) take_place ;; esac
   if want unit; then
     tests kernel/shared
     tests kernel/x64
@@ -220,7 +200,7 @@ if [ "$mode" = auto ]; then
   auto_checks
   finish
 fi
-wait_for_place
+take_place
 
 case "$mode" in
   pi-*) run_pi_checks $checks; finish ;;
