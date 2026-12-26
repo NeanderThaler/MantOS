@@ -109,6 +109,10 @@ pages are non-executable; `EFER.NXE` enables this on the PC. A user page fault
 can add another stack page above the guard page. The lowest stack page stays
 unmapped. Anonymous pages are allocated and removed with system calls 49 and 50.
 
+The [address space](../kernel/x64/src/process/address_space.rs) holds the only
+walk through the four levels. It reaches memory through a small trait, so host
+tests run it with fake memory.
+
 The [PC physical allocator](../kernel/x64/src/process/physical.rs) uses the E820
 map and reserves boot, kernel, page-table, and graphics ranges. The
 shared [block allocator](../kernel/shared/src/blocks.rs) hands out blocks of one,
@@ -127,6 +131,31 @@ to programs, and program pages carry read, write, and execute permissions from
 the ELF segment flags. Stack, heap, and shared pages are non-executable.
 Programs come from the kernel image or from `/tmp`; see
 [process.rs](../kernel/arm/rust/src/process.rs).
+
+## Counted memory
+
+A process record counts whole pages; their sum with the shared pages is the
+memory that the process list shows.
+
+| Count | Pages |
+| --- | --- |
+| `image_pages` | ELF image and BSS |
+| `stack_pages` | The four pages of stack at the start |
+| `context_pages` | Arguments, environment and working directory |
+| `extra_pages` | Anonymous pages, guard pages among them, and stack added later |
+| `page_table_pages` | Page tables of the program |
+| `shared_pages` | Shared objects that the process created |
+
+- A mapped shared page is not counted in `extra_pages`; a table that it needs is
+  counted.
+- A table is counted when it is made and no longer when it is empty and freed.
+  On the PC this includes the three tables of a new program. On ARM it includes
+  the four pages of the first table, and one page holds the tables of 4 MiB.
+- The PC changes `extra_pages` with each page, where it changes the tables. ARM
+  changes it once after a successful call. The result of a call is the same, but
+  during a long call on the PC the count already holds a part of it.
+- Shared code for both kernels counts as the PC does: with each page, in the code
+  which changes the tables.
 
 ## Large programs
 
