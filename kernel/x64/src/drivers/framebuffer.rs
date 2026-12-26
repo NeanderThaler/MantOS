@@ -203,14 +203,6 @@ impl Framebuffer {
         });
     }
 
-    pub fn present_with_cursor(&self, x: i32, y: i32, color: u32) -> bool {
-        if !self.present() {
-            return false;
-        }
-        self.draw_cursor(x, y, color);
-        true
-    }
-
     pub fn present_cursor(
         &self,
         old_x: i32,
@@ -579,15 +571,6 @@ pub fn get() -> Option<&'static Framebuffer> {
         return None;
     }
     Some(unsafe { &*core::ptr::addr_of!(FRAMEBUFFER) })
-}
-
-pub fn present_with_cursor(x: i32, y: i32, color: u32) -> bool {
-    let Some(framebuffer) = get() else { return false };
-    let result = framebuffer.present_with_cursor(x, y, color);
-    if result {
-        unsafe { CURSOR_POSITION = (x, y, color) };
-    }
-    result
 }
 
 pub fn move_cursor(x: i32, y: i32, color: u32) -> bool {

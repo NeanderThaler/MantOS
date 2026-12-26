@@ -170,7 +170,7 @@ pub fn read<T: Target>(path: u64, output: u64) -> u64 {
         let Some(mut output) = T::user_buffer(output, READ_CAPACITY, true) else {
             return Some(ERROR_INVALID_OUTPUT);
         };
-        files.read(path, unsafe { &mut *output }).map(|length| length as u64)
+        files.read(path, &mut *output).map(|length| length as u64)
     })
 }
 
@@ -190,7 +190,7 @@ pub fn read_range<T: Target>(path: u64, range: u64, output: u64) -> u64 {
         let Some(mut output) = output else {
             return Some(ERROR_INVALID_OUTPUT);
         };
-        files.read_range(path, offset, unsafe { &mut *output }).map(|length| length as u64)
+        files.read_range(path, offset, &mut *output).map(|length| length as u64)
     })
 }
 
@@ -205,7 +205,7 @@ pub fn write<T: Target>(path: u64, input: u64, length: u64) -> u64 {
             return Some(ERROR_INVALID_OUTPUT);
         };
         files.set_time(time);
-        files.write(path, unsafe { &*input }).then_some(0)
+        files.write(path, &*input).then_some(0)
     })
 }
 

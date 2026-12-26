@@ -938,7 +938,7 @@ pub unsafe fn property(
         );
     }
     USED = index + 1;
-    let buffer = addr_of_mut!(BUFFERS).cast::<u32>().add(index * 16);
+    let buffer = addr_of_mut!(BUFFERS[index].0).cast::<u32>();
     for (i, word) in [32, 0, tag, 8, 0, value[0], value[1], 0]
         .into_iter()
         .enumerate()

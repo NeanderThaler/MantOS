@@ -9,7 +9,9 @@ use mantos_core::net::stack::{NetworkConfig, Stack};
 #[cfg(feature = "serial-network")]
 use mantos_core::{Ethernet, EthernetError};
 
-use crate::interrupts::{interrupt_restore, interrupt_save, TICKS_PER_SECOND};
+use crate::interrupts::{interrupt_restore, interrupt_save};
+#[cfg(any(feature = "usb-thread", feature = "tab"))]
+use crate::interrupts::TICKS_PER_SECOND;
 use crate::sched;
 #[cfg(feature = "serial-network")]
 use crate::usb::Error;
@@ -60,6 +62,7 @@ pub unsafe fn configure(settings: &str, mac: Option<[u8; 6]>) {
 }
 
 /// Sleeps while other threads run.
+#[cfg(feature = "usb-thread")]
 pub(crate) fn sleep(ticks: u32) {
     let end = sched::cpu_stats().0 + u64::from(ticks);
     loop {
@@ -72,6 +75,7 @@ pub(crate) fn sleep(ticks: u32) {
 }
 
 /// Pauses of the USB driver, in microseconds.
+#[cfg(feature = "usb-thread")]
 #[cfg_attr(feature = "serial-network", allow(dead_code))]
 pub(crate) fn pause(micros: u32) {
     sleep(micros * TICKS_PER_SECOND / 1_000_000);
@@ -79,6 +83,7 @@ pub(crate) fn pause(micros: u32) {
 
 /// Copies the next queued frame, so that the adapter can send it while programs
 /// go on.
+#[cfg(any(feature = "usb-thread", feature = "tab"))]
 pub(crate) fn take_frame(buffer: &mut [u8]) -> Option<usize> {
     with_stack(|stack| {
         let frame = stack.frame_to_send()?;
