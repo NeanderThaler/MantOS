@@ -4,7 +4,7 @@ use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
-use mantos_core::extra_memory::{self, Area, NO_MEMORY};
+use mantos_core::extra_memory::{self, Area, Stack, NO_MEMORY};
 use mantos_core::pages::PAGE_SIZE;
 
 use super::super::page_table::{user_page, DYNAMIC_TABLE, LARGE_PAGE, PRESENT_USER, USER};
@@ -16,6 +16,7 @@ const ANON: u64 = range::ANON_START;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Event {
+    Write(u64, usize, u64),
     Forget(u64),
     Free(u64),
 }
@@ -73,11 +74,16 @@ impl Pages for Fake {
     }
 
     fn write(&mut self, table: u64, index: usize, entry: u64) -> bool {
+        self.events.push(Event::Write(table, index, entry));
         self.pages.get_mut(&table).map(|page| page[index] = entry).is_some()
     }
 
     fn forget(&mut self, address: u64) {
         self.events.push(Event::Forget(address));
+    }
+
+    fn memory(&self) -> u64 {
+        1 << 30
     }
 }
 
@@ -94,6 +100,16 @@ fn counts(space: &AddressSpace<Fake>) -> (u64, u32) {
 
 fn area(pages: u64) -> Area {
     Area { start: ANON, end: ANON + pages * PAGE_SIZE, next: ANON, memory: pages * PAGE_SIZE }
+}
+
+/// One page of extra memory, mapped or removed with its count.
+fn map(space: &mut AddressSpace<Fake>, address: u64) -> bool {
+    let mut area = Area { start: address, end: address + PAGE_SIZE, next: address, ..area(1) };
+    extra_memory::map(space, &mut area, PAGE_SIZE) == address as i64
+}
+
+fn unmap(space: &mut AddressSpace<Fake>, address: u64) -> bool {
+    extra_memory::unmap(space, &area(1 << 20), address, PAGE_SIZE) == 0
 }
 
 fn release_all(space: &mut AddressSpace<Fake>) {
@@ -131,26 +147,46 @@ fn a_directory_without_enough_memory_leaves_nothing() {
 #[test]
 fn mapped_pages_and_empty_tables_are_free_again() {
     let mut space = space(99);
-    assert!(space.map(ANON));
-    assert!(space.map(ANON + PAGE_SIZE));
+    assert!(map(&mut space, ANON));
+    assert!(map(&mut space, ANON + PAGE_SIZE));
     // Three tables and two pages.
     assert_eq!(counts(&space), (2, 6));
     assert_eq!(space.pages.used(), 8);
-    assert!(!space.map(ANON), "it is there already");
+    assert!(!map(&mut space, ANON), "it is there already");
     assert!(space.is_mapped(ANON) && !space.is_free(ANON));
     let page = loaded_physical(&space.pages, space.root, ANON).unwrap();
     assert_eq!(physical_address(&space.pages, space.root, ANON, true), Some(page));
 
-    space.pages.events.clear();
-    assert!(space.unmap(ANON));
-    assert!(!space.unmap(ANON));
-    // The translation is forgotten before the page is free.
-    assert_eq!(space.pages.events, [Event::Forget(ANON), Event::Free(page)]);
+    assert!(unmap(&mut space, ANON));
+    assert!(!unmap(&mut space, ANON));
     assert_eq!(counts(&space), (1, 6));
-    assert!(space.unmap(ANON + PAGE_SIZE));
+    assert!(unmap(&mut space, ANON + PAGE_SIZE));
     assert_eq!(counts(&space), (0, 3));
     assert_eq!(space.pages.used(), 3);
     assert!(space.is_free(ANON));
+    release_all(&mut space);
+}
+
+#[test]
+fn an_entry_is_removed_and_forgotten_before_its_memory_is_free() {
+    let mut space = space(99);
+    assert!(map(&mut space, ANON));
+    let index = indices(ANON);
+    let tables = walk(&space.pages, space.root, ANON, is_dynamic_table).tables;
+    let page = loaded_physical(&space.pages, space.root, ANON).unwrap();
+    space.pages.events.clear();
+    assert!(unmap(&mut space, ANON));
+    // The page, then the three tables from the lowest up.
+    let freed = [page, tables[3], tables[2], tables[1]];
+    let expected: Vec<Event> = (0..4)
+        .rev()
+        .zip(freed)
+        .flat_map(|(level, memory)| {
+            let removed = Event::Write(tables[level], index[level], 0);
+            [removed, Event::Forget(ANON), Event::Free(memory)]
+        })
+        .collect();
+    assert_eq!(space.pages.events, expected);
     release_all(&mut space);
 }
 
@@ -177,12 +213,12 @@ fn shared_pages_are_not_freed_or_counted() {
     assert!(space.map_page(ANON, shared, flags));
     assert_eq!(counts(&space), (0, 6));
     assert!(!space.map_page(ANON, shared, flags));
-    assert!(!space.unmap(ANON));
-    assert!(!space.guard_page(ANON));
-    assert!(space.map(ANON + PAGE_SIZE));
-    assert!(!space.unmap_shared(ANON + PAGE_SIZE));
-    assert!(space.unmap_shared(ANON));
-    assert!(!space.unmap_shared(ANON));
+    assert!(!unmap(&mut space, ANON));
+    assert!(!space.guard(ANON));
+    assert!(map(&mut space, ANON + PAGE_SIZE));
+    assert!(!space.unshare(ANON + PAGE_SIZE));
+    assert!(space.unshare(ANON));
+    assert!(!space.unshare(ANON));
     assert!(space.map_page(ANON, shared, flags));
     // The fake would refuse to free the shared page.
     release_all(&mut space);
@@ -192,20 +228,20 @@ fn shared_pages_are_not_freed_or_counted() {
 #[test]
 fn guarded_pages_stay_until_they_are_removed() {
     let mut space = space(99);
-    assert!(space.map(ANON));
-    assert!(space.map(ANON + PAGE_SIZE));
-    assert!(!space.guard_page(ANON + 2 * PAGE_SIZE));
+    assert!(map(&mut space, ANON));
+    assert!(map(&mut space, ANON + PAGE_SIZE));
+    assert!(!space.guard(ANON + 2 * PAGE_SIZE));
     space.pages.events.clear();
-    assert!(space.guard_page(ANON));
-    assert!(space.guard_page(ANON));
-    assert_eq!(space.pages.events, [Event::Forget(ANON)]);
-    assert!(space.is_guard(ANON) && !space.is_guard(ANON + PAGE_SIZE));
+    assert!(space.guard(ANON));
+    assert!(space.guard(ANON));
+    assert!(matches!(space.pages.events[..], [Event::Write(..), Event::Forget(ANON)]));
+    assert!(space.is_guarded(ANON) && !space.is_guarded(ANON + PAGE_SIZE));
     assert!(space.is_mapped(ANON) && !space.is_free(ANON));
     assert_eq!(loaded_physical(&space.pages, space.root, ANON), None);
     assert_eq!(physical_address(&space.pages, space.root, ANON, false), None);
     assert_eq!(counts(&space).0, 2);
-    assert!(space.unmap(ANON));
-    assert!(space.guard_page(ANON + PAGE_SIZE));
+    assert!(unmap(&mut space, ANON));
+    assert!(space.guard(ANON + PAGE_SIZE));
     release_all(&mut space);
 }
 
@@ -214,17 +250,20 @@ fn a_stack_grows_down_to_its_guard_page() {
     let mut space = space(99);
     let top = range::STACK_END;
     assert!(space.map_new(top - PAGE_SIZE, user_page(true, false)));
-    assert!(space.grow_stack(top - 1), "it is there already");
+    assert!(extra_memory::grow_stack(&mut space, top - 1) == Stack::There, "it is there already");
     assert_eq!(counts(&space).0, 0);
-    assert!(space.grow_stack(top - 3 * PAGE_SIZE - 1));
-    assert!(space.grow_stack(range::STACK_START + PAGE_SIZE));
-    assert!(space.grow_stack(range::LARGE_STACK_END - 1));
+    assert_eq!(extra_memory::grow_stack(&mut space, top - 3 * PAGE_SIZE - 1), Stack::Grown);
+    assert_eq!(extra_memory::grow_stack(&mut space, range::STACK_START + PAGE_SIZE), Stack::Grown);
+    assert_eq!(extra_memory::grow_stack(&mut space, range::LARGE_STACK_END - 1), Stack::Grown);
     assert_eq!(counts(&space).0, 3);
     for outside in [range::STACK_START, range::STACK_START + 0xfff, top, 0, u64::MAX] {
-        assert!(!space.grow_stack(outside), "{outside:#x}");
+        assert_eq!(extra_memory::grow_stack(&mut space, outside), Stack::Refused, "{outside:#x}");
     }
     space.pages.limit = space.pages.used();
-    assert!(!space.grow_stack(range::STACK_START + 2 * PAGE_SIZE));
+    assert_eq!(
+        extra_memory::grow_stack(&mut space, range::STACK_START + 2 * PAGE_SIZE),
+        Stack::Refused
+    );
     assert_eq!(counts(&space).0, 3);
     release_all(&mut space);
 }
@@ -234,7 +273,7 @@ fn a_mapping_without_enough_memory_leaves_nothing() {
     // The first page needs three tables and itself.
     for limit in 3..7 {
         let mut space = space(limit);
-        assert!(!space.map(ANON), "limit {limit}");
+        assert!(!map(&mut space, ANON), "limit {limit}");
         assert_eq!((space.pages.used(), counts(&space)), (3, (0, 3)));
         assert!(space.is_free(ANON));
     }
@@ -266,7 +305,7 @@ fn a_released_space_owns_nothing() {
     }
     let mut area = area(1024);
     assert_eq!(extra_memory::map(&mut space, &mut area, 600 * PAGE_SIZE), ANON as i64);
-    assert!(space.map(range::USER_CANONICAL_END - PAGE_SIZE));
+    assert!(map(&mut space, range::USER_CANONICAL_END - PAGE_SIZE));
     release_all(&mut space);
 }
 
@@ -287,7 +326,7 @@ fn only_user_tables_are_entered() {
         assert!(space.pages.write(path[level], index[level], entry & !DYNAMIC_TABLE));
         assert!(loaded_physical(&space.pages, space.root, address).is_some());
         assert_eq!(space.state(address + PAGE_SIZE), PageState::Occupied);
-        assert!(!space.is_mapped(address) && !space.unmap(address));
+        assert!(!space.is_mapped(address) && !unmap(&mut space, address));
         assert!(space.pages.write(path[level], index[level], entry));
     }
     // Bit 7 of a page is not the mark of a large page.

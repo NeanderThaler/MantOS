@@ -1,6 +1,11 @@
-//! Hardware-independent allocation of extra memory in a program's address space.
+//! Hardware-independent allocation of extra memory in a program's address space,
+//! and the other changes to its pages while it runs.
+//!
+//! [`PageTables::map`] and the other methods change only the tables. The
+//! functions here count in [`Process::extra_pages`], page by page.
 
 use crate::pages::PAGE_SIZE;
+use crate::process::Process;
 
 pub const INVALID: i64 = -1;
 pub const NO_MEMORY: i64 = -2;
@@ -8,19 +13,105 @@ pub const ADDRESS_SPACE_FULL: i64 = -3;
 pub const NOT_MAPPED: i64 = -4;
 pub const NOT_USER: i64 = -5;
 
-/// The page tables of one program, for the range that extra memory may use.
+/// The page tables of one program, as far as each kernel does it its own way:
+/// the format of the entries, cache and translation buffers, and the layout of
+/// the addresses. The methods take the address of a page or in a page.
 pub trait PageTables {
+    /// The record which counts the memory of the program. It stays at its place.
+    fn record(&mut self) -> *mut Process;
+    /// The range for extra memory of this program.
+    fn area(&mut self) -> Area;
     /// Whether nothing is at this page.
     fn is_free(&mut self, address: u64) -> bool;
     /// Whether this page is extra memory of the program.
     fn is_mapped(&mut self, address: u64) -> bool;
-    /// Maps a new page of zeros that the program can write. Changes nothing and returns false if there is no memory.
-    fn map(&mut self, address: u64) -> bool;
-    /// Removes a mapped page and frees its memory.
+    /// Maps a new page of zeros that the program can read, and if said write or
+    /// run. Changes nothing and returns false if it cannot.
+    fn map(&mut self, address: u64, writable: bool, executable: bool) -> bool;
+    /// Removes a mapped page of the program and frees its memory.
     fn unmap(&mut self, address: u64) -> bool;
+    /// Maps a page that the program does not own, at a free address.
+    fn share(&mut self, address: u64, page: u64, writable: bool) -> bool;
+    /// Removes such a mapping without freeing its page.
+    fn unshare(&mut self, address: u64) -> bool;
+    /// Closes a page to the program without freeing it. Returns false if the
+    /// program has no page of its own there.
+    fn guard(&mut self, address: u64) -> bool;
+    /// Whether this page was closed with [`guard`](Self::guard).
+    fn is_guarded(&mut self, address: u64) -> bool;
+    /// Whether the program may read, or also write, this page.
+    fn may_access(&mut self, address: u64, write: bool) -> bool;
+    /// Whether the program may get stack at this address.
+    fn is_stack(&mut self, address: u64) -> bool;
+    /// Whether there is a page of stack at this address already.
+    fn has_stack_page(&mut self, address: u64) -> bool;
     /// Lets waiting interrupts happen. Called between two pages of a long
     /// operation, where the program can also be stopped for good.
     fn pause(&mut self) {}
+}
+
+fn count<T: PageTables>(tables: &mut T, change: impl FnOnce(u64) -> u64) {
+    let record = tables.record();
+    // Safety: the record stays at its place while its tables are used.
+    unsafe { (*record).extra_pages = change((*record).extra_pages) };
+}
+
+/// Maps a page of extra memory which the program can write, and counts it.
+fn add_page(tables: &mut impl PageTables, address: u64) -> bool {
+    let added = tables.map(address, true, false);
+    if added {
+        count(tables, |pages| pages + 1);
+    }
+    added
+}
+
+/// Removes a page of extra memory and no longer counts it.
+fn remove_page(tables: &mut impl PageTables, address: u64) -> bool {
+    let removed = tables.unmap(address);
+    if removed {
+        count(tables, |pages| pages - 1);
+    }
+    removed
+}
+
+/// What [`grow_stack`] did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stack {
+    /// A page was added and counted.
+    Grown,
+    /// There is a page already.
+    There,
+    /// No stack may be there, or there is no memory.
+    Refused,
+}
+
+/// Adds the page of stack at this address. It counts as extra memory.
+pub fn grow_stack(tables: &mut impl PageTables, address: u64) -> Stack {
+    if !tables.is_stack(address) {
+        Stack::Refused
+    } else if tables.has_stack_page(address) {
+        Stack::There
+    } else if add_page(tables, address) {
+        Stack::Grown
+    } else {
+        Stack::Refused
+    }
+}
+
+/// Whether the program may read, or also write, all of this memory.
+pub fn may_access(tables: &mut impl PageTables, address: u64, length: usize, write: bool) -> bool {
+    let Some(end) = address.checked_add(length as u64) else {
+        return false;
+    };
+    let mut next = address;
+    while next < end {
+        if !tables.may_access(next, write) {
+            return false;
+        }
+        let Some(page) = (next | (PAGE_SIZE - 1)).checked_add(1) else { break };
+        next = page;
+    }
+    true
 }
 
 /// Pages to handle without a pause.
@@ -109,9 +200,9 @@ pub fn map(tables: &mut impl PageTables, area: &mut Area, length: u64) -> i64 {
     };
 
     for offset in 0..pages {
-        if !tables.map(start + offset * PAGE_SIZE) {
+        if !add_page(tables, start + offset * PAGE_SIZE) {
             for mapped in (0..offset).rev() {
-                let _ = tables.unmap(start + mapped * PAGE_SIZE);
+                let _ = remove_page(tables, start + mapped * PAGE_SIZE);
                 if mapped % BURST == 0 {
                     tables.pause();
                 }
@@ -150,7 +241,7 @@ pub fn unmap(tables: &mut impl PageTables, area: &Area, address: u64, length: u6
         }
     }
     for offset in (0..pages).rev() {
-        if !tables.unmap(address + offset * PAGE_SIZE) {
+        if !remove_page(tables, address + offset * PAGE_SIZE) {
             return NOT_MAPPED;
         }
         if offset % BURST == 0 {
@@ -161,61 +252,14 @@ pub fn unmap(tables: &mut impl PageTables, area: &Area, address: u64, length: u6
 }
 
 #[cfg(test)]
+pub(crate) mod fake;
+
+#[cfg(test)]
 mod tests {
     extern crate std;
 
+    use super::fake::{Fake, START};
     use super::*;
-    use std::collections::BTreeSet;
-    use std::vec::Vec;
-
-    const START: u64 = 0x1000_0000;
-
-    struct Fake {
-        mapped: BTreeSet<u64>,
-        foreign: BTreeSet<u64>,
-        limit: Option<usize>,
-        unmaps: Vec<u64>,
-    }
-
-    impl Fake {
-        fn new() -> Self {
-            Self {
-                mapped: BTreeSet::new(),
-                foreign: BTreeSet::new(),
-                limit: None,
-                unmaps: Vec::new(),
-            }
-        }
-    }
-
-    impl PageTables for Fake {
-        fn is_free(&mut self, address: u64) -> bool {
-            !self.mapped.contains(&address) && !self.foreign.contains(&address)
-        }
-
-        fn is_mapped(&mut self, address: u64) -> bool {
-            self.mapped.contains(&address)
-        }
-
-        fn map(&mut self, address: u64) -> bool {
-            if self.limit.is_some_and(|limit| self.mapped.len() >= limit)
-                || self.mapped.contains(&address)
-                || self.foreign.contains(&address)
-            {
-                return false;
-            }
-            self.mapped.insert(address);
-            true
-        }
-
-        fn unmap(&mut self, address: u64) -> bool {
-            if !self.mapped.remove(&address) {
-                return false;
-            }
-            self.unmaps.push(address);
-            true
-        }
-    }
 
     fn area(pages: u64) -> Area {
         Area {
@@ -231,8 +275,8 @@ mod tests {
         let mut tables = Fake::new();
         let mut area = area(5);
         assert_eq!(map(&mut tables, &mut area, PAGE_SIZE + 1), START as i64);
-        assert!(tables.mapped.contains(&START));
-        assert!(tables.mapped.contains(&(START + PAGE_SIZE)));
+        assert!(tables.mapped.contains_key(&START));
+        assert!(tables.mapped.contains_key(&(START + PAGE_SIZE)));
         assert_eq!(area.next, START + 2 * PAGE_SIZE);
 
         assert_eq!(map(&mut tables, &mut area, PAGE_SIZE), (START + 2 * PAGE_SIZE) as i64);
@@ -257,9 +301,9 @@ mod tests {
         let mut area = area(4);
 
         assert_eq!(map(&mut tables, &mut area, 2 * PAGE_SIZE), (START + 2 * PAGE_SIZE) as i64);
-        assert!(tables.mapped.contains(&(START + 2 * PAGE_SIZE)));
-        assert!(tables.mapped.contains(&(START + 3 * PAGE_SIZE)));
-        assert!(!tables.mapped.contains(&(START + PAGE_SIZE)));
+        assert!(tables.mapped.contains_key(&(START + 2 * PAGE_SIZE)));
+        assert!(tables.mapped.contains_key(&(START + 3 * PAGE_SIZE)));
+        assert!(!tables.mapped.contains_key(&(START + PAGE_SIZE)));
     }
 
     #[test]
@@ -327,6 +371,66 @@ mod tests {
             tables.unmaps.as_slice(),
             &[START + 2 * PAGE_SIZE, START + PAGE_SIZE, START]
         );
+    }
+
+    #[test]
+    fn extra_pages_are_counted_with_each_page() {
+        let mut tables = Fake::new();
+        let mut area = area(200);
+        assert_eq!(map(&mut tables, &mut area, 130 * PAGE_SIZE), START as i64);
+        assert_eq!(tables.counted(), 130);
+        // The count follows the tables: at each pause of a long call too.
+        assert_eq!(tables.pauses.as_slice(), &[(64, 64), (128, 128)]);
+
+        tables.pauses.clear();
+        assert_eq!(unmap(&mut tables, &area, START, 130 * PAGE_SIZE), 0);
+        assert_eq!(tables.counted(), 0);
+        assert_eq!(tables.pauses.as_slice(), &[(128, 128), (64, 64), (0, 0)]);
+
+        // A failed call leaves the count as it was.
+        tables.limit = Some(100);
+        tables.pauses.clear();
+        assert_eq!(map(&mut tables, &mut area, 130 * PAGE_SIZE), NO_MEMORY);
+        assert_eq!(tables.counted(), 0);
+        assert!(tables.pauses.iter().all(|&(mapped, counted)| mapped as u64 == counted));
+    }
+
+    #[test]
+    fn a_shared_page_in_a_range_stops_unmapping_and_the_count_stays_right() {
+        let mut tables = Fake::new();
+        let mut area = area(4);
+        assert_eq!(map(&mut tables, &mut area, PAGE_SIZE), START as i64);
+        assert!(tables.share(START + PAGE_SIZE, 7, true));
+        assert_eq!(map(&mut tables, &mut area, PAGE_SIZE), (START + 2 * PAGE_SIZE) as i64);
+        assert_eq!(unmap(&mut tables, &area, START, 3 * PAGE_SIZE), NOT_MAPPED);
+        assert_eq!(tables.mapped.len(), 1);
+        assert_eq!(tables.counted(), 1);
+    }
+
+    #[test]
+    fn stack_grows_once_and_only_where_it_may() {
+        let mut tables = Fake::new();
+        let stack = fake::STACK + PAGE_SIZE;
+        assert_eq!(grow_stack(&mut tables, stack + 5), Stack::Grown);
+        assert_eq!(grow_stack(&mut tables, stack), Stack::There);
+        assert_eq!(grow_stack(&mut tables, fake::STACK), Stack::Refused);
+        assert_eq!(grow_stack(&mut tables, START), Stack::Refused);
+        tables.limit = Some(1);
+        assert_eq!(grow_stack(&mut tables, stack + PAGE_SIZE), Stack::Refused);
+        assert_eq!(tables.counted(), 1);
+    }
+
+    #[test]
+    fn access_needs_every_page() {
+        let mut tables = Fake::new();
+        let mut area = area(4);
+        assert_eq!(map(&mut tables, &mut area, 2 * PAGE_SIZE), START as i64);
+        assert!(may_access(&mut tables, START + 5, 2 * PAGE_SIZE as usize - 5, true));
+        assert!(!may_access(&mut tables, START + 5, 2 * PAGE_SIZE as usize - 4, false));
+        assert!(may_access(&mut tables, START - 1, 0, false));
+        assert!(!may_access(&mut tables, u64::MAX, 2, false));
+        assert!(tables.guard(START + PAGE_SIZE));
+        assert!(!may_access(&mut tables, START, PAGE_SIZE as usize + 1, false));
     }
 
     #[test]
