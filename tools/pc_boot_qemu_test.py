@@ -356,6 +356,11 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
             f"the {scenario} boot", timeout, copy_timing)
         if "start" in copy_timing and "end" in copy_timing:
             print(f"BIOS RAM copy time: {copy_timing['end'] - copy_timing['start']:.3f} s")
+        if scenario == "current" and disk_mode == "sata":
+            if b"boot: AHCI disk mounted" not in data:
+                raise RuntimeError("Q35 SATA boot did not mount the native AHCI disk")
+            if b"boot: RAM disk changes are lost at restart" in data:
+                raise RuntimeError("Q35 SATA boot still used the volatile RAM disk")
         if no_kernel:
             print(f"PASS {scenario}: {data.decode('utf-8', 'replace')}")
             failed = False

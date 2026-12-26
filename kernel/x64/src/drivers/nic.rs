@@ -1,4 +1,4 @@
-//! The Ethernet adapter of this PC: Intel e1000 or Realtek.
+//! The Ethernet adapter of this PC: Intel e1000/e1000e or Realtek.
 
 use mantos_core::{Ethernet, EthernetError};
 

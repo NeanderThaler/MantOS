@@ -134,7 +134,14 @@ extern "C" fn kernel_main() -> ! {
     };
 
     let mut file_data = [0u8; 65536];
-    let fat_ok = if let Some(description) = ram_handoff {
+    let ahci = drivers::ahci::AhciDrive::new();
+    let ahci_mounted = ahci.is_some_and(|disk| fs::mount(fs::PcDisk::Ahci(disk)));
+    if ahci_mounted {
+        serial::write_str("boot: AHCI disk mounted\n");
+    }
+    let fat_ok = if ahci_mounted {
+        true
+    } else if let Some(description) = ram_handoff {
         serial::write_str("boot: RAM disk changes are lost at restart\n");
         vga::write_str("RAM disk: changes are lost at restart\n");
         fs::mount(fs::PcDisk::Ram(drivers::ram::RamDisk::new(description)))

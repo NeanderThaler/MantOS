@@ -56,7 +56,7 @@ def _for_path(path):
         return groups
     if path.startswith("kernel/x64/"):
         groups = {UNIT, PC_BUILD, PC_REGRESSION}
-        if path.endswith(("/main.rs", "/handoff.rs", "/ata.rs", "/ram.rs", "/entry.asm", "/linker.ld")):
+        if path.endswith(("/main.rs", "/handoff.rs", "/ata.rs", "/ahci.rs", "/ram.rs", "/entry.asm", "/linker.ld")):
             groups.add(PC_BOOT)
         return groups
     if path.startswith("boot/"):

@@ -13,6 +13,21 @@ pub struct PciDevice {
     pub command: u16,
 }
 
+/// Returns a page-aligned memory BAR address, including a 64-bit upper half.
+pub fn memory_bar(device: &PciDevice, offset: u8) -> Option<u64> {
+    let low = read32(device.bus, device.slot, device.function, offset);
+    if low & 1 != 0 {
+        return None;
+    }
+    let high = if low & 0x6 == 0x4 {
+        read32(device.bus, device.slot, device.function, offset + 4)
+    } else {
+        0
+    };
+    let address = u64::from(low & !0xf) | (u64::from(high) << 32);
+    (address != 0 && address & 0xfff == 0).then_some(address)
+}
+
 fn address(bus: u8, slot: u8, function: u8, offset: u8) -> u32 {
     0x8000_0000
         | (u32::from(bus) << 16)

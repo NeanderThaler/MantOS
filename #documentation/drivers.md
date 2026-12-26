@@ -23,16 +23,17 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [text_mode.rs](../kernel/x64/src/drivers/text_mode.rs): saves and restores the VGA text console around graphics mode.
 - [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads, writes, and flushes. Every wait treats status `ERR` or device fault `DF` as an error.
-- [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
+- [ahci.rs](../kernel/x64/src/drivers/ahci.rs): native Q35 SATA/AHCI disk access with IDENTIFY, LBA48 reads, writes, and flushes. It uses polled DMA and falls back to ATA/IDE or the BIOS RAM disk when no usable AHCI disk is present.
+- [e1000.rs](../kernel/x64/src/drivers/e1000.rs): Intel e1000 and e1000e receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active. e1000e uses the timer-driven poll path.
 - [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
-- [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever of the two adapters is there.
+- [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever supported adapter is present.
 - [xhci.rs](../kernel/x64/src/drivers/xhci.rs): USB 3 host controller of the PC, see below. Tested in QEMU, and on an Intel 8 series board with a USB mouse.
 - [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
 
 The separate user-mode desktop window manager is described in the [desktop guide](programs/desktop.md); it is a user process, not a kernel driver.
 
-These Rust kernel drivers are implemented and exercised in QEMU. ATA and physical-hardware validation remain pending. New TCP connections on both machines take 32 random bits from the same hashed hardware source as syscall 69; a connection is refused if that source is unavailable. Existing connections keep their sequence numbers.
+These Rust kernel drivers are implemented and exercised in QEMU, including e1000e networking and Q35 AHCI disk access. Physical-hardware validation remains pending. New TCP connections on both machines take 32 random bits from the same hashed hardware source as syscall 69; a connection is refused if that source is unavailable. Existing connections keep their sequence numbers.
 
 The 64-bit PS/2 mouse driver enables the second controller port, drains command responses before packet processing, decodes three-byte packets, or four-byte ones if the mouse has a wheel, and queues relative movement, wheel steps and button state for kernel consumers. IRQ12 uses the slave PIC and IDT vector 44. QEMU interrupt delivery and graphical cursor tests pass; physical mouse hardware still needs validation.
 

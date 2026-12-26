@@ -5,6 +5,7 @@ use crate::drivers::pci;
 
 const VENDOR_INTEL: u16 = 0x8086;
 const DEVICE_E1000: u16 = 0x100e;
+const DEVICE_E1000E: u16 = 0x10d3;
 const PCI_COMMAND: u8 = 0x04;
 const PCI_COMMAND_MEMORY: u16 = 1 << 1;
 const PCI_COMMAND_BUS_MASTER: u16 = 1 << 2;
@@ -25,6 +26,8 @@ const TDBAH: u32 = 0x3804;
 const TDLEN: u32 = 0x3808;
 const TDH: u32 = 0x3810;
 const TDT: u32 = 0x3818;
+const RXDCTL: u32 = 0x2828;
+const TXDCTL: u32 = 0x3828;
 const RAL0: u32 = 0x5400;
 const RAH0: u32 = 0x5404;
 const ICR: u32 = 0x00c0;
@@ -44,6 +47,7 @@ const IMS_RXDMT0: u32 = 1 << 4;
 const IMS_RXO: u32 = 1 << 6;
 const IMS_RXT0: u32 = 1 << 7;
 const DESCRIPTOR_DD: u8 = 1;
+const QUEUE_ENABLE: u32 = 1 << 25;
 const TX_CMD: u8 = (1 << 0) | (1 << 3);
 const IRQ_MASK: u32 = IMS_TXDW
     | IMS_TXQE
@@ -261,7 +265,7 @@ fn checked_dma_window(
     Some((start, end.checked_sub(1)?))
 }
 
-/// The memory of both network drivers that their cards read and write.
+/// The memory of the Intel and Realtek network drivers that their cards read and write.
 fn dma_window() -> Option<(u64, u64)> {
     let [a, b, c, d] = crate::drivers::rtl8168::dma_regions();
     let regions = [
@@ -325,13 +329,21 @@ pub fn init() -> bool {
     if unsafe { INITIALIZED } {
         return true;
     }
-    let Some(device) = pci::find(VENDOR_INTEL, DEVICE_E1000) else {
+    if let Some(device) = pci::find(VENDOR_INTEL, DEVICE_E1000) {
+        if init_device(device, false) {
+            return true;
+        }
+    }
+    if let Some(device) = pci::find(VENDOR_INTEL, DEVICE_E1000E) {
+        return init_device(device, true);
+    }
+    false
+}
+
+fn init_device(device: pci::PciDevice, e1000e: bool) -> bool {
+    let Some(physical) = pci::memory_bar(&device, 0x10) else {
         return false;
     };
-    if device.bar0 == 0 || device.bar0 & 0x6 != 0 {
-        return false;
-    }
-    let physical = u64::from(device.bar0 & !0xf);
     let Some(base) = map_mmio(physical) else {
         return false;
     };
@@ -363,7 +375,11 @@ pub fn init() -> bool {
     write(IMS, 0);
     let _ = read(ICR);
     unsafe {
-        IRQ_LINE = pci::interrupt_line(device.bus, device.slot, device.function);
+        IRQ_LINE = if e1000e {
+            0xff
+        } else {
+            pci::interrupt_line(device.bus, device.slot, device.function)
+        };
     }
     let ral = read(RAL0);
     let rah = read(RAH0);
@@ -418,6 +434,10 @@ pub fn init() -> bool {
     write(RDT, (RX_COUNT - 1) as u32);
     write(TCTL, TCTL_EN | TCTL_PSP | (0x10 << 4) | (64 << 12));
     write(TIPG, 10 | (8 << 10) | (6 << 20));
+    if e1000e {
+        write(RXDCTL, read(RXDCTL) | QUEUE_ENABLE);
+        write(TXDCTL, read(TXDCTL) | QUEUE_ENABLE);
+    }
     write(TDT, 0);
     unsafe { INITIALIZED = true };
     true

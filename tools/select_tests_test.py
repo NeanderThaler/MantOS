@@ -16,6 +16,12 @@ class SelectTests(unittest.TestCase):
             ["docs", "unit", "pc-build", "pc-regression"],
         )
 
+    def test_an_ahci_change_runs_the_pc_boot_emulator(self):
+        self.assertEqual(
+            select(["kernel/x64/src/drivers/ahci.rs"]),
+            ["docs", "unit", "pc-build", "pc-boot", "pc-regression"],
+        )
+
     def test_a_tablet_change_needs_no_emulator(self):
         self.assertEqual(select(["kernel/arm/rust/src/tab/charger.rs"]), ["docs", "unit", "pi-build"])
 

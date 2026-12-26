@@ -1,3 +1,4 @@
+pub mod ahci;
 pub mod ata;
 pub mod cmos;
 pub mod e1000;

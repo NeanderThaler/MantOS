@@ -30,6 +30,8 @@ def main():
     parser.add_argument("--program", required=True)
     parser.add_argument("--mcopy", required=True)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--machine", default="pc", choices=("pc", "q35"))
+    parser.add_argument("--nic", default="e1000", choices=("e1000", "e1000e"))
     parser.add_argument("--run-dir", default="target/ping-qemu")
     args = parser.parse_args()
 
@@ -45,17 +47,25 @@ def main():
     serial = run_dir / "serial.log"
     if serial.exists():
         serial.unlink()
+    command = [args.qemu, "-machine", args.machine]
+    if args.machine == "q35":
+        command += [
+            "-drive", f"if=none,id=bootdisk,file={disk},format=raw,snapshot=on",
+            "-device", "ich9-ahci,id=ahci",
+            "-device", "ide-hd,drive=bootdisk,bus=ahci.0",
+        ]
+    else:
+        command += ["-drive", f"file={disk},format=raw,snapshot=on"]
+    command += [
+        "-display", "none",
+        "-monitor", "stdio",
+        "-no-shutdown",
+        "-serial", f"file:{serial}",
+        "-netdev", "user,id=net0",
+        "-device", f"{args.nic},netdev=net0",
+    ]
     process = subprocess.Popen(
-        [
-            args.qemu,
-            "-display", "none",
-            "-monitor", "stdio",
-            "-no-shutdown",
-            "-serial", f"file:{serial}",
-            "-drive", f"file={disk},format=raw,snapshot=on",
-            "-netdev", "user,id=net0",
-            "-device", "e1000,netdev=net0",
-        ],
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,

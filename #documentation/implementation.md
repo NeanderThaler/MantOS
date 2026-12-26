@@ -18,7 +18,7 @@ This page describes the features and commands in the current source. The
 | Shells | `K>` kernel shell and user-mode `msh` | `msh` over telnet, and with a USB keyboard on the small display |
 | Settings | YAML files in `/MantOS/conf` on the disk | The same files, part of the kernel image |
 | Modules | [Module manager](modules.md) with fallback versions | The same |
-| Storage | ATA/IDE PIO; USB/SATA BIOS boot with a volatile RAM disk snapshot | USB FAT32 at `/usb`; separate SD log images exist |
+| Storage | ATA/IDE and native SATA/AHCI; USB boot with a volatile RAM disk snapshot | USB FAT32 at `/usb`; separate SD log images exist |
 | Compiler | `mrustc` sample program | Not included in the system image |
 
 The 32-bit pre-kernel's protected mode, legacy GDT and IDT, old drivers, bump

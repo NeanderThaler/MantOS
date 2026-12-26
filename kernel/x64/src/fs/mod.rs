@@ -6,10 +6,12 @@ use mantos_core::files::FileSystem;
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::mounted::WithMount;
 
+use crate::drivers::ahci::AhciDrive;
 use crate::drivers::ata::AtaDrive;
 use crate::drivers::ram::RamDisk;
 
 pub enum PcDisk {
+    Ahci(AhciDrive),
     Ata(AtaDrive),
     Ram(RamDisk),
 }
@@ -17,6 +19,7 @@ pub enum PcDisk {
 impl BlockDevice for PcDisk {
     fn sector_count(&self) -> u64 {
         match self {
+            Self::Ahci(disk) => disk.sector_count(),
             Self::Ata(disk) => disk.sector_count(),
             Self::Ram(disk) => disk.sector_count(),
         }
@@ -24,6 +27,7 @@ impl BlockDevice for PcDisk {
 
     fn flush(&mut self) -> Result<(), mantos_core::block::BlockError> {
         match self {
+            Self::Ahci(disk) => disk.flush(),
             Self::Ata(disk) => disk.flush(),
             Self::Ram(disk) => disk.flush(),
         }
@@ -31,6 +35,7 @@ impl BlockDevice for PcDisk {
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut mantos_core::block::Sector) -> Result<(), mantos_core::block::BlockError> {
         match self {
+            Self::Ahci(disk) => disk.read_sector_data(lba, buffer),
             Self::Ata(disk) => disk.read_sector_data(lba, buffer),
             Self::Ram(disk) => disk.read_sector_data(lba, buffer),
         }
@@ -38,6 +43,7 @@ impl BlockDevice for PcDisk {
 
     fn write_sector_data(&mut self, lba: u64, buffer: &mantos_core::block::Sector) -> Result<(), mantos_core::block::BlockError> {
         match self {
+            Self::Ahci(disk) => disk.write_sector_data(lba, buffer),
             Self::Ata(disk) => disk.write_sector_data(lba, buffer),
             Self::Ram(disk) => disk.write_sector_data(lba, buffer),
         }
@@ -45,6 +51,7 @@ impl BlockDevice for PcDisk {
 
     fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), mantos_core::block::BlockError> {
         match self {
+            Self::Ahci(disk) => disk.read_sectors(lba, buffer),
             Self::Ata(disk) => disk.read_sectors(lba, buffer),
             Self::Ram(disk) => disk.read_sectors(lba, buffer),
         }
@@ -52,6 +59,7 @@ impl BlockDevice for PcDisk {
 
     fn write_sectors(&mut self, lba: u64, buffer: &[u8]) -> Result<(), mantos_core::block::BlockError> {
         match self {
+            Self::Ahci(disk) => disk.write_sectors(lba, buffer),
             Self::Ata(disk) => disk.write_sectors(lba, buffer),
             Self::Ram(disk) => disk.write_sectors(lba, buffer),
         }
