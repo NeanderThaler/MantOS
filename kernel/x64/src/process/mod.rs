@@ -3,6 +3,7 @@
 
 use core::fmt::Write;
 
+pub mod address_space;
 pub mod allocator;
 pub mod anonymous;
 pub mod memory;
@@ -13,6 +14,7 @@ pub mod range;
 use mantos_core::files::FileSystem;
 use mantos_core::net::stack::Stack;
 use mantos_core::process::ProcessTable;
+use mantos_core::program_memory;
 use mantos_core::runtime::{self, Target};
 use mantos_core::switching::Threads;
 use mantos_core::terminal::Terminals;
@@ -184,15 +186,15 @@ impl Target for Pc {
     }
 
     fn shared_range(id: u32, pages: usize) -> Option<u64> {
-        record(id).and_then(|process| anonymous::shared_range(process, pages))
+        program_memory::shared_range::<Self>(id, pages)
     }
 
     fn map_shared_page(id: u32, address: u64, page: *mut u8, writable: bool) -> bool {
-        record(id).is_some_and(|process| anonymous::map_shared(process, address, page as u64, writable))
+        program_memory::map_shared::<Self>(id, address, page as u64, writable)
     }
 
     fn unmap_shared_page(id: u32, address: u64) -> bool {
-        record(id).is_some_and(|process| anonymous::unmap_shared(process, id, address))
+        program_memory::unmap_shared::<Self>(id, address)
     }
 
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
@@ -213,22 +215,8 @@ fn locked<T>(operation: impl FnOnce(&mut ProcessTable) -> T) -> T {
     runtime::locked::<Pc, _>(operation)
 }
 
-pub fn current_process() -> Option<usize> {
-    <Pc as Threads>::current_process()
-}
-
 pub fn current_id() -> u32 {
     <Pc as Threads>::current_id()
-}
-
-/// The record of the running program, which stays at its place.
-pub fn current_record() -> Option<*mut Process> {
-    let index = current_process()?;
-    Some(locked(|table| table.record(index)))
-}
-
-pub fn record(id: u32) -> Option<*mut Process> {
-    locked(|table| table.find(id).map(|index| table.record(index)))
 }
 
 pub fn start(path: &str) -> Result<u32, i32> {

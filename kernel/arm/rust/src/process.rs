@@ -5,12 +5,10 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use mantos_core::files::{FileSystem, RamFileSystem};
-use mantos_core::graphics;
-use mantos_core::input::{mouse_bytes, MOUSE_EVENT_BYTES};
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
 use mantos_core::process::{EndReason, Process, ProcessTable, EXIT_FAULT};
-use mantos_core::extra_memory::NOT_USER;
+use mantos_core::program_memory;
 use mantos_core::mounted::WithMount;
 use mantos_core::runtime::{self, Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
 use mantos_core::sched::EVENT_OTHER;
@@ -204,15 +202,15 @@ impl Target for Pi {
     }
 
     fn shared_range(id: u32, pages: usize) -> Option<u64> {
-        record(id).and_then(|process| memory::shared_range(process, pages))
+        program_memory::shared_range::<Self>(id, pages)
     }
 
     fn map_shared_page(id: u32, address: u64, page: *mut u8, writable: bool) -> bool {
-        record(id).is_some_and(|process| memory::map_shared(process, address, page, writable))
+        program_memory::map_shared::<Self>(id, address, page as u64, writable)
     }
 
     fn unmap_shared_page(id: u32, address: u64) -> bool {
-        record(id).is_some_and(|process| memory::unmap_shared(process, id, address))
+        program_memory::unmap_shared::<Self>(id, address)
     }
 
     fn files<R>(operation: impl FnOnce(&mut Self::Files) -> R) -> Option<R> {
@@ -260,26 +258,13 @@ fn current_record() -> Option<*mut Process> {
     Some(runtime::locked::<Pi, _>(|table| table.record(index)))
 }
 
-fn record(id: u32) -> Option<*mut Process> {
-    runtime::locked::<Pi, _>(|table| table.find(id).map(|index| table.record(index)))
-}
-
 /// Gives the running program one more page of stack, if the address is there.
 pub(crate) fn grow_stack(address: u32) -> bool {
-    current_record().is_some_and(|process| memory::grow_stack(process, address))
+    memory::grow_stack(address)
 }
 
 pub fn account_tick(process: usize) {
     runtime::locked::<Pi, _>(|table| table.account_tick(process));
-}
-
-fn graphics_info(address: u64) -> u64 {
-    screen::acquire(current_id()).map_or(0, |canvas| graphics::info::<Pi>(canvas, address))
-}
-
-fn graphics_draw(address: u64, count: u64) -> u64 {
-    screen::canvas_of(current_id())
-        .map_or(0, |canvas| graphics::draw::<Pi>(canvas, address, count))
 }
 
 #[cfg(feature = "tab")]
@@ -341,22 +326,6 @@ fn battery_flow() -> u64 {
     flow.map_or(u64::MAX, |(current, voltage)| {
         u64::from(current as u16) | u64::from(voltage) << 16
     })
-}
-
-/// Gives the next mouse event to the program that owns the screen.
-fn read_mouse(address: u64) -> u64 {
-    if screen::canvas_of(current_id()).is_none() {
-        return 0;
-    }
-    let Some(mut output) = Pi::user_buffer(address, MOUSE_EVENT_BYTES, true) else {
-        return 0;
-    };
-    let Some(event) = crate::input::read_mouse() else {
-        return 0;
-    };
-    let bytes = mouse_bytes(event);
-    (*output).copy_from_slice(&bytes);
-    1
 }
 
 /// Writes the tablet kernel at `path` to the card. Returns 1 when written, -1 if
@@ -421,41 +390,15 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
     #[cfg(feature = "tab")]
     let started = crate::platform::now();
     let result = match number.into() {
-        SYS_MEMORY_MAP => {
-            current_record().map_or(NOT_USER, |process| memory::map(process, first)) as u64
-        }
-        SYS_MEMORY_UNMAP => current_record()
-            .map_or(NOT_USER, |process| memory::unmap(process, first, second)) as u64,
-        SYS_MEMORY_GUARD => current_record()
-            .map_or(NOT_USER, |process| memory::guard(process, first)) as u64,
-        SYS_GFX_INFO => graphics_info(first),
-        SYS_GFX_DRAW => graphics_draw(first, second),
-        SYS_GFX_PRESENT => {
-            screen::canvas_of(current_id()).map_or(0, |canvas| screen::present(canvas).into())
-        }
-        SYS_GFX_MOUSE => read_mouse(first),
+        SYS_MEMORY_MAP => program_memory::map::<Pi>(first) as u64,
+        SYS_MEMORY_UNMAP => program_memory::unmap::<Pi>(first, second) as u64,
+        SYS_MEMORY_GUARD => program_memory::guard::<Pi>(first) as u64,
         SYS_RANDOM => crate::random::call(first, second, third),
         SYS_RESTART => restart(),
         #[cfg(feature = "tab")]
         SYS_KERNEL_RELOAD => reload_kernel(first, second),
         #[cfg(feature = "tab")]
         SYS_KERNEL_INSTALL => install_kernel(first),
-        #[cfg(feature = "tab")]
-        SYS_GFX_IMAGE => screen::canvas_of(current_id())
-            .map_or(0, |canvas| graphics::image::<Pi>(canvas, first, second, third)),
-        #[cfg(feature = "tab")]
-        SYS_GFX_MODE if first == GFX_MODE_SCALE => screen::canvas_of(current_id())
-            .map_or(1, |canvas| canvas.scale().into()),
-        #[cfg(feature = "tab")]
-        SYS_GFX_MODE => screen::set_mode(current_id(), first, second).into(),
-        #[cfg(feature = "tab")]
-        SYS_GFX_CURSOR => screen::move_cursor(
-            current_id(),
-            first as i32,
-            second as i32,
-            third as u32,
-        )
-        .into(),
         #[cfg(feature = "tab")]
         SYS_WIFI_SCAN => crate::tab::wifi_control::scan(),
         #[cfg(feature = "tab")]
@@ -474,7 +417,9 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
                 u64::MAX
             }
         }
-        number => dispatch::<Pi>(number, first, second, third),
+        number => {
+            mantos_core::screen::dispatch::<Pi, screen::Display>(number, first, second, third)
+        }
     };
     #[cfg(feature = "tab")]
     if matches!(u64::from(number), SYS_GFX_DRAW | SYS_GFX_IMAGE) {
@@ -490,9 +435,7 @@ pub(crate) extern "C" fn process_fault(kind: u32, instruction: u32) -> ! {
     let name = match kind {
         1 => "undefined instruction",
         3 => "forbidden jump",
-        4 if current_record()
-            .is_some_and(|process| memory::is_guard(process, address)) =>
-        {
+        4 if program_memory::is_guard::<Pi>(address.into()) => {
             "thread stack overflow"
         }
         4 => "forbidden memory access",

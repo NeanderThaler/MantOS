@@ -1,8 +1,11 @@
 pub use super::allocator::PAGE_SIZE;
 use super::page_table::ADDRESS_MASK;
-use super::{page_table, physical, range};
+use super::range::stack_page_allowed;
+use super::{page_table, physical, range, Pc};
+use mantos_core::extra_memory::Stack;
 use mantos_core::files::FileSystem;
 use mantos_core::process::Process;
+use mantos_core::program_memory;
 
 pub use range::STACK_END as USER_STACK_TOP;
 
@@ -15,12 +18,6 @@ pub enum LoadError {
     NotFound,
     NoMemory,
     Invalid,
-}
-
-pub fn stack_page_allowed(address: u64) -> bool {
-    (address >= range::STACK_START + PAGE_SIZE && address < range::STACK_END)
-        || (address >= range::LARGE_STACK_START + PAGE_SIZE
-            && address < range::LARGE_STACK_END)
 }
 
 fn image_page_flags(flags: u32) -> u64 {
@@ -74,18 +71,8 @@ pub fn load_reader(
                     return true;
                 }
                 crate::sched::handle_pending();
-                let page = physical::allocate_page();
-                let Some(page) = page else { return false };
-                if !physical::zero_page(page)
-                    || !super::anonymous::map_loaded(
-                        directory,
-                        address,
-                        page,
-                        image_page_flags(flags),
-                        &mut process,
-                    )
-                {
-                    physical::free_page(page);
+                let flags = image_page_flags(flags);
+                if !super::anonymous::map_new(directory, address, flags, &mut process) {
                     return false;
                 }
                 process.image_pages += 1;
@@ -106,17 +93,8 @@ pub fn load_reader(
         process.stack_top = if large { range::LARGE_STACK_END } else { range::STACK_END };
         for index in 0..4u32 {
             let address = process.stack_top - (index + 1) as u64 * PAGE_SIZE;
-            let page = physical::allocate_page().ok_or(LoadError::NoMemory)?;
-            if !physical::zero_page(page)
-                || !super::anonymous::map_loaded(
-                    directory,
-                    address,
-                    page,
-                    super::page_table::user_page(true, false),
-                    &mut process,
-                )
-            {
-                physical::free_page(page);
+            let flags = page_table::user_page(true, false);
+            if !super::anonymous::map_new(directory, address, flags, &mut process) {
                 return Err(LoadError::NoMemory);
             }
             process.stack_pages += 1;
@@ -135,13 +113,9 @@ pub fn load_reader(
 pub fn map_context(process: &mut Process, pages: u32) -> bool {
     for index in 0..pages {
         let address = process.context_address + u64::from(index) * PAGE_SIZE;
-        let Some(page) = physical::allocate_page() else { return false };
         let directory = process.page_directory;
-        let flags = super::page_table::user_page(true, false);
-        if !physical::zero_page(page)
-            || !super::anonymous::map_loaded(directory, address, page, flags, process)
-        {
-            physical::free_page(page);
+        let flags = page_table::user_page(true, false);
+        if !super::anonymous::map_new(directory, address, flags, process) {
             return false;
         }
         process.context_pages += 1;
@@ -194,45 +168,11 @@ fn current_cr3() -> u64 {
 }
 
 pub fn grow_stack(address: u64) -> bool {
-    crate::sched::hold();
-    if !stack_page_allowed(address) {
-        crate::sched::release();
-        return false;
-    }
-    let flags = crate::sched::interrupt_save();
-    let result = crate::process::current_record().is_some_and(|process| {
-        let process = unsafe { &mut *process };
-        if super::anonymous::loaded_physical(process.page_directory, address).is_some() {
-            return true;
-        }
-        let page = physical::allocate_page();
-        let Some(page) = page else { return false };
-        if !physical::zero_page(page)
-            || !super::anonymous::map_loaded(
-                process.page_directory,
-                address,
-                page,
-                page_table::user_page(true, false),
-                process,
-            )
-        {
-            physical::free_page(page);
-            return false;
-        }
-        process.extra_pages += 1;
-        true
-    });
-    crate::sched::interrupt_restore(flags);
-    crate::sched::release();
-    result
-}
-
-fn table_entry(table: u64, index: usize) -> Option<u64> {
-    super::physical::read_entry_checked(table, index)
+    program_memory::grow_stack::<Pc>(address) != Stack::Refused
 }
 
 fn user_page_mapped(address: u64) -> bool {
-    page_table::user_page_mapped(current_cr3(), address, table_entry)
+    super::anonymous::loaded_physical(current_cr3() & ADDRESS_MASK, address).is_some()
 }
 
 pub fn valid_user_range(address: u64, length: usize) -> bool {
@@ -280,17 +220,5 @@ mod tests {
         assert_eq!(image_page_flags(5), page_table::user_page(false, true));
         assert_eq!(image_page_flags(6), page_table::user_page(true, false));
         assert_eq!(image_page_flags(7), page_table::user_page(true, true));
-    }
-
-    #[test]
-    fn only_stack_addresses_above_the_guard_page_can_grow() {
-        assert!(!stack_page_allowed(0));
-        assert!(!stack_page_allowed(range::STACK_START));
-        assert!(!stack_page_allowed(range::STACK_START + PAGE_SIZE - 1));
-        assert!(stack_page_allowed(range::STACK_START + PAGE_SIZE));
-        assert!(stack_page_allowed(range::STACK_START + PAGE_SIZE + 1));
-        assert!(stack_page_allowed(range::STACK_END - 1));
-        assert!(!stack_page_allowed(range::STACK_END));
-        assert!(!stack_page_allowed(u64::MAX));
     }
 }

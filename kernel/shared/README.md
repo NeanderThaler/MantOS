@@ -14,7 +14,7 @@
 | [console.rs](src/console.rs) | Target-independent text console calls |
 | [elf.rs](src/elf.rs) | Parsing and loading 32-bit and 64-bit ELF programs |
 | [exfat.rs](src/exfat.rs) | Read-only exFAT |
-| [extra_memory.rs](src/extra_memory.rs) | Mapping and unmapping extra process memory |
+| [extra_memory.rs](src/extra_memory.rs) | Page-table trait, extra memory, stack growth and their count |
 | [fat16.rs](src/fat16.rs) | Read-only FAT16 |
 | [file_calls.rs](src/file_calls.rs) | File system system calls |
 | [files.rs](src/files.rs) | Read-only file systems and RAM files |
@@ -33,8 +33,10 @@
 | [pages.rs](src/pages.rs) | Physical memory regions described by firmware |
 | [partition.rs](src/partition.rs) | MBR and FAT32 partition geometry |
 | [process.rs](src/process.rs) | Process records and lifecycle rules |
+| [program_memory.rs](src/program_memory.rs) | Memory calls, guard and shared pages of a running program |
 | [runtime.rs](src/runtime.rs) | Process operations through the target interface |
 | [sched.rs](src/sched.rs) | Thread scheduling, sleeping, waking and events |
+| [screen.rs](src/screen.rs) | Which program has the screen, and the graphics calls |
 | [switching.rs](src/switching.rs) | Starting, switching and ending threads on a machine |
 | [syscall.rs](src/syscall.rs) | System-call numbers and shared dispatch |
 | [table.rs](src/table.rs) | Growing tables whose entries never move |

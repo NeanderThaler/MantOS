@@ -72,7 +72,7 @@ extern "C" fn exception_handler(frame: &ExceptionFrame) {
     };
     let reason = if process_fault
         && frame.vector == PAGE_FAULT
-        && crate::process::anonymous::is_guard(fault_address())
+        && mantos_core::program_memory::is_guard::<crate::process::Pc>(fault_address())
     {
         "thread stack overflow"
     } else {
