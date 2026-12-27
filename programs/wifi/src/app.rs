@@ -255,7 +255,7 @@ impl App {
         #[cfg(not(target_arch = "arm"))]
         {
             let _ = action;
-            self.state.set_message("Wi-Fi is available only on the Galaxy Tab");
+            self.state.set_message("On this computer, run wifi in a shell");
             self.dirty = true;
             return;
         }
@@ -303,7 +303,7 @@ impl App {
         #[cfg(not(target_arch = "arm"))]
         {
             self.state.apply_status(sdk::WIFI_STATE_UNAVAILABLE, 0, u32::MAX);
-            self.state.set_message("Wi-Fi is available only on the Galaxy Tab");
+            self.state.set_message("On this computer, run wifi in a shell");
             return false;
         }
         #[cfg(target_arch = "arm")]

@@ -51,6 +51,10 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_RESTART => crate::process::restart(),
         SYS_KERNEL_INSTALL => kernel_install(arg1),
         SYS_KERNEL_RELOAD => kernel_reload(arg1, arg2),
+        SYS_WIFI_SCAN => crate::wifi::scan(),
+        SYS_WIFI_NETWORKS => crate::wifi::networks(arg1, arg2),
+        SYS_WIFI_CONNECT => crate::wifi::connect(arg1),
+        SYS_WIFI_STATUS => crate::wifi::status(arg1),
         _ => screen::dispatch::<Pc, Display>(number, arg1, arg2, arg3),
     }
 }
