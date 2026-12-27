@@ -8,12 +8,12 @@
 use core::fmt::Write;
 
 use super::{Failed, Handshake, Network, Station, CHANNELS, VDEV};
-use crate::drivers::qca9377::association::{self, PeerAssoc};
-use crate::drivers::qca9377::client;
-use crate::drivers::qca9377::htt;
-use crate::drivers::qca9377::ieee80211::{self, AssociationRequest};
-use crate::drivers::qca9377::transport::Transport;
-use crate::drivers::qca9377::wmi_tlv::{self as wmi, Command};
+use crate::association::{self, PeerAssoc};
+use crate::client;
+use crate::htt;
+use crate::ieee80211::{self, AssociationRequest};
+use crate::transport::Transport;
+use crate::wmi_tlv::{self as wmi, Command};
 
 /// Flags of a transmit descriptor: management frame, with its header, not
 /// encrypted by the firmware.
@@ -478,7 +478,7 @@ mod tests {
     use super::super::Lost;
     use super::*;
     use mantos_core::net::wpa::{self, Response};
-    use crate::drivers::qca9377::htc::{self, SERVICE_HTT_DATA, SERVICE_WMI_CONTROL};
+    use crate::htc::{self, SERVICE_HTT_DATA, SERVICE_WMI_CONTROL};
     use std::collections::VecDeque;
     use std::string::String;
     use std::vec;
@@ -565,6 +565,7 @@ mod tests {
                 &mut self.messages,
                 &mut self.services,
                 &mut self.lengths,
+                |_| {},
                 log,
             )
             .unwrap()

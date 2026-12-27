@@ -22,6 +22,8 @@ KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
 KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/drivers/*/*.rs $(KERNEL64_DIR)/src/drivers/*/*/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
 SHARED_RS_SOURCES = $(wildcard kernel/shared/src/*.rs kernel/shared/src/net/*.rs)
 SHARED_MANIFEST = kernel/shared/Cargo.toml kernel/shared/Cargo.lock
+# Crates of drivers which a kernel and a program can use.
+DRIVER_SOURCES = $(wildcard drivers/*/src/*.rs drivers/*/src/*/*.rs drivers/*/*.rs drivers/*/Cargo.toml)
 
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
@@ -238,7 +240,7 @@ qemu-regression: kernel64_image
 $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 	nasm -f elf64 $< -o $@
 
-$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(wildcard $(KERNEL64_DIR)/assets/*.dat) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/build.rs $(KERNEL64_DIR)/pack.rs $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
+$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(wildcard $(KERNEL64_DIR)/assets/*.dat) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(DRIVER_SOURCES) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/build.rs $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(KERNEL64_DIR) && cargo build --release --locked
 
