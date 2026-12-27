@@ -18,6 +18,9 @@ const END_MARK: &[u8; 8] = b"MNTOSEND";
 const IMAGE_HEADER: usize = 16;
 #[cfg(any(test, target_os = "none"))]
 const END_OFFSET: usize = 8;
+/// `_start` jumps over the end offset. Older images have no such header.
+#[cfg(any(test, target_os = "none"))]
+const HEADER_JUMP: &[u8; 5] = b"\xe9\x0b\0\0\0";
 const PAGE: usize = 4096;
 /// The pages of the largest image, listed in one further page.
 const PAGES: usize = LIMIT as usize / PAGE;
@@ -69,16 +72,18 @@ impl Check {
         if digest.is_some_and(|digest| self.hash.finish() != *digest) {
             return Err(WRONG_DIGEST);
         }
-        let end_offset = u64::from_le_bytes(
-            self.header[END_OFFSET..END_OFFSET + 8].try_into().unwrap(),
-        );
-        if self.header_bytes != IMAGE_HEADER
-            || self.length > LIMIT
-            || end_offset < IMAGE_HEADER as u64
-            || end_offset.checked_add(8) != Some(self.length)
-            || &self.end != END_MARK
-        {
+        if self.length > LIMIT || &self.end != END_MARK {
             return Err(NOT_A_KERNEL);
+        }
+        // An older image without the header must still start. A shortened one
+        // finds no end mark, as the trampoline clears the old kernel's memory.
+        if self.header_bytes == IMAGE_HEADER && self.header.starts_with(HEADER_JUMP) {
+            let end_offset = u64::from_le_bytes(
+                self.header[END_OFFSET..IMAGE_HEADER].try_into().unwrap(),
+            );
+            if end_offset.checked_add(8) != Some(self.length) {
+                return Err(NOT_A_KERNEL);
+            }
         }
         Ok(())
     }
@@ -279,6 +284,7 @@ mod tests {
         truncated.truncate(IMAGE_HEADER + 2);
         truncated.extend_from_slice(END_MARK);
         assert_eq!(check(&[&truncated], None), Err(NOT_A_KERNEL));
+        assert_eq!(check(&[b"\xfc an older kernel MNTOSEND"], None), Ok(()));
 
         let large = std::vec![0; LIMIT as usize];
         assert_eq!(check(&[&large, END_MARK], None), Err(NOT_A_KERNEL));
