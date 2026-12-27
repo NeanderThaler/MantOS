@@ -380,7 +380,7 @@ where
     }
 
     /// Tells the firmware how to hand over received data, as ath10k does
-    /// after the version check. Without this no data frame reaches the host.
+    /// after the version check.
     fn set_up_receive(&mut self) -> Result<(), Failed> {
         let mut ring = [0; htt::RX_RING_CFG_LEN];
         let mut aggregation = [0; htt::AGGR_CFG_LEN];

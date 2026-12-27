@@ -3,7 +3,7 @@
 Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 124 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
 - **PC:** all calls work except the battery call 100 of the tablet, which returns `-1`, the wireless calls 84–87 unless the kernel was [built with the firmware of the USB stick](qca9377-firmware.md), and audio call 136 until a PC audio backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
-- **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Audio call 136 also returns `AudioError::DeviceUnavailable` until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
+- **Raspberry Pi:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The display has no mouse cursor, palette images or screen modes, so calls 42, 56 and 57 return `0`. Audio call 136 also returns `AudioError::DeviceUnavailable` until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
 
@@ -185,7 +185,22 @@ A pipe holds one allocator page. A full pipe waits for a reader, an empty pipe w
 
 ## Graphics and mouse
 
-The [desktop](programs/desktop.md) acquires exclusive graphics ownership through call 18. The other graphics calls require that ownership. Use the [SDK ABI structures](../programs/sdk/src/abi.rs) for the exact field layouts. Graphics calls return `1` on success and `0` on failure.
+The [desktop](programs/desktop.md) acquires exclusive graphics ownership through call 18. The other graphics calls require that ownership, except the two questions of call 57. Use the [SDK ABI structures](../programs/sdk/src/abi.rs) for the exact field layouts. Graphics calls return `1` on success and `0` on failure.
+
+[screen.rs](../kernel/shared/src/screen.rs) answers these calls on every machine:
+
+| Case | PC | Raspberry Pi | Galaxy Tab S |
+| --- | --- | --- | --- |
+| Pictures | One | One | Two: the desktop's, and one for any other program |
+| No screen | `0` | `0` | `0` |
+| No free picture for call 18, or no picture for the other calls | `0` | `0` | `0` |
+| Bad pointer, unknown drawing command, too many commands | `0`, nothing is drawn; after call 18 the screen belongs to the program nevertheless | the same | the same |
+| Function which the machine does not have | — | `0` for calls 42, 56 and 57 | `0` for a change of the size (57) |
+| Question whether a size fills the screen (57) | Answered without ownership | `0` | `0` |
+| Question how many pixels one covers (57) | `0`, as for any unsupported size | `0` | `2` for the desktop's picture, else `1` |
+| Mouse events (21) | For the owner | For the owner | For a program with either picture |
+| Keyboard input | For the owner, or any program while there is none | the same | For the owner of the desktop's picture |
+| The owner ends | The text screen returns | The last picture stays | The last picture stays |
 
 | ID | Call | Inputs (types) | Result: `1` success, `0` failure |
 | --- | --- | --- | --- |

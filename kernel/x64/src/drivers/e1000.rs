@@ -59,11 +59,13 @@ const BUFFER_SIZE: usize = 2048;
 
 // QEMU's fixed PC memory map; the PCI BAR itself remains dynamically discovered.
 mod qemu {
+    use crate::arch::x86_64::page_tables::KERNEL_PD;
+    pub use crate::arch::x86_64::page_tables::MMIO_PAGE_TABLE;
+
     pub const MMIO_VIRTUAL: u64 = 0x1800_0000;
-    pub const MMIO_PAGE_TABLE: u64 = 0x328000;
     pub const MMIO_PAGES: usize = 32;
     pub const PAGE_SIZE: u64 = 4096;
-    pub const PD_ADDRESS: *mut u64 = 0x72000 as *mut u64;
+    pub const PD_ADDRESS: *mut u64 = KERNEL_PD as *mut u64;
     pub const IDENTITY_MAP_END: u64 = 0x1000000;
 }
 use qemu::{

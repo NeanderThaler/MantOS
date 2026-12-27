@@ -155,7 +155,7 @@ pub fn clock_us() -> u64 {
             } else {
                 // A pending tick can make ticks one too low; Monotonic pauses briefly.
                 let sample = scale(ticks(), 10_000, 1).saturating_add(pit_fraction());
-                FALLBACK.update(sample)
+                (*core::ptr::addr_of_mut!(FALLBACK)).update(sample)
             }
         }
     } else {

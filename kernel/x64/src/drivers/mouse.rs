@@ -1,6 +1,9 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use mantos_core::hid::MouseEvent;
+
 use crate::drivers::port::{inb, outb};
+use crate::drivers::INPUT;
 
 pub const IRQ: u8 = 12;
 
@@ -20,7 +23,6 @@ const PACKET_SYNC: u8 = 0x08;
 const PACKET_SIZE: usize = 3;
 /// A mouse in wheel mode appends the wheel movement.
 const WHEEL_PACKET_SIZE: usize = 4;
-const QUEUE_CAPACITY: usize = 64;
 const POLL_LIMIT: usize = 100_000;
 const ACK: u8 = 0xfa;
 const RESEND: u8 = 0xfe;
@@ -30,37 +32,9 @@ const SET_SAMPLE_RATE: u8 = 0xf3;
 const READ_ID: u8 = 0xf2;
 const WHEEL_ID: u8 = 3;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MouseEvent {
-    pub dx: i16,
-    pub dy: i16,
-    pub left: bool,
-    pub right: bool,
-    pub middle: bool,
-    pub overflow: bool,
-    /// Wheel steps; positive is away from the user.
-    pub wheel: i16,
-}
-
-impl MouseEvent {
-    const EMPTY: Self = Self {
-        dx: 0,
-        dy: 0,
-        left: false,
-        right: false,
-        middle: false,
-        overflow: false,
-        wheel: 0,
-    };
-}
-
 static mut PACKET: [u8; WHEEL_PACKET_SIZE] = [0; WHEEL_PACKET_SIZE];
 static PACKET_LENGTH: AtomicUsize = AtomicUsize::new(PACKET_SIZE);
-static mut EVENTS: [MouseEvent; QUEUE_CAPACITY] = [MouseEvent::EMPTY; QUEUE_CAPACITY];
 static PACKET_INDEX: AtomicUsize = AtomicUsize::new(0);
-static HEAD: AtomicUsize = AtomicUsize::new(0);
-static TAIL: AtomicUsize = AtomicUsize::new(0);
-static DROPPED: AtomicUsize = AtomicUsize::new(0);
 
 fn wait_for_input_empty() -> bool {
     for _ in 0..POLL_LIMIT {
@@ -173,25 +147,14 @@ fn decode_packet(packet: &[u8]) -> Option<MouseEvent> {
 }
 
 pub(crate) fn enqueue(event: MouseEvent) {
-    let head = HEAD.load(Ordering::Relaxed);
-    let tail = TAIL.load(Ordering::Acquire);
-    if head.wrapping_sub(tail) >= QUEUE_CAPACITY {
-        DROPPED.fetch_add(1, Ordering::Relaxed);
-        return;
-    }
-
-    let events = core::ptr::addr_of_mut!(EVENTS) as *mut MouseEvent;
-    unsafe {
-        events.add(head % QUEUE_CAPACITY).write(event);
-    }
-    HEAD.store(head.wrapping_add(1), Ordering::Release);
+    // SAFETY: The callers run with interrupts off, so they are one producer.
+    unsafe { INPUT.push_mouse(event) };
 }
 
 pub fn init() -> bool {
-    TAIL.store(0, Ordering::Relaxed);
-    HEAD.store(0, Ordering::Relaxed);
+    // SAFETY: Interrupts are still off while the system starts.
+    unsafe { INPUT.reset_mouse() };
     PACKET_INDEX.store(0, Ordering::Relaxed);
-    DROPPED.store(0, Ordering::Relaxed);
 
     if !controller_command(CONTROLLER_ENABLE_SECOND_PORT) {
         return false;
@@ -252,34 +215,13 @@ pub(crate) fn process_byte(byte: u8) {
 }
 
 pub fn read() -> Option<MouseEvent> {
-    let tail = TAIL.load(Ordering::Relaxed);
-    let head = HEAD.load(Ordering::Acquire);
-    if tail == head {
-        return None;
-    }
-
-    let events = core::ptr::addr_of!(EVENTS) as *const MouseEvent;
-    let event = unsafe { events.add(tail % QUEUE_CAPACITY).read() };
-    TAIL.store(tail.wrapping_add(1), Ordering::Release);
-    Some(event)
-}
-
-pub fn dropped() -> usize {
-    DROPPED.load(Ordering::Relaxed)
+    // SAFETY: The system call of the screen's owner is the only consumer.
+    unsafe { INPUT.read_mouse() }
 }
 
 #[cfg(test)]
 mod tests {
-    extern crate std;
-
     use super::*;
-
-    /// The queue and the packet state exist once: one test at a time uses them.
-    static QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn use_queue() -> std::sync::MutexGuard<'static, ()> {
-        QUEUE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
 
     #[test]
     fn decodes_positive_movement_and_buttons() {
@@ -323,9 +265,8 @@ mod tests {
 
     #[test]
     fn assembles_packets_and_resynchronizes() {
-        let _queue = use_queue();
-        TAIL.store(0, Ordering::Relaxed);
-        HEAD.store(0, Ordering::Relaxed);
+        // No other test uses the queue or the packet state.
+        unsafe { INPUT.reset_mouse() };
         PACKET_INDEX.store(0, Ordering::Relaxed);
 
         process_byte(0x00);
@@ -350,27 +291,5 @@ mod tests {
         let (first, second) = (read().unwrap(), read().unwrap());
         assert_eq!((first.dx, first.wheel), (1, 1));
         assert_eq!((second.dx, second.wheel), (2, 0));
-    }
-
-    #[test]
-    fn bounds_the_event_queue() {
-        let _queue = use_queue();
-        TAIL.store(0, Ordering::Relaxed);
-        HEAD.store(0, Ordering::Relaxed);
-        DROPPED.store(0, Ordering::Relaxed);
-
-        for index in 0..QUEUE_CAPACITY {
-            enqueue(MouseEvent {
-                dx: index as i16,
-                ..MouseEvent::EMPTY
-            });
-        }
-        enqueue(MouseEvent::EMPTY);
-        assert_eq!(dropped(), 1);
-
-        for index in 0..QUEUE_CAPACITY {
-            assert_eq!(read().unwrap().dx, index as i16);
-        }
-        assert!(read().is_none());
     }
 }

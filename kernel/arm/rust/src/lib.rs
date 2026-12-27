@@ -20,6 +20,8 @@ pub mod gpio;
 pub mod hdmi;
 #[cfg(target_arch = "arm")]
 pub mod interrupts;
+// The host library has no hardware code which uses it.
+#[cfg_attr(not(any(target_arch = "arm", test)), allow(dead_code))]
 pub mod memory;
 pub mod memory_map;
 pub mod mmio;
@@ -41,9 +43,8 @@ pub mod screen;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 #[path = "tab/picture.rs"]
 pub mod screen;
-pub mod sd;
 pub mod sdhost;
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "usb-thread", not(feature = "serial-network")))]
 mod smsc95xx;
 pub mod spi;
 pub mod st7789;

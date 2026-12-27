@@ -24,6 +24,8 @@ pub mod keyboard;
 pub mod mct;
 pub mod pointer;
 pub mod ram_console;
+// Only the tablet's hardware code uses all of it.
+#[cfg_attr(not(any(target_arch = "arm", test)), allow(dead_code))]
 pub mod reload;
 pub mod reload_image;
 pub mod screen;
