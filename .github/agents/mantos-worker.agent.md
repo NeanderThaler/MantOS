@@ -40,7 +40,7 @@ Read the files that the task names, and how a similar thing was done before (`gi
   wsl.exe bash -l /mnt/c/Projects/WORKTREE/.github/skills/mantos-checks/check.sh /mnt/c/Projects/WORKTREE pc
   ```
 
-  It must end with `ALL OK`. The [checks skill](../skills/mantos-checks/SKILL.md) explains it. Do not change the check to make it pass.
+  It must end with `ALL OK`. If it ends with warnings, report each `WARN`; the CI must then pass before the change counts as tested. The [checks skill](../skills/mantos-checks/SKILL.md) explains it. Do not change the check to make it pass.
 - `py ".\#documentation\validate_docs.py"` must pass, and `py tools\check_syscall_abi.py` too if you changed system calls.
 
 ## Working on this PC

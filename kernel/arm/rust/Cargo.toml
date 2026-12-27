@@ -31,12 +31,6 @@ test = false
 bench = false
 
 [[bin]]
-name = "mantos-hid"
-path = "src/hid_input.rs"
-test = false
-bench = false
-
-[[bin]]
 name = "mantos-selftest"
 path = "src/selftest.rs"
 test = false

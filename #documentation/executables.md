@@ -20,7 +20,7 @@ are not needed by the kernel. Dynamic linking, shared libraries, PIE, and
 
 ## PC loading
 
-The [PC process loader](../kernel/x64/src/process/memory.rs) reads ELF headers
+The [shared program loader](../kernel/shared/src/loader.rs) reads ELF headers
 and segments directly into process pages. Small images lie between `0x400000`
 and `0x500000`. Large ones are linked at `0x10000000` with
 [linker_large.ld](../programs/sdk/linker_large.ld) and may use up to 128 MiB, if
@@ -41,7 +41,8 @@ program entry and uses `int 0x80` for system calls. See
 
 ## Pi loading
 
-The [Pi memory code](../kernel/arm/rust/src/memory.rs) parses ELF32 ARM images.
+The same loader takes ELF32 ARM images on the Pi, with the address layout and
+cache handling of the [Pi memory code](../kernel/arm/rust/src/memory.rs).
 The range of small images is also `0x400000`–`0x500000`, and their stack range is
 `0x700000`–`0x800000`. Large ones are linked at `0x30000000` with
 [linker_arm_large.ld](../programs/sdk/linker_arm_large.ld), may use up to 64 MiB,
