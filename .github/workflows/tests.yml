@@ -115,6 +115,22 @@ jobs:
         run: rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
       - name: Build Pi images
         run: tools/run_tests.sh pi-build
+      - name: Build Rust std targets reproducibly
+        run: |
+          export MANTOS_STD_WORK="$RUNNER_TEMP/mantos-std-build"
+          export MANTOS_STD_LOCK="$MANTOS_STD_WORK.lock"
+          export MANTOS_STD_CACHE="$RUNNER_TEMP/std-first"
+          bash tools/std/build.sh
+          bash tools/std/crates/build.sh
+          export MANTOS_STD_CACHE="$RUNNER_TEMP/std-second"
+          bash tools/std/build.sh
+          bash tools/std/crates/build.sh
+          diff -r "$RUNNER_TEMP/std-first/bin" "$RUNNER_TEMP/std-second/bin"
+          diff -r "$RUNNER_TEMP/std-first/crates-bin" "$RUNNER_TEMP/std-second/crates-bin"
+      - name: Run std host tests
+        run: |
+          python3 tools/std/test_build.py
+          python3 tools/std/test_check_arm.py
 
   docs:
     runs-on: ubuntu-24.04
