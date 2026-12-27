@@ -89,6 +89,13 @@ def main():
         user.expect("/tmp/stdtest thread-stress-test", "thread stress ok\r\n")
         user.expect("/tmp/stdtest sync-test", "sync ok\r\n")
         user.expect("/tmp/stdtest thread-exit-test", "thread exit ok\r\n")
+        for test, expected in (
+            ("catch-unwind-test", "catch unwind ok"),
+            ("thread-panic-join-test", "thread panic join ok"),
+            ("uncaught-thread-panic-test", "uncaught thread panic survived"),
+        ):
+            output = user.command(f"/tmp/stdtest {test}")
+            assert expected in output, output
         output = user.command("/tmp/stdhello-panic")
         assert "stdhello panic" in output and any(text in output for text in (
             "Executable exited with an error",

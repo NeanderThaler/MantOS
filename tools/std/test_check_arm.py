@@ -47,6 +47,9 @@ class FakeUser:
         return {
             "/tmp/stdtest time-test": "time sleep-ok wall-ok",
             "/tmp/stdtest process-test": "process ok",
+            "/tmp/stdtest catch-unwind-test": "catch unwind ok",
+            "/tmp/stdtest thread-panic-join-test": "thread panic join ok",
+            "/tmp/stdtest uncaught-thread-panic-test": "uncaught thread panic survived",
             "/tmp/stdhello-panic": "stdhello panic\nProgram ended with status 1",
         }.get(text, "")
 
