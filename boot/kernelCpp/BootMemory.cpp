@@ -28,11 +28,10 @@ bool memory_range_usable(const uint8_t* map, uint64_t start, uint64_t size) {
             const uint8_t* raw = map + 4 + i * 24;
             uint64_t base = read64(raw);
             uint64_t length = read64(raw + 8);
-            uint32_t type = (uint32_t)raw[16] | ((uint32_t)raw[17] << 8) |
-                            ((uint32_t)raw[18] << 16) | ((uint32_t)raw[19] << 24);
+            bool usable = memory_entry_usable(raw);
             if (length == 0 || base + length < base) return false;
-            if (type != 1 && ranges_overlap(start, size, base, length)) return false;
-            if (type == 1 && base <= cursor && base + length > cursor) {
+            if (!usable && ranges_overlap(start, size, base, length)) return false;
+            if (usable && base <= cursor && base + length > cursor) {
                 if (base + length > next) next = base + length;
                 found = true;
             }

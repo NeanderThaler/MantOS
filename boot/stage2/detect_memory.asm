@@ -20,7 +20,7 @@ do_e820:
     mov di, ax
     mov ax, 0x9400
     mov es, ax
-    mov dword [es:di+20], 1
+    mov dword [es:di+20], 0
     mov eax, 0xe820
     mov ecx, 24
     mov edx, 0x534d4150
@@ -56,7 +56,10 @@ do_e820:
     mov eax, [es:di+8]
     or eax, [es:di+12]
     jz .next
-    mov dword [es:di+20], 0
+    cmp word [e820_length], 24
+    je .attributes_ready
+    mov dword [es:di+20], 1
+.attributes_ready:
     movzx eax, word [es:0]
     inc ax
     mov [es:0], ax
