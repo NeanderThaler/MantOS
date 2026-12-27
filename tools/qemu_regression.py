@@ -895,7 +895,11 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
     _mcopy(copy, str(kernel), "::/reload.bin")
     # A whole image which only halts with interrupts off.
     hang = run_dir / "hang.bin"
-    hang.write_bytes(b"\xfa\xf4\xeb\xfdMNTOSEND")
+    end_offset = 20
+    hang.write_bytes(
+        b"\xe9\x0b\0\0\0" + b"\0" * 3 + end_offset.to_bytes(8, "little")
+        + b"\xfa\xf4\xeb\xfdMNTOSEND"
+    )
     _mcopy(copy, str(hang), "::/hang.bin")
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
