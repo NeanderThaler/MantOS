@@ -208,6 +208,8 @@ use crate::time::{Duration, Instant};
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 const PAGE_SIZE: usize = 4096;
+const SYS_THREAD_START_GROW: usize = 141;
+const THREAD_START_GROW_VERSION: usize = 1;
 pub const DEFAULT_MIN_STACK_SIZE: usize = 64 * 1024;
 
 #[repr(C)]
@@ -216,6 +218,7 @@ struct Start {
     stack_top: usize,
     argument: usize,
     thread_pointer: usize,
+    stack_bytes: usize,
 }
 
 #[repr(C)]
@@ -343,21 +346,20 @@ fn start_reaper() {
     {
         return;
     }
-    let mapping_bytes = 3 * PAGE_SIZE;
-    let mapping = crate::sys::mantos::call1(49, mapping_bytes);
+    let stack_bytes = 2 * PAGE_SIZE;
+    let mapping = crate::sys::mantos::call1(49, 3 * PAGE_SIZE);
     if mapping <= 0 {
         REAPER_STARTED.store(0, Ordering::Release);
         return;
     }
     let mapping = mapping as usize;
-    if crate::sys::mantos::call1(137, mapping) < 0 {
-        let _ = crate::sys::mantos::call2(50, mapping, mapping_bytes);
+    if crate::sys::mantos::call1(137, mapping + PAGE_SIZE) < 0 {
+        let _ = crate::sys::mantos::call2(50, mapping, 3 * PAGE_SIZE);
         REAPER_STARTED.store(0, Ordering::Release);
         return;
     }
-    let stack = mapping + PAGE_SIZE;
-    let metadata = stack + PAGE_SIZE;
-    let tls = metadata + 4 * core::mem::size_of::<usize>();
+    let stack = mapping + 2 * PAGE_SIZE;
+    let tls = mapping + 3 * core::mem::size_of::<usize>();
     unsafe {
         (tls as *mut usize).write(tls);
         for index in 1..64 {
@@ -366,12 +368,13 @@ fn start_reaper() {
     }
     let start = Start {
         entry: reaper_entry as *const () as usize,
-        stack_top: stack + PAGE_SIZE,
+        stack_top: stack + stack_bytes,
         argument: 0,
         thread_pointer: tls,
+        stack_bytes: stack_bytes | THREAD_START_GROW_VERSION,
     };
-    if crate::sys::mantos::call1(127, &start as *const Start as usize) < 0 {
-        let _ = crate::sys::mantos::call2(50, mapping, mapping_bytes);
+    if crate::sys::mantos::call1(SYS_THREAD_START_GROW, &start as *const Start as usize) < 0 {
+        let _ = crate::sys::mantos::call2(50, mapping, 3 * PAGE_SIZE);
         REAPER_STARTED.store(0, Ordering::Release);
         return;
     }
@@ -388,20 +391,19 @@ impl Thread {
         let mapping_bytes = stack_bytes
             .checked_add(2 * PAGE_SIZE)
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let mapping = crate::sys::mantos::call1(49, mapping_bytes);
+        let mapping = crate::sys::mantos::call1(49, 3 * PAGE_SIZE);
         if mapping <= 0 {
             return Err(io::Error::from(io::ErrorKind::Other));
         }
         let mapping = mapping as usize;
-        if crate::sys::mantos::call1(137, mapping) < 0 {
-            let _ = crate::sys::mantos::call2(50, mapping, mapping_bytes);
+        if crate::sys::mantos::call1(137, mapping + PAGE_SIZE) < 0 {
+            let _ = crate::sys::mantos::call2(50, mapping, 3 * PAGE_SIZE);
             return Err(io::Error::from(io::ErrorKind::Other));
         }
-        let stack = mapping + PAGE_SIZE;
-        let metadata = stack + stack_bytes;
-        let join = metadata + 3 * core::mem::size_of::<usize>();
-        let tls = metadata + 4 * core::mem::size_of::<usize>();
-        let call = metadata as *mut Call;
+        let stack = mapping + 2 * PAGE_SIZE;
+        let join = mapping + 3 * core::mem::size_of::<usize>();
+        let tls = mapping + 4 * core::mem::size_of::<usize>();
+        let call = mapping as *mut Call;
         unsafe {
             call.write(Call {
                 init: Box::into_raw(init),
@@ -419,13 +421,17 @@ impl Thread {
             stack_top: stack + stack_bytes,
             argument: call as usize,
             thread_pointer: tls,
+            stack_bytes: stack_bytes | THREAD_START_GROW_VERSION,
         };
-        let number = crate::sys::mantos::call1(127, &start as *const Start as usize);
+        let number = crate::sys::mantos::call1(
+            SYS_THREAD_START_GROW,
+            &start as *const Start as usize,
+        );
         if number < 0 {
             unsafe {
                 drop(Box::from_raw((*call).init));
             }
-            let _ = crate::sys::mantos::call2(50, mapping, mapping_bytes);
+            let _ = crate::sys::mantos::call2(50, mapping, 3 * PAGE_SIZE);
             return Err(io::Error::from(io::ErrorKind::Other));
         }
         Ok(Thread {
