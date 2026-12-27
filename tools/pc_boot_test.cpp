@@ -25,11 +25,13 @@ struct Image {
     uint32_t fat_start;
     uint32_t data_start;
     uint32_t clusters;
+    uint32_t fat_count;
 
-    Image(uint32_t sectors_per_cluster = 1)
-        : bytes((sectors_per_cluster > 14 ? 20 * sectors_per_cluster + 6 : 300) * SECTOR, 0),
-          spc(sectors_per_cluster), fat_start(2), data_start(6),
-          clusters((bytes.size() / SECTOR - 6) / spc) {
+    Image(uint32_t sectors_per_cluster = 1, uint32_t fats = 1, uint32_t active_fat = 0)
+        : bytes((sectors_per_cluster > 14 ? 20 * sectors_per_cluster + 6 : 300) * SECTOR +
+                (fats - 1) * 4 * SECTOR, 0),
+          spc(sectors_per_cluster), fat_start(2), data_start(2 + 4 * fats),
+          clusters((bytes.size() / SECTOR - data_start) / spc), fat_count(fats) {
         const uint32_t total_sectors = bytes.size() / SECTOR;
         bytes[510] = 0x55; bytes[511] = 0xaa;
         bytes[446 + 4] = 0x0c;
@@ -40,22 +42,31 @@ struct Image {
         put16(bpb + 11, SECTOR);
         bpb[13] = spc;
         put16(bpb + 14, 1);
-        bpb[16] = 1;
+        bpb[16] = fat_count;
         put16(bpb + 17, 0);
         put32(bpb + 32, total_sectors - 1);
         put32(bpb + 36, 4);
         put32(bpb + 44, 2);
-        for (uint32_t cluster = 2; cluster < clusters + 2; ++cluster) set_fat(cluster, 0x0fffffff);
+        put16(bpb + 40, fat_count > 1 ? 0x80 | active_fat : 0);
+        for (uint32_t fat = 0; fat < fat_count; ++fat) {
+            for (uint32_t cluster = 2; cluster < clusters + 2; ++cluster) {
+                set_fat(fat, cluster, 0x0fffffff);
+            }
+        }
     }
 
     uint8_t* sector(uint32_t lba) { return bytes.data() + lba * SECTOR; }
-    void set_fat(uint32_t cluster, uint32_t value) {
-        put32(sector(fat_start) + cluster * 4, value);
+    void set_fat(uint32_t fat, uint32_t cluster, uint32_t value) {
+        put32(sector(fat_start + fat * 4) + cluster * 4, value);
     }
-    void chain(const std::vector<uint32_t>& clusters) {
-        for (uint32_t i = 0; i + 1 < clusters.size(); ++i) set_fat(clusters[i], clusters[i + 1]);
-        if (!clusters.empty()) set_fat(clusters.back(), 0x0fffffff);
+    void set_fat(uint32_t cluster, uint32_t value) { set_fat(0, cluster, value); }
+    void chain(uint32_t fat, const std::vector<uint32_t>& clusters) {
+        for (uint32_t i = 0; i + 1 < clusters.size(); ++i) {
+            set_fat(fat, clusters[i], clusters[i + 1]);
+        }
+        if (!clusters.empty()) set_fat(fat, clusters.back(), 0x0fffffff);
     }
+    void chain(const std::vector<uint32_t>& clusters) { chain(0, clusters); }
     void directory(uint32_t cluster, const std::vector<uint8_t>& entries) {
         assert(entries.size() <= (uint32_t)spc * SECTOR);
         std::memcpy(sector(data_start + (cluster - 2) * spc), entries.data(), entries.size());
@@ -156,8 +167,9 @@ std::vector<uint8_t> make_set(const std::vector<uint8_t>& kernel) {
     return std::vector<uint8_t>(text.begin(), text.end());
 }
 
-Image make_image(uint32_t spc, bool long_names = true) {
-    Image image(spc);
+Image make_image(uint32_t spc, bool long_names = true, uint32_t fats = 1,
+                 uint32_t active_fat = 0) {
+    Image image(spc, fats, active_fat);
     std::vector<uint8_t> root, mantos, kernel, current, fallback;
     named_entry(root, "MantOS", 0x10, 3, 0, long_names);
     named_entry(mantos, "kernel", 0x10, 4, 0, long_names);
@@ -254,6 +266,19 @@ void test_reader(uint32_t spc, bool long_names = true) {
     assert(!kernel_set_matches(info, size, digest));
 }
 
+void test_active_fat() {
+    Image image = make_image(1, true, 2, 1);
+    image.set_fat(0, 10, 0x0fffffff);
+    image.chain(1, {10, 12, 14});
+    Fat32Reader fat;
+    assert(fat.mount(&image, read_sector, image.bytes.size() / SECTOR));
+    std::vector<uint8_t> output(1400);
+    uint32_t size = 0;
+    assert(fat.read_path("/mantos/kernel/current/kernel.sys", output.data(), output.size(), &size));
+    assert(size == output.size());
+    for (uint32_t i = 0; i < size; ++i) assert(output[i] == (uint8_t)(i * 37));
+}
+
 void test_long_name_limit() {
     Image image = make_image(1);
     std::vector<uint8_t> root;
@@ -309,12 +334,22 @@ void test_memory_map() {
     put64(map.data() + 4, 0);
     put64(map.data() + 12, 0x1000000);
     map[20] = 1;
+    put32(map.data() + 24, 1);
     assert(memory_range_usable(map.data(), 0x100000, 0x1E0000));
     map[20] = 2;
     assert(!memory_range_usable(map.data(), 0x100000, 0x1E0000));
     map[20] = 1;
     put64(map.data() + 12, 0x100000);
     assert(!memory_range_usable(map.data(), 0x100000, 1));
+
+    std::vector<uint8_t> disabled(4 + 24, 0);
+    disabled[0] = 1;
+    put64(disabled.data() + 4, 0);
+    put64(disabled.data() + 12, 0x1000000);
+    disabled[20] = 1;
+    put32(disabled.data() + 24, 0);
+    assert(!memory_range_usable(disabled.data(), 0x100000, 0x1000));
+    put32(disabled.data() + 24, 1);
 }
 
 void test_boot_state() {
@@ -404,6 +439,7 @@ int main() {
     test_reader(64);
     test_reader(1, false);
     test_reader(8, false);
+    test_active_fat();
     test_set_validation();
     test_damage();
     test_used_sectors();

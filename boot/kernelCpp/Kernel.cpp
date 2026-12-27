@@ -15,6 +15,7 @@ extern "C" void prepare_long_mode();
 extern "C" void enter_long_mode(uint32_t kernel_address);
 extern "C" bool bios_disk_read(uint64_t sector, uint8_t* output, uint32_t count);
 extern "C" uint8_t bios_disk_error();
+extern "C" bool boot_layout_usable();
 
 bool ata_write(void* context, uint64_t sector, const uint8_t* input, uint32_t count) {
     return count == 1 && static_cast<Disk*>(context)->write(sector, input, 512);
@@ -70,11 +71,6 @@ const uint8_t* memory_map() {
     return reinterpret_cast<const uint8_t*>(0x94000);
 }
 
-bool boot_layout_usable() {
-    return memory_range_usable(memory_map(), KERNEL64_ADDRESS, KERNEL64_CAPACITY) &&
-           memory_range_usable(memory_map(), STACK_TOP - STACK_SIZE, STACK_SIZE);
-}
-
 bool ranges_overlap(uint64_t left, uint64_t left_size,
                     uint64_t right, uint64_t right_size) {
     return left < right + right_size && right < left + left_size;
@@ -92,9 +88,7 @@ uint64_t ram_size() {
         const uint8_t* raw = memory_map() + 4 + i * 24;
         uint64_t length = 0;
         for (uint32_t j = 0; j < 8; ++j) length |= (uint64_t)raw[8 + j] << (j * 8);
-        uint32_t type = (uint32_t)raw[16] | ((uint32_t)raw[17] << 8) |
-                        ((uint32_t)raw[18] << 16) | ((uint32_t)raw[19] << 24);
-        if (type == 1) {
+        if (memory_entry_usable(raw)) {
             if (length > ~0ULL - total) return 0;
             total += length;
         }
@@ -313,6 +307,11 @@ void report_set(Screen& screen, SerialPort& serial, const char* folder,
 
 } // namespace
 
+extern "C" bool boot_layout_usable() {
+    return memory_range_usable(memory_map(), KERNEL64_ADDRESS, KERNEL64_CAPACITY) &&
+           memory_range_usable(memory_map(), STACK_TOP - STACK_SIZE, STACK_SIZE);
+}
+
 extern "C" void kernel_main() {
     SerialPort serial;
     serial.init();
@@ -332,7 +331,8 @@ extern "C" void kernel_main() {
     bool mounted = disk.sector_count() != 0
         ? fat.mount_writable(&disk, disk_read, ata_write, disk.sector_count())
         : fat.mount(&disk, disk_read, disk.sector_count());
-    bool layout_ok = mounted && boot_layout_usable();
+    const bool memory_layout_ok = boot_layout_usable();
+    bool layout_ok = mounted && memory_layout_ok;
     if (!mounted) {
         report(screen, serial, "boot: FAT32 mount failed; trying legacy kernel");
     } else if (!layout_ok) {
@@ -405,7 +405,7 @@ extern "C" void kernel_main() {
     } else if (!layout_ok) {
         report(screen, serial, "boot: no usable kernel sets; trying legacy kernel");
     }
-    if (!selected) {
+    if (!selected && memory_layout_ok) {
         report(screen, serial, "boot: reading the disk through the BIOS");
         uint64_t bios_sectors = bios_partition_sectors();
         if (bios_sectors == 0) report_bios_error(screen, serial);
