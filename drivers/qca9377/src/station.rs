@@ -71,6 +71,7 @@ pub struct Station<'a, T: Transport> {
     message_lengths: &'a mut [usize; MESSAGE_QUEUE],
     /// The queued messages are the first `message_count`, oldest first.
     message_count: usize,
+    report: Report,
     pub address: [u8; 6],
     /// What joining a network has set up and leaving it must undo.
     joined: join::State,
@@ -95,6 +96,9 @@ pub struct Network {
 }
 
 pub const MAX_NETWORKS: usize = 32;
+
+/// Writes a line about a failure which has no other way to the caller's log.
+pub type Report = fn(core::fmt::Arguments<'_>);
 
 pub struct Networks {
     pub list: [Option<Network>; MAX_NETWORKS],
@@ -180,6 +184,7 @@ where
         messages: &'a mut [MessageBuffer; MESSAGE_QUEUE],
         message_services: &'a mut [client::Service; MESSAGE_QUEUE],
         message_lengths: &'a mut [usize; MESSAGE_QUEUE],
+        report: Report,
         log: &mut impl Write,
     ) -> Result<Self, Failed> {
         let mut client = Client::new(transport);
@@ -198,6 +203,7 @@ where
             message_services,
             message_lengths,
             message_count: 0,
+            report,
             address: [0; 6],
             joined: join::State::new(),
         };
@@ -225,11 +231,10 @@ where
                     }
                 }
                 Err(error) => {
-                    let _ = writeln!(
-                        crate::fault::Console,
-                        "wifi: sending {} bytes: {error:?}",
+                    (self.report)(format_args!(
+                        "wifi: sending {} bytes: {error:?}\n",
                         command.len()
-                    );
+                    ));
                     return Err(Failed("cannot send a command"));
                 }
             }
@@ -905,6 +910,7 @@ pub(super) mod tests {
             &mut messages,
             &mut message_services,
             &mut message_lengths,
+            |_| {},
             &mut log,
         )
         .unwrap();
@@ -959,6 +965,7 @@ pub(super) mod tests {
             &mut messages,
             &mut message_services,
             &mut message_lengths,
+            |_| {},
             &mut log,
         )
         .unwrap();
@@ -1028,6 +1035,7 @@ pub(super) mod tests {
             &mut messages,
             &mut message_services,
             &mut message_lengths,
+            |_| {},
             &mut log,
         )
         .unwrap();
@@ -1073,6 +1081,7 @@ pub(super) mod tests {
             &mut messages,
             &mut message_services,
             &mut message_lengths,
+            |_| {},
             &mut log,
         )
         .unwrap();
@@ -1115,6 +1124,7 @@ pub(super) mod tests {
                 &mut messages,
                 &mut message_services,
                 &mut message_lengths,
+                |_| {},
                 &mut log,
             )
                 .err()
@@ -1147,6 +1157,7 @@ pub(super) mod tests {
                 &mut messages,
                 &mut message_services,
                 &mut message_lengths,
+                |_| {},
                 &mut log,
             )
             .unwrap();
@@ -1181,6 +1192,7 @@ pub(super) mod tests {
             &mut messages,
             &mut message_services,
             &mut message_lengths,
+            |_| {},
             &mut log,
         )
         .unwrap();
