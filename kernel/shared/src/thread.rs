@@ -58,7 +58,7 @@ fn start_record<T: Target>(start: ThreadStart, stack: Option<(u64, u64)>) -> u64
         if runtime::locked::<T, _>(|table| table.get(program).ending.is_some()) {
             return error(ERROR_INVALID);
         }
-        if stack.is_none() && runtime::make_place::<T>().is_err() {
+        if runtime::make_place::<T>().is_err() {
             return error(ERROR_NO_MEMORY);
         }
         let (thread, id) = runtime::locked::<T, _>(|table| table.add_thread(program));
