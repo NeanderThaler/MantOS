@@ -36,7 +36,7 @@ def main():
     if crate_dir is not None:
         crate_programs = {
             "lexopt_memchr": ("/tmp/lexopt_memchr l hello", "lexopt l 2\r\n"),
-            "serde_json_example": ("/tmp/serde_json_example", "serde_json MantOS 3\r\n"),
+            "serde_json_example": ("/tmp/serde_json_example /usb/std-crate-input.json", "serde_json MantOS 3\r\n"),
             "regex_example": ("/tmp/regex_example", "regex true\r\n"),
             "pico_args_example": ("/tmp/pico_args_example --name MantOS", "pico-args MantOS\r\n"),
         }
@@ -62,6 +62,13 @@ def main():
         subprocess.run(["mcopy", "-o", "-i", f"{stick}@@4096", str(crate_dir / name), f"::/{name}"], check=True)
     (directory / "stdin.txt").write_bytes(b"terminal\n")
     subprocess.run(["mcopy", "-o", "-i", f"{stick}@@4096", str(directory / "stdin.txt"), "::/stdin.txt"], check=True)
+    (directory / "crate-input.json").write_text(
+        r'{"name":"MantOS","numbers":[1,2,3]}', encoding="utf-8"
+    )
+    subprocess.run(
+        ["mcopy", "-o", "-i", f"{stick}@@4096", str(directory / "crate-input.json"), "::/std-crate-input.json"],
+        check=True,
+    )
 
     def session(user):
         user.expect("cat < /usb/stdhello > /tmp/stdhello", "")
@@ -84,6 +91,7 @@ def main():
         output = user.command("/tmp/stdtest process-test")
         assert "process ok" in output, output
         print(output)
+        user.expect("/tmp/stdtest timeout-test", "timeouts ok\r\n")
         output = user.command("/tmp/stdhello-panic")
         assert "stdhello panic" in output and any(text in output for text in (
             "Executable exited with an error",

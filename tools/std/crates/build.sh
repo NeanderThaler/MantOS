@@ -3,6 +3,7 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd -P)
 CACHE=${MANTOS_STD_CACHE:-$HOME/.cache/mantos-qa/std}
+# Use the same WORK as build.sh for reproducible crate metadata.
 WORK=${MANTOS_STD_WORK:-/tmp/mantos-std-build}
 LOCK=${MANTOS_STD_LOCK:-$WORK.lock}
 NIGHTLY=nightly-2026-12-01

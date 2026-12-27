@@ -4,7 +4,9 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd -P)
 CACHE=${MANTOS_STD_CACHE:-$HOME/.cache/mantos-qa/std}
 # Cargo includes absolute package paths in crate metadata. Keep the workspace at
-# one path so two output directories do not produce different binaries.
+# one path so two output directories do not produce different binaries. The
+# pinned Cargo includes this path in crate disambiguators even with path remapping;
+# reproducibility comparisons must therefore use the same WORK value.
 WORK=${MANTOS_STD_WORK:-/tmp/mantos-std-build}
 LOCK=${MANTOS_STD_LOCK:-$WORK.lock}
 NIGHTLY=nightly-2026-12-01
