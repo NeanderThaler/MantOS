@@ -1,8 +1,8 @@
-//! Folders and names of the open and save dialogs.
+//! Folders, paths and names shared by file dialogs and the file explorer.
 
 use mantos_gui::TextBuffer;
 
-use crate::document::PATH_CAPACITY;
+pub const PATH_CAPACITY: usize = 512;
 
 pub type Path = TextBuffer<PATH_CAPACITY>;
 
@@ -49,6 +49,23 @@ pub fn needs_extension(name: &str) -> bool {
     !split(name).1.contains('.')
 }
 
+/// Resolves a dialog name and adds `.txt` to a new file without an extension.
+pub fn chosen_path(folder: &str, name: &str, new_file: bool) -> Option<Path> {
+    let mut path = join(folder, name)?;
+    (!new_file || !needs_extension(name) || path.insert(".txt")).then_some(path)
+}
+
+/// The initial dialog folder: the current file's folder, or the fallback.
+pub fn dialog_folder(path: &str, temporary_exists: bool) -> Path {
+    let mut folder = Path::with_capacity();
+    if path.is_empty() {
+        let _ = folder.insert(if temporary_exists { "/tmp/" } else { "/" });
+    } else {
+        let _ = folder.insert(split(path).0);
+    }
+    folder
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -60,7 +77,10 @@ mod tests {
     #[test]
     fn folders_come_first_in_the_list() {
         let list: Vec<_> = entries("./\n../\na.txt\nbin/\nb\ntmp/\n").collect();
-        assert_eq!(list, [("bin", true), ("tmp", true), ("a.txt", false), ("b", false)]);
+        assert_eq!(
+            list,
+            [("bin", true), ("tmp", true), ("a.txt", false), ("b", false)]
+        );
     }
 
     #[test]
@@ -72,5 +92,24 @@ mod tests {
         assert_eq!(join("/tmp/", "demo").unwrap().as_str(), "/tmp/demo");
         assert_eq!(join("/tmp/", "/x").unwrap().as_str(), "/x");
         assert!(needs_extension("/tmp.d/demo") && !needs_extension("a.md"));
+    }
+
+    #[test]
+    fn dialog_paths_keep_existing_and_new_file_rules() {
+        assert_eq!(
+            chosen_path("/tmp/", "notes", true).unwrap().as_str(),
+            "/tmp/notes.txt"
+        );
+        assert_eq!(
+            chosen_path("/tmp/", "notes.md", true).unwrap().as_str(),
+            "/tmp/notes.md"
+        );
+        assert_eq!(
+            chosen_path("/tmp/", "notes", false).unwrap().as_str(),
+            "/tmp/notes"
+        );
+        assert_eq!(dialog_folder("", true).as_str(), "/tmp/");
+        assert_eq!(dialog_folder("", false).as_str(), "/");
+        assert_eq!(dialog_folder("/tmp/a.txt", false).as_str(), "/tmp/");
     }
 }
