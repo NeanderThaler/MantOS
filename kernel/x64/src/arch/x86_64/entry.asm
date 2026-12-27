@@ -32,11 +32,24 @@ extern exception_handler
 
 section .text.start
 _start:
+    jmp near .start
+    align 8
+    dq __image_end_mark - _start
+.start:
     cld
     mov rsp, 0x300000
-    ; The pre-kernel validates the complete image before entering long mode.
-    mov rax, 0x444e45534f544e4d
-    cmp [__image_end_mark], rax
+    ; The image header names the end checked here, so a short file cannot
+    ; make this instruction inspect the previous kernel's tail.
+    mov rax, [rel _start + 8]
+    cmp rax, 16
+    jb image_incomplete
+    mov rdx, 0x2e0000 - 0x100000 - 8
+    cmp rax, rdx
+    ja image_incomplete
+    lea rdx, [rel _start]
+    add rax, rdx
+    mov rdx, 0x444e45534f544e4d
+    cmp [rax], rdx
     jne image_incomplete
     ; The loader fills only the raw image, and RAM keeps its contents across a
     ; warm reset, so BSS must be cleared before any Rust code runs.
@@ -332,9 +345,14 @@ reload_trampoline:
     lea rsp, [rel reload_trampoline]
     mov rax, KERNEL_PML4        ; the kernel's page tables, with the direct map
     mov cr3, rax
+    mov r9, rcx
+    mov rdi, 0x100000
+    ; Do not leave the previous image or its BSS behind a short new image.
+    mov ecx, (0x2e0000 - 0x100000) / 8
+    xor eax, eax
+    rep stosq
     mov rdi, 0x100000
     mov r8, rsi
-    mov r9, rcx
 .page:
     mov rsi, [r8]
     mov ecx, 512
