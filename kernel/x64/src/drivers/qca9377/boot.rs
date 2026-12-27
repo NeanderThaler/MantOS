@@ -177,9 +177,15 @@ impl<T: Transport> Boot<'_, '_, T> {
     /// with what the chip was calibrated with in the factory.
     fn calibrate(&mut self, board: &[u8], firmware: &Firmware) -> Result<(), Error<T::Error>> {
         self.step = "board data";
-        let board = board.get(..BOARD_DATA_BYTES).ok_or(Error::Board)?;
-        let address = self.read(HOST_INTEREST + HI_BOARD_DATA)?;
-        self.bmi.write_memory(address, board).map_err(|e| self.fail(e))?;
+        let mut address = self.read(HOST_INTEREST + HI_BOARD_DATA)?;
+        let written = unpack(board, BOARD_DATA_BYTES, |bytes| {
+            self.bmi.write_memory(address, bytes).map_err(|e| self.fail(e))?;
+            address = address.wrapping_add(bytes.len() as u32);
+            Ok(())
+        })?;
+        if written != BOARD_DATA_BYTES {
+            return Err(Error::Board);
+        }
         self.write(HOST_INTEREST + HI_BOARD_DATA_INITIALIZED, 1)?;
         self.step = "calibration";
         self.bmi
@@ -191,6 +197,40 @@ impl<T: Transport> Boot<'_, '_, T> {
             result => Err(Error::Calibration(result)),
         }
     }
+}
+
+/// Gives `write` the first `limit` bytes of data which `pack.rs` has packed, in
+/// whole words, and returns how many there were.
+fn unpack<E>(
+    mut packed: &[u8],
+    limit: usize,
+    mut write: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<usize, E> {
+    let mut bytes = [0; 128];
+    let (mut used, mut written) = (0, 0);
+    while let [literals, zeros, rest @ ..] = packed {
+        let Some((literals, rest)) = rest.split_at_checked(*literals as usize) else {
+            break;
+        };
+        packed = rest;
+        let zeros = core::iter::repeat_n(0, *zeros as usize);
+        for byte in literals.iter().copied().chain(zeros) {
+            if written + used == limit {
+                break;
+            }
+            bytes[used] = byte;
+            used += 1;
+            if used == bytes.len() {
+                write(&bytes)?;
+                written += used;
+                used = 0;
+            }
+        }
+    }
+    if used != 0 {
+        write(&bytes[..used])?;
+    }
+    Ok(written + used)
 }
 
 /// Uploads the firmware and starts it. It then announces itself over HTC.
@@ -228,6 +268,29 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/pack.rs"));
+
+    #[test]
+    fn packed_board_data_unpacks_to_itself() {
+        let mut data = Vec::from([7u8, 0, 0, 9]);
+        data.resize(1000, 0);
+        data.extend((0..600).map(|number| number as u8));
+        data.extend_from_slice(&[0; 5]);
+        let packed = pack(&data);
+        assert!(packed.len() < 640);
+        for limit in [data.len(), 1200, 4] {
+            let mut unpacked = Vec::new();
+            let written = unpack(&packed, limit, |bytes| {
+                unpacked.extend_from_slice(bytes);
+                Ok::<(), ()>(())
+            });
+            assert_eq!(written, Ok(limit));
+            assert_eq!(unpacked, data[..limit]);
+        }
+        // A cut off file gives fewer bytes, which the caller refuses.
+        let written = unpack(&packed[..3], data.len(), |_| Ok::<(), ()>(()));
+        assert!(written.unwrap() < data.len());
+    }
     #[test]
     fn a_firmware_file_gives_image_and_otp() {
         let mut file = Vec::from(&b"QCA-ATH10K\0\0"[..]);

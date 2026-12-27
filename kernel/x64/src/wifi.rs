@@ -7,22 +7,26 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use mantos_core::blocks::order_for;
-use mantos_core::net::wpa::WPA2_PSK_RSNE;
+use mantos_core::net::wpa::{derive_pmk, wipe, Supplicant, WPA2_PSK_RSNE};
 use mantos_core::runtime::Target;
 use mantos_core::sched::EVENT_OTHER;
 use mantos_core::wifi::{
-    WifiCredentials, WifiNetwork, WifiStatus, ERROR_DEVICE, ERROR_NO_ANSWER, ERROR_NO_NETWORK,
-    ERROR_REFUSED, ERROR_UNSUPPORTED, SECURITY_WPA2_PSK, STATE_CONNECTING, STATE_ERROR,
-    STATE_IDLE, STATE_SCANNING, STATE_UNAVAILABLE,
+    WifiCredentials, WifiNetwork, WifiStatus, ERROR_DEVICE, ERROR_LINK_LOST, ERROR_NO_ANSWER,
+    ERROR_NO_NETWORK, ERROR_REFUSED, ERROR_UNSUPPORTED, ERROR_WRONG_PASSWORD, SECURITY_WPA2_PSK,
+    STATE_CONNECTED, STATE_CONNECTING, STATE_ERROR, STATE_IDLE, STATE_SCANNING,
+    STATE_UNAVAILABLE,
 };
 
 use crate::drivers::qca9377::client::Service;
 use crate::drivers::qca9377::ieee80211::offers_wpa2_psk;
-use crate::drivers::qca9377::station::{may_transmit, JoinError, Network, Networks, Station};
+use crate::drivers::qca9377::station::{
+    may_transmit, Handshake, JoinError, Network, Networks, Station,
+};
 use crate::drivers::qca9377::station::MAX_NETWORKS;
 use crate::drivers::xhci::QcaTransport;
 use crate::fault::Console;
 use crate::process::{physical, Pc};
+use crate::random;
 use crate::sched;
 
 /// The capability bit of a network which wants a key.
@@ -42,10 +46,23 @@ struct Buffers {
 struct Driver {
     station: Option<Station<'static, QcaTransport>>,
     networks: Option<&'static mut Networks>,
+    /// The keys of the connection; dropping it wipes them.
+    supplicant: Option<Supplicant>,
 }
 
 static DRIVER_TAKEN: AtomicBool = AtomicBool::new(false);
-static mut DRIVER: Driver = Driver { station: None, networks: None };
+static mut DRIVER: Driver = Driver { station: None, networks: None, supplicant: None };
+
+/// The nonce of the next handshake. Drawn before joining, as the supplicant
+/// cannot be told that there is none.
+static mut NONCE: [u8; 32] = [0; 32];
+
+fn take_nonce(output: &mut [u8]) {
+    // SAFETY: Only the holder of the driver draws and takes a nonce.
+    let nonce = unsafe { &mut *core::ptr::addr_of_mut!(NONCE) };
+    output.copy_from_slice(&nonce[..output.len()]);
+    wipe(nonce);
+}
 
 /// The one lock of the driver and of the buffers which its station borrows.
 /// The console's `wifi` command and the Wi-Fi thread both take it.
@@ -63,7 +80,8 @@ fn driver<R>(operation: impl FnOnce(&mut Driver) -> R) -> R {
 enum Command {
     None,
     Scan,
-    Connect(WifiCredentials),
+    /// With the name and password in `Control::credentials`.
+    Connect,
 }
 
 /// What the calls see; guarded by disabled interrupts.
@@ -71,12 +89,15 @@ struct Control {
     status: WifiStatus,
     networks: [WifiNetwork; MAX_NETWORKS],
     command: Command,
+    /// The one copy of a password which waits for the thread.
+    credentials: WifiCredentials,
 }
 
 static mut CONTROL: Control = Control {
     status: WifiStatus { state: STATE_UNAVAILABLE, error: 0, count: 0, active: u32::MAX },
     networks: [WifiNetwork::EMPTY; MAX_NETWORKS],
     command: Command::None,
+    credentials: WifiCredentials::EMPTY,
 };
 
 fn locked<R>(operation: impl FnOnce(&mut Control) -> R) -> R {
@@ -88,7 +109,7 @@ fn locked<R>(operation: impl FnOnce(&mut Control) -> R) -> R {
 }
 
 /// Takes a request, unless one is being worked on.
-fn request(state: u32, command: Command) -> i64 {
+fn request(state: u32, command: Command, credentials: Option<&WifiCredentials>) -> i64 {
     let result = locked(|control| {
         if control.status.state == STATE_UNAVAILABLE {
             return -1;
@@ -102,6 +123,9 @@ fn request(state: u32, command: Command) -> i64 {
         control.status.error = 0;
         control.status.active = u32::MAX;
         control.command = command;
+        if let Some(credentials) = credentials {
+            control.credentials = *credentials;
+        }
         0
     });
     if result == 0 {
@@ -111,7 +135,7 @@ fn request(state: u32, command: Command) -> i64 {
 }
 
 pub fn scan() -> u64 {
-    request(STATE_SCANNING, Command::Scan) as u64
+    request(STATE_SCANNING, Command::Scan, None) as u64
 }
 
 /// Copies the latest scan, up to the caller's capacity.
@@ -146,11 +170,11 @@ pub fn connect(address: u64) -> u64 {
         && (8..=63).contains(&credentials.password_length)
         && credentials.security == SECURITY_WPA2_PSK;
     let result = if valid {
-        request(STATE_CONNECTING, Command::Connect(credentials))
+        request(STATE_CONNECTING, Command::Connect, Some(&credentials))
     } else {
         -1
     };
-    credentials.password.fill(0);
+    wipe(&mut credentials.password);
     result as u64
 }
 
@@ -228,6 +252,7 @@ fn look(driver: &mut Driver) -> Result<(), i32> {
     let station = driver.station.as_mut().ok_or(ERROR_DEVICE)?;
     let networks = driver.networks.as_deref_mut().ok_or(ERROR_DEVICE)?;
     station.leave(&mut Console);
+    driver.supplicant = None;
     networks.list.fill(None);
     let result = station.scan(networks, &mut Console);
     publish(networks);
@@ -256,20 +281,41 @@ fn choose(networks: &Networks, name: &[u8]) -> Result<Network, i32> {
         .ok_or(if named().next().is_none() { ERROR_NO_NETWORK } else { ERROR_UNSUPPORTED })
 }
 
-fn join(driver: &mut Driver, name: &[u8]) -> Result<[u8; 6], i32> {
+/// Connects with this password, which is wiped as soon as the key is derived.
+fn join(driver: &mut Driver, credentials: &mut WifiCredentials) -> Result<[u8; 6], i32> {
+    let name = &credentials.ssid[..usize::from(credentials.ssid_length)];
+    driver.supplicant = None;
     let network = choose(driver.networks.as_deref().ok_or(ERROR_DEVICE)?, name)?;
     let station = driver.station.as_mut().ok_or(ERROR_DEVICE)?;
-    let joined = station
-        .join(&network, &WPA2_PSK_RSNE, &mut Console)
-        .map_err(|error| {
-            let _ = writeln!(Console, "wifi: not joined: {error:?}");
-            match error {
-                JoinError::NoAnswer => ERROR_NO_ANSWER,
-                JoinError::Refused(_) => ERROR_REFUSED,
-                JoinError::Failed(_) => ERROR_DEVICE,
-            }
-        })?;
-    let _ = writeln!(Console, "wifi: associated, number {}", joined.aid);
+    // Without random numbers the keys would not be secret.
+    // SAFETY: As in `take_nonce`.
+    if !random::hardware_bytes(unsafe { &mut *core::ptr::addr_of_mut!(NONCE) }) {
+        let _ = writeln!(Console, "wifi: not joined, the processor gives no random numbers");
+        return Err(ERROR_DEVICE);
+    }
+    let password = &credentials.password[..usize::from(credentials.password_length)];
+    let mut key = derive_pmk(password, name).ok_or(ERROR_DEVICE)?;
+    wipe(&mut credentials.password);
+    driver.supplicant = Supplicant::new(
+        key,
+        station.address,
+        network.bssid,
+        &WPA2_PSK_RSNE,
+        take_nonce as fn(&mut [u8]),
+    );
+    wipe(&mut key);
+    let supplicant = driver.supplicant.as_mut().ok_or(ERROR_DEVICE)?;
+    let joined = station.join(&network, &WPA2_PSK_RSNE, supplicant, &mut Console);
+    if let Err(error) = joined {
+        driver.supplicant = None;
+        let _ = writeln!(Console, "wifi: not joined: {error:?}");
+        return Err(match error {
+            JoinError::NoAnswer => ERROR_NO_ANSWER,
+            JoinError::Refused(_) => ERROR_REFUSED,
+            JoinError::WrongPassword => ERROR_WRONG_PASSWORD,
+            JoinError::Failed(_) => ERROR_DEVICE,
+        });
+    }
     Ok(network.bssid)
 }
 
@@ -278,9 +324,12 @@ fn listen(driver: &mut Driver) {
     let Some(station) = driver.station.as_mut() else {
         return;
     };
-    match station.listen(&mut Console) {
-        Ok(Some(reason)) => {
-            let _ = writeln!(Console, "wifi: the access point ended the connection, reason {reason}");
+    let handshake = driver.supplicant.as_mut().map(|keys| keys as &mut dyn Handshake);
+    match station.listen(handshake, &mut Console) {
+        Ok(Some(lost)) => {
+            driver.supplicant = None;
+            let _ = writeln!(Console, "wifi: connection lost: {lost:?}");
+            link_lost();
         }
         Ok(None) => {}
         Err(error) => {
@@ -289,43 +338,45 @@ fn listen(driver: &mut Driver) {
     }
 }
 
-fn take_command() -> Command {
+/// The status says so by itself; a request which waits keeps its own state.
+fn link_lost() {
     locked(|control| {
-        let command = control.command;
-        if let Command::Connect(credentials) = &mut control.command {
-            credentials.password.fill(0);
+        if control.status.state == STATE_CONNECTED {
+            control.status.state = STATE_ERROR;
+            control.status.error = ERROR_LINK_LOST;
+            control.status.active = u32::MAX;
         }
+    });
+    sched::notify(EVENT_OTHER);
+}
+
+fn take_command() -> (Command, WifiCredentials) {
+    locked(|control| {
+        let taken = (control.command, control.credentials);
+        wipe(&mut control.credentials.password);
         control.command = Command::None;
-        command
+        taken
     })
 }
 
 extern "C" fn thread() {
     loop {
-        match take_command() {
+        let (command, mut credentials) = take_command();
+        match command {
             Command::None => {
                 driver(listen);
-                sched::wait_event_kind(10, EVENT_OTHER);
+                sched::wait_event_kind(5, EVENT_OTHER);
             }
             Command::Scan => match driver(look) {
                 Ok(()) => finish(STATE_IDLE, 0, None),
                 Err(error) => finish(STATE_ERROR, error, None),
             },
-            Command::Connect(mut credentials) => {
-                let name = &credentials.ssid[..usize::from(credentials.ssid_length)];
-                let joined = driver(|driver| join(driver, name));
-                credentials.password.fill(0);
-                // The key handshake is not written yet, so there is no
-                // connection to report.
-                match joined {
-                    Ok(bssid) => {
-                        let _ = writeln!(Console, "wifi: no key handshake yet, not connected");
-                        finish(STATE_ERROR, ERROR_DEVICE, Some(bssid));
-                    }
-                    Err(error) => finish(STATE_ERROR, error, None),
-                }
-            }
+            Command::Connect => match driver(|driver| join(driver, &mut credentials)) {
+                Ok(bssid) => finish(STATE_CONNECTED, 0, Some(bssid)),
+                Err(error) => finish(STATE_ERROR, error, None),
+            },
         }
+        wipe(&mut credentials.password);
     }
 }
 
