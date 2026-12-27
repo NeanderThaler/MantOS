@@ -11,12 +11,12 @@ use mantos_core::net::wpa::{self, wipe, Response, Supplicant, MAX_REPLY};
 
 use super::join::{JoinError, DEAUTHENTICATION, DISASSOCIATION};
 use super::{Failed, Station, VDEV};
-use crate::drivers::qca9377::association;
-use crate::drivers::qca9377::client;
-use crate::drivers::qca9377::htt;
-use crate::drivers::qca9377::ieee80211;
-use crate::drivers::qca9377::transport::Transport;
-use crate::drivers::qca9377::wmi_tlv::{self as wmi, Command};
+use crate::association;
+use crate::client;
+use crate::htt;
+use crate::ieee80211;
+use crate::transport::Transport;
+use crate::wmi_tlv::{self as wmi, Command};
 
 /// Answers the key messages of the access point.
 pub trait Handshake {

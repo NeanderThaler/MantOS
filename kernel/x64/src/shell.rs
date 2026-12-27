@@ -242,6 +242,7 @@ pub fn run() -> ! {
                 }
             }
         } else {
+            crate::drivers::xhci::service();
             mantos_core::modules::kernel_wait::<crate::process::Pc>(u32::MAX);
         }
     }
