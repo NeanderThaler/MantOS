@@ -463,8 +463,9 @@ pub fn retain_process<T: Target>(pid: u32) {
     });
     if let Some((input, output, error)) = streams {
         locked::<T, _>(|io| {
-            for handle in [input, output, error] {
-                if handle != 0 {
+            let handles = [input, output, error];
+            for (index, &handle) in handles.iter().enumerate() {
+                if handle != 0 && !handles[..index].contains(&handle) {
                     retain_handle(io, handle);
                 }
             }
@@ -481,8 +482,9 @@ pub fn release_process<T: Target>(pid: u32) {
     });
     locked::<T, _>(|io| {
         if let Some((input, output, error)) = streams {
-            for handle in [input, output, error] {
-                if handle != 0 {
+            let handles = [input, output, error];
+            for (index, &handle) in handles.iter().enumerate() {
+                if handle != 0 && !handles[..index].contains(&handle) {
                     release_handle::<T>(io, handle, pid);
                 }
             }
@@ -559,8 +561,12 @@ fn attach_handle(io: &mut Io, handle: u32, child: u32) -> bool {
 }
 
 pub fn attach_process<T: Target>(index: usize, child: u32, streams: Streams) -> Result<u32, i32> {
-    for handle in [streams.input, streams.output, streams.error] {
-        if handle != 0 && !valid_transfer::<T>(handle) {
+    let handles = [streams.input, streams.output, streams.error];
+    for (index, &handle) in handles.iter().enumerate() {
+        if handle == 0 || handle == NULL_HANDLE {
+            continue;
+        }
+        if handles[..index].contains(&handle) || !valid_transfer::<T>(handle) {
             return Err(ERROR_INVALID);
         }
     }
@@ -587,8 +593,9 @@ pub fn attach_process<T: Target>(index: usize, child: u32, streams: Streams) -> 
 pub fn abort_streams<T: Target>(streams: Streams) {
     let owner = T::current_id();
     locked::<T, _>(|io| {
-        for handle in [streams.input, streams.output, streams.error] {
-            if handle == 0 || handle == NULL_HANDLE {
+        let handles = [streams.input, streams.output, streams.error];
+        for (index, &handle) in handles.iter().enumerate() {
+            if handle == 0 || handle == NULL_HANDLE || handles[..index].contains(&handle) {
                 continue;
             }
             if let Some(pipe) = find_pipe(io, handle) {
@@ -2028,6 +2035,51 @@ mod tests {
         assert_eq!(pipe_write::<Machine>(ends[1], b"ok"), Ok(2));
         assert_eq!(runtime::kill::<Machine>(second), Ok(()));
         assert_eq!(writers(), 0);
+        close(ends[0]);
+        assert!(unsafe { (*io()).pipes }.is_null());
+        reset_processes();
+    }
+
+    #[test]
+    fn duplicate_stream_handles_are_rejected_before_ownership_changes() {
+        reset_processes();
+        set_running(None, b"");
+        let ends = create_pipe::<Machine>().unwrap();
+        locked::<Machine, _>(|io| retain_handle(io, ends[1]));
+        let options = StartOptions {
+            path: 0,
+            argv: 0,
+            argc: 0,
+            input: StreamSpec { kind: 0, handle: 0, path: 0 },
+            output: StreamSpec {
+                kind: STREAM_PIPE,
+                handle: u64::from(ends[1]),
+                path: 0,
+            },
+            error: StreamSpec {
+                kind: STREAM_PIPE,
+                handle: u64::from(ends[1]),
+                path: 0,
+            },
+            group: 0,
+        };
+        let memory = vec![0; 512];
+        set_running(None, &memory);
+        let arguments = ["/bin/good"];
+        let launch = runtime::SliceText(&arguments);
+        assert_eq!(
+            run_stream_options::<Machine>(options, "/bin/good", &launch, None, None, 256),
+            0
+        );
+        let result = user_memory();
+        let error = i32::from_le_bytes(result[260..264].try_into().unwrap());
+        let state = locked::<Machine, _>(|io| {
+            let pipe = find_pipe(io, ends[1]).unwrap();
+            unsafe { ((*pipe).read_owner, (*pipe).write_owner, (*pipe).writers) }
+        });
+        assert_eq!(error, ERROR_INVALID);
+        assert_eq!(state, (7, 0, 1));
+        close(ends[1]);
         close(ends[0]);
         assert!(unsafe { (*io()).pipes }.is_null());
         reset_processes();
