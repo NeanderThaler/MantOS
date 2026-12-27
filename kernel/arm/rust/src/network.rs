@@ -185,6 +185,7 @@ mod tablet {
 pub(crate) mod serial {
     use super::*;
     use crate::board::drain;
+    use crate::serial_frame::{Frame, TooLarge};
     use core::ptr::{read_volatile, write_volatile};
 
     const ENABLE: *mut u32 = 0x2021_5004 as *mut u32;
@@ -194,11 +195,7 @@ pub(crate) mod serial {
     const CAN_SEND: u32 = 1 << 5;
 
     pub struct SerialLink {
-        /// Bytes of the current frame, including its length.
-        count: usize,
-        length: usize,
-        /// Payload bytes left to discard after an oversized frame.
-        discard: usize,
+        frame: Frame,
     }
 
     /// # Safety
@@ -206,11 +203,7 @@ pub(crate) mod serial {
     pub unsafe fn connect(_: [u8; 6]) -> Result<SerialLink, Error> {
         write_volatile(ENABLE, 1);
         drain();
-        Ok(SerialLink {
-            count: 0,
-            length: 0,
-            discard: 0,
-        })
+        Ok(SerialLink { frame: Frame::default() })
     }
 
     fn send(byte: u8) {
@@ -220,52 +213,23 @@ pub(crate) mod serial {
         }
     }
 
-    impl SerialLink {
-        fn receive_byte(
-            &mut self,
-            byte: u8,
-            buffer: &mut [u8],
-        ) -> Result<Option<usize>, EthernetError<Error>> {
-            if self.discard != 0 {
-                self.discard -= 1;
-                return Ok(None);
-            }
-            match self.count {
-                0 | 1 => self.length = self.length << 8 | usize::from(byte),
-                at => {
-                    let Some(output) = buffer.get_mut(at - 2) else {
-                        self.discard = self.length.saturating_sub(self.count - 1);
-                        (self.count, self.length) = (0, 0);
-                        return Err(EthernetError::BufferTooSmall);
-                    };
-                    *output = byte;
-                }
-            }
-            self.count += 1;
-            if self.count == self.length + 2 {
-                let length = self.length;
-                (self.count, self.length) = (0, 0);
-                return Ok(Some(length));
-            }
-            Ok(None)
-        }
-    }
-
     impl Ethernet for SerialLink {
         type Error = Error;
 
         fn receive(&mut self, buffer: &mut [u8]) -> Result<Option<usize>, EthernetError<Error>> {
             loop {
                 if unsafe { read_volatile(STATUS) } & RECEIVED == 0 {
-                    if self.count == 0 && self.discard == 0 {
+                    if !self.frame.partial() {
                         return Ok(None);
                     }
                     // The port holds only a few bytes; the rest is on its way.
                     continue;
                 }
                 let byte = unsafe { read_volatile(DATA) } as u8;
-                if let Some(length) = self.receive_byte(byte, buffer)? {
-                    return Ok(Some(length));
+                match self.frame.push(byte, buffer) {
+                    Ok(None) => {}
+                    Ok(length) => return Ok(length),
+                    Err(TooLarge) => return Err(EthernetError::BufferTooSmall),
                 }
             }
         }
@@ -274,33 +238,6 @@ pub(crate) mod serial {
             (frame.len() as u16).to_be_bytes().into_iter().for_each(send);
             frame.iter().copied().for_each(send);
             Ok(())
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn oversized_frame_is_discarded_before_valid_input() {
-            let mut link = SerialLink {
-                count: 0,
-                length: 0,
-                discard: 0,
-            };
-            let mut buffer = [0; 1];
-            assert_eq!(link.receive_byte(0, &mut buffer), Ok(None));
-            assert_eq!(link.receive_byte(3, &mut buffer), Ok(None));
-            assert_eq!(link.receive_byte(0xaa, &mut buffer), Ok(None));
-            assert_eq!(
-                link.receive_byte(0xbb, &mut buffer),
-                Err(EthernetError::BufferTooSmall)
-            );
-            assert_eq!(link.receive_byte(0xcc, &mut buffer), Ok(None));
-            assert_eq!(link.receive_byte(0, &mut buffer), Ok(None));
-            assert_eq!(link.receive_byte(1, &mut buffer), Ok(None));
-            assert_eq!(link.receive_byte(0xdd, &mut buffer), Ok(Some(1)));
-            assert_eq!(buffer, [0xdd]);
         }
     }
 }
