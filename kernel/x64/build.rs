@@ -7,6 +7,7 @@
 
 use std::{env, fs, path::PathBuf};
 
+#[path = "../../drivers/qca9377/pack.rs"]
 mod pack;
 
 fn main() {
@@ -18,7 +19,7 @@ fn main() {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    println!("cargo:rerun-if-changed=pack.rs");
+    println!("cargo:rerun-if-changed=../../drivers/qca9377/pack.rs");
     for name in ["firmware.bin", "board.bin"] {
         let source = PathBuf::from(&folder).join(name);
         println!("cargo:rerun-if-changed={}", source.display());

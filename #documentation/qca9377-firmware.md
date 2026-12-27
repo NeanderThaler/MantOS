@@ -53,7 +53,7 @@ OTP image. It preserves the other IEs and the AVM board data. WLAN and OTP must
 start with `SGMT`; board data must be exactly 8124 bytes. Input and output sizes
 and SHA-256 hashes are checked before either output is replaced.
 
-The kernel image has little room left, so [`pack.rs`](../kernel/x64/pack.rs)
+The kernel image has little room left, so [`pack.rs`](../drivers/qca9377/pack.rs)
 leaves the runs of zeros out of the board data during the build.
 
 **Use a clean build after creating or changing the firmware pair.** The Makefile
