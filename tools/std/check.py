@@ -176,6 +176,9 @@ def main():
     stdin_file = run_dir / "stdin.txt"
     stdin_file.write_bytes(b"terminal\n")
     _mcopy(disk, str(stdin_file), "::/stdin.txt")
+    crate_input = run_dir / "crate-input.json"
+    crate_input.write_text(r'{"name":"MantOS","numbers":[1,2,3]}', encoding="utf-8")
+    _mcopy(disk, str(crate_input), "::/crate-input.json")
     msh = root / "programs/msh/target/x86_64-unknown-none/release/msh"
     if msh.is_file():
         _mcopy(disk, str(msh), "::/bin/msh")
@@ -242,7 +245,7 @@ def main():
                 raise RuntimeError(f"relative path test failed: {output!r}")
             crate_commands = {
                 "lexopt_memchr": "/bin/lexopt_memchr l hello",
-                "serde_json_example": "/bin/serde_json_example",
+                "serde_json_example": "/bin/serde_json_example /crate-input.json",
                 "regex_example": "/bin/regex_example",
                 "pico_args_example": "/bin/pico_args_example --name MantOS",
             }
@@ -286,6 +289,11 @@ def main():
                 raise RuntimeError(f"UDP test failed: {output!r}")
             udp_thread.join(20)
             assert not udp_thread.is_alive() and not udp_errors, udp_errors
+            client.sendall(b"/bin/stdtest timeout-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"timeouts ok" not in output:
+                raise RuntimeError(f"timeout validation failed: {output!r}")
             client.sendall(b"/bin/stdhello-panic\r\n")
             panic = _read_until(client, b"msh> ")
             print(panic.decode("utf-8", "replace"))

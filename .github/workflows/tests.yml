@@ -130,6 +130,8 @@ jobs:
       - name: Run std host tests
         run: |
           python3 tools/std/test_build.py
+          python3 tools/std/test_refresh_patch.py
+          python3 tools/std/refresh_patch.py --check
           python3 tools/std/test_check_arm.py
 
   docs:

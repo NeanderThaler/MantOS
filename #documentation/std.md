@@ -12,11 +12,19 @@ bash tools/std/build.sh
 
 The script copies the Rust sources to a locked workspace, applies `tools/std/mantos.patch`, and builds `stdhello`, `stdhello-panic`, and `stdtest` for both JSON targets. It does not edit rustup or the normal Makefile build. Binaries and the source snapshot stay in `$HOME/.cache/mantos-qa/std`.
 
-Cargo includes absolute package paths in crate metadata. The scripts therefore use the fixed workspace `/tmp/mantos-std-build` by default, serialize builds with `flock`, and copy the finished artifacts to `MANTOS_STD_CACHE`. Set `MANTOS_STD_WORK` and `MANTOS_STD_LOCK` to override those paths. Cache, workspace, and lock paths must be absolute; the cache and workspace must be different directories outside the repository.
+Cargo includes absolute package paths in crate metadata. The scripts therefore use the fixed workspace `/tmp/mantos-std-build` by default, serialize builds with `flock`, and copy the finished artifacts to `MANTOS_STD_CACHE`. Set `MANTOS_STD_WORK` and `MANTOS_STD_LOCK` to override those paths. Cache, workspace, and lock paths must be absolute; the cache and workspace must be different directories outside the repository. For a reproducibility comparison, use two cache directories but the **same** workspace: the pinned Cargo embeds the workspace path in crate disambiguators even with path remapping.
 
 To check reproducibility, build twice with different cache directories and compare the `bin` and `crates-bin` trees. On 2026-12-27, all 14 PC and ARMv6 `stdhello`/`stdtest`/panic and crate-example binaries were byte-identical between two such builds with `nightly-2026-12-01`.
 
+### Refresh the upstream patch
+
+`python3 tools/std/refresh_patch.py --check` verifies that the checked-in patch produces the same source tree as a fresh regeneration from the pinned `rust-src`. Its isolated tests are in `tools/std/test_refresh_patch.py`.
+
+For an upstream upgrade, apply the old patch to a copy of the new sources outside the repository, resolve conflicts manually, and copy the two support files (`programs/sdk/src/heap.rs` and `kernel/shared/src/net/dns.rs`) into their build locations. Then run `python3 tools/std/refresh_patch.py --source NEW_LIBRARY --patched-source PATCHED_LIBRARY --output tools/std/mantos.patch`. The script refuses a failed patch application instead of silently publishing a partial refresh. See `tools/std/README.md` for the complete commands and the subsequent build checks.
+
 Run `python3 tools/std/check.py` for the PC checks. `check_arm.py` runs the ARMv6 checks through the emulated Pi, telnet, and a disposable USB stick. Emulator results are not physical-board tests.
+
+These scripts are the repeatable non-threaded compatibility suite. They cover arguments, standard input/output, environment, files and folders, processes and pipes, time, TCP, UDP, panics, and the four unchanged crate examples below. The official Rust `std` test suite has not been imported yet. A threaded crate example and the complete threaded compatibility suite remain blocked by #45 and #166; no threaded result is claimed here.
 
 The crate examples have their own lockfile. After building `std`, compile them for both targets with:
 
@@ -24,16 +32,16 @@ The crate examples have their own lockfile. After building `std`, compile them f
 bash tools/std/crates/build.sh
 ```
 
-The 2026-12-27 build results and sizes below are for the crate examples. Runtime results are from the earlier emulated checks; this build change did not rerun them.
+The 2026-12-27 build results and sizes below are for the final timeout adapter. The PC emulated check passed all runtime checks, including the new timeout test. The ARMv6 emulated check passed `stdhello`, file/environment/process/timeout/panic checks and all four crate examples. These are emulator results, not physical-board tests.
 
 | Example | PC: build and emulated runtime | ARMv6: build and emulated runtime | PC bytes | ARMv6 bytes |
 | --- | --- | --- | ---: | ---: |
-| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 114,520 | 118,468 |
-| `serde_json_example` (`serde_json`) | Passed | Passed | 119,264 | 118,976 |
-| `regex_example` (`regex`) | Passed | Passed | 1,705,888 | 1,608,744 |
-| `pico_args_example` (`pico-args`) | Passed | Passed | 93,856 | 88,736 |
+| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 114,480 | 118,500 |
+| `serde_json_example` (`serde_json`, including file input) | Passed | Passed | 142,968 | 142,296 |
+| `regex_example` (`regex`) | Passed | Passed | 1,705,848 | 1,608,692 |
+| `pico_args_example` (`pico-args`) | Passed | Passed | 93,824 | 88,768 |
 
-The current `stdhello` binary is 96,616 bytes on PC and 95,568 bytes on ARMv6.
+The current `stdhello` binary is 96,576 bytes on PC and 95,596 bytes on ARMv6 when built with the default workspace.
 
 ## What works
 
@@ -42,7 +50,7 @@ The current `stdhello` binary is 96,616 bytes on PC and 95,568 bytes on ARMv6.
 - `Instant`, `SystemTime`, sleeping, and yielding work. Sleeping waits for an event instead of burning the processor. An unknown UTC date reads as the Unix epoch.
 - Files support open/create, read/write/seek/set-length, metadata, append, rename, remove, and directory create/remove. Handles close in `Drop`. A file is made absolute when opened. If it is renamed while open, later metadata and set-length operations lose it. `read_dir` returns names, types, sizes, and times; recursive create and remove work.
 - File modification time is available when the kernel supplies it. An unknown time returns `Unsupported`.
-- TCP connect, read, write, listen, accept, and UDP bind/send/receive work with event waits and timeouts. Numeric IPv4 addresses work; the DNS resolver is included and needs a configured server. Accepted connections have no peer address, and a connected stream’s local port is unavailable. Peek, half-shutdown, and UDP sender information also return `Unsupported`.
+- TCP connect, read, write, listen, accept, and UDP bind/send/receive work with event waits and timeouts. A zero read/write timeout is rejected with `InvalidInput`, as in Rust. Numeric IPv4 addresses work; the DNS resolver is included and needs a configured server. Accepted connections have no peer address, and a connected stream’s local port is unavailable. Peek, half-shutdown, and UDP sender information also return `Unsupported`.
 - `Command` supports arguments, environment changes, `env_clear`, a child working directory, inherited streams, spawn, status, wait, kill, `try_wait`, and `process::id`. Real pipes work for stdin, stdout, and stderr, including environment and directory changes together. `output()` and `wait_with_output()` drain both streams without temporary files or deadlock. Null streams and file redirection work. Exit statuses distinguish normal exit, kill, fault, and Ctrl+C. `std::io::pipe()` works; cloning a pipe end returns `Unsupported` because there is no dup call.
 - Panics write to the error stream and exit with status 1. Output failure is `BrokenPipe`.
 - Unmodified `lexopt`/`memchr`, `serde_json`, `regex`, and `pico-args` examples build for both targets and pass on the emulated PC and emulated Pi. By default the ARMv6 crate examples are not run; pass their directory to `check_arm.py` with `--crate-dir` to include all four in the emulated-Pi check.
@@ -51,4 +59,4 @@ On 2026-12-24, the PC and ARMv6 QEMU checks passed, including files, recursive f
 
 ## What is missing
 
-File locking and duplication, user threads, and several socket options remain unsupported. Filesystem behavior depends on the mounted filesystem; `/tmp` is flat and cannot contain new directories. The optional `file-timing` test reports microseconds per file for creation, writing, and deletion. Creating, writing and deleting a small file takes 48, 30 and 13 ms on the emulated PC disk, and 35, 61 and 35 ms on the emulated USB stick. Use an image without a time limit for it (`--seconds 0`).
+File locking and duplication, pipe cloning, user threads, several socket options, unconnected UDP source addresses, and accepted-connection address reporting remain unsupported or incomplete. The target JSON files still select single-thread/no-native-TLS behavior; enabling `std::thread` also requires a real std thread backend, TLS destructor cleanup, and unwind semantics, coordinated with #45/#166. Filesystem behavior depends on the mounted filesystem; `/tmp` is flat and cannot contain new directories. The optional `file-timing` test reports microseconds per file for creation, writing, and deletion. Creating, writing and deleting a small file takes 48, 30 and 13 ms on the emulated PC disk, and 35, 61 and 35 ms on the emulated USB stick. Use an image without a time limit for it (`--seconds 0`).
