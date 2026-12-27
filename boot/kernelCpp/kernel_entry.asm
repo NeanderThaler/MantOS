@@ -16,7 +16,7 @@ _start:
     xor eax, eax
     rep stosb
     call boot_layout_usable
-    test eax, eax
+    test al, al
     jz .kernel_main
     mov ax, 0x10
     mov ss, ax
