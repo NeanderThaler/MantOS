@@ -17,4 +17,6 @@ SECTIONS
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 
+/* The BIOS stub is in the file at 0x10000; clearing BSS there would destroy it. */
+ASSERT(__bss_end <= 0x10000, "Pre-kernel BSS overlaps the BIOS stub")
 ASSERT(__bss_end <= 0x70000, "Pre-kernel BSS overlaps the initial page tables")
