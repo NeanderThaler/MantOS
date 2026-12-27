@@ -259,6 +259,26 @@ def main():
             print(output.decode("utf-8", "replace"))
             if b"process ok" not in output:
                 raise RuntimeError(f"process test failed: {output!r}")
+            client.sendall(b"/bin/stdtest thread-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"threads ok" not in output:
+                raise RuntimeError(f"thread test failed: {output!r}")
+            client.sendall(b"/bin/stdtest thread-stress-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"thread stress ok" not in output:
+                raise RuntimeError(f"thread stress test failed: {output!r}")
+            client.sendall(b"/bin/stdtest sync-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"sync ok" not in output:
+                raise RuntimeError(f"sync test failed: {output!r}")
+            client.sendall(b"/bin/stdtest thread-exit-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"thread exit ok" not in output:
+                raise RuntimeError(f"thread exit test failed: {output!r}")
             client.sendall(f"/bin/stdtest http-test {http_port}\r\n".encode())
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))

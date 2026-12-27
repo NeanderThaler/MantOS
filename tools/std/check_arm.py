@@ -84,6 +84,10 @@ def main():
         output = user.command("/tmp/stdtest process-test")
         assert "process ok" in output, output
         print(output)
+        user.expect("/tmp/stdtest thread-test", "threads ok\r\n")
+        user.expect("/tmp/stdtest thread-stress-test", "thread stress ok\r\n")
+        user.expect("/tmp/stdtest sync-test", "sync ok\r\n")
+        user.expect("/tmp/stdtest thread-exit-test", "thread exit ok\r\n")
         output = user.command("/tmp/stdhello-panic")
         assert "stdhello panic" in output and any(text in output for text in (
             "Executable exited with an error",
