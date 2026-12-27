@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(dead_code))]
+
 //! The DesignWare USB3 controller "DRD0" of the Exynos 5420 as a high speed USB
 //! device, polled without interrupts. The sequences follow Samsung's kernel
 //! (exynos-ss-udc, exynos-drd and the PHY setup) and the data book's event and
@@ -11,9 +13,32 @@ use core::fmt::Write;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use super::usb_cdc::{Action, Cdc, Setup, BULK_IN, BULK_OUT, EP0_PACKET, NOTIFY_IN, NOTIFY_PACKET};
+#[cfg(not(test))]
 use super::usb_power::{delay, micros};
 use super::{cpu, Mmio, Registers};
+#[cfg(not(test))]
 use crate::console::Console;
+
+
+#[cfg(test)]
+fn delay(_: u32) {}
+
+#[cfg(test)]
+fn micros() -> u32 {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static NOW: AtomicU32 = AtomicU32::new(0);
+    NOW.fetch_add(1000, Relaxed)
+}
+
+#[cfg(test)]
+struct Console;
+
+#[cfg(test)]
+impl core::fmt::Write for Console {
+    fn write_str(&mut self, _: &str) -> core::fmt::Result {
+        Ok(())
+    }
+}
 
 const BASE: usize = 0x1200_0000;
 const PHY_BASE: usize = 0x1210_0000;
@@ -134,6 +159,7 @@ static mut DMA: Dma = Dma {
 /// writes a buffer only while the controller does not own it, so nothing of the
 /// controller's data is overwritten.
 fn flush(address: usize, length: usize) {
+    #[cfg(target_arch = "arm")]
     for line in (address & !63..address + length).step_by(64) {
         // SAFETY: Cleaning and invalidating a mapped line keeps the data.
         unsafe {
@@ -141,6 +167,8 @@ fn flush(address: usize, length: usize) {
                 options(nostack, preserves_flags));
         }
     }
+    #[cfg(not(target_arch = "arm"))]
+    let _ = (address, length);
     cpu::dsb();
 }
 
@@ -460,9 +488,16 @@ impl Dwc3 {
         self.command(endpoint, START_TRANSFER, [0, trb as u32, 0])
     }
 
-    fn end_transfer(&mut self, endpoint: usize, resource: u32) {
-        self.command(endpoint, END_TRANSFER | FORCE_REMOVE | resource << 16, [0; 3]);
+    fn end_transfer(&mut self, endpoint: usize, resource: u32) -> bool {
+        let stopped = self
+            .command(
+                endpoint,
+                END_TRANSFER | FORCE_REMOVE | resource << 16,
+                [0; 3],
+            )
+            .is_some();
         delay(100);
+        stopped
     }
 
     /// Starts one block on endpoint 0.
@@ -492,8 +527,10 @@ impl Dwc3 {
     /// Refuses the request.
     fn stall(&mut self) {
         self.command(0, SET_STALL, [0; 3]);
-        if let Some((endpoint, resource)) = self.control.active.take() {
-            self.end_transfer(endpoint, resource);
+        if let Some((endpoint, resource)) = self.control.active {
+            if self.end_transfer(endpoint, resource) {
+                self.control.active = None;
+            }
         }
         self.expect_setup();
     }
@@ -649,11 +686,15 @@ impl Dwc3 {
     }
 
     fn stop_bulk(&mut self) {
-        if let Some(resource) = self.receiving.take() {
-            self.end_transfer(OUT, resource);
+        if let Some(resource) = self.receiving {
+            if self.end_transfer(OUT, resource) {
+                self.receiving = None;
+            }
         }
-        if let Some(resource) = self.sending.take() {
-            self.end_transfer(IN, resource);
+        if let Some(resource) = self.sending {
+            if self.end_transfer(IN, resource) {
+                self.sending = None;
+            }
         }
         self.received = None;
     }
@@ -662,8 +703,10 @@ impl Dwc3 {
     fn reset(&mut self, cdc: &mut Cdc) {
         cdc.bus_reset();
         if self.control.stage != Stage::Setup {
-            if let Some((endpoint, resource)) = self.control.active.take() {
-                self.end_transfer(endpoint, resource);
+            if let Some((endpoint, resource)) = self.control.active {
+                if self.end_transfer(endpoint, resource) {
+                    self.control.active = None;
+                }
             }
         }
         self.expect_setup();
@@ -812,5 +855,47 @@ impl Dwc3 {
             }
             self.sending = self.transfer(IN, trb);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::vec;
+
+    use super::*;
+
+    fn usb(registers: &mut [u32]) -> Dwc3 {
+        Dwc3 {
+            core: unsafe { Mmio::new(registers.as_mut_ptr() as usize) },
+            next_event: 0,
+            control: Control {
+                stage: Stage::Setup,
+                setup: Setup::default(),
+                action: Action::Done,
+                status_asked: None,
+                active: None,
+            },
+            receiving: Some(7),
+            sending: Some(8),
+            received: Some(1),
+            packet: 512,
+            logged: 0,
+            links: 0,
+            counters: Counters::default(),
+        }
+    }
+
+    #[test]
+    fn failed_end_transfer_keeps_bulk_buffers_owned() {
+        let mut registers = vec![0; 0x1000];
+        let mut usb = usb(&mut registers);
+        usb.stop_bulk();
+        assert_eq!(usb.receiving, Some(7));
+        assert_eq!(usb.sending, Some(8));
+        assert!(usb.send_buffer().is_none());
+        usb.receive_again();
+        assert_eq!(usb.receiving, Some(7));
     }
 }
