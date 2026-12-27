@@ -118,14 +118,25 @@ pub fn initialize(
     initialization
         .run(|stage, _| {
             match stage {
-                InitStage::Memory => crate::process::physical::init(),
-                InitStage::Dma => {}
-                InitStage::Interrupts => platform.interrupts(),
+                InitStage::Memory => {
+                    if crate::process::physical::init() {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                }
+                InitStage::Dma => Ok(()),
+                InitStage::Interrupts => {
+                    platform.interrupts();
+                    Ok(())
+                }
                 // The PC has no independent watchdog to arm.
-                InitStage::Watchdog => {}
-                InitStage::DeviceTransfer => platform.device_transfer(),
+                InitStage::Watchdog => Ok(()),
+                InitStage::DeviceTransfer => {
+                    platform.device_transfer();
+                    Ok(())
+                }
             }
-            Ok(())
         })
         .map(|_| platform.network_ready)
 }
@@ -184,6 +195,19 @@ mod tests {
             checkpoint(u64::MAX - 0xff, u64::MAX)
         )
         .is_ok());
+    }
+
+    #[test]
+    fn memory_initialization_failure_stops_the_boot_sequence() {
+        let window = MemoryRange::new(0x100, 0x1ff).unwrap();
+        let initialization = Initialization::from_ranges(&[window], &[], window).unwrap();
+        assert!(matches!(
+            initialize(initialization),
+            Err(boot::InitializationError::Stage {
+                stage: InitStage::Memory,
+                ..
+            })
+        ));
     }
 
     #[test]

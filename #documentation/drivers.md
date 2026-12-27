@@ -26,6 +26,7 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
 - [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
 - [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever of the two adapters is there.
+- [drivers/qca9377](../drivers/qca9377/src/lib.rs): the driver of the [QCA9377 USB Wi-Fi stick](qca9377-firmware.md), a crate of its own without any part of a kernel, so that a program can use it later. It reaches the stick only through its `Transport` trait; [xhci/device.rs](../kernel/x64/src/drivers/xhci/device.rs) implements that for the PC kernel.
 - [xhci.rs](../kernel/x64/src/drivers/xhci.rs): USB 3 host controller of the PC, see below. Tested in QEMU, and on an Intel 8 series board with a USB mouse.
 - [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
@@ -46,7 +47,15 @@ It finds the controller by its PCI class, asks the BIOS to release it, moves the
 
 The first storage device (bulk-only, 512-byte sectors) with exactly one FAT32 partition appears at `/usb`, **read only**: [usb_disk.rs](../kernel/x64/src/drivers/usb_disk.rs) refuses every sector write, and [read_only.rs](../kernel/shared/src/read_only.rs) every change of a file. The protocol and the volume are the ones of the Pi. A read is polled to its end while the other programs wait; input and network go on. The system still runs from its copy in memory, also if this is the boot stick. Removal is not noticed; reads then fail. A device that cannot be read is tried three times, after the first one asked once before it gets its address; after the address the driver waits, which the card reader of the tested board needs. Read on that board from a USB 2 card reader.
 
+One further device, which `/MantOS/conf/devices.yml` names, can belong to a [module](modules.md#a-usb-device-for-a-module-pc); without that file, the kernel's Wi-Fi driver takes the stick. Only that device is noticed when it is unplugged and looked for again when it is plugged in. No step keeps the controller while it waits for a transfer; while the device is set up or released, other threads pause and the keyboard and mouse are read by the waits.
+
 In QEMU: `-device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-mouse,bus=x.0`. QEMU then sends its keystrokes to the USB keyboard.
+
+The experimental QCA9377 USB driver also configures the stick's bulk endpoints. Its
+firmware and board data are local build inputs, not repository files; see
+[QCA9377 USB firmware](qca9377-firmware.md) for the pinned source, hashes, license
+texts, and build commands. Firmware startup was verified on the physical stick;
+clean scanning and the current driver changes still need validation.
 
 ## USB HID input foundation
 

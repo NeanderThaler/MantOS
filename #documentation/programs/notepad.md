@@ -25,6 +25,6 @@ The preview supports ATX headings, paragraphs and wrapping, unordered and ordere
 
 ## Implementation
 
-The desktop remains the exclusive framebuffer owner. The notepad renders into dynamically mapped storage, compresses adjacent glyphs into UTF-8 text runs, and sends frames in bounded terminal writes. Large frame storage is allocated by the desktop with the existing anonymous-memory syscall; no new syscall numbers or kernel graphics commands are required.
+The desktop remains the exclusive framebuffer owner. Path, dialog, text and frame helpers are shared with the File Explorer in `mantos-desktop-common`; Notepad's editing behavior is unchanged. The notepad renders into dynamically mapped storage, compresses adjacent glyphs into UTF-8 text runs, and sends frames in bounded terminal writes. Large frame storage is allocated by the desktop with the existing anonymous-memory syscall; no new syscall numbers or kernel graphics commands are required.
 
 See the [GUI toolkit guide](gui.md) and [desktop guide](desktop.md) for the protocol and window integration.

@@ -80,8 +80,15 @@ impl<A: PageAllocator> MemoryFiles<A> {
     fn reserve(&self, replacement_pages: u64) -> bool {
         // The old file remains alive during a replacement. Its pages are the
         // allowance; after the swap, the committed files stay within the limit.
-        let ceiling = self.limit().saturating_add(replacement_pages);
-        self.used.saturating_add(PAGE as u64) <= ceiling
+        let Some(replacement) = replacement_pages.checked_mul(PAGE as u64) else {
+            return false;
+        };
+        let Some(ceiling) = self.limit().checked_add(replacement) else {
+            return false;
+        };
+        self.used
+            .checked_add(PAGE as u64)
+            .is_some_and(|used| used <= ceiling)
     }
 
     fn allocate_page(&mut self, replacement_pages: u64) -> Option<*mut u8> {
@@ -1485,6 +1492,19 @@ mod tests {
         assert!(!files.is_file("two"));
         assert!(files.delete("one"));
         assert!(files.write("two", b"two"));
+    }
+
+    #[test]
+    fn replacement_at_quota_allows_the_old_pages_in_bytes() {
+        let mut files = files(8);
+        let input = vec![0x5a; DATA_CAPACITY];
+        assert!(files.write("one", &input));
+        assert_eq!(files.used_memory(), 2 * PAGE as u64);
+        assert!(files.write("ONE", &input));
+        assert!(files.set_length("one", DATA_CAPACITY as u64));
+        let mut output = vec![0; input.len()];
+        assert_eq!(files.read("one", &mut output), Some(input.len()));
+        assert_eq!(output, input);
     }
 
     #[test]
