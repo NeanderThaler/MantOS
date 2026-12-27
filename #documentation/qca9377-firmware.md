@@ -92,16 +92,15 @@ Review the applicable terms and obtain permission before redistributing them.
 
 Earlier hardware runs on MantOS PC 43 with the AVM stick verified the mode switch
 from `057c:62ff` to `057c:8602`, firmware startup, and that its MAC address was
-read. A later scan received networks but did not finish band 0;
-a clean two-band scan has not been verified. The current driver changes still
-need a fresh hardware run. WPA2 association, data transfer, MantOS
-network-adapter integration, and file-based firmware loading remain untested.
+read. A clean scan of both bands was verified on 2026-12-27 with two runs. WPA2
+association, data transfer, MantOS network-adapter integration, and file-based firmware loading remain untested.
 
-A scan logs every event of the firmware with its ID and length, and for scan
-events the type and reason, but no network names or addresses. The station device
-is not started before the scan.
+A scan logs one line per band with the number of networks, and errors or
+unexpected endings, but no network names or addresses. The station device is not
+started before the scan. The events must be taken without pauses, or the firmware
+stops the scan after a few channels.
 
-A successful start should report `QCA9377 Wi-Fi`, `wifi: firmware started`, the
-station MAC address, and scan results. USB ID `057c:62ff` alone does not prove
+A successful start should report `QCA9377 Wi-Fi`, `wifi: firmware started` and
+the scan result of each band. USB ID `057c:62ff` alone does not prove
 that firmware started; the expected operating ID is `057c:8602`. `kernel reload`
 changes RAM only and does not install the kernel on disk.

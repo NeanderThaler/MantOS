@@ -25,6 +25,8 @@ const SERVICE_MAP_BYTES: usize = 128;
 
 const SCAN_STARTED: u32 = 1;
 const SCAN_COMPLETED: u32 = 2;
+/// Preempted, not started or started again.
+const SCAN_UNEXPECTED: u32 = 0x20 | 0x40 | 0x80;
 /// The firmware allows 20 seconds; the reference adds 200 ms for its events.
 const SCAN_TIME: u64 = 2020;
 /// How often a message is asked for before giving up; each try waits a while.
@@ -67,6 +69,8 @@ pub struct Failed(pub &'static str);
 
 /// What a scan has heard of one network.
 #[derive(Clone, Copy)]
+// Joining a network reads the name and the signal.
+#[allow(dead_code)]
 pub struct Network {
     pub ssid: [u8; 32],
     pub ssid_length: usize,
@@ -318,35 +322,9 @@ where
 
     fn initialize(&mut self, log: &mut impl Write) -> Result<(), Failed> {
         let length = self.wait_for(wmi::SERVICE_READY_EVENT)?;
-        let (ready, services, memory_requests) = validate_service_ready(&self.frame[..length])?;
+        let (ready, services, _) = validate_service_ready(&self.frame[..length])?;
         let reorder = wmi::has_service(services, 65);
-        let management_htt = wmi::has_service(services, 75);
-        let management_wmi = wmi::has_service(services, 76);
-        let peer_assoc = wmi::has_service(services, 79);
-        let _ = writeln!(
-            log,
-            "wifi: firmware build {}, services: reorder {reorder}, mgmt HTT {management_htt}, mgmt WMI {management_wmi}, peer assoc {peer_assoc}, {memory_requests} memory requests, map {} bytes",
-            wmi::word(ready, 0),
-            services.len(),
-        );
-        #[cfg(not(test))]
-        {
-            let _ = writeln!(log, "wifi: service-ready TLVs:");
-            for element in wmi::Elements::new(&self.frame[..length]) {
-                let (tag, value) = element
-                    .map_err(|_| Failed("invalid service ready event"))?;
-                let _ = writeln!(log, "wifi: tag {tag:#x}, length {}", value.len());
-                if tag == wmi::ARRAY_UINT32 {
-                    for (index, word) in value.chunks_exact(4).take(32).enumerate() {
-                        let _ = writeln!(
-                            log,
-                            "wifi: service map word {index}: {:#010x}",
-                            u32::from_le_bytes(word.try_into().unwrap())
-                        );
-                    }
-                }
-            }
-        }
+        let _ = writeln!(log, "wifi: firmware build {}", wmi::word(ready, 0));
         let offloaded = if reorder { 4 } else { 0 };
         let mut bytes = [0; 256];
         let mut command = Command::new(&mut bytes, wmi::INIT);
@@ -427,30 +405,19 @@ where
     ) -> Result<(), Failed> {
         let mut bytes = [0; 256];
         let command = start_scan_command(&mut bytes, band);
-        let _ = writeln!(
-            log,
-            "wifi: scan band {band} command {} bytes",
-            command.as_slice().len()
-        );
         self.send(command)?;
         let mut start = self.client.now();
         let (mut beacons, mut others) = (0, 0);
         let mut completed = false;
         while self.client.now().wrapping_sub(start) < SCAN_TIME {
             // Nothing takes HTT messages during a scan; they must not fill the queue.
-            while let Some((_, length)) = self.take_message(client::Service::Htt, None) {
-                let _ = writeln!(
-                    log,
-                    "wifi: HTT message {:#x} of {length} bytes",
-                    self.frame.first().copied().unwrap_or(0)
-                );
-            }
+            while self.take_message(client::Service::Htt, None).is_some() {}
             let Some((id, length)) = self.event()? else {
-                self.client.pause();
+                // No sleep: the firmware stops a scan if its events are not
+                // taken at once, and only one transfer waits for them.
+                core::hint::spin_loop();
                 continue;
             };
-            // IDs, lengths and numbers only: events hold names and addresses.
-            let _ = writeln!(log, "wifi: event {id:#x} of {length} bytes");
             let elements = &self.frame[..length];
             if id == wmi::MGMT_RX_EVENT {
                 beacons += 1;
@@ -466,21 +433,20 @@ where
                     .filter(|scan| scan.len() >= 8)
                     .ok_or(Failed("invalid scan event"))?;
                 let event_type = wmi::word(scan, 0);
-                let _ = writeln!(
-                    log,
-                    "wifi: scan event {:#x}, reason {}, freq {}, request {:#x}, id {:#x}, vdev {}",
-                    event_type,
-                    wmi::word(scan, 1),
-                    wmi::word(scan, 2),
-                    wmi::word(scan, 3),
-                    wmi::word(scan, 4),
-                    wmi::word(scan, 5)
-                );
+                if event_type & SCAN_UNEXPECTED != 0 {
+                    let _ = writeln!(
+                        log,
+                        "wifi: band {band}: scan event {event_type:#x}, reason {}",
+                        wmi::word(scan, 1)
+                    );
+                }
                 if event_type & SCAN_STARTED != 0 {
                     start = self.client.now();
                 }
                 if event_type & SCAN_COMPLETED != 0 {
-                    if wmi::word(scan, 1) != 0 {
+                    let reason = wmi::word(scan, 1);
+                    if reason != 0 {
+                        let _ = writeln!(log, "wifi: band {band}: scan ended with reason {reason}");
                         return Err(Failed("the scan failed"));
                     }
                     completed = true;
@@ -490,13 +456,20 @@ where
                 others += 1;
             }
         }
-        let _ = writeln!(
-            log,
-            "wifi: band {band}: {beacons} management frames, {others} other events"
-        );
+        let found = networks
+            .list
+            .iter()
+            .flatten()
+            .filter(|network| (network.frequency < 3000) == (band == 0))
+            .count();
         if completed {
+            let _ = writeln!(log, "wifi: band {band}: scan finished, {found} networks");
             Ok(())
         } else {
+            let _ = writeln!(
+                log,
+                "wifi: band {band}: {found} networks, {beacons} management frames, {others} other events"
+            );
             Err(Failed("the scan did not finish"))
         }
     }
@@ -913,7 +886,7 @@ mod tests {
         .unwrap();
         let mut networks = Networks::new();
         assert!(station.scan(&mut networks, &mut log).is_err());
-        assert!(log.contains("the scan did not finish") || log.contains("management frames"));
+        assert!(log.contains("band 0: 0 networks"));
     }
 
     #[test]
