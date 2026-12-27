@@ -268,7 +268,7 @@ impl<B: BlockDevice> Fat32<B> {
         let Some(relative) = geometry.fsinfo_lba() else {
             return (None, None);
         };
-        let Ok(lba) = geometry.partition().absolute_offset(relative) else {
+        let Ok(lba) = geometry.partition().absolute_lba(relative) else {
             return (None, None);
         };
         let mut sector = [0; SECTOR_SIZE];
@@ -1502,7 +1502,7 @@ impl<B: BlockDevice> Fat32<B> {
         let lba = self
             .geometry
             .partition()
-            .absolute_offset(relative)
+            .absolute_lba(relative)
             .map_err(Fat32Error::Partition)?;
         self.device.write_sector(lba, sector)?;
         self.fsinfo_dirty = false;
