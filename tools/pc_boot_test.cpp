@@ -266,6 +266,16 @@ void test_reader(uint32_t spc, bool long_names = true) {
     assert(!kernel_set_matches(info, size, digest));
 }
 
+void test_zero_range() {
+    for (uint32_t length = 0; length <= 9; ++length) {
+        std::vector<uint8_t> memory(32, 0xa5);
+        memory_zero_range(memory.data(), 8, 8 + length);
+        for (uint32_t i = 0; i < 8; ++i) assert(memory[i] == 0xa5);
+        for (uint32_t i = 8; i < 8 + length; ++i) assert(memory[i] == 0);
+        for (uint32_t i = 8 + length; i < memory.size(); ++i) assert(memory[i] == 0xa5);
+    }
+}
+
 void test_active_fat() {
     Image image = make_image(1, true, 2, 1);
     image.set_fat(0, 10, 0x0fffffff);
@@ -439,6 +449,7 @@ int main() {
     test_reader(64);
     test_reader(1, false);
     test_reader(8, false);
+    test_zero_range();
     test_active_fat();
     test_set_validation();
     test_damage();
