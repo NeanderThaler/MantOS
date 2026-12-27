@@ -17,7 +17,7 @@
   "rustc-abi": "softfloat",
   "static-position-independent-executables": true,
   "target-endian": "little",
-  "singlethread": true,
+  "singlethread": false,
   "has-thread-local": false,
   "target-pointer-width": 64,
   "vendor": "unknown"

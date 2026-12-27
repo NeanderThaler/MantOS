@@ -2,7 +2,25 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, RwLock};
 use std::time::Duration;
+
+static TLS_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+struct TlsDrop;
+
+impl Drop for TlsDrop {
+    fn drop(&mut self) {
+        TLS_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+std::thread_local! {
+    static THREAD_LOCAL_VALUE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static THREAD_LOCAL_DROP: TlsDrop = TlsDrop;
+    static STRESS_VALUE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(target_arch = "x86_64")]
 const FILE_TEST_PATH: &str = "/std-test.txt";
@@ -193,6 +211,130 @@ fn listen_test() -> std::io::Result<()> {
     stream.shutdown(Shutdown::Both)?;
     println!("listen ok");
     Ok(())
+}
+
+fn thread_test() -> std::io::Result<()> {
+    const THREADS: usize = 8;
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let counter = Arc::new(Mutex::new(0usize));
+    let mut handles = Vec::new();
+    for index in 0..THREADS {
+        let counter = Arc::clone(&counter);
+        handles.push(std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                THREAD_LOCAL_VALUE.with(|value| value.set(index));
+                THREAD_LOCAL_DROP.with(|_| {});
+                assert_eq!(THREAD_LOCAL_VALUE.with(|value| value.get()), index);
+                *counter.lock().unwrap() += 1;
+                COUNTER.fetch_add(1, Ordering::SeqCst);
+            })
+            .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?);
+    }
+    for handle in handles {
+        handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+    }
+    assert_eq!(*counter.lock().unwrap(), THREADS);
+    assert_eq!(COUNTER.load(Ordering::SeqCst), THREADS);
+    assert_eq!(TLS_DROPS.load(Ordering::SeqCst), THREADS);
+    let detached = Arc::new(AtomicUsize::new(0));
+    for _ in 0..THREADS {
+        let detached = Arc::clone(&detached);
+        let handle = std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                detached.fetch_add(1, Ordering::SeqCst);
+            })
+            .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
+        drop(handle);
+    }
+    for _ in 0..1000 {
+        if detached.load(Ordering::SeqCst) == THREADS {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(detached.load(Ordering::SeqCst), THREADS);
+    println!("threads ok");
+    Ok(())
+}
+
+fn sync_test() -> std::io::Result<()> {
+    static ONCE_COUNT: AtomicUsize = AtomicUsize::new(0);
+    let once = Arc::new(Once::new());
+    let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let mut handles = Vec::new();
+    let waiter = Arc::clone(&pair);
+    handles.push(std::thread::spawn(move || {
+        let (lock, changed) = &*waiter;
+        let mut ready = lock.lock().unwrap();
+        while !*ready {
+            ready = changed.wait(ready).unwrap();
+        }
+    }));
+    for _ in 0..4 {
+        let once = Arc::clone(&once);
+        let pair = Arc::clone(&pair);
+        handles.push(std::thread::spawn(move || {
+            once.call_once(|| {
+                ONCE_COUNT.fetch_add(1, Ordering::SeqCst);
+            });
+            let (lock, changed) = &*pair;
+            let mut ready = lock.lock().unwrap();
+            *ready = true;
+            changed.notify_one();
+        }));
+    }
+    for handle in handles {
+        handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+    }
+    assert_eq!(ONCE_COUNT.load(Ordering::SeqCst), 1);
+    let value = Arc::new(RwLock::new(0usize));
+    let mut handles = Vec::new();
+    for index in 1..=4 {
+        let value = Arc::clone(&value);
+        handles.push(std::thread::spawn(move || {
+            *value.write().unwrap() += index;
+        }));
+    }
+    for handle in handles {
+        handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+    }
+    assert_eq!(*value.read().unwrap(), 10);
+    println!("sync ok");
+    Ok(())
+}
+
+fn thread_stress_test() -> std::io::Result<()> {
+    const THREADS: usize = 200;
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let mut handles = Vec::with_capacity(THREADS);
+    for _ in 0..THREADS {
+        handles.push(std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                STRESS_VALUE.with(|value| value.set(1));
+                assert_eq!(STRESS_VALUE.with(|value| value.get()), 1);
+                COUNT.fetch_add(1, Ordering::SeqCst);
+            })
+            .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?);
+    }
+    for handle in handles {
+        handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+    }
+    assert_eq!(COUNT.load(Ordering::SeqCst), THREADS);
+    println!("thread stress ok");
+    Ok(())
+}
+
+fn thread_exit_test() {
+    for _ in 0..4 {
+        let handle = std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_millis(10));
+        });
+        drop(handle);
+    }
+    println!("thread exit ok");
 }
 
 fn udp_test(port: u16) -> std::io::Result<()> {
@@ -497,6 +639,22 @@ fn main() {
         }
         Some("listen-test") => {
             listen_test().unwrap();
+            return;
+        }
+        Some("thread-test") => {
+            thread_test().unwrap();
+            return;
+        }
+        Some("thread-stress-test") => {
+            thread_stress_test().unwrap();
+            return;
+        }
+        Some("sync-test") => {
+            sync_test().unwrap();
+            return;
+        }
+        Some("thread-exit-test") => {
+            thread_exit_test();
             return;
         }
         Some("udp-test") => {

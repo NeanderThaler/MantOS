@@ -30,6 +30,7 @@ cp "$ROOT/kernel/shared/src/net/dns.rs" "$CACHE/library/std/src/sys/net/connecti
     cd "$CACHE/library"
     patch -p1 < "$ROOT/tools/std/mantos.patch"
 )
+python3 "$ROOT/tools/std/apply_threads.py" "$CACHE/library"
 
 export __CARGO_TESTS_ONLY_SRC_ROOT=$CACHE/library
 build() {
