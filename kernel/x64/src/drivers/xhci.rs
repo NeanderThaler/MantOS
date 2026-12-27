@@ -1939,7 +1939,7 @@ pub fn qca9377_probe() {
     let _ = writeln!(Console, "wifi: built without firmware for the QCA9377");
 }
 
-/// Starts the interface of the firmware and lists the networks it hears.
+/// Starts the interface of the firmware and scans for networks.
 /// Keep its protocol buffers out of the USB probe's stack frame.
 #[cfg(qca_firmware)]
 #[inline(never)]
@@ -1972,21 +1972,11 @@ fn qca9377_connect() {
         &mut Console,
     )
     .and_then(|mut station| {
-        let [a, b, c, d, e, f] = station.address;
-        let _ = writeln!(Console, "wifi: address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
         station.create()?;
         station.scan(networks, &mut Console)
     });
     if let Err(error) = result {
         let _ = writeln!(Console, "wifi: {}", error.0);
-    }
-    for network in networks.list.iter().flatten() {
-        let name = core::str::from_utf8(&network.ssid[..network.ssid_length]).unwrap_or("?");
-        let _ = writeln!(
-            Console,
-            "wifi: network '{name}' at {} MHz, signal {}",
-            network.frequency, network.snr
-        );
     }
 }
 
@@ -2045,6 +2035,13 @@ pub fn report() {
                 .is_some_and(|controller| controller.qca9377.is_some())
             {
                 qca9377_probe();
+                // The deepest use of this thread's stack, which the driver must keep low.
+                let _ = writeln!(
+                    Console,
+                    "wifi: kernel stack used {} of {} bytes",
+                    crate::sched::stack_used(),
+                    crate::sched::STACK_SIZE
+                );
             }
         }
         Err(reason) => {

@@ -248,6 +248,18 @@ pub fn current_program_id() -> Option<u32> {
     locked(|scheduler| scheduler.current_program_id())
 }
 
+/// How much of its kernel stack the running thread has used at most.
+pub fn stack_used() -> usize {
+    locked(|scheduler| {
+        let thread = scheduler.current();
+        match scheduler.context(thread).stack {
+            0 => 0,
+            // SAFETY: A thread with a stack has all of it readable.
+            stack => unsafe { used_stack(stack as *const usize, STACK_SIZE as usize) },
+        }
+    })
+}
+
 pub fn current_slot() -> usize {
     locked(|scheduler| scheduler.current())
 }
