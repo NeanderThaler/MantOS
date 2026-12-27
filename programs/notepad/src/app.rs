@@ -1,10 +1,13 @@
 use mantos_sdk as sdk;
+use mantos_desktop_common::{
+    self as browser, draw_text, paint_button, rounded, shorten_path, shortened, write_frame, Look,
+};
 use mantos_gui::{
-    Canvas, Color, FrameWriter, Input, InputDecoder, Key, KeyDecoder,
+    Canvas, Color, Input, InputDecoder, Key, KeyDecoder,
     LARGE_COMMANDS, LARGE_FRAME_SIZE, Rect, TextBuffer, Theme,
 };
 
-use crate::browser::{self, Path};
+use mantos_desktop_common::Path;
 use crate::document::{load_into, Document, PATH_CAPACITY};
 use crate::editor;
 use crate::markdown::Renderer;
@@ -422,16 +425,13 @@ impl App {
     /// saved on boards without a disk.
     fn start_dialog(&mut self, dialog: Dialog) {
         self.dialog = Some(dialog);
-        let mut folder = Path::with_capacity();
+        let folder = browser::dialog_folder(
+            self.path.as_str(),
+            files::path_is_directory("/tmp"),
+        );
         self.path_input.clear();
-        if self.path.is_empty() {
-            let _ = folder.insert(if files::path_is_directory("/tmp") { "/tmp/" } else { "/" });
-        } else {
-            let (parent, name) = browser::split(self.path.as_str());
-            let _ = folder.insert(parent);
-            if dialog == Dialog::SaveAs {
-                let _ = self.path_input.insert(name);
-            }
+        if dialog == Dialog::SaveAs && !self.path.is_empty() {
+            let _ = self.path_input.insert(browser::split(self.path.as_str()).1);
         }
         self.show_folder(folder);
     }
@@ -443,9 +443,9 @@ impl App {
         if name.is_empty() {
             return None;
         }
-        let mut path = browser::join(self.folder.as_str(), name)?;
-        let new = self.dialog == Some(Dialog::SaveAs) && !files::file_exists(path.as_str());
-        (!new || !browser::needs_extension(name) || path.insert(".txt")).then_some(path)
+        let joined = browser::join(self.folder.as_str(), name)?;
+        let new = self.dialog == Some(Dialog::SaveAs) && !files::file_exists(joined.as_str());
+        browser::chosen_path(self.folder.as_str(), name, new)
     }
 
     fn open_dialog(&mut self) {
@@ -1125,139 +1125,12 @@ impl App {
     }
 }
 
-/// Encodes a frame like `FrameWriter::canvas`, but lets a run of text continue
-/// across spaces. They paint nothing, and the preview colors those between words
-/// differently, which would split its lines into more runs than a frame of a
-/// large window can hold.
-fn write_frame<const N: usize>(frame: &mut [u8], canvas: &Canvas<N>) -> Option<usize> {
-    let mut writer = FrameWriter::new(frame);
-    let mut run = TextBuffer::<1024>::with_capacity();
-    let (mut x, mut y, mut color, mut columns) = (0, 0, 0, 0);
-    for command in canvas.commands() {
-        let glyph = command.kind == mantos_sdk::DrawCommand::GLYPH;
-        let character = command.width as u8;
-        if glyph && character == b' ' {
-            continue;
-        }
-        let mut encoded = [0u8; 4];
-        let text = (character as char).encode_utf8(&mut encoded);
-        let gap = command.x - (x + 8 * columns);
-        let continues = glyph
-            && !run.is_empty()
-            && command.y == y
-            && command.color == color
-            && gap >= 0
-            && gap % 8 == 0
-            && run.len() + (gap / 8) as usize + text.len() <= 1024;
-        if continues {
-            for _ in 0..gap / 8 {
-                let _ = run.insert(" ");
-            }
-            columns += gap / 8;
-        } else {
-            if !run.is_empty() && !writer.text(x, y, run.as_str(), color) {
-                return None;
-            }
-            run.clear();
-            (x, y, color, columns) = (command.x, command.y, command.color, 0);
-        }
-        if glyph {
-            let _ = run.insert(text);
-            columns += 1;
-        } else if !writer.command(command) {
-            return None;
-        }
-    }
-    if !run.is_empty() && !writer.text(x, y, run.as_str(), color) {
-        return None;
-    }
-    writer.finish()
-}
-
-/// The first `columns` characters.
-fn shortened(text: &str, columns: usize) -> &str {
-    let end = text.char_indices().nth(columns).map_or(text.len(), |(end, _)| end);
-    &text[..end]
-}
-
-/// A path in at most `columns` characters. It keeps the end: as many whole
-/// folders as fit, else the name, else the end of the name.
-fn shorten_path(path: &str, columns: usize) -> TextBuffer<PATH_CAPACITY> {
-    let mut output = TextBuffer::with_capacity();
-    let length = path.chars().count();
-    if length <= columns {
-        let _ = output.insert(path);
-        return output;
-    }
-    let dots = if columns > 3 { "..." } else { "" };
-    let name = &path[path.rfind('/').map_or(0, |slash| slash + 1)..];
-    let folders = path
-        .match_indices('/')
-        .map(|(slash, _)| &path[slash..])
-        .find(|tail| tail.len() > 1 && dots.len() + tail.chars().count() <= columns);
-    let (prefix, tail) = match folders {
-        Some(tail) => (dots, tail),
-        None if !name.is_empty() && name.chars().count() <= columns => ("", name),
-        None => {
-            let skip = length.saturating_sub(columns - dots.len());
-            let start = path.char_indices().nth(skip).map_or(path.len(), |(start, _)| start);
-            (dots, &path[start..])
-        }
-    };
-    let _ = output.insert(prefix);
-    let _ = output.insert(tail);
-    output
-}
-
 fn insert_number<const N: usize>(text: &mut TextBuffer<N>, number: usize) {
     if number >= 10 {
         insert_number(text, number / 10);
     }
     let digit = [b'0' + (number % 10) as u8];
     let _ = text.insert(core::str::from_utf8(&digit).unwrap_or_default());
-}
-
-/// One line of text from `x`, cut off before `right`.
-fn draw_text<const N: usize>(
-    canvas: &mut Canvas<N>,
-    x: i32,
-    y: i32,
-    right: i32,
-    text: &str,
-    color: Color,
-) {
-    let _ = mantos_gui::Label::new(Rect::new(x, y, right - x, 16), text, color).draw(canvas);
-}
-
-/// A rectangle with small rounded corners.
-fn rounded<const N: usize>(canvas: &mut Canvas<N>, area: Rect, color: Color) {
-    canvas.rect(area.x + 3, area.y, area.width - 6, area.height, color);
-    canvas.rect(area.x + 1, area.y + 1, area.width - 2, area.height - 2, color);
-    canvas.rect(area.x, area.y + 3, area.width, area.height - 6, color);
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Look {
-    Action,
-    /// The current view: an edge and a bar below the label, not only a color.
-    Selected,
-    Unselected,
-}
-
-fn paint_button<const N: usize>(canvas: &mut Canvas<N>, area: Rect, label: &str, look: Look) {
-    let theme = Theme::NIGHTFALL;
-    let (edge, fill, ink) = match look {
-        Look::Action => (theme.surface, theme.surface, theme.text),
-        Look::Selected => (theme.accent, theme.surface, theme.accent),
-        Look::Unselected => (DIVIDER, theme.background, theme.muted),
-    };
-    rounded(canvas, area, edge);
-    rounded(canvas, area.inset(1), fill);
-    if look == Look::Selected {
-        canvas.rect(area.x + 8, area.bottom() - 8, area.width - 16, 3, theme.accent);
-    }
-    let x = area.x + (area.width - 8 * label.chars().count() as i32).max(0) / 2;
-    draw_text(canvas, x, area.y + (area.height - 16) / 2, area.right(), label, ink);
 }
 
 pub fn initialize_terminal() -> Option<u64> {
