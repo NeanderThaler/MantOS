@@ -3,7 +3,7 @@ global bios_video_call
 global bios_disk_error
 global bios_protected_return
 
-section .text.bios
+section .text.bios exec
 [bits 32]
 bios_disk_read:
     mov eax, [esp + 16]

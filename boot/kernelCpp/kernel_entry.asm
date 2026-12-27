@@ -1,4 +1,5 @@
 global _start;
+section .text.start exec
 [bits 32]
 
 extern __bss_start
