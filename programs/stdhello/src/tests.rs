@@ -7,6 +7,15 @@ use std::sync::{Arc, Condvar, Mutex, Once, RwLock};
 use std::time::Duration;
 
 static TLS_DROPS: AtomicUsize = AtomicUsize::new(0);
+static CATCH_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+struct CatchDrop;
+
+impl Drop for CatchDrop {
+    fn drop(&mut self) {
+        CATCH_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 struct TlsDrop;
 
@@ -381,6 +390,64 @@ fn thread_exit_test() {
     println!("thread exit ok");
 }
 
+fn catch_unwind_test() {
+    CATCH_DROPS.store(0, Ordering::SeqCst);
+    let result = std::panic::catch_unwind(|| {
+        let _guard = CatchDrop;
+        panic!("catch-unwind payload");
+    });
+    let payload = result.expect_err("catch_unwind did not catch the panic");
+    assert_eq!(
+        payload.downcast_ref::<&str>().copied(),
+        Some("catch-unwind payload")
+    );
+    assert_eq!(CATCH_DROPS.load(Ordering::SeqCst), 1);
+    println!("catch unwind ok");
+}
+
+fn thread_panic_join_test() {
+    let handle = std::thread::spawn(|| -> usize {
+        panic!("thread join payload {}", 42);
+    });
+    let payload = handle.join().expect_err("joined thread did not panic");
+    let message = if let Some(message) = payload.downcast_ref::<String>() {
+        message.as_str()
+    } else if let Some(message) = payload.downcast_ref::<&str>() {
+        *message
+    } else {
+        panic!("thread panic payload has an unexpected type");
+    };
+    assert_eq!(message, "thread join payload 42");
+    println!("thread panic join ok");
+}
+
+fn uncaught_thread_panic_test() {
+    struct NotifyOnDrop(Arc<AtomicUsize>);
+
+    impl Drop for NotifyOnDrop {
+        fn drop(&mut self) {
+            self.0.store(1, Ordering::SeqCst);
+        }
+    }
+
+    let unwound = Arc::new(AtomicUsize::new(0));
+    let thread_unwound = Arc::clone(&unwound);
+    let handle = std::thread::spawn(move || {
+        let _guard = NotifyOnDrop(thread_unwound);
+        panic!("detached thread panic");
+    });
+    drop(handle);
+    for _ in 0..1000 {
+        if unwound.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(unwound.load(Ordering::SeqCst), 1);
+    std::thread::sleep(Duration::from_millis(10));
+    println!("uncaught thread panic survived");
+}
+
 fn udp_test(port: u16) -> std::io::Result<()> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -703,6 +770,18 @@ fn main() {
         }
         Some("thread-exit-test") => {
             thread_exit_test();
+            return;
+        }
+        Some("catch-unwind-test") => {
+            catch_unwind_test();
+            return;
+        }
+        Some("thread-panic-join-test") => {
+            thread_panic_join_test();
+            return;
+        }
+        Some("uncaught-thread-panic-test") => {
+            uncaught_thread_panic_test();
             return;
         }
         Some("udp-test") => {

@@ -11,7 +11,7 @@
   "llvm-target": "x86_64-unknown-mantos",
   "max-atomic-width": 64,
   "os": "mantos",
-  "panic-strategy": "abort",
+  "panic-strategy": "unwind",
   "position-independent-executables": true,
   "relocation-model": "static",
   "rustc-abi": "softfloat",

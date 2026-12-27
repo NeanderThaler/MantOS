@@ -284,6 +284,16 @@ def main():
             print(output.decode("utf-8", "replace"))
             if b"thread exit ok" not in output:
                 raise RuntimeError(f"thread exit test failed: {output!r}")
+            for command, expected in (
+                (b"catch-unwind-test", b"catch unwind ok"),
+                (b"thread-panic-join-test", b"thread panic join ok"),
+                (b"uncaught-thread-panic-test", b"uncaught thread panic survived"),
+            ):
+                client.sendall(b"/bin/stdtest " + command + b"\r\n")
+                output = _read_until(client, b"msh> ")
+                print(output.decode("utf-8", "replace"))
+                if expected not in output:
+                    raise RuntimeError(f"unwind test {command!r} failed: {output!r}")
             client.sendall(f"/bin/stdtest http-test {http_port}\r\n".encode())
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
