@@ -734,15 +734,37 @@ impl Canvas {
         if self.format != target.format {
             return false;
         }
-        for row in region.rows() {
-            let column = region.columns().start;
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    self.offset(column, row) as *const u8,
-                    target.offset(column, row) as *mut u8,
-                    region.columns().len() * 4,
-                );
+        if region.is_empty() {
+            return true;
+        }
+        let width = region.columns().len() * 4;
+        let height = region.rows().len();
+        let source_start = self.offset(region.columns().start, region.rows().start) as usize;
+        let destination_start = target.offset(region.columns().start, region.rows().start) as usize;
+        let source_end = source_start + (height - 1) * self.format.pitch as usize + width;
+        let destination_end = destination_start
+            + (height - 1) * target.format.pitch as usize
+            + width;
+        let copy_rows = |rows: &mut dyn Iterator<Item = usize>| {
+            for row in rows {
+                unsafe {
+                    core::ptr::copy(
+                        self.offset(region.columns().start, row) as *const u8,
+                        target.offset(region.columns().start, row) as *mut u8,
+                        width,
+                    );
+                }
             }
+        };
+        if destination_start > source_start
+            && source_start < destination_end
+            && destination_start < source_end
+        {
+            let mut rows = region.rows().rev();
+            copy_rows(&mut rows);
+        } else {
+            let mut rows = region.rows();
+            copy_rows(&mut rows);
         }
         true
     }
@@ -796,6 +818,17 @@ mod tests {
         assert_eq!(canvas.dirty_region(), DirtyRegion::new(3, 3, 4, 4));
         assert_eq!(canvas.pixel(1, 1), Some(0x1234));
         assert_eq!(canvas.pixel(4, 0), None);
+    }
+
+    #[test]
+    fn canvas_copy_preserves_source_when_destination_overlaps_forward() {
+        let mut pixels = [1u32, 2, 3, 4];
+        let format = GraphicsInfo::rgb(1, 2);
+        let source = unsafe { Canvas::new(format, pixels.as_mut_ptr() as usize) };
+        assert!(source.copy_to(&source, source.bounds()));
+        let target = unsafe { Canvas::new(format, pixels.as_mut_ptr().cast::<u8>().add(4) as usize) };
+        assert!(source.copy_to(&target, source.bounds()));
+        assert_eq!(pixels, [1, 1, 2, 4]);
     }
 
     #[test]
