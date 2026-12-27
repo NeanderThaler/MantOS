@@ -13,6 +13,11 @@ const LIMIT: u64 = 0x2e_0000 - LOAD_ADDRESS;
 /// The end of a whole kernel image.
 #[cfg(any(test, target_os = "none"))]
 const END_MARK: &[u8; 8] = b"MNTOSEND";
+/// The jump and the linker-provided end offset at the start of an image.
+#[cfg(any(test, target_os = "none"))]
+const IMAGE_HEADER: usize = 16;
+#[cfg(any(test, target_os = "none"))]
+const END_OFFSET: usize = 8;
 const PAGE: usize = 4096;
 /// The pages of the largest image, listed in one further page.
 const PAGES: usize = LIMIT as usize / PAGE;
@@ -30,15 +35,27 @@ pub struct Check {
     hash: Sha256,
     length: u64,
     end: [u8; 8],
+    header: [u8; IMAGE_HEADER],
+    header_bytes: usize,
 }
 
 #[cfg(any(test, target_os = "none"))]
 impl Check {
     pub fn new() -> Self {
-        Self { hash: Sha256::new(), length: 0, end: [0; 8] }
+        Self {
+            hash: Sha256::new(),
+            length: 0,
+            end: [0; 8],
+            header: [0; IMAGE_HEADER],
+            header_bytes: 0,
+        }
     }
 
     pub fn update(&mut self, piece: &[u8]) {
+        let count = (IMAGE_HEADER - self.header_bytes).min(piece.len());
+        self.header[self.header_bytes..self.header_bytes + count]
+            .copy_from_slice(&piece[..count]);
+        self.header_bytes += count;
         self.hash.update(piece);
         self.length += piece.len() as u64;
         for &byte in &piece[piece.len().saturating_sub(8)..] {
@@ -52,7 +69,15 @@ impl Check {
         if digest.is_some_and(|digest| self.hash.finish() != *digest) {
             return Err(WRONG_DIGEST);
         }
-        if self.length > LIMIT || &self.end != END_MARK {
+        let end_offset = u64::from_le_bytes(
+            self.header[END_OFFSET..END_OFFSET + 8].try_into().unwrap(),
+        );
+        if self.header_bytes != IMAGE_HEADER
+            || self.length > LIMIT
+            || end_offset < IMAGE_HEADER as u64
+            || end_offset.checked_add(8) != Some(self.length)
+            || &self.end != END_MARK
+        {
             return Err(NOT_A_KERNEL);
         }
         Ok(())
@@ -114,6 +139,7 @@ impl Stage {
                 self.entry(self.pages).write(page);
                 core::slice::from_raw_parts_mut(page as *mut u8, PAGE)
             };
+            buffer.fill(0);
             self.pages += 1;
             let wanted = (size - offset).min(PAGE as u64) as usize;
             let mut done = 0;
@@ -220,18 +246,40 @@ mod tests {
         check.finish(digest)
     }
 
+    fn image(prefix: &[u8]) -> std::vec::Vec<u8> {
+        let end_offset = IMAGE_HEADER + prefix.len();
+        let mut image = std::vec![0; end_offset + END_MARK.len()];
+        image[..5].copy_from_slice(b"\xe9\x0b\0\0\0");
+        image[END_OFFSET..IMAGE_HEADER]
+            .copy_from_slice(&(end_offset as u64).to_le_bytes());
+        image[IMAGE_HEADER..end_offset].copy_from_slice(prefix);
+        image[end_offset..].copy_from_slice(END_MARK);
+        image
+    }
+
     #[test]
     fn starts_only_a_whole_kernel_with_the_expected_digest() {
+        let image = image(b"code");
         let mut hash = Sha256::new();
-        hash.update(b"code MNTOSEND");
+        hash.update(&image);
         let digest = hash.finish();
-        // The end mark may lie across two pieces.
-        let pieces: [&[u8]; 3] = [b"code MN", b"TOSEN", b"D"];
+        // The header and end mark may lie across pieces.
+        let pieces: [&[u8]; 3] = [
+            &image[..7],
+            &image[7..IMAGE_HEADER + 3],
+            &image[IMAGE_HEADER + 3..],
+        ];
         assert_eq!(check(&pieces, None), Ok(()));
         assert_eq!(check(&pieces, Some(&digest)), Ok(()));
         assert_eq!(check(&pieces, Some(&[0; 32])), Err(WRONG_DIGEST));
-        assert_eq!(check(&[b"code"], None), Err(NOT_A_KERNEL));
+        assert_eq!(check(&[&image[..IMAGE_HEADER]], None), Err(NOT_A_KERNEL));
         assert_eq!(check(&pieces[..2], None), Err(NOT_A_KERNEL));
+
+        let mut truncated = image;
+        truncated.truncate(IMAGE_HEADER + 2);
+        truncated.extend_from_slice(END_MARK);
+        assert_eq!(check(&[&truncated], None), Err(NOT_A_KERNEL));
+
         let large = std::vec![0; LIMIT as usize];
         assert_eq!(check(&[&large, END_MARK], None), Err(NOT_A_KERNEL));
     }
