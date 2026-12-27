@@ -257,7 +257,8 @@ pub(crate) mod serial {
         fn receive(&mut self, buffer: &mut [u8]) -> Result<Option<usize>, EthernetError<Error>> {
             loop {
                 if unsafe { read_volatile(STATUS) } & RECEIVED == 0 {
-                    if self.count == 0 && self.discard == 0 {
+                    // A rest to discard is no reason to wait; the next call goes on.
+                    if self.count == 0 {
                         return Ok(None);
                     }
                     // The port holds only a few bytes; the rest is on its way.
