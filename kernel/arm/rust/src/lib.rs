@@ -30,6 +30,8 @@ pub mod native_card;
 pub mod native_log;
 #[cfg(target_arch = "arm")]
 pub mod network;
+#[cfg(any(test, all(target_arch = "arm", feature = "serial-network")))]
+mod serial_frame;
 pub mod platform;
 pub mod preallocated_log;
 #[cfg(any(target_arch = "arm", feature = "usb-thread"))]

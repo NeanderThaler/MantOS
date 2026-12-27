@@ -185,6 +185,7 @@ mod tablet {
 pub(crate) mod serial {
     use super::*;
     use crate::board::drain;
+    use crate::serial_frame::{Frame, TooLarge};
     use core::ptr::{read_volatile, write_volatile};
 
     const ENABLE: *mut u32 = 0x2021_5004 as *mut u32;
@@ -194,9 +195,7 @@ pub(crate) mod serial {
     const CAN_SEND: u32 = 1 << 5;
 
     pub struct SerialLink {
-        /// Bytes of the current frame, including its length.
-        count: usize,
-        length: usize,
+        frame: Frame,
     }
 
     /// # Safety
@@ -204,7 +203,7 @@ pub(crate) mod serial {
     pub unsafe fn connect(_: [u8; 6]) -> Result<SerialLink, Error> {
         write_volatile(ENABLE, 1);
         drain();
-        Ok(SerialLink { count: 0, length: 0 })
+        Ok(SerialLink { frame: Frame::default() })
     }
 
     fn send(byte: u8) {
@@ -220,22 +219,17 @@ pub(crate) mod serial {
         fn receive(&mut self, buffer: &mut [u8]) -> Result<Option<usize>, EthernetError<Error>> {
             loop {
                 if unsafe { read_volatile(STATUS) } & RECEIVED == 0 {
-                    if self.count == 0 {
+                    if !self.frame.partial() {
                         return Ok(None);
                     }
                     // The port holds only a few bytes; the rest is on its way.
                     continue;
                 }
                 let byte = unsafe { read_volatile(DATA) } as u8;
-                match self.count {
-                    0 | 1 => self.length = self.length << 8 | usize::from(byte),
-                    at => *buffer.get_mut(at - 2).ok_or(EthernetError::BufferTooSmall)? = byte,
-                }
-                self.count += 1;
-                if self.count == self.length + 2 {
-                    let length = self.length;
-                    (self.count, self.length) = (0, 0);
-                    return Ok(Some(length));
+                match self.frame.push(byte, buffer) {
+                    Ok(None) => {}
+                    Ok(length) => return Ok(length),
+                    Err(TooLarge) => return Err(EthernetError::BufferTooSmall),
                 }
             }
         }

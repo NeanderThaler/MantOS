@@ -17,6 +17,9 @@ pub mod message_abi;
 #[path = "../../../kernel/shared/src/audio_abi.rs"]
 pub mod audio_abi;
 pub mod audio;
+#[path = "../../../kernel/shared/src/usb_abi.rs"]
+pub mod usb_abi;
+pub mod usb;
 #[path = "../../../kernel/shared/src/time.rs"]
 pub mod time;
 
@@ -132,6 +135,7 @@ const SYS_READ_STDIN: u64 = 92;
 const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
 const SYS_AUDIO: u64 = 136;
+const SYS_USB: u64 = 138;
 const SYS_RUN_CONTEXT: u64 = 101;
 const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
