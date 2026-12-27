@@ -49,6 +49,7 @@ pub extern "C" fn syscall_handler(number: u64, arg1: u64, arg2: u64, arg3: u64) 
         SYS_MEMORY_GUARD => program_memory::guard::<Pc>(arg1) as u64,
         SYS_RANDOM => crate::random::call(arg1, arg2, arg3),
         SYS_USB => crate::drivers::xhci::call(arg1),
+        SYS_WIFI_DRIVER => crate::wifi::driver_call(arg1),
         SYS_RESTART => crate::process::restart(),
         SYS_KERNEL_INSTALL => kernel_install(arg1),
         SYS_KERNEL_RELOAD => kernel_reload(arg1, arg2),
