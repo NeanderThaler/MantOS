@@ -21,6 +21,7 @@ mod program;
 mod random;
 mod sched;
 mod shell;
+mod wifi;
 
 #[cfg(any(test, not(target_os = "none")))]
 mod host_stubs;

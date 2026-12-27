@@ -18,6 +18,12 @@ mod tests;
 
 /// The longest RSN information element that can be given to `Supplicant::new`.
 pub const MAX_RSNE: usize = 64;
+/// The RSN element of a station which wants WPA2 with a password: CCMP for both
+/// directions.
+pub const WPA2_PSK_RSNE: [u8; 22] = [
+    0x30, 0x14, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01,
+    0x00, 0x00, 0x0f, 0xac, 0x02, 0x00, 0x00,
+];
 /// A reply buffer of this size is always big enough.
 pub const MAX_REPLY: usize = HEADER + MAX_RSNE;
 

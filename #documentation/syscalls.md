@@ -2,7 +2,7 @@
 
 Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 124 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
-- **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`, and audio call 136 until a PC audio backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **PC:** all calls work except the battery call 100 of the tablet, which returns `-1`, the wireless calls 84–87 unless the kernel was [built with the firmware of the USB stick](qca9377-firmware.md), and audio call 136 until a PC audio backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except 42, 56 and 57, which return `-1`: the mouse cursor, images and screen modes, and the wireless calls 84–87 and the battery call 100 of the tablet. Audio call 136 also returns `AudioError::DeviceUnavailable` until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread as well as `mantos-hid`. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
@@ -290,9 +290,9 @@ Bind before connecting. Sending can return `-2` while the [network stack](../ker
 
 Each process has one fixed table entry with a unique identifier and a small ring of requests. A reply must have a valid checksum, type 0/code 0, the expected identifier, source address, sequence, and payload; duplicates are ignored. Sending to a new address clears that process's old requests. The entry is released when the process ends. Destination-unreachable messages are not used by this interface.
 
-## Wireless networks (Galaxy Tab)
+## Wireless networks (Galaxy Tab and PC)
 
-These calls are available only in tablet images with the Broadcom Wi-Fi firmware. Other targets return `-1`; a tablet image without firmware reports `WIFI_STATE_UNAVAILABLE`. Scan and connect are asynchronous: the calls only queue work for the wireless thread and never wait for firmware or a WPA handshake.
+These calls work in tablet images with the Broadcom Wi-Fi firmware and in PC kernels with the [firmware of the QCA9377 USB stick](qca9377-firmware.md). The Pi returns `-1`; a kernel without firmware, or a PC without the stick, reports `WIFI_STATE_UNAVAILABLE`. On the PC a connection is not complete yet: the key handshake is missing, so a join ends with an error. Scan and connect are asynchronous: the calls only queue work for the wireless thread and never wait for firmware or a WPA handshake.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -302,7 +302,7 @@ These calls are available only in tablet images with the Broadcom Wi-Fi firmware
 | 87 | `SYS_WIFI_STATUS` | `out: ptr` | Copies a 16-byte `WifiStatus`; returns `0`, or `-4` for an invalid output buffer. |
 | 100 | `SYS_BATTERY` | — | Battery percent in bits 0–7 and in bit 8 whether a cable supplies power, or `-1` if there is no battery or no reading is available. With argument 1: the voltage in mV from bit 16, and below it the average current into the battery in mA as a signed 16-bit number, negative while the battery supplies the tablet. |
 
-`WifiStatus.state` is `0` idle, `1` scanning, `2` connecting, `3` connected, `4` error, or `5` unavailable. `error` is zero without an error, `-1` for invalid input, `-2` for a busy operation, `-3` for a driver failure, and `-4` for a timeout/link loss. `count` is the number of records in the latest scan. `active` is the index of the connected network in that scan, or `u32::MAX` if unknown. Network security bits are WEP `1`, WPA-PSK `2`, WPA2-PSK `4`, WPA3-SAE `8`, 802.1X `16`, and OWE `32`; open networks have security `0`.
+`WifiStatus.state` is `0` idle, `1` scanning, `2` connecting, `3` connected, `4` error, or `5` unavailable. `error` is zero without an error, `-1` for invalid input, `-3` for a driver or device failure, and `-4` for a timeout/link loss. The PC also reports `-5` if the access point does not answer, `-6` if it refuses, `-7` for a wrong password, `-8` if there is no network of the name and `-9` if the network does not offer WPA2 on a channel which may be used. `count` is the number of records in the latest scan. `active` is the index of the connected network in that scan, or `u32::MAX` if unknown. Network security bits are WEP `1`, WPA-PSK `2`, WPA2-PSK `4`, WPA3-SAE `8`, 802.1X `16`, and OWE `32`; open networks have security `0`.
 
 ## Anonymous memory
 

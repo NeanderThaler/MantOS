@@ -9,6 +9,9 @@ use super::htt;
 use super::transport::Transport;
 use super::wmi_tlv::{self as wmi, Command};
 
+mod join;
+pub use join::{may_transmit, JoinError};
+
 const FRAME_BYTES: usize = 4096;
 const MESSAGE_BYTES: usize = FRAME_BYTES;
 const MESSAGE_QUEUE: usize = 4;
@@ -44,6 +47,8 @@ const CHANNELS: [(u16, bool); 32] = [
     (5600, true), (5620, true), (5640, true), (5660, true), (5680, true),
     (5700, true),
 ];
+const MAX_RSNE: usize = super::ieee80211::MAX_RSNE;
+const RSN_ELEMENT: u8 = 48;
 const MODE_11A: u32 = 0;
 const MODE_11G: u32 = 1;
 const HT40_PLUS: u32 = 1 << 6;
@@ -62,6 +67,8 @@ pub struct Station<'a, T: Transport> {
     /// The queued messages are the first `message_count`, oldest first.
     message_count: usize,
     pub address: [u8; 6],
+    /// What joining a network has set up and leaving it must undo.
+    joined: join::State,
 }
 
 #[derive(Debug)]
@@ -69,14 +76,17 @@ pub struct Failed(pub &'static str);
 
 /// What a scan has heard of one network.
 #[derive(Clone, Copy)]
-// Joining a network reads the name and the signal.
-#[allow(dead_code)]
 pub struct Network {
     pub ssid: [u8; 32],
     pub ssid_length: usize,
     pub bssid: [u8; 6],
     pub frequency: u16,
     pub snr: u32,
+    /// The capability field of its beacon.
+    pub capabilities: u16,
+    /// Its complete RSN element; empty if it has none or a longer one.
+    pub rsne: [u8; MAX_RSNE],
+    pub rsne_length: usize,
 }
 
 pub const MAX_NETWORKS: usize = 32;
@@ -98,14 +108,28 @@ impl Networks {
         }
         let mut bssid = [0; 6];
         bssid.copy_from_slice(&frame[16..22]);
+        let capabilities = u16::from_le_bytes([frame[34], frame[35]]);
         let (mut ssid, mut ssid_length) = ([0; 32], 0);
+        let (mut rsne, mut rsne_length) = ([0; MAX_RSNE], 0);
+        // On 2.4 GHz a beacon is also heard next to its channel, which the
+        // network names itself.
+        let mut channel = channel;
         let mut elements = &frame[36..];
         while let [id, length, rest @ ..] = elements {
             let Some(value) = rest.get(..usize::from(*length)) else { break };
-            if *id == 0 && value.len() <= 32 {
-                ssid[..value.len()].copy_from_slice(value);
-                ssid_length = value.len();
-                break;
+            match *id {
+                0 if value.len() <= 32 => {
+                    ssid[..value.len()].copy_from_slice(value);
+                    ssid_length = value.len();
+                }
+                3 if value.len() == 1 && (1..=13).contains(&value[0]) => {
+                    channel = u32::from(value[0]);
+                }
+                RSN_ELEMENT if value.len() + 2 <= MAX_RSNE => {
+                    rsne_length = value.len() + 2;
+                    rsne[..rsne_length].copy_from_slice(&elements[..rsne_length]);
+                }
+                _ => {}
             }
             elements = &rest[value.len()..];
         }
@@ -114,7 +138,16 @@ impl Networks {
             36..=177 => 5000 + 5 * channel as u16,
             _ => channel as u16,
         };
-        let network = Network { ssid, ssid_length, bssid, frequency, snr };
+        let network = Network {
+            ssid,
+            ssid_length,
+            bssid,
+            frequency,
+            snr,
+            capabilities,
+            rsne,
+            rsne_length,
+        };
         let same = self
             .list
             .iter()
@@ -161,6 +194,7 @@ where
             message_lengths,
             message_count: 0,
             address: [0; 6],
+            joined: join::State::new(),
         };
         station.initialize(log)?;
         let version = station.verify_htt_version()?;
@@ -177,6 +211,8 @@ where
             match self.client.send_wmi(command, self.frame) {
                 Ok(()) => return Ok(()),
                 Err(client::Error::NoCredits) if quiet < PATIENCE => {
+                    // The credits come with any message, so reading goes on.
+                    self.make_room();
                     if !self.receive_message()? {
                         quiet += 1;
                         self.client.pause();
@@ -224,12 +260,29 @@ where
         let payload_length = length.checked_sub(start)?;
         self.frame[..payload_length]
             .copy_from_slice(&self.messages[index][start..length]);
+        self.remove_message(index);
+        Some((id, payload_length))
+    }
+
+    fn remove_message(&mut self, index: usize) {
         let after = index + 1..self.message_count;
         self.messages.copy_within(after.clone(), index);
         self.message_services.copy_within(after.clone(), index);
         self.message_lengths.copy_within(after, index);
         self.message_count -= 1;
-        Some((id, payload_length))
+    }
+
+    /// Makes place in a full queue for one more message: a received
+    /// management frame goes first, as the other side repeats what matters.
+    fn make_room(&mut self) {
+        if self.message_count < MESSAGE_QUEUE {
+            return;
+        }
+        let frame = (0..self.message_count).find(|&index| {
+            self.message_services[index] == client::Service::Wmi
+                && wmi::word(&self.messages[index], 0) & 0x00ff_ffff == wmi::MGMT_RX_EVENT
+        });
+        self.remove_message(frame.unwrap_or(0));
     }
 
     /// Receives one message and queues it without interpreting it. A full queue
@@ -374,16 +427,6 @@ where
         self.send(command)
     }
 
-    /// Puts the station device on a channel, which joining a network needs.
-    #[allow(dead_code)]
-    pub fn start_device(&mut self) -> Result<(), Failed> {
-        let mut bytes = [0; 128];
-        let command = start_vdev_command(&mut bytes);
-        self.send(command)?;
-        let length = self.wait_for(wmi::VDEV_START_RESP_EVENT)?;
-        check_vdev_start_response(&self.frame[..length])
-    }
-
     /// Listens on all channels and asks who is there. The reference driver
     /// scans one band at a time and supplies the frequencies explicitly.
     pub fn scan(
@@ -413,9 +456,8 @@ where
             // Nothing takes HTT messages during a scan; they must not fill the queue.
             while self.take_message(client::Service::Htt, None).is_some() {}
             let Some((id, length)) = self.event()? else {
-                // No sleep: the firmware stops a scan if its events are not
-                // taken at once, and only one transfer waits for them.
-                core::hint::spin_loop();
+                // Several transfers wait for the stick meanwhile.
+                self.client.pause();
                 continue;
             };
             let elements = &self.frame[..length];
@@ -506,7 +548,7 @@ fn validate_service_ready(elements: &[u8]) -> Result<(&[u8], &[u8], u32), Failed
     Ok((ready, services, wmi::word(ready, 18)))
 }
 
-fn start_vdev_command<'a>(bytes: &'a mut [u8; 128]) -> Command<'a> {
+fn start_vdev_command<'a>(bytes: &'a mut [u8; 128], frequency: u16) -> Command<'a> {
     let mut command = Command::new(bytes, wmi::VDEV_START_REQUEST);
     command.element(wmi::TAG_VDEV_START_REQUEST, 72);
     // A station has no beacon interval or DTIM period before association.
@@ -514,7 +556,7 @@ fn start_vdev_command<'a>(bytes: &'a mut [u8; 128]) -> Command<'a> {
     command.words(&[0; 9]);
     command.words(&[0; 4]);
     command.element(wmi::TAG_CHANNEL, 24);
-    channel(&mut command, CHANNELS[0].0, CHANNELS[0].1);
+    channel(&mut command, frequency, false);
     command.element(wmi::ARRAY_STRUCT, 0);
     command
 }
@@ -574,7 +616,7 @@ fn channel(command: &mut Command, frequency: u16, radar: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     extern crate std;
 
     use super::*;
@@ -652,7 +694,7 @@ mod tests {
         }
     }
 
-    fn frame(endpoint: u8, payload: &[u8]) -> Vec<u8> {
+    pub(super) fn frame(endpoint: u8, payload: &[u8]) -> Vec<u8> {
         let mut frame = vec![0; super::super::htc::HEADER_LEN + payload.len()];
         frame[0] = endpoint;
         frame[2..4].copy_from_slice(&(payload.len() as u16).to_le_bytes());
@@ -660,7 +702,7 @@ mod tests {
         frame
     }
 
-    fn connected(service: u16, endpoint: u8) -> Vec<u8> {
+    pub(super) fn connected(service: u16, endpoint: u8) -> Vec<u8> {
         let mut response = [0; 8];
         response[0..2].copy_from_slice(&super::super::htc::MSG_CONNECT_SERVICE_RESPONSE.to_le_bytes());
         response[2..4].copy_from_slice(&service.to_le_bytes());
@@ -669,7 +711,7 @@ mod tests {
         frame(endpoint, &response)
     }
 
-    fn ready() -> Vec<u8> {
+    pub(super) fn ready() -> Vec<u8> {
         let mut response = [0; 8];
         response[0..2].copy_from_slice(&super::super::htc::MSG_READY.to_le_bytes());
         response[2..4].copy_from_slice(&16u16.to_le_bytes());
@@ -697,11 +739,11 @@ mod tests {
         frame(2, &payload)
     }
 
-    fn service_ready() -> Vec<u8> {
+    pub(super) fn service_ready() -> Vec<u8> {
         service_ready_frame(&service_ready_elements(&[], &[0; SERVICE_MAP_BYTES]))
     }
 
-    fn ready_event() -> Vec<u8> {
+    pub(super) fn ready_event() -> Vec<u8> {
         let mut payload = vec![0; 4];
         payload[0..4].copy_from_slice(&wmi::READY_EVENT.to_le_bytes());
         payload.extend_from_slice(&36u16.to_le_bytes());
@@ -721,14 +763,14 @@ mod tests {
         frame(2, &payload)
     }
 
-    fn wmi_event(id: u32, elements: &[u8]) -> Vec<u8> {
+    pub(super) fn wmi_event(id: u32, elements: &[u8]) -> Vec<u8> {
         let mut payload = Vec::new();
         payload.extend_from_slice(&id.to_le_bytes());
         payload.extend_from_slice(elements);
         frame(2, &payload)
     }
 
-    fn element(tag: u16, value: &[u8]) -> Vec<u8> {
+    pub(super) fn element(tag: u16, value: &[u8]) -> Vec<u8> {
         let mut element = Vec::new();
         element.extend_from_slice(&(value.len() as u16).to_le_bytes());
         element.extend_from_slice(&tag.to_le_bytes());
@@ -739,7 +781,7 @@ mod tests {
     #[test]
     fn vdev_start_matches_the_reference_layout_and_checks_its_response() {
         let mut bytes = [0; 128];
-        let command = start_vdev_command(&mut bytes).finish().unwrap();
+        let command = start_vdev_command(&mut bytes, 2412).finish().unwrap();
         assert_eq!(wmi::word(command, 0), wmi::VDEV_START_REQUEST);
         let elements: Vec<_> = wmi::Elements::new(&command[4..])
             .map(Result::unwrap)

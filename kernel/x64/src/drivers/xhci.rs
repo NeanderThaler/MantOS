@@ -522,11 +522,61 @@ struct QcaEndpoint {
     pending: Option<QcaTransfer>,
 }
 
+/// The number of transfers which wait at the input endpoint.
+const QCA_RECEIVE_BUFFERS: usize = 8;
+
+/// The transfers waiting at the input endpoint. The stick sends whenever one
+/// of them is free, so it does not stall while the kernel does something else.
+/// They complete in the order in which they were queued.
+struct QcaReceive {
+    /// The device context of the endpoint; 0 before the first receive.
+    context: u32,
+    buffers: [u64; QCA_RECEIVE_BUFFERS],
+    requests: [u64; QCA_RECEIVE_BUFFERS],
+    results: [Option<(u32, u32)>; QCA_RECEIVE_BUFFERS],
+    /// The buffer which completes next.
+    head: usize,
+}
+
+impl QcaReceive {
+    const EMPTY: Self = Self {
+        context: 0,
+        buffers: [0; QCA_RECEIVE_BUFFERS],
+        requests: [0; QCA_RECEIVE_BUFFERS],
+        results: [None; QCA_RECEIVE_BUFFERS],
+        head: 0,
+    };
+
+    fn record(&mut self, event: Trb) {
+        let found = (0..QCA_RECEIVE_BUFFERS).find(|&index| {
+            self.results[index].is_none() && self.requests[index] == event.parameter
+        });
+        if let Some(index) = found {
+            self.results[index] = Some((event.status >> 24, event.status & 0x00ff_ffff));
+        }
+    }
+
+    /// The next buffer in order, once it is done: its number and the bytes in
+    /// it. The buffer must then be queued again.
+    fn take(&mut self) -> Option<(usize, Result<usize, Error>)> {
+        let index = self.head;
+        let (code, left) = self.results[index].take()?;
+        self.head = (index + 1) % QCA_RECEIVE_BUFFERS;
+        let result = match code {
+            SUCCESS | SHORT_PACKET => Ok(QCA_BUFFER_BYTES.saturating_sub(left as usize)),
+            STALLED => Err(Error::Stall),
+            _ => Err(Error::Transfer),
+        };
+        Some((index, result))
+    }
+}
+
 struct QcaDevice {
     slot: u32,
     control: Ring,
     io: u64,
     endpoints: [Option<QcaEndpoint>; 32],
+    receive: QcaReceive,
 }
 
 /// A temporary bulk-only connection used before the AVM stick changes mode.
@@ -979,6 +1029,10 @@ impl Controller {
         }
         if let Some(device) = self.qca9377.as_mut() {
             if device.slot == slot {
+                if device.receive.context == endpoint {
+                    device.receive.record(event);
+                    return false;
+                }
                 if let Some(Some(found)) = device.endpoints.get_mut(endpoint as usize) {
                     if let Some(pending) = found.pending.as_mut() {
                         pending.record(event);
@@ -1330,6 +1384,7 @@ impl Controller {
             control,
             io: buffer,
             endpoints,
+            receive: QcaReceive::EMPTY,
         })
     }
 
@@ -1390,14 +1445,12 @@ impl Controller {
         }
     }
 
-    /// Queues a transfer of `length` bytes of the endpoint's buffer. A length
-    /// which fills the last packet is ended by an empty one.
+    /// Queues a transfer of `length` bytes of an output endpoint's buffer. A
+    /// length which fills the last packet is ended by an empty one.
     fn qca_queue(&mut self, address: u8, length: usize) -> Result<(), Error> {
-        let input = address & 0x80 != 0;
         let (slot, context, endpoint) = self.qca_endpoint(address)?;
-        let direction = if input { DIRECTION_IN | INTERRUPT_ON_SHORT } else { 0 };
         let mut requests = [0; 2];
-        let count = if !input && length % 512 == 0 {
+        let count = if length % 512 == 0 {
             requests[0] = endpoint.ring.push(
                 endpoint.buffer,
                 length as u32,
@@ -1413,7 +1466,7 @@ impl Controller {
             requests[0] = endpoint.ring.push(
                 endpoint.buffer,
                 length as u32,
-                TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | direction,
+                TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION,
             );
             1
         };
@@ -1471,27 +1524,66 @@ impl Controller {
         }
     }
 
-    /// What has arrived at an input endpoint, if anything. The endpoint then
-    /// waits for the next message.
+    /// Queues the input buffer of this number.
+    fn qca_post(&mut self, index: usize) -> Result<(), Error> {
+        let device = self.qca9377.as_mut().ok_or(Error::Disconnected)?;
+        let (slot, context) = (device.slot, device.receive.context);
+        let buffer = device.receive.buffers[index];
+        let endpoint = device
+            .endpoints
+            .get_mut(context as usize)
+            .and_then(Option::as_mut)
+            .ok_or(Error::Unsupported)?;
+        device.receive.requests[index] = endpoint.ring.push(
+            buffer,
+            QCA_BUFFER_BYTES as u32,
+            TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | INTERRUPT_ON_SHORT,
+        );
+        compiler_fence(Ordering::SeqCst);
+        self.write(self.doorbells + u64::from(slot) * 4, context);
+        Ok(())
+    }
+
+    /// Queues all input buffers at the endpoint of the first receive.
+    fn qca_listen(&mut self, context: u32) -> Result<(), Error> {
+        let device = self.qca9377.as_mut().ok_or(Error::Disconnected)?;
+        if device.receive.context == context {
+            return Ok(());
+        }
+        // Only one input endpoint is read.
+        if device.receive.context != 0 {
+            return Err(Error::Unsupported);
+        }
+        for buffer in device.receive.buffers.iter_mut().filter(|buffer| **buffer == 0) {
+            *buffer = page().ok_or(Error::Buffer)?;
+        }
+        device.receive.context = context;
+        (0..QCA_RECEIVE_BUFFERS).try_for_each(|index| self.qca_post(index))
+    }
+
+    /// What has arrived at an input endpoint, if anything. The buffer is then
+    /// queued again.
     fn qca_receive(&mut self, address: u8, data: &mut [u8]) -> Result<Option<usize>, Error> {
         if address & 0x80 == 0 {
             return Err(Error::Unsupported);
         }
-        let (_, _, endpoint) = self.qca_endpoint(address)?;
-        if endpoint.pending.is_none() {
-            self.qca_queue(address, QCA_BUFFER_BYTES)?;
-        }
+        let (_, context, _) = self.qca_endpoint(address)?;
+        self.qca_listen(context)?;
         self.poll_inner();
-        let Some(moved) = self.qca_done(address)? else {
+        let device = self.qca9377.as_mut().ok_or(Error::Disconnected)?;
+        let Some((index, result)) = device.receive.take() else {
             return Ok(None);
         };
-        let moved = moved.min(data.len());
-        let buffer = self.qca_endpoint(address)?.2.buffer;
-        for (offset, byte) in data[..moved].iter_mut().enumerate() {
-            *byte = load(buffer, offset);
-        }
-        self.qca_queue(address, QCA_BUFFER_BYTES)?;
-        Ok(Some(moved))
+        let buffer = device.receive.buffers[index];
+        let result = result.map(|moved| {
+            let moved = moved.min(data.len());
+            for (offset, byte) in data[..moved].iter_mut().enumerate() {
+                *byte = load(buffer, offset);
+            }
+            Some(moved)
+        });
+        self.qca_post(index)?;
+        result
     }
 
     fn start(&mut self) -> bool {
@@ -1919,6 +2011,10 @@ pub fn qca9377_probe() {
     #[cfg(qca_firmware)]
     {
         use crate::drivers::qca9377::boot::{self, Firmware};
+        // Firmware which already runs only looks around again.
+        if crate::wifi::rescan() {
+            return;
+        }
         let file: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/firmware.bin"));
         let board: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/board.bin"));
         let Some(firmware) = Firmware::parse(file) else {
@@ -1928,7 +2024,7 @@ pub fn qca9377_probe() {
         match boot::start(&mut QcaTransport, &firmware, board) {
             Ok(()) => {
                 let _ = writeln!(Console, "wifi: firmware started");
-                qca9377_connect();
+                crate::wifi::start_station();
             }
             Err(error) => {
                 let _ = writeln!(Console, "wifi: firmware not started: {error:?}");
@@ -1937,47 +2033,6 @@ pub fn qca9377_probe() {
     }
     #[cfg(not(qca_firmware))]
     let _ = writeln!(Console, "wifi: built without firmware for the QCA9377");
-}
-
-/// Starts the interface of the firmware and scans for networks.
-/// Keep its protocol buffers out of the USB probe's stack frame.
-#[cfg(qca_firmware)]
-#[inline(never)]
-fn qca9377_connect() {
-    use crate::drivers::qca9377::station::{Networks, Station};
-    static mut TRANSPORT: QcaTransport = QcaTransport;
-    static mut FRAME: [u8; 4096] = [0; 4096];
-    static mut MESSAGES: [[u8; 4096]; 4] = [[0; 4096]; 4];
-    static mut MESSAGE_SERVICES: [crate::drivers::qca9377::client::Service; 4] =
-        [crate::drivers::qca9377::client::Service::Other(0); 4];
-    static mut MESSAGE_LENGTHS: [usize; 4] = [0; 4];
-    static mut NETWORKS: Networks = Networks::new();
-    // SAFETY: Only the thread which starts USB runs this, once.
-    let (transport, frame, messages, message_services, message_lengths, networks) = unsafe {
-        (
-            &mut *core::ptr::addr_of_mut!(TRANSPORT),
-            &mut *core::ptr::addr_of_mut!(FRAME),
-            &mut *core::ptr::addr_of_mut!(MESSAGES),
-            &mut *core::ptr::addr_of_mut!(MESSAGE_SERVICES),
-            &mut *core::ptr::addr_of_mut!(MESSAGE_LENGTHS),
-            &mut *core::ptr::addr_of_mut!(NETWORKS),
-        )
-    };
-    let result = Station::start(
-        transport,
-        frame,
-        messages,
-        message_services,
-        message_lengths,
-        &mut Console,
-    )
-    .and_then(|mut station| {
-        station.create()?;
-        station.scan(networks, &mut Console)
-    });
-    if let Err(error) = result {
-        let _ = writeln!(Console, "wifi: {}", error.0);
-    }
 }
 
 /// Does what [`report`] does while the system starts, if there is a controller and
@@ -2126,6 +2181,25 @@ mod tests {
         };
         transfer.record(transfer_event(0x1000, SHORT_PACKET, 25));
         assert_eq!(transfer.result, Some((SHORT_PACKET, 25)));
+    }
+
+    #[test]
+    fn qca_receive_buffers_are_taken_in_the_order_they_were_queued() {
+        let mut receive = QcaReceive::EMPTY;
+        for (index, request) in receive.requests.iter_mut().enumerate() {
+            *request = 0x1000 + index as u64 * 16;
+        }
+        receive.record(transfer_event(0x1010, SHORT_PACKET, 4000));
+        assert!(receive.take().is_none());
+        receive.record(transfer_event(0x1000, SUCCESS, 0));
+        assert!(matches!(receive.take(), Some((0, Ok(4096)))));
+        assert!(matches!(receive.take(), Some((1, Ok(96)))));
+        assert!(receive.take().is_none());
+        // Unknown requests change nothing, and errors are passed on.
+        receive.record(transfer_event(0x9000, SUCCESS, 0));
+        assert!(receive.take().is_none());
+        receive.record(transfer_event(0x1020, STALLED, 0));
+        assert!(matches!(receive.take(), Some((2, Err(Error::Stall)))));
     }
 
     #[test]
