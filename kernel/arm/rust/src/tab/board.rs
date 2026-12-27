@@ -146,10 +146,13 @@ pub extern "Rust" fn mantos_tab_interrupts_initialize() {
 #[no_mangle]
 pub extern "Rust" fn mantos_tab_tick_start(period_micros: u32) {
     debug_assert_eq!(period_micros, 1_000_000 / mct::TICK_HZ);
-    let started = timer().start().is_ok();
+    let mut timer = timer();
     // SAFETY: No interrupt arrives before the first thread runs.
-    let enabled = unsafe { (*addr_of_mut!(GIC)).as_mut() }
-        .is_some_and(|controller| controller.enable(TICK_INTERRUPT));
+    let controller = unsafe { (*addr_of_mut!(GIC)).as_mut() };
+    let (started, enabled) = match mct::start_and_enable(&mut timer, controller) {
+        Ok(enabled) => (true, enabled),
+        Err(_) => (false, false),
+    };
     with_log(|log| {
         let _ = writeln!(log, "MANTOS tick started={started} enabled={enabled}");
     });

@@ -115,6 +115,7 @@ PY
 run_unit() {
     run_item unit/kernel/shared rust_host_tests kernel/shared
     run_item unit/kernel/x64 rust_host_tests kernel/x64
+    run_item unit/drivers/qca9377 rust_host_tests drivers/qca9377
     run_item unit/pc-boot python3 tools/pc_boot_test.py
 
     # Include every program crate that currently declares Rust tests.
@@ -156,7 +157,8 @@ run_docs() {
         tools.check_results_test tools.conformance_test tools.make_disk_test tools.mlgr_decode_test tools.mlgr_log_prepare_test \
         tools.mlgr_slot_decode_test tools.pi_boot_trace_test tools.pi_diagnostics_test \
         tools.pi_launch_test tools.pi_preflight_test tools.pi_trial_test \
-        tools.pi_wire_test_test tools.qemu_network_probe_test tools.select_tests_test tools.pi_stick_test
+        tools.pi_wire_test_test tools.qemu_network_probe_test tools.select_tests_test tools.pi_stick_test \
+        tools.qca9377_firmware_test
     run_item docs/validate python3 '#documentation/validate_docs.py'
     run_item docs/viewer-tests python3 '#documentation/viewer/docs_service_test.py'
 }

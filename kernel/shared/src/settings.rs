@@ -13,6 +13,8 @@ pub const KEYBOARD: &str = "/MantOS/conf/keyboard.yml";
 pub const NETWORK: &str = "/MantOS/conf/network.yml";
 pub const STARTUP: &str = "/MantOS/conf/startup.yml";
 pub const USB: &str = "/MantOS/conf/usb.yml";
+/// Which module gets which USB device.
+pub const DEVICES: &str = "/MantOS/conf/devices.yml";
 const CAPACITY: usize = 4096;
 
 /// Returned instead of a line if a value is missing, or does not fit to another one.
@@ -79,6 +81,45 @@ pub fn usb_driver(text: &str) -> Option<bool> {
     })
     .ok()?;
     on
+}
+
+/// The entry of [`DEVICES`]: a module and the USB device which belongs to it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeviceEntry<'a> {
+    pub module: &'a str,
+    pub vendor: u16,
+    pub product: u16,
+}
+
+/// Four hexadecimal digits.
+fn id(text: &str) -> Option<u16> {
+    let digits = text.len() == 4 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    digits.then(|| u16::from_str_radix(text, 16).ok()).flatten()
+}
+
+/// One line like `wifi: usb 057c:8602`. An error is the number of the line, or
+/// [`INCOMPLETE`] if there is none.
+pub fn device_entry(text: &str) -> Result<DeviceEntry<'_>, usize> {
+    let mut entry = None;
+    yaml::read(text, &mut |path, value| {
+        let (&[module], Value::Text(value)) = (path, value) else {
+            return false;
+        };
+        let parsed = value
+            .strip_prefix("usb ")
+            .and_then(|ids| ids.split_once(':'))
+            .and_then(|(vendor, product)| Some((id(vendor)?, id(product)?)));
+        let Some((vendor, product)) = parsed else {
+            return false;
+        };
+        // One device for now.
+        if entry.is_some() || !crate::modules::is_name(module) {
+            return false;
+        }
+        entry = Some(DeviceEntry { module, vendor, product });
+        true
+    })?;
+    entry.ok_or(INCOMPLETE)
 }
 
 /// Reports each command below `programs`.
@@ -150,6 +191,26 @@ mod tests {
         for text in ["", "layout:", "layout: fr", "layout: de\nother: 1", "layout=de"] {
             assert_eq!(keyboard_layout(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_device_is_given_to_one_module() {
+        assert_eq!(
+            device_entry("# the stick\nwifi: usb 057c:8602\n"),
+            Ok(DeviceEntry { module: "wifi", vendor: 0x057c, product: 0x8602 })
+        );
+        assert_eq!(device_entry(""), Err(INCOMPLETE));
+        for text in [
+            "wifi: usb 57c:8602",
+            "wifi: usb 057c",
+            "wifi: 057c:8602",
+            "wifi: usb +57c:8602",
+            "Wifi: usb 057c:8602",
+            "wifi:\n  device: usb 057c:8602",
+        ] {
+            assert!(device_entry(text).is_err(), "{text}");
+        }
+        assert_eq!(device_entry("a: usb 0001:0002\nb: usb 0001:0002"), Err(2));
     }
 
     #[test]

@@ -18,7 +18,7 @@ CRATE_CALLS = [
     ("expect", "/tmp/lexopt_memchr l hello", "lexopt l 2\r\n"),
     ("expect", "rm /tmp/lexopt_memchr", ""),
     ("expect", "cat < /usb/serde_json_example > /tmp/serde_json_example", ""),
-    ("expect", "/tmp/serde_json_example", "serde_json MantOS 3\r\n"),
+    ("expect", "/tmp/serde_json_example /usb/std-crate-input.json", "serde_json MantOS 3\r\n"),
     ("expect", "rm /tmp/serde_json_example", ""),
     ("expect", "cat < /usb/regex_example > /tmp/regex_example", ""),
     ("expect", "/tmp/regex_example", "regex true\r\n"),
@@ -149,6 +149,7 @@ class CheckArmTest(unittest.TestCase):
                 mock.patch.object(self.checker.subprocess, "run", side_effect=record), \
                 mock.patch.object(Path, "mkdir", return_value=None), \
                 mock.patch.object(Path, "write_bytes", return_value=0), \
+                mock.patch.object(Path, "write_text", return_value=0), \
                 mock.patch.object(Path, "is_file", new=is_file):
             self.checker.main()
 
