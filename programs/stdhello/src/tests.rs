@@ -305,6 +305,50 @@ fn sync_test() -> std::io::Result<()> {
     Ok(())
 }
 
+#[inline(never)]
+fn stack_growth_recursion(depth: usize) -> usize {
+    let mut frame = [depth as u8; 256];
+    for (index, byte) in frame.iter_mut().enumerate() {
+        *byte = (depth + index) as u8;
+    }
+    let value = unsafe { core::ptr::read_volatile(frame.as_ptr()) } as usize;
+    if depth == 0 {
+        value
+    } else {
+        value.wrapping_add(stack_growth_recursion(depth - 1))
+    }
+}
+
+fn stack_growth_test() -> std::io::Result<()> {
+    let handle = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            assert_ne!(stack_growth_recursion(96), 0);
+        })
+        .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
+    handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+
+    let finished = Arc::new(AtomicUsize::new(0));
+    let thread_finished = Arc::clone(&finished);
+    let handle = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            assert_ne!(stack_growth_recursion(96), 0);
+            thread_finished.store(1, Ordering::SeqCst);
+        })
+        .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
+    drop(handle);
+    for _ in 0..1000 {
+        if finished.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(finished.load(Ordering::SeqCst), 1);
+    println!("stack growth ok");
+    Ok(())
+}
+
 fn thread_stress_test() -> std::io::Result<()> {
     const THREADS: usize = 200;
     static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -643,6 +687,10 @@ fn main() {
         }
         Some("thread-test") => {
             thread_test().unwrap();
+            return;
+        }
+        Some("stack-growth-test") => {
+            stack_growth_test().unwrap();
             return;
         }
         Some("thread-stress-test") => {

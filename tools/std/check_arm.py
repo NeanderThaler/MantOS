@@ -85,6 +85,7 @@ def main():
         assert "process ok" in output, output
         print(output)
         user.expect("/tmp/stdtest thread-test", "threads ok\r\n")
+        user.expect("/tmp/stdtest stack-growth-test", "stack growth ok\r\n")
         user.expect("/tmp/stdtest thread-stress-test", "thread stress ok\r\n")
         user.expect("/tmp/stdtest sync-test", "sync ok\r\n")
         user.expect("/tmp/stdtest thread-exit-test", "thread exit ok\r\n")

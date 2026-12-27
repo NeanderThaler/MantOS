@@ -264,6 +264,11 @@ def main():
             print(output.decode("utf-8", "replace"))
             if b"threads ok" not in output:
                 raise RuntimeError(f"thread test failed: {output!r}")
+            client.sendall(b"/bin/stdtest stack-growth-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"stack growth ok" not in output:
+                raise RuntimeError(f"stack growth test failed: {output!r}")
             client.sendall(b"/bin/stdtest thread-stress-test\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
