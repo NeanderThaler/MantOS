@@ -114,7 +114,8 @@ bool Fat32Reader::mount(void* new_context, Fat32ReadSector read,
         uint16_t flags = word(sector + 40);
         if (spc == 0 || spc > 128 || (spc & (spc - 1)) != 0 || reserved == 0 ||
             fats == 0 || total == 0 || fat_size == 0 || word(sector + 17) != 0 ||
-            ((flags & 0x80) == 0 && (flags & 0x0f) != 0)) continue;
+            ((flags & 0x80) == 0 && (flags & 0x0f) != 0) ||
+            (flags & 0x0f) >= fats) continue;
         uint64_t fat_region_wide = (uint64_t)fats * fat_size;
         uint64_t overhead_wide = (uint64_t)reserved + fat_region_wide;
         if (overhead_wide >= total || total > count || fat_region_wide > 0xffffffffULL) continue;
@@ -138,7 +139,7 @@ bool Fat32Reader::mount(void* new_context, Fat32ReadSector read,
         root_cluster = new_root;
         cluster_count = (uint32_t)clusters;
         this->data_sectors = data_sectors;
-        fat_start = (uint64_t)start + reserved;
+        fat_start = (uint64_t)start + reserved + (flags & 0x0f) * fat_size;
         data_start = (uint64_t)start + overhead;
         cache_valid = false;
         return true;
@@ -168,8 +169,10 @@ bool Fat32Reader::cluster_sector(uint32_t cluster, uint32_t index) {
 bool Fat32Reader::next_cluster(uint32_t cluster, uint32_t& next, bool& end) {
     if (!valid_cluster(cluster)) return false;
     uint64_t offset = (uint64_t)cluster * 4;
-    uint64_t lba = fat_start + offset / SECTOR_SIZE;
-    if (lba < fat_start || lba >= fat_start + fat_sectors || lba >= data_start ||
+    uint64_t fat_sector = offset / SECTOR_SIZE;
+    if (fat_sector >= fat_sectors) return false;
+    uint64_t lba = fat_start + fat_sector;
+    if (lba < fat_start || lba >= data_start ||
         lba >= partition_start + partition_sectors || !absolute_read(lba, sector)) return false;
     uint32_t offset_in_sector = (uint32_t)(offset % SECTOR_SIZE);
     uint32_t value = dword(sector + offset_in_sector) & 0x0fffffff;
@@ -379,8 +382,10 @@ bool Fat32Reader::used_sectors(uint64_t& sectors) {
     uint64_t entries = (uint64_t)cluster_count + 2;
     for (uint64_t cluster = 2; cluster < entries; ++cluster) {
         uint64_t offset = cluster * 4;
-        uint64_t lba = fat_start + offset / SECTOR_SIZE;
-        if (lba >= fat_start + fat_sectors || !absolute_read(lba, sector)) return false;
+        uint64_t fat_sector = offset / SECTOR_SIZE;
+        if (fat_sector >= fat_sectors) return false;
+        uint64_t lba = fat_start + fat_sector;
+        if (lba < fat_start || lba >= data_start || !absolute_read(lba, sector)) return false;
         uint32_t value = dword(sector + offset % SECTOR_SIZE) & 0x0fffffffU;
         if (value != 0 && cluster > highest) highest = cluster;
     }
