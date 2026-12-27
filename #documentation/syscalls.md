@@ -342,6 +342,7 @@ The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
 | 138 | `SYS_USB` | `request: in ptr` to `UsbRequest` | Versioned access of a [module](modules.md) to its USB device. `0`, a handle or a number of bytes, or a negative error. The Pi and the tablet answer `-9`. |
+| 140 | `SYS_WIFI_DRIVER` | `request: in ptr` to `WifiDriverRequest` | The [module of the Wi-Fi stick](qca9377-firmware.md#the-driver-as-a-module-pc) takes the commands of calls 84–87 and answers them. `0`, a command with its number, or a negative error: `-2` for every other program. The Pi and the tablet answer `-9`. |
 
 `UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../kernel/shared/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
 

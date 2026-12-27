@@ -67,6 +67,8 @@ pub const SYS_MEMORY_UNMAP: u64 = 50;
 pub const SYS_MEMORY_GUARD: u64 = 137;
 /// Access of a module to its USB device, described in [`crate::usb_abi`].
 pub const SYS_USB: u64 = 138;
+/// The module which drives the Wi-Fi stick; see [`crate::wifi_driver_abi`].
+pub const SYS_WIFI_DRIVER: u64 = 140;
 pub const SYS_TERMINAL_RESIZE: u64 = 51;
 pub const SYS_CONSOLE_SIZE: u64 = 52;
 pub const SYS_WAIT_EVENT: u64 = 53;
@@ -217,6 +219,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_AUDIO => crate::audio::call::<T>(first),
         // Only the PC drives USB devices for modules.
         SYS_USB => crate::usb_abi::USB_UNAVAILABLE as u64,
+        SYS_WIFI_DRIVER => crate::wifi_driver_abi::WIFI_DRIVER_UNAVAILABLE as u64,
         SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
         SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),

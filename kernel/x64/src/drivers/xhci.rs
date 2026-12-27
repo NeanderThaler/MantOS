@@ -27,7 +27,7 @@ mod user;
 
 use device::{Device, SlotMemory};
 pub use device::QcaTransport;
-pub use user::{call, process_ended, service};
+pub use user::{call, module as device_module, process_ended, service};
 
 const XHCI_CLASS: u32 = 0x0c_03_30;
 const VENDOR_INTEL: u16 = 0x8086;

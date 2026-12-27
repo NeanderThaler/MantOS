@@ -296,6 +296,21 @@ $(TESTMODULE_CURRENT): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE
 $(TESTMODULE_FALLBACK): $(TESTMODULE_RS_SOURCES) $(TESTMODULE_ENTRY) $(TESTMODULE_DIR)/../sdk/linker.ld $(TESTMODULE_DIR)/Cargo.toml $(TESTMODULE_DIR)/.cargo/config.toml
 	cd $(TESTMODULE_DIR) && CARGO_TARGET_DIR=target/fallback cargo build --release --locked --features fallback
 
+# The module `wifi`, the driver of the USB Wi-Fi stick.
+WIFIDRIVER_DIR = programs/wifidriver
+WIFIDRIVER_ENTRY = $(WIFIDRIVER_DIR)/target/entry.o
+WIFIDRIVER_ELF = $(WIFIDRIVER_DIR)/target/x86_64-unknown-none/release/wifidriver
+
+.PHONY: wifidriver_image
+wifidriver_image: $(WIFIDRIVER_ELF)
+
+$(WIFIDRIVER_ENTRY): $(WIFIDRIVER_DIR)/../sdk/src/entry.asm
+	mkdir -p $(WIFIDRIVER_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(WIFIDRIVER_ELF): $(wildcard $(WIFIDRIVER_DIR)/src/*.rs $(WIFIDRIVER_DIR)/../sdk/src/*.rs drivers/qca9377/src/*.rs drivers/qca9377/src/station/*.rs kernel/shared/src/*.rs kernel/shared/src/net/*.rs) $(WIFIDRIVER_ENTRY) $(WIFIDRIVER_DIR)/../sdk/linker.ld $(WIFIDRIVER_DIR)/Cargo.toml $(WIFIDRIVER_DIR)/.cargo/config.toml
+	cd $(WIFIDRIVER_DIR) && cargo build --release --locked
+
 # A program of several MiB, only for the tests.
 .PHONY: largetest_program
 largetest_program:
@@ -567,7 +582,7 @@ clean:
 	cd $(WORKER_DIR) && cargo clean
 	cd $(MESSAGES_DIR) && cargo clean
 	rm -f $(WORKER_ENTRY)
-	rm -f $(MESSAGES_ENTRY) $(TESTMODULE_ENTRY)
+	rm -f $(MESSAGES_ENTRY) $(TESTMODULE_ENTRY) $(WIFIDRIVER_ENTRY)
 	rm -rf $(TESTMODULE_DIR)/target/current $(TESTMODULE_DIR)/target/fallback
 	cd $(HELLO_DIR) && cargo clean
 	cd $(LARGETEST_DIR) && cargo clean
