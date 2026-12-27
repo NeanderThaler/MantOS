@@ -566,6 +566,10 @@ pub fn attach_process<T: Target>(index: usize, child: u32, streams: Streams) -> 
         if handle == 0 || handle == NULL_HANDLE {
             continue;
         }
+        let write = index != 0;
+        if pipe_id(handle).is_some() && (handle & WRITE_END != 0) != write {
+            return Err(ERROR_INVALID);
+        }
         if handles[..index].contains(&handle) || !valid_transfer::<T>(handle) {
             return Err(ERROR_INVALID);
         }
@@ -1443,6 +1447,9 @@ pub fn read_handle<T: Target>(handle: u32, output: &mut [u8], wait: bool) -> i64
         return read_console::<T>(wait);
     }
     if pipe_id(handle).is_some() {
+        if handle & WRITE_END != 0 {
+            return ERROR_PIPE_INVALID;
+        }
         pipe_read::<T>(handle, output, wait)
     } else if file_id(handle).is_some() {
         file_read::<T>(handle, output)
@@ -1459,6 +1466,9 @@ pub fn write_handle<T: Target>(handle: u32, bytes: &[u8]) -> Result<usize, i64> 
         return Err(ERROR_IO);
     }
     if pipe_id(handle).is_some() {
+        if handle & WRITE_END == 0 {
+            return Err(ERROR_PIPE_INVALID);
+        }
         return pipe_write::<T>(handle, bytes);
     }
     let time = T::date().unwrap_or(0);
@@ -1493,13 +1503,16 @@ pub(crate) fn current_streams<T: Target>() -> Option<Streams> {
     })
 }
 
-fn prepare_stream<T: Target>(spec: StreamSpec, time: u64) -> Result<u32, i32> {
+fn prepare_stream<T: Target>(spec: StreamSpec, time: u64, write: bool) -> Result<u32, i32> {
     match spec.kind {
         STREAM_CONSOLE => Ok(0),
         STREAM_NULL => Ok(NULL_HANDLE),
         STREAM_PIPE => {
             let handle = u32::try_from(spec.handle).map_err(|_| ERROR_INVALID)?;
-            if handle == 0 || !valid_transfer::<T>(handle) {
+            if handle == 0
+                || !valid_transfer::<T>(handle)
+                || pipe_id(handle).is_some() && (handle & WRITE_END != 0) != write
+            {
                 return Err(ERROR_INVALID);
             }
             Ok(handle)
@@ -1637,14 +1650,14 @@ pub fn run_stream_options<T: Target>(
         write_start_result::<T>(result_address, 0, ERROR_INVALID, 0);
         return 0;
     }
-    let input = match prepare_stream::<T>(options.input, time) {
+    let input = match prepare_stream::<T>(options.input, time, false) {
         Ok(handle) => handle,
         Err(error) => {
             write_start_result::<T>(result_address, 0, error, 0);
             return 0;
         }
     };
-    let output = match prepare_stream::<T>(options.output, time) {
+    let output = match prepare_stream::<T>(options.output, time, true) {
         Ok(handle) => handle,
         Err(error) => {
             abort_streams::<T>(Streams { input, output: 0, error: 0, pipeline: 0 });
@@ -1652,7 +1665,7 @@ pub fn run_stream_options<T: Target>(
             return 0;
         }
     };
-    let error = match prepare_stream::<T>(options.error, time) {
+    let error = match prepare_stream::<T>(options.error, time, true) {
         Ok(handle) => handle,
         Err(error) => {
             abort_streams::<T>(Streams { input, output, error: 0, pipeline: 0 });
@@ -2081,6 +2094,32 @@ mod tests {
         assert_eq!(state, (7, 0, 1));
         close(ends[1]);
         close(ends[0]);
+        assert!(unsafe { (*io()).pipes }.is_null());
+        reset_processes();
+    }
+
+    #[test]
+    fn redirection_requires_the_pipe_end_matching_its_direction() {
+        reset_processes();
+        set_running(None, b"");
+        let ends = create_pipe::<Machine>().unwrap();
+        let spec = |handle| StreamSpec {
+            kind: STREAM_PIPE,
+            handle: u64::from(handle),
+            path: 0,
+        };
+        assert_eq!(prepare_stream::<Machine>(spec(ends[1]), 0, false), Err(ERROR_INVALID));
+        assert_eq!(prepare_stream::<Machine>(spec(ends[0]), 0, true), Err(ERROR_INVALID));
+        assert_eq!(prepare_stream::<Machine>(spec(ends[0]), 0, false), Ok(ends[0]));
+        assert_eq!(prepare_stream::<Machine>(spec(ends[1]), 0, true), Ok(ends[1]));
+
+        assert_eq!(pipe_write::<Machine>(ends[1], b"x"), Ok(1));
+        let mut output = [0];
+        assert_eq!(read_handle::<Machine>(ends[1], &mut output, false), ERROR_PIPE_INVALID);
+        assert!(write_handle::<Machine>(ends[0], b"y").is_err());
+        assert_eq!(locked::<Machine, _>(|io| unsafe { (*find_pipe(io, ends[0]).unwrap()).len }), 1);
+        close(ends[0]);
+        close(ends[1]);
         assert!(unsafe { (*io()).pipes }.is_null());
         reset_processes();
     }
