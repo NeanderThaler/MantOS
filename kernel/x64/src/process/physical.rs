@@ -128,12 +128,29 @@ pub fn init() {
 
 /// Maps the registers of a device, uncached, into the direct map, which all address
 /// spaces share. The direct map otherwise holds memory only.
+fn device_block_is_free(entries: &[MemoryRegion], block: u64) -> bool {
+    let block_end = block + DIRECT_MAP_BLOCK_SIZE;
+    !range_overlaps_reserved(block, block_end)
+        && !block_is_mapped(entries, block, DIRECT_MAP_LIMIT)
+}
+
 pub fn map_device(address: u64, length: u64) -> Option<u64> {
     let end = address.checked_add(length)?;
     if address == 0 || end > DIRECT_MAP_LIMIT || !unsafe { INITIALIZED } {
         return None;
     }
-    let mut block = address & !(DIRECT_MAP_BLOCK_SIZE - 1);
+    let Some(entries) = super::allocator::memory_map() else {
+        return None;
+    };
+    let first = address & !(DIRECT_MAP_BLOCK_SIZE - 1);
+    let mut block = first;
+    while block < end {
+        if !device_block_is_free(entries, block) {
+            return None;
+        }
+        block += DIRECT_MAP_BLOCK_SIZE;
+    }
+    block = first;
     while block < end {
         let directory = DIRECT_PD_BASE + block / DIRECT_MAP_GIB * PAGE_SIZE;
         let index = (block % DIRECT_MAP_GIB / DIRECT_MAP_BLOCK_SIZE) as usize;
@@ -295,6 +312,15 @@ mod tests {
     fn ram_snapshot_cannot_overlap_boot_ranges() {
         assert!(range_overlaps_reserved(0x2e0000, 0x300000));
         assert!(!range_overlaps_reserved(0x600000, 0x601000));
+    }
+
+    #[test]
+    fn device_mapping_rejects_a_block_containing_ram() {
+        let block = 4 * DIRECT_MAP_BLOCK_SIZE;
+        let entries = [region(block + 0x1000, 0x1000, 1)];
+        assert!(!device_block_is_free(&entries, block));
+        assert!(device_block_is_free(&entries, block + DIRECT_MAP_BLOCK_SIZE));
+        assert!(!device_block_is_free(&[], DIRECT_PDPT));
     }
 
     #[test]
