@@ -4,11 +4,13 @@
  0x00009002     info about boot device
  0x00009010     memory map
  0x0000A000     BootStage2
- 0x0000B000     Kernel
-!!   0xFFFF     CURRENTLY MAX SIZE FOR KERNEL (20kb)
+ 0x0000B000     Protected-mode stub and pre-kernel entry at 0xB200
+ 0x00010000     BIOS real-mode stub (copied to 0x6000)
+ 0x00010200     Growing pre-kernel text, data and BSS; limit 0x60000
+ 0x00060000     BIOS/VESA bounce buffer
  0x00080000     Extended Bios Data Area
 >0x0009FFFF     end of EBDA
  0x000B8000     Video memory
 >0x000CFFFF
-(0x10000 65kb free for kernel stack)
+(0x70000 initial page tables)
  0x00E00000      Kernel Stack

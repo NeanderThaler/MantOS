@@ -41,12 +41,14 @@ The old `Kernel` object, shell, keyboard IRQ driver, timer, descriptor table, in
 - E820 count: `0x94000`, as a 16-bit value.
 - E820 entries: `0x94004`, fixed 24-byte records, at most 128 entries.
 - Initial page tables: `0x70000` through the tables used by `Loader64.cpp`.
-- Pre-kernel and BSS: below `0x70000`.
+- Protected-mode entry and BIOS thunk: `0xB000`–`0x10000`; the entry is at `0xB200`.
+- BIOS real-mode stub: linked at `0x10000`, copied to `0x6000`.
+- Growing pre-kernel text, data and BSS: `0x10200` up to, but not including, `0x60000`.
+- BIOS/VESA bounce buffer: `0x60000`; initial page tables remain at `0x70000`.
 - Selected 64-bit image: `0x100000`, maximum 40 MiB.
 - Pre-kernel stack: `0x02FE0000`–`0x03000000`, growing down from the top.
 - Selected-set word: `0x9004`.
 - RAM disk handoff: `0x9010` through `0x9047` (56 bytes).
-- BIOS real-mode stub: linked at `0x10000`, copied to `0x6000`; its bounce buffer is at `0x60000`.
 
 The Rust kernel has separate runtime memory, filesystem, interrupt, and driver code. USB and SATA (AHCI) boots use the BIOS source and a RAM disk snapshot. The snapshot is reserved from the memory allocator, and the kernel warns that its changes are lost at restart.
 
