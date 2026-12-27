@@ -268,9 +268,7 @@ bool copy_bios_partition(Fat32Reader& fat, Screen& screen, SerialPort& serial) {
             screen.replaceCurrentLine(progress);
         }
     }
-    for (uint64_t place = used; place < bytes; place += 4) {
-        *reinterpret_cast<uint32_t*>((uint32_t)(address + place)) = 0;
-    }
+    memory_zero_range(destination, used, bytes);
     uint8_t* handoff = reinterpret_cast<uint8_t*>(RAM_HANDOFF_ADDRESS);
     store64(handoff + 16, address);
     store64(handoff + 24, bytes);
