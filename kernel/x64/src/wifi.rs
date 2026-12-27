@@ -17,12 +17,12 @@ use mantos_core::wifi::{
     STATE_UNAVAILABLE,
 };
 
-use crate::drivers::qca9377::client::Service;
-use crate::drivers::qca9377::ieee80211::offers_wpa2_psk;
-use crate::drivers::qca9377::station::{
-    may_transmit, Handshake, JoinError, Network, Networks, Station,
+use qca9377::client::Service;
+use qca9377::ieee80211::offers_wpa2_psk;
+use qca9377::station::{
+    may_transmit, Handshake, JoinError, Network, Networks, Station, MAX_NETWORKS,
 };
-use crate::drivers::qca9377::station::MAX_NETWORKS;
+
 use crate::drivers::xhci::QcaTransport;
 use crate::fault::Console;
 use crate::process::{physical, Pc};
@@ -247,6 +247,11 @@ fn publish(networks: &Networks) {
     });
 }
 
+/// The lines of the driver which do not go through a writer.
+fn report(line: core::fmt::Arguments) {
+    let _ = Console.write_fmt(line);
+}
+
 /// Looks around. Errors are reported and returned.
 fn look(driver: &mut Driver) -> Result<(), i32> {
     let station = driver.station.as_mut().ok_or(ERROR_DEVICE)?;
@@ -426,7 +431,7 @@ pub fn start_station() {
         let Buffers { frame, messages, networks } = buffers;
         driver.networks = Some(networks);
         let station =
-            Station::start(transport, frame, messages, services, lengths, &mut Console)
+            Station::start(transport, frame, messages, services, lengths, report, &mut Console)
                 .and_then(|mut station| {
                     station.create()?;
                     Ok(station)
