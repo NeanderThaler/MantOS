@@ -9,7 +9,9 @@ use super::htt;
 use super::transport::Transport;
 use super::wmi_tlv::{self as wmi, Command};
 
+mod handshake;
 mod join;
+pub use handshake::{Handshake, Lost};
 pub use join::{may_transmit, JoinError};
 
 const FRAME_BYTES: usize = 4096;
@@ -47,6 +49,9 @@ const CHANNELS: [(u16, bool); 32] = [
     (5600, true), (5620, true), (5640, true), (5660, true), (5680, true),
     (5700, true),
 ];
+/// The limits which ath10k gives the firmware.
+const MAX_AMPDU: u8 = 64;
+const MAX_AMSDU: u8 = 3;
 const MAX_RSNE: usize = super::ieee80211::MAX_RSNE;
 const RSN_ELEMENT: u8 = 48;
 const MODE_11A: u32 = 0;
@@ -199,6 +204,7 @@ where
         station.initialize(log)?;
         let version = station.verify_htt_version()?;
         let _ = writeln!(log, "wifi: HTT {}.{}", version.major, version.minor);
+        station.set_up_receive()?;
         Ok(station)
     }
 
@@ -371,6 +377,22 @@ where
                 self.client.pause();
             }
         }
+    }
+
+    /// Tells the firmware how to hand over received data, as ath10k does
+    /// after the version check. Without this no data frame reaches the host.
+    fn set_up_receive(&mut self) -> Result<(), Failed> {
+        let mut ring = [0; htt::RX_RING_CFG_LEN];
+        let mut aggregation = [0; htt::AGGR_CFG_LEN];
+        htt::build_hl_rx_ring_config(&mut ring).map_err(|_| Failed("receive setup"))?;
+        htt::build_aggregation_config(&mut aggregation, MAX_AMPDU, MAX_AMSDU)
+            .map_err(|_| Failed("aggregation setup"))?;
+        for message in [&ring[..], &aggregation[..]] {
+            self.client
+                .send_htt(message, self.frame)
+                .map_err(|_| Failed("cannot set up receiving"))?;
+        }
+        Ok(())
     }
 
     fn initialize(&mut self, log: &mut impl Write) -> Result<(), Failed> {
@@ -893,9 +915,23 @@ pub(super) mod tests {
             .iter()
             .filter_map(|(_, frame)| {
                 let payload = &frame[super::super::htc::HEADER_LEN..];
-                wmi::find(&payload[4..], wmi::TAG_START_SCAN)
+                wmi::find(payload.get(4..)?, wmi::TAG_START_SCAN)
             })
             .collect();
+        // After the version check, the firmware is told how to receive.
+        let data: Vec<_> = transport
+            .writes
+            .iter()
+            .filter(|(endpoint, _)| *endpoint == client::USB_DATA_LP_OUT)
+            .map(|(_, frame)| (frame[super::super::htc::HEADER_LEN], frame.len()))
+            .collect();
+        assert_eq!(
+            data[1..],
+            [
+                (htt::HTT_H2T_MSG_TYPE_RX_RING_CFG, 8 + htt::RX_RING_CFG_LEN),
+                (htt::HTT_H2T_MSG_TYPE_AGGR_CFG, 8 + htt::AGGR_CFG_LEN),
+            ]
+        );
         assert_eq!(scans.len(), 2);
         assert_eq!(wmi::word(scans[0], 16), 13);
         assert_eq!(wmi::word(scans[1], 16), 19);

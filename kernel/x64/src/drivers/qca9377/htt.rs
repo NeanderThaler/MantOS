@@ -27,7 +27,7 @@ pub const RX_INDICATION_HDR_LEN: usize = 7;
 pub const RX_PPDU_LEN: usize = 36;
 pub const RX_PREFIX_LEN: usize = 4;
 pub const FW_RX_DESC_HL_LEN: usize = 4;
-pub const HL_RX_DESC_LEN: usize = 20;
+pub const HL_RX_INFO_LEN: usize = 4;
 pub const RX_FIXED_HEADER_LEN: usize = 1 + RX_INDICATION_HDR_LEN + RX_PPDU_LEN
     + RX_PREFIX_LEN
     + FW_RX_DESC_HL_LEN;
@@ -303,9 +303,9 @@ impl<'a> RxIndication<'a> {
 /// Parses an HL `RX_IND`, including its response header.
 ///
 /// The four-byte HL firmware descriptor is followed by the MPDU ranges and
-/// the 20-byte HL RX descriptor. The frame starts after `fw_desc.len` bytes
-/// measured from that descriptor, exactly as in ath10k's HL RX path. No 802.11
-/// frame-length validation is performed here.
+/// the HL RX descriptor, which is `fw_desc.len` bytes long: the information
+/// word, and the packet number if the frame has one. The frame follows, as in
+/// ath10k's HL RX path. No 802.11 frame-length validation is performed here.
 pub fn parse_hl_rx_ind(message: &[u8]) -> Result<RxIndication<'_>, Error> {
     let payload = response_payload(message, HTT_T2H_MSG_TYPE_RX_IND)?;
     let fixed_payload_len = RX_FIXED_HEADER_LEN - 1;
@@ -322,7 +322,8 @@ pub fn parse_hl_rx_ind(message: &[u8]) -> Result<RxIndication<'_>, Error> {
         len: payload[49],
         flags: payload[50],
     };
-    if usize::from(fw_desc.len) < HL_RX_DESC_LEN {
+    let desc_len = usize::from(fw_desc.len);
+    if desc_len < HL_RX_INFO_LEN {
         return Err(Error::InvalidLength);
     }
 
@@ -337,27 +338,21 @@ pub fn parse_hl_rx_ind(message: &[u8]) -> Result<RxIndication<'_>, Error> {
     if payload.len() < ranges_end {
         return Err(Error::TruncatedMessage);
     }
-    let desc_end = ranges_end
-        .checked_add(HL_RX_DESC_LEN)
-        .ok_or(Error::InvalidLength)?;
-    if payload.len() < desc_end {
-        return Err(Error::TruncatedMessage);
-    }
-
-    let frame_start = desc_end
-        .checked_add(usize::from(fw_desc.len) - HL_RX_DESC_LEN)
+    let frame_start = ranges_end
+        .checked_add(desc_len)
         .ok_or(Error::InvalidLength)?;
     if frame_start >= payload.len() {
         return Err(Error::TruncatedMessage);
     }
 
-    let desc = &payload[ranges_end..desc_end];
+    let desc = &payload[ranges_end..frame_start];
+    let word = |at: usize| if at + 4 <= desc.len() { get_u32(desc, at) } else { 0 };
     let rx_desc = HlRxDesc {
-        info: get_u32(desc, 0),
-        pn_31_0: get_u32(desc, 4),
-        pn_63_32: get_u32(desc, 8),
-        pn_95_64: get_u32(desc, 12),
-        pn_127_96: get_u32(desc, 16),
+        info: word(0),
+        pn_31_0: word(4),
+        pn_63_32: word(8),
+        pn_95_64: word(12),
+        pn_127_96: word(16),
     };
     Ok(RxIndication {
         peer_id,
@@ -705,6 +700,20 @@ mod tests {
     }
 
     #[test]
+    fn hl_rx_indication_takes_a_descriptor_without_a_packet_number() {
+        // As received for an unencrypted frame.
+        let mut message = rx_message(1, 20, 4);
+        message[50] = 4;
+        let frame = RX_FIXED_HEADER_LEN + 4 + 4;
+        message.truncate(frame);
+        message.extend_from_slice(&[8, 2, 0, 0]);
+        let parsed = parse_hl_rx_ind(&message).unwrap();
+        assert_eq!(parsed.frame, &[8, 2, 0, 0]);
+        assert_eq!(parsed.rx_desc.info, 0x0003_3abc);
+        assert_eq!(parsed.rx_desc.pn_31_0, 0);
+    }
+
+    #[test]
     fn hl_rx_indication_rejects_truncation_and_bad_lengths() {
         let message = rx_message(2, 20, 4);
         assert_eq!(
@@ -723,7 +732,8 @@ mod tests {
             parse_hl_rx_ind(&truncated_ranges),
             Err(Error::TruncatedMessage)
         );
-        let mut short_desc = rx_message(1, 19, 4);
+        let mut short_desc = rx_message(1, 20, 4);
+        short_desc[50] = 3;
         assert_eq!(
             parse_hl_rx_ind(&short_desc),
             Err(Error::InvalidLength)

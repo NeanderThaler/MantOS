@@ -8,6 +8,7 @@ pub const PEER_TYPE_DEFAULT: u32 = 0;
 pub const PEER_TYPE_BSS: u32 = 1;
 pub const KEY_GROUP: u32 = 1;
 pub const KEY_TX_USAGE: u32 = 2;
+pub const CIPHER_NONE: u32 = 0;
 pub const CIPHER_AES_CCM: u32 = 4;
 pub const PEER_AUTHORIZE: u32 = 3;
 pub const PEER_AMPDU: u32 = 2;

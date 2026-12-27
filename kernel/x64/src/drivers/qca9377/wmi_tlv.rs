@@ -23,6 +23,8 @@ pub const VDEV_START_RESP_EVENT: u32 = 0x5001;
 pub const VDEV_STOPPED_EVENT: u32 = 0x5002;
 pub const VDEV_INSTALL_KEY_COMPLETE_EVENT: u32 = 0x5003;
 pub const PEER_ASSOC_CONF_EVENT: u32 = 0x6006;
+pub const PEER_STA_KICKOUT_EVENT: u32 = 0x6001;
+pub const ROAM_EVENT: u32 = 0xb001;
 pub const MGMT_RX_EVENT: u32 = 0x7001;
 
 pub const ARRAY_UINT32: u16 = 0x10;
@@ -35,6 +37,7 @@ pub const TAG_WLAN_HOST_MEM_REQ: u16 = 0x22;
 pub const TAG_READY: u16 = 0x23;
 pub const TAG_SCAN_EVENT: u16 = 0x24;
 pub const TAG_VDEV_START_RESPONSE: u16 = 0x28;
+pub const TAG_VDEV_INSTALL_KEY_COMPLETE: u16 = 0x2a;
 pub const TAG_MGMT_RX: u16 = 0x2c;
 pub const TAG_INIT: u16 = 0x4a;
 pub const TAG_RESOURCE_CONFIG: u16 = 0x4b;

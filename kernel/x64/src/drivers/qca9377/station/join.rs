@@ -1,5 +1,5 @@
 //! Joining a network: the access point's channel, authentication and
-//! association.
+//! association. The key handshake follows in `handshake`.
 //!
 //! The order of the firmware commands is that of ath10k with mac80211. This
 //! firmware has no management transmit command, so ath10k sends such frames
@@ -7,7 +7,7 @@
 
 use core::fmt::Write;
 
-use super::{Failed, Network, Station, CHANNELS, VDEV};
+use super::{Failed, Handshake, Network, Station, CHANNELS, VDEV};
 use crate::drivers::qca9377::association::{self, PeerAssoc};
 use crate::drivers::qca9377::client;
 use crate::drivers::qca9377::htt;
@@ -26,8 +26,8 @@ const TX_POSTPONED: u16 = 1 << 11;
 const AUTHENTICATION: u8 = 0xb0;
 const ASSOCIATION_REQUEST: u8 = 0x00;
 const ASSOCIATION_RESPONSE: u8 = 0x10;
-const DEAUTHENTICATION: u8 = 0xc0;
-const DISASSOCIATION: u8 = 0xa0;
+pub(super) const DEAUTHENTICATION: u8 = 0xc0;
+pub(super) const DISASSOCIATION: u8 = 0xa0;
 /// Reason of a deauthentication: the station leaves.
 const LEAVING: u16 = 3;
 
@@ -57,10 +57,18 @@ const MANAGEMENT_BYTES: usize = 256;
 /// What is set up at the firmware and at the access point.
 pub(super) struct State {
     started: bool,
-    peer: Option<[u8; 6]>,
+    pub(super) peer: Option<[u8; 6]>,
+    /// The number of the access point in the data messages of the firmware.
+    pub(super) peer_id: u16,
     /// The access point knows the station.
-    authenticated: bool,
+    pub(super) authenticated: bool,
     up: bool,
+    /// Which keys the firmware has: the pairwise key, and one bit for each
+    /// number of a group key.
+    pub(super) pairwise: bool,
+    pub(super) groups: u8,
+    /// The keys are installed and the access point's data is let through.
+    pub(super) connected: bool,
     sequence: u16,
     frame_number: u16,
 }
@@ -70,8 +78,12 @@ impl State {
         Self {
             started: false,
             peer: None,
+            peer_id: 0,
             authenticated: false,
             up: false,
+            pairwise: false,
+            groups: 0,
+            connected: false,
             sequence: 0,
             frame_number: 0,
         }
@@ -85,6 +97,8 @@ pub enum JoinError {
     NoAnswer,
     /// It answered with this status, or ended the connection with this reason.
     Refused(u16),
+    /// It did not accept the proof of the password.
+    WrongPassword,
     /// The stick or its firmware did not do what was asked.
     Failed(&'static str),
 }
@@ -98,14 +112,12 @@ impl From<Failed> for JoinError {
 pub struct Association {
     /// The number which the access point gave the station.
     pub aid: u16,
-    /// The number of the access point in the data messages of the firmware.
-    pub peer_id: u16,
 }
 
 /// The start of a management frame; enough for the fields which are read.
-struct Answer {
-    bytes: [u8; 32],
-    length: usize,
+pub(super) struct Answer {
+    pub(super) bytes: [u8; 32],
+    pub(super) length: usize,
 }
 
 /// Whether a station may transmit on this frequency without looking for radar.
@@ -117,52 +129,26 @@ impl<T: Transport> Station<'_, T>
 where
     T::Error: core::fmt::Debug,
 {
-    /// Authenticates and associates with the access point. What an earlier try
-    /// has set up is taken back first, and also if this one fails.
+    /// Connects to the access point: authentication, association and the key
+    /// handshake, after which `handshake` has the keys. What an earlier try has
+    /// set up is taken back first, and also if this one fails.
     pub fn join(
         &mut self,
         network: &Network,
         rsne: &[u8],
+        handshake: &mut dyn Handshake,
         log: &mut impl Write,
     ) -> Result<Association, JoinError> {
         self.leave(log);
-        let joined = self.associate(network, rsne, log);
+        let joined = self.associate(network, rsne, log).and_then(|association| {
+            let _ = writeln!(log, "wifi: associated, number {}", association.aid);
+            self.exchange_keys(handshake, log)?;
+            Ok(association)
+        });
         if joined.is_err() {
             self.leave(log);
         }
         joined
-    }
-
-    /// Reads what the firmware has sent meanwhile; without this it stops after
-    /// a while. Returns the reason if the access point ended the connection,
-    /// which is then taken back.
-    pub fn listen(&mut self, log: &mut impl Write) -> Result<Option<u16>, Failed> {
-        // Bounded, so that a busy network does not keep the caller.
-        for _ in 0..32 {
-            match self.queued() {
-                Some((client::Service::Wmi, wmi::MGMT_RX_EVENT, length)) => {
-                    let Some(peer) = self.joined.peer else { continue };
-                    let Some(found) = self.from_access_point(length, &peer) else { continue };
-                    if matches!(found.bytes[0], DEAUTHENTICATION | DISASSOCIATION)
-                        && found.length >= 26
-                    {
-                        self.joined.authenticated = false;
-                        self.leave(log);
-                        return Ok(Some(u16::from_le_bytes([found.bytes[24], found.bytes[25]])));
-                    }
-                }
-                Some((client::Service::Htt, _, length)) => {
-                    self.report_transmission(length, log);
-                }
-                Some(_) => {}
-                None => {
-                    if !self.receive_message()? {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(None)
     }
 
     /// Ends the connection, or what there is of one. Errors are only reported,
@@ -173,12 +159,23 @@ where
             self.remove_message(0);
         }
         let mut failed = false;
+        self.joined.connected = false;
+        // Keys which stay behind can upset the firmware, so they go first.
+        for index in 0..4 {
+            if self.joined.groups & 1 << index != 0 {
+                failed |= self.remove_key(index, association::KEY_GROUP, log).is_err();
+            }
+        }
+        self.joined.groups = 0;
+        if core::mem::take(&mut self.joined.pairwise) {
+            failed |= self.remove_key(0, 0, log).is_err();
+        }
         if let Some(peer) = self.joined.peer {
             if core::mem::take(&mut self.joined.authenticated) {
                 let mut frame = [0; 26];
                 self.header(&mut frame, DEAUTHENTICATION, &peer);
                 frame[24..26].copy_from_slice(&LEAVING.to_le_bytes());
-                failed |= self.transmit(&frame, TX_MANAGEMENT).is_err();
+                failed |= self.transmit(&frame, TX_MANAGEMENT, TX_MANAGEMENT_CLASS).is_err();
             }
             if core::mem::take(&mut self.joined.up) {
                 let mut bytes = [0; 32];
@@ -322,10 +319,11 @@ where
         association::vdev_up(&mut command, VDEV, u32::from(response.aid), &bssid);
         self.joined.up = true;
         self.send(command)?;
-        Ok(Association { aid: response.aid, peer_id })
+        self.joined.peer_id = peer_id;
+        Ok(Association { aid: response.aid })
     }
 
-    fn next_sequence(&mut self) -> u16 {
+    pub(super) fn next_sequence(&mut self) -> u16 {
         self.joined.sequence = (self.joined.sequence + 1) & 0x0fff;
         self.joined.sequence
     }
@@ -340,13 +338,14 @@ where
         frame[22..24].copy_from_slice(&sequence.to_le_bytes());
     }
 
-    /// Gives the firmware a frame to send.
-    fn transmit(&mut self, frame: &[u8], flags: u8) -> Result<(), Failed> {
+    /// Gives the firmware a frame to send and returns the number under which
+    /// it reports about it.
+    pub(super) fn transmit(&mut self, frame: &[u8], flags: u8, class: u16) -> Result<u16, Failed> {
         let mut message = [0; htt::TX_FRAME_PREFIX_LEN + MANAGEMENT_BYTES];
         self.joined.frame_number = self.joined.frame_number.wrapping_add(1) & 0x3ff;
         let descriptor = htt::TxDescriptor {
             flags0: flags,
-            flags1: VDEV as u16 | TX_MANAGEMENT_CLASS | TX_POSTPONED,
+            flags1: VDEV as u16 | class | TX_POSTPONED,
             len: u16::try_from(frame.len()).map_err(|_| Failed("frame too long"))?,
             id: self.joined.frame_number,
             frags_paddr: 0,
@@ -356,11 +355,12 @@ where
             .map_err(|_| Failed("frame too long"))?;
         self.client
             .send_htt(&message[..length], self.frame)
-            .map_err(|_| Failed("cannot send a frame"))
+            .map_err(|_| Failed("cannot send a frame"))?;
+        Ok(descriptor.id)
     }
 
     /// The oldest queued message, events first.
-    fn queued(&mut self) -> Option<(client::Service, u32, usize)> {
+    pub(super) fn queued(&mut self) -> Option<(client::Service, u32, usize)> {
         [client::Service::Wmi, client::Service::Htt].into_iter().find_map(|service| {
             self.take_message(service, None).map(|(id, length)| (service, id, length))
         })
@@ -369,7 +369,7 @@ where
     /// The next message of the firmware, if one has arrived: its service, its
     /// event number and its length in `frame`. Waits a while otherwise. Taking
     /// them one by one keeps the queue from filling up.
-    fn incoming(&mut self) -> Result<Option<(client::Service, u32, usize)>, Failed> {
+    pub(super) fn incoming(&mut self) -> Result<Option<(client::Service, u32, usize)>, Failed> {
         if let Some(message) = self.queued() {
             return Ok(Some(message));
         }
@@ -380,7 +380,7 @@ where
     }
 
     /// Reports what the firmware says about a sent frame.
-    fn report_transmission(&self, length: usize, log: &mut impl Write) {
+    pub(super) fn report_transmission(&self, length: usize, log: &mut impl Write) {
         if let Ok(completion) = htt::parse_tx_completion(&self.frame[..length]) {
             let status = completion.flags & 7;
             if status != 0 {
@@ -390,7 +390,7 @@ where
     }
 
     /// Waits for this event of the firmware.
-    fn event_within(&mut self, wanted: u32, log: &mut impl Write) -> Result<usize, Failed> {
+    pub(super) fn event_within(&mut self, wanted: u32, log: &mut impl Write) -> Result<usize, Failed> {
         let start = self.client.now();
         while self.client.now().wrapping_sub(start) < FIRMWARE_TIME {
             match self.incoming()? {
@@ -426,7 +426,7 @@ where
         log: &mut impl Write,
     ) -> Result<Answer, JoinError> {
         for _ in 0..ATTEMPTS {
-            self.transmit(frame, TX_MANAGEMENT)?;
+            self.transmit(frame, TX_MANAGEMENT, TX_MANAGEMENT_CLASS)?;
             let start = self.client.now();
             while self.client.now().wrapping_sub(start) < ANSWER_TIME {
                 match self.incoming()? {
@@ -456,7 +456,7 @@ where
 
     /// The management frame in this receive event, if it is from the access
     /// point to this station.
-    fn from_access_point(&self, length: usize, bssid: &[u8; 6]) -> Option<Answer> {
+    pub(super) fn from_access_point(&self, length: usize, bssid: &[u8; 6]) -> Option<Answer> {
         let elements = &self.frame[..length];
         let head = wmi::find(elements, wmi::TAG_MGMT_RX).filter(|head| head.len() >= 24)?;
         let frame = wmi::find(elements, wmi::ARRAY_BYTE)?;
@@ -475,7 +475,9 @@ mod tests {
     extern crate std;
 
     use super::super::tests::*;
+    use super::super::Lost;
     use super::*;
+    use mantos_core::net::wpa::{self, Response};
     use crate::drivers::qca9377::htc::{self, SERVICE_HTT_DATA, SERVICE_WMI_CONTROL};
     use std::collections::VecDeque;
     use std::string::String;
@@ -493,6 +495,33 @@ mod tests {
         Accepts,
         Refuses,
         Silent,
+        /// It does not accept the answer to the first key message.
+        BadPassword,
+        /// Another station sends a first key message before it does.
+        Intruder,
+    }
+
+    /// Key information of the messages of the access point.
+    const MESSAGE_1: u16 = 0x008a;
+    const MESSAGE_3: u16 = 0x13ca;
+    const GROUP_1: u16 = 0x1382;
+
+    /// Answers like the supplicant: the reply names the message's number.
+    struct Keys;
+
+    impl Handshake for Keys {
+        fn receive(&mut self, frame: &[u8], reply: &mut [u8]) -> Result<Response, wpa::Error> {
+            let info = u16::from_be_bytes([frame[5], frame[6]]);
+            let group = |index| Some(wpa::GroupKey { key: [2; 16], index, transmit: false, rsc: 0 });
+            let (number, pairwise, group) = match info {
+                MESSAGE_1 => (2, None, None),
+                MESSAGE_3 => (4, Some([1; 16]), group(1)),
+                GROUP_1 => (6, None, group(2)),
+                _ => return Err(wpa::Error::BadMic),
+            };
+            reply[0] = number;
+            Ok(Response { reply_length: 10, pairwise, group })
+        }
     }
 
     /// The firmware and an access point, which answer what is sent to them.
@@ -503,6 +532,8 @@ mod tests {
         /// The commands and the kinds of the sent frames, in order.
         commands: Vec<u32>,
         frames: Vec<u8>,
+        /// The numbers and descriptor flags of the sent key messages.
+        key_messages: Vec<(u8, u8)>,
     }
 
     /// The buffers which a station borrows.
@@ -542,9 +573,12 @@ mod tests {
 
     impl AccessPoint {
         fn new(behaviour: Behaviour) -> Self {
+            // The mock gives no credits back, so it grants enough at once.
+            let mut ready = ready();
+            ready[htc::HEADER_LEN + 2] = 200;
             Self {
                 replies: [
-                    ready(),
+                    ready,
                     connected(SERVICE_HTT_DATA, 3),
                     connected(SERVICE_WMI_CONTROL, 2),
                     service_ready(),
@@ -556,6 +590,42 @@ mod tests {
                 now: 0,
                 commands: vec![],
                 frames: vec![],
+                key_messages: vec![],
+            }
+        }
+
+        /// A data message of the firmware with a key message of this station.
+        fn key_message(&mut self, from: [u8; 6], info: u16) {
+            let mut message = vec![0; 56];
+            message[0] = htt::HTT_T2H_MSG_TYPE_RX_IND;
+            message[2] = 7; // The number of the access point.
+            message[7] = 1; // One range of frames.
+            message[50] = 4; // Only the information word of the descriptor.
+            message[53] = 1; // The range is good.
+            message.extend_from_slice(&[0; 4]);
+            let mut frame = vec![0; 24];
+            frame[0] = 0x08;
+            frame[1] = 0x02;
+            frame[4..10].copy_from_slice(&OWN);
+            frame[10..16].copy_from_slice(&from);
+            frame.extend_from_slice(&ieee80211::LLC_SNAP_EAPOL);
+            let mut eapol = [0; 99];
+            eapol[5..7].copy_from_slice(&info.to_be_bytes());
+            frame.extend_from_slice(&eapol);
+            message.extend(frame);
+            self.replies.push_back(super::super::tests::frame(3, &message));
+        }
+
+        fn key_reply(&mut self, frame: &[u8], flags: u8) {
+            let number = frame[32];
+            self.key_messages.push((number, flags));
+            match (self.behaviour, number) {
+                (Behaviour::BadPassword, 2) if self.key_messages.len() < 4 => {
+                    self.key_message(AP, MESSAGE_1);
+                }
+                (Behaviour::BadPassword, 2) => self.management(DEAUTHENTICATION, &[15, 0]),
+                (_, 2) => self.key_message(AP, MESSAGE_3),
+                _ => {}
             }
         }
 
@@ -600,6 +670,15 @@ mod tests {
                         .push_back(wmi_event(wmi::VDEV_START_RESP_EVENT, &response));
                 } else if command == wmi::VDEV_STOP {
                     self.replies.push_back(wmi_event(wmi::VDEV_STOPPED_EVENT, &[]));
+                } else if command == wmi::VDEV_UP {
+                    if self.behaviour == Behaviour::Intruder {
+                        self.key_message([2, 0, 0, 0, 0, 9], MESSAGE_1);
+                    }
+                    self.key_message(AP, MESSAGE_1);
+                } else if command == wmi::VDEV_INSTALL_KEY {
+                    let event = element(wmi::TAG_VDEV_INSTALL_KEY_COMPLETE, &[0; 24]);
+                    self.replies
+                        .push_back(wmi_event(wmi::VDEV_INSTALL_KEY_COMPLETE_EVENT, &event));
                 } else if command == wmi::PEER_CREATE {
                     let mut map = [0; 12];
                     map[0] = htt::HTT_T2H_MSG_TYPE_PEER_MAP;
@@ -609,12 +688,19 @@ mod tests {
                 }
             } else if payload[0] == htt::HTT_H2T_MSG_TYPE_TX_FRM {
                 let sent = &payload[htt::TX_FRAME_PREFIX_LEN..];
+                if sent[0] == 0x08 {
+                    self.key_reply(sent, payload[1]);
+                    return Ok(data.len());
+                }
                 assert_eq!(payload[1], TX_MANAGEMENT);
                 self.frames.push(sent[0]);
                 match (self.behaviour, sent[0]) {
                     (Behaviour::Silent, _) => {}
                     (_, AUTHENTICATION) => self.management(AUTHENTICATION, &[0, 0, 2, 0, 0, 0]),
-                    (Behaviour::Accepts, ASSOCIATION_REQUEST) => {
+                    (
+                        Behaviour::Accepts | Behaviour::BadPassword | Behaviour::Intruder,
+                        ASSOCIATION_REQUEST,
+                    ) => {
                         self.management(ASSOCIATION_RESPONSE, &[0x31, 4, 0, 0, 5, 0xc0]);
                     }
                     (Behaviour::Refuses, ASSOCIATION_REQUEST) => {
@@ -660,7 +746,7 @@ mod tests {
     }
 
     /// Joins twice: the second try shows that the first one was taken back.
-    fn join_twice(behaviour: Behaviour) -> (Vec<Result<(u16, u16), JoinError>>, AccessPoint) {
+    fn join_twice(behaviour: Behaviour) -> (Vec<Result<u16, JoinError>>, AccessPoint) {
         let mut transport = AccessPoint::new(behaviour);
         let mut buffers = Buffers::new();
         let mut log = String::new();
@@ -668,8 +754,8 @@ mod tests {
         let results = (0..2)
             .map(|_| {
                 station
-                    .join(&network(2437), &RSNE, &mut log)
-                    .map(|joined| (joined.aid, joined.peer_id))
+                    .join(&network(2437), &RSNE, &mut Keys, &mut log)
+                    .map(|joined| joined.aid)
             })
             .collect();
         drop(station);
@@ -677,23 +763,99 @@ mod tests {
     }
 
     #[test]
-    fn join_authenticates_associates_and_sets_the_device_up() {
+    fn join_connects_and_a_second_join_takes_the_first_back() {
         let (results, transport) = join_twice(Behaviour::Accepts);
-        assert_eq!(results, [Ok((5, 7)), Ok((5, 7))]);
+        assert_eq!(results, [Ok(5), Ok(5)]);
         let first = [
             wmi::VDEV_START_REQUEST,
             wmi::PEER_CREATE,
             wmi::PEER_ASSOC,
             wmi::VDEV_UP,
+            wmi::VDEV_INSTALL_KEY,
+            wmi::VDEV_INSTALL_KEY,
+            wmi::PEER_SET_PARAM,
         ];
-        let left = [wmi::VDEV_DOWN, wmi::PEER_DELETE, wmi::VDEV_STOP];
+        // The group key and the pairwise key are taken away first.
+        let left = [
+            wmi::VDEV_INSTALL_KEY,
+            wmi::VDEV_INSTALL_KEY,
+            wmi::VDEV_DOWN,
+            wmi::PEER_DELETE,
+            wmi::VDEV_STOP,
+        ];
         // The commands of the start come first.
-        let sent = &transport.commands[transport.commands.len() - 11..];
+        let sent = &transport.commands[transport.commands.len() - 19..];
         assert_eq!(sent, [&first[..], &left[..], &first[..]].concat());
         assert_eq!(
             transport.frames,
             [0xb0, 0x00, DEAUTHENTICATION, 0xb0, 0x00]
         );
+        // Key messages are data frames which the firmware does not encrypt.
+        let unencrypted = 1 << 5 | 1 << 2 | 1;
+        assert_eq!(
+            transport.key_messages,
+            [(2, unencrypted), (4, unencrypted), (2, unencrypted), (4, unencrypted)]
+        );
+    }
+
+    #[test]
+    fn a_wrong_password_is_told_apart_from_a_refusal() {
+        let (results, transport) = join_twice(Behaviour::BadPassword);
+        assert_eq!(results[0], Err(JoinError::WrongPassword));
+        assert!(!transport.commands.contains(&wmi::VDEV_INSTALL_KEY));
+        assert_eq!(transport.commands.last(), Some(&wmi::VDEV_STOP));
+    }
+
+    #[test]
+    fn a_key_message_of_another_station_is_not_answered() {
+        let (results, transport) = join_twice(Behaviour::Intruder);
+        assert_eq!(results, [Ok(5), Ok(5)]);
+        assert_eq!(transport.key_messages.len(), 4);
+    }
+
+    #[test]
+    fn a_new_group_key_is_installed_and_answered_encrypted() {
+        let mut transport = AccessPoint::new(Behaviour::Accepts);
+        let mut buffers = Buffers::new();
+        let mut log = String::new();
+        let mut station = buffers.station(&mut transport, &mut log);
+        station.join(&network(2437), &RSNE, &mut Keys, &mut log).unwrap();
+        station.client.transport_mut().key_message(AP, GROUP_1);
+        assert_eq!(station.listen(Some(&mut Keys), &mut log).unwrap(), None);
+        assert!(station.is_connected());
+        drop(station);
+        assert_eq!(transport.key_messages.last(), Some(&(6, 1 << 5 | 1)));
+        assert_eq!(transport.commands.last(), Some(&wmi::VDEV_INSTALL_KEY));
+    }
+
+    #[test]
+    fn a_lost_connection_is_noticed_and_taken_back() {
+        for (lost, event) in [
+            (Lost::Ended(3), None),
+            (Lost::Silence, Some((wmi::ROAM_EVENT, [0, 0, 0, 0, 2, 0, 0, 0]))),
+            (Lost::Silence, Some((wmi::PEER_STA_KICKOUT_EVENT, [2, 0, 0, 0, 0, 2, 0, 0]))),
+            (Lost::NewKeys, Some((0, [0; 8]))),
+        ] {
+            let mut transport = AccessPoint::new(Behaviour::Accepts);
+            let mut buffers = Buffers::new();
+            let mut log = String::new();
+            let mut station = buffers.station(&mut transport, &mut log);
+            station.join(&network(2437), &RSNE, &mut Keys, &mut log).unwrap();
+            assert!(station.is_connected());
+            let transport_now = station.client.transport_mut();
+            match event {
+                None => transport_now.management(DEAUTHENTICATION, &[3, 0]),
+                Some((0, _)) => transport_now.key_message(AP, MESSAGE_1),
+                Some((id, value)) => {
+                    let value = element(wmi::TAG_MGMT_RX, &value);
+                    transport_now.replies.push_back(wmi_event(id, &value));
+                }
+            }
+            assert_eq!(station.listen(Some(&mut Keys), &mut log).unwrap(), Some(lost));
+            assert!(!station.is_connected());
+            drop(station);
+            assert_eq!(transport.commands.last(), Some(&wmi::VDEV_STOP));
+        }
     }
 
     #[test]
@@ -702,15 +864,15 @@ mod tests {
         let mut buffers = Buffers::new();
         let mut log = String::new();
         let mut station = buffers.station(&mut transport, &mut log);
-        station.join(&network(2437), &RSNE, &mut log).unwrap();
+        station.join(&network(2437), &RSNE, &mut Keys, &mut log).unwrap();
         // More than the queue holds arrives while nobody waits for it.
         for _ in 0..12 {
             station.client.transport_mut().management(0x80, &[0; 12]);
         }
-        assert_eq!(station.listen(&mut log).unwrap(), None);
+        assert_eq!(station.listen(None, &mut log).unwrap(), None);
         station.client.transport_mut().management(DEAUTHENTICATION, &[15, 0]);
-        assert_eq!(station.listen(&mut log).unwrap(), Some(15));
-        assert_eq!(station.listen(&mut log).unwrap(), None);
+        assert_eq!(station.listen(None, &mut log).unwrap(), Some(Lost::Ended(15)));
+        assert_eq!(station.listen(None, &mut log).unwrap(), None);
         drop(station);
         assert_eq!(transport.commands.last(), Some(&wmi::VDEV_STOP));
         // The access point ended it, so nothing is said to it.

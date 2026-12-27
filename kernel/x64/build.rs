@@ -7,6 +7,8 @@
 
 use std::{env, fs, path::PathBuf};
 
+mod pack;
+
 fn main() {
     println!("cargo:rerun-if-changed=src/arch/x86_64/entry.o");
     println!("cargo:rerun-if-env-changed=MANTOS_QCA_FIRMWARE");
@@ -16,11 +18,18 @@ fn main() {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    println!("cargo:rerun-if-changed=pack.rs");
     for name in ["firmware.bin", "board.bin"] {
         let source = PathBuf::from(&folder).join(name);
         println!("cargo:rerun-if-changed={}", source.display());
-        fs::copy(&source, out.join(name)).unwrap_or_else(|error| {
-            panic!("cannot copy {}: {error}", source.display())
+        let mut data = fs::read(&source).unwrap_or_else(|error| {
+            panic!("cannot read {}: {error}", source.display())
+        });
+        if name == "board.bin" {
+            data = pack::pack(&data);
+        }
+        fs::write(out.join(name), data).unwrap_or_else(|error| {
+            panic!("cannot write {name}: {error}")
         });
     }
     println!("cargo:rustc-cfg=qca_firmware");

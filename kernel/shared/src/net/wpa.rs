@@ -27,6 +27,16 @@ pub const WPA2_PSK_RSNE: [u8; 22] = [
 /// A reply buffer of this size is always big enough.
 pub const MAX_REPLY: usize = HEADER + MAX_RSNE;
 
+/// Overwrites a secret with zeroes. The writes are volatile, so that they are
+/// not left out although nothing reads the bytes afterwards.
+pub fn wipe(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: The reference is valid for this write.
+        unsafe { core::ptr::write_volatile(byte, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// Derives the WPA2 pairwise master key from a passphrase and SSID.
 ///
 /// PBKDF2-HMAC-SHA1 uses 4096 rounds and two 20-byte blocks for a 32-byte PMK.
@@ -143,6 +153,22 @@ pub struct Supplicant<R: FnMut(&mut [u8]) = fn(&mut [u8])> {
     replay: Option<u64>,
     /// The group keys handed out so far, by key ID.
     groups: [Option<[u8; 16]>; 4],
+}
+
+/// The keys do not outlive the connection.
+impl<R: FnMut(&mut [u8])> Drop for Supplicant<R> {
+    fn drop(&mut self) {
+        wipe(&mut self.pmk);
+        for secret in [&mut self.snonce].into_iter().flatten() {
+            wipe(secret);
+        }
+        for secret in [&mut self.ptk].into_iter().flatten() {
+            wipe(secret);
+        }
+        for secret in self.groups.iter_mut().flatten() {
+            wipe(secret);
+        }
+    }
 }
 
 impl<R: FnMut(&mut [u8])> Supplicant<R> {

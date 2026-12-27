@@ -292,7 +292,7 @@ Each process has one fixed table entry with a unique identifier and a small ring
 
 ## Wireless networks (Galaxy Tab and PC)
 
-These calls work in tablet images with the Broadcom Wi-Fi firmware and in PC kernels with the [firmware of the QCA9377 USB stick](qca9377-firmware.md). The Pi returns `-1`; a kernel without firmware, or a PC without the stick, reports `WIFI_STATE_UNAVAILABLE`. On the PC a connection is not complete yet: the key handshake is missing, so a join ends with an error. Scan and connect are asynchronous: the calls only queue work for the wireless thread and never wait for firmware or a WPA handshake.
+These calls work in tablet images with the Broadcom Wi-Fi firmware and in PC kernels with the [firmware of the QCA9377 USB stick](qca9377-firmware.md). The Pi returns `-1`; a kernel without firmware, or a PC without the stick, reports `WIFI_STATE_UNAVAILABLE`. On the PC a connection carries no data yet: there is no network adapter over it. Scan and connect are asynchronous: the calls only queue work for the wireless thread and never wait for firmware or a WPA handshake.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |

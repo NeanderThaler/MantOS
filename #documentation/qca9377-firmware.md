@@ -53,6 +53,9 @@ OTP image. It preserves the other IEs and the AVM board data. WLAN and OTP must
 start with `SGMT`; board data must be exactly 8124 bytes. Input and output sizes
 and SHA-256 hashes are checked before either output is replaced.
 
+The kernel image has little room left, so [`pack.rs`](../kernel/x64/pack.rs)
+leaves the runs of zeros out of the board data during the build.
+
 **Use a clean build after creating or changing the firmware pair.** The Makefile
 does not list these files as dependencies, so an incremental `make kernel64_image`
 can reuse a stale kernel. `make clean` followed by `make kernel64_image` avoids
@@ -94,8 +97,11 @@ Earlier hardware runs on MantOS PC 43 with the AVM stick verified the mode switc
 from `057c:62ff` to `057c:8602`, firmware startup, and that its MAC address was
 read. A clean scan of both bands was verified on 2026-12-27 with two runs, and the
 same day authentication and association with a WPA2 access point on 2.4 GHz,
-twice in one boot. The WPA2 key handshake, data transfer, 5 GHz joining, MantOS
-network-adapter integration, and file-based firmware loading remain untested.
+twice in one boot. Also that day, joins on 2.4 GHz completed the WPA2 key
+handshake: the connection was still reported after 75 s, and a second join in the
+same boot worked. Data transfer, joining on 5 GHz (the access point tried offers
+5 GHz only on a channel with radar detection), the MantOS network adapter and
+file-based firmware loading remain untested.
 
 A scan logs one line per band with the number of networks, and errors or
 unexpected endings, but no network names or addresses. The station device is not
@@ -118,9 +124,19 @@ over HTT with the management transmit mode
 [`ath10k_htt_tx_hl`](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath10k/htt_tx.c)).
 On 5 GHz, channels with radar detection (5250 to 5730 MHz) are only listened to.
 
-The key handshake is not implemented. The access point ends each association
-after about four seconds with reason 15 (handshake timeout), and no HTT data
-message has been seen from the firmware by then.
+Before the first message, the receive ring and the frame aggregation are
+configured over HTT, as `ath10k_htt_setup` does. Received frames then arrive as
+indications with a short descriptor, without a packet number.
+
+The WPA2 handshake is the [shared supplicant](../kernel/shared/src/net/wpa.rs)
+with a nonce from the processor's random source; without that source a join is
+refused. Only frames of the joined access point are accepted. The status reports
+`connected` once the pairwise and group keys are installed and the peer is
+authorized. A change of the group key is answered while connected. A new
+handshake of the pairwise key is not: it ends the connection. A connection which
+the access point ends, or for which the firmware reports lost beacons, changes
+the status to an error. These losses are covered by host tests only. A scan ends
+the connection.
 
 A successful start should report `QCA9377 Wi-Fi`, `wifi: firmware started` and
 the scan result of each band. USB ID `057c:62ff` alone does not prove

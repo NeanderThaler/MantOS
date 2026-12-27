@@ -1515,6 +1515,10 @@ impl Controller {
         loop {
             self.poll_inner();
             if let Some(moved) = self.qca_done(address)? {
+                // A command which installs a key must not stay here.
+                for offset in 0..data.len() {
+                    store(buffer, offset, 0u8);
+                }
                 return Ok(moved);
             }
             if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
