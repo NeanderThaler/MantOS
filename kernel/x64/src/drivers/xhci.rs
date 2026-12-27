@@ -1128,12 +1128,11 @@ impl Controller {
         {
             return Err(Error::Descriptor);
         }
-        let mut descriptor = [0u8; QCA_BUFFER_BYTES];
-        for (index, byte) in descriptor[..total].iter_mut().enumerate() {
-            *byte = load::<u8>(buffer, index);
-        }
-        let found = find_avm_endpoints(&descriptor[..total], speed)?
-            .ok_or(Error::Unsupported)?;
+        // Read where the controller put it: a copy of a page would not fit the stack well.
+        // SAFETY: `total` fits the page, and the transfer into it is done.
+        let descriptor =
+            unsafe { core::slice::from_raw_parts(pointer::<u8>(buffer, 0), total) };
+        let found = find_avm_endpoints(descriptor, speed)?.ok_or(Error::Unsupported)?;
         let block = physical::allocate_block(BUFFER_ORDER)
             .map(|pointer| pointer as u64 - physical::DIRECT_MAP)
             .ok_or(Error::Buffer)?;
@@ -1261,11 +1260,10 @@ impl Controller {
         {
             return None;
         }
-        let mut descriptor = [0u8; QCA_BUFFER_BYTES];
-        for (index, byte) in descriptor[..total].iter_mut().enumerate() {
-            *byte = load::<u8>(buffer, index);
-        }
-        let layout = parse_qca_descriptor(&descriptor[..total], speed)?;
+        // SAFETY: As in `switch_avm`; the layout keeps nothing of the page.
+        let descriptor =
+            unsafe { core::slice::from_raw_parts(pointer::<u8>(buffer, 0), total) };
+        let layout = parse_qca_descriptor(descriptor, speed)?;
         let mut endpoints: [Option<QcaEndpoint>; 32] = [const { None }; 32];
         let mut add = 1u32;
         let mut last = 1u32;
@@ -2011,6 +2009,24 @@ pub fn start() {
     }
 }
 
+/// Sets up the controller and the devices at its ports; returns the interface
+/// of a storage device. Never inlined: listing the devices takes much stack,
+/// which has to be free again before the Wi-Fi stick is started.
+#[inline(never)]
+fn take_over() -> Result<Option<u8>, &'static str> {
+    let opened = open()?;
+    // SAFETY: Only `report` calls this, once, and nothing else reads the
+    // controller before `READY` is set.
+    let controller = unsafe { (*core::ptr::addr_of_mut!(CONTROLLER)).insert(opened) };
+    controller.scan();
+    for index in 0..MAX_INPUTS {
+        controller.arm(index);
+    }
+    let interface = controller.disk.as_ref().map(|disk| disk.interface);
+    READY.store(true, Ordering::Release);
+    Ok(interface)
+}
+
 /// Takes the controller over and prints the devices at its ports. Once only.
 pub fn report() {
     static DONE: AtomicBool = AtomicBool::new(false);
@@ -2019,15 +2035,8 @@ pub fn report() {
         return;
     }
     let _ = writeln!(Console, "usb: taking over the controller");
-    match open() {
-        Ok(mut controller) => {
-            controller.scan();
-            for index in 0..MAX_INPUTS {
-                controller.arm(index);
-            }
-            let interface = controller.disk.as_ref().map(|disk| disk.interface);
-            unsafe { *core::ptr::addr_of_mut!(CONTROLLER) = Some(controller) };
-            READY.store(true, Ordering::Release);
+    match take_over() {
+        Ok(interface) => {
             if let Some(interface) = interface {
                 usb_disk::mount(interface);
             }

@@ -91,11 +91,15 @@ Review the applicable terms and obtain permission before redistributing them.
 ## Hardware test status
 
 Earlier hardware runs on MantOS PC 43 with the AVM stick verified the mode switch
-from `057c:62ff` to `057c:8602`, firmware startup, and MAC address
-`dc:39:6f:93:e2:c6`. A later scan received networks but did not finish band 0;
+from `057c:62ff` to `057c:8602`, firmware startup, and that its MAC address was
+read. A later scan received networks but did not finish band 0;
 a clean two-band scan has not been verified. The current driver changes still
 need a fresh hardware run. WPA2 association, data transfer, MantOS
 network-adapter integration, and file-based firmware loading remain untested.
+
+A scan logs every event of the firmware with its ID and length, and for scan
+events the type and reason, but no network names or addresses. The station device
+is not started before the scan.
 
 A successful start should report `QCA9377 Wi-Fi`, `wifi: firmware started`, the
 station MAC address, and scan results. USB ID `057c:62ff` alone does not prove

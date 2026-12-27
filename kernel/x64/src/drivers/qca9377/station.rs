@@ -57,7 +57,7 @@ pub struct Station<'a, T: Transport> {
     messages: &'a mut [MessageBuffer; MESSAGE_QUEUE],
     message_services: &'a mut [client::Service; MESSAGE_QUEUE],
     message_lengths: &'a mut [usize; MESSAGE_QUEUE],
-    message_first: usize,
+    /// The queued messages are the first `message_count`, oldest first.
     message_count: usize,
     pub address: [u8; 6],
 }
@@ -155,7 +155,6 @@ where
             messages,
             message_services,
             message_lengths,
-            message_first: 0,
             message_count: 0,
             address: [0; 6],
         };
@@ -198,11 +197,7 @@ where
         service: client::Service,
         wanted: Option<u32>,
     ) -> Option<(u32, usize)> {
-        if self.message_count == 0 {
-            return None;
-        }
-        let offset = (0..self.message_count).find(|offset| {
-            let index = (self.message_first + offset) % MESSAGE_QUEUE;
+        let index = (0..self.message_count).find(|&index| {
             self.message_services[index] == service
                 && match service {
                     client::Service::Wmi => wanted.is_none_or(|wanted| {
@@ -212,10 +207,9 @@ where
                         wanted <= u32::from(u8::MAX)
                             && self.messages[index].first().copied() == Some(wanted as u8)
                     }),
-                    client::Service::Other(_) => wanted.is_none(),
+                    client::Service::Other(_) => false,
                 }
         })?;
-        let index = (self.message_first + offset) % MESSAGE_QUEUE;
         let length = self.message_lengths[index];
         let id = if service == client::Service::Wmi {
             wmi::word(&self.messages[index], 0) & 0x00ff_ffff
@@ -226,19 +220,17 @@ where
         let payload_length = length.checked_sub(start)?;
         self.frame[..payload_length]
             .copy_from_slice(&self.messages[index][start..length]);
-        for next in offset..self.message_count - 1 {
-            let from = (self.message_first + next + 1) % MESSAGE_QUEUE;
-            let to = (self.message_first + next) % MESSAGE_QUEUE;
-            self.messages[to] = self.messages[from];
-            self.message_services[to] = self.message_services[from];
-            self.message_lengths[to] = self.message_lengths[from];
-        }
+        let after = index + 1..self.message_count;
+        self.messages.copy_within(after.clone(), index);
+        self.message_services.copy_within(after.clone(), index);
+        self.message_lengths.copy_within(after, index);
         self.message_count -= 1;
         Some((id, payload_length))
     }
 
-    /// Receives one message and queues it without interpreting or dropping it.
-    /// A full queue stops further reads instead of losing a message.
+    /// Receives one message and queues it without interpreting it. A full queue
+    /// stops further reads instead of losing a message. Only messages of other
+    /// services are dropped, since nothing would ever take them out again.
     fn receive_message(&mut self) -> Result<bool, Failed> {
         if self.message_count == MESSAGE_QUEUE {
             return Err(Failed("message queue is full"));
@@ -250,13 +242,16 @@ where
         else {
             return Ok(false);
         };
+        if matches!(received.service, client::Service::Other(_)) {
+            return Ok(true);
+        }
         let payload = received.payload;
         if payload.len() > MESSAGE_BYTES
             || (received.service == client::Service::Wmi && payload.len() < 4)
         {
             return Err(Failed("invalid received message"));
         }
-        let index = (self.message_first + self.message_count) % MESSAGE_QUEUE;
+        let index = self.message_count;
         self.messages[index][..payload.len()].copy_from_slice(payload);
         self.message_services[index] = received.service;
         self.message_lengths[index] = payload.len();
@@ -380,9 +375,8 @@ where
         Ok(())
     }
 
-    /// Creates and starts the station device and tells the firmware which
-    /// channels exist. The reference driver waits for the start response before
-    /// it submits a scan.
+    /// Tells the firmware which channels exist and creates the station device.
+    /// As in the reference driver, the device is not started for a scan.
     pub fn create(&mut self) -> Result<(), Failed> {
         let mut bytes = [0; 1600];
         let mut command = Command::new(&mut bytes, wmi::SCAN_CHANNEL_LIST);
@@ -399,8 +393,12 @@ where
         command.element(wmi::TAG_VDEV_CREATE, 20);
         command.words(&[VDEV, STATION, 0]);
         command.address(&self.address);
-        self.send(command)?;
+        self.send(command)
+    }
 
+    /// Puts the station device on a channel, which joining a network needs.
+    #[allow(dead_code)]
+    pub fn start_device(&mut self) -> Result<(), Failed> {
         let mut bytes = [0; 128];
         let command = start_vdev_command(&mut bytes);
         self.send(command)?;
@@ -439,10 +437,20 @@ where
         let (mut beacons, mut others) = (0, 0);
         let mut completed = false;
         while self.client.now().wrapping_sub(start) < SCAN_TIME {
+            // Nothing takes HTT messages during a scan; they must not fill the queue.
+            while let Some((_, length)) = self.take_message(client::Service::Htt, None) {
+                let _ = writeln!(
+                    log,
+                    "wifi: HTT message {:#x} of {length} bytes",
+                    self.frame.first().copied().unwrap_or(0)
+                );
+            }
             let Some((id, length)) = self.event()? else {
                 self.client.pause();
                 continue;
             };
+            // IDs, lengths and numbers only: events hold names and addresses.
+            let _ = writeln!(log, "wifi: event {id:#x} of {length} bytes");
             let elements = &self.frame[..length];
             if id == wmi::MGMT_RX_EVENT {
                 beacons += 1;
@@ -458,18 +466,16 @@ where
                     .filter(|scan| scan.len() >= 8)
                     .ok_or(Failed("invalid scan event"))?;
                 let event_type = wmi::word(scan, 0);
-                if event_type & (SCAN_STARTED | SCAN_COMPLETED) != 0 {
-                    let _ = writeln!(
-                        log,
-                        "wifi: scan event {:#x}, reason {}, freq {}, request {:#x}, id {:#x}, vdev {}",
-                        event_type,
-                        wmi::word(scan, 1),
-                        wmi::word(scan, 2),
-                        wmi::word(scan, 3),
-                        wmi::word(scan, 4),
-                        wmi::word(scan, 5)
-                    );
-                }
+                let _ = writeln!(
+                    log,
+                    "wifi: scan event {:#x}, reason {}, freq {}, request {:#x}, id {:#x}, vdev {}",
+                    event_type,
+                    wmi::word(scan, 1),
+                    wmi::word(scan, 2),
+                    wmi::word(scan, 3),
+                    wmi::word(scan, 4),
+                    wmi::word(scan, 5)
+                );
                 if event_type & SCAN_STARTED != 0 {
                     start = self.client.now();
                 }
@@ -482,9 +488,6 @@ where
                 }
             } else {
                 others += 1;
-                if others <= 3 {
-                    let _ = writeln!(log, "wifi: event {id:#x} of {length} bytes");
-                }
             }
         }
         let _ = writeln!(
@@ -569,7 +572,7 @@ fn start_scan_command<'a>(bytes: &'a mut [u8; 256], band: usize) -> Command<'a> 
         SCAN_ID, SCAN_REQUESTOR_ID, VDEV, 1, // IDs, device, low priority
         0x11f, 50, 150, 50, 500, // events, dwell and rest times
         0, 0, 0, 20_000, 5, 0x31, // times, flags: statistics, passive, probe filter
-    0, channels.len() as u32, 0, 1, 0, 3, // burst, channels, names, addresses, IEs, probes
+        0, channels.len() as u32, 1, 0, 0, 3, // burst, channels, addresses, names, IEs, probes
     ]);
     command.address(&[0; 6]);
     command.address(&[0; 6]);
@@ -822,8 +825,9 @@ mod tests {
             assert_eq!(wmi::word(scan, 4), 0x11f);
             assert_eq!(wmi::word(scan, 14), 0x31);
             assert_eq!(wmi::word(scan, 16), count as u32);
-            assert_eq!(wmi::word(scan, 17), 0);
-            assert_eq!(wmi::word(scan, 18), 1);
+            // One address and no name, matching the two arrays that follow.
+            assert_eq!(wmi::word(scan, 17), 1);
+            assert_eq!(wmi::word(scan, 18), 0);
             assert_eq!(wmi::word(scan, 19), 0);
             assert_eq!(wmi::word(scan, 20), 3);
             let elements: Vec<_> = wmi::Elements::new(&command[4..])
@@ -988,6 +992,54 @@ mod tests {
             .unwrap();
         assert_eq!(&station.frame[..length], &[9, 8, 7, 6, 5]);
         assert_eq!(station.message_count, 0);
+    }
+
+    #[test]
+    fn the_queue_keeps_its_order_and_drops_other_services() {
+        let event = |id: u32| wmi_event(id, &element(wmi::TAG_READY, &id.to_le_bytes()));
+        let mut transport = Mock::new(vec![
+            ready(),
+            connected(SERVICE_HTT_DATA, 3),
+            connected(SERVICE_WMI_CONTROL, 2),
+            service_ready(),
+            ready_event(),
+            frame(3, &[htt::VERSION_RESPONSE, 44, 3, 0]),
+            frame(5, &[1, 2, 3, 4]),
+            event(0x71),
+            event(0x72),
+            event(0x73),
+            event(0x74),
+            event(0x75),
+        ]);
+        let mut frame = [0; FRAME_BYTES];
+        let mut messages = [[0; MESSAGE_BYTES]; MESSAGE_QUEUE];
+        let mut message_services = [client::Service::Other(0); MESSAGE_QUEUE];
+        let mut message_lengths = [0; MESSAGE_QUEUE];
+        let mut log = std::string::String::new();
+        let mut station = Station::start(
+            &mut transport,
+            &mut frame,
+            &mut messages,
+            &mut message_services,
+            &mut message_lengths,
+            &mut log,
+        )
+        .unwrap();
+        assert!(station.receive_message().unwrap());
+        assert_eq!(station.message_count, 0);
+        for _ in 0..MESSAGE_QUEUE {
+            assert!(station.receive_message().unwrap());
+        }
+        assert!(station.receive_message().is_err());
+        let wmi_service = client::Service::Wmi;
+        assert_eq!(station.take_message(wmi_service, Some(0x72)).unwrap().0, 0x72);
+        assert!(station.receive_message().unwrap());
+        for id in [0x71, 0x73, 0x74, 0x75] {
+            let (found, length) = station.take_message(wmi_service, None).unwrap();
+            assert_eq!(found, id);
+            assert_eq!(&station.frame[4..length], &id.to_le_bytes());
+        }
+        assert!(station.take_message(wmi_service, None).is_none());
     }
 
     #[test]
