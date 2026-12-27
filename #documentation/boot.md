@@ -46,7 +46,7 @@ Stage 2 follows the `KERNEL.SYS` cluster chain into `0xB000`. It checks the comp
 
 The protected-mode stub is one sector. It loads the boot GDT, enters 32-bit protected mode, sets all segment registers, and updates the stack with interrupts disabled. `kernel_entry.asm` sets `ESP` to `0x03000000`, clears BSS, and calls the C++ `kernel_main()`. The E820 check reserves the 128 KiB stack below that top.
 
-The pre-kernel reads kernel sets through its ATA/IDE driver first. It supports 64-bit LBAs and loads up to 40 MiB at `0x100000`. It validates list size, file size, cluster bounds, loops, SHA-256, the image-end magic, and the end offset of images which have one at their start. It tries the recorded active set, a staged update once, then `fallback`, then the legacy recovery image. A running or rolled-back trial starts the previous active set and reports the recovery.
+The pre-kernel reads kernel sets through its ATA/IDE driver first. It supports 64-bit LBAs and loads up to 40 MiB at `0x100000`. It validates list size, file size, cluster bounds, loops, SHA-256, and the image-end magic. It tries the recorded active set, a staged update once, then `fallback`, then the legacy recovery image. A running or rolled-back trial starts the previous active set and reports the recovery.
 
 If ATA/IDE has no valid kernel set, the pre-kernel tries the BIOS disk with INT 13h AH=42h. A short real-mode thunk uses the BIOS drive number, bounded retries, and a bounce buffer below 1 MiB. It restores the protected-mode descriptors, segments, stack, and interrupts before returning. The BIOS path reads the same FAT32 and kernel-set files as ATA/IDE.
 

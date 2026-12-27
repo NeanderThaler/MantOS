@@ -32,7 +32,8 @@ extern exception_handler
 
 section .text.start
 _start:
-    jmp near .start
+    ; strict: nasm would shorten the jump, and the reload looks for its bytes.
+    jmp strict near .start
     align 8
     dq __image_end_mark - _start
 .start:
