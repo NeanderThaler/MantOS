@@ -175,14 +175,6 @@ bool valid_image(const uint8_t* image, uint32_t size) {
     uint32_t last = size;
     while (last != 0 && image[last - 1] == 0) --last;
     if (last < 8) return false;
-    // A new image starts with a jump over the offset of its end mark. Older
-    // images, maybe the fallback or the recovery kernel, have only the mark.
-    if (last >= 16 && image[0] == 0xe9 && image[1] == 0x0b && image[2] == 0 &&
-        image[3] == 0 && image[4] == 0) {
-        uint64_t end = 0;
-        for (uint32_t i = 0; i < 8; ++i) end |= (uint64_t)image[8 + i] << (i * 8);
-        if (end != (uint64_t)last - 8) return false;
-    }
     uint64_t magic = 0;
     for (uint32_t i = 0; i < 8; ++i) magic |= (uint64_t)image[last - 8 + i] << (i * 8);
     return magic == IMAGE_MAGIC;
