@@ -338,6 +338,28 @@ Call 137 takes the address of one page of extra memory and closes it to the prog
 
 The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and `memory_guard(address)`. The [Memory Lab](programs/demo.md) demonstrates map/fill/verify/yield/unmap cycles and reallocating after a partial free.
 
+## USB devices for modules (PC)
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 138 | `SYS_USB` | `request: in ptr` to `UsbRequest` | Versioned access of a [module](modules.md) to its USB device. `0`, a handle or a number of bytes, or a negative error. The Pi and the tablet answer `-9`. |
+
+`UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../kernel/shared/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
+
+| Operation | Value | Does | Result |
+| --- | ---: | --- | --- |
+| open | 1 | Writes `UsbInfo` (vendor, product, speed, up to 16 bulk endpoints of interface 0; 72 bytes) into `buffer` of at least that `length`. Resets and reads the device again if it was released or plugged in since. | Handle, greater than 0. |
+| control | 2 | One control transfer of the `setup` packet; `length` equals its `wLength`, at most 4096, and the direction is its bit 7. | Bytes moved. |
+| send | 3 | One bulk OUT transfer of 1 to 4096 bytes to `endpoint`; an empty packet ends a length which fills the last one. Waits at most 1 s with interrupts enabled. | Bytes moved. |
+| listen | 4 | The kernel keeps 8 transfers of 4096 bytes waiting at one bulk IN `endpoint`. | `0`. |
+| receive | 5 | Copies the oldest finished one into `buffer` (`length` at least 4096) and queues its buffer again. Never waits. | Bytes, `0` if none. |
+| reset | 6 | Stops all transfers, powers the port off and on if the controller can, resets it and reads the device again. The handle stays; listening ends. | `0`. |
+| close | 7 | Releases the device. | `0`. |
+
+A module learns of arrived data through call 94 with `EVENT_OTHER`. The kernel refuses requests which change what it has set up: SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE, SET_DESCRIPTOR, CLEAR_FEATURE and SET_FEATURE of an endpoint, requests to the recipient "other" (which includes the ports of a hub) and reserved types. Hubs are not given to a module. A refused control request by the device halts the control endpoint only for that request; after a failed bulk transfer, `reset` the device.
+
+Errors: `-1` invalid (also a refused request), `-2` not the module's process, `-3` no device, `-4` busy, `-5` gone (unplugged, or the handle is old: open again), `-6` timeout, `-7` failed, `-8` the device stalled, `-9` unavailable. After `-6` the transfer stays in the queue and its endpoint is busy until it ends or the device is reset.
+
 ## Named services and shared memory
 
 Calls 70–77 and 135 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap/discard, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).

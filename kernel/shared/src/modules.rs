@@ -310,6 +310,21 @@ pub fn is_name(text: &str) -> bool {
     name(text).is_some()
 }
 
+/// Whether `pid` is the process which the manager runs for the module `name`,
+/// or the one which is about to replace it.
+pub fn runs<T: Target>(name: &str, pid: u32) -> bool {
+    let Some(name) = self::name(name) else {
+        return false;
+    };
+    pid != 0
+        && locked::<T, _>(|manager| {
+            manager
+                .slots
+                .iter()
+                .any(|module| module.name == name && (module.pid == pid || module.candidate == pid))
+        })
+}
+
 /// Checks the text of [`CONFIG`]. An error is the number of the line.
 pub fn check(text: &str) -> Result<(), usize> {
     parse(text, &mut Manager::new())
