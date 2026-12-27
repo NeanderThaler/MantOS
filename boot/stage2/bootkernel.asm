@@ -1,6 +1,7 @@
-[org 0xB000]
+%include "boot/stage2/layout.asm"
+[org KERNEL_LOAD_ADDRESS]
 
-KERNEL_OFFSET equ 0xB200 ; Same when linking boot_stage2
+KERNEL_OFFSET equ PRE_KERNEL_ENTRY ; Same as .text.start in boot/kernelCpp/linker.ld
 
     mov bx, MSG_STAGE2
     call print
