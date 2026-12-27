@@ -135,7 +135,7 @@ For the whole system, see [Architecture](architecture.md).
 
 ## Reload
 
-`kernel reload FILE [SHA256]` starts another kernel without a reset. [kernel_reload.rs](../kernel/x64/src/kernel_reload.rs) reads the file into memory and checks the digest, when one is given, the size and the end mark. It then flushes the disk, leaves a graphics mode, masks the interrupt controllers, halts the USB controller and forbids every PCI device but the bridges to access memory. A short piece of code in low memory (`reload_trampoline` in [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm)) copies the image to 1 MiB, rebuilds the page tables of the pre-kernel and jumps into it.
+`kernel reload FILE [SHA256]` starts another kernel without a reset. [kernel_reload.rs](../kernel/x64/src/kernel_reload.rs) reads the file into memory and checks the digest, when one is given, the size and the end mark. An image which starts with the offset of its end mark must also end there. It then flushes the disk, leaves a graphics mode, masks the interrupt controllers, halts the USB controller and forbids every PCI device but the bridges to access memory. A short piece of code in low memory (`reload_trampoline` in [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm)) copies the image to 1 MiB, rebuilds the page tables of the pre-kernel and jumps into it.
 
 - All programs end. Startup programs and modules start again as after a restart.
 - Nothing is written to the disk. After a reset the installed kernel starts. To keep a kernel, use `kernel install`.
