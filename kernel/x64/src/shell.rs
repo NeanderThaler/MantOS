@@ -173,6 +173,9 @@ pub fn run() -> ! {
                     } else if command_equals(&command[..length], b"usb") {
                         handled = true;
                         crate::drivers::xhci::report();
+                    } else if command_equals(&command[..length], b"wifi") {
+                        handled = true;
+                        crate::drivers::xhci::qca9377_probe();
                     } else if command_equals(&command[..length], b"msh") {
                         handled = true;
                         match crate::program::start_msh() {
