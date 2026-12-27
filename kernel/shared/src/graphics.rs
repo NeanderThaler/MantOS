@@ -734,6 +734,14 @@ impl Canvas {
         if self.format != target.format {
             return false;
         }
+        if region.is_empty() {
+            return true;
+        }
+        if region.intersect(self.bounds()) != region
+            || region.intersect(target.bounds()) != region
+        {
+            return false;
+        }
         for row in region.rows() {
             let column = region.columns().start;
             unsafe {
@@ -796,6 +804,29 @@ mod tests {
         assert_eq!(canvas.dirty_region(), DirtyRegion::new(3, 3, 4, 4));
         assert_eq!(canvas.pixel(1, 1), Some(0x1234));
         assert_eq!(canvas.pixel(4, 0), None);
+    }
+
+    #[test]
+    fn canvas_copy_validates_regions() {
+        let mut pixels = [0u32; 16];
+        let canvas = canvas(4, 4, &mut pixels);
+        canvas.fill(canvas.bounds(), 7);
+        let before = pixels;
+        let outside = DirtyRegion {
+            x0: 4,
+            y0: 0,
+            x1: 5,
+            y1: 1,
+        };
+        assert!(!canvas.copy_to(&canvas, outside));
+        assert_eq!(pixels, before);
+        assert!(canvas.copy_to(&canvas, DirtyRegion::EMPTY));
+        let mut small_pixels = [0u32; 1];
+        let small = unsafe {
+            Canvas::new(GraphicsInfo::rgb(1, 1), small_pixels.as_mut_ptr() as usize)
+        };
+        assert!(!canvas.copy_to(&small, canvas.bounds()));
+        assert_eq!(small_pixels, [0]);
     }
 
     #[test]
