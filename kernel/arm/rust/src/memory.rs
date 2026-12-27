@@ -113,10 +113,10 @@ fn window_section(physical: usize) -> u32 {
         | SECTION_UNCACHED
 }
 
-/// The kernel's view of a board: RAM up to `ram_end`, the devices and the
-/// windows, all closed to programs.
+/// The kernel's view of a board: RAM through the section containing `ram_end`,
+/// the devices and the windows, all closed to programs.
 fn map_kernel(table: &mut [u32; SECTIONS], layout: &MemoryLayout, ram_end: usize) {
-    for number in layout.ram_start / SECTION..ram_end / SECTION {
+    for number in layout.ram_start / SECTION..ram_end.div_ceil(SECTION) {
         table[number] = kernel_section(layout, number);
     }
     for number in layout.devices.0 / SECTION..layout.devices.1 / SECTION {
@@ -858,6 +858,14 @@ mod tests {
         assert!(space.pages.pages.is_empty());
         assert_eq!(space.sections.0[16], kernel_section(&PI, 16));
         assert_eq!(space.sections.0.iter().filter(|section| **section != 0).count(), 1);
+    }
+
+    #[test]
+    fn partial_final_ram_section_is_mapped() {
+        let mut table = Box::new([0; SECTIONS]);
+        map_kernel(&mut table, &PI, 2 * SECTION + PAGE);
+        assert!(table[0] != 0 && table[1] != 0 && table[2] != 0);
+        assert_eq!(table[3], 0);
     }
 
     #[test]
