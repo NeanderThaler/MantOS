@@ -141,6 +141,7 @@ mod tests {
 
     use std::vec::Vec;
 
+    use super::super::mct::{self, Mct};
     use super::super::mock::Bank;
     use super::*;
 
@@ -190,6 +191,23 @@ mod tests {
             gic.distributor.writes,
             [(GICD_ISENABLER + 16, 1 << 24), (GICD_ICENABLER, 1 << 30)]
         );
+    }
+
+    #[test]
+    fn a_timer_start_failure_does_not_enable_the_tick_interrupt() {
+        let mut timer = Mct::new(Bank::default());
+        let mut gic = gic();
+        gic.distributor.writes.clear();
+        assert_eq!(
+            mct::start_and_enable(&mut timer, Some(&mut gic)),
+            Err(mct::Timeout)
+        );
+        let enable = GICD_ISENABLER + 4 * (mct::TICK_INTERRUPT / 32) as usize;
+        assert!(!gic
+            .distributor
+            .writes
+            .iter()
+            .any(|&(register, _)| register == enable));
     }
 
     #[test]
