@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "mantos-desktop-common"
+version = "0.1.0"
+dependencies = [
+ "mantos-gui",
+ "mantos-sdk",
+]
+
+[[package]]
 name = "mantos-gui"
 version = "0.1.0"
 dependencies = [
@@ -13,6 +21,7 @@ dependencies = [
 name = "mantos-notepad"
 version = "0.1.0"
 dependencies = [
+ "mantos-desktop-common",
  "mantos-gui",
  "mantos-sdk",
 ]
