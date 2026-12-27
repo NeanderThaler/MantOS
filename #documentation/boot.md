@@ -40,11 +40,11 @@ Stage 2 is limited to 4,096 bytes. It sets all data segments and the stack, clea
 
 E820 accepts 20-byte and 24-byte entries. A set carry flag (that answer holds no entry) or `EBX=0` ends the list. Zero-length and short entries are skipped. At most 128 records are saved. The count is at `0x94000`; fixed 24-byte records start at `0x94004`.
 
-Stage 2 follows the `KERNEL.SYS` cluster chain into `0xB000`. It checks the complete chain, including extra clusters after the declared file size. Errors produce `stage2 FAT32 error`.
+Stage 2 follows the `KERNEL.SYS` cluster chain into `0xB000`. The file limit is `0x55000` bytes, so the loaded image ends before the BIOS/VESA bounce buffer at `0x60000`. It checks the complete chain, including extra clusters after the declared file size. Errors produce `stage2 FAT32 error`.
 
 ## Protected mode and pre-kernel
 
-The protected-mode stub is one sector. It loads the boot GDT, enters 32-bit protected mode, sets all segment registers, and updates the stack with interrupts disabled. `kernel_entry.asm` sets `ESP` to `0x03000000`, clears BSS, and calls the C++ `kernel_main()`. The E820 check reserves the 128 KiB stack below that top.
+The protected-mode stub is one sector. It loads the boot GDT, enters 32-bit protected mode, sets all segment registers, and updates the stack with interrupts disabled. The small entry and BIOS thunk stay at `0xB200`; the BIOS real-mode stub stays linked at `0x10000`. `kernel_entry.asm` sets `ESP` to `0x03000000`, clears BSS, and calls the C++ `kernel_main()`. The growing text, data and BSS start at `0x10200` and must end below the BIOS/VESA bounce buffer at `0x60000`. The E820 check reserves the 128 KiB stack below that top.
 
 The pre-kernel reads kernel sets through its ATA/IDE driver first. It supports 64-bit LBAs and loads up to 40 MiB at `0x100000`. It validates list size, file size, cluster bounds, loops, SHA-256, and the image-end magic. It tries the recorded active set, a staged update once, then `fallback`, then the legacy recovery image. A running or rolled-back trial starts the previous active set and reports the recovery.
 

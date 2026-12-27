@@ -170,7 +170,7 @@ boot_stage2: boot/stage2/boot_stage2.bin
 
 bootkernel: boot/stage2/bootkernel.bin kernel.bin
 	cat $^ > kernel.sys
-	python3 tools/check_boot_sizes.py boot/stage2/bootkernel.bin
+	python3 tools/check_boot_sizes.py boot/stage2/bootkernel.bin kernel.bin kernel.sys
 
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
@@ -527,13 +527,12 @@ PC_DISK_INPUTS := $(shell python3 -c 'import glob,json; m=json.load(open("$(PC_D
 copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image $(PC_DISK_PROGRAM_TARGETS) $(PC_DISK_INPUTS)
 	@if [ -f mantoshdd.img ]; then python3 tools/make_disk.py --update --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); else python3 tools/make_disk.py --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); fi
 
-# '--oformat binary' deletes all symbols as a collateral, so we don't need
-# to 'strip' them manually on this case
-kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --Map kernel.map --oformat binary
+# Keep one ELF as the source of both the debug symbols and the raw boot image.
+kernel.bin: kernel.elf
+	objcopy -O binary $< $@
 
-kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --Map kernel.map
+kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld Makefile
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --Map kernel.map
 
 
 run: os-image.bin

@@ -1,4 +1,5 @@
 [org 0xA000]
+%include "boot/stage2/layout.asm"
 [bits 16]
 
 jmp init
@@ -131,10 +132,10 @@ stage2_partition_found:
     mov si, loader_kernel_name
     mov [loader_name], si
     call root_find
-    mov edx, 0x65000
+    mov edx, KERNEL_FILE_LIMIT
     cmp [loader_size], edx
     ja loader_error
-    mov edx, 0xB000
+    mov edx, KERNEL_LOAD_ADDRESS
     call root_load_file
     jmp 0xB000
 

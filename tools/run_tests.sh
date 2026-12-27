@@ -117,6 +117,7 @@ run_unit() {
     run_item unit/kernel/x64 rust_host_tests kernel/x64
     run_item unit/drivers/qca9377 rust_host_tests drivers/qca9377
     run_item unit/pc-boot python3 tools/pc_boot_test.py
+    run_item unit/boot-size python3 -m unittest tools/check_boot_sizes_test.py
 
     # Include every program crate that currently declares Rust tests.
     local manifest directory name
