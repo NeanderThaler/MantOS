@@ -402,6 +402,27 @@ fn queues_ethernet_frames_read_while_waiting_for_credit() {
 }
 
 #[test]
+fn drops_frames_which_do_not_fit_the_queue_without_failing_the_request() {
+    let mut buffers = Buffers::new();
+    let (mut wifi, _) = booted(&mut buffers);
+    for number in 0..6 {
+        let mut frame = [number; 64];
+        frame[12..14].copy_from_slice(&[0x08, 0x00]);
+        let mut payload = std::vec![0x20, 0, 0, 1, 0, 0, 0, 0];
+        payload.extend(frame);
+        wifi.chip.sdio.host.push(2, 100, &payload);
+    }
+
+    let mut address = [0; 6];
+    wifi.get("cur_etheraddr", &mut address).unwrap();
+    let mut received = [0; 64];
+    for number in 0..4 {
+        assert_eq!(wifi.receive(&mut received), Ok(Some(64)));
+        assert_eq!(received[0], number);
+    }
+}
+
+#[test]
 fn reports_refusals_missing_credits_and_a_halted_firmware() {
     let mut buffers = Buffers::new();
     let (mut wifi, _) = booted(&mut buffers);
