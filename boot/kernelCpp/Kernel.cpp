@@ -92,9 +92,7 @@ uint64_t ram_size() {
         const uint8_t* raw = memory_map() + 4 + i * 24;
         uint64_t length = 0;
         for (uint32_t j = 0; j < 8; ++j) length |= (uint64_t)raw[8 + j] << (j * 8);
-        uint32_t type = (uint32_t)raw[16] | ((uint32_t)raw[17] << 8) |
-                        ((uint32_t)raw[18] << 16) | ((uint32_t)raw[19] << 24);
-        if (type == 1) {
+        if (memory_entry_usable(raw)) {
             if (length > ~0ULL - total) return 0;
             total += length;
         }

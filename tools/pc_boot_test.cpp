@@ -309,12 +309,22 @@ void test_memory_map() {
     put64(map.data() + 4, 0);
     put64(map.data() + 12, 0x1000000);
     map[20] = 1;
+    put32(map.data() + 24, 1);
     assert(memory_range_usable(map.data(), 0x100000, 0x1E0000));
     map[20] = 2;
     assert(!memory_range_usable(map.data(), 0x100000, 0x1E0000));
     map[20] = 1;
     put64(map.data() + 12, 0x100000);
     assert(!memory_range_usable(map.data(), 0x100000, 1));
+
+    std::vector<uint8_t> disabled(4 + 24, 0);
+    disabled[0] = 1;
+    put64(disabled.data() + 4, 0);
+    put64(disabled.data() + 12, 0x1000000);
+    disabled[20] = 1;
+    put32(disabled.data() + 24, 0);
+    assert(!memory_range_usable(disabled.data(), 0x100000, 0x1000));
+    put32(disabled.data() + 24, 1);
 }
 
 void test_boot_state() {
