@@ -27,6 +27,18 @@ pub fn peer_create(
     command.word(peer_type);
 }
 
+pub fn peer_delete(command: &mut Command, vdev_id: u32, address: &[u8; 6]) {
+    command.element(wmi::TAG_PEER_DELETE, 12);
+    command.word(vdev_id);
+    command.address(address);
+}
+
+/// Stopping a device and taking it down name only the device.
+pub fn vdev_only(command: &mut Command, tag: u16, vdev_id: u32) {
+    command.element(tag, 4);
+    command.word(vdev_id);
+}
+
 pub fn peer_set_param(
     command: &mut Command,
     vdev_id: u32,

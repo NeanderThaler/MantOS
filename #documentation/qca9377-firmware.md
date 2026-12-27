@@ -92,13 +92,35 @@ Review the applicable terms and obtain permission before redistributing them.
 
 Earlier hardware runs on MantOS PC 43 with the AVM stick verified the mode switch
 from `057c:62ff` to `057c:8602`, firmware startup, and that its MAC address was
-read. A clean scan of both bands was verified on 2026-12-27 with two runs. WPA2
-association, data transfer, MantOS network-adapter integration, and file-based firmware loading remain untested.
+read. A clean scan of both bands was verified on 2026-12-27 with two runs, and the
+same day authentication and association with a WPA2 access point on 2.4 GHz,
+twice in one boot. The WPA2 key handshake, data transfer, 5 GHz joining, MantOS
+network-adapter integration, and file-based firmware loading remain untested.
 
 A scan logs one line per band with the number of networks, and errors or
 unexpected endings, but no network names or addresses. The station device is not
-started before the scan. The events must be taken without pauses, or the firmware
-stops the scan after a few channels.
+started before the scan. Eight transfers wait at the input endpoint: with only
+one, a pause of 100 ms in the scan loop made the firmware stop a scan after a few
+channels.
+
+## Joining a network
+
+`wifi` in a text shell lists the networks and asks for the name and password; the
+[calls 84–87](syscalls.md) do the same for programs. A thread of the kernel owns
+the firmware and keeps reading from the stick, also between requests.
+
+A join starts the station device on the channel of the access point, adds it as a
+peer, sends open system authentication and an association request with a WPA2
+RSN element, and then describes the peer to the firmware and takes the device up.
+This firmware has no management transmit command, so ath10k sends such frames
+over HTT with the management transmit mode
+([`ath10k_mac_tx_h_get_txpath`](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath10k/mac.c),
+[`ath10k_htt_tx_hl`](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath10k/htt_tx.c)).
+On 5 GHz, channels with radar detection (5250 to 5730 MHz) are only listened to.
+
+The key handshake is not implemented. The access point ends each association
+after about four seconds with reason 15 (handshake timeout), and no HTT data
+message has been seen from the firmware by then.
 
 A successful start should report `QCA9377 Wi-Fi`, `wifi: firmware started` and
 the scan result of each band. USB ID `057c:62ff` alone does not prove

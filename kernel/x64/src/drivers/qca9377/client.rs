@@ -309,6 +309,11 @@ impl<'a, T: Transport> Client<'a, T> {
         self.wmi_endpoint
     }
 
+    #[cfg(test)]
+    pub fn transport_mut(&mut self) -> &mut T {
+        self.transport
+    }
+
     pub fn pause(&mut self) {
         self.transport.pause();
     }

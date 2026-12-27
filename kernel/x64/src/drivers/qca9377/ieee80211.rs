@@ -82,6 +82,40 @@ pub fn find_element(input: &[u8], id: u8) -> Result<Option<Element<'_>>, Error> 
     Ok(found)
 }
 
+const CCMP: [u8; 4] = [0, 0x0f, 0xac, 4];
+const PRE_SHARED_KEY: [u8; 4] = [0, 0x0f, 0xac, 2];
+/// RSN capability: the network only takes protected management frames.
+const PROTECTION_REQUIRED: u8 = 0x40;
+
+/// Whether an RSN element offers WPA2 with a password and CCMP, as this station
+/// can use it.
+pub fn offers_wpa2_psk(rsne: &[u8]) -> bool {
+    // Version, group cipher, then counted lists of ciphers and of key kinds.
+    fn list<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let count = usize::from(u16::from_le_bytes([*rest.first()?, *rest.get(1)?]));
+        let found = rest.get(2..2 + count.checked_mul(4)?)?;
+        *rest = &rest[2 + found.len()..];
+        Some(found)
+    }
+    let parse = || {
+        let (48, 1, 0) = (*rsne.first()?, *rsne.get(2)?, *rsne.get(3)?) else {
+            return None;
+        };
+        let group = rsne.get(4..8)?;
+        let mut rest = rsne.get(8..)?;
+        let pairwise = list(&mut rest)?;
+        let keys = list(&mut rest)?;
+        let protected = rest.first().is_some_and(|byte| byte & PROTECTION_REQUIRED != 0);
+        Some(
+            group == CCMP
+                && pairwise.chunks_exact(4).any(|cipher| cipher == CCMP)
+                && keys.chunks_exact(4).any(|kind| kind == PRE_SHARED_KEY)
+                && !protected,
+        )
+    };
+    parse().unwrap_or(false)
+}
+
 fn address(frame: &[u8], at: usize) -> Option<[u8; 6]> {
     Some(frame.get(at..at + 6)?.try_into().ok()?)
 }
@@ -269,6 +303,20 @@ mod tests {
         frame[header..header + 8].copy_from_slice(&LLC_SNAP_EAPOL);
         frame[header + 8..].copy_from_slice(&[1, 3, 0, 95]);
         frame
+    }
+
+    #[test]
+    fn only_wpa2_with_a_password_and_ccmp_is_offered() {
+        assert!(offers_wpa2_psk(&RSNE));
+        // TKIP for the group, another kind of key, protected frames required,
+        // truncated and no element.
+        for (at, value) in [(7, 2), (19, 8), (20, 0x40), (8, 9), (0, 221)] {
+            let mut other = RSNE;
+            other[at] = value;
+            assert!(!offers_wpa2_psk(&other), "{at}");
+        }
+        assert!(!offers_wpa2_psk(&RSNE[..12]));
+        assert!(!offers_wpa2_psk(&[]));
     }
 
     #[test]
