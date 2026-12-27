@@ -291,6 +291,7 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
     try:
         drive = (f"file={disk},format=raw,if=ide" if disk_mode == "ide" else
                  f"if=none,id=bootdisk,file={disk},format=raw")
+        memory = "47M" if scenario == "reserved-stack" else memory
         command = ["qemu-system-x86_64", "-machine", f"{machine},accel=tcg",
                    "-m", memory, "-display", "none", "-monitor", "stdio",
                    "-no-shutdown", "-boot", "order=c,menu=off", "-net", "none",
@@ -329,6 +330,7 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
             "current": b"boot: kernel set=current",
             "damaged": b"boot: kernel set=fallback",
             "missing": b"boot: kernel set=legacy",
+            "reserved-stack": b"boot: no valid kernel; startup stopped",
             "large": b"boot: kernel set=current",
             "cluster1": b"boot: kernel set=current",
             "cluster8": b"boot: kernel set=current",
@@ -345,7 +347,8 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
         }.get(scenario)
         if recovery:
             expected = b"boot: memory checkpoint"
-        no_kernel = scenario == "missing" and (disk_mode != "ide" or machine == "q35")
+        no_kernel = ((scenario == "missing" and (disk_mode != "ide" or machine == "q35")) or
+                     scenario == "reserved-stack")
         if no_kernel:
             expected = b"boot: no valid kernel; startup stopped"
         copy_timing = {}
@@ -437,18 +440,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--kernel", type=Path, required=True)
-    parser.add_argument("--scenario", choices=("current", "damaged", "missing", "large",
+    parser.add_argument("--scenario", choices=("current", "damaged", "missing", "reserved-stack", "large",
                         "cluster1", "cluster8", "clustered", "cluster64", "fragmented", "damaged-chain",
                         "update-good", "update-crash", "update-hang", "update-damaged", "update-no-current", "update-install",
                         *A20_WAYS),
                         action="append")
     parser.add_argument("--machine", choices=("pc", "q35"), default="pc")
     parser.add_argument("--disk-mode", choices=("ide", "sata", "usb"), default="ide")
-    parser.add_argument("--memory", choices=("64M", "128M", "3G"), default="128M")
+    parser.add_argument("--memory", choices=("47M", "64M", "128M", "3G"), default="128M")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
-    scenarios = args.scenario or ["current", "damaged", "missing", "large",
+    scenarios = args.scenario or ["current", "damaged", "reserved-stack", "missing", "large",
                                   "cluster1", "cluster8", "cluster64", "fragmented",
                                   "damaged-chain", "update-good", "update-crash", "update-hang",
                                   "update-damaged", "update-no-current", "update-install", *A20_WAYS]
