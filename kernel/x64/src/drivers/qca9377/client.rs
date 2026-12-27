@@ -286,6 +286,9 @@ impl<'a, T: Transport> Client<'a, T> {
             return Ok(None);
         };
         let received = self.take_credits(&frame[..actual.min(frame.len())])?;
+        if received.payload.is_empty() {
+            return Ok(None);
+        }
         let service = if received.endpoint == wmi {
             Service::Wmi
         } else if received.endpoint == htt {
@@ -418,6 +421,62 @@ mod tests {
         frame[2..4].copy_from_slice(&(payload.len() as u16).to_le_bytes());
         frame[htc::HEADER_LEN..].copy_from_slice(payload);
         frame
+    }
+
+    fn credit_frame(endpoint: u8, credits: u8) -> Vec<u8> {
+        let mut frame = vec![0; htc::HEADER_LEN + 8];
+        frame[0] = endpoint;
+        frame[1] = htc::RX_FLAG_TRAILER_PRESENT;
+        frame[2..4].copy_from_slice(&8u16.to_le_bytes());
+        frame[4] = 8;
+        frame[8..16].copy_from_slice(&[
+            htc::RECORD_CREDITS,
+            4,
+            0,
+            0,
+            2,
+            credits,
+            0,
+            0,
+        ]);
+        frame
+    }
+
+    #[test]
+    fn credit_only_frames_update_credits_without_a_message() {
+        let mut ready = [0; 8];
+        ready[0..2].copy_from_slice(&htc::MSG_READY.to_le_bytes());
+        ready[2..4].copy_from_slice(&16u16.to_le_bytes());
+        ready[4..6].copy_from_slice(&256u16.to_le_bytes());
+        ready[6] = 9;
+        let mut htt_connected = [0; 8];
+        htt_connected[0..2].copy_from_slice(&htc::MSG_CONNECT_SERVICE_RESPONSE.to_le_bytes());
+        htt_connected[2..4].copy_from_slice(&SERVICE_HTT_DATA.to_le_bytes());
+        htt_connected[5] = 3;
+        htt_connected[6..8].copy_from_slice(&512u16.to_le_bytes());
+        let mut wmi_connected = [0; 8];
+        wmi_connected[0..2].copy_from_slice(&htc::MSG_CONNECT_SERVICE_RESPONSE.to_le_bytes());
+        wmi_connected[2..4].copy_from_slice(&SERVICE_WMI_CONTROL.to_le_bytes());
+        wmi_connected[5] = 2;
+        wmi_connected[6..8].copy_from_slice(&256u16.to_le_bytes());
+        let mut transport = Mock::new(vec![
+            frame(0, &ready),
+            frame(3, &htt_connected),
+            frame(2, &wmi_connected),
+            credit_frame(0, 3),
+            credit_frame(0, 4),
+        ]);
+        let mut client = Client::new(&mut transport);
+        let mut storage = [0; 512];
+        client.wait_ready(&mut storage).unwrap();
+        client.connect_htt(&mut storage).unwrap();
+        client.connect_service(SERVICE_WMI_CONTROL, &mut storage).unwrap();
+        assert!(client.try_receive(&mut storage).unwrap().is_none());
+        assert!(client.try_receive(&mut storage).unwrap().is_none());
+        let credits = client.credits[2];
+        drop(client);
+        assert_eq!(credits, 23);
+        assert_eq!(transport.read_index, 5);
     }
 
     #[test]
