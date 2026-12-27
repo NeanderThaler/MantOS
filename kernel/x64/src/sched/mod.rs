@@ -189,6 +189,10 @@ pub fn spawn(entry: ThreadEntry) -> usize {
     switching::spawn::<Pc>(entry)
 }
 
+pub fn yield_now() {
+    Pc::yield_now();
+}
+
 pub fn hold() {
     Pc::hold();
 }
@@ -207,6 +211,11 @@ pub fn notify(kind: u32) {
 
 pub fn wait_event_kind(ticks: u32, mask: u32) -> bool {
     Pc::wait_event_kind(ticks, mask)
+}
+
+/// How much of its kernel stack the running thread has used at most.
+pub fn stack_used() -> usize {
+    switching::stack_used::<Pc>()
 }
 
 pub fn on_timer_tick() {
