@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(dead_code))]
+
 //! The DesignWare USB3 controller "DRD0" of the Exynos 5420 as a high speed USB
 //! device, polled without interrupts. The sequences follow Samsung's kernel
 //! (exynos-ss-udc, exynos-drd and the PHY setup) and the data book's event and
@@ -11,9 +13,32 @@ use core::fmt::Write;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use super::usb_cdc::{Action, Cdc, Setup, BULK_IN, BULK_OUT, EP0_PACKET, NOTIFY_IN, NOTIFY_PACKET};
+#[cfg(not(test))]
 use super::usb_power::{delay, micros};
 use super::{cpu, Mmio, Registers};
+#[cfg(not(test))]
 use crate::console::Console;
+
+
+#[cfg(test)]
+fn delay(_: u32) {}
+
+#[cfg(test)]
+fn micros() -> u32 {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static NOW: AtomicU32 = AtomicU32::new(0);
+    NOW.fetch_add(1000, Relaxed)
+}
+
+#[cfg(test)]
+struct Console;
+
+#[cfg(test)]
+impl core::fmt::Write for Console {
+    fn write_str(&mut self, _: &str) -> core::fmt::Result {
+        Ok(())
+    }
+}
 
 const BASE: usize = 0x1200_0000;
 const PHY_BASE: usize = 0x1210_0000;
@@ -134,6 +159,7 @@ static mut DMA: Dma = Dma {
 /// writes a buffer only while the controller does not own it, so nothing of the
 /// controller's data is overwritten.
 fn flush(address: usize, length: usize) {
+    #[cfg(target_arch = "arm")]
     for line in (address & !63..address + length).step_by(64) {
         // SAFETY: Cleaning and invalidating a mapped line keeps the data.
         unsafe {
@@ -141,6 +167,8 @@ fn flush(address: usize, length: usize) {
                 options(nostack, preserves_flags));
         }
     }
+    #[cfg(not(target_arch = "arm"))]
+    let _ = (address, length);
     cpu::dsb();
 }
 
@@ -267,16 +295,28 @@ fn log_registers(core: &Mmio, phy: &Mmio, when: &str) {
 }
 
 /// Takes the controller off the bus and ends its writing to memory, for a
-/// kernel which starts without a reset.
-pub fn stop() {
-    // SAFETY: The registers are mapped at their addresses.
-    let mut core = unsafe { Mmio::new(BASE) };
-    if core.read(GSNPSID) >> 16 != 0x5533 {
-        return;
-    }
+/// kernel which starts without a reset. Returns whether its DMA was released.
+fn stop_controller(mut core: Mmio) -> bool {
     core.write(DCTL, DCTL_SOFT_RESET);
     let start = micros();
-    while core.read(DCTL) & DCTL_SOFT_RESET != 0 && micros().wrapping_sub(start) < 100_000 {}
+    loop {
+        if core.read(DCTL) & DCTL_SOFT_RESET == 0 {
+            return true;
+        }
+        if micros().wrapping_sub(start) >= 100_000 {
+            return false;
+        }
+    }
+}
+
+/// Stops USB, or returns `false` if the controller still owns DMA memory.
+pub fn stop() -> bool {
+    // SAFETY: The registers are mapped at their addresses.
+    let core = unsafe { Mmio::new(BASE) };
+    if core.read(GSNPSID) >> 16 != 0x5533 {
+        return true;
+    }
+    stop_controller(core)
 }
 
 impl Dwc3 {
@@ -812,5 +852,22 @@ impl Dwc3 {
             }
             self.sending = self.transfer(IN, trb);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::vec;
+
+    use super::*;
+
+    #[test]
+    fn a_soft_reset_timeout_reports_that_dma_may_still_be_owned() {
+        let mut registers = vec![0; 0x10000];
+        registers[DCTL / 4] = DCTL_SOFT_RESET;
+        let core = unsafe { Mmio::new(registers.as_mut_ptr() as usize) };
+        assert!(!stop_controller(core));
     }
 }
