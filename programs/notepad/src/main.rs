@@ -10,7 +10,6 @@ extern crate std;
 fn main() {}
 
 mod app;
-mod browser;
 mod document;
 mod editor;
 mod markdown;

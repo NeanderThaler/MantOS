@@ -169,6 +169,14 @@ fn http_test(port: u16) -> std::io::Result<()> {
     assert_eq!(resolved, [address]);
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     assert_eq!(stream.peer_addr()?, address);
+    assert_eq!(
+        stream.set_read_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        stream.set_write_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
     let mut response = Vec::new();
@@ -192,6 +200,24 @@ fn listen_test() -> std::io::Result<()> {
     stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello")?;
     stream.shutdown(Shutdown::Both)?;
     println!("listen ok");
+    Ok(())
+}
+
+fn timeout_test() -> std::io::Result<()> {
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    assert_eq!(
+        socket.set_read_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        socket.set_write_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    socket.set_read_timeout(Some(Duration::from_millis(1)))?;
+    assert_eq!(socket.read_timeout()?, Some(Duration::from_millis(1)));
+    socket.set_write_timeout(None)?;
+    assert_eq!(socket.write_timeout()?, None);
+    println!("timeouts ok");
     Ok(())
 }
 
@@ -502,6 +528,10 @@ fn main() {
         Some("udp-test") => {
             let port = std::env::args().nth(2).unwrap().parse().unwrap();
             udp_test(port).unwrap();
+            return;
+        }
+        Some("timeout-test") => {
+            timeout_test().unwrap();
             return;
         }
         _ => {}

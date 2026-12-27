@@ -55,12 +55,17 @@ pub enum WindowKind {
     Terminal,
     Calculator,
     Notepad,
+    FileExplorer,
     Wifi,
 }
 
 impl WindowKind {
     pub const fn is_gui(self) -> bool {
-        matches!(self, Self::Calculator | Self::Notepad | Self::Wifi)
+        matches!(self, Self::Calculator | Self::Notepad | Self::FileExplorer | Self::Wifi)
+    }
+
+    pub const fn needs_large_gui(self) -> bool {
+        matches!(self, Self::Notepad | Self::FileExplorer | Self::Wifi)
     }
 }
 

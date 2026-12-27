@@ -1428,7 +1428,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/net/connection/mantos.rs library/std/src/sys/net/connection/mantos.rs
 --- library-original/std/src/sys/net/connection/mantos.rs	1970-01-01 01:00:00.000000000 +0100
 +++ library/std/src/sys/net/connection/mantos.rs	2026-12-24 18:17:02.363110517 +0100
-@@ -0,0 +1,736 @@
+@@ -0,0 +1,748 @@
 +mod mantos_dns;
 +
 +use crate::fmt;
@@ -1440,6 +1440,14 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +
 +fn unsupported_error() -> io::Error {
 +    io::Error::from(io::ErrorKind::Unsupported)
++}
++
++fn validate_timeout(timeout: Option<Duration>) -> io::Result<()> {
++    if timeout.is_some_and(|value| value.is_zero()) {
++        Err(io::Error::from(io::ErrorKind::InvalidInput))
++    } else {
++        Ok(())
++    }
 +}
 +
 +fn socket_error(result: isize) -> io::Error {
@@ -1629,11 +1637,13 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    }
 +
 +    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        validate_timeout(timeout)?;
 +        self.read_timeout.set(timeout);
 +        Ok(())
 +    }
 +
 +    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        validate_timeout(timeout)?;
 +        self.write_timeout.set(timeout);
 +        Ok(())
 +    }
@@ -1989,11 +1999,13 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    }
 +
 +    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        validate_timeout(timeout)?;
 +        self.read_timeout.set(timeout);
 +        Ok(())
 +    }
 +
 +    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        validate_timeout(timeout)?;
 +        self.write_timeout.set(timeout);
 +        Ok(())
 +    }
