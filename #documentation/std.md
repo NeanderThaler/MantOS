@@ -10,7 +10,11 @@ From WSL, with `nightly-2026-12-01` and its `rust-src` component installed:
 bash tools/std/build.sh
 ```
 
-The script copies the Rust sources to `$HOME/.cache/mantos-qa/std`, applies `tools/std/mantos.patch`, and builds `stdhello`, `stdhello-panic`, and `stdtest` for both JSON targets. It does not edit rustup or the normal Makefile build. Binaries and Cargo outputs stay in the cache.
+The script copies the Rust sources to a locked workspace, applies `tools/std/mantos.patch`, and builds `stdhello`, `stdhello-panic`, and `stdtest` for both JSON targets. It does not edit rustup or the normal Makefile build. Binaries and the source snapshot stay in `$HOME/.cache/mantos-qa/std`.
+
+Cargo includes absolute package paths in crate metadata. The scripts therefore use the fixed workspace `/tmp/mantos-std-build` by default, serialize builds with `flock`, and copy the finished artifacts to `MANTOS_STD_CACHE`. Set `MANTOS_STD_WORK` and `MANTOS_STD_LOCK` to override those paths. Cache, workspace, and lock paths must be absolute; the cache and workspace must be different directories outside the repository.
+
+To check reproducibility, build twice with different cache directories and compare the `bin` and `crates-bin` trees. On 2026-12-27, all 14 PC and ARMv6 `stdhello`/`stdtest`/panic and crate-example binaries were byte-identical between two such builds with `nightly-2026-12-01`.
 
 Run `python3 tools/std/check.py` for the PC checks. `check_arm.py` runs the ARMv6 checks through the emulated Pi, telnet, and a disposable USB stick. Emulator results are not physical-board tests.
 
@@ -20,16 +24,16 @@ The crate examples have their own lockfile. After building `std`, compile them f
 bash tools/std/crates/build.sh
 ```
 
-The 2026-12-24 build results and sizes below are for the crate examples.
+The 2026-12-27 build results and sizes below are for the crate examples. Runtime results are from the earlier emulated checks; this build change did not rerun them.
 
 | Example | PC: build and emulated runtime | ARMv6: build and emulated runtime | PC bytes | ARMv6 bytes |
 | --- | --- | --- | ---: | ---: |
-| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 114,496 | 118,176 |
-| `serde_json_example` (`serde_json`) | Passed | Passed | 119,216 | 118,676 |
-| `regex_example` (`regex`) | Passed | Passed | 1,705,832 | 1,602,080 |
-| `pico_args_example` (`pico-args`) | Passed | Passed | 93,832 | 88,448 |
+| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 114,520 | 118,468 |
+| `serde_json_example` (`serde_json`) | Passed | Passed | 119,264 | 118,976 |
+| `regex_example` (`regex`) | Passed | Passed | 1,705,888 | 1,608,744 |
+| `pico_args_example` (`pico-args`) | Passed | Passed | 93,856 | 88,736 |
 
-The current `stdhello` binary is 96,592 bytes on PC and 95,276 bytes on ARMv6.
+The current `stdhello` binary is 96,616 bytes on PC and 95,568 bytes on ARMv6.
 
 ## What works
 
