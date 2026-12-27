@@ -11,6 +11,15 @@ pub const WIFI_STATE_CONNECTED: u32 = 3;
 pub const WIFI_STATE_ERROR: u32 = 4;
 pub const WIFI_STATE_UNAVAILABLE: u32 = 5;
 
+/// Why the state is `WIFI_STATE_ERROR`, in the error field of the status.
+pub const WIFI_ERROR_DEVICE: i32 = -3;
+pub const WIFI_ERROR_LINK_LOST: i32 = -4;
+pub const WIFI_ERROR_NO_ANSWER: i32 = -5;
+pub const WIFI_ERROR_REFUSED: i32 = -6;
+pub const WIFI_ERROR_WRONG_PASSWORD: i32 = -7;
+pub const WIFI_ERROR_NO_NETWORK: i32 = -8;
+pub const WIFI_ERROR_UNSUPPORTED: i32 = -9;
+
 pub const WIFI_SECURITY_WEP: u32 = 1;
 pub const WIFI_SECURITY_WPA_PSK: u32 = 2;
 pub const WIFI_SECURITY_WPA2_PSK: u32 = 4;

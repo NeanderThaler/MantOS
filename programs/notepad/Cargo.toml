@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 mantos-sdk = { path = "../sdk", features = ["alloc"] }
 mantos-gui = { path = "../gui" }
+mantos-desktop-common = { path = "../desktop-common" }
 
 [profile.release]
 panic = "abort"
