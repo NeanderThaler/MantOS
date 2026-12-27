@@ -246,6 +246,18 @@ fn spawn_user<M: Machine>(
     stack.is_some()
 }
 
+/// How much of its kernel stack the running thread has used at most.
+pub fn stack_used<M: Machine>() -> usize {
+    locked::<M, _>(|scheduler| {
+        let current = scheduler.current();
+        match scheduler.context(current).stack {
+            0 => 0,
+            // SAFETY: A thread with a stack has all of it readable.
+            stack => unsafe { used_stack(stack as *const usize, M::STACK_BYTES) },
+        }
+    })
+}
+
 /// Lets the next thread run. Interrupts must be disabled.
 pub fn schedule<M: Machine>() {
     let Some(Switch { from, to }) = scheduler::<M>().switch() else {
@@ -602,6 +614,8 @@ mod tests {
         assert_eq!(spawn::<Fake>(entry), 1);
         assert_eq!((context(1).stack, BLOCKS.get()), (stack, blocks));
         assert!(ENABLED.get());
+        unsafe { (context(0).stack as *mut usize).add(512 - 2).write(1) };
+        assert_eq!(stack_used::<Fake>(), 2 * size_of::<usize>());
     }
 
     #[test]

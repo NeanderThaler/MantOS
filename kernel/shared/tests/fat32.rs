@@ -746,6 +746,28 @@ fn reports_device_errors_and_partitions_outside_the_device() {
 }
 
 #[test]
+fn fsinfo_outside_the_volume_is_rejected_before_device_access() {
+    let mut device = valid_device();
+    let mut bpb = device.sectors[PARTITION_START as usize];
+    put_u32(&mut bpb, 32, 100);
+    put_u16(&mut bpb, 48, 200);
+    device.set_sector(PARTITION_START, &bpb);
+    let outside = PARTITION_START + 200;
+    let mut fsinfo = [0; SECTOR_SIZE];
+    fsinfo[..4].copy_from_slice(b"RRaA");
+    fsinfo[484..488].copy_from_slice(b"rrAa");
+    put_u32(&mut fsinfo, 488, 10);
+    fsinfo[510..].copy_from_slice(&[0x55, 0xaa]);
+    device.set_sector(outside, &fsinfo);
+    device.fail_read_lba = Some(outside);
+
+    assert!(matches!(
+        Fat32::mount(device),
+        Err(Fat32Error::Partition(PartitionError::RelativeLbaOutOfRange))
+    ));
+}
+
+#[test]
 fn failed_directory_commit_preserves_bytes_and_frees_new_chain() {
     let mut fat = mounted();
     let before = fat_snapshot(&fat);

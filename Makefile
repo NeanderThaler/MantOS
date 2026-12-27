@@ -19,9 +19,11 @@ KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
-KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
+KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/drivers/*/*.rs $(KERNEL64_DIR)/src/drivers/*/*/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
 SHARED_RS_SOURCES = $(wildcard kernel/shared/src/*.rs kernel/shared/src/net/*.rs)
 SHARED_MANIFEST = kernel/shared/Cargo.toml kernel/shared/Cargo.lock
+# Crates of drivers which a kernel and a program can use.
+DRIVER_SOURCES = $(wildcard drivers/*/src/*.rs drivers/*/src/*/*.rs drivers/*/*.rs drivers/*/Cargo.toml)
 
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
@@ -68,10 +70,17 @@ CALCULATOR_ELF = $(CALCULATOR_DIR)/target/x86_64-unknown-none/release/calculator
 CALCULATOR_ENTRY = $(CALCULATOR_DIR)/target/entry.o
 CALCULATOR_RS_SOURCES = $(wildcard $(CALCULATOR_DIR)/src/*.rs $(CALCULATOR_DIR)/../sdk/src/*.rs $(CALCULATOR_DIR)/../gui/src/*.rs)
 
+DESKTOP_COMMON_SOURCES = $(wildcard programs/desktop-common/src/*.rs) programs/desktop-common/Cargo.toml programs/desktop-common/Cargo.lock
+
 NOTEPAD_DIR = programs/notepad
 NOTEPAD_ELF = $(NOTEPAD_DIR)/target/x86_64-unknown-none/release/notepad
 NOTEPAD_ENTRY = $(NOTEPAD_DIR)/target/entry.o
-NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs)
+NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
+
+EXPLORER_DIR = programs/explorer
+EXPLORER_ELF = $(EXPLORER_DIR)/target/x86_64-unknown-none/release/explorer
+EXPLORER_ENTRY = $(EXPLORER_DIR)/target/entry.o
+EXPLORER_RS_SOURCES = $(wildcard $(EXPLORER_DIR)/src/*.rs $(EXPLORER_DIR)/../sdk/src/*.rs $(EXPLORER_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
 
 WIFI_DIR = programs/wifi
 WIFI_ELF = $(WIFI_DIR)/target/x86_64-unknown-none/release/wifi
@@ -238,7 +247,7 @@ qemu-regression: kernel64_image
 $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 	nasm -f elf64 $< -o $@
 
-$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(wildcard $(KERNEL64_DIR)/assets/*.dat) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
+$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(wildcard $(KERNEL64_DIR)/assets/*.dat) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(DRIVER_SOURCES) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/build.rs $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(KERNEL64_DIR) && cargo build --release --locked
 
@@ -348,8 +357,18 @@ $(NOTEPAD_ENTRY): $(NOTEPAD_DIR)/../sdk/src/entry.asm
 	mkdir -p $(NOTEPAD_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/.cargo/config.toml
+$(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/Cargo.lock $(NOTEPAD_DIR)/.cargo/config.toml
 	cd $(NOTEPAD_DIR) && cargo build --release --locked
+
+.PHONY: explorer_image
+explorer_image: $(EXPLORER_ELF)
+
+$(EXPLORER_ENTRY): $(EXPLORER_DIR)/../sdk/src/entry.asm
+	mkdir -p $(EXPLORER_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(EXPLORER_ELF): $(EXPLORER_RS_SOURCES) $(EXPLORER_ENTRY) $(EXPLORER_DIR)/../sdk/linker.ld $(EXPLORER_DIR)/Cargo.toml $(EXPLORER_DIR)/Cargo.lock $(EXPLORER_DIR)/.cargo/config.toml
+	cd $(EXPLORER_DIR) && cargo build --release --locked
 
 .PHONY: wifi_image
 wifi_image: $(WIFI_ELF)

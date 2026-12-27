@@ -1,4 +1,6 @@
-use mantos_gui::{FrameDecoder, LARGE_FRAME_PAYLOAD, SMALL_FRAME_PAYLOAD};
+use mantos_gui::{
+    FrameDecoder, LARGE_FRAME_PAYLOAD, SMALL_FRAME_PAYLOAD,
+};
 
 /// The latest complete frame and its incremental stream decoder for one GUI
 /// window. Small frames use inline storage; large frames use anonymous memory.
@@ -9,6 +11,7 @@ pub struct GuiScreen {
     large_decoder: *mut u8,
     large_frame: *mut u8,
     large_capacity: usize,
+    large_frame_capacity: usize,
     large_frame_len: usize,
     pub dirty: bool,
 }
@@ -22,19 +25,22 @@ impl GuiScreen {
             large_decoder: core::ptr::null_mut(),
             large_frame: core::ptr::null_mut(),
             large_capacity: 0,
+            large_frame_capacity: 0,
             large_frame_len: 0,
             dirty: false,
         }
     }
 
     pub fn set_large_storage(&mut self, decoder: &mut [u8], frame: &mut [u8]) {
-        let capacity = decoder.len().min(frame.len()).min(LARGE_FRAME_PAYLOAD);
-        if capacity < SMALL_FRAME_PAYLOAD {
+        let capacity = decoder.len().min(LARGE_FRAME_PAYLOAD);
+        let frame_capacity = frame.len().min(LARGE_FRAME_PAYLOAD);
+        if capacity < SMALL_FRAME_PAYLOAD || frame_capacity < SMALL_FRAME_PAYLOAD {
             return;
         }
         self.large_decoder = decoder.as_mut_ptr();
         self.large_frame = frame.as_mut_ptr();
         self.large_capacity = capacity;
+        self.large_frame_capacity = frame_capacity;
         self.decoder.set_payload(&mut decoder[..capacity]);
         self.reset();
     }
@@ -50,6 +56,7 @@ impl GuiScreen {
         self.large_decoder = core::ptr::null_mut();
         self.large_frame = core::ptr::null_mut();
         self.large_capacity = 0;
+        self.large_frame_capacity = 0;
         self.decoder = FrameDecoder::new();
         self.reset();
     }
@@ -63,7 +70,7 @@ impl GuiScreen {
             self.frame[..payload.len()].copy_from_slice(payload);
             self.frame_len = payload.len();
             self.large_frame_len = 0;
-        } else if !self.large_frame.is_null() && payload.len() <= self.large_capacity {
+        } else if !self.large_frame.is_null() && payload.len() <= self.large_frame_capacity {
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     payload.as_ptr(),

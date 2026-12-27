@@ -2,7 +2,7 @@
 
 Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The 124 calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
-- **PC:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`, and audio call 136 until a PC audio backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **PC:** all calls work except the battery call 100 of the tablet, which returns `-1`, the wireless calls 84–87 unless the kernel was [built with the firmware of the USB stick](qca9377-firmware.md), and audio call 136 until a PC audio backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** all calls work except the wireless calls 84–87 and the battery call 100 of the tablet, which return `-1`. The display has no mouse cursor, palette images or screen modes, so calls 42, 56 and 57 return `0`. Audio call 136 also returns `AudioError::DeviceUnavailable` until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
@@ -305,9 +305,9 @@ Bind before connecting. Sending can return `-2` while the [network stack](../ker
 
 Each process has one fixed table entry with a unique identifier and a small ring of requests. A reply must have a valid checksum, type 0/code 0, the expected identifier, source address, sequence, and payload; duplicates are ignored. Sending to a new address clears that process's old requests. The entry is released when the process ends. Destination-unreachable messages are not used by this interface.
 
-## Wireless networks (Galaxy Tab)
+## Wireless networks (Galaxy Tab and PC)
 
-These calls are available only in tablet images with the Broadcom Wi-Fi firmware. Other targets return `-1`; a tablet image without firmware reports `WIFI_STATE_UNAVAILABLE`. Scan and connect are asynchronous: the calls only queue work for the wireless thread and never wait for firmware or a WPA handshake.
+These calls work in tablet images with the Broadcom Wi-Fi firmware and in PC kernels with the [firmware of the QCA9377 USB stick](qca9377-firmware.md). The Pi returns `-1`; a kernel without firmware, or a PC without the stick, reports `WIFI_STATE_UNAVAILABLE`. On the PC a connection carries no data yet: there is no network adapter over it. Scan and connect are asynchronous: the calls only queue work for the wireless thread and never wait for firmware or a WPA handshake.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -317,7 +317,7 @@ These calls are available only in tablet images with the Broadcom Wi-Fi firmware
 | 87 | `SYS_WIFI_STATUS` | `out: ptr` | Copies a 16-byte `WifiStatus`; returns `0`, or `-4` for an invalid output buffer. |
 | 100 | `SYS_BATTERY` | — | Battery percent in bits 0–7 and in bit 8 whether a cable supplies power, or `-1` if there is no battery or no reading is available. With argument 1: the voltage in mV from bit 16, and below it the average current into the battery in mA as a signed 16-bit number, negative while the battery supplies the tablet. |
 
-`WifiStatus.state` is `0` idle, `1` scanning, `2` connecting, `3` connected, `4` error, or `5` unavailable. `error` is zero without an error, `-1` for invalid input, `-2` for a busy operation, `-3` for a driver failure, and `-4` for a timeout/link loss. `count` is the number of records in the latest scan. `active` is the index of the connected network in that scan, or `u32::MAX` if unknown. Network security bits are WEP `1`, WPA-PSK `2`, WPA2-PSK `4`, WPA3-SAE `8`, 802.1X `16`, and OWE `32`; open networks have security `0`.
+`WifiStatus.state` is `0` idle, `1` scanning, `2` connecting, `3` connected, `4` error, or `5` unavailable. `error` is zero without an error, `-1` for invalid input, `-3` for a driver or device failure, and `-4` for a timeout/link loss. The PC also reports `-5` if the access point does not answer, `-6` if it refuses, `-7` for a wrong password, `-8` if there is no network of the name and `-9` if the network does not offer WPA2 on a channel which may be used. `count` is the number of records in the latest scan. `active` is the index of the connected network in that scan, or `u32::MAX` if unknown. Network security bits are WEP `1`, WPA-PSK `2`, WPA2-PSK `4`, WPA3-SAE `8`, 802.1X `16`, and OWE `32`; open networks have security `0`.
 
 ## Anonymous memory
 
@@ -336,6 +336,28 @@ Call 50 requires a nonzero length and a page-aligned address in the anonymous ra
 Call 137 takes the address of one page of extra memory and closes it to the program. The page stays allocated and mapped with its physical address, but the program can neither read nor write it. Nobody else receives this address. Unmapping still frees the page as part of its range, process exit frees it, and the page counters do not change. The call returns `0` when the page is closed, including when it was already closed; `INVALID` (`-1`) for an address that is not page-aligned or is outside the extra-memory area; `NOT_MAPPED` (`-4`) if there is no own page of extra memory at that address, including a shared page; `ERROR_BUSY` (`-5`) if the range is busy exactly as in call 50; `NOT_USER` (`-5`) without a current user process. The SDK wrapper is `memory_guard(address)`. A fault at a page closed this way can report `thread stack overflow` when it is below a thread stack.
 
 The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and `memory_guard(address)`. The [Memory Lab](programs/demo.md) demonstrates map/fill/verify/yield/unmap cycles and reallocating after a partial free.
+
+## USB devices for modules (PC)
+
+| ID | Call | Inputs (types) | Result (`sword` unless noted) |
+| --- | --- | --- | --- |
+| 138 | `SYS_USB` | `request: in ptr` to `UsbRequest` | Versioned access of a [module](modules.md) to its USB device. `0`, a handle or a number of bytes, or a negative error. The Pi and the tablet answer `-9`. |
+
+`UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../kernel/shared/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
+
+| Operation | Value | Does | Result |
+| --- | ---: | --- | --- |
+| open | 1 | Writes `UsbInfo` (vendor, product, speed, up to 16 bulk endpoints of interface 0; 72 bytes) into `buffer` of at least that `length`. Resets and reads the device again if it was released or plugged in since. | Handle, greater than 0. |
+| control | 2 | One control transfer of the `setup` packet; `length` equals its `wLength`, at most 4096, and the direction is its bit 7. | Bytes moved. |
+| send | 3 | One bulk OUT transfer of 1 to 4096 bytes to `endpoint`; an empty packet ends a length which fills the last one. Waits at most 1 s with interrupts enabled. | Bytes moved. |
+| listen | 4 | The kernel keeps 8 transfers of 4096 bytes waiting at one bulk IN `endpoint`. | `0`. |
+| receive | 5 | Copies the oldest finished one into `buffer` (`length` at least 4096) and queues its buffer again. Never waits. | Bytes, `0` if none. |
+| reset | 6 | Stops all transfers, powers the port off and on if the controller can, resets it and reads the device again. The handle stays; listening ends. | `0`. |
+| close | 7 | Releases the device. | `0`. |
+
+A module learns of arrived data through call 94 with `EVENT_OTHER`. The kernel refuses requests which change what it has set up: SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE, SET_DESCRIPTOR, CLEAR_FEATURE and SET_FEATURE of an endpoint, requests to the recipient "other" (which includes the ports of a hub) and reserved types. Hubs are not given to a module. A refused control request by the device halts the control endpoint only for that request; after a failed bulk transfer, `reset` the device.
+
+Errors: `-1` invalid (also a refused request), `-2` not the module's process, `-3` no device, `-4` busy, `-5` gone (unplugged, or the handle is old: open again), `-6` timeout, `-7` failed, `-8` the device stalled, `-9` unavailable. After `-6` the transfer stays in the queue and its endpoint is busy until it ends or the device is reset.
 
 ## Named services and shared memory
 
