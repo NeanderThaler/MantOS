@@ -39,6 +39,7 @@ const BCDC_ERROR: u32 = 1;
 const FIRST_READ: usize = 64;
 const F2_BLOCK: usize = 256;
 const MAX_ETHERNET: usize = 1514;
+const ETHERNET_QUEUE: usize = 4;
 
 // Function 1 registers.
 const WATERMARK: u32 = 0x1_0008;
@@ -105,11 +106,16 @@ pub struct Settings {
     pub tick: fn(),
 }
 
-/// The memory of a [`Wifi`], about 11 KiB; best a static.
+/// The memory of a [`Wifi`]; best a static.
 pub struct Buffers {
     tx: [u8; SIZE],
     rx: [u8; SIZE],
     networks: Networks,
+    /// Frames read while a request or credit wait is in progress.
+    ethernet: [u8; MAX_ETHERNET * ETHERNET_QUEUE],
+    ethernet_frames: [(usize, usize); ETHERNET_QUEUE],
+    ethernet_head: usize,
+    ethernet_count: usize,
 }
 
 impl Buffers {
@@ -118,6 +124,10 @@ impl Buffers {
             tx: [0; SIZE],
             rx: [0; SIZE],
             networks: Networks::new(),
+            ethernet: [0; MAX_ETHERNET * ETHERNET_QUEUE],
+            ethernet_frames: [(0, 0); ETHERNET_QUEUE],
+            ethernet_head: 0,
+            ethernet_count: 0,
         }
     }
 }
@@ -157,6 +167,8 @@ impl<'a, H: Host> Wifi<'a, H> {
         settings: &Settings,
         buffers: &'a mut Buffers,
     ) -> Result<Self, Error> {
+        buffers.ethernet_head = 0;
+        buffers.ethernet_count = 0;
         let mut chip = Backplane::new(sdio);
         let cores = chip::find_cores(&mut chip, log)?;
         let _ = writeln!(log, "Wi-Fi: halting the processor");
@@ -392,7 +404,7 @@ impl<'a, H: Host> Wifi<'a, H> {
         let _ = writeln!(log, "Wi-Fi: scanning");
         let start = self.chip.sdio.host.micros();
         let ended = loop {
-            self.receive_one()?;
+            self.receive_wait()?;
             if let Some(status) = self.scan_status.take() {
                 break Ok(status);
             }
@@ -443,7 +455,7 @@ impl<'a, H: Host> Wifi<'a, H> {
         self.send(sdpcm::CONTROL, BCDC_REQUEST + length)?;
         let start = self.chip.sdio.host.micros();
         loop {
-            if let Received::Reply(reply) = self.receive_one()? {
+            if let Some(reply) = self.receive_reply()? {
                 let data = reply.start + BCDC_REQUEST..reply.end;
                 if let Some(header) = self.buffers.rx[reply].get(..BCDC_REQUEST) {
                     let word =
@@ -477,7 +489,7 @@ impl<'a, H: Host> Wifi<'a, H> {
         let start = self.chip.sdio.host.micros();
         while !self.sdpcm.can_send(channel) {
             // Credits arrive with received frames.
-            self.receive_one()?;
+            self.receive_wait()?;
             self.wait(start, CREDIT_MICROS, "the chip gives no credit")?;
         }
         let total = self.sdpcm.send(channel, &mut self.buffers.tx, length);
@@ -562,6 +574,44 @@ impl<'a, H: Host> Wifi<'a, H> {
             }
         }
         Ok(Some(frame))
+    }
+
+    /// Keeps a frame which arrives while another operation is waiting.
+    fn queue_ethernet(&mut self, range: Range<usize>) -> Result<(), Error> {
+        if self.buffers.ethernet_count == ETHERNET_QUEUE {
+            return Err(Error::Invalid("too many Ethernet frames while waiting"));
+        }
+        let length = range.len();
+        if length > MAX_ETHERNET {
+            return Err(Error::Invalid("too long Ethernet frame while waiting"));
+        }
+        let slot = (self.buffers.ethernet_head + self.buffers.ethernet_count) % ETHERNET_QUEUE;
+        let start = slot * MAX_ETHERNET;
+        let buffers = &mut self.buffers;
+        buffers.ethernet[start..start + length].copy_from_slice(&buffers.rx[range]);
+        buffers.ethernet_frames[slot] = (start, length);
+        buffers.ethernet_count += 1;
+        Ok(())
+    }
+
+    /// Reads during a wait without losing an Ethernet frame.
+    fn receive_wait(&mut self) -> Result<(), Error> {
+        if let Received::Ethernet(range) = self.receive_one()? {
+            self.queue_ethernet(range)?;
+        }
+        Ok(())
+    }
+
+    /// Reads a reply, queueing an interleaved Ethernet frame.
+    fn receive_reply(&mut self) -> Result<Option<Range<usize>>, Error> {
+        match self.receive_one()? {
+            Received::Reply(reply) => Ok(Some(reply)),
+            Received::Ethernet(range) => {
+                self.queue_ethernet(range)?;
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Reads at most one frame and takes note of events.
@@ -653,6 +703,18 @@ mod ethernet {
             &mut self,
             buffer: &mut [u8],
         ) -> Result<Option<usize>, EthernetError<usb::Error>> {
+            if self.buffers.ethernet_count != 0 {
+                let slot = self.buffers.ethernet_head;
+                let (start, length) = self.buffers.ethernet_frames[slot];
+                let frame = &self.buffers.ethernet[start..start + length];
+                buffer
+                    .get_mut(..length)
+                    .ok_or(EthernetError::BufferTooSmall)?
+                    .copy_from_slice(frame);
+                self.buffers.ethernet_head = (slot + 1) % ETHERNET_QUEUE;
+                self.buffers.ethernet_count -= 1;
+                return Ok(Some(length));
+            }
             let Received::Ethernet(range) = self.receive_one().map_err(device)? else {
                 return Ok(None);
             };
