@@ -55,6 +55,7 @@ pub mod text_log;
 pub mod thread;
 pub mod time;
 pub mod usb;
+pub mod usb_abi;
 pub mod usb_storage;
 pub mod usb_volume;
 pub mod volume;
