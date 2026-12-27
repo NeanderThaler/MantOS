@@ -47,6 +47,8 @@ It finds the controller by its PCI class, asks the BIOS to release it, moves the
 
 The first storage device (bulk-only, 512-byte sectors) with exactly one FAT32 partition appears at `/usb`, **read only**: [usb_disk.rs](../kernel/x64/src/drivers/usb_disk.rs) refuses every sector write, and [read_only.rs](../kernel/shared/src/read_only.rs) every change of a file. The protocol and the volume are the ones of the Pi. A read is polled to its end while the other programs wait; input and network go on. The system still runs from its copy in memory, also if this is the boot stick. Removal is not noticed; reads then fail. A device that cannot be read is tried three times, after the first one asked once before it gets its address; after the address the driver waits, which the card reader of the tested board needs. Read on that board from a USB 2 card reader.
 
+One further device, which `/MantOS/conf/devices.yml` names, can belong to a [module](modules.md#a-usb-device-for-a-module-pc); without that file, the kernel's Wi-Fi driver takes the stick. Only that device is noticed when it is unplugged and looked for again when it is plugged in. No step keeps the controller while it waits for a transfer; while the device is set up or released, other threads pause and the keyboard and mouse are read by the waits.
+
 In QEMU: `-device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-mouse,bus=x.0`. QEMU then sends its keystrokes to the USB keyboard.
 
 The experimental QCA9377 USB driver also configures the stick's bulk endpoints. Its

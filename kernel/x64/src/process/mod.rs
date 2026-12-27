@@ -102,6 +102,7 @@ impl Target for Pc {
         crate::drivers::framebuffer::release_graphics(id);
         crate::net::with_stack(|stack| stack.release_process(id));
         terminal_calls::release_process::<Self>(id);
+        crate::drivers::xhci::process_ended(id);
     }
 
     fn total_memory() -> u64 {
