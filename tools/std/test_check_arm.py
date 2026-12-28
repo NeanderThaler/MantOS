@@ -10,6 +10,7 @@ CHECK_ARM = Path(__file__).resolve().with_name("check_arm.py")
 CRATE_NAMES = (
     "lexopt_memchr",
     "serde_json_example",
+    "scoped_io",
     "regex_example",
     "pico_args_example",
 )
@@ -20,6 +21,9 @@ CRATE_CALLS = [
     ("expect", "cat < /usb/serde_json_example > /tmp/serde_json_example", ""),
     ("expect", "/tmp/serde_json_example /usb/std-crate-input.json", "serde_json MantOS 3\r\n"),
     ("expect", "rm /tmp/serde_json_example", ""),
+    ("expect", "cat < /usb/scoped_io > /tmp/scoped_io", ""),
+    ("expect", "/tmp/scoped_io /usb/std-crate-input.json", "scoped I/O ok 3\r\n"),
+    ("expect", "rm /tmp/scoped_io", ""),
     ("expect", "cat < /usb/regex_example > /tmp/regex_example", ""),
     ("expect", "/tmp/regex_example", "regex true\r\n"),
     ("expect", "rm /tmp/regex_example", ""),

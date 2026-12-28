@@ -42,7 +42,7 @@ release.mkdir(parents=True, exist_ok=True)
 if Path.cwd().name == "stdhello":
     names = ("stdhello", "stdhello-panic", "stdtest")
 else:
-    names = ("lexopt_memchr", "serde_json_example", "regex_example", "pico_args_example")
+    names = ("lexopt_memchr", "serde_json_example", "regex_example", "scoped_io", "pico_args_example")
 payload = (str(Path.cwd()) + "\\n" + os.environ.get("CARGO_ENCODED_RUSTFLAGS", "")).encode()
 for name in names:
     (release / name).write_bytes(payload)
