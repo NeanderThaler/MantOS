@@ -27,6 +27,23 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
  }
  
  /// Removes an empty directory.
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/os/mod.rs library/std/src/os/mod.rs
+--- library-original/std/src/os/mod.rs	1970-01-01 00:00:00.000000000 +0000
++++ library/std/src/os/mod.rs	1970-01-01 00:00:00.000000000 +0000
+@@ -46,6 +46,13 @@
+ }
+ #[cfg(not(doc))] // to prevent double module declarations
+ cfg_select! {
++    target_os = "mantos" => {
++        /// MantOS shares the Unix byte representation of OS strings, not the Unix ABI.
++        #[stable(feature = "rust1", since = "1.0.0")]
++        pub mod unix {
++            pub mod ffi;
++        }
++    }
+     target_family = "unix" => {
+         pub mod unix;
+         #[cfg(target_vendor = "apple")]
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/alloc/mantos.rs library/std/src/sys/alloc/mantos.rs
 --- library-original/std/src/sys/alloc/mantos.rs	1970-01-01 01:00:00.000000000 +0100
 +++ library/std/src/sys/alloc/mantos.rs	2026-12-24 18:17:02.356259549 +0100

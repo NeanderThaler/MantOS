@@ -18,6 +18,40 @@ Cargo includes absolute package paths in crate metadata. The scripts therefore u
 
 To check reproducibility, build twice with different cache directories and compare the `bin` and `crates-bin` trees. On 2026-12-28, all 16 PC and ARMv6 `stdhello`/`stdtest`/panic and crate-example binaries were byte-identical between two such builds with `nightly-2026-12-01`.
 
+### Building an unchanged application
+
+MantOS stores `OsStr` and `OsString` as bytes. It exposes Rust's existing `std::os::unix::ffi::{OsStrExt, OsStringExt}` for libraries such as `clap` 2.34.0 that use this path on non-Windows targets. This does **not** enable `cfg(unix)`, Unix file descriptors, or POSIX APIs. In-memory strings preserve non-UTF-8 and embedded NUL bytes; MantOS filesystem paths still reject them.
+
+After rebuilding `std`, run the following in WSL on the Linux filesystem. Set `manifest` to the absolute `Cargo.toml` path of a local application with a lockfile, or use the published `rustfilt` package as shown. The commands assume the cache path contains no spaces.
+
+```bash
+cargo info rustfilt@0.2.2
+manifest=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -path '*/rustfilt-0.2.2/Cargo.toml' -print -quit)
+cache=${MANTOS_STD_CACHE:-$HOME/.cache/mantos-qa/std}
+for target in x86_64-unknown-mantos armv6-unknown-mantos; do
+    if [[ $target == x86_64-* ]]; then
+        flags="-Clink-arg=-T$cache/linker_large.ld -Clink-arg=--eh-frame-hdr -Clink-arg=--no-pie"
+    else
+        flags="-Lnative=$cache/unwind/$target -Ctarget-cpu=arm1176jzf-s -Crelocation-model=static -Clink-arg=-T$cache/linker_arm_large.ld"
+    fi
+    __CARGO_TESTS_ONLY_SRC_ROOT="$cache/library" RUSTFLAGS="-Clink-arg=-zmax-page-size=4096 $flags" \
+        cargo +nightly-2026-12-01 build --release --locked --bins \
+        -Zjson-target-spec -Zbuild-std=std,panic_unwind \
+        -Zbuild-std-features=compiler-builtins-mem,panic-unwind \
+        --target "$cache/$target.json" --target-dir "$cache/apps" --manifest-path "$manifest" || break
+done
+```
+
+Copy `$cache/apps/<target>/release/rustfilt` to `/bin/rustfilt` on a disposable PC image, or to the emulated Pi's USB stick and then into `/tmp/rustfilt`. Put a text file `sym.txt` containing `_ZN3foo3barE` beside it. Run `/bin/rustfilt -i /bin/sym.txt` or `/tmp/rustfilt -i /tmp/sym.txt`; expect `foo::bar`.
+
+The following unchanged crates.io releases passed separate manual trials on Linux, MantOS PC QEMU and MantOS ARMv6 QEMU. They are not the five local examples below or physical-board results.
+
+| Release | Checked behavior |
+| --- | --- |
+| `rustfilt` 0.2.2 | Demangle a Rust symbol from a file using `-i`. |
+| `jsonxf` 1.1.1 | Minify JSON with `-m -i input.json`. |
+| `gorgo` 0.1.0 | Serve `index.gmi` from a worker pool over TCP. The Spartan response matched Linux byte for byte. |
+
 ### Refresh the upstream patch
 
 `python3 tools/std/refresh_patch.py --check` verifies that the checked-in patch produces the same source tree as a fresh regeneration from the pinned `rust-src`. Its isolated tests are in `tools/std/test_refresh_patch.py`.
