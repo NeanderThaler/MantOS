@@ -340,9 +340,10 @@ const _: () = assert!(size_of::<Entry>() <= 256);
 
 pub struct Entry {
     process: Process,
-    /// Futex address when `wait_length` is zero, otherwise an active user buffer.
+    /// Futex address or an active user buffer.
     /// `u64::MAX` means that this thread has no registration.
     wait_address: u64,
+    /// Active user-buffer length; zero means a futex wait.
     wait_length: u32,
     /// The thread that waits for the end of this process.
     waiter: Option<u32>,
@@ -445,6 +446,40 @@ impl ProcessTable {
         }
     }
 
+    /// Additional-thread records do not use their copied context fields for
+    /// program arguments. The high bit marks a demand-grown stack there while
+    /// the wait fields remain available for futexes and user buffers.
+    const THREAD_STACK_MARKER: u32 = 0x8000_0000;
+
+    pub fn set_thread_stack(&mut self, index: usize, bottom: u64, top: u64) {
+        assert!(self.is_thread(index));
+        let entry = &mut self.entries[index];
+        let pages = (top - bottom) / crate::pages::PAGE_SIZE;
+        assert!(pages > 0 && pages < Self::THREAD_STACK_MARKER as u64);
+        entry.process.context_address = bottom;
+        entry.process.context_pages = Self::THREAD_STACK_MARKER | pages as u32;
+        entry.process.stack_top = top;
+    }
+
+    pub fn thread_stack_bounds(&self, index: usize) -> (u64, u64) {
+        let entry = &self.entries[index];
+        if !self.is_thread(index)
+            || entry.process.context_pages & Self::THREAD_STACK_MARKER == 0
+        {
+            return (0, 0);
+        }
+        (entry.process.context_address, entry.process.stack_top)
+    }
+
+    pub fn clear_thread_stack(&mut self, index: usize) {
+        let entry = &mut self.entries[index];
+        if entry.process.context_pages & Self::THREAD_STACK_MARKER != 0 {
+            entry.process.context_address = 0;
+            entry.process.context_pages = 0;
+            entry.process.stack_top = 0;
+        }
+    }
+
     /// The first record of the program that owns `index`.
     pub fn program_index(&self, index: usize) -> usize {
         if self.entries[index].process.program == 0 {
@@ -501,6 +536,7 @@ impl ProcessTable {
     /// Removes an additional thread record. Its program record stays in place.
     pub fn remove_thread(&mut self, index: usize) -> Process {
         assert!(self.is_thread(index));
+        self.clear_thread_stack(index);
         self.stop_waiting(index);
         let first_free = self.first_free;
         let process = core::mem::replace(&mut self.entries[index].process, Process::EMPTY);
@@ -519,32 +555,34 @@ impl ProcessTable {
     }
 
     pub fn set_futex(&mut self, index: usize, address: u64) {
-        self.entries[index].wait_address = address;
-        self.entries[index].wait_length = 0;
+        let entry = &mut self.entries[index];
+        entry.wait_address = address;
+        entry.wait_length = 0;
     }
 
     pub fn clear_futex(&mut self, index: usize) {
-        if self.entries[index].wait_length == 0 {
-            self.entries[index].wait_address = u64::MAX;
+        let entry = &mut self.entries[index];
+        if entry.wait_length == 0 {
+            entry.wait_address = u64::MAX;
         }
     }
 
     pub fn register_user_range(&mut self, index: usize, address: u64, length: usize) -> bool {
         let Ok(length) = u32::try_from(length) else { return false };
-        if length == 0 || self.entries[index].wait_address != u64::MAX {
+        let entry = &mut self.entries[index];
+        if length == 0 || entry.wait_address != u64::MAX {
             return false;
         }
-        self.entries[index].wait_address = address;
-        self.entries[index].wait_length = length;
+        entry.wait_address = address;
+        entry.wait_length = length;
         true
     }
 
     pub fn unregister_user_range(&mut self, index: usize, address: u64, length: usize) {
-        if self.entries[index].wait_address == address
-            && self.entries[index].wait_length as usize == length
-        {
-            self.entries[index].wait_address = u64::MAX;
-            self.entries[index].wait_length = 0;
+        let entry = &mut self.entries[index];
+        if entry.wait_address == address && entry.wait_length as usize == length {
+            entry.wait_address = u64::MAX;
+            entry.wait_length = 0;
         }
     }
 
@@ -552,10 +590,14 @@ impl ProcessTable {
         let Some(end) = address.checked_add(length) else { return true };
         (0..self.entries.len()).any(|index| {
             let entry = &self.entries[index];
-            if entry.process.id == 0
-                || self.program_index(index) != program
-                || entry.wait_length == 0
-            {
+            if entry.process.id == 0 || self.program_index(index) != program {
+                return false;
+            }
+            let (stack_bottom, stack_top) = self.thread_stack_bounds(index);
+            if stack_top != 0 && address < stack_top && stack_bottom < end {
+                return true;
+            }
+            if entry.wait_length == 0 {
                 return false;
             }
             let start = entry.wait_address;
@@ -1336,6 +1378,28 @@ mod tests {
         table.remove_thread(second);
         assert_eq!(table.finished_threads(), 0);
         table.remove_thread(first);
+    }
+
+    #[test]
+    fn a_live_thread_stack_blocks_cleanup_until_it_is_cleared() {
+        let mut table = grown();
+        let (program, _) = add(&mut table, None);
+        let (thread, _) = table.add_thread(program);
+        table.set_thread_stack(thread, 0x5000, 0x9000);
+        table.set_futex(thread, 0x1800);
+        assert!(table.futex_waiting(thread, 0x1800));
+        assert_eq!(table.thread_stack_bounds(thread), (0x5000, 0x9000));
+        assert!(table.user_range_busy(program, 0x4000, 0x2000));
+        assert!(table.user_range_busy(program, 0x8000, 0x1000));
+        assert!(!table.user_range_busy(program, 0x9000, 0x1000));
+        table.clear_futex(thread);
+        assert!(!table.futex_waiting(thread, 0x1800));
+        assert!(table.register_user_range(thread, 0xa000, 0x1000));
+        table.clear_thread_stack(thread);
+        assert!(!table.user_range_busy(program, 0x4000, 0x2000));
+        assert!(table.user_range_busy(program, 0xa000, 0x1000));
+        table.unregister_user_range(thread, 0xa000, 0x1000);
+        table.remove_thread(thread);
     }
 
     #[test]

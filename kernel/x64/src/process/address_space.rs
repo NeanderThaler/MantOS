@@ -9,7 +9,7 @@ use mantos_core::process::Process;
 
 use super::page_table::{
     self, guard_entry, is_dynamic_table, is_user_table, user_entry, ADDRESS_MASK, PRESENT,
-    TABLE_FLAGS,
+    RESERVED_PAGE, TABLE_FLAGS,
 };
 use super::range;
 
@@ -193,6 +193,7 @@ pub fn release<P: Pages>(pages: &mut P, root: u64) {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PageState {
     Free,
+    Reserved,
     Mapped,
     Occupied,
 }
@@ -215,6 +216,7 @@ impl<P: Pages> AddressSpace<P> {
             };
         }
         match self.pages.read(walk.tables[3], indices(address)[3]) {
+            Some(entry) if entry == RESERVED_PAGE => PageState::Reserved,
             Some(entry) if entry & PRESENT == 0 => PageState::Free,
             Some(entry) if user_entry(entry) => PageState::Mapped,
             _ => PageState::Occupied,
@@ -241,9 +243,7 @@ impl<P: Pages> AddressSpace<P> {
     }
 
     fn table_is_empty(&self, table: u64) -> bool {
-        (0..ENTRIES).all(|index| {
-            self.pages.read(table, index).is_some_and(|entry| entry & PRESENT == 0)
-        })
+        (0..ENTRIES).all(|index| self.pages.read(table, index) == Some(0))
     }
 
     fn prune_empty_tables(&mut self, address: u64) {
@@ -266,7 +266,7 @@ impl<P: Pages> AddressSpace<P> {
     /// Maps a page at a free address. Changes nothing and returns false if it
     /// cannot. The page stays the caller's to count.
     pub fn map_page(&mut self, address: u64, page: u64, flags: u64) -> bool {
-        if self.state(address) != PageState::Free {
+        if !matches!(self.state(address), PageState::Free | PageState::Reserved) {
             return false;
         }
         let index = indices(address);
@@ -293,6 +293,22 @@ impl<P: Pages> AddressSpace<P> {
             self.pages.free(page);
             return false;
         }
+        true
+    }
+
+    fn reserve_page(&mut self, address: u64) -> bool {
+        self.state(address) == PageState::Free && self.map_page(address, 0, RESERVED_PAGE)
+    }
+
+    fn unreserve_page(&mut self, address: u64) -> bool {
+        let Some((table, entry)) = self.own_leaf(address) else { return false };
+        if entry != RESERVED_PAGE
+            || !self.pages.write(table, indices(address)[3], 0)
+        {
+            return false;
+        }
+        self.pages.forget(address);
+        self.prune_empty_tables(address);
         true
     }
 
@@ -351,6 +367,9 @@ impl<P: Pages> PageTables for AddressSpace<P> {
     }
 
     fn share(&mut self, address: u64, page: u64, writable: bool) -> bool {
+        if self.is_reserved(address) {
+            return false;
+        }
         let flags = page_table::user_page(writable, false) | page_table::SHARED_PAGE;
         self.map_page(address, page, flags)
     }
@@ -380,6 +399,23 @@ impl<P: Pages> PageTables for AddressSpace<P> {
 
     fn is_guarded(&mut self, address: u64) -> bool {
         self.own_leaf(address).is_some_and(|(_, entry)| guard_entry(entry))
+    }
+
+    fn is_shared(&mut self, address: u64) -> bool {
+        self.own_leaf(address)
+            .is_some_and(|(_, entry)| entry & page_table::SHARED_PAGE != 0)
+    }
+
+    fn reserve(&mut self, address: u64) -> bool {
+        self.reserve_page(address)
+    }
+
+    fn unreserve(&mut self, address: u64) -> bool {
+        self.unreserve_page(address)
+    }
+
+    fn is_reserved(&mut self, address: u64) -> bool {
+        self.own_leaf(address).is_some_and(|(_, entry)| entry == RESERVED_PAGE)
     }
 
     fn may_access(&mut self, address: u64, write: bool) -> bool {
