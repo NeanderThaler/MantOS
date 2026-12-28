@@ -78,6 +78,7 @@ build() {
     mkdir -p "$CACHE/crates-bin/$target"
     cp "$WORK/crate-target/$target/release/lexopt_memchr" "$CACHE/crates-bin/$target/"
     cp "$WORK/crate-target/$target/release/serde_json_example" "$CACHE/crates-bin/$target/"
+    cp "$WORK/crate-target/$target/release/scoped_io" "$CACHE/crates-bin/$target/"
     cp "$WORK/crate-target/$target/release/regex_example" "$CACHE/crates-bin/$target/"
     cp "$WORK/crate-target/$target/release/pico_args_example" "$CACHE/crates-bin/$target/"
 }
