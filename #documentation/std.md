@@ -26,7 +26,7 @@ For an upstream upgrade, apply the old patch to a copy of the new sources outsid
 
 Run `python3 tools/std/check.py` for the PC checks. `check_arm.py` runs the ARMv6 checks through the emulated Pi, telnet, and a disposable USB stick. Emulator results are not physical-board tests.
 
-These scripts are the repeatable compatibility suite. They cover arguments, standard input/output, environment, files and folders, processes and pipes, time, TCP, UDP, threads, TLS, stack growth, panic unwinding, and the five examples below using unmodified crates.io dependencies. The official Rust `std` test suite has not been imported yet. The `scoped_io` example uses `crossbeam-utils` to run a scoped worker that reads JSON from a file, parses it with `serde_json`, and waits for a UDP receive timeout without contacting an external server.
+These scripts are the repeatable compatibility suite. They cover arguments, standard input/output, environment, files and folders, processes and pipes, time, TCP, UDP, threads, TLS, stack growth, panic unwinding, and the five examples below using unmodified crates.io dependencies. Both checkers also run [selected upstream tests](#selected-upstream-tests). The `scoped_io` example uses `crossbeam-utils` to run a scoped worker that reads JSON from a file, parses it with `serde_json`, and waits for a UDP receive timeout without contacting an external server.
 
 The crate examples have their own lockfile. After building `std`, compile them for both targets with:
 
@@ -38,13 +38,13 @@ The 2026-12-28 results and sizes below are for the integrated thread, unwinding 
 
 | Example | PC: build and emulated runtime | ARMv6: build and emulated runtime | PC bytes | ARMv6 bytes |
 | --- | --- | --- | ---: | ---: |
-| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 127,560 | 142,976 |
-| `serde_json_example` (`serde_json`, including file input) | Passed | Passed | 159,976 | 170,760 |
-| `scoped_io` (`crossbeam-utils`, JSON file and UDP timeout) | Passed | Passed | 214,208 | 231,144 |
-| `regex_example` (`regex`) | Passed | Passed | 1,731,928 | 1,652,456 |
-| `pico_args_example` (`pico-args`) | Passed | Passed | 106,896 | 121,492 |
+| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 127,568 | 142,792 |
+| `serde_json_example` (`serde_json`, including file input) | Passed | Passed | 159,976 | 174,640 |
+| `scoped_io` (`crossbeam-utils`, JSON file and UDP timeout) | Passed | Passed | 214,224 | 234,556 |
+| `regex_example` (`regex`) | Passed | Passed | 1,728,992 | 1,656,980 |
+| `pico_args_example` (`pico-args`) | Passed | Passed | 106,912 | 121,304 |
 
-In the same build, `stdhello` was 256,840 bytes on PC and 178,132 bytes on ARMv6.
+In the same build, `stdhello` was 257,560 bytes on PC and 177,992 bytes on ARMv6.
 
 ## What works
 
@@ -62,6 +62,23 @@ In the same build, `stdhello` was 256,840 bytes on PC and 178,132 bytes on ARMv6
 - Examples using unmodified `lexopt`/`memchr`, `serde_json`, `crossbeam-utils`, `regex`, and `pico-args` build for both targets and pass on the emulated PC and emulated Pi. By default the ARMv6 crate examples are not run; pass their directory to `check_arm.py` with `--crate-dir` to include all five in the emulated-Pi check.
 
 On 2026-12-24, the PC and ARMv6 QEMU checks passed, including files, recursive folders, relative paths, processes and real pipes, TCP/UDP, and panics. On 2026-12-25, the optional ARMv6 run passed all four crate examples as well. These results do not include a physical-board test.
+
+## Selected upstream tests
+
+`bash tools/std/build.sh` generates a module in the temporary `stdhello` build copy from the **unpatched** `rust-src` of `nightly-2026-12-01`. The two QEMU checkers run `stdtest upstream-test` automatically. Use a fresh `--run-dir` for each ARMv6 run to avoid a leftover socket. To repeat just this subset, run `/bin/stdtest upstream-test` on the prepared PC or `/tmp/stdtest upstream-test` on the prepared Pi. Each function must return normally. The checkers require all 12 `upstream ok NAME` lines in order and a final `upstream complete` line.
+
+| Area | Original functions run on both targets |
+| --- | --- |
+| Threads | `test_named_thread`, `test_unnamed_thread`, `available_parallelism` |
+| Synchronization | `test_barrier` (ten participants) |
+| Files | `file_open_not_found`, `read_dir_not_found` |
+| UDP | `test_timeout_zero_duration` |
+| Time | `instant_monotonic`, `instant_elapsed`, `sleep_until` |
+| Processes | `test_interior_nul_in_progname_is_error`, `test_process_output_fail_to_start` |
+
+The [generator](../tools/std/upstream.py) copies the original function bodies verbatim, supplies imports and the upstream UDP helpers, and calls the functions sequentially instead of using `libtest`. Only reviewed, argument-free tests returning `()` are selected. This is not the whole upstream suite. Tests requiring a host shell, a working loopback service, or the Rust test harness are outside this subset. The first PC run exposed a missing-directory error: the adapter now uses file status after a failed first directory read to distinguish `NotFound` and `NotADirectory`.
+
+When upgrading Rust, review the test attributes, helpers and source changes before updating the source hashes in the generator. A changed or missing source file stops the build rather than silently skipping a test. The physical Pi trial below did not run this subset.
 
 ## I/O compatibility checks
 

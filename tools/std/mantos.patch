@@ -259,7 +259,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/fs/mantos.rs library/std/src/sys/fs/mantos.rs
 --- library-original/std/src/sys/fs/mantos.rs	1970-01-01 01:00:00.000000000 +0100
 +++ library/std/src/sys/fs/mantos.rs	2026-12-24 18:43:19.568039000 +0100
-@@ -0,0 +1,718 @@
+@@ -0,0 +1,725 @@
 +use crate::ffi::OsString;
 +use crate::fmt;
 +use crate::fs::TryLockError;
@@ -870,6 +870,13 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +            output.as_mut_ptr() as usize,
 +        );
 +        if result != 0 {
++            // The folder call reports a generic filesystem error for missing paths.
++            if previous_cursor == 0 {
++                let attr = status(&path)?;
++                if !attr.file_type().is_dir() {
++                    return Err(io::Error::from(io::ErrorKind::NotADirectory));
++                }
++            }
 +            return Err(error(result));
 +        }
 +        if request.returned == 0 {

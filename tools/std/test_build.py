@@ -7,6 +7,26 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from std import upstream  # noqa: E402
+
+
+class UpstreamTest(unittest.TestCase):
+    def test_extracts_complete_function_without_adjacent_test(self):
+        function = 'fn example() {\n    if true {\n        println!("}}");\n    }\n}'
+        text = f"#[test]\n{function}\n\n#[test]\nfn next() {{\n}}\n"
+        self.assertEqual(upstream.block(text, "fn example() {"), function)
+        for invalid in ("", text + text):
+            with self.assertRaises(ValueError):
+                upstream.block(invalid, "fn example() {")
+
+    def test_changed_rust_source_requires_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "tests/thread.rs"
+            path.parent.mkdir()
+            path.write_text("#[test]\n#[ignore]\nfn sleep_until() {\n}\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "rust-src changed"):
+                upstream.source(Path(root), "tests/thread.rs")
 
 
 class BuildTest(unittest.TestCase):
@@ -54,6 +74,7 @@ for name in names:
             '''#!/bin/bash
 set -eu
 case "$1" in
+    */upstream.py) test -d "$2/src/sys"; touch "$3" ;;
     */apply_threads.py|*/apply_unwind.py) test -f "$2/std/src/sys/mantos.rs" ;;
     */build_unwind.py) mkdir -p "$3"; touch "$3/libunwind.a" ;;
     *) exec "$REAL_PYTHON" "$@" ;;
