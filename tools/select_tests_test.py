@@ -22,6 +22,12 @@ class SelectTests(unittest.TestCase):
             ["docs", "unit", "pc-build", "pc-regression"],
         )
 
+    def test_a_pi_wifi_driver_change_leaves_the_pc_alone(self):
+        self.assertEqual(
+            select(["drivers/rtl8188cus/src/firmware.rs"]),
+            ["docs", "unit", "pi-build"],
+        )
+
     def test_a_tablet_change_needs_no_emulator(self):
         self.assertEqual(select(["kernel/arm/rust/src/tab/charger.rs"]), ["docs", "unit", "pi-build"])
 

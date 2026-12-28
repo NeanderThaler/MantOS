@@ -8,6 +8,9 @@ use crate::hid::{HidDevice, InputEvents};
 use crate::input;
 use crate::usb::{Device, Error, Host, Route};
 
+#[cfg(rtl8188cus_probe)]
+mod rtl8188cus_probe;
+
 pub const MAX_INPUTS: usize = 4;
 
 const EMPTY: u8 = 0;
@@ -16,6 +19,32 @@ const PRESENT: u8 = 2;
 const FAILED: u8 = 3;
 const MAX_ERRORS: u32 = 8;
 const MAX_ENUMERATION_TRIES: u8 = 3;
+
+#[cfg(all(feature = "usb-diagnosis", not(feature = "tab")))]
+fn probe_rtl8188cus(host: &mut impl Host, info: &DeviceInfo, reopened: bool) -> Result<bool, Error> {
+    if (info.descriptor.vendor, info.descriptor.product) != (0x0bda, 0x8176) {
+        return Ok(false);
+    }
+    host.renew();
+    let mut data = [0; 4];
+    let result = crate::discovery::control_raw(
+        host, info.route, info.address, 0xc0, 0x05, 0x00f0, 0, &mut data,
+    );
+    let value = u32::from_le_bytes(data);
+    crate::usb_diagnosis::with_log(|log| {
+        let now = crate::usb_diagnosis::time_ms();
+        match result {
+            Ok(4) if reopened => log.event(now, format_args!("rtl8188cus after reset sys_cfg={value:08x}")),
+            Ok(4) => log.event(now, format_args!("rtl8188cus sys_cfg={value:08x}")),
+            Ok(count) => log.event(now, format_args!("rtl8188cus sys_cfg short read ({count}/4)")),
+            Err(error) => log.event(now, format_args!("rtl8188cus sys_cfg read failed: {error:?}")),
+        }
+    });
+    if host.controller_failed() {
+        return Err(result.err().unwrap_or(Error::Transfer));
+    }
+    Ok(matches!(result, Ok(4)) && !matches!(value, 0 | u32::MAX))
+}
 
 pub struct InputDevice {
     device: HidDevice,
@@ -223,6 +252,14 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     if host.as_ref().is_some_and(|host| host.controller_failed()) {
         return Err(Error::Transfer);
     }
+    #[cfg(rtl8188cus_probe)]
+    if let (Some(controller), Some(probe)) = (host.as_deref_mut(), &mut service.rtl_firmware_probe) {
+        if let Err(error) = probe.step(controller, now_ms) {
+            let port = probe.port;
+            service.quarantine(port);
+            return Err(error);
+        }
+    }
     #[cfg(target_arch = "arm")]
     let frame = unsafe { &mut *core::ptr::addr_of_mut!(FRAME) };
     #[cfg(not(target_arch = "arm"))]
@@ -326,6 +363,10 @@ pub struct Service {
     first_port: u8,
     discovery: Option<crate::discovery::PortDiscovery>,
     discovery_port: u8,
+    #[cfg(all(feature = "usb-diagnosis", not(feature = "tab")))]
+    rtl8188cus_reset: u8,
+    #[cfg(rtl8188cus_probe)]
+    rtl_firmware_probe: Option<rtl8188cus_probe::Probe>,
     quarantine: u32,
     scan_port: u8,
     fast_scan_steps: u16,
@@ -345,6 +386,10 @@ impl Service {
             first_port: 2,
             discovery: None,
             discovery_port: 0,
+            #[cfg(all(feature = "usb-diagnosis", not(feature = "tab")))]
+            rtl8188cus_reset: 0,
+            #[cfg(rtl8188cus_probe)]
+            rtl_firmware_probe: None,
             quarantine: 0,
             scan_port: 2,
             fast_scan_steps: 0,
@@ -395,6 +440,8 @@ impl Service {
 
     /// Drops per-controller state but keeps the quarantine set across restarts.
     pub fn controller_restart(&mut self) {
+        #[cfg(rtl8188cus_probe)]
+        { self.rtl_firmware_probe = None; }
         self.hub = None;
         self.network = None;
         self.storage = None;
@@ -490,8 +537,43 @@ impl Service {
         }
     }
 
+    #[cfg(all(feature = "usb-diagnosis", not(feature = "tab")))]
+    fn rtl8188cus_diagnose(
+        &mut self, host: &mut impl Host, hub: HubInfo, port: u8, info: &DeviceInfo,
+    ) -> Result<bool, Error> {
+        let reopened = self.rtl8188cus_reset & (1 << port) != 0;
+        match probe_rtl8188cus(host, info, reopened) {
+            Ok(true) if !reopened => {
+                self.discovery = Some(crate::discovery::PortDiscovery::new(hub, port, info.address)?);
+                self.discovery_port = port;
+                self.rtl8188cus_reset |= 1 << port;
+                Ok(true)
+            }
+            Ok(verified) => {
+                #[cfg(rtl8188cus_probe)]
+                if verified && self.rtl_firmware_probe.is_none() {
+                    match rtl8188cus_probe::Probe::new(info, port) {
+                        Ok(probe) => self.rtl_firmware_probe = Some(probe),
+                        Err(error) => rtl8188cus_probe::report(format_args!("rtl8188cus probe setup failed: {error}")),
+                    }
+                }
+                #[cfg(not(rtl8188cus_probe))]
+                let _ = verified;
+                Ok(false)
+            }
+            Err(error) => {
+                self.quarantine(port);
+                Err(error)
+            }
+        }
+    }
+
     fn port_changed(&mut self, port: u8) {
         self.remove(port);
+        #[cfg(all(feature = "usb-diagnosis", not(feature = "tab")))]
+        if port != 0 {
+            self.rtl8188cus_reset &= !(1 << port);
+        }
         let index = usize::from(port);
         self.quarantine &= !(1 << port);
         self.ports[index] = EMPTY;
@@ -616,6 +698,10 @@ impl Service {
             }
             Ok(crate::discovery::PortStep::Device(info)) => {
                 self.clear_discovery(port);
+                #[cfg(all(feature = "usb-diagnosis", not(feature = "tab")))]
+                if self.rtl8188cus_diagnose(host, hub, port, &info)? {
+                    return Ok(true);
+                }
                 match self.register(&info, port) {
                     Ok(storage) => {
                         if !storage || self.ports[index] != IGNORED {
@@ -699,6 +785,10 @@ impl Service {
     }
 
     fn remove(&mut self, port: u8) {
+        #[cfg(rtl8188cus_probe)]
+        if self.rtl_firmware_probe.as_ref().is_some_and(|probe| probe.port == port) {
+            self.rtl_firmware_probe = None;
+        }
         if self.storage_port == port {
             self.storage = None;
             self.storage_epoch = self.storage_epoch.wrapping_add(1);
