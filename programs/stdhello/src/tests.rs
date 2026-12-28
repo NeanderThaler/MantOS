@@ -126,6 +126,13 @@ fn file_test() -> std::io::Result<()> {
         let mut file = std::fs::File::create(FILE_TEST_PATH)?;
         file.write_all(b"abc")?;
     }
+    let invalid = std::fs::OpenOptions::new()
+        .read(true)
+        .create(true)
+        .open(FILE_TEST_PATH)
+        .unwrap_err();
+    assert_eq!(invalid.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read(FILE_TEST_PATH)?, b"abc");
     let error = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -231,6 +238,17 @@ fn listen_test() -> std::io::Result<()> {
 }
 
 fn timeout_test() -> std::io::Result<()> {
+    let address = SocketAddr::from(([127, 0, 0, 1], 80));
+    assert_eq!(
+        TcpStream::connect_timeout(&address, Duration::ZERO).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    for name in ["bad..name", "localhost."] {
+        assert_eq!(
+            (name, 80).to_socket_addrs().unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+    }
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     assert_eq!(
         socket.set_read_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
@@ -242,6 +260,10 @@ fn timeout_test() -> std::io::Result<()> {
     );
     socket.set_read_timeout(Some(Duration::from_millis(1)))?;
     assert_eq!(socket.read_timeout()?, Some(Duration::from_millis(1)));
+    socket.set_nonblocking(true)?;
+    assert_eq!(socket.recv(&mut [0; 1]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    socket.set_nonblocking(false)?;
+    assert_eq!(socket.recv(&mut [0; 1]).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     socket.set_write_timeout(None)?;
     assert_eq!(socket.write_timeout()?, None);
     println!("timeouts ok");
@@ -272,6 +294,18 @@ fn thread_test() -> std::io::Result<()> {
     assert_eq!(*counter.lock().unwrap(), THREADS);
     assert_eq!(COUNTER.load(Ordering::SeqCst), THREADS);
     assert_eq!(TLS_DROPS.load(Ordering::SeqCst), THREADS);
+
+    let parallelism = std::thread::available_parallelism()?;
+    let named = std::thread::Builder::new()
+        .name("stdhello-named".to_string())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            assert_eq!(std::thread::current().name(), Some("stdhello-named"));
+            assert_eq!(std::thread::available_parallelism().unwrap(), parallelism);
+        })?;
+    assert_eq!(named.thread().name(), Some("stdhello-named"));
+    named.join().expect("named worker panicked");
+
     let detached = Arc::new(AtomicUsize::new(0));
     for _ in 0..THREADS {
         let detached = Arc::clone(&detached);
@@ -432,7 +466,9 @@ fn catch_unwind_test() {
 }
 
 fn thread_panic_join_test() {
+    let drops_before = TLS_DROPS.load(Ordering::SeqCst);
     let handle = std::thread::spawn(|| -> usize {
+        THREAD_LOCAL_DROP.with(|_| {});
         panic!("thread join payload {}", 42);
     });
     let payload = handle.join().expect_err("joined thread did not panic");
@@ -444,6 +480,7 @@ fn thread_panic_join_test() {
         panic!("thread panic payload has an unexpected type");
     };
     assert_eq!(message, "thread join payload 42");
+    assert_eq!(TLS_DROPS.load(Ordering::SeqCst), drops_before + 1);
     println!("thread panic join ok");
 }
 
@@ -681,6 +718,18 @@ fn process_test() -> std::io::Result<()> {
     child.wait()?;
     let error = stdin.write(b"late").unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+
+    let (reader, mut writer) = std::io::pipe()?;
+    drop(reader);
+    let error = writer.write(b"x").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+
+    let (mut reader, mut writer) = std::io::pipe()?;
+    writer.write_all(b"buffered")?;
+    drop(writer);
+    let mut drained = Vec::new();
+    reader.read_to_end(&mut drained)?;
+    assert_eq!(drained, b"buffered");
 
     let (mut reader, writer) = std::io::pipe()?;
     let mut child = Command::new(&executable)
