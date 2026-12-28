@@ -1,7 +1,7 @@
 # Network
 
 The shared network stack in [net/stack.rs](../kernel/shared/src/net/stack.rs)
-implements Ethernet, ARP, IPv4, ICMP echo, TCP, and UDP. It does not touch a
+implements Ethernet, ARP, IPv4, IPv6, ICMP echo, TCP, and UDP. It does not touch a
 network card. Each target supplies received frames, the current time, and a way
 to send queued frames. Programs use the nonblocking socket calls in
 [calls.rs](../kernel/shared/src/net/calls.rs).
@@ -10,7 +10,7 @@ to send queued frames. Programs use the nonblocking socket calls in
 flowchart LR
     A[Network card] --> B[Target adapter]
     B --> C[Shared stack]
-    C --> D[ARP and IPv4]
+    C --> D[ARP and IPv4 or NDP and IPv6]
     D --> E[TCP or UDP socket]
     E --> F[Program system call]
     F --> G[Queued outgoing frame]
@@ -43,10 +43,10 @@ queue holds 16 frames, and the ARP cache holds eight neighbors.
 | Pending accepts | 4 per listener |
 | TCP send buffer | 16 KiB per connection |
 | TCP receive buffer | 16 KiB per connection |
-| TCP payload | 1,460 bytes per segment |
+| TCP payload | 1,460 bytes for IPv4, 1,440 for IPv6 |
 | UDP sockets | 4 sockets |
 | UDP receive queue | 4 datagrams per socket |
-| UDP payload | 1,472 bytes |
+| UDP payload | 1,472 bytes for IPv4, 1,452 for IPv6 |
 | One socket call | At most 2,048 bytes |
 
 TCP uses sequence numbers, acknowledgments, ordered delivery, and
@@ -89,6 +89,71 @@ On the Pi the file is part of the image. The
 `--gateway`, and `--dns`, by default `192.168.178.36/24` with gateway and DNS
 server `192.168.178.1`.
 
+## IPv6 from a normal PC QEMU boot
+
+`make runMant` and `make runDebug` enable both IP families on the e1000 user network.
+The guest keeps IPv4 DHCP and its automatic link-local IPv6 address. Leave `address6`
+unset for this setup. Existing disk images keep their network settings when updated.
+The guest sees QEMU's host as `10.0.2.2` and `fd42:6::2`. QEMU advertises
+`fd42:6::/64`. Once `ip` shows an address in that prefix, try `fetch -6 http://example.com/`.
+Public HTTP requires working IPv6 **on the host running QEMU** and DNS over IPv4.
+In WSL, check the distribution's IPv6 route, not just Windows connectivity.
+
+For a manual test, start a server in a separate terminal **on the machine running QEMU**
+(in the same WSL distribution when using WSL). Serve only a temporary directory:
+
+```sh
+dir=$(mktemp -d)
+echo 'Hello over IPv6' > "$dir/hello.txt"
+python3 -m http.server 8000 --bind ::1 --directory "$dir"
+```
+
+At the `K>` prompt, enter `msh`, then:
+
+```text
+ip
+ping -c 1 10.0.2.2
+ping -c 1 fd42:6::2
+fetch http://[fd42:6::2]:8000/hello.txt
+```
+
+The last command should print `Hello over IPv6`. Stop the host server with Ctrl+C.
+`make qemu-ipv6-check` builds or updates the PC image as usual, then tests a copy
+with temporary shell credentials and an IPv6-only host HTTP server on a free port.
+It checks both pings and a fresh response body without needing an external network.
+
+Run `python3 tools/std/ipv6.py --disk mantoshdd.img` for an isolated PC check.
+A simulated router answers router solicitation and advertises a prefix. The test
+checks duplicate address detection, AAAA lookup and an HTTP exchange addressed to
+`2001:db8:42::80` via the router's Ethernet address. No public network is used.
+
+## IPv6 host routing
+
+The shared [IPv6 path](../kernel/shared/src/net/ipv6.rs) runs alongside IPv4,
+even while DHCP is waiting. The default is `fe80::/64` with a modified EUI-64
+interface ID from the adapter MAC. Add `address6: fd42::1/64` to the usual
+`network.yml` for a fixed unicast address instead of SLAAC. Use a unique address
+on each machine. The host solicits a router and tracks one default route and
+one advertised on-link /64. For an autonomous /64 it probes the new address for
+duplicates before use. Link-local and static addresses are not probed. The
+router, on-link prefix and SLAAC address have separate lifetimes. Without a
+router, only directly connected destinations are reachable. MantOS does not
+forward packets or support extension headers, fragmentation, general multicast
+sockets or `::1` loopback. Use the interface's own
+address for local delivery. TCP and UDP port reservations are shared with IPv4.
+
+The SDK returns `core::net::Ipv6Addr` from `address6()`. Use `bind6` with a TCP
+or UDP descriptor, then the existing listen/accept or `udp_connect6` path.
+`connect6` starts or polls TCP. Existing send/receive calls transfer payloads;
+`peer6` and `udp_recv_from6` also report endpoints. `ping_send6` shares the
+existing ping receive queue. `dns::resolve6` accepts literals and requests AAAA
+records over the configured IPv4 DNS transport. No IPv4-mapped addresses are used.
+
+For isolated guest checks, build [std](std.md) and run `python3 tools/std/ipv6.py
+PATH_TO_STDTEST --disk FRESH_PC_IMAGE` in a Linux build copy. Omit `--disk` and
+supply the ARMv6 stdtest binary to build and run the Pi serial-network image.
+The peer checks the wire checksums, echo data, UDP and both TCP directions.
+
 ## DNS
 
 The kernel stores the configured DNS server and returns it through system call
@@ -128,7 +193,7 @@ are described in [raspberry-pi.md](raspberry-pi.md#results-on-the-board).
 
 ## Known limits
 
-- IPv4 fragmentation and reassembly are not implemented. IPv6, VLANs, and
+- IP fragmentation and reassembly are not implemented. VLANs and
   jumbo frames are not supported.
 - Socket calls are nonblocking. There are no blocking ones.
 - The PC drives the e1000 and Realtek adapters (RTL8168/8111, RTL8139C+); the Pi its USB and serial adapters.

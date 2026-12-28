@@ -11,6 +11,30 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
     let id = T::current_id();
     let fd = first;
     let result = match number {
+        SYS_NET_ADDRESS6 => {
+            let ip = T::network(|stack| stack.address6());
+            if T::copy_to_user(first, &ip.octets()) { 0 } else { BAD_ADDRESS }
+        }
+        SYS_NET_PEER6 => match T::network(|stack| stack.peer6(id, fd)) {
+            Some((ip, port)) if T::copy_to_user(second, &ip.octets()) => i64::from(port),
+            Some(_) => BAD_ADDRESS,
+            None => INVALID,
+        },
+        SYS_NET_BIND6 | SYS_NET_CONNECT6 | SYS_UDP_CONNECT6 | SYS_PING_SEND6 => {
+            let (address, value) = if number == SYS_PING_SEND6 { (first, second) } else { (second, third) };
+            let mut bytes = [0u8; 16];
+            if !T::copy_from_user(address, &mut bytes) {
+                BAD_ADDRESS
+            } else if let Ok(port) = u16::try_from(value) {
+                let ip = core::net::Ipv6Addr::from(bytes);
+                T::network(|stack| match number {
+                    SYS_NET_BIND6 => stack.bind6(id, fd, ip, port),
+                    SYS_NET_CONNECT6 => stack.connect_ip(id, fd, ip.into(), port),
+                    SYS_UDP_CONNECT6 => stack.udp_connect6(id, fd, ip, port),
+                    _ => stack.ping_send6(id, ip, port),
+                })
+            } else { INVALID }
+        }
         SYS_NET_SOCKET => T::network(|stack| stack.open(id)),
         SYS_NET_BIND => {
             u16::try_from(second).map_or(INVALID, |port| T::network(|stack| stack.bind(id, fd, port)))
@@ -32,6 +56,7 @@ pub fn dispatch<T: Target>(number: u64, first: u64, second: u64, third: u64) -> 
             _ => INVALID,
         },
         SYS_UDP_SEND => send::<T>(second, third, |stack, input| stack.udp_send(id, fd, input)),
+        SYS_UDP_RECV6 => receive::<T>(second, third, |stack, output| stack.udp_receive6(id, fd, output)),
         SYS_UDP_RECV => {
             receive::<T>(second, third, |stack, output| stack.udp_receive(id, fd, output))
         }
@@ -110,6 +135,24 @@ mod tests {
 
     fn call(number: u64, first: i64, second: u64, third: u64) -> i64 {
         dispatch::<Machine>(number, first as u64, second, third) as i64
+    }
+
+    #[test]
+    fn ipv6_calls_copy_all_octets_and_check_user_ranges() {
+        Machine::network(|stack| stack.configure(Config { mac: [2; 6], ip: LOCAL, netmask: !0, gateway: 0 }));
+        set_running(Some(0), &[0; 16]);
+        assert_eq!(call(SYS_NET_ADDRESS6, 1, 0, 0), BAD_ADDRESS);
+        assert_eq!(call(SYS_NET_ADDRESS6, 0, 0, 0), 0);
+        assert_eq!(&user_memory()[..], &Machine::network(|stack| stack.address6()).octets());
+        let fd = call(SYS_UDP_SOCKET, 0, 0, 0);
+        assert_eq!(call(SYS_NET_BIND6, fd, 1, 7), BAD_ADDRESS);
+        assert_eq!(call(SYS_NET_BIND6, fd, 0, 65536), INVALID);
+        assert_eq!(call(SYS_NET_BIND6, fd, 0, 7), 0);
+        assert_eq!(call(SYS_UDP_CONNECT6, fd, 0, 7), 0);
+        assert_eq!(call(SYS_UDP_SEND, fd, 0, 2), 2);
+        assert_eq!(call(SYS_UDP_RECV, fd, 14, 2), 2);
+        assert_eq!(&user_memory()[14..], &[0xfe, 0x80]);
+        assert_eq!(call(SYS_UDP_CLOSE, fd, 0, 0), 0);
     }
 
     #[test]

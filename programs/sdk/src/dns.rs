@@ -5,7 +5,7 @@ use crate::{dns_server, getpid, network_info, ticks, udp_bind, udp_close, udp_co
 #[path = "../../../kernel/shared/src/net/dns.rs"]
 mod codec;
 pub use codec::{build_query, parse_answer, parse_ipv4, valid_name, DnsError, MAX_ADDRESSES, PACKET_CAPACITY};
-pub(crate) use codec::{parse, PacketError};
+use codec::PacketError;
 
 const PORT_BASE: u16 = 49152;
 const PORT_RANGE: u16 = 16384;
@@ -32,11 +32,12 @@ fn identifiers(attempt: u64, ip: u32) -> (u16, u16) {
     (id, port)
 }
 
-fn attempt(server: u32, name: &str, output: &mut [u32], number: u64) -> Result<usize, DnsError> {
+fn attempt<R: codec::Record>(server: u32, name: &str, output: &mut [R], number: u64) -> Result<usize, DnsError> {
     let ip = network_info().ip;
     let (id, port) = identifiers(number, ip);
     let mut query = [0u8; PACKET_CAPACITY];
     let query_length = build_query(name, id, &mut query)?;
+    query[query_length - 4..query_length - 2].copy_from_slice(&R::KIND.to_be_bytes());
     let fd = udp_socket();
     if fd < 0 {
         return Err(DnsError::NoNetwork);
@@ -73,7 +74,7 @@ fn attempt(server: u32, name: &str, output: &mut [u32], number: u64) -> Result<u
                 if length > packet.len() {
                     return Err(DnsError::BadAnswer);
                 }
-                match parse(&packet[..length], &query[..query_length], output) {
+                match codec::parse_records(&packet[..length], &query[..query_length], output) {
                     Ok(count) => return Ok(count),
                     Err(PacketError::Mismatch) => {}
                     Err(PacketError::Malformed) => return Err(DnsError::BadAnswer),
@@ -88,6 +89,22 @@ fn attempt(server: u32, name: &str, output: &mut [u32], number: u64) -> Result<u
     })();
     udp_close(fd as u64);
     result
+}
+
+/// IPv6 literals or AAAA answers via the configured IPv4 DNS server.
+pub fn resolve6(name: &str, output: &mut [core::net::Ipv6Addr]) -> Result<usize, DnsError> {
+    if output.is_empty() { return Err(DnsError::NoAddress); }
+    if let Ok(ip) = name.parse() {
+        output[0] = ip;
+        return Ok(1);
+    }
+    if !valid_name(name) || name.trim_end_matches('.').eq_ignore_ascii_case("localhost") {
+        return Err(DnsError::InvalidName);
+    }
+    let server = dns_server();
+    if server == 0 { return Err(DnsError::NoServer); }
+    if network_info().ip == 0 { return Err(DnsError::NoNetwork); }
+    attempt(server, name, output, 0)
 }
 
 /// Resolves using the server selected by DHCP or the fixed network settings.
@@ -187,6 +204,24 @@ mod tests {
             assert!(addresses[..count].iter().all(|address| packet.windows(4).any(|word| word == address.to_be_bytes())));
             count
         })
+    }
+
+    #[test]
+    fn aaaa_answers_require_the_right_question_and_all_16_bytes() {
+        let mut q = query();
+        let end = q.len();
+        q[end - 3] = 28;
+        let mut answer = q.clone();
+        answer[2] = 0x81;
+        answer[7] = 1;
+        let mut out = [core::net::Ipv6Addr::UNSPECIFIED];
+        let ip = "fd42::a:b:c:d".parse::<core::net::Ipv6Addr>().unwrap();
+        push_record(&mut answer, &[0xc0, 12], 28, &ip.octets());
+        assert_eq!(codec::parse_records(&answer, &q, &mut out), Ok(1));
+        assert_eq!(out[0], ip);
+        assert!(codec::parse_records(&answer, &query(), &mut out).is_err());
+        answer.pop();
+        assert!(codec::parse_records(&answer, &q, &mut out).is_err());
     }
 
     #[test]

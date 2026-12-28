@@ -38,7 +38,22 @@ pub fn open(host: &str, port: u16) -> Result<u64, ConnectError> {
     if port == 0 {
         return Err(ConnectError::Invalid);
     }
+    if let Some(literal) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return open6(literal.parse().map_err(|_| ConnectError::Invalid)?, port);
+    }
     let ip = dns::resolve(host)?;
+    open_with(|fd| connect(fd, ip, port))
+}
+
+/// Open a TCP connection to a numeric on-link IPv6 destination.
+pub fn open6(ip: core::net::Ipv6Addr, port: u16) -> Result<u64, ConnectError> {
+    if port == 0 {
+        return Err(ConnectError::Invalid);
+    }
+    open_with(|fd| crate::connect6(fd, ip, port))
+}
+
+fn open_with(poll: impl Fn(u64) -> i64) -> Result<u64, ConnectError> {
     let fd = socket();
     if fd < 0 {
         return Err(ConnectError::Socket);
@@ -46,7 +61,7 @@ pub fn open(host: &str, port: u16) -> Result<u64, ConnectError> {
     let result = (|| {
         let start = ticks();
         loop {
-            match connect(fd as u64, ip, port) {
+            match poll(fd as u64) {
                 CONNECT_CONNECTED => return Ok(fd as u64),
                 CONNECT_WOULD_BLOCK => {
                     if ticks().wrapping_sub(start) >= 1200 {

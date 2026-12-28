@@ -8,6 +8,7 @@
 | --- | --- |
 | `help` | List the available commands |
 | `exit` | Leave the shell |
+| `ip` | Show the current IPv4 and IPv6 addresses |
 | `ls [path]` | List every entry in a directory, defaulting to the current directory |
 | `ls -l [path]` | List size, modification time as `YYYY-MM-DD HH:MM`, and name |
 | `cat [path]` | Copy standard input to output, or write a file's contents |
