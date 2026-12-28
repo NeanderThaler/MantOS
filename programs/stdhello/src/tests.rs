@@ -8,6 +8,7 @@ use std::collections::{hash_map::RandomState, BTreeMap, HashMap};
 use std::hash::BuildHasher;
 use std::io::{Read, Seek, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, RwLock};
@@ -126,6 +127,13 @@ fn relative_path_test() -> std::io::Result<()> {
 }
 
 fn file_test() -> std::io::Result<()> {
+    let bytes = b"a\xff\0b";
+    let borrowed = std::ffi::OsStr::from_bytes(bytes);
+    assert_eq!(borrowed.as_bytes(), bytes);
+    let owned = std::ffi::OsString::from_vec(bytes.to_vec());
+    assert_eq!(owned.as_os_str().as_bytes(), bytes);
+    assert_eq!(owned.into_vec(), bytes.to_vec());
+
     let _ = std::fs::remove_file(FILE_TEST_PATH);
     let _ = std::fs::remove_file(FILE_TEST_RENAMED);
     let _ = std::fs::remove_dir(FILE_TEST_DIR);
