@@ -42,6 +42,7 @@ const SYS_THREAD_EXIT: u64 = 128;
 const SYS_FUTEX_WAIT: u64 = 129;
 const SYS_FUTEX_WAKE: u64 = 130;
 const SYS_THREAD_NUMBER: u64 = 131;
+const SYS_THREAD_START_GROW: u64 = 141;
 const SYS_PIPE_READ: u64 = 132;
 const SYS_PIPE_WRITE: u64 = 133;
 const SYS_START: u64 = 134;

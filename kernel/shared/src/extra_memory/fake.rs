@@ -19,6 +19,7 @@ pub struct Fake {
     /// Pages of the program itself, and whether it can write them.
     pub mapped: BTreeMap<u64, bool>,
     pub shared: BTreeSet<u64>,
+    pub reserved: BTreeSet<u64>,
     pub guarded: BTreeSet<u64>,
     pub foreign: BTreeSet<u64>,
     /// How many pages of the program fit in memory.
@@ -34,6 +35,7 @@ impl Fake {
         Self {
             mapped: BTreeMap::new(),
             shared: BTreeSet::new(),
+            reserved: BTreeSet::new(),
             guarded: BTreeSet::new(),
             foreign: BTreeSet::new(),
             limit: None,
@@ -66,6 +68,7 @@ impl PageTables for Fake {
         let page = page(address);
         !self.mapped.contains_key(&page)
             && !self.shared.contains(&page)
+            && !self.reserved.contains(&page)
             && !self.foreign.contains(&page)
     }
 
@@ -74,10 +77,14 @@ impl PageTables for Fake {
     }
 
     fn map(&mut self, address: u64, writable: bool, _executable: bool) -> bool {
-        if self.limit.is_some_and(|limit| self.mapped.len() >= limit) || !self.is_free(address) {
+        let page = page(address);
+        if self.limit.is_some_and(|limit| self.mapped.len() >= limit)
+            || (!self.is_free(address) && !self.reserved.contains(&page))
+        {
             return false;
         }
-        self.mapped.insert(page(address), writable);
+        self.reserved.remove(&page);
+        self.mapped.insert(page, writable);
         true
     }
 
@@ -108,6 +115,22 @@ impl PageTables for Fake {
 
     fn is_guarded(&mut self, address: u64) -> bool {
         self.guarded.contains(&page(address))
+    }
+
+    fn is_shared(&mut self, address: u64) -> bool {
+        self.shared.contains(&page(address))
+    }
+
+    fn reserve(&mut self, address: u64) -> bool {
+        self.is_free(address) && self.reserved.insert(page(address))
+    }
+
+    fn unreserve(&mut self, address: u64) -> bool {
+        self.reserved.remove(&page(address))
+    }
+
+    fn is_reserved(&mut self, address: u64) -> bool {
+        self.reserved.contains(&page(address))
     }
 
     fn may_access(&mut self, address: u64, write: bool) -> bool {

@@ -8,10 +8,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "kernel/arm"))
 from check_native_log import device_tree  # noqa: E402
 import check_system  # noqa: E402
 from check_system import StickUser, System, make_usb_fat32  # noqa: E402
+from std.check import require_panic_exit  # noqa: E402
 
 
 def main():
@@ -87,18 +89,30 @@ def main():
         for name, (command, expected) in crate_programs.items():
             user.expect(f"cat < /usb/{name} > /tmp/{name}", "")
             user.expect(command, expected)
+            if name == "pico_args_example":
+                output = user.command("/tmp/pico_args_example")
+                print(output)
+                require_panic_exit(output, "panicked at", 1)
             user.expect(f"rm /tmp/{name}", "")
         output = user.command("/tmp/stdtest process-test")
         assert "process ok" in output, output
         print(output)
         user.expect("/tmp/stdtest timeout-test", "timeouts ok\r\n")
+        user.expect("/tmp/stdtest thread-test", "threads ok\r\n")
+        user.expect("/tmp/stdtest stack-growth-test", "stack growth ok\r\n")
+        user.expect("/tmp/stdtest thread-stress-test", "thread stress ok\r\n")
+        user.expect("/tmp/stdtest sync-test", "sync ok\r\n")
+        user.expect("/tmp/stdtest thread-exit-test", "thread exit ok\r\n")
+        for test, expected in (
+            ("catch-unwind-test", "catch unwind ok"),
+            ("thread-panic-join-test", "thread panic join ok"),
+            ("uncaught-thread-panic-test", "uncaught thread panic survived"),
+        ):
+            output = user.command(f"/tmp/stdtest {test}")
+            assert expected in output, output
         output = user.command("/tmp/stdhello-panic")
-        assert "stdhello panic" in output and any(text in output for text in (
-            "Executable exited with an error",
-            "Program ended with status ",
-            "Program stopped by a fault",
-        )), output
         print(output)
+        require_panic_exit(output, "stdhello panic", 101)
 
     user = StickUser(directory, session)
     user.thread.start()

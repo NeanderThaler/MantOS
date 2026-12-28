@@ -10,6 +10,9 @@ pub const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 pub const LARGE_PAGE: u64 = 1 << 7;
 // A table that belongs to one program and is freed with it.
 pub const DYNAMIC_TABLE: u64 = 1 << 11;
+// A non-present leaf which reserves an address for a later stack page.
+// Bit 12 is otherwise unused in user leaf entries.
+pub const RESERVED_PAGE: u64 = 1 << 12;
 pub const TABLE_FLAGS: u64 = PRESENT_USER | DYNAMIC_TABLE;
 
 pub const fn user_page(writable: bool, executable: bool) -> u64 {
