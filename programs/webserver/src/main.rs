@@ -6,6 +6,11 @@ use core::panic::PanicInfo;
 
 use mantos_sdk as sdk;
 
+mod status;
+
+type Asset = (&'static str, &'static [u8], bool);
+const ASSETS: &[Asset] = include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+
 const HTTP_PORT: u16 = 80;
 const REQUEST_CAPACITY: usize = 2048;
 const FILE_CAPACITY: usize = 65536;
@@ -58,6 +63,7 @@ fn make_header(
     status: &str,
     content_type: &str,
     content_length: usize,
+    gzip: bool,
 ) -> Option<usize> {
     let mut length = 0;
     if !append_bytes(output, &mut length, b"HTTP/1.1 ")
@@ -66,6 +72,7 @@ fn make_header(
         || !append_bytes(output, &mut length, content_type.as_bytes())
         || !append_bytes(output, &mut length, b"\r\nContent-Length: ")
         || !append_decimal(output, &mut length, content_length)
+        || (gzip && !append_bytes(output, &mut length, b"\r\nContent-Encoding: gzip"))
         || !append_bytes(output, &mut length, b"\r\nConnection: close\r\n\r\n")
     {
         return None;
@@ -104,7 +111,7 @@ fn resolve_path<'a>(request: &[u8], output: &'a mut [u8; PATH_CAPACITY]) -> Opti
     if !append_bytes(output, &mut length, b"/www") {
         return None;
     }
-    if target == b"/" {
+    if matches!(target, b"/" | b"/status/" | b"/status") {
         if !append_bytes(output, &mut length, b"/index.html") {
             return None;
         }
@@ -116,8 +123,14 @@ fn resolve_path<'a>(request: &[u8], output: &'a mut [u8; PATH_CAPACITY]) -> Opti
 }
 
 fn content_type(path: &str) -> &'static str {
-    if path.ends_with(".html") || path.ends_with(".htm") {
+    if path.ends_with(".html") || path.ends_with(".htm") || path == "/www/docs/" {
         "text/html; charset=utf-8"
+    } else if path.ends_with(".md") {
+        "text/markdown; charset=utf-8"
+    } else if path.ends_with(".js") {
+        "application/javascript; charset=utf-8"
+    } else if path.starts_with("/www/api/") {
+        "application/json; charset=utf-8"
     } else if path.ends_with(".css") {
         "text/css; charset=utf-8"
     } else if path.ends_with(".txt") {
@@ -135,6 +148,8 @@ struct Connection {
     header: [u8; HEADER_CAPACITY],
     header_length: usize,
     body: [u8; FILE_CAPACITY],
+    // A nullable reference keeps the four large buffers zero-initialized in BSS.
+    asset: Option<&'static Asset>,
     body_length: usize,
     sent: usize,
 }
@@ -149,6 +164,7 @@ impl Connection {
             header: [0; HEADER_CAPACITY],
             header_length: 0,
             body: [0; FILE_CAPACITY],
+            asset: None,
             body_length: 0,
             sent: 0,
         }
@@ -159,6 +175,7 @@ impl Connection {
         self.since = now;
         self.request_length = 0;
         self.header_length = 0;
+        self.asset = None;
         self.body_length = 0;
         self.sent = 0;
     }
@@ -174,11 +191,11 @@ impl Connection {
 
     /// Does whatever is possible without waiting. Returns `false` once the
     /// connection is finished or has failed.
-    fn poll(&mut self, fd: u64, now: u64) -> bool {
+    fn poll(&mut self, fd: u64, now: u64, status: &mut status::Status) -> bool {
         while self.header_length == 0 {
             if self.request_ready() {
                 self.since = now;
-                if !self.respond() {
+                if !self.respond(status, now) {
                     return false;
                 }
                 break;
@@ -207,18 +224,33 @@ impl Connection {
 
     fn unsent(&self) -> &[u8] {
         match self.sent.checked_sub(self.header_length) {
-            Some(sent) => &self.body[sent..self.body_length],
+            Some(sent) => {
+                let body = self.asset.map_or(&self.body[..], |asset| asset.1);
+                &body[sent..self.body_length]
+            }
             None => &self.header[self.sent..self.header_length],
         }
     }
 
-    fn respond(&mut self) -> bool {
+    fn respond(&mut self, status: &mut status::Status, now: u64) -> bool {
         let mut path_buffer = [0u8; PATH_CAPACITY];
         let Some((path, head)) =
             resolve_path(&self.request[..self.request_length], &mut path_buffer)
         else {
             return self.respond_with_text("400 Bad Request", b"Bad request\n", false);
         };
+        if path == "/www/api/status" {
+            let data = status.json(now);
+            self.body[..data.len()].copy_from_slice(data);
+            return self.finish_response("200 OK", content_type(path), data.len(), head);
+        }
+        if let Some(asset) = ASSETS.iter().find(|(name, _, _)| *name == path) {
+            self.asset = Some(asset);
+            return self.finish_response("200 OK", content_type(path), asset.1.len(), head);
+        }
+        if path.starts_with("/www/docs/") || path.starts_with("/www/api/") {
+            return self.respond_with_text("404 Not Found", b"Not found\n", head);
+        }
         let Some(length) = sdk::read_file(path, &mut self.body) else {
             return self.respond_with_text("404 Not Found", b"Not found\n", head);
         };
@@ -238,7 +270,8 @@ impl Connection {
         head: bool,
     ) -> bool {
         self.body_length = if head { 0 } else { length };
-        match make_header(&mut self.header, status, content_type, length) {
+        let gzip = self.asset.is_some_and(|asset| asset.2);
+        match make_header(&mut self.header, status, content_type, length, gzip) {
             Some(header_length) => {
                 self.header_length = header_length;
                 true
@@ -267,6 +300,7 @@ fn open_listener() -> Option<u64> {
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
+    let mut status = status::Status::new();
     let mut announced = false;
     let connections = unsafe { &mut *core::ptr::addr_of_mut!(CONNECTIONS) };
     loop {
@@ -294,7 +328,7 @@ pub extern "C" fn app_main() -> u64 {
             }
             for connection in connections.iter_mut() {
                 if let Some(fd) = connection.fd {
-                    if !connection.poll(fd, now) {
+                    if !connection.poll(fd, now, &mut status) {
                         connection.fd = None;
                         let _ = sdk::close(fd);
                         busy = true;
@@ -325,6 +359,34 @@ mod tests {
     }
 
     #[test]
+    fn status_uses_the_site_and_docs_serve_only_packaged_sources() {
+        let mut path = [0; PATH_CAPACITY];
+        assert_eq!(resolve_path(b"GET /status/ HTTP/1.1", &mut path), Some(("/www/index.html", false)));
+        let mut connection = Connection::new();
+        let mut status = status::Status::new();
+        for (url, expected) in [
+            ("/docs/programs/webserver.md", "text/markdown"),
+            ("/docs/", "text/html"),
+            ("/api/documents", "Content-Encoding: gzip"),
+            ("/docs/viewer/viewer.js", "404 Not Found"),
+        ] {
+            connection.open(1, 0);
+            let mut length = 0;
+            for part in ["GET ", url, " HTTP/1.1\r\n\r\n"] {
+                assert!(append_bytes(&mut connection.request, &mut length, part.as_bytes()));
+            }
+            connection.request_length = length;
+            assert!(connection.respond(&mut status, 0));
+            let header = core::str::from_utf8(connection.unsent()).unwrap();
+            assert!(header.contains(expected));
+            connection.sent = connection.header_length;
+            if url.ends_with(".md") {
+                assert_eq!(connection.unsent(), include_bytes!("../../../#documentation/programs/webserver.md"));
+            }
+        }
+    }
+
+    #[test]
     fn unsent_data_continues_from_the_header_into_the_body() {
         let mut connection = Connection::new();
         assert!(connection.respond_with_text("404 Not Found", b"Not found\n", false));
@@ -349,7 +411,7 @@ mod tests {
     #[test]
     fn header_contains_content_length() {
         let mut output = [0u8; 256];
-        let length = make_header(&mut output, "200 OK", "text/plain", 12).unwrap();
+        let length = make_header(&mut output, "200 OK", "text/plain", 12, false).unwrap();
         let header = core::str::from_utf8(&output[..length]).unwrap();
         assert!(header.contains("Content-Length: 12"));
     }
