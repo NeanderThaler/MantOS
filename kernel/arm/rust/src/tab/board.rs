@@ -233,10 +233,11 @@ pub extern "Rust" fn mantos_tab_report_finish(stage: u32) -> ! {
         // A kernel which waits starts instead of a reset. USB writes to memory by
         // itself, so it stops first; the watchdog goes on.
         mantos_tab_watchdog_feed();
-        super::usb_dwc3::stop();
-        set_trial(reload::is_waiting());
-        // SAFETY: Interrupts are off and MantOS has ended.
-        unsafe { reload::run_if_waiting() };
+        if super::usb_dwc3::stop() {
+            set_trial(reload::is_waiting());
+            // SAFETY: Interrupts are off and MantOS has ended with USB stopped.
+            unsafe { reload::run_if_waiting() };
+        }
     }
     set_trial(false);
     new_watchdog().reset()
