@@ -522,6 +522,41 @@ fn uncaught_thread_panic_test() {
     println!("uncaught thread panic survived");
 }
 
+fn ipv6_test() -> std::io::Result<()> {
+    let peer = ("ipv6.test", 18081).to_socket_addrs()?.next().unwrap();
+    assert_eq!(peer, "[fe80::2]:18081".parse().unwrap());
+    let timeout = Duration::from_secs(6);
+    let udp = UdpSocket::bind("[::]:0")?;
+    udp.set_write_timeout(Some(timeout))?;
+    udp.set_read_timeout(Some(timeout))?;
+    udp.connect(peer)?;
+    assert_eq!(udp.send(b"udp-six")?, 7);
+    let mut data = [0; 32];
+    let (size, from) = udp.recv_from(&mut data)?;
+    assert_eq!(from, peer);
+    assert_eq!(&data[..size], b"six-udp");
+    println!("udp6 ok");
+    let mut client = TcpStream::connect_timeout(&peer, timeout)?;
+    client.set_read_timeout(Some(timeout))?;
+    client.write_all(b"client-six")?;
+    client.read_exact(&mut data[..10])?;
+    assert_eq!(&data[..10], b"six-client");
+    println!("client6 ok");
+    let listener = TcpListener::bind("[::]:18082")?;
+    udp.send(b"listening")?;
+    let (mut stream, remote) = listener.accept()?;
+    assert_eq!(remote, "[fe80::2]:18083".parse().unwrap());
+    assert_eq!(stream.peer_addr()?, remote);
+    stream.set_read_timeout(Some(timeout))?;
+    stream.read_exact(&mut data[..10])?;
+    assert_eq!(&data[..10], b"server-six");
+    stream.write_all(b"six-server")?;
+    let size = udp.recv(&mut data)?;
+    assert_eq!(&data[..size], b"confirmed");
+    println!("ipv6 payloads ok");
+    Ok(())
+}
+
 fn udp_test(destination: SocketAddr) -> std::io::Result<()> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -901,6 +936,10 @@ fn main() {
         }
         Some("uncaught-thread-panic-test") => {
             uncaught_thread_panic_test();
+            return;
+        }
+        Some("ipv6-test") => {
+            ipv6_test().unwrap();
             return;
         }
         Some("udp-test") => {

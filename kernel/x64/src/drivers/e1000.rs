@@ -31,6 +31,7 @@ const ICR: u32 = 0x00c0;
 
 const CTRL_RST: u32 = 1 << 26;
 const RCTL_EN: u32 = 1 << 1;
+const RCTL_MPE: u32 = 1 << 4; // IPv6 solicited-node multicast
 const RCTL_BAM: u32 = 1 << 15;
 const RCTL_SECRC: u32 = 1 << 26;
 const TCTL_EN: u32 = 1 << 1;
@@ -416,7 +417,7 @@ pub fn init() -> bool {
     write(TDLEN, (TX_COUNT * core::mem::size_of::<TxDescriptor>()) as u32);
     write(TDH, 0);
     write(TDT, 0);
-    write(RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+    write(RCTL, RCTL_EN | RCTL_MPE | RCTL_BAM | RCTL_SECRC);
     write(RDT, (RX_COUNT - 1) as u32);
     write(TCTL, TCTL_EN | TCTL_PSP | (0x10 << 4) | (64 << 12));
     write(TIPG, 10 | (8 << 10) | (6 << 20));

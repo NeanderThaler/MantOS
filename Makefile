@@ -538,11 +538,19 @@ kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernel
 run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
+QEMU_USER_NET = user,id=net0,ipv4=on,ipv6=on,ipv6-prefix=fd42:6::,ipv6-prefixlen=64,ipv6-host=fd42:6::2
+QEMU_NETWORK = -netdev $(QEMU_USER_NET),hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:2323-:23 -device e1000,netdev=net0
+
+.PHONY: qemu-ipv6-check
+qemu-ipv6-check: boot_stage1 boot_stage2 bootkernel copystuff
+	python3 tools/ipv6_user_qemu_test.py --network "$(QEMU_USER_NET)"
+	python3 tools/std/ipv6.py --disk mantoshdd.img
+
 runMant: boot_stage1 boot_stage2 bootkernel copystuff
-	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log -netdev user,id=net0,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:2323-:23 -device e1000,netdev=net0
+	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log $(QEMU_NETWORK)
 
 runDebug: boot_stage1 boot_stage2 bootkernel kernel.elf copystuff
-	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log -netdev user,id=net0,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:2323-:23 -device e1000,netdev=net0 -s -S &
+	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log $(QEMU_NETWORK) -s -S &
 	${GDB} -ex "file kernel.elf" -ex "target remote localhost:1234"
 
 emptyDiskImage:
