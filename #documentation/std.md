@@ -63,6 +63,20 @@ In the same build, `stdhello` was 257,560 bytes on PC and 177,992 bytes on ARMv6
 
 On 2026-12-24, the PC and ARMv6 QEMU checks passed, including files, recursive folders, relative paths, processes and real pipes, TCP/UDP, and panics. On 2026-12-25, the optional ARMv6 run passed all four crate examples as well. These results do not include a physical-board test.
 
+## Runtime errors and limits
+
+These are adapter limits and common error mappings, not Linux `errno` values. Kernel and filesystem limits may be lower. See the [syscall reference](syscalls.md) for the underlying ABI.
+
+| Area | Limits and behavior | Rust errors |
+| --- | --- | --- |
+| Files | Absolute UTF-8 file paths up to 510 bytes. Reads up to 64 KiB per call, writes in 64 KiB chunks. Directory reads collect entries in 4 KiB pages. | Invalid options or paths: `InvalidInput`; existing `create_new` or rename destination: `AlreadyExists`; missing path: `NotFound`; wrong object type: `IsADirectory` or `NotADirectory`. |
+| Processes | Up to 128 arguments after the executable, each up to 65,535 UTF-8 bytes. Program path up to 511 bytes. Encoded environment up to 64 KiB including separators and terminators. | Invalid input or excess size: `InvalidInput`; missing executable: `NotFound`; other start failures: `Other`. |
+| Pipes | Requests up to 64 KiB. After the writer closes, buffered bytes can still be read before EOF. Cloning pipe ends is unsupported. | `WouldBlock` for a nonblocking wait; `BrokenPipe` on write after the reader closes. |
+| TCP | Up to 2,048 bytes per read or write. The shared stack has 12 sockets and four pending accepts per listener. | Connect failures include `ConnectionRefused`, `TimedOut` and `AddrNotAvailable`. |
+| UDP | Up to 1,472 payload bytes per send. Four sockets, each with a four-datagram queue. | Oversized send: `InvalidInput`; receive without a known peer via `recv_from`: `Unsupported`. |
+| Both socket types | Automatic binding tries up to 32 ports in 49,152?65,535. Blocking operations wait for network events. | `AddrInUse` after exhausting automatic bind retries; zero timeout: `InvalidInput`; nonblocking wait: `WouldBlock`; expired timeout: `TimedOut`. |
+| DNS | IPv4 only. Labels of 1?63 ASCII bytes, up to 253 bytes excluding the trailing dot. Up to eight addresses, 512-byte packets, three attempts with 100/200/400 tick budgets. | Resolver errors reaching `ToSocketAddrs` map to `Unsupported`; they do not distinguish NXDOMAIN from timeout. |
+
 ## Selected upstream tests
 
 `bash tools/std/build.sh` generates a module in the temporary `stdhello` build copy from the **unpatched** `rust-src` of `nightly-2026-12-01`. The two QEMU checkers run `stdtest upstream-test` automatically. Use a fresh `--run-dir` for each ARMv6 run to avoid a leftover socket. To repeat just this subset, run `/bin/stdtest upstream-test` on the prepared PC or `/tmp/stdtest upstream-test` on the prepared Pi. Each function must return normally. The checkers require all 12 `upstream ok NAME` lines in order and a final `upstream complete` line.
@@ -83,6 +97,10 @@ When upgrading Rust, review the test attributes, helpers and source changes befo
 ## I/O compatibility checks
 
 On both emulators, `files-test` checks that invalid read-only creation returns `InvalidInput` without changing file contents. `process-test` checks `BrokenPipe` when the reader closes and drains buffered bytes before EOF when the writer closes. `timeout-test` rejects a zero TCP connect timeout and distinguishes UDP `WouldBlock` from `TimedOut`. Invalid DNS labels and `localhost.` currently return `Unsupported` without an external DNS request; this is a MantOS limitation.
+
+Both checkers run `dns-test` against an isolated responder. They require queries for `normal.test` and `cname.test` and check the returned IPv4 addresses and port. PC QEMU boots a disposable network snapshot for DNS before the regular DHCP test. For ARMv6, use `--build-image` or supply a serial-network image built with `--dns 192.168.178.27` (the emulated neighbor). No public DNS server is involved.
+
+The ARMv6 guest exchanges UDP `ping`/`pong` on port 18081 and accepts an HTTP request on TCP port 18080. The peer verifies the response separately from the shell session. PC also checks outgoing HTTP. `hashmap-test` checks default map lookup and compares hashes of the same keys under independently initialized `RandomState` instances in two threads. This is a seeding smoke test, not a measurement of randomness quality.
 
 ## Thread compatibility checks
 

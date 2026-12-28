@@ -161,6 +161,8 @@ def checksum(data):
 class Neighbor:
     """Another computer on the network of the Pi. Counts what it got."""
 
+    udp_handler = None
+
     def __init__(self, directory):
         self.path = directory / "network"
         self.server = socket.socket(socket.AF_UNIX)
@@ -228,6 +230,8 @@ class Neighbor:
             assert packet[12:20] == PI + NEIGHBOR and checksum(packet[:20]) == 0, packet.hex()
             if packet[9] == protocol:
                 return packet[20:size]
+            if packet[9] == 17 and self.udp_handler is not None:
+                self.udp_handler(packet[20:size])
 
     def resolve(self):
         ask = bytes((0, 1, 8, 0, 6, 4, 0, 1)) + NEIGHBOR_MAC + NEIGHBOR + bytes(6) + PI

@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -13,13 +14,14 @@ sys.path.insert(0, str(ROOT / "kernel/arm"))
 from check_native_log import device_tree  # noqa: E402
 import check_system  # noqa: E402
 from check_system import StickUser, System, make_usb_fat32  # noqa: E402
+from std.network import check_arm_network  # noqa: E402
 from std import upstream  # noqa: E402
 from std.check import require_panic_exit  # noqa: E402
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path)
+    parser.add_argument("--image", type=Path, help="serial-network image with the emulated neighbor as DNS server (--dns 192.168.178.27)")
     parser.add_argument("--build-image", action="store_true",
                         help="build a system image with --seconds 0 before running")
     parser.add_argument("--program", type=Path, required=True)
@@ -54,6 +56,7 @@ def main():
         subprocess.run([
             sys.executable, str(ROOT / "kernel/arm/rust/build.py"),
             "--system", "--serial-network", "--seconds", "0",
+            "--dns", socket.inet_ntoa(check_system.NEIGHBOR),
         ], cwd=ROOT, env=env, check=True)
         args.image = ROOT / "kernel/arm/rust/target/kernel/armv6-none-eabi/mantos-system-serial.bin"
     directory = args.run_dir or cache / "check-arm"
@@ -103,6 +106,9 @@ def main():
         output = user.command("/tmp/stdtest upstream-test")
         print(output)
         upstream.verify(output)
+        user.expect("/tmp/stdtest hashmap-test", "hashmap ok\r\n")
+        print("hashmap ok")
+        check_arm_network(user, check_system)
         user.expect("/tmp/stdtest thread-test", "threads ok\r\n")
         user.expect("/tmp/stdtest stack-growth-test", "stack growth ok\r\n")
         user.expect("/tmp/stdtest thread-stress-test", "thread stress ok\r\n")

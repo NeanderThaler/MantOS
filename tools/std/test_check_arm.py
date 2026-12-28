@@ -136,6 +136,8 @@ class CheckArmTest(unittest.TestCase):
     def setUp(self):
         self.harness = Harness()
         self.checker = load_checker(self.harness)
+        self.network = self.checker.check_arm_network
+        self.checker.check_arm_network = mock.Mock()
         names = [name for group in self.checker.upstream.CASES.values() for name in group]
         self.harness.user.upstream_output = "".join(
             f"upstream ok {name}\r\n" for name in names
@@ -204,6 +206,14 @@ class CheckArmTest(unittest.TestCase):
             list(CRATE_NAMES),
         )
         self.assertEqual(self.crate_calls(), CRATE_CALLS)
+        self.checker.check_arm_network.assert_called_once_with(self.harness.user, self.checker.check_system)
+
+    def test_dns_success_without_requests_fails_and_detaches_handler(self):
+        self.checker.check_arm_network = self.network
+        with self.assertRaisesRegex(AssertionError, "missing DNS queries"):
+            self.run_checker()
+        self.assertIsNone(self.harness.user.udp_handler)
+        self.assertEqual(self.harness.process_calls, ["kill", "wait"])
 
     def test_upstream_completion_without_all_cases_fails(self):
         self.harness.user.upstream_output = "upstream complete\r\n"
