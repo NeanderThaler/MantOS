@@ -74,6 +74,8 @@ The Makefile links only the pre-kernel sources it lists. `kernel.map` shows the 
 
 From the repository root, start the [Python service](viewer/docs_service.py) with `py ".\#documentation\viewer\docs_service.py" --port 8766` on Windows or `python3 ./#documentation/viewer/docs_service.py --port 8766` in WSL. Open `http://127.0.0.1:8766/`. The viewer runs only over HTTP; no HTML generation or internet connection is needed.
 
+For the local website preview, run `py ".\#documentation\viewer\docs_service.py" --showcase --port 8776`. Open `http://127.0.0.1:8776/` for the homepage, `/docs/` for this same viewer or `/status/` for the status layout with example readings. Live statistics require the [MantOS webserver](programs/webserver.md). This development service also serves repository links; do not expose it as a public server.
+
 Open folders in the library, or press `/` or `Ctrl+K` to search by title, path or content. Search results jump to the first matching section. Use **On this page** for section links, and the browser's Back and Forward buttons to retrace your steps. Mermaid diagrams support zoom, reset and enlargement.
 
 Add Markdown files anywhere under the documentation folder, outside the viewer and hidden directories. Nested folders appear automatically. The viewer checks for edits every two seconds while visible; **Refresh** checks immediately. The service's `SECTIONS` map sets the reading order and short titles for the main guides.

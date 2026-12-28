@@ -1,21 +1,299 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MantOS webserver</title>
-  <style>
-    body { font-family: sans-serif; margin: 3rem; background: #101820; color: #e8f0f2; }
-    main { max-width: 42rem; margin: auto; padding: 2rem; border: 1px solid #4f7c82; border-radius: .5rem; }
-    h1 { color: #8de0c2; }
-    code { color: #ffd58a; }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>MantOS webserver</h1>
-    <p>This static page is being served by the <code>webserver</code> process inside MantOS.</p>
-    <p>The same web server runs on the PC and on the Raspberry Pi.</p>
-  </main>
-</body>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MantOS · Welcome</title>
+<style>
+:root{color-scheme:dark;--lime:#bcfa73;--ink:#f1f7ee;--quiet:#aac1b7;--line:#b5f2cc33;--paper:#060e0d;--mono:Consolas,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,figure,pre{margin:0}
+body{font:16px/1.55 'Segoe UI',system-ui,sans-serif;background:var(--paper);color:var(--ink)}
+a,button{color:inherit;text-decoration:none;font:inherit;cursor:pointer;background:none;border:0;padding:0}
+a:hover,button:hover,em,.active,.mark{color:var(--lime)}
+:focus-visible{outline:2px solid var(--lime);outline-offset:4px}
+svg{width:1.3em;height:1.3em;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round;vertical-align:middle}
+em{font-style:normal}p{color:var(--quiet);max-width:52ch}
+h1,h2,h3{line-height:1.06;letter-spacing:-.055em}
+h1{font-size:clamp(54px,6.2vw,98px)}h2{font-size:clamp(34px,4vw,60px)}h3{font-size:24px;letter-spacing:-.035em}
+.wrap{width:min(87%,1340px);margin:auto}
+header,nav,.row,.brand,.action,.bar,footer,.spec{display:flex;align-items:center}
+header,.bar,footer,.spec{justify-content:space-between}
+header{height:88px;border-bottom:1px solid var(--line)}
+.brand{gap:10px;font-size:22px;font-weight:700;letter-spacing:-.045em}.mark{width:36px;height:36px}
+nav,.row{gap:clamp(16px,2.5vw,42px)}nav{font-size:15px;color:#d2e3da}nav a{position:relative}nav .active:after{content:'';position:absolute;bottom:-12px;left:0;right:0;height:2px;background:var(--lime)}
+.source{border-left:1px solid var(--line);padding-left:24px}.source svg{margin-left:4px;width:16px}
+.stage{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 74% 48%,#194e37,transparent 54%),linear-gradient(120deg,#050c0c,#08211a)}
+.landscape{position:absolute;inset:0;width:100%;height:100%;z-index:-1;stroke:none}
+.hero{display:grid;grid-template-columns:46% 54%;align-items:center;min-height:clamp(540px,73svh,870px);padding:4vh 0 11vh}
+figure{container-type:inline-size;width:100%}.art{font:bold 1.81cqw/.95 var(--mono);letter-spacing:calc(.55em - 1ch);color:var(--lime);text-shadow:0 0 12px #9bff764a;font-variant-ligatures:none}.shade{color:#65bd89}.mid{color:#99e67d}.light{color:#e4ffac}
+small,.label,code,footer,.bar,.spec{font:13px/1.5 var(--mono)}.label{color:var(--lime);text-transform:uppercase;letter-spacing:.13em;display:flex;align-items:center;gap:12px;margin-bottom:20px}.label:before{content:'';width:33px;height:1px;background:currentColor}
+.title{font-size:clamp(70px,10vw,160px);line-height:.98;letter-spacing:-.078em;margin-left:-.05em}
+.lead{font-size:clamp(17px,1.42vw,22px);margin:25px 0 32px;max-width:39ch;text-wrap:pretty}
+.action{display:inline-flex;gap:12px;padding:13px 21px;border-radius:7px;font-weight:600;font-size:15px;border:1px solid var(--line);background:#0a211bb3}.primary{color:#102111;background:var(--lime);border-color:var(--lime)}.primary:hover{background:#d5ffa4;color:#051306}.actions{gap:13px;flex-wrap:wrap}
+.features{display:grid;grid-template-columns:repeat(3,1fr);padding:46px 0 60px;gap:4%}.features article+article{border-left:1px solid var(--line);padding-left:11%}.features svg{color:var(--lime);font-size:23px;margin-bottom:18px}.features p{margin:12px 0 16px}.features a,.link{color:var(--lime);font-weight:600;font-size:15px}.link:hover,.features a:hover{text-decoration:underline}
+footer{color:var(--quiet);border-top:1px solid var(--line);padding:24px 0 105px;gap:16px;flex-wrap:wrap}
+/* Architecture */
+.blueprint{background:radial-gradient(ellipse at 72% 50%,#103627,transparent 58%),#060e0d}.blueprint .hero{grid-template-columns:48% 52%;padding:5vh 0;min-height:73svh}.diagram{position:relative;background-image:radial-gradient(#99dcaa33 1px,transparent 1px);background-size:20px 20px;mask-image:radial-gradient(ellipse,#000 63%,transparent 80%)}.diagram svg{width:100%;height:auto;stroke-width:1}.layer{transition:transform .25s;transform-origin:center;opacity:.65}.chosen{opacity:1;filter:drop-shadow(0 0 10px #bcfa7344)}.choices{display:flex;gap:8px;flex-wrap:wrap}.choices button{font:14px var(--mono);border:1px solid var(--line);border-radius:5px;padding:10px 14px}.choices .active{background:#bcfa7312;border-color:var(--lime)}.detail{padding:24px 0;min-height:150px}.detail p{margin-bottom:12px}
+.host{display:inline-flex;align-items:center;gap:10px;font:14px var(--mono);margin-top:24px;color:#d3e6db}
+.host:before,.signal:before{content:'';display:inline-block;width:8px;height:8px;background:var(--lime);border-radius:50%;box-shadow:0 0 12px #bcfa7399}
+.blueprint{border-block:1px solid var(--line)}.blueprint .hero{min-height:0}.blueprint h2{font-size:clamp(38px,5vw,74px)}.layer{cursor:pointer;transition:opacity .2s}.layer:hover{opacity:1}
+@media(max-width:850px){.wrap{width:90%}.source{display:none}.hero,.blueprint .hero{grid-template-columns:1fr;padding:54px 0 90px;gap:32px}.hero figure,.diagram{width:min(85%,480px);margin:auto}.title{font-size:min(22vw,122px)}.features{grid-template-columns:1fr;gap:30px}.features article+article{border:0;padding:0}.detail{min-height:0}}
+@media(max-width:560px){header{flex-direction:column;height:auto;gap:15px;padding:18px 0 22px}nav{font-size:14px;gap:24px}.action{padding:12px;font-size:14px;gap:7px}.actions{gap:8px}.host{font-size:12px}}
+/* Server status */
+.monitor{min-height:100svh;background:radial-gradient(ellipse at 80% 0,#103527,transparent 65%)}
+.dashboard{max-width:1140px;padding:clamp(28px,5vh,66px) 0 58px}
+.dashboard h1{font-size:clamp(40px,4vw,64px);margin-bottom:12px}.dashboard h2{font-size:24px;letter-spacing:-.035em}.dashboard p{max-width:none}
+.signal{display:flex;align-items:center;gap:10px;color:var(--lime);font:13px var(--mono);margin-bottom:16px}
+.frame{border:1px solid var(--line);border-radius:18px;background:#0b1d18;padding:clamp(18px,2.4vw,36px)}
+.machine{display:grid;gap:16px;margin:0}.machine div{display:flex;justify-content:space-between;gap:14px;border-bottom:1px solid var(--line);padding-bottom:10px}.machine div:last-child{border:0;padding:0}
+dt,.muted{color:var(--quiet)}dd{margin:0;text-align:right;overflow-wrap:anywhere}.machine,.clock{font:14px/1.5 var(--mono)}
+.reading{font-size:clamp(42px,4vw,60px);font-weight:600;letter-spacing:-.06em}
+.cpu{--tone:var(--lime)}.ram{--tone:#68e6ce}.reading{color:var(--tone)}
+.history{display:grid;grid-template-columns:minmax(345px,1fr) minmax(0,2fr);gap:20px;margin-top:32px}
+.plot{display:grid;grid-template-columns:145px 1fr;align-items:center;gap:20px}.plot+.plot{border-top:1px solid var(--line);margin-top:22px;padding-top:22px}.plot svg{width:100%;height:140px;stroke-linecap:butt}.axis,.clock{display:flex;justify-content:space-between;gap:8px;color:var(--quiet);flex-wrap:wrap}.axis{font:12px var(--mono)}.clock{margin-top:22px;font-size:13px}
+@media(max-width:990px){.history{grid-template-columns:1fr}}
+@media(max-width:650px){.dashboard p,.machine{font-size:13px}.plot{grid-template-columns:1fr;gap:6px}.plot svg{height:100px}.reading{font-size:34px}.clock,.signal{font-size:12px}.machine div{gap:6px}}
+</style>
+<div id="site"><h1>MantOS</h1><p>A hobby operating system built in Rust for PCs, Raspberry Pi and Galaxy Tab S. Enable JavaScript for the interactive tour and status charts.</p><a href="/docs/index.md">Documentation (Markdown)</a></div>
+<template id="scenery"><svg class="landscape" aria-hidden="true" viewBox="0 0 1440 800" preserveAspectRatio="none" stroke="none">
+      <defs>
+        <radialGradient id="glow">
+          <stop stop-color="#e7ffab"/>
+          <stop offset=".16" stop-color="#cafa83" stop-opacity=".6"/>
+          <stop offset="1" stop-color="#a2fe76" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <g id="stars"></g>
+      <g id="forest"></g>
+    </svg></template>
+<template id="mascot"><figure role="img" aria-label="ASCII side view of a praying mantis with long antennae and folded, spiny forelegs">
+<pre class="art" aria-hidden="true">
+          __..--------..__
+      .--'                `-._
+                              `-.
+    __..-----------..__          `.
+ .-'                   `--._       \
+'                           `-.     \
+                              `:=++=#-.
+                          .+%@@@@@@@@@@%+.
+                         +@@@%*++*%@@@%#%#
+                        :@@#  .@   %@@#*+#:
+                        +@@@.     .@@@@%*:
+                        :%@@@%%%%@@@%##=.
+                         *%@@@%##***+#@%+.
+                         :#%#=:.     *@@@%=
+                         .*=          #@@@%=
+                                      .%@@@%+
+              .:-.                   .+@@@@@%+
+             +@@@@*.    .+*:.      .+%@@##@@@%+
+            +@%#@@@@+  =####*.   .+%@@*##:=%@@%+
+           =@%: *@@@@*+#+ '=##*.+@@@*: ##: +%@@@+
+          :@#:  /+%@@@#=   '*%@@@@*:  +#-   *%@@@+
+          %@+    '/%@@@%:   :#@@*:   +#=     *%@@@+            .-+#%*.
+         *@*      '/%@@@%: .+%+:##+ =#=       +%@@@*        .-*@@%+: +%:
+        +@*       =#'+%@@@%+%#- '####+         +%@@@#    .-+%@@#=.    :%:
+       =@+       *#: '+%@@@@#-   '*#+           +%@@@%.-+%@@%+:        :#:
+      :%+       *#:  '*@@@#-       - .+%%#*=-.   +%@@@@@@#+:            :#:
+      #=       =#-    .%#:          +@%*-=+#%@@%##@@@@@@@@@@%%##**++==-:.:#:
+     *:       =*-      -           *@+      `-+%@@@@@@@@@@%@@@@@@@@@@%%%##**+=-..
+    +.       :*'                  +%+          .+%@@%#%@@%##%%%@@@@@@@@%%%%%##**+=-:..
+   /        .+                   +%-         .=*#*:  :#@@@%#+=--=+*##%%%%%%%####**++==-:.
+  '        .'                   +%-        :*#+:       `+%@@@%*#%%%#*+=--=+**#######**+=-._
+                               +%-       .+*-            `+##%@@%+#%@@%+*%%%#*+=--=+****+=-:._
+                              +%:       :#+                 `+##%#=*#%%+=#%%%++*##*++===--:..-'
+                             +#:        *=                     =#-  `-=+*=-=+**+=-===--::..-'
+                            +#:        :+                       *=             :#:
+                           +#:         *:                       :+              :#:
+                          =#-         :+                         *=              :#:
+                         =*-          +:                         :+               :#:
+                        =*-          :+                           *=               :*-
+                       =*-           +:                           :+.               .*=.
+                     .++'        _.-='                              `=--..            :*-
+                 _.-=+'       .--'                                                     `=+-._
+              .--'                                                                         `--:.
+</pre>
+      </figure></template>
+<script>
+const logo = `<svg class="mark" viewBox="0 0 40 40" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M17 14Q13 6 4 2M23 14Q27 6 36 2M6 13 20 16 34 13 32 25 20 36 8 25Z" stroke-width="2.2"/>
+          <path d="M5 12Q0 24 15 25L13 18ZM35 12Q40 24 25 25L27 18Z" fill="currentColor"/>
+          <path d="m17 27 3 3 3-3"/>
+        </svg>`;
+const paths = {
+ book:'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
+ pulse:'M2 12h5l3-9 4 18 3-9h5',
+ arrow:'M6 18 18 6M6 6h12v12',
+ cpu:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+ screen:'M2 4h20v13H2zM12 17v4m-5 0h10M6 8l3 2-3 2m6 0h4',
+ stack:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
+ folder:'M2 5h8l2 3h10v12H2zM2 11h20',
+ file:'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h6'
+};
+const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`;
+const site = document.querySelector('#site');
+const mascot = document.querySelector('#mascot').innerHTML;
+const scene = document.querySelector('#scenery').innerHTML;
+const repo = 'https://github.com/NeanderThaler/MantOS';
+const actions = `<div class="row actions"><a class="action primary" href="/docs/">${icon('book')} Documentation</a><a class="action" href="/status/">${icon('pulse')} Server status</a></div>`;
+const intro = 'MantOS is a hobby operating system built in Rust. One shared kernel core runs on a PC, a Raspberry Pi and a Galaxy Tab S.';
+const topics = [
+ ['cpu','Shared kernel','The same Rust code manages memory and schedules programs on x86-64 and ARM.','architecture','Explore the architecture'],
+ ['screen','Native programs','Work in the shell on a Pi, or open the editor and calculator side by side on a PC.','programs/index','Browse programs'],
+ ['stack','Built-in networking','MantOS can get an address over DHCP, look up a domain and serve a website from its own web server.','programs/webserver','See how it works']
+];
+function welcome(){return `<div class="wrap hero"><div><div class="label">Welcome to</div><h1 class="title">Mant<em>OS</em></h1><p class="lead">${intro}</p>${actions}<a class="host" href="/status/">Hosted on a server running MantOS &rarr;</a></div>${mascot}</div>`}
+function features(){return `<section class="wrap features">${topics.map(([image,title,text,file,label])=>`<article>${icon(image)}<h3>${title}</h3><p>${text}</p><a href="/docs/#${file.replace('/', '-')}">${label} →</a></article>`).join('')}</section>`}
+const layers = [ ['Programs','The shell, web server and desktop run as separate programs in private memory.','programs/index'],['Kernel','Shared Rust code schedules tasks and manages memory. Each platform supplies its own boot code and drivers.','kernel'],['Hardware','The PC uses x86-64, the Raspberry Pi 1 B+ uses ARMv6, and the Galaxy Tab S port targets ARMv7-A.','architecture'] ];
+function board(i){return `<g class="layer" data-board="${i}" transform="translate(0 ${i*122})"><path fill="#102c25" stroke="#72b794" d="M78 150 300 40 522 150V164L300 274 78 164Z"/><path fill="#123f30" stroke="#bcfa73" d="M78 150 300 40 522 150 300 260Z"/>
+<g transform="matrix(1 .495 -1 .495 300 40)" stroke="#90d697" fill="#10291e">${i===0?[0,1,2,3].map(n=>`<g transform="translate(${26+n%2*92} ${26+Math.floor(n/2)*92})"><rect width="77" height="77" rx="5"/><path d="M0 17h77M8 9h6m5 0h6M14 33l10 9-10 9m16 0h24" stroke-width="3"/></g>`).join(''):`${Array.from({length:10},(_,n)=>`<path d="M${49+n*14} 12v28l${(5-n)*5} 14v114l${(n-5)*5} 14v28M12 ${49+n*14}h198" opacity=".7"/>`).join('')}<rect x="53" y="53" width="116" height="116" rx="5"/><rect x="65" y="65" width="92" height="92" fill="#215b40"/>${i===1?'<path d="M88 138V85l23 29 23-29v53" stroke="#bcfa73" stroke-width="8"/>':'<path d="M80 79h62v64H80zM86 90h50m-50 10h50m-50 10h50m-50 10h50m-50 10h50"/>'}`}</g></g>`}
+function blueprint(){return `<section class="wrap hero"><div><div class="label">Inside MantOS</div><h2>Three machines.<br><em>One Rust core.</em></h2><p class="lead">Explore a hobby operating system from its everyday programs down to the silicon.</p><div class="choices">${layers.map(([name],i)=>`<button data-layer="${i}">${name}</button>`).join('')}</div><div class="detail" aria-live="polite"></div></div><div class="diagram"><svg role="img" aria-label="Exploded view of the program, kernel and hardware layers" viewBox="0 0 600 560"><path stroke="#8bd49d" stroke-dasharray="5 6" d="M78 150v244M522 150v244M300 40v244M300 260v244"/>${[2,1,0].map(board).join('')}</svg></div></section>`}
+function selectLayer(i){
+ document.querySelectorAll('.layer').forEach((g,n)=>g.classList.toggle('chosen',2-n===i));
+ document.querySelectorAll('[data-layer]').forEach((b,n)=>{b.classList.toggle('active',n===i); b.setAttribute('aria-pressed',n===i)});
+ const [title,text,file]=layers[i];
+ document.querySelector('.detail').innerHTML=`<p>${text}</p><a class="link" href="/docs/#${file.replace('/', '-')}">${title} documentation →</a>`;
+}
+function illustrate(){
+    const art = document.querySelector('.art');
+    if (!art) return drawSky();
+    const tones = { shade: /[.,:`'~_-]/, mid: /[=+*#]/, light: /@/ };
+    const runs = art.textContent.trimEnd().split(/([.,:`'~_-]+|[=+*#]+|@+)/);
+    art.replaceChildren();
+    for (const text of runs) {
+      const tone = Object.keys(tones).find(key => tones[key].test(text));
+      if (!tone) art.append(text);
+      else {
+        const span = document.createElement('span');
+        span.className = tone;
+        span.textContent = text;
+        art.append(span);
+      }
+    }
+
+    drawSky();
+}
+function drawSky(){
+    // A repeatable night sky and three ridgelines behind the ASCII silhouette.
+    let seed = 42;
+    function random() {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    }
+    const stars = document.querySelector('#stars');
+    for (let i = 0; i < 145; i++) {
+      const star = document.createElementNS(stars.namespaceURI, 'circle');
+      const x = random() * 1440;
+      const y = random() * 710;
+      if (x < 600 && y > 180 && y < 615) continue;
+      star.setAttribute('cx', x);
+      star.setAttribute('cy', y);
+      star.setAttribute('r', i % 8 ? .6 + random() : 6 + random() * 10);
+      star.setAttribute('fill', i % 8 ? '#c1f6ba' : 'url(#glow)');
+      star.setAttribute('opacity', .15 + random() * .65);
+      stars.append(star);
+    }
+    const forest = document.querySelector('#forest');
+    ['#11372a', '#0b251e', '#061210'].forEach((color, layer) => {
+      let d = 'M0 800';
+      for (let x = 0; x < 1450; x += 5 + layer * 3) {
+        const y = 686 + 36 * layer + 36 * Math.sin(x / 235 + layer) + 20 * Math.cos(x / 85 + layer);
+        const h = (14 + 16 * layer) * (random() + .5);
+        const w = h * .2;
+        d += ` L${x - w} ${y}l${w * .6} ${-h * .4}h${-w * .3}l${w * .7} ${-h * .6}`;
+        d += ` l${w * .7} ${h * .6}h${-w * .3}l${w * .6} ${h * .4}`;
+      }
+      const ridge = document.createElementNS(forest.namespaceURI, 'path');
+      ridge.setAttribute('d', d + 'L1440 800Z');
+      ridge.setAttribute('fill', color);
+      forest.append(ridge);
+    });
+}
+const preview=document.documentElement.hasAttribute('data-preview');
+const historySamples = [];
+const mib = bytes => `${(bytes / 1048576).toLocaleString(undefined,{maximumFractionDigits:1})} MiB`;
+function hardware(data){
+ const {model,cpu,arch,cores,mhz,total,uptime,processes}=data;
+ const rows=[['Model',model],['System','MantOS'],['CPU',cpu],['Architecture',arch],
+  ['Cores / base clock',[cores && `${cores} core${cores===1?'':'s'}`,mhz && `${mhz} MHz`].filter(Boolean).join(' · ')],
+  ['Memory',total && mib(total)],['Uptime',uptime==null?null:`${Math.floor(uptime/86400)}d ${Math.floor(uptime/3600)%24}h ${Math.floor(uptime/60)%60}m`],['Processes',processes]];
+ const list=document.querySelector('.machine');
+ list.replaceChildren();
+ for(const [label,value] of rows){
+  const row=document.createElement('div');
+  const term=document.createElement('dt'), description=document.createElement('dd');
+  term.textContent=label;
+  description.textContent=value || 'Not reported';
+  row.append(term,description);
+  list.append(row);
+ }
+}
+function plot(key,name,detail){
+ const latest=historySamples.at(-1);
+ const percent=latest[key];
+ const points=historySamples.filter(s=>s[key]!=null).map(s=>[480-8*(latest.time-s.time),100-s[key]]);
+ const line=points.map(([x,y])=>`${x},${y}`).join(' ');
+ const graph=points.length?`<polygon points="${points[0][0]},100 ${line} ${points.at(-1)[0]},100" stroke="none" fill="url(#${key})"/>
+ <polyline points="${line}" stroke="var(--tone)" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
+ <circle cx="${points.at(-1)[0]}" cy="${points.at(-1)[1]}" r="3" fill="var(--tone)" stroke="none"/>`:'';
+ return `<div class="plot ${key}"><div><h3>${name}</h3><div class="reading">${percent==null?'—':percent+'%'}</div><small>${detail}</small></div><div>
+ <svg role="img" aria-label="${name} samples in percent: ${points.map(([,y])=>100-y).join(', ')}" viewBox="-4 -4 488 108" preserveAspectRatio="none">
+ <defs><linearGradient id="${key}" x2="0" y2="1"><stop stop-color="var(--tone)" stop-opacity=".38"/><stop offset="1" stop-color="var(--tone)" stop-opacity=".03"/></linearGradient></defs>
+ <path d="M0 0H480M0 25H480M0 50H480M0 75H480M0 100H480" stroke="#375044" stroke-width=".6"/>
+ ${graph}</svg><div class="axis"><span>−60s</span><span>−30s</span><span>Now</span></div></div></div>`;
+}
+function showSample(data){
+ const time=data.uptime ?? Date.now()/1000;
+ const previous=historySamples.at(-1);
+ if(previous && (time<previous.time || time-previous.time>12)) historySamples.length=0;
+ if(previous?.time===time) historySamples.pop();
+ const ram=data.total && data.used!=null?Math.round(data.used*100/data.total):null;
+ historySamples.push({time,cpu:data.cpuPercent,ram});
+ while(historySamples[0].time<time-60) historySamples.shift();
+ hardware(data);
+ document.querySelector('#sample').innerHTML=plot('cpu','CPU',data.cpuPercent==null?'Waiting for counters':'Processor usage')+
+  plot('ram','Memory',ram==null?'Not reported':`${mib(data.used)} used`);
+ document.querySelector('#sample-time').textContent='Updated '+new Date().toLocaleTimeString();
+}
+async function update(){
+ try{
+  if(document.hidden)return;
+  const response=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(10000)});
+  if(!response.ok)throw new Error(response.status);
+  const data=await response.json();
+  if(!data.model)throw new Error('No host information');
+  showSample(data);
+  document.querySelector('.signal').textContent=preview?'Local preview · Example readings':'MantOS web server · Connected';
+ }catch{
+  document.querySelector('.signal').textContent='Server statistics unavailable · Retrying';
+ }finally{setTimeout(update,5000)}
+}
+function statusPage(){return `<section class="wrap dashboard"><div class="signal">Connecting to MantOS…</div>
+ <h1>Server status</h1><p>Meet the machine serving this site. The web server runs directly on MantOS.</p>
+ <div class="history">
+  <section class="frame"><div class="label">Host machine</div><dl class="machine"></dl></section>
+  <section class="frame"><div class="label">Last minute &middot; 0&ndash;100%</div><div id="sample"></div></section>
+ </div>
+ <div class="clock"><span id="sample-time"></span><span>Samples every 5 seconds</span></div></section>`}
+function render(){
+ const status=['/status','/status/'].includes(location.pathname);
+ const homeURL='/';
+ const statusURL='/status/';
+ const header=`<header class="wrap"><a class="brand" href="${homeURL}">${logo}MantOS</a><nav aria-label="Main"><a class="${status?'':'active'}" href="${homeURL}">Overview</a><a href="/docs/">Documentation</a><a class="${status?'active':''}" href="${statusURL}">Status</a><a class="source" href="${repo}">GitHub ${icon('arrow')}</a></nav></header>`;
+ document.title=status?'Server status · MantOS':'MantOS · Welcome';
+ site.innerHTML=`<main>${status?`<div class="monitor">${header}${statusPage()}</div>`:`<div class="stage">${scene}${header}${welcome()}</div>${features()}<div class="blueprint">${blueprint()}</div>`}</main><footer class="wrap"><span>MantOS · Nightfall</span><a href="${repo}">Source on GitHub ↗</a></footer>`;
+ if(!status){selectLayer(1);illustrate()}
+ if(status)update();
+ if(preview){
+  if(status)document.querySelector('.dashboard p').textContent='This preview uses example readings. On MantOS, the server reports its own machine statistics.';
+  else document.querySelector('.host').textContent='Local preview · See server status →';
+ }
+ window.scrollTo(0,0);
+}
+document.addEventListener('click',event=>{
+ const el=event.target.closest('[data-layer],[data-board]');
+ if(!el)return;
+ selectLayer(Number(el.dataset.layer??el.dataset.board));
+});
+render();
+</script>
 </html>
