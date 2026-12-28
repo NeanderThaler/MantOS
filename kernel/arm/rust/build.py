@@ -209,7 +209,7 @@ def ssh_key_seed(path):
     return secret[:32]
 
 
-def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=()):
+def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=(), tablet=False):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
@@ -223,6 +223,8 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
         names.append("testmodule")
     for name in names:
         features = ["--features", "alloc"] if name in ("fetch", "worker") else []
+        if name == "webserver" and tablet:
+            features = ["--features", "tablet"]
         build_std = "core,alloc" if name in ("fetch", "notepad", "worker") else "core"
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,

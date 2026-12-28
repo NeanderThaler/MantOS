@@ -1,6 +1,15 @@
 'use strict';
 
 const $ = selector => document.querySelector(selector);
+const bundled = document.documentElement.hasAttribute('data-bundled');
+const website = location.pathname === '/docs/';
+if (website) {
+  const home = document.createElement('a');
+  home.href = '/';
+  home.textContent = '← Website';
+  home.className = 'website';
+  $('.brand').after(home);
+}
 const content = $('#content');
 const nav = $('#docs-nav');
 const toc = $('#toc');
@@ -203,12 +212,21 @@ async function navigate(refresh = false) {
   const preserve = refresh && current?.id === id;
   try {
     if (!page) throw new Error(`No page named "${id}".`);
-    const data = await request('/api/documents/' + id);
+    const data = bundled ? page : await request('/api/documents/' + id);
     if (sequence !== loading) return;
     const y = window.scrollY;
     current = page;
     selectPage(page);
     content.innerHTML = data.html;
+    if (website) {
+      for (const a of content.querySelectorAll('a[href^="/"]')) {
+        const href = a.getAttribute('href');
+        if (href === '/' || href.startsWith('/#')) a.href = '/docs/' + href.slice(1);
+        if (href.startsWith('/files/')) {
+          a.href = 'https://github.com/NeanderThaler/MantOS/blob/master/' + href.slice(7);
+        }
+      }
+    }
     $('#welcome').hidden = id !== 'index';
     if (id === 'index') content.querySelector('h1')?.remove();
     for (const table of content.querySelectorAll('table')) {
@@ -242,7 +260,7 @@ async function checkForChanges(force = false) {
   const live = $('#live');
   try {
     const data = await request('/api/documents');
-    live.textContent = 'Live';
+    live.textContent = bundled ? 'Bundled' : 'Live';
     live.className = 'online';
     if (!force && version === data.version) return;
     pages = data.documents;
@@ -262,7 +280,7 @@ async function checkForChanges(force = false) {
 }
 $('#refresh').onclick = () => checkForChanges(true);
 window.addEventListener('hashchange', () => navigate());
-document.addEventListener('visibilitychange', () => checkForChanges());
+if (!bundled) document.addEventListener('visibilitychange', () => checkForChanges());
 document.addEventListener('click', event => {
   const a = event.target.closest('a');
   if (!a || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -279,6 +297,24 @@ document.addEventListener('click', event => {
   }
 });
 
+function searchBundle(query) {
+  const needle = query.toLowerCase();
+  const results = [];
+  for (const page of pages) {
+    if (!page.searchText) {
+      const template = document.createElement('template');
+      template.innerHTML = page.html;
+      page.searchText = template.content.textContent.replace(/\s+/g, ' ');
+    }
+    const titleMatch = `${page.title} ${page.file}`.toLowerCase().includes(needle);
+    const index = titleMatch ? 0 : page.searchText.toLowerCase().indexOf(needle);
+    if (index < 0) continue;
+    const snippet = page.searchText.slice(Math.max(0, index - 70), index + needle.length + 150);
+    results.push({id: page.id, title: page.title, snippet, titleMatch});
+  }
+  return {results: results.sort((a, b) => b.titleMatch - a.titleMatch)};
+}
+
 function showSearch() {
   searchDialog.showModal();
   search.select();
@@ -293,7 +329,7 @@ search.oninput = () => {
   if (!query) return;
   searchTimer = setTimeout(async () => {
     try {
-      const data = await request('/api/search?q=' + encodeURIComponent(query));
+      const data = bundled ? searchBundle(query) : await request('/api/search?q=' + encodeURIComponent(query));
       if (query !== search.value.trim()) return;
       results.textContent = data.results.length ? '' : 'No matching documents.';
       for (const result of data.results) {
@@ -384,4 +420,4 @@ for (const dialog of document.querySelectorAll('dialog')) {
 }
 
 checkForChanges(true);
-setInterval(checkForChanges, 2000);
+if (!bundled) setInterval(checkForChanges, 2000);
