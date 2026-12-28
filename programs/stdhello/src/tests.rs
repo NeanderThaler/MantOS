@@ -1,3 +1,9 @@
+#![feature(thread_sleep_until)]
+
+mod upstream {
+    include!("upstream.rs");
+}
+
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
@@ -162,6 +168,10 @@ fn file_test() -> std::io::Result<()> {
     assert!(!std::fs::exists(FILE_TEST_PATH)?);
     assert!(std::fs::exists(FILE_TEST_RENAMED)?);
     assert_eq!(std::fs::metadata(FILE_TEST_RENAMED)?.len(), 3);
+    assert_eq!(
+        std::fs::read_dir(FILE_TEST_RENAMED).unwrap_err().kind(),
+        std::io::ErrorKind::NotADirectory
+    );
     assert_eq!(
         std::fs::remove_dir(FILE_TEST_RENAMED).unwrap_err().kind(),
         std::io::ErrorKind::NotADirectory
@@ -825,6 +835,10 @@ fn main() {
         }
         Some("listen-test") => {
             listen_test().unwrap();
+            return;
+        }
+        Some("upstream-test") => {
+            upstream::run();
             return;
         }
         Some("thread-test") => {

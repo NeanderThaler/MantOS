@@ -59,6 +59,7 @@ class FakeUser:
         return {
             "/tmp/stdtest time-test": "time sleep-ok wall-ok",
             "/tmp/stdtest process-test": "process ok",
+            "/tmp/stdtest upstream-test": self.upstream_output,
             "/tmp/stdtest catch-unwind-test": "catch unwind ok",
             "/tmp/stdtest thread-panic-join-test": "thread panic join ok",
             "/tmp/stdtest uncaught-thread-panic-test": "uncaught thread panic survived",
@@ -135,6 +136,10 @@ class CheckArmTest(unittest.TestCase):
     def setUp(self):
         self.harness = Harness()
         self.checker = load_checker(self.harness)
+        names = [name for group in self.checker.upstream.CASES.values() for name in group]
+        self.harness.user.upstream_output = "".join(
+            f"upstream ok {name}\r\n" for name in names
+        ) + "upstream complete\r\n"
 
     def run_checker(self, crate_dir=None, missing=None):
         self.harness.calls.clear()
@@ -199,6 +204,17 @@ class CheckArmTest(unittest.TestCase):
             list(CRATE_NAMES),
         )
         self.assertEqual(self.crate_calls(), CRATE_CALLS)
+
+    def test_upstream_completion_without_all_cases_fails(self):
+        self.harness.user.upstream_output = "upstream complete\r\n"
+        with self.assertRaisesRegex(AssertionError, "incomplete Rust std test run"):
+            self.run_checker()
+        self.assertEqual(self.harness.process_calls, ["kill", "wait"])
+
+    def test_fault_after_upstream_completion_fails(self):
+        self.harness.user.upstream_output += "Program stopped by a fault\r\n"
+        with self.assertRaisesRegex(AssertionError, "incomplete Rust std test run"):
+            self.run_checker()
 
     def test_panic_checks_reject_wrong_status_and_fault(self):
         for command, diagnostic, status, crate_dir, wrong_status in (
