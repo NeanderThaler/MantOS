@@ -19,6 +19,10 @@ pub trait Caller {
     fn masked<R>(operation: impl FnOnce() -> R) -> R;
     /// The record of the running program, which stays at its place.
     fn running() -> Option<*mut Process>;
+    /// Bounds of the running additional thread's registered stack.
+    fn running_thread_stack() -> (u64, u64) {
+        (0, 0)
+    }
     fn running_id() -> u32;
     /// The record of the program with this ID.
     fn record_of(id: u32) -> Option<*mut Process>;
@@ -49,6 +53,14 @@ impl<T: Target> Caller for T {
     fn running() -> Option<*mut Process> {
         let index = T::current_process()?;
         Some(runtime::locked::<T, _>(|table| table.record(index)))
+    }
+
+    fn running_thread_stack() -> (u64, u64) {
+        if T::current_process().is_none() {
+            return (0, 0);
+        }
+        let index = T::current_thread_process();
+        runtime::locked::<T, _>(|table| table.thread_stack_bounds(index))
     }
 
     fn running_id() -> u32 {
@@ -210,11 +222,18 @@ pub fn is_guard<M: ProgramMemory>(address: u64) -> bool {
     })
 }
 
+/// Bounds of the running additional thread's stack, including metadata and guard.
+pub fn thread_stack_bounds<M: ProgramMemory>() -> (u64, u64) {
+    M::running_thread_stack()
+}
+
 /// Gives the running program the page of stack at this address.
 pub fn grow_stack<M: ProgramMemory>(address: u64) -> Stack {
     alone::<M, _>(|| {
-        M::running().map_or(Stack::Refused, |process| {
-            M::with_tables(process, |tables| extra_memory::grow_stack(tables, address))
+        let (bottom, top) = thread_stack_bounds::<M>();
+        let Some(process) = M::running() else { return Stack::Refused };
+        M::with_tables(process, |tables| {
+            extra_memory::grow_stack_in_range(tables, address, bottom, top)
         })
     })
 }
