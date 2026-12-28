@@ -35,7 +35,7 @@ pub mod sdmmc;
 pub mod storage;
 pub mod touch;
 pub mod usb_cdc;
-#[cfg(all(target_arch = "arm", feature = "tab"))]
+#[cfg(any(test, all(target_arch = "arm", feature = "tab")))]
 mod usb_dwc3;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod usb_power;
