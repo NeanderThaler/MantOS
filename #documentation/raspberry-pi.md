@@ -134,10 +134,53 @@ Verify readback before removing only known temporary files. Compare all seven bo
 
 ## Results on the board
 
+The RTL8188CUS firmware probe is opt-in. For a local `--usb-diagnosis` build,
+set `MANTOS_RTL8188CUS_PROBE_FIRMWARE` to the absolute path of the separately
+supplied `rtl8192cufw_TMSC.bin` used by this adapter under Linux. Do not commit
+the blob or publish the trial image. Use the board checker with
+`--rtl8188cus-firmware` to require the firmware-ready marker, or
+`--rtl8188cus-receive` to collect the three-second passive receive result.
+Use `--rtl8188cus-beacons` when the run must prove that at least one beacon
+was decoded, or `--rtl8188cus-factory` to verify the factory board type from
+read-only eFuse access. These checks are passive by default. For the separate
+transmit trial, additionally set `MANTOS_RTL8188CUS_ACTIVE_PROBE=1` when building
+and run the board checker with `--rtl8188cus-tx`. That image sends one standard
+wildcard probe request on channel 6; the check requires a response addressed
+to the adapter, not just a successful USB transfer. To test association, also
+set `MANTOS_RTL8188CUS_JOIN_SSID_FILE` to a local file containing only the raw
+SSID bytes (no trailing newline) and use `--rtl8188cus-join`. This test is
+limited to channels 1–11 and WPA2-PSK/CCMP without required management protection.
+Use `--rtl8188cus-eapol` to also require receipt of the first WPA2 key message.
+The EAPOL diagnostic does not reply to that message. For a separate handshake
+trial, build with `MANTOS_RTL8188CUS_TRIAL_KEY_FILE` pointing to a freshly
+generated 32-byte random file at `target/rtl8188cus-trial.key`, and run the
+checker with `--rtl8188cus-wpa PATH_TO_ENV`. The checker reads `WIFI_NAME` and
+`WIFI_PASSWORD` locally and sends a sealed PMK to the diagnostic over wired
+Ethernet. Do not share or retain the trial key or distribute the image. This
+trial verifies message 3 and submits message 4 only after CCMP key RAM readback
+passes. It then attempts DHCP over protected Wi-Fi with an isolated client;
+Ethernet only carries diagnostics. It does not route application traffic.
+
 One successful run is not proof for every later build. “Extra offline time” is measured against an ordinary reboot and includes the second firmware load. Image hashes are included only where they help identify a run.
 
 | Date | What was tested | Result | Number that matters |
 | --- | --- | --- | --- |
+| 2026-12-28 | RTL8188CUS USB register probe ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Read passed; Linux and card state restored | `0bda:8176`, hub port 4, `SYS_CFG=0x04400735`; image `cb4fea1af44a…` |
+| 2026-12-28 | RTL8188CUS USB port reset and re-enumeration ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Same register value before and after reset; Linux and card state restored | `SYS_CFG=0x04400735` twice; image `7349517185b0…` |
+| 2026-12-28 | RTL8188CUS digital power-up and firmware startup ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Firmware ready; Linux and card state restored | Firmware `0x0058` ready at 2.43 s; image `10795dc1afd5…` |
+| 2026-12-28 | RTL8188CUS passive USB receive after queue setup ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | LLT and firmware ready; no frames received | 0 packets and 0 beacons in 3 s; image `3895fe52a545…` |
+| 2026-12-28 | RTL8188CUS baseband clock/reset preamble ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Preamble completed, but no frames received | Preamble at 2.39 s; 0 beacons in 3 s; image `ad548ad002ae…` |
+| 2026-12-28 | RTL8188CUS factory board identification ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Valid factory map, standard USB dongle profile | `Dongle`; image `74856e6ec43e…` |
+| 2026-12-28 | RTL8188CUS passive reception with the standard radio profile ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Decoded beacons on channel 6 | 38 of 38 packets were clean beacons in 3 s; image `415f0ac2c56c…` |
+| 2026-12-28 | RTL8188CUS over-air management transmit ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | One wildcard request, two responses addressed to the adapter | 42 clean frames in 3 s; image `3153ffae235a…` |
+| 2026-12-28 | RTL8188CUS authentication and association ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Access point accepted association; no WPA2 key exchange | 129 clean frames; image `c6eb275b12ff…` |
+| 2026-12-28 | RTL8188CUS channel search and first WPA2 key message ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Found the configured AP on channel 1 and received valid EAPOL-Key message 1 | Message 1 at 5.10 s; image `8a3178238948…` |
+| 2026-12-28 | RTL8188CUS WPA2 exchange ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Verified message 3 and submitted message 4; did not install data keys | 232 clean frames; image `de7ca97cb18a…` |
+| 2026-12-28 | RTL8188CUS CCMP receive key installation ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Group CAM control word readback differed; no protected traffic proven; Linux and card state restored | Group slot 2; image `fa010d8ae3c3…` |
+| 2026-12-28 | RTL8188CUS BSSID-matched CCMP keys ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Both keys passed CAM readback; message 4 submitted; no protected payload verified | Group slot 5 independent of key ID; image `53c3b74bac1a…` |
+| 2026-12-28 | RTL8188CUS isolated Wi-Fi DHCP ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Protected DHCP submitted over USB, but no verified protected reply or lease; Linux and checked card state restored | First submission at 5.37 s; image `0ae76143bc68…` |
+| 2026-12-28 | RTL8188CUS security configuration retest ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Received a protected frame from the AP without verified hardware decryption; no DHCP lease; Linux and checked card state restored | Protected RX at 10.14 s; image `6bfa728012a6…` |
+| 2026-12-28 | RTL8188CUS station-mode retest ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | AP group frame arrived with `cipher=0`, `swdec=true`; no verified DHCP reply or lease; Linux and checked card state restored | Protected group RX at 5.12 s; image `1296d06a6a6…` |
 | 2026-12-20 | Linux backup | Passed | 92 MiB firmware archive |
 | 2026-12-21 | Linux-only `tryboot` rehearsal | Passed twice | SSH returned in about 3 min 10 s |
 | 2026-12-21 | Assembly reset probe | Passed | Three slow ACT flashes; Linux in 3 min 16 s |

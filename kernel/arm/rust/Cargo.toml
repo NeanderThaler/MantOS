@@ -61,7 +61,7 @@ serial-network = []
 # The threaded system USB service and its diagnostics.
 usb-thread = []
 # Show USB diagnostics on the ST7789 if the network does not start.
-usb-diagnosis = []
+usb-diagnosis = ["dep:rtl8188cus"]
 test-modules = []
 # Allows the USB-storage diagnostic to write one sector. Never enable in the normal image.
 usb-storage-write = []
@@ -71,6 +71,7 @@ hdmi = []
 
 [dependencies]
 mantos-core = { path = "../../shared" }
+rtl8188cus = { package = "mantos-rtl8188cus", path = "../../../drivers/rtl8188cus", optional = true }
 
 [profile.release]
 codegen-units = 1

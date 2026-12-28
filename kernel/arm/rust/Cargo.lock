@@ -7,8 +7,13 @@ name = "mantos-arm-smoke"
 version = "0.1.0"
 dependencies = [
  "mantos-core",
+ "mantos-rtl8188cus",
 ]
 
 [[package]]
 name = "mantos-core"
+version = "0.1.0"
+
+[[package]]
+name = "mantos-rtl8188cus"
 version = "0.1.0"

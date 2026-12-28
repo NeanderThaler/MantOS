@@ -6,7 +6,10 @@ minute, so everything here must be done in about 45 seconds.
 """
 
 import argparse
+import base64
 import calendar
+import hashlib
+import hmac
 import os
 from pathlib import Path
 import re
@@ -25,6 +28,24 @@ parser.add_argument("--programs", type=int, default=200)
 parser.add_argument("--stay", type=int, default=0,
                     help="seconds before the restart, so that the owner can try things; less than the image runs")
 parser.add_argument("--std-dir", type=Path, help="run only ARMv6 Rust std checks from this directory")
+parser.add_argument("--rtl8188cus-probe", action="store_true",
+                    help="verify the RTL8188CUS register read and then restart")
+parser.add_argument("--rtl8188cus-firmware", action="store_true",
+                    help="also require the RTL8188CUS firmware ready marker")
+parser.add_argument("--rtl8188cus-receive", action="store_true",
+                    help="require completion of the passive USB receive window")
+parser.add_argument("--rtl8188cus-beacons", action="store_true",
+                    help="require at least one decoded beacon in the passive receive window")
+parser.add_argument("--rtl8188cus-factory", action="store_true",
+                    help="require a valid RTL8188CUS eFuse board type")
+parser.add_argument("--rtl8188cus-tx", action="store_true",
+                    help="require a probe response addressed to the RTL8188CUS")
+parser.add_argument("--rtl8188cus-join", action="store_true",
+                    help="require association acceptance, without WPA2 key negotiation")
+parser.add_argument("--rtl8188cus-eapol", action="store_true",
+                    help="require the first WPA2 key message after association")
+parser.add_argument("--rtl8188cus-wpa", type=Path,
+                    help="use the named .env and require verified WPA2 message 3")
 options = parser.parse_args()
 std_programs = ("stdhello", "stdtest", "stdhello-panic", "pico_args_example")
 if options.std_dir:
@@ -271,6 +292,145 @@ def std_checks():
         say(f"ok    {name} panic exit {status}")
     return "ARMv6 binaries in RAM"
 
+
+def supply_wpa_key():
+    fields = {}
+    for line in options.rtl8188cus_wpa.read_text(encoding="utf-8-sig").splitlines():
+        name, sep, value = line.partition("=")
+        if not sep or name.strip() not in ("WIFI_NAME", "WIFI_PASSWORD"):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        fields[name.strip()] = value.encode()
+    ssid, secret = (fields.get(k, b"") for k in ("WIFI_NAME", "WIFI_PASSWORD"))
+    if not (1 <= len(ssid) <= 32 and 8 <= len(secret) <= 63):
+        raise ValueError("expected WIFI_NAME and an 8–63 byte WIFI_PASSWORD in .env")
+    key = (ROOT / "target/rtl8188cus-trial.key").read_bytes()
+    if len(key) != 32:
+        raise ValueError("invalid local trial key")
+    pmk = hashlib.pbkdf2_hmac("sha1", secret, ssid, 4096, 32)
+    mask = hmac.digest(key, b"MantOS RTL8188CUS mask v1", "sha256")
+    ciphertext = bytes(a ^ b for a, b in zip(pmk, mask))
+    payload = ciphertext + hmac.digest(key, b"MantOS RTL8188CUS tag v1" + ciphertext, "sha256")
+    auth = base64.b64encode(f"mantos:{PASSWORD}".encode()).decode()
+    request = urllib.request.Request(f"{files}/tmp/rtl8188cus-sealed-key", data=payload,
+                                     headers={"Authorization": f"Basic {auth}"}, method="PUT")
+    with urllib.request.urlopen(request, timeout=5) as reply:
+        if reply.status != 201:
+            raise RuntimeError(f"trial key upload returned HTTP {reply.status}")
+    return "sealed key supplied over wired test link"
+
+
+need_join = options.rtl8188cus_join or options.rtl8188cus_eapol or options.rtl8188cus_wpa
+need_receive = options.rtl8188cus_receive or options.rtl8188cus_beacons or options.rtl8188cus_tx or need_join
+if options.rtl8188cus_probe or options.rtl8188cus_firmware or need_receive or options.rtl8188cus_factory:
+    need_firmware = options.rtl8188cus_firmware or need_receive or options.rtl8188cus_factory
+    deadline = time.monotonic() + (35 if need_firmware else 15)
+    before = after = None
+    ready = False
+    terminal_error = None
+    receive = None
+    factory = None
+    submitted = False
+    associated = False
+    eapol = False
+    verified = False
+    keys_installed = False
+    protected_data = False
+    protected_tx = False
+    wifi_dhcp = False
+    if options.rtl8188cus_wpa:
+        check("supply WPA2 trial key", supply_wpa_key)
+    while time.monotonic() < deadline:
+        records = shell.run("cat /tmp/usb.txt")
+        before = re.search(r"rtl8188cus sys_cfg=([0-9a-f]{8})\b", records)
+        after = re.search(r"rtl8188cus after reset sys_cfg=([0-9a-f]{8})\b", records)
+        ready = "rtl8188cus firmware ready" in records
+        factory = re.search(r"rtl8188cus factory board: (\w+)", records)
+        submitted = "rtl8188cus probe request submitted" in records
+        associated = "rtl8188cus association accepted; WPA2 keys not negotiated" in records
+        eapol = "rtl8188cus WPA2 message 1 received" in records
+        verified = "rtl8188cus WPA2 message 3 verified; message 4 submitted" in records
+        keys_installed = "rtl8188cus CCMP receive keys programmed and verified" in records
+        protected_data = "rtl8188cus hardware-decrypted protected data received" in records
+        protected_tx = "rtl8188cus protected DHCP traffic submitted" in records
+        wifi_dhcp = "rtl8188cus Wi-Fi DHCP lease acquired" in records
+        receive = re.search(r"rtl8188cus receive window packets=(\d+) clean=(\d+)(?: beacons=(\d+))?(?: responses=(\d+))?", records)
+        terminal_error = re.search(r"rtl8188cus (?:power failed|LLT failed|firmware failed|probe setup failed|baseband failed|factory read failed|factory map rejected|radio failed|receive setup failed|bulk receive failed|TX failed|association failed): .*", records)
+        if before and after and (terminal_error or (
+            (not need_firmware or ready) and (not need_receive or receive)
+            and (not options.rtl8188cus_factory or factory)
+        )):
+            break
+        time.sleep(0.5)
+    check("records", save_records)
+    if before and after and before[1] == after[1] and before[1] not in ("00000000", "ffffffff"):
+        say(f"ok    RTL8188CUS SYS_CFG before and after port reset: {before[1]}")
+    else:
+        failed.append("RTL8188CUS register read")
+        say("FAIL  RTL8188CUS SYS_CFG: no matching valid result before and after reset")
+    if need_firmware:
+        if ready:
+            say("ok    RTL8188CUS firmware ready")
+        else:
+            failed.append("RTL8188CUS firmware startup")
+            say("FAIL  RTL8188CUS firmware:", terminal_error[0] if terminal_error else "no ready marker")
+    if options.rtl8188cus_factory:
+        if factory:
+            say(f"ok    RTL8188CUS factory board: {factory[1]}")
+        else:
+            failed.append("RTL8188CUS factory board")
+            say("FAIL  RTL8188CUS factory board:", terminal_error[0] if terminal_error else "no board type")
+    if need_receive:
+        if receive:
+            beacons = f", {receive[3]} beacons" if receive[3] is not None else ""
+            say(f"ok    RTL8188CUS USB receive window completed: {receive[1]} packets, {receive[2]} clean{beacons}")
+        else:
+            failed.append("RTL8188CUS USB receive window")
+            say("FAIL  RTL8188CUS USB receive:", terminal_error[0] if terminal_error else "no completion marker")
+        if options.rtl8188cus_beacons and not (receive and int(receive[3] or 0) > 0):
+            failed.append("RTL8188CUS beacon reception")
+            say("FAIL  RTL8188CUS beacon reception: no decoded beacons")
+        if options.rtl8188cus_tx:
+            if submitted and receive and int(receive[4] or 0) > 0:
+                say(f"ok    RTL8188CUS over-air transmit: {receive[4]} addressed probe responses")
+            else:
+                failed.append("RTL8188CUS over-air transmit")
+                say("FAIL  RTL8188CUS over-air transmit:", terminal_error[0] if terminal_error else
+                    "no addressed response" if submitted else "no request submitted")
+    if need_join:
+        if associated:
+            say("ok    RTL8188CUS association accepted (no WPA2 keys)")
+        else:
+            failed.append("RTL8188CUS association")
+            say("FAIL  RTL8188CUS association:", terminal_error[0] if terminal_error else "no association acceptance")
+    if options.rtl8188cus_eapol or options.rtl8188cus_wpa:
+        if associated and eapol:
+            say("ok    RTL8188CUS WPA2 message 1 received")
+        else:
+            failed.append("RTL8188CUS WPA2 message 1")
+            say("FAIL  RTL8188CUS WPA2 message 1:", terminal_error[0] if terminal_error else "no valid message")
+    if options.rtl8188cus_wpa:
+        if verified and keys_installed:
+            say("ok    RTL8188CUS WPA2 message 3 verified, CCMP keys read back, and message 4 submitted")
+        else:
+            failed.append("RTL8188CUS WPA2 exchange")
+            say("FAIL  RTL8188CUS WPA2 exchange: expected message 3, CAM verification and message 4")
+        if protected_data:
+            say("ok    RTL8188CUS received hardware-decrypted protected data")
+        else:
+            say("INFO  No verified protected payload received; data path not proven")
+        if wifi_dhcp and protected_data and protected_tx:
+            say("ok    RTL8188CUS DHCP lease acquired through Wi-Fi only")
+        else:
+            failed.append("RTL8188CUS Wi-Fi DHCP")
+            say("FAIL  RTL8188CUS Wi-Fi DHCP:",
+                "no protected transmit submitted" if not protected_tx else
+                "no verified protected reply" if not protected_data else
+                "no lease on the isolated Wi-Fi path")
+    check("restart", restart)
+    raise SystemExit(bool(failed))
 
 check("records", save_records)
 if options.std_dir:

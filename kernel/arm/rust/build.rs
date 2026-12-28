@@ -9,6 +9,42 @@ fn main() {
         }
     }
     println!("cargo:rustc-check-cfg=cfg(armv7)");
+    println!("cargo:rustc-check-cfg=cfg(rtl8188cus_probe)");
+    println!("cargo:rerun-if-env-changed=MANTOS_RTL8188CUS_PROBE_FIRMWARE");
+    println!("cargo:rerun-if-env-changed=MANTOS_RTL8188CUS_ACTIVE_PROBE");
+    println!("cargo:rerun-if-env-changed=MANTOS_RTL8188CUS_JOIN_SSID_FILE");
+    println!("cargo:rustc-check-cfg=cfg(rtl8188cus_active_probe)");
+    println!("cargo:rustc-check-cfg=cfg(rtl8188cus_join)");
+    println!("cargo:rustc-check-cfg=cfg(rtl8188cus_wpa)");
+    println!("cargo:rerun-if-env-changed=MANTOS_RTL8188CUS_TRIAL_KEY_FILE");
+    if env::var_os("CARGO_FEATURE_USB_DIAGNOSIS").is_some()
+        && env::var_os("CARGO_FEATURE_TAB").is_none()
+    {
+        if let Some(path) = env::var_os("MANTOS_RTL8188CUS_PROBE_FIRMWARE") {
+            let path = std::fs::canonicalize(path).expect("RTL8188CUS probe firmware path");
+            println!("cargo:rerun-if-changed={}", path.display());
+            println!("cargo:rustc-env=RTL8188CUS_PROBE_FIRMWARE={}", path.display());
+            println!("cargo:rustc-cfg=rtl8188cus_probe");
+            if env::var("MANTOS_RTL8188CUS_ACTIVE_PROBE").as_deref() == Ok("1") {
+                println!("cargo:rustc-cfg=rtl8188cus_active_probe");
+                if let Some(file) = env::var_os("MANTOS_RTL8188CUS_JOIN_SSID_FILE") {
+                    let file = std::fs::canonicalize(file).expect("RTL8188CUS SSID file path");
+                    let length = std::fs::metadata(&file).expect("RTL8188CUS SSID file").len();
+                    assert!((1..=32).contains(&length), "RTL8188CUS SSID must be 1–32 bytes");
+                    println!("cargo:rerun-if-changed={}", file.display());
+                    println!("cargo:rustc-env=RTL8188CUS_JOIN_SSID={}", file.display());
+                    println!("cargo:rustc-cfg=rtl8188cus_join");
+                    if let Some(key) = env::var_os("MANTOS_RTL8188CUS_TRIAL_KEY_FILE") {
+                        let key = std::fs::canonicalize(key).expect("RTL8188CUS trial key path");
+                        assert_eq!(std::fs::metadata(&key).expect("RTL8188CUS trial key").len(), 32);
+                        println!("cargo:rerun-if-changed={}", key.display());
+                        println!("cargo:rustc-env=RTL8188CUS_TRIAL_KEY={}", key.display());
+                        println!("cargo:rustc-cfg=rtl8188cus_wpa");
+                    }
+                }
+            }
+        }
+    }
     // The folder of the tablet's Wi-Fi firmware, which is not in the repository.
     println!("cargo:rustc-check-cfg=cfg(wifi_firmware)");
     println!("cargo:rerun-if-env-changed=MANTOS_WIFI_FIRMWARE");
