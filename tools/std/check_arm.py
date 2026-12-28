@@ -39,6 +39,7 @@ def main():
         crate_programs = {
             "lexopt_memchr": ("/tmp/lexopt_memchr l hello", "lexopt l 2\r\n"),
             "serde_json_example": ("/tmp/serde_json_example /usb/std-crate-input.json", "serde_json MantOS 3\r\n"),
+            "scoped_io": ("/tmp/scoped_io /usb/std-crate-input.json", "scoped I/O ok 3\r\n"),
             "regex_example": ("/tmp/regex_example", "regex true\r\n"),
             "pico_args_example": ("/tmp/pico_args_example --name MantOS", "pico-args MantOS\r\n"),
         }
