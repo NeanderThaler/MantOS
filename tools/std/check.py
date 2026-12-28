@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+from std.network import check_pc_dns  # noqa: E402
 from std import upstream  # noqa: E402
 from qemu_regression import (  # noqa: E402
     _free_port,
@@ -141,6 +142,8 @@ def main():
     for folder in ("::/MantOS", "::/MantOS/conf"):
         subprocess.run(["mmd", "-D", "s", "-i", f"{disk}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _mcopy(disk, str(test_program), "::/bin/stdtest")
+    check_pc_dns(disk, run_dir)
     network = run_dir / "network.yml"
     network.write_text(
         "address: dhcp\nfallback: 10.0.2.15/24\n"
@@ -171,7 +174,6 @@ def main():
     _mcopy(disk, str(_password_file(run_dir, PASSWORD)), "::/MantOS/conf/password.yml")
     _mcopy(disk, str(program), "::/bin/stdhello")
     _mcopy(disk, str(panic_program), "::/bin/stdhello-panic")
-    _mcopy(disk, str(test_program), "::/bin/stdtest")
     crate_programs = {
         "lexopt_memchr": b"lexopt l 2",
         "serde_json_example": b"serde_json MantOS 3",
@@ -282,6 +284,11 @@ def main():
             output = _read_until(client, b"msh> ").decode("utf-8", "replace")
             print(output)
             upstream.verify(output)
+            client.sendall(b"/bin/stdtest hashmap-test\r\n")
+            output = _read_until(client, b"msh> ")
+            if b"hashmap ok" not in output.splitlines():
+                raise RuntimeError(f"HashMap test failed: {output!r}")
+            print("hashmap ok")
             client.sendall(b"/bin/stdtest thread-test\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
