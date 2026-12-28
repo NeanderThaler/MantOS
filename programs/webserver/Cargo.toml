@@ -7,6 +7,9 @@ edition = "2021"
 name = "webserver"
 path = "src/main.rs"
 
+[features]
+tablet = []
+
 [dependencies]
 mantos-sdk = { path = "../sdk" }
 

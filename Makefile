@@ -129,7 +129,6 @@ DEMO_RS_SOURCES = $(wildcard $(DEMO_DIR)/src/*.rs $(DEMO_DIR)/../sdk/src/*.rs)
 WEBSERVER_DIR = programs/webserver
 WEBSERVER_ELF = $(WEBSERVER_DIR)/target/x86_64-unknown-none/release/webserver
 WEBSERVER_ENTRY = $(WEBSERVER_DIR)/target/entry.o
-WEBSERVER_RS_SOURCES = $(wildcard $(WEBSERVER_DIR)/src/*.rs $(WEBSERVER_DIR)/../sdk/src/*.rs)
 
 FILESERVER_DIR = programs/fileserver
 FILESERVER_ELF = $(FILESERVER_DIR)/target/x86_64-unknown-none/release/fileserver
@@ -459,14 +458,15 @@ $(DEMO_ENTRY): $(DEMO_DIR)/../sdk/src/entry.asm
 $(DEMO_ELF): $(DEMO_RS_SOURCES) $(DEMO_ENTRY) $(DEMO_DIR)/../sdk/linker.ld $(DEMO_DIR)/Cargo.toml $(DEMO_DIR)/.cargo/config.toml
 	cd $(DEMO_DIR) && cargo build --release --locked
 
-.PHONY: webserver_image
+# Cargo tracks the documentation tree, including new and deleted guides.
+.PHONY: webserver_image $(WEBSERVER_ELF)
 webserver_image: $(WEBSERVER_ELF)
 
 $(WEBSERVER_ENTRY): $(WEBSERVER_DIR)/../sdk/src/entry.asm
 	mkdir -p $(WEBSERVER_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(WEBSERVER_ELF): $(WEBSERVER_RS_SOURCES) $(WEBSERVER_ENTRY) $(WEBSERVER_DIR)/../sdk/linker.ld $(WEBSERVER_DIR)/Cargo.toml $(WEBSERVER_DIR)/.cargo/config.toml
+$(WEBSERVER_ELF): $(WEBSERVER_ENTRY) $(WEBSERVER_DIR)/../sdk/linker_large.ld $(WEBSERVER_DIR)/Cargo.toml $(WEBSERVER_DIR)/.cargo/config.toml
 	cd $(WEBSERVER_DIR) && cargo build --release --locked
 
 .PHONY: fileserver_image
