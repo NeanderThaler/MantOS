@@ -24,7 +24,13 @@ parser.add_argument("--host", default="192.168.178.36")
 parser.add_argument("--programs", type=int, default=200)
 parser.add_argument("--stay", type=int, default=0,
                     help="seconds before the restart, so that the owner can try things; less than the image runs")
+parser.add_argument("--std-dir", type=Path, help="run only ARMv6 Rust std checks from this directory")
 options = parser.parse_args()
+std_programs = ("stdhello", "stdtest", "stdhello-panic", "pico_args_example")
+if options.std_dir:
+    for program in std_programs:
+        if not (options.std_dir / program).is_file():
+            parser.error(f"missing ARMv6 program: {program}")
 HOST = options.host
 failed = []
 
@@ -235,7 +241,44 @@ def many_programs():
     return f"{count} at once"
 
 
+def std_checks():
+    import sys
+    sys.path.insert(0, str(ROOT / "tools"))
+    from std.check import require_panic_exit
+
+    for name in std_programs:
+        code, _, _ = curl("-T", str(options.std_dir / name), "-o", os.devnull, f"{files}/tmp/{name}")
+        if code != 201:
+            raise RuntimeError(f"upload {name}: HTTP {code}")
+    check("std arguments", shows("/tmp/stdhello alpha beta alpha", 'Hello from std: {"alpha": 2, "beta": 1}'))
+    for test, expected in (
+        ("thread-test", "threads ok"),
+        ("stack-growth-test", "stack growth ok"),
+        ("thread-stress-test", "thread stress ok"),
+        ("sync-test", "sync ok"),
+        ("thread-exit-test", "thread exit ok"),
+        ("catch-unwind-test", "catch unwind ok"),
+        ("thread-panic-join-test", "thread panic join ok"),
+        ("uncaught-thread-panic-test", "uncaught thread panic survived"),
+        ("timeout-test", "timeouts ok"),
+    ):
+        check(test, shows(f"/tmp/stdtest {test}", expected))
+    check("pico-args", shows("/tmp/pico_args_example --name MantOS", "pico-args MantOS"))
+    for name, diagnostic, status in (("stdhello-panic", "stdhello panic", 101),
+                                     ("pico_args_example", "panicked at", 1)):
+        output = shell.run(f"/tmp/{name}")
+        require_panic_exit(output, diagnostic, status)
+        say(f"ok    {name} panic exit {status}")
+    return "ARMv6 binaries in RAM"
+
+
 check("records", save_records)
+if options.std_dir:
+    check("std", std_checks)
+    check("records at the end", save_records)
+    check("restart", restart)
+    say("ALL CORRECT" if not failed else f"FAILED: {failed}")
+    raise SystemExit(bool(failed))
 check("date from the internet", date)
 check("a program", shows("hello", "Hello from MantOS!"))
 check("messages between programs", shows("messages test", "messages-test ok"))

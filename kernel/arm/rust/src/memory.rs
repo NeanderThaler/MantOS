@@ -55,6 +55,9 @@ const SECTION_ENTRY: u32 = 0b10;
 const SECTION_NOT_EXECUTABLE: u32 = 1 << 4;
 const SECTION_KERNEL_ONLY: u32 = 0b01 << 10;
 const PAGE_ENTRY: u32 = 0b10;
+// A non-present fault descriptor which reserves an address for stack growth.
+// The type bits stay 00; 0b11 would be a small-page descriptor on ARMv6.
+const RESERVED: u32 = 1 << 2;
 const PAGE_NOT_EXECUTABLE: u32 = 1;
 const PAGE_USER_READ: u32 = 0b10 << 4;
 const PAGE_USER_WRITE: u32 = 0b11 << 4;
@@ -210,19 +213,53 @@ impl<P: Pages> AddressSpace<'_, P> {
     /// Maps a new page of zeros and returns it. Changes nothing if there is no
     /// memory.
     fn map_page(&mut self, address: u32, writable: bool, executable: bool) -> Option<u32> {
+        let current = self.entry(address);
+        if current != 0 && current != RESERVED {
+            return None;
+        }
         let physical = self.pages.allocate()?;
         if !self.map_entry(address, page(physical as usize, writable, executable)) {
             self.pages.free(physical);
             return None;
         }
+        if current == RESERVED {
+            self.pages.forget();
+        }
         Some(physical)
+    }
+
+    fn reserve_page(&mut self, address: u32) -> bool {
+        if self.entry(address) != 0 || !self.map_entry(address, RESERVED) {
+            return false;
+        }
+        self.pages.forget();
+        true
+    }
+
+    fn unreserve_page(&mut self, address: u32) -> bool {
+        let Some(table) = self.table(address) else { return false };
+        let index = entry_index(address);
+        if self.pages.read(table, index) != RESERVED {
+            return false;
+        }
+        self.pages.write(table, index, 0);
+        let empty = (0..ENTRIES).all(|index| self.pages.read(table, index) == 0);
+        if empty {
+            self.connect(address, None);
+        }
+        self.pages.forget();
+        if empty {
+            unsafe { (*self.process).page_table_pages -= 1 };
+            self.pages.free(table);
+        }
+        true
     }
 
     fn unmap_entry(&mut self, address: u32, shared: bool) -> bool {
         let Some(table) = self.table(address) else { return false };
         let index = entry_index(address);
         let entry = self.pages.read(table, index);
-        if entry == 0 || (entry & SHARED != 0) != shared {
+        if entry == 0 || entry == RESERVED || (entry & SHARED != 0) != shared {
             return false;
         }
         self.pages.write(table, index, 0);
@@ -250,7 +287,7 @@ impl<P: Pages> AddressSpace<'_, P> {
         let Some(table) = self.table(address) else { return false };
         let index = entry_index(address);
         let entry = self.pages.read(table, index);
-        if entry == 0 || entry & SHARED != 0 {
+        if entry == 0 || entry == RESERVED || entry & SHARED != 0 {
             return false;
         }
         self.pages
@@ -280,6 +317,16 @@ impl<P: Pages> AddressSpace<'_, P> {
 
     /// Adds the pages of stack that a program names but has not used yet.
     fn prepare_stack(&mut self, address: u64, length: usize) {
+        self.prepare_stack_in_range(address, length, 0, 0);
+    }
+
+    fn prepare_stack_in_range(
+        &mut self,
+        address: u64,
+        length: usize,
+        bottom: u64,
+        top: u64,
+    ) {
         let (start, stack_end) = if address >= u64::from(LARGE_STACK_START) {
             (address, u64::from(LARGE_STACK_END))
         } else {
@@ -290,6 +337,13 @@ impl<P: Pages> AddressSpace<'_, P> {
         for page in (start..end).step_by(PAGE) {
             extra_memory::grow_stack(self, page);
         }
+        if bottom != 0 && top != 0 {
+            let start = address.max(bottom + 2 * PAGE as u64) & !(PAGE as u64 - 1);
+            let end = address.saturating_add(length as u64).min(top);
+            for page in (start..end).step_by(PAGE) {
+                extra_memory::grow_stack_in_range(self, page, bottom, top);
+            }
+        }
     }
 
     /// Frees all memory of the program. It must not run any more.
@@ -299,7 +353,7 @@ impl<P: Pages> AddressSpace<'_, P> {
             let Some(table) = self.table(address) else { continue };
             for index in 0..ENTRIES {
                 let entry = self.pages.read(table, index);
-                if entry != 0 && entry & SHARED == 0 {
+                if entry != 0 && entry != RESERVED && entry & SHARED == 0 {
                     self.pages.free(entry & ADDRESS);
                 }
             }
@@ -313,6 +367,18 @@ impl<P: Pages> AddressSpace<'_, P> {
     /// Whether the program may read, or also write, all of this memory. The
     /// kernel itself could access more, so it must ask first.
     pub fn allows(&mut self, address: u64, length: usize, write: bool) -> bool {
+        self.allows_in_range(address, length, write, 0, 0)
+    }
+
+    pub fn allows_in_range(
+        &mut self,
+        address: u64,
+        length: usize,
+        write: bool,
+        bottom: u64,
+        top: u64,
+    ) -> bool {
+        self.prepare_stack_in_range(address, length, bottom, top);
         extra_memory::may_access(self, address, length, write)
     }
 }
@@ -332,7 +398,8 @@ impl<P: Pages> PageTables for AddressSpace<'_, P> {
     }
 
     fn is_mapped(&mut self, address: u64) -> bool {
-        self.entry(address as u32) != 0
+        let entry = self.entry(address as u32);
+        entry != 0 && entry != RESERVED
     }
 
     fn map(&mut self, address: u64, writable: bool, executable: bool) -> bool {
@@ -360,6 +427,22 @@ impl<P: Pages> PageTables for AddressSpace<'_, P> {
         self.is_guard(address as u32)
     }
 
+    fn is_shared(&mut self, address: u64) -> bool {
+        self.entry(address as u32) & SHARED != 0
+    }
+
+    fn reserve(&mut self, address: u64) -> bool {
+        u32::try_from(address).is_ok_and(|address| self.reserve_page(address))
+    }
+
+    fn unreserve(&mut self, address: u64) -> bool {
+        u32::try_from(address).is_ok_and(|address| self.unreserve_page(address))
+    }
+
+    fn is_reserved(&mut self, address: u64) -> bool {
+        u32::try_from(address).is_ok_and(|address| self.entry(address) == RESERVED)
+    }
+
     fn may_access(&mut self, address: u64, write: bool) -> bool {
         if address >= EXTRA_END {
             return false;
@@ -373,7 +456,8 @@ impl<P: Pages> PageTables for AddressSpace<'_, P> {
     }
 
     fn has_stack_page(&mut self, address: u64) -> bool {
-        self.entry(address as u32) != 0
+        let access = self.entry(address as u32) & PAGE_ACCESS;
+        access == PAGE_USER_READ || access == PAGE_USER_WRITE
     }
 
     fn pause(&mut self) {
@@ -517,7 +601,9 @@ mod hardware {
             if length == 0 {
                 return Some(&mut []);
             }
-            allows(Self::running()?, address, length, write)
+            let process = Self::running()?;
+            let (bottom, top) = Self::running_thread_stack();
+            allows_with_stack(process, bottom, top, address, length, write)
                 .then(|| core::ptr::slice_from_raw_parts_mut(address as *mut u8, length))
         }
     }
@@ -655,11 +741,21 @@ mod hardware {
 
     /// Whether a process may access this memory.
     pub fn allows(process: *mut Process, address: u64, length: usize, write: bool) -> bool {
+        allows_with_stack(process, 0, 0, address, length, write)
+    }
+
+    pub fn allows_with_stack(
+        process: *mut Process,
+        bottom: u64,
+        top: u64,
+        address: u64,
+        length: usize,
+        write: bool,
+    ) -> bool {
         crate::sched::hold();
         let status = interrupt_save();
         let mut space = space_of(process);
-        space.prepare_stack(address, length);
-        let allowed = space.allows(address, length, write);
+        let allowed = space.allows_in_range(address, length, write, bottom, top);
         interrupt_restore(status);
         crate::sched::release();
         allowed
@@ -798,6 +894,56 @@ mod tests {
         assert_eq!(grow(&mut space, STACK_START + 0x2000), Stack::Refused);
         assert_eq!(counted(&space), 4);
         assert_eq!(space.entry(STACK_START + 0x2000), 0);
+    }
+
+    #[test]
+    fn a_registered_stack_preserves_its_guard_and_cleans_reserved_pages() {
+        let mut space = space(99);
+        let area = Area {
+            start: EXTRA_START,
+            end: EXTRA_START + 16 * PAGE as u64,
+            next: EXTRA_START,
+            memory: 1 << 30,
+        };
+        let bottom = EXTRA_START;
+        let top = bottom + 6 * PAGE as u64;
+        assert!(extra_memory::map_at(&mut space, &area, bottom));
+        assert!(extra_memory::map_at(&mut space, &area, bottom + PAGE as u64));
+        assert!(extra_memory::map_at(&mut space, &area, bottom + 2 * PAGE as u64));
+        assert!(space.guard(bottom + PAGE as u64));
+        assert!(extra_memory::map_at(&mut space, &area, top - PAGE as u64));
+        assert!(extra_memory::reserve(
+            &mut space,
+            &area,
+            bottom + 3 * PAGE as u64,
+            2 * PAGE as u64,
+        ));
+        assert_eq!(
+            extra_memory::grow_stack_in_range(
+                &mut space,
+                bottom + 3 * PAGE as u64 + 1,
+                bottom,
+                top,
+            ),
+            Stack::Grown
+        );
+        assert!(space.is_guarded(bottom + PAGE as u64));
+        assert_eq!(
+            extra_memory::grow_stack_in_range(
+                &mut space,
+                bottom + PAGE as u64,
+                bottom,
+                top,
+            ),
+            Stack::Refused
+        );
+        assert_eq!(
+            extra_memory::grow_stack_in_range(&mut space, top, bottom, top),
+            Stack::Refused
+        );
+        assert_eq!(extra_memory::unmap(&mut space, &area, bottom, 6 * PAGE as u64), 0);
+        assert_eq!(counted(&space), 0);
+        assert!(space.pages.pages.is_empty());
     }
 
     #[test]
