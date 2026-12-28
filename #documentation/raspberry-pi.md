@@ -179,6 +179,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 | 2026-12-24 | Milestone 3 merged with `tunnel`, which was in the image but not configured | **Passed** | Up 3,244 to 3,959 KB/s, down 3,577 to 4,068 KB/s; 2.1 MB of memory in use; messages: 0.16 ms for a small one, 50 ms for 1 MiB; 201 programs in 0.6 s; `7ef0ec5e842e…` |
 | 2026-12-22 | Isolated ST7789 test image | First run failed; second passed | All 57,600 pixels in second run |
 | 2026-12-25 | Read-only backup of p3 before kernel-set work | Passed | Archive checksum and contents verified; p3 unmounted; no writes |
+| 2026-12-28 | Rust `std` on the Pi 1 B+: TLS, stack growth, 200 threads, synchronization, cleanup, unwinding and abort | **Passed** | 13 checks in 1.68 s using RAM only for programs; exit codes 101 and 1. Linux answered after 188 s. Boot files, partition table and p3 unchanged. Image 1,434,848 bytes, `bd3a8509d092…` |
 
 ### Read-only SD log probe (2026-12-22; passed)
 

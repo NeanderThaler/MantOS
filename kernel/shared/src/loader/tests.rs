@@ -138,6 +138,22 @@ impl PageTables for Tables {
         unimplemented!()
     }
 
+    fn is_shared(&mut self, _: u64) -> bool {
+        unimplemented!()
+    }
+
+    fn reserve(&mut self, _: u64) -> bool {
+        unimplemented!()
+    }
+
+    fn unreserve(&mut self, _: u64) -> bool {
+        unimplemented!()
+    }
+
+    fn is_reserved(&mut self, _: u64) -> bool {
+        unimplemented!()
+    }
+
     fn may_access(&mut self, _: u64, _: bool) -> bool {
         unimplemented!()
     }

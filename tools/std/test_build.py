@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +49,17 @@ for name in names:
 """,
         )
         self.executable(self.bin / "patch", "#!/bin/bash\ncat >/dev/null\n")
+        self.executable(
+            self.bin / "python3",
+            '''#!/bin/bash
+set -eu
+case "$1" in
+    */apply_threads.py|*/apply_unwind.py) test -f "$2/std/src/sys/mantos.rs" ;;
+    */build_unwind.py) mkdir -p "$3"; touch "$3/libunwind.a" ;;
+    *) exec "$REAL_PYTHON" "$@" ;;
+esac
+''',
+        )
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -62,6 +74,7 @@ for name in names:
         environment.update(
             HOME=str(self.home),
             FAKE_SYSROOT=str(self.sysroot),
+            REAL_PYTHON=sys.executable,
             MANTOS_STD_CACHE=str(cache),
             MANTOS_STD_WORK=str(self.work),
             MANTOS_STD_LOCK=str(self.lock),
