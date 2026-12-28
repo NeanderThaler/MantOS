@@ -576,14 +576,13 @@ impl<'a, H: Host> Wifi<'a, H> {
         Ok(Some(frame))
     }
 
-    /// Keeps a frame which arrives while another operation is waiting.
-    fn queue_ethernet(&mut self, range: Range<usize>) -> Result<(), Error> {
-        if self.buffers.ethernet_count == ETHERNET_QUEUE {
-            return Err(Error::Invalid("too many Ethernet frames while waiting"));
-        }
+    /// Keeps a frame which arrives while another operation is waiting. Drops it
+    /// if there is no room, as the network may send more than the queue holds,
+    /// and the operation must not fail for that.
+    fn queue_ethernet(&mut self, range: Range<usize>) {
         let length = range.len();
-        if length > MAX_ETHERNET {
-            return Err(Error::Invalid("too long Ethernet frame while waiting"));
+        if self.buffers.ethernet_count == ETHERNET_QUEUE || length > MAX_ETHERNET {
+            return;
         }
         let slot = (self.buffers.ethernet_head + self.buffers.ethernet_count) % ETHERNET_QUEUE;
         let start = slot * MAX_ETHERNET;
@@ -591,13 +590,12 @@ impl<'a, H: Host> Wifi<'a, H> {
         buffers.ethernet[start..start + length].copy_from_slice(&buffers.rx[range]);
         buffers.ethernet_frames[slot] = (start, length);
         buffers.ethernet_count += 1;
-        Ok(())
     }
 
     /// Reads during a wait without losing an Ethernet frame.
     fn receive_wait(&mut self) -> Result<(), Error> {
         if let Received::Ethernet(range) = self.receive_one()? {
-            self.queue_ethernet(range)?;
+            self.queue_ethernet(range);
         }
         Ok(())
     }
@@ -607,7 +605,7 @@ impl<'a, H: Host> Wifi<'a, H> {
         match self.receive_one()? {
             Received::Reply(reply) => Ok(Some(reply)),
             Received::Ethernet(range) => {
-                self.queue_ethernet(range)?;
+                self.queue_ethernet(range);
                 Ok(None)
             }
             _ => Ok(None),
@@ -706,13 +704,14 @@ mod ethernet {
             if self.buffers.ethernet_count != 0 {
                 let slot = self.buffers.ethernet_head;
                 let (start, length) = self.buffers.ethernet_frames[slot];
+                // The frame leaves the queue also if the buffer is too small.
+                self.buffers.ethernet_head = (slot + 1) % ETHERNET_QUEUE;
+                self.buffers.ethernet_count -= 1;
                 let frame = &self.buffers.ethernet[start..start + length];
                 buffer
                     .get_mut(..length)
                     .ok_or(EthernetError::BufferTooSmall)?
                     .copy_from_slice(frame);
-                self.buffers.ethernet_head = (slot + 1) % ETHERNET_QUEUE;
-                self.buffers.ethernet_count -= 1;
                 return Ok(Some(length));
             }
             let Received::Ethernet(range) = self.receive_one().map_err(device)? else {
