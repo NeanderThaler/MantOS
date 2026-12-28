@@ -269,6 +269,46 @@ fn a_stack_grows_down_to_its_guard_page() {
 }
 
 #[test]
+fn a_registered_stack_preserves_its_guard_and_cleans_reserved_pages() {
+    let mut space = space(99);
+    let area = area(10);
+    assert!(extra_memory::map_at(&mut space, &area, ANON));
+    assert!(extra_memory::map_at(&mut space, &area, ANON + PAGE_SIZE));
+    assert!(extra_memory::map_at(&mut space, &area, ANON + 2 * PAGE_SIZE));
+    assert!(space.guard(ANON + PAGE_SIZE));
+    let bottom = ANON;
+    let top = ANON + 6 * PAGE_SIZE;
+    assert!(extra_memory::map_at(&mut space, &area, top - PAGE_SIZE));
+    assert!(extra_memory::reserve(
+        &mut space,
+        &area,
+        ANON + 3 * PAGE_SIZE,
+        2 * PAGE_SIZE,
+    ));
+    assert_eq!(
+        extra_memory::grow_stack_in_range(
+            &mut space,
+            ANON + 3 * PAGE_SIZE + 1,
+            bottom,
+            top,
+        ),
+        Stack::Grown
+    );
+    assert!(space.is_guarded(ANON + PAGE_SIZE));
+    assert_eq!(
+        extra_memory::grow_stack_in_range(&mut space, ANON + PAGE_SIZE, bottom, top),
+        Stack::Refused
+    );
+    assert_eq!(
+        extra_memory::grow_stack_in_range(&mut space, top, bottom, top),
+        Stack::Refused
+    );
+    assert_eq!(extra_memory::unmap(&mut space, &area, ANON, 6 * PAGE_SIZE), 0);
+    assert_eq!(counts(&space).0, 0);
+    release_all(&mut space);
+}
+
+#[test]
 fn a_mapping_without_enough_memory_leaves_nothing() {
     // The first page needs three tables and itself.
     for limit in 3..7 {

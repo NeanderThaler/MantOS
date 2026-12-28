@@ -24,6 +24,16 @@ def main():
         elif name == "bootkernel.bin":
             if len(data) > 512:
                 raise ValueError("protected-mode stub exceeds one sector")
+        elif name == "kernel.bin":
+            # The raw image starts at 0xB200. Its holes place the BIOS stub at
+            # 0x10000 and the growing pre-kernel after it at 0x10200.
+            if len(data) > 0x60000 - 0xB200:
+                raise ValueError("pre-kernel overlaps the BIOS video buffer")
+            if len(data) <= 0x10200 - 0xB200:
+                raise ValueError("pre-kernel does not contain text after the BIOS stub")
+        elif name == "kernel.sys":
+            if len(data) > 0x55000:
+                raise ValueError("KERNEL.SYS exceeds the stage 2 load area")
         else:
             raise ValueError(f"unknown boot image: {path}")
         print(f"{path}: {len(data)} bytes")

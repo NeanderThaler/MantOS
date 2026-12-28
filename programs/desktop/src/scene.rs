@@ -65,6 +65,7 @@ pub enum Command {
     NewShell,
     Calculator,
     Notepad,
+    FileExplorer,
     WifiSettings,
     /// Opens a shell that starts with this command.
     Program(&'static str),
@@ -109,6 +110,7 @@ const MENU: &[(&str, &str, Command)] = &[
     ("New shell", "F2", Command::NewShell),
     ("Calculator", "", Command::Calculator),
     ("Notepad", "F7", Command::Notepad),
+    ("File Explorer", "", Command::FileExplorer),
     ("Text editor", "", Command::Program("edit")),
     ("Process list", "", Command::Program("top")),
     ("Wi-Fi", "", Command::WifiSettings),
@@ -585,7 +587,7 @@ impl Scene {
 
         match window.kind {
             WindowKind::Terminal => self.paint_text(canvas, window, focused),
-            WindowKind::Calculator | WindowKind::Notepad | WindowKind::Wifi => self.paint_gui(canvas, window),
+            WindowKind::Calculator | WindowKind::Notepad | WindowKind::FileExplorer | WindowKind::Wifi => self.paint_gui(canvas, window),
         }
 
         if window.rect == self.area() {
@@ -837,6 +839,7 @@ impl Scene {
                 Command::NewShell | Command::Program(_) => Some(WindowKind::Terminal),
                 Command::Calculator => Some(WindowKind::Calculator),
                 Command::Notepad => Some(WindowKind::Notepad),
+                Command::FileExplorer => Some(WindowKind::FileExplorer),
                 Command::WifiSettings => Some(WindowKind::Wifi),
                 _ => None,
             };
@@ -950,6 +953,7 @@ fn window_name(window: &Window) -> Label {
         WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
         WindowKind::Calculator => Label::new(format_args!("Calculator")),
         WindowKind::Notepad => Label::new(format_args!("Notepad")),
+        WindowKind::FileExplorer => Label::new(format_args!("File Explorer")),
         WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
     }
 }
@@ -974,6 +978,8 @@ fn paint_icon<S: Surface>(
             WindowKind::Calculator => icons::CALCULATOR_24,
             WindowKind::Notepad if small => icons::NOTEPAD_16,
             WindowKind::Notepad => icons::NOTEPAD_24,
+            WindowKind::FileExplorer if small => icons::EXPLORER_16,
+            WindowKind::FileExplorer => icons::EXPLORER_24,
             WindowKind::Wifi if small => icons::WIFI_16,
             WindowKind::Wifi => icons::WIFI_24,
         };
@@ -994,6 +1000,10 @@ fn paint_icon<S: Surface>(
         WindowKind::Notepad => (
             Some(Rect::new(2, 0, 12, 16)),
             &[(5, 4, 6, 1), (5, 7, 6, 1), (5, 10, 4, 1)],
+        ),
+        WindowKind::FileExplorer => (
+            Some(Rect::new(1, 3, 14, 12)),
+            &[(2, 1, 5, 3), (2, 5, 12, 9), (4, 7, 8, 5)],
         ),
         WindowKind::Wifi => (
             None,
@@ -1484,15 +1494,16 @@ mod tests {
         assert_eq!(scene.target(50, 1000), Target::Windows);
         scene.menu = Menu::Main;
         assert_eq!(scene.target(50, 1000), Target::Command(Command::Leave));
-        assert_eq!(scene.target(50, 640), new_shell);
-        assert_eq!(scene.target(50, 680), Target::Command(Command::Calculator));
-        assert_eq!(scene.target(50, 730), Target::Command(Command::Notepad));
+        assert_eq!(scene.target(50, 600), new_shell);
+        assert_eq!(scene.target(50, 640), Target::Command(Command::Calculator));
+        assert_eq!(scene.target(50, 680), Target::Command(Command::Notepad));
+        assert_eq!(scene.target(50, 730), Target::Command(Command::FileExplorer));
         assert_eq!(scene.target(50, 770), Target::Command(Command::Program("edit")));
         assert_eq!(scene.target(50, 820), Target::Command(Command::Program("top")));
         assert_eq!(scene.target(50, 860), Target::Command(Command::WifiSettings));
         assert_eq!(scene.target(50, 900), Target::Command(Command::Sizes));
         assert_eq!(scene.target(50, 950), Target::Command(Command::System));
-        assert_eq!(scene.target(50, 600), Target::Windows);
+        assert_eq!(scene.target(50, 560), Target::Windows);
         scene.menu = Menu::Sizes;
         assert_eq!(scene.target(50, 1000), Target::Command(Command::Size(SIZES.len() - 1)));
         assert_eq!(scene.target(50, 604), Target::Command(Command::Size(0)));
@@ -1636,7 +1647,7 @@ mod tests {
             (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
         };
         for width in crate::session_manager::GUI_MIN_WIDTH..=2560 {
-            for kind in [WindowKind::Terminal, WindowKind::Calculator, WindowKind::Notepad, WindowKind::Wifi] {
+            for kind in [WindowKind::Terminal, WindowKind::Calculator, WindowKind::Notepad, WindowKind::FileExplorer, WindowKind::Wifi] {
                 for pid in [1, 99999, u32::MAX] {
                     let window = Window {
                         id: 1,

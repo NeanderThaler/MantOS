@@ -2,7 +2,7 @@
 
 `desktop` is a separate user-mode graphical process. It uses the [MantOS SDK](sdk.md) to query the framebuffer, draw through kernel syscalls, and consume keyboard and mouse events. The kernel shell starts `/bin/desktop`; the process is not part of the text-mode `msh` shell.
 
-It opens with a welcome screen. Choose a program from the **MantOS menu** at the left of the taskbar, or press F2 to open a terminal window with its own `msh`. The menu offers shells, the graphical **Calculator**, **Notepad** and **Wi-Fi**, the text editor and the process list. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
+It opens with a welcome screen. Choose a program from the **MantOS menu** at the left of the taskbar, or press F2 to open a terminal window with its own `msh`. The menu offers shells, the graphical **Calculator**, **Notepad**, **File Explorer** and **Wi-Fi**, the text editor and the process list. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
 
 ## Design
 
@@ -54,7 +54,7 @@ With the mouse:
 - right-click a window to copy its selection, or to paste if nothing is selected;
 - turn the wheel to scroll through earlier output of the window under the pointer, active or not;
 - click a window in the taskbar to show it, or the active one to hide it; a hidden one is only outlined there;
-- click calculator or notepad buttons with the mouse, or use their keyboard controls;
+- click calculator, notepad or file explorer buttons with the mouse, or use their keyboard controls;
 - use Notepad's **Plain** and **Preview** buttons or F5 to switch between editing and read-only Markdown view;
 - click the system area at the right of the taskbar to open the System panel.
 
@@ -96,7 +96,7 @@ The desktop reports each terminal window's columns and rows to the kernel, so th
 
 ## Graphical applications
 
-The **Calculator** menu starts `/bin/calc` directly, without a shell. **Notepad** starts `/bin/notepad` the same way. On the Galaxy Tab, **Wi-Fi** starts `/bin/wifi`, where nearby networks, signal strength, a password and connection status can be used. The desktop paints their frames and routes mouse and keyboard events through the existing terminal byte channels. The shared `mantos-gui` toolkit defines the drawing and framing format; see the [calculator guide](calculator.md#gui-toolkit-and-ipc) and [notepad guide](notepad.md). The desktop remains the exclusive framebuffer owner, and closing the window ends the application.
+The **Calculator** menu starts `/bin/calc` directly, without a shell. **Notepad** starts `/bin/notepad` and **File Explorer** starts `/bin/explorer` the same way. On the Galaxy Tab, **Wi-Fi** starts `/bin/wifi`, where nearby networks, signal strength, a password and connection status can be used. The desktop paints their frames and routes mouse and keyboard events through the existing terminal byte channels. The shared `mantos-gui` toolkit defines the drawing and framing format; see the [calculator guide](calculator.md#gui-toolkit-and-ipc) and [notepad guide](notepad.md). The desktop remains the exclusive framebuffer owner, and closing the window ends the application.
 
 Calculator-sized frames use the original 128-command payload. Applications can opt into larger frames with dynamically mapped desktop storage and GUI text-run commands. The desktop expands UTF-8 text runs into clipped glyph commands, so the notepad can render a full text window without a second framebuffer owner or a new kernel ABI.
 
@@ -169,7 +169,7 @@ See [Graphics](../graphics.md) for the way from here to the screen.
 
 ## Build, test and install
 
-Run `make desktop_image`, `make calculator_image`, and `make notepad_image` from the repository root to build the executables. The normal `copystuff` target installs them as `/bin/desktop`, `/bin/calc`, and `/bin/notepad` in `mantoshdd.img`, and the wallpapers in `/wallpapers`. The desktop and the kernel must be updated together, because older kernels refuse the character and clip commands.
+Run `make desktop_image`, `make calculator_image`, `make notepad_image`, and `make explorer_image` from the repository root to build the executables. The normal `copystuff` target installs them as `/bin/desktop`, `/bin/calc`, `/bin/notepad`, and `/bin/explorer` in `mantoshdd.img`, and the wallpapers in `/wallpapers`. The desktop and the kernel must be updated together, because older kernels refuse the character and clip commands.
 
 Run the tests on the host in `programs/desktop`. This target needs no C compiler:
 
