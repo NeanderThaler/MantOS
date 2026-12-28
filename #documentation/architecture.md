@@ -24,7 +24,7 @@ flowchart LR
     A[BIOS] --> B[Stage 1 at 0x7C00]
     B --> C[Stage 2 at 0xA000]
     C --> D[Protected-mode stub at 0xB000]
-    D --> E[32-bit pre-kernel at 0xB200]
+    D --> E[32-bit pre-kernel entry at 0xB200]
     E --> F[Read Rust image at 0x100000]
     F --> G[Paging and long mode]
     G --> H[Rust _start]
@@ -37,7 +37,7 @@ The boot sequence is:
 1. [stage1](../boot/stage1/) loads stage 2. [stage2](../boot/stage2/) collects
    the E820 memory map and loads the protected-mode kernel image at `0xB000`.
 2. The protected-mode stub enters 32-bit protected mode and calls the
-   pre-kernel at `0xB200`.
+   pre-kernel entry at `0xB200`. Its growing text and BSS start at `0x10200`.
 3. [kernel_entry.asm](../boot/kernelCpp/kernel_entry.asm) sets the pre-kernel
    stack top to `0x03000000` and calls `kernel_main()` in
    [Kernel.cpp](../boot/kernelCpp/Kernel.cpp).
@@ -66,7 +66,10 @@ fixed-slot limit no longer applies to file sets.
 | `0x94000`, `0x94004` | E820 count and entries |
 | `0xA000` | Stage 2 code |
 | `0xB000` | Protected-mode stub |
-| `0xB200` | 32-bit pre-kernel link address |
+| `0xB200` | 32-bit pre-kernel entry and BIOS protected-mode thunk |
+| `0x10000` | BIOS real-mode stub, copied to `0x6000` |
+| `0x10200`–`0x60000` | Growing pre-kernel text, data and BSS |
+| `0x60000` | BIOS/VESA bounce buffer; pre-kernel must end before it |
 | `0x70000`–`0x73000` | Initial PML4, PDPT, and page directory |
 | `0x73000`–`0x93000` | 32 initial page tables |
 | `0x100000` | Rust kernel image |

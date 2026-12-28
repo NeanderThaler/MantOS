@@ -70,10 +70,17 @@ CALCULATOR_ELF = $(CALCULATOR_DIR)/target/x86_64-unknown-none/release/calculator
 CALCULATOR_ENTRY = $(CALCULATOR_DIR)/target/entry.o
 CALCULATOR_RS_SOURCES = $(wildcard $(CALCULATOR_DIR)/src/*.rs $(CALCULATOR_DIR)/../sdk/src/*.rs $(CALCULATOR_DIR)/../gui/src/*.rs)
 
+DESKTOP_COMMON_SOURCES = $(wildcard programs/desktop-common/src/*.rs) programs/desktop-common/Cargo.toml programs/desktop-common/Cargo.lock
+
 NOTEPAD_DIR = programs/notepad
 NOTEPAD_ELF = $(NOTEPAD_DIR)/target/x86_64-unknown-none/release/notepad
 NOTEPAD_ENTRY = $(NOTEPAD_DIR)/target/entry.o
-NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs)
+NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
+
+EXPLORER_DIR = programs/explorer
+EXPLORER_ELF = $(EXPLORER_DIR)/target/x86_64-unknown-none/release/explorer
+EXPLORER_ENTRY = $(EXPLORER_DIR)/target/entry.o
+EXPLORER_RS_SOURCES = $(wildcard $(EXPLORER_DIR)/src/*.rs $(EXPLORER_DIR)/../sdk/src/*.rs $(EXPLORER_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
 
 WIFI_DIR = programs/wifi
 WIFI_ELF = $(WIFI_DIR)/target/x86_64-unknown-none/release/wifi
@@ -163,7 +170,7 @@ boot_stage2: boot/stage2/boot_stage2.bin
 
 bootkernel: boot/stage2/bootkernel.bin kernel.bin
 	cat $^ > kernel.sys
-	python3 tools/check_boot_sizes.py boot/stage2/bootkernel.bin
+	python3 tools/check_boot_sizes.py boot/stage2/bootkernel.bin kernel.bin kernel.sys
 
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
@@ -365,8 +372,18 @@ $(NOTEPAD_ENTRY): $(NOTEPAD_DIR)/../sdk/src/entry.asm
 	mkdir -p $(NOTEPAD_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/.cargo/config.toml
+$(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/Cargo.lock $(NOTEPAD_DIR)/.cargo/config.toml
 	cd $(NOTEPAD_DIR) && cargo build --release --locked
+
+.PHONY: explorer_image
+explorer_image: $(EXPLORER_ELF)
+
+$(EXPLORER_ENTRY): $(EXPLORER_DIR)/../sdk/src/entry.asm
+	mkdir -p $(EXPLORER_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(EXPLORER_ELF): $(EXPLORER_RS_SOURCES) $(EXPLORER_ENTRY) $(EXPLORER_DIR)/../sdk/linker.ld $(EXPLORER_DIR)/Cargo.toml $(EXPLORER_DIR)/Cargo.lock $(EXPLORER_DIR)/.cargo/config.toml
+	cd $(EXPLORER_DIR) && cargo build --release --locked
 
 .PHONY: wifi_image
 wifi_image: $(WIFI_ELF)
@@ -525,13 +542,12 @@ PC_DISK_INPUTS := $(shell python3 -c 'import glob,json; m=json.load(open("$(PC_D
 copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image $(PC_DISK_PROGRAM_TARGETS) $(PC_DISK_INPUTS)
 	@if [ -f mantoshdd.img ]; then python3 tools/make_disk.py --update --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); else python3 tools/make_disk.py --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); fi
 
-# '--oformat binary' deletes all symbols as a collateral, so we don't need
-# to 'strip' them manually on this case
-kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --Map kernel.map --oformat binary
+# Keep one ELF as the source of both the debug symbols and the raw boot image.
+kernel.bin: kernel.elf
+	objcopy -O binary $< $@
 
-kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --Map kernel.map
+kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld Makefile
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --Map kernel.map
 
 
 run: os-image.bin

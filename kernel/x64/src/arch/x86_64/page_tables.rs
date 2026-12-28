@@ -28,6 +28,7 @@ mod tests {
     const LOADER: &str = include_str!("../../../../../boot/kernelCpp/Loader64.cpp");
     const LINKER: &str = include_str!("../../../../../boot/kernelCpp/linker.ld");
     const ROOT_LOADER: &str = include_str!("../../../../../boot/stage2/root_loader.asm");
+    const STAGE2_LAYOUT: &str = include_str!("../../../../../boot/stage2/layout.asm");
 
     /// The number behind `name` in the line which starts with `name`.
     fn value(source: &str, name: &str) -> Option<u64> {
@@ -58,5 +59,11 @@ mod tests {
         // The pre-kernel and the file that stage 2 loads must end below the tables.
         assert_eq!(value(LINKER, "ASSERT(__bss_end <= "), Some(KERNEL_PML4));
         assert_eq!(value(ROOT_LOADER, "%define PAGE_TABLES_START "), Some(KERNEL_PML4));
+        assert_eq!(value(STAGE2_LAYOUT, "%define PAGE_TABLES_START "), Some(KERNEL_PML4));
+        assert!(LINKER.contains("ASSERT(__bss_start >= 0x10200"));
+        assert!(LINKER.contains("ASSERT(__bss_end <= 0x60000"));
+        assert!(LINKER.contains("ASSERT(LOADADDR(.text) == 0x10200"));
+        assert!(LINKER.contains("KEEP(*(.bios.real))"));
+        assert_eq!(value(STAGE2_LAYOUT, "%define KERNEL_IMAGE_END "), Some(0x60000));
     }
 }

@@ -143,6 +143,7 @@ pub const SYS_FILE_STATUS: u64 = 123;
 pub const SYS_FOLDER_READ: u64 = 124;
 pub const SYS_WAIT_STATUS: u64 = 126;
 pub const SYS_THREAD_START: u64 = 127;
+pub const SYS_THREAD_START_GROW: u64 = 141;
 pub const SYS_THREAD_EXIT: u64 = 128;
 pub const SYS_FUTEX_WAIT: u64 = 129;
 pub const SYS_FUTEX_WAKE: u64 = 130;
@@ -189,6 +190,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_WAIT => wait::<T>(first),
         SYS_WAIT_STATUS => wait_status::<T>(first, second),
         SYS_THREAD_START => crate::thread::start::<T>(first),
+        SYS_THREAD_START_GROW => crate::thread::start_grow::<T>(first),
         SYS_THREAD_EXIT => crate::thread::exit::<T>(first),
         SYS_FUTEX_WAIT => crate::thread::futex_wait::<T>(first, second as u32, third as u32),
         SYS_FUTEX_WAKE => crate::thread::futex_wake::<T>(first, second as u32),

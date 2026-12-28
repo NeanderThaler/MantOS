@@ -1,0 +1,130 @@
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class BuildTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.base = Path(self.temporary.name)
+        self.home = self.base / "home"
+        self.bin = self.base / "bin"
+        self.sysroot = self.base / "sysroot"
+        self.work = self.base / "fixed-work"
+        self.lock = self.base / "build.lock"
+        source = self.sysroot / "lib/rustlib/src/rust/library"
+        (source / "std/src/sys").mkdir(parents=True)
+        (source / "std/src/sys/mantos.rs").write_text("", encoding="utf-8")
+        (self.home / ".cargo/bin").mkdir(parents=True)
+        self.bin.mkdir()
+        self.executable(
+            self.home / ".cargo/bin/rustc",
+            "#!/bin/bash\nprintf '%s\\n' \"$FAKE_SYSROOT\"\n",
+        )
+        self.executable(
+            self.home / ".cargo/bin/cargo",
+            """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+target = Path(args[args.index("--target") + 1])
+target_dir = Path(args[args.index("--target-dir") + 1])
+release = target_dir / target.stem / "release"
+release.mkdir(parents=True, exist_ok=True)
+if Path.cwd().name == "stdhello":
+    names = ("stdhello", "stdhello-panic", "stdtest")
+else:
+    names = ("lexopt_memchr", "serde_json_example", "regex_example", "pico_args_example")
+payload = (str(Path.cwd()) + "\\n" + os.environ.get("CARGO_ENCODED_RUSTFLAGS", "")).encode()
+for name in names:
+    (release / name).write_bytes(payload)
+""",
+        )
+        self.executable(self.bin / "patch", "#!/bin/bash\ncat >/dev/null\n")
+        self.executable(
+            self.bin / "python3",
+            '''#!/bin/bash
+set -eu
+case "$1" in
+    */apply_threads.py|*/apply_unwind.py) test -f "$2/std/src/sys/mantos.rs" ;;
+    */build_unwind.py) mkdir -p "$3"; touch "$3/libunwind.a" ;;
+    *) exec "$REAL_PYTHON" "$@" ;;
+esac
+''',
+        )
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    @staticmethod
+    def executable(path, content):
+        path.write_text(content, encoding="utf-8")
+        path.chmod(0o755)
+
+    def environment(self, cache):
+        environment = os.environ.copy()
+        environment.update(
+            HOME=str(self.home),
+            FAKE_SYSROOT=str(self.sysroot),
+            REAL_PYTHON=sys.executable,
+            MANTOS_STD_CACHE=str(cache),
+            MANTOS_STD_WORK=str(self.work),
+            MANTOS_STD_LOCK=str(self.lock),
+            PATH=str(self.bin) + os.pathsep + environment["PATH"],
+        )
+        return environment
+
+    def build(self, cache):
+        environment = self.environment(cache)
+        for script in (ROOT / "tools/std/build.sh", ROOT / "tools/std/crates/build.sh"):
+            subprocess.run(
+                ["bash", str(script)],
+                cwd=ROOT,
+                env=environment,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_output_cache_does_not_change_binary_contents(self):
+        first = self.base / "first-cache"
+        second = self.base / "second-cache"
+        self.build(first)
+        self.build(second)
+        for folder in ("bin", "crates-bin"):
+            first_files = {
+                path.relative_to(first / folder): path
+                for path in (first / folder).rglob("*") if path.is_file()
+            }
+            second_files = {
+                path.relative_to(second / folder): path
+                for path in (second / folder).rglob("*") if path.is_file()
+            }
+            self.assertEqual(first_files.keys(), second_files.keys())
+            for relative, path in first_files.items():
+                self.assertEqual(path.read_bytes(), second_files[relative].read_bytes(), relative)
+
+    def test_workspace_cannot_be_inside_the_repository(self):
+        environment = self.environment(self.base / "cache")
+        environment["MANTOS_STD_WORK"] = str(ROOT / "tmp/std-build")
+        result = subprocess.run(
+            ["bash", str(ROOT / "tools/std/build.sh")],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("outside the repository", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -377,7 +377,10 @@ impl Fat32Geometry {
         let fsinfo = read_u16(sector, 48);
         let fsinfo_lba = (fsinfo != 0).then_some(u64::from(fsinfo));
         if let Some(relative) = fsinfo_lba {
-            partition.absolute_offset(relative)?;
+            if relative >= total_sectors {
+                return Err(PartitionError::RelativeLbaOutOfRange);
+            }
+            partition.absolute_lba(relative)?;
         }
 
         let fat_region_sectors = fat_count

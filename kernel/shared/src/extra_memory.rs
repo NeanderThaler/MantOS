@@ -39,9 +39,17 @@ pub trait PageTables {
     fn guard(&mut self, address: u64) -> bool;
     /// Whether this page was closed with [`guard`](Self::guard).
     fn is_guarded(&mut self, address: u64) -> bool;
+    /// Whether this page belongs to another program.
+    fn is_shared(&mut self, address: u64) -> bool;
+    /// Reserves a free page for a later stack growth without mapping it.
+    fn reserve(&mut self, address: u64) -> bool;
+    /// Returns a reserved page to the free list.
+    fn unreserve(&mut self, address: u64) -> bool;
+    /// Whether this page is reserved but not mapped.
+    fn is_reserved(&mut self, address: u64) -> bool;
     /// Whether the program may read, or also write, this page.
     fn may_access(&mut self, address: u64, write: bool) -> bool;
-    /// Whether the program may get stack at this address.
+    /// Whether the program may get stack at this fixed stack address.
     fn is_stack(&mut self, address: u64) -> bool;
     /// Whether there is a page of stack at this address already.
     fn has_stack_page(&mut self, address: u64) -> bool;
@@ -87,15 +95,83 @@ pub enum Stack {
 
 /// Adds the page of stack at this address. It counts as extra memory.
 pub fn grow_stack(tables: &mut impl PageTables, address: u64) -> Stack {
-    if !tables.is_stack(address) {
-        Stack::Refused
-    } else if tables.has_stack_page(address) {
-        Stack::There
-    } else if add_page(tables, address) {
+    grow_stack_in_range(tables, address, 0, 0)
+}
+
+/// Adds a page in a registered additional-thread stack. Metadata and the guard
+/// are below `bottom`; `top` is the exclusive end of the usable stack.
+pub fn grow_stack_in_range(
+    tables: &mut impl PageTables,
+    address: u64,
+    bottom: u64,
+    top: u64,
+) -> Stack {
+    let registered = bottom != 0 && top != 0;
+    if registered && (address < bottom + 2 * PAGE_SIZE || address >= top) {
+        return Stack::Refused;
+    }
+    if !registered && !tables.is_stack(address) {
+        return Stack::Refused;
+    }
+    if tables.has_stack_page(address) {
+        return Stack::There;
+    }
+    if registered && !tables.is_reserved(address) {
+        return Stack::Refused;
+    }
+    if add_page(tables, address) {
         Stack::Grown
     } else {
         Stack::Refused
     }
+}
+
+/// Maps one particular free page of extra memory. The caller keeps the range
+/// registered while it is using the page.
+pub fn map_at(tables: &mut impl PageTables, area: &Area, address: u64) -> bool {
+    if address < area.start
+        || address >= area.end
+        || address & (PAGE_SIZE - 1) != 0
+        || !tables.is_free(address)
+    {
+        return false;
+    }
+    add_page(tables, address)
+}
+
+/// Reserves a range without allocating its pages. A failed reservation leaves
+/// every page free again.
+pub fn reserve(tables: &mut impl PageTables, area: &Area, address: u64, length: u64) -> bool {
+    if address < area.start
+        || address >= area.end
+        || address & (PAGE_SIZE - 1) != 0
+        || length == 0
+        || length & (PAGE_SIZE - 1) != 0
+    {
+        return false;
+    }
+    let Some((pages, size)) = pages(length) else { return false };
+    let Some(end) = address.checked_add(size) else { return false };
+    if end > area.end || pages == 0 {
+        return false;
+    }
+    for offset in 0..pages {
+        if !tables.is_free(address + offset * PAGE_SIZE) {
+            return false;
+        }
+    }
+    for offset in 0..pages {
+        if !tables.reserve(address + offset * PAGE_SIZE) {
+            for reserved in (0..offset).rev() {
+                let _ = tables.unreserve(address + reserved * PAGE_SIZE);
+            }
+            return false;
+        }
+        if offset % BURST == BURST - 1 {
+            tables.pause();
+        }
+    }
+    true
 }
 
 /// Whether the program may read, or also write, all of this memory.
@@ -236,12 +312,19 @@ pub fn unmap(tables: &mut impl PageTables, area: &Area, address: u64, length: u6
     }
 
     for offset in 0..pages {
-        if !tables.is_mapped(address + offset * PAGE_SIZE) {
+        let page = address + offset * PAGE_SIZE;
+        if !tables.is_mapped(page) && !tables.is_reserved(page) {
             return NOT_MAPPED;
         }
     }
     for offset in (0..pages).rev() {
-        if !remove_page(tables, address + offset * PAGE_SIZE) {
+        let page = address + offset * PAGE_SIZE;
+        let removed = if tables.is_reserved(page) {
+            tables.unreserve(page)
+        } else {
+            remove_page(tables, page)
+        };
+        if !removed {
             return NOT_MAPPED;
         }
         if offset % BURST == 0 {
@@ -418,6 +501,53 @@ mod tests {
         tables.limit = Some(1);
         assert_eq!(grow_stack(&mut tables, stack + PAGE_SIZE), Stack::Refused);
         assert_eq!(tables.counted(), 1);
+    }
+
+    #[test]
+    fn a_registered_stack_grows_only_inside_its_range() {
+        let mut tables = Fake::new();
+        let area = area(10);
+        assert!(map_at(&mut tables, &area, START));
+        assert!(map_at(&mut tables, &area, START + PAGE_SIZE));
+        assert!(map_at(&mut tables, &area, START + 2 * PAGE_SIZE));
+        assert!(tables.guard(START + PAGE_SIZE));
+        let bottom = START;
+        let top = START + 6 * PAGE_SIZE;
+        assert!(map_at(&mut tables, &area, top - PAGE_SIZE));
+        assert!(reserve(&mut tables, &area, START + 3 * PAGE_SIZE, 2 * PAGE_SIZE));
+
+        assert_eq!(
+            grow_stack_in_range(&mut tables, START + 3 * PAGE_SIZE + 1, bottom, top),
+            Stack::Grown
+        );
+        assert_eq!(
+            grow_stack_in_range(&mut tables, START + 3 * PAGE_SIZE, bottom, top),
+            Stack::There
+        );
+        assert!(tables.is_guarded(START + PAGE_SIZE));
+        assert_eq!(
+            grow_stack_in_range(&mut tables, START + PAGE_SIZE, bottom, top),
+            Stack::Refused
+        );
+        assert_eq!(
+            grow_stack_in_range(&mut tables, top, bottom, top),
+            Stack::Refused
+        );
+        assert_eq!(unmap(&mut tables, &area, START, 6 * PAGE_SIZE), 0);
+        assert_eq!(tables.counted(), 0);
+        assert!(!tables.is_guarded(START + PAGE_SIZE));
+    }
+
+    #[test]
+    fn a_failed_reservation_leaves_the_whole_range_free() {
+        let mut tables = Fake::new();
+        let area = area(8);
+        tables.foreign.insert(START + 2 * PAGE_SIZE);
+        assert!(!reserve(&mut tables, &area, START, 3 * PAGE_SIZE));
+        assert!(tables.is_free(START));
+        assert!(tables.is_free(START + PAGE_SIZE));
+        assert!(!reserve(&mut tables, &area, START, u64::MAX));
+        assert!(tables.is_free(START));
     }
 
     #[test]

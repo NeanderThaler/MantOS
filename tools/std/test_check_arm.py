@@ -18,13 +18,14 @@ CRATE_CALLS = [
     ("expect", "/tmp/lexopt_memchr l hello", "lexopt l 2\r\n"),
     ("expect", "rm /tmp/lexopt_memchr", ""),
     ("expect", "cat < /usb/serde_json_example > /tmp/serde_json_example", ""),
-    ("expect", "/tmp/serde_json_example", "serde_json MantOS 3\r\n"),
+    ("expect", "/tmp/serde_json_example /usb/std-crate-input.json", "serde_json MantOS 3\r\n"),
     ("expect", "rm /tmp/serde_json_example", ""),
     ("expect", "cat < /usb/regex_example > /tmp/regex_example", ""),
     ("expect", "/tmp/regex_example", "regex true\r\n"),
     ("expect", "rm /tmp/regex_example", ""),
     ("expect", "cat < /usb/pico_args_example > /tmp/pico_args_example", ""),
     ("expect", "/tmp/pico_args_example --name MantOS", "pico-args MantOS\r\n"),
+    ("command", "/tmp/pico_args_example"),
     ("expect", "rm /tmp/pico_args_example", ""),
 ]
 
@@ -34,6 +35,13 @@ class FakeUser:
         self.calls = calls
         self.fail_on = None
         self.error = None
+        self.panic_outputs = {
+            "/tmp/stdhello-panic": "stdhello panic\r\nProgram ended with status 101\r\n",
+            "/tmp/pico_args_example": (
+                "thread 'main' panicked at src/bin/pico_args_example.rs:3:62:\r\n"
+                "Program ended with status 1\r\n"
+            ),
+        }
 
     def expect(self, text, answer):
         self.calls.append(("expect", text, answer))
@@ -47,7 +55,10 @@ class FakeUser:
         return {
             "/tmp/stdtest time-test": "time sleep-ok wall-ok",
             "/tmp/stdtest process-test": "process ok",
-            "/tmp/stdhello-panic": "stdhello panic\nProgram ended with status 1",
+            "/tmp/stdtest catch-unwind-test": "catch unwind ok",
+            "/tmp/stdtest thread-panic-join-test": "thread panic join ok",
+            "/tmp/stdtest uncaught-thread-panic-test": "uncaught thread panic survived",
+            **self.panic_outputs,
         }.get(text, "")
 
 
@@ -149,6 +160,7 @@ class CheckArmTest(unittest.TestCase):
                 mock.patch.object(self.checker.subprocess, "run", side_effect=record), \
                 mock.patch.object(Path, "mkdir", return_value=None), \
                 mock.patch.object(Path, "write_bytes", return_value=0), \
+                mock.patch.object(Path, "write_text", return_value=0), \
                 mock.patch.object(Path, "is_file", new=is_file):
             self.checker.main()
 
@@ -183,6 +195,23 @@ class CheckArmTest(unittest.TestCase):
             list(CRATE_NAMES),
         )
         self.assertEqual(self.crate_calls(), CRATE_CALLS)
+
+    def test_panic_checks_reject_wrong_status_and_fault(self):
+        for command, diagnostic, status, crate_dir, wrong_status in (
+            ("/tmp/stdhello-panic", "stdhello panic", 101, None, 1),
+            ("/tmp/pico_args_example", "panicked at", 1, Path("crate-dir"), 101),
+        ):
+            for ending in (
+                f"Program ended with status {wrong_status}",
+                "Program stopped by a fault",
+            ):
+                with self.subTest(command=command, ending=ending):
+                    self.harness.user.error = None
+                    output = f"{diagnostic}\r\n{ending}\r\n"
+                    with mock.patch.dict(self.harness.user.panic_outputs, {command: output}), \
+                            self.assertRaisesRegex(AssertionError, f"exit status {status}:"):
+                        self.run_checker(crate_dir)
+                    self.assertEqual(self.harness.process_calls, ["kill", "wait"])
 
     def test_missing_crate_artifact_fails_before_usb_or_system_operations(self):
         crate_dir = Path("crate-dir")

@@ -20,6 +20,7 @@ do_e820:
     mov di, ax
     mov ax, 0x9400
     mov es, ax
+    ; Enabled, for a BIOS which answers 24 bytes but leaves the last field.
     mov dword [es:di+20], 1
     mov eax, 0xe820
     mov ecx, 24
@@ -56,7 +57,13 @@ do_e820:
     mov eax, [es:di+8]
     or eax, [es:di+12]
     jz .next
-    mov dword [es:di+20], 0
+    ; A disabled entry is not counted, so no reader of the map sees it.
+    cmp word [e820_length], 24
+    jne .enabled
+    test byte [es:di+20], 1
+    jz .next
+.enabled:
+    mov dword [es:di+20], 1
     movzx eax, word [es:0]
     inc ax
     mov [es:0], ax

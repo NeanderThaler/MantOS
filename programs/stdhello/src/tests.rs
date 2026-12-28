@@ -2,7 +2,34 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, RwLock};
 use std::time::Duration;
+
+static TLS_DROPS: AtomicUsize = AtomicUsize::new(0);
+static CATCH_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+struct CatchDrop;
+
+impl Drop for CatchDrop {
+    fn drop(&mut self) {
+        CATCH_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct TlsDrop;
+
+impl Drop for TlsDrop {
+    fn drop(&mut self) {
+        TLS_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+std::thread_local! {
+    static THREAD_LOCAL_VALUE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static THREAD_LOCAL_DROP: TlsDrop = TlsDrop;
+    static STRESS_VALUE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(target_arch = "x86_64")]
 const FILE_TEST_PATH: &str = "/std-test.txt";
@@ -169,6 +196,14 @@ fn http_test(port: u16) -> std::io::Result<()> {
     assert_eq!(resolved, [address]);
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     assert_eq!(stream.peer_addr()?, address);
+    assert_eq!(
+        stream.set_read_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        stream.set_write_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
     let mut response = Vec::new();
@@ -193,6 +228,250 @@ fn listen_test() -> std::io::Result<()> {
     stream.shutdown(Shutdown::Both)?;
     println!("listen ok");
     Ok(())
+}
+
+fn timeout_test() -> std::io::Result<()> {
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    assert_eq!(
+        socket.set_read_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        socket.set_write_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    socket.set_read_timeout(Some(Duration::from_millis(1)))?;
+    assert_eq!(socket.read_timeout()?, Some(Duration::from_millis(1)));
+    socket.set_write_timeout(None)?;
+    assert_eq!(socket.write_timeout()?, None);
+    println!("timeouts ok");
+    Ok(())
+}
+
+fn thread_test() -> std::io::Result<()> {
+    const THREADS: usize = 8;
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let counter = Arc::new(Mutex::new(0usize));
+    let mut handles = Vec::new();
+    for index in 0..THREADS {
+        let counter = Arc::clone(&counter);
+        handles.push(std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                THREAD_LOCAL_VALUE.with(|value| value.set(index));
+                THREAD_LOCAL_DROP.with(|_| {});
+                assert_eq!(THREAD_LOCAL_VALUE.with(|value| value.get()), index);
+                *counter.lock().unwrap() += 1;
+                COUNTER.fetch_add(1, Ordering::SeqCst);
+            })
+            .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?);
+    }
+    for handle in handles {
+        handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+    }
+    assert_eq!(*counter.lock().unwrap(), THREADS);
+    assert_eq!(COUNTER.load(Ordering::SeqCst), THREADS);
+    assert_eq!(TLS_DROPS.load(Ordering::SeqCst), THREADS);
+    let detached = Arc::new(AtomicUsize::new(0));
+    for _ in 0..THREADS {
+        let detached = Arc::clone(&detached);
+        let handle = std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                detached.fetch_add(1, Ordering::SeqCst);
+            })
+            .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
+        drop(handle);
+    }
+    for _ in 0..1000 {
+        if detached.load(Ordering::SeqCst) == THREADS {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(detached.load(Ordering::SeqCst), THREADS);
+    println!("threads ok");
+    Ok(())
+}
+
+fn sync_test() -> std::io::Result<()> {
+    static ONCE_COUNT: AtomicUsize = AtomicUsize::new(0);
+    let once = Arc::new(Once::new());
+    let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let mut handles = Vec::new();
+    let waiter = Arc::clone(&pair);
+    handles.push(std::thread::spawn(move || {
+        let (lock, changed) = &*waiter;
+        let mut ready = lock.lock().unwrap();
+        while !*ready {
+            ready = changed.wait(ready).unwrap();
+        }
+    }));
+    for _ in 0..4 {
+        let once = Arc::clone(&once);
+        let pair = Arc::clone(&pair);
+        handles.push(std::thread::spawn(move || {
+            once.call_once(|| {
+                ONCE_COUNT.fetch_add(1, Ordering::SeqCst);
+            });
+            let (lock, changed) = &*pair;
+            let mut ready = lock.lock().unwrap();
+            *ready = true;
+            changed.notify_one();
+        }));
+    }
+    for handle in handles {
+        handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+    }
+    assert_eq!(ONCE_COUNT.load(Ordering::SeqCst), 1);
+    let value = Arc::new(RwLock::new(0usize));
+    let mut handles = Vec::new();
+    for index in 1..=4 {
+        let value = Arc::clone(&value);
+        handles.push(std::thread::spawn(move || {
+            *value.write().unwrap() += index;
+        }));
+    }
+    for handle in handles {
+        handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+    }
+    assert_eq!(*value.read().unwrap(), 10);
+    println!("sync ok");
+    Ok(())
+}
+
+#[inline(never)]
+fn stack_growth_recursion(depth: usize) -> usize {
+    let mut frame = [depth as u8; 256];
+    for (index, byte) in frame.iter_mut().enumerate() {
+        *byte = (depth + index) as u8;
+    }
+    let value = unsafe { core::ptr::read_volatile(frame.as_ptr()) } as usize;
+    if depth == 0 {
+        value
+    } else {
+        value.wrapping_add(stack_growth_recursion(depth - 1))
+    }
+}
+
+fn stack_growth_test() -> std::io::Result<()> {
+    let handle = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            assert_ne!(stack_growth_recursion(96), 0);
+        })
+        .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
+    handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+
+    let finished = Arc::new(AtomicUsize::new(0));
+    let thread_finished = Arc::clone(&finished);
+    let handle = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            assert_ne!(stack_growth_recursion(96), 0);
+            thread_finished.store(1, Ordering::SeqCst);
+        })
+        .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
+    drop(handle);
+    for _ in 0..1000 {
+        if finished.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(finished.load(Ordering::SeqCst), 1);
+    println!("stack growth ok");
+    Ok(())
+}
+
+fn thread_stress_test() -> std::io::Result<()> {
+    const THREADS: usize = 200;
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let mut handles = Vec::with_capacity(THREADS);
+    for _ in 0..THREADS {
+        handles.push(std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                STRESS_VALUE.with(|value| value.set(1));
+                assert_eq!(STRESS_VALUE.with(|value| value.get()), 1);
+                COUNT.fetch_add(1, Ordering::SeqCst);
+            })
+            .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?);
+    }
+    for handle in handles {
+        handle.join().map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+    }
+    assert_eq!(COUNT.load(Ordering::SeqCst), THREADS);
+    println!("thread stress ok");
+    Ok(())
+}
+
+fn thread_exit_test() {
+    for _ in 0..4 {
+        let handle = std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_millis(10));
+        });
+        drop(handle);
+    }
+    println!("thread exit ok");
+}
+
+fn catch_unwind_test() {
+    CATCH_DROPS.store(0, Ordering::SeqCst);
+    let result = std::panic::catch_unwind(|| {
+        let _guard = CatchDrop;
+        panic!("catch-unwind payload");
+    });
+    let payload = result.expect_err("catch_unwind did not catch the panic");
+    assert_eq!(
+        payload.downcast_ref::<&str>().copied(),
+        Some("catch-unwind payload")
+    );
+    assert_eq!(CATCH_DROPS.load(Ordering::SeqCst), 1);
+    println!("catch unwind ok");
+}
+
+fn thread_panic_join_test() {
+    let handle = std::thread::spawn(|| -> usize {
+        panic!("thread join payload {}", 42);
+    });
+    let payload = handle.join().expect_err("joined thread did not panic");
+    let message = if let Some(message) = payload.downcast_ref::<String>() {
+        message.as_str()
+    } else if let Some(message) = payload.downcast_ref::<&str>() {
+        *message
+    } else {
+        panic!("thread panic payload has an unexpected type");
+    };
+    assert_eq!(message, "thread join payload 42");
+    println!("thread panic join ok");
+}
+
+fn uncaught_thread_panic_test() {
+    struct NotifyOnDrop(Arc<AtomicUsize>);
+
+    impl Drop for NotifyOnDrop {
+        fn drop(&mut self) {
+            self.0.store(1, Ordering::SeqCst);
+        }
+    }
+
+    let unwound = Arc::new(AtomicUsize::new(0));
+    let thread_unwound = Arc::clone(&unwound);
+    let handle = std::thread::spawn(move || {
+        let _guard = NotifyOnDrop(thread_unwound);
+        panic!("detached thread panic");
+    });
+    drop(handle);
+    for _ in 0..1000 {
+        if unwound.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(unwound.load(Ordering::SeqCst), 1);
+    std::thread::sleep(Duration::from_millis(10));
+    println!("uncaught thread panic survived");
 }
 
 fn udp_test(port: u16) -> std::io::Result<()> {
@@ -499,9 +778,45 @@ fn main() {
             listen_test().unwrap();
             return;
         }
+        Some("thread-test") => {
+            thread_test().unwrap();
+            return;
+        }
+        Some("stack-growth-test") => {
+            stack_growth_test().unwrap();
+            return;
+        }
+        Some("thread-stress-test") => {
+            thread_stress_test().unwrap();
+            return;
+        }
+        Some("sync-test") => {
+            sync_test().unwrap();
+            return;
+        }
+        Some("thread-exit-test") => {
+            thread_exit_test();
+            return;
+        }
+        Some("catch-unwind-test") => {
+            catch_unwind_test();
+            return;
+        }
+        Some("thread-panic-join-test") => {
+            thread_panic_join_test();
+            return;
+        }
+        Some("uncaught-thread-panic-test") => {
+            uncaught_thread_panic_test();
+            return;
+        }
         Some("udp-test") => {
             let port = std::env::args().nth(2).unwrap().parse().unwrap();
             udp_test(port).unwrap();
+            return;
+        }
+        Some("timeout-test") => {
+            timeout_test().unwrap();
             return;
         }
         _ => {}

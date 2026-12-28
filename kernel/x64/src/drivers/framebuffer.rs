@@ -325,15 +325,30 @@ fn read_info() -> Option<DisplayMode> {
     info.valid().then_some(info)
 }
 
+const FRAME_PAGES: usize = (FRAME_CAPACITY / LARGE_PAGE_SIZE) as usize;
+
+fn frame_physical_addresses(physical: u64) -> Option<[u64; FRAME_PAGES]> {
+    if physical % LARGE_PAGE_SIZE != 0 {
+        return None;
+    }
+    physical.checked_add(FRAME_CAPACITY)?;
+    let mut addresses = [0; FRAME_PAGES];
+    for (index, address) in addresses.iter_mut().enumerate() {
+        *address = physical.checked_add(index as u64 * LARGE_PAGE_SIZE)?;
+    }
+    Some(addresses)
+}
+
 /// Maps `FRAME_CAPACITY` bytes with large pages, which need no page tables.
 fn map_frame(virtual_address: u64, physical: u64, flags: u64) -> bool {
     const PRESENT_WRITE_LARGE: u64 = 0x83;
-    if physical % LARGE_PAGE_SIZE != 0 {
+    let Some(addresses) = frame_physical_addresses(physical) else {
         return false;
-    }
-    for offset in (0..FRAME_CAPACITY).step_by(LARGE_PAGE_SIZE as usize) {
+    };
+    for (index, physical) in addresses.into_iter().enumerate() {
+        let offset = index as u64 * LARGE_PAGE_SIZE;
         let index = ((virtual_address + offset) / LARGE_PAGE_SIZE % 512) as usize;
-        unsafe { PD_ADDRESS.add(index).write((physical + offset) | PRESENT_WRITE_LARGE | flags) };
+        unsafe { PD_ADDRESS.add(index).write(physical | PRESENT_WRITE_LARGE | flags) };
     }
     true
 }
@@ -768,6 +783,13 @@ mod tests {
         assert!(owns_graphics(2));
         release_graphics(2);
         assert!(!owns_graphics(2));
+    }
+
+    #[test]
+    fn rejects_framebuffer_physical_address_overflow() {
+        let physical = u64::MAX - (LARGE_PAGE_SIZE - 1);
+        assert_eq!(physical % LARGE_PAGE_SIZE, 0);
+        assert!(frame_physical_addresses(physical).is_none());
     }
 
     #[test]
