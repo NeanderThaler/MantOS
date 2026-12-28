@@ -10,11 +10,13 @@ From WSL, with `nightly-2026-12-01` and its `rust-src` component installed:
 bash tools/std/build.sh
 ```
 
-The script copies the Rust sources to a locked workspace, applies `tools/std/mantos.patch`, and builds `stdhello`, `stdhello-panic`, and `stdtest` for both JSON targets. It does not edit rustup or the normal Makefile build. Binaries and the source snapshot stay in `$HOME/.cache/mantos-qa/std`.
+The script copies the Rust sources to a locked workspace, applies `tools/std/mantos.patch` followed by `apply_threads.py` and `apply_unwind.py`, and builds `stdhello`, `stdhello-panic`, and `stdtest` for both JSON targets. It does not edit rustup or the normal Makefile build. Binaries and the source snapshot stay in `$HOME/.cache/mantos-qa/std`.
+
+The PC uses the unwinder vendored with Rust. ARMv6 needs a cross-compiler for LLVM libunwind (set `MANTOS_UNWIND_TOOLCHAIN` to its extracted root). The crate build reuses the cached ARM archive.
 
 Cargo includes absolute package paths in crate metadata. The scripts therefore use the fixed workspace `/tmp/mantos-std-build` by default, serialize builds with `flock`, and copy the finished artifacts to `MANTOS_STD_CACHE`. Set `MANTOS_STD_WORK` and `MANTOS_STD_LOCK` to override those paths. Cache, workspace, and lock paths must be absolute; the cache and workspace must be different directories outside the repository. For a reproducibility comparison, use two cache directories but the **same** workspace: the pinned Cargo embeds the workspace path in crate disambiguators even with path remapping.
 
-To check reproducibility, build twice with different cache directories and compare the `bin` and `crates-bin` trees. On 2026-12-27, all 14 PC and ARMv6 `stdhello`/`stdtest`/panic and crate-example binaries were byte-identical between two such builds with `nightly-2026-12-01`.
+To check reproducibility, build twice with different cache directories and compare the `bin` and `crates-bin` trees. On 2026-12-28, all 14 PC and ARMv6 `stdhello`/`stdtest`/panic and crate-example binaries were byte-identical between two such builds with `nightly-2026-12-01`.
 
 ### Refresh the upstream patch
 
@@ -24,7 +26,7 @@ For an upstream upgrade, apply the old patch to a copy of the new sources outsid
 
 Run `python3 tools/std/check.py` for the PC checks. `check_arm.py` runs the ARMv6 checks through the emulated Pi, telnet, and a disposable USB stick. Emulator results are not physical-board tests.
 
-These scripts are the repeatable non-threaded compatibility suite. They cover arguments, standard input/output, environment, files and folders, processes and pipes, time, TCP, UDP, panics, and the four unchanged crate examples below. The official Rust `std` test suite has not been imported yet. A threaded crate example and the complete threaded compatibility suite remain blocked by #45 and #166; no threaded result is claimed here.
+These scripts are the repeatable compatibility suite. They cover arguments, standard input/output, environment, files and folders, processes and pipes, time, TCP, UDP, threads, TLS, stack growth, panic unwinding, and the four unchanged crate examples below. The official Rust `std` test suite has not been imported yet. The four external crate examples do not exercise threading.
 
 The crate examples have their own lockfile. After building `std`, compile them for both targets with:
 
@@ -32,16 +34,16 @@ The crate examples have their own lockfile. After building `std`, compile them f
 bash tools/std/crates/build.sh
 ```
 
-The 2026-12-27 build results and sizes below are for the final timeout adapter. The PC emulated check passed all runtime checks, including the new timeout test. The ARMv6 emulated check passed `stdhello`, file/environment/process/timeout/panic checks and all four crate examples. These are emulator results, not physical-board tests.
+The 2026-12-28 results and sizes below are for the integrated thread, unwinding and timeout adapter in a fixed non-default workspace. The PC emulated check passed all runtime checks, including the new timeout test. The ARMv6 emulated check passed `stdhello`, file/environment/process/timeout/panic checks and all four crate examples. These are emulator results, not physical-board tests.
 
 | Example | PC: build and emulated runtime | ARMv6: build and emulated runtime | PC bytes | ARMv6 bytes |
 | --- | --- | --- | ---: | ---: |
-| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 114,480 | 118,500 |
-| `serde_json_example` (`serde_json`, including file input) | Passed | Passed | 142,968 | 142,296 |
-| `regex_example` (`regex`) | Passed | Passed | 1,705,848 | 1,608,692 |
-| `pico_args_example` (`pico-args`) | Passed | Passed | 93,824 | 88,768 |
+| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 127,552 | 142,980 |
+| `serde_json_example` (`serde_json`, including file input) | Passed | Passed | 159,968 | 170,736 |
+| `regex_example` (`regex`) | Passed | Passed | 1,731,960 | 1,652,512 |
+| `pico_args_example` (`pico-args`) | Passed | Passed | 106,888 | 121,528 |
 
-The current `stdhello` binary is 96,576 bytes on PC and 95,596 bytes on ARMv6 when built with the default workspace.
+In the same build, `stdhello` was 257,000 bytes on PC and 177,608 bytes on ARMv6.
 
 ## What works
 
@@ -52,11 +54,20 @@ The current `stdhello` binary is 96,576 bytes on PC and 95,596 bytes on ARMv6 wh
 - File modification time is available when the kernel supplies it. An unknown time returns `Unsupported`.
 - TCP connect, read, write, listen, accept, and UDP bind/send/receive work with event waits and timeouts. A zero read/write timeout is rejected with `InvalidInput`, as in Rust. Numeric IPv4 addresses work; the DNS resolver is included and needs a configured server. Accepted connections have no peer address, and a connected stream’s local port is unavailable. Peek, half-shutdown, and UDP sender information also return `Unsupported`.
 - `Command` supports arguments, environment changes, `env_clear`, a child working directory, inherited streams, spawn, status, wait, kill, `try_wait`, and `process::id`. Real pipes work for stdin, stdout, and stderr, including environment and directory changes together. `output()` and `wait_with_output()` drain both streams without temporary files or deadlock. Null streams and file redirection work. Exit statuses distinguish normal exit, kill, fault, and Ctrl+C. `std::io::pipe()` works; cloning a pipe end returns `Unsupported` because there is no dup call.
-- Panics write to the error stream and exit with status 1. Output failure is `BrokenPipe`.
+- Panics write to the error stream. With unwinding, a panic escaping `main` exits with status 101. Output failure is `BrokenPipe`. Unwinding runs destructors, supports `catch_unwind`, and returns panic payloads through `JoinHandle::join`; an uncaught panic in a detached thread does not terminate the process.
+- The focused `catch-unwind-test`, `thread-panic-join-test`, and `uncaught-thread-panic-test` checks passed in PC QEMU and emulated ARMv6 QEMU. These are emulator results, not physical-board tests. The checks require status 101 for `stdhello-panic` with unwinding. With crate examples enabled, calling `pico_args_example` without `--name` also tests `panic=abort`: a panic diagnostic and status 1 are required. A CPU fault does not count as a successful panic test.
+- `std::thread` spawn/join and detached handles work with per-thread stacks, key-based TLS, TLS destructors, mutexes, condvars, once locks, rwlocks and futex waits. A detached-handle reaper reclaims finished stacks; its queue applies backpressure instead of dropping mappings. Additional stacks use syscall 141: metadata and a closed guard page are mapped initially, the remaining pages are reserved and mapped on demand, and join/detached cleanup releases mapped and reserved pages.
+- The focused `thread-test` checks eight threads with independent TLS values and destructors, mutex/atomic updates and detached handles. `stack-growth-test` checks demand growth and cleanup for joined and detached threads. `thread-stress-test` checks 200 threads, including concurrent first use of a new TLS key. `sync-test` covers a waiting `Condvar`, `Once` and `RwLock`; `thread-exit-test` checks normal process exit with detached threads still running. All five passed in PC QEMU and emulated ARMv6 QEMU on 2026-12-28. These are emulator results, not physical-board tests.
 - Unmodified `lexopt`/`memchr`, `serde_json`, `regex`, and `pico-args` examples build for both targets and pass on the emulated PC and emulated Pi. By default the ARMv6 crate examples are not run; pass their directory to `check_arm.py` with `--crate-dir` to include all four in the emulated-Pi check.
 
 On 2026-12-24, the PC and ARMv6 QEMU checks passed, including files, recursive folders, relative paths, processes and real pipes, TCP/UDP, and panics. On 2026-12-25, the optional ARMv6 run passed all four crate examples as well. These results do not include a physical-board test.
 
+## Physical Pi trial (2026-12-28)
+
+On a Raspberry Pi 1 B+, all 13 focused checks passed in 1.68 seconds. They covered arguments, TLS and destructors, stack growth, 200 threads, synchronization, thread cleanup on exit, catching panics, joined and detached thread panics, timeout options, `pico-args` and both panic exit codes. Linux returned and the card checks passed. This was not a full filesystem, networking or crate suite.
+
+For a [board run](raspberry-pi.md#how-to-do-a-run), use `board_check.py --std-dir DIR` instead of the generic checker. Put the ARMv6 `stdhello`, `stdtest`, `stdhello-panic` and `pico_args_example` binaries together in `DIR` outside `target/board`. They are uploaded to the running system's RAM, not the card.
+
 ## What is missing
 
-File locking and duplication, pipe cloning, user threads, several socket options, unconnected UDP source addresses, and accepted-connection address reporting remain unsupported or incomplete. The target JSON files still select single-thread/no-native-TLS behavior; enabling `std::thread` also requires a real std thread backend, TLS destructor cleanup, and unwind semantics, coordinated with #45/#166. Filesystem behavior depends on the mounted filesystem; `/tmp` is flat and cannot contain new directories. The optional `file-timing` test reports microseconds per file for creation, writing, and deletion. Creating, writing and deleting a small file takes 48, 30 and 13 ms on the emulated PC disk, and 35, 61 and 35 ms on the emulated USB stick. Use an image without a time limit for it (`--seconds 0`).
+File locking and duplication, pipe cloning, several socket options, unconnected UDP source addresses, and accepted-connection address reporting remain unsupported or incomplete. `available_parallelism` reports one and thread names are not retained. Filesystem behavior depends on the mounted filesystem; `/tmp` is flat and cannot contain new directories. The optional `file-timing` test reports microseconds per file for creation, writing, and deletion. Creating, writing and deleting a small file takes 48, 30 and 13 ms on the emulated PC disk, and 35, 61 and 35 ms on the emulated USB stick. Use an image without a time limit for it (`--seconds 0`).

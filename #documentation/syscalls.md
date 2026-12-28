@@ -127,6 +127,7 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 129 | `SYS_FUTEX_WAIT` | `address: ptr`, `expected: u32`, `ticks: u32` | Sleeps if the 32-bit value still equals `expected`. Returns 0 when woken, 1 for a different value, 2 for timeout, or a negative error. Zero ticks means no limit. |
 | 130 | `SYS_FUTEX_WAKE` | `address: ptr`, `count: u32` | Wakes at most `count` waiters of this program and address and returns their number. |
 | 131 | `SYS_THREAD_NUMBER` | — | Returns the calling thread number; the first thread returns the PID. |
+| 141 | `SYS_THREAD_START_GROW` | `start: in ptr` | Starts a thread with a demand-grown stack. `start` contains `entry`, `stack_top`, `argument`, `thread_pointer`, and `stack_bytes` as target words. The low 12 bits of `stack_bytes` are version `1`; the remaining bits contain the page-aligned usable stack size. The caller maps metadata, a closed guard page, and the first stack page before the call. Returns its thread number or a negative error. |
 | 16 | `SYS_YIELD` | — | Gives scheduler a chance to run another task; returns `0` on resumption. |
 | 17 | `SYS_GETPID` | — | Current PID as an unsigned small integer. |
 | 53 | `SYS_WAIT_EVENT` | `ticks: u32` | Sleeps until an event of any kind, at most `ticks` hundredths of a second; returns `1` after an event or `0` when the time ran out. |

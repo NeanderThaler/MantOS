@@ -8,6 +8,12 @@ SECTIONS
     .rodata : { *(.rodata .rodata.*) }
     . = ALIGN(4096);
     .data : { *(.data .data.*) *(.data.rel.ro .data.rel.ro.*) *(.got .got.*) }
+    .ARM.extab : { KEEP(*(.ARM.extab*)) }
+    .ARM.exidx : {
+        __exidx_start = .;
+        KEEP(*(.ARM.exidx*))
+        __exidx_end = .;
+    }
     .bss : { *(.bss .bss.*) *(COMMON) }
-    /DISCARD/ : { *(.comment) *(.note*) *(.ARM.exidx*) *(.ARM.extab*) }
+    /DISCARD/ : { *(.comment) *(.note*) }
 }

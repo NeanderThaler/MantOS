@@ -9,10 +9,18 @@ pub fn grow_stack(address: u64) -> bool {
     program_memory::grow_stack::<Pc>(address) != Stack::Refused
 }
 
+fn registered_stack_page(address: u64) -> bool {
+    let (bottom, top) = program_memory::thread_stack_bounds::<Pc>();
+    bottom != 0
+        && top != 0
+        && address >= bottom + 2 * mantos_core::pages::PAGE_SIZE
+        && address < top
+}
+
 pub fn valid_user_range_write(address: u64, length: usize, write: bool) -> bool {
     crate::arch::x86_64::user::is_active()
         && range::mapped_range(address, length, |page| {
-            if stack_page_allowed(page) {
+            if stack_page_allowed(page) || registered_stack_page(page) {
                 grow_stack(page);
             }
             super::anonymous::physical_address(current_cr3(), page, write).is_some()
