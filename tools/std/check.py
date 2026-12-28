@@ -174,6 +174,7 @@ def main():
     crate_programs = {
         "lexopt_memchr": b"lexopt l 2",
         "serde_json_example": b"serde_json MantOS 3",
+        "scoped_io": b"scoped I/O ok 3",
         "regex_example": b"regex true",
         "pico_args_example": b"pico-args MantOS",
     }
@@ -254,6 +255,7 @@ def main():
             crate_commands = {
                 "lexopt_memchr": "/bin/lexopt_memchr l hello",
                 "serde_json_example": "/bin/serde_json_example /crate-input.json",
+                "scoped_io": "/bin/scoped_io /crate-input.json",
                 "regex_example": "/bin/regex_example",
                 "pico_args_example": "/bin/pico_args_example --name MantOS",
             }
