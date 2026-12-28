@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+from std import upstream  # noqa: E402
 from qemu_regression import (  # noqa: E402
     _free_port,
     _mcopy,
@@ -277,6 +278,10 @@ def main():
             print(output.decode("utf-8", "replace"))
             if b"process ok" not in output:
                 raise RuntimeError(f"process test failed: {output!r}")
+            client.sendall(b"/bin/stdtest upstream-test\r\n")
+            output = _read_until(client, b"msh> ").decode("utf-8", "replace")
+            print(output)
+            upstream.verify(output)
             client.sendall(b"/bin/stdtest thread-test\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))

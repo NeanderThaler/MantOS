@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "kernel/arm"))
 from check_native_log import device_tree  # noqa: E402
 import check_system  # noqa: E402
 from check_system import StickUser, System, make_usb_fat32  # noqa: E402
+from std import upstream  # noqa: E402
 from std.check import require_panic_exit  # noqa: E402
 
 
@@ -99,6 +100,9 @@ def main():
         assert "process ok" in output, output
         print(output)
         user.expect("/tmp/stdtest timeout-test", "timeouts ok\r\n")
+        output = user.command("/tmp/stdtest upstream-test")
+        print(output)
+        upstream.verify(output)
         user.expect("/tmp/stdtest thread-test", "threads ok\r\n")
         user.expect("/tmp/stdtest stack-growth-test", "stack growth ok\r\n")
         user.expect("/tmp/stdtest thread-stress-test", "thread stress ok\r\n")
