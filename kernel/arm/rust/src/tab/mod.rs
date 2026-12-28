@@ -98,7 +98,7 @@ pub(crate) mod mock {
     use super::Registers;
 
     /// A register bank which remembers every write.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     pub struct Bank {
         pub values: BTreeMap<usize, u32>,
         pub writes: Vec<(usize, u32)>,
