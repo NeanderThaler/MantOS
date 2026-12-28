@@ -16,7 +16,7 @@ The PC uses the unwinder vendored with Rust. ARMv6 needs a cross-compiler for LL
 
 Cargo includes absolute package paths in crate metadata. The scripts therefore use the fixed workspace `/tmp/mantos-std-build` by default, serialize builds with `flock`, and copy the finished artifacts to `MANTOS_STD_CACHE`. Set `MANTOS_STD_WORK` and `MANTOS_STD_LOCK` to override those paths. Cache, workspace, and lock paths must be absolute; the cache and workspace must be different directories outside the repository. For a reproducibility comparison, use two cache directories but the **same** workspace: the pinned Cargo embeds the workspace path in crate disambiguators even with path remapping.
 
-To check reproducibility, build twice with different cache directories and compare the `bin` and `crates-bin` trees. On 2026-12-28, all 14 PC and ARMv6 `stdhello`/`stdtest`/panic and crate-example binaries were byte-identical between two such builds with `nightly-2026-12-01`.
+To check reproducibility, build twice with different cache directories and compare the `bin` and `crates-bin` trees. On 2026-12-28, all 16 PC and ARMv6 `stdhello`/`stdtest`/panic and crate-example binaries were byte-identical between two such builds with `nightly-2026-12-01`.
 
 ### Refresh the upstream patch
 
@@ -26,7 +26,7 @@ For an upstream upgrade, apply the old patch to a copy of the new sources outsid
 
 Run `python3 tools/std/check.py` for the PC checks. `check_arm.py` runs the ARMv6 checks through the emulated Pi, telnet, and a disposable USB stick. Emulator results are not physical-board tests.
 
-These scripts are the repeatable compatibility suite. They cover arguments, standard input/output, environment, files and folders, processes and pipes, time, TCP, UDP, threads, TLS, stack growth, panic unwinding, and the four unchanged crate examples below. The official Rust `std` test suite has not been imported yet. The four external crate examples do not exercise threading.
+These scripts are the repeatable compatibility suite. They cover arguments, standard input/output, environment, files and folders, processes and pipes, time, TCP, UDP, threads, TLS, stack growth, panic unwinding, and the five examples below using unmodified crates.io dependencies. The official Rust `std` test suite has not been imported yet. The `scoped_io` example uses `crossbeam-utils` to run a scoped worker that reads JSON from a file, parses it with `serde_json`, and waits for a UDP receive timeout without contacting an external server.
 
 The crate examples have their own lockfile. After building `std`, compile them for both targets with:
 
@@ -34,16 +34,17 @@ The crate examples have their own lockfile. After building `std`, compile them f
 bash tools/std/crates/build.sh
 ```
 
-The 2026-12-28 results and sizes below are for the integrated thread, unwinding and timeout adapter in a fixed non-default workspace. The PC emulated check passed all runtime checks, including the new timeout test. The ARMv6 emulated check passed `stdhello`, file/environment/process/timeout/panic checks and all four crate examples. These are emulator results, not physical-board tests.
+The 2026-12-28 results and sizes below are for the integrated thread, unwinding and timeout adapter in a fixed non-default workspace. The PC emulated check passed all runtime checks, including the new timeout test. The ARMv6 emulated check passed `stdhello`, file/environment/process/timeout/panic checks and all five crate examples. These are emulator results, not physical-board tests.
 
 | Example | PC: build and emulated runtime | ARMv6: build and emulated runtime | PC bytes | ARMv6 bytes |
 | --- | --- | --- | ---: | ---: |
-| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 127,552 | 142,980 |
-| `serde_json_example` (`serde_json`, including file input) | Passed | Passed | 159,968 | 170,736 |
-| `regex_example` (`regex`) | Passed | Passed | 1,731,960 | 1,652,512 |
-| `pico_args_example` (`pico-args`) | Passed | Passed | 106,888 | 121,528 |
+| `lexopt_memchr` (`lexopt`/`memchr`) | Passed | Passed | 127,560 | 142,976 |
+| `serde_json_example` (`serde_json`, including file input) | Passed | Passed | 159,976 | 170,760 |
+| `scoped_io` (`crossbeam-utils`, JSON file and UDP timeout) | Passed | Passed | 214,208 | 231,144 |
+| `regex_example` (`regex`) | Passed | Passed | 1,731,928 | 1,652,456 |
+| `pico_args_example` (`pico-args`) | Passed | Passed | 106,896 | 121,492 |
 
-In the same build, `stdhello` was 257,000 bytes on PC and 177,608 bytes on ARMv6.
+In the same build, `stdhello` was 256,840 bytes on PC and 178,132 bytes on ARMv6.
 
 ## What works
 
@@ -58,9 +59,17 @@ In the same build, `stdhello` was 257,000 bytes on PC and 177,608 bytes on ARMv6
 - The focused `catch-unwind-test`, `thread-panic-join-test`, and `uncaught-thread-panic-test` checks passed in PC QEMU and emulated ARMv6 QEMU. These are emulator results, not physical-board tests. The checks require status 101 for `stdhello-panic` with unwinding. With crate examples enabled, calling `pico_args_example` without `--name` also tests `panic=abort`: a panic diagnostic and status 1 are required. A CPU fault does not count as a successful panic test.
 - `std::thread` spawn/join and detached handles work with per-thread stacks, key-based TLS, TLS destructors, mutexes, condvars, once locks, rwlocks and futex waits. A detached-handle reaper reclaims finished stacks; its queue applies backpressure instead of dropping mappings. Additional stacks use syscall 141: metadata and a closed guard page are mapped initially, the remaining pages are reserved and mapped on demand, and join/detached cleanup releases mapped and reserved pages.
 - The focused `thread-test` checks eight threads with independent TLS values and destructors, mutex/atomic updates and detached handles. `stack-growth-test` checks demand growth and cleanup for joined and detached threads. `thread-stress-test` checks 200 threads, including concurrent first use of a new TLS key. `sync-test` covers a waiting `Condvar`, `Once` and `RwLock`; `thread-exit-test` checks normal process exit with detached threads still running. All five passed in PC QEMU and emulated ARMv6 QEMU on 2026-12-28. These are emulator results, not physical-board tests.
-- Unmodified `lexopt`/`memchr`, `serde_json`, `regex`, and `pico-args` examples build for both targets and pass on the emulated PC and emulated Pi. By default the ARMv6 crate examples are not run; pass their directory to `check_arm.py` with `--crate-dir` to include all four in the emulated-Pi check.
+- Examples using unmodified `lexopt`/`memchr`, `serde_json`, `crossbeam-utils`, `regex`, and `pico-args` build for both targets and pass on the emulated PC and emulated Pi. By default the ARMv6 crate examples are not run; pass their directory to `check_arm.py` with `--crate-dir` to include all five in the emulated-Pi check.
 
 On 2026-12-24, the PC and ARMv6 QEMU checks passed, including files, recursive folders, relative paths, processes and real pipes, TCP/UDP, and panics. On 2026-12-25, the optional ARMv6 run passed all four crate examples as well. These results do not include a physical-board test.
+
+## I/O compatibility checks
+
+On both emulators, `files-test` checks that invalid read-only creation returns `InvalidInput` without changing file contents. `process-test` checks `BrokenPipe` when the reader closes and drains buffered bytes before EOF when the writer closes. `timeout-test` rejects a zero TCP connect timeout and distinguishes UDP `WouldBlock` from `TimedOut`. Invalid DNS labels and `localhost.` currently return `Unsupported` without an external DNS request; this is a MantOS limitation.
+
+## Thread compatibility checks
+
+On PC and ARMv6 QEMU, `thread-test` checks two behaviors from the pinned Rust nightly (`library/std/src/thread/tests.rs::test_named_thread` and `library/std/tests/thread.rs::available_parallelism`). The worker and parent must see the requested name through `current()` and `JoinHandle::thread()` respectively, and both must obtain the same parallelism estimate. `thread-panic-join-test` also checks that a panicking worker runs its TLS destructor exactly once before `join()` returns. These are MantOS adaptations, not a run of the upstream test harness. The physical trial below predates these extra assertions.
 
 ## Physical Pi trial (2026-12-28)
 
@@ -70,4 +79,4 @@ For a [board run](raspberry-pi.md#how-to-do-a-run), use `board_check.py --std-di
 
 ## What is missing
 
-File locking and duplication, pipe cloning, several socket options, unconnected UDP source addresses, and accepted-connection address reporting remain unsupported or incomplete. `available_parallelism` reports one and thread names are not retained. Filesystem behavior depends on the mounted filesystem; `/tmp` is flat and cannot contain new directories. The optional `file-timing` test reports microseconds per file for creation, writing, and deletion. Creating, writing and deleting a small file takes 48, 30 and 13 ms on the emulated PC disk, and 35, 61 and 35 ms on the emulated USB stick. Use an image without a time limit for it (`--seconds 0`).
+File locking and duplication, pipe cloning, several socket options, unconnected UDP source addresses, and accepted-connection address reporting remain unsupported or incomplete. `available_parallelism` reports one. Rust retains the name set by `Builder::name`, but the kernel does not expose it. Filesystem behavior depends on the mounted filesystem; `/tmp` is flat and cannot contain new directories. The optional `file-timing` test reports microseconds per file for creation, writing, and deletion. Creating, writing and deleting a small file takes 48, 30 and 13 ms on the emulated PC disk, and 35, 61 and 35 ms on the emulated USB stick. Use an image without a time limit for it (`--seconds 0`).
