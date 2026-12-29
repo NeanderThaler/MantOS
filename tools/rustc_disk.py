@@ -36,6 +36,7 @@ def _sysroot_inputs(root, sysroot):
         (root / "tools" / "std" / f"{TARGET}.json", f"/{TARGET}.json"),
         (root / "tools" / "rustc_core.rs", "/hello.rs"),
         (root / "tools" / "rustc_core.args", "/args"),
+        (root / "tools" / "rustc_alloc.rs", "/vec.rs"),
     ]
     for source, _ in auxiliary:
         if not source.is_file() or not source.stat().st_size:
@@ -97,6 +98,9 @@ def create_disk(root, program, name, output, sysroot=None, linker=None):
                 _copy(image, source, f"{GUEST_LIB}/{source.name}")
             for source, destination in auxiliary:
                 _copy(image, source, destination)
+            args = Path(temporary) / "vecargs"
+            args.write_text((root / "tools/rustc_core.args").read_text().replace("/hello.", "/vec."))
+            _copy(image, args, "/vecargs")
         if linker is not None:
             _copy(image, linker.resolve(), "/bin/ld")
         _copy(image, program, f"/bin/{name}")
