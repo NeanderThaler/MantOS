@@ -10,6 +10,7 @@ use core::sync::atomic::{compiler_fence, AtomicBool, Ordering};
 
 use mantos_core::settings;
 use mantos_core::usb::{Error, Setup};
+use mantos_core::usb_abi::USB_TRANSFER_BYTES;
 use mantos_core::usb_storage::{find_storage, Endpoints, StorageHost};
 use mantos_core::hid::{
     find_boot_hids, BootKeyboard, Endpoint, HidInterface, KeyEvents, MouseEvent,
@@ -20,6 +21,13 @@ use crate::drivers::usb_disk::{self, Pipe, Transfer};
 use crate::drivers::{keyboard, mouse, pci, timer};
 use crate::fault::Console;
 use crate::process::{physical, Pc};
+
+mod device;
+mod user;
+
+use device::{Device, SlotMemory};
+pub use device::QcaTransport;
+pub use user::{call, process_ended, service};
 
 const XHCI_CLASS: u32 = 0x0c_03_30;
 const VENDOR_INTEL: u16 = 0x8086;
@@ -43,6 +51,8 @@ const CONNECTED: u32 = 1;
 const ENABLED: u32 = 1 << 1;
 const PORT_RESET: u32 = 1 << 4;
 const PORT_POWER: u32 = 1 << 9;
+/// Something was plugged in or unplugged since this was last cleared.
+const PORT_CONNECT_CHANGE: u32 = 1 << 17;
 /// The bits that keep their meaning when written back. Writing 1 to "enabled" would
 /// disable the port, and to a change bit would clear it.
 const PORT_KEEP: u32 = 0x0e00_c3e0;
@@ -59,6 +69,7 @@ const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_RESET_ENDPOINT: u32 = 14;
+const TRB_STOP_ENDPOINT: u32 = 15;
 const TRB_SET_DEQUEUE: u32 = 16;
 const TRB_EVALUATE_CONTEXT: u32 = 13;
 const TRB_TRANSFER_EVENT: u32 = 32;
@@ -83,6 +94,17 @@ const RING_ENTRIES: usize = 256;
 const TRIES: u32 = 3;
 const MAX_SLOTS: u32 = 16;
 const MAX_INPUTS: usize = 8;
+const QCA9377_VENDOR: u16 = 0x057c;
+const QCA9377_PRODUCT: u16 = 0x8602;
+const AVM_STORAGE_PRODUCT: u16 = 0x62ff;
+const HUB_CLASS: u8 = 9;
+/// The AVM storage mode accepts one bulk CBW-like command to leave that mode.
+/// It is not a SCSI command and has no data stage or required CSW response.
+const AVM_MODE_SWITCH: [u8; 31] = [
+    0x55, 0x53, 0x42, 0x43, 0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x06, 0x1b, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
 /// Hundredths of a second.
 const TIME_LIMIT: u64 = 100;
 
@@ -164,15 +186,7 @@ fn send_keys(events: KeyEvents) {
 
 fn send_mouse(event: MouseEvent) {
     let saved = crate::sched::interrupt_save();
-    mouse::enqueue(mouse::MouseEvent {
-        dx: event.dx,
-        dy: event.dy,
-        left: event.left,
-        right: event.right,
-        middle: event.middle,
-        overflow: event.overflow,
-        wheel: event.wheel,
-    });
+    mouse::enqueue(event);
     crate::sched::interrupt_restore(saved);
 }
 
@@ -304,6 +318,140 @@ impl Ring {
     }
 }
 
+/// Queues the stages of a control transfer and returns the data TRB, or 0
+/// without data, and the status TRB.
+fn queue_control(ring: &mut Ring, setup: [u8; 8], buffer: u64) -> [u64; 2] {
+    let length = u32::from(u16::from_le_bytes([setup[6], setup[7]]));
+    let input = setup[0] & 0x80 != 0;
+    let kind = if length == 0 {
+        0
+    } else if input {
+        3 << 16
+    } else {
+        2 << 16
+    };
+    ring.push(u64::from_le_bytes(setup), 8, TRB_SETUP << 10 | IMMEDIATE_DATA | kind);
+    let data = if length != 0 {
+        let direction = if input { DIRECTION_IN | INTERRUPT_ON_SHORT } else { 0 };
+        ring.push(buffer, length, TRB_DATA << 10 | direction | INTERRUPT_ON_COMPLETION)
+    } else {
+        0
+    };
+    let back = if length != 0 && input { 0 } else { DIRECTION_IN };
+    let status = ring.push(0, 0, TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back);
+    [data, status]
+}
+
+/// The device context of an endpoint.
+fn context_of(number: u8, direction_in: bool) -> u8 {
+    2 * (number & 0x0f) + u8::from(direction_in)
+}
+
+/// The AVM installation mode is a CD-ROM interface, not a SCSI disk interface.
+/// Its two bulk endpoints are nevertheless the ones used by usb-modeswitch.
+fn find_avm_endpoints(bytes: &[u8], speed: u32) -> Result<Option<Endpoints>, Error> {
+    if bytes.len() < 9 || bytes[0] != 9 || bytes[1] != 2 {
+        return Err(Error::Descriptor);
+    }
+    let total = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+    if total < 9 || total > bytes.len() || total > USB_TRANSFER_BYTES {
+        return Err(Error::Descriptor);
+    }
+    let valid = |packet: u16| match speed {
+        1 => matches!(packet, 8 | 16 | 32 | 64),
+        3 => packet == 512,
+        4.. => packet == 1024,
+        _ => false,
+    };
+    let mut active = false;
+    let mut interface = 0;
+    let mut input = None;
+    let mut output = None;
+    let mut input_packet = 0;
+    let mut output_packet = 0;
+    let mut offset = 9;
+    while offset < total {
+        let length = usize::from(bytes[offset]);
+        if length < 2 || offset + length > total {
+            return Err(Error::Descriptor);
+        }
+        let descriptor = &bytes[offset..offset + length];
+        if descriptor[1] == 4 {
+            if length != 9 {
+                return Err(Error::Descriptor);
+            }
+            active = descriptor[5] == 8 && descriptor[6] == 2;
+            if active {
+                interface = descriptor[2];
+                input = None;
+                output = None;
+            }
+        } else if descriptor[1] == 5 && active {
+            if length != 7 || descriptor[3] != 2 {
+                return Err(Error::Descriptor);
+            }
+            let number = descriptor[2] & 0x0f;
+            let packet = u16::from_le_bytes([descriptor[4], descriptor[5]]);
+            if number == 0 || !valid(packet) {
+                return Err(Error::Unsupported);
+            }
+            if descriptor[2] & 0x80 != 0 {
+                if input.replace(number).is_some() {
+                    return Err(Error::Descriptor);
+                }
+                input_packet = usize::from(packet);
+            } else {
+                if output.replace(number).is_some() {
+                    return Err(Error::Descriptor);
+                }
+                output_packet = usize::from(packet);
+            }
+        }
+        offset += length;
+    }
+    if !active {
+        return Ok(None);
+    }
+    let (Some(input), Some(output)) = (input, output) else {
+        return Ok(None);
+    };
+    Ok(Some(Endpoints {
+        configuration: bytes[5],
+        interface,
+        input,
+        output,
+        input_packet,
+        output_packet,
+    }))
+}
+
+/// A temporary bulk-only connection used before the AVM stick changes mode.
+/// It is deliberately separate from the mounted storage device.
+struct AvmDevice {
+    slot: u32,
+    control: Ring,
+    /// Endpoint numbers for input and output, and their rings.
+    numbers: [u8; 2],
+    packets: [usize; 2],
+    rings: [Ring; 2],
+    buffer: u64,
+    waiting: Option<(u32, Option<(u32, u32)>)>,
+}
+
+impl AvmDevice {
+    /// Returns the pages, once the slot is disabled.
+    fn free(self) {
+        for ring in self.rings {
+            physical::free_page(ring.page);
+        }
+        physical::free_block(pointer::<u8>(self.buffer, 0), BUFFER_ORDER);
+    }
+
+    fn context(&self, input: bool) -> u32 {
+        u32::from(context_of(self.numbers[usize::from(!input)], input))
+    }
+}
+
 struct Controller {
     operational: u64,
     doorbells: u64,
@@ -317,6 +465,16 @@ struct Controller {
     event_cycle: u32,
     inputs: [Option<Input>; MAX_INPUTS],
     disk: Option<Disk>,
+    /// The device whose driver is not here: the Wi-Fi stick of the kernel's
+    /// driver, or the device of a module.
+    device: Option<Device>,
+    avm: Option<AvmDevice>,
+    /// The ports whose device has been looked at.
+    seen: u64,
+    /// The ports whose device was released and needs a reset.
+    dirty: u64,
+    /// Whether ports can be switched off.
+    port_power: bool,
     /// The completion code of the last command or control transfer; 0 without one.
     code: u32,
 }
@@ -399,48 +557,97 @@ impl Controller {
         (event.status >> 24 == SUCCESS).then_some(event.control >> 24)
     }
 
-    /// A control transfer on the default endpoint: reads up to 4096 bytes into
-    /// `buffer`, or with a length of 0 only sends the request.
-    fn control(&mut self, slot: u32, ring: &mut Ring, setup: [u8; 8], buffer: u64) -> bool {
+    /// A control transfer on the default endpoint. The data direction comes from
+    /// the setup packet; both data and status completions are correlated by TRB address.
+    fn control_transfer(
+        &mut self,
+        slot: u32,
+        ring: &mut Ring,
+        setup: [u8; 8],
+        buffer: u64,
+    ) -> Result<usize, Error> {
         let length = u32::from(u16::from_le_bytes([setup[6], setup[7]]));
-        let kind = if length == 0 { 0 } else { 3 << 16 };
-        ring.push(u64::from_le_bytes(setup), 8, TRB_SETUP << 10 | IMMEDIATE_DATA | kind);
-        if length != 0 {
-            ring.push(buffer, length, TRB_DATA << 10 | DIRECTION_IN);
+        if length as usize > USB_TRANSFER_BYTES {
+            return Err(Error::Buffer);
         }
-        let back = if length == 0 { DIRECTION_IN } else { 0 };
-        ring.push(0, 0, TRB_STATUS << 10 | INTERRUPT_ON_COMPLETION | back);
+        let [data, status_request] = queue_control(ring, setup, buffer);
+        let data_request = (length != 0).then_some(data);
         compiler_fence(Ordering::SeqCst);
         self.write(self.doorbells + u64::from(slot) * 4, 1);
         self.code = 0;
         let start = timer::ticks();
+        let mut data_done = data_request.is_none();
+        let mut status_done = false;
+        let mut actual = 0usize;
         while timer::ticks().wrapping_sub(start) <= TIME_LIMIT {
             if let Some(event) = self.event() {
-                if event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
+                let transfer = event.control >> 10 & 0x3f == TRB_TRANSFER_EVENT
                     && event.control >> 24 == slot
-                    && event.control >> 16 & 0x1f == 1
-                {
+                    && event.control >> 16 & 0x1f == 1;
+                let data_event = data_request.is_some_and(|request| event.parameter == request);
+                let status_event = event.parameter == status_request;
+                if transfer && (data_event || status_event) {
                     self.code = event.status >> 24;
-                    return matches!(self.code, SUCCESS | SHORT_PACKET);
+                    if !matches!(self.code, SUCCESS | SHORT_PACKET) {
+                        return Err(if self.code == STALLED { Error::Stall } else { Error::Transfer });
+                    }
+                    if data_event {
+                        let remaining = (event.status & 0x00ff_ffff) as usize;
+                        actual = if self.code == SHORT_PACKET {
+                            (length as usize).saturating_sub(remaining)
+                        } else {
+                            length as usize
+                        };
+                        data_done = true;
+                    } else {
+                        status_done = true;
+                    }
+                    if data_done && status_done {
+                        return Ok(actual);
+                    }
+                } else {
+                    self.handle(event);
                 }
-                self.handle(event);
+            } else {
+                core::hint::spin_loop();
             }
         }
-        false
+        Err(Error::Timeout)
+    }
+
+    /// A control transfer on the default endpoint: reads up to 4096 bytes into
+    /// `buffer`, or with a length of 0 only sends the request.
+    fn control(&mut self, slot: u32, ring: &mut Ring, setup: [u8; 8], buffer: u64) -> bool {
+        self.control_transfer(slot, ring, setup, buffer).is_ok()
     }
 
     /// Gives the device on a port an address and reports what it says it is. On
     /// failure, the step that did not work. After the first try, the device is asked
-    /// once before it gets its address, which some need.
-    fn describe(&mut self, port: u32, speed: u32, attempt: u32) -> Result<(), &'static str> {
+    /// once before it gets its address, which some need. With `claim_only`, no
+    /// driver but the one of the device outside the controller takes it.
+    /// `Ok(true)` means that the AVM stick was told to leave storage mode.
+    fn describe(
+        &mut self,
+        port: u32,
+        speed: u32,
+        attempt: u32,
+        claim_only: bool,
+    ) -> Result<bool, &'static str> {
         let slot = self.command(0, TRB_ENABLE_SLOT << 10).ok_or("enable slot")?;
-        let done = self.describe_slot(slot, port, speed, attempt);
-        if done.is_err() {
+        let mut memory = SlotMemory::default();
+        let done = self.describe_slot(slot, port, speed, attempt, claim_only, &mut memory);
+        if matches!(done, Ok(Described::Unused | Described::Switched) | Err(_)) {
             let code = self.code;
-            let _ = self.command(0, TRB_DISABLE_SLOT << 10 | slot << 24);
+            if self.command(0, TRB_DISABLE_SLOT << 10 | slot << 24).is_some() {
+                store(self.contexts, slot as usize * 8, 0u64);
+                memory.free();
+                if let Some(device) = self.avm.take() {
+                    device.free();
+                }
+            }
             self.code = code;
         }
-        done
+        done.map(|done| done == Described::Switched)
     }
 
     fn describe_slot(
@@ -449,11 +656,16 @@ impl Controller {
         port: u32,
         speed: u32,
         attempt: u32,
-    ) -> Result<(), &'static str> {
+        claim_only: bool,
+        memory: &mut SlotMemory,
+    ) -> Result<Described, &'static str> {
         const MEMORY: &str = "no memory";
-        let (input, output, buffer) =
-            (page().ok_or(MEMORY)?, page().ok_or(MEMORY)?, page().ok_or(MEMORY)?);
+        memory.input = page().ok_or(MEMORY)?;
+        memory.output = page().ok_or(MEMORY)?;
+        memory.buffer = page().ok_or(MEMORY)?;
+        let (input, output, buffer) = (memory.input, memory.output, memory.buffer);
         let mut ring = Ring::new().ok_or(MEMORY)?;
+        memory.ring = ring.page;
         store(self.contexts, slot as usize * 8, output);
         // Add the slot context and the control endpoint.
         store(input, 4, 3u32);
@@ -481,7 +693,7 @@ impl Controller {
         self.command(input, TRB_ADDRESS_DEVICE << 10 | slot << 24)
             .ok_or("address device")?;
         // The device may take its time before it answers at the new address.
-        pause(if attempt < TRIES { 2 } else { 20 });
+        self.pause_polling(if attempt < TRIES { 2 } else { 20 });
         if !self.control(slot, &mut ring, get(8), buffer) {
             return Err("short descriptor");
         }
@@ -505,16 +717,91 @@ impl Controller {
             "usb: port {port}: {vendor:04x}:{product:04x} class {class:02x}, {}",
             speed_name(speed)
         );
-        self.configure(slot, speed, ring, input, buffer);
-        let _ = writeln!(Console);
-        Ok(())
+        // Without an entry, the kernel drives the Wi-Fi stick itself.
+        let owner = user::module();
+        let claimed = match owner {
+            Some(_) => user::wanted(vendor, product) && class != HUB_CLASS,
+            None => vendor == QCA9377_VENDOR && product == QCA9377_PRODUCT,
+        };
+        if claimed && self.device.is_none() {
+            let device = Device::new(slot, port, speed, vendor, product);
+            let done = self.claim(device, ring, core::mem::take(memory));
+            match (done, owner) {
+                (true, Some(module)) => {
+                    // Also what a system call of the module needs to set it up.
+                    let _ = writeln!(
+                        Console,
+                        ", for module {module}; kernel stack used {} of {} bytes",
+                        crate::sched::stack_used(),
+                        crate::sched::STACK_SIZE
+                    );
+                }
+                (true, None) => {
+                    let _ = writeln!(Console, ", QCA9377 Wi-Fi");
+                }
+                (false, _) => {
+                    let _ = writeln!(Console, ", cannot configure");
+                }
+            }
+            Ok(Described::Kept)
+        } else if vendor == QCA9377_VENDOR && product == AVM_STORAGE_PRODUCT {
+            match self.switch_avm(slot, speed, ring, input, buffer) {
+                Ok(()) => {
+                    let _ = writeln!(Console, ", AVM mode switch sent");
+                    Ok(Described::Switched)
+                }
+                Err(error) => {
+                    let _ = writeln!(Console, ", AVM mode switch failed: {error:?}");
+                    Err("AVM mode switch")
+                }
+            }
+        } else if claim_only {
+            let _ = writeln!(Console);
+            Ok(Described::Unused)
+        } else {
+            self.configure(slot, speed, ring, input, buffer);
+            let _ = writeln!(Console);
+            Ok(Described::Kept)
+        }
+    }
+
+    /// Takes what has arrived while something else is waited for.
+    fn poll_waiting(&mut self) {
+        if self.poll_inner() {
+            crate::sched::notify(mantos_core::sched::EVENT_KEY);
+        }
+        core::hint::spin_loop();
+    }
+
+    fn pause_polling(&mut self, hundredths: u64) {
+        let start = timer::ticks();
+        while timer::ticks().wrapping_sub(start) < hundredths {
+            self.poll_waiting();
+        }
+    }
+
+    /// Waits until the port is so, at most for the time limit.
+    fn wait_port(&mut self, port: u32, done: impl Fn(u32) -> bool) {
+        let start = timer::ticks();
+        while !done(self.port(port)) && timer::ticks().wrapping_sub(start) <= TIME_LIMIT {
+            self.poll_waiting();
+        }
     }
 
     /// Resets a port and waits until the device has recovered.
     fn reset_port(&mut self, port: u32) {
         self.set_port(port, PORT_RESET);
-        wait(|| self.port(port) & PORT_RESET == 0 && self.port(port) & ENABLED != 0);
-        pause(5);
+        self.wait_port(port, |status| status & PORT_RESET == 0 && status & ENABLED != 0);
+        self.pause_polling(5);
+    }
+
+    fn power_cycle(&mut self, port: u32) {
+        let off = port_write(self.port(port), 0) & !PORT_POWER;
+        self.set_operational(PORTS + 0x10 * (port as usize - 1), off);
+        self.pause_polling(50);
+        self.set_port(port, PORT_POWER);
+        self.wait_port(port, |status| status & CONNECTED != 0);
+        self.pause_polling(50);
     }
 
     /// Configures a device that is a storage device, a keyboard or a mouse.
@@ -643,6 +930,23 @@ impl Controller {
                 }
             }
         }
+        if let Some(device) = self.device.as_mut() {
+            if device.slot == slot {
+                device.record(event);
+                crate::sched::notify(mantos_core::sched::EVENT_OTHER);
+                return false;
+            }
+        }
+        if let Some(device) = self.avm.as_mut() {
+            if device.slot == slot {
+                if let Some((waiting, result)) = device.waiting.as_mut() {
+                    if *waiting == endpoint {
+                        *result = Some((code, left));
+                    }
+                }
+                return false;
+            }
+        }
         let Some(index) = self.inputs.iter().position(|input| {
             input
                 .as_ref()
@@ -665,7 +969,7 @@ impl Controller {
     }
 
     /// Takes what has arrived. True if there was input.
-    fn poll(&mut self) -> bool {
+    fn poll_inner(&mut self) -> bool {
         let mut any = false;
         for _ in 0..32 {
             let Some(event) = self.event() else {
@@ -746,6 +1050,135 @@ impl Controller {
         done
     }
 
+    /// Sends the AVM storage-mode command without taking over the mounted disk.
+    fn switch_avm(
+        &mut self,
+        slot: u32,
+        speed: u32,
+        mut control: Ring,
+        input: u64,
+        buffer: u64,
+    ) -> Result<(), Error> {
+        if self.avm.is_some() {
+            return Err(Error::Transfer);
+        }
+        let get = |length: u16| {
+            let [low, high] = length.to_le_bytes();
+            [0x80, 6, 0, 2, 0, 0, low, high]
+        };
+        if self.control_transfer(slot, &mut control, get(9), buffer)? != 9 {
+            return Err(Error::Descriptor);
+        }
+        let total = usize::from(u16::from_le_bytes([
+            load::<u8>(buffer, 2),
+            load::<u8>(buffer, 3),
+        ]));
+        if total < 9 || total > USB_TRANSFER_BYTES
+            || self.control_transfer(slot, &mut control, get(total as u16), buffer)? != total
+        {
+            return Err(Error::Descriptor);
+        }
+        // Read where the controller put it: a copy of a page would not fit the stack well.
+        // SAFETY: `total` fits the page, and the transfer into it is done.
+        let descriptor =
+            unsafe { core::slice::from_raw_parts(pointer::<u8>(buffer, 0), total) };
+        let found = find_avm_endpoints(descriptor, speed)?.ok_or(Error::Unsupported)?;
+        let block = physical::allocate_block(BUFFER_ORDER)
+            .map(|pointer| pointer as u64 - physical::DIRECT_MAP)
+            .ok_or(Error::Buffer)?;
+        let (Some(into), Some(out)) = (Ring::new(), Ring::new()) else {
+            return Err(Error::Buffer);
+        };
+        let device = AvmDevice {
+            slot,
+            control,
+            numbers: [found.input, found.output],
+            packets: [found.input_packet, found.output_packet],
+            rings: [into, out],
+            buffer: block,
+            waiting: None,
+        };
+        let mut add = 1u32;
+        let mut last = 1u32;
+        for from in [true, false] {
+            let context = device.context(from);
+            let ring = &device.rings[usize::from(!from)];
+            let at = (context as usize + 1) * self.context_size;
+            let packet = device.packets[usize::from(from)];
+            let kind = if from { 6 } else { 2 };
+            store(input, at, 0u32);
+            store(input, at + 4, 3u32 << 1 | kind << 3 | (packet as u32) << 16);
+            store(input, at + 8, ring.page | u64::from(CYCLE));
+            store(input, at + 16, 3072u32);
+            add |= 1 << context;
+            last = last.max(context);
+        }
+        store(input, 4, add);
+        store(input, self.context_size, speed << 20 | last << 27);
+        self.avm = Some(device);
+        let configured = self
+            .command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24)
+            .is_some();
+        let setup = [0, 9, found.configuration, 0, 0, 0, 0, 0];
+        if !(configured && self.avm_control(setup)) {
+            return Err(Error::Transfer);
+        }
+        // The pages stay until the slot is disabled.
+        self.avm_send(&AVM_MODE_SWITCH)
+    }
+
+    fn avm_control(&mut self, setup: [u8; 8]) -> bool {
+        let Some(mut device) = self.avm.take() else {
+            return false;
+        };
+        let done = self.control(device.slot, &mut device.control, setup, 0);
+        self.avm = Some(device);
+        done
+    }
+
+    fn avm_send(&mut self, data: &[u8]) -> Result<(), Error> {
+        if data.len() > BUFFER_BYTES {
+            return Err(Error::Buffer);
+        }
+        let (buffer, context, slot) = {
+            let device = self.avm.as_mut().ok_or(Error::Disconnected)?;
+            for (index, byte) in data.iter().enumerate() {
+                store(device.buffer, index, *byte);
+            }
+            (device.buffer, device.context(false), device.slot)
+        };
+        let ring = &mut self.avm.as_mut().ok_or(Error::Disconnected)?.rings[1];
+        ring.push(
+            buffer,
+            data.len() as u32,
+            TRB_NORMAL << 10 | INTERRUPT_ON_COMPLETION | INTERRUPT_ON_SHORT,
+        );
+        self.avm.as_mut().ok_or(Error::Disconnected)?.waiting = Some((context, None));
+        compiler_fence(Ordering::SeqCst);
+        self.write(self.doorbells + u64::from(slot) * 4, context);
+        let start = timer::ticks();
+        loop {
+            self.poll_inner();
+            let device = self.avm.as_mut().ok_or(Error::Disconnected)?;
+            let Some((_, result)) = device.waiting else {
+                return Err(Error::Timeout);
+            };
+            let Some((code, left)) = result else {
+                if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
+                    return Err(Error::Timeout);
+                }
+                core::hint::spin_loop();
+                continue;
+            };
+            device.waiting = None;
+            if code == SUCCESS || code == SHORT_PACKET {
+                let moved = data.len().saturating_sub(left as usize);
+                return (moved == data.len()).then_some(()).ok_or(Error::Transfer);
+            }
+            return Err(if code == STALLED { Error::Stall } else { Error::Transfer });
+        }
+    }
+
     fn start(&mut self) -> bool {
         self.set_operational(USB_COMMAND, self.operational(USB_COMMAND) & !RUN);
         if !wait(|| self.operational(USB_STATUS) & HALTED != 0) {
@@ -769,35 +1202,113 @@ impl Controller {
                 continue;
             }
             found += 1;
-            // USB 3 ports enable themselves; older ones need a reset.
-            if self.port(port) & ENABLED == 0 {
-                self.reset_port(port);
-            }
-            for attempt in 1..=TRIES {
-                self.set_port(port, PORT_CHANGES);
-                let status = self.port(port);
-                let failed = if status & ENABLED == 0 {
-                    self.code = 0;
-                    Err("port reset")
-                } else {
-                    self.describe(port, status >> 10 & 0xf, attempt)
-                };
-                let Err(step) = failed else {
-                    break;
-                };
-                let _ = writeln!(
-                    Console,
-                    "usb: port {port}: cannot read the device ({step}, code {}), try {attempt}",
-                    self.code
-                );
-                if attempt < TRIES {
-                    pause(20);
-                    self.reset_port(port);
-                }
-            }
+            self.enumerate_port(port, false);
         }
         let _ = writeln!(Console, "usb: {found} of {} ports in use", self.ports);
     }
+
+    /// Reads the device at a port which has one, and gives it to its driver.
+    fn enumerate_port(&mut self, port: u32, claim_only: bool) {
+        self.seen |= port_bit(port);
+        // USB 3 ports enable themselves; older ones need a reset.
+        if self.port(port) & ENABLED == 0 {
+            self.reset_port(port);
+        }
+        for attempt in 1..=TRIES {
+            self.set_port(port, PORT_CHANGES);
+            let status = self.port(port);
+            let result = if status & ENABLED == 0 {
+                self.code = 0;
+                Err("port reset")
+            } else {
+                self.describe(port, status >> 10 & 0xf, attempt, claim_only)
+            };
+            match result {
+                Ok(true) => {
+                    // The stick changes its product ID and enumerates again.
+                    self.pause_polling(100);
+                    if self.port(port) & CONNECTED == 0 {
+                        self.power_cycle(port);
+                    } else if self.port(port) & ENABLED == 0 {
+                        self.reset_port(port);
+                    }
+                    continue;
+                }
+                Ok(false) => break,
+                Err(step) => {
+                    let _ = writeln!(
+                        Console,
+                        "usb: port {port}: cannot read the device ({step}, code {}), try {attempt}",
+                        self.code
+                    );
+                }
+            }
+            if attempt < TRIES {
+                // A device whose firmware still runs from before a new
+                // kernel may only answer after it has been without power.
+                self.power_cycle(port);
+                self.pause_polling(20);
+                self.reset_port(port);
+            }
+        }
+    }
+
+    /// Whether the device outside the controller was unplugged.
+    fn unplugged(&self) -> bool {
+        // One which could not be released stays as it is.
+        self.device.as_ref().is_some_and(|device| {
+            if device.broken {
+                return false;
+            }
+            let status = self.port(device.port);
+            status & CONNECTED == 0 || status & PORT_CONNECT_CHANGE != 0
+        })
+    }
+
+    /// Looks for the device of the module at the ports which have changed and at
+    /// the one where it was released, which is reset first.
+    fn attach(&mut self) {
+        for released in [true, false] {
+            for port in 1..=self.ports.min(63) {
+                let bit = port_bit(port);
+                if self.device.is_some() || (self.dirty & bit != 0) != released {
+                    continue;
+                }
+                let status = self.port(port);
+                if status & CONNECTED == 0 {
+                    self.seen &= !bit;
+                    self.dirty &= !bit;
+                    continue;
+                }
+                if status & PORT_CONNECT_CHANGE == 0 && self.seen & bit != 0 {
+                    continue;
+                }
+                if released {
+                    self.dirty &= !bit;
+                    if self.port_power {
+                        self.power_cycle(port);
+                    }
+                    self.reset_port(port);
+                }
+                self.enumerate_port(port, true);
+            }
+        }
+    }
+}
+
+fn port_bit(port: u32) -> u64 {
+    1u64.checked_shl(port).unwrap_or(0)
+}
+
+/// What became of the device of an enabled slot.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Described {
+    /// A driver has the slot, or it was given back already.
+    Kept,
+    /// Nobody wants it.
+    Unused,
+    /// The AVM stick leaves storage mode.
+    Switched,
 }
 
 /// Asks the BIOS to leave the controller alone, and stops its interrupts to the BIOS.
@@ -875,6 +1386,11 @@ fn open() -> Result<Controller, &'static str> {
         event_cycle: CYCLE,
         inputs: [const { None }; MAX_INPUTS],
         disk: None,
+        device: None,
+        avm: None,
+        seen: 0,
+        dirty: 0,
+        port_power: capabilities & 1 << 3 != 0,
         code: 0,
     };
     if !controller.start() {
@@ -939,11 +1455,21 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Called at every timer tick. True if a keyboard or mouse sent something.
 pub fn poll() -> bool {
-    if !READY.load(Ordering::Acquire) || BUSY.load(Ordering::Acquire) {
+    if !READY.load(Ordering::Acquire) {
         return false;
     }
+    let _busy = match BusyGuard::new() {
+        Ok(guard) => guard,
+        Err(_) => return false,
+    };
     let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    controller.as_mut().is_some_and(Controller::poll)
+    controller.as_mut().is_some_and(|controller| {
+        let any = controller.poll_inner();
+        if user::module().is_some() && controller.unplugged() {
+            crate::sched::notify(mantos_core::sched::EVENT_OTHER);
+        }
+        any
+    })
 }
 
 /// Lets the storage protocol use the controller, from a thread.
@@ -951,11 +1477,9 @@ pub fn with_disk<R>(operation: impl FnOnce(&mut Host) -> R) -> Option<R> {
     if !READY.load(Ordering::Acquire) {
         return None;
     }
-    BUSY.store(true, Ordering::Release);
+    let _busy = BusyGuard::new().ok()?;
     let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    let result = controller.as_mut().map(|controller| operation(&mut Host(controller)));
-    BUSY.store(false, Ordering::Release);
-    result
+    controller.as_mut().map(|controller| operation(&mut Host(controller)))
 }
 
 pub struct Host<'a>(&'a mut Controller);
@@ -991,7 +1515,7 @@ impl StorageHost<Pipe> for Host<'_> {
             transfer.queued = true;
             return Ok(None);
         }
-        controller.poll();
+        controller.poll_inner();
         let disk = controller.disk.as_mut().ok_or(Error::Disconnected)?;
         let Some((_, Some((code, left)))) = disk.waiting else {
             return Ok(None);
@@ -1058,6 +1582,57 @@ fn configured() -> settings::Usb {
     found.unwrap_or_default()
 }
 
+struct BusyGuard;
+
+impl BusyGuard {
+    fn new() -> Result<Self, Error> {
+        if BUSY.swap(true, Ordering::AcqRel) {
+            Err(Error::Transfer)
+        } else {
+            Ok(Self)
+        }
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Uploads the firmware to the Wi-Fi stick, if the kernel was built with it.
+pub fn qca9377_probe() {
+    if let Some(module) = user::module() {
+        let _ = writeln!(Console, "wifi: devices.yml gives a device to module {module}");
+        return;
+    }
+    #[cfg(qca_firmware)]
+    {
+        use qca9377::boot::{self, Firmware};
+        // Firmware which already runs only looks around again.
+        if crate::wifi::rescan() {
+            return;
+        }
+        let file: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/firmware.bin"));
+        let board: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/board.bin"));
+        let Some(firmware) = Firmware::parse(file) else {
+            let _ = writeln!(Console, "wifi: the firmware file is damaged");
+            return;
+        };
+        match boot::start(&mut QcaTransport, &firmware, board) {
+            Ok(()) => {
+                let _ = writeln!(Console, "wifi: firmware started");
+                crate::wifi::start_station();
+            }
+            Err(error) => {
+                let _ = writeln!(Console, "wifi: firmware not started: {error:?}");
+            }
+        }
+    }
+    #[cfg(not(qca_firmware))]
+    let _ = writeln!(Console, "wifi: built without firmware for the QCA9377");
+}
+
 /// Does what [`report`] does while the system starts, if there is a controller and
 /// the settings do not say `usb.driver: off`.
 pub fn start() {
@@ -1071,6 +1646,24 @@ pub fn start() {
     }
 }
 
+/// Sets up the controller and the devices at its ports; returns the interface
+/// of a storage device. Never inlined: listing the devices takes much stack,
+/// which has to be free again before the Wi-Fi stick is started.
+#[inline(never)]
+fn take_over() -> Result<Option<u8>, &'static str> {
+    let opened = open()?;
+    // SAFETY: Only `report` calls this, once, and nothing else reads the
+    // controller before `READY` is set.
+    let controller = unsafe { (*core::ptr::addr_of_mut!(CONTROLLER)).insert(opened) };
+    controller.scan();
+    for index in 0..MAX_INPUTS {
+        controller.arm(index);
+    }
+    let interface = controller.disk.as_ref().map(|disk| disk.interface);
+    READY.store(true, Ordering::Release);
+    Ok(interface)
+}
+
 /// Takes the controller over and prints the devices at its ports. Once only.
 pub fn report() {
     static DONE: AtomicBool = AtomicBool::new(false);
@@ -1079,17 +1672,25 @@ pub fn report() {
         return;
     }
     let _ = writeln!(Console, "usb: taking over the controller");
-    match open() {
-        Ok(mut controller) => {
-            controller.scan();
-            for index in 0..MAX_INPUTS {
-                controller.arm(index);
-            }
-            let interface = controller.disk.as_ref().map(|disk| disk.interface);
-            unsafe { *core::ptr::addr_of_mut!(CONTROLLER) = Some(controller) };
-            READY.store(true, Ordering::Release);
+    user::configure();
+    match take_over() {
+        Ok(interface) => {
             if let Some(interface) = interface {
                 usb_disk::mount(interface, configured().write);
+            }
+            // SAFETY: As for `poll`; only the presence of the stick is read.
+            if unsafe { (*core::ptr::addr_of!(CONTROLLER)).as_ref() }
+                .is_some_and(|controller| controller.device.is_some())
+                && user::module().is_none()
+            {
+                qca9377_probe();
+                // The deepest use of this thread's stack, which the driver must keep low.
+                let _ = writeln!(
+                    Console,
+                    "wifi: kernel stack used {} of {} bytes",
+                    crate::sched::stack_used(),
+                    crate::sched::STACK_SIZE
+                );
             }
         }
         Err(reason) => {
@@ -1139,4 +1740,37 @@ mod tests {
         assert_eq!(first_packet_size(3), 64);
         assert_eq!(first_packet_size(4), 512);
     }
+
+    #[test]
+    fn avm_cdrom_descriptor_selects_its_bulk_endpoints() {
+        let bytes = [
+            9, 2, 32, 0, 1, 1, 0, 0xc0, 50, 9, 4, 0, 0, 2, 8, 2, 0x50, 0,
+            7, 5, 0x83, 2, 0, 2, 0, 7, 5, 0x04, 2, 0, 2, 1,
+        ];
+        let found = find_avm_endpoints(&bytes, 3).unwrap().unwrap();
+        assert_eq!(found.interface, 0);
+        assert_eq!(found.input, 3);
+        assert_eq!(found.output, 4);
+        assert_eq!(found.input_packet, 512);
+        assert_eq!(found.output_packet, 512);
+        assert_eq!(context_of(found.input, true), 7);
+        assert_eq!(context_of(found.output, false), 8);
+    }
+
+    #[test]
+    fn avm_parser_rejects_other_interfaces_and_bad_descriptors() {
+        let other = [
+            9, 2, 18, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 8, 6, 0x50, 0,
+        ];
+        assert_eq!(find_avm_endpoints(&other, 3), Ok(None));
+        assert_eq!(find_avm_endpoints(&[9, 2, 9], 3), Err(Error::Descriptor));
+        let mut bad = [
+            9, 2, 32, 0, 1, 1, 0, 0xc0, 50, 9, 4, 0, 0, 2, 8, 2, 0x50, 0,
+            7, 5, 0x83, 2, 0, 2, 0, 7, 5, 0x04, 2, 0, 2, 1,
+        ];
+        bad[23] = 0;
+        bad[24] = 0;
+        assert_eq!(find_avm_endpoints(&bad, 3), Err(Error::Unsupported));
+    }
+
 }

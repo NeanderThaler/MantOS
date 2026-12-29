@@ -341,6 +341,30 @@ fn rejects_inconsistent_bpb_bounds_and_fat_geometry() {
     let mut sector = valid_bpb();
     put_u16(&mut sector, 40, 0x81);
     assert_bpb_error(&sector, BpbError::InvalidActiveFat);
+
+    let mut sector = valid_bpb();
+    put_u32(&mut sector, 32, 100);
+    put_u16(&mut sector, 48, 100);
+    assert_eq!(
+        Fat32Geometry::parse(&sector, partition()),
+        Err(PartitionError::RelativeLbaOutOfRange)
+    );
+
+    let mut sector = valid_bpb();
+    put_u16(&mut sector, 48, PARTITION_SECTORS as u16);
+    assert_eq!(
+        Fat32Geometry::parse(&sector, partition()),
+        Err(PartitionError::RelativeLbaOutOfRange)
+    );
+
+    let mut sector = valid_bpb();
+    put_u16(&mut sector, 48, 1);
+    assert_eq!(
+        Fat32Geometry::parse(&sector, partition())
+            .unwrap()
+            .fsinfo_lba(),
+        Some(1)
+    );
 }
 
 #[test]

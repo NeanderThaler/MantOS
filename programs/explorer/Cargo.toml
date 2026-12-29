@@ -1,0 +1,17 @@
+[package]
+name = "mantos-explorer"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "explorer"
+path = "src/main.rs"
+
+[dependencies]
+mantos-sdk = { path = "../sdk" }
+mantos-gui = { path = "../gui" }
+mantos-desktop-common = { path = "../desktop-common" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2

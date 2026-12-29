@@ -24,8 +24,16 @@ The table shows the order of work: milestone 5 comes after 8. The current state 
 
 | Once, in [kernel/shared](../kernel/shared/README.md) | For each machine, in `kernel/x64` and `kernel/arm` |
 | --- | --- |
-| Threads, processes, system calls, memory rules, program files | Page tables, switching threads, entering programs, timer and interrupts |
-| Network, FAT32, file calls, terminals, keyboard layouts, drawing | Network card, disk, USB, display, keyboard and mouse hardware |
+| Scheduler, starting, switching and ending threads, processes, system calls | Registers, stacks, entering programs, the idle thread, timer and interrupts |
+| Loading programs, their extra, shared and guard pages, stack growth | Format of the page tables, caches and translation buffers, address layout |
+| Which program has the screen, the graphics calls, drawing | Display hardware |
+| Keyboard and mouse queues, keyboard layouts, HID reports | PS/2 decoding, touch and pointer, keyboard and mouse hardware |
+| Network stack and its calls, WPA2 login | Network cards, USB Ethernet, Wi-Fi chip |
+| FAT32, FAT16, exFAT, file calls, files in memory, terminals, pipes | Disk and card controllers |
+| USB mass storage and its volume | USB host controllers and finding devices |
+| Messages, modules, settings, the record of the PC's kernel slots | Loading and starting a kernel |
+
+Not yet shared: small USB and network parts ([#194](https://github.com/NeanderThaler/MantOS/issues/194)) and the rules for trying a new kernel ([#196](https://github.com/NeanderThaler/MantOS/issues/196)). The answer of `kernel install` still differs between PC and tablet ([#195](https://github.com/NeanderThaler/MantOS/issues/195)).
 
 Programs and their [SDK](programs/sdk.md) have one source for both machines. New logic that does not touch hardware belongs into the shared part.
 

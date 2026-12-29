@@ -146,10 +146,13 @@ pub extern "Rust" fn mantos_tab_interrupts_initialize() {
 #[no_mangle]
 pub extern "Rust" fn mantos_tab_tick_start(period_micros: u32) {
     debug_assert_eq!(period_micros, 1_000_000 / mct::TICK_HZ);
-    let started = timer().start().is_ok();
+    let mut timer = timer();
     // SAFETY: No interrupt arrives before the first thread runs.
-    let enabled = unsafe { (*addr_of_mut!(GIC)).as_mut() }
-        .is_some_and(|controller| controller.enable(TICK_INTERRUPT));
+    let controller = unsafe { (*addr_of_mut!(GIC)).as_mut() };
+    let (started, enabled) = match mct::start_and_enable(&mut timer, controller) {
+        Ok(enabled) => (true, enabled),
+        Err(_) => (false, false),
+    };
     with_log(|log| {
         let _ = writeln!(log, "MANTOS tick started={started} enabled={enabled}");
     });
@@ -230,10 +233,11 @@ pub extern "Rust" fn mantos_tab_report_finish(stage: u32) -> ! {
         // A kernel which waits starts instead of a reset. USB writes to memory by
         // itself, so it stops first; the watchdog goes on.
         mantos_tab_watchdog_feed();
-        super::usb_dwc3::stop();
-        set_trial(reload::is_waiting());
-        // SAFETY: Interrupts are off and MantOS has ended.
-        unsafe { reload::run_if_waiting() };
+        if super::usb_dwc3::stop() {
+            set_trial(reload::is_waiting());
+            // SAFETY: Interrupts are off and MantOS has ended with USB stopped.
+            unsafe { reload::run_if_waiting() };
+        }
     }
     set_trial(false);
     new_watchdog().reset()

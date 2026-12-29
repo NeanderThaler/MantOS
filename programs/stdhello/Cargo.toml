@@ -16,5 +16,5 @@ name = "stdtest"
 path = "src/tests.rs"
 
 [profile.release]
-panic = "abort"
+panic = "unwind"
 opt-level = 2

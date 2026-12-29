@@ -17,6 +17,22 @@ Without this file there are no modules. A malformed file is logged and ignored. 
 
 Use `mantos_sdk::service::Service::register_module("name")` instead of `Service::register`. The helper registers the service and reports ready. In the receive loop, use a finite timeout and call `service.alive()` after timeouts and requests. The test program in [`programs/testmodule`](programs/testmodule.md) answers `version` with `current` or `fallback`; its `crash`, `hang`, and `end` requests exercise recovery. The module name `never-ready` demonstrates a start that never becomes ready.
 
+## A USB device for a module (PC)
+
+`/MantOS/conf/devices.yml` gives one USB device, by its vendor and product numbers, to a module:
+
+```yaml
+wifi: usb 057c:8602
+```
+
+The module reaches it with [call 138](syscalls.md#usb-devices-for-modules-pc), wrapped by `mantos_sdk::usb::Device`. The kernel reads the file when it takes over the USB controller; a change needs a restart or a `kernel reload`. A file which is malformed or names more than one device is logged and ignored. While there is an entry, the kernel drives no USB device of its own beside keyboards, mice and storage, so its Wi-Fi driver does not start, also if the entry names another device. The AVM stick is still switched out of its storage mode; the entry names the number it has after that.
+
+The module opens the device after it has reported ready. When its process ends, crashes or is replaced, the kernel stops the transfers, waits until the controller has released them, wipes the buffers and frees them; the next `open` resets the port first. Without that confirmation the device is not used again until a restart. Unplugging makes the calls answer "gone"; open again after it is plugged in, at any root port. A replacement candidate can open the device only once the old process has ended.
+
+**Any program may replace a module** with `module replace NAME PATH` and so take over its device, and what is given to the module afterwards, such as a password. The kernel has no permissions yet, and any program can already reload the kernel.
+
+The test module answers `usb-open`, `usb-control`, `usb-send`, `usb-listen`, `usb-receive`, `usb-reset` and `usb-close` when `devices.yml` gives a device to `test-module`; [the regression](../tools/qemu_regression.py) does that with QEMU's `usb-serial`.
+
 ## Commands and recovery
 
 - `module` lists name, state, version, PID, failures, and elapsed ticks.
@@ -121,11 +137,12 @@ mount routing, plus real FAT32 device errors. Host tests connect the adapter
 only to in-memory mocks; the ARM-only `select_pi_result` helper uses the same
 adapter locally around the borrowed real `PiFiles`, without calling boot.
 
-The target adapters in `kernel/arm/rust/src/usb_files.rs` (`Below`),
-`kernel/arm/rust/src/tab/storage.rs` (`Files`) and `kernel/x64/src/fs/mod.rs`
-(`Fat32`) delegate the four result methods to their detailed Fat32/Volume APIs;
-their legacy methods remain compatibility wrappers. Focused PC host tests cover
-missing files versus injected I/O errors and `/sd` mount routing. The USB
+The target adapters in `kernel/arm/rust/src/usb_files.rs` (`Below`) and
+`kernel/arm/rust/src/tab/storage.rs` (`Files`) delegate the four result methods
+to their detailed Fat32/Volume APIs; their legacy methods remain compatibility
+wrappers. The PC uses the shared `Fat32` directly, without an adapter. Host
+tests of the shared FAT32 cover missing files versus injected I/O errors and
+`/sd` mount routing. The USB
 `Name` visibility stub and test-only legacy mocks still have only Option/bool
 APIs. In particular, `Name::file_size_result` retains the conservative default
 `Ok(None)` instead of inventing a detailed error; a real detailed `/usb` mount

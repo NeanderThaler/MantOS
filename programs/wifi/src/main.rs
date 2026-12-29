@@ -9,6 +9,8 @@ fn main() {}
 
 #[cfg(all(not(test), target_os = "none"))]
 mod app;
+#[cfg(all(not(test), target_os = "none"))]
+mod text;
 
 #[cfg(all(not(test), target_os = "none"))]
 use core::panic::PanicInfo;
@@ -22,8 +24,9 @@ fn panic(_: &PanicInfo) -> ! {
 #[cfg(all(not(test), target_os = "none"))]
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
-    let Some(id) = app::initialize_terminal() else {
-        return 1;
-    };
-    app::run(id)
+    // The desktop names the terminal of its window; a shell does not.
+    match app::initialize_terminal() {
+        Some(id) => app::run(id),
+        None => text::run(),
+    }
 }

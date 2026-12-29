@@ -1,10 +1,11 @@
 //! The network of the PC: the shared [`Stack`] on the Ethernet adapter.
 
+// A build for the development machine cannot read QEMU's fw_cfg.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
 mod qemu_diagnostics;
 
 use core::fmt::Write;
 
-pub(crate) use mantos_core::net::{checksum, frame};
 use mantos_core::net::stack::{Config, Link, NetworkConfig, Stack};
 use mantos_core::{settings, Ethernet};
 

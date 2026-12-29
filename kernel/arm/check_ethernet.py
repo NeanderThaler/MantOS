@@ -187,7 +187,7 @@ class Lan9514:
         self.check_link()
         assert self.registers[0x108] == int.from_bytes(MAC[:4], "little")
         assert self.registers[0x104] == int.from_bytes(MAC[4:], "little")
-        assert self.registers[0x100] == 0x10000C
+        assert self.registers[0x100] == 0x18000C  # Full duplex, all multicast, TX and RX
         assert self.registers[0x10] == 4
         assert self.registers[0x14] == 0x1000
         assert self.registers[0x20] == 0

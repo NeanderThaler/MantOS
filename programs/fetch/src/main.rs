@@ -15,7 +15,7 @@ const LIMIT: usize = 16 * 1024 * 1024;
 
 fn argument(index: usize, buffer: &mut [u8]) -> Option<&str> {
     let length = sdk::argument(index, buffer)?;
-    core::str::from_utf8(&buffer[..length]).ok()
+    core::str::from_utf8(buffer.get(..length)?).ok()
 }
 
 fn print_bytes(bytes: &[u8]) {
@@ -80,19 +80,23 @@ fn fail(error: Error) -> u64 {
 
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
-    let count = sdk::argument_count();
-    if count != 1 && count != 2 {
-        sdk::write_str("usage: fetch URL [FILE]\n");
+    let count = usize::try_from(sdk::argument_count()).unwrap_or(0);
+    let mut option = [0u8; 3];
+    let ipv6 = count > 0 && argument(0, &mut option) == Some("-6");
+    let first = usize::from(ipv6);
+    if count != first + 1 && count != first + 2 {
+        sdk::write_str("usage: fetch [-6] URL [FILE]\n");
         return 1;
     }
     let mut url_buffer = [0u8; 512];
-    let Some(url) = argument(0, &mut url_buffer) else {
+    let Some(url) = argument(first, &mut url_buffer) else {
         sdk::write_str("fetch: invalid URL\n");
         return 1;
     };
     let mut file_buffer = [0u8; 512];
-    let file = if count == 2 {
-        let Some(file) = argument(1, &mut file_buffer) else {
+    let to_file = count == first + 2;
+    let file = if to_file {
+        let Some(file) = argument(first + 1, &mut file_buffer) else {
             sdk::write_str("fetch: invalid file name\n");
             return 1;
         };
@@ -100,10 +104,9 @@ pub extern "C" fn app_main() -> u64 {
     } else {
         ""
     };
-    let to_file = count == 2;
     let started = sdk::ticks();
     let mut last_progress = started;
-    let result = sdk::http::get(url, LIMIT, |received, expected| {
+    let result = sdk::http::get_with_family(url, LIMIT, ipv6, |received, expected| {
         let now = sdk::ticks();
         if to_file && now - last_progress >= 100 {
             last_progress = now;

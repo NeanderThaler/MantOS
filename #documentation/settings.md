@@ -7,6 +7,7 @@ The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optiona
 | `keyboard.yml` | Kernel | At the start, and with the command `layout` |
 | `network.yml` | Kernel | At the start |
 | `startup.yml` | Kernel | At the start |
+| `devices.yml` | Kernel of the PC | When it takes over the USB controller |
 | `usb.yml` | Kernel of the PC | At the start |
 | `desktop.yml` | [Desktop](programs/desktop.md) | When it starts |
 | `password.yml` | [Telnetd](programs/telnetd.md), [fileserver](programs/fileserver.md), [passwd](programs/passwd.md) | At startup and for each new login |

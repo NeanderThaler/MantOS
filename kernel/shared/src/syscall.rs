@@ -64,6 +64,9 @@ pub const SYS_UDP_RECV: u64 = 47;
 pub const SYS_UDP_CLOSE: u64 = 48;
 pub const SYS_MEMORY_MAP: u64 = 49;
 pub const SYS_MEMORY_UNMAP: u64 = 50;
+pub const SYS_MEMORY_GUARD: u64 = 137;
+/// Access of a module to its USB device, described in [`crate::usb_abi`].
+pub const SYS_USB: u64 = 138;
 pub const SYS_TERMINAL_RESIZE: u64 = 51;
 pub const SYS_CONSOLE_SIZE: u64 = 52;
 pub const SYS_WAIT_EVENT: u64 = 53;
@@ -87,6 +90,24 @@ pub const SYS_PING_SEND: u64 = 64;
 pub const SYS_PING_RECEIVE: u64 = 65;
 pub const SYS_FS_DELETE: u64 = 66;
 pub const SYS_NET_CONNECT: u64 = 67;
+pub const SYS_NET_ADDRESS6: u64 = 142;
+pub const SYS_NET_BIND6: u64 = 143;
+pub const SYS_NET_CONNECT6: u64 = 144;
+pub const SYS_UDP_CONNECT6: u64 = 145;
+pub const SYS_PING_SEND6: u64 = 146;
+pub const SYS_NET_PEER6: u64 = 147;
+pub const SYS_UDP_RECV6: u64 = 148;
+pub const SYS_SATA: u64 = 149;
+pub const SATA_MOUNT_RO: u64 = 0;
+pub const SATA_MOUNT_RW: u64 = 1;
+pub const SATA_UNMOUNT: u64 = 2;
+pub const SATA_INVALID: u64 = 1;
+pub const SATA_BUSY: u64 = 2;
+pub const SATA_NO_DRIVE: u64 = 3;
+pub const SATA_NO_VOLUME: u64 = 4;
+pub const SATA_NOT_MOUNTED: u64 = 5;
+pub const SATA_FLUSH_FAILED: u64 = 6;
+pub const SATA_UNAVAILABLE: u64 = u64::MAX;
 pub const SYS_FS_MAKE_DIR: u64 = 68;
 pub const SYS_RANDOM: u64 = 69;
 pub const SYS_REGISTER: u64 = 70;
@@ -138,6 +159,7 @@ pub const SYS_FILE_STATUS: u64 = 123;
 pub const SYS_FOLDER_READ: u64 = 124;
 pub const SYS_WAIT_STATUS: u64 = 126;
 pub const SYS_THREAD_START: u64 = 127;
+pub const SYS_THREAD_START_GROW: u64 = 141;
 pub const SYS_THREAD_EXIT: u64 = 128;
 pub const SYS_FUTEX_WAIT: u64 = 129;
 pub const SYS_FUTEX_WAKE: u64 = 130;
@@ -184,6 +206,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_WAIT => wait::<T>(first),
         SYS_WAIT_STATUS => wait_status::<T>(first, second),
         SYS_THREAD_START => crate::thread::start::<T>(first),
+        SYS_THREAD_START_GROW => crate::thread::start_grow::<T>(first),
         SYS_THREAD_EXIT => crate::thread::exit::<T>(first),
         SYS_FUTEX_WAIT => crate::thread::futex_wait::<T>(first, second as u32, third as u32),
         SYS_FUTEX_WAKE => crate::thread::futex_wake::<T>(first, second as u32),
@@ -212,6 +235,9 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
             u64::from(T::wait_event_kind(requested, mask))
         }
         SYS_AUDIO => crate::audio::call::<T>(first),
+        // Only the PC drives USB devices for modules.
+        SYS_USB => crate::usb_abi::USB_UNAVAILABLE as u64,
+        SYS_SATA => SATA_UNAVAILABLE,
         SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
         SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),

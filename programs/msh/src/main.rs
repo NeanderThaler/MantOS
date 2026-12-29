@@ -275,6 +275,54 @@ fn command_argument<'a>(command: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     Some(&command[prefix.len()..])
 }
 
+fn sata_command(argument: &[u8]) {
+    let usage = "Usage: sata mount PORT [p1|p2|p3|p4] [--rw] | sata unmount\n";
+    let result = (|| {
+        let mut args = core::str::from_utf8(argument).ok()?.split_ascii_whitespace();
+        match args.next()? {
+            "unmount" if args.next().is_none() => Some((sdk::sata_unmount(), "SATA unmounted\n")),
+            "mount" => {
+                let port: u8 = args.next()?.parse().ok()?;
+                if port >= 32 {
+                    return None;
+                }
+                let mut partition = None;
+                let mut writable = false;
+                for arg in args {
+                    match arg.as_bytes() {
+                        [b'p', digit @ b'1'..=b'4'] if partition.is_none() => {
+                            partition = Some(*digit - b'0');
+                        }
+                        b"--rw" if !writable => writable = true,
+                        _ => return None,
+                    }
+                }
+                let message = if writable {
+                    "SATA mounted at /sata (read-write)\n"
+                } else {
+                    "SATA mounted at /sata (read-only)\n"
+                };
+                Some((sdk::sata_mount(port, partition, writable), message))
+            }
+            _ => None,
+        }
+    })();
+    if let Some((0, message)) = result {
+        sys_write_str(message);
+        return;
+    }
+    unsafe { LAST_STATUS = 1 };
+    sys_write_error_str(match result {
+        None | Some((1, _)) => usage,
+        Some((2, _)) => "SATA: /sata is already in use\n",
+        Some((3, _)) => "SATA: drive unavailable on that AHCI port\n",
+        Some((4, _)) => "SATA: no supported FAT32 volume at that selection\n",
+        Some((5, _)) => "SATA: no volume mounted\n",
+        Some((6, _)) => "SATA: volume detached, but flushing failed\n",
+        Some(_) => "SATA: unavailable\n",
+    });
+}
+
 fn list_directory(argument: &[u8], cwd: &[u8; path::PATH_CAPACITY], cwd_length: usize) {
     let (argument, long) = if argument == b"-l" {
         (b"".as_slice(), true)
@@ -1333,7 +1381,24 @@ fn handle_simple_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, date, battery, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE|reload FILE], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
+        sys_write_str("Commands: help, exit, date, battery, ip, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE|reload FILE], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
+        sys_write_str("PC storage: sata mount PORT [PARTITION] [--rw], sata unmount\n");
+        return false;
+    }
+    if command_equals(command, b"sata") || command.starts_with(b"sata ") {
+        sata_command(command.get(5..).unwrap_or_default());
+        return false;
+    }
+    if command_equals(command, b"ip") {
+        let mut line = Line::default();
+        let ipv4 = core::net::Ipv4Addr::from(sdk::network_info().ip);
+        let _ = core::fmt::Write::write_fmt(&mut line, format_args!("IPv4: {ipv4}\n"));
+        if let Some(ip) = sdk::address6().filter(|ip| !ip.is_unspecified()) {
+            let _ = core::fmt::Write::write_fmt(&mut line, format_args!("IPv6: {ip}/64\n"));
+        } else {
+            let _ = core::fmt::Write::write_str(&mut line, "IPv6: unavailable\n");
+        }
+        sys_write_bytes(&line.text[..line.length]);
         return false;
     }
     if command_equals(command, b"battery") {

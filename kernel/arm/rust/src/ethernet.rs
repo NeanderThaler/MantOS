@@ -2,16 +2,19 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+// The trial has its own copy of the library's drivers and uses only a part.
 #[cfg(target_arch = "arm")]
+#[allow(dead_code)]
 mod board;
 mod boot_trace;
-#[cfg_attr(test, allow(dead_code))] // Host tests cannot initialize the MMIO registers.
+#[allow(dead_code)]
 mod dwc;
 mod enumerate;
 #[cfg(any(test, feature = "ethernet-log"))]
 #[cfg_attr(test, allow(dead_code))]
 mod ethernet_log;
 mod smsc95xx;
+#[allow(dead_code)]
 mod usb;
 mod usb_descriptors;
 
