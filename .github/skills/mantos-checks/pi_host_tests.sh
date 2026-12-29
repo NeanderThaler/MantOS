@@ -6,6 +6,8 @@ cd "$1"
 copy=$PWD/target/armhost
 rm -rf "$copy"
 mkdir -p "$copy/kernel/arm/rust"
+mkdir -p "$copy/drivers/rtl8188cus"
+cp -r drivers/rtl8188cus/{src,Cargo.toml} "$copy/drivers/rtl8188cus/"
 rsync -a --exclude target/ kernel/shared "$copy/kernel/"
 cp -r tools "$copy/"
 cp -r kernel/arm/rust/{src,tests,Cargo.lock} "$copy/kernel/arm/rust/"

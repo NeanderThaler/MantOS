@@ -60,7 +60,8 @@ def _for_path(path):
         if path.endswith(("/main.rs", "/handoff.rs", "/ata.rs", "/ahci.rs", "/ram.rs", "/entry.asm", "/linker.ld")):
             groups.add(PC_BOOT)
         return groups
-    # So far only the PC kernel uses the crates of drivers/.
+    if path.startswith("drivers/rtl8188cus/"):
+        return {UNIT, PI_BUILD}
     if path.startswith("drivers/"):
         return {UNIT, PC_BUILD, PC_REGRESSION}
     if path.startswith("boot/"):

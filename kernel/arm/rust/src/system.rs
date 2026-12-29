@@ -89,6 +89,7 @@ static FILES: [RamEntry; 4] = [
             program!("status"),
             program!("telnetd"),
             program!("top"),
+            #[cfg(not(pi_wifi_trial_image))]
             program!("tunnel"),
             program!("webserver"),
             program!("worker"),
@@ -207,6 +208,10 @@ fn run() -> Result<(), Stage> {
     let mut pictures = screen::pictures();
     let mut answered = ticks();
     let mut renewed = 0;
+    #[cfg(rtl8188cus_http)]
+    let mut wifi_fetch = None;
+    #[cfg(rtl8188cus_http)]
+    let mut wifi_fetch_started = false;
     loop {
         if native_card::restart_requested() {
             return Ok(());
@@ -236,6 +241,27 @@ fn run() -> Result<(), Stage> {
             }
         }
         visitors.step(now);
+        #[cfg(rtl8188cus_http)]
+        if let Some(pid) = wifi_fetch {
+            if !runtime::is_running::<Pi>(pid) {
+                let result = runtime::wait::<Pi>(pid);
+                mantos_arm_smoke::usb_diagnosis::with_log(|log| log.event(
+                    mantos_arm_smoke::usb_diagnosis::time_ms(),
+                    format_args!("rtl8188cus HTTP fetch result={result:?}"),
+                ));
+                wifi_fetch = None;
+            }
+        } else if !wifi_fetch_started && network::wifi_selected() {
+            wifi_fetch_started = true;
+            let result = runtime::start::<Pi>("/bin/fetch", &[env!("RTL8188CUS_HTTP_URL")]);
+            match result {
+                Ok(pid) => wifi_fetch = Some(pid),
+                Err(error) => mantos_arm_smoke::usb_diagnosis::with_log(|log| log.event(
+                    mantos_arm_smoke::usb_diagnosis::time_ms(),
+                    format_args!("rtl8188cus HTTP fetch could not start: {error}"),
+                )),
+            }
+        }
         mantos_core::modules::kernel_wait::<Pi>(TICKS_PER_SECOND / 4);
     }
 }
