@@ -1,4 +1,8 @@
 [bits 32]
+; The PML4 which prepare_long_mode in Loader64.cpp builds. A test of the kernel
+; (page_tables.rs) compares the address with its own.
+%define PML4_ADDRESS 0x70000
+
 global enter_long_mode
 extern gdt64_descriptor
 
@@ -12,7 +16,7 @@ enter_long_mode:
     or eax, 0x20
     mov cr4, eax
 
-    mov eax, 0x70000
+    mov eax, PML4_ADDRESS
     mov cr3, eax
 
     mov ecx, 0xC0000080

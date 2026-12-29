@@ -17,6 +17,9 @@ pub mod message_abi;
 #[path = "../../../kernel/shared/src/audio_abi.rs"]
 pub mod audio_abi;
 pub mod audio;
+#[path = "../../../kernel/shared/src/usb_abi.rs"]
+pub mod usb_abi;
+pub mod usb;
 #[path = "../../../kernel/shared/src/time.rs"]
 pub mod time;
 
@@ -39,6 +42,7 @@ const SYS_THREAD_EXIT: u64 = 128;
 const SYS_FUTEX_WAIT: u64 = 129;
 const SYS_FUTEX_WAKE: u64 = 130;
 const SYS_THREAD_NUMBER: u64 = 131;
+const SYS_THREAD_START_GROW: u64 = 141;
 const SYS_PIPE_READ: u64 = 132;
 const SYS_PIPE_WRITE: u64 = 133;
 const SYS_START: u64 = 134;
@@ -70,6 +74,7 @@ const SYS_UDP_RECV: u64 = 47;
 const SYS_UDP_CLOSE: u64 = 48;
 const SYS_MEMORY_MAP: u64 = 49;
 const SYS_MEMORY_UNMAP: u64 = 50;
+const SYS_MEMORY_GUARD: u64 = 137;
 const SYS_RUN_WITH_ARGS: u64 = 32;
 const SYS_ARGUMENT_COUNT: u64 = 33;
 const SYS_ARGUMENT: u64 = 34;
@@ -102,6 +107,13 @@ const SYS_PING_SEND: u64 = 64;
 const SYS_PING_RECEIVE: u64 = 65;
 const SYS_FS_DELETE: u64 = 66;
 const SYS_NET_CONNECT: u64 = 67;
+const SYS_NET_ADDRESS6: u64 = 142;
+const SYS_NET_BIND6: u64 = 143;
+const SYS_NET_CONNECT6: u64 = 144;
+const SYS_UDP_CONNECT6: u64 = 145;
+const SYS_PING_SEND6: u64 = 146;
+const SYS_NET_PEER6: u64 = 147;
+const SYS_UDP_RECV6: u64 = 148;
 const SYS_FS_MAKE_DIR: u64 = 68;
 const SYS_RANDOM: u64 = 69;
 const SYS_REGISTER: u64 = 70;
@@ -131,6 +143,7 @@ const SYS_READ_STDIN: u64 = 92;
 const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
 const SYS_AUDIO: u64 = 136;
+const SYS_USB: u64 = 138;
 const SYS_RUN_CONTEXT: u64 = 101;
 const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
@@ -1084,6 +1097,11 @@ pub fn memory_unmap(address: usize, length: usize) -> i64 {
     ))
 }
 
+/// Closes one page of extra memory to its program without freeing it.
+pub fn memory_guard(address: usize) -> i64 {
+    signed_result(syscall1(SYS_MEMORY_GUARD, from_usize(address)))
+}
+
 pub fn graphics_info(info: &mut GraphicsInfo) -> bool {
     result_equals(
         syscall1(SYS_GFX_INFO, mut_pointer(core::ptr::addr_of_mut!(*info))),
@@ -1617,6 +1635,52 @@ pub const CONNECT_WOULD_BLOCK: i64 = -2;
 pub const CONNECT_REFUSED: i64 = -4;
 pub const CONNECT_TIMEOUT: i64 = -5;
 pub const CONNECT_NO_ROUTE: i64 = -6;
+
+/// IPv6 addresses cross the ABI as sixteen network-order bytes.
+pub fn address6() -> Option<core::net::Ipv6Addr> {
+    let mut bytes = [0u8; 16];
+    let result = signed_result(syscall1(SYS_NET_ADDRESS6, mut_pointer(bytes.as_mut_ptr())));
+    (result == 0).then(|| bytes.into())
+}
+
+pub fn peer6(fd: u64) -> Option<core::net::SocketAddrV6> {
+    let mut bytes = [0u8; 16];
+    let port = signed_result(syscall2(SYS_NET_PEER6, target::from_u64(fd)?, mut_pointer(bytes.as_mut_ptr())));
+    Some(core::net::SocketAddrV6::new(bytes.into(), u16::try_from(port).ok()?, 0, 0))
+}
+
+pub fn ping_send6(ip: core::net::Ipv6Addr, sequence: u16) -> i64 {
+    signed_result(syscall2(SYS_PING_SEND6, pointer(ip.octets().as_ptr()), from_u16(sequence)))
+}
+
+pub fn bind6(fd: u64, ip: core::net::Ipv6Addr, port: u16) -> i64 {
+    let Some(fd) = target::from_u64(fd) else { return -1; };
+    signed_result(syscall3(SYS_NET_BIND6, fd, pointer(ip.octets().as_ptr()), from_u16(port)))
+}
+
+pub fn connect6(fd: u64, ip: core::net::Ipv6Addr, port: u16) -> i64 {
+    let Some(fd) = target::from_u64(fd) else { return -1; };
+    signed_result(syscall3(SYS_NET_CONNECT6, fd, pointer(ip.octets().as_ptr()), from_u16(port)))
+}
+
+/// Returns one datagram and its real source, even without a connected peer.
+pub fn udp_recv_from6(fd: u64, output: &mut [u8]) -> Result<(usize, core::net::SocketAddrV6), i64> {
+    let fd = target::from_u64(fd).ok_or(-1i64)?;
+    let mut packet = [0u8; 18 + 1452];
+    let capacity = 18 + output.len().min(1452);
+    let result = signed_result(syscall3(SYS_UDP_RECV6, fd, mut_pointer(packet.as_mut_ptr()), from_usize(capacity)));
+    if result < 18 { return Err(result); }
+    let length = result as usize - 18;
+    output[..length].copy_from_slice(&packet[18..18 + length]);
+    let ip = core::net::Ipv6Addr::from(<[u8; 16]>::try_from(&packet[..16]).unwrap());
+    let port = u16::from_be_bytes([packet[16], packet[17]]);
+    Ok((length, core::net::SocketAddrV6::new(ip, port, 0, 0)))
+}
+
+pub fn udp_connect6(fd: u64, ip: core::net::Ipv6Addr, port: u16) -> i64 {
+    let Some(fd) = target::from_u64(fd) else { return -1; };
+    signed_result(syscall3(SYS_UDP_CONNECT6, fd, pointer(ip.octets().as_ptr()), from_u16(port)))
+}
 
 /// Starts a connection, or reports its state on a later call.
 pub fn connect(fd: u64, ip: u32, port: u16) -> i64 {

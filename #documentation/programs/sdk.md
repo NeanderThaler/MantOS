@@ -69,10 +69,15 @@ The nonblocking TCP socket wrappers are `socket`, `bind`, `listen`, `accept`, `c
 
 `thread::spawn(function, argument, stack_bytes)` allocates a user stack and starts
 `function` with `argument` in the first argument register. It returns a `Thread`
-or a negative error. `Thread::join` waits for the thread and releases its user
-stack. `thread::current` returns the calling thread number and `thread::pointer`
-returns its TLS pointer. The PC exposes that pointer through `fs:0`; the Pi uses
-read-only TPIDRURO.
+or a negative error. The stack size is the requested size, rounded up to whole
+4 KiB pages, with at least one page. It does not grow. The first bytes of the
+stack's memory hold the start record of the thread. One more page below the
+stack is closed to the program, and touching it ends the program with
+`thread stack overflow`. A single function whose frame is larger than 4 KiB can
+jump over this page. `Thread::join` waits for the thread and releases the whole
+mapping, including the closed page. `thread::current` returns the calling thread
+number and `thread::pointer` returns its TLS pointer. The PC exposes that pointer
+through `fs:0`; the Pi uses read-only TPIDRURO.
 
 `thread::Mutex` provides a lock guard and `thread::Event` provides `wait`, `set`,
 `reset`, and `is_set`; both sleep on futexes rather than busy-waiting. The heap

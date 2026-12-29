@@ -47,6 +47,8 @@ pub enum Error {
     Refused(u32),
     /// The card did not become ready in time.
     NotReady,
+    /// The function is not present in this card's block-size table.
+    InvalidFunction,
 }
 
 impl From<MmcError> for Error {
@@ -167,6 +169,9 @@ impl<H: Host> Sdio<H> {
     }
 
     pub fn set_block_size(&mut self, function: u32, size: usize) -> Result<(), Error> {
+        if function as usize >= self.block_sizes.len() {
+            return Err(Error::InvalidFunction);
+        }
         let register = 0x100 * function + BLOCK_SIZE;
         self.write_byte(0, register, size as u8)?;
         self.write_byte(0, register + 1, (size >> 8) as u8)?;
@@ -308,6 +313,13 @@ mod tests {
                 read(24),
             ]
         );
+    }
+
+    #[test]
+    fn rejects_an_unknown_function_before_writing_registers() {
+        let mut sdio = Sdio::new(Card::default());
+        assert_eq!(sdio.set_block_size(3, 64), Err(Error::InvalidFunction));
+        assert!(sdio.host.commands.is_empty());
     }
 
     #[test]

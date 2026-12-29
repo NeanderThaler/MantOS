@@ -216,6 +216,23 @@ fn decode_name<'a>(packet: &'a [u8], start: usize) -> Result<(Name, usize), Pack
 }
 
 pub fn parse(packet: &[u8], query: &[u8], output: &mut [u32]) -> Result<usize, PacketError> {
+    parse_records(packet, query, output)
+}
+
+pub trait Record: Sized {
+    const KIND: u16;
+    fn read(data: &[u8]) -> Option<Self>;
+}
+impl Record for u32 {
+    const KIND: u16 = 1;
+    fn read(data: &[u8]) -> Option<Self> { Some(Self::from_be_bytes(data.try_into().ok()?)) }
+}
+impl Record for core::net::Ipv6Addr {
+    const KIND: u16 = 28;
+    fn read(data: &[u8]) -> Option<Self> { Some(Self::from(<[u8; 16]>::try_from(data).ok()?)) }
+}
+
+pub fn parse_records<R: Record>(packet: &[u8], query: &[u8], output: &mut [R]) -> Result<usize, PacketError> {
     if packet.len() < 2 || query.len() < 12 {
         return Err(PacketError::Malformed);
     }
@@ -239,8 +256,8 @@ pub fn parse(packet: &[u8], query: &[u8], output: &mut [u32]) -> Result<usize, P
         return Err(PacketError::Mismatch);
     }
     let question_end = 12usize.checked_add(used).ok_or(PacketError::Malformed)?;
-    if get16(packet, question_end)? != 1 || get16(packet, question_end + 2)? != 1
-        || get16(query, question_end)? != 1 || get16(query, question_end + 2)? != 1
+    if get16(packet, question_end)? != R::KIND || get16(packet, question_end + 2)? != 1
+        || get16(query, question_end)? != R::KIND || get16(query, question_end + 2)? != 1
     {
         return Err(PacketError::Mismatch);
     }
@@ -288,9 +305,11 @@ pub fn parse(packet: &[u8], query: &[u8], output: &mut [u32]) -> Result<usize, P
                         return Err(PacketError::Malformed);
                     }
                     current = target;
-                } else if kind == 1 && length == 4 && found < output.len().min(MAX_ADDRESSES) {
-                    output[found] = get32(packet, data)?;
-                    found += 1;
+                } else if kind == R::KIND && found < output.len().min(MAX_ADDRESSES) {
+                    if let Some(value) = R::read(&packet[data..end]) {
+                        output[found] = value;
+                        found += 1;
+                    }
                 }
             }
             at = end;

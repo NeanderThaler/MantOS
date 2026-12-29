@@ -180,6 +180,13 @@ class DocumentationHandlerTests(unittest.TestCase):
         self.patches.stop()
         self.directory.cleanup()
 
+    def test_showcase_reuses_viewer_and_limits_docs_to_markdown(self):
+        viewer = http_get(self.port, "/")[2]
+        self.server.showcase = True
+        self.assertEqual(http_get(self.port, "/docs/")[2], viewer)
+        self.assertEqual(http_get(self.port, "/docs/index.md")[0], 200)
+        self.assertEqual(http_get(self.port, "/docs/viewer/viewer.js")[0], 404)
+
     def test_http_polling_observes_content_edits_and_document_discovery(self):
         status, cache, body = http_get(self.port, "/api/documents")
         self.assertEqual(status, 200)

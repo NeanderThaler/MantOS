@@ -22,6 +22,7 @@ const BURST_ENABLE: u32 = 1 << 1;
 const MAC_FULL_DUPLEX: u32 = 1 << 20;
 const MAC_DISABLE_RX_OWN: u32 = 1 << 23;
 const MAC_TX: u32 = 1 << 3;
+const MAC_ALL_MULTICAST: u32 = 1 << 19; // IPv6 solicited-node multicast
 const MAC_RX: u32 = 1 << 2;
 const TX_ON: u32 = 1 << 2;
 
@@ -155,6 +156,8 @@ pub fn prepare(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(),
 }
 
 /// Configures and negotiates an adapter for the finite Ethernet trial.
+// Only mantos-ethernet uses it, not the system's USB thread.
+#[cfg_attr(feature = "usb-thread", allow(dead_code))]
 pub fn init(host: &mut impl Host, device: Device, mac: [u8; 6]) -> Result<(), Error> {
     prepare(host, device, mac)?;
     for _ in 0..100 {
@@ -192,12 +195,12 @@ pub fn check_link(host: &mut impl Host, device: Device, active: bool) -> Result<
     };
     regs.write(MAC_CR, mode | MAC_TX)?;
     regs.write(TX_CFG, TX_ON)?;
-    regs.write(MAC_CR, mode | MAC_TX | MAC_RX)?;
+    regs.write(MAC_CR, mode | MAC_TX | MAC_RX | MAC_ALL_MULTICAST)?;
     Ok(true)
 }
 
 /// Device registers, then PHY registers, for diagnostics. Changes no settings.
-#[cfg(any(test, feature = "ethernet-log"))]
+#[cfg(feature = "ethernet-log")]
 pub fn snapshot(host: &mut impl Host, device: Device) -> Result<[(&'static str, u32); 12], Error> {
     let mut regs = Registers {
         host,
@@ -417,7 +420,7 @@ mod tests {
             assert_eq!(host.phy[18], 0x00e0);
             assert_eq!(host.phy[4], 0x1e1);
             assert_eq!(host.phy[0], 0x1200);
-            assert_eq!(host.regs[0x100 / 4], mode);
+            assert_eq!(host.regs[0x100 / 4], mode | MAC_ALL_MULTICAST);
             assert_eq!(host.regs[0x10 / 4], 4);
         }
     }
@@ -447,7 +450,7 @@ mod tests {
         host.phy[PHY_STATUS as usize] |= NEGOTIATED;
         host.phy[31] = 0x04;
         assert_eq!(check_link(&mut host, DEVICE, false), Ok(true));
-        let half = MAC_DISABLE_RX_OWN | MAC_TX | MAC_RX;
+        let half = MAC_DISABLE_RX_OWN | MAC_TX | MAC_RX | MAC_ALL_MULTICAST;
         assert_eq!(host.regs[MAC_CR as usize / 4], half);
 
         // Nothing is written while the link lasts.
@@ -460,7 +463,7 @@ mod tests {
         host.cable = true;
         host.phy[31] = 0x18;
         assert_eq!(check_link(&mut host, DEVICE, false), Ok(true));
-        let full = MAC_FULL_DUPLEX | MAC_TX | MAC_RX;
+        let full = MAC_FULL_DUPLEX | MAC_TX | MAC_RX | MAC_ALL_MULTICAST;
         assert_eq!(host.regs[MAC_CR as usize / 4], full);
     }
 

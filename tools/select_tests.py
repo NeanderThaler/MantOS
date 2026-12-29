@@ -34,9 +34,10 @@ PI_PROGRAMS = {
     "passwd", "ping", "status", "telnetd", "testmodule", "top", "tunnel", "webserver", "worker",
 }
 # What the image of the tablet has besides (kernel/arm/tab/build.py).
-TABLET_PROGRAMS = {"calculator", "desktop", "notepad", "wifi"}
+TABLET_PROGRAMS = {"calculator", "desktop", "explorer", "notepad", "wifi"}
 # Programs which only the desktop uses; no emulated check starts them.
-DESKTOP_PROGRAMS = {"calculator", "desktop", "notepad", "settings"}
+DESKTOP_PROGRAMS = {"calculator", "desktop", "explorer", "notepad", "settings"}
+DESKTOP_LIBRARIES = {"desktop-common"}
 
 
 def _pi_areas(path):
@@ -59,6 +60,9 @@ def _for_path(path):
         if path.endswith(("/main.rs", "/handoff.rs", "/ata.rs", "/ram.rs", "/entry.asm", "/linker.ld")):
             groups.add(PC_BOOT)
         return groups
+    # So far only the PC kernel uses the crates of drivers/.
+    if path.startswith("drivers/"):
+        return {UNIT, PC_BUILD, PC_REGRESSION}
     if path.startswith("boot/"):
         return {UNIT, PC_BUILD, PC_BOOT}
     # The tablet has no emulator: its host tests and its build are all there is.
@@ -74,6 +78,8 @@ def _for_path(path):
         program = path.split("/")[1]
         if program in ("sdk", "gui"):
             return {UNIT, PC_BUILD, PI_BUILD, PC_REGRESSION, PI_SYSTEM}
+        if program in DESKTOP_LIBRARIES:
+            return {UNIT, PC_BUILD, PI_BUILD}
         groups = {UNIT, PC_BUILD}
         if program not in DESKTOP_PROGRAMS:
             groups.add(PC_HTTP if program == "fetch" else PC_REGRESSION)

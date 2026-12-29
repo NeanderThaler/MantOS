@@ -1,20 +1,8 @@
-use core::sync::atomic::{AtomicU16, Ordering};
-
 use mantos_core::boot::{self, Checkpoint, Initialization, InitStage};
 use mantos_core::{MemoryError, MemoryRange};
 
 use crate::drivers::{framebuffer, keyboard, mouse, timer};
 use crate::process::allocator::{self, MemoryRegion};
-
-static KERNEL_SET: AtomicU16 = AtomicU16::new(0);
-
-pub fn set_kernel_set(value: u16) {
-    KERNEL_SET.store(value, Ordering::Release);
-}
-
-pub fn kernel_set() -> u16 {
-    KERNEL_SET.load(Ordering::Acquire)
-}
 
 pub struct Platform {
     network_ready: bool,
@@ -130,14 +118,25 @@ pub fn initialize(
     initialization
         .run(|stage, _| {
             match stage {
-                InitStage::Memory => crate::process::physical::init(),
-                InitStage::Dma => {}
-                InitStage::Interrupts => platform.interrupts(),
+                InitStage::Memory => {
+                    if crate::process::physical::init() {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                }
+                InitStage::Dma => Ok(()),
+                InitStage::Interrupts => {
+                    platform.interrupts();
+                    Ok(())
+                }
                 // The PC has no independent watchdog to arm.
-                InitStage::Watchdog => {}
-                InitStage::DeviceTransfer => platform.device_transfer(),
+                InitStage::Watchdog => Ok(()),
+                InitStage::DeviceTransfer => {
+                    platform.device_transfer();
+                    Ok(())
+                }
             }
-            Ok(())
         })
         .map(|_| platform.network_ready)
 }
@@ -196,6 +195,19 @@ mod tests {
             checkpoint(u64::MAX - 0xff, u64::MAX)
         )
         .is_ok());
+    }
+
+    #[test]
+    fn memory_initialization_failure_stops_the_boot_sequence() {
+        let window = MemoryRange::new(0x100, 0x1ff).unwrap();
+        let initialization = Initialization::from_ranges(&[window], &[], window).unwrap();
+        assert!(matches!(
+            initialize(initialization),
+            Err(boot::InitializationError::Stage {
+                stage: InitStage::Memory,
+                ..
+            })
+        ));
     }
 
     #[test]

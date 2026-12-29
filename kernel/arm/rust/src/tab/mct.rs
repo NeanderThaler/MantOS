@@ -6,6 +6,7 @@
 //! combiner. The ARM generic timer is not used: on this chip its counter
 //! depends on the MCT, and the firmware need not have set its frequency.
 
+use super::gic::Gic;
 use super::Registers;
 
 pub const BASE: usize = 0x101c_0000;
@@ -39,6 +40,20 @@ const L_ICNTB_UPDATE: u32 = 1 << 31;
 const TICK_COUNT: u32 = 1;
 const TICK_INTERVAL: u32 = CLOCK_HZ / (TICK_COUNT + 1) / TICK_HZ;
 const WRITE_POLLS: u32 = 1_000_000;
+
+/// Starts the tick and enables its interrupt only after the timer accepted it.
+pub(crate) fn start_and_enable<D, G, C>(
+    timer: &mut Mct<D>,
+    controller: Option<&mut Gic<G, C>>,
+) -> Result<bool, Timeout>
+where
+    D: Registers,
+    G: Registers,
+    C: Registers,
+{
+    timer.start()?;
+    Ok(controller.is_some_and(|controller| controller.enable(TICK_INTERRUPT)))
+}
 
 /// The timer did not accept a write.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

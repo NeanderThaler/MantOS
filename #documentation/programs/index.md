@@ -1,6 +1,6 @@
 # MantOS programs
 
-This section documents the source directories in [programs/](../../programs/). The application directories produce user-mode executables; `sdk` is the shared library and build-time validation tools used by several applications.
+This section documents the source directories in [programs/](../../programs/). The application directories produce user-mode executables; `sdk`, `gui`, `desktop-common` and `settings` are shared libraries, and `sdk` also contains build-time validation tools.
 
 ## Program guides
 
@@ -9,6 +9,8 @@ This section documents the source directories in [programs/](../../programs/). T
 | `desktop` | Separate user-mode graphical desktop and test window manager | [Desktop](desktop.md) |
 | `calculator` | Graphical decimal calculator hosted in a desktop window | [Calculator](calculator.md) |
 | `notepad` | UTF-8 text editor with a read-only Markdown preview | [Notepad](notepad.md) |
+| `explorer` | Graphical folder navigation and read-only file preview | [File Explorer](explorer.md) |
+| `desktop-common` | Shared path, file-list and desktop drawing helpers | [File Explorer](explorer.md#shared-implementation) |
 | `gui` | Shared no_std drawing canvas and desktop/application protocol | [GUI toolkit](gui.md) |
 | `hello` | Minimal SDK example application | [Hello](hello.md) |
 | `msh` | User-mode shell, filesystem commands, process launching, and console editor | [MantOS Shell](msh.md) |

@@ -83,6 +83,8 @@ header {
   gap: 6px;
 }
 .brand { font-size: 21px; font-weight: 700; letter-spacing: -.04em; color: var(--ink); }
+.website { white-space: nowrap; font: 13px var(--mono); }
+@media (max-width: 480px) { header:has(.website) .brand { display: none; } }
 .brand span { border-left: 1px solid var(--rule); padding-left: 12px; color: var(--quiet); font: 14px var(--mono); letter-spacing: 0; }
 .mark { width: 34px; height: 34px; color: var(--accent); }
 #find {
