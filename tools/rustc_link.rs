@@ -1,9 +1,12 @@
-//! Minimal static linker for one x86-64 ELF64 relocatable object.
+//! Static linker for a small x86-64 ELF64 object and optional ar archives.
 //! Allocated sections become page-separated RX, R, and RW load segments.
-//! Only defined symbols and PC-relative relocations are accepted.
 
+mod rustc_archive;
+
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process;
 
@@ -34,6 +37,7 @@ const SHF_STRINGS: u64 = 0x20;
 const SHF_GNU_RETAIN: u64 = 0x20_0000;
 const SUPPORTED_ALLOC_FLAGS: u64 =
     SHF_WRITE | SHF_ALLOC | SHF_EXECINSTR | SHF_MERGE | SHF_STRINGS | SHF_GNU_RETAIN;
+const STB_GLOBAL: u8 = 1;
 const SHN_UNDEF: u16 = 0;
 const SHN_ABS: u16 = 0xfff1;
 const SHN_COMMON: u16 = 0xfff2;
@@ -62,6 +66,7 @@ struct Section {
 }
 
 struct Symbol {
+    binding: u8,
     name: String,
     value: u64,
     shndx: u16,
@@ -72,7 +77,8 @@ struct Symtab {
     symbols: Vec<Symbol>,
 }
 
-struct Object {
+struct Object<'a> {
+    bytes: &'a [u8],
     sections: Vec<Section>,
     symtabs: Vec<Symtab>,
 }
@@ -96,26 +102,35 @@ fn main() {
     let _program = args.next();
     let input = args.next();
     let output = args.next();
-    if input.is_none() || output.is_none() || args.next().is_some() {
-        eprintln!("usage: /bin/ld INPUT OUTPUT");
+    if input.is_none() || output.is_none() {
+        eprintln!("usage: /bin/ld INPUT OUTPUT [ARCHIVE...]");
         process::exit(2);
     }
     let input = input.expect("checked above");
     let output = output.expect("checked above");
-    if let Err(error) = run(Path::new(&input), Path::new(&output)) {
+    if let Err(error) = run(Path::new(&input), Path::new(&output), args) {
         eprintln!("ld: {error}");
         process::exit(1);
     }
 }
 
-fn run(input: &Path, output: &Path) -> Result<()> {
-    let bytes =
-        fs::read(input).map_err(|error| format!("cannot read {}: {error}", input.display()))?;
-    if bytes.len() as u64 > MAX_FILE_SIZE {
-        return Err("input is larger than 128 MiB".into());
-    }
-    let linked = link(&bytes)?;
-    write_output(output, &linked)
+fn run(input: &Path, output: &Path, archives: env::ArgsOs) -> Result<()> {
+    let mut remaining = MAX_FILE_SIZE;
+    let mut read = |path: &Path| -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .and_then(|file| file.take(remaining + 1).read_to_end(&mut bytes))
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        remaining = remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or("combined inputs exceed 128 MiB")?;
+        Ok(bytes)
+    };
+    let bytes = read(input)?;
+    let archives = archives
+        .map(|path| read(Path::new(&path)))
+        .collect::<Result<Vec<_>>>()?;
+    write_output(output, &link_objects(&bytes, &archives)?)
 }
 
 fn write_output(output: &Path, bytes: &[u8]) -> Result<()> {
@@ -130,11 +145,83 @@ fn write_output(output: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn link(bytes: &[u8]) -> Result<Vec<u8>> {
-    let object = parse_object(bytes)?;
-    let (mut groups, placements) = layout(&object, bytes)?;
-    let entry = entry_point(&object, &groups, &placements)?;
-    apply_relocations(&object, bytes, &placements, &mut groups)?;
+type Definitions<'a> = BTreeMap<&'a str, (usize, &'a Symbol)>;
+
+fn exports<'a>(object: &'a Object<'_>) -> impl Iterator<Item = &'a Symbol> {
+    object
+        .symtabs
+        .iter()
+        .flat_map(|table| &table.symbols)
+        .filter(|symbol| {
+            symbol.binding == STB_GLOBAL && symbol.shndx != SHN_UNDEF && !symbol.name.is_empty()
+        })
+}
+
+fn resolve<'a>(objects: &'a [Object<'_>]) -> Result<(Vec<usize>, Definitions<'a>)> {
+    // Index providers, but only follow relocations in members we actually pull in.
+    let mut providers = BTreeMap::new();
+    for (index, object) in objects.iter().enumerate().skip(1) {
+        for symbol in exports(object) {
+            providers
+                .entry(symbol.name.as_str())
+                .and_modify(|provider| *provider = None)
+                .or_insert(Some(index));
+        }
+    }
+    let mut selected = vec![0];
+    let mut included = vec![false; objects.len()];
+    included[0] = true;
+    let mut definitions = BTreeMap::new();
+    let mut cursor = 0;
+    while cursor < selected.len() {
+        let index = selected[cursor];
+        cursor += 1;
+        let object = &objects[index];
+        validate_sections(object)?;
+        for symbol in exports(object) {
+            if definitions
+                .insert(symbol.name.as_str(), (index, symbol))
+                .is_some()
+            {
+                return Err(format!("multiple definitions of symbol {}", symbol.name));
+            }
+        }
+        visit_relocations(object, |rel| {
+            let symbol = rel.symbol;
+            if symbol.shndx != SHN_UNDEF {
+                return Ok(());
+            }
+            let name = symbol.name.as_str();
+            if symbol.binding != STB_GLOBAL || name.is_empty() {
+                return Err(format!("undefined symbol {name:?} is not a named global"));
+            }
+            if !matches!(definitions.get(name), Some((0, _))) {
+                let provider = providers
+                    .get(name)
+                    .ok_or_else(|| format!("undefined symbol {name}"))?
+                    .ok_or_else(|| format!("ambiguous archive symbol {name}"))?;
+                if !included[provider] {
+                    included[provider] = true;
+                    selected.push(provider);
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok((selected, definitions))
+}
+
+fn link_objects(bytes: &[u8], archives: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let mut objects = vec![parse_object(bytes)?];
+    for archive in archives {
+        for member in rustc_archive::objects(archive)? {
+            objects.push(parse_object(member)?);
+        }
+    }
+    let (selected, definitions) = resolve(&objects)?;
+    let (mut groups, placements) = layout(&objects, &selected)?;
+    let entry = entry_point(&objects[0], &groups, &placements[0])?;
+    apply_relocations(&objects, &selected, &definitions, &placements, &mut groups)?;
     // Like sdk/entry.asm: cld; call _start; mov rdi,rax; xor eax,eax; int 0x80.
     let displacement = i32::try_from(entry as i64 - (IMAGE_BASE as i64 + 6))
         .map_err(|_| "entry is out of range")?;
@@ -145,7 +232,7 @@ fn link(bytes: &[u8]) -> Result<Vec<u8>> {
     assemble(&groups, IMAGE_BASE)
 }
 
-fn parse_object(bytes: &[u8]) -> Result<Object> {
+fn parse_object(bytes: &[u8]) -> Result<Object<'_>> {
     if bytes.len() < 64 || bytes.get(..4) != Some(b"\x7fELF") {
         return Err("input is not an ELF64 object".into());
     }
@@ -239,25 +326,6 @@ fn parse_object(bytes: &[u8]) -> Result<Object> {
     }
     for section in &mut sections {
         section.name = string_at(bytes, &names, section.name_offset)?;
-        if section.flags & SHF_ALLOC != 0 {
-            if section.flags & (SHF_WRITE | SHF_EXECINSTR) == (SHF_WRITE | SHF_EXECINSTR) {
-                return Err(format!(
-                    "section {} is both writable and executable",
-                    section.name
-                ));
-            }
-            if section.flags & !SUPPORTED_ALLOC_FLAGS != 0 {
-                return Err(format!("section {} uses unsupported flags", section.name));
-            }
-            if section.kind == SHT_NOBITS && section.flags & SHF_EXECINSTR != 0 {
-                return Err(format!("section {} has executable BSS", section.name));
-            }
-            match section.kind {
-                SHT_PROGBITS | SHT_NOBITS | SHT_X86_64_UNWIND | SHT_PREINIT_ARRAY
-                | SHT_INIT_ARRAY | SHT_FINI_ARRAY => {}
-                _ => return Err(format!("unsupported allocated section {}", section.name)),
-            }
-        }
     }
 
     let mut symtabs = Vec::new();
@@ -294,17 +362,53 @@ fn parse_object(bytes: &[u8]) -> Result<Object> {
                     return Err(format!("symbol {name} lies outside its section"));
                 }
             }
-            symbols.push(Symbol { name, value, shndx });
+            symbols.push(Symbol {
+                binding: bytes[at + 4] >> 4,
+                name,
+                value,
+                shndx,
+            });
         }
         symtabs.push(Symtab {
             section: index,
             symbols,
         });
     }
-    Ok(Object { sections, symtabs })
+    Ok(Object {
+        bytes,
+        sections,
+        symtabs,
+    })
 }
 
-fn layout(object: &Object, bytes: &[u8]) -> Result<(Vec<Group>, Vec<Option<Placement>>)> {
+fn validate_sections(object: &Object) -> Result<()> {
+    for section in &object.sections {
+        if section.flags & SHF_ALLOC != 0 {
+            if section.flags & (SHF_WRITE | SHF_EXECINSTR) == (SHF_WRITE | SHF_EXECINSTR) {
+                return Err(format!(
+                    "section {} is both writable and executable",
+                    section.name
+                ));
+            }
+            if section.flags & !SUPPORTED_ALLOC_FLAGS != 0 {
+                return Err(format!("section {} uses unsupported flags", section.name));
+            }
+            if section.kind == SHT_NOBITS && section.flags & SHF_EXECINSTR != 0 {
+                return Err(format!("section {} has executable BSS", section.name));
+            }
+            match section.kind {
+                SHT_PROGBITS | SHT_NOBITS | SHT_X86_64_UNWIND | SHT_PREINIT_ARRAY
+                | SHT_INIT_ARRAY | SHT_FINI_ARRAY => {}
+                _ => return Err(format!("unsupported allocated section {}", section.name)),
+            }
+        }
+    }
+    Ok(())
+}
+
+type Placements = Vec<Option<Placement>>;
+
+fn layout(objects: &[Object], selected: &[usize]) -> Result<(Vec<Group>, Vec<Placements>)> {
     let mut groups: Vec<Group> = (0..3)
         .map(|index| Group {
             flags: match index {
@@ -317,14 +421,22 @@ fn layout(object: &Object, bytes: &[u8]) -> Result<(Vec<Group>, Vec<Option<Place
             file_size: 0,
         })
         .collect();
-    let mut placements = vec![None; object.sections.len()];
+    let mut placements = vec![Vec::new(); objects.len()];
+    for &id in selected {
+        placements[id].resize(objects[id].sections.len(), None);
+    }
     let mut next = IMAGE_BASE;
 
     for group_index in 0..3 {
-        let indices: Vec<usize> = object
-            .sections
+        let indices: Vec<_> = selected
             .iter()
-            .enumerate()
+            .flat_map(|&id| {
+                objects[id]
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, section)| ((id, index), section))
+            })
             .filter(|(_, section)| section.flags & SHF_ALLOC != 0)
             .filter(|(_, section)| {
                 let group = if section.flags & SHF_EXECINSTR != 0 {
@@ -346,8 +458,8 @@ fn layout(object: &Object, bytes: &[u8]) -> Result<(Vec<Group>, Vec<Option<Place
         groups[group_index].base = base;
         let mut cursor = base + if group_index == 0 { 16 } else { 0 };
         let mut file_size = 0u64;
-        for &index in &indices {
-            let section = &object.sections[index];
+        for &(id, index) in &indices {
+            let section = &objects[id].sections[index];
             cursor = align_up(cursor, section.align.max(1))?;
             let offset = cursor
                 .checked_sub(base)
@@ -365,7 +477,7 @@ fn layout(object: &Object, bytes: &[u8]) -> Result<(Vec<Group>, Vec<Option<Place
                         .ok_or_else(|| "section file size overflow".to_string())?,
                 );
             }
-            placements[index] = Some(Placement {
+            placements[id][index] = Some(Placement {
                 group: group_index,
                 offset: usize_offset(offset)?,
                 address: cursor,
@@ -378,18 +490,18 @@ fn layout(object: &Object, bytes: &[u8]) -> Result<(Vec<Group>, Vec<Option<Place
             .ok_or_else(|| "segment size overflow".to_string())?;
         groups[group_index].memory = vec![0; usize_offset(memory_size)?];
         groups[group_index].file_size = usize_offset(file_size)?;
-        for &index in &indices {
-            let section = &object.sections[index];
+        for &(id, index) in &indices {
+            let section = &objects[id].sections[index];
             if section.kind == SHT_NOBITS {
                 continue;
             }
-            let placement = placements[index].expect("placed section");
+            let placement = placements[id][index].expect("placed section");
             let start = placement.offset;
             let length = usize_offset(section.size)?;
             let end = start
                 .checked_add(length)
                 .ok_or_else(|| "section copy overflow".to_string())?;
-            let source = checked_slice(bytes, section.offset, section.size)?;
+            let source = checked_slice(objects[id].bytes, section.offset, section.size)?;
             groups[group_index]
                 .memory
                 .get_mut(start..end)
@@ -437,21 +549,20 @@ fn entry_point(object: &Object, groups: &[Group], placements: &[Option<Placement
         .ok_or_else(|| "_start address overflow".to_string())
 }
 
-fn apply_relocations(
+struct Relocation<'a> {
+    target_index: usize,
+    offset: u64,
+    kind: u32,
+    addend: i64,
+    width: usize,
+    symbol: &'a Symbol,
+}
+
+fn visit_relocations(
     object: &Object,
-    bytes: &[u8],
-    placements: &[Option<Placement>],
-    groups: &mut Vec<Group>,
+    mut visit: impl FnMut(Relocation) -> Result<()>,
 ) -> Result<()> {
-    // Place the read-only GOT after all existing segments so their addresses stay fixed.
-    let last = groups
-        .iter()
-        .filter(|g| !g.memory.is_empty())
-        .last()
-        .ok_or("no segments")?;
-    let base = align_up(last.base + last.memory.len() as u64, PAGE_SIZE)?;
-    let mut got = Vec::new();
-    let mut slots = std::collections::BTreeMap::new();
+    let bytes = object.bytes;
     for relocation in &object.sections {
         if relocation.kind != SHT_RELA && relocation.kind != SHT_REL {
             continue;
@@ -473,8 +584,6 @@ fn apply_relocations(
         if target.kind == SHT_NOBITS {
             return Err(format!("relocation targets NOBITS section {}", target.name));
         }
-        let placement = placements[target_index]
-            .ok_or_else(|| "relocation target was discarded".to_string())?;
         let table_index = relocation.link as usize;
         let table = object
             .symtabs
@@ -515,7 +624,53 @@ fn apply_relocations(
                 .symbols
                 .get(symbol_index)
                 .ok_or_else(|| "relocation symbol index is out of range".to_string())?;
-            let symbol_address = symbol_address(symbol, object, placements)?;
+            visit(Relocation {
+                target_index,
+                offset,
+                kind,
+                addend,
+                width,
+                symbol,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_relocations(
+    objects: &[Object],
+    selected: &[usize],
+    definitions: &Definitions,
+    placements: &[Placements],
+    groups: &mut Vec<Group>,
+) -> Result<()> {
+    // Place the read-only GOT after all existing segments so their addresses stay fixed.
+    let last = groups
+        .iter()
+        .filter(|g| !g.memory.is_empty())
+        .last()
+        .ok_or("no segments")?;
+    let base = align_up(last.base + last.memory.len() as u64, PAGE_SIZE)?;
+    let mut got = Vec::new();
+    let mut slots = BTreeMap::new();
+    for &id in selected {
+        visit_relocations(&objects[id], |rel| {
+            let Relocation {
+                target_index,
+                offset,
+                kind,
+                addend,
+                width,
+                symbol,
+            } = rel;
+            let placement =
+                placements[id][target_index].ok_or("relocation target was discarded")?;
+            let (owner, symbol) = if symbol.shndx == SHN_UNDEF {
+                definitions[symbol.name.as_str()]
+            } else {
+                (id, symbol)
+            };
+            let symbol_address = symbol_address(symbol, &objects[owner], &placements[owner])?;
             let place = placement
                 .address
                 .checked_add(offset)
@@ -566,7 +721,8 @@ fn apply_relocations(
                 }
                 _ => unreachable!("relocation width was checked above"),
             }
-        }
+            Ok(())
+        })?;
     }
     if !got.is_empty() {
         groups.push(Group {
@@ -755,6 +911,10 @@ fn put_u64(output: &mut [u8], offset: usize, value: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn link(bytes: &[u8]) -> Result<Vec<u8>> {
+        link_objects(bytes, &[])
+    }
 
     struct TestSection {
         name: &'static str,
@@ -960,6 +1120,75 @@ mod tests {
             u64_at(file, at + 40).unwrap(),
             u32_at(file, at + 4).unwrap(),
         )
+    }
+
+    // Export the text symbol, call another object, and keep the data relocation local.
+    fn caller(export: &str, import: &str) -> Vec<u8> {
+        let mut bytes = test_object();
+        let object = parse_object(&bytes).unwrap();
+        let names = object.sections[8].offset as usize;
+        let symbols = object.sections[7].offset as usize;
+        let data_rela = object.sections[6].offset as usize;
+        bytes[names + 1..names + 16].fill(0);
+        bytes[names + 1..names + 1 + export.len()].copy_from_slice(export.as_bytes());
+        bytes[names + 8..names + 8 + import.len()].copy_from_slice(import.as_bytes());
+        bytes[symbols + 24 + 4] = STB_GLOBAL << 4;
+        bytes[symbols + 48 + 4] = STB_GLOBAL << 4;
+        put_u16(&mut bytes, symbols + 48 + 6, SHN_UNDEF);
+        put_u32(&mut bytes, data_rela + 12, 3);
+        bytes
+    }
+
+    fn archive(members: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = b"!<arch>\n".to_vec();
+        for member in members {
+            let header = format!("{:<48}{:<10}`\n", "part.o/", member.len());
+            bytes.extend_from_slice(header.as_bytes());
+            bytes.extend_from_slice(member);
+            if member.len() % 2 != 0 {
+                bytes.push(b'\n');
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn follows_archive_cycles_once_and_keeps_same_named_locals_separate() {
+        let root = caller("_start", "first");
+        let early = archive(&[caller("second", "_start"), caller("unused", "missing")]);
+        let late = archive(&[caller("first", "second")]);
+        let file = link_objects(&root, &[early, late]).unwrap();
+        let (text, _, size, _, _) = segment(&file, 0);
+        assert_eq!(size, 16 + 3 * 8);
+        let data = segment(&file, 2).0 as usize;
+        for (index, displacement) in [7_i32, 7, -17].into_iter().enumerate() {
+            assert_eq!(
+                u32_at(&file, text as usize + 17 + index * 8).unwrap() as i32,
+                displacement
+            );
+            assert_eq!(u32_at(&file, data + index * 12).unwrap(), 4);
+        }
+    }
+
+    #[test]
+    fn rejects_missing_ambiguous_and_out_of_bounds_member_references() {
+        let root = caller("_start", "first");
+        let first = caller("first", "bss");
+        let lib = archive(&[first.clone()]);
+        assert_eq!(
+            link_objects(&root, &[lib.clone()]).unwrap_err(),
+            "undefined symbol bss"
+        );
+        assert_eq!(
+            link_objects(&root, &[lib.clone(), lib]).unwrap_err(),
+            "ambiguous archive symbol first"
+        );
+        let mut bad = first;
+        let offset = parse_object(&bad).unwrap().sections[5].offset as usize;
+        put_u64(&mut bad, offset, 5);
+        assert!(link_objects(&root, &[archive(&[bad])])
+            .unwrap_err()
+            .contains("outside section .text"));
     }
 
     #[test]
