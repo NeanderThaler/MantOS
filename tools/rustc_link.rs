@@ -43,6 +43,7 @@ const PF_R: u32 = 4;
 const R_X86_64_NONE: u32 = 0;
 const R_X86_64_PC32: u32 = 2;
 const R_X86_64_PLT32: u32 = 4;
+const R_X86_64_GOTPCREL: u32 = 9;
 const R_X86_64_PC64: u32 = 24;
 
 type Result<T> = std::result::Result<T, String>;
@@ -440,8 +441,17 @@ fn apply_relocations(
     object: &Object,
     bytes: &[u8],
     placements: &[Option<Placement>],
-    groups: &mut [Group],
+    groups: &mut Vec<Group>,
 ) -> Result<()> {
+    // Place the read-only GOT after all existing segments so their addresses stay fixed.
+    let last = groups
+        .iter()
+        .filter(|g| !g.memory.is_empty())
+        .last()
+        .ok_or("no segments")?;
+    let base = align_up(last.base + last.memory.len() as u64, PAGE_SIZE)?;
+    let mut got = Vec::new();
+    let mut slots = std::collections::BTreeMap::new();
     for relocation in &object.sections {
         if relocation.kind != SHT_RELA && relocation.kind != SHT_REL {
             continue;
@@ -488,7 +498,7 @@ fn apply_relocations(
                 continue;
             }
             let width: usize = match kind {
-                R_X86_64_PC32 | R_X86_64_PLT32 => 4,
+                R_X86_64_PC32 | R_X86_64_PLT32 | R_X86_64_GOTPCREL => 4,
                 R_X86_64_PC64 => 8,
                 _ => return Err(format!("unsupported x86-64 relocation type {kind}")),
             };
@@ -510,7 +520,20 @@ fn apply_relocations(
                 .address
                 .checked_add(offset)
                 .ok_or_else(|| "relocation address overflow".to_string())?;
-            let value = symbol_address as i128 + addend as i128 - place as i128;
+            let address = if kind == R_X86_64_GOTPCREL {
+                let slot = slots.entry(symbol_address).or_insert_with(|| {
+                    let address = base + got.len() as u64;
+                    got.extend_from_slice(&symbol_address.to_le_bytes());
+                    address
+                });
+                if *slot + 8 > IMAGE_END {
+                    return Err("GOT exceeds the small-image range".into());
+                }
+                *slot
+            } else {
+                symbol_address
+            };
+            let value = address as i128 + addend as i128 - place as i128;
             let start = placement
                 .offset
                 .checked_add(usize_offset(offset)?)
@@ -523,7 +546,7 @@ fn apply_relocations(
                 .get_mut(start..end)
                 .ok_or_else(|| "relocation lies outside its output segment".to_string())?;
             match kind {
-                R_X86_64_PC32 | R_X86_64_PLT32 => {
+                R_X86_64_PC32 | R_X86_64_PLT32 | R_X86_64_GOTPCREL => {
                     let value = i32::try_from(value).map_err(|_| {
                         format!(
                             "PC-relative relocation for {} does not fit in 32 bits",
@@ -544,6 +567,14 @@ fn apply_relocations(
                 _ => unreachable!("relocation width was checked above"),
             }
         }
+    }
+    if !got.is_empty() {
+        groups.push(Group {
+            flags: PF_R,
+            base,
+            file_size: got.len(),
+            memory: got,
+        });
     }
     Ok(())
 }
@@ -993,6 +1024,27 @@ mod tests {
         assert!(link(&input[..100]).is_err());
         let bad = test_object_with_text_flags(SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR);
         assert!(link(&bad).unwrap_err().contains("writable and executable"));
+    }
+
+    #[test]
+    fn gotpcrel_points_to_a_read_only_slot_with_the_symbol_address() {
+        let mut input = test_object();
+        let object = parse_object(&input).unwrap();
+        let section = object
+            .sections
+            .iter()
+            .find(|s| s.name == ".rela.text")
+            .unwrap();
+        put_u32(&mut input, section.offset as usize + 8, R_X86_64_GOTPCREL);
+        let file = link(&input).unwrap();
+        let (text, addr, _, _, _) = segment(&file, 0);
+        let (offset, slot, size, _, flags) = segment(&file, 3);
+        assert_eq!((size, flags), (8, PF_R));
+        assert_eq!(u64_at(&file, offset as usize).unwrap(), segment(&file, 1).1);
+        assert_eq!(
+            addr + 17 + u32_at(&file, text as usize + 17).unwrap() as u64,
+            slot
+        );
     }
 
     #[test]
