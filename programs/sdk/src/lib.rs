@@ -144,6 +144,7 @@ const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
 const SYS_AUDIO: u64 = 136;
 const SYS_USB: u64 = 138;
+const SYS_SATA: u64 = 149;
 const SYS_RUN_CONTEXT: u64 = 101;
 const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
@@ -279,6 +280,20 @@ use target::{
     mut_pointer, pointer, result_equals, signed_result, u32_result, u8_result, ZERO,
 };
 use target::{syscall1, syscall2, syscall3};
+
+/// Mount a primary FAT32 partition on a selected AHCI port at `/sata`.
+/// `None` selects the disk's only FAT32 partition; slots are numbered 1–4.
+pub fn sata_mount(port: u8, partition: Option<u8>, writable: bool) -> usize {
+    if partition == Some(0) {
+        return 1;
+    }
+    syscall3(SYS_SATA, from_bool(writable), from_u8(port), from_u8(partition.unwrap_or(0)))
+}
+
+/// Detach `/sata`, flushing writable media first. Returns a status code.
+pub fn sata_unmount() -> usize {
+    syscall3(SYS_SATA, 2, ZERO, ZERO)
+}
 
 pub(crate) fn register_raw(call: *const u8) -> i64 {
     signed_result(syscall1(SYS_REGISTER, pointer(call)))

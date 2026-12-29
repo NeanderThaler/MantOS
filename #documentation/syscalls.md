@@ -293,6 +293,7 @@ See the [webserver](programs/webserver.md), [fileserver](programs/fileserver.md)
 | 45 | `SYS_UDP_CONNECT` | `fd: word`, `ipv4: u32`, `port: u16` | Sets peer without TCP-style handshake; returns `0` on success. IPv4 uses numeric host-order value such as `0x0a000203`. |
 | 46 | `SYS_UDP_SEND` | `fd: word`, `in: ptr`, `length: word` | Sends one datagram to configured peer; returns payload bytes sent. Maximum payload 1,472 bytes (1,452 for IPv6). |
 | 148 | `SYS_UDP_RECV6` | `fd: word`, `out: ptr`, `capacity: word` | Copies 16 source address bytes, two big-endian port bytes and the payload; returns total bytes including the 18-byte prefix. |
+| 149 | `SYS_SATA` | `operation: word`, `port: word`, `slot: word` | PC only. Operation 0 mounts read-only, 1 mounts read-write, 2 detaches (port and slot must be zero). Port 0–31 selects the first AHCI controller's port; slot 0 selects the only FAT32 partition, slots 1–4 select an MBR slot. Returns 0 on success, 1 for invalid arguments, 2 for a busy mount point, 3 for an unavailable drive, 4 for an unsupported or unreadable volume, 5 if nothing was mounted, or 6 if detached but flushing failed. Other targets return all ones. |
 | 47 | `SYS_UDP_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Returns datagram bytes copied, without sender address or port. |
 | 48 | `SYS_UDP_CLOSE` | `fd: word` | Releases UDP descriptor; returns `0` on success. |
 
