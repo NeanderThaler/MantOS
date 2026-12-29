@@ -22,7 +22,7 @@ CRATE_CALLS = [
     ("expect", "/tmp/serde_json_example /usb/std-crate-input.json", "serde_json MantOS 3\r\n"),
     ("expect", "rm /tmp/serde_json_example", ""),
     ("expect", "cat < /usb/scoped_io > /tmp/scoped_io", ""),
-    ("expect", "/tmp/scoped_io /usb/std-crate-input.json", "scoped I/O ok 3\r\n"),
+    ("expect", "/tmp/scoped_io /usb/std-crate-input.json 192.168.178.27:18081", "live I/O ok\r\nscoped I/O ok 3\r\n"),
     ("expect", "rm /tmp/scoped_io", ""),
     ("expect", "cat < /usb/regex_example > /tmp/regex_example", ""),
     ("expect", "/tmp/regex_example", "regex true\r\n"),
@@ -119,6 +119,7 @@ def load_checker(harness):
     native.device_tree = lambda: None
     system = types.ModuleType("check_system")
     system.PASSWORD = b""
+    system.NEIGHBOR = bytes([192, 168, 178, 27])
     system.StickUser = harness.stick_user
     system.System = harness.system
     system.make_usb_fat32 = harness.make_usb_fat32

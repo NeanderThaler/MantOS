@@ -1,5 +1,6 @@
 """Offline peers for the std socket and resolver tests."""
 
+from contextlib import contextmanager
 import socket
 import struct
 import subprocess
@@ -44,7 +45,8 @@ def check_queries(queries):
     print("dns ok: A and CNAME")
 
 
-def check_arm_network(user, system):
+@contextmanager
+def arm_udp_peer(user):
     queries = set()
     port = 18081
 
@@ -63,11 +65,16 @@ def check_arm_network(user, system):
 
     user.udp_handler = reply
     try:
+        yield port, queries
+    finally:
+        user.udp_handler = None
+
+
+def check_arm_network(user, system):
+    with arm_udp_peer(user) as (port, queries):
         user.expect("/tmp/stdtest dns-test", "dns ok\r\n")
         check_queries(queries)
         user.expect(f"/tmp/stdtest udp-test {port} {socket.inet_ntoa(system.NEIGHBOR)}", "udp ok\r\n")
-    finally:
-        user.udp_handler = None
     print("udp ok: ping/pong")
 
     user.telnet.send(b"/tmp/stdtest listen-test 18080\r\n")
