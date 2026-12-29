@@ -23,6 +23,7 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [text_mode.rs](../kernel/x64/src/drivers/text_mode.rs): saves and restores the VGA text console around graphics mode.
 - [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads, writes, and flushes. Every wait treats status `ERR` or device fault `DF` as an error.
+- [ahci.rs](../kernel/x64/src/drivers/ahci.rs): explicit post-boot access only. AHCI does not select or write a boot volume. In `msh`, use `sata mount PORT [p1|p2|p3|p4]` to read at `/sata`, `sata mount PORT [PARTITION] --rw` to allow writes, and `sata unmount` to flush and detach. Only 512-byte logical sectors and primary MBR FAT32 partitions on the first AHCI controller are supported. Omit the partition only when the disk has one FAT32 partition. After a command failure the port is blocked until reboot; a failed write may already have reached the requested sector and is never retried by the driver. AHCI hot-plug, GPT, and physical-hardware operation are not validated.
 - [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
 - [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
 - [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever of the two adapters is there.
