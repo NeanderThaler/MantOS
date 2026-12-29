@@ -41,17 +41,28 @@ program work this way; redirected file I/O also runs with interrupts enabled,
 outside the short stream-handle locks. The last `release` does a switch that was due
 meanwhile. A held thread must not wait or end itself; it may end others.
 
-The target calls scheduler methods with interrupts disabled. On the PC, the
-[PC scheduler](../kernel/x64/src/sched/mod.rs) switches `CR3`, updates the TSS,
-and saves the register context and FS base. Each thread has a 32 KiB ring-0 stack
-with a guard word. The first thread's TLS pointer is zero. An additional thread
-gets its pointer from `THREAD_START`; the PC reads it with `fs:0`, which contains
-the pointer itself. On the Pi, TPIDRURO (`c13, c0, 3`) is saved and restored at
-every switch and is readable by the program. When a program ends, the kernel log
-says so if a thread used more than three quarters of its stack; the tests fail
-then. The PC timer runs at 100 Hz. The [Pi scheduler](../kernel/arm/rust/src/sched.rs)
-uses the same shared rules and 32 KiB stacks, but switches ARM address spaces
-and caches.
+[sched.rs](../kernel/shared/src/sched.rs) only decides which thread runs.
+[switching.rs](../kernel/shared/src/switching.rs) does the work around a decision,
+once for both kernels: it starts and ends threads, keeps their stacks, holds,
+blocks, wakes, waits for events and counts ticks. It calls the scheduler with
+interrupts disabled. Each kernel implements two small traits for it, `Hardware`
+(interrupts and memory blocks) and `Machine` (the context of a thread, preparing a
+stack, switching the address space and registers, the idle thread and the access
+to its scheduler). Every `Machine` then has the trait `Threads`, which the shared
+process rules use.
+
+The idle thread stays per machine, because the order "check, then wait" differs:
+the PC enables interrupts and halts in one step, the Pi waits with interrupts
+disabled. On the PC, the [PC scheduler](../kernel/x64/src/sched/mod.rs) switches
+`CR3`, updates the TSS, and saves the register context and FS base. Each thread has
+a 32 KiB ring-0 stack with a guard word. The first thread's TLS pointer is zero.
+An additional thread gets its pointer from `THREAD_START`; the PC reads it with
+`fs:0`, which contains the pointer itself. On the Pi, TPIDRURO (`c13, c0, 3`) is
+saved and restored at every switch and is readable by the program. When a program
+ends, the kernel log says so if a thread used more than three quarters of its
+stack; the tests fail then. The PC timer runs at 100 Hz. The
+[Pi scheduler](../kernel/arm/rust/src/sched.rs) uses the same shared code and
+32 KiB stacks, but switches ARM address spaces and caches.
 
 ```mermaid
 flowchart LR
@@ -109,6 +120,10 @@ pages are non-executable; `EFER.NXE` enables this on the PC. A user page fault
 can add another stack page above the guard page. The lowest stack page stays
 unmapped. Anonymous pages are allocated and removed with system calls 49 and 50.
 
+The [address space](../kernel/x64/src/process/address_space.rs) holds the only
+walk through the four levels. It reaches memory through a small trait, so host
+tests run it with fake memory.
+
 The [PC physical allocator](../kernel/x64/src/process/physical.rs) uses the E820
 map and reserves boot, kernel, page-table, and graphics ranges. The
 shared [block allocator](../kernel/shared/src/blocks.rs) hands out blocks of one,
@@ -128,6 +143,64 @@ the ELF segment flags. Stack, heap, and shared pages are non-executable.
 Programs come from the kernel image or from `/tmp`; see
 [process.rs](../kernel/arm/rust/src/process.rs).
 
+## Counted memory
+
+A process record counts whole pages; their sum with the shared pages is the
+memory that the process list shows.
+
+| Count | Pages |
+| --- | --- |
+| `image_pages` | ELF image and BSS |
+| `stack_pages` | The four pages of stack at the start |
+| `context_pages` | Arguments, environment and working directory |
+| `extra_pages` | Anonymous pages, guard pages among them, and stack added later |
+| `page_table_pages` | Page tables of the program |
+| `shared_pages` | Shared objects that the process created |
+
+- A mapped shared page is not counted in `extra_pages`; a table that it needs is
+  counted.
+- A table is counted when it is made and no longer when it is empty and freed.
+  On the PC this includes the three tables of a new program. On ARM it includes
+  the two pages of the first table, and one page holds the tables of 4 MiB.
+- `extra_pages` changes with each page, in the shared code which changes the
+  tables ([extra_memory.rs](../kernel/shared/src/extra_memory.rs)). During a
+  long call, the count already holds a part of it; after a failed call it is as
+  before.
+- A call to take back a range which holds a shared page removes the pages behind
+  that page, counts them, and fails.
+
+## Memory of a running program
+
+[program_memory.rs](../kernel/shared/src/program_memory.rs) does the calls for
+extra memory and guard pages, the shared pages and stack growth once for both
+kernels: it holds the thread, disables interrupts, asks whether the kernel still
+uses the memory and then changes the tables through the trait `PageTables`. Each
+kernel implements that trait with its own entry format, cache and translation
+buffer handling and address layout.
+
+`ProgramMemory` is the memory part of the interface to a kernel: how to reach the
+tables of a program, freeing all of its memory, the memory that a system call may
+use, and, done once for both, the pages for arguments and the shared pages.
+
+## Loading a program
+
+[loader.rs](../kernel/shared/src/loader.rs) loads programs for both kernels. It
+takes a work page for the ELF headers, makes an address space, maps the pages of
+the load segments, fills them, and adds four pages of stack. After a failure it
+frees all of it. A missing page of the image ends the parser like a broken file
+does, so the start fails as invalid and not as out of memory.
+
+Each kernel says with `ProgramLoader` what is its own:
+
+| | PC | Pi and tablet |
+| --- | --- | --- |
+| Largest program | 128 MiB | 64 MiB |
+| New address space | Three tables | Copy of the kernel's sections, then published |
+| After writing to a page | Nothing | The data cache writes it back |
+| After loading | Nothing | The instruction cache is emptied |
+| First address | Any | A multiple of 4 (ARM code) |
+| Waiting interrupts get through | Before a page is added | At every page of every segment |
+
 ## Large programs
 
 - Small images stay at `0x400000`–`0x500000`. Large ones have their own place and
@@ -140,7 +213,7 @@ Programs come from the kernel image or from `/tmp`; see
   is complete. If the file is replaced meanwhile, the new program may be a mixture
   of both, which harms only itself. Modules are loaded without a switch.
 - All ranges and overlaps are checked before pages are allocated. After any
-  failure, all pages are freed.
+  failure, all pages are freed; see [loading a program](#loading-a-program).
 - Arguments and the environment may have 64 KiB each. They lie behind the working
   directory in memory of the new process, which gets only the pages that they
   need: usually one. Calls 33 and 34 read arguments as before; calls 101–105 start

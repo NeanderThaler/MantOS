@@ -1,7 +1,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub const PATH_CAPACITY: usize = 512;
+pub use mantos_desktop_common::PATH_CAPACITY;
 const READ_CHUNK: usize = 2048;
 
 pub struct Document {
@@ -26,6 +26,7 @@ impl Document {
         self.text.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }

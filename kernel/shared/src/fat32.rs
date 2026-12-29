@@ -268,7 +268,7 @@ impl<B: BlockDevice> Fat32<B> {
         let Some(relative) = geometry.fsinfo_lba() else {
             return (None, None);
         };
-        let Ok(lba) = geometry.partition().absolute_offset(relative) else {
+        let Ok(lba) = geometry.partition().absolute_lba(relative) else {
             return (None, None);
         };
         let mut sector = [0; SECTOR_SIZE];
@@ -1479,7 +1479,7 @@ impl<B: BlockDevice> Fat32<B> {
     /// Everything written before is on the disk before anything that follows. A
     /// directory entry must never point to clusters that a power loss can undo,
     /// and clusters must not be reused while an entry on the disk points to them.
-    fn flush(&mut self) -> Result<(), Fat32Error> {
+    pub fn flush(&mut self) -> Result<(), Fat32Error> {
         self.write_fat_sector().map_err(|failure| failure.error)?;
         self.write_fsinfo()?;
         self.device.flush().map_err(Fat32Error::Device)
@@ -1502,7 +1502,7 @@ impl<B: BlockDevice> Fat32<B> {
         let lba = self
             .geometry
             .partition()
-            .absolute_offset(relative)
+            .absolute_lba(relative)
             .map_err(Fat32Error::Partition)?;
         self.device.write_sector(lba, sector)?;
         self.fsinfo_dirty = false;

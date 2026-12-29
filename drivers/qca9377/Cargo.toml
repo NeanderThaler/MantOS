@@ -1,0 +1,12 @@
+[package]
+name = "mantos-qca9377"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "qca9377"
+path = "src/lib.rs"
+
+[dependencies]
+mantos-core = { path = "../../kernel/shared" }

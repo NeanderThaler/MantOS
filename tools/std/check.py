@@ -2,6 +2,7 @@
 """Run the stdhello and panic binaries in a disposable PC QEMU disk."""
 
 import argparse
+from contextlib import contextmanager
 import socket
 import subprocess
 import sys
@@ -11,6 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+from std.network import check_pc_dns  # noqa: E402
+from std import upstream  # noqa: E402
 from qemu_regression import (  # noqa: E402
     _free_port,
     _mcopy,
@@ -24,6 +27,14 @@ from qemu_regression import (  # noqa: E402
 )
 
 PASSWORD = b"std-test-password"
+
+
+def require_panic_exit(output, diagnostic, status):
+    lines = output.splitlines()
+    if (diagnostic not in output
+            or f"Program ended with status {status}" not in lines
+            or "Program stopped by a fault" in lines):
+        raise RuntimeError(f"expected panic {diagnostic!r} and exit status {status}: {output!r}")
 
 
 def wait_serial(path, process, needle, timeout=45):
@@ -74,12 +85,25 @@ def serve_http(listener, errors):
 def serve_udp(sock, errors):
     try:
         sock.settimeout(15)
-        _, address = sock.recvfrom(64)
+        payload, address = sock.recvfrom(64)
+        if payload != b"ping":
+            raise RuntimeError(f"unexpected UDP payload: {payload!r}")
         sock.sendto(b"pong", address)
     except Exception as error:
         errors.append(error)
-    finally:
-        sock.close()
+
+
+@contextmanager
+def udp_peer():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        errors = []
+        thread = threading.Thread(target=serve_udp, args=(sock, errors), daemon=True)
+        thread.start()
+        yield sock.getsockname()[1]
+        thread.join(16)
+        if thread.is_alive() or errors:
+            raise RuntimeError(f"UDP peer failed: {errors}")
 
 
 def connect_listener(port, errors):
@@ -132,6 +156,8 @@ def main():
     for folder in ("::/MantOS", "::/MantOS/conf"):
         subprocess.run(["mmd", "-D", "s", "-i", f"{disk}@@1048576", folder],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _mcopy(disk, str(test_program), "::/bin/stdtest")
+    check_pc_dns(disk, run_dir)
     network = run_dir / "network.yml"
     network.write_text(
         "address: dhcp\nfallback: 10.0.2.15/24\n"
@@ -146,13 +172,8 @@ def main():
     http_errors = []
     http_thread = threading.Thread(target=serve_http, args=(http_listener, http_errors), daemon=True)
     http_thread.start()
-    udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    udp_socket.bind(("127.0.0.1", 0))
-    udp_port = udp_socket.getsockname()[1]
-    udp_errors = []
-    udp_thread = threading.Thread(target=serve_udp, args=(udp_socket, udp_errors), daemon=True)
     listener_port = _free_port()
-    while listener_port in (http_port, udp_port):
+    while listener_port == http_port:
         listener_port = _free_port()
     startup = run_dir / "startup.yml"
     startup.write_text(
@@ -162,10 +183,10 @@ def main():
     _mcopy(disk, str(_password_file(run_dir, PASSWORD)), "::/MantOS/conf/password.yml")
     _mcopy(disk, str(program), "::/bin/stdhello")
     _mcopy(disk, str(panic_program), "::/bin/stdhello-panic")
-    _mcopy(disk, str(test_program), "::/bin/stdtest")
     crate_programs = {
         "lexopt_memchr": b"lexopt l 2",
         "serde_json_example": b"serde_json MantOS 3",
+        "scoped_io": b"scoped I/O ok 3",
         "regex_example": b"regex true",
         "pico_args_example": b"pico-args MantOS",
     }
@@ -176,6 +197,9 @@ def main():
     stdin_file = run_dir / "stdin.txt"
     stdin_file.write_bytes(b"terminal\n")
     _mcopy(disk, str(stdin_file), "::/stdin.txt")
+    crate_input = run_dir / "crate-input.json"
+    crate_input.write_text(r'{"name":"MantOS","numbers":[1,2,3]}', encoding="utf-8")
+    _mcopy(disk, str(crate_input), "::/crate-input.json")
     msh = root / "programs/msh/target/x86_64-unknown-none/release/msh"
     if msh.is_file():
         _mcopy(disk, str(msh), "::/bin/msh")
@@ -242,23 +266,81 @@ def main():
                 raise RuntimeError(f"relative path test failed: {output!r}")
             crate_commands = {
                 "lexopt_memchr": "/bin/lexopt_memchr l hello",
-                "serde_json_example": "/bin/serde_json_example",
+                "serde_json_example": "/bin/serde_json_example /crate-input.json",
+                "scoped_io": "/bin/scoped_io /crate-input.json",
                 "regex_example": "/bin/regex_example",
                 "pico_args_example": "/bin/pico_args_example --name MantOS",
             }
             for name, expected in crate_programs.items():
                 if not (crate_dir / name).is_file():
                     continue
-                client.sendall((crate_commands[name] + "\r\n").encode())
-                output = _read_until(client, b"msh> ")
+                command = crate_commands[name]
+                if name == "scoped_io":
+                    with udp_peer() as port:
+                        client.sendall(f"{command} 10.0.2.2:{port}\r\n".encode())
+                        output = _read_until(client, b"msh> ")
+                    if b"live I/O ok" not in output:
+                        raise RuntimeError(f"missing live UDP exchange: {output!r}")
+                else:
+                    client.sendall((command + "\r\n").encode())
+                    output = _read_until(client, b"msh> ")
                 print(output.decode("utf-8", "replace"))
                 if expected not in output:
                     raise RuntimeError(f"crate example {name} failed: {output!r}")
+                if name == "pico_args_example":
+                    client.sendall(b"/bin/pico_args_example\r\n")
+                    panic = _read_until(client, b"msh> ").decode("utf-8", "replace")
+                    print(panic)
+                    require_panic_exit(panic, "panicked at", 1)
             client.sendall(b"/bin/stdtest process-test\r\n")
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
             if b"process ok" not in output:
                 raise RuntimeError(f"process test failed: {output!r}")
+            client.sendall(b"/bin/stdtest upstream-test\r\n")
+            output = _read_until(client, b"msh> ").decode("utf-8", "replace")
+            print(output)
+            upstream.verify(output)
+            client.sendall(b"/bin/stdtest hashmap-test\r\n")
+            output = _read_until(client, b"msh> ")
+            if b"hashmap ok" not in output.splitlines():
+                raise RuntimeError(f"HashMap test failed: {output!r}")
+            print("hashmap ok")
+            client.sendall(b"/bin/stdtest thread-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"threads ok" not in output:
+                raise RuntimeError(f"thread test failed: {output!r}")
+            client.sendall(b"/bin/stdtest stack-growth-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"stack growth ok" not in output:
+                raise RuntimeError(f"stack growth test failed: {output!r}")
+            client.sendall(b"/bin/stdtest thread-stress-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"thread stress ok" not in output:
+                raise RuntimeError(f"thread stress test failed: {output!r}")
+            client.sendall(b"/bin/stdtest sync-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"sync ok" not in output:
+                raise RuntimeError(f"sync test failed: {output!r}")
+            client.sendall(b"/bin/stdtest thread-exit-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"thread exit ok" not in output:
+                raise RuntimeError(f"thread exit test failed: {output!r}")
+            for command, expected in (
+                (b"catch-unwind-test", b"catch unwind ok"),
+                (b"thread-panic-join-test", b"thread panic join ok"),
+                (b"uncaught-thread-panic-test", b"uncaught thread panic survived"),
+            ):
+                client.sendall(b"/bin/stdtest " + command + b"\r\n")
+                output = _read_until(client, b"msh> ")
+                print(output.decode("utf-8", "replace"))
+                if expected not in output:
+                    raise RuntimeError(f"unwind test {command!r} failed: {output!r}")
             client.sendall(f"/bin/stdtest http-test {http_port}\r\n".encode())
             output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
@@ -278,28 +360,23 @@ def main():
                 raise RuntimeError(f"listener test failed: {output!r}")
             listener_thread.join(20)
             assert not listener_thread.is_alive() and not listener_errors, listener_errors
-            udp_thread.start()
-            client.sendall(f"/bin/stdtest udp-test {udp_port}\r\n".encode())
-            output = _read_until(client, b"msh> ")
+            with udp_peer() as port:
+                client.sendall(f"/bin/stdtest udp-test {port}\r\n".encode())
+                output = _read_until(client, b"msh> ")
             print(output.decode("utf-8", "replace"))
             if b"udp ok" not in output:
                 raise RuntimeError(f"UDP test failed: {output!r}")
-            udp_thread.join(20)
-            assert not udp_thread.is_alive() and not udp_errors, udp_errors
+            client.sendall(b"/bin/stdtest timeout-test\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"timeouts ok" not in output:
+                raise RuntimeError(f"timeout validation failed: {output!r}")
             client.sendall(b"/bin/stdhello-panic\r\n")
-            panic = _read_until(client, b"msh> ")
-            print(panic.decode("utf-8", "replace"))
-            if b"stdhello panic" not in panic:
-                raise RuntimeError(f"panic message missing: {panic!r}")
-            if not any(text in panic for text in (
-                b"Executable exited with an error",
-                b"Program ended with status ",
-                b"Program stopped by a fault",
-            )):
-                raise RuntimeError(f"panic did not report a nonzero exit: {panic!r}")
+            panic = _read_until(client, b"msh> ").decode("utf-8", "replace")
+            print(panic)
+            require_panic_exit(panic, "stdhello panic", 101)
     finally:
         http_listener.close()
-        udp_socket.close()
         try:
             _monitor(process, "quit")
         except (OSError, BrokenPipeError):

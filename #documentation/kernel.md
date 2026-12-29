@@ -36,8 +36,9 @@ See [Processes and threads](process.md) for scheduling and address spaces, and
 | [drivers/](../kernel/x64/src/drivers/) | PC hardware drivers |
 | [fs/](../kernel/x64/src/fs/) and [fat32.rs](../kernel/shared/src/fat32.rs) | FAT32 mounting, files, and directories |
 | [process/](../kernel/x64/src/process/) | Process memory, allocation, and page mapping |
-| [sched/mod.rs](../kernel/x64/src/sched/mod.rs) | PC context switches for the shared scheduler |
+| [sched/mod.rs](../kernel/x64/src/sched/mod.rs) | What the PC adds to the shared threads: stacks, page tables, the switch |
 | [shared sched.rs](../kernel/shared/src/sched.rs) | Scheduler rules shared with the Pi |
+| [shared switching.rs](../kernel/shared/src/switching.rs) | Starting, switching and ending threads, shared with the Pi |
 | [program/](../kernel/x64/src/program/) | Executable loading support |
 | [net/](../kernel/x64/src/net/) | PC network adapter and shared-stack integration |
 | [shell.rs](../kernel/x64/src/shell.rs) | Rust kernel shell and `K>` prompt |
@@ -134,7 +135,7 @@ For the whole system, see [Architecture](architecture.md).
 
 ## Reload
 
-`kernel reload FILE [SHA256]` starts another kernel without a reset. [kernel_reload.rs](../kernel/x64/src/kernel_reload.rs) reads the file into memory and checks the digest, when one is given, the size and the end mark. It then flushes the disk, leaves a graphics mode, masks the interrupt controllers, halts the USB controller and forbids every PCI device but the bridges to access memory. A short piece of code in low memory (`reload_trampoline` in [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm)) copies the image to 1 MiB, rebuilds the page tables of the pre-kernel and jumps into it.
+`kernel reload FILE [SHA256]` starts another kernel without a reset. [kernel_reload.rs](../kernel/x64/src/kernel_reload.rs) reads the file into memory and checks the digest, when one is given, the size and the end mark. An image which starts with the offset of its end mark must also end there. It then flushes the disk, leaves a graphics mode, masks the interrupt controllers, halts the USB controller and forbids every PCI device but the bridges to access memory. A short piece of code in low memory (`reload_trampoline` in [entry.asm](../kernel/x64/src/arch/x86_64/entry.asm)) copies the image to 1 MiB, rebuilds the page tables of the pre-kernel and jumps into it.
 
 - All programs end. Startup programs and modules start again as after a restart.
 - Nothing is written to the disk. After a reset the installed kernel starts. To keep a kernel, use `kernel install`.

@@ -31,6 +31,7 @@ const ICR: u32 = 0x00c0;
 
 const CTRL_RST: u32 = 1 << 26;
 const RCTL_EN: u32 = 1 << 1;
+const RCTL_MPE: u32 = 1 << 4; // IPv6 solicited-node multicast
 const RCTL_BAM: u32 = 1 << 15;
 const RCTL_SECRC: u32 = 1 << 26;
 const TCTL_EN: u32 = 1 << 1;
@@ -59,11 +60,13 @@ const BUFFER_SIZE: usize = 2048;
 
 // QEMU's fixed PC memory map; the PCI BAR itself remains dynamically discovered.
 mod qemu {
+    use crate::arch::x86_64::page_tables::KERNEL_PD;
+    pub use crate::arch::x86_64::page_tables::MMIO_PAGE_TABLE;
+
     pub const MMIO_VIRTUAL: u64 = 0x1800_0000;
-    pub const MMIO_PAGE_TABLE: u64 = 0x328000;
     pub const MMIO_PAGES: usize = 32;
     pub const PAGE_SIZE: u64 = 4096;
-    pub const PD_ADDRESS: *mut u64 = 0x72000 as *mut u64;
+    pub const PD_ADDRESS: *mut u64 = KERNEL_PD as *mut u64;
     pub const IDENTITY_MAP_END: u64 = 0x1000000;
 }
 use qemu::{
@@ -414,7 +417,7 @@ pub fn init() -> bool {
     write(TDLEN, (TX_COUNT * core::mem::size_of::<TxDescriptor>()) as u32);
     write(TDH, 0);
     write(TDT, 0);
-    write(RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+    write(RCTL, RCTL_EN | RCTL_MPE | RCTL_BAM | RCTL_SECRC);
     write(RDT, (RX_COUNT - 1) as u32);
     write(TCTL, TCTL_EN | TCTL_PSP | (0x10 << 4) | (64 << 12));
     write(TIPG, 10 | (8 << 10) | (6 << 20));

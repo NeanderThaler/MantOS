@@ -704,6 +704,26 @@ mod tests {
     }
 
     #[test]
+    fn streaming_refuses_segments_outside_the_program_ranges() {
+        for address in [0x10_0000, 0x4f_fffc, 0x60_0000, 0x1010_0000] {
+            let mut bytes = image(1);
+            put_u64(&mut bytes, 24, address);
+            put_u64(&mut bytes, PROGRAM_OFFSET + 16, address);
+            put_u64(&mut bytes, PROGRAM_OFFSET + 48, 4);
+            let entries = [crate::files::RamEntry::file("program", &bytes)];
+            let mut fs = crate::files::RamFileSystem::new(&entries);
+            let mut prepared = 0;
+            assert!(load_stream(
+                |offset, output| fs.read_range("program", offset, output),
+                0x400000, 0x500000, 0x10000000, 0x100000,
+                |_, _| { prepared += 1; true },
+                |_, load| load(&mut [0; 4096]),
+            ).is_none(), "{address:#x}");
+            assert_eq!(prepared, 0);
+        }
+    }
+
+    #[test]
     fn streaming_refuses_short_reads_and_write_failures() {
         let bytes = image(1);
         let entries = [crate::files::RamEntry::file("program", &bytes)];

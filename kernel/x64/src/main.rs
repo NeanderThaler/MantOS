@@ -21,11 +21,13 @@ mod program;
 mod random;
 mod sched;
 mod shell;
+mod wifi;
 
 #[cfg(any(test, not(target_os = "none")))]
 mod host_stubs;
 
 use drivers::{ata::AtaDrive, serial, timer, vga};
+use mantos_core::files::FileSystem;
 
 extern "C" fn shell_thread() {
     shell::run();
@@ -69,7 +71,6 @@ extern "C" fn kernel_main() -> ! {
     serial::init();
     let selected_set = unsafe { core::ptr::read_volatile(0x9004 as *const u16) };
     kernel_update::initialize_early(selected_set);
-    arch::x86_64::boot::set_kernel_set(selected_set);
     serial::write_str("boot: kernel set=");
     if selected_set & kernel_update::RELOADED_BIT != 0 {
         serial::write_str("(started by reload) ");
@@ -149,7 +150,7 @@ extern "C" fn kernel_main() -> ! {
     };
     let fat_ok = if fat_ok {
         fs::file_system()
-            .and_then(|mut fat| fat.read_file("KERNEL.SYS", &mut file_data))
+            .and_then(|mut fat| fat.read("KERNEL.SYS", &mut file_data))
             .is_some()
     } else {
         false

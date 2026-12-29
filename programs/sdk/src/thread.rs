@@ -10,9 +10,11 @@ use crate::target::{
 
 use crate::{
     SYS_FUTEX_WAIT, SYS_FUTEX_WAKE, SYS_THREAD_EXIT, SYS_THREAD_NUMBER, SYS_THREAD_START,
+    SYS_THREAD_START_GROW,
 };
 
 const PAGE_SIZE: usize = 4096;
+const THREAD_START_GROW_VERSION: usize = 1;
 
 static THREADED: AtomicBool = AtomicBool::new(false);
 
@@ -22,6 +24,38 @@ struct Start {
     stack_top: usize,
     argument: usize,
     thread_pointer: usize,
+    stack_bytes: usize,
+}
+
+#[repr(C)]
+struct LegacyStart {
+    entry: usize,
+    stack_top: usize,
+    argument: usize,
+    thread_pointer: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grow_and_legacy_records_keep_their_word_layouts() {
+        assert_eq!(core::mem::size_of::<Start>(), 5 * core::mem::size_of::<usize>());
+        assert_eq!(
+            core::mem::size_of::<LegacyStart>(),
+            4 * core::mem::size_of::<usize>()
+        );
+        let start = Start {
+            entry: 1,
+            stack_top: 2,
+            argument: 3,
+            thread_pointer: 4,
+            stack_bytes: 2 * PAGE_SIZE | THREAD_START_GROW_VERSION,
+        };
+        assert_eq!(start.stack_bytes & 0xfff, THREAD_START_GROW_VERSION);
+        assert_eq!(start.stack_bytes & !0xfff, 2 * PAGE_SIZE);
+    }
 }
 
 /// A running thread and the user stack belonging to it.
@@ -69,11 +103,30 @@ extern "C" fn thread_entry(call: usize) {
     exit_thread(join);
 }
 
-/// Starts a function on a new stack in this program's address space.
+/// Starts a function on a bounded stack in this program's address space. The
+/// guard page stays closed while the remaining stack pages grow on demand.
 pub fn spawn(
     function: extern "C" fn(usize),
     argument: usize,
     stack_bytes: usize,
+) -> Result<Thread, i64> {
+    spawn_impl(function, argument, stack_bytes, true)
+}
+
+/// Starts with the original fixed mapping and four-word start record.
+pub fn spawn_legacy(
+    function: extern "C" fn(usize),
+    argument: usize,
+    stack_bytes: usize,
+) -> Result<Thread, i64> {
+    spawn_impl(function, argument, stack_bytes, false)
+}
+
+fn spawn_impl(
+    function: extern "C" fn(usize),
+    argument: usize,
+    stack_bytes: usize,
+    grow: bool,
 ) -> Result<Thread, i64> {
     mark_threaded();
     let Some(stack_bytes) = stack_bytes
@@ -82,14 +135,32 @@ pub fn spawn(
     else {
         return Err(-1);
     };
-    let stack = crate::memory_map(stack_bytes);
-    if stack <= 0 {
-        return Err(stack);
+    let mapping_bytes = if grow {
+        stack_bytes.checked_add(2 * PAGE_SIZE)
+    } else {
+        stack_bytes.checked_add(PAGE_SIZE)
+    };
+    let Some(mapping_bytes) = mapping_bytes else {
+        return Err(-1);
+    };
+    let initial_bytes = if grow { 3 * PAGE_SIZE } else { mapping_bytes };
+    let mapping = crate::memory_map(initial_bytes);
+    if mapping <= 0 {
+        return Err(mapping);
     }
-    let stack = stack as usize;
-    let call = stack;
-    let tls = stack + 3 * core::mem::size_of::<usize>();
-    let join = stack + 4 * core::mem::size_of::<usize>();
+    let mapping = mapping as usize;
+    let (guard, stack, call) = if grow {
+        (mapping + PAGE_SIZE, mapping + 2 * PAGE_SIZE, mapping)
+    } else {
+        (mapping, mapping + PAGE_SIZE, mapping + PAGE_SIZE)
+    };
+    let result = crate::memory_guard(guard);
+    if result < 0 {
+        let _ = crate::memory_unmap(mapping, initial_bytes);
+        return Err(result);
+    }
+    let tls = call + 3 * core::mem::size_of::<usize>();
+    let join = call + 4 * core::mem::size_of::<usize>();
     unsafe {
         (call as *mut usize).write(function as usize);
         (call as *mut usize).add(1).write(argument);
@@ -97,21 +168,32 @@ pub fn spawn(
         (tls as *mut usize).write(tls);
         (join as *mut u32).write(1);
     }
-    let start = Start {
-        entry: thread_entry as *const () as usize,
-        stack_top: stack + stack_bytes,
-        argument: call,
-        thread_pointer: tls,
+    let number = if grow {
+        let start = Start {
+            entry: thread_entry as *const () as usize,
+            stack_top: stack + stack_bytes,
+            argument: call,
+            thread_pointer: tls,
+            stack_bytes: stack_bytes | THREAD_START_GROW_VERSION,
+        };
+        signed_result(syscall1(SYS_THREAD_START_GROW, ptr(&start)))
+    } else {
+        let start = LegacyStart {
+            entry: thread_entry as *const () as usize,
+            stack_top: stack + stack_bytes,
+            argument: call,
+            thread_pointer: tls,
+        };
+        signed_result(syscall1(SYS_THREAD_START, ptr(&start)))
     };
-    let number = signed_result(syscall1(SYS_THREAD_START, ptr(&start)));
     if number < 0 {
-        crate::memory_unmap(stack, stack_bytes);
+        let _ = crate::memory_unmap(mapping, initial_bytes);
         return Err(number);
     }
     Ok(Thread {
         number: number as usize,
-        stack,
-        stack_bytes,
+        stack: mapping,
+        stack_bytes: mapping_bytes,
         join,
     })
 }

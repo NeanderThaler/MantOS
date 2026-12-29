@@ -194,6 +194,7 @@ def _check_thread_ends(telnet_port):
     with _telnet(telnet_port, 30) as client:
         for command, expected in (
             (b"threads-fault", b"Program stopped by a fault"),
+            (b"stack-overflow", b"Program stopped by a fault"),
             (b"threads-exit", b"Program ended with status 7"),
         ):
             client.sendall(b"worker " + command + b"\r\n")
@@ -520,6 +521,124 @@ def _check_modules(telnet_port, web_port):
     print("PASS: module crash, hang, failed start, fallback, stop, replacement, and web service")
 
 
+def _memory_used(shell):
+    shell.sendall(b"top\r\n")
+    output = _read_until(shell, b"top> ")
+    shell.sendall(b"quit\r\n")
+    _read_until(shell, b"msh> ")
+    return int(re.search(rb"Mem pool: (\d+)", output)[1])
+
+
+def _check_usb_module(qemu, run_dir, disk, port, telnet_port, timeout):
+    """A module drives a USB serial adapter, which `devices.yml` gives to it."""
+    copy = run_dir / "usb.img"
+    shutil.copy(disk, copy)
+    for name, text in (("modules.yml", "modules:\n  - test-module\n"),
+                       ("devices.yml", "test-module: usb 0403:6001\n")):
+        (run_dir / name).write_text(text)
+        _mcopy(copy, str(run_dir / name), f"::/MantOS/conf/{name}")
+    serial = run_dir / "serial-usb.log"
+    # QEMU plugs the adapter in only while its other end is open, so this end
+    # listens before QEMU starts.
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    server.settimeout(timeout)
+    adapter = "usb-serial,id=adapter,bus=xhci.0,chardev=line"
+    command = _qemu_command(qemu, serial, copy, port, telnet_port) + [
+        "-device", "qemu-xhci,id=xhci",
+        "-chardev", f"socket,id=line,host=127.0.0.1,port={server.getsockname()[1]}",
+        "-device", adapter,
+    ]
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+
+    def wait(start, needle, description):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return _wait_serial(serial, process, deadline,
+                                    lambda data: needle in data[start:], description)
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+    try:
+        line, _ = server.accept()
+        wait(0, b"for module test-module", "the adapter to be given to the module")
+        wait(0, b"DHCP: lease acquired", "the network")
+        with line, _telnet(telnet_port, 30) as shell:
+            line.settimeout(10)
+
+            def ask(request, expected):
+                shell.sendall(b"messages module-call " + request + b"\r\n")
+                output = _read_until(shell, b"msh> ")
+                if expected not in output:
+                    raise RuntimeError(f"{request!r} got {output!r}, not {expected!r}")
+
+            def both_ways(text):
+                ask(b"usb-send", b"usb sent 16")
+                _read_until(line, b"from the module\n")
+                ask(b"usb-listen", b"usb listening")
+                line.sendall(text + b"\n")
+                ask(b"usb-receive", b"usb got " + text)
+
+            def shell_command(command, expected):
+                shell.sendall(command + b"\r\n")
+                output = _read_until(shell, b"msh> ")
+                if expected not in output:
+                    raise RuntimeError(f"{command!r} got {output!r}")
+
+            _module_call(shell, b"version", b"current")
+            ask(b"usb-open", b"usb open 0403:6001 endpoints 2")
+            ask(b"usb-control", b"usb control 2")
+            ask(b"usb-refused", b"usb error -1")
+            both_ways(b"from the host")
+            shell_command(b"/bin/testmodule usb-probe", b"usb probe: error -2")
+            print("PASS: a module opens its USB device; bulk and control work; others are refused")
+
+            used = []
+            for number in range(8):
+                if number == 0:
+                    ask(b"crash", b"")
+                    _module_call(shell, b"version", b"fallback")
+                shell_command(b"module stop test-module", b"")
+                shell_command(b"module start test-module", b"")
+                _module_call(shell, b"version", b"current")
+                ask(b"usb-open", b"usb open 0403:6001")
+                both_ways(b"round %d" % number)
+                used.append(_memory_used(shell))
+            # One leaked page set per round would be 64 KiB and more.
+            if used[-1] > used[1] + 64:
+                raise RuntimeError(f"restarts leaked memory: {used} KiB in use")
+            print("PASS: a killed or stopped module gives its USB device back without leaking")
+
+            ask(b"usb-reset", b"usb reset done")
+            both_ways(b"after the reset")
+            start = serial.stat().st_size
+            _monitor(process, "device_del adapter")
+            wait(start, b"was unplugged", "the kernel to notice the unplugging")
+            ask(b"usb-send", b"usb error -5")
+            start = serial.stat().st_size
+            _monitor(process, "device_add " + adapter)
+            _module_call(shell, b"usb-open", b"usb open 0403:6001")
+            both_ways(b"after replugging")
+            ask(b"usb-close", b"usb closed")
+            if _memory_used(shell) > used[1] + 64:
+                raise RuntimeError("unplugging and replugging leaked memory")
+            print("PASS: reset, unplugging and replugging of a module's USB device")
+        _monitor(process, "quit")
+        process.wait(timeout=5)
+    except Exception:
+        if serial.exists():
+            print(serial.read_text(errors="replace")[-8000:])
+        raise
+    finally:
+        server.close()
+        _stop_process(process)
+        process.stdin.close()
+
+
 def _add_many_files(disk, directory):
     """Put more than one old listing buffer of entries on the test disk."""
     subprocess.run(["mmd", "-i", f"{disk}@@1048576", "::/many"], check=True)
@@ -776,7 +895,11 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
     _mcopy(copy, str(kernel), "::/reload.bin")
     # A whole image which only halts with interrupts off.
     hang = run_dir / "hang.bin"
-    hang.write_bytes(b"\xfa\xf4\xeb\xfdMNTOSEND")
+    end_offset = 20
+    hang.write_bytes(
+        b"\xe9\x0b\0\0\0" + b"\0" * 3 + end_offset.to_bytes(8, "little")
+        + b"\xfa\xf4\xeb\xfdMNTOSEND"
+    )
     _mcopy(copy, str(hang), "::/hang.bin")
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
@@ -800,6 +923,12 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
         wait(0, prompt, "the first prompt")
         wait(0, b"DHCP: lease acquired", "the DHCP lease")
         time.sleep(1)
+        if only == "usb":
+            _monitor(process, "quit")
+            process.wait(timeout=5)
+            process.stdin.close()
+            _check_usb_module(qemu, run_dir, copy, port, telnet_port, timeout)
+            return
         if only == "watchdog":
             _monitor(process, "quit")
             process.wait(timeout=5)
@@ -912,6 +1041,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
         process.stdin.close()
         _check_watchdog(qemu, run_dir, copy, port, telnet_port, timeout)
         print("PASS: the watchdog ends a reloaded kernel which hangs")
+        _check_usb_module(qemu, run_dir, copy, port, telnet_port, timeout)
         _write_startup_list(copy, run_dir)
         serial = run_dir / "serial-startup-list.log"
         command = _qemu_command(qemu, serial, copy, port, telnet_port)
@@ -974,7 +1104,7 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per step")
     parser.add_argument("--artifacts", type=Path)
-    parser.add_argument("--only", choices=["reload", "watchdog"], help="run one check after the start")
+    parser.add_argument("--only", choices=["reload", "watchdog", "usb"], help="run one check after the start")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
         try:

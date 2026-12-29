@@ -161,6 +161,9 @@ def checksum(data):
 class Neighbor:
     """Another computer on the network of the Pi. Counts what it got."""
 
+    udp_handler = None
+    ipv6_handler = None
+
     def __init__(self, directory):
         self.path = directory / "network"
         self.server = socket.socket(socket.AF_UNIX)
@@ -218,6 +221,8 @@ class Neighbor:
             if frame[12:14] == b"\x08\x06" and frame[20:22] == b"\0\1":
                 if frame[38:42] == NEIGHBOR:
                     self.send(0x806, frame[14:20] + b"\0\2" + NEIGHBOR_MAC + NEIGHBOR + PI_MAC + PI)
+            elif frame[12:14] == b"\x86\xdd" and self.ipv6_handler is not None:
+                self.ipv6_handler(frame)
             elif frame[:6] == NEIGHBOR_MAC and frame[12:14] == struct.pack(">H", kind):
                 return frame[14:]
 
@@ -228,6 +233,8 @@ class Neighbor:
             assert packet[12:20] == PI + NEIGHBOR and checksum(packet[:20]) == 0, packet.hex()
             if packet[9] == protocol:
                 return packet[20:size]
+            if packet[9] == 17 and self.udp_handler is not None:
+                self.udp_handler(packet[20:size])
 
     def resolve(self):
         ask = bytes((0, 1, 8, 0, 6, 4, 0, 1)) + NEIGHBOR_MAC + NEIGHBOR + bytes(6) + PI
@@ -378,6 +385,7 @@ class Neighbor:
             print("PI PIPE/WAIT THREADS: ok")
         for command, expected in (
             (b"threads-fault", b"Program stopped by a fault"),
+            (b"stack-overflow", b"Program stopped by a fault"),
             (b"threads-exit", b"Program ended with status 7"),
         ):
             telnet.send(b"worker " + command + b"\r\n")

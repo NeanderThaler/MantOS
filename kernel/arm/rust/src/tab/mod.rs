@@ -7,9 +7,12 @@
 
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub(crate) mod board;
+pub mod audio;
 pub mod battery;
+pub mod battery_guard;
 pub mod buttons;
 pub mod card_files;
+pub mod charger;
 pub mod cpu;
 pub mod display;
 pub mod g2d;
@@ -22,6 +25,8 @@ pub mod keyboard;
 pub mod mct;
 pub mod pointer;
 pub mod ram_console;
+// Only the tablet's hardware code uses all of it.
+#[cfg_attr(not(any(target_arch = "arm", test)), allow(dead_code))]
 pub mod reload;
 pub mod reload_image;
 pub mod screen;
@@ -31,10 +36,10 @@ pub mod sdmmc;
 pub mod storage;
 pub mod touch;
 pub mod usb_cdc;
-#[cfg(all(target_arch = "arm", feature = "tab"))]
+#[cfg(any(test, all(target_arch = "arm", feature = "tab")))]
 mod usb_dwc3;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
-pub(crate) mod usb_power;
+pub mod usb_power;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod usb_serial;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
@@ -94,7 +99,7 @@ pub(crate) mod mock {
     use super::Registers;
 
     /// A register bank which remembers every write.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     pub struct Bank {
         pub values: BTreeMap<usize, u32>,
         pub writes: Vec<(usize, u32)>,

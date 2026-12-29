@@ -19,9 +19,11 @@ KERNEL64_ELF = $(KERNEL64_DIR)/target/x86_64-unknown-none/release/mantos64
 KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
-KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
+KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/drivers/*/*.rs $(KERNEL64_DIR)/src/drivers/*/*/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
 SHARED_RS_SOURCES = $(wildcard kernel/shared/src/*.rs kernel/shared/src/net/*.rs)
 SHARED_MANIFEST = kernel/shared/Cargo.toml kernel/shared/Cargo.lock
+# Crates of drivers which a kernel and a program can use.
+DRIVER_SOURCES = $(wildcard drivers/*/src/*.rs drivers/*/src/*/*.rs drivers/*/*.rs drivers/*/Cargo.toml)
 
 MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
@@ -68,10 +70,17 @@ CALCULATOR_ELF = $(CALCULATOR_DIR)/target/x86_64-unknown-none/release/calculator
 CALCULATOR_ENTRY = $(CALCULATOR_DIR)/target/entry.o
 CALCULATOR_RS_SOURCES = $(wildcard $(CALCULATOR_DIR)/src/*.rs $(CALCULATOR_DIR)/../sdk/src/*.rs $(CALCULATOR_DIR)/../gui/src/*.rs)
 
+DESKTOP_COMMON_SOURCES = $(wildcard programs/desktop-common/src/*.rs) programs/desktop-common/Cargo.toml programs/desktop-common/Cargo.lock
+
 NOTEPAD_DIR = programs/notepad
 NOTEPAD_ELF = $(NOTEPAD_DIR)/target/x86_64-unknown-none/release/notepad
 NOTEPAD_ENTRY = $(NOTEPAD_DIR)/target/entry.o
-NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs)
+NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
+
+EXPLORER_DIR = programs/explorer
+EXPLORER_ELF = $(EXPLORER_DIR)/target/x86_64-unknown-none/release/explorer
+EXPLORER_ENTRY = $(EXPLORER_DIR)/target/entry.o
+EXPLORER_RS_SOURCES = $(wildcard $(EXPLORER_DIR)/src/*.rs $(EXPLORER_DIR)/../sdk/src/*.rs $(EXPLORER_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
 
 WIFI_DIR = programs/wifi
 WIFI_ELF = $(WIFI_DIR)/target/x86_64-unknown-none/release/wifi
@@ -120,7 +129,6 @@ DEMO_RS_SOURCES = $(wildcard $(DEMO_DIR)/src/*.rs $(DEMO_DIR)/../sdk/src/*.rs)
 WEBSERVER_DIR = programs/webserver
 WEBSERVER_ELF = $(WEBSERVER_DIR)/target/x86_64-unknown-none/release/webserver
 WEBSERVER_ENTRY = $(WEBSERVER_DIR)/target/entry.o
-WEBSERVER_RS_SOURCES = $(wildcard $(WEBSERVER_DIR)/src/*.rs $(WEBSERVER_DIR)/../sdk/src/*.rs)
 
 FILESERVER_DIR = programs/fileserver
 FILESERVER_ELF = $(FILESERVER_DIR)/target/x86_64-unknown-none/release/fileserver
@@ -161,12 +169,12 @@ boot_stage2: boot/stage2/boot_stage2.bin
 
 bootkernel: boot/stage2/bootkernel.bin kernel.bin
 	cat $^ > kernel.sys
-	python3 tools/check_boot_sizes.py boot/stage2/bootkernel.bin
+	python3 tools/check_boot_sizes.py boot/stage2/bootkernel.bin kernel.bin kernel.sys
 
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
-.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check arm-hid
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check
 arm-build:
 	python3 kernel/arm/rust/build.py
 
@@ -205,9 +213,6 @@ arm-check:
 arm-display:
 	python3 kernel/arm/rust/build.py --display
 
-arm-hid:
-	python3 kernel/arm/rust/build.py --hid
-
 arm-display-check:
 	python3 kernel/arm/rust/build.py --display --check
 
@@ -241,7 +246,7 @@ qemu-regression: kernel64_image
 $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 	nasm -f elf64 $< -o $@
 
-$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(wildcard $(KERNEL64_DIR)/assets/*.dat) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
+$(KERNEL64_ELF): $(KERNEL64_RS_SOURCES) $(wildcard $(KERNEL64_DIR)/assets/*.dat) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(DRIVER_SOURCES) $(KERNEL64_ENTRY) $(KERNEL64_DIR)/linker.ld $(KERNEL64_DIR)/build.rs $(KERNEL64_DIR)/Cargo.toml $(KERNEL64_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(KERNEL64_DIR) && cargo build --release --locked
 
@@ -351,8 +356,18 @@ $(NOTEPAD_ENTRY): $(NOTEPAD_DIR)/../sdk/src/entry.asm
 	mkdir -p $(NOTEPAD_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/.cargo/config.toml
+$(NOTEPAD_ELF): $(NOTEPAD_RS_SOURCES) $(NOTEPAD_ENTRY) $(NOTEPAD_DIR)/../sdk/linker.ld $(NOTEPAD_DIR)/Cargo.toml $(NOTEPAD_DIR)/Cargo.lock $(NOTEPAD_DIR)/.cargo/config.toml
 	cd $(NOTEPAD_DIR) && cargo build --release --locked
+
+.PHONY: explorer_image
+explorer_image: $(EXPLORER_ELF)
+
+$(EXPLORER_ENTRY): $(EXPLORER_DIR)/../sdk/src/entry.asm
+	mkdir -p $(EXPLORER_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(EXPLORER_ELF): $(EXPLORER_RS_SOURCES) $(EXPLORER_ENTRY) $(EXPLORER_DIR)/../sdk/linker.ld $(EXPLORER_DIR)/Cargo.toml $(EXPLORER_DIR)/Cargo.lock $(EXPLORER_DIR)/.cargo/config.toml
+	cd $(EXPLORER_DIR) && cargo build --release --locked
 
 .PHONY: wifi_image
 wifi_image: $(WIFI_ELF)
@@ -443,14 +458,15 @@ $(DEMO_ENTRY): $(DEMO_DIR)/../sdk/src/entry.asm
 $(DEMO_ELF): $(DEMO_RS_SOURCES) $(DEMO_ENTRY) $(DEMO_DIR)/../sdk/linker.ld $(DEMO_DIR)/Cargo.toml $(DEMO_DIR)/.cargo/config.toml
 	cd $(DEMO_DIR) && cargo build --release --locked
 
-.PHONY: webserver_image
+# Cargo tracks the documentation tree, including new and deleted guides.
+.PHONY: webserver_image $(WEBSERVER_ELF)
 webserver_image: $(WEBSERVER_ELF)
 
 $(WEBSERVER_ENTRY): $(WEBSERVER_DIR)/../sdk/src/entry.asm
 	mkdir -p $(WEBSERVER_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(WEBSERVER_ELF): $(WEBSERVER_RS_SOURCES) $(WEBSERVER_ENTRY) $(WEBSERVER_DIR)/../sdk/linker.ld $(WEBSERVER_DIR)/Cargo.toml $(WEBSERVER_DIR)/.cargo/config.toml
+$(WEBSERVER_ELF): $(WEBSERVER_ENTRY) $(WEBSERVER_DIR)/../sdk/linker_large.ld $(WEBSERVER_DIR)/Cargo.toml $(WEBSERVER_DIR)/.cargo/config.toml
 	cd $(WEBSERVER_DIR) && cargo build --release --locked
 
 .PHONY: fileserver_image
@@ -511,23 +527,30 @@ PC_DISK_INPUTS := $(shell python3 -c 'import glob,json; m=json.load(open("$(PC_D
 copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image $(PC_DISK_PROGRAM_TARGETS) $(PC_DISK_INPUTS)
 	@if [ -f mantoshdd.img ]; then python3 tools/make_disk.py --update --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); else python3 tools/make_disk.py --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); fi
 
-# '--oformat binary' deletes all symbols as a collateral, so we don't need
-# to 'strip' them manually on this case
-kernel.bin: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --Map kernel.map --oformat binary
+# Keep one ELF as the source of both the debug symbols and the raw boot image.
+kernel.bin: kernel.elf
+	objcopy -O binary $< $@
 
-kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld
-	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --Map kernel.map
+kernel.elf: boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} boot/kernelCpp/linker.ld Makefile
+	${LD} -o $@ boot/kernelCpp/kernel_entry.o boot/kernelCpp/bios_disk.o boot/kernelCpp/long_mode.o ${OBJ} -T boot/kernelCpp/linker.ld --gc-sections --Map kernel.map
 
 
 run: os-image.bin
 	qemu-system-i386 -fda os-image.bin -hda hdd0_fat32.img -serial file:serial.log -boot d
 
+QEMU_USER_NET = user,id=net0,ipv4=on,ipv6=on,ipv6-prefix=fd42:6::,ipv6-prefixlen=64,ipv6-host=fd42:6::2
+QEMU_NETWORK = -netdev $(QEMU_USER_NET),hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:2323-:23 -device e1000,netdev=net0
+
+.PHONY: qemu-ipv6-check
+qemu-ipv6-check: boot_stage1 boot_stage2 bootkernel copystuff
+	python3 tools/ipv6_user_qemu_test.py --network "$(QEMU_USER_NET)"
+	python3 tools/std/ipv6.py --disk mantoshdd.img
+
 runMant: boot_stage1 boot_stage2 bootkernel copystuff
-	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log -netdev user,id=net0,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:2323-:23 -device e1000,netdev=net0
+	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log $(QEMU_NETWORK)
 
 runDebug: boot_stage1 boot_stage2 bootkernel kernel.elf copystuff
-	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log -netdev user,id=net0,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:2323-:23 -device e1000,netdev=net0 -s -S &
+	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log $(QEMU_NETWORK) -s -S &
 	${GDB} -ex "file kernel.elf" -ex "target remote localhost:1234"
 
 emptyDiskImage:

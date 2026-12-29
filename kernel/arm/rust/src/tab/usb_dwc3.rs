@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(dead_code))]
+
 //! The DesignWare USB3 controller "DRD0" of the Exynos 5420 as a high speed USB
 //! device, polled without interrupts. The sequences follow Samsung's kernel
 //! (exynos-ss-udc, exynos-drd and the PHY setup) and the data book's event and
@@ -11,9 +13,49 @@ use core::fmt::Write;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use super::usb_cdc::{Action, Cdc, Setup, BULK_IN, BULK_OUT, EP0_PACKET, NOTIFY_IN, NOTIFY_PACKET};
+#[cfg(not(test))]
 use super::usb_power::{delay, micros};
 use super::{cpu, Mmio, Registers};
+#[cfg(not(test))]
 use crate::console::Console;
+
+#[cfg(test)]
+fn delay(_: u32) {}
+
+#[cfg(test)]
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+#[cfg(test)]
+static NOW: AtomicU32 = AtomicU32::new(0);
+#[cfg(test)]
+static PAUSES: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(test)]
+fn micros() -> u32 {
+    NOW.fetch_add(1000, Relaxed)
+}
+
+/// Lets other kernel work run during recovery. The port's BUSY guard prevents
+/// a switched thread from re-entering this driver.
+#[cfg(not(test))]
+fn pause() {
+    crate::interrupts::handle_pending();
+}
+
+#[cfg(test)]
+fn pause() {
+    PAUSES.fetch_add(1, Relaxed);
+}
+
+#[cfg(test)]
+struct Console;
+
+#[cfg(test)]
+impl core::fmt::Write for Console {
+    fn write_str(&mut self, _: &str) -> core::fmt::Result {
+        Ok(())
+    }
+}
 
 const BASE: usize = 0x1200_0000;
 const PHY_BASE: usize = 0x1210_0000;
@@ -49,6 +91,7 @@ const PHY_SOFT_RESET: u32 = 1 << 31;
 const GCTL_DEVICE: u32 = 1500 << 19 | 1 << 16 | 2 << 12;
 const DCTL_RUN: u32 = 1 << 31;
 const DCTL_SOFT_RESET: u32 = 1 << 30;
+const DEVCTRLHLT: u32 = 1 << 22;
 /// High speed, 3 receive buffers, periodic frame interval 2.
 const DCFG_HIGH_SPEED: u32 = 3 << 17 | 2 << 10;
 const DCFG_ADDRESS: u32 = 0x7f << 3;
@@ -134,6 +177,7 @@ static mut DMA: Dma = Dma {
 /// writes a buffer only while the controller does not own it, so nothing of the
 /// controller's data is overwritten.
 fn flush(address: usize, length: usize) {
+    #[cfg(target_arch = "arm")]
     for line in (address & !63..address + length).step_by(64) {
         // SAFETY: Cleaning and invalidating a mapped line keeps the data.
         unsafe {
@@ -141,6 +185,8 @@ fn flush(address: usize, length: usize) {
                 options(nostack, preserves_flags));
         }
     }
+    #[cfg(not(target_arch = "arm"))]
+    let _ = (address, length);
     cpu::dsb();
 }
 
@@ -190,8 +236,8 @@ pub struct Counters {
     pub errors: u32,
 }
 
-pub struct Dwc3 {
-    core: Mmio,
+pub struct Dwc3<R = Mmio> {
+    core: R,
     next_event: usize,
     control: Control,
     /// Resource indices of running bulk transfers.
@@ -203,6 +249,8 @@ pub struct Dwc3 {
     logged: u32,
     links: u32,
     pub counters: Counters,
+    /// A failed transfer teardown needs a controller reset before DMA is reused.
+    recovery: bool,
 }
 
 /// Resets the PHY and sets it up, as Samsung's kernel does for this chip.
@@ -241,9 +289,25 @@ fn initialize_phy(phy: &mut Mmio) {
     phy.sync();
 }
 
-fn set(registers: &mut Mmio, offset: usize, clear: u32, bits: u32) {
+fn set<R: Registers>(registers: &mut R, offset: usize, clear: u32, bits: u32) {
     let value = registers.read(offset);
     registers.write(offset, value & !clear | bits);
+}
+
+fn wait_for<R: Registers>(registers: &mut R, offset: usize, mask: u32, set: bool) -> bool {
+    let start = micros();
+    while (registers.read(offset) & mask != 0) != set {
+        if offset == DSTS && set {
+            // New events can otherwise prevent the controller from halting.
+            let pending = registers.read(GEVNTCOUNT);
+            registers.write(GEVNTCOUNT, pending);
+        }
+        if micros().wrapping_sub(start) > 100_000 {
+            return false;
+        }
+        pause();
+    }
+    true
 }
 
 fn log_registers(core: &Mmio, phy: &Mmio, when: &str) {
@@ -267,19 +331,49 @@ fn log_registers(core: &Mmio, phy: &Mmio, when: &str) {
 }
 
 /// Takes the controller off the bus and ends its writing to memory, for a
-/// kernel which starts without a reset.
-pub fn stop() {
-    // SAFETY: The registers are mapped at their addresses.
-    let mut core = unsafe { Mmio::new(BASE) };
-    if core.read(GSNPSID) >> 16 != 0x5533 {
-        return;
-    }
+/// kernel which starts without a reset. Returns whether its DMA was released.
+fn stop_controller<R: Registers>(mut core: R) -> bool {
     core.write(DCTL, DCTL_SOFT_RESET);
     let start = micros();
-    while core.read(DCTL) & DCTL_SOFT_RESET != 0 && micros().wrapping_sub(start) < 100_000 {}
+    loop {
+        if core.read(DCTL) & DCTL_SOFT_RESET == 0 {
+            return true;
+        }
+        if micros().wrapping_sub(start) >= 100_000 {
+            return false;
+        }
+    }
 }
 
-impl Dwc3 {
+/// Stops USB, or returns `false` if the controller still owns DMA memory.
+pub fn stop() -> bool {
+    // SAFETY: The registers are mapped at their addresses.
+    let core = unsafe { Mmio::new(BASE) };
+    if core.read(GSNPSID) >> 16 != 0x5533 {
+        return true;
+    }
+    stop_controller(core)
+}
+
+fn setup_events<R: Registers>(core: &mut R) {
+    // SAFETY: The controller is stopped, so it uses none of `DMA`.
+    let events = unsafe {
+        let events = addr_of_mut!(DMA.events);
+        write_volatile(events, [0; EVENTS]);
+        events as usize
+    };
+    flush(events, EVENTS * 4);
+    core.write(GEVNTADRHI, 0);
+    core.write(GEVNTADRLO, events as u32);
+    // Polled, so the interrupt stays masked.
+    core.write(GEVNTSIZ, 1 << 31 | (EVENTS * 4) as u32);
+    let pending = core.read(GEVNTCOUNT);
+    core.write(GEVNTCOUNT, pending);
+    core.write(DCFG, DCFG_HIGH_SPEED);
+    core.write(DEVTEN, DEVICE_EVENTS);
+}
+
+impl Dwc3<Mmio> {
     /// Resets the controller and PHY and appears on the bus. The clock and PHY
     /// power must be on; see `usb_power.rs`. Returns `None` if the controller is
     /// not there or does not answer. Call once.
@@ -325,29 +419,26 @@ impl Dwc3 {
                 return None;
             }
         }
+        core.sync();
+
         // The FIFOs as Samsung's kernel runs them.
         for (number, size) in [0x0000_0042, 0x0042_0184, 0x01c6_0184].into_iter().enumerate() {
             core.write(GTXFIFOSIZ + 4 * number, size);
         }
         core.write(GRXFIFOSIZ, 0x185);
+        setup_events(&mut core);
 
-        // SAFETY: The controller is stopped, so it uses none of `DMA`.
-        let events = unsafe {
-            let events = addr_of_mut!(DMA.events);
-            write_volatile(events, [0; EVENTS]);
-            events as usize
-        };
-        flush(events, EVENTS * 4);
-        core.write(GEVNTADRHI, 0);
-        core.write(GEVNTADRLO, events as u32);
-        // Polled, so the interrupt stays masked.
-        core.write(GEVNTSIZ, 1 << 31 | (EVENTS * 4) as u32);
-        let pending = core.read(GEVNTCOUNT);
-        core.write(GEVNTCOUNT, pending);
-        core.write(DCFG, DCFG_HIGH_SPEED);
-        core.write(DEVTEN, DEVICE_EVENTS);
+        let mut this = Self::new(core);
+        this.start_endpoints()?;
+        delay(10_000);
+        log_registers(&this.core, &phy, "running");
+        Some(this)
+    }
+}
 
-        let mut this = Self {
+impl<R: Registers + Clone> Dwc3<R> {
+    fn new(core: R) -> Self {
+        Self {
             core,
             next_event: 0,
             control: Control {
@@ -364,20 +455,68 @@ impl Dwc3 {
             logged: 0,
             links: 0,
             counters: Counters::default(),
-        };
-        this.command(0, START_CONFIG, [0; 3])?;
-        for endpoint in [0, 1] {
-            this.configure_endpoint(endpoint, 0, EP0_PACKET, 0, 0)?;
+            recovery: false,
         }
-        this.core.write(DALEPENA, 0b11);
-        this.expect_setup();
-        this.control.active?;
+    }
+
+    fn start_endpoints(&mut self) -> Option<()> {
+        self.command(0, START_CONFIG, [0; 3])?;
+        for endpoint in [0, 1] {
+            self.configure_endpoint(endpoint, 0, EP0_PACKET, 0, 0)?;
+        }
+        self.core.write(DALEPENA, 0b11);
+        self.expect_setup();
+        self.control.active?;
         let _ = writeln!(Console, "USB: connecting");
-        this.core.write(DCTL, DCTL_RUN);
-        this.core.sync();
-        delay(10_000);
-        log_registers(&this.core, &phy, "running");
-        Some(this)
+        self.core.write(DCTL, DCTL_RUN);
+        self.core.sync();
+        Some(())
+    }
+
+    fn recover(&mut self) -> bool {
+        self.recovery = true;
+        // Retry every active transfer before stopping the controller. Failed
+        // resources stay owned until the confirmed reset replaces this state.
+        self.stop_transfers();
+        let mut core = self.core.clone();
+        let id = core.read(GSNPSID);
+        if id >> 16 != 0x5533 {
+            self.fail(format_args!("controller ID {id:#010x}"));
+            return false;
+        }
+
+        // Acknowledge events, stop RUN, and wait for the halted state before
+        // the soft reset required for a DWC3 reconnect.
+        let pending = core.read(GEVNTCOUNT);
+        core.write(GEVNTCOUNT, pending);
+        set(&mut core, DCTL, DCTL_RUN, 0);
+        core.sync();
+        if !wait_for(&mut core, DSTS, DEVCTRLHLT, true) {
+            self.fail(format_args!("the controller did not halt"));
+            return false;
+        }
+        core.write(DCTL, DCTL_SOFT_RESET);
+        if !wait_for(&mut core, DCTL, DCTL_SOFT_RESET, false) {
+            self.fail(format_args!("the soft reset did not finish"));
+            return false;
+        }
+        core.sync();
+        setup_events(&mut core);
+
+        let mut new = Self::new(core);
+        new.recovery = true;
+        if new.start_endpoints().is_none() {
+            *self = new;
+            return false;
+        }
+        if !wait_for(&mut new.core, DSTS, DEVCTRLHLT, false) {
+            new.fail(format_args!("the controller did not start"));
+            *self = new;
+            return false;
+        }
+        new.recovery = false;
+        *self = new;
+        true
     }
 
     /// One line about the connection.
@@ -424,6 +563,9 @@ impl Dwc3 {
                 self.fail(format_args!("command {command:#x} on {endpoint}: no answer"));
                 return None;
             }
+            if self.recovery {
+                pause();
+            }
         }
     }
 
@@ -460,9 +602,20 @@ impl Dwc3 {
         self.command(endpoint, START_TRANSFER, [0, trb as u32, 0])
     }
 
-    fn end_transfer(&mut self, endpoint: usize, resource: u32) {
-        self.command(endpoint, END_TRANSFER | FORCE_REMOVE | resource << 16, [0; 3]);
+    fn end_transfer(&mut self, endpoint: usize, resource: u32) -> bool {
+        let stopped = self
+            .command(
+                endpoint,
+                END_TRANSFER | FORCE_REMOVE | resource << 16,
+                [0; 3],
+            )
+            .is_some();
         delay(100);
+        if !stopped {
+            // A status error or timeout does not prove that DMA stopped.
+            self.recovery = true;
+        }
+        stopped
     }
 
     /// Starts one block on endpoint 0.
@@ -492,8 +645,11 @@ impl Dwc3 {
     /// Refuses the request.
     fn stall(&mut self) {
         self.command(0, SET_STALL, [0; 3]);
-        if let Some((endpoint, resource)) = self.control.active.take() {
-            self.end_transfer(endpoint, resource);
+        if let Some((endpoint, resource)) = self.control.active {
+            if !self.end_transfer(endpoint, resource) {
+                return;
+            }
+            self.control.active = None;
         }
         self.expect_setup();
     }
@@ -542,6 +698,9 @@ impl Dwc3 {
                 self.command(physical(endpoint), command, [0; 3]);
             }
             Action::Send(_) | Action::Receive | Action::Done => {}
+        }
+        if self.recovery {
+            return;
         }
         if setup.length == 0 {
             self.control.stage = Stage::WaitStatus;
@@ -632,7 +791,9 @@ impl Dwc3 {
     }
 
     fn configure(&mut self, on: bool, cdc: &Cdc) {
-        self.stop_bulk();
+        if !self.stop_bulk() {
+            return;
+        }
         self.core.write(DALEPENA, 0b11);
         if !on {
             return;
@@ -648,26 +809,53 @@ impl Dwc3 {
         self.receive_again();
     }
 
-    fn stop_bulk(&mut self) {
-        if let Some(resource) = self.receiving.take() {
-            self.end_transfer(OUT, resource);
+    fn stop_bulk(&mut self) -> bool {
+        let mut stopped = true;
+        if let Some(resource) = self.receiving {
+            if self.end_transfer(OUT, resource) {
+                self.receiving = None;
+            } else {
+                stopped = false;
+            }
         }
-        if let Some(resource) = self.sending.take() {
-            self.end_transfer(IN, resource);
+        if let Some(resource) = self.sending {
+            if self.end_transfer(IN, resource) {
+                self.sending = None;
+            } else {
+                stopped = false;
+            }
         }
-        self.received = None;
+        if stopped {
+            self.received = None;
+        }
+        stopped
+    }
+
+    fn stop_transfers(&mut self) -> bool {
+        let mut stopped = true;
+        if let Some((endpoint, resource)) = self.control.active {
+            if self.end_transfer(endpoint, resource) {
+                self.control.active = None;
+            } else {
+                stopped = false;
+            }
+        }
+        if !self.stop_bulk() {
+            stopped = false;
+        }
+        stopped
     }
 
     /// The bus was reset or the cable pulled.
     fn reset(&mut self, cdc: &mut Cdc) {
         cdc.bus_reset();
-        if self.control.stage != Stage::Setup {
-            if let Some((endpoint, resource)) = self.control.active.take() {
-                self.end_transfer(endpoint, resource);
-            }
+        if self.control.stage != Stage::Setup && !self.stop_transfers() {
+            return;
+        }
+        if self.control.stage == Stage::Setup && !self.stop_bulk() {
+            return;
         }
         self.expect_setup();
-        self.stop_bulk();
         self.core.write(DALEPENA, 0b11);
         set(&mut self.core, DCFG, DCFG_ADDRESS, 0);
     }
@@ -728,6 +916,12 @@ impl Dwc3 {
 
     /// Handles what happened on the bus. Returns whether anything did.
     pub fn poll(&mut self, cdc: &mut Cdc) -> bool {
+        if self.recovery {
+            cdc.bus_reset();
+            // A failed attempt returns false, so the caller sleeps for a tick
+            // before retrying instead of spinning in the USB thread.
+            return self.recover();
+        }
         let mut pending = (self.core.read(GEVNTCOUNT) & 0xffff) as usize;
         if pending == 0 {
             return false;
@@ -753,12 +947,19 @@ impl Dwc3 {
             } else if event >> 1 & 0x7f == 0 {
                 self.device_event(event, cdc);
             }
+            if self.recovery {
+                cdc.bus_reset();
+                return false;
+            }
         }
         true
     }
 
     /// The bytes from the PC, until [`Dwc3::receive_again`].
     pub fn received(&self) -> Option<&[u8]> {
+        if self.recovery {
+            return None;
+        }
         let length = self.received?;
         // SAFETY: The controller does not own the buffer until the next transfer.
         unsafe {
@@ -769,6 +970,9 @@ impl Dwc3 {
     }
 
     pub fn receive_again(&mut self) {
+        if self.recovery {
+            return;
+        }
         self.received = None;
         if self.receiving.is_some() {
             return;
@@ -786,7 +990,7 @@ impl Dwc3 {
 
     /// The buffer for [`Dwc3::send`], unless the last bytes are still waiting.
     pub fn send_buffer(&mut self) -> Option<&mut [u8]> {
-        if self.sending.is_some() {
+        if self.recovery || self.sending.is_some() {
             return None;
         }
         // SAFETY: No send transfer is running.
@@ -795,7 +999,7 @@ impl Dwc3 {
 
     /// Sends the first `length` bytes of the send buffer.
     pub fn send(&mut self, length: usize) {
-        if length == 0 || length > SEND_CAPACITY || self.sending.is_some() {
+        if self.recovery || length == 0 || length > SEND_CAPACITY || self.sending.is_some() {
             return;
         }
         // SAFETY: No send transfer is running.
@@ -811,6 +1015,133 @@ impl Dwc3 {
                 describe(trb, buffer, length, OWNED | LAST | INTERRUPT | NORMAL);
             }
             self.sending = self.transfer(IN, trb);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::tab::mock::Bank;
+
+    const MODE: usize = usize::MAX;
+    const OK: u32 = 0;
+    const ERROR: u32 = 1;
+    const TIMEOUT: u32 = 2;
+    const STUCK_RESET: u32 = 3;
+    const STUCK_RUN: u32 = 4;
+
+    fn is_command(offset: usize, value: u32) -> bool {
+        offset >= DEPCMD && (offset - DEPCMD) % 16 == 12 && value & COMMAND_ACTIVE != 0
+    }
+
+    fn is_end_transfer(offset: usize, value: u32) -> bool {
+        is_command(offset, value) && value & 0xff == END_TRANSFER
+    }
+
+    fn react(values: &mut BTreeMap<usize, u32>, offset: usize, value: u32) {
+        let mode = values.get(&MODE).copied().unwrap_or(OK);
+        if is_end_transfer(offset, value) {
+            match mode {
+                ERROR => {
+                    values.insert(offset, (value & !COMMAND_ACTIVE) | 1 << 12);
+                    return;
+                }
+                TIMEOUT | STUCK_RESET => return,
+                _ => {}
+            }
+        }
+        if is_command(offset, value) {
+            values.insert(offset, (value & !(COMMAND_ACTIVE | 0xf << 12)) | 7 << 16);
+        }
+        if offset == DCTL && value & DCTL_SOFT_RESET != 0 && mode != STUCK_RESET {
+            values.insert(DCTL, value & !DCTL_SOFT_RESET);
+        }
+        if offset == DCTL && value & DCTL_RUN != 0 && mode != STUCK_RUN {
+            let dsts = values.get(&DSTS).copied().unwrap_or(0) & !DEVCTRLHLT;
+            values.insert(DSTS, dsts);
+        }
+    }
+
+    fn mock_usb(mode: u32) -> Dwc3<Bank> {
+        let mut core = Bank::with(&[(GSNPSID, 0x5533 << 16), (DSTS, DEVCTRLHLT)]);
+        core.values.insert(MODE, mode);
+        core.react = Some(react);
+        let mut usb = Dwc3::new(core);
+        usb.receiving = Some(7);
+        usb.sending = Some(8);
+        usb.received = Some(1);
+        usb
+    }
+
+    #[test]
+    fn failures_retain_bulk_and_control_ownership() {
+        for mode in [ERROR, TIMEOUT] {
+            let mut usb = mock_usb(mode);
+            assert!(!usb.stop_bulk());
+            assert_eq!(usb.receiving, Some(7));
+            assert_eq!(usb.sending, Some(8));
+            assert!(usb.recovery);
+            assert!(usb.send_buffer().is_none());
+            assert!(usb.received().is_none());
+            usb.receive_again();
+            assert_eq!(usb.receiving, Some(7));
+
+            let mut control = mock_usb(mode);
+            control.control.active = Some((0, 9));
+            control.stall();
+            assert_eq!(control.control.active, Some((0, 9)));
+            assert!(control.recovery);
+        }
+    }
+
+    #[test]
+    fn recovery_retries_reset_and_restarts_without_old_dma_ownership() {
+        let mut usb = mock_usb(ERROR);
+        assert!(!usb.stop_bulk());
+        usb.core.values.insert(MODE, STUCK_RESET);
+        PAUSES.store(0, core::sync::atomic::Ordering::Relaxed);
+        let mut cdc = Cdc::new();
+        assert!(!usb.poll(&mut cdc));
+        assert!(PAUSES.load(core::sync::atomic::Ordering::Relaxed) > 0);
+        assert!(usb.recovery);
+        assert_eq!(usb.receiving, Some(7));
+        assert_eq!(usb.sending, Some(8));
+        usb.core.values.insert(MODE, STUCK_RUN);
+        assert!(!usb.poll(&mut cdc));
+        assert!(usb.recovery);
+        assert!(usb.control.active.is_some());
+        assert_eq!(usb.receiving, None);
+        assert_eq!(usb.sending, None);
+
+        usb.core.writes.clear();
+        usb.core.values.insert(MODE, OK);
+        assert!(usb.poll(&mut cdc));
+        assert!(!usb.recovery);
+        assert_eq!(usb.receiving, None);
+        assert_eq!(usb.sending, None);
+        assert!(usb.control.active.is_some());
+        let writes = &usb.core.writes;
+        let run_off = writes.iter().position(|&(o, v)| o == DCTL && v & DCTL_RUN == 0).unwrap();
+        let soft_reset = writes.iter().position(|&(o, v)| o == DCTL && v & DCTL_SOFT_RESET != 0).unwrap();
+        let events = writes.iter().position(|&(o, _)| o == GEVNTADRLO).unwrap();
+        let start = writes.iter().position(|&(o, v)| o == DEPCMD + 0xc && v & 0xff == START_CONFIG).unwrap();
+        let run_on = writes.iter().position(|&(o, v)| o == DCTL && v & DCTL_RUN != 0).unwrap();
+        assert!(run_off < soft_reset && soft_reset < events && events < start && start < run_on);
+        assert!(usb.send_buffer().is_some());
+    }
+
+    #[test]
+    fn shutdown_reports_whether_the_soft_reset_completed() {
+        for (mode, stopped) in [(OK, true), (STUCK_RESET, false)] {
+            let mut core = Bank::default();
+            core.values.insert(MODE, mode);
+            core.react = Some(react);
+            assert_eq!(stop_controller(core), stopped);
         }
     }
 }

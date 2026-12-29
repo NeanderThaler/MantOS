@@ -16,6 +16,12 @@ class SelectTests(unittest.TestCase):
             ["docs", "unit", "pc-build", "pc-regression"],
         )
 
+    def test_a_driver_crate_is_checked_like_the_pc_kernel_which_uses_it(self):
+        self.assertEqual(
+            select(["drivers/qca9377/src/station/join.rs", "drivers/qca9377/Cargo.toml"]),
+            ["docs", "unit", "pc-build", "pc-regression"],
+        )
+
     def test_a_tablet_change_needs_no_emulator(self):
         self.assertEqual(select(["kernel/arm/rust/src/tab/charger.rs"]), ["docs", "unit", "pi-build"])
 
@@ -27,6 +33,10 @@ class SelectTests(unittest.TestCase):
 
     def test_an_emulated_pc_check_brings_its_build(self):
         self.assertEqual(select(["tools/fetch_qemu_test.py"]), ["docs", "pc-build", "pc-http"])
+
+    def test_sata_transport_and_fixture_select_pc_boot(self):
+        for path in ("kernel/x64/src/drivers/ahci.rs", "tools/pc_sata_qemu_test.py"):
+            self.assertIn("pc-boot", select([path]))
 
     def test_a_program_of_the_pi_image_runs_on_both_machines(self):
         self.assertEqual(
@@ -44,9 +54,12 @@ class SelectTests(unittest.TestCase):
         names = ast.literal_eval(re.search(r"extra=(\([^)]*\))", build)[1])
         self.assertEqual(TABLET_PROGRAMS, set(names))
         self.assertEqual(select(["programs/desktop/src/main.rs"]), ["docs", "unit", "pc-build", "pi-build"])
+        self.assertEqual(select(["programs/explorer/src/main.rs"]), ["docs", "unit", "pc-build", "pi-build"])
+        self.assertEqual(select(["programs/desktop-common/src/lib.rs"]), ["docs", "unit", "pc-build", "pi-build"])
 
     def test_an_unknown_path_runs_everything(self):
-        for path in ("Makefile", ".github/workflows/tests.yml", "tools/run_tests.sh", "new/file"):
+        for path in ("Makefile", ".github/workflows/tests.yml", "tools/run_tests.sh", "new/file",
+                     ".github/skills/mantos-checks/classify.py", ".github/skills/mantos-checks/results.sh"):
             self.assertEqual(select([path, "README.md"]), ALL, path)
 
 

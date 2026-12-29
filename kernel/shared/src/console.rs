@@ -71,7 +71,7 @@ fn write_stream<T: Target>(address: u64, length: u64, output: fn(&str), error: b
     let Some(bytes) = bytes else {
         return INVALID;
     };
-    let bytes = unsafe { &*bytes };
+    let bytes = &*bytes;
     if handle != 0 {
         return match crate::io::write_handle::<T>(handle, bytes) {
             Ok(count) => count as u64,
