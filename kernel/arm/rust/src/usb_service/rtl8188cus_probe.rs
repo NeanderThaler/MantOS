@@ -20,6 +20,8 @@ use rtl8188cus::{active_probe, tx};
 
 #[cfg(rtl8188cus_join)]
 const SSID: &[u8] = include_bytes!(env!("RTL8188CUS_JOIN_SSID"));
+#[cfg(rtl8188cus_join)]
+const FIRST_KEY_TIMEOUT_MS: u64 = 2_000;
 
 #[cfg(rtl8188cus_join)]
 enum Join {
@@ -28,12 +30,61 @@ enum Join {
     Discover,
     Authenticate([u8; 6]),
     Associate([u8; 6]),
-    WaitKey([u8; 6]),
+    WaitKey { ap: [u8; 6], until: u64, rx: KeyRx },
     #[cfg(rtl8188cus_wpa)]
     Exchange([u8; 6], handshake::Handshake),
     #[cfg(rtl8188cus_wpa)]
     Protected(data_trial::Trial),
     Done,
+}
+
+#[cfg(rtl8188cus_join)]
+#[derive(Default)]
+struct KeyRx {
+    assoc_sequence: [u8; 2],
+    assoc_retries: u16,
+    malformed: u16,
+    trailing: u16,
+    bad_data: u16,
+    clean_data: u16,
+    eapol: u16,
+}
+
+#[cfg(rtl8188cus_join)]
+impl KeyRx {
+    fn observe(&mut self, bytes: &[u8], own: [u8; 6], ap: [u8; 6]) {
+        let Ok((packet, tail)) = RxPacket::parse_prefix(bytes) else {
+            self.malformed = self.malformed.saturating_add(1);
+            return;
+        };
+        let frame = packet.frame;
+        let count = if !tail.is_empty() {
+            &mut self.trailing
+        } else if !packet.has_frame_error()
+            && join::retried_association(frame, own, ap, self.assoc_sequence)
+        {
+            &mut self.assoc_retries
+        } else if frame.len() < 24 || frame[0] & 0x0c != 8
+            || frame[4..10] != own || frame[10..16] != ap
+        {
+            return;
+        } else if packet.has_frame_error() {
+            &mut self.bad_data
+        } else if join::eapol_payload(frame, own, ap).is_some() {
+            &mut self.eapol
+        } else {
+            &mut self.clean_data
+        };
+        *count = count.saturating_add(1);
+    }
+
+    fn report(&self) {
+        report(format_args!(
+            "rtl8188cus key RX malformed={} trailing={} peer bad={} other={} eapol={}",
+            self.malformed, self.trailing, self.bad_data, self.clean_data, self.eapol
+        ));
+        report(format_args!("rtl8188cus association response retries={}", self.assoc_retries));
+    }
 }
 use rtl8188cus::{phy, profile, rf_init, rf_read};
 
@@ -168,6 +219,10 @@ impl Drop for TrialPmk {
 }
 
 impl Probe {
+    #[cfg(rtl8188cus_http)]
+    pub(super) fn application_link(&self) -> bool {
+        matches!(&self.join, Join::Protected(trial) if trial.online)
+    }
     pub fn new(info: &DeviceInfo, port: u8) -> Result<Self, StartError> {
         if info.route.speed != Speed::High {
             return Err(StartError::Speed);
@@ -504,6 +559,18 @@ impl Probe {
                     }
                 }
                 #[cfg(rtl8188cus_join)]
+                if let Join::WaitKey { until: key_until, ref rx, .. } = self.join {
+                    if now >= key_until && now < until && self.scan_channel < 11 {
+                        rx.report();
+                        report(format_args!(
+                            "rtl8188cus WPA2 message 1 timeout on channel {}; continuing scan",
+                            self.scan_channel
+                        ));
+                        self.join = Join::Discover;
+                        self.scan_until = now;
+                    }
+                }
+                #[cfg(rtl8188cus_join)]
                 if self.scan_until == 0 {
                     self.scan_until = now + 650;
                 } else if now >= self.scan_until
@@ -539,6 +606,10 @@ impl Probe {
                     return Ok(());
                 }
                 if now >= until {
+                    #[cfg(rtl8188cus_join)]
+                    if let Join::WaitKey { ref rx, .. } = self.join {
+                        rx.report();
+                    }
                     #[cfg(rtl8188cus_wpa)]
                     if matches!(self.join, Join::Protected(_)) {
                         handshake::clear_keys(host, self.route, self.device.address);
@@ -549,10 +620,10 @@ impl Probe {
                         let waiting = match self.join {
                             #[cfg(rtl8188cus_wpa)]
                             Join::WaitSecret => "sealed WPA2 key not supplied",
-                            Join::Discover => "no matching WPA2-PSK beacon on channels 1–11",
+                            Join::Discover => "scan ended without a usable WPA2-PSK access point",
                             Join::Authenticate(_) => "authentication response timeout",
                             Join::Associate(_) => "association response timeout",
-                            Join::WaitKey(_) => "WPA2 message 1 timeout",
+                            Join::WaitKey { .. } => "WPA2 message 1 timeout",
                             #[cfg(rtl8188cus_wpa)]
                             Join::Exchange(..) => "WPA2 message 3 timeout",
                             #[cfg(rtl8188cus_wpa)]
@@ -596,6 +667,12 @@ impl Probe {
                         Ok(size) => {
                             if size != 0 {
                                 packets += 1;
+                                #[cfg(rtl8188cus_join)]
+                                if let (Join::WaitKey { ap, ref mut rx, .. }, Some(bytes)) =
+                                    (&mut self.join, self.buffer.get(..size))
+                                {
+                                    rx.observe(bytes, self.station, *ap);
+                                }
                                 if let Some(packet) = self
                                     .buffer
                                     .get(..size)
@@ -622,9 +699,7 @@ impl Probe {
                                         &mut self.key,
                                         #[cfg(rtl8188cus_wpa)]
                                         self.data_endpoint,
-                                        #[cfg(rtl8188cus_wpa)]
                                         self.route,
-                                        #[cfg(rtl8188cus_wpa)]
                                         now,
                                     ) {
                                         report(format_args!(
@@ -689,8 +764,8 @@ fn join_step(
     channel: u8,
     #[cfg(rtl8188cus_wpa)] key: &mut Option<TrialPmk>,
     #[cfg(rtl8188cus_wpa)] data_endpoint: u8,
-    #[cfg(rtl8188cus_wpa)] route: Route,
-    #[cfg(rtl8188cus_wpa)] now: u64,
+    route: Route,
+    now: u64,
 ) -> Result<(), Error> {
     let frame = packet.frame;
     fn send(
@@ -717,6 +792,20 @@ fn join_step(
         Join::WaitSecret => {}
         Join::Discover => {
             if let Some(ap) = join::candidate(frame, SSID, channel) {
+                let rates = join::basic_response_rates(&frame[rtl8188cus::beacon::BEACON_FIXED_LEN..]);
+                let mut port = Port { host, route, address: device.address };
+                port.write(0x0440, &rates.to_le_bytes())?;
+                // Legacy, non-HT SIFS at the six timing controls used by RTL8192CU.
+                for register in [0x0515, 0x0517, 0x0429, 0x063b, 0x063d, 0x063f] {
+                    port.write(register, &[10])?;
+                }
+                let mut actual = [0; 2];
+                port.read(0x0440, &mut actual)?;
+                if u16::from_le_bytes(actual) != rates {
+                    report(format_args!("rtl8188cus response-rate register readback mismatch"));
+                    return Err(Error::Transfer);
+                }
+                report(format_args!("rtl8188cus legacy response rates={rates:04x} SIFS=10"));
                 send(host, device, &join::authentication(own, ap), 1)?;
                 report(format_args!(
                     "rtl8188cus authentication request submitted on channel {channel}"
@@ -757,14 +846,26 @@ fn join_step(
                             address: device.address,
                         };
                         let mut media = [0];
+                        let (config_before, data_before) = receive::filter_state(&mut port)?;
                         port.read(0x0102, &mut media)?;
                         port.write(0x0102, &[(media[0] & !3) | 2])?;
                         port.write(0x06a8, &(0xc000 | aid).to_le_bytes())?;
+                        let (config_after, data_after) = receive::filter_state(&mut port)?;
+                        report(format_args!(
+                            "rtl8188cus RX filters cfg={config_before:08x}/{config_after:08x} data={data_before:04x}/{data_after:04x}"
+                        ));
                     }
                     report(format_args!(
                         "rtl8188cus association accepted; WPA2 keys not negotiated"
                     ));
-                    *state = Join::WaitKey(ap);
+                    *state = Join::WaitKey {
+                        ap,
+                        until: now + FIRST_KEY_TIMEOUT_MS,
+                        rx: KeyRx {
+                            assoc_sequence: [frame[22], frame[23]],
+                            ..KeyRx::default()
+                        },
+                    };
                 } else {
                     report(format_args!(
                         "rtl8188cus association failed: status {status}"
@@ -773,8 +874,9 @@ fn join_step(
                 }
             }
         }
-        Join::WaitKey(ap) => {
+        Join::WaitKey { ap, ref rx, .. } => {
             if join::starts_four_way_handshake(frame, own, ap) {
+                rx.report();
                 report(format_args!("rtl8188cus WPA2 message 1 received"));
                 #[cfg(rtl8188cus_wpa)]
                 {

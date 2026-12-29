@@ -15,10 +15,21 @@ const DATA_FILTER: u16 = 0x06a4;
 const RX_DMA_AGGREGATION: u8 = 1 << 2;
 const USB_AGGREGATION: u8 = 1 << 3;
 const ACCEPT_ANY_DESTINATION: u32 = 1;
+const ACCEPT_PHYSICAL_MATCH: u32 = 1 << 1;
+const ACCEPT_MULTICAST: u32 = 1 << 2;
 const ACCEPT_BROADCAST: u32 = 1 << 3;
 const ACCEPT_MANAGEMENT: u32 = 1 << 13;
 const ACCEPT_DATA: u32 = 1 << 11;
 const ACCEPT_BEACON: u16 = 1 << 8;
+
+/// Read back the acceptance controls without modifying the receive path.
+pub fn filter_state<R: Registers>(io: &mut R) -> Result<(u32, u16), R::Error> {
+    let mut config = [0; 4];
+    let mut data = [0; 2];
+    io.read(RX_CONFIG, &mut config)?;
+    io.read(DATA_FILTER, &mut data)?;
+    Ok((u32::from_le_bytes(config), u16::from_le_bytes(data)))
+}
 
 #[derive(Clone, Copy)]
 enum Stage {
@@ -87,10 +98,11 @@ impl Setup {
             Stage::Receive => (
                 io.write(
                     RX_CONFIG,
-                    &(ACCEPT_ANY_DESTINATION
-                        | ACCEPT_BROADCAST
-                        | ACCEPT_MANAGEMENT
-                        | if self.2 { ACCEPT_DATA } else { 0 })
+                    &(ACCEPT_BROADCAST | ACCEPT_MANAGEMENT | if self.2 {
+                        ACCEPT_PHYSICAL_MATCH | ACCEPT_MULTICAST | ACCEPT_DATA
+                    } else {
+                        ACCEPT_ANY_DESTINATION
+                    })
                     .to_le_bytes(),
                 ),
                 Stage::Ready,

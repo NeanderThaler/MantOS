@@ -46,7 +46,19 @@ parser.add_argument("--rtl8188cus-eapol", action="store_true",
                     help="require the first WPA2 key message after association")
 parser.add_argument("--rtl8188cus-wpa", type=Path,
                     help="use the named .env and require verified WPA2 message 3")
+parser.add_argument("--rtl8188cus-group-source", metavar="WIRED_IPV4",
+                    help="send an identifiable LAN broadcast from this wired address and require group RX")
+parser.add_argument("--rtl8188cus-http", action="store_true",
+                    help="require the MantOS index page at the Wi-Fi lease address")
+parser.add_argument("--rtl8188cus-dns", action="store_true",
+                    help="also require nslookup to resolve example.com over the Wi-Fi stack")
 options = parser.parse_args()
+if options.rtl8188cus_dns and not options.rtl8188cus_http:
+    parser.error("--rtl8188cus-dns requires --rtl8188cus-http")
+if options.rtl8188cus_http and not options.rtl8188cus_wpa:
+    parser.error("--rtl8188cus-http requires --rtl8188cus-wpa")
+if options.rtl8188cus_group_source and not options.rtl8188cus_wpa:
+    parser.error("--rtl8188cus-group-source requires --rtl8188cus-wpa")
 std_programs = ("stdhello", "stdtest", "stdhello-panic", "pico_args_example")
 if options.std_dir:
     for program in std_programs:
@@ -63,9 +75,9 @@ def say(*words):
 class Shell:
     """A telnet session with msh."""
 
-    def __init__(self):
-        self.socket = socket.create_connection((HOST, 23), 10)
-        self.socket.settimeout(40)
+    def __init__(self, host=HOST, timeout=40):
+        self.socket = socket.create_connection((host, 23), min(10, timeout))
+        self.socket.settimeout(timeout)
         self.data = b""
         self.until(b"Password: ")
         self.socket.sendall(PASSWORD.encode() + b"\r\n")
@@ -95,6 +107,17 @@ def check(name, action):
     except Exception as error:
         failed.append(name)
         say(f"FAIL  {name}: {type(error).__name__} {error}")
+
+
+def wifi_dns(address):
+    wifi_shell = Shell(address, timeout=7)
+    try:
+        output = wifi_shell.run("nslookup example.com")
+        if not re.search(r"^Address: (?:\d{1,3}\.){3}\d{1,3}\s*$", output, re.MULTILINE):
+            raise RuntimeError("nslookup returned no IPv4 answer over Wi-Fi")
+        return "example.com resolved by MantOS through Wi-Fi"
+    finally:
+        wifi_shell.socket.close()
 
 
 def page():
@@ -340,6 +363,8 @@ if options.rtl8188cus_probe or options.rtl8188cus_firmware or need_receive or op
     protected_data = False
     protected_tx = False
     wifi_dhcp = False
+    group_rx = False
+    unicast_probe = False
     if options.rtl8188cus_wpa:
         check("supply WPA2 trial key", supply_wpa_key)
     while time.monotonic() < deadline:
@@ -356,6 +381,32 @@ if options.rtl8188cus_probe or options.rtl8188cus_firmware or need_receive or op
         protected_data = "rtl8188cus hardware-decrypted protected data received" in records
         protected_tx = "rtl8188cus protected DHCP traffic submitted" in records
         wifi_dhcp = "rtl8188cus Wi-Fi DHCP lease acquired" in records
+        if options.rtl8188cus_http:
+            address = re.search(r"rtl8188cus HTTP trial address=(\d+\.\d+\.\d+\.\d+)", records)
+            if address and wifi_dhcp and protected_data and verified and keys_installed and protected_tx:
+                check("records before Wi-Fi handoff", save_records)
+                deadline_http = time.monotonic() + 7
+                while time.monotonic() < deadline_http:
+                    try:
+                        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                            f"http://{address[1]}/", timeout=1
+                        ) as response:
+                            if response.status == 200 and response.read(len(PAGE) + 1) == PAGE:
+                                say("ok    MantOS web server served the full index over Wi-Fi")
+                                if options.rtl8188cus_dns:
+                                    check("Wi-Fi DNS", lambda: wifi_dns(address[1]))
+                                raise SystemExit(bool(failed))
+                    except OSError:
+                        time.sleep(0.25)
+                say("FAIL  MantOS index not received over Wi-Fi")
+                raise SystemExit(1)
+        group_rx = "rtl8188cus wired broadcast probe received: group=true" in records
+        unicast_probe = "rtl8188cus wired broadcast probe received: group=false" in records
+        if options.rtl8188cus_group_source and wifi_dhcp and not group_rx and not receive:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as broadcast:
+                broadcast.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                broadcast.bind((options.rtl8188cus_group_source, 0))
+                broadcast.sendto(b"MantOS Pi group RX check v1", ("255.255.255.255", 49183))
         receive = re.search(r"rtl8188cus receive window packets=(\d+) clean=(\d+)(?: beacons=(\d+))?(?: responses=(\d+))?", records)
         terminal_error = re.search(r"rtl8188cus (?:power failed|LLT failed|firmware failed|probe setup failed|baseband failed|factory read failed|factory map rejected|radio failed|receive setup failed|bulk receive failed|TX failed|association failed): .*", records)
         if before and after and (terminal_error or (
@@ -429,6 +480,15 @@ if options.rtl8188cus_probe or options.rtl8188cus_firmware or need_receive or op
                 "no protected transmit submitted" if not protected_tx else
                 "no verified protected reply" if not protected_data else
                 "no lease on the isolated Wi-Fi path")
+    if options.rtl8188cus_http:
+        failed.append("RTL8188CUS HTTP handoff")
+    if options.rtl8188cus_group_source:
+        if group_rx:
+            say("ok    RTL8188CUS decrypted the wired broadcast as an 802.11 group frame")
+        else:
+            failed.append("RTL8188CUS group RX")
+            say("FAIL  RTL8188CUS group RX:", "AP delivered the probe as unicast" if unicast_probe
+                else "no matching decrypted group frame")
     check("restart", restart)
     raise SystemExit(bool(failed))
 

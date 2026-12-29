@@ -34,6 +34,7 @@ pub fn transmit(
 
 /// Decode hardware-decrypted data and enforce monotonically increasing CCMP
 /// packet numbers. The caller checks descriptor integrity and decryption first.
+/// The RTL8188CUS hardware-decrypted receive path retains the IV but strips the MIC.
 pub fn receive(
     out: &mut [u8],
     frame: &[u8],
@@ -47,7 +48,7 @@ pub fn receive(
         0x88 => (26, usize::from(*frame.get(24)? & 15)),
         _ => return None,
     };
-    if frame.len() < header + 8 + 8 + 8
+    if frame.len() < header + 8 + 8
         || frame[1] & 0xc7 != 0x42
         || frame[22] & 15 != 0
         || frame[10..16] != ap
@@ -72,7 +73,7 @@ pub fn receive(
     if pn <= *previous || frame[header + 8..header + 14] != SNAP {
         return None;
     }
-    let payload = &frame[header + 14..frame.len() - 8];
+    let payload = &frame[header + 14..];
     let length = 12 + payload.len();
     if length > 1514 {
         return None;
@@ -105,7 +106,7 @@ mod tests {
 
     #[test]
     fn checks_monotonic_numbers_and_recovers_ethernet_payload() {
-        let mut frame = [0; 52];
+        let mut frame = [0; 44];
         frame[..2].copy_from_slice(&[8, 0x42]);
         frame[4..10].fill(2);
         frame[10..16].fill(4);
