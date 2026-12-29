@@ -162,6 +162,7 @@ class Neighbor:
     """Another computer on the network of the Pi. Counts what it got."""
 
     udp_handler = None
+    ipv6_handler = None
 
     def __init__(self, directory):
         self.path = directory / "network"
@@ -220,6 +221,8 @@ class Neighbor:
             if frame[12:14] == b"\x08\x06" and frame[20:22] == b"\0\1":
                 if frame[38:42] == NEIGHBOR:
                     self.send(0x806, frame[14:20] + b"\0\2" + NEIGHBOR_MAC + NEIGHBOR + PI_MAC + PI)
+            elif frame[12:14] == b"\x86\xdd" and self.ipv6_handler is not None:
+                self.ipv6_handler(frame)
             elif frame[:6] == NEIGHBOR_MAC and frame[12:14] == struct.pack(">H", kind):
                 return frame[14:]
 
