@@ -399,6 +399,10 @@ if __name__ == "__main__":
     os.environ["LC_ALL"] = "C"
     directory = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     if kernel:
+        if os.environ.get("MANTOS_PI_WIFI_TRIAL_IMAGE") == "1" and (
+            os.environ.get("MANTOS_TUNNEL") or "/bin/tunnel" in args.startup
+        ):
+            parser.error("the compact Pi Wi-Fi trial does not include /bin/tunnel")
         directory /= "kernel"
         build_programs(directory, args.address, args.gateway, args.dns, args.startup, args.test_modules)
         os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)

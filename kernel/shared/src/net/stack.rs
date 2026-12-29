@@ -990,6 +990,13 @@ impl Stack {
         self.configure_network(NetworkConfig::fixed(config));
     }
 
+    /// Switch adapters without carrying routes, queued frames or connections over.
+    pub fn replace_adapter(&mut self, settings: NetworkConfig) {
+        self.set_link(Link::Down);
+        self.lose_address();
+        self.configure_network(settings);
+    }
+
     pub fn configure_network(&mut self, settings: NetworkConfig) {
         let config = settings.config;
         self.v6 = ipv6::Interface::new(config.mac, settings.address6);

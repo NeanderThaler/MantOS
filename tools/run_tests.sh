@@ -82,7 +82,9 @@ arm_host_tests() (
     mkdir -p "$ROOT/target" || exit 1
     work=$(mktemp -d "$ROOT/target/arm-host-tests.XXXXXX") || exit 1
     trap 'rm -rf "$work"' EXIT
-    mkdir -p "$work/kernel/arm/rust" "$work/kernel/shared" || exit 1
+    mkdir -p "$work/kernel/arm/rust" "$work/kernel/shared" "$work/drivers/rtl8188cus" || exit 1
+    cp -R "$ROOT/drivers/rtl8188cus/src" "$ROOT/drivers/rtl8188cus/Cargo.toml" \
+        "$work/drivers/rtl8188cus/" || exit 1
     cp -R "$ROOT/kernel/arm/rust/src" "$ROOT/kernel/arm/rust/tests" \
         "$work/kernel/arm/rust/" || exit 1
     cp "$ROOT/kernel/arm/rust/Cargo.toml" "$ROOT/kernel/arm/rust/Cargo.lock" \
@@ -116,6 +118,7 @@ run_unit() {
     run_item unit/kernel/shared rust_host_tests kernel/shared
     run_item unit/kernel/x64 rust_host_tests kernel/x64
     run_item unit/drivers/qca9377 rust_host_tests drivers/qca9377
+    run_item unit/drivers/rtl8188cus rust_host_tests drivers/rtl8188cus
     run_item unit/pc-boot python3 tools/pc_boot_test.py
     run_item unit/boot-size python3 -m unittest tools/check_boot_sizes_test.py
 

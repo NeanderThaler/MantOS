@@ -5,7 +5,11 @@ back, restores the boot files and compares the card. Takes about five minutes.
 The image comes from board_build.sh. One run at a time: a second one waits for the first.
 #>
 [CmdletBinding()]
-param([string]$HostAddress = '192.168.178.36')
+param(
+    [string]$HostAddress = '192.168.178.36',
+    [switch]$AllowHistoricalUndervoltage,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$HardwareOnlyDigest
+)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 $ssh = "$PSScriptRoot\raspberry.ps1"
@@ -52,7 +56,15 @@ sudo -n install -o root -g root -m 644 /dev/shm/mantos/* $B/; rm -r /dev/shm/man
 ID=$(cat /proc/sys/kernel/random/boot_id); L="sudo -n python3 -B $B/pi_launch.py"
 '@
 $stage = @'
-[ "$(vcgencmd get_throttled)" = throttled=0x0 ] || { echo "low voltage since the start of Linux"; exit 1; }
+power=$(vcgencmd get_throttled)
+case "$power" in
+    throttled=0x0) ;;
+    throttled=0x10000|throttled=0x40000|throttled=0x50000)
+        [ "${ALLOW_HISTORICAL_UNDERVOLTAGE:-0}" = 1 ] || { echo "historical undervoltage or throttling: $power"; exit 1; }
+        echo "owner approved historical power flags: $power"
+        ;;
+    *) echo "active or unrecognized power flags: $power"; exit 1 ;;
+esac
 grep -q mmcblk0p3 /proc/mounts && { echo "p3 is mounted"; exit 1; }
 $L stage --system
 $L stage --system --apply --boot-id $ID
@@ -84,8 +96,15 @@ while (-not $lock) {
 try {
     $image = Get-Item "$output\mantos-system.bin"
     $digest = (Get-FileHash $image).Hash.ToLower()
-    $check = Get-Content "$output\check.txt" -Raw
-    if ($check -notmatch $digest -or $check -notmatch '(\d+)/\1 emulated') { throw 'this image did not pass the emulated check' }
+    if ($HardwareOnlyDigest) {
+        if ($digest -ne $HardwareOnlyDigest -or $image.Length -le 0 -or $image.Length -gt 2MB) {
+            throw 'hardware-only image does not match the reviewed digest or size limit'
+        }
+        'HARDWARE ONLY: emulator check skipped at owner request'
+    } else {
+        $check = Get-Content "$output\check.txt" -Raw
+        if ($check -notmatch $digest -or $check -notmatch '(\d+)/\1 emulated') { throw 'this image did not pass the emulated check' }
+    }
 
     $key = Open-Board
     try { $before = Invoke-Board $key $state } finally { Close-Board $key }
@@ -107,7 +126,8 @@ try {
     $key = Open-Board
     try {
         Send-Tools $key ($tools + $image.FullName)
-        $staged = Invoke-Board $key "$install`n$stage"
+        $allowHistorical = [int]$AllowHistoricalUndervoltage.IsPresent
+        $staged = Invoke-Board $key "$install`nALLOW_HISTORICAL_UNDERVOLTAGE=$allowHistorical`n$stage"
         $staged | Set-Content "$output\stage.txt"
         if (@($staged | Where-Object { "$_".Trim() -eq "READY $boot" }).Count -ne 1) { $staged; throw 'not ready, so the board was not restarted' }
         & $ssh -Action Command -SessionKey $key -Command "sudo -n setsid -f sh -c 'sleep 2; exec python3 -B /run/mantos-trial/pi_launch.py test --system --apply --boot-id $boot' >/dev/null 2>&1" | Out-Null
