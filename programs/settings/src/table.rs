@@ -38,7 +38,7 @@ static NETWORK: File = File {
 static USB: File = File {
     path: settings::USB,
     strict: true,
-    check: |text| settings::usb_driver(text).map(|_| ()).ok_or(settings::INCOMPLETE),
+    check: |text| settings::usb(text).map(|_| ()).ok_or(settings::INCOMPLETE),
 };
 static STARTUP: File =
     File { path: settings::STARTUP, strict: true, check: settings::check_programs };
@@ -209,7 +209,7 @@ const fn required(setting: Setting) -> Setting {
 const WITH_DESKTOP: Applies = Applies::Program("when the desktop starts");
 const WITH_TUNNEL: Applies = Applies::Program("when tunnel starts");
 
-pub static SETTINGS: [Setting; 18] = [
+pub static SETTINGS: [Setting; 20] = [
     required(setting("keyboard.layout", &KEYBOARD, &["layout"], Kind::Choice(&["de", "en"]), "de",
         Applies::Layout, "Keyboard layout")),
     setting("desktop.screen.width", &DESKTOP, &["screen", "width"],
@@ -232,6 +232,10 @@ pub static SETTINGS: [Setting; 18] = [
         "Programs that start after boot; without this setting, those the kernel chooses"),
     setting("modules.modules", &MODULES, &["modules"], Kind::Modules, "", Applies::Restart,
         "Modules that the kernel starts and watches"),
+    setting("usb.driver", &USB, &["driver"], Kind::Choice(&["on", "off"]), "on",
+        Applies::Restart, "PC: drive the USB 3 controller, or leave it to the BIOS"),
+    setting("usb.write", &USB, &["write"], Kind::Choice(&["on", "off"]), "off",
+        Applies::Restart, "PC: allow writing to a USB stick at /usb"),
     setting("tunnel.server", &TUNNEL, &["server"], Kind::Text, "", WITH_TUNNEL,
         "Name or address of the SSH server"),
     setting("tunnel.port", &TUNNEL, &["port"], PORT, "22", WITH_TUNNEL, "Port of the SSH server"),

@@ -7,6 +7,7 @@
 
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub(crate) mod board;
+pub mod audio;
 pub mod battery;
 pub mod battery_guard;
 pub mod buttons;

@@ -1,3 +1,6 @@
+use core::fmt::Write;
+use core::net::IpAddr;
+
 pub const TEXT_CAPACITY: usize = 256;
 
 pub struct Text {
@@ -39,15 +42,6 @@ impl Text {
         self.push_bytes(&digits[start..]);
     }
 
-    pub fn push_ip(&mut self, ip: u32) {
-        for (index, part) in ip.to_be_bytes().into_iter().enumerate() {
-            if index != 0 {
-                self.push_str(".");
-            }
-            self.push_u64(u64::from(part));
-        }
-    }
-
     pub fn push_time(&mut self, micros: u64) {
         self.push_u64(micros / 1_000);
         self.push_str(".");
@@ -61,13 +55,16 @@ impl Text {
     }
 }
 
-pub fn reply(ip: u32, number: u64, micros: u64) -> Text {
+impl Write for Text {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        self.push_str(text);
+        Ok(())
+    }
+}
+
+pub fn reply(ip: IpAddr, number: u64, micros: u64) -> Text {
     let mut text = Text::new();
-    text.push_str("Reply from ");
-    text.push_ip(ip);
-    text.push_str(": number ");
-    text.push_u64(number);
-    text.push_str(", ");
+    let _ = write!(text, "Reply from {ip}: number {number}, ");
     text.push_time(micros);
     text.push_str("\n");
     text
@@ -154,10 +151,10 @@ mod tests {
     #[test]
     fn reply_and_timeout_text_are_formatted() {
         assert_eq!(
-            reply(0x0a00_0202, 1, 0).as_str(),
+            reply([10, 0, 2, 2].into(), 1, 0).as_str(),
             "Reply from 10.0.2.2: number 1, 0.00 ms\n"
         );
-        assert_eq!(reply(0x0a00_0202, 2, 3_000).as_str(), "Reply from 10.0.2.2: number 2, 3.00 ms\n");
+        assert_eq!(reply([10, 0, 2, 2].into(), 2, 3_000).as_str(), "Reply from 10.0.2.2: number 2, 3.00 ms\n");
         assert_eq!(no_answer(2).as_str(), "No answer to number 2\n");
     }
 

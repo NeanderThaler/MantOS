@@ -4,9 +4,11 @@ mod upstream {
     include!("upstream.rs");
 }
 
-use std::collections::BTreeMap;
+use std::collections::{hash_map::RandomState, BTreeMap, HashMap};
+use std::hash::BuildHasher;
 use std::io::{Read, Seek, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, RwLock};
@@ -125,6 +127,13 @@ fn relative_path_test() -> std::io::Result<()> {
 }
 
 fn file_test() -> std::io::Result<()> {
+    let bytes = b"a\xff\0b";
+    let borrowed = std::ffi::OsStr::from_bytes(bytes);
+    assert_eq!(borrowed.as_bytes(), bytes);
+    let owned = std::ffi::OsString::from_vec(bytes.to_vec());
+    assert_eq!(owned.as_os_str().as_bytes(), bytes);
+    assert_eq!(owned.into_vec(), bytes.to_vec());
+
     let _ = std::fs::remove_file(FILE_TEST_PATH);
     let _ = std::fs::remove_file(FILE_TEST_RENAMED);
     let _ = std::fs::remove_dir(FILE_TEST_DIR);
@@ -233,14 +242,14 @@ fn http_test(port: u16) -> std::io::Result<()> {
     Ok(())
 }
 
-fn listen_test() -> std::io::Result<()> {
-    let listener = TcpListener::bind("0.0.0.0:8080")?;
+fn listen_test(port: u16) -> std::io::Result<()> {
+    let listener = TcpListener::bind(("0.0.0.0", port))?;
     println!("listen ready {}", listener.local_addr()?.port());
     let mut stream = listener.incoming().next().unwrap()?;
     assert_eq!(stream.peer_addr().unwrap_err().kind(), std::io::ErrorKind::Unsupported);
-    let mut request = [0u8; 64];
-    let count = stream.read(&mut request)?;
-    assert!(count > 0);
+    let mut request = [0u8; 18];
+    stream.read_exact(&mut request)?;
+    assert_eq!(&request, b"GET / HTTP/1.0\r\n\r\n");
     stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello")?;
     stream.shutdown(Shutdown::Both)?;
     println!("listen ok");
@@ -521,10 +530,44 @@ fn uncaught_thread_panic_test() {
     println!("uncaught thread panic survived");
 }
 
-fn udp_test(port: u16) -> std::io::Result<()> {
+fn ipv6_test() -> std::io::Result<()> {
+    let peer = ("ipv6.test", 18081).to_socket_addrs()?.next().unwrap();
+    assert_eq!(peer, "[fe80::2]:18081".parse().unwrap());
+    let timeout = Duration::from_secs(6);
+    let udp = UdpSocket::bind("[::]:0")?;
+    udp.set_write_timeout(Some(timeout))?;
+    udp.set_read_timeout(Some(timeout))?;
+    udp.connect(peer)?;
+    assert_eq!(udp.send(b"udp-six")?, 7);
+    let mut data = [0; 32];
+    let (size, from) = udp.recv_from(&mut data)?;
+    assert_eq!(from, peer);
+    assert_eq!(&data[..size], b"six-udp");
+    println!("udp6 ok");
+    let mut client = TcpStream::connect_timeout(&peer, timeout)?;
+    client.set_read_timeout(Some(timeout))?;
+    client.write_all(b"client-six")?;
+    client.read_exact(&mut data[..10])?;
+    assert_eq!(&data[..10], b"six-client");
+    println!("client6 ok");
+    let listener = TcpListener::bind("[::]:18082")?;
+    udp.send(b"listening")?;
+    let (mut stream, remote) = listener.accept()?;
+    assert_eq!(remote, "[fe80::2]:18083".parse().unwrap());
+    assert_eq!(stream.peer_addr()?, remote);
+    stream.set_read_timeout(Some(timeout))?;
+    stream.read_exact(&mut data[..10])?;
+    assert_eq!(&data[..10], b"server-six");
+    stream.write_all(b"six-server")?;
+    let size = udp.recv(&mut data)?;
+    assert_eq!(&data[..size], b"confirmed");
+    println!("ipv6 payloads ok");
+    Ok(())
+}
+
+fn udp_test(destination: SocketAddr) -> std::io::Result<()> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let destination: SocketAddr = format!("10.0.2.2:{port}").parse().unwrap();
     assert_eq!(socket.send_to(b"ping", &destination)?, 4);
     let mut answer = [0u8; 32];
     let (count, peer) = socket.recv_from(&mut answer)?;
@@ -758,6 +801,23 @@ fn process_test() -> std::io::Result<()> {
     Ok(())
 }
 
+fn hashmap_test() {
+    let mut map = HashMap::new();
+    map.insert("alpha", 1);
+    map.insert("beta", 2);
+    assert_eq!(map.get("alpha"), Some(&1));
+    assert_eq!(map.get("beta"), Some(&2));
+
+    fn hashes() -> [u64; 2] {
+        let state = RandomState::new();
+        ["alpha", "beta"].map(|key| state.hash_one(key))
+    }
+    let first = std::thread::spawn(hashes).join().unwrap();
+    let second = std::thread::spawn(hashes).join().unwrap();
+    assert_ne!(first, second);
+    println!("hashmap ok");
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("fail-child") {
         std::process::exit(7);
@@ -812,6 +872,18 @@ fn main() {
         return;
     }
     match std::env::args().nth(1).as_deref() {
+        Some("dns-test") => {
+            for (host, last) in [("normal.test", 10), ("cname.test", 20)] {
+                let addresses: Vec<_> = (host, 8080).to_socket_addrs().unwrap().collect();
+                assert_eq!(addresses, [SocketAddr::from(([192, 0, 2, last], 8080))]);
+            }
+            println!("dns ok");
+            return;
+        }
+        Some("hashmap-test") => {
+            hashmap_test();
+            return;
+        }
         Some("process-test") => {
             process_test().unwrap();
             return;
@@ -834,7 +906,8 @@ fn main() {
             return;
         }
         Some("listen-test") => {
-            listen_test().unwrap();
+            let port = std::env::args().nth(2).map_or(8080, |s| s.parse().unwrap());
+            listen_test(port).unwrap();
             return;
         }
         Some("upstream-test") => {
@@ -873,9 +946,14 @@ fn main() {
             uncaught_thread_panic_test();
             return;
         }
+        Some("ipv6-test") => {
+            ipv6_test().unwrap();
+            return;
+        }
         Some("udp-test") => {
             let port = std::env::args().nth(2).unwrap().parse().unwrap();
-            udp_test(port).unwrap();
+            let ip = std::env::args().nth(3).unwrap_or_else(|| "10.0.2.2".into());
+            udp_test(SocketAddr::new(ip.parse().unwrap(), port)).unwrap();
             return;
         }
         Some("timeout-test") => {
