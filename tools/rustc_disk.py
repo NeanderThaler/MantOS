@@ -37,6 +37,8 @@ def _sysroot_inputs(root, sysroot):
         (root / "tools" / "rustc_core.rs", "/hello.rs"),
         (root / "tools" / "rustc_core.args", "/args"),
         (root / "tools" / "rustc_alloc.rs", "/vec.rs"),
+        (root / "tools" / "rustc_pair_lib.rs", "/pair.rs"),
+        (root / "tools" / "rustc_pair_main.rs", "/main.rs"),
     ]
     for source, _ in auxiliary:
         if not source.is_file() or not source.stat().st_size:
@@ -98,9 +100,16 @@ def create_disk(root, program, name, output, sysroot=None, linker=None):
                 _copy(image, source, f"{GUEST_LIB}/{source.name}")
             for source, destination in auxiliary:
                 _copy(image, source, destination)
-            args = Path(temporary) / "vecargs"
-            args.write_text((root / "tools/rustc_core.args").read_text().replace("/hello.", "/vec."))
-            _copy(image, args, "/vecargs")
+            common = (root / "tools/rustc_core.args").read_text().splitlines()
+            common = [flag for flag in common if flag not in ("--emit=obj", "/hello.rs", "-o", "/hello.o")]
+            for filename, flags in (
+                ("vecargs", ["--emit=obj", "/vec.rs", "-o", "/vec.o"]),
+                ("libargs", ["--crate-name=pair", "--crate-type=rlib", "/pair.rs", "-o", "/libpair.rlib"]),
+                ("mainargs", ["--extern", "pair=/libpair.rlib", "--emit=obj", "/main.rs", "-o", "/main.o"]),
+            ):
+                args = Path(temporary) / filename
+                args.write_bytes(("\n".join(common + flags) + "\n").encode())
+                _copy(image, args, f"/{filename}")
         if linker is not None:
             _copy(image, linker.resolve(), "/bin/ld")
         _copy(image, program, f"/bin/{name}")

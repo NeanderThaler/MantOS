@@ -41,9 +41,10 @@ def main():
     parser.add_argument("--name", choices=("probe", "rustc"), required=True)
     parser.add_argument("--core", action="store_true", help="compile, link and run the core example")
     parser.add_argument("--alloc", action="store_true", help="compile and run the arena-backed Vec example")
+    parser.add_argument("--pair", action="store_true", help="compile and link two Rust crates")
     args = parser.parse_args()
-    if (args.core or args.alloc) and args.name != "rustc":
-        parser.error("--core and --alloc require --name rustc")
+    if (args.core or args.alloc or args.pair) and args.name != "rustc":
+        parser.error("compilation checks require --name rustc")
     with tempfile.TemporaryDirectory() as directory:
         serial = Path(directory) / "serial.log"
         process = subprocess.Popen([
@@ -56,13 +57,15 @@ def main():
             type_ping_command(process, "msh\n")
             wait_serial(serial, process, lambda data: b"msh> " in data, "shell")
             check_output(command(process, serial, f"/bin/{args.name} --version"), args.name)
-            for enabled, response, source, result, status in (
-                (args.core, "args", "hello", "answer", 42),
-                (args.alloc, "vecargs", "vec", "vector", 73),
+            for enabled, commands, result, status in (
+                (args.core, ("/bin/rustc @/args", "/bin/ld /hello.o /answer"), "answer", 42),
+                (args.alloc, ("/bin/rustc @/vecargs", "/bin/ld /vec.o /vector"), "vector", 73),
+                (args.pair, ("/bin/rustc @/libargs", "/bin/rustc @/mainargs",
+                             "/bin/ld /main.o /paired /libpair.rlib"), "paired", 87),
             ):
                 if not enabled:
                     continue
-                for text in (f"/bin/rustc @/{response}", f"/bin/ld /{source}.o /{result}"):
+                for text in commands:
                     output = command(process, serial, text)
                     if b"Program ended with status" in output or b"error:" in output:
                         raise RuntimeError(f"failed: {text}")

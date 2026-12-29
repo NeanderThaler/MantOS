@@ -52,6 +52,8 @@ class RustcDiskTests(unittest.TestCase):
         (tools / "rustc_core.rs").write_text("fn main() {}", encoding="utf-8")
         (tools / "rustc_core.args").write_text("/hello.rs\n", encoding="utf-8")
         (tools / "rustc_alloc.rs").write_text("#![no_std]")
+        for part in ("lib", "main"):
+            (tools / f"rustc_pair_{part}.rs").write_text("#![no_std]")
         return self.sysroot
 
     def test_sysroot_copies_libraries_and_compiler_inputs_with_original_names(self):
@@ -75,6 +77,7 @@ class RustcDiskTests(unittest.TestCase):
         expected_destinations.update({
             f"::/{rustc_disk.TARGET}.json", "::/hello.rs", "::/args", "::/vec.rs", "::/vecargs", "::/bin/rustc",
         })
+        expected_destinations.update({"::/pair.rs", "::/main.rs", "::/libargs", "::/mainargs"})
         self.assertEqual({command[-1] for command in copies}, expected_destinations)
         expected_sources = {str(path.resolve()) for path in self.library_files.values()}
         expected_sources.update({
@@ -83,6 +86,10 @@ class RustcDiskTests(unittest.TestCase):
             str((self.root / "tools" / "rustc_core.args").resolve()),
             str((self.root / "tools" / "rustc_alloc.rs").resolve()),
             str(self.candidate.parent / "vecargs"),
+            str(self.candidate.parent / "libargs"),
+            str(self.candidate.parent / "mainargs"),
+            str(self.root / "tools" / "rustc_pair_lib.rs"),
+            str(self.root / "tools" / "rustc_pair_main.rs"),
             str(self.program.resolve()),
         })
         self.assertEqual({command[-2] for command in copies}, expected_sources)
