@@ -60,7 +60,9 @@ For an upstream upgrade, apply the old patch to a copy of the new sources outsid
 
 Run `python3 tools/std/check.py` for the PC checks. `check_arm.py` runs the ARMv6 checks through the emulated Pi, telnet, and a disposable USB stick. Emulator results are not physical-board tests.
 
-These scripts are the repeatable compatibility suite. They cover arguments, standard input/output, environment, files and folders, processes and pipes, time, TCP, UDP, threads, TLS, stack growth, panic unwinding, and the five examples below using unmodified crates.io dependencies. Both checkers also run [selected upstream tests](#selected-upstream-tests). The `scoped_io` example uses `crossbeam-utils` to run a scoped worker that reads JSON from a file, parses it with `serde_json`, and waits for a UDP receive timeout without contacting an external server.
+These scripts are the repeatable compatibility suite. They cover arguments, standard input/output, environment, files and folders, processes and pipes, time, TCP, UDP, threads, TLS, stack growth, panic unwinding, and the five examples below using unmodified crates.io dependencies. Both checkers also run [selected upstream tests](#selected-upstream-tests). The `scoped_io` example uses `crossbeam-utils` to run a scoped worker that reads JSON from a file, parses it with `serde_json`, and checks a UDP receive timeout. With an `IPv4:port` argument after the file name, it also collects numbers in a `Vec`, counts them with a `HashMap`, and exchanges `ping` and `pong` over connected UDP. The live check uses the same Rust source on all three platforms and needs no public network.
+
+Run `python3 tools/std/check_linux.py` on Linux. For the PC and ARMv6 checks, pass `--crate-dir` pointing to the corresponding `crates-bin/<target>` directory after the build below. The PC uses the QEMU host alias and the Pi uses its emulated neighbor. The worker must print `live I/O ok` before the main thread reports `scoped I/O ok 3`. Omitting the peer when running the example manually keeps the original timeout-only mode.
 
 The crate examples have their own lockfile. After building `std`, compile them for both targets with:
 

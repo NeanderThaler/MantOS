@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "kernel/arm"))
 from check_native_log import device_tree  # noqa: E402
 import check_system  # noqa: E402
 from check_system import StickUser, System, make_usb_fat32  # noqa: E402
-from std.network import check_arm_network  # noqa: E402
+from std.network import arm_udp_peer, check_arm_network  # noqa: E402
 from std import upstream  # noqa: E402
 from std.check import require_panic_exit  # noqa: E402
 
@@ -93,7 +93,12 @@ def main():
         user.expect("/tmp/stdtest relative-path-test", "relative paths ok\r\n")
         for name, (command, expected) in crate_programs.items():
             user.expect(f"cat < /usb/{name} > /tmp/{name}", "")
-            user.expect(command, expected)
+            if name == "scoped_io":
+                with arm_udp_peer(user) as (port, _):
+                    peer = socket.inet_ntoa(check_system.NEIGHBOR)
+                    user.expect(f"{command} {peer}:{port}", "live I/O ok\r\n" + expected)
+            else:
+                user.expect(command, expected)
             if name == "pico_args_example":
                 output = user.command("/tmp/pico_args_example")
                 print(output)
