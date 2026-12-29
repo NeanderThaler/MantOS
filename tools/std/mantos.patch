@@ -276,7 +276,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/fs/mantos.rs library/std/src/sys/fs/mantos.rs
 --- library-original/std/src/sys/fs/mantos.rs	1970-01-01 01:00:00.000000000 +0100
 +++ library/std/src/sys/fs/mantos.rs	2026-12-24 18:43:19.568039000 +0100
-@@ -0,0 +1,725 @@
+@@ -0,0 +1,734 @@
 +use crate::ffi::OsString;
 +use crate::fmt;
 +use crate::fs::TryLockError;
@@ -999,8 +999,17 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +}
 +
 +pub use super::common::remove_dir_all;
++pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
++    let mut source = crate::fs::File::open(from)?;
++    if !source.metadata()?.is_file() {
++        return Err(io::ErrorKind::InvalidInput.into());
++    }
++    let mut destination = crate::fs::File::create(to)?;
++    io::copy(&mut source, &mut destination)
++}
++
 +pub use super::unsupported::{
-+    canonicalize, copy, link, readlink, rename_noreplace, symlink,
++    canonicalize, link, readlink, rename_noreplace, symlink,
 +};
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/fs/mod.rs library/std/src/sys/fs/mod.rs
 --- library-original/std/src/sys/fs/mod.rs	2026-12-21 11:45:55.869932636 +0100
@@ -2346,6 +2355,76 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
      }
  }
 
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/paths/mantos.rs library/std/src/sys/paths/mantos.rs
+--- library-original/std/src/sys/paths/mantos.rs	1970-01-01 00:00:00 +0000
++++ library/std/src/sys/paths/mantos.rs	1970-01-01 00:00:00 +0000
+@@ -0,0 +1,50 @@
++use crate::ffi::{OsStr, OsString};
++use crate::os::unix::ffi::OsStrExt;
++use crate::path::{Path, PathBuf};
++use crate::{fmt, iter, slice};
++
++pub type SplitPathsRef<'a> = iter::Map<slice::Split<'a, u8, fn(&u8) -> bool>, fn(&[u8]) -> &Path>;
++pub type SplitPaths<'a> = iter::Map<SplitPathsRef<'a>, fn(&Path) -> PathBuf>;
++
++fn parts(value: &OsStr) -> SplitPathsRef<'_> {
++    value.as_bytes().split((|b: &u8| *b == b':') as fn(&u8) -> bool)
++        .map(|part| Path::new(OsStr::from_bytes(part)))
++}
++
++pub fn split_paths_ref(value: &OsStr) -> Option<SplitPathsRef<'_>> {
++    Some(parts(value))
++}
++
++pub fn split_paths(value: &OsStr) -> SplitPaths<'_> {
++    parts(value).map(Path::to_path_buf)
++}
++
++#[derive(Debug)]
++pub struct JoinPathsError;
++
++impl fmt::Display for JoinPathsError {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str("path contains ':'")
++    }
++}
++
++impl crate::error::Error for JoinPathsError {}
++
++pub fn join_paths<I: Iterator<Item = T>, T: AsRef<OsStr>>(paths: I) -> Result<OsString, JoinPathsError> {
++    let mut output = OsString::new();
++    for (i, path) in paths.enumerate() {
++        let path = path.as_ref();
++        if path.as_bytes().contains(&b':') {
++            return Err(JoinPathsError);
++        }
++        if i != 0 {
++            output.push(":");
++        }
++        output.push(path);
++    }
++    Ok(output)
++}
++
++pub fn temp_dir() -> PathBuf {
++    crate::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
++}
+diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/paths/mod.rs library/std/src/sys/paths/mod.rs
+--- library-original/std/src/sys/paths/mod.rs	1970-01-01 00:00:00 +0000
++++ library/std/src/sys/paths/mod.rs	1970-01-01 00:00:00 +0000
+@@ -1,3 +1,12 @@
+ cfg_select! {
++    target_os = "mantos" => {
++        mod mantos;
++        #[allow(dead_code)]
++        mod unsupported;
++        mod imp {
++            pub use super::mantos::*;
++            pub use super::unsupported::{chdir, current_exe, getcwd, home_dir};
++        }
++    }
+     target_os = "hermit" => {
+         mod hermit;
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/paths/unsupported.rs library/std/src/sys/paths/unsupported.rs
 --- library-original/std/src/sys/paths/unsupported.rs	2026-12-21 11:45:55.812173511 +0100
 +++ library/std/src/sys/paths/unsupported.rs	2026-12-24 18:43:19.568272497 +0100
