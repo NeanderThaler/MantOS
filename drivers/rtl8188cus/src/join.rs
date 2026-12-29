@@ -8,6 +8,25 @@ pub const RSN: [u8; 22] = [
 ];
 const RATES: [u8; 16] = [1, 8, 2, 4, 11, 22, 12, 18, 24, 36, 50, 4, 48, 72, 96, 108];
 
+pub fn basic_response_rates(mut elements: &[u8]) -> u16 {
+    let legacy = [2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108];
+    let mut mask = 1;
+    while let [id, len, ..] = elements {
+        let Some((element, rest)) = elements[2..].split_at_checked(usize::from(*len)) else {
+            break;
+        };
+        if matches!(*id, 1 | 50) {
+            for &rate in element.iter().filter(|rate| *rate & 0x80 != 0) {
+                if let Some(index) = legacy.iter().position(|&value| value == rate & 0x7f) {
+                    mask |= 1 << index;
+                }
+            }
+        }
+        elements = rest;
+    }
+    mask & 0x015f
+}
+
 fn header(frame: &mut [u8], subtype: u8, own: [u8; 6], ap: [u8; 6], seq: u16) {
     frame[..24].fill(0);
     frame[0] = subtype;
@@ -99,6 +118,13 @@ pub fn response(frame: &[u8], own: [u8; 6], ap: [u8; 6], auth: bool) -> Option<u
 
 const EAPOL_SNAP: [u8; 8] = [0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e];
 
+/// A repeat of the accepted association response, not a new exchange.
+pub fn retried_association(frame: &[u8], own: [u8; 6], ap: [u8; 6], sequence: [u8; 2]) -> bool {
+    response(frame, own, ap, false) == Some(0)
+        && frame[1] & 0x08 != 0
+        && frame[22..24] == sequence
+}
+
 /// Extract a plaintext EAPOL payload from the associated AP only.
 pub fn eapol_payload(frame: &[u8], own: [u8; 6], ap: [u8; 6]) -> Option<&[u8]> {
     let header = match frame.first() {
@@ -106,13 +132,13 @@ pub fn eapol_payload(frame: &[u8], own: [u8; 6], ap: [u8; 6]) -> Option<&[u8]> {
         Some(0x88) => 26,
         _ => return None,
     };
-    // From DS, without fragmentation, protection, or an HT control field.
+    // Address 2 is the AP. Address 3 is the Ethernet source, which can be
+    // a separate authenticator behind the AP.
     if frame.len() < header + 8
         || frame[1] & 0xc7 != 2
         || frame[22] & 15 != 0
         || frame[4..10] != own
         || frame[10..16] != ap
-        || frame[16..22] != ap
         || frame[header..header + 8] != EAPOL_SNAP
     {
         return None;
@@ -177,6 +203,27 @@ mod tests {
     const AP: [u8; 6] = [4; 6];
 
     #[test]
+    fn response_rates_use_supported_basic_rates_from_both_elements() {
+        assert_eq!(basic_response_rates(&[1, 4, 0x84, 11, 0x92, 0xff, 50, 2, 0x98, 0xb0]), 0x143);
+        assert_eq!(basic_response_rates(&[1, 3, 0x84]), 1);
+    }
+
+    #[test]
+    fn association_retry_requires_same_peer_sequence_and_retry_bit() {
+        let mut frame = [0; 30];
+        frame[0] = 0x10;
+        frame[4..10].copy_from_slice(&OWN);
+        frame[10..16].copy_from_slice(&AP);
+        frame[16..22].copy_from_slice(&AP);
+        frame[22..24].copy_from_slice(&[0x20, 1]);
+        assert!(!retried_association(&frame, OWN, AP, [0x20, 1]));
+        frame[1] = 8;
+        assert!(retried_association(&frame, OWN, AP, [0x20, 1]));
+        assert!(!retried_association(&frame, OWN, AP, [0x10, 1]));
+        assert!(!retried_association(&frame, OWN, [6; 6], [0x20, 1]));
+    }
+
+    #[test]
     fn protected_data_requires_matching_transmitter_and_decrypted_payload() {
         let mut frame = [0; 48];
         frame[..2].copy_from_slice(&[8, 0x42]);
@@ -218,6 +265,8 @@ mod tests {
         frame[32..39].copy_from_slice(&[2, 3, 0, 99, 2, 0, 0x8a]);
         frame[32 + 17] = 1;
         frame[32 + 98] = 4;
+        assert!(starts_four_way_handshake(&frame, OWN, AP));
+        frame[16..22].copy_from_slice(&[6; 6]);
         assert!(starts_four_way_handshake(&frame, OWN, AP));
         assert!(!starts_four_way_handshake(
             &frame[..frame.len() - 1],

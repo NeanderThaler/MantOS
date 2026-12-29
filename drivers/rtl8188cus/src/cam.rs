@@ -8,8 +8,9 @@ const READ: u16 = 0x678;
 const SECURITY: u16 = 0x680;
 const MAC_CONTROL_HIGH: u16 = 0x101;
 const MAC_SECURITY_ENABLE: u8 = 1 << 1;
-// RTL8192CU station security profile: enable TX/RX and default-key lookup.
-const SECURITY_PROFILE: u8 = 0xcf;
+// Group receive uses a BSSID-matched CAM entry, not an indexed default slot.
+const SECURITY_PROFILE: u8 = 0x4f;
+const RX_GROUP_DEFAULT_KEY: u8 = 1 << 7;
 const BUSY: u32 = 1 << 31;
 const WRITE_COMMAND: u32 = 1 << 16;
 const VALID_CCMP: u32 = (1 << 15) | (4 << 2);
@@ -171,7 +172,7 @@ pub fn enable_data<R: Registers>(io: &mut R) -> Result<(), Error<R::Error>> {
     io.write(SECURITY, &[SECURITY_PROFILE]).map_err(Error::Transport)?;
     for (register, mask, expected) in [
         (MAC_CONTROL_HIGH, MAC_SECURITY_ENABLE, MAC_SECURITY_ENABLE),
-        (SECURITY, SECURITY_PROFILE, SECURITY_PROFILE),
+        (SECURITY, SECURITY_PROFILE | RX_GROUP_DEFAULT_KEY, SECURITY_PROFILE),
     ] {
         let mut value = [0];
         io.read(register, &mut value).map_err(Error::Transport)?;

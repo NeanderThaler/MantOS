@@ -221,6 +221,8 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     now_ms: u64,
 ) -> Result<(), Error> {
     state.busy = false;
+    #[cfg(rtl8188cus_http)]
+    let wifi_was_online = service.rtl_firmware_probe.as_ref().is_some_and(|probe| probe.application_link());
     #[cfg(feature = "serial-network")]
     if let Some(host) = host.as_deref_mut() {
         let _ = service.poll(host, now_ms);
@@ -230,7 +232,11 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
             let _ = service.scan_step(host);
         }
     }
-    if let Some(adapter) = network.as_mut() {
+    #[cfg(rtl8188cus_http)]
+    let serve_wired = !wifi_was_online;
+    #[cfg(not(rtl8188cus_http))]
+    let serve_wired = true;
+    if let Some(adapter) = network.as_mut().filter(|_| serve_wired) {
         if !serve_network(host.as_deref_mut(), adapter, stack, state, now_ms) {
             *network = None;
             service.clear_network();
@@ -255,9 +261,24 @@ pub fn round<H: Host, N: NetworkIo, S: RoundStack>(
     #[cfg(rtl8188cus_probe)]
     if let (Some(controller), Some(probe)) = (host.as_deref_mut(), &mut service.rtl_firmware_probe) {
         if let Err(error) = probe.step(controller, now_ms) {
+            #[cfg(rtl8188cus_http)]
+            if wifi_was_online {
+                crate::network::select_wifi(None);
+            }
             let port = probe.port;
             service.quarantine(port);
             return Err(error);
+        }
+    }
+    #[cfg(rtl8188cus_http)]
+    {
+        if service.rtl_firmware_probe.as_ref().is_some_and(|probe| probe.application_link()) {
+            state.busy = true;
+            stack.poll();
+            return Ok(());
+        }
+        if wifi_was_online {
+            crate::network::select_wifi(None);
         }
     }
     #[cfg(target_arch = "arm")]

@@ -9,6 +9,11 @@ fn main() {
         }
     }
     println!("cargo:rustc-check-cfg=cfg(armv7)");
+    println!("cargo:rustc-check-cfg=cfg(pi_wifi_trial_image)");
+    println!("cargo:rerun-if-env-changed=MANTOS_PI_WIFI_TRIAL_IMAGE");
+    if env::var("MANTOS_PI_WIFI_TRIAL_IMAGE").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=pi_wifi_trial_image");
+    }
     println!("cargo:rustc-check-cfg=cfg(rtl8188cus_probe)");
     println!("cargo:rerun-if-env-changed=MANTOS_RTL8188CUS_PROBE_FIRMWARE");
     println!("cargo:rerun-if-env-changed=MANTOS_RTL8188CUS_ACTIVE_PROBE");
@@ -16,6 +21,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(rtl8188cus_active_probe)");
     println!("cargo:rustc-check-cfg=cfg(rtl8188cus_join)");
     println!("cargo:rustc-check-cfg=cfg(rtl8188cus_wpa)");
+    println!("cargo:rustc-check-cfg=cfg(rtl8188cus_http)");
+    println!("cargo:rerun-if-env-changed=MANTOS_RTL8188CUS_HTTP_TRIAL");
+    println!("cargo:rerun-if-env-changed=MANTOS_RTL8188CUS_HTTP_PEER");
     println!("cargo:rerun-if-env-changed=MANTOS_RTL8188CUS_TRIAL_KEY_FILE");
     if env::var_os("CARGO_FEATURE_USB_DIAGNOSIS").is_some()
         && env::var_os("CARGO_FEATURE_TAB").is_none()
@@ -40,6 +48,13 @@ fn main() {
                         println!("cargo:rerun-if-changed={}", key.display());
                         println!("cargo:rustc-env=RTL8188CUS_TRIAL_KEY={}", key.display());
                         println!("cargo:rustc-cfg=rtl8188cus_wpa");
+                        if env::var("MANTOS_RTL8188CUS_HTTP_TRIAL").as_deref() == Ok("1") {
+                            println!("cargo:rustc-cfg=rtl8188cus_http");
+                            let peer: std::net::Ipv4Addr = env::var("MANTOS_RTL8188CUS_HTTP_PEER")
+                                .expect("Wi-Fi HTTP trial needs a wired IPv4 peer")
+                                .parse().expect("invalid Wi-Fi HTTP peer IPv4 address");
+                            println!("cargo:rustc-env=RTL8188CUS_HTTP_URL=http://{peer}:49184/mantos-wifi");
+                        }
                     }
                 }
             }
