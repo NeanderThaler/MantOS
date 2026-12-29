@@ -97,6 +97,17 @@ pub const SYS_UDP_CONNECT6: u64 = 145;
 pub const SYS_PING_SEND6: u64 = 146;
 pub const SYS_NET_PEER6: u64 = 147;
 pub const SYS_UDP_RECV6: u64 = 148;
+pub const SYS_SATA: u64 = 149;
+pub const SATA_MOUNT_RO: u64 = 0;
+pub const SATA_MOUNT_RW: u64 = 1;
+pub const SATA_UNMOUNT: u64 = 2;
+pub const SATA_INVALID: u64 = 1;
+pub const SATA_BUSY: u64 = 2;
+pub const SATA_NO_DRIVE: u64 = 3;
+pub const SATA_NO_VOLUME: u64 = 4;
+pub const SATA_NOT_MOUNTED: u64 = 5;
+pub const SATA_FLUSH_FAILED: u64 = 6;
+pub const SATA_UNAVAILABLE: u64 = u64::MAX;
 pub const SYS_FS_MAKE_DIR: u64 = 68;
 pub const SYS_RANDOM: u64 = 69;
 pub const SYS_REGISTER: u64 = 70;
@@ -226,6 +237,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_AUDIO => crate::audio::call::<T>(first),
         // Only the PC drives USB devices for modules.
         SYS_USB => crate::usb_abi::USB_UNAVAILABLE as u64,
+        SYS_SATA => SATA_UNAVAILABLE,
         SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
         SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),

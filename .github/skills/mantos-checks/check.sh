@@ -77,6 +77,8 @@ pc_host_check() {
 pc_qemu_boot_check() {
   emulated traceback "$artifacts/pc-boot" "start of the PC in QEMU" python3 tools/pc_boot_qemu_test.py \
     --disk "$disk" --kernel kernel/x64/kernel64.bin --artifacts "$artifacts/pc-boot"
+  emulated traceback "$artifacts/pc-sata" "explicit SATA mounts in QEMU" python3 tools/pc_sata_qemu_test.py \
+    --disk "$disk"
 }
 
 pc_regression_check() {

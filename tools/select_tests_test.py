@@ -34,6 +34,10 @@ class SelectTests(unittest.TestCase):
     def test_an_emulated_pc_check_brings_its_build(self):
         self.assertEqual(select(["tools/fetch_qemu_test.py"]), ["docs", "pc-build", "pc-http"])
 
+    def test_sata_transport_and_fixture_select_pc_boot(self):
+        for path in ("kernel/x64/src/drivers/ahci.rs", "tools/pc_sata_qemu_test.py"):
+            self.assertIn("pc-boot", select([path]))
+
     def test_a_program_of_the_pi_image_runs_on_both_machines(self):
         self.assertEqual(
             select(["programs/worker/src/main.rs"]),

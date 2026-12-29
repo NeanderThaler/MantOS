@@ -57,7 +57,7 @@ def _for_path(path):
         return groups
     if path.startswith("kernel/x64/"):
         groups = {UNIT, PC_BUILD, PC_REGRESSION}
-        if path.endswith(("/main.rs", "/handoff.rs", "/ata.rs", "/ram.rs", "/entry.asm", "/linker.ld")):
+        if path.endswith(("/main.rs", "/handoff.rs", "/ata.rs", "/ahci.rs", "/ram.rs", "/entry.asm", "/linker.ld")):
             groups.add(PC_BOOT)
         return groups
     # So far only the PC kernel uses the crates of drivers/.
@@ -88,7 +88,7 @@ def _for_path(path):
         if program in TABLET_PROGRAMS:
             groups.add(PI_BUILD)
         return groups
-    if path.startswith("tools/pc_boot"):
+    if path.startswith(("tools/pc_boot", "tools/pc_sata")):
         return {UNIT, PC_BUILD, PC_BOOT}
     if path == "tools/qemu_regression.py":
         return {PC_BUILD, PC_REGRESSION}
