@@ -1228,7 +1228,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/net/connection/mantos/mantos_dns.rs library/std/src/sys/net/connection/mantos/mantos_dns.rs
 --- library-original/std/src/sys/net/connection/mantos/mantos_dns.rs	1970-01-01 01:00:00.000000000 +0100
 +++ library/std/src/sys/net/connection/mantos/mantos_dns.rs	2026-12-24 18:17:02.361798756 +0100
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,237 @@
 +use crate::sys::mantos;
 +
 +const EVENT_NETWORK: u32 = 2;
@@ -1295,7 +1295,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +#[path = "mantos_dns_codec.rs"]
 +mod codec;
 +pub use codec::{build_query, parse_answer, parse_ipv4, valid_name, DnsError, MAX_ADDRESSES, PACKET_CAPACITY};
-+pub(crate) use codec::{parse, PacketError};
++use codec::PacketError;
 +
 +const PORT_BASE: u16 = 49152;
 +const PORT_RANGE: u16 = 16384;
@@ -1322,11 +1322,12 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    (id, port)
 +}
 +
-+fn attempt(server: u32, name: &str, output: &mut [u32], number: u64) -> Result<usize, DnsError> {
++fn attempt<R: codec::Record>(server: u32, name: &str, output: &mut [R], number: u64) -> Result<usize, DnsError> {
 +    let ip = network_info().ip;
 +    let (id, port) = identifiers(number, ip);
 +    let mut query = [0u8; PACKET_CAPACITY];
 +    let query_length = build_query(name, id, &mut query)?;
++    query[query_length - 4..query_length - 2].copy_from_slice(&R::KIND.to_be_bytes());
 +    let fd = udp_socket();
 +    if fd < 0 {
 +        return Err(DnsError::NoNetwork);
@@ -1363,7 +1364,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +                if length > packet.len() {
 +                    return Err(DnsError::BadAnswer);
 +                }
-+                match parse(&packet[..length], &query[..query_length], output) {
++                match codec::parse_records(&packet[..length], &query[..query_length], output) {
 +                    Ok(count) => return Ok(count),
 +                    Err(PacketError::Mismatch) => {}
 +                    Err(PacketError::Malformed) => return Err(DnsError::BadAnswer),
@@ -1378,6 +1379,22 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    })();
 +    udp_close(fd as u64);
 +    result
++}
++
++/// IPv6 literals or AAAA answers via the configured IPv4 DNS server.
++pub fn resolve6(name: &str, output: &mut [core::net::Ipv6Addr]) -> Result<usize, DnsError> {
++    if output.is_empty() { return Err(DnsError::NoAddress); }
++    if let Ok(ip) = name.parse() {
++        output[0] = ip;
++        return Ok(1);
++    }
++    if !valid_name(name) || name.trim_end_matches('.').eq_ignore_ascii_case("localhost") {
++        return Err(DnsError::InvalidName);
++    }
++    let server = dns_server();
++    if server == 0 { return Err(DnsError::NoServer); }
++    if network_info().ip == 0 { return Err(DnsError::NoNetwork); }
++    attempt(server, name, output, 0)
 +}
 +
 +/// Resolves using the server selected by DHCP or the fixed network settings.
@@ -1452,7 +1469,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/net/connection/mantos.rs library/std/src/sys/net/connection/mantos.rs
 --- library-original/std/src/sys/net/connection/mantos.rs	1970-01-01 01:00:00.000000000 +0100
 +++ library/std/src/sys/net/connection/mantos.rs	2026-12-24 18:17:02.363110517 +0100
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,792 @@
 +mod mantos_dns;
 +
 +use crate::fmt;
@@ -1498,10 +1515,15 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    Ok(())
 +}
 +
-+fn ipv4_addr(address: &SocketAddr) -> io::Result<(u32, u16)> {
++fn endpoint_call(fd: isize, address: &SocketAddr, v4: usize, v6: usize) -> isize {
++    let port = address.port() as usize;
 +    match address {
-+        SocketAddr::V4(address) => Ok((u32::from(*address.ip()), address.port())),
-+        SocketAddr::V6(_) => Err(unsupported_error()),
++        SocketAddr::V4(addr) => crate::sys::mantos::call3(v4, fd as usize, u32::from(*addr.ip()) as usize, port),
++        SocketAddr::V6(addr) if addr.scope_id() == 0 && addr.flowinfo() == 0 => {
++            let bytes = addr.ip().octets();
++            crate::sys::mantos::call3(v6, fd as usize, bytes.as_ptr() as usize, port)
++        }
++        _ => -3,
 +    }
 +}
 +
@@ -1509,7 +1531,8 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    SocketAddr::V4(crate::net::SocketAddrV4::new(Ipv4Addr::from(ip), port))
 +}
 +
-+fn bind_socket(fd: isize, port: u16, udp: bool) -> io::Result<u16> {
++fn bind_socket(fd: isize, mut address: SocketAddr, udp: bool) -> io::Result<SocketAddr> {
++    let port = address.port();
 +    let pid = crate::sys::mantos::call1(17, 0) as u32;
 +    for attempt in 0..32u32 {
 +        let candidate = if port == 0 {
@@ -1517,13 +1540,14 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +        } else {
 +            port
 +        };
-+        let result = if udp {
-+            crate::sys::mantos::call2(44, fd as usize, candidate as usize)
++        address.set_port(candidate);
++        let result = if address.is_ipv6() {
++            endpoint_call(fd, &address, 0, 143)
 +        } else {
-+            crate::sys::mantos::call2(26, fd as usize, candidate as usize)
++            crate::sys::mantos::call2(if udp { 44 } else { 26 }, fd as usize, candidate as usize)
 +        };
 +        if result == 0 {
-+            return Ok(candidate);
++            return Ok(address);
 +        }
 +        if port != 0 || result != -1 {
 +            return Err(socket_error(result));
@@ -1542,8 +1566,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    if timeout.is_some_and(|value| value.is_zero()) {
 +        return Err(io::Error::from(io::ErrorKind::InvalidInput));
 +    }
-+    let (ip, port) = ipv4_addr(address)?;
-+    if port == 0 {
++    if address.port() == 0 {
 +        return Err(io::Error::from(io::ErrorKind::InvalidInput));
 +    }
 +    let fd = crate::sys::mantos::call1(25, 0);
@@ -1553,7 +1576,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    let result = (|| {
 +        let start = Instant::now();
 +        loop {
-+            let result = crate::sys::mantos::call3(67, fd as usize, ip as usize, port as usize);
++            let result = endpoint_call(fd, address, 67, 144);
 +            match result {
 +                0 => {
 +                    return Ok(TcpStream {
@@ -1580,19 +1603,18 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +}
 +
 +fn bind_listener(address: &SocketAddr) -> io::Result<TcpListener> {
-+    let (ip, port) = ipv4_addr(address)?;
 +    let fd = crate::sys::mantos::call1(25, 0);
 +    if fd < 0 {
 +        return Err(socket_error(fd));
 +    }
 +    let result = (|| {
-+        let port = bind_socket(fd, port, false)?;
++        let local = bind_socket(fd, *address, false)?;
 +        if crate::sys::mantos::call1(27, fd as usize) != 0 {
 +            return Err(socket_error(-1));
 +        }
 +        Ok(TcpListener {
 +            fd: core::cell::Cell::new(fd),
-+            local: socket_address(ip, port),
++            local,
 +            nonblocking: core::cell::Cell::new(false),
 +        })
 +    })();
@@ -1603,14 +1625,13 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +}
 +
 +fn bind_udp(address: &SocketAddr) -> io::Result<UdpSocket> {
-+    let (ip, port) = ipv4_addr(address)?;
 +    let fd = crate::sys::mantos::call1(43, 0);
 +    if fd < 0 {
 +        return Err(socket_error(fd));
 +    }
-+    let result = bind_socket(fd, port, true).map(|port| UdpSocket {
++    let result = bind_socket(fd, *address, true).map(|local| UdpSocket {
 +        fd: core::cell::Cell::new(fd),
-+        local: socket_address(ip, port),
++        local,
 +        peer: core::cell::UnsafeCell::new(None),
 +        nonblocking: core::cell::Cell::new(false),
 +        read_timeout: core::cell::Cell::new(None),
@@ -1871,6 +1892,16 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +        loop {
 +            let accepted = crate::sys::mantos::call1(28, fd as usize);
 +            if accepted >= 0 {
++                if self.local.is_ipv6() {
++                    let mut bytes = [0u8; 16];
++                    let port = crate::sys::mantos::call2(147, accepted as usize, bytes.as_mut_ptr() as usize);
++                    if port <= 0 {
++                        close_tcp(accepted);
++                        return Err(socket_error(port));
++                    }
++                    let peer = SocketAddr::from((Ipv6Addr::from(bytes), port as u16));
++                    return Ok((TcpStream::new(accepted, Some(peer), Some(self.local)), peer));
++                }
 +                let stream = TcpStream::new(accepted, None, Some(self.local));
 +                let unknown = socket_address(0, 0);
 +                return Ok((stream, unknown));
@@ -1958,9 +1989,9 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    }
 +
 +    fn set_peer(&self, address: &SocketAddr) -> io::Result<()> {
-+        let (ip, port) = ipv4_addr(address)?;
++        if self.local.is_ipv6() != address.is_ipv6() { return Err(unsupported_error()); }
 +        let fd = self.fd()?;
-+        let result = crate::sys::mantos::call3(45, fd as usize, ip as usize, port as usize);
++        let result = endpoint_call(fd, address, 45, 145);
 +        if result != 0 {
 +            return Err(socket_error(result));
 +        }
@@ -1972,7 +2003,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +        if buffer.is_empty() {
 +            return Ok(0);
 +        }
-+        if buffer.len() > 1472 {
++        if buffer.len() > if self.local.is_ipv6() { 1452 } else { 1472 } {
 +            return Err(io::Error::from(io::ErrorKind::InvalidInput));
 +        }
 +        let fd = self.fd()?;
@@ -2005,6 +2036,27 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +    }
 +
 +    pub fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        if self.local.is_ipv6() {
++            let fd = self.fd()?;
++            let start = Instant::now();
++            let mut packet = [0u8; 18 + 1452];
++            loop {
++                let capacity = 18 + buffer.len().min(1452);
++                let result = crate::sys::mantos::call3(148, fd as usize, packet.as_mut_ptr() as usize, capacity);
++                if result >= 18 {
++                    let length = result as usize - 18;
++                    buffer[..length].copy_from_slice(&packet[18..18 + length]);
++                    let mut ip = [0u8; 16];
++                    ip.copy_from_slice(&packet[..16]);
++                    let port = u16::from_be_bytes([packet[16], packet[17]]);
++                    return Ok((length, SocketAddr::from((Ipv6Addr::from(ip), port))));
++                }
++                if result != -2 || self.nonblocking.get() {
++                    return Err(socket_error(result));
++                }
++                wait_network(start, self.read_timeout.get())?;
++            }
++        }
 +        let peer = unsafe { *self.peer.get() }.ok_or_else(unsupported_error)?;
 +        self.recv(buffer).map(|count| (count, peer))
 +    }
@@ -2194,7 +2246,16 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +
 +pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
 +    let mut resolved = [0u32; 8];
-+    let count = mantos_dns::resolve_all(host, &mut resolved).map_err(|_| unsupported_error())?;
++    let count = match mantos_dns::resolve_all(host, &mut resolved) {
++        Ok(count) => count,
++        Err(mantos_dns::DnsError::NoAddress) => {
++            let mut ips = [Ipv6Addr::UNSPECIFIED; 8];
++            let n = mantos_dns::resolve6(host, &mut ips).map_err(|_| unsupported_error())?;
++            let addresses = ips[..n].iter().map(|ip| SocketAddr::from((*ip, port))).collect();
++            return Ok(LookupHost { addresses, index: 0 });
++        }
++        Err(_) => return Err(unsupported_error()),
++    };
 +    let addresses = resolved[..count]
 +        .iter()
 +        .map(|ip| socket_address(*ip, port))

@@ -53,7 +53,13 @@ def response(query, name, wrong_id=False):
     flags = 0x8180
     answers = b""
     count = 1
-    if name == "unknown.test":
+    if name in ("ipv6.test", "routed.test"):
+        if query[-4:] == struct.pack("!HH", 28, 1):
+            address = "fe80::2" if name == "ipv6.test" else "2001:db8:42::80"
+            answers = b"\xc0\x0c" + struct.pack("!HHIH", 28, 1, 30, 16) + socket.inet_pton(socket.AF_INET6, address)
+        else:
+            count = 0
+    elif name == "unknown.test":
         flags = 0x8183
         count = 0
     elif name == "noaddress.test":

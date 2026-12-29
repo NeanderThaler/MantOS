@@ -1333,7 +1333,19 @@ fn handle_simple_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, date, battery, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE|reload FILE], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
+        sys_write_str("Commands: help, exit, date, battery, ip, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE|reload FILE], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
+        return false;
+    }
+    if command_equals(command, b"ip") {
+        let mut line = Line::default();
+        let ipv4 = core::net::Ipv4Addr::from(sdk::network_info().ip);
+        let _ = core::fmt::Write::write_fmt(&mut line, format_args!("IPv4: {ipv4}\n"));
+        if let Some(ip) = sdk::address6().filter(|ip| !ip.is_unspecified()) {
+            let _ = core::fmt::Write::write_fmt(&mut line, format_args!("IPv6: {ip}/64\n"));
+        } else {
+            let _ = core::fmt::Write::write_str(&mut line, "IPv6: unavailable\n");
+        }
+        sys_write_bytes(&line.text[..line.length]);
         return false;
     }
     if command_equals(command, b"battery") {
