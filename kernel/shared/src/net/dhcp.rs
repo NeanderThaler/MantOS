@@ -58,7 +58,7 @@ pub struct Outbound<'a> {
 
 pub struct DhcpClient {
     mac: [u8; 6],
-    broadcast_reply: bool,
+    unicast_reply: bool,
     state: State,
     link_up: bool,
     xid: u32,
@@ -88,7 +88,7 @@ impl DhcpClient {
     pub const fn new(mac: [u8; 6]) -> Self {
         Self {
             mac,
-            broadcast_reply: true,
+            unicast_reply: false,
             state: State::Off,
             link_up: false,
             xid: 0,
@@ -115,7 +115,7 @@ impl DhcpClient {
 
     /// Allow the server to unicast its reply before the lease is configured.
     pub const fn with_unicast_replies(mut self) -> Self {
-        self.broadcast_reply = false;
+        self.unicast_reply = true;
         self
     }
 
@@ -377,7 +377,7 @@ impl DhcpClient {
         buffer[1] = 1; // Ethernet
         buffer[2] = 6;
         put32(buffer, 4, xid)?;
-        put16(buffer, 10, if self.broadcast_reply { 0x8000 } else { 0 })?;
+        put16(buffer, 10, if self.unicast_reply { 0 } else { 0x8000 })?;
         put32(buffer, 12, ciaddr)?;
         buffer[28..34].copy_from_slice(&mac);
         buffer[COOKIE_LEN - 4..COOKIE_LEN].copy_from_slice(&COOKIE);
