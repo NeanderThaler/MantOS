@@ -1,7 +1,12 @@
 #![allow(dead_code)]
 
+#[path = "../src/arch/x86_64/page_tables.rs"]
+mod page_tables;
+
 mod arch {
     pub mod x86_64 {
+        pub(crate) use crate::page_tables;
+
         pub mod idt {
             pub fn irq_save() -> u64 {
                 0
@@ -25,6 +30,12 @@ mod drivers {
 
         pub fn cell(_: usize) -> u16 {
             0
+        }
+    }
+
+    pub mod mouse {
+        pub fn read() -> Option<mantos_core::hid::MouseEvent> {
+            None
         }
     }
 

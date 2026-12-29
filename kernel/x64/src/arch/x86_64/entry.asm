@@ -1,4 +1,11 @@
 [bits 64]
+; The page tables at fixed addresses, as in page_tables.rs, where a test
+; compares them.
+%define KERNEL_PML4 0x70000
+%define KERNEL_PDPT 0x71000
+%define KERNEL_PD 0x72000
+%define BOOT_PAGE_TABLES 0x73000
+
 global _start
 global switch_context
 global start_thread
@@ -25,11 +32,25 @@ extern exception_handler
 
 section .text.start
 _start:
+    ; strict: nasm would shorten the jump, and the reload looks for its bytes.
+    jmp strict near .start
+    align 8
+    dq __image_end_mark - _start
+.start:
     cld
     mov rsp, 0x300000
-    ; The pre-kernel validates the complete image before entering long mode.
-    mov rax, 0x444e45534f544e4d
-    cmp [__image_end_mark], rax
+    ; The image header names the end checked here, so a short file cannot
+    ; make this instruction inspect the previous kernel's tail.
+    mov rax, [rel _start + 8]
+    cmp rax, 16
+    jb image_incomplete
+    mov rdx, 0x2e0000 - 0x100000 - 8
+    cmp rax, rdx
+    ja image_incomplete
+    lea rdx, [rel _start]
+    add rax, rdx
+    mov rdx, 0x444e45534f544e4d
+    cmp [rax], rdx
     jne image_incomplete
     ; The loader fills only the raw image, and RAM keeps its contents across a
     ; warm reset, so BSS must be cleared before any Rust code runs.
@@ -323,11 +344,16 @@ reload_trampoline:
     cli
     cld
     lea rsp, [rel reload_trampoline]
-    mov rax, 0x70000            ; the kernel's page tables, with the direct map
+    mov rax, KERNEL_PML4        ; the kernel's page tables, with the direct map
     mov cr3, rax
+    mov r9, rcx
+    mov rdi, 0x100000
+    ; Do not leave the previous image or its BSS behind a short new image.
+    mov ecx, (0x2e0000 - 0x100000) / 8
+    xor eax, eax
+    rep stosq
     mov rdi, 0x100000
     mov r8, rsi
-    mov r9, rcx
 .page:
     mov rsi, [r8]
     mov ecx, 512
@@ -353,7 +379,7 @@ reload_trampoline:
 .user:
     or rax, 4
 .entry:
-    mov [0x73000 + rbx * 8], rax
+    mov [BOOT_PAGE_TABLES + rbx * 8], rax
     inc rbx
     cmp rbx, 32 * 512
     jb .table
@@ -361,20 +387,20 @@ reload_trampoline:
     ; only the unused ones, and the used ones get their value at once.
     xor eax, eax
     mov ecx, 511
-    mov rdi, 0x70008
+    mov rdi, KERNEL_PML4 + 8
     rep stosq
     mov ecx, 511
-    mov rdi, 0x71008
+    mov rdi, KERNEL_PDPT + 8
     rep stosq
     mov ecx, 512 - 32
-    mov rdi, 0x72000 + 32 * 8
+    mov rdi, KERNEL_PD + 32 * 8
     rep stosq
-    mov qword [0x70000], 0x71007
-    mov qword [0x71000], 0x72007
+    mov qword [KERNEL_PML4], KERNEL_PDPT | 7
+    mov qword [KERNEL_PDPT], KERNEL_PD | 7
     xor ebx, ebx
-    mov rax, 0x73007
+    mov rax, BOOT_PAGE_TABLES | 7
 .directory:
-    mov [0x72000 + rbx * 8], rax
+    mov [KERNEL_PD + rbx * 8], rax
     add rax, 0x1000
     inc ebx
     cmp ebx, 32

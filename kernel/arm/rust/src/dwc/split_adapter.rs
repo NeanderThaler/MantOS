@@ -204,6 +204,8 @@ impl Dwc {
                         error as u32,
                     )
                 });
+                #[cfg(not(feature = "usb-thread"))]
+                let _ = error;
             }
             _ => {}
         }

@@ -15,9 +15,9 @@ The 64-bit Rust kernel has independent Rust driver modules:
 
 - [serial.rs](../kernel/x64/src/drivers/serial.rs): COM1 initialization and output. It waits with a limit for line-status bit 5 before each byte and disables interrupts only for that write. Human-readable serial text is also retained in the shared 16 KiB ring in [text_log.rs](../kernel/shared/src/text_log.rs); the Pi console feeds the same ring. Timestamps are written at line starts, UTF-8 characters stay intact, and overwritten text is reported to log readers.
 - [vga.rs](../kernel/x64/src/drivers/vga.rs): volatile 80×25 VGA text output, hardware cursor tracking, backspace erasure, and scrolling.
-- [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs): PS/2 set-1 scancode queue and shared keyboard-layout interface.
+- [keyboard.rs](../kernel/x64/src/drivers/keyboard.rs): PS/2 controller and the producer of the [shared scancode queue](../kernel/shared/src/input.rs), with the keyboard-layout interface.
 - [keyboard_layout.rs](../kernel/shared/src/keyboard_layout.rs): English/German QWERTZ translation, including umlauts, `ß`, and shifted punctuation.
-- [mouse.rs](../kernel/x64/src/drivers/mouse.rs): PS/2 mouse packet decoding and a bounded event queue on IRQ12.
+- [mouse.rs](../kernel/x64/src/drivers/mouse.rs): PS/2 mouse packet decoding on IRQ12; the events go into the [shared queue](../kernel/shared/src/input.rs).
 - [framebuffer.rs](../kernel/x64/src/drivers/framebuffer.rs): QEMU DISPI mode activation, explicit framebuffer/back-buffer mapping, clipped rectangles and characters, and dirty-region presentation.
 - [font.rs](../kernel/shared/src/font.rs): 8×16 bitmap font for the graphical desktop.
 - [text_mode.rs](../kernel/x64/src/drivers/text_mode.rs): saves and restores the VGA text console around graphics mode.
@@ -26,6 +26,7 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
 - [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
 - [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever of the two adapters is there.
+- [drivers/qca9377](../drivers/qca9377/src/lib.rs): the driver of the [QCA9377 USB Wi-Fi stick](qca9377-firmware.md), a crate of its own without any part of a kernel, so that a program can use it later. It reaches the stick only through its `Transport` trait; [xhci/device.rs](../kernel/x64/src/drivers/xhci/device.rs) implements that for the PC kernel.
 - [xhci.rs](../kernel/x64/src/drivers/xhci.rs): USB 3 host controller of the PC, see below. Tested in QEMU, and on an Intel 8 series board with a USB mouse.
 - [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
@@ -46,7 +47,15 @@ It finds the controller by its PCI class, asks the BIOS to release it, moves the
 
 The first storage device (bulk-only, 512-byte sectors) with exactly one FAT32 partition appears at `/usb`, **read only**: [usb_disk.rs](../kernel/x64/src/drivers/usb_disk.rs) refuses every sector write, and [read_only.rs](../kernel/shared/src/read_only.rs) every change of a file. The protocol and the volume are the ones of the Pi. A read is polled to its end while the other programs wait; input and network go on. The system still runs from its copy in memory, also if this is the boot stick. Removal is not noticed; reads then fail. A device that cannot be read is tried three times, after the first one asked once before it gets its address; after the address the driver waits, which the card reader of the tested board needs. Read on that board from a USB 2 card reader.
 
+One further device, which `/MantOS/conf/devices.yml` names, can belong to a [module](modules.md#a-usb-device-for-a-module-pc); without that file, the kernel's Wi-Fi driver takes the stick. Only that device is noticed when it is unplugged and looked for again when it is plugged in. No step keeps the controller while it waits for a transfer; while the device is set up or released, other threads pause and the keyboard and mouse are read by the waits.
+
 In QEMU: `-device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-mouse,bus=x.0`. QEMU then sends its keystrokes to the USB keyboard.
+
+The experimental QCA9377 USB driver also configures the stick's bulk endpoints. Its
+firmware and board data are local build inputs, not repository files; see
+[QCA9377 USB firmware](qca9377-firmware.md) for the pinned source, hashes, license
+texts, and build commands. Firmware startup was verified on the physical stick;
+clean scanning and the current driver changes still need validation.
 
 ## USB HID input foundation
 
@@ -54,7 +63,7 @@ In QEMU: `-device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-mouse,bus=x
 
 The `mantos-system` image has one USB thread (`usb_thread.rs`) owning the controller, optional LAN9514 network function, and up to four boot keyboards/mice. It starts the network first. Then it gives hub ports 2–5 power and looks at one of them every 10 ms for the first 300 scan steps after start, restart, or a port change; later idle scans use one port every 250 ms. Active discovery remains at 10 ms. A low-speed keyboard is asked at most every 20 ms; it keeps its report until then. For 5 ms after each frame it only lets the other threads run once between two rounds, because the answer usually comes within a millisecond; otherwise it sleeps until an event, at most one tick. NAK is an empty poll and resets the device error count. NAK and NYET counters are accumulated in the controller and added to the diagnostic record once per round. Failed enumeration or registration stops after three tries until a port connection change; a connection change also releases the old device before reconnecting it. A missing cable or a failed NIC does not stop HID; only controller/hub failure restarts the service. PHY negotiation is nonblocking, checked every 100 ms until complete and then once per second; a lost connection is set up again after two seconds. Disconnecting a keyboard releases its held keys. The `serial-network` QEMU image uses serial frames for networking and QEMU's USB keyboard for input; QEMU does not model the LAN9514 or board split transactions. At the end of a system run, the kernel UART prints the longest USB round in microseconds, separately for rounds with and without frames.
 
-The [input queues](../kernel/arm/rust/src/input.rs) feed syscall 2 for the process owning the display and syscall 21 for mouse events. `sched::notify` wakes waiters. The standalone `mantos-hid` diagnostic remains available, but the normal system image no longer depends on it. Host tests cover repeat timing, NAK/disconnect handling, cable loss, hot-plug release/replug, and network progress with a stuck keyboard. A [model of the keyboard and hub of the board](../kernel/arm/rust/src/usb_service/keyboard_model.rs) runs through the real transfer code, because QEMU has no such hub. A low-speed Logitech keyboard works [on the board](raspberry-pi.md#results-on-the-board); unplugging it there and a mouse are not tested yet. `/tmp/usb.txt` tells what the thread found. Print Screen, Pause, report descriptors, and mouse wheel reports remain separate work.
+The [input queues](../kernel/shared/src/input.rs), shared by both kernels and filled on the Pi by [input.rs](../kernel/arm/rust/src/input.rs), feed syscall 2 for the process owning the display and syscall 21 for mouse events. `sched::notify` wakes waiters. Host tests cover repeat timing, NAK/disconnect handling, cable loss, hot-plug release/replug, and network progress with a stuck keyboard. A [model of the keyboard and hub of the board](../kernel/arm/rust/src/usb_service/keyboard_model.rs) runs through the real transfer code, because QEMU has no such hub. A low-speed Logitech keyboard works [on the board](raspberry-pi.md#results-on-the-board); unplugging it there and a mouse are not tested yet. `/tmp/usb.txt` tells what the thread found. Print Screen, Pause, report descriptors, and mouse wheel reports remain separate work.
 
 ## USB mass storage
 

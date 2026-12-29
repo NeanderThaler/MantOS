@@ -719,6 +719,7 @@ mod tests {
         block_count, interrupts_disabled, reset_processes, set_available, set_current_id,
         set_running, set_startable, user_memory, Machine,
     };
+    use crate::switching::Hardware;
     use crate::syscall::{dispatch, SYS_AUDIO};
     use std::boxed::Box;
     use std::vec;

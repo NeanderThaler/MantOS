@@ -203,6 +203,8 @@ def make_icons():
     data += coverage(70, 36, case, 0.5)
     data += coverage(70, 36, [polygon(bolt)], 0.5)
     data += coverage(70, 36, [polygon(bolt), stroke(bolt + bolt[:1], 3, round_caps=True)], 0.5)
+    folder = lines(1.8, [(2, 7), (10, 7), (12, 5), (22, 5), (22, 20), (2, 20), (2, 7)])
+    data += b"".join(coverage(size, size, folder, 24 / size) for size in (32, 48))
     return data
 
 

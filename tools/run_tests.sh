@@ -115,7 +115,9 @@ PY
 run_unit() {
     run_item unit/kernel/shared rust_host_tests kernel/shared
     run_item unit/kernel/x64 rust_host_tests kernel/x64
+    run_item unit/drivers/qca9377 rust_host_tests drivers/qca9377
     run_item unit/pc-boot python3 tools/pc_boot_test.py
+    run_item unit/boot-size python3 -m unittest tools/check_boot_sizes_test.py
 
     # Include every program crate that currently declares Rust tests.
     local manifest directory name
@@ -144,7 +146,6 @@ run_pc_build() {
 run_pi_build() {
     run_item pi-build/system python3 kernel/arm/rust/build.py --system
     run_item pi-build/selftest python3 kernel/arm/rust/build.py --selftest
-    run_item pi-build/hid python3 kernel/arm/rust/build.py --hid
     # The tablet shares the code of the ARM kernel.
     run_item pi-build/tablet python3 kernel/arm/tab/build.py --system
 }
@@ -154,10 +155,11 @@ run_docs() {
     run_item docs/syscall-abi python3 tools/check_syscall_abi.py
     run_item docs/python-tools env PYTHONPATH="tools${PYTHONPATH:+:$PYTHONPATH}" \
         python3 -m unittest \
-        tools.conformance_test tools.make_disk_test tools.mlgr_decode_test tools.mlgr_log_prepare_test \
+        tools.check_results_test tools.conformance_test tools.make_disk_test tools.mlgr_decode_test tools.mlgr_log_prepare_test \
         tools.mlgr_slot_decode_test tools.pi_boot_trace_test tools.pi_diagnostics_test \
         tools.pi_launch_test tools.pi_preflight_test tools.pi_trial_test \
-        tools.pi_wire_test_test tools.qemu_network_probe_test tools.select_tests_test tools.pi_stick_test
+        tools.pi_wire_test_test tools.qemu_network_probe_test tools.select_tests_test tools.pi_stick_test \
+        tools.qca9377_firmware_test
     run_item docs/validate python3 '#documentation/validate_docs.py'
     run_item docs/viewer-tests python3 '#documentation/viewer/docs_service_test.py'
 }

@@ -5,6 +5,8 @@ use core::panic::PanicInfo;
 use mantos_sdk as sdk;
 use sdk::service::{Error, Service};
 
+mod usb;
+
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     sdk::exit(1)
@@ -20,6 +22,7 @@ fn serve(version: &[u8]) -> u64 {
         Err(_) => return 1,
     };
     let mut buffer = [0u8; 64];
+    let mut usb = usb::Usb::new();
     loop {
         match service.receive(&mut buffer, 400) {
             Ok(request) => {
@@ -32,6 +35,13 @@ fn serve(version: &[u8]) -> u64 {
                         core::hint::spin_loop()
                     },
                     b"end" => return 0,
+                    command if command.starts_with(b"usb-") => {
+                        let mut reply = usb::Line::new();
+                        usb.run(command, &mut reply);
+                        let _ = request.reply(reply.bytes());
+                        // A request may have taken some time.
+                        let _ = service.alive();
+                    }
                     _ => answer(request, version),
                 }
             }
@@ -61,5 +71,9 @@ pub extern "C" fn app_main() -> u64 {
     let version = b"fallback";
     #[cfg(not(feature = "fallback"))]
     let version = b"current";
+    // A program which is not the module must not get the device.
+    if &name[..length] == b"usb-probe" {
+        return usb::probe();
+    }
     serve(version)
 }

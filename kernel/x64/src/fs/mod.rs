@@ -1,14 +1,13 @@
 use core::ops::{Deref, DerefMut};
 
 use mantos_core::block::BlockDevice;
-use mantos_core::files::{FileError, FileSystem};
+use mantos_core::fat32::Fat32;
+use mantos_core::files::FileSystem;
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::mounted::WithMount;
 
 use crate::drivers::ata::AtaDrive;
 use crate::drivers::ram::RamDisk;
-
-pub use mantos_core::fat32::DirectoryEntryInfo;
 
 pub enum PcDisk {
     Ata(AtaDrive),
@@ -59,90 +58,6 @@ impl BlockDevice for PcDisk {
     }
 }
 
-/// PC compatibility API over the shared FAT32 implementation.
-pub struct Fat32<B: BlockDevice>(mantos_core::fat32::Fat32<B>);
-
-impl<B: BlockDevice> Fat32<B> {
-    pub fn shared(&mut self) -> &mut mantos_core::fat32::Fat32<B> {
-        &mut self.0
-    }
-
-    pub fn mount(device: B) -> Option<Self> {
-        mantos_core::fat32::Fat32::mount_first_valid(device)
-            .ok()
-            .map(Self)
-    }
-
-    pub fn read_file(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
-        self.0.read_file(path, output).ok()
-    }
-
-    pub fn read_file_range(
-        &mut self,
-        path: &str,
-        offset: u64,
-        output: &mut [u8],
-    ) -> Option<usize> {
-        self.0.read_file_range(path, offset, output).ok()
-    }
-
-    pub fn list_directory(
-        &mut self,
-        path: &str,
-        output: &mut [DirectoryEntryInfo],
-    ) -> Option<usize> {
-        self.0.list_directory(path, output).ok()
-    }
-
-    pub fn write_file(&mut self, path: &str, input: &[u8]) -> bool {
-        self.0.write_file(path, input).is_ok()
-    }
-
-    pub fn flush(&mut self) -> bool {
-        self.0.device_mut().flush().is_ok()
-    }
-
-    pub fn copy_file(&mut self, source: &str, destination: &str) -> bool {
-        self.0.copy_file(source, destination).is_ok()
-    }
-
-    pub fn append_file(&mut self, path: &str, input: &[u8]) -> bool {
-        self.0.append_file(path, input).is_ok()
-    }
-
-    pub fn file_size(&mut self, path: &str) -> Option<u32> {
-        self.0.file_size(path).ok().and_then(|size| u32::try_from(size).ok())
-    }
-
-    pub fn file_exists(&mut self, path: &str) -> bool {
-        self.0.file_exists(path)
-    }
-
-    pub fn directory_exists(&mut self, path: &str) -> bool {
-        self.0.directory_exists(path)
-    }
-
-    pub fn delete_file(&mut self, path: &str) -> bool {
-        self.0.delete_file(path).is_ok()
-    }
-
-    pub fn create_directory(&mut self, path: &str) -> bool {
-        self.0.create_directory(path).is_ok()
-    }
-
-    pub fn rename(&mut self, from: &str, to: &str) -> bool {
-        self.0.rename(from, to).is_ok()
-    }
-
-    pub fn set_length(&mut self, path: &str, length: u64) -> bool {
-        self.0.set_length(path, length).is_ok()
-    }
-}
-
-const MAX_DIRECTORY_ENTRIES: usize = 256;
-
-static mut DIRECTORY_ENTRIES: [DirectoryEntryInfo; MAX_DIRECTORY_ENTRIES] =
-    [DirectoryEntryInfo::EMPTY; MAX_DIRECTORY_ENTRIES];
 pub struct PcPages;
 
 impl PageAllocator for PcPages {
@@ -164,119 +79,6 @@ pub type PcFiles = WithMemoryFiles<WithMount<Option<Fat32<PcDisk>>>, PcPages>;
 static mut FILE_SYSTEM: PcFiles =
     WithMemoryFiles::new(WithMount::new(None, "usb"), PcPages);
 
-/// Used through [`file_system`], so that only one thread needs the list of entries.
-impl<B: BlockDevice> FileSystem for Fat32<B> {
-    fn list_metadata(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool, u64, u64)) -> bool {
-        self.list_metadata_result(path, entry).is_ok()
-    }
-
-    fn list_metadata_result(
-        &mut self,
-        path: &str,
-        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
-    ) -> Result<(), FileError> {
-        FileSystem::list_metadata_result(&mut self.0, path, entry)
-    }
-
-    fn folder_read(
-        &mut self,
-        path: &str,
-        cursor: &mut u64,
-        entry: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
-    ) -> Result<(usize, bool), mantos_core::files::FileError> {
-        FileSystem::folder_read(&mut self.0, path, cursor, entry)
-    }
-
-    fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
-        const DIRECTORY: u8 = 0x10;
-        let entries = unsafe { &mut *core::ptr::addr_of_mut!(DIRECTORY_ENTRIES) };
-        let Some(count) = self.list_directory(path, entries) else {
-            return false;
-        };
-        for item in &entries[..count] {
-            entry(&item.name[..item.name_len], item.attributes & DIRECTORY != 0);
-        }
-        true
-    }
-
-    fn read(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
-        self.read_file(path, output)
-    }
-
-    fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
-        self.read_range_result(path, offset, output).ok()
-    }
-
-    fn read_range_result(
-        &mut self,
-        path: &str,
-        offset: u64,
-        output: &mut [u8],
-    ) -> Result<usize, FileError> {
-        FileSystem::read_range_result(&mut self.0, path, offset, output)
-    }
-
-    fn file_size(&mut self, path: &str) -> Option<u64> {
-        self.file_size_result(path).ok().flatten()
-    }
-
-    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
-        FileSystem::file_size_result(&mut self.0, path)
-    }
-
-    fn file_time(&mut self, path: &str) -> Option<u64> {
-        FileSystem::file_time(&mut self.0, path)
-    }
-
-    fn set_time(&mut self, time: u64) {
-        FileSystem::set_time(&mut self.0, time);
-    }
-
-    fn write(&mut self, path: &str, input: &[u8]) -> bool {
-        self.write_file(path, input)
-    }
-
-    fn append(&mut self, path: &str, input: &[u8]) -> bool {
-        Fat32::append_file(self, path, input)
-    }
-
-    fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
-        self.0.write_at(path, offset, input).is_ok()
-    }
-
-    fn identity(&mut self, path: &str) -> Option<u64> {
-        self.0.identity(path)
-    }
-
-    fn is_file(&mut self, path: &str) -> bool {
-        self.file_exists(path)
-    }
-
-    fn is_directory(&mut self, path: &str) -> bool {
-        self.is_directory_result(path).unwrap_or(false)
-    }
-
-    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
-        FileSystem::is_directory_result(&mut self.0, path)
-    }
-
-    fn delete(&mut self, path: &str) -> bool {
-        self.delete_file(path)
-    }
-
-    fn create_directory(&mut self, path: &str) -> bool {
-        Fat32::create_directory(self, path)
-    }
-
-    fn rename(&mut self, from: &str, to: &str) -> bool {
-        Fat32::rename(self, from, to)
-    }
-
-    fn set_length(&mut self, path: &str, length: u64) -> bool {
-        Fat32::set_length(self, path, length)
-    }
-}
-
 /// Keeps other threads out and preserves the caller's interrupt state.
 pub struct FileSystemGuard {
     file_system: &'static mut PcFiles,
@@ -285,55 +87,6 @@ pub struct FileSystemGuard {
 impl FileSystemGuard {
     pub(crate) fn disk(&mut self) -> Option<&mut Fat32<PcDisk>> {
         self.file_system.inner_mut().inner.as_mut()
-    }
-
-    pub fn read_file(&mut self, path: &str, output: &mut [u8]) -> Option<usize> {
-        self.file_system.read(path, output)
-    }
-
-    pub fn read_file_range(
-        &mut self,
-        path: &str,
-        offset: u64,
-        output: &mut [u8],
-    ) -> Option<usize> {
-        self.file_system.read_range(path, offset, output)
-    }
-
-    pub fn list_directory(
-        &mut self,
-        path: &str,
-        output: &mut [DirectoryEntryInfo],
-    ) -> Option<usize> {
-        self.disk()?.list_directory(path, output)
-    }
-
-    pub fn write_file(&mut self, path: &str, input: &[u8]) -> bool {
-        self.file_system.write(path, input)
-    }
-
-    pub fn append_file(&mut self, path: &str, input: &[u8]) -> bool {
-        self.disk().is_some_and(|disk| disk.append_file(path, input))
-    }
-
-    pub fn file_exists(&mut self, path: &str) -> bool {
-        self.file_system.is_file(path)
-    }
-
-    pub fn directory_exists(&mut self, path: &str) -> bool {
-        self.file_system.is_directory(path)
-    }
-
-    pub fn create_directory(&mut self, path: &str) -> bool {
-        self.file_system.create_directory(path)
-    }
-
-    pub fn rename(&mut self, from: &str, to: &str) -> bool {
-        self.file_system.rename(from, to)
-    }
-
-    pub fn set_length(&mut self, path: &str, length: u64) -> bool {
-        self.file_system.set_length(path, length)
     }
 }
 
@@ -359,7 +112,7 @@ impl Drop for FileSystemGuard {
 
 pub fn mount(device: PcDisk) -> bool {
     unsafe {
-        (*core::ptr::addr_of_mut!(FILE_SYSTEM)).inner_mut().inner = Fat32::mount(device);
+        (*core::ptr::addr_of_mut!(FILE_SYSTEM)).inner_mut().inner = Fat32::mount_first_valid(device).ok();
         (*core::ptr::addr_of!(FILE_SYSTEM)).inner().inner.is_some()
     }
 }
@@ -371,10 +124,11 @@ pub fn mount_usb(files: &'static mut dyn FileSystem) {
     crate::sched::release();
 }
 
+#[cfg(all(not(test), target_os = "none"))]
 pub fn flush_disk() {
     if let Some(mut files) = file_system() {
         if let Some(disk) = files.disk() {
-            let _ = disk.flush();
+            let _ = disk.device_mut().flush();
         }
     }
 }
@@ -390,18 +144,12 @@ pub fn file_system() -> Option<FileSystemGuard> {
 mod tests {
     extern crate std;
 
-    use super::Fat32;
-    use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
-    use mantos_core::files::{FileError, FileSystem, RamFileSystem};
-    use mantos_core::mounted::WithMount;
-    use mantos_core::partition::Partition;
-    use std::boxed::Box;
+    use super::{mount, PcDisk, FILE_SYSTEM};
+    use crate::drivers::ram::RamDisk;
+    use crate::handoff::RamHandoff;
+    use mantos_core::block::SECTOR_SIZE;
+    use mantos_core::files::FileSystem;
     use std::vec::Vec;
-
-    struct MockDevice {
-        sectors: Vec<Sector>,
-        fail_read_lba: Option<u64>,
-    }
 
     fn put16(bytes: &mut [u8], offset: usize, value: u16) {
         bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
@@ -411,118 +159,70 @@ mod tests {
         bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
 
-    impl MockDevice {
-        fn new() -> Self {
-            let mut sectors = std::vec![[0; SECTOR_SIZE]; 65];
-            let bpb = &mut sectors[1];
-            bpb[0..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
-            put16(bpb, 11, SECTOR_SIZE as u16);
-            bpb[13] = 1;
-            put16(bpb, 14, 1);
-            bpb[16] = 2;
-            put32(bpb, 32, 64);
-            put32(bpb, 36, 1);
-            put32(bpb, 44, 2);
-            bpb[510] = 0x55;
-            bpb[511] = 0xaa;
+    /// A FAT32 partition with `files` empty files in the folder `MANY`.
+    fn partition_with_folder(files: usize) -> Vec<u8> {
+        const SECTORS: usize = 64;
+        let mut disk = std::vec![0; SECTORS * SECTOR_SIZE];
+        put16(&mut disk, 11, SECTOR_SIZE as u16);
+        disk[13] = 1;
+        put16(&mut disk, 14, 1);
+        disk[16] = 2;
+        put32(&mut disk, 32, SECTORS as u32);
+        put32(&mut disk, 36, 1);
+        put32(&mut disk, 44, 2);
+        put16(&mut disk, 510, 0xaa55);
 
-            for fat_lba in [2, 3] {
-                put32(&mut sectors[fat_lba], 2 * 4, 0x0fff_ffff);
-                put32(&mut sectors[fat_lba], 3 * 4, 0x0fff_ffff);
-            }
-            let root = &mut sectors[4];
-            root[..11].copy_from_slice(b"HELLO   TXT");
-            root[11] = 0x20;
-            put16(root, 26, 3);
-            put32(root, 28, 3);
-            sectors[5][..3].copy_from_slice(b"abc");
-            Self {
-                sectors,
-                fail_read_lba: None,
+        // One reserved sector and two FATs, then the root folder and `MANY`.
+        let clusters = (files + 2).div_ceil(SECTOR_SIZE / 32);
+        for fat in [SECTOR_SIZE, 2 * SECTOR_SIZE] {
+            put32(&mut disk, fat + 2 * 4, 0x0fff_ffff);
+            for cluster in 3..3 + clusters {
+                let next = if cluster + 1 < 3 + clusters { cluster as u32 + 1 } else { 0x0fff_ffff };
+                put32(&mut disk, fat + cluster * 4, next);
             }
         }
-    }
-
-    impl BlockDevice for MockDevice {
-        fn sector_count(&self) -> u64 {
-            self.sectors.len() as u64
+        let root = 3 * SECTOR_SIZE;
+        disk[root..root + 11].copy_from_slice(b"MANY       ");
+        disk[root + 11] = 0x10;
+        put16(&mut disk, root + 26, 3);
+        let folder = 4 * SECTOR_SIZE;
+        for (index, name) in [b".          ", b"..         "].into_iter().enumerate() {
+            let at = folder + index * 32;
+            disk[at..at + 11].copy_from_slice(name);
+            disk[at + 11] = 0x10;
         }
-
-        fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
-            if self.fail_read_lba == Some(lba) {
-                return Err(BlockError::ReadFailed);
-            }
-            let source = self
-                .sectors
-                .get(lba as usize)
-                .ok_or(BlockError::OutOfBounds)?;
-            buffer.copy_from_slice(source);
-            Ok(())
+        for index in 0..files {
+            let at = folder + (index + 2) * 32;
+            let name = std::format!("F{index:03}       ");
+            disk[at..at + 11].copy_from_slice(name.as_bytes());
+            disk[at + 11] = 0x20;
         }
-
-        fn write_sector_data(&mut self, _: u64, _: &Sector) -> Result<(), BlockError> {
-            Err(BlockError::WriteUnsupported)
-        }
-    }
-
-    fn mounted() -> Fat32<MockDevice> {
-        let partition = Partition::new(0, 0x0c, 1, 64).unwrap();
-        Fat32(mantos_core::fat32::Fat32::mount_partition(MockDevice::new(), partition).unwrap())
+        disk
     }
 
     #[test]
-    fn pc_result_adapter_distinguishes_missing_files_and_io_errors() {
-        let mut files = mounted();
-        let mut output = [0; 4];
-        assert_eq!(
-            files.read_range_result("missing", 0, &mut output),
-            Err(FileError::NotFound)
-        );
-        assert_eq!(files.file_size_result("missing"), Err(FileError::NotFound));
-        assert_eq!(files.is_directory_result("missing"), Ok(false));
-        assert_eq!(
-            files.list_metadata_result("missing", &mut |_, _, _, _| {}),
-            Err(FileError::NotFound)
-        );
+    fn lists_a_folder_with_more_than_256_entries() {
+        let mut memory = partition_with_folder(300);
+        let sectors = (memory.len() / SECTOR_SIZE) as u64;
+        let handoff = RamHandoff {
+            address: 0,
+            bytes: memory.len() as u64,
+            first_sector: 1,
+            copied_sectors: sectors,
+            partition_sectors: sectors,
+        };
+        assert!(mount(PcDisk::Ram(RamDisk::from_memory(memory.as_mut_ptr(), handoff))));
 
-        let mut files = mounted();
-        files.shared().device_mut().fail_read_lba = Some(4);
-        assert_eq!(
-            files.read_range_result("HELLO.TXT", 0, &mut output),
-            Err(FileError::Io)
-        );
-        assert_eq!(files.file_size_result("HELLO.TXT"), Err(FileError::Io));
-        assert_eq!(files.is_directory_result("missing"), Err(FileError::Io));
-        assert_eq!(
-            files.list_metadata_result("", &mut |_, _, _, _| {}),
-            Err(FileError::Io)
-        );
-    }
-
-    #[test]
-    fn pc_result_adapter_routes_mount_results() {
-        let mounted_files = Box::leak(Box::new(mounted()));
-        let mut files = WithMount::new(RamFileSystem::new(&[]), "sd");
-        files.mount(mounted_files);
-        let mut output = [0; 4];
-        assert_eq!(
-            files.read_range_result("/sd/HELLO.TXT", 0, &mut output),
-            Ok(3)
-        );
-        assert_eq!(&output[..3], b"abc");
-        assert_eq!(
-            files.read_range_result("/sd/missing", 0, &mut output),
-            Err(FileError::NotFound)
-        );
-        assert_eq!(files.is_directory_result("/sd"), Ok(true));
-
-        let mut broken = mounted();
-        broken.shared().device_mut().fail_read_lba = Some(4);
-        let mut routed = WithMount::new(RamFileSystem::new(&[]), "sd");
-        routed.mount(Box::leak(Box::new(broken)));
-        assert_eq!(
-            routed.read_range_result("/sd/HELLO.TXT", 0, &mut output),
-            Err(FileError::Io)
-        );
+        // Not through `file_system`, which would hold the scheduler of the host.
+        let files = unsafe { &mut *core::ptr::addr_of_mut!(FILE_SYSTEM) };
+        let mut names = Vec::new();
+        assert!(files.list("/MANY", &mut |name, is_directory| {
+            assert!(!is_directory);
+            names.push(name.to_vec());
+        }));
+        assert_eq!(names.len(), 300);
+        assert_eq!(names[0], b"F000");
+        assert_eq!(names[299], b"F299");
+        files.inner_mut().inner = None;
     }
 }

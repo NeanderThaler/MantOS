@@ -7,6 +7,7 @@ extern crate std;
 #[cfg(all(not(test), not(target_os = "none")))]
 fn main() {}
 
+use core::net::{IpAddr, Ipv6Addr};
 use mantos_sdk as sdk;
 
 mod report;
@@ -44,7 +45,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 fn usage() {
-    sdk::write_str("usage: ping [-c COUNT] ADDRESS|NAME\n");
+    sdk::write_str("usage: ping [-6] [-c COUNT] ADDRESS|NAME\n");
 }
 
 fn text_argument<'a>(index: usize, buffer: &'a mut [u8]) -> Option<&'a str> {
@@ -62,11 +63,42 @@ fn parse_count(text: &str) -> Option<u64> {
     text.parse::<u64>().ok()
 }
 
-fn dns_error(error: sdk::dns::DnsError) -> u64 {
-    sdk::write_str("ping: ");
-    sdk::write_str(error.message());
-    sdk::write_str("\n");
-    1
+fn options<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<(u64, bool)> {
+    let mut count = None;
+    let mut ipv6 = false;
+    while let Some(arg) = args.next() {
+        match arg {
+            "-6" if !ipv6 => ipv6 = true,
+            "-c" if count.is_none() => count = Some(parse_count(args.next()?)?),
+            _ => return None,
+        }
+    }
+    Some((count.unwrap_or(DEFAULT_COUNT), ipv6))
+}
+
+fn destination(name: &str, ipv6: bool) -> Result<IpAddr, &'static str> {
+    if let Some(ip) = sdk::dns::parse_ipv4(name) {
+        if ipv6 {
+            return Err("-6 requires an IPv6 address or name");
+        }
+        if ip == 0 {
+            return Err("invalid IPv4 address");
+        }
+        return Ok(IpAddr::V4(ip.into()));
+    }
+    if ipv6 || name.contains(':') {
+        let mut out = [Ipv6Addr::UNSPECIFIED];
+        match sdk::dns::resolve6(name, &mut out) {
+            Ok(0) | Err(sdk::dns::DnsError::NoAddress) => Err("name has no IPv6 address"),
+            Err(sdk::dns::DnsError::InvalidName) if name.contains(':') => Err("invalid IPv6 address"),
+            Err(error) => Err(error.message()),
+            Ok(_) if out[0].is_unspecified() => Err("invalid IPv6 address"),
+            Ok(_) => Ok(IpAddr::V6(out[0])),
+        }
+    } else {
+        let ip = sdk::dns::resolve(name).map_err(|error| error.message())?;
+        Ok(IpAddr::V4(ip.into()))
+    }
 }
 
 fn print(text: &Text) {
@@ -87,60 +119,57 @@ fn advance_number(next: &mut u64) {
 #[no_mangle]
 pub extern "C" fn app_main() -> u64 {
     let arguments = sdk::argument_count();
-    let (limit, address_index) = match arguments {
-        1 => (DEFAULT_COUNT, 0),
-        3 => {
-            let mut option = [0u8; 8];
-            if text_argument(0, &mut option) != Some("-c") {
-                usage();
-                return 1;
-            }
-            let mut count = [0u8; 32];
-            let Some(value) = text_argument(1, &mut count).and_then(parse_count) else {
-                usage();
-                return 1;
-            };
-            (value, 2)
-        }
-        _ => {
-            usage();
-            return 1;
-        }
+    if !(1..=4).contains(&arguments) {
+        usage();
+        return 1;
+    }
+    let address_index = arguments as usize - 1;
+    let mut buffers = [[0u8; 32]; 3];
+    let args = buffers[..address_index]
+        .iter_mut()
+        .enumerate()
+        .map(|(index, buffer)| text_argument(index, buffer).unwrap_or(""));
+    let Some((limit, ipv6)) = options(args) else {
+        usage();
+        return 1;
     };
     let mut name = [0u8; 255];
     let Some(name) = text_argument(address_index, &mut name) else {
         sdk::write_str("ping: invalid address or name\n");
         return 1;
     };
-    let ip = if let Some(ip) = sdk::dns::parse_ipv4(name) {
-        if ip == 0 {
-            sdk::write_str("ping: invalid IPv4 address\n");
+    if name.starts_with('-') {
+        usage();
+        return 1;
+    }
+    let ip = match destination(name, ipv6) {
+        Ok(ip) => ip,
+        Err(message) => {
+            sdk::write_str("ping: ");
+            sdk::write_str(message);
+            sdk::write_str("\n");
             return 1;
         }
-        ip
-    } else {
-        match sdk::dns::resolve(name) {
-            Ok(ip) => ip,
-            Err(error) => return dns_error(error),
-        }
     };
-
-    let info = sdk::network_info();
-    if info.ip == 0 {
-        sdk::write_str("ping: no network address\n");
-        return 1;
-    }
-    if ip != info.ip && info.link == sdk::LINK_DOWN {
-        sdk::write_str("ping: no cable\n");
-        return 1;
-    }
-    if ip != info.ip && info.link == sdk::LINK_MISSING {
-        sdk::write_str("ping: no network adapter\n");
-        return 1;
-    }
-    if ip != info.ip && ip & info.netmask != info.ip & info.netmask && info.gateway == 0 {
-        sdk::write_str("ping: no route to address\n");
-        return 1;
+    if let IpAddr::V4(address) = ip {
+        let ip = u32::from(address);
+        let info = sdk::network_info();
+        if info.ip == 0 {
+            sdk::write_str("ping: no network address\n");
+            return 1;
+        }
+        if ip != info.ip && info.link == sdk::LINK_DOWN {
+            sdk::write_str("ping: no cable\n");
+            return 1;
+        }
+        if ip != info.ip && info.link == sdk::LINK_MISSING {
+            sdk::write_str("ping: no network adapter\n");
+            return 1;
+        }
+        if ip != info.ip && ip & info.netmask != info.ip & info.netmask && info.gateway == 0 {
+            sdk::write_str("ping: no route to address\n");
+            return 1;
+        }
     }
 
     let mut requests = [Request::EMPTY; MAX_REQUESTS];
@@ -204,7 +233,11 @@ pub extern "C" fn app_main() -> u64 {
         }
 
         if let Some(index) = sending {
-            let result = sdk::ping_send(ip, requests[index].sequence);
+            let sequence = requests[index].sequence;
+            let result = match ip {
+                IpAddr::V4(address) => sdk::ping_send(address.into(), sequence),
+                IpAddr::V6(address) => sdk::ping_send6(address, sequence),
+            };
             if result == 0 {
                 requests[index].started = now;
                 requests[index].state = WAITING;
@@ -245,4 +278,30 @@ pub extern "C" fn app_main() -> u64 {
 
     print(&summary.text());
     if summary.received() == 0 { 1 } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_and_family_can_be_combined_in_either_order() {
+        assert_eq!(options(["-c", "1"].into_iter()), Some((1, false)));
+        assert_eq!(options(["-6", "-c", "0"].into_iter()), Some((0, true)));
+        assert_eq!(options(["-c", "2", "-6"].into_iter()), Some((2, true)));
+        assert_eq!(options(["-6", "-6"].into_iter()), None);
+        assert_eq!(options(["-6", "-c", "18446744073709551616"].into_iter()), None);
+    }
+
+    #[test]
+    fn literals_select_the_family_without_dns() {
+        let ip = destination("fe80:0:0:0:0:0:0:2", false).unwrap();
+        assert_eq!(reply(ip, 1, 420).as_str(), "Reply from fe80::2: number 1, 0.42 ms\n");
+        assert_eq!(destination("fe80::2", true), Ok(ip));
+        assert!(destination("fe80:::2", false).is_err());
+        assert!(destination("::", false).is_err());
+        assert!(destination("10.0.2.2", true).is_err());
+        assert!(destination("0.0.0.0", false).is_err());
+        assert_eq!(destination("10.0.2.2", false), Ok([10, 0, 2, 2].into()));
+    }
 }

@@ -1,3 +1,12 @@
+; The pre-kernel's page tables start here (Loader64.cpp). Loaded files must end
+; below the BIOS video buffer; page tables remain a separate later boundary.
+%ifndef PAGE_TABLES_START
+%define PAGE_TABLES_START 0x70000
+%endif
+%ifndef KERNEL_IMAGE_END
+%define KERNEL_IMAGE_END 0x60000
+%endif
+
 ; Load the root file named in SI (11 bytes) to a linear address in EDX.
 ; DS must be zero. The file size and chain are checked before entry.
 root_read_sector:
@@ -163,7 +172,7 @@ root_load_file:
     mov eax, edx
     add eax, [loader_size]
     jc loader_error
-    cmp eax, 0x70000
+    cmp eax, KERNEL_IMAGE_END
     ja loader_error
     mov dword [loader_steps], 0
     mov dword [loader_done], 0

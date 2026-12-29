@@ -21,6 +21,7 @@ MantOS is a hobby operating system for the PC (x86-64) and the Raspberry Pi 1 Mo
 - [Pre-kernel](pre-kernel.md): the 32-bit C++ part that loads the 64-bit kernel.
 - [64-bit kernel](kernel.md): startup, memory, faults and the kernel shell.
 - [Drivers](drivers.md): hardware of the PC.
+- [QCA9377 USB firmware](qca9377-firmware.md): local firmware setup, source hashes, and licensing.
 
 ## Raspberry Pi
 
@@ -72,6 +73,8 @@ The Makefile links only the pre-kernel sources it lists. `kernel.map` shows the 
 ## Documentation viewer
 
 From the repository root, start the [Python service](viewer/docs_service.py) with `py ".\#documentation\viewer\docs_service.py" --port 8766` on Windows or `python3 ./#documentation/viewer/docs_service.py --port 8766` in WSL. Open `http://127.0.0.1:8766/`. The viewer runs only over HTTP; no HTML generation or internet connection is needed.
+
+For the local website preview, run `py ".\#documentation\viewer\docs_service.py" --showcase --port 8776`. Open `http://127.0.0.1:8776/` for the homepage, `/docs/` for this same viewer or `/status/` for the status layout with example readings. Live statistics require the [MantOS webserver](programs/webserver.md). This development service also serves repository links; do not expose it as a public server.
 
 Open folders in the library, or press `/` or `Ctrl+K` to search by title, path or content. Search results jump to the first matching section. Use **On this page** for section links, and the browser's Back and Forward buttons to retrace your steps. Mermaid diagrams support zoom, reset and enlargement.
 
