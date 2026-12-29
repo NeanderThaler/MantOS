@@ -47,7 +47,7 @@ rustc +nightly-2026-12-01 -Zunstable-options --target tools/std/x86_64-unknown-m
     tools/rustc_link.rs -o target/ld
 python3 tools/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
     --name rustc --sysroot target/sysroot --linker target/ld --output target/core.img
-flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --disk target/core.img --name rustc --core
+flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --disk target/core.img --name rustc --core --alloc
 ```
 
 The [disk builder](../tools/rustc_disk.py) installs the [source](../tools/rustc_core.rs), [response file](../tools/rustc_core.args), target JSON, sysroot, native compiler and [linker](../tools/rustc_link.rs). The object and executable must be produced inside the guest. In `msh` the commands are:
@@ -59,6 +59,12 @@ The [disk builder](../tools/rustc_disk.py) installs the [source](../tools/rustc_
 ```
 
 The expected result is `Program ended with status 42`. The linker accepts a single self-contained x86-64 ELF object with a returning `_start` function, adds a MantOS exit syscall and separates code and writable data. It does not search archives or provide a general replacement for `rust-lld`. Cranelift reports ABI warnings for SSE versus the soft-float libraries. The test is integer-only; do not assume floating-point compatibility or general `alloc`, `std` or Cargo support.
+
+### Bounded allocation check
+
+`--alloc` runs `/bin/rustc @/vecargs`, `/bin/ld /vec.o /vector` and `/vector` on the same snapshot. The [example](../tools/rustc_alloc.rs) grows a `Vec<u64>` in a 4096-byte single-threaded arena, checks all 32 values and returns 73. The linker resolves the object's GOTPCREL references through a read-only table. This object needs no external symbols. The [archive reader](../tools/rustc_archive.rs) can enumerate ELF members in Rust libraries but is not yet integrated into symbol resolution.
+
+The PC QEMU check returned 42 and 73 respectively. The allocation object had no XMM, YMM or ZMM operands in disassembly, but Cranelift still warned about SSE and soft-float. These checks do not establish general ABI compatibility, a reclaiming heap or the ability to link arbitrary `alloc` or `std` programs.
 
 ## Historical Linux study: scope and evidence
 
@@ -175,6 +181,6 @@ The first cheap proof/kill step for A is to build only milestone-4 `core` and `a
 
 - Milestone 4 explicitly includes `alloc`, `std`, large programs, open files, threads, pipes, time and random numbers ([roadmap.md](roadmap.md)); those are prerequisites for A, not completed features.
 - The static compiler is 68.6 MB stripped, far above the current 256 KiB image buffer. A larger static-image loader and enough physical/page-table memory are required even without dynamic loading.
-- General `mmap`/`mremap`, descriptor files, directory metadata, TLS, signals, futexes, pipes and user threads remain unimplemented. The measured peaks were 84,396â€“133,612 KiB.
+- General `mmap`/`mremap`, descriptor files, directory metadata, TLS, signals, futexes, pipes and user threads remain unimplemented. The measured peaks were 84,396Ã¢â‚¬â€œ133,612 KiB.
 - The original desktop inline assembly fails in Cranelift; external `entry.asm` and `global_asm!` variants compiled and linked successfully. A full native MantOS rustc build and a complete Linux compatibility layer were not built or measured here.
 - External procedural macros need a loader, Wasm runtime or IPC service; the first milestone should avoid them.
