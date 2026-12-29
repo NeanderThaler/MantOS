@@ -40,9 +40,10 @@ def main():
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--name", choices=("probe", "rustc"), required=True)
     parser.add_argument("--core", action="store_true", help="compile, link and run the core example")
+    parser.add_argument("--alloc", action="store_true", help="compile and run the arena-backed Vec example")
     args = parser.parse_args()
-    if args.core and args.name != "rustc":
-        parser.error("--core requires --name rustc")
+    if (args.core or args.alloc) and args.name != "rustc":
+        parser.error("--core and --alloc require --name rustc")
     with tempfile.TemporaryDirectory() as directory:
         serial = Path(directory) / "serial.log"
         process = subprocess.Popen([
@@ -55,14 +56,19 @@ def main():
             type_ping_command(process, "msh\n")
             wait_serial(serial, process, lambda data: b"msh> " in data, "shell")
             check_output(command(process, serial, f"/bin/{args.name} --version"), args.name)
-            if args.core:
-                for text in ("/bin/rustc @/args", "/bin/ld /hello.o /answer"):
+            for enabled, response, source, result, status in (
+                (args.core, "args", "hello", "answer", 42),
+                (args.alloc, "vecargs", "vec", "vector", 73),
+            ):
+                if not enabled:
+                    continue
+                for text in (f"/bin/rustc @/{response}", f"/bin/ld /{source}.o /{result}"):
                     output = command(process, serial, text)
                     if b"Program ended with status" in output or b"error:" in output:
                         raise RuntimeError(f"failed: {text}")
-                output = command(process, serial, "/answer")
-                if b"Program ended with status 42" not in output.splitlines():
-                    raise RuntimeError("compiled program did not return 42")
+                output = command(process, serial, f"/{result}")
+                if f"Program ended with status {status}".encode() not in output.splitlines():
+                    raise RuntimeError(f"compiled program did not return {status}")
         finally:
             _stop_process(process)
 
