@@ -420,7 +420,7 @@ mod tests {
             assert_eq!(host.phy[18], 0x00e0);
             assert_eq!(host.phy[4], 0x1e1);
             assert_eq!(host.phy[0], 0x1200);
-            assert_eq!(host.regs[0x100 / 4], mode);
+            assert_eq!(host.regs[0x100 / 4], mode | MAC_ALL_MULTICAST);
             assert_eq!(host.regs[0x10 / 4], 4);
         }
     }
