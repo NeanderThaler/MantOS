@@ -77,7 +77,7 @@ mod tests {
     use crate::tab::mock::Bank;
 
     #[test]
-    fn warns_once_and_again_only_after_charging() {
+    fn warns_once_and_rearms_after_charging() {
         let mut guard = Guard::new();
         assert_eq!(guard.step(11, 3700, -500), None);
         assert_eq!(guard.step(10, 3700, -500), Some(Action::Warn));
@@ -85,6 +85,16 @@ mod tests {
         assert_eq!(guard.step(12, 3800, 500), None);
         assert_eq!(guard.step(9, 3700, -500), None);
         assert_eq!(guard.step(13, 3800, 500), None);
+        assert_eq!(guard.step(10, 3700, -500), Some(Action::Warn));
+    }
+
+    #[test]
+    fn rearms_the_warning_without_charging() {
+        let mut guard = Guard::new();
+        assert_eq!(guard.step(10, 3700, -500), Some(Action::Warn));
+        assert_eq!(guard.step(12, 3700, -500), None);
+        assert_eq!(guard.step(9, 3700, -500), None);
+        assert_eq!(guard.step(13, 3700, -500), None);
         assert_eq!(guard.step(10, 3700, -500), Some(Action::Warn));
     }
 
