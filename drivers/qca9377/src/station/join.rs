@@ -69,6 +69,7 @@ pub(super) struct State {
     pub(super) groups: u8,
     /// The keys are installed and the access point's data is let through.
     pub(super) connected: bool,
+    pub(super) data: super::data::Protection,
     sequence: u16,
     frame_number: u16,
 }
@@ -84,6 +85,7 @@ impl State {
             pairwise: false,
             groups: 0,
             connected: false,
+            data: super::data::Protection::new(),
             sequence: 0,
             frame_number: 0,
         }
@@ -189,6 +191,7 @@ where
             failed |= self.send(command).is_err();
             self.joined.peer = None;
         }
+        self.joined.data = super::data::Protection::new();
         if core::mem::take(&mut self.joined.started) {
             let mut bytes = [0; 32];
             let mut command = Command::new(&mut bytes, wmi::VDEV_STOP);
@@ -341,7 +344,7 @@ where
     /// Gives the firmware a frame to send and returns the number under which
     /// it reports about it.
     pub(super) fn transmit(&mut self, frame: &[u8], flags: u8, class: u16) -> Result<u16, Failed> {
-        let mut message = [0; htt::TX_FRAME_PREFIX_LEN + MANAGEMENT_BYTES];
+        let mut message = [0; htt::TX_FRAME_PREFIX_LEN + super::data::MAX_NATIVE_DATA];
         self.joined.frame_number = self.joined.frame_number.wrapping_add(1) & 0x3ff;
         let descriptor = htt::TxDescriptor {
             flags0: flags,
@@ -395,7 +398,7 @@ where
         while self.client.now().wrapping_sub(start) < FIRMWARE_TIME {
             match self.incoming()? {
                 Some((client::Service::Wmi, id, length)) if id == wanted => return Ok(length),
-                Some((client::Service::Htt, _, length)) => self.report_transmission(length, log),
+                Some((client::Service::Htt, _, length)) => self.note_htt(length, log),
                 _ => {}
             }
         }
@@ -408,7 +411,12 @@ where
         while self.client.now().wrapping_sub(start) < FIRMWARE_TIME {
             if let Some((client::Service::Htt, _, length)) = self.incoming()? {
                 match htt::parse_peer_map(&self.frame[..length]) {
-                    Ok(map) if map.addr == *bssid => return Ok(map.peer_id),
+                    Ok(map) if u32::from(map.vdev_id) == VDEV
+                        && map.addr == *bssid
+                        && u32::from(map.peer_id) != htt::HTT_INVALID_PEERID =>
+                    {
+                        return Ok(map.peer_id);
+                    }
                     _ => self.report_transmission(length, log),
                 }
             }
@@ -512,7 +520,7 @@ mod tests {
     impl Handshake for Keys {
         fn receive(&mut self, frame: &[u8], reply: &mut [u8]) -> Result<Response, wpa::Error> {
             let info = u16::from_be_bytes([frame[5], frame[6]]);
-            let group = |index| Some(wpa::GroupKey { key: [2; 16], index, transmit: false, rsc: 0 });
+            let group = |index| Some(wpa::GroupKey { key: [index; 16], index, transmit: false, rsc: if index == 2 { 4 } else { 0 } });
             let (number, pairwise, group) = match info {
                 MESSAGE_1 => (2, None, None),
                 MESSAGE_3 => (4, Some([1; 16]), group(1)),
@@ -534,6 +542,9 @@ mod tests {
         frames: Vec<u8>,
         /// The numbers and descriptor flags of the sent key messages.
         key_messages: Vec<(u8, u8)>,
+        data_messages: Vec<Vec<u8>>,
+        fail_data: bool,
+        rx_security: bool,
     }
 
     /// The buffers which a station borrows.
@@ -592,6 +603,9 @@ mod tests {
                 commands: vec![],
                 frames: vec![],
                 key_messages: vec![],
+                data_messages: vec![],
+                fail_data: false,
+                rx_security: true,
             }
         }
 
@@ -646,6 +660,14 @@ mod tests {
             elements.extend(element(wmi::ARRAY_BYTE, &frame));
             self.replies.push_back(wmi_event(wmi::MGMT_RX_EVENT, &elements));
         }
+
+        fn security(&mut self, unicast: bool, kind: u8) {
+            let mut indication = [0; 28];
+            indication[0] = htt::HTT_T2H_MSG_TYPE_SEC_IND;
+            indication[1] = kind | if unicast { 0x80 } else { 0 };
+            indication[2] = 7;
+            self.replies.push_back(frame(3, &indication));
+        }
     }
 
     impl Transport for AccessPoint {
@@ -677,6 +699,12 @@ mod tests {
                     }
                     self.key_message(AP, MESSAGE_1);
                 } else if command == wmi::VDEV_INSTALL_KEY {
+                    let key = wmi::find(&payload[4..], wmi::TAG_VDEV_INSTALL_KEY).unwrap();
+                    let group = wmi::word(key, 4) & association::KEY_GROUP != 0;
+                    let cipher = wmi::word(key, 5);
+                    if self.rx_security {
+                        self.security(!group, if cipher == association::CIPHER_AES_CCM { 6 } else { 0 });
+                    }
                     let event = element(wmi::TAG_VDEV_INSTALL_KEY_COMPLETE, &[0; 24]);
                     self.replies
                         .push_back(wmi_event(wmi::VDEV_INSTALL_KEY_COMPLETE_EVENT, &event));
@@ -690,7 +718,13 @@ mod tests {
             } else if payload[0] == htt::HTT_H2T_MSG_TYPE_TX_FRM {
                 let sent = &payload[htt::TX_FRAME_PREFIX_LEN..];
                 if sent[0] == 0x08 {
-                    self.key_reply(sent, payload[1]);
+                    if sent[24..32] == ieee80211::LLC_SNAP_EAPOL {
+                        self.key_reply(sent, payload[1]);
+                    } else if self.fail_data {
+                        return Ok(data.len() - 1);
+                    } else {
+                        self.data_messages.push(payload.to_vec());
+                    }
                     return Ok(data.len());
                 }
                 assert_eq!(payload[1], TX_MANAGEMENT);
@@ -761,6 +795,173 @@ mod tests {
             .collect();
         drop(station);
         (results, transport)
+    }
+
+    #[test]
+    fn ethernet_tx_uses_protected_native_wifi_and_bounds_pending_usb_sends() {
+        let mut buffers = Buffers::new();
+        let mut transport = AccessPoint::new(Behaviour::Accepts);
+        transport.rx_security = false;
+        let mut log = String::new();
+        let mut station = buffers.station(&mut transport, &mut log);
+        let mut ethernet = vec![0; ieee80211::MAX_ETHERNET_FRAME];
+        ethernet[..6].fill(0xff);
+        ethernet[6..12].copy_from_slice(&OWN);
+        ethernet[12..14].copy_from_slice(&[0x08, 0x00]);
+        assert!(!station.ethernet_tx_ready());
+        assert!(station.send_ethernet(&ethernet).is_err());
+        station.join(&network(2437), &RSNE, &mut Keys, &mut log).unwrap();
+        assert!(station.ethernet_tx_ready());
+        station.transport().now += 200;
+        station.transport().fail_data = true;
+        assert!(station.send_ethernet(&ethernet).is_err());
+        station.transport().fail_data = false;
+        for _ in 0..8 {
+            assert!(station.ethernet_tx_ready());
+            station.send_ethernet(&ethernet).unwrap();
+        }
+        assert!(!station.ethernet_tx_ready());
+        assert!(station.send_ethernet(&ethernet).is_err());
+        let message = &station.transport().data_messages[0];
+        assert_eq!(&message[..6], &[1, 0x21, 0, 0x0c, 0xfc, 5]);
+        assert_eq!(&message[8..16], &[0, 0, 0, 0, 0xff, 0xff, 0, 0]);
+        let native = &message[htt::TX_FRAME_PREFIX_LEN..];
+        assert_eq!(&native[..2], &[0x08, 0x41]);
+        assert_eq!(&native[4..10], &AP);
+        assert_eq!(&native[16..22], &[0xff; 6]);
+        assert_eq!(&native[24..32], &[0xaa, 0xaa, 3, 0, 0, 0, 8, 0]);
+        // This firmware's completion IDs are unrelated to the host's IDs.
+        station.transport().replies.push_back(frame(3, &[7, 0, 1, 0, 10, 0]));
+        assert!(!station.ethernet_tx_ready());
+        station.listen(Some(&mut Keys), &mut log).unwrap();
+        assert!(station.ethernet_tx_ready());
+        station.send_ethernet(&ethernet).unwrap();
+        assert!(!station.ethernet_tx_ready());
+        station.transport().now += 199;
+        assert!(!station.ethernet_tx_ready());
+        station.transport().now += 1;
+        assert!(station.ethernet_tx_ready());
+        station.leave(&mut log);
+        assert!(!station.ethernet_tx_ready());
+    }
+
+    fn protected_rx(pn: u64, group: bool, key: u8, tid: u8) -> Vec<u8> {
+        let mut message = vec![0; 68];
+        message[0] = htt::HTT_T2H_MSG_TYPE_RX_IND;
+        message[1] = tid;
+        message[2] = 7;
+        message[7] = 1;
+        message[50..54].copy_from_slice(&[12, 3, 1, htt::MPDU_OK]);
+        let info = 0x1000u32 | (u32::from(group) << 16) | (u32::from(0x20 | key << 6) << 17);
+        message[56..60].copy_from_slice(&info.to_le_bytes());
+        message[60..68].copy_from_slice(&pn.to_le_bytes());
+        let mut native = [0; 24];
+        native[..2].copy_from_slice(&[0x08, 0x42]);
+        native[4..10].copy_from_slice(if group { &[0xff; 6] } else { &OWN });
+        native[10..16].copy_from_slice(&AP);
+        native[16..22].copy_from_slice(&[4; 6]);
+        message.extend_from_slice(&native);
+        message.extend_from_slice(&[0xaa, 0xaa, 3, 0, 0, 0, 8, 0, pn as u8]);
+        message
+    }
+
+    #[test]
+    fn protected_rx_requires_ccmp_and_rejects_replay_without_resetting_on_sec_ind() {
+        let mut buffers = Buffers::new();
+        let mut transport = AccessPoint::new(Behaviour::Accepts);
+        let mut log = String::new();
+        let mut station = buffers.station(&mut transport, &mut log);
+        station.join(&network(2437), &RSNE, &mut Keys, &mut log).unwrap();
+        let tid = htt::NON_QOS_TID;
+        let mut plaintext = protected_rx(80, false, 0, tid);
+        plaintext[69] &= !0x40;
+        let mut short_descriptor = protected_rx(90, false, 0, tid);
+        short_descriptor[50] = 8;
+        short_descriptor.drain(64..68);
+        let mut failed = protected_rx(91, false, 0, tid);
+        failed[53] = 10; // DECRYPT_ERR
+        let mut wrong_peer = protected_rx(92, false, 0, tid);
+        wrong_peer[2] = 9;
+        let mut to_ds = protected_rx(93, false, 0, tid);
+        to_ds[69] = 0x41;
+        let mut no_encrypted_bit = protected_rx(94, false, 0, tid);
+        no_encrypted_bit[57] &= !0x10;
+        let mut unknown_version = protected_rx(95, false, 0, tid);
+        unknown_version[49] = 1;
+        let mut ok = protected_rx(0x1_0000_0003, false, 0, tid);
+        ok[69] |= 0x08; // Retry alone does not invalidate a fresh PN.
+        for message in [plaintext, short_descriptor, failed, wrong_peer, to_ds, no_encrypted_bit, unknown_version, ok] {
+            station.transport().replies.push_back(frame(3, &message));
+        }
+        station.transport().security(true, 6);
+        for message in [
+            protected_rx(0x1_0000_0003, false, 0, tid),
+            protected_rx(4, false, 0, tid),
+            protected_rx(4, false, 0, 5),
+            protected_rx(5, true, 2, tid),
+            protected_rx(6, true, 1, tid),
+        ] {
+            station.transport().replies.push_back(frame(3, &message));
+        }
+        let mut received = vec![];
+        assert_eq!(station.poll_ethernet(Some(&mut Keys), &mut log, |data| {
+            received.push(data.to_vec());
+        }).unwrap(), None);
+        assert_eq!(received, [
+            [&OWN[..], &[4; 6], &[8, 0, 3]].concat(),
+            [&OWN[..], &[4; 6], &[8, 0, 4]].concat(),
+            [&[0xff; 6][..], &[4; 6], &[8, 0, 6]].concat(),
+        ]);
+    }
+
+    #[test]
+    fn private_numeric_trial_rejects_fragments_replay_and_stops_at_rekey() {
+        let mut buffers = Buffers::new();
+        let mut transport = AccessPoint::new(Behaviour::Accepts);
+        let mut log = String::new();
+        let mut station = buffers.station(&mut transport, &mut log);
+        station.join(&network(2437), &RSNE, &mut Keys, &mut log).unwrap();
+        station.private_rx_trial(true);
+        for (pn, group, slot, fragment) in [(8, false, 0, true), (8, false, 0, false),
+            (8, false, 0, false), (9, true, 2, false), (9, true, 1, false)] {
+            let mut message = protected_rx(pn, group, 0, 18);
+            let word = u32::from_le_bytes(message[56..60].try_into().unwrap());
+            let word = (word & !0x03fe_0000) | ((slot as u32) << 18) | (u32::from(fragment) << 17);
+            message[56..60].copy_from_slice(&word.to_le_bytes());
+            station.transport().replies.push_back(frame(3, &message));
+        }
+        station.transport().key_message(AP, GROUP_1);
+        let mut seen = vec![];
+        assert!(matches!(station.poll_ethernet(Some(&mut Keys), &mut log, |f| seen.push(f[14])).unwrap(), Some(Lost::NewKeys)));
+        assert_eq!(seen, [8, 9]);
+    }
+
+    #[test]
+    fn rekey_replaces_group_floor_without_resetting_pairwise_replay() {
+        let mut buffers = Buffers::new();
+        let mut transport = AccessPoint::new(Behaviour::Accepts);
+        let mut log = String::new();
+        let mut station = buffers.station(&mut transport, &mut log);
+        station.join(&network(2437), &RSNE, &mut Keys, &mut log).unwrap();
+        let tid = 18; // Last extended HL RX replay slot.
+        for message in [protected_rx(9, false, 0, tid), protected_rx(8, true, 1, tid)] {
+            station.transport().replies.push_back(frame(3, &message));
+        }
+        station.transport().key_message(AP, GROUP_1);
+        let mut received = vec![];
+        station.poll_ethernet(Some(&mut Keys), &mut log, |data| received.push(data[14])).unwrap();
+        for message in [
+            protected_rx(9, false, 0, tid),
+            protected_rx(9, true, 1, tid),
+            protected_rx(4, true, 2, tid),
+            protected_rx(5, true, 2, tid),
+            protected_rx(10, false, 0, 19),
+            protected_rx(9, false, 0, htt::NON_QOS_TID),
+        ] {
+            station.transport().replies.push_back(frame(3, &message));
+        }
+        station.poll_ethernet(Some(&mut Keys), &mut log, |data| received.push(data[14])).unwrap();
+        assert_eq!(received, [9, 8, 5, 9]);
     }
 
     #[test]

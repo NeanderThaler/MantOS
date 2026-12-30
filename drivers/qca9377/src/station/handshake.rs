@@ -7,7 +7,7 @@
 
 use core::fmt::Write;
 
-use mantos_core::net::wpa::{self, wipe, Response, Supplicant, MAX_REPLY};
+use mantos_core::net::wpa::{self, wipe, GroupKey, Response, Supplicant, MAX_REPLY};
 
 use super::join::{JoinError, DEAUTHENTICATION, DISASSOCIATION};
 use super::{Failed, Station, VDEV};
@@ -45,15 +45,6 @@ const HANDSHAKE_TIME: u64 = 700;
 /// keys must not be installed before it is on the air.
 const SEND_TIME: u64 = 20;
 
-/// Flags of a transmit descriptor: an 802.11 data frame without QoS, with its
-/// header; before there are keys it must not be encrypted.
-const TX_DATA: u8 = 1 << 5 | 1;
-const TX_UNENCRYPTED: u8 = 1 << 2;
-const TX_DATA_CLASS: u16 = 16 << 6;
-/// Frame control bit of an encrypted frame.
-const PROTECTED: u8 = 0x40;
-
-const MPDU_OK: u8 = 1;
 const ROAM_BEACON_MISS: u32 = 2;
 /// Bits of the key information of an EAPOL-Key frame.
 const KEY_PAIRWISE: u16 = 1 << 3;
@@ -97,6 +88,7 @@ where
                         {
                             unsent = true;
                         }
+                        self.note_htt(length, log);
                         continue;
                     };
                     let mut reply = [0; MAX_REPLY];
@@ -137,8 +129,17 @@ where
     /// connection ended, which is then taken back.
     pub fn listen(
         &mut self,
+        handshake: Option<&mut dyn Handshake>,
+        log: &mut impl Write,
+    ) -> Result<Option<Lost>, Failed> {
+        self.poll_ethernet(handshake, log, |_| {})
+    }
+
+    pub(crate) fn poll_ethernet(
+        &mut self,
         mut handshake: Option<&mut dyn Handshake>,
         log: &mut impl Write,
+        mut receive: impl FnMut(&[u8]),
     ) -> Result<Option<Lost>, Failed> {
         // Bounded, so that a busy network does not keep the caller.
         for _ in 0..64 {
@@ -172,21 +173,37 @@ where
                         .is_some_and(|(_, value)| value.starts_with(&peer));
                     named.then_some(Lost::Silence)
                 }
+                (client::Service::Htt, _)
+                    if htt::parse_peer_unmap(&self.frame[..length])
+                        .is_ok_and(|unmap| unmap.peer_id == self.joined.peer_id) =>
+                {
+                    Some(Lost::Silence)
+                }
                 (client::Service::Htt, _) if self.joined.connected => {
                     let mut eapol = [0; EAPOL_BYTES];
                     match self.key_message(length, &mut eapol) {
                         Some(size) => match handshake.as_deref_mut() {
-                            Some(handshake) => self.rekey(&eapol[..size], handshake, log)?,
+                            Some(handshake) => match self.rekey(&eapol[..size], handshake, log) {
+                                Ok(lost) => lost,
+                                Err(error) => {
+                                    let _ = writeln!(log, "wifi: group rekey failed: {}", error.0);
+                                    Some(Lost::NewKeys)
+                                }
+                            },
                             None => None,
                         },
                         None => {
-                            self.report_transmission(length, log);
+                            self.note_htt(length, log);
+                            let mut ethernet = [0; ieee80211::MAX_ETHERNET_FRAME];
+                            if let Some(size) = self.receive_ethernet(length, &mut ethernet) {
+                                receive(&ethernet[..size]);
+                            }
                             None
                         }
                     }
                 }
                 (client::Service::Htt, _) => {
-                    self.report_transmission(length, log);
+                    self.note_htt(length, log);
                     None
                 }
                 _ => None,
@@ -222,11 +239,12 @@ where
         let Ok(response) = handshake.receive(eapol, &mut reply) else {
             return Ok(None);
         };
+        if self.private_rx_trial && response.group.is_some() {
+            return Ok(Some(Lost::NewKeys));
+        }
         self.send_key_message(&reply[..response.reply_length], true)?;
-        if let Some(mut group) = response.group {
-            let installed = self.install_group(group.index, &group.key, log);
-            wipe(&mut group.key);
-            installed?;
+        if let Some(group) = response.group {
+            self.install_group(group, log)?;
             let _ = writeln!(log, "wifi: new group key");
         }
         Ok(None)
@@ -243,7 +261,7 @@ where
     fn key_message(&self, length: usize, output: &mut [u8]) -> Option<usize> {
         let received = htt::parse_hl_rx_ind(&self.frame[..length]).ok()?;
         if received.peer_id != self.joined.peer_id
-            || received.mpdu_ranges.get(1) != Some(&MPDU_OK)
+            || received.mpdu_ranges.get(1) != Some(&htt::MPDU_OK)
         {
             return None;
         }
@@ -260,13 +278,7 @@ where
         let length =
             ieee80211::write_eapol_data(&mut frame, &self.address, &peer, sequence, eapol)
                 .map_err(|_| Failed("cannot write the key message"))?;
-        let flags = if encrypted {
-            frame[1] |= PROTECTED;
-            TX_DATA
-        } else {
-            TX_DATA | TX_UNENCRYPTED
-        };
-        self.transmit(&frame[..length], flags, TX_DATA_CLASS)
+        self.transmit_data(&mut frame[..length], encrypted)
     }
 
     /// The status which this message reports for the frame of this number.
@@ -279,10 +291,9 @@ where
         let start = self.client.now();
         while self.client.now().wrapping_sub(start) < SEND_TIME {
             if let Some((client::Service::Htt, _, length)) = self.incoming()? {
-                if let Some(status) = self.sent_status(length, id) {
-                    if status != 0 {
-                        let _ = writeln!(log, "wifi: key message not sent, status {status}");
-                    }
+                let status = self.sent_status(length, id);
+                self.note_htt(length, log);
+                if status.is_some() {
                     return Ok(());
                 }
             }
@@ -291,16 +302,18 @@ where
     }
 
     fn install_keys(&mut self, response: Response, log: &mut impl Write) -> Result<(), Failed> {
-        let (Some(mut pairwise), Some(mut group)) = (response.pairwise, response.group) else {
+        let (Some(mut pairwise), Some(group)) = (response.pairwise, response.group) else {
             return Err(Failed("the access point sent no group key"));
         };
         self.joined.pairwise = true;
-        let installed = self
-            .set_key(0, 0, association::CIPHER_AES_CCM, &pairwise, log)
-            .and_then(|()| self.install_group(group.index, &group.key, log));
+        let installed = self.set_key(0, 0, association::CIPHER_AES_CCM, &pairwise, log);
         wipe(&mut pairwise);
-        wipe(&mut group.key);
-        installed?;
+        if let Err(error) = installed {
+            let mut group = group;
+            wipe(&mut group.key);
+            return Err(error);
+        }
+        self.install_group(group, log)?;
         let peer = self.joined.peer.ok_or(Failed("not associated"))?;
         let mut bytes = [0; 64];
         let mut command = Command::new(&mut bytes, wmi::PEER_SET_PARAM);
@@ -313,13 +326,24 @@ where
 
     fn install_group(
         &mut self,
-        index: u8,
-        key: &[u8],
+        mut group: GroupKey,
         log: &mut impl Write,
     ) -> Result<(), Failed> {
-        self.joined.groups |= 1 << (index & 3);
+        let index = group.index;
+        if index >= 4 || group.rsc > 0xffff_ffff_ffff {
+            wipe(&mut group.key);
+            return Err(Failed("invalid group key metadata"));
+        }
+        self.joined.groups |= 1 << index;
+        self.joined.data.installing_group();
         let flags = association::KEY_GROUP;
-        self.set_key(u32::from(index), flags, association::CIPHER_AES_CCM, key, log)
+        let installed = self.set_key(
+            u32::from(index), flags, association::CIPHER_AES_CCM, &group.key, log,
+        );
+        wipe(&mut group.key);
+        installed?;
+        self.joined.data.installed_group(index, group.rsc);
+        Ok(())
     }
 
     /// Takes a key away from the firmware.
@@ -353,9 +377,10 @@ where
         wipe(self.frame);
         sent?;
         let length = self.event_within(wmi::VDEV_INSTALL_KEY_COMPLETE_EVENT, log)?;
-        let refused = wmi::find(&self.frame[..length], wmi::TAG_VDEV_INSTALL_KEY_COMPLETE)
-            .is_some_and(|event| event.len() >= 24 && wmi::word(event, 5) != 0);
-        if refused {
+        let event = wmi::find(&self.frame[..length], wmi::TAG_VDEV_INSTALL_KEY_COMPLETE)
+            .filter(|event| event.len() >= 24)
+            .ok_or(Failed("invalid key install response"))?;
+        if wmi::word(event, 5) != 0 {
             return Err(Failed("the firmware refuses the key"));
         }
         Ok(())

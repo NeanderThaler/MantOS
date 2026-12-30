@@ -35,6 +35,7 @@ pub mod messages;
 pub mod modules;
 pub mod mounted;
 pub mod net;
+pub mod net_adapter_abi;
 pub mod pages;
 pub mod partition;
 pub mod process;

@@ -9,10 +9,12 @@ use super::htt;
 use super::transport::Transport;
 use super::wmi_tlv::{self as wmi, Command};
 
+mod data;
 mod handshake;
 mod join;
 pub use handshake::{Handshake, Lost};
 pub use join::{may_transmit, JoinError};
+pub use data::DataDiagnostics;
 
 const FRAME_BYTES: usize = 4096;
 const MESSAGE_BYTES: usize = FRAME_BYTES;
@@ -74,6 +76,8 @@ pub struct Station<'a, T: Transport> {
     pub address: [u8; 6],
     /// What joining a network has set up and leaving it must undo.
     joined: join::State,
+    data_diagnostics: DataDiagnostics,
+    private_rx_trial: bool,
 }
 
 #[derive(Debug)]
@@ -210,6 +214,8 @@ where
             report,
             address: [0; 6],
             joined: join::State::new(),
+            data_diagnostics: DataDiagnostics::default(),
+            private_rx_trial: false,
         };
         station.initialize(log)?;
         let version = station.verify_htt_version()?;

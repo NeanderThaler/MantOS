@@ -27,6 +27,7 @@ use sdk::wifi_driver::*;
 
 mod files;
 mod link;
+mod probe;
 
 use files::Files;
 use link::{Alive, Link};
@@ -215,6 +216,125 @@ static mut BUFFERS: Buffers = Buffers {
     networks: Networks::new(),
 };
 
+fn adapter_result<T>(operation: &str, result: Result<T, i64>) -> Result<T, ()> {
+    result.map_err(|error| {
+        say(format_args!("wifi: network adapter {operation} failed: {error}"));
+    })
+}
+
+struct PendingTx {
+    bytes: [u8; sdk::net_adapter::NET_ADAPTER_MAX_BATCH],
+    offset: usize,
+    count: usize,
+}
+
+#[derive(Default)]
+struct Handoff {
+    taken: u32,
+    dhcp_tx: u32,
+    delivered: u32,
+}
+
+fn dhcp_client_frame(frame: &[u8]) -> bool {
+    if frame.get(12..14) != Some(&[8, 0]) || frame.get(23) != Some(&17) {
+        return false;
+    }
+    let Some(&version_ihl) = frame.get(14) else { return false };
+    if version_ihl >> 4 != 4 || version_ihl & 15 < 5 {
+        return false;
+    }
+    let udp = 14 + 4 * usize::from(version_ihl & 15);
+    frame.get(udp..udp + 4) == Some(&[0, 68, 0, 67])
+}
+
+fn exchange_frames(
+    session: &mut Session<'_, Link>,
+    adapter: Option<&sdk::net_adapter::Adapter>,
+    tx: &mut PendingTx,
+    counts: &mut Handoff,
+    probe: &mut probe::Probe,
+    log: &mut Log,
+) -> Result<bool, ()> {
+    use sdk::net_adapter::{
+        encode_frame, NET_ADAPTER_LENGTH_BYTES, NET_ADAPTER_MAX_FRAME, NET_ADAPTER_NO_ADAPTER,
+    };
+
+    let mut record = [0; NET_ADAPTER_LENGTH_BYTES + NET_ADAPTER_MAX_FRAME];
+    let mut received = Ok(());
+    let private_stack = probe::stack();
+    let lost = session.poll_ethernet(log, |frame| {
+        if probe.active() {
+            probe.receive(private_stack, frame);
+        }
+        let Some(adapter) = adapter else { return };
+        if received.is_err() {
+            return;
+        }
+        let Some(length) = encode_frame(&mut record, frame) else {
+            say(format_args!("wifi: invalid Ethernet frame from radio"));
+            received = Err(());
+            return;
+        };
+        received = match adapter.deliver(&record[..length]) {
+            Ok(1) => {
+                counts.delivered = counts.delivered.saturating_add(1);
+                Ok(())
+            }
+            Err(NET_ADAPTER_NO_ADAPTER) => Ok(()),
+            Ok(_) => {
+                say(format_args!("wifi: unexpected adapter receive count"));
+                Err(())
+            }
+            Err(error) => adapter_result("deliver", Err(error)),
+        };
+    })?;
+    received?;
+    if lost {
+        return Ok(true);
+    }
+    if probe.active() {
+        probe.poll(private_stack);
+        if probe.active() && session.ethernet_tx_ready() {
+            if let Some(frame) = private_stack.frame_to_send() {
+                if session.send_ethernet(frame).is_ok() {
+                    private_stack.frame_sent();
+                    probe.transmitted();
+                }
+            }
+        }
+    }
+    let Some(adapter) = adapter else { return Ok(false) };
+    if tx.count == 0 && session.ethernet_tx_ready() {
+        tx.offset = 0;
+        match adapter.take(&mut tx.bytes) {
+            Ok(count) => {
+                tx.count = count;
+                counts.taken = counts.taken.saturating_add(count as u32);
+            }
+            Err(NET_ADAPTER_NO_ADAPTER) => {}
+            Err(error) => adapter_result("take", Err(error))?,
+        }
+    }
+    while tx.count != 0 && session.ethernet_tx_ready() {
+        let Some(([lo, hi], rest)) = tx.bytes[tx.offset..].split_first_chunk::<2>() else {
+            say(format_args!("wifi: truncated record from network adapter"));
+            return Err(());
+        };
+        let length = usize::from(u16::from_le_bytes([*lo, *hi]));
+        let Some(frame) = rest.get(..length) else {
+            say(format_args!("wifi: invalid Ethernet frame from network adapter"));
+            return Err(());
+        };
+        if dhcp_client_frame(frame) {
+            counts.dhcp_tx = counts.dhcp_tx.saturating_add(1);
+        }
+        session.send_ethernet(frame)?;
+        tx.offset += NET_ADAPTER_LENGTH_BYTES + length;
+        tx.count -= 1;
+    }
+    Ok(false)
+}
+
 fn publish_found(session: &Session<'_, Link>) {
     let mut found = [WifiNetwork::EMPTY; MAX_NETWORKS];
     let count = session.found(&mut found);
@@ -258,33 +378,149 @@ fn drive(link: &mut Link, files: &Files) -> Result<(), ()> {
         }
     };
     let mut session = Session::new(station, networks);
+    let mut adapter = None;
+    let mut counts = Handoff::default();
+    let mut probe = probe::Probe::new();
+    let mut private_trial = false;
+    let mut failover_trial = false;
+    let mut last_diag = sdk::ticks().wrapping_sub(500);
+    let mut last_sample = None;
+    let mut gtk_octet_reported = [0; 4];
+    let mut gtk_pn_reported = [false; 4];
+    let mut qcacld_reported = [false; 2];
+    static mut TX: PendingTx = PendingTx {
+        bytes: [0; sdk::net_adapter::NET_ADAPTER_MAX_BATCH],
+        offset: 0,
+        count: 0,
+    };
+    // SAFETY: As with BUFFERS, only this module thread accesses TX.
+    let tx = unsafe { &mut *core::ptr::addr_of_mut!(TX) };
+    tx.count = 0;
     let first = session.look(&mut log);
     publish_found(&session);
     let state = if first.is_ok() { STATE_IDLE } else { STATE_ERROR };
     status(0, state, first.err().unwrap_or(0), None);
     loop {
         if ending(&mut session.station.transport().alive) {
+            drop(adapter.take());
             session.station.leave(&mut log);
             sdk::exit(0);
         }
         let mut credentials = WifiCredentials::EMPTY;
         match take(&mut credentials) {
             (WIFI_COMMAND_SCAN, serial) => {
+                probe = probe::Probe::new();
+                private_trial = false;
+                failover_trial = false;
+                session.station.private_rx_trial(false);
+                drop(adapter.take());
+                tx.count = 0;
                 let result = session.look(&mut log);
                 publish_found(&session);
                 let state = if result.is_ok() { STATE_IDLE } else { STATE_ERROR };
                 status(serial, state, result.err().unwrap_or(0), None);
             }
             (WIFI_COMMAND_CONNECT, serial) => {
+                probe = probe::Probe::new();
+                private_trial = false;
+                failover_trial = false;
+                session.station.private_rx_trial(false);
+                drop(adapter.take());
+                tx.count = 0;
                 let result = session.join(&mut credentials, sdk::secure_random, &mut log);
                 wipe(&mut credentials.password);
                 match result {
-                    Ok(bssid) => status(serial, STATE_CONNECTED, 0, Some(bssid)),
+                    Ok(bssid) => {
+                        let mut marker = [0; 24];
+                        failover_trial = files.trial_identity
+                            && sdk::read_file_range("/tmp/qca-failover-trial", 0, &mut marker)
+                                .is_some_and(|n| marker.get(..n) == Some(b"avm-hl-failover-v1\n"));
+                        if !failover_trial {
+                            private_trial = probe.arm(session.station.address, files.trial_identity);
+                        }
+                        session.station.private_rx_trial(private_trial || failover_trial);
+                        if !private_trial {
+                            let network = adapter_result(
+                                "attach",
+                                sdk::net_adapter::Adapter::attach(session.station.address),
+                            )?;
+                            adapter_result("link up", network.set_link(true))?;
+                            adapter = Some(network);
+                            if failover_trial {
+                                say(format_args!("wifi trial: pinned AVM kernel adapter link up; private DHCP disabled"));
+                            }
+                        }
+                        status(serial, STATE_CONNECTED, 0, Some(bssid));
+                    }
                     Err(error) => status(serial, STATE_ERROR, error, None),
                 }
             }
             _ => {
-                if session.listen(&mut log)? {
+                let result = if adapter.is_some() || probe.active() {
+                    exchange_frames(&mut session, adapter.as_ref(), tx, &mut counts, &mut probe, &mut log)
+                } else {
+                    if private_trial { session.station.private_rx_trial(false); }
+                    session.listen(&mut log).map_err(|_| ())
+                };
+                if adapter.is_some() {
+                    let now = sdk::ticks();
+                    let d = session.station.data_diagnostics();
+                    let sample = (counts.taken, counts.dhcp_tx, counts.delivered, d);
+                    if now.wrapping_sub(last_diag) >= 500 && last_sample != Some(sample) {
+                        last_diag = now;
+                        last_sample = Some(sample);
+                        say(format_args!("wifi diag: take={} dhcp_tx={} submit={} submit_fail={} comp={:?}",
+                            counts.taken, counts.dhcp_tx, d.submitted, d.submit_failed, d.completion));
+                        say(format_args!("wifi diag: rx_ok={} deliver={} non_rx={} desc={} pn={} hdr={} replay={} decap={}",
+                            d.accepted, counts.delivered, d.non_rx, d.descriptor, d.missing_pn, d.header, d.replay, d.decap));
+                        say(format_args!("wifi diag: sec={:?} no_ccmp={:?} no_gtk={} key_octet={:?} qos={} slot={}",
+                            d.sec, d.no_ccmp, d.no_gtk, d.key_octet, d.qos_tid, d.replay_slot));
+                        if d.gtk_shadow != [0; 5] {
+                            say(format_args!("wifi diag: gtk_shadow={:?}", d.gtk_shadow));
+                        }
+                        if d.qcacld != [[0; 4]; 2] {
+                            say(format_args!("wifi diag: qcacld pair={:?} group={:?}", d.qcacld[0], d.qcacld[1]));
+                        }
+                        for (cast, sample) in d.qcacld_sample.into_iter().enumerate() {
+                            if let Some((old, byte, expected)) = sample {
+                                if !qcacld_reported[cast] {
+                                    qcacld_reported[cast] = true;
+                                    say(format_args!("wifi diag: qcacld cast={cast} old={old:#04x} byte={byte:#04x} slot={expected}"));
+                                }
+                            }
+                        }
+                        for (slot, sample) in d.gtk_pn_sample.into_iter().enumerate() {
+                            if let Some((tid, len, channel, pn, rsc, floor)) = sample {
+                                if !gtk_pn_reported[slot] {
+                                    gtk_pn_reported[slot] = true;
+                                    say(format_args!("wifi diag: gtk_pn slot={slot} tid={tid} len={len} channel={channel} pn={pn} rsc={rsc} floor={floor:?}"));
+                                }
+                            }
+                        }
+                        for (slot, sample) in d.gtk_octet.into_iter().enumerate() {
+                            if sample != 0 && gtk_octet_reported[slot] == 0 {
+                                gtk_octet_reported[slot] = sample;
+                                let octet = sample - 1;
+                                say(format_args!("wifi diag: gtk_slot={slot} rx_octet={octet:#04x} rx_index={} extiv={}",
+                                    octet >> 6, (octet >> 5) & 1));
+                            }
+                        }
+                    }
+                }
+                let lost = result?;
+                if lost {
+                    if failover_trial {
+                        say(format_args!("wifi trial: adapter down on link loss or rekey; reassociate to rearm"));
+                    }
+                    failover_trial = false;
+                    if private_trial && probe.active() {
+                        say(format_args!("wifi probe: stopped on link loss or rekey"));
+                    }
+                    private_trial = false;
+                    session.station.private_rx_trial(false);
+                    probe = probe::Probe::new();
+                    drop(adapter.take());
+                    tx.count = 0;
                     status(0, STATE_ERROR, ERROR_LINK_LOST, None);
                 }
                 sdk::wait_event_kind(5, sdk::EVENT_OTHER);
