@@ -34,9 +34,9 @@ PI_PROGRAMS = {
     "passwd", "ping", "status", "telnetd", "testmodule", "top", "tunnel", "webserver", "worker",
 }
 # What the image of the tablet has besides (kernel/arm/tab/build.py).
-TABLET_PROGRAMS = {"calculator", "desktop", "explorer", "notepad", "wifi"}
+TABLET_PROGRAMS = {"calculator", "desktop", "explorer", "notepad", "taskmanager", "wifi"}
 # Programs which only the desktop uses; no emulated check starts them.
-DESKTOP_PROGRAMS = {"calculator", "desktop", "explorer", "notepad", "settings"}
+DESKTOP_PROGRAMS = {"calculator", "desktop", "explorer", "notepad", "settings", "taskmanager"}
 DESKTOP_LIBRARIES = {"desktop-common"}
 
 

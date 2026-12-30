@@ -26,11 +26,6 @@ const BAR_HEIGHT: i32 = 56;
 const TASK_HEIGHT: i32 = 44;
 const TASK_GAP: i32 = 6;
 const TASK_MAX_WIDTH: i32 = 180;
-const PANEL_WIDTH: i32 = 460;
-const PANEL_MARGIN: i32 = 20;
-const PANEL_ROW: i32 = 26;
-const PANEL_LIST_Y: i32 = 126;
-const PANEL_BOTTOM: i32 = 20;
 const MENU_WIDTH: i32 = 320;
 const MENU_ROW: i32 = 44;
 const SIZE_ROW: i32 = 36;
@@ -38,9 +33,7 @@ const SIZE_ROW: i32 = 36;
 const WIDE_SCREEN: i32 = 1200;
 /// Where the title of a window starts, after its icon.
 const TITLE_TEXT_X: i32 = 38;
-const TICKS_PER_SECOND: u64 = 100;
 const PROMPT: &[u8] = b"msh> ";
-pub const PROCESS_LIST_CAPACITY: usize = 16;
 
 const EDGE: Color = [0x4b, 0x7f, 0x56];
 const EDGE_IDLE: Color = [0x1f, 0x40, 0x34];
@@ -74,7 +67,7 @@ pub enum Command {
     Close,
     /// Arranges the windows once, without holding them there.
     NextLayout,
-    System,
+    TaskManager,
     Menu,
     /// Shows the screen sizes in the menu.
     Sizes,
@@ -106,16 +99,15 @@ pub const SIZES: [(i32, i32); 12] = [
     (2560, 1600),
 ];
 
-const MENU: &[(&str, &str, Command)] = &[
+pub(crate) const MENU: &[(&str, &str, Command)] = &[
     ("New shell", "F2", Command::NewShell),
     ("Calculator", "", Command::Calculator),
     ("Notepad", "F7", Command::Notepad),
     ("File Explorer", "", Command::FileExplorer),
     ("Text editor", "", Command::Program("edit")),
-    ("Process list", "", Command::Program("top")),
+    ("Task Manager", "F1", Command::TaskManager),
     ("Wi-Fi", "", Command::WifiSettings),
     ("Screen size", "", Command::Sizes),
-    ("System", "F1", Command::System),
     ("Leave desktop", "F10", Command::Leave),
 ];
 
@@ -133,7 +125,6 @@ pub enum Target {
 
 pub struct Scene {
     screen: Rect,
-    desktop_pid: u32,
     pub wallpaper: Option<Wallpaper>,
     pub windows: WindowManager,
     pub terminals: [TerminalScreen; MAX_WINDOWS],
@@ -141,10 +132,7 @@ pub struct Scene {
     pub menu: Menu,
     /// Which of `SIZES` the screen size menu shows.
     pub offered: [bool; SIZES.len()],
-    pub panel: bool,
     pub system: sdk::SystemInfo,
-    pub processes: [sdk::ProcessInfo; PROCESS_LIST_CAPACITY],
-    pub process_list_count: usize,
     /// The Wi-Fi is logged in to a network.
     pub online: bool,
     pub battery: Option<sdk::Battery>,
@@ -155,36 +143,28 @@ pub struct Summary {
     focused: u64,
     preview: Option<Rect>,
     menu: Menu,
-    panel: bool,
     processes: u64,
-    process_list: u64,
     /// Used memory in MiB.
     memory: u64,
     online: bool,
     battery: Option<sdk::Battery>,
-    second: u64,
 }
 
 impl Scene {
     pub fn new(
         screen: Rect,
-        desktop_pid: u32,
         texts: [&'static mut Text; MAX_WINDOWS],
         gui: &'static mut [GuiScreen; MAX_WINDOWS],
     ) -> Self {
         Self {
             screen,
-            desktop_pid,
             wallpaper: None,
             windows: WindowManager::new(above_bar(screen)),
             terminals: texts.map(TerminalScreen::new),
             gui,
             menu: Menu::Closed,
             offered: [true; SIZES.len()],
-            panel: false,
             system: sdk::SystemInfo::EMPTY,
-            processes: [sdk::ProcessInfo::EMPTY; PROCESS_LIST_CAPACITY],
-            process_list_count: 0,
             online: false,
             battery: None,
         }
@@ -274,42 +254,6 @@ impl Scene {
         }
     }
 
-    fn panel_rect(&self) -> Rect {
-        let required = PANEL_LIST_Y
-            + (PROCESS_LIST_CAPACITY as i32 + 1) * PANEL_ROW
-            + PANEL_BOTTOM;
-        let available = self.bar().y - 2 * PANEL_MARGIN;
-        let height = required.min(available);
-        Rect::new(
-            self.screen.width - PANEL_WIDTH - PANEL_MARGIN,
-            self.bar().y - height - PANEL_MARGIN,
-            PANEL_WIDTH,
-            height,
-        )
-    }
-
-    fn panel_row(&self) -> i32 {
-        let available = self.panel_rect().height - PANEL_LIST_Y - PANEL_BOTTOM;
-        (available / (PROCESS_LIST_CAPACITY as i32 + 1))
-            .min(PANEL_ROW)
-            .max(LINE_HEIGHT)
-    }
-
-    fn panel_row_count(&self) -> i32 {
-        ((self.panel_rect().height - PANEL_LIST_Y - PANEL_BOTTOM) / self.panel_row())
-            .min(PROCESS_LIST_CAPACITY as i32 + 1)
-    }
-
-    fn panel_process_rect(&self, row: i32) -> Rect {
-        let panel = self.panel_rect();
-        Rect::new(
-            panel.x + 20,
-            panel.y + PANEL_LIST_Y + row * self.panel_row(),
-            panel.width - 40,
-            LINE_HEIGHT,
-        )
-    }
-
     /// The windows in the order of the taskbar, by their number.
     fn tasks(&self) -> impl Iterator<Item = &Window> {
         (1..=MAX_WINDOWS as u64).filter_map(|id| self.windows.window(id))
@@ -330,18 +274,13 @@ impl Scene {
                 return Target::Command(Command::Menu);
             }
             if self.status_button().contains(x, y) {
-                return Target::Command(Command::System);
+                return Target::Command(Command::TaskManager);
             }
             return self
                 .tasks()
                 .enumerate()
                 .find(|(place, _)| self.task_button(*place).contains(x, y))
                 .map_or(Target::Nothing, |(_, window)| Target::Task(window.id));
-        }
-        let panel = self.panel_rect();
-        if self.panel && panel.contains(x, y) {
-            let close = y < panel.y + TITLE_HEIGHT && x >= panel.right() - TITLE_BUTTON;
-            return if close { Target::Command(Command::System) } else { Target::Nothing };
         }
         Target::Windows
     }
@@ -401,32 +340,11 @@ impl Scene {
         }
     }
 
-    pub fn refresh_processes(&mut self, page: &mut [sdk::ProcessInfo; PROCESS_LIST_CAPACITY]) {
+    pub fn refresh_processes(&mut self) {
         self.system = sdk::system_info();
         let mut wifi = sdk::WifiStatus::EMPTY;
         self.online = sdk::wifi_status(&mut wifi) == 0 && wifi.state == sdk::WIFI_STATE_CONNECTED;
         self.battery = sdk::battery();
-        self.process_list_count = 0;
-        let mut after = 0;
-        loop {
-            let count = sdk::processes_after(after, page);
-            if count == 0 {
-                break;
-            }
-            for process in &page[..count] {
-                if state_name(process.state).is_some() && self.process_list_count < PROCESS_LIST_CAPACITY {
-                    self.processes[self.process_list_count] = *process;
-                    self.process_list_count += 1;
-                }
-            }
-            if self.process_list_count == PROCESS_LIST_CAPACITY {
-                break;
-            }
-            after = page[count - 1].id;
-            if count < PROCESS_LIST_CAPACITY {
-                break;
-            }
-        }
     }
 
     pub fn summary(&self) -> Summary {
@@ -434,25 +352,15 @@ impl Scene {
         for (target, window) in windows.iter_mut().zip(self.windows.windows()) {
             *target = Some(*window);
         }
-        let mut process_list = self.process_list_count as u64;
-        for process in &self.processes[..self.process_list_count] {
-            process_list = process_list
-                .wrapping_mul(31)
-                .wrapping_add(process.id)
-                .wrapping_add(process.state << 32);
-        }
         Summary {
             windows,
             focused: self.windows.focused().map_or(0, |window| window.id),
             preview: self.windows.preview(),
             menu: self.menu,
-            panel: self.panel,
             processes: self.system.process_count,
-            process_list,
             memory: self.system.memory_used_bytes >> 20,
             online: self.online,
             battery: self.battery,
-            second: self.system.total_ticks / TICKS_PER_SECOND,
         }
     }
 
@@ -466,8 +374,8 @@ impl Scene {
             return self.screen;
         }
         let mut damage = Rect::EMPTY;
-        let mut bar = (old.menu, old.panel, old.processes, old.memory, old.online, old.battery)
-            != (new.menu, new.panel, new.processes, new.memory, new.online, new.battery);
+        let mut bar = (old.menu, old.processes, old.memory, old.online, old.battery)
+            != (new.menu, new.processes, new.memory, new.online, new.battery);
         for id in 1..=MAX_WINDOWS as u64 {
             let (before, after) = (old.appearance(id), new.appearance(id));
             if before == after {
@@ -487,14 +395,6 @@ impl Scene {
             for preview in [old.preview, new.preview].into_iter().flatten() {
                 damage = damage.union(preview);
             }
-        }
-        if old.panel != new.panel
-            || new.panel && (old.second != new.second
-                || old.process_list != new.process_list
-                || old.processes != new.processes
-                || old.memory != new.memory)
-        {
-            damage = damage.union(shadow_bounds(self.panel_rect()));
         }
         if old.menu != new.menu {
             let menus = [old.menu, new.menu].map(|menu| shadow_bounds(self.menu_rect(menu)));
@@ -531,9 +431,6 @@ impl Scene {
             }
             if let Some(Rect { x, y, width, height }) = self.windows.preview() {
                 canvas.outline(Rect::new(x + 8, y + 8, width - 16, height - 16), 2, LIME);
-            }
-            if self.panel && shadow_bounds(self.panel_rect()).intersects(region) {
-                self.paint_panel(canvas);
             }
         }
         if self.bar().intersects(region) {
@@ -587,7 +484,11 @@ impl Scene {
 
         match window.kind {
             WindowKind::Terminal => self.paint_text(canvas, window, focused),
-            WindowKind::Calculator | WindowKind::Notepad | WindowKind::FileExplorer | WindowKind::Wifi => self.paint_gui(canvas, window),
+            WindowKind::Calculator
+            | WindowKind::Notepad
+            | WindowKind::FileExplorer
+            | WindowKind::Wifi
+            | WindowKind::TaskManager => self.paint_gui(canvas, window),
         }
 
         if window.rect == self.area() {
@@ -774,7 +675,7 @@ impl Scene {
         let bar = self.bar();
         let y = bar.y + 2;
         let height = BAR_HEIGHT - 2;
-        let color = if self.panel { LIME } else { QUIET };
+        let color = QUIET;
         let count = self.system.process_count;
         let processes = Label::new(format_args!("{count} processes"));
         let mut right = bar.right() - 24;
@@ -841,6 +742,7 @@ impl Scene {
                 Command::Notepad => Some(WindowKind::Notepad),
                 Command::FileExplorer => Some(WindowKind::FileExplorer),
                 Command::WifiSettings => Some(WindowKind::Wifi),
+                Command::TaskManager => Some(WindowKind::TaskManager),
                 _ => None,
             };
             let available = kind.is_none() || self.can_open();
@@ -857,60 +759,6 @@ impl Scene {
         }
     }
 
-    fn paint_panel<S: Surface>(&self, canvas: &mut Canvas<S>) {
-        let panel = self.panel_rect();
-        let Rect { x, y, width, .. } = panel;
-        paint_shadow(canvas, panel, 190);
-        paint_frame(canvas, panel, true);
-        canvas.label(x + 16, y + 2, 36, "System", INK);
-        paint_cross(canvas, x + width - 29, y + 14, INK, HEAD);
-
-        let count = self.system.process_count;
-        let processes = Label::new(format_args!("Processes  {count}"));
-        canvas.label(x + 20, y + 56, 14, processes.as_str(), INK);
-        if self.system.memory_total_bytes != 0 {
-            let used = self.system.memory_used_bytes >> 20;
-            let total = self.system.memory_total_bytes >> 20;
-            let memory = Label::new(format_args!("Memory  {used} of {total} MB"));
-            canvas.right_label(x + width - 20, y + 56, 14, memory.as_str(), QUIET);
-        }
-
-        const COLUMNS: [i32; 4] = [20, 92, 224, 344];
-        for (column, title) in COLUMNS.iter().zip(["PID", "Name", "State", "CPU time"]) {
-            canvas.label(x + column, y + 90, 14, title, QUIET);
-        }
-        canvas.rect(x + 20, y + 114, width - 40, 1, RULE);
-
-        let rows = self.panel_row_count();
-        let visible = (self.process_list_count as i32).min(rows);
-        let more = count > visible as u64;
-        let process_rows = if more && visible == rows { rows - 1 } else { visible };
-        for row in 0..process_rows {
-            let process = self.processes[row as usize];
-            let top = self.panel_process_rect(row).y;
-            let pid = Label::new(format_args!("{}", process.id));
-            let name = if process.id == u64::from(self.desktop_pid) {
-                Label::new(format_args!("desktop"))
-            } else {
-                match self.tasks().find(|window| u64::from(window.pid) == process.id) {
-                    Some(window) => window_name(window),
-                    None => Label::new(format_args!("-")),
-                }
-            };
-            let time = Label::new(format_args!("{} s", process.cpu_ticks / TICKS_PER_SECOND));
-            let state = state_name(process.state).unwrap_or("");
-            canvas.label(x + COLUMNS[0], top, 14, pid.as_str(), LIME);
-            for (column, text) in COLUMNS[1..].iter().zip([name.as_str(), state, time.as_str()]) {
-                canvas.label(x + column, top, 14, text, INK);
-            }
-        }
-        if more {
-            let row = if visible == rows { rows - 1 } else { visible };
-            let remaining = count - process_rows as u64;
-            let text = Label::new(format_args!("{remaining} more"));
-            canvas.label(x + 20, self.panel_process_rect(row).y, 14, text.as_str(), QUIET);
-        }
-    }
 }
 
 impl Summary {
@@ -939,15 +787,6 @@ pub fn gui_content(rect: Rect) -> Rect {
     )
 }
 
-fn state_name(state: u64) -> Option<&'static str> {
-    match state {
-        sdk::PROCESS_READY => Some("ready"),
-        sdk::PROCESS_RUNNING => Some("running"),
-        sdk::PROCESS_BLOCKED => Some("blocked"),
-        _ => None,
-    }
-}
-
 fn window_name(window: &Window) -> Label {
     match window.kind {
         WindowKind::Terminal => Label::new(format_args!("Shell {}", window.id)),
@@ -955,6 +794,7 @@ fn window_name(window: &Window) -> Label {
         WindowKind::Notepad => Label::new(format_args!("Notepad")),
         WindowKind::FileExplorer => Label::new(format_args!("File Explorer")),
         WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
+        WindowKind::TaskManager => Label::new(format_args!("Task Manager")),
     }
 }
 
@@ -982,6 +822,8 @@ fn paint_icon<S: Surface>(
             WindowKind::FileExplorer => icons::EXPLORER_24,
             WindowKind::Wifi if small => icons::WIFI_16,
             WindowKind::Wifi => icons::WIFI_24,
+            WindowKind::TaskManager if small => icons::TASK_MANAGER_16,
+            WindowKind::TaskManager => icons::TASK_MANAGER_24,
         };
         icons::paint(canvas, x, y, icon, color, back);
         return;
@@ -1008,6 +850,10 @@ fn paint_icon<S: Surface>(
         WindowKind::Wifi => (
             None,
             &[(3, 2, 10, 2), (1, 4, 2, 2), (13, 4, 2, 2), (5, 7, 6, 2), (3, 9, 2, 2), (11, 9, 2, 2), (7, 12, 2, 3)],
+        ),
+        WindowKind::TaskManager => (
+            Some(Rect::new(1, 2, 14, 12)),
+            &[(4, 5, 2, 2), (8, 5, 6, 2), (4, 9, 2, 2), (8, 9, 4, 2), (4, 12, 2, 1)],
         ),
     };
     let scaled = |value: i32| value * size / 16;
@@ -1234,7 +1080,7 @@ mod tests {
             GuiScreen::new(),
             GuiScreen::new(),
         ]));
-        std::boxed::Box::new(Scene::new(SCREEN, 3, texts, gui))
+        std::boxed::Box::new(Scene::new(SCREEN, texts, gui))
     }
 
     pub fn picture() -> Picture {
@@ -1441,17 +1287,12 @@ mod tests {
             scene.menu = menu;
             check(&mut scene, &mut picture, &mut old, "menu");
         }
-        scene.panel = true;
         scene.menu = Menu::Closed;
-        check(&mut scene, &mut picture, &mut old, "panel");
         scene.system = sdk::SystemInfo {
             process_count: 5,
             total_ticks: 500,
             ..sdk::SystemInfo::EMPTY
         };
-        scene.process_list_count = 1;
-        scene.processes[0] =
-            sdk::ProcessInfo { id: 3, state: sdk::PROCESS_RUNNING, memory_bytes: 0, cpu_ticks: 450 };
         check(&mut scene, &mut picture, &mut old, "processes");
         scene.online = true;
         scene.system.memory_used_bytes = 40 << 20;
@@ -1466,7 +1307,6 @@ mod tests {
     #[test]
     fn clicks_find_what_is_visible() {
         let mut scene = scene();
-        let new_shell = Target::Command(Command::NewShell);
         // Nothing on the empty desktop or the empty taskbar starts a program.
         for (x, y) in [(200, 600), (1000, 500)] {
             assert_eq!(scene.target(x, y), Target::Windows);
@@ -1475,7 +1315,7 @@ mod tests {
             assert_eq!(scene.target(x, 1050), Target::Nothing);
         }
         assert_eq!(scene.target(20, 1050), Target::Command(Command::Menu));
-        assert_eq!(scene.target(1900, 1050), Target::Command(Command::System));
+        assert_eq!(scene.target(1900, 1050), Target::Command(Command::TaskManager));
         for id in [4, 2] {
             scene.windows.open(id, 9);
         }
@@ -1493,16 +1333,13 @@ mod tests {
 
         assert_eq!(scene.target(50, 1000), Target::Windows);
         scene.menu = Menu::Main;
-        assert_eq!(scene.target(50, 1000), Target::Command(Command::Leave));
-        assert_eq!(scene.target(50, 600), new_shell);
-        assert_eq!(scene.target(50, 640), Target::Command(Command::Calculator));
-        assert_eq!(scene.target(50, 680), Target::Command(Command::Notepad));
-        assert_eq!(scene.target(50, 730), Target::Command(Command::FileExplorer));
-        assert_eq!(scene.target(50, 770), Target::Command(Command::Program("edit")));
-        assert_eq!(scene.target(50, 820), Target::Command(Command::Program("top")));
-        assert_eq!(scene.target(50, 860), Target::Command(Command::WifiSettings));
-        assert_eq!(scene.target(50, 900), Target::Command(Command::Sizes));
-        assert_eq!(scene.target(50, 950), Target::Command(Command::System));
+        for (index, (_, _, command)) in MENU.iter().enumerate() {
+            let item = scene.menu_item(index);
+            assert_eq!(
+                scene.target(item.x + 50, item.y + item.height / 2),
+                Target::Command(*command)
+            );
+        }
         assert_eq!(scene.target(50, 560), Target::Windows);
         scene.menu = Menu::Sizes;
         assert_eq!(scene.target(50, 1000), Target::Command(Command::Size(SIZES.len() - 1)));
@@ -1517,14 +1354,17 @@ mod tests {
         // Without a choice of sizes, as on the tablet, the menu offers none.
         scene.offered = [false; SIZES.len()];
         scene.menu = Menu::Main;
-        assert_eq!(scene.target(50, 900), Target::Command(Command::WifiSettings));
-        assert_eq!(scene.target(50, 950), Target::Command(Command::System));
+        for (index, (_, _, command)) in scene.main_menu().enumerate() {
+            let item = scene.menu_item(index);
+            assert_eq!(
+                scene.target(item.x + 50, item.y + item.height / 2),
+                Target::Command(*command)
+            );
+            assert_ne!(*command, Command::Sizes);
+        }
         scene.menu = Menu::Sizes;
         scene.offered = [true; SIZES.len()];
-        scene.panel = true;
-        let panel = scene.panel_rect();
-        assert_eq!(scene.target(panel.right() - 30, panel.y + 10), Target::Command(Command::System));
-        assert_eq!(scene.target(1800, 800), Target::Nothing);
+        assert_eq!(scene.target(1800, 800), Target::Windows);
     }
 
     #[test]
@@ -1599,21 +1439,6 @@ mod tests {
     }
 
     #[test]
-    fn panel_fits_all_process_rows_on_the_smallest_screen() {
-        let mut scene = scene();
-        scene.set_screen(Rect::new(0, 0, 800, 600));
-        scene.system.process_count = 20;
-        scene.process_list_count = PROCESS_LIST_CAPACITY;
-        let panel = scene.panel_rect();
-        assert!(scene.area().encloses(panel));
-        assert!(panel.bottom() <= scene.bar().y);
-        assert_eq!(scene.panel_row_count(), PROCESS_LIST_CAPACITY as i32 + 1);
-        for row in 0..scene.panel_row_count() {
-            assert!(panel.encloses(scene.panel_process_rect(row)));
-        }
-    }
-
-    #[test]
     fn opening_windows_depends_on_terminals_not_processes() {
         let mut scene = scene();
         scene.system.process_count = u64::MAX;
@@ -1642,12 +1467,19 @@ mod tests {
 
     #[test]
     fn title_bar_text_never_overlaps() {
-        let mut scene = scene();
+        let scene = scene();
         let rgb = |color: Color| {
             (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
         };
         for width in crate::session_manager::GUI_MIN_WIDTH..=2560 {
-            for kind in [WindowKind::Terminal, WindowKind::Calculator, WindowKind::Notepad, WindowKind::FileExplorer, WindowKind::Wifi] {
+            for kind in [
+                WindowKind::Terminal,
+                WindowKind::Calculator,
+                WindowKind::Notepad,
+                WindowKind::FileExplorer,
+                WindowKind::Wifi,
+                WindowKind::TaskManager,
+            ] {
                 for pid in [1, 99999, u32::MAX] {
                     let window = Window {
                         id: 1,
@@ -1723,7 +1555,7 @@ mod tests {
             // Room for the icon and the longest name.
             assert!(scene.task_button(0).width >= 18 + scene.icon_size() + text_width("Calculator") + 6);
             let hint = logo::hint(scene.area());
-            assert!(scene.area().encloses(hint) && scene.area().encloses(scene.panel_rect()));
+            assert!(scene.area().encloses(hint));
             for menu in [Menu::Main, Menu::Sizes] {
                 assert!(scene.area().encloses(scene.menu_rect(menu)));
             }

@@ -52,7 +52,7 @@ The bottom 640 rows of the screen are a keyboard in the system's layout (German 
 
 Two views share the screen:
 
-- **Desktop view:** the [desktop](programs/desktop.md) of the PC, scaled to the screen. It appears with its first picture and is started again if it ends. It starts shells, the calculator, notepad and Wi-Fi settings itself. The keyboard covers its lower part when asked for. There is no disk to save to: a file saved outside `/tmp`, for example by notepad as `demo`, is kept in memory until the restart (also as `/tmp/demo`).
+- **Desktop view:** the [desktop](programs/desktop.md) of the PC, scaled to the screen. It appears with its first picture and is started again if it ends. It starts shells, the calculator, notepad, Task Manager and Wi-Fi settings itself. The keyboard covers its lower part when asked for. There is no disk to save to: a file saved outside `/tmp`, for example by notepad as `demo`, is kept in memory until the restart (also as `/tmp/demo`).
 - **Log view:** the kernel's messages and the picture of `status`, above the keyboard. A crash switches here.
 
 In the desktop view a finger is the mouse ([pointer.rs](../kernel/arm/rust/src/tab/pointer.rs)):

@@ -2,7 +2,7 @@
 
 `desktop` is a separate user-mode graphical process. It uses the [MantOS SDK](sdk.md) to query the framebuffer, draw through kernel syscalls, and consume keyboard and mouse events. The kernel shell starts `/bin/desktop`; the process is not part of the text-mode `msh` shell.
 
-It opens with a welcome screen. Choose a program from the **MantOS menu** at the left of the taskbar, or press F2 to open a terminal window with its own `msh`. The menu offers shells, the graphical **Calculator**, **Notepad**, **File Explorer** and **Wi-Fi**, the text editor and the process list. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
+It opens with a welcome screen. Choose a program from the **MantOS menu** at the left of the taskbar, or press F2 to open a terminal window with its own `msh`. The menu offers shells, the graphical **Calculator**, **Notepad**, **File Explorer**, **Task Manager** and **Wi-Fi**, and the text editor. Up to four windows can be open at once, because the kernel has four terminal IPC channels.
 
 ## Design
 
@@ -22,13 +22,13 @@ The look is called Nightfall ([theme.rs](../../programs/gui/src/theme.rs)): a da
 
 One rectangle per control is used both for painting and for clicks. A test builds a reference scene at 1280×800 with Notepad at 1/1/58/65 percent of the space above the taskbar, Calculator at 67/2/32/96 and a shell in front at 10/57/54/43, and checks that it fits and that small changes repaint only part of the screen.
 
-Windows, the System panel, the menu and the taskbar's buttons have smooth corners, and windows, panel and menu cast a soft shadow, deeper for the window in front. The kernel mixes both into the picture at full resolution (draw commands `ROUNDED` and `SHADOW` of [call 19](../syscalls.md)). A window filling the screen or a half of it has no shadow.
+Windows, the menu and the taskbar's buttons have smooth corners, and windows and the menu cast a soft shadow, deeper for the window in front. The kernel mixes both into the picture at full resolution (draw commands `ROUNDED` and `SHADOW` of [call 19](../syscalls.md)). A window filling the screen or a half of it has no shadow.
 
 ## Controls
 
 | Key | Action |
 | --- | --- |
-| F1 | Show or hide the System panel |
+| F1 | Open the graphical Task Manager |
 | F2 | Open a shell |
 | F3 | Go to the next window |
 | F4 | Fill the screen with the active window, or put it back |
@@ -56,19 +56,19 @@ With the mouse:
 - click a window in the taskbar to show it, or the active one to hide it; a hidden one is only outlined there;
 - click calculator, notepad or file explorer buttons with the mouse, or use their keyboard controls;
 - use Notepad's **Plain** and **Preview** buttons or F5 to switch between editing and read-only Markdown view;
-- click the system area at the right of the taskbar to open the System panel.
+- click the process/memory area at the right of the taskbar to open Task Manager.
 
 While selecting, turn the wheel or move the pointer above or below the window to reach more text. Copying joins lines that were only broken to fit the window, and leaves out empty space at line ends. The selection stays on its text while the window scrolls, and disappears when that text changes. Pasted line ends act like Enter, so **every complete pasted line runs as a command** in a shell.
 
 To change the size of the screen, open the menu and choose **Screen size**. The desktop remembers it in `/MantOS/conf/desktop.yml`, see [Settings](../settings.md).
 
-The system area of the taskbar shows the number of processes, on wide screens the used memory, and a Wi-Fi sign while the Wi-Fi is logged in; on the Galaxy Tab also the battery, with its percentage on wide screens and a bolt in it while a cable supplies power; nothing is shown that the system does not report. There is no clock, because the kernel only knows the time since the start. The System panel shows the process count as `Processes  N` and the used and total memory, lists active processes by PID with their CPU time, and updates once a second. It retains 16 entries and uses the last visible row for the number more when necessary. The kernel does not report program names, so only the desktop and the programs of its own windows have one.
+The system area of the taskbar shows the number of processes, on wide screens the used memory, and a Wi-Fi sign while the Wi-Fi is logged in; on the Galaxy Tab also the battery, with its percentage on wide screens and a bolt in it while a cable supplies power; nothing is shown that the system does not report. There is no clock, because the kernel only knows the time since the start. Clicking this area opens the separate [Task Manager](taskmanager.md) window, which shows real process names, states, CPU time and memory with scrolling and confirmed termination.
 
 Programs started from a shell, such as `top` and `hello`, read and write in its window. Closing a window ends its shell and every program started there. A window also closes when its shell ends.
 
 ## How it works
 
-[desktop.rs](../../programs/desktop/src/desktop.rs) runs the main loop. Each round reads terminal output and input events, changes the [scene](../../programs/desktop/src/scene.rs), and paints what changed. It then [sleeps](../syscalls.md#waiting-for-work) until the next event, or for half a second to keep the System panel current:
+[desktop.rs](../../programs/desktop/src/desktop.rs) runs the main loop. Each round reads terminal output and input events, changes the [scene](../../programs/desktop/src/scene.rs), and paints what changed. It then [sleeps](../syscalls.md#waiting-for-work) until the next event, or for half a second to keep the taskbar's system area current:
 
 1. A summary of the scene is compared with the one painted last. The difference and the changed text rows give one rectangle to repaint.
 2. The scene is painted from back to front, limited to that rectangle. If one window covers all of it, everything below is skipped.
@@ -96,7 +96,7 @@ The desktop reports each terminal window's columns and rows to the kernel, so th
 
 ## Graphical applications
 
-The **Calculator** menu starts `/bin/calc` directly, without a shell. **Notepad** starts `/bin/notepad` and **File Explorer** starts `/bin/explorer` the same way. On the Galaxy Tab, **Wi-Fi** starts `/bin/wifi`, where nearby networks, signal strength, a password and connection status can be used. The desktop paints their frames and routes mouse and keyboard events through the existing terminal byte channels. The shared `mantos-gui` toolkit defines the drawing and framing format; see the [calculator guide](calculator.md#gui-toolkit-and-ipc) and [notepad guide](notepad.md). The desktop remains the exclusive framebuffer owner, and closing the window ends the application.
+The **Calculator** menu starts `/bin/calc` directly, without a shell. **Notepad** starts `/bin/notepad`, **File Explorer** starts `/bin/explorer`, and **Task Manager** starts `/bin/taskmanager` the same way. On the Galaxy Tab, **Wi-Fi** starts `/bin/wifi`, where nearby networks, signal strength, a password and connection status can be used. The desktop paints their frames and routes mouse and keyboard events through the existing terminal byte channels. The shared `mantos-gui` toolkit defines the drawing and framing format; see the [calculator guide](calculator.md#gui-toolkit-and-ipc) and [notepad guide](notepad.md). The desktop remains the exclusive framebuffer owner, and closing the window ends the application.
 
 Calculator-sized frames use the original 128-command payload. Applications can opt into larger frames with dynamically mapped desktop storage and GUI text-run commands. The desktop expands UTF-8 text runs into clipped glyph commands, so the notepad can render a full text window without a second framebuffer owner or a new kernel ABI.
 
@@ -169,7 +169,7 @@ See [Graphics](../graphics.md) for the way from here to the screen.
 
 ## Build, test and install
 
-Run `make desktop_image`, `make calculator_image`, `make notepad_image`, and `make explorer_image` from the repository root to build the executables. The normal `copystuff` target installs them as `/bin/desktop`, `/bin/calc`, `/bin/notepad`, and `/bin/explorer` in `mantoshdd.img`, and the wallpapers in `/wallpapers`. The desktop and the kernel must be updated together, because older kernels refuse the character and clip commands.
+Run `make desktop_image`, `make calculator_image`, `make notepad_image`, `make explorer_image`, and `make taskmanager_image` from the repository root to build the executables. The normal `copystuff` target installs them as `/bin/desktop`, `/bin/calc`, `/bin/notepad`, `/bin/explorer`, and `/bin/taskmanager` in `mantoshdd.img`, and the wallpapers in `/wallpapers`. The desktop and the kernel must be updated together, because older kernels refuse the character and clip commands.
 
 Run the tests on the host in `programs/desktop`. This target needs no C compiler:
 

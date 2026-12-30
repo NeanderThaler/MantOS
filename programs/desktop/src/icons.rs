@@ -33,6 +33,8 @@ const BOLT: Icon = icon(22184, 35, 18);
 const BOLT_RIM: Icon = icon(24704, 35, 18);
 pub const EXPLORER_16: Icon = icon(27224, 16, 16);
 pub const EXPLORER_24: Icon = icon(28248, 24, 24);
+pub const TASK_MANAGER_16: Icon = icon(30552, 16, 16);
+pub const TASK_MANAGER_24: Icon = icon(31576, 24, 24);
 
 impl Icon {
     fn data(self) -> &'static [u8] {
