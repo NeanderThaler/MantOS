@@ -184,6 +184,10 @@ bootkernel: boot/stage2/bootkernel.bin kernel.bin
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
+.PHONY: pc-stack-report
+pc-stack-report: $(KERNEL64_ENTRY)
+	python3 tools/pc_stack_report.py
+
 .PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check
 arm-build:
 	python3 kernel/arm/rust/build.py
