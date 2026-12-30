@@ -28,6 +28,8 @@ from conformance import PROMPT, _prepare_x86_disk, _stop_process, _wait_serial
 
 # The default keyboard layout is German, where Shift+7 types a slash.
 KEYS = {"/": "shift-7", " ": "spc", "\n": "ret"}
+RELOAD_SERIAL_MARKER = b"(started by reload)"
+RESTART_SERIAL_MARKER = b"boot: memory checkpoint"
 PASSWORD = b""
 OLD_PASSWORD = b""
 NEW_PASSWORD = b""
@@ -70,13 +72,32 @@ def _check_web_server(port, description):
             raise RuntimeError(f"{description}: request {number} got {reply!r}")
 
 
-def _telnet(port, timeout, password=None):
-    client = socket.create_connection(("127.0.0.1", port), 5)
-    client.settimeout(timeout)
-    _read_until(client, b"Password: ")
-    client.sendall((PASSWORD if password is None else password) + b"\r\n")
-    _read_until(client, b"msh> ")
-    return client
+def _remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("deadline expired")
+    return remaining
+
+
+def _telnet(port, timeout, password=None, connect_timeout=5, deadline=None):
+    if deadline is not None:
+        remaining = _remaining(deadline)
+        connect_timeout = min(connect_timeout, remaining)
+        timeout = min(timeout, remaining)
+    client = socket.create_connection(("127.0.0.1", port), connect_timeout)
+    try:
+        client.settimeout(timeout)
+        _read_until(client, b"Password: ", deadline=deadline)
+        if deadline is not None:
+            client.settimeout(_remaining(deadline))
+        client.sendall((PASSWORD if password is None else password) + b"\r\n")
+        _read_until(client, b"msh> ", deadline=deadline)
+        if deadline is not None:
+            client.settimeout(_remaining(deadline))
+        return client
+    except (OSError, RuntimeError, ValueError):
+        client.close()
+        raise
 
 
 def _login_fails(port, password):
@@ -107,9 +128,11 @@ def _password_file(directory, password):
     return path
 
 
-def _read_until(client, needle):
+def _read_until(client, needle, deadline=None):
     data = b""
     while needle not in data:
+        if deadline is not None:
+            client.settimeout(_remaining(deadline))
         try:
             received = client.recv(4096)
         except OSError as error:
@@ -775,12 +798,68 @@ def _check_kernel_reload(telnet_port, serial, wait):
         with _telnet(telnet_port, 20) as client:
             client.sendall(b"kernel reload /reload.bin\r\n")
             _read_until(client, b"The connection ends now.")
-            wait(start, b"(started by reload)", f"the reloaded kernel {number}")
+            wait(start, RELOAD_SERIAL_MARKER, f"the reloaded kernel {number}")
         wait(start, b"DHCP: lease acquired", f"the network after reload {number}")
         time.sleep(2)
         with _telnet(telnet_port, 20) as client:
             client.sendall(b"ps\r\n")
             _read_until(client, b"msh> ")
+
+
+def _shell_answers(port, timeout, deadline=None):
+    with _telnet(port, timeout, connect_timeout=timeout, deadline=deadline) as client:
+        if deadline is not None:
+            client.settimeout(_remaining(deadline))
+        client.sendall(b"pwd\r\n")
+        output = _read_until(client, b"msh> ", deadline=deadline)
+    if not re.search(rb"(?:^|\r?\n)/\r?\n", output):
+        raise RuntimeError(f"pwd did not answer with the current directory: {output!r}")
+
+
+def _wait_for_shell(port, deadline):
+    last_error = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("the shell did not answer before the deadline") from last_error
+        try:
+            _shell_answers(port, min(remaining, 1), deadline=deadline)
+        except (OSError, RuntimeError) as error:
+            last_error = error
+        else:
+            if time.monotonic() > deadline:
+                raise TimeoutError("the shell answered after the deadline")
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("the shell did not answer before the deadline") from last_error
+        time.sleep(min(0.05, remaining))
+
+
+def _check_restart_timing(telnet_port, serial, wait, timeout):
+    measurements = {}
+    for name, command, marker in (
+        ("kernel reload", b"kernel reload /reload.bin\r\n", RELOAD_SERIAL_MARKER),
+        ("restart", b"restart\r\n", RESTART_SERIAL_MARKER),
+    ):
+        deadline = time.monotonic() + timeout
+        with _telnet(telnet_port, 20, connect_timeout=20, deadline=deadline) as client:
+            start = serial.stat().st_size
+            began = time.monotonic()
+            client.sendall(command)
+            output = wait(start, marker, f"the serial transition after {name}", deadline)
+            if marker not in output:
+                raise RuntimeError(f"{name} did not produce its serial transition marker")
+            if name == "restart" and RELOAD_SERIAL_MARKER in output:
+                raise RuntimeError("restart started the reloaded kernel instead of the installed one")
+            _wait_for_shell(telnet_port, deadline)
+            measurements[name] = time.monotonic() - began
+    for name, elapsed in measurements.items():
+        print(f"{name} to a responding shell: {elapsed:.3f} s")
+    difference = measurements["kernel reload"] - measurements["restart"]
+    print(f"difference (kernel reload - restart): {difference:+.3f} s")
+    print("PASS: compared kernel reload and restart to a responding shell")
+    return measurements
 
 
 def _check_watchdog(qemu, run_dir, disk, port, telnet_port, timeout):
@@ -1017,12 +1096,13 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
     command = _qemu_command(qemu, serial, copy, port, telnet_port, fileserver_port)
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 
-    def wait(start, needle, description):
+    def wait(start, needle, description, deadline=None):
         def ready(data):
             offset = min(start, len(data))
             return needle in data[offset:]
 
-        deadline = time.monotonic() + timeout
+        if deadline is None:
+            deadline = time.monotonic() + timeout
         while True:
             try:
                 data = _wait_serial(serial, process, deadline, ready, description)
@@ -1054,6 +1134,12 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
             process.stdin.close()
             _check_watchdog(qemu, run_dir, copy, port, telnet_port, timeout)
             print("PASS: the watchdog ends a reloaded kernel which hangs")
+            return
+        if only == "timing":
+            _check_restart_timing(telnet_port, serial, wait, timeout)
+            _monitor(process, "quit")
+            process.wait(timeout=5)
+            process.stdin.close()
             return
         if only == "reload":
             _check_kernel_reload(telnet_port, serial, wait)
@@ -1224,7 +1310,10 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per step")
     parser.add_argument("--artifacts", type=Path)
-    parser.add_argument("--only", choices=["reload", "watchdog", "usb", "wifi"], help="run one check after the start")
+    parser.add_argument(
+        "--only", choices=["reload", "timing", "watchdog", "usb", "wifi"],
+        help="run one check after the start",
+    )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
         failed = False

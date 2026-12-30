@@ -143,6 +143,7 @@ For the whole system, see [Architecture](architecture.md).
 - On a supported chipset, a hang after the watchdog is armed resets the PC after about 40 seconds, and the installed one starts. Without one, a manual reset is needed. See below.
 - It is refused while an installed update waits for its trial.
 - The log of the new kernel says `(started by reload)`.
+- The opt-in `tools/qemu_regression.py --only timing` check compares host time from each telnet `msh` command until a fresh telnet shell answers `pwd`. The reload leg requires the serial `(started by reload)` marker; the restart leg requires `boot: memory checkpoint` and rejects the reload marker. It uses the regression fixture and is not part of the default QEMU test.
 - A RAM disk (BIOS start) keeps its files across a reload. `kernel install` is refused there, and no update state survives a reset: the next reset starts the BIOS-provided RAM-disk image again, not an installed fallback. This reset behavior follows from the source and is not covered by the reload QEMU test.
 
 ### Watchdog
