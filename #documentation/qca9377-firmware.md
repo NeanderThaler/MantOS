@@ -79,9 +79,19 @@ them to a commit.
 ## The driver as a module (PC)
 
 The module `wifi` does what the kernel's driver does: it scans and connects with
-WPA2, and [calls 84–87](syscalls.md) work the same for programs. There is no
-data path and no network adapter yet. The driver in the kernel stays until the
-module has proven itself; without `devices.yml` nothing changes.
+WPA2, and [calls 84–87](syscalls.md) work the same for programs. Wired Ethernet
+takes priority over the module's network adapter. DHCP and IPv4 ping passed
+through the adapter interface in QEMU without a wired NIC.
+
+On the real PC, an opt-in RAM trial with the pinned AVM firmware and board data
+verified IPv4 DHCP and HTTP over WLAN after removing the Ethernet cable, then
+HTTP over Ethernet after reconnecting it. To opt in before joining, put the
+single line `avm-hl-failover-v1` (with a final newline) in
+`/tmp/qca-failover-trial`. This path relies on the firmware's CCMP offload and
+stops at a group rekey; reassociate to rearm it. Do not treat this as production
+rekey support or independent verification of firmware authentication.
+Without `devices.yml` the built-in driver remains available for scan and join
+only.
 
 ### Set up
 
@@ -153,14 +163,63 @@ same day authentication and association with a WPA2 access point on 2.4 GHz,
 twice in one boot. Also that day, joins on 2.4 GHz completed the WPA2 key
 handshake: the connection was still reported after 75 s, and a second join in the
 same boot worked. Data transfer, joining on 5 GHz (the access point tried offers
-5 GHz only on a channel with radar detection), the MantOS network adapter and
-file-based firmware loading remain untested.
+5 GHz only on a channel with radar detection), and a MantOS Wi-Fi network
+adapter were not tested in those runs.
+
+On 2026-12-30, the module on `4b739bf` loaded firmware from the RAM disk on
+the real PC, scanned both bands, joined WPA2 and remained connected after 76 s.
+It reported a wrong password and joined again with the correct one. After the
+module was killed, the fallback loaded the firmware and scanned both bands;
+an early scan request was rejected during startup, but a later scan and WPA2
+join succeeded without a reboot or replug. A separate firmware-enabled build
+of the same revision also scanned both bands and joined without `devices.yml`.
+Ethernet remained connected. DHCP and IP over Wi-Fi were not tested and the
+module did not have a data path in that tested revision.
 
 A scan logs one line per band with the number of networks, and errors or
 unexpected endings, but no network names or addresses. The station device is not
 started before the scan. Eight transfers wait at the input endpoint: with only
 one, a pause of 100 ms in the scan loop made the firmware stop a scan after a few
 channels.
+
+### Real-PC acceptance for the module
+
+The earlier built-in driver scans and joins do not validate the module from
+[#274](https://github.com/NeanderThaler/MantOS/pull/274). Coordinate the Real PC
+slot on [#143](https://github.com/NeanderThaler/MantOS/issues/143) before access.
+Use the agreed RAM-only test setup; do not install a kernel or write to the boot
+medium. Keep wired Ethernet connected for the whole test.
+
+1. Record the revision of the running test kernel and module. Build
+   `kernel64_image` and `wifidriver_image` from that revision without embedding
+   firmware. Put the `wifidriver` executable in both `wifi` slots and stage the
+   configuration and locally verified firmware pair as above on the RAM disk.
+   Start the test kernel with that RAM disk so it reads `devices.yml`. Confirm
+   `module` lists `wifi` with a PID and `log` reports `wifi: firmware started`.
+2. Run `wifi` in a text shell. Check `log` for `scan finished` on both band 0
+   (2.4 GHz) and band 1 (5 GHz); finding the operating USB ID alone does not
+   pass. Join a test WPA2 network and rerun `wifi` after at least 75 seconds:
+   it should still report `Connected`. Use the hidden password prompt on the
+   PC, not chat or logs.
+3. Try a deliberately wrong password of valid length on the test network.
+   Expect `wrong password`, then show that the correct password works again.
+4. Use `module` to find the running `wifi` PID and `kill <pid>` to end it. Do not
+   use `module stop wifi`: that disables automatic restart. Look for a fallback
+   with a new PID and a fresh firmware-start log entry. Wait for its automatic
+   scans to finish on both bands before requesting another scan: firmware start
+   alone does not mean the module can accept a scan yet. Repeat scan and WPA2
+   join without rebooting or replugging. If a replug is needed, record the
+   recovery check as failed.
+5. Separately check the built-in compatibility path on the same revision with
+   a local firmware-enabled build and no `devices.yml`. Verify scan and join;
+   do not count those results as module evidence.
+
+Record the revision, band outcomes, hold duration, wrong-password response and
+recovery result in [#221](https://github.com/NeanderThaler/MantOS/issues/221).
+Do not post passwords, network names, addresses or firmware. Keep the built-in
+driver until the real module scans, joins and recovers. A WPA2 join does not
+prove DHCP or IP over Wi-Fi; those checks belong to the later adapter and data
+path steps.
 
 ## Joining a network
 

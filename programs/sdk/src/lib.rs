@@ -20,6 +20,9 @@ pub mod audio;
 #[path = "../../../kernel/shared/src/usb_abi.rs"]
 pub mod usb_abi;
 pub mod usb;
+#[path = "../../../kernel/shared/src/net_adapter_abi.rs"]
+pub mod net_adapter_abi;
+pub mod net_adapter;
 #[path = "../../../kernel/shared/src/wifi_driver_abi.rs"]
 pub mod wifi_driver_abi;
 pub mod wifi_driver;
@@ -147,6 +150,7 @@ const SYS_WRITE_ERROR: u64 = 93;
 const SYS_WAIT_EVENT_KIND: u64 = 94;
 const SYS_AUDIO: u64 = 136;
 const SYS_USB: u64 = 138;
+const SYS_NET_ADAPTER: u64 = 139;
 const SYS_WIFI_DRIVER: u64 = 140;
 const SYS_SATA: u64 = 149;
 const SYS_RUN_CONTEXT: u64 = 101;
