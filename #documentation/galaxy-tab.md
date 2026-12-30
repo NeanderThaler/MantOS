@@ -146,15 +146,23 @@ The MantOS in the recovery partition is also the loader: when it boots, it reads
 
 A kernel image holds the Wi-Fi and system passwords it was built with, so whoever takes the card can read them.
 
-## A new kernel without flashing
+## Uploading a new kernel
 
-The running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
+By default, the running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
 
 ```sh
 py kernel/arm/tab/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env
 ```
 
-In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
+In the shell it is `kernel reload FILE [SHA256]`. This RAM-only flow does not write the card. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
+
+To upload the same image and stage it on the prepared card instead, add `--install`:
+
+```sh
+py kernel/arm/tab/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env --install
+```
+
+This runs `kernel install FILE`, which writes the image and reads it back. Only the explicit successful shell response is accepted; a rejected, missing or ambiguous response is an error. A successful install stages one trial at the next restart. It does not reload the running kernel, restart the tablet or make the new kernel active.
 
 `cat /tmp/previous.log` shows the end of the log of the run before, when no LineageOS ran in between: after a reload. It is not kept once that log has grown beyond 256 KiB and wrapped.
 
