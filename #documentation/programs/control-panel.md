@@ -29,4 +29,12 @@ cd programs/control-panel
 cargo test --locked --target x86_64-unknown-linux-gnu
 ```
 
-Host tests cover searching, categories, keyboard and pointer navigation, hidden secrets, narrow layouts, drawing, and the editor's read, write, validation, and apply results. PC and tablet runtime behavior still needs the separate system checks.
+Host tests cover searching, categories, keyboard and pointer navigation, hidden secrets, narrow layouts, drawing, and the editor's read, write, validation, and apply results.
+
+The focused PC smoke harness is opt-in and is not part of `pc-boot`. From a prepared repository root in WSL, run:
+
+```sh
+python3 tools/control_panel_qemu_test.py --disk mantoshdd.img --kernel kernel/x64/kernel64.bin --artifacts target/control-panel-smoke
+```
+
+It copies the disk, starts the desktop and Control Panel, chooses `en`, saves, reopens the editor, checks actual key translation, and reads the persisted value. Its offline decoder and input tests run with `py -m unittest tools.control_panel_qemu_test_test`. The runtime check is not evidence until QEMU has completed it successfully.
