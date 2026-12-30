@@ -27,24 +27,6 @@ pub fn valid_user_range_write(address: u64, length: usize, write: bool) -> bool 
         })
 }
 
-pub fn copy_to_user(address: u64, input: &[u8]) -> bool {
-    if input.is_empty() {
-        return true;
-    }
-    crate::sched::hold();
-    let result = (|| {
-        if !valid_user_range_write(address, input.len(), true) {
-            return false;
-        }
-        unsafe {
-            core::ptr::copy_nonoverlapping(input.as_ptr(), address as *mut u8, input.len());
-        }
-        true
-    })();
-    crate::sched::release();
-    result
-}
-
 pub(super) fn current_cr3() -> u64 {
     let value: u64;
     unsafe {
