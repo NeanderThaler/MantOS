@@ -26,6 +26,7 @@ mod device;
 mod user;
 
 use device::{Device, SlotMemory};
+#[cfg(qca_firmware)]
 pub use device::QcaTransport;
 pub use user::{call, module as device_module, process_ended, service};
 
