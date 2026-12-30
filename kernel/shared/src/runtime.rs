@@ -474,12 +474,69 @@ pub trait Target: Threads + ProgramMemory {
     }
 }
 
+#[derive(Clone, Copy)]
+struct StackWarning {
+    name: [u8; crate::process::NAME_CAPACITY],
+    used: usize,
+    threads: usize,
+}
+
+fn record_stack_warning<T: Target>(
+    warning: &mut Option<StackWarning>,
+    name: [u8; crate::process::NAME_CAPACITY],
+    used: usize,
+) {
+    if used <= T::STACK_SIZE / 4 * 3 {
+        return;
+    }
+    if let Some(current) = warning {
+        current.threads += 1;
+        if used > current.used {
+            current.name = name;
+            current.used = used;
+        }
+    } else {
+        *warning = Some(StackWarning {
+            name,
+            used,
+            threads: 1,
+        });
+    }
+}
+
+fn report_stack_warning<T: Target>(warning: Option<StackWarning>) {
+    let Some(warning) = warning else { return };
+    let length = warning
+        .name
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(warning.name.len());
+    let name = core::str::from_utf8(&warning.name[..length]).unwrap_or("?");
+    if warning.threads == 1 {
+        let _ = writeln!(
+            KernelLog::<T>(core::marker::PhantomData),
+            "kernel stack nearly full: {} of {} bytes used by {name}",
+            warning.used,
+            T::STACK_SIZE
+        );
+    } else {
+        let _ = writeln!(
+            KernelLog::<T>(core::marker::PhantomData),
+            "kernel stack nearly full: {} of {} bytes used by {name} ({} threads)",
+            warning.used,
+            T::STACK_SIZE,
+            warning.threads
+        );
+    }
+}
+
 /// Releases records and kernel stacks of additional threads that have already
 /// left. The calling thread is never in this set.
 pub(crate) fn reap_finished_threads<T: Target>() {
-    locked::<T, _>(|table| {
+    let warning = locked::<T, _>(|table| {
+        let mut warning = None;
         if table.finished_threads() == 0 {
-            return;
+            return warning;
         }
         let length = table.len();
         for thread in 0..length {
@@ -487,11 +544,15 @@ pub(crate) fn reap_finished_threads<T: Target>() {
                 && table.get(thread).state == State::Exited
                 && T::process_state(thread) == State::Exited
             {
-                T::release_thread(thread);
+                let name = table.get(thread).name;
+                let used = T::release_thread(thread);
                 table.remove_thread(thread);
+                record_stack_warning::<T>(&mut warning, name, used);
             }
         }
+        warning
     });
+    report_stack_warning::<T>(warning);
 }
 
 /// Runs one operation on the table with interrupts disabled.
@@ -553,13 +614,15 @@ fn reap<T: Target>(index: usize) -> Option<Process> {
             table.len()
         }
     });
+    let mut warning = None;
     for thread in 0..length {
         let additional = locked::<T, _>(|table| {
             thread != index && table.is_thread(thread) && table.program_index(thread) == index
         });
         if additional {
-            locked::<T, _>(|table| table.remove_thread(thread));
-            T::release_thread(thread);
+            let process = locked::<T, _>(|table| table.remove_thread(thread));
+            let used = T::release_thread(thread);
+            record_stack_warning::<T>(&mut warning, process.name, used);
         }
     }
     let (process, _) = locked::<T, _>(|table| table.remove(index));
@@ -580,6 +643,7 @@ fn reap<T: Target>(index: usize) -> Option<Process> {
             T::STACK_SIZE
         );
     }
+    report_stack_warning::<T>(warning);
     Some(process)
 }
 
@@ -1312,6 +1376,7 @@ pub(crate) mod tests {
         memory: Vec<u8>,
         context: Vec<u8>,
         printed: String,
+        stack_used: usize,
     }
 
     std::thread_local! {
@@ -1344,6 +1409,7 @@ pub(crate) mod tests {
             memory: Vec::new(),
             context: Vec::new(),
             printed: String::new(),
+            stack_used: 0,
         }) };
     }
 
@@ -1548,7 +1614,7 @@ pub(crate) mod tests {
     }
 
     impl Threads for Machine {
-        const STACK_SIZE: usize = 16384;
+        const STACK_SIZE: usize = 32768;
         fn current_thread() -> usize {
             0
         }
@@ -1676,8 +1742,8 @@ pub(crate) mod tests {
                     "still uses its stack"
                 );
                 machine.states[process] = State::Empty;
-            });
-            0
+                machine.stack_used
+            })
         }
         fn exit_thread() -> ! {
             panic!("thread ended")
@@ -2215,6 +2281,74 @@ pub(crate) mod tests {
         assert!(!interrupt::<Machine>(parent));
         assert!(is_running::<Machine>(parent));
         assert!(!is_running::<Machine>(child));
+    }
+
+    #[test]
+    fn finished_additional_threads_report_their_stack_warning_once() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(id);
+        let (thread, _) = locked::<Machine, _>(|table| table.add_thread(index));
+        machine(|machine| {
+            let length = machine.states.len().max(thread + 1);
+            machine.states.resize(length, State::Empty);
+            machine.states[thread] = State::Exited;
+            machine.stack_used = 24 * 1024 + 1;
+        });
+        locked::<Machine, _>(|table| table.mark_thread_exited(thread));
+        reap_finished_threads::<Machine>();
+        let output = printed();
+        assert_eq!(output.matches("kernel stack nearly full").count(), 1);
+        assert!(output.contains("24577 of 32768 bytes used by good"));
+        assert_eq!(locked::<Machine, _>(|table| table.additional_threads()), 0);
+        reap_finished_threads::<Machine>();
+        assert_eq!(printed(), "");
+    }
+
+    #[test]
+    fn additional_threads_at_or_below_the_warning_threshold_are_not_reported() {
+        assert_eq!(<Machine as Threads>::STACK_SIZE, 32 * 1024);
+        for used in [24 * 1024 - 1, 24 * 1024] {
+            let id = start::<Machine>("/bin/good", &[]).unwrap();
+            let index = running_index(id);
+            let (thread, _) = locked::<Machine, _>(|table| table.add_thread(index));
+            machine(|machine| {
+                let length = machine.states.len().max(thread + 1);
+                machine.states.resize(length, State::Empty);
+                machine.states[thread] = State::Exited;
+                machine.stack_used = used;
+            });
+            locked::<Machine, _>(|table| table.mark_thread_exited(thread));
+            reap_finished_threads::<Machine>();
+            assert_eq!(printed(), "");
+            assert_eq!(locked::<Machine, _>(|table| table.additional_threads()), 0);
+        }
+    }
+
+    #[test]
+    fn reap_reports_additional_threads_before_freeing_the_program() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(id);
+        let threads = locked::<Machine, _>(|table| {
+            let (first, _) = table.add_thread(index);
+            let (second, _) = table.add_thread(index);
+            [first, second]
+        });
+        machine(|machine| {
+            let length = machine.states.len().max(threads[1] + 1);
+            machine.states.resize(length, State::Empty);
+            for thread in [index, threads[0], threads[1]] {
+                machine.states[thread] = State::Exited;
+            }
+            machine.stack_used = <Machine as Threads>::STACK_SIZE / 4 * 3 + 1;
+        });
+        locked::<Machine, _>(|table| {
+            table.end(index, 0);
+        });
+        assert!(reap::<Machine>(index).is_some());
+        let output = printed();
+        assert_eq!(output.matches("kernel stack nearly full").count(), 2);
+        assert!(output.contains("(2 threads)"));
+        assert_eq!(locked::<Machine, _>(|table| table.count()), 0);
     }
 
     #[test]
