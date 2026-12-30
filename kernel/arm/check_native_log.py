@@ -7,6 +7,8 @@ electrical behaviour or the watchdog delay: it resets as soon as the watchdog is
 armed. A stub therefore enters each image just after that code, and the function
 that refreshes the watchdog is replaced, except in the check of the refresh itself.
 Passing is not hardware evidence.
+
+Set MANTOS_WATCHDOG_TRACE=1 for bounded timer/last-feed samples on stderr.
 """
 
 import argparse
@@ -41,6 +43,66 @@ GPIO, ACT, EXTERNAL_LED = 0x20200000, 1 << 15, 1 << 13
 TIMER = 0x20003004
 PM_RSTC, PM_WDOG, WATCHDOG_SECONDS = 0x2010001C, 0x20100024, 12
 RETURN = struct.pack("<I", 0xE12FFF1E)  # bx lr
+
+
+class WatchdogTrace:
+    """Bounded samples for the entry-relative storage watchdog clock."""
+
+    MAX_PRINTED = 20
+
+    def __init__(self, stream=None):
+        self.stream = sys.stderr if stream is None else stream
+        self.previous_timer = None
+        self.previous_feed = None
+        self.unwrapped_timer = 0
+        self.unwrapped_at_feed = 0
+        self.last_sample = None
+        self.count = 0
+        self.printed = 0
+        self.closed = False
+
+    def observe(self, timer, fed, mono):
+        self.count += 1
+        if self.previous_timer is None:
+            self.unwrapped_timer = timer
+            self.unwrapped_at_feed = timer
+            delta, changed, event = 0, False, "start"
+        else:
+            delta = (timer - self.previous_timer) & 0xFFFFFFFF
+            self.unwrapped_timer += delta
+            changed = fed != self.previous_feed
+            if changed:
+                self.unwrapped_at_feed = self.unwrapped_timer
+                event = "feed"
+            elif delta == 0:
+                event = "unchanged"
+            else:
+                event = "sample"
+        sample = {
+            "mono": mono,
+            "timer": timer,
+            "fed": fed,
+            "timer_delta": delta,
+            "feed_changed": changed,
+            "since_feed": self.unwrapped_timer - self.unwrapped_at_feed,
+            "timer_unwrapped": self.unwrapped_timer,
+            "event": event,
+        }
+        self.previous_timer, self.previous_feed = timer, fed
+        self.last_sample = sample
+        if self.printed < self.MAX_PRINTED and (
+                self.count == 1 or changed or self.count % 10 == 0):
+            self._print(sample)
+            self.printed += 1
+        return sample
+
+    def _print(self, sample):
+        print(json.dumps(sample, sort_keys=True), file=self.stream, flush=True)
+
+    def close(self):
+        if self.last_sample is not None and not self.closed:
+            self._print(dict(self.last_sample, final=True))
+            self.closed = True
 
 
 def device_tree():
@@ -242,6 +304,7 @@ class Machine:
 
     def finish(self, timeout=20):
         """Wait for the result, then sample the LED and stop."""
+        trace = WatchdogTrace() if os.environ.get("MANTOS_WATCHDOG_TRACE") == "1" else None
         try:
             deadline = time.monotonic() + timeout
             while not (result := self.word(self.result)):
@@ -258,13 +321,21 @@ class Machine:
             assert self.word(GPIO + 0x04) >> 9 & 7 == 1, "GPIO13 is not an output"
             # The refreshes must stop so that the reset arrives at the coded time.
             # Only the clock of the machine counts; on a busy PC it runs slowly.
-            while self.word(TIMER) - (fed := self.word(self.last_feed)) < 3_000_000:
+            while True:
+                now = self.word(TIMER)
+                fed = self.word(self.last_feed)
+                if trace:
+                    trace.observe(now, fed, time.monotonic())
+                if now - fed >= 3_000_000:
+                    break
                 assert time.monotonic() < deadline + 120, "the watchdog is refreshed forever"
                 time.sleep(0.2)
             self.call("quit")
             self.process.wait(10)
         finally:
             self.process.kill()
+            if trace:
+                trace.close()
         log = self.trace.read_text()
         faults = [line for line in log.splitlines() if "Bad offset" in line
                   # QEMU has no read side for SDHCFG.
