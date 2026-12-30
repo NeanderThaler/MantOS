@@ -47,7 +47,7 @@ The prerequisites are met: Ethernet works on the Raspberry Pi, and both machines
 | --- | --- | --- |
 | Who loads the set | the 32-bit pre-kernel reads and validates the kernel and `set.yml` in the first FAT32 partition | the firmware, from the first partition; it can take the kernel from a folder and load one more file with the modules |
 | Trying a set once | a note on the disk, written before the start and removed after success | the one-time boot of the firmware (`tryboot`) |
-| A hanging kernel | needs a watchdog; without one, a person restarts the PC | the watchdog resets the board |
+| A hanging kernel | the TCO watchdog resets a supported PC after arming; without one, a person restarts the PC | the watchdog resets the board |
 
 On the PC the pre-kernel checks the file size and SHA-256 before entering long mode. A bad or missing `current` selects `fallback`; if both are bad, a valid legacy image in the old fixed slot is tried. The old 512 KiB file limit is gone. The pre-kernel allows up to 40 MiB at `0x100000`, with an E820 usability check; its boot stack is reserved at `0x02FE0000..0x03000000`. The 64-bit kernel reports the selected set on the serial port. On the only SD card of the test board, Linux stays the normal system, and nothing is written there without the owner's consent.
 
@@ -220,9 +220,9 @@ Implemented for PC ATA/IDE disks; modules still come from the running image set.
 - Installation writes `next/kernel.sys` and `next/set.yml` with SHA-256, copies them to a free slot, flushes, then writes `staged`. The active and fallback slots are never overwritten. Power loss before the record commit leaves the old bootable set.
 - The pre-kernel writes `running` before loading and trying a staged candidate once. A confirmed candidate becomes active, the old active becomes fallback, and the old fallback becomes the free slot. A failed candidate is marked rolled back; the next boot starts the old active set and reports it on screen and serial/log.
 - The new kernel confirms itself after five seconds if it can read its own files and a program runs and ends correctly; then the record changes. A panic or fault before that shows its message for two seconds and restarts the PC; the record still says that the trial runs, so the old kernel starts. If that one is damaged too, `fallback` starts.
-- A hanging candidate needs a manual reset: a normal PC has no reliable watchdog here. After that reset the rolled-back active set starts without help.
-- A start through the BIOS (USB, SATA) works from a copy in memory. It uses the kernel that the record names, ignores `next` with a message, and `kernel install` refuses. `kernel status` and `kernel install FILE` are in msh; install uses PC syscall 95.
-- Host tests simulate power loss after every state-record sector write. QEMU covers good, crashing, hanging, and damaged candidates, also with a damaged current kernel, followed by a working boot. `tools/kernel_set.py install`, which `make` uses, writes `current` and resets the record; the kernel that started last becomes `fallback`.
+- A hanging candidate needs a manual reset if the PC has no supported TCO watchdog or the hang happens before `watch()` arms it. After that reset the rolled-back active set starts without help. On a supported PC, the watchdog covers a hang after arming; see [the kernel guide](kernel.md#watchdog).
+- A start through the BIOS (USB, SATA) works from a copy in memory. It uses the kernel that the record names, ignores `next` with a message, and `kernel install` refuses. A reload keeps the RAM disk's files until reset, but no update state survives that reset; the next start uses the BIOS-provided image again. `kernel status` and `kernel install FILE` are in msh; install uses PC syscall 95.
+- Host tests simulate power loss after every state-record sector write. QEMU covers good, crashing, and damaged installed candidates, also with a damaged current kernel, followed by a working boot. The hanging installed candidate on the default PC machine requires a reset; a separate q35 test covers a reloaded kernel which halts with interrupts off. `tools/kernel_set.py install`, which `make` uses, writes `current` and resets the record; the kernel that started last becomes `fallback`.
 
 ### Phase 7 — Updates requested by an AI agent
 
