@@ -46,6 +46,9 @@ class SelectTests(unittest.TestCase):
             ["docs", "pc-build", "pc-regression"],
         )
 
+    def test_the_regression_timing_tests_stay_offline(self):
+        self.assertEqual(select(["tools/qemu_regression_test.py"]), ["docs"])
+
     def test_sata_transport_and_fixture_select_pc_boot(self):
         for path in ("kernel/x64/src/drivers/ahci.rs", "tools/pc_sata_qemu_test.py"):
             self.assertIn("pc-boot", select([path]))
