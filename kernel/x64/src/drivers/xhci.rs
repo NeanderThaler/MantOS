@@ -1433,6 +1433,7 @@ static mut CONTROLLER: Option<Controller> = None;
 static READY: AtomicBool = AtomicBool::new(false);
 
 /// Halts the controller, if it was started. It would go on using memory.
+#[cfg(all(not(test), target_os = "none"))]
 pub fn stop() {
     if !READY.swap(false, Ordering::AcqRel) {
         return;
