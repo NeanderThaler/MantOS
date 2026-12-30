@@ -145,6 +145,8 @@ pub const SYS_ENVIRONMENT_COUNT: u64 = 102;
 pub const SYS_ENVIRONMENT: u64 = 103;
 pub const SYS_CURRENT_DIR: u64 = 104;
 pub const SYS_SET_CURRENT_DIR: u64 = 105;
+/// Stages a kernel for one trial. PC and tablet return 0 on success; targets
+/// without a handler, including the Raspberry Pi, return -1.
 pub const SYS_KERNEL_INSTALL: u64 = 95;
 /// Tablet only: starts the kernel image at the path without a reset. The second
 /// argument is 0 or points to the SHA-256 which the file must have.
@@ -1153,6 +1155,11 @@ mod tests {
         assert_eq!(call(SYS_ARGUMENT, 0, 5, 8), -2);
         assert_eq!(call(SYS_ARGUMENT, 1, 0, 8), -4);
         assert_eq!(call(SYS_WAIT, 1, 0, 0), -5, "a process cannot wait for itself");
+    }
+
+    #[test]
+    fn kernel_install_is_refused_without_a_target_handler() {
+        assert_eq!(call(SYS_KERNEL_INSTALL, 0, 0, 0), -1);
     }
 
     #[test]
