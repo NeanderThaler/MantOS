@@ -30,7 +30,7 @@
 | `log` | Print the retained kernel log with its stored timestamps |
 | `log -f` | Follow new kernel log text until Ctrl+C |
 | `kernel status` | Show active, fallback, candidate, and incoming kernel manifests |
-| `kernel install FILE` | Copy a kernel to `next` with SHA-256 and size, then stage one trial (PC only) |
+| `kernel install FILE` | Stage a kernel for one trial (PC and Galaxy Tab S; refused on Raspberry Pi) |
 | `settings [list [START]]` | List all [settings](../settings.md#change-settings), or those whose names begin with `START` |
 | `settings info NAME` | Explain a setting: value, allowed values, default and when it applies |
 | `settings get NAME` | Print only the value |

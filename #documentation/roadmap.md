@@ -33,7 +33,7 @@ The table shows the order of work: milestone 5 comes after 8. The current state 
 | USB mass storage and its volume | USB host controllers and finding devices |
 | Messages, modules, settings, the record of the PC's kernel slots | Loading and starting a kernel |
 
-Not yet shared: small USB and network parts ([#194](https://github.com/NeanderThaler/MantOS/issues/194)) and the rules for trying a new kernel ([#196](https://github.com/NeanderThaler/MantOS/issues/196)). The answer of `kernel install` still differs between PC and tablet ([#195](https://github.com/NeanderThaler/MantOS/issues/195)).
+Not yet shared: small USB and network parts ([#194](https://github.com/NeanderThaler/MantOS/issues/194)) and the rules for trying a new kernel ([#196](https://github.com/NeanderThaler/MantOS/issues/196)). The common error meanings of `kernel install` and `kernel reload` still need review ([#195](https://github.com/NeanderThaler/MantOS/issues/195)).
 
 Programs and their [SDK](programs/sdk.md) have one source for both machines. New logic that does not touch hardware belongs into the shared part.
 
