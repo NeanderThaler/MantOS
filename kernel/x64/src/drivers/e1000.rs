@@ -11,6 +11,7 @@ const PCI_COMMAND_MEMORY: u16 = 1 << 1;
 const PCI_COMMAND_BUS_MASTER: u16 = 1 << 2;
 
 const CTRL: u32 = 0x0000;
+const STATUS: u32 = 0x0008;
 const RCTL: u32 = 0x0100;
 const TCTL: u32 = 0x0400;
 const TIPG: u32 = 0x0410;
@@ -33,6 +34,7 @@ const RAH0: u32 = 0x5404;
 const ICR: u32 = 0x00c0;
 
 const CTRL_RST: u32 = 1 << 26;
+const STATUS_LU: u32 = 1 << 1;
 const RCTL_EN: u32 = 1 << 1;
 const RCTL_MPE: u32 = 1 << 4; // IPv6 solicited-node multicast
 const RCTL_BAM: u32 = 1 << 15;
@@ -545,6 +547,15 @@ pub fn mac_address() -> [u8; 6] {
     unsafe { MAC }
 }
 
+fn link_status(status: u32) -> bool {
+    status & STATUS_LU != 0
+}
+
+/// Whether the device reports an active cable link.
+pub fn link_up() -> Option<bool> {
+    unsafe { INITIALIZED }.then(|| link_status(read(STATUS)))
+}
+
 pub fn irq_line() -> Option<u8> {
     if !unsafe { INITIALIZED } {
         return None;
@@ -605,6 +616,13 @@ pub fn poll() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_status_uses_the_device_link_up_bit() {
+        assert!(!link_status(0));
+        assert!(link_status(STATUS_LU));
+        assert!(!link_status(STATUS_LU << 1));
+    }
 
     #[test]
     fn transmit_completion_advances_only_done_descriptors() {

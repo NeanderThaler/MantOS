@@ -42,9 +42,13 @@ pub fn mac_address() -> [u8; 6] {
     if realtek() { rtl8168::mac_address() } else { e1000::mac_address() }
 }
 
-/// `None` for an adapter that does not tell; the e1000 of QEMU is always connected.
+/// `None` if the selected adapter does not report its link state.
 pub fn link_up() -> Option<bool> {
-    realtek().then(rtl8168::link_up)
+    if realtek() {
+        Some(rtl8168::link_up())
+    } else {
+        e1000::link_up()
+    }
 }
 
 pub fn poll() {

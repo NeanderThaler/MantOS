@@ -28,6 +28,15 @@ fn station() -> Supplicant<impl FnMut(&mut [u8])> {
     Supplicant::new(PMK, STATION, AP, &RSNE, random).unwrap()
 }
 
+fn station_with_expected(expected: &[u8]) -> Supplicant<impl FnMut(&mut [u8])> {
+    let mut draws = 0;
+    let random = move |nonce: &mut [u8]| {
+        draws += 1;
+        nonce.fill(draws);
+    };
+    Supplicant::new_with_expected(PMK, STATION, AP, &RSNE, expected, random).unwrap()
+}
+
 /// The access point's side, built from the primitives alone.
 struct AccessPoint {
     counter: u64,
@@ -107,7 +116,11 @@ impl AccessPoint {
 
     /// Key data with the given group key, padded and wrapped.
     fn key_data(&self, index: u8, gtk: &[u8]) -> Vec<u8> {
-        let mut data = RSNE.to_vec();
+        self.key_data_with_rsne(&RSNE, index, gtk)
+    }
+
+    fn key_data_with_rsne(&self, rsne: &[u8], index: u8, gtk: &[u8]) -> Vec<u8> {
+        let mut data = rsne.to_vec();
         data.extend([0xdd, 6 + gtk.len() as u8, 0, 0x0f, 0xac, 1, index, 0]);
         data.extend(gtk);
         data.push(0xdd);
@@ -118,7 +131,11 @@ impl AccessPoint {
     }
 
     fn message_3(&mut self) -> Vec<u8> {
-        let (anonce, data) = (self.anonce, self.key_data(1, &GTK_1));
+        self.message_3_with_rsne(&RSNE)
+    }
+
+    fn message_3_with_rsne(&mut self, rsne: &[u8]) -> Vec<u8> {
+        let (anonce, data) = (self.anonce, self.key_data_with_rsne(rsne, 1, &GTK_1));
         self.frame(MESSAGE_3, anonce, &data)
     }
 
@@ -201,6 +218,48 @@ fn a_full_handshake_installs_every_key_once() {
         ap.check(&reply, MIC | SECURE, &[]);
         assert_eq!(response.group, None);
     }
+}
+
+#[test]
+fn legacy_message_3_does_not_require_the_beacon_rsn_element() {
+    let mut different = RSNE;
+    different[20] = 1;
+    for rsne in [&different[..], &[][..]] {
+        let (mut ap, mut station) = (AccessPoint::new(), station());
+        let (reply, _) = exchange(&mut station, &ap.message_1()).unwrap();
+        ap.accept_2(&reply);
+        let (_, response) = exchange(&mut station, &ap.message_3_with_rsne(rsne)).unwrap();
+        assert!(response.pairwise.is_some());
+    }
+}
+
+#[test]
+fn message_3_requires_the_beacon_rsn_element() {
+    let mut expected = RSNE;
+    expected[20] = 1;
+    let (mut ap, mut station) = (AccessPoint::new(), station_with_expected(&expected));
+    let (reply, _) = exchange(&mut station, &ap.message_1()).unwrap();
+    ap.accept_2(&reply);
+    let mut duplicated = RSNE.to_vec();
+    duplicated.extend(RSNE);
+    let malformed = [48, 255, 1];
+    for rsne in [&RSNE[..], &[][..], &duplicated[..], &malformed[..]] {
+        let frame = ap.message_3_with_rsne(rsne);
+        assert_eq!(exchange(&mut station, &frame), Err(Error::BadRsne));
+    }
+    let (_, response) = exchange(&mut station, &ap.message_3_with_rsne(&expected)).unwrap();
+    assert!(response.pairwise.is_some());
+}
+
+#[test]
+fn group_rekey_does_not_require_an_rsn_element() {
+    let (mut ap, mut station) = (AccessPoint::new(), station());
+    connect(&mut ap, &mut station);
+    let data = ap.key_data_with_rsne(&[], 2, &GTK_2);
+    let frame = ap.frame(GROUP_1, [0; 32], &data);
+    let (reply, response) = exchange(&mut station, &frame).unwrap();
+    ap.check(&reply, MIC | SECURE, &[]);
+    assert_eq!(response.group.map(|group| group.key), Some(GTK_2));
 }
 
 #[test]

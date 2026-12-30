@@ -6,6 +6,10 @@
 pub const DATA_HEADER: usize = 24;
 pub const QOS_DATA_HEADER: usize = 26;
 pub const LLC_SNAP_EAPOL: [u8; 8] = [0xaa, 0xaa, 0x03, 0, 0, 0, 0x88, 0x8e];
+const LLC_SNAP: [u8; 6] = [0xaa, 0xaa, 0x03, 0, 0, 0];
+const UNSUPPORTED_DATA_FLAGS: u8 = 0x04 | 0x40 | 0x80;
+pub const ETHERNET_HEADER: usize = 14;
+pub const MAX_ETHERNET_FRAME: usize = 1514;
 pub const MAX_RSNE: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,6 +17,7 @@ pub enum Error {
     Truncated,
     Unsupported,
     BufferTooSmall,
+    InvalidFrame,
     InvalidElement,
     AssociationRejected(u16),
 }
@@ -120,27 +125,152 @@ fn address(frame: &[u8], at: usize) -> Option<[u8; 6]> {
     Some(frame.get(at..at + 6)?.try_into().ok()?)
 }
 
+#[derive(Clone, Copy)]
+enum DsDirection {
+    ToDs,
+    FromDs,
+}
+
+fn data_header(frame: &[u8]) -> Result<(usize, DsDirection), Error> {
+    if frame.len() < DATA_HEADER {
+        return Err(Error::Truncated);
+    }
+    let header = match frame[0] {
+        0x08 => DATA_HEADER,
+        0x88 => QOS_DATA_HEADER,
+        _ => return Err(Error::Unsupported),
+    };
+    if frame.len() < header {
+        return Err(Error::Truncated);
+    }
+    let direction = match frame[1] & 3 {
+        1 => DsDirection::ToDs,
+        2 => DsDirection::FromDs,
+        _ => return Err(Error::Unsupported),
+    };
+    Ok((header, direction))
+}
+
 /// Returns the EAPOL payload of a non-QoS or QoS data frame between this
 /// station and its access point. Other data frames are not handshake input.
 pub fn eapol_payload<'a>(frame: &'a [u8], own: &[u8; 6], ap: &[u8; 6]) -> Option<&'a [u8]> {
-    if frame.len() < DATA_HEADER || !matches!(frame[0], 0x08 | 0x88) {
+    let Ok((header, direction)) = data_header(frame) else {
         return None;
-    }
-    let header = if frame[0] == 0x88 { QOS_DATA_HEADER } else { DATA_HEADER };
+    };
     if frame.len() < header + LLC_SNAP_EAPOL.len() {
         return None;
     }
-    let to_ds = frame[1] & 1 != 0;
-    let from_ds = frame[1] & 2 != 0;
-    let valid = match (to_ds, from_ds) {
-        (true, false) => address(frame, 4) == Some(*ap) && address(frame, 10) == Some(*own),
-        (false, true) => address(frame, 4) == Some(*own) && address(frame, 10) == Some(*ap),
-        _ => false,
+    let valid = match direction {
+        DsDirection::ToDs => address(frame, 4) == Some(*ap) && address(frame, 10) == Some(*own),
+        DsDirection::FromDs => address(frame, 4) == Some(*own) && address(frame, 10) == Some(*ap),
     };
     if !valid || frame[header..header + 8] != LLC_SNAP_EAPOL {
         return None;
     }
     Some(&frame[header + 8..])
+}
+
+/// Writes an Ethernet frame as an unprotected infrastructure-station data
+/// frame. The station is the Ethernet source; `qos` selects a QoS Data header
+/// with a zero QoS control field.
+pub fn write_ethernet_data(
+    output: &mut [u8],
+    ethernet: &[u8],
+    own: &[u8; 6],
+    ap: &[u8; 6],
+    sequence: u16,
+    qos: bool,
+) -> Result<usize, Error> {
+    if ethernet.len() < ETHERNET_HEADER {
+        return Err(Error::Truncated);
+    }
+    if ethernet.len() > MAX_ETHERNET_FRAME
+        || u16::from_be_bytes([ethernet[12], ethernet[13]]) < 0x0600
+    {
+        return Err(Error::Unsupported);
+    }
+    if ethernet[6..12] != *own {
+        return Err(Error::InvalidFrame);
+    }
+    let header = if qos { QOS_DATA_HEADER } else { DATA_HEADER };
+    let payload_length = ethernet.len() - ETHERNET_HEADER;
+    let length = header
+        .checked_add(LLC_SNAP.len() + 2)
+        .and_then(|length| length.checked_add(payload_length))
+        .ok_or(Error::Unsupported)?;
+    let output = output.get_mut(..length).ok_or(Error::BufferTooSmall)?;
+    output[..header].fill(0);
+    output[0] = if qos { 0x88 } else { 0x08 };
+    output[1] = 0x01; // To DS: station to the access point.
+    output[4..10].copy_from_slice(ap);
+    output[10..16].copy_from_slice(own);
+    output[16..22].copy_from_slice(&ethernet[..6]);
+    output[22..24].copy_from_slice(&((sequence & 0x0fff) << 4).to_le_bytes());
+    output[header..header + LLC_SNAP.len()].copy_from_slice(&LLC_SNAP);
+    output[header + LLC_SNAP.len()..header + LLC_SNAP.len() + 2].copy_from_slice(&ethernet[12..14]);
+    output[header + LLC_SNAP.len() + 2..length].copy_from_slice(&ethernet[ETHERNET_HEADER..]);
+    Ok(length)
+}
+
+/// Reads an unprotected, unfragmented infrastructure-station Data or QoS Data
+/// frame and writes its Ethernet representation. Both DS directions are
+/// accepted, including group destinations from the access point. Retry, Power
+/// Management and More Data do not change the layout; WDS, IBSS, More Fragments,
+/// protected, Order and A-MSDU layouts are not supported.
+pub fn read_ethernet_data(
+    output: &mut [u8],
+    frame: &[u8],
+    own: &[u8; 6],
+    ap: &[u8; 6],
+) -> Result<usize, Error> {
+    let (header, direction) = data_header(frame)?;
+    if frame[1] & UNSUPPORTED_DATA_FLAGS != 0 || frame[22] & 0x0f != 0 {
+        return Err(Error::Unsupported);
+    }
+    if header == QOS_DATA_HEADER && frame[24] & 0x80 != 0 {
+        return Err(Error::Unsupported);
+    }
+    let valid = match direction {
+        DsDirection::ToDs => address(frame, 4) == Some(*ap) && address(frame, 10) == Some(*own),
+        DsDirection::FromDs => address(frame, 4).is_some_and(|destination| {
+            let group = destination[0] & 1 != 0;
+            (group || destination == *own) && address(frame, 10) == Some(*ap)
+        })
+    };
+    if !valid {
+        return Err(Error::InvalidFrame);
+    }
+    if frame.len() < header + LLC_SNAP.len() + 2 {
+        return Err(Error::Truncated);
+    }
+    let snap = &frame[header..header + LLC_SNAP.len() + 2];
+    if snap[..LLC_SNAP.len()] != LLC_SNAP {
+        return Err(Error::Unsupported);
+    }
+    if u16::from_be_bytes([snap[6], snap[7]]) < 0x0600 {
+        return Err(Error::Unsupported);
+    }
+    let payload = &frame[header + LLC_SNAP.len() + 2..];
+    let length = ETHERNET_HEADER
+        .checked_add(payload.len())
+        .ok_or(Error::Unsupported)?;
+    if length > MAX_ETHERNET_FRAME {
+        return Err(Error::Unsupported);
+    }
+    let output = output.get_mut(..length).ok_or(Error::BufferTooSmall)?;
+    match direction {
+        DsDirection::ToDs => {
+            output[..6].copy_from_slice(&frame[16..22]);
+            output[6..12].copy_from_slice(&frame[10..16]);
+        }
+        DsDirection::FromDs => {
+            output[..6].copy_from_slice(&frame[4..10]);
+            output[6..12].copy_from_slice(&frame[16..22]);
+        }
+    }
+    output[12..14].copy_from_slice(&snap[LLC_SNAP.len()..]);
+    output[ETHERNET_HEADER..].copy_from_slice(payload);
+    Ok(length)
 }
 
 /// Writes a station-to-access-point data frame with an EAPOL LLC/SNAP payload.
@@ -282,6 +412,7 @@ mod tests {
 
     const OWN: [u8; 6] = [2, 0, 0, 0, 0, 1];
     const AP: [u8; 6] = [2, 0, 0, 0, 0, 2];
+    const PEER: [u8; 6] = [2, 0, 0, 0, 0, 3];
     const RSNE: [u8; 22] = [
         48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0,
     ];
@@ -302,6 +433,15 @@ mod tests {
         }
         frame[header..header + 8].copy_from_slice(&LLC_SNAP_EAPOL);
         frame[header + 8..].copy_from_slice(&[1, 3, 0, 95]);
+        frame
+    }
+
+    fn ethernet_frame() -> Vec<u8> {
+        let mut frame = vec![0; 20];
+        frame[..6].copy_from_slice(&PEER);
+        frame[6..12].copy_from_slice(&OWN);
+        frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        frame[14..].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
         frame
     }
 
@@ -352,6 +492,251 @@ mod tests {
             write_eapol_data(&mut output[..35], &OWN, &AP, 0, &[1, 3, 0, 95]),
             Err(Error::BufferTooSmall)
         );
+    }
+
+    #[test]
+    fn ethernet_data_round_trips_both_directions_and_qos() {
+        for qos in [false, true] {
+            let ethernet = ethernet_frame();
+            let mut wire = [0; 128];
+            let length = write_ethernet_data(&mut wire, &ethernet, &OWN, &AP, 0x1234, qos).unwrap();
+            let header = if qos { QOS_DATA_HEADER } else { DATA_HEADER };
+            assert_eq!(length, ethernet.len() + header - 6);
+            assert_eq!(&wire[..2], &[if qos { 0x88 } else { 0x08 }, 1]);
+            assert_eq!(&wire[4..10], &AP);
+            assert_eq!(&wire[10..16], &OWN);
+            assert_eq!(&wire[16..22], &PEER);
+            assert_eq!(&wire[22..24], &[0x40, 0x23]);
+            assert_eq!(&wire[header..header + 6], &LLC_SNAP);
+            assert_eq!(&wire[header + 6..header + 8], &[8, 0]);
+            assert_eq!(&wire[header + 8..length], &ethernet[14..]);
+
+            let mut decoded = [0; 128];
+            let decoded_length =
+                read_ethernet_data(&mut decoded, &wire[..length], &OWN, &AP).unwrap();
+            assert_eq!(&decoded[..decoded_length], &ethernet);
+
+            let mut incoming = ethernet;
+            incoming[..6].copy_from_slice(&OWN);
+            incoming[6..12].copy_from_slice(&PEER);
+            let mut from_ap = wire;
+            from_ap[1] = 2;
+            from_ap[4..10].copy_from_slice(&OWN);
+            from_ap[10..16].copy_from_slice(&AP);
+            from_ap[16..22].copy_from_slice(&PEER);
+            let decoded_length =
+                read_ethernet_data(&mut decoded, &from_ap[..length], &OWN, &AP).unwrap();
+            assert_eq!(&decoded[..decoded_length], &incoming);
+        }
+    }
+
+    #[test]
+    fn from_ap_accepts_broadcast_and_ipv6_multicast() {
+        for (destination, ether_type) in [
+            ([0xff; 6], 0x0806u16),
+            ([0x33, 0x33, 0, 0, 0, 1], 0x86ddu16),
+        ] {
+            let mut expected = ethernet_frame();
+            expected[..6].copy_from_slice(&destination);
+            expected[6..12].copy_from_slice(&PEER);
+            expected[12..14].copy_from_slice(&ether_type.to_be_bytes());
+
+            let mut wire = [0; 128];
+            let length = write_ethernet_data(
+                &mut wire,
+                &ethernet_frame(),
+                &OWN,
+                &AP,
+                0,
+                false,
+            )
+            .unwrap();
+            wire[1] = 2;
+            wire[4..10].copy_from_slice(&destination);
+            wire[10..16].copy_from_slice(&AP);
+            wire[16..22].copy_from_slice(&PEER);
+            wire[DATA_HEADER + 6..DATA_HEADER + 8].copy_from_slice(&ether_type.to_be_bytes());
+
+            let mut output = [0; 128];
+            assert_eq!(
+                read_ethernet_data(&mut output, &wire[..length], &OWN, &AP),
+                Ok(expected.len())
+            );
+            assert_eq!(&output[..expected.len()], &expected);
+
+            let mut unrelated = wire;
+            unrelated[4..10].copy_from_slice(&PEER);
+            assert_eq!(
+                read_ethernet_data(&mut output, &unrelated[..length], &OWN, &AP),
+                Err(Error::InvalidFrame)
+            );
+        }
+    }
+
+    #[test]
+    fn from_ap_ignores_layout_neutral_flags() {
+        let mut wire = [0; 128];
+        let length = write_ethernet_data(
+            &mut wire,
+            &ethernet_frame(),
+            &OWN,
+            &AP,
+            0,
+            false,
+        )
+        .unwrap();
+        wire[1] = 2;
+        wire[4..10].copy_from_slice(&OWN);
+        wire[10..16].copy_from_slice(&AP);
+        wire[16..22].copy_from_slice(&PEER);
+        let mut output = [0; 128];
+
+        for flags in [0x08, 0x10, 0x20, 0x38] {
+            let mut flagged = wire;
+            flagged[1] |= flags;
+            assert!(
+                read_ethernet_data(&mut output, &flagged[..length], &OWN, &AP).is_ok(),
+                "flags {flags}"
+            );
+        }
+        for flags in [0x04, 0x40, 0x80] {
+            let mut flagged = wire;
+            flagged[1] |= flags;
+            assert_eq!(
+                read_ethernet_data(&mut output, &flagged[..length], &OWN, &AP),
+                Err(Error::Unsupported),
+                "flags {flags}"
+            );
+        }
+    }
+
+    #[test]
+    fn ethernet_conversion_rejects_malformed_and_unsupported_frames() {
+        let ethernet = ethernet_frame();
+        let mut wire = [0; 128];
+        let length = write_ethernet_data(&mut wire, &ethernet, &OWN, &AP, 0, false).unwrap();
+        let mut output = [0; 128];
+
+        assert_eq!(
+            read_ethernet_data(&mut output, &wire[..31], &OWN, &AP),
+            Err(Error::Truncated)
+        );
+        let mut wrong_llc = wire;
+        wrong_llc[DATA_HEADER] = 0;
+        assert_eq!(
+            read_ethernet_data(&mut output, &wrong_llc[..length], &OWN, &AP),
+            Err(Error::Unsupported)
+        );
+        let mut wrong_address = wire;
+        wrong_address[10] = 9;
+        assert_eq!(
+            read_ethernet_data(&mut output, &wrong_address[..length], &OWN, &AP),
+            Err(Error::InvalidFrame)
+        );
+        for flags in [0, 3, 0x41, 0x04, 0x80] {
+            let mut unsupported = wire;
+            unsupported[1] = flags;
+            assert_eq!(
+                read_ethernet_data(&mut output, &unsupported[..length], &OWN, &AP),
+                Err(Error::Unsupported),
+                "flags {flags}"
+            );
+        }
+        let mut fragmented = wire;
+        fragmented[22] = 1;
+        assert_eq!(
+            read_ethernet_data(&mut output, &fragmented[..length], &OWN, &AP),
+            Err(Error::Unsupported)
+        );
+        let mut qos_wire = [0; 128];
+        let qos_length = write_ethernet_data(&mut qos_wire, &ethernet, &OWN, &AP, 0, true).unwrap();
+        qos_wire[24] |= 0x80;
+        assert_eq!(
+            read_ethernet_data(&mut output, &qos_wire[..qos_length], &OWN, &AP),
+            Err(Error::Unsupported)
+        );
+
+        let mut length_instead_of_ethertype = wire;
+        length_instead_of_ethertype[DATA_HEADER + 6..DATA_HEADER + 8]
+            .copy_from_slice(&1500u16.to_be_bytes());
+        assert_eq!(
+            read_ethernet_data(
+                &mut output,
+                &length_instead_of_ethertype[..length],
+                &OWN,
+                &AP
+            ),
+            Err(Error::Unsupported)
+        );
+
+        assert_eq!(
+            write_ethernet_data(&mut output, &ethernet[..13], &OWN, &AP, 0, false),
+            Err(Error::Truncated)
+        );
+        let mut wrong_source = ethernet.clone();
+        wrong_source[6] = 9;
+        assert_eq!(
+            write_ethernet_data(&mut output, &wrong_source, &OWN, &AP, 0, false),
+            Err(Error::InvalidFrame)
+        );
+        let mut length_field = ethernet;
+        length_field[12..14].copy_from_slice(&1500u16.to_be_bytes());
+        assert_eq!(
+            write_ethernet_data(&mut output, &length_field, &OWN, &AP, 0, false),
+            Err(Error::Unsupported)
+        );
+    }
+
+    #[test]
+    fn ethernet_conversion_enforces_frame_and_output_limits() {
+        let ethernet = ethernet_frame();
+        let mut wire = [0; 128];
+        let length = write_ethernet_data(&mut wire, &ethernet, &OWN, &AP, 0, false).unwrap();
+        let mut output = [0; 2048];
+        assert_eq!(
+            write_ethernet_data(&mut wire[..length - 1], &ethernet, &OWN, &AP, 0, false),
+            Err(Error::BufferTooSmall)
+        );
+        assert_eq!(
+            read_ethernet_data(&mut output[..19], &wire[..length], &OWN, &AP),
+            Err(Error::BufferTooSmall)
+        );
+
+        let mut oversized = vec![0; MAX_ETHERNET_FRAME + 1];
+        oversized[..6].copy_from_slice(&PEER);
+        oversized[6..12].copy_from_slice(&OWN);
+        oversized[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        assert_eq!(
+            write_ethernet_data(&mut output, &oversized, &OWN, &AP, 0, false),
+            Err(Error::Unsupported)
+        );
+
+        let mut oversized_wire = vec![0; DATA_HEADER + 8 + 1501];
+        oversized_wire[..length].copy_from_slice(&wire[..length]);
+        assert_eq!(
+            read_ethernet_data(&mut output, &oversized_wire, &OWN, &AP),
+            Err(Error::Unsupported)
+        );
+    }
+
+    #[test]
+    fn ethernet_broadcast_and_maximum_frame_are_supported() {
+        let mut ethernet = vec![0; MAX_ETHERNET_FRAME];
+        ethernet[..6].fill(0xff);
+        ethernet[6..12].copy_from_slice(&OWN);
+        ethernet[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        for qos in [false, true] {
+            let mut wire = vec![0; MAX_ETHERNET_FRAME + 32];
+            let length = write_ethernet_data(&mut wire, &ethernet, &OWN, &AP, 0, qos).unwrap();
+            assert_eq!(length, MAX_ETHERNET_FRAME + if qos { 20 } else { 18 });
+            assert_eq!(&wire[16..22], &[0xff; 6]);
+            let mut decoded = vec![0; MAX_ETHERNET_FRAME];
+            assert_eq!(
+                read_ethernet_data(&mut decoded, &wire[..length], &OWN, &AP),
+                Ok(MAX_ETHERNET_FRAME)
+            );
+            assert_eq!(decoded, ethernet);
+        }
     }
 
     #[test]

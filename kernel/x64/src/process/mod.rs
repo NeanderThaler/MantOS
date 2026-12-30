@@ -104,6 +104,7 @@ impl Target for Pc {
         terminal_calls::release_process::<Self>(id);
         crate::drivers::xhci::process_ended(id);
         crate::wifi::process_ended(id);
+        crate::net::process_ended(id);
     }
 
     fn total_memory() -> u64 {

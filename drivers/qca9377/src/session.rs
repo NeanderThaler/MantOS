@@ -99,11 +99,12 @@ where
         }
         let mut key = derive_pmk(credentials.password(), name).ok_or(ERROR_DEVICE)?;
         wipe(&mut credentials.password);
-        self.supplicant = Supplicant::new(
+        self.supplicant = Supplicant::new_with_expected(
             key,
             self.station.address,
             network.bssid,
             &WPA2_PSK_RSNE,
+            &network.rsne[..network.rsne_length],
             take_nonce as fn(&mut [u8]),
         );
         wipe(&mut key);
@@ -124,8 +125,39 @@ where
     /// Reads what the stick sends between requests. `Ok(true)` if the
     /// connection was lost.
     pub fn listen(&mut self, log: &mut impl Write) -> Result<bool, ()> {
+        self.poll_ethernet(log, |_| {})
+    }
+
+    /// Whether the connected station can submit one protected Ethernet frame.
+    /// Check before each dequeue; false means leave frames queued and keep
+    /// polling. This expires stale TX accounting but does not read USB events.
+    pub fn ethernet_tx_ready(&mut self) -> bool {
+        self.supplicant.is_some() && self.station.ethernet_tx_ready()
+    }
+
+    /// Submits one protected frame via USB; success is not an over-the-air ACK.
+    /// After a readiness check, call this without another session operation in
+    /// between. Bad frames and USB errors (including short writes) still fail.
+    pub fn send_ethernet(&mut self, frame: &[u8]) -> Result<(), ()> {
+        if self.supplicant.is_none() {
+            return Err(());
+        }
+        self.station.send_ethernet(frame).map_err(|_| ())
+    }
+
+    /// Receives protected data, services rekeys and reports link loss.
+    pub fn poll_ethernet(
+        &mut self,
+        log: &mut impl Write,
+        mut receive: impl FnMut(&[u8]),
+    ) -> Result<bool, ()> {
+        let active = self.supplicant.is_some();
         let handshake = self.supplicant.as_mut().map(|keys| keys as &mut dyn Handshake);
-        match self.station.listen(handshake, log) {
+        match self.station.poll_ethernet(handshake, log, |frame| {
+            if active {
+                receive(frame);
+            }
+        }) {
             Ok(Some(lost)) => {
                 self.supplicant = None;
                 let _ = writeln!(log, "wifi: connection lost: {lost:?}");

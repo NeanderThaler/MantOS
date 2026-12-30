@@ -19,6 +19,9 @@ pub const HTT_T2H_MSG_TYPE_TX_COMPL_IND: u8 = 7;
 pub const HTT_T2H_MSG_TYPE_SEC_IND: u8 = 11;
 
 pub const HTT_INVALID_PEERID: u32 = 0xffff;
+pub const SECURITY_AES_CCMP: u8 = 6;
+pub const NON_QOS_TID: u8 = 16;
+pub const MPDU_OK: u8 = 1;
 
 pub const TX_DESC_LEN: usize = 15;
 pub const TX_FRAME_PREFIX_LEN: usize = 1 + TX_DESC_LEN;
@@ -291,6 +294,21 @@ impl<'a> RxIndication<'a> {
 
     pub fn key_id_octets(&self) -> u8 {
         ((self.rx_desc.info & 0x01fe_0000) >> 17) as u8
+    }
+
+    /// Qualcomm qcacld-2.0 HL layout, not the pinned ath10k interpretation.
+    /// No claim about cryptographic status or the meaning of this byte.
+    pub(crate) fn qcacld_key_metadata(&self) -> (bool, u8) {
+        (self.rx_desc.info & (1 << 17) != 0,
+         ((self.rx_desc.info & 0x03fc_0000) >> 18) as u8)
+    }
+
+    /// The low 48 bits of the HL packet-number words, present on the first MSDU.
+    pub fn ccmp_pn(&self) -> Option<u64> {
+        if !self.first_msdu() || !self.encrypted() || self.fw_desc.len < 12 {
+            return None;
+        }
+        Some(u64::from(self.rx_desc.pn_31_0) | (u64::from(self.rx_desc.pn_63_32 & 0xffff) << 32))
     }
 
     pub fn ranges(&self) -> MpduRanges<'a> {
@@ -697,6 +715,40 @@ mod tests {
         assert_eq!(parsed.fw_desc.len, 28);
         assert_eq!(parsed.frame, &[0x80, 0x81, 0x82]);
         assert_eq!(parsed.mpdu_ranges.len(), 4);
+    }
+
+    #[test]
+    fn hl_ccmp_pn_offsets_are_independent_of_descriptor_length() {
+        for (length, channel) in [(12, false), (20, false), (20, true), (28, true)] {
+            let mut message = rx_message(2, 28, 4);
+            let desc = RX_FIXED_HEADER_LEN + 8;
+            message[50] = length;
+            message[desc..desc + 4].copy_from_slice(&(0x1000u32 | if channel { 0x2000 } else { 0 }).to_le_bytes());
+            message.truncate(desc + usize::from(length));
+            message.push(0xa5);
+            let parsed = parse_hl_rx_ind(&message).unwrap();
+            assert_eq!(parsed.channel_info_present(), channel);
+            assert_eq!(parsed.ccmp_pn(), Some(0x7788_1122_3344));
+            assert_eq!(parsed.frame, &[0xa5]);
+            message[51] &= !1;
+            assert_eq!(parse_hl_rx_ind(&message).unwrap().ccmp_pn(), None);
+            message[51] |= 1;
+            message[desc + 1] &= !0x10;
+            assert_eq!(parse_hl_rx_ind(&message).unwrap().ccmp_pn(), None);
+        }
+    }
+
+    #[test]
+    fn qcacld_raw_key_byte_keeps_bit_25_and_excludes_fragment() {
+        for (key, fragment) in [(0u8, false), (1, false), (2, false), (2, true), (0x80, false), (0xff, true)] {
+            let mut bytes = rx_message(1, 20, 4);
+            let info = 0x1000u32 | (u32::from(key) << 18) | (u32::from(fragment) << 17);
+            let base = RX_FIXED_HEADER_LEN + 4;
+            bytes[base..base + 4].copy_from_slice(&info.to_le_bytes());
+            let rx = parse_hl_rx_ind(&bytes).unwrap();
+            assert_eq!(rx.qcacld_key_metadata(), (fragment, key));
+            assert_eq!(rx.key_id_octets(), (key << 1) | u8::from(fragment));
+        }
     }
 
     #[test]

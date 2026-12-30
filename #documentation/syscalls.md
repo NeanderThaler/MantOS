@@ -316,7 +316,7 @@ Each process has one fixed table entry with a unique identifier and a small ring
 
 ## Wireless networks (Galaxy Tab and PC)
 
-These calls work in tablet images with the Broadcom Wi-Fi firmware and in PC kernels with the [firmware of the QCA9377 USB stick](qca9377-firmware.md). The Pi returns `-1`; a kernel without firmware, or a PC without the stick, reports `WIFI_STATE_UNAVAILABLE`. On the PC a connection carries no data yet: there is no network adapter over it. Scan and connect are asynchronous: the calls only queue work for the wireless thread and never wait for firmware or a WPA handshake.
+These calls work in tablet images with the Broadcom Wi-Fi firmware and on the PC with the [QCA9377 driver and firmware](qca9377-firmware.md). The Pi returns `-1`; without the firmware or the stick, the PC reports `WIFI_STATE_UNAVAILABLE`. Only the PC module attaches a network adapter after joining; the built-in driver only scans and joins. Scan and connect are asynchronous: the calls queue work for the driver and never wait for firmware or a WPA handshake.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -351,6 +351,7 @@ The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
 | 138 | `SYS_USB` | `request: in ptr` to `UsbRequest` | Versioned access of a [module](modules.md) to its USB device. `0`, a handle or a number of bytes, or a negative error. The Pi and the tablet answer `-9`. |
+| 139 | `SYS_NET_ADAPTER` | `request: in ptr` to `NetAdapterRequest` | Versioned copy-based access of one authorized module adapter. Returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`. |
 | 140 | `SYS_WIFI_DRIVER` | `request: in ptr` to `WifiDriverRequest` | The [module of the Wi-Fi stick](qca9377-firmware.md#the-driver-as-a-module-pc) takes the commands of calls 84–87 and answers them. `0`, a command with its number, or a negative error: `-2` for every other program. The Pi and the tablet answer `-9`. |
 
 `UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../kernel/shared/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
@@ -368,6 +369,18 @@ The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and 
 A module learns of arrived data through call 94 with `EVENT_OTHER`. The kernel refuses requests which change what it has set up: SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE, SET_DESCRIPTOR, CLEAR_FEATURE and SET_FEATURE of an endpoint, requests to the recipient "other" (which includes the ports of a hub) and reserved types. Hubs are not given to a module. A refused control request by the device halts the control endpoint only for that request; after a failed bulk transfer, `reset` the device.
 
 Errors: `-1` invalid (also a refused request), `-2` not the module's process, `-3` no device, `-4` busy, `-5` gone (unplugged, or the handle is old: open again), `-6` timeout, `-7` failed, `-8` the device stalled, `-9` unavailable. After `-6` the transfer stays in the queue and its endpoint is busy until it ends or the device is reset.
+
+## Network adapters for modules (PC)
+
+Call 139, `SYS_NET_ADAPTER`, takes `request: in ptr` to `NetAdapterRequest` and returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`.
+
+`NetAdapterRequest` is 40 bytes with alignment 8, in [net_adapter_abi.rs](../kernel/shared/src/net_adapter_abi.rs). It contains `version:u32` (1), `operation:u32`, `mac:[u8; 6]`, `reserved0:[u8; 2]`, `link:u32`, `reserved1:u32`, `buffer:u64` and `length:u64`. Reserved fields and fields not used by an operation must be zero. A MAC address must be nonzero, unicast and not all ones.
+
+Only the current process of the module named by [`devices.yml`](settings.md), or its replacement candidate, may attach. One process owns the adapter at a time. `attach` (1) supplies `mac`; `link` (2) supplies `link` 0 for down or 1 for up; `detach` (5) releases it. Process exit detaches the adapter automatically. The module is used only while the wired adapter has no link, or when there is no wired adapter. Changing adapters starts DHCP and IPv6 configuration again and drops old connections.
+
+`deliver` (3) and `take` (4) use `buffer` and `length` as a bounded batch. Each frame is encoded as a little-endian `u16` length followed by 14 to 1514 frame bytes, with no padding. A batch contains at most eight frames and at most 12128 bytes. `deliver` validates the whole batch before passing any frame to the IP stack and returns its frame count. `take` copies queued frames in the same format and returns their count, or zero if none is queued. If the output buffer cannot hold another whole frame, `take` returns the frames already copied and leaves the next frame queued. The kernel never retains a user pointer or uses shared memory.
+
+Errors: `-1` invalid request, version, reserved field, MAC, batch or buffer; `-2` not the owning module process; `-3` another process owns the adapter; `-4` the module adapter is not attached, linked up and selected; `-9` unavailable on another target. The SDK wrappers are `net_adapter::Adapter::attach`, `set_link`, `deliver`, `take` and `detach`.
 
 ## Named services and shared memory
 
