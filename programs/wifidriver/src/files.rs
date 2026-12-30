@@ -19,11 +19,21 @@ pub enum Error {
 pub struct Files {
     firmware: &'static [u8],
     pub board: &'static [u8],
+    pub trial_identity: bool,
 }
 
 impl Files {
     pub fn firmware(&self) -> Option<Firmware<'static>> {
         Firmware::parse(self.firmware)
+    }
+
+    fn matches_digest(bytes: &[u8], hex: &[u8; 64]) -> bool {
+        let mut h = mantos_core::sha256::Sha256::new();
+        h.update(bytes);
+        let digits = b"0123456789abcdef";
+        h.finish().iter().zip(hex.chunks_exact(2)).all(|(&byte, pair)| {
+            pair == [digits[usize::from(byte >> 4)], digits[usize::from(byte & 15)]]
+        })
     }
 }
 
@@ -80,5 +90,7 @@ pub fn load(beat: &mut dyn FnMut()) -> Result<Files, Error> {
         sdk::memory_unmap(address, length);
         return Err(error);
     }
-    Ok(Files { firmware, board: &packed[..packed_length] })
+    let trial_identity = Files::matches_digest(firmware, b"815ac0778524a4edf280041a34d66a5f556f69cbb821a42891f28dd05e88d5c4")
+        && Files::matches_digest(raw, b"514ee534d06c9edfe556136879e7329c87e028e41beab11d73af05a964000553");
+    Ok(Files { firmware, board: &packed[..packed_length], trial_identity })
 }

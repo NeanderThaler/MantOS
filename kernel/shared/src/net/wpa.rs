@@ -105,6 +105,8 @@ pub enum Error {
     BadMic,
     /// The key data cannot be unwrapped or lacks a usable group key.
     BadKeyData,
+    /// Message 3 does not contain the access point's expected RSN element.
+    BadRsne,
     /// The reply buffer is too small.
     NoRoom,
 }
@@ -144,6 +146,7 @@ pub struct Supplicant<R: FnMut(&mut [u8]) = fn(&mut [u8])> {
     ap: [u8; 6],
     rsne: [u8; MAX_RSNE],
     rsne_length: usize,
+    expected_rsne: Option<([u8; MAX_RSNE], usize)>,
     random: R,
     /// Drawn for the first message 1 and kept until a message 3 has used it.
     snonce: Option<[u8; 32]>,
@@ -176,20 +179,56 @@ impl<R: FnMut(&mut [u8])> Supplicant<R> {
     /// association request. `random` fills the SNonce and must be
     /// unpredictable and never repeat.
     pub fn new(pmk: [u8; 32], own: [u8; 6], ap: [u8; 6], rsne: &[u8], random: R) -> Option<Self> {
-        let [48, length, body @ ..] = rsne else {
-            return None;
+        Self::new_inner(pmk, own, ap, rsne, None, random)
+    }
+
+    /// As [`Supplicant::new`], but also requires message 3 to contain the
+    /// access point's beacon RSN element.
+    pub fn new_with_expected(
+        pmk: [u8; 32],
+        own: [u8; 6],
+        ap: [u8; 6],
+        rsne: &[u8],
+        expected_rsne: &[u8],
+        random: R,
+    ) -> Option<Self> {
+        Self::new_inner(pmk, own, ap, rsne, Some(expected_rsne), random)
+    }
+
+    fn new_inner(
+        pmk: [u8; 32],
+        own: [u8; 6],
+        ap: [u8; 6],
+        rsne: &[u8],
+        expected_rsne: Option<&[u8]>,
+        random: R,
+    ) -> Option<Self> {
+        let copy = |element: &[u8]| {
+            let [48, length, body @ ..] = element else {
+                return None;
+            };
+            if usize::from(*length) != body.len() || element.len() > MAX_RSNE {
+                return None;
+            }
+            let mut copy = [0; MAX_RSNE];
+            copy[..element.len()].copy_from_slice(element);
+            Some((copy, element.len()))
         };
-        if usize::from(*length) != body.len() || rsne.len() > MAX_RSNE {
-            return None;
-        }
-        let mut copy = [0; MAX_RSNE];
-        copy[..rsne.len()].copy_from_slice(rsne);
+        let (rsne, rsne_length) = copy(rsne)?;
+        let expected_rsne = match expected_rsne {
+            Some(element) => {
+                let (copy, length) = copy(element)?;
+                Some((copy, length))
+            }
+            None => None,
+        };
         Some(Self {
             pmk,
             own,
             ap,
-            rsne: copy,
-            rsne_length: rsne.len(),
+            rsne,
+            rsne_length,
+            expected_rsne,
             random,
             snonce: None,
             ptk: None,
@@ -265,7 +304,11 @@ impl<R: FnMut(&mut [u8])> Supplicant<R> {
         if message.key_length != 16 {
             return Err(Error::Unsupported);
         }
-        let group = message.group_key(&part(&ptk, 1))?;
+        let expected_rsne = self
+            .expected_rsne
+            .as_ref()
+            .map(|(rsne, length)| &rsne[..*length]);
+        let group = message.key_data(&part(&ptk, 1), expected_rsne)?;
         let reply_length = write_reply(
             reply,
             PAIRWISE | MIC | SECURE,
@@ -294,7 +337,7 @@ impl<R: FnMut(&mut [u8])> Supplicant<R> {
             return Err(Error::BadMic);
         }
         let group = message
-            .group_key(&part(&ptk, 1))?
+            .key_data(&part(&ptk, 1), None)?
             .ok_or(Error::BadKeyData)?;
         let reply_length = write_reply(
             reply,
@@ -380,10 +423,14 @@ impl<'a> Message<'a> {
         difference == 0
     }
 
-    fn group_key(&self, kek: &[u8; 16]) -> Result<Option<GroupKey>, Error> {
+    fn key_data(
+        &self,
+        kek: &[u8; 16],
+        expected_rsne: Option<&[u8]>,
+    ) -> Result<Option<GroupKey>, Error> {
         let mut plain = [0; MAX_KEY_DATA];
         let length = crypto::unwrap(kek, self.data, &mut plain).ok_or(Error::BadKeyData)?;
-        group_key(&plain[..length], self.rsc)
+        checked_group_key(&plain[..length], self.rsc, expected_rsne)
     }
 }
 
@@ -410,6 +457,38 @@ fn group_key(mut data: &[u8], rsc: u64) -> Result<Option<GroupKey>, Error> {
         data = &rest[length..];
     }
     Ok(None)
+}
+
+/// Strict message-3 validation is opt-in; legacy key data keeps the original
+/// scanning and padding behavior.
+fn checked_group_key(
+    data: &[u8],
+    rsc: u64,
+    expected_rsne: Option<&[u8]>,
+) -> Result<Option<GroupKey>, Error> {
+    let Some(expected) = expected_rsne else {
+        return group_key(data, rsc);
+    };
+    let mut rest = data;
+    let mut found = false;
+    while let [id, length, tail @ ..] = rest {
+        if *id == 0xdd && *length == 0 {
+            break; // Padding.
+        }
+        let length = usize::from(*length);
+        tail.get(..length).ok_or(Error::BadRsne)?;
+        if *id == 48 {
+            if found || &rest[..length + 2] != expected {
+                return Err(Error::BadRsne);
+            }
+            found = true;
+        }
+        rest = &tail[length..];
+    }
+    if !found {
+        return Err(Error::BadRsne);
+    }
+    group_key(data, rsc)
 }
 
 /// HMAC-SHA1 over the frame with its MIC field taken as zero.
