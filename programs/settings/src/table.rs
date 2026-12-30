@@ -255,3 +255,10 @@ pub static SETTINGS: [Setting; 20] = [
 pub fn find(name: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|setting| setting.name == name)
 }
+
+/// Settings whose names start with `prefix`, in catalog order.
+pub fn query(prefix: &str) -> impl Iterator<Item = &'static Setting> + '_ {
+    SETTINGS
+        .iter()
+        .filter(move |setting| setting.name.starts_with(prefix))
+}
