@@ -225,7 +225,7 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
         features = ["--features", "alloc"] if name in ("fetch", "worker") else []
         if name == "webserver" and tablet:
             features = ["--features", "tablet"]
-        build_std = "core,alloc" if name in ("fetch", "notepad", "worker") else "core"
+        build_std = "core,alloc" if name in ("fetch", "notepad", "worker", "taskmanager") else "core"
         subprocess.run([
             "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
             "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",

@@ -87,6 +87,11 @@ WIFI_ELF = $(WIFI_DIR)/target/x86_64-unknown-none/release/wifi
 WIFI_ENTRY = $(WIFI_DIR)/target/entry.o
 WIFI_RS_SOURCES = $(wildcard $(WIFI_DIR)/src/*.rs $(WIFI_DIR)/../sdk/src/*.rs $(WIFI_DIR)/../gui/src/*.rs)
 
+TASKMANAGER_DIR = programs/taskmanager
+TASKMANAGER_ELF = $(TASKMANAGER_DIR)/target/x86_64-unknown-none/release/taskmanager
+TASKMANAGER_ENTRY = $(TASKMANAGER_DIR)/target/entry.o
+TASKMANAGER_RS_SOURCES = $(wildcard $(TASKMANAGER_DIR)/src/*.rs $(TASKMANAGER_DIR)/../sdk/src/*.rs $(TASKMANAGER_DIR)/../gui/src/*.rs)
+
 TOP_DIR = programs/top
 TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
 TOP_ENTRY = $(TOP_DIR)/target/entry.o
@@ -394,6 +399,16 @@ $(WIFI_ENTRY): $(WIFI_DIR)/../sdk/src/entry.asm
 $(WIFI_ELF): $(WIFI_RS_SOURCES) $(WIFI_ENTRY) $(WIFI_DIR)/../sdk/linker.ld $(WIFI_DIR)/Cargo.toml $(WIFI_DIR)/.cargo/config.toml
 	cd $(WIFI_DIR) && cargo build --release --locked
 
+.PHONY: taskmanager_image
+taskmanager_image: $(TASKMANAGER_ELF)
+
+$(TASKMANAGER_ENTRY): $(TASKMANAGER_DIR)/../sdk/src/entry.asm
+	mkdir -p $(TASKMANAGER_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(TASKMANAGER_ELF): $(TASKMANAGER_RS_SOURCES) $(TASKMANAGER_ENTRY) $(TASKMANAGER_DIR)/../sdk/linker.ld $(TASKMANAGER_DIR)/Cargo.toml $(TASKMANAGER_DIR)/Cargo.lock $(TASKMANAGER_DIR)/.cargo/config.toml
+	cd $(TASKMANAGER_DIR) && cargo build --release --locked
+
 .PHONY: top_image
 top_image: $(TOP_ELF)
 
@@ -635,3 +650,5 @@ clean:
 	rm -f $(TUNNEL_ENTRY)
 	cd $(MRUSTC_DIR) && cargo clean
 	rm -f $(MRUSTC_ENTRY)
+	cd $(TASKMANAGER_DIR) && cargo clean
+	rm -f $(TASKMANAGER_ENTRY)

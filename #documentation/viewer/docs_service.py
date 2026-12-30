@@ -48,6 +48,7 @@ SECTIONS = {
         "programs/msh": "MantOS Shell",
         "programs/console": "Console",
         "programs/top": "Process monitor",
+        "programs/taskmanager": "Task Manager",
         "programs/status": "Status display",
     },
     "Programs/Examples and tests": {
