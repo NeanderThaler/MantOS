@@ -174,6 +174,17 @@ fn start_program<T: Target>(command: &'static str) -> Option<u32> {
     runtime::start_startup::<T>(command, path, &arguments[..count]).ok()
 }
 
+/// Reads and checks [`STARTUP`] without starting its programs.
+///
+/// Returns `None` if the file is missing or invalid. The text is valid only until the
+/// next call to [`load`].
+///
+/// # Safety
+/// The same as for [`load`].
+pub unsafe fn read_programs<T: Target>(log: &mut dyn Write) -> Option<&'static str> {
+    load::<T, _>(STARTUP, log, |text| check_programs(text).map(|()| text))
+}
+
 /// Starts the programs of the startup list, or of `defaults`, which has the same
 /// format. Reports each command that was started and its process ID. A program that
 /// cannot be started does not stop the others.
@@ -185,10 +196,7 @@ pub unsafe fn start_programs<T: Target>(
     log: &mut dyn Write,
     started: &mut dyn FnMut(&str, u32),
 ) {
-    let text = load::<T, _>(STARTUP, log, |text| {
-        // Nothing is started if there is an error further below.
-        check_programs(text).map(|()| text)
-    });
+    let text = read_programs::<T>(log);
     let _ = each_program(text.unwrap_or(defaults), &mut |command| {
         match start_program::<T>(command) {
             Some(process) => started(command, process),
