@@ -197,6 +197,11 @@ The log is written once a second and when MantOS finishes. A watchdog reset lose
 
 ## LineageOS from recovery
 
+The current layout keeps MantOS in `RECOVERY`; `BOOT` still holds the unchanged
+LineageOS boot image. Moving MantOS into `BOOT` and LineageOS into `RECOVERY`
+is a planned layout, not the current one, and remains tracked in
+[#141](https://github.com/NeanderThaler/MantOS/issues/141).
+
 On 2026-12-30 the unchanged LineageOS boot image was started from `RECOVERY` on
 the SM-T805 ([#134](https://github.com/NeanderThaler/MantOS/issues/134)). Linux
 reported `bootmode=2`, the boot animation finished, and the same `/data` volume
@@ -204,11 +209,10 @@ was mounted as on a normal boot. LineageOS joined the saved WPA2 network, got an
 IPv4 address on `wlan0`, and received all three replies from the gateway with
 ping bound to that interface.
 
-After the trial, the original recovery was restored and normal LineageOS boot
-was verified. Full-partition SHA-256 checks matched the original `BOOT` and
-`RECOVERY`. The microSD card was removed for the test. The default boot layout
-did not change; moving MantOS into `BOOT` is still tracked in
-[#141](https://github.com/NeanderThaler/MantOS/issues/141).
+The separate recovery trial in #134 restored the original `RECOVERY` and
+verified a normal LineageOS boot. Its full-partition SHA-256 checks matched the
+original `BOOT` and `RECOVERY`. This was a recovery trial, not a complete restore
+test from the PC backups. The microSD card was removed for the trial.
 
 ## Rules
 
@@ -254,11 +258,23 @@ py kernel\arm\tab\trial.py restore D:\Backup-TabS\partitions\recovery-<hash>.img
 
 [trial.py](../kernel/arm/tab/trial.py) keeps what was in the recovery partition, writes the image, restarts into it, waits for LineageOS and prints MantOS's part of `/proc/last_kmsg`.
 
-If the tablet keeps restarting or stays dark: hold Home + Volume Down + Power until the warning screen, press Volume Up, and only then plug in the cable. Flash TWRP from the PC with [samloader](https://github.com/topjohnwu/samloader-rs):
+### Download Mode recovery
+
+Keep the saved `BOOT` and original `RECOVERY` images on the PC with their
+SHA-256 checksums. Before using a saved image, compare its checksum with the
+recorded value and stop if they differ.
+
+If the tablet keeps restarting or stays dark: hold Home + Volume Down + Power until the warning screen, press Volume Up, and only then plug in the cable. In the current layout, restore access to recovery by flashing TWRP from the PC with [samloader](https://github.com/topjohnwu/samloader-rs):
 
 ```powershell
 samloader flash --partition RECOVERY twrp-3.7.0_9-0-chagalllte.img
 ```
+
+In [#135](https://github.com/NeanderThaler/MantOS/issues/135), the key sequence
+was tested separately and a `RECOVERY` image written through `samloader` was
+read back with a matching SHA-256. This verifies the download-mode write path
+for `RECOVERY`, not a restore of both backups. No `BOOT` write was performed or
+approved; do not use this procedure to write `BOOT`.
 
 ## Runs on the tablet
 
