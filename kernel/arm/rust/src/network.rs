@@ -32,13 +32,13 @@ pub fn wifi_selected() -> bool {
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let status = interrupt_save();
     let stack = unsafe { &mut *addr_of_mut!(STACK) };
-    stack.set_random_source(crate::random::random_word);
-    stack.set_time(sched::cpu_stats().0);
-    stack.set_clock_us(crate::clock::now_us());
+    stack.prepare(
+        crate::random::random_word,
+        || sched::cpu_stats().0,
+        || crate::clock::now_us(),
+    );
     let result = operation(stack);
-    if stack.take_event() {
-        sched::notify(mantos_core::sched::EVENT_NETWORK);
-    }
+    stack.notify_event(|| sched::notify(mantos_core::sched::EVENT_NETWORK));
     // The thread of the adapter sends it now, and not at the next tick.
     if stack.frame_to_send().is_some() && crate::process::current_process().is_some() {
         sched::notify(mantos_core::sched::EVENT_OTHER);
