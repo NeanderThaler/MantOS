@@ -25,9 +25,7 @@ static mut INITIALIZED: bool = false;
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let flags = crate::sched::interrupt_save();
     let stack = unsafe { &mut *core::ptr::addr_of_mut!(STACK) };
-    stack.set_random_source(crate::random::random_word);
-    stack.set_time(timer::ticks());
-    stack.set_clock_us(timer::clock_us());
+    stack.prepare(crate::random::random_word, timer::ticks, timer::clock_us);
     let result = operation(stack);
     finish(stack);
     crate::sched::interrupt_restore(flags);
@@ -45,9 +43,7 @@ fn finish(stack: &mut Stack) {
     {
         stack.frame_sent();
     }
-    if stack.take_event() {
-        crate::sched::notify(mantos_core::sched::EVENT_NETWORK);
-    }
+    stack.notify_event(|| crate::sched::notify(mantos_core::sched::EVENT_NETWORK));
 }
 
 /// Writes a new address and where it comes from to the serial port.
