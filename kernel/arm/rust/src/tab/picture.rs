@@ -66,8 +66,8 @@ const SCREEN: Image = Image {
     stride: screen::STRIDE,
 };
 
-/// How long the desktop's drawing calls took since the last look, and how long
-/// showing it on the screen, in microseconds.
+/// How long drawing, showing and full repainting took since the last look, in
+/// microseconds.
 #[derive(Clone, Copy, Default)]
 pub struct Timing {
     pub calls: u32,
@@ -91,6 +91,9 @@ impl Timing {
 
 static mut DRAWING: Timing = Timing::EMPTY;
 static mut SHOWING: Timing = Timing::EMPTY;
+static mut REPAINTING: Timing = Timing::EMPTY;
+
+const MEASURE_REPAINT: bool = option_env!("MANTOS_TAB_REPAINT_TIMING").is_some();
 
 fn micros() -> u32 {
     platform::now()
@@ -103,13 +106,14 @@ pub fn drawn(process: u32, start: u32) {
     }
 }
 
-/// Returns and resets the times of drawing and showing.
-pub fn take_timing() -> (Timing, Timing) {
+/// Returns and resets the times of drawing, showing and full repainting.
+pub fn take_timing() -> (Timing, Timing, Timing) {
     let status = interrupt_save();
     let timing = unsafe {
         (
             core::mem::replace(&mut *addr_of_mut!(DRAWING), Timing::EMPTY),
             core::mem::replace(&mut *addr_of_mut!(SHOWING), Timing::EMPTY),
+            core::mem::replace(&mut *addr_of_mut!(REPAINTING), Timing::EMPTY),
         )
     };
     interrupt_restore(status);
@@ -389,9 +393,15 @@ pub fn set_keyboard(shown: bool) {
 pub fn repaint() {
     let status = interrupt_save();
     if desktop_shown() {
+        let start = MEASURE_REPAINT.then(micros);
         unsafe {
             let canvas = &(*addr_of!(CANVASES))[DESKTOP];
             show_desktop(canvas.bounds());
+        }
+        if let Some(start) = start {
+            unsafe {
+                (*addr_of_mut!(REPAINTING)).add(micros().wrapping_sub(start));
+            }
         }
     }
     interrupt_restore(status);

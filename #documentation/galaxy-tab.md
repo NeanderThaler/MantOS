@@ -46,6 +46,8 @@ The test image of the accelerator (below) measures a copy scaled by two:
 
 Every 30 seconds the log says how long the desktop's drawing calls and the copies to the screen took (`UI: desktop drawn` and `shown`). A first picture of the desktop takes about 6 ms to draw and 4 ms to show; small changes such as the status in the taskbar take well below 1 ms.
 
+`build.py --system --repaint-timing` also measures each full desktop repaint, including the pointer, and adds `UI: desktop repainted` to the same 30-second report when calls occurred. Elapsed times use the kernel's wrapping microsecond clock; totals saturate instead of overflowing. The option is off by default. When enabled, the timer reads the clock twice per repaint and updates a fixed-size counter, without allocating or logging per repaint. These diagnostics describe kernel timing only; a build or emulator cannot establish real display performance.
+
 ## Buttons and touch
 
 The bottom 640 rows of the screen are a keyboard in the system's layout (German at first). It types the scancodes of a PC keyboard into the same queue as the Pi's USB keyboard, so the programs are the same binaries. Shift, Ctrl and AltGr count for the next key; Shift twice locks it. Backspace and the keys with arrows and pages repeat.
