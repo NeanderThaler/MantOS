@@ -18,6 +18,7 @@ use mantos_core::volume::{self, Volume, VolumeInfo};
 use super::card_files::{self, CardFiles};
 use super::i2c::{self, BitBang};
 use super::kernel_store;
+use super::reload;
 use super::sdmmc::{self, SdCard, WritableSdCard};
 use super::{mct, ram_console, Mmio};
 use crate::console::Console;
@@ -368,9 +369,7 @@ fn open_log(volume: &mut Volume<LogOnly<Reported>>) -> Option<LogFile> {
 ///
 /// # Safety
 /// Call once, before the first thread runs.
-unsafe fn open_kernel_files(
-    volume: &mut Volume<LogOnly<Reported>>,
-) -> Option<&'static [Runs; 5]> {
+unsafe fn open_kernel_files(volume: &mut Volume<LogOnly<Reported>>) -> Option<&'static [Runs; 5]> {
     // SAFETY: Only this one call uses the tables until it returns them.
     let files = unsafe { &mut *addr_of_mut!(KERNEL_FILES) };
     for (runs, name) in files.iter_mut().zip(card_files::NAMES) {
@@ -401,13 +400,15 @@ unsafe fn open_kernel_files(
     Some(files)
 }
 
-/// Why a kernel was not written to the card.
+/// Why a kernel operation on the card failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotInstalled {
     /// There is no card, or the files were not prepared.
     NoFiles,
     /// Writing or reading back failed.
     Card,
+    /// There is no previous kernel to restore.
+    NoPrevious,
 }
 
 /// Writes the kernel image in the first `length` bytes of `stage` to the card as
@@ -418,13 +419,36 @@ pub fn install_kernel(stage: &mut [u8], length: usize) -> Result<(), NotInstalle
     let result = with(|storage| {
         let files = storage.kernel.as_ref().ok_or(NotInstalled::NoFiles)?;
         let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
-        let written = kernel_store::install(&mut store, &stage[..length])
-            && kernel_store::check_trial(&mut store, stage);
-        written.then_some(()).ok_or(NotInstalled::Card)
+        kernel_store::install(&mut store, stage, length)
+            .then_some(())
+            .ok_or(NotInstalled::Card)
     })
     .unwrap_or(Err(NotInstalled::NoFiles));
     say!(
         "Card: kernel of {length} bytes: {result:?} after {} ms",
+        micros().wrapping_sub(began) / 1000
+    );
+    result
+}
+
+/// Restores the previous kernel after validating its digest and tablet
+/// container. The state is changed only after both checks succeed.
+pub fn rollback_kernel(stage: &mut [u8]) -> Result<(), NotInstalled> {
+    let began = micros();
+    let result = with(|storage| {
+        let files = storage.kernel.as_ref().ok_or(NotInstalled::NoFiles)?;
+        let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
+        kernel_store::rollback(&mut store, stage, |image, expected| {
+            reload::check(image, Some(expected)).is_ok()
+        })
+        .map_err(|error| match error {
+            kernel_store::RollbackError::NoPrevious => NotInstalled::NoPrevious,
+            kernel_store::RollbackError::Card => NotInstalled::Card,
+        })
+    })
+    .unwrap_or(Err(NotInstalled::NoFiles));
+    say!(
+        "Card: kernel rollback: {result:?} after {} ms",
         micros().wrapping_sub(began) / 1000
     );
     result
@@ -506,7 +530,11 @@ pub unsafe fn start() {
     static mut FILES: Files = Files;
     // SAFETY: Called once, before the first thread.
     unsafe {
-        *addr_of_mut!(STORAGE) = Some(Storage { volume, log, kernel });
+        *addr_of_mut!(STORAGE) = Some(Storage {
+            volume,
+            log,
+            kernel,
+        });
         process::mount_card(&mut *addr_of_mut!(FILES));
     }
 }

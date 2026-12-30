@@ -7,7 +7,7 @@
 use mantos_core::block::{BlockDevice, SECTOR_SIZE};
 use mantos_core::log_file::Runs;
 
-use super::kernel_store::Store;
+use super::kernel_store::{ReadError, Store};
 
 /// The names in the folder of the card, in the order of [`CardFiles::new`].
 pub const NAMES: [&str; 5] = ["state", "a.img", "a.sum", "b.img", "b.sum"];
@@ -36,18 +36,23 @@ impl<'a, D: BlockDevice> CardFiles<'a, D> {
 }
 
 impl<D: BlockDevice> Store for CardFiles<'_, D> {
-    fn read(&mut self, name: &str, buffer: &mut [u8]) -> Option<usize> {
-        let runs = self.file(name)?;
-        let size = runs.sectors() as usize * SECTOR_SIZE;
+    fn read(&mut self, name: &str, buffer: &mut [u8]) -> Result<usize, ReadError> {
+        let runs = self.file(name).ok_or(ReadError::NotFound)?;
+        let size = usize::try_from(runs.sectors())
+            .ok()
+            .and_then(|sectors| sectors.checked_mul(SECTOR_SIZE))
+            .ok_or(ReadError::Invalid)?;
         let length = buffer.len().min(size);
         for (index, part) in buffer[..length].chunks_mut(SECTOR_SIZE).enumerate() {
             let mut sector = [0; SECTOR_SIZE];
-            let lba = runs.sector(index as u64)?;
-            self.device.read_sector(lba, &mut sector).ok()?;
+            let lba = runs.sector(index as u64).ok_or(ReadError::Io)?;
+            self.device
+                .read_sector(lba, &mut sector)
+                .map_err(|_| ReadError::Io)?;
             part.copy_from_slice(&sector[..part.len()]);
             (self.progress)();
         }
-        Some(length)
+        Ok(length)
     }
 
     fn write(&mut self, name: &str, data: &[u8]) -> bool {
@@ -114,9 +119,14 @@ mod tests {
     fn writes_only_inside_the_files_and_reads_back() {
         let files = files();
         let mut card = Ram(std::vec![[0xee; SECTOR_SIZE]; 17]);
+        for sector in [1, 8, 15] {
+            card.0[sector] = [0; SECTOR_SIZE];
+        }
         let mut store = CardFiles::new(&mut card, &files, || {});
         let image: Vec<u8> = (0..1500u32).map(|byte| byte as u8).collect();
-        assert!(install(&mut store, &image));
+        let mut stage = std::vec![0; 2048];
+        stage[..image.len()].copy_from_slice(&image);
+        assert!(install(&mut store, &mut stage, image.len()));
         let mut buffer = std::vec![0; 2048];
         let chosen = choose(&mut store, &mut buffer).map(|chosen| chosen.length);
         assert_eq!(chosen, Some(image.len()));
