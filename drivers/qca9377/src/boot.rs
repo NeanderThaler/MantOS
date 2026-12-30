@@ -199,6 +199,30 @@ impl<T: Transport> Boot<'_, '_, T> {
     }
 }
 
+/// The bytes of the board data of this chip.
+pub const BOARD_FILE_BYTES: usize = BOARD_DATA_BYTES;
+/// Room which [`pack`] needs at most for board data.
+pub const PACKED_BOARD_BYTES: usize = BOARD_DATA_BYTES + BOARD_DATA_BYTES / 64 + 4;
+
+/// Does what `pack.rs` does while the kernel is built: [`start`] takes the board
+/// data in this form. Returns the length, or `None` if `output` is too small.
+pub fn pack(data: &[u8], output: &mut [u8]) -> Option<usize> {
+    let mut length = 0;
+    let mut rest = data;
+    while !rest.is_empty() {
+        // Shorter runs than this would not pay for a record of their own.
+        let run = rest.windows(3).position(|bytes| bytes == [0; 3]);
+        let literals = run.unwrap_or(rest.len()).min(255);
+        let zeros = rest[literals..].iter().take(255).take_while(|&&byte| byte == 0).count();
+        let record = output.get_mut(length..length + 2 + literals)?;
+        record[..2].copy_from_slice(&[literals as u8, zeros as u8]);
+        record[2..].copy_from_slice(&rest[..literals]);
+        length += record.len();
+        rest = &rest[literals + zeros..];
+    }
+    Some(length)
+}
+
 /// Gives `write` the first `limit` bytes of data which `pack.rs` has packed, in
 /// whole words, and returns how many there were.
 fn unpack<E>(
@@ -268,7 +292,10 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/pack.rs"));
+    mod build {
+        use super::std::vec::Vec;
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/pack.rs"));
+    }
 
     #[test]
     fn packed_board_data_unpacks_to_itself() {
@@ -276,8 +303,12 @@ mod tests {
         data.resize(1000, 0);
         data.extend((0..600).map(|number| number as u8));
         data.extend_from_slice(&[0; 5]);
-        let packed = pack(&data);
+        let packed = build::pack(&data);
         assert!(packed.len() < 640);
+        let mut output = [0; 640];
+        let length = pack(&data, &mut output).unwrap();
+        assert_eq!(output[..length], packed[..]);
+        assert_eq!(pack(&data, &mut output[..100]), None);
         for limit in [data.len(), 1200, 4] {
             let mut unpacked = Vec::new();
             let written = unpack(&packed, limit, |bytes| {

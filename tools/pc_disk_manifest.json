@@ -11,6 +11,7 @@
     {"name": "notepad", "target": "notepad_image", "output": "notepad"},
     {"name": "explorer", "target": "explorer_image", "output": "explorer"},
     {"name": "wifi", "target": "wifi_image", "output": "wifi"},
+    {"name": "wifidriver", "target": "wifidriver_image", "output": "wifidriver"},
     {"name": "top", "target": "top_image", "output": "top"},
     {"name": "status", "target": "status_image", "output": "status"},
     {"name": "nslookup", "target": "nslookup_image", "output": "nslookup"},
@@ -35,7 +36,9 @@
     {"source": "config/network.yml", "destination": "/MantOS/conf/network.yml"},
     {"source": "config/startup.yml", "destination": "/MantOS/conf/startup.yml"},
     {"source": "programs/testmodule/target/x86_64-unknown-none/release/testmodule", "destination": "/MantOS/kernel/current/test-module"},
+    {"source": "programs/wifidriver/target/x86_64-unknown-none/release/wifidriver", "destination": "/MantOS/kernel/current/wifi"},
     {"source": "programs/testmodule/target/fallback/x86_64-unknown-none/release/testmodule", "destination": "/MantOS/kernel/fallback/test-module"},
+    {"source": "programs/wifidriver/target/x86_64-unknown-none/release/wifidriver", "destination": "/MantOS/kernel/fallback/wifi"},
     {"source": "programs/desktop/wallpapers/*.bmp", "destination": "/wallpapers"}
   ]
 }
