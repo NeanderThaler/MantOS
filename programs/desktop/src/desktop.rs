@@ -7,7 +7,7 @@ use crate::clipboard::{Keys, Memory, Paste, CAPACITY};
 use crate::geometry::Rect;
 use crate::gui_screen::GuiScreen;
 use crate::scene::{
-    gui_content, Command, Menu, Scene, Summary, Target, PROCESS_LIST_CAPACITY, SIZES,
+    gui_content, Command, Menu, Scene, Summary, Target, SIZES,
 };
 use crate::session_manager::{Press, Window, WindowKind, MAX_WINDOWS, TITLE_HEIGHT};
 use crate::settings;
@@ -30,7 +30,7 @@ const KEY_PAGE_DOWN: u8 = 0x51;
 
 /// Lines to scroll for each step of the mouse wheel.
 const WHEEL_LINES: isize = 3;
-/// The System panel shows new CPU times this often.
+/// The taskbar system area shows new process counts this often.
 const REFRESH_TICKS: u32 = 50;
 
 struct Desktop {
@@ -65,7 +65,7 @@ struct Desktop {
 /// released bit. These keys never reach a shell.
 fn function_key(code: u8) -> Option<Command> {
     match code {
-        0x3b => Some(Command::System),
+        0x3b => Some(Command::TaskManager),
         0x3c => Some(Command::NewShell),
         0x3d => Some(Command::NextWindow),
         0x3e => Some(Command::Zoom),
@@ -84,16 +84,32 @@ fn end_shell(id: u64, pid: u32) {
     let _ = sdk::terminal_close(id);
 }
 
+fn decimal(mut value: u32, output: &mut [u8]) -> Option<usize> {
+    let mut digits = [0u8; 10];
+    let mut start = digits.len();
+    if value == 0 {
+        start -= 1;
+        digits[start] = b'0';
+    }
+    while value != 0 {
+        start -= 1;
+        digits[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    let length = digits.len() - start;
+    output.get_mut(..length)?.copy_from_slice(&digits[start..]);
+    Some(length)
+}
+
 impl Desktop {
     fn new(
         screen: Rect,
-        pid: u32,
         texts: [&'static mut Text; MAX_WINDOWS],
         guis: &'static mut [GuiScreen; MAX_WINDOWS],
         clipboard: &'static mut Memory,
     ) -> Self {
         Self {
-            scene: Scene::new(screen, pid, texts, guis),
+            scene: Scene::new(screen, texts, guis),
             cursor_x: screen.width / 2,
             cursor_y: screen.height / 2,
             left_pressed: false,
@@ -181,6 +197,15 @@ impl Desktop {
 
     /// Opens a graphical application without putting a shell in its window.
     fn open_gui_application(&mut self, path: &str, kind: WindowKind) {
+        self.open_gui_application_with_argument(path, kind, None);
+    }
+
+    fn open_gui_application_with_argument(
+        &mut self,
+        path: &str,
+        kind: WindowKind,
+        argument: Option<&str>,
+    ) {
         if !self.scene.can_open() {
             return;
         }
@@ -198,8 +223,11 @@ impl Desktop {
             let _ = sdk::terminal_close(id);
             return;
         }
-        let arguments = [name];
-        let pid = sdk::run_with_args(path, &arguments);
+        let arguments = [name, argument.unwrap_or("")];
+        let pid = sdk::run_with_args(
+            path,
+            if argument.is_some() { &arguments[..] } else { &arguments[..1] },
+        );
         if pid <= 0 {
             let _ = sdk::terminal_close(id);
             if kind.needs_large_gui() {
@@ -234,6 +262,19 @@ impl Desktop {
         self.open_gui_application("/bin/wifi", WindowKind::Wifi);
     }
 
+    fn open_task_manager(&mut self) {
+        let mut buffer = [0u8; 10];
+        let Some(length) = decimal(sdk::getpid(), &mut buffer) else {
+            return;
+        };
+        let argument = core::str::from_utf8(&buffer[..length]).unwrap_or("");
+        self.open_gui_application_with_argument(
+            "/bin/taskmanager",
+            WindowKind::TaskManager,
+            Some(argument),
+        );
+    }
+
     fn run(&mut self, command: Command) {
         let windows = &mut self.scene.windows;
         let focused = windows.focused().map(|window| window.id);
@@ -243,13 +284,12 @@ impl Desktop {
             Command::Notepad => self.open_notepad(),
             Command::FileExplorer => self.open_file_explorer(),
             Command::WifiSettings => self.open_wifi_settings(),
+            Command::TaskManager => self.open_task_manager(),
             Command::Program(command) => self.open_shell(Some(command)),
             Command::NextWindow => windows.focus_next(),
             Command::NextLayout => windows.arrange_next(),
-            Command::System => self.scene.panel = !self.scene.panel,
             Command::Menu if self.scene.menu == Menu::Closed => {
                 self.scene.menu = Menu::Main;
-                self.scene.panel = false;
                 return;
             }
             Command::Sizes => {
@@ -445,7 +485,7 @@ impl Desktop {
 
     fn route_gui_mouse(&self, left: bool, right: bool, wheel: Option<i8>) {
         let id = self.gui_press.or_else(|| {
-            // Not through the taskbar, the menu or the System panel.
+            // Not through the taskbar or the menu.
             if self.scene.target(self.cursor_x, self.cursor_y) != Target::Windows {
                 return None;
             }
@@ -651,7 +691,11 @@ impl Desktop {
                         let _ = sdk::terminal_resize(window.id, size.0, size.1);
                     }
                 }
-                WindowKind::Calculator | WindowKind::Notepad | WindowKind::FileExplorer | WindowKind::Wifi => {
+                WindowKind::Calculator
+                | WindowKind::Notepad
+                | WindowKind::FileExplorer
+                | WindowKind::Wifi
+                | WindowKind::TaskManager => {
                     let content = gui_content(window.rect);
                     let size = (
                         content.width.max(1) as usize,
@@ -700,8 +744,7 @@ impl Desktop {
 
     /// Reads new output and removes windows whose processes have ended.
     fn update_shells(&mut self) {
-        let page = unsafe { &mut *core::ptr::addr_of_mut!(PROCESS_PAGE) };
-        self.scene.refresh_processes(page);
+        self.scene.refresh_processes();
         for id in 1..=MAX_WINDOWS as u64 {
             let Some(window) = self.scene.windows.window(id).copied() else {
                 continue;
@@ -709,7 +752,11 @@ impl Desktop {
             let pid = window.pid;
             match window.kind {
                 WindowKind::Terminal => self.read_terminal(id),
-                WindowKind::Calculator | WindowKind::Notepad | WindowKind::FileExplorer | WindowKind::Wifi => self.read_gui(id),
+                WindowKind::Calculator
+                | WindowKind::Notepad
+                | WindowKind::FileExplorer
+                | WindowKind::Wifi
+                | WindowKind::TaskManager => self.read_gui(id),
             }
             let running = sdk::find_process(u64::from(pid)).is_some_and(|process| {
                 matches!(
@@ -729,9 +776,6 @@ impl Desktop {
     }
 }
 
-// Too large for the stack. All zero, so it takes no space in the program file.
-static mut PROCESS_PAGE: [sdk::ProcessInfo; PROCESS_LIST_CAPACITY] =
-    [sdk::ProcessInfo::EMPTY; PROCESS_LIST_CAPACITY];
 static mut TEXTS: [Text; MAX_WINDOWS] = [[[0; MAX_COLUMNS]; LINES]; MAX_WINDOWS];
 static mut GUI_SCREENS: [GuiScreen; MAX_WINDOWS] = [
     GuiScreen::new(),
@@ -747,7 +791,7 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
     let texts = unsafe { &mut *core::ptr::addr_of_mut!(TEXTS) };
     let guis = unsafe { &mut *core::ptr::addr_of_mut!(GUI_SCREENS) };
     let clipboard = unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) };
-    let mut desktop = Desktop::new(screen, sdk::getpid(), texts.each_mut(), guis, clipboard);
+    let mut desktop = Desktop::new(screen, texts.each_mut(), guis, clipboard);
     desktop.scale = sdk::graphics_scale();
     desktop.scene.offered = SIZES.map(|(width, height)| {
         sdk::graphics_mode_fits(width as u32, height as u32)
@@ -811,5 +855,28 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
             sdk::exit(1);
         }
         sdk::wait_event(REFRESH_TICKS);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f1_launches_task_manager() {
+        assert_eq!(function_key(0x3b), Some(Command::TaskManager));
+        assert!(crate::scene::MENU
+            .iter()
+            .any(|(_, key, command)| *key == "F1" && *command == Command::TaskManager));
+    }
+
+    #[test]
+    fn desktop_pid_argument_is_bounded_decimal() {
+        let mut output = [0; 10];
+        assert_eq!(decimal(0, &mut output), Some(1));
+        assert_eq!(&output[..1], b"0");
+        assert_eq!(decimal(u32::MAX, &mut output), Some(10));
+        assert_eq!(&output, b"4294967295");
+        assert_eq!(decimal(u32::MAX, &mut output[..9]), None);
     }
 }
