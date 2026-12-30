@@ -2,6 +2,7 @@
 
 use core::ops::{Deref, DerefMut};
 
+use mantos_core::usb::{valid_bulk_packet, BulkSpeed};
 use mantos_core::usb_storage::{self as shared, find_storage, StorageHost, Transport};
 
 use crate::discovery::DeviceInfo;
@@ -103,13 +104,13 @@ impl Storage {
         if info.route.speed == Speed::Low {
             return Ok(None);
         }
-        let high = info.route.speed == Speed::High;
+        let speed = if info.route.speed == Speed::High {
+            BulkSpeed::High
+        } else {
+            BulkSpeed::Full
+        };
         let found = find_storage(&info.configuration[..info.configuration_len], |packet| {
-            if high {
-                packet == 512
-            } else {
-                matches!(packet, 8 | 16 | 32 | 64)
-            }
+            valid_bulk_packet(packet, speed)
         })?;
         Ok(found.map(|endpoints| {
             let transport = DwcTransport {

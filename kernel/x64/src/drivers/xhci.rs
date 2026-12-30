@@ -9,7 +9,7 @@ use core::fmt::Write;
 use core::sync::atomic::{compiler_fence, AtomicBool, Ordering};
 
 use mantos_core::settings;
-use mantos_core::usb::{Error, Setup};
+use mantos_core::usb::{valid_bulk_packet, BulkSpeed, Descriptors, DeviceDescriptor, Error, Setup};
 use mantos_core::usb_abi::USB_TRANSFER_BYTES;
 use mantos_core::usb_storage::{find_storage, Endpoints, StorageHost};
 use mantos_core::hid::{
@@ -145,6 +145,16 @@ fn first_packet_size(speed: u32) -> u32 {
         3 => 64,
         _ => 512,
     }
+}
+
+fn valid_packet(packet: u16, speed: u32) -> bool {
+    let speed = match speed {
+        1 => BulkSpeed::Full,
+        3 => BulkSpeed::High,
+        4.. => BulkSpeed::SuperSpeed,
+        _ => BulkSpeed::Unsupported,
+    };
+    valid_bulk_packet(packet, speed)
 }
 
 fn speed_name(speed: u32) -> &'static str {
@@ -357,25 +367,16 @@ fn find_avm_endpoints(bytes: &[u8], speed: u32) -> Result<Option<Endpoints>, Err
     if total < 9 || total > bytes.len() || total > USB_TRANSFER_BYTES {
         return Err(Error::Descriptor);
     }
-    let valid = |packet: u16| match speed {
-        1 => matches!(packet, 8 | 16 | 32 | 64),
-        3 => packet == 512,
-        4.. => packet == 1024,
-        _ => false,
-    };
     let mut active = false;
     let mut interface = 0;
     let mut input = None;
     let mut output = None;
     let mut input_packet = 0;
     let mut output_packet = 0;
-    let mut offset = 9;
-    while offset < total {
-        let length = usize::from(bytes[offset]);
-        if length < 2 || offset + length > total {
-            return Err(Error::Descriptor);
-        }
-        let descriptor = &bytes[offset..offset + length];
+    let mut descriptors = Descriptors::new(&bytes[9..total]);
+    while let Some(descriptor) = descriptors.next() {
+        let descriptor = descriptor?;
+        let length = descriptor.len();
         if descriptor[1] == 4 {
             if length != 9 {
                 return Err(Error::Descriptor);
@@ -392,7 +393,7 @@ fn find_avm_endpoints(bytes: &[u8], speed: u32) -> Result<Option<Endpoints>, Err
             }
             let number = descriptor[2] & 0x0f;
             let packet = u16::from_le_bytes([descriptor[4], descriptor[5]]);
-            if number == 0 || !valid(packet) {
+            if number == 0 || !valid_packet(packet, speed) {
                 return Err(Error::Unsupported);
             }
             if descriptor[2] & 0x80 != 0 {
@@ -407,7 +408,6 @@ fn find_avm_endpoints(bytes: &[u8], speed: u32) -> Result<Option<Endpoints>, Err
                 output_packet = usize::from(packet);
             }
         }
-        offset += length;
     }
     if !active {
         return Ok(None);
@@ -709,9 +709,9 @@ impl Controller {
         if !self.control(slot, &mut ring, get(18), buffer) {
             return Err("device descriptor");
         }
-        let vendor = u16::from_le(load::<u16>(buffer, 8));
-        let product = u16::from_le(load::<u16>(buffer, 10));
-        let class = load::<u8>(buffer, 4);
+        let bytes: [u8; 18] = core::array::from_fn(|offset| load::<u8>(buffer, offset));
+        let descriptor = DeviceDescriptor::from_bytes(&bytes).map_err(|_| "device descriptor")?;
+        let (vendor, product, class) = (descriptor.vendor, descriptor.product, descriptor.class);
         let _ = write!(
             Console,
             "usb: port {port}: {vendor:04x}:{product:04x} class {class:02x}, {}",
@@ -819,14 +819,9 @@ impl Controller {
         }
         let descriptor =
             unsafe { core::slice::from_raw_parts(pointer::<u8>(buffer, 0), usize::from(total)) };
-        let valid = |packet: u16| match speed {
-            1 => matches!(packet, 8 | 16 | 32 | 64),
-            3 => packet == 512,
-            4.. => packet == 1024,
-            _ => false,
-        };
         if self.disk.is_none() {
-            if let Ok(Some(found)) = find_storage(descriptor, valid) {
+            if let Ok(Some(found)) = find_storage(descriptor, |packet| valid_packet(packet, speed))
+            {
                 let done = self.set_up_disk(slot, speed, ring, input, found);
                 let text = if done { ", storage" } else { ", cannot configure" };
                 let _ = write!(Console, "{text}");
