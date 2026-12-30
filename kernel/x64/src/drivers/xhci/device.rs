@@ -6,7 +6,7 @@
 
 use core::sync::atomic::{compiler_fence, Ordering};
 
-use mantos_core::usb::{Error, Setup};
+use mantos_core::usb::{Descriptors, Error, Setup};
 use mantos_core::usb_abi::{USB_ENDPOINTS, USB_TRANSFER_BYTES};
 
 use super::*;
@@ -49,16 +49,12 @@ fn parse_bulk_endpoints(bytes: &[u8], speed: u32) -> Option<Layout> {
         endpoints: [const { None }; USB_ENDPOINTS],
         len: 0,
     };
-    let mut descriptors = &bytes[9..total];
+    let mut descriptors = Descriptors::new(&bytes[9..total]);
     let mut interface_zero = false;
     let mut last_context = None;
-    while !descriptors.is_empty() {
-        let length = usize::from(descriptors[0]);
-        if length < 2 || length > descriptors.len() {
-            return None;
-        }
-        let (descriptor, rest) = descriptors.split_at(length);
-        descriptors = rest;
+    while let Some(descriptor) = descriptors.next() {
+        let descriptor = descriptor.ok()?;
+        let length = descriptor.len();
         match descriptor[1] {
             4 if length == 9 => {
                 interface_zero = descriptor[3] == 0;
