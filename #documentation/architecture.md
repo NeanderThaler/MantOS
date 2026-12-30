@@ -123,6 +123,7 @@ to programs. The feature `tab` selects the board; its memory is in
 | Command | Action |
 | --- | --- |
 | `make kernel64_image` | Build the PC Rust kernel and produce the padded kernel image |
+| `make pc-stack-report` | Report PC kernel static frames larger than 4 KiB without changing default builds |
 | `make runMant` | Build the PC disk contents and start QEMU with an e1000 NIC |
 | `make copystuff` | Copy boot files, programs, and static content into the image |
 | `make arm-build` | Build the basic Pi firmware candidate |
