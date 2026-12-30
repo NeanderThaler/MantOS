@@ -197,6 +197,21 @@ py -c "print(open('log.txt','rb').read().split(b'\0')[0].decode(errors='replace'
 The log is written once a second and when MantOS finishes. A watchdog reset loses the last second, and a crash report is not written, as memory cannot be trusted then; LineageOS still shows it.
 
 
+## LineageOS from recovery
+
+On 2026-12-30 the unchanged LineageOS boot image was started from `RECOVERY` on
+the SM-T805 ([#134](https://github.com/NeanderThaler/MantOS/issues/134)). Linux
+reported `bootmode=2`, the boot animation finished, and the same `/data` volume
+was mounted as on a normal boot. LineageOS joined the saved WPA2 network, got an
+IPv4 address on `wlan0`, and received all three replies from the gateway with
+ping bound to that interface.
+
+After the trial, the original recovery was restored and normal LineageOS boot
+was verified. Full-partition SHA-256 checks matched the original `BOOT` and
+`RECOVERY`. The microSD card was removed for the test. The default boot layout
+did not change; moving MantOS into `BOOT` is still tracked in
+[#141](https://github.com/NeanderThaler/MantOS/issues/141).
+
 ## Rules
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
