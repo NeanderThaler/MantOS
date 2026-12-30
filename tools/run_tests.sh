@@ -75,7 +75,20 @@ in_dir() {
 
 rust_host_tests() {
     local directory=$1
-    in_dir "$directory" cargo test --locked --target x86_64-unknown-linux-gnu --no-fail-fast
+    local wrapper=
+    case "$directory" in
+        kernel/shared|kernel/x64)
+            wrapper="$ROOT/tools/rustc_kernel_warnings.sh"
+            chmod +x "$wrapper"
+            ;;
+    esac
+    if [ -n "$wrapper" ]; then
+        in_dir "$directory" env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC_WRAPPER \
+            RUSTC_WORKSPACE_WRAPPER="$wrapper" \
+            cargo test --locked --target x86_64-unknown-linux-gnu --no-fail-fast
+    else
+        in_dir "$directory" cargo test --locked --target x86_64-unknown-linux-gnu --no-fail-fast
+    fi
 }
 
 arm_host_tests() (
@@ -117,6 +130,7 @@ PY
 run_unit() {
     run_item unit/kernel/shared rust_host_tests kernel/shared
     run_item unit/kernel/x64 rust_host_tests kernel/x64
+    run_item unit/kernel/warning-wrapper python3 -m unittest tools.rustc_kernel_warnings_test
     run_item unit/drivers/qca9377 rust_host_tests drivers/qca9377
     run_item unit/drivers/rtl8188cus rust_host_tests drivers/rtl8188cus
     run_item unit/pc-boot python3 tools/pc_boot_test.py
