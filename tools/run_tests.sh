@@ -101,7 +101,7 @@ arm_host_tests() (
     cp -R "$ROOT/kernel/arm/rust/src" "$ROOT/kernel/arm/rust/tests" \
         "$work/kernel/arm/rust/" || exit 1
     cp "$ROOT/kernel/arm/rust/Cargo.toml" "$ROOT/kernel/arm/rust/Cargo.lock" \
-        "$work/kernel/arm/rust/" || exit 1
+        "$ROOT/kernel/arm/rust/build.rs" "$work/kernel/arm/rust/" || exit 1
     cp -R "$ROOT/kernel/shared/src" "$ROOT/kernel/shared/assets" \
         "$work/kernel/shared/" || exit 1
     cp "$ROOT/kernel/shared/Cargo.toml" "$ROOT/kernel/shared/Cargo.lock" \
@@ -123,7 +123,10 @@ text = text.replace("publish = false", "publish = false\nautobins = false", 1)
 path.write_text(text, encoding="utf-8")
 PY
     cd "$work/kernel/arm/rust" || exit 1
+    chmod +x "$ROOT/tools/rustc_kernel_warnings.sh" || exit 1
     CARGO_TARGET_DIR="$work/target" MANTOS_TEST_OUTPUT_DIR="$work/test-output" \
+        env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC_WRAPPER \
+        RUSTC_WORKSPACE_WRAPPER="$ROOT/tools/rustc_kernel_warnings.sh" \
         cargo +nightly-2026-12-01 test --locked --no-fail-fast
 )
 
@@ -175,6 +178,7 @@ run_docs() {
     run_item docs/python-tools env PYTHONPATH="tools${PYTHONPATH:+:$PYTHONPATH}" \
         python3 -m unittest \
         tools.check_results_test tools.conformance_test tools.make_disk_test tools.mlgr_decode_test tools.mlgr_log_prepare_test \
+        tools.control_panel_qemu_test_test \
         tools.mlgr_slot_decode_test tools.pi_boot_trace_test tools.pi_diagnostics_test \
         tools.pi_launch_test tools.pi_preflight_test tools.pi_trial_test \
         tools.pi_wire_test_test tools.pi_native_log_test tools.qemu_network_probe_test tools.qemu_regression_test \

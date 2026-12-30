@@ -10,7 +10,7 @@ mkdir -p "$copy/drivers/rtl8188cus"
 cp -r drivers/rtl8188cus/{src,Cargo.toml} "$copy/drivers/rtl8188cus/"
 rsync -a --exclude target/ kernel/shared "$copy/kernel/"
 cp -r tools "$copy/"
-cp -r kernel/arm/rust/{src,tests,Cargo.lock} "$copy/kernel/arm/rust/"
+cp -r kernel/arm/rust/{src,tests,Cargo.lock,build.rs} "$copy/kernel/arm/rust/"
 python3 - "$copy" <<'EOF'
 import re, sys
 text = open("kernel/arm/rust/Cargo.toml").read().replace("\r\n", "\n")
@@ -20,4 +20,7 @@ open(sys.argv[1] + "/kernel/arm/rust/Cargo.toml", "w").write(text)
 EOF
 cd "$copy/kernel/arm/rust"
 nightly=$(rustup toolchain list | grep -o '^nightly-[0-9-]*[0-9]' | tail -1)
-CARGO_TARGET_DIR=$copy/../armhost-target cargo "+$nightly" test --offline --no-fail-fast -- --skip preallocated
+chmod +x "$copy/tools/rustc_kernel_warnings.sh"
+env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC_WRAPPER \
+    RUSTC_WORKSPACE_WRAPPER="$copy/tools/rustc_kernel_warnings.sh" \
+    CARGO_TARGET_DIR=$copy/../armhost-target cargo "+$nightly" test --offline --no-fail-fast -- --skip preallocated

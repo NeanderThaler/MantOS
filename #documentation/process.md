@@ -58,9 +58,12 @@ disabled. On the PC, the [PC scheduler](../kernel/x64/src/sched/mod.rs) switches
 a 32 KiB ring-0 stack with a guard word. The first thread's TLS pointer is zero.
 An additional thread gets its pointer from `THREAD_START`; the PC reads it with
 `fs:0`, which contains the pointer itself. On the Pi, TPIDRURO (`c13, c0, 3`) is
-saved and restored at every switch and is readable by the program. When a program
-ends, the kernel log says so if a thread used more than three quarters of its
-stack; the tests fail then. The PC timer runs at 100 Hz. The
+saved and restored at every switch and is readable by the program. When an ended
+program thread is reaped, the kernel log says so if its stack used more than three
+quarters of its 32 KiB stack; this includes additional threads while the rest of
+the program is running. If several additional threads cross the threshold in one
+cleanup, one message names the deepest use and counts them. The tests fail then.
+The PC timer runs at 100 Hz. The
 [Pi scheduler](../kernel/arm/rust/src/sched.rs) uses the same shared code and
 32 KiB stacks, but switches ARM address spaces and caches.
 

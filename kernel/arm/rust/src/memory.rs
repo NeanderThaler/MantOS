@@ -6,7 +6,9 @@
 //! the addresses from 4 to 8 MiB are hidden while a process runs. RAM that starts
 //! at 0 has the kernel image there, which therefore keeps the first 8 MiB.
 
-use mantos_core::extra_memory::{self, Area, PageTables, Stack};
+use mantos_core::extra_memory::{self, Area, PageTables};
+#[cfg(any(test, target_arch = "arm"))]
+use mantos_core::extra_memory::Stack;
 use mantos_core::process::Process;
 
 use crate::platform::{MemoryLayout, LAYOUT};

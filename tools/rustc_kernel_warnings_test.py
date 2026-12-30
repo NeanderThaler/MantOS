@@ -11,7 +11,8 @@ WRAPPER = ROOT / "tools/rustc_kernel_warnings.sh"
 
 
 class RustcKernelWarningsTest(unittest.TestCase):
-    def run_fixture(self, kernel_source, dependency_source="pub fn dependency() {}\n", wrapped=True):
+    def run_fixture(self, kernel_source, dependency_source="pub fn dependency() {}\n", wrapped=True,
+                    package="mantos-core"):
         with tempfile.TemporaryDirectory(prefix="mantos-rustc-wrapper-") as temporary:
             root = Path(temporary)
             kernel = root / "kernel"
@@ -19,7 +20,7 @@ class RustcKernelWarningsTest(unittest.TestCase):
             (kernel / "src").mkdir(parents=True)
             (dependency / "src").mkdir(parents=True)
             (kernel / "Cargo.toml").write_text(
-                '[package]\nname = "mantos-core"\nversion = "0.1.0"\nedition = "2021"\n'
+                f'[package]\nname = "{package}"\nversion = "0.1.0"\nedition = "2021"\n'
                 '[dependencies]\ndependency = { path = "../dependency" }\n',
                 encoding="utf-8",
             )
@@ -57,6 +58,14 @@ class RustcKernelWarningsTest(unittest.TestCase):
 
     def test_kernel_warning_is_denied(self):
         result = self.run_fixture("pub fn answer() -> u32 { let unused = 1; 42 }\n")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("unused variable", result.stdout)
+
+    def test_arm_kernel_warning_is_denied(self):
+        result = self.run_fixture(
+            "pub fn answer() -> u32 { let unused = 1; 42 }\n",
+            package="mantos-arm-smoke",
+        )
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("unused variable", result.stdout)
 
