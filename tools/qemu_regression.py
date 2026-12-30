@@ -847,6 +847,18 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
     ]
 
 
+def _check_e1000e_ping(disk, kernel, qemu, run_dir):
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run([
+        sys.executable, str(root / "tools/ping_qemu_test.py"),
+        "--disk", str(disk), "--kernel", str(kernel),
+        "--program", str(root / "programs/ping/target/x86_64-unknown-none/release/ping"),
+        "--mcopy", MCOPY, "--qemu", qemu,
+        "--machine", "q35", "--nic", "e1000e",
+        "--run-dir", str(run_dir / "ping-e1000e"),
+    ], check=True)
+
+
 def _prepare_modules(disk, run_dir):
     root = Path(__file__).resolve().parents[1]
     subprocess.run(["make", "largetest_program"], cwd=root, check=True, stdout=subprocess.DEVNULL)
@@ -1107,12 +1119,19 @@ def main():
     parser.add_argument("--only", choices=["reload", "watchdog", "usb"], help="run one check after the start")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
+        failed = False
         try:
             run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory), args.artifacts, args.only)
-        except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.TimeoutExpired) as error:
-            print(f"FAIL: {error}", file=sys.stderr)
-            return 1
-    return 0
+        except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.SubprocessError) as error:
+            print(f"FAIL: regression: {error}", file=sys.stderr)
+            failed = True
+        if args.only is None:
+            try:
+                _check_e1000e_ping(args.disk, args.kernel, args.qemu, Path(directory))
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"FAIL: e1000e ping: {error}", file=sys.stderr)
+                failed = True
+        return 1 if failed else 0
 
 
 if __name__ == "__main__":
