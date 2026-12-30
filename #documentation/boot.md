@@ -26,7 +26,38 @@ The raw image has an MBR partition table and a FAT32 partition starting at secto
 
 Stage 1 code is limited to 446 bytes in sector 0. The partition table begins at byte 446. An eight-sector continuation immediately before the FAT32 partition is loaded at `0xC000`. The installer rejects partitions without this space. The legacy recovery slot at LBA 1 is unchanged.
 
-Use `tools/make_disk.py` for disposable images. Tests do not write the owner’s `mantoshdd.img`.
+Use `tools/make_disk.py` for disposable images. Its `--output` must be a regular image file, never a USB stick or other block device. It has no physical-device installation mode. The supported creation and update procedure for the repository's `mantoshdd.img` is in [Building and running](../README.md#building-and-running). Tests do not write the owner's `mantoshdd.img`.
+
+## Safe first boot
+
+From the repository root in WSL, create a new disposable image and start it in QEMU:
+
+```sh
+python3 tools/make_disk.py --output target/first-boot.img
+qemu-system-x86_64 -hda target/first-boot.img -serial file:serial.log
+```
+
+The generator builds the required inputs and creates a 64 MiB raw image without mounting it or requiring root. It refuses to replace an existing output unless `--force` is given. Keep `--output` on a regular file; do not substitute a device name.
+
+## Real-PC readiness and safety
+
+The repository records one real-PC run: an MSI B85 board started from a USB stick by the BIOS, with the text console, PS/2 keyboard, and network through a Realtek adapter. Changes were lost at restart. This single run is not validation of other PCs or of the features below.
+
+| Feature | Evidence and limit |
+| --- | --- |
+| BIOS boot from USB | Recorded on the MSI B85 only |
+| ATA/IDE disk access | QEMU only; physical-disk validation is pending |
+| AHCI disk access | QEMU tested; physical-hardware operation is not validated |
+| USB mass-storage writes | QEMU only |
+| DISPI framebuffer graphics | QEMU only |
+
+For any PC trial:
+
+- Start with the disposable QEMU image above. A QEMU pass does not prove hardware support.
+- Never select an internal data disk as the boot disk or write to it. Isolate internal data disks for a real-PC trial, or stop.
+- Do not pass a block device to `make_disk.py --output`. The repository provides no supported USB flashing procedure; use an existing supported installation procedure if one is available, otherwise stop.
+- Keep `/usb` read-only and do not use `sata mount ... --rw` for a first trial. A BIOS boot uses a RAM-disk snapshot, so its changes are lost at restart and `next` is ignored.
+- Treat features without recorded physical-hardware evidence as untested. Stop rather than retrying with different disks or changing the boot setup.
 
 ## Stage 1
 
