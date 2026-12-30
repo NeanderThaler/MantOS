@@ -1,6 +1,7 @@
 //! USB interface and endpoint parsing shared by discovery and the Ethernet trial.
 
 use crate::usb::Error;
+use mantos_core::usb::{valid_bulk_packet, BulkSpeed, Descriptors};
 
 #[derive(Clone, Copy)]
 pub enum Function {
@@ -12,20 +13,17 @@ fn word(bytes: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
 }
 
-pub fn endpoints(function: Function, mut descriptors: &[u8]) -> Result<(u8, u8), Error> {
+pub fn endpoints(function: Function, descriptors: &[u8]) -> Result<(u8, u8), Error> {
     let hub = matches!(function, Function::Hub);
     let class = if hub { 9 } else { 0xff };
     let mut next_alternate = 0;
     let mut remaining = 0u32;
     let mut seen = 0u32;
     let (mut bulk_in, mut bulk_out) = (0, 0);
-    while !descriptors.is_empty() {
-        let len = descriptors[0] as usize;
-        if len < 2 || len > descriptors.len() {
-            return Err(Error::Descriptor);
-        }
-        let (descriptor, rest) = descriptors.split_at(len);
-        descriptors = rest;
+    let mut descriptors = Descriptors::new(descriptors);
+    while let Some(descriptor) = descriptors.next() {
+        let descriptor = descriptor?;
+        let len = descriptor.len();
         match descriptor[1] {
             4 if len == 9 => {
                 if remaining != 0 || descriptor[2] != 0 || descriptor[3] != next_alternate {
@@ -55,7 +53,7 @@ pub fn endpoints(function: Function, mut descriptors: &[u8]) -> Result<(u8, u8),
                     3 if input
                         && (1..=1024).contains(&packet)
                         && (1..=16).contains(&descriptor[6]) => {}
-                    2 if !hub && packet == 512 => {
+                    2 if !hub && valid_bulk_packet(packet, BulkSpeed::High) => {
                         if next_alternate == 1 {
                             let endpoint = if input { &mut bulk_in } else { &mut bulk_out };
                             if *endpoint != 0 {
