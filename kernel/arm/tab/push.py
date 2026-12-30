@@ -170,7 +170,7 @@ def install_kernel(sock):
         raise PushError(
             "kernel install failed or was not confirmed; do not assume the image was staged"
         )
-    print("staged for one trial at the next restart; the running kernel is unchanged")
+    print("staged for one trial at the next boot from recovery; the running kernel is unchanged")
 
 
 def reload_kernel(sock, digest):

@@ -438,9 +438,7 @@ pub fn rollback_kernel(stage: &mut [u8]) -> Result<(), NotInstalled> {
     let result = with(|storage| {
         let files = storage.kernel.as_ref().ok_or(NotInstalled::NoFiles)?;
         let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
-        kernel_store::rollback(&mut store, stage, |image, expected| {
-            reload::check(image, Some(expected)).is_ok()
-        })
+        kernel_store::rollback(&mut store, stage, |image| reload::check(image, None).is_ok())
         .map_err(|error| match error {
             kernel_store::RollbackError::NoPrevious => NotInstalled::NoPrevious,
             kernel_store::RollbackError::Card => NotInstalled::Card,
@@ -473,17 +471,19 @@ pub fn load_kernel(stage: &mut [u8]) -> Option<kernel_store::Chosen> {
 }
 
 /// Keeps the kernel on the card which is on trial.
-pub fn confirm_kernel() {
+pub fn confirm_kernel() -> bool {
     let confirmed = with(|storage| {
         let files = storage.kernel?;
         let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
         Some(kernel_store::confirm(&mut store))
     });
-    if confirmed == Some(Some(true)) {
+    let confirmed = confirmed == Some(Some(true));
+    if confirmed {
         say!("Card: the kernel is confirmed");
     } else {
         say!("Card: the kernel could not be confirmed");
     }
+    confirmed
 }
 
 /// Reads the card and mounts it at `/sd`. Says what it found.

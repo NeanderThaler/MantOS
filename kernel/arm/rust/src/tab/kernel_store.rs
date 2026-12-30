@@ -1,5 +1,5 @@
-//! Keeps two kernel images on the microSD card, so that power loss or a bad
-//! kernel never leaves the tablet without a working one.
+//! Keeps two kernel images on the microSD card. The recovery image runs if
+//! neither card image can be started.
 //!
 //! Each slot has an image file and a `.sum` file with its size and SHA-256.
 //! One state file, written last in every operation, names the current slot,
@@ -159,7 +159,7 @@ fn read_slot<S: Store>(store: &mut S, slot: u8, buffer: &mut [u8]) -> Option<(us
     }
     let size = usize::try_from(u64::from_le_bytes(sum[..8].try_into().ok()?)).ok()?;
     let length = store.read(image_name(slot), buffer.get_mut(..size)?).ok()?;
-    if length != size {
+    if length == 0 || length != size {
         return None;
     }
     let hash = digest(&buffer[..length]);
@@ -169,10 +169,10 @@ fn read_slot<S: Store>(store: &mut S, slot: u8, buffer: &mut [u8]) -> Option<(us
     Some((length, hash))
 }
 
-fn write_slot<S: Store>(store: &mut S, slot: u8, image: &[u8]) -> bool {
+fn write_slot<S: Store>(store: &mut S, slot: u8, image: &[u8], sum: &[u8; 40]) -> bool {
     // A power loss between these writes leaves a size or digest mismatch.
     // The state still names the old current slot until the last write.
-    store.write(image_name(slot), image) && store.write(sum_name(slot), &sum_bytes(image))
+    store.write(image_name(slot), image) && store.write(sum_name(slot), sum)
 }
 
 /// Writes the image in `stage[..length]` as the trial, into the slot which the
@@ -186,19 +186,19 @@ pub fn install<S: Store>(store: &mut S, stage: &mut [u8], length: usize) -> bool
         return false;
     };
     let slot = if state.current == 0 { 1 } else { 0 };
-    let expected = digest(&stage[..length]);
+    let sum = sum_bytes(&stage[..length]);
     // Do not leave the old previous slot named while it is overwritten. The
     // current slot remains the fallback until the verified trial is published.
     state.previous = NONE;
     state.trial = NONE;
     state.tried = false;
-    if !write_state(store, state) || !write_slot(store, slot, &stage[..length]) {
+    if !write_state(store, state) || !write_slot(store, slot, &stage[..length], &sum) {
         return false;
     }
     let Some((read_length, read_digest)) = read_slot(store, slot, &mut stage[..length]) else {
         return false;
     };
-    if read_length != length || read_digest != expected {
+    if read_length != length || read_digest != sum[8..] {
         return false;
     }
     let next = State {
@@ -211,6 +211,7 @@ pub fn install<S: Store>(store: &mut S, stage: &mut [u8], length: usize) -> bool
 }
 
 /// Whether the trial reads back as it was written. Uses `buffer` for it.
+#[cfg(test)]
 pub fn check_trial<S: Store>(store: &mut S, buffer: &mut [u8]) -> bool {
     let Ok(state) = read_state(store) else {
         return false;
@@ -280,21 +281,21 @@ pub enum RollbackError {
     Card,
 }
 
-/// Makes the previous kernel the current one again. `validate` checks both the
-/// image digest and its tablet container before the state is changed.
+/// Checks the previous image against its recorded digest, then checks its
+/// tablet container with `validate` before making it current again.
 pub fn rollback<S: Store>(
     store: &mut S,
     stage: &mut [u8],
-    validate: impl Fn(&[u8], &[u8; 32]) -> bool,
+    validate: impl Fn(&[u8]) -> bool,
 ) -> Result<(), RollbackError> {
     let state = read_state(store).map_err(|_| RollbackError::Card)?;
     if state.previous == NONE {
         return Err(RollbackError::NoPrevious);
     }
-    let Some((length, expected)) = read_slot(store, state.previous, stage) else {
+    let Some((length, _)) = read_slot(store, state.previous, stage) else {
         return Err(RollbackError::Card);
     };
-    if !validate(&stage[..length], &expected) {
+    if !validate(&stage[..length]) {
         return Err(RollbackError::Card);
     }
     let next = State {
@@ -404,11 +405,8 @@ mod tests {
         };
         a == &buffer[..length] || b == &buffer[..length]
     }
-    fn valid(image: &[u8], expected: &[u8; 32]) -> bool {
-        !image.is_empty() && digest(image) == *expected
-    }
     fn rollback_valid(store: &mut Memory) -> Result<(), RollbackError> {
-        rollback(store, &mut [0; 256], valid)
+        rollback(store, &mut [0; 256], |_| true)
     }
     fn stored_state(store: &mut Memory) -> State {
         read_state(store).unwrap()
@@ -546,7 +544,7 @@ mod tests {
         let mut refused = confirmed_pair();
         let before = refused.files.get("state").unwrap().clone();
         assert_eq!(
-            rollback(&mut refused, &mut [0; 256], |_, _| false),
+            rollback(&mut refused, &mut [0; 256], |_| false),
             Err(RollbackError::Card)
         );
         assert_eq!(refused.files.get("state").unwrap(), &before);

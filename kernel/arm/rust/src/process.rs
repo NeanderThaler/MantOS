@@ -268,11 +268,16 @@ fn battery_flow() -> u64 {
 }
 
 /// Writes the tablet kernel at `path` to the card. Returns 1 when written, -1 if
-/// it is no tablet kernel, -3 if the card failed, and -7 without prepared files.
+/// it is no tablet kernel, -3 if the card failed, -5 while the running card
+/// kernel is still on trial, and -7 without prepared files.
 #[cfg(feature = "tab")]
 fn install_kernel(path: u64) -> u64 {
     use crate::tab::{reload, storage};
 
+    // Confirmation must not promote a different image staged during this trial.
+    if reload::is_trial() && reload::source() == reload::Source::CardTrial {
+        return -5i64 as u64;
+    }
     let mut name = [0; 512];
     let Some(name) = copy_path::<Pi>(path, &mut name) else {
         return u64::MAX;
@@ -287,8 +292,35 @@ fn install_kernel(path: u64) -> u64 {
     }
     match storage::install_kernel(stage, length) {
         Ok(()) => 1,
+        Err(storage::NotInstalled::NoFiles) => -7i64 as u64,
+        Err(_) => -3i64 as u64,
+    }
+}
+
+#[cfg(feature = "tab")]
+fn rollback_kernel() -> u64 {
+    use crate::tab::{reload, storage};
+
+    // SAFETY: Interrupts are disabled on the one core, so nobody else is here.
+    match storage::rollback_kernel(unsafe { reload::stage() }) {
+        Ok(()) => 0,
+        Err(storage::NotInstalled::NoPrevious) => -2i64 as u64,
         Err(storage::NotInstalled::Card) => -3i64 as u64,
         Err(storage::NotInstalled::NoFiles) => -7i64 as u64,
+    }
+}
+
+#[cfg(feature = "tab")]
+fn kernel_version(address: u64) -> u64 {
+    extern "C" {
+        fn mantos_tab_run_id() -> u32;
+    }
+    // SAFETY: This function in the linked entry object returns only its build ID.
+    let run_id = unsafe { mantos_tab_run_id() };
+    if Pi::copy_to_user(address, &run_id.to_le_bytes()) {
+        0
+    } else {
+        u64::MAX
     }
 }
 
@@ -338,6 +370,10 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_KERNEL_RELOAD => reload_kernel(first, second),
         #[cfg(feature = "tab")]
         SYS_KERNEL_INSTALL => install_kernel(first),
+        #[cfg(feature = "tab")]
+        SYS_KERNEL_ROLLBACK => rollback_kernel(),
+        #[cfg(feature = "tab")]
+        SYS_KERNEL_VERSION => kernel_version(first),
         #[cfg(feature = "tab")]
         SYS_WIFI_SCAN => crate::tab::wifi_control::scan(),
         #[cfg(feature = "tab")]

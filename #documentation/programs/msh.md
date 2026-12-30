@@ -29,7 +29,9 @@
 | `kill <pid>` | End a program |
 | `log` | Print the retained kernel log with its stored timestamps |
 | `log -f` | Follow new kernel log text until Ctrl+C |
-| `kernel status` | Show active, fallback, candidate, and incoming kernel manifests |
+| `kernel status` | Show PC kernel manifests, or the running image's build ID on the tablet |
+| `kernel version` | Show the running tablet image's build ID |
+| `kernel rollback` | Verify and select the previous tablet card kernel for the next recovery boot |
 | `kernel install FILE` | Copy a kernel to `next` with SHA-256 and size, then stage one trial (PC only) |
 | `settings [list [START]]` | List all [settings](../settings.md#change-settings), or those whose names begin with `START` |
 | `settings info NAME` | Explain a setting: value, allowed values, default and when it applies |

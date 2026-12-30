@@ -25,6 +25,8 @@ PMU = 0x10040000
 WDT = 0x101D0000
 CONSOLE = 0x40000000
 CONSOLE_SIZE = 0x200000
+SAVED_LOG = 0x20400000
+TRIAL_WORD = CONSOLE + 0x100000
 # The reader's own arithmetic (persistent_ram.c): 16 parity bytes per 128 bytes.
 ROOM = CONSOLE_SIZE - 12
 BLOCKS = -(-(ROOM - 16) // (128 + 16))
@@ -63,15 +65,18 @@ class Probe(unittest.TestCase):
                                               .read_bytes())[0]
                            for hang in (False, True)}
 
-    def run_probe(self, hang=False, mmu=False, old_log=b"", console=None):
+    def run_probe(self, hang=False, mmu=False, old_log=b"", console=None, trial=False):
         uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
-        for start, size in ((0x20000000, 0x200000), (CONSOLE, CONSOLE_SIZE),
+        for start, size in ((0x20000000, 0x200000), (SAVED_LOG, 0x11000),
+                            (CONSOLE, CONSOLE_SIZE),
                             (PMU, 0x1000), (WDT, 0x1000)):
             uc.mem_map(start, size)
         uc.mem_write(LOAD, self.kernels[hang])
         uc.mem_write(CONSOLE, console if console is not None else
                      struct.pack("<4sII", b"DBGC", len(old_log), len(old_log)) + old_log)
+        if trial:
+            uc.mem_write(TRIAL_WORD, b"AIRT")  # TRIA in the little-endian word
         uc.mem_write(PMU + 0x408, struct.pack("<II", 0xFFFFFFFF, 0xFFFFFFFF))
         if mmu:
             # Identity map of 1 MiB sections, as the bootloader leaves it.
@@ -149,6 +154,14 @@ class Probe(unittest.TestCase):
                 text = self.log(uc)
                 self.assertTrue(text.startswith(first))
                 self.assertIn("returning to Linux", text[len(first):])
+
+    def test_watchdog_restart_of_a_trial_marks_recovery_fallback(self):
+        before = self.run_probe(hang=True)[0]
+        uc, writes = self.run_probe(trial=True,
+                                    console=bytes(before.mem_read(CONSOLE, CONSOLE_SIZE)))
+        self.assertEqual(uc.mem_read(TRIAL_WORD, 4), b"LIAF")
+        self.assertIn((WDT, 0), writes)
+        self.assertIn("watchdog armed", self.log(uc))
 
 
 if __name__ == "__main__":
