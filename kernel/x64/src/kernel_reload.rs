@@ -251,14 +251,20 @@ mod tests {
         check.finish(digest)
     }
 
-    fn image(prefix: &[u8]) -> std::vec::Vec<u8> {
-        let end_offset = IMAGE_HEADER + prefix.len();
-        let mut image = std::vec![0; end_offset + END_MARK.len()];
-        image[..5].copy_from_slice(b"\xe9\x0b\0\0\0");
+    fn image_with_length(length: usize) -> std::vec::Vec<u8> {
+        let end_offset = length - END_MARK.len();
+        let mut image = std::vec![0; length];
+        image[..5].copy_from_slice(HEADER_JUMP);
         image[END_OFFSET..IMAGE_HEADER]
             .copy_from_slice(&(end_offset as u64).to_le_bytes());
-        image[IMAGE_HEADER..end_offset].copy_from_slice(prefix);
         image[end_offset..].copy_from_slice(END_MARK);
+        image
+    }
+
+    fn image(prefix: &[u8]) -> std::vec::Vec<u8> {
+        let end_offset = IMAGE_HEADER + prefix.len();
+        let mut image = image_with_length(end_offset + END_MARK.len());
+        image[IMAGE_HEADER..end_offset].copy_from_slice(prefix);
         image
     }
 
@@ -288,5 +294,25 @@ mod tests {
 
         let large = std::vec![0; LIMIT as usize];
         assert_eq!(check(&[&large, END_MARK], None), Err(NOT_A_KERNEL));
+    }
+
+    #[test]
+    fn accepts_an_image_at_the_size_limit() {
+        let image = image_with_length(LIMIT as usize);
+        let mut hash = Sha256::new();
+        hash.update(&image);
+        let digest = hash.finish();
+        assert_eq!(check(&[&image], Some(&digest)), Ok(()));
+    }
+
+    #[test]
+    fn refuses_an_overflowing_end_offset_even_with_its_digest() {
+        let mut image = image(b"code");
+        image[END_OFFSET..IMAGE_HEADER]
+            .copy_from_slice(&u64::MAX.to_le_bytes());
+        let mut hash = Sha256::new();
+        hash.update(&image);
+        let digest = hash.finish();
+        assert_eq!(check(&[&image], Some(&digest)), Err(NOT_A_KERNEL));
     }
 }
