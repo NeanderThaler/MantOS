@@ -60,6 +60,8 @@ pub mod usb_storage;
 pub mod usb_volume;
 pub mod volume;
 pub mod wifi;
+pub mod wifi_control;
+pub mod wifi_driver_abi;
 pub mod yaml;
 
 /// A physical-memory range whose start and end addresses are inclusive.

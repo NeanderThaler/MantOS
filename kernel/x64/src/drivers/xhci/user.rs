@@ -62,7 +62,7 @@ fn entry() -> Option<&'static Entry> {
 }
 
 /// The module to which a device belongs, if any.
-pub(super) fn module() -> Option<&'static str> {
+pub fn module() -> Option<&'static str> {
     entry().and_then(|entry| core::str::from_utf8(&entry.module[..entry.length]).ok())
 }
 

@@ -13,6 +13,7 @@ pub mod boot;
 pub mod client;
 pub mod htc;
 pub mod ieee80211;
+pub mod session;
 pub mod station;
 
 pub mod htt;

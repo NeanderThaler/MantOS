@@ -175,6 +175,11 @@ impl<'a, T: Transport> Station<'a, T>
 where
     T::Error: core::fmt::Debug,
 {
+    /// The bus which the station talks over, for what is not about the stick.
+    pub fn transport(&mut self) -> &mut T {
+        self.client.transport_mut()
+    }
+
     /// Connects the services of the started firmware and initializes it.
     /// Keep the message queue out of the caller's stack frame.
     #[inline(never)]
