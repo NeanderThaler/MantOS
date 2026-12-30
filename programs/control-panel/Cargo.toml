@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [[bin]]
-name = "settings"
+name = "control-panel"
 path = "src/main.rs"
 
 [dependencies]

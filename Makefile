@@ -92,6 +92,11 @@ TASKMANAGER_ELF = $(TASKMANAGER_DIR)/target/x86_64-unknown-none/release/taskmana
 TASKMANAGER_ENTRY = $(TASKMANAGER_DIR)/target/entry.o
 TASKMANAGER_RS_SOURCES = $(wildcard $(TASKMANAGER_DIR)/src/*.rs $(TASKMANAGER_DIR)/../sdk/src/*.rs $(TASKMANAGER_DIR)/../gui/src/*.rs)
 
+CONTROL_PANEL_DIR = programs/control-panel
+CONTROL_PANEL_ELF = $(CONTROL_PANEL_DIR)/target/x86_64-unknown-none/release/control-panel
+CONTROL_PANEL_ENTRY = $(CONTROL_PANEL_DIR)/target/entry.o
+CONTROL_PANEL_RS_SOURCES = $(wildcard $(CONTROL_PANEL_DIR)/src/*.rs $(CONTROL_PANEL_DIR)/../sdk/src/*.rs $(CONTROL_PANEL_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES) $(SETTINGS_SOURCES)
+
 TOP_DIR = programs/top
 TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
 TOP_ENTRY = $(TOP_DIR)/target/entry.o
@@ -409,6 +414,16 @@ $(TASKMANAGER_ENTRY): $(TASKMANAGER_DIR)/../sdk/src/entry.asm
 $(TASKMANAGER_ELF): $(TASKMANAGER_RS_SOURCES) $(TASKMANAGER_ENTRY) $(TASKMANAGER_DIR)/../sdk/linker.ld $(TASKMANAGER_DIR)/Cargo.toml $(TASKMANAGER_DIR)/Cargo.lock $(TASKMANAGER_DIR)/.cargo/config.toml
 	cd $(TASKMANAGER_DIR) && cargo build --release --locked
 
+.PHONY: control-panel_image
+control-panel_image: $(CONTROL_PANEL_ELF)
+
+$(CONTROL_PANEL_ENTRY): $(CONTROL_PANEL_DIR)/../sdk/src/entry.asm
+	mkdir -p $(CONTROL_PANEL_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(CONTROL_PANEL_ELF): $(CONTROL_PANEL_RS_SOURCES) $(CONTROL_PANEL_ENTRY) $(CONTROL_PANEL_DIR)/../sdk/linker.ld $(CONTROL_PANEL_DIR)/Cargo.toml $(CONTROL_PANEL_DIR)/Cargo.lock $(CONTROL_PANEL_DIR)/.cargo/config.toml
+	cd $(CONTROL_PANEL_DIR) && cargo build --release --locked
+
 .PHONY: top_image
 top_image: $(TOP_ELF)
 
@@ -652,3 +667,5 @@ clean:
 	rm -f $(MRUSTC_ENTRY)
 	cd $(TASKMANAGER_DIR) && cargo clean
 	rm -f $(TASKMANAGER_ENTRY)
+	cd $(CONTROL_PANEL_DIR) && cargo clean
+	rm -f $(CONTROL_PANEL_ENTRY)
