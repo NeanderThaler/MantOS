@@ -50,15 +50,6 @@ fn get_u16(input: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([input[offset], input[offset + 1]])
 }
 
-fn get_u32(input: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        input[offset],
-        input[offset + 1],
-        input[offset + 2],
-        input[offset + 3],
-    ])
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TxHeader {
     pub endpoint: u8,

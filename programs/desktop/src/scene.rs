@@ -60,6 +60,7 @@ pub enum Command {
     Notepad,
     FileExplorer,
     WifiSettings,
+    ControlPanel,
     /// Opens a shell that starts with this command.
     Program(&'static str),
     NextWindow,
@@ -106,6 +107,7 @@ pub(crate) const MENU: &[(&str, &str, Command)] = &[
     ("File Explorer", "", Command::FileExplorer),
     ("Text editor", "", Command::Program("edit")),
     ("Task Manager", "F1", Command::TaskManager),
+    ("Control Panel", "", Command::ControlPanel),
     ("Wi-Fi", "", Command::WifiSettings),
     ("Screen size", "", Command::Sizes),
     ("Leave desktop", "F10", Command::Leave),
@@ -488,7 +490,8 @@ impl Scene {
             | WindowKind::Notepad
             | WindowKind::FileExplorer
             | WindowKind::Wifi
-            | WindowKind::TaskManager => self.paint_gui(canvas, window),
+            | WindowKind::TaskManager
+            | WindowKind::ControlPanel => self.paint_gui(canvas, window),
         }
 
         if window.rect == self.area() {
@@ -743,6 +746,7 @@ impl Scene {
                 Command::FileExplorer => Some(WindowKind::FileExplorer),
                 Command::WifiSettings => Some(WindowKind::Wifi),
                 Command::TaskManager => Some(WindowKind::TaskManager),
+                Command::ControlPanel => Some(WindowKind::ControlPanel),
                 _ => None,
             };
             let available = kind.is_none() || self.can_open();
@@ -795,6 +799,7 @@ fn window_name(window: &Window) -> Label {
         WindowKind::FileExplorer => Label::new(format_args!("File Explorer")),
         WindowKind::Wifi => Label::new(format_args!("Wi-Fi")),
         WindowKind::TaskManager => Label::new(format_args!("Task Manager")),
+        WindowKind::ControlPanel => Label::new(format_args!("Control Panel")),
     }
 }
 
@@ -824,6 +829,8 @@ fn paint_icon<S: Surface>(
             WindowKind::Wifi => icons::WIFI_24,
             WindowKind::TaskManager if small => icons::TASK_MANAGER_16,
             WindowKind::TaskManager => icons::TASK_MANAGER_24,
+            WindowKind::ControlPanel if small => icons::CONTROL_PANEL_16,
+            WindowKind::ControlPanel => icons::CONTROL_PANEL_24,
         };
         icons::paint(canvas, x, y, icon, color, back);
         return;
@@ -854,6 +861,11 @@ fn paint_icon<S: Surface>(
         WindowKind::TaskManager => (
             Some(Rect::new(1, 2, 14, 12)),
             &[(4, 5, 2, 2), (8, 5, 6, 2), (4, 9, 2, 2), (8, 9, 4, 2), (4, 12, 2, 1)],
+        ),
+        WindowKind::ControlPanel => (
+            Some(Rect::new(1, 2, 14, 12)),
+            &[(3, 5, 10, 1), (3, 9, 10, 1), (3, 13, 10, 1),
+              (6, 4, 2, 3), (11, 8, 2, 3), (8, 12, 2, 3)],
         ),
     };
     let scaled = |value: i32| value * size / 16;
@@ -1479,6 +1491,7 @@ mod tests {
                 WindowKind::FileExplorer,
                 WindowKind::Wifi,
                 WindowKind::TaskManager,
+                WindowKind::ControlPanel,
             ] {
                 for pid in [1, 99999, u32::MAX] {
                     let window = Window {

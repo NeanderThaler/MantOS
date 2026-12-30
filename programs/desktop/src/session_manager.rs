@@ -58,18 +58,27 @@ pub enum WindowKind {
     FileExplorer,
     Wifi,
     TaskManager,
+    ControlPanel,
 }
 
 impl WindowKind {
     pub const fn is_gui(self) -> bool {
         matches!(
             self,
-            Self::Calculator | Self::Notepad | Self::FileExplorer | Self::Wifi | Self::TaskManager
+            Self::Calculator
+                | Self::Notepad
+                | Self::FileExplorer
+                | Self::Wifi
+                | Self::TaskManager
+                | Self::ControlPanel
         )
     }
 
     pub const fn needs_large_gui(self) -> bool {
-        matches!(self, Self::Notepad | Self::FileExplorer | Self::Wifi | Self::TaskManager)
+        matches!(
+            self,
+            Self::Notepad | Self::FileExplorer | Self::Wifi | Self::TaskManager | Self::ControlPanel
+        )
     }
 }
 

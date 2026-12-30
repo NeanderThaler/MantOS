@@ -209,6 +209,10 @@ def make_icons():
     task_manager += [polygon(rounded_path(x, y, x + 4, y + 4, 0.5)) for y in (7, 12, 17) for x in (5,)]
     task_manager += [polygon(rounded_path(11, y, 19, y + 2, 0.5)) for y in (7, 12, 17)]
     data += b"".join(coverage(size, size, task_manager, 24 / size) for size in (32, 48))
+    control_panel = lines(1.8, [(3, 6), (21, 6)], [(3, 12), (21, 12)], [(3, 18), (21, 18)])
+    control_panel += [polygon(rounded_path(x, y, x + 4, y + 4, 0.5))
+                      for x, y in ((7, 4), (13, 10), (9, 16))]
+    data += b"".join(coverage(size, size, control_panel, 24 / size) for size in (32, 48))
     return data
 
 
