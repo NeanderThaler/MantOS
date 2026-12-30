@@ -16,7 +16,7 @@ MantOS is a hobby operating system for two machines: the PC (x86-64) and the Ras
 | Modules that are restarted or replaced after a crash | yes | yes |
 | Tested | in QEMU | on the real board |
 
-Also on the PC: a text editor, a calculator, and a small Rust compiler.
+Also on the PC: a text editor, a calculator, a task manager, and a small Rust compiler.
 
 The [roadmap](%23documentation/roadmap.md) shows what comes next.
 

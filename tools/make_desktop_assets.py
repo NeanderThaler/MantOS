@@ -205,6 +205,10 @@ def make_icons():
     data += coverage(70, 36, [polygon(bolt), stroke(bolt + bolt[:1], 3, round_caps=True)], 0.5)
     folder = lines(1.8, [(2, 7), (10, 7), (12, 5), (22, 5), (22, 20), (2, 20), (2, 7)])
     data += b"".join(coverage(size, size, folder, 24 / size) for size in (32, 48))
+    task_manager = lines(1.8, rounded_path(2, 2, 22, 22, 2))
+    task_manager += [polygon(rounded_path(x, y, x + 4, y + 4, 0.5)) for y in (7, 12, 17) for x in (5,)]
+    task_manager += [polygon(rounded_path(11, y, 19, y + 2, 0.5)) for y in (7, 12, 17)]
+    data += b"".join(coverage(size, size, task_manager, 24 / size) for size in (32, 48))
     return data
 
 

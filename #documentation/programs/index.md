@@ -8,6 +8,7 @@ This section documents the source directories in [programs/](../../programs/). T
 | --- | --- | --- |
 | `desktop` | Separate user-mode graphical desktop and test window manager | [Desktop](desktop.md) |
 | `calculator` | Graphical decimal calculator hosted in a desktop window | [Calculator](calculator.md) |
+| `taskmanager` | Graphical process list and confirmed termination | [Task Manager](taskmanager.md) |
 | `notepad` | UTF-8 text editor with a read-only Markdown preview | [Notepad](notepad.md) |
 | `explorer` | Graphical folder navigation and read-only file preview | [File Explorer](explorer.md) |
 | `desktop-common` | Shared path, file-list and desktop drawing helpers | [File Explorer](explorer.md#shared-implementation) |
