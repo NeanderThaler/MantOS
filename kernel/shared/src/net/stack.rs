@@ -1028,6 +1028,18 @@ impl Stack {
         self.wall_now = micros;
     }
 
+    /// Sets the target's sources before an operation on the stack.
+    pub fn prepare(
+        &mut self,
+        random_source: fn() -> Option<u32>,
+        now: impl FnOnce() -> u64,
+        clock_us: impl FnOnce() -> u64,
+    ) {
+        self.set_random_source(random_source);
+        self.set_time(now());
+        self.set_clock_us(clock_us());
+    }
+
     /// Supplies the precise clock without changing the network's tick time.
     pub fn set_clock_us(&mut self, micros: u64) {
         self.wall_now = micros;
@@ -1173,6 +1185,13 @@ impl Stack {
     /// Whether programs should look at their connections again.
     pub fn take_event(&mut self) -> bool {
         core::mem::take(&mut self.event)
+    }
+
+    /// Tells the target about a new event, if there is one.
+    pub fn notify_event(&mut self, notify: impl FnOnce()) {
+        if self.take_event() {
+            notify();
+        }
     }
 
     /// The next frame for the adapter. Call [`frame_sent`](Self::frame_sent)
@@ -2915,6 +2934,39 @@ mod tests {
             "address: 1.2.3.256/24", "address: 1.2.3.4/31", "adress: 1.2.3.4/24"] {
             assert_eq!(NetworkConfig::parse(text, ME.mac).ok().map(|settings| settings.config), None, "{text}");
         }
+    }
+
+    #[test]
+    fn target_sources_are_prepared_in_order() {
+        let mut stack = std::boxed::Box::new(Stack::new());
+        let calls = std::cell::RefCell::new(Vec::new());
+        stack.prepare(
+            fixed_random,
+            || {
+                calls.borrow_mut().push("time");
+                123
+            },
+            || {
+                calls.borrow_mut().push("clock");
+                456_789
+            },
+        );
+        assert_eq!((stack.now, stack.wall_now), (123, 456_789));
+        assert_eq!(&*calls.borrow(), &["time", "clock"]);
+        assert_eq!(
+            stack.random_source.and_then(|source| source()),
+            Some(INITIAL_SEQUENCE)
+        );
+    }
+
+    #[test]
+    fn event_notification_is_consumed_once() {
+        let mut stack = std::boxed::Box::new(Stack::new());
+        stack.set_link(Link::Up);
+        let mut notifications = 0;
+        stack.notify_event(|| notifications += 1);
+        stack.notify_event(|| notifications += 1);
+        assert_eq!(notifications, 1);
     }
 
     #[test]
