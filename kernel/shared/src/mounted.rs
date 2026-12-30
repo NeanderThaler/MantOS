@@ -8,6 +8,8 @@ pub struct WithMount<F> {
     pub inner: F,
     name: &'static str,
     mounted: Option<&'static mut dyn FileSystem>,
+    identity_base: u64,
+    writable: bool,
 }
 
 impl<F> WithMount<F> {
@@ -16,11 +18,29 @@ impl<F> WithMount<F> {
             inner,
             name,
             mounted: None,
+            identity_base: 0,
+            writable: false,
         }
     }
 
     pub fn mount(&mut self, files: &'static mut dyn FileSystem) {
+        self.mount_with_policy(files, 0, true);
+    }
+
+    /// Offsets the mounted filesystem's file identities. The caller must
+    /// reserve a disjoint range for each mount, including previous mounts.
+    pub fn mount_with_policy(&mut self, files: &'static mut dyn FileSystem, base: u64, writable: bool) {
         self.mounted = Some(files);
+        self.identity_base = base;
+        self.writable = writable;
+    }
+
+    pub fn unmount(&mut self) {
+        self.mounted = None;
+    }
+
+    pub fn has_mount(&self) -> bool {
+        self.mounted.is_some()
     }
 
     fn is_routed(&self, path: &str) -> bool {
@@ -212,29 +232,33 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
     }
 
     fn write(&mut self, path: &str, input: &[u8]) -> bool {
+        let writable = self.writable;
         match self.route(path) {
-            Some((files, rest)) => files.write(rest, input),
+            Some((files, rest)) => writable && files.write(rest, input),
             None => self.inner.write(path, input),
         }
     }
 
     fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        let writable = self.writable;
         match self.route(path) {
-            Some((files, rest)) => files.append(rest, input),
+            Some((files, rest)) => writable && files.append(rest, input),
             None => self.inner.append(path, input),
         }
     }
 
     fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
+        let writable = self.writable;
         match self.route(path) {
-            Some((files, rest)) => files.write_at(rest, offset, input),
+            Some((files, rest)) => writable && files.write_at(rest, offset, input),
             None => self.inner.write_at(path, offset, input),
         }
     }
 
     fn identity(&mut self, path: &str) -> Option<u64> {
+        let base = self.identity_base;
         match self.route(path) {
-            Some((files, rest)) => files.identity(rest),
+            Some((files, rest)) => files.identity(rest)?.checked_add(base),
             None => self.inner.identity(path),
         }
     }
@@ -258,15 +282,17 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
     }
 
     fn create_directory(&mut self, path: &str) -> bool {
+        let writable = self.writable;
         match self.route(path) {
-            Some((files, rest)) => files.create_directory(rest),
+            Some((files, rest)) => writable && files.create_directory(rest),
             None => self.inner.create_directory(path),
         }
     }
 
     fn delete(&mut self, path: &str) -> bool {
+        let writable = self.writable;
         match self.route(path) {
-            Some((files, rest)) => files.delete(rest),
+            Some((files, rest)) => writable && files.delete(rest),
             None => self.inner.delete(path),
         }
     }
@@ -277,6 +303,9 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
             return false;
         }
         if from_routed {
+            if !self.writable {
+                return false;
+            }
             let path = to.strip_prefix('/').unwrap_or(to);
             let destination = path.split_once('/').map_or("", |(_, rest)| rest);
             return match self.route(from) {
@@ -288,8 +317,9 @@ impl<F: FileSystem> FileSystem for WithMount<F> {
     }
 
     fn set_length(&mut self, path: &str, length: u64) -> bool {
+        let writable = self.writable;
         match self.route(path) {
-            Some((files, rest)) => files.set_length(rest, length),
+            Some((files, rest)) => writable && files.set_length(rest, length),
             None => self.inner.set_length(path, length),
         }
     }
@@ -317,5 +347,29 @@ mod tests {
         let mut names = Vec::new();
         assert!(files.list("/", &mut |name, _| names.push(name.to_vec())));
         assert_eq!(names.last(), Some(&b"sd".to_vec()));
+    }
+
+    #[test]
+    fn mount_policy_blocks_mutations_and_changes_file_identity_on_remount() {
+        let mut files = WithMount::new(example_image(), "sata");
+        struct Fixture;
+        impl FileSystem for Fixture {
+            fn list(&mut self, _: &str, _: &mut dyn FnMut(&[u8], bool)) -> bool { false }
+            fn read(&mut self, _: &str, _: &mut [u8]) -> Option<usize> { None }
+            fn read_range(&mut self, _: &str, _: u64, _: &mut [u8]) -> Option<usize> { None }
+            fn is_file(&mut self, _: &str) -> bool { true }
+            fn is_directory(&mut self, _: &str) -> bool { false }
+            fn identity(&mut self, _: &str) -> Option<u64> { Some(7) }
+            fn write(&mut self, _: &str, _: &[u8]) -> bool { panic!("read-only write reached volume") }
+            fn delete(&mut self, _: &str) -> bool { panic!("read-only delete reached volume") }
+        }
+        files.mount_with_policy(Box::leak(Box::new(Fixture)), 100, false);
+        assert!(!files.write("/SATA/test", b"blocked"));
+        assert!(!files.delete("/sata/test"));
+        assert_eq!(files.identity("/sata/test"), Some(107));
+        files.unmount();
+        assert_eq!(files.identity("/sata/test"), None);
+        files.mount_with_policy(Box::leak(Box::new(Fixture)), 200, true);
+        assert_eq!(files.identity("/sata/test"), Some(207));
     }
 }

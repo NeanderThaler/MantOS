@@ -1,14 +1,17 @@
 # ping
 
-`ping [-c COUNT] ADDRESS|NAME` sends ICMP echo requests once per second. The
-default is four requests; `-c 0` runs until the process is interrupted. A name
-is resolved through the same DNS client as `nslookup`. Numeric IPv4 addresses
-are used directly.
+`ping [-6] [-c COUNT] ADDRESS|NAME` sends ICMP echo requests once per second. The
+default is four requests; `-c 0` runs until the process is interrupted. Numeric
+IPv4 and IPv6 addresses are used directly. For a name, `ping` requests an IPv4
+address (A) by default. Use `-6` to request an IPv6 address (AAAA) through the
+configured IPv4 DNS server. Off-link IPv6 targets use the router learned from advertisements.
 
 ```text
 ping 10.0.2.2
 ping -c 3 10.0.2.2
 ping -c 0 example.com
+ping -c 1 fe80::2
+ping -6 -c 1 printer.example
 ```
 
 A reply is printed with two decimal places in milliseconds, for example

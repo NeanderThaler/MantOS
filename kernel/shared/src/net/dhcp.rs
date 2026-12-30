@@ -58,6 +58,7 @@ pub struct Outbound<'a> {
 
 pub struct DhcpClient {
     mac: [u8; 6],
+    unicast_reply: bool,
     state: State,
     link_up: bool,
     xid: u32,
@@ -87,6 +88,7 @@ impl DhcpClient {
     pub const fn new(mac: [u8; 6]) -> Self {
         Self {
             mac,
+            unicast_reply: false,
             state: State::Off,
             link_up: false,
             xid: 0,
@@ -109,6 +111,12 @@ impl DhcpClient {
             send_source_ip: 0,
             send_destination_ip: 0,
         }
+    }
+
+    /// Allow the server to unicast its reply before the lease is configured.
+    pub const fn with_unicast_replies(mut self) -> Self {
+        self.unicast_reply = true;
+        self
     }
 
     pub const fn state(&self) -> State {
@@ -369,7 +377,7 @@ impl DhcpClient {
         buffer[1] = 1; // Ethernet
         buffer[2] = 6;
         put32(buffer, 4, xid)?;
-        put16(buffer, 10, 0x8000)?; // Ask for a broadcast reply.
+        put16(buffer, 10, if self.unicast_reply { 0 } else { 0x8000 })?;
         put32(buffer, 12, ciaddr)?;
         buffer[28..34].copy_from_slice(&mac);
         buffer[COOKIE_LEN - 4..COOKIE_LEN].copy_from_slice(&COOKIE);
@@ -864,6 +872,22 @@ mod tests {
         let mut client = DhcpClient::new(MAC);
         client.set_link(true, tick);
         client
+    }
+
+    #[test]
+    fn unicast_reply_preference_keeps_discover_and_request_broadcast() {
+        assert_eq!(&client_at(0).outbound().unwrap().payload[10..12], &[0x80, 0]);
+        let mut client = DhcpClient::new(MAC).with_unicast_replies();
+        client.set_link(true, 0);
+        let discover = client.take_outbound().unwrap();
+        assert_eq!(discover.destination_ip, BROADCAST_IP);
+        assert_eq!(&discover.payload[10..12], &[0, 0]);
+        let (offer, length) = reply(&client, 2, IP, SERVER);
+        deliver(&mut client, &offer, length, 1);
+        assert_eq!(client.state(), State::Requesting);
+        let request = client.outbound().unwrap();
+        assert_eq!(request.destination_ip, BROADCAST_IP);
+        assert_eq!(&request.payload[10..12], &[0, 0]);
     }
 
     fn option(output: &mut [u8], at: &mut usize, code: u8, value: &[u8]) {

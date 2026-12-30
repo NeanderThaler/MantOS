@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(rtl8188cus_wpa, feature(type_alias_impl_trait))]
 
 pub mod board;
 pub mod boot_selection;
