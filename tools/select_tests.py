@@ -91,7 +91,8 @@ def _for_path(path):
         return groups
     if path.startswith(("tools/pc_boot", "tools/pc_sata")):
         return {UNIT, PC_BUILD, PC_BOOT}
-    if path == "tools/qemu_regression_test.py":
+    if path in ("tools/qemu_regression_test.py", "tools/control_panel_qemu_test.py",
+                "tools/control_panel_qemu_test_test.py"):
         return {DOCS}
     if path in ("tools/qemu_regression.py", "tools/ping_qemu_test.py"):
         return {PC_BUILD, PC_REGRESSION}
