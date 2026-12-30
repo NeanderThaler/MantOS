@@ -66,6 +66,33 @@ fn names_are_unique_and_defaults_are_valid() {
 }
 
 #[test]
+fn query_keeps_prefix_matching_and_catalog_order() {
+    let names = |prefix| {
+        query(prefix)
+            .map(|setting| setting.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(""),
+        SETTINGS.iter().map(|setting| setting.name).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        names("network."),
+        [
+            "network.address",
+            "network.fallback",
+            "network.gateway",
+            "network.dns",
+            "network.time"
+        ]
+    );
+    assert_eq!(names("network.time"), ["network.time"]);
+    assert!(names("Network").is_empty());
+    assert!(names("time").is_empty());
+    assert!(names("network.time.extra").is_empty());
+}
+
+#[test]
 fn the_usb_settings_share_one_file() {
     let mut memory = Memory::default();
     change(&mut memory, &[("usb.write", Some("on"))]).unwrap();

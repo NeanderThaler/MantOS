@@ -320,44 +320,44 @@ mod tests {
         for registers in [(1, 0, 0), (0, 2, 0), (0, 0, 0x80), (0, 0, 8)] {
             assert!(!idle(registers.0, registers.1, registers.2));
         }
+    }
 
-        #[test]
-        fn a_busy_command_quarantines_the_port_without_touching_the_dma_buffer() {
-            let mut registers = [0u32; 32];
-            registers[(SSTS / 4) as usize] = 0x103;
-            registers[(CI / 4) as usize] = 1;
-            let mut drive = core::mem::ManuallyDrop::new(AhciDrive {
-                registers: registers.as_mut_ptr() as u64,
-                port: 31,
-                page: 0, // Intentionally unmapped in the host test.
-                sectors: 1,
-                writable: true,
-                failed: false,
-            });
-            assert_eq!(drive.write_sector_data(0, &[0x5a; 512]), Err(BlockError::WriteFailed));
-            assert!(drive.failed);
-            assert_ne!(QUARANTINED.load(Ordering::Relaxed) & (1 << 31), 0);
-            registers[(CI / 4) as usize] = 0;
-            assert_eq!(drive.write_sector_data(0, &[0xa5; 512]), Err(BlockError::WriteFailed));
-            assert_eq!(registers[(CI / 4) as usize], 0);
-        }
+    #[test]
+    fn a_busy_command_quarantines_the_port_without_touching_the_dma_buffer() {
+        let mut registers = [0u32; 32];
+        registers[(SSTS / 4) as usize] = 0x103;
+        registers[(CI / 4) as usize] = 1;
+        let mut drive = core::mem::ManuallyDrop::new(AhciDrive {
+            registers: registers.as_mut_ptr() as u64,
+            port: 31,
+            page: 0, // Intentionally unmapped in the host test.
+            sectors: 1,
+            writable: true,
+            failed: false,
+        });
+        assert_eq!(drive.write_sector_data(0, &[0x5a; 512]), Err(BlockError::WriteFailed));
+        assert!(drive.failed);
+        assert_ne!(QUARANTINED.load(Ordering::Relaxed) & (1 << 31), 0);
+        registers[(CI / 4) as usize] = 0;
+        assert_eq!(drive.write_sector_data(0, &[0xa5; 512]), Err(BlockError::WriteFailed));
+        assert_eq!(registers[(CI / 4) as usize], 0);
+    }
 
-        #[test]
-        fn teardown_leaves_the_dma_allocation_pinned_if_a_command_is_pending() {
-            let mut registers = [0u32; 32];
-            registers[(CI / 4) as usize] = 1;
-            registers[(CLB / 4) as usize] = 0x1234_5000;
-            drop(AhciDrive {
-                registers: registers.as_mut_ptr() as u64,
-                port: 30,
-                page: 0x1234_5000,
-                sectors: 1,
-                writable: true,
-                failed: true,
-            });
-            assert_eq!(registers[(CLB / 4) as usize], 0x1234_5000);
-            assert_ne!(QUARANTINED.load(Ordering::Relaxed) & (1 << 30), 0);
-        }
+    #[test]
+    fn teardown_leaves_the_dma_allocation_pinned_if_a_command_is_pending() {
+        let mut registers = [0u32; 32];
+        registers[(CI / 4) as usize] = 1;
+        registers[(CLB / 4) as usize] = 0x1234_5000;
+        drop(AhciDrive {
+            registers: registers.as_mut_ptr() as u64,
+            port: 30,
+            page: 0x1234_5000,
+            sectors: 1,
+            writable: true,
+            failed: true,
+        });
+        assert_eq!(registers[(CLB / 4) as usize], 0x1234_5000);
+        assert_ne!(QUARANTINED.load(Ordering::Relaxed) & (1 << 30), 0);
     }
 
     #[test]

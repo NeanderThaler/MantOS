@@ -6,6 +6,7 @@ use mantos_sdk as sdk;
 use sdk::service::{Error, Service};
 
 mod usb;
+mod wifi;
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
@@ -74,6 +75,17 @@ pub extern "C" fn app_main() -> u64 {
     // A program which is not the module must not get the device.
     if &name[..length] == b"usb-probe" {
         return usb::probe();
+    }
+    if &name[..length] == b"wifi-probe" {
+        let mut what = [0u8; 16];
+        let length = sdk::argument(1, &mut what).unwrap_or(0);
+        return wifi::probe(&what[..length]);
+    }
+    if &name[..length] == b"wifi" {
+        return match Service::register_module("wifi") {
+            Ok(service) => wifi::serve(service),
+            Err(_) => 1,
+        };
     }
     serve(version)
 }

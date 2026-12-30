@@ -5,6 +5,10 @@ AC 430 MU-MIMO (QCA9377). The proprietary inputs and outputs are **not stored in
 the MantOS repository**. A kernel built without them does not start the WLAN
 firmware.
 
+The driver runs either in the PC kernel, with the firmware built into it, or as
+the [module `wifi`](#the-driver-as-a-module-pc), which reads the firmware from
+two files.
+
 ## Sources and pinned hashes
 
 The conversion uses two inputs:
@@ -71,6 +75,55 @@ python3 tools/qca9377_firmware.py --offline
 The output directory is ignored by Git. Do not add the AVM ZIP, extracted
 `fwuAC430mu_*` files, `firmware.bin`, `board.bin`, or a kernel image containing
 them to a commit.
+
+## The driver as a module (PC)
+
+The module `wifi` does what the kernel's driver does: it scans and connects with
+WPA2, and [calls 84–87](syscalls.md) work the same for programs. There is no
+data path and no network adapter yet. The driver in the kernel stays until the
+module has proven itself; without `devices.yml` nothing changes.
+
+### Set up
+
+The module is on the system's disk as `/MantOS/kernel/current/wifi`, and once
+more as `/MantOS/kernel/fallback/wifi`, which the [manager](modules.md) starts
+after a failure; without it a module which fails stays off. Add:
+
+| File | Content |
+| --- | --- |
+| `/MantOS/conf/devices.yml` | `wifi: usb 057c:8602` |
+| `/MantOS/conf/modules.yml` | `wifi` in the list `modules` ([modules](modules.md)) |
+| `/MantOS/firmware/qca9377/firmware.bin` | the `firmware.bin` of the conversion above |
+| `/MantOS/firmware/qca9377/board.bin` | the `board.bin` of the conversion above, unchanged |
+
+The kernel reads `devices.yml` once, when it takes over the USB controller, and
+then leaves the stick alone. It still switches the stick from its storage mode
+(`057c:62ff`) to `057c:8602`. The firmware files are never part of MantOS; the
+module checks their size and format before an upload. While one is missing, the
+log names it, the status says "unavailable", and the module looks again every few
+seconds.
+
+### How it works
+
+- The module resets the stick before every upload, also the first one. Firmware
+  which still runs from before would otherwise not take a new one, and a second
+  upload over it can leave the stick stuck until it is plugged in again.
+- Only the module `wifi`, and only if `devices.yml` names it, may make
+  [call 140](syscalls.md). Every other program is refused.
+- The kernel keeps the password only until the module takes the command, and
+  wipes it. The module wipes it once the key is derived. The keys exist only in
+  the memory of the module; neither is written to the log.
+- A module which ends or crashes is forgotten: the status says "unavailable"
+  until its successor is ready, and the connection is gone. One which hangs is
+  ended by the manager after five seconds. A command which is not answered within
+  a minute ends with a device error.
+- A reset of the stick takes about 3 s when its firmware runs, and other programs
+  pause meanwhile. The log then shows `cannot read the device (port reset,
+  code 0), try 1` once; the second try succeeds.
+
+**Weak point:** any program may run `module replace wifi <file>` and would then
+get the stick and the next password. MantOS has no permissions yet, and any
+program can already reload the kernel.
 
 ## License and notice limitations
 

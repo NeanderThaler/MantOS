@@ -4,48 +4,26 @@
 //! address assignment and configuration parsing. No allocation is required.
 
 use mantos_core::hid::{find_boot_hids, HidConfigurations, HidError};
+pub use mantos_core::usb::DeviceDescriptor;
 
 use crate::usb::{Error, Host, Route, Setup, Speed};
 
 pub const MAX_CONFIGURATION_SIZE: usize = 256;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DeviceDescriptor {
-    pub usb: u16,
-    pub class: u8,
-    pub subclass: u8,
-    pub protocol: u8,
-    pub ep0_max_packet: u8,
-    pub vendor: u16,
-    pub product: u16,
-    pub configurations: u8,
-}
-
-impl DeviceDescriptor {
-    fn from_bytes(bytes: &[u8], speed: Speed) -> Result<Self, Error> {
-        if bytes.len() != 18 || bytes[0] != 18 || bytes[1] != 1 || bytes[17] == 0 {
-            return Err(Error::Descriptor);
-        }
-        let descriptor = Self {
-            usb: word(bytes, 2),
-            class: bytes[4],
-            subclass: bytes[5],
-            protocol: bytes[6],
-            ep0_max_packet: bytes[7],
-            vendor: word(bytes, 8),
-            product: word(bytes, 10),
-            configurations: bytes[17],
-        };
-        let valid_ep0 = match speed {
-            Speed::Low => descriptor.ep0_max_packet == 8,
-            Speed::Full => matches!(descriptor.ep0_max_packet, 8 | 16 | 32 | 64),
-            Speed::High => descriptor.ep0_max_packet == 64,
-        };
-        if !valid_ep0 || !(0x0100..0x0300).contains(&descriptor.usb) {
-            return Err(Error::Unsupported);
-        }
-        Ok(descriptor)
+fn parse_device_descriptor(bytes: &[u8], speed: Speed) -> Result<DeviceDescriptor, Error> {
+    let descriptor = DeviceDescriptor::from_bytes(bytes)?;
+    if bytes[0] != 18 || bytes[1] != 1 || bytes[17] == 0 {
+        return Err(Error::Descriptor);
     }
+    let valid_ep0 = match speed {
+        Speed::Low => descriptor.ep0_max_packet == 8,
+        Speed::Full => matches!(descriptor.ep0_max_packet, 8 | 16 | 32 | 64),
+        Speed::High => descriptor.ep0_max_packet == 64,
+    };
+    if !valid_ep0 || !(0x0100..0x0300).contains(&descriptor.usb) {
+        return Err(Error::Unsupported);
+    }
+    Ok(descriptor)
 }
 
 pub struct DeviceInfo {
@@ -569,7 +547,7 @@ impl PortDiscovery {
                     0,
                     &mut self.device,
                 )?;
-                let descriptor = DeviceDescriptor::from_bytes(&self.device, self.route.speed)?;
+                let descriptor = parse_device_descriptor(&self.device, self.route.speed)?;
                 crate::usb_diagnosis::with_log(|log| {
                     let speed = crate::usb_diagnosis::speed_code(self.route.speed);
                     log.device(

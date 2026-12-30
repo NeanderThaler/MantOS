@@ -128,6 +128,8 @@ def main():
                              "stays on")
     parser.add_argument("--g2d", action="store_true",
                         help="with --system: try the 2D accelerator first")
+    parser.add_argument("--repaint-timing", action="store_true",
+                        help="with --system: measure full desktop repaints")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out.resolve()
@@ -147,6 +149,8 @@ def main():
         os.environ["MANTOS_TAB_GAMMA"] = panel_gamma(args.gamma)
     if args.g2d:
         os.environ["MANTOS_TAB_G2D"] = "1"
+    if args.repaint_timing:
+        os.environ["MANTOS_TAB_REPAINT_TIMING"] = "1"
     if args.crash:
         if not args.system:
             parser.error("--crash needs --system")

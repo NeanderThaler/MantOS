@@ -3,7 +3,7 @@
 use core::fmt::{self, Write};
 
 use mantos_sdk as sdk;
-use mantos_settings::{self as settings, Applies, Change, Kind, Setting, System, SETTINGS};
+use mantos_settings::{self as settings, Applies, Change, Kind, Setting, System};
 
 const USAGE: &str = "Usage: settings [list [START]]\n       settings info NAME\n       settings get NAME\n       settings set NAME VALUE [NAME VALUE]...\n       settings reset NAME...\nPut quotes around a value with spaces. In a list, put commas between the items.\n";
 /// A name and a value for each setting that a file can have, and the command.
@@ -79,7 +79,7 @@ fn show(setting: &'static Setting) -> i32 {
 fn list(start: &str) -> i32 {
     let mut status = 0;
     let mut found = false;
-    for setting in SETTINGS.iter().filter(|setting| setting.name.starts_with(start)) {
+    for setting in settings::query(start) {
         found = true;
         status |= show(setting);
     }

@@ -13,7 +13,7 @@ mod table;
 use core::fmt;
 
 pub use document::{Document, CAPACITY};
-pub use table::{find, Applies, Kind, Setting, SETTINGS};
+pub use table::{find, query, Applies, Kind, Setting, SETTINGS};
 
 use mantos_core::settings::INCOMPLETE;
 use mantos_sdk as sdk;

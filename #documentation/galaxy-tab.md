@@ -46,6 +46,8 @@ The test image of the accelerator (below) measures a copy scaled by two:
 
 Every 30 seconds the log says how long the desktop's drawing calls and the copies to the screen took (`UI: desktop drawn` and `shown`). A first picture of the desktop takes about 6 ms to draw and 4 ms to show; small changes such as the status in the taskbar take well below 1 ms.
 
+`build.py --system --repaint-timing` also measures each full desktop repaint, including the pointer, and adds `UI: desktop repainted` to the same 30-second report when calls occurred. Elapsed times use the kernel's wrapping microsecond clock; totals saturate instead of overflowing. The option is off by default. When enabled, the timer reads the clock twice per repaint and updates a fixed-size counter, without allocating or logging per repaint. These diagnostics describe kernel timing only; a build or emulator cannot establish real display performance.
+
 ## Buttons and touch
 
 The bottom 640 rows of the screen are a keyboard in the system's layout (German at first). It types the scancodes of a PC keyboard into the same queue as the Pi's USB keyboard, so the programs are the same binaries. Shift, Ctrl and AltGr count for the next key; Shift twice locks it. Backspace and the keys with arrows and pages repeat.
@@ -82,7 +84,9 @@ The command `battery` in a shell or over telnet shows the charge and what flows 
 
 The bootloader lets the charger take 475 mA from the cable, less than the running tablet needs. MantOS raises this and the charge current to the values of Samsung's kernel for a port which offers more (1000 mA) and for a wall charger (1800 mA from the cable, 2100 mA into the battery), and goes back when the cable is pulled or the fuel gauge is at 45 °C or more. The charge voltage is not touched.
 
-While the battery supplies the tablet, the screen comes on once at 10 % or less. At 2 % or 3.4 V for a minute MantOS switches the tablet off. It stays off until Power is pressed or a cable is plugged in, which starts it again. A PC port detected as a plain data port instead of a charging port keeps the bootloader's limit, and the running tablet then drains slowly despite the cable.
+While the battery supplies the tablet (negative average current), the screen comes on once at 10 % or less. The warning can come again after a reading of 13 % or more, even without charging. At 2 % or less, or 3.4 V or less, six consecutive discharging readings about 10 seconds apart switch the tablet off; a reading with non-negative current or outside those limits resets the sequence. If the combined battery and flow reading fails, that guard step is skipped. It stays off until Power is pressed or a cable is plugged in, which starts it again. A PC port detected as a plain data port instead of a charging port keeps the bootloader's limit, and the running tablet then drains slowly despite the cable.
+
+The host tests use fake readings and registers; they do not measure physical charging, temperature, or shutdown behavior.
 
 After 30 seconds without a touch or button the screen goes off: MantOS blanks the panel and takes its power ([display.rs](../kernel/arm/rust/src/tab/display.rs)), while programs, Wi-Fi, telnet and the web server go on. A button switches it on again, which takes about 0.4 s, and does nothing else. A touch does not: without power to the panel the touch controller reports no finger. The panel forgets its colours without power, so MantOS sends them again. They are computed for each single panel; read them once in LineageOS and give the file to `build.py --gamma`, without which the screen stays on:
 
@@ -146,15 +150,23 @@ The MantOS in the recovery partition is also the loader: when it boots, it reads
 
 A kernel image holds the Wi-Fi and system passwords it was built with, so whoever takes the card can read them.
 
-## A new kernel without flashing
+## Uploading a new kernel
 
-The running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
+By default, the running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
 
 ```sh
 py kernel/arm/tab/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env
 ```
 
-In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
+In the shell it is `kernel reload FILE [SHA256]`. This RAM-only flow does not write the card. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
+
+To upload the same image and stage it on the prepared card instead, add `--install`:
+
+```sh
+py kernel/arm/tab/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env --install
+```
+
+This runs `kernel install FILE`, which writes the image and reads it back. Only the explicit successful shell response is accepted; a rejected, missing or ambiguous response is an error. A successful install stages one trial at the next restart. It does not reload the running kernel, restart the tablet or make the new kernel active.
 
 `cat /tmp/previous.log` shows the end of the log of the run before, when no LineageOS ran in between: after a reload. It is not kept once that log has grown beyond 256 KiB and wrapped.
 
@@ -182,6 +194,21 @@ py -c "print(open('log.txt','rb').read().split(b'\0')[0].decode(errors='replace'
 
 The log is written once a second and when MantOS finishes. A watchdog reset loses the last second, and a crash report is not written, as memory cannot be trusted then; LineageOS still shows it.
 
+
+## LineageOS from recovery
+
+On 2026-12-30 the unchanged LineageOS boot image was started from `RECOVERY` on
+the SM-T805 ([#134](https://github.com/NeanderThaler/MantOS/issues/134)). Linux
+reported `bootmode=2`, the boot animation finished, and the same `/data` volume
+was mounted as on a normal boot. LineageOS joined the saved WPA2 network, got an
+IPv4 address on `wlan0`, and received all three replies from the gateway with
+ping bound to that interface.
+
+After the trial, the original recovery was restored and normal LineageOS boot
+was verified. Full-partition SHA-256 checks matched the original `BOOT` and
+`RECOVERY`. The microSD card was removed for the test. The default boot layout
+did not change; moving MantOS into `BOOT` is still tracked in
+[#141](https://github.com/NeanderThaler/MantOS/issues/141).
 
 ## Rules
 

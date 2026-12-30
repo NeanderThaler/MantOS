@@ -316,6 +316,7 @@ impl<P: Pages> AddressSpace<'_, P> {
     fn unmap_shared(&mut self, address: u32) -> bool { self.unmap_entry(address, true) }
 
     /// Adds the pages of stack that a program names but has not used yet.
+    #[cfg(test)]
     fn prepare_stack(&mut self, address: u64, length: usize) {
         self.prepare_stack_in_range(address, length, 0, 0);
     }

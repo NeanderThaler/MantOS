@@ -6,6 +6,7 @@
 //! combiner. The ARM generic timer is not used: on this chip its counter
 //! depends on the MCT, and the firmware need not have set its frequency.
 
+#[cfg(any(test, all(target_arch = "arm", feature = "tab")))]
 use super::gic::Gic;
 use super::Registers;
 
@@ -42,6 +43,7 @@ const TICK_INTERVAL: u32 = CLOCK_HZ / (TICK_COUNT + 1) / TICK_HZ;
 const WRITE_POLLS: u32 = 1_000_000;
 
 /// Starts the tick and enables its interrupt only after the timer accepted it.
+#[cfg(any(test, all(target_arch = "arm", feature = "tab")))]
 pub(crate) fn start_and_enable<D, G, C>(
     timer: &mut Mct<D>,
     controller: Option<&mut Gic<G, C>>,
