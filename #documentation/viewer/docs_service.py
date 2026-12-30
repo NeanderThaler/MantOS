@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import argparse
 import json
 import re
+import time
 
 VIEWER_DIR = Path(__file__).resolve().parent
 BASE_DIR = VIEWER_DIR.parent
@@ -404,6 +405,25 @@ class DocumentationHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         path = unquote(parsed.path)
 
+        if getattr(self.server, "showcase", False):
+            if path in ("/", "/status/", "/status"):
+                site = (REPO_ROOT / "www" / "index.html").read_bytes()
+                self.send_bytes(site.replace(b'<html lang="en">', b'<html lang="en" data-preview>'),
+                                "text/html; charset=utf-8")
+                return
+            if path == "/api/status":
+                # Preview fixture only. The guest uses its own system counters.
+                sample = int(time.monotonic() // 5)
+                self.send_json({
+                    "model": "Raspberry Pi 1 B+", "cpu": "ARM1176JZF-S", "arch": "ARMv6",
+                    "cores": 1, "mhz": 700, "uptime": 7200 + sample * 5, "processes": 12,
+                    "total": 512 << 20, "used": (184 + sample % 12) << 20,
+                    "cpuPercent": (12, 19, 14, 33, 24, 17)[sample % 6],
+                })
+                return
+            if path == "/docs/":
+                path = "/viewer.html"
+
         if path in ("/", "/viewer.html"):
             self.send_file(VIEWER_DIR / "viewer.html", "text/html; charset=utf-8")
             return
@@ -471,8 +491,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="port to listen on (default: 8000)")
+    parser.add_argument("--showcase", action="store_true", help="preview the website with this viewer at /docs/")
     args = parser.parse_args()
+    if args.showcase and args.host != "127.0.0.1":
+        parser.error("The showcase preview is local only")
     server = ThreadingHTTPServer((args.host, args.port), DocumentationHandler)
+    server.showcase = args.showcase
     print("MantOS documentation: http://%s:%d/" % (args.host, args.port), flush=True)
     print("Press Ctrl+C to stop.", flush=True)
     try:

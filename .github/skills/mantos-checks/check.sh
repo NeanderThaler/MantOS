@@ -31,6 +31,7 @@ host_checks() {
   tests kernel/shared
   tests kernel/x64
   tests drivers/qca9377
+  tests drivers/rtl8188cus
   run "PC kernel" make kernel64_image
   case "$mode" in pc-boot|pc-regression|pc-http) return ;; esac
   run "documentation and system calls" bash tools/run_tests.sh docs
@@ -77,6 +78,8 @@ pc_host_check() {
 pc_qemu_boot_check() {
   emulated traceback "$artifacts/pc-boot" "start of the PC in QEMU" python3 tools/pc_boot_qemu_test.py \
     --disk "$disk" --kernel kernel/x64/kernel64.bin --artifacts "$artifacts/pc-boot"
+  emulated traceback "$artifacts/pc-sata" "explicit SATA mounts in QEMU" python3 tools/pc_sata_qemu_test.py \
+    --disk "$disk"
 }
 
 pc_regression_check() {
@@ -180,6 +183,7 @@ auto_checks() {
     tests kernel/shared
     tests kernel/x64
     tests drivers/qca9377
+    tests drivers/rtl8188cus
     pc_host_check
     program_checks
   elif want pc-build; then

@@ -10,6 +10,7 @@ CHECK_ARM = Path(__file__).resolve().with_name("check_arm.py")
 CRATE_NAMES = (
     "lexopt_memchr",
     "serde_json_example",
+    "scoped_io",
     "regex_example",
     "pico_args_example",
 )
@@ -20,6 +21,9 @@ CRATE_CALLS = [
     ("expect", "cat < /usb/serde_json_example > /tmp/serde_json_example", ""),
     ("expect", "/tmp/serde_json_example /usb/std-crate-input.json", "serde_json MantOS 3\r\n"),
     ("expect", "rm /tmp/serde_json_example", ""),
+    ("expect", "cat < /usb/scoped_io > /tmp/scoped_io", ""),
+    ("expect", "/tmp/scoped_io /usb/std-crate-input.json 192.168.178.27:18081", "live I/O ok\r\nscoped I/O ok 3\r\n"),
+    ("expect", "rm /tmp/scoped_io", ""),
     ("expect", "cat < /usb/regex_example > /tmp/regex_example", ""),
     ("expect", "/tmp/regex_example", "regex true\r\n"),
     ("expect", "rm /tmp/regex_example", ""),
@@ -55,6 +59,7 @@ class FakeUser:
         return {
             "/tmp/stdtest time-test": "time sleep-ok wall-ok",
             "/tmp/stdtest process-test": "process ok",
+            "/tmp/stdtest upstream-test": self.upstream_output,
             "/tmp/stdtest catch-unwind-test": "catch unwind ok",
             "/tmp/stdtest thread-panic-join-test": "thread panic join ok",
             "/tmp/stdtest uncaught-thread-panic-test": "uncaught thread panic survived",
@@ -114,6 +119,7 @@ def load_checker(harness):
     native.device_tree = lambda: None
     system = types.ModuleType("check_system")
     system.PASSWORD = b""
+    system.NEIGHBOR = bytes([192, 168, 178, 27])
     system.StickUser = harness.stick_user
     system.System = harness.system
     system.make_usb_fat32 = harness.make_usb_fat32
@@ -131,6 +137,12 @@ class CheckArmTest(unittest.TestCase):
     def setUp(self):
         self.harness = Harness()
         self.checker = load_checker(self.harness)
+        self.network = self.checker.check_arm_network
+        self.checker.check_arm_network = mock.Mock()
+        names = [name for group in self.checker.upstream.CASES.values() for name in group]
+        self.harness.user.upstream_output = "".join(
+            f"upstream ok {name}\r\n" for name in names
+        ) + "upstream complete\r\n"
 
     def run_checker(self, crate_dir=None, missing=None):
         self.harness.calls.clear()
@@ -195,6 +207,25 @@ class CheckArmTest(unittest.TestCase):
             list(CRATE_NAMES),
         )
         self.assertEqual(self.crate_calls(), CRATE_CALLS)
+        self.checker.check_arm_network.assert_called_once_with(self.harness.user, self.checker.check_system)
+
+    def test_dns_success_without_requests_fails_and_detaches_handler(self):
+        self.checker.check_arm_network = self.network
+        with self.assertRaisesRegex(AssertionError, "missing DNS queries"):
+            self.run_checker()
+        self.assertIsNone(self.harness.user.udp_handler)
+        self.assertEqual(self.harness.process_calls, ["kill", "wait"])
+
+    def test_upstream_completion_without_all_cases_fails(self):
+        self.harness.user.upstream_output = "upstream complete\r\n"
+        with self.assertRaisesRegex(AssertionError, "incomplete Rust std test run"):
+            self.run_checker()
+        self.assertEqual(self.harness.process_calls, ["kill", "wait"])
+
+    def test_fault_after_upstream_completion_fails(self):
+        self.harness.user.upstream_output += "Program stopped by a fault\r\n"
+        with self.assertRaisesRegex(AssertionError, "incomplete Rust std test run"):
+            self.run_checker()
 
     def test_panic_checks_reject_wrong_status_and_fault(self):
         for command, diagnostic, status, crate_dir, wrong_status in (

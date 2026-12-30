@@ -5,6 +5,11 @@
 //! interrupts disabled, because programs and the network driver both use it.
 
 use core::ops::Range;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+#[path = "ipv6.rs"]
+mod ipv6;
+const EMPTY_IP: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+fn v4(ip: u32) -> IpAddr { Ipv4Addr::from(ip).into() }
 
 use super::dhcp::{self, DhcpClient};
 use super::frame::{self, Endpoint};
@@ -39,6 +44,7 @@ impl Config {
 /// Fixed or automatic network settings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NetworkConfig {
+    pub address6: Option<Ipv6Addr>,
     /// Without an address if that comes from DHCP.
     pub config: Config,
     pub automatic: bool,
@@ -52,7 +58,7 @@ pub struct NetworkConfig {
 
 impl NetworkConfig {
     pub const fn fixed(config: Config) -> Self {
-        Self { config, automatic: false, fallback: None, dns: 0, time: None }
+        Self { address6: None, config, automatic: false, fallback: None, dns: 0, time: None }
     }
 
     /// Asks DHCP servers for an address.
@@ -60,6 +66,7 @@ impl NetworkConfig {
         Self {
             config: Config { mac, ..Config::EMPTY },
             automatic: true,
+            address6: None,
             fallback,
             dns: 0,
             time: None,
@@ -86,11 +93,16 @@ impl NetworkConfig {
     /// Reads the text of `network.yml`. An error is the number of the line, or
     /// [`settings::INCOMPLETE`].
     pub fn parse(text: &str, mac: [u8; 6]) -> Result<Self, usize> {
+        let mut address6 = None;
         let (mut address, mut fallback, mut gateway, mut dns, mut time) =
             (None, None, None, None, None);
         // Returns whether the name comes for the first time.
         let mut set = |name: &str, value: &str| {
             Some(match (name, value) {
+                ("address6", _) => {
+                    let ip = value.strip_suffix("/64")?.parse::<Ipv6Addr>().ok()?;
+                    ipv6::unicast(ip) && address6.replace(ip).is_none()
+                }
                 ("address", "dhcp") => address.replace(None).is_none(),
                 ("address", _) => address.replace(Some(parse_network(value)?)).is_none(),
                 ("fallback", _) => fallback.replace(parse_network(value)?).is_none(),
@@ -109,7 +121,10 @@ impl NetworkConfig {
             ([name], Value::Text(value)) => set(name, value) == Some(true),
             _ => false,
         })?;
-        Self::combine(mac, address, fallback, gateway, dns, time).ok_or(settings::INCOMPLETE)
+        let mut config = Self::combine(mac, address, fallback, gateway, dns, time)
+            .ok_or(settings::INCOMPLETE)?;
+        config.address6 = address6;
+        Ok(config)
     }
 
     /// Checks that the values fit together. An address of `None` means DHCP.
@@ -303,7 +318,7 @@ struct Socket {
     connect_started: u64,
     state: TcpState,
     local_port: u16,
-    peer_ip: u32,
+    peer_ip: IpAddr,
     peer_mac: [u8; 6],
     peer_port: u16,
     peer_mss: usize,
@@ -342,7 +357,7 @@ impl Socket {
         connect_started: 0,
         state: TcpState::Closed,
         local_port: 0,
-        peer_ip: 0,
+        peer_ip: EMPTY_IP,
         peer_mac: [0; 6],
         peer_port: 0,
         peer_mss: 0,
@@ -378,7 +393,7 @@ impl Socket {
     /// the lengths are unused.
     fn clear(&mut self) {
         self.local_port = 0;
-        self.peer_ip = 0;
+        self.peer_ip = EMPTY_IP;
         self.peer_mac = [0; 6];
         self.peer_port = 0;
         self.peer_mss = 0;
@@ -406,7 +421,7 @@ impl Socket {
         if self.peer_mss == 0 {
             DEFAULT_TCP_MSS
         } else {
-            self.peer_mss.min(MAX_TCP_PAYLOAD)
+            self.peer_mss.min(if self.peer_ip.is_ipv6() { 1440 } else { MAX_TCP_PAYLOAD })
         }
     }
 
@@ -528,10 +543,10 @@ fn claim_socket(table: &mut [Socket], pid: u32) -> Option<usize> {
 }
 
 /// Reserves a socket for a new connection to whichever process listens on `port`.
-fn claim_for_listener(table: &mut [Socket], port: u16) -> Option<usize> {
+fn claim_for_listener(table: &mut [Socket], port: u16, v6: bool) -> Option<usize> {
     let listener = table
         .iter()
-        .position(|socket| socket.state == TcpState::Listening && socket.local_port == port)?;
+        .position(|socket| socket.state == TcpState::Listening && socket.local_port == port && socket.peer_ip.is_ipv6() == v6)?;
     let waiting = table
         .iter()
         .filter(|socket| socket.pending == Some(listener) && socket.state != TcpState::Closed)
@@ -671,7 +686,7 @@ struct PingEntry {
     in_use: bool,
     owner: u32,
     identifier: u16,
-    address: u32,
+    address: IpAddr,
     requests: [PingRequest; PING_REQUESTS],
     next_request: usize,
     answers: [u16; PING_REQUESTS],
@@ -684,7 +699,7 @@ impl PingEntry {
         in_use: false,
         owner: 0,
         identifier: 0,
-        address: 0,
+        address: EMPTY_IP,
         requests: [PingRequest::EMPTY; PING_REQUESTS],
         next_request: 0,
         answers: [0; PING_REQUESTS],
@@ -692,7 +707,7 @@ impl PingEntry {
         answer_count: 0,
     };
 
-    fn start(&mut self, owner: u32, address: u32, identifier: u16) {
+    fn start(&mut self, owner: u32, address: IpAddr, identifier: u16) {
         *self = Self::EMPTY;
         self.in_use = true;
         self.owner = owner;
@@ -781,6 +796,7 @@ fn ping_message(identifier: u16, sequence: u16, reply: bool) -> [u8; 8 + PING_PA
 
 /// All zero at the start, so that it needs no space in the kernel image.
 pub struct Stack {
+    v6: ipv6::Interface,
     config: Config,
     sockets: [Socket; MAX_SOCKETS],
     udp_sockets: [udp::Socket; udp::MAX_SOCKETS],
@@ -816,6 +832,7 @@ impl Stack {
     pub const fn new() -> Self {
         Self {
             config: Config::EMPTY,
+            v6: ipv6::Interface::EMPTY,
             sockets: [Socket::EMPTY; MAX_SOCKETS],
             udp_sockets: [udp::Socket::EMPTY; udp::MAX_SOCKETS],
             pings: [PingEntry::EMPTY; MAX_PING],
@@ -854,12 +871,21 @@ impl Stack {
         self.config.netmask = 0;
         self.config.gateway = 0;
         self.queue.clear();
+        self.v6.queue_cleared();
         self.fallback_start = self.now;
         self.dhcp_bound = false;
     }
 
     fn drop_connections(&mut self) {
+        let down = self.link != Link::Up;
+        self.drop_matching(|ip| down || ip.is_ipv4());
+    }
+
+    fn drop_matching(&mut self, lost: impl Fn(IpAddr) -> bool) {
         for socket in &mut self.sockets {
+            if !lost(socket.peer_ip) {
+                continue;
+            }
             if !matches!(socket.state, TcpState::Closed | TcpState::Listening) {
                 let pending = socket.pending.is_some();
                 let connecting = socket.state == TcpState::SynSent;
@@ -906,6 +932,7 @@ impl Stack {
                 self.drop_connections();
                 self.neighbors.fill(Neighbor { ip: 0, mac: [0; 6] });
                 self.queue.clear();
+                self.v6.queue_cleared();
             }
             self.config = next;
             return;
@@ -963,8 +990,16 @@ impl Stack {
         self.configure_network(NetworkConfig::fixed(config));
     }
 
+    /// Switch adapters without carrying routes, queued frames or connections over.
+    pub fn replace_adapter(&mut self, settings: NetworkConfig) {
+        self.set_link(Link::Down);
+        self.lose_address();
+        self.configure_network(settings);
+    }
+
     pub fn configure_network(&mut self, settings: NetworkConfig) {
         let config = settings.config;
+        self.v6 = ipv6::Interface::new(config.mac, settings.address6);
         self.automatic = settings.automatic;
         self.fallback = settings.fallback;
         self.dns = settings.dns;
@@ -1017,6 +1052,11 @@ impl Stack {
     }
 
     pub fn set_link(&mut self, link: Link) {
+        if self.link == Link::Up && link != Link::Up {
+            self.v6.reset();
+            self.queue.clear();
+            self.drop_matching(|ip| ip.is_ipv6());
+        }
         self.event |= link != self.link;
         self.link = link;
         if self.automatic {
@@ -1030,6 +1070,7 @@ impl Stack {
             self.send_dhcp();
         }
         self.time.set_link(link == Link::Up, self.now);
+        self.advance6();
     }
 
     pub fn info(&self) -> Info {
@@ -1046,6 +1087,7 @@ impl Stack {
     /// Sets the time in ticks, before any other operation.
     pub fn set_time(&mut self, now: u64) {
         self.now = now;
+        self.advance6();
         self.advance_time();
         if self.automatic {
             self.advance_dhcp();
@@ -1146,6 +1188,7 @@ impl Stack {
 
     pub fn frame_sent(&mut self) {
         if self.queue.count != 0 {
+            self.v6.sent(self.queue.first, self.now);
             self.queue.pop();
             self.sent += 1;
         }
@@ -1253,6 +1296,10 @@ impl Stack {
 
     /// `local` is set for frames that this stack has sent to itself.
     fn handle_frame(&mut self, frame: &[u8], local: bool) {
+        if frame.len() >= 54 && get16(frame, 12) == 0x86dd {
+            self.receive6(frame, local);
+            return;
+        }
         if frame.len() < ETHERNET_HEADER || frame[..6] != [0xff; 6] && frame[..6] != self.config.mac {
             return;
         }
@@ -1322,7 +1369,7 @@ impl Stack {
         self.learn(ip.source_ip, source_mac);
         match ip.protocol {
             PROTOCOL_ICMP => self.handle_ping(ip.source_ip, ip.payload, source_mac),
-            PROTOCOL_TCP => self.handle_tcp(ip.source_ip, ip.payload, source_mac),
+            PROTOCOL_TCP => self.handle_tcp(v4(ip.source_ip), ip.payload, source_mac),
             PROTOCOL_UDP => self.handle_udp(ip.source_ip, ip.payload),
             _ => {}
         }
@@ -1402,7 +1449,7 @@ impl Stack {
         }
         match (message[0], message[1]) {
             (8, 0) => self.answer_ping_request(source_ip, message, source_mac),
-            (0, 0) => self.handle_ping_reply(source_ip, message),
+            (0, 0) => self.handle_ping_reply(v4(source_ip), message),
             _ => {}
         }
     }
@@ -1421,7 +1468,7 @@ impl Stack {
         });
     }
 
-    fn handle_ping_reply(&mut self, source_ip: u32, message: &[u8]) {
+    fn handle_ping_reply(&mut self, source_ip: IpAddr, message: &[u8]) {
         if message.len() != 8 + PING_PAYLOAD {
             return;
         }
@@ -1441,12 +1488,12 @@ impl Stack {
 
     /// Queues a segment with a part of the send buffer.
     fn send_segment(&mut self, index: usize, flags: u8, sequence: u32, data: Range<usize>) -> bool {
-        if self.automatic && self.config.ip == 0 {
+        if self.sockets[index].peer_ip.is_ipv4() && self.automatic && self.config.ip == 0 {
             return false;
         }
         let (config, id) = (self.config, self.next_packet_id());
         let socket = &self.sockets[index];
-        if socket.peer_ip == 0 || data.len() > MAX_TCP_PAYLOAD {
+        if socket.peer_ip.is_unspecified() || data.len() > MAX_TCP_PAYLOAD {
             return false;
         }
         let length_limit = socket.mss();
@@ -1457,7 +1504,7 @@ impl Stack {
         let window = socket.window();
         let queued = self.queue.push(|frame| {
             let length = TCP_HEADER + payload.len();
-            let start = write_headers(frame, &config, socket.peer_mac, socket.peer_ip, PROTOCOL_TCP, id, length)?;
+            let start = self.v6.tcp_header(frame, &config, socket.peer_mac, socket.peer_ip, id, length)?;
             let segment = &mut frame[start..start + length];
             segment[..TCP_HEADER].fill(0);
             put16(segment, 0, socket.local_port);
@@ -1468,7 +1515,7 @@ impl Stack {
             segment[13] = flags;
             put16(segment, 14, window as u16);
             segment[TCP_HEADER..].copy_from_slice(payload);
-            let sum = checksum::tcp(config.ip, socket.peer_ip, segment);
+            let sum = self.v6.tcp_sum(config.ip, socket.peer_ip, segment);
             put16(segment, 16, sum);
             Some(start + length)
         });
@@ -1482,7 +1529,7 @@ impl Stack {
     /// Queues the confirmation of an end for a connection that has no slot any more.
     fn confirm_end(
         &mut self,
-        ip: u32,
+        ip: IpAddr,
         mac: [u8; 6],
         ports: (u16, u16),
         sequence: u32,
@@ -1490,7 +1537,7 @@ impl Stack {
     ) {
         let (config, id) = (self.config, self.next_packet_id());
         self.queue.push(|frame| {
-            let start = write_headers(frame, &config, mac, ip, PROTOCOL_TCP, id, TCP_HEADER)?;
+            let start = self.v6.tcp_header(frame, &config, mac, ip, id, TCP_HEADER)?;
             let segment = &mut frame[start..start + TCP_HEADER];
             segment.fill(0);
             put16(segment, 0, ports.0);
@@ -1499,7 +1546,7 @@ impl Stack {
             put32(segment, 8, acknowledgment);
             segment[12] = 5 << 4;
             segment[13] = TCP_ACK;
-            let sum = checksum::tcp(config.ip, ip, segment);
+            let sum = self.v6.tcp_sum(config.ip, ip, segment);
             put16(segment, 16, sum);
             Some(start + TCP_HEADER)
         });
@@ -1597,13 +1644,19 @@ impl Stack {
         let ip = self.sockets[index].peer_ip;
         if self.sockets[index].last_packet == LastPacket::Arp
             && self.sockets[index].peer_mac == [0; 6]
-            && self.known_mac(self.next_hop(ip)).is_none()
+            && match ip {
+                IpAddr::V4(ip) => self.known_mac(self.next_hop(ip.into())).is_none(),
+                IpAddr::V6(ip) => self.v6.lookup(ip).is_none(),
+            }
             && self.now.wrapping_sub(self.sockets[index].last_tick) < RETRANSMIT_TICKS
         {
             return;
         }
         let retry = self.sockets[index].last_packet == LastPacket::Syn;
-        let Some(mac) = self.resolve(ip) else {
+        let Some(mac) = (match ip {
+            IpAddr::V4(ip) => self.resolve(ip.into()),
+            IpAddr::V6(ip) => self.resolve6(ip),
+        }) else {
             self.sockets[index].last_packet = LastPacket::Arp;
             self.sockets[index].last_tick = self.now;
             return;
@@ -1674,9 +1727,6 @@ impl Stack {
             self.advance_dhcp();
         }
         self.advance_time();
-        if self.automatic && self.config.ip == 0 {
-            return;
-        }
         for index in 0..MAX_SOCKETS {
             let socket = &self.sockets[index];
             if socket.owner.is_none()
@@ -1687,7 +1737,7 @@ impl Stack {
                 continue;
             }
             if self.sockets[index].state == TcpState::SynSent {
-                if self.config.ip == 0 || self.link != Link::Up {
+                if socket.peer_ip.is_ipv4() && self.config.ip == 0 || self.link != Link::Up {
                     self.connect_failed(index, CONNECT_NO_ROUTE);
                     continue;
                 }
@@ -1720,7 +1770,7 @@ impl Stack {
     /// stays available. The normal retransmission timer resends a lost reply.
     fn open_connection(
         &mut self,
-        ip: u32,
+        ip: IpAddr,
         mac: [u8; 6],
         port: u16,
         local_port: u16,
@@ -1730,7 +1780,7 @@ impl Stack {
         let Some(initial) = self.initial_sequence() else {
             return;
         };
-        let Some(index) = claim_for_listener(&mut self.sockets, local_port) else {
+        let Some(index) = claim_for_listener(&mut self.sockets, local_port, ip.is_ipv6()) else {
             return;
         };
         let socket = &mut self.sockets[index];
@@ -1746,8 +1796,8 @@ impl Stack {
         self.send_flags(index, TCP_SYN | TCP_ACK, initial);
     }
 
-    fn handle_tcp(&mut self, source_ip: u32, segment: &[u8], source_mac: [u8; 6]) {
-        if segment.len() < TCP_HEADER || checksum::tcp(source_ip, self.config.ip, segment) != 0 {
+    fn handle_tcp(&mut self, source_ip: IpAddr, segment: &[u8], source_mac: [u8; 6]) {
+        if segment.len() < TCP_HEADER || self.v6.tcp_sum(self.config.ip, source_ip, segment) != 0 {
             return;
         }
         let header_length = usize::from(segment[12] >> 4) * 4;
@@ -1931,7 +1981,9 @@ impl Stack {
             return ERROR;
         }
         let port = socket.local_port;
+        let family = socket.peer_ip;
         socket.clear();
+        socket.peer_ip = family;
         socket.local_port = port;
         socket.state = TcpState::Listening;
         0
@@ -1951,17 +2003,21 @@ impl Stack {
 
     /// Starts or queries an outgoing TCP connection without blocking.
     pub fn connect(&mut self, pid: u32, fd: u64, ip: u32, port: u16) -> i64 {
+        self.connect_ip(pid, fd, v4(ip), port)
+    }
+
+    pub fn connect_ip(&mut self, pid: u32, fd: u64, ip: IpAddr, port: u16) -> i64 {
         let Ok(index) = usize::try_from(fd) else {
             return INVALID;
         };
         if !self.sockets.get(index).is_some_and(|socket| socket.owner == Some(pid))
-            || ip == 0
+            || ip.is_unspecified()
             || port == 0
         {
             return INVALID;
         }
         if self.sockets[index].state == TcpState::SynSent
-            && (self.config.ip == 0 || self.link != Link::Up)
+            && (self.sockets[index].peer_ip.is_ipv4() && self.config.ip == 0 || self.link != Link::Up)
         {
             self.connect_failed(index, CONNECT_NO_ROUTE);
             return CONNECT_NO_ROUTE;
@@ -1993,10 +2049,10 @@ impl Stack {
         if socket.local_port != 0 {
             return ERROR;
         }
-        let no_route = self.config.ip == 0
-            || self.link == Link::Missing
-            || self.link == Link::Down
-            || !self.config.is_neighbor(ip) && self.config.gateway == 0;
+        let no_route = self.link != Link::Up || match ip {
+            IpAddr::V4(ip) => self.config.ip == 0 || !self.config.is_neighbor(ip.into()) && self.config.gateway == 0,
+            IpAddr::V6(ip) => !self.v6.routable(ip),
+        };
         if no_route {
             let socket = &mut self.sockets[index];
             socket.peer_ip = ip;
@@ -2119,7 +2175,7 @@ impl Stack {
 
     // --- Ping -----------------------------------------------------------
 
-    fn ping_entry(&mut self, pid: u32, address: u32) -> Option<usize> {
+    fn ping_entry(&mut self, pid: u32, address: IpAddr) -> Option<usize> {
         if let Some(index) = self.pings.iter().position(|entry| entry.in_use && entry.owner == pid) {
             if self.pings[index].address != address {
                 let identifier = self.next_ping_identifier();
@@ -2168,7 +2224,7 @@ impl Stack {
                 return ERROR;
             }
         }
-        let Some(index) = self.ping_entry(pid, address) else {
+        let Some(index) = self.ping_entry(pid, v4(address)) else {
             return ERROR;
         };
         let (identifier, requested) = {
@@ -2180,7 +2236,7 @@ impl Stack {
         }
         if address == self.config.ip {
             let reply = ping_message(identifier, sequence, true);
-            self.handle_ping_reply(address, &reply);
+            self.handle_ping_reply(v4(address), &reply);
             return 0;
         }
         let Some(mac) = self.resolve(address) else {
@@ -2223,14 +2279,14 @@ impl Stack {
         }
         let peer = (datagram.source_ip, datagram.source_port);
         let bound = |socket: &&mut udp::Socket, peer| {
-            socket.in_use
+            socket.in_use && !socket.v6
                 && socket.local_port == datagram.destination_port
                 && (socket.peer_ip, socket.peer_port) == peer
         };
         // A connected socket comes before one that takes datagrams from anyone.
         for wanted in [peer, (0, 0)] {
             if let Some(socket) = self.udp_sockets.iter_mut().find(|socket| bound(socket, wanted)) {
-                socket.enqueue(peer.0, peer.1, datagram.payload);
+                socket.enqueue(v4(peer.0), peer.1, datagram.payload);
                 return;
             }
         }
@@ -2275,7 +2331,7 @@ impl Stack {
 
     pub fn udp_connect(&mut self, pid: u32, fd: u64, ip: u32, port: u16) -> i64 {
         match self.udp_socket(pid, fd) {
-            Some(socket) if ip != 0 && port != 0 => {
+            Some(socket) if !socket.v6 && ip != 0 && port != 0 => {
                 if socket.local_port == 0 {
                     return ERROR;
                 }
@@ -2294,6 +2350,10 @@ impl Stack {
         else {
             return INVALID;
         };
+        if socket.v6 {
+            let endpoint = (socket.local_port, socket.peer6, socket.peer_port);
+            return self.send_udp6(endpoint, bytes);
+        }
         let (local_port, ip, port) = (socket.local_port, socket.peer_ip, socket.peer_port);
         if local_port == 0 || ip == 0 || port == 0 {
             return ERROR;
@@ -2413,12 +2473,18 @@ mod tests {
         stack
     }
 
-    /// All queued frames.
+    // Router discovery runs independently of the exchanges under test.
+    fn solicitation(frame: &[u8]) -> bool {
+        get16(frame, 12) == 0x86dd && frame[20] == 58 && frame[54] == 133
+    }
+
     fn sent(stack: &mut Stack) -> Vec<Vec<u8>> {
         let mut frames = Vec::new();
         while let Some(frame) = stack.frame_to_send().map(<[u8]>::to_vec) {
             stack.frame_sent();
-            frames.push(frame);
+            if !solicitation(&frame) {
+                frames.push(frame);
+            }
         }
         frames
     }
@@ -2755,6 +2821,91 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_on_link_before_dhcp_echo_datagrams_and_streams() {
+        let mut a = stack();
+        let mut b = stack();
+        a.configure_network(NetworkConfig::automatic(ME.mac, None));
+        b.configure(Config { mac: PEER_MAC, ..ME });
+        a.set_link(Link::Up);
+        b.set_link(Link::Up);
+        sent(&mut a);
+        let (src, dst) = (a.address6(), b.address6());
+        assert_eq!(src, "fe80::ff:fe00:1".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(a.ping_send6(PID, dst, 42), WOULD_BLOCK);
+        let mut ns = sent(&mut a).pop().unwrap();
+        assert_eq!(&ns[..6], &[0x33, 0x33, 0xff, 0, 0, 5]);
+        assert_eq!(ns[54], 135);
+        for end in 0..ns.len() { b.receive_frame(&ns[..end]); }
+        ns[21] = 254;
+        b.receive_frame(&ns);
+        assert!(sent(&mut b).is_empty());
+        ns[21] = 255;
+        b.receive_frame(&ns);
+        let na = sent(&mut b).pop().unwrap();
+        assert_eq!(na[54], 136);
+        a.receive_frame(&na);
+        assert_eq!(a.ping_send6(PID, dst, 42), 0);
+        let mut echo = sent(&mut a).pop().unwrap();
+        echo[62] ^= 1;
+        b.receive_frame(&echo);
+        assert!(sent(&mut b).is_empty());
+        echo[62] ^= 1;
+        b.receive_frame(&echo);
+        a.receive_frame(&sent(&mut b).pop().unwrap());
+        assert_eq!(a.ping_receive(PID), 42);
+        let mut data = [0; 32];
+        let x = a.udp_open(PID) as u64;
+        let y = b.udp_open(PID) as u64;
+        assert_eq!(a.bind6(PID, x, src, 81), 0);
+        assert_eq!(b.bind6(PID, y, dst, 82), 0);
+        assert_eq!(a.udp_connect6(PID, x, dst, 82), 0);
+        assert_eq!(b.udp_connect6(PID, y, src, 81), 0);
+        assert_eq!(a.udp_connect(PID, x, PEER, 82), INVALID);
+        assert_eq!(a.udp_send(PID, x, &[0; 1453]), INVALID);
+        assert_eq!(a.udp_send(PID, x, b"hello"), 5);
+        let packet = sent(&mut a).pop().unwrap();
+        let mut bad = packet.clone();
+        bad[60..62].fill(0);
+        b.receive_frame(&bad);
+        assert_eq!(b.udp_receive(PID, y, &mut data), WOULD_BLOCK);
+        b.receive_frame(&packet);
+        assert_eq!(b.udp_receive6(PID, y, &mut data[..17]), INVALID);
+        assert_eq!(b.udp_receive6(PID, y, &mut data), 23);
+        assert_eq!(data[..16], src.octets());
+        assert_eq!(get16(&data, 16), 81);
+        assert_eq!(&data[18..23], b"hello");
+        let listener = b.open(PID) as u64;
+        assert_eq!(b.bind6(PID, listener, dst, 80), 0);
+        assert_eq!(b.listen(PID, listener), 0);
+        let client = a.open(PID) as u64;
+        assert_eq!(a.connect_ip(PID, client, dst.into(), 80), WOULD_BLOCK);
+        for _ in 0..2 {
+            for packet in sent(&mut a) { b.receive_frame(&packet); }
+            for packet in sent(&mut b) { a.receive_frame(&packet); }
+        }
+        let server = b.accept(PID, listener) as u64;
+        assert_eq!(b.peer6(PID, server).unwrap().0, src);
+        a.drop_connections(); // IPv4 changed, but the IPv6 stream must survive.
+        assert_eq!(a.send(PID, client, b"request"), 7);
+        for packet in sent(&mut a) { b.receive_frame(&packet); }
+        assert_eq!(b.receive(PID, server, &mut data), 7);
+        assert_eq!(&data[..7], b"request");
+        assert_eq!(b.send(PID, server, b"response"), 8);
+        for packet in sent(&mut b) { a.receive_frame(&packet); }
+        assert_eq!(a.receive(PID, client, &mut data), 8);
+        assert_eq!(&data[..8], b"response");
+    }
+
+    #[test]
+    fn ipv6_config_is_one_unicast_prefix() {
+        let settings = NetworkConfig::parse("address: dhcp\naddress6: fd42::1/64\n", ME.mac).unwrap();
+        assert_eq!(settings.address6.unwrap(), "fd42::1".parse::<Ipv6Addr>().unwrap());
+        for bad in ["ff02::1/64", "::/64", "::ffff:127.0.0.1/64", "fd42::1/48"] {
+            assert!(NetworkConfig::parse(&std::format!("address: dhcp\naddress6: {bad}\n"), ME.mac).is_err());
+        }
+    }
+
+    #[test]
     fn settings_are_read_from_text() {
         let text = "address: 192.168.178.36/24\r\n\ngateway: 192.168.178.1\n";
         let config = NetworkConfig::parse(text, ME.mac).ok().map(|settings| settings.config).unwrap();
@@ -2777,7 +2928,7 @@ mod tests {
         stack.receive_frame(&arp(PEER, PEER_MAC, ME.ip, 1));
         assert_eq!((stack.info().received, stack.info().sent), (1, 0));
         sent(&mut stack);
-        assert_eq!((stack.info().sent, stack.info().ip), (1, ME.ip));
+        assert_eq!((stack.info().sent, stack.info().ip), (2, ME.ip)); // RS and ARP reply
     }
 
     #[test]
@@ -3141,15 +3292,15 @@ mod tests {
         table[0].owner = Some(1);
         table[0].local_port = 80;
         table[0].state = TcpState::Listening;
-        assert!(claim_for_listener(&mut table, 23).is_none());
+        assert!(claim_for_listener(&mut table, 23, false).is_none());
         for _ in 0..MAX_PENDING {
-            let index = claim_for_listener(&mut table, 80).unwrap();
+            let index = claim_for_listener(&mut table, 80, false).unwrap();
             assert_eq!(table[index].owner, Some(1));
             table[index].state = TcpState::SynReceived;
         }
-        assert!(claim_for_listener(&mut table, 80).is_none());
+        assert!(claim_for_listener(&mut table, 80, false).is_none());
         table[1].state = TcpState::Closed;
-        assert_eq!(claim_for_listener(&mut table, 80), Some(1));
+        assert_eq!(claim_for_listener(&mut table, 80, false), Some(1));
     }
 
     #[test]
@@ -3342,7 +3493,7 @@ mod tests {
         }
         assert_eq!(stack.ping_send(MAX_PING as u32 + 1, PEER, 1), ERROR);
         assert_eq!(stack.ping_send(1, FAR, 2), WOULD_BLOCK);
-        assert_eq!(stack.pings[0].address, FAR);
+        assert_eq!(stack.pings[0].address, v4(FAR));
         assert!(stack.pings[0].requests.iter().all(|request| request.state == PING_FREE || request.sequence == 2));
         stack.release_process(1);
         assert_eq!(stack.ping_send(MAX_PING as u32 + 1, PEER, 1), 0);
@@ -3686,7 +3837,9 @@ mod tests {
             let Some(frame) = stack.frame_to_send() else {
                 return frames;
             };
-            frames.push(frame.to_vec());
+            if !solicitation(frame) {
+                frames.push(frame.to_vec());
+            }
             stack.frame_sent();
             assert!(frames.len() < 10, "the stack never runs out of frames");
         }

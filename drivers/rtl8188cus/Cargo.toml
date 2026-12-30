@@ -1,0 +1,11 @@
+[package]
+name = "mantos-rtl8188cus"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "rtl8188cus"
+path = "src/lib.rs"
+
+[dependencies]

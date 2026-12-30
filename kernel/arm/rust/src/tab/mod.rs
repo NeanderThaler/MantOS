@@ -7,6 +7,7 @@
 
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub(crate) mod board;
+pub mod audio;
 pub mod battery;
 pub mod battery_guard;
 pub mod buttons;
@@ -98,7 +99,7 @@ pub(crate) mod mock {
     use super::Registers;
 
     /// A register bank which remembers every write.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     pub struct Bank {
         pub values: BTreeMap<usize, u32>,
         pub writes: Vec<(usize, u32)>,

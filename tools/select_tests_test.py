@@ -22,6 +22,12 @@ class SelectTests(unittest.TestCase):
             ["docs", "unit", "pc-build", "pc-regression"],
         )
 
+    def test_a_pi_wifi_driver_change_leaves_the_pc_alone(self):
+        self.assertEqual(
+            select(["drivers/rtl8188cus/src/firmware.rs"]),
+            ["docs", "unit", "pi-build"],
+        )
+
     def test_a_tablet_change_needs_no_emulator(self):
         self.assertEqual(select(["kernel/arm/rust/src/tab/charger.rs"]), ["docs", "unit", "pi-build"])
 
@@ -33,6 +39,10 @@ class SelectTests(unittest.TestCase):
 
     def test_an_emulated_pc_check_brings_its_build(self):
         self.assertEqual(select(["tools/fetch_qemu_test.py"]), ["docs", "pc-build", "pc-http"])
+
+    def test_sata_transport_and_fixture_select_pc_boot(self):
+        for path in ("kernel/x64/src/drivers/ahci.rs", "tools/pc_sata_qemu_test.py"):
+            self.assertIn("pc-boot", select([path]))
 
     def test_a_program_of_the_pi_image_runs_on_both_machines(self):
         self.assertEqual(

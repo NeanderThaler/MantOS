@@ -5,6 +5,8 @@
 
 use crate::tcp;
 use alloc::{format, string::String, vec::Vec};
+use core::net::Ipv6Addr;
+
 const HEADER_LIMIT: usize = 8192;
 const MAX_REDIRECTS: usize = 5;
 const IDLE_TICKS: u64 = 3000;
@@ -71,19 +73,31 @@ impl Url {
                 None => (rest, String::from("/")),
             },
         };
-        let (host, port) = match authority.split_once(':') {
-            Some((host, port)) => {
-                let port = port.parse::<u16>().map_err(|_| Error::INVALID)?;
-                if port == 0 {
-                    return Err(Error::INVALID);
-                }
-                (host, port)
+        let (host, suffix) = if authority.starts_with('[') {
+            let end = authority.find(']').ok_or(Error::INVALID)?;
+            authority[1..end].parse::<Ipv6Addr>().map_err(|_| Error::INVALID)?;
+            (&authority[..=end], &authority[end + 1..])
+        } else {
+            let end = authority.find(':').unwrap_or(authority.len());
+            let (host, suffix) = authority.split_at(end);
+            if host.is_empty() || host.contains(['[', ']']) {
+                return Err(Error::INVALID);
             }
-            None => (authority, 80),
+            (host, suffix)
         };
-        if host.is_empty() {
-            return Err(Error::INVALID);
-        }
+        let port = if suffix.is_empty() {
+            80
+        } else {
+            let digits = suffix.strip_prefix(':').ok_or(Error::INVALID)?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Error::INVALID);
+            }
+            let port = digits.parse::<u16>().map_err(|_| Error::INVALID)?;
+            if port == 0 {
+                return Err(Error::INVALID);
+            }
+            port
+        };
         Ok(Self {
             host: String::from(host),
             port,
@@ -327,12 +341,39 @@ fn send_all(fd: u64, mut bytes: &[u8], last: &mut u64) -> Result<()> {
     Ok(())
 }
 
+fn request(url: &Url) -> String {
+    let port = if url.port == 80 {
+        String::new()
+    } else {
+        format!(":{}", url.port)
+    };
+    format!(
+        "GET {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: MantOS\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        url.path, url.host,
+    )
+}
+
 fn run(
     url: &Url,
+    ipv6_only: bool,
     limit: usize,
     progress: &mut dyn FnMut(usize, Option<u64>),
 ) -> Result<(Response, Vec<u8>)> {
-    let fd = tcp::open(&url.host, url.port).map_err(Error::connect)?;
+    let fd = if ipv6_only && !url.host.starts_with('[') {
+        let mut addresses = [Ipv6Addr::UNSPECIFIED; crate::dns::MAX_ADDRESSES];
+        let count = crate::dns::resolve6(&url.host, &mut addresses)
+            .map_err(|err| Error::connect(err.into()))?;
+        let mut result = Err(tcp::ConnectError::NoRoute);
+        for &address in &addresses[..count] {
+            result = tcp::open6(address, url.port);
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
+    } else {
+        tcp::open(&url.host, url.port)
+    }.map_err(Error::connect)?;
     let result = exchange(fd, url, limit, progress);
     let _ = crate::close(fd);
     result
@@ -344,15 +385,7 @@ fn exchange(
     limit: usize,
     progress: &mut dyn FnMut(usize, Option<u64>),
 ) -> Result<(Response, Vec<u8>)> {
-    let port = if url.port == 80 {
-        String::new()
-    } else {
-        format!(":{}", url.port)
-    };
-    let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: MantOS\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-        url.path, url.host,
-    );
+    let request = request(url);
     let mut last = crate::ticks();
     send_all(fd, request.as_bytes(), &mut last)?;
     let mut source = |output: &mut [u8]| loop {
@@ -388,11 +421,21 @@ fn exchange(
 pub fn get(
     text: &str,
     limit: usize,
+    progress: impl FnMut(usize, Option<u64>),
+) -> Result<(Response, Vec<u8>)> {
+    get_with_family(text, limit, false, progress)
+}
+
+/// With `ipv6_only`, resolve names through AAAA on every hop, including redirects.
+pub fn get_with_family(
+    text: &str,
+    limit: usize,
+    ipv6_only: bool,
     mut progress: impl FnMut(usize, Option<u64>),
 ) -> Result<(Response, Vec<u8>)> {
     let mut url = Url::parse(text)?;
     for _ in 0..=MAX_REDIRECTS {
-        let (response, body) = run(&url, limit, &mut progress)?;
+        let (response, body) = run(&url, ipv6_only, limit, &mut progress)?;
         match &response.location {
             Some(location) => url = url.follow(location)?,
             None => return Ok((response, body)),
@@ -461,6 +504,41 @@ mod tests {
             &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\na"[..],
         ] {
             assert!(parse(input, 3).is_err());
+        }
+    }
+
+    #[test]
+    fn ipv6_host_and_redirects() {
+        let url = Url::parse("http://[fe80::2]:8000/path").unwrap();
+        assert_eq!(url.host, "[fe80::2]");
+        assert!(request(&url).starts_with("GET /path HTTP/1.1\r\nHost: [fe80::2]:8000\r\n"));
+        let next = url.follow("other").unwrap();
+        assert_eq!(next.host, url.host);
+        assert_eq!(next.port, 8000);
+        let local = next.follow("//[::1]/").unwrap();
+        assert!(request(&local).contains("\r\nHost: [::1]\r\n"));
+        let v4 = local.follow("http://192.0.2.1:8080/").unwrap();
+        assert_eq!(v4.host, "192.0.2.1");
+        assert!(request(&v4).contains("\r\nHost: 192.0.2.1:8080\r\n"));
+    }
+
+    #[test]
+    fn invalid_ipv6_authorities() {
+        for bad in [
+            "fe80::2",
+            "[::1",
+            "[]",
+            "[name]",
+            "[127.0.0.1]",
+            "[::1]x",
+            "[::1]:",
+            "[::1]:0",
+            "[::1]:65536",
+            "[::1]:+80",
+            "[::1]:80:90",
+            "name]",
+        ] {
+            assert!(Url::parse(bad).is_err(), "{bad}");
         }
     }
 

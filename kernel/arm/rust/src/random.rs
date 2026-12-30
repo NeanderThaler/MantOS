@@ -67,6 +67,12 @@ pub fn random_word() -> Option<u32> {
         .then(|| u32::from_le_bytes(bytes))
 }
 
+#[cfg(rtl8188cus_wpa)]
+pub(crate) fn wifi_nonce() -> Option<[u8; 32]> {
+    let mut nonce = [0; 32];
+    random::fill(&mut nonce, &mut source, &mut || now().into()).then_some(nonce)
+}
+
 /// The system call. With `hardware_only` it fails instead of using the time.
 pub fn call(address: u64, length: u64, hardware_only: u64) -> u64 {
     // The source of the Pi is its generator; the tablet only has the time.

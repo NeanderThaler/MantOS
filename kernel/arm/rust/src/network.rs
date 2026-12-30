@@ -18,6 +18,15 @@ use crate::usb::Error;
 
 static mut STACK: Stack = Stack::new();
 static mut MAC: Option<[u8; 6]> = None;
+#[cfg(rtl8188cus_http)]
+static mut WIRED_SETTINGS: Option<NetworkConfig> = None;
+#[cfg(rtl8188cus_http)]
+static WIFI_SELECTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(rtl8188cus_http)]
+pub fn wifi_selected() -> bool {
+    WIFI_SELECTED.load(core::sync::atomic::Ordering::Relaxed)
+}
 
 /// Lets a program or the network thread use the stack.
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
@@ -55,10 +64,27 @@ pub unsafe fn configure(settings: &str, mac: Option<[u8; 6]>) {
             .ok()
             .map(NetworkConfig::with_default_time)
     });
+    #[cfg(rtl8188cus_http)]
+    { WIRED_SETTINGS = config; }
     match config {
         Some(config) => with_stack(|stack| stack.configure_network(config)),
         None => MAC = None,
     }
+}
+
+#[cfg(rtl8188cus_http)]
+pub(crate) fn select_wifi(config: Option<NetworkConfig>) {
+        with_stack(|stack| {
+            if let Some(settings) = config.or(unsafe { WIRED_SETTINGS }) {
+                stack.replace_adapter(settings);
+            } else {
+                stack.set_link(mantos_core::net::stack::Link::Down);
+            }
+            if config.is_some() {
+                stack.set_link(mantos_core::net::stack::Link::Up);
+            }
+            WIFI_SELECTED.store(config.is_some(), core::sync::atomic::Ordering::Relaxed);
+        });
 }
 
 /// Sleeps while other threads run.

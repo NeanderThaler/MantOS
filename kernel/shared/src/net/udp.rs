@@ -1,6 +1,7 @@
 //! Datagrams that wait for a program.
 
 pub use super::ipv4::MAX_PAYLOAD;
+use core::net::{IpAddr, Ipv4Addr};
 
 pub const MAX_SOCKETS: usize = 4;
 const QUEUE_SIZE: usize = 4;
@@ -9,7 +10,7 @@ const QUEUE_SIZE: usize = 4;
 struct Slot {
     payload: [u8; MAX_PAYLOAD],
     length: usize,
-    source_ip: u32,
+    source_ip: IpAddr,
     source_port: u16,
 }
 
@@ -17,13 +18,15 @@ impl Slot {
     const EMPTY: Self = Self {
         payload: [0; MAX_PAYLOAD],
         length: 0,
-        source_ip: 0,
+        source_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         source_port: 0,
     };
 }
 
 #[derive(Clone, Copy)]
 pub struct Socket {
+    pub(super) v6: bool,
+    pub(super) peer6: core::net::Ipv6Addr,
     pub(super) in_use: bool,
     pub(super) owner: u32,
     pub(super) local_port: u16,
@@ -40,6 +43,8 @@ impl Socket {
     }
 
     pub(super) const EMPTY: Self = Self {
+        v6: false,
+        peer6: core::net::Ipv6Addr::UNSPECIFIED,
         in_use: false,
         owner: 0,
         local_port: 0,
@@ -52,7 +57,7 @@ impl Socket {
 
     pub(super) fn enqueue(
         &mut self,
-        source_ip: u32,
+        source_ip: IpAddr,
         source_port: u16,
         payload: &[u8],
     ) -> bool {
@@ -69,7 +74,7 @@ impl Socket {
         true
     }
 
-    pub(super) fn receive(&mut self, output: &mut [u8]) -> Option<(usize, u32, u16)> {
+    pub(super) fn receive(&mut self, output: &mut [u8]) -> Option<(usize, IpAddr, u16)> {
         if self.count == 0 {
             return None;
         }
@@ -89,6 +94,8 @@ impl Socket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn v4(ip: u32) -> IpAddr { Ipv4Addr::from(ip).into() }
     use crate::net::ipv4::{parse, parse_udp, HEADER_LEN};
 
     const SOURCE: u32 = 0x0a00_0202;
@@ -204,12 +211,12 @@ mod tests {
         let mut socket = Socket::EMPTY;
         socket.in_use = true;
         assert!(socket.enqueue(
-            datagram.source_ip,
+            v4(datagram.source_ip),
             datagram.source_port,
             datagram.payload
         ));
         let mut output = [0u8; 3];
-        assert_eq!(socket.receive(&mut output), Some((3, SOURCE, 1234)));
+        assert_eq!(socket.receive(&mut output), Some((3, v4(SOURCE), 1234)));
         assert_eq!(&output, b"abc");
     }
 
@@ -217,20 +224,20 @@ mod tests {
     fn socket_queue_preserves_datagram_boundaries_and_metadata() {
         let mut socket = Socket::EMPTY;
         socket.in_use = true;
-        assert!(socket.enqueue(1, 2, b"abc"));
-        assert!(socket.enqueue(3, 4, b"de"));
+        assert!(socket.enqueue(v4(1), 2, b"abc"));
+        assert!(socket.enqueue(v4(3), 4, b"de"));
 
         let mut output = [0u8; 2];
         let (length, source_ip, source_port) = socket.receive(&mut output).unwrap();
         assert_eq!(length, 2);
         assert_eq!(&output, b"ab");
-        assert_eq!((source_ip, source_port), (1, 2));
+        assert_eq!((source_ip, source_port), (v4(1), 2));
 
         let mut output = [0u8; 8];
         let (length, source_ip, source_port) = socket.receive(&mut output).unwrap();
         assert_eq!(length, 2);
         assert_eq!(&output[..length], b"de");
-        assert_eq!((source_ip, source_port), (3, 4));
+        assert_eq!((source_ip, source_port), (v4(3), 4));
         assert!(socket.receive(&mut output).is_none());
     }
 
@@ -239,9 +246,9 @@ mod tests {
         let mut socket = Socket::EMPTY;
         socket.in_use = true;
         for _ in 0..QUEUE_SIZE {
-            assert!(socket.enqueue(1, 2, b"x"));
+            assert!(socket.enqueue(v4(1), 2, b"x"));
         }
-        assert!(!socket.enqueue(1, 2, b"x"));
+        assert!(!socket.enqueue(v4(1), 2, b"x"));
     }
 
     #[test]
@@ -255,6 +262,6 @@ mod tests {
         let mut socket = Socket::EMPTY;
         socket.in_use = true;
         let oversized = [0u8; MAX_PAYLOAD + 1];
-        assert!(!socket.enqueue(1, 2, &oversized));
+        assert!(!socket.enqueue(v4(1), 2, &oversized));
     }
 }
