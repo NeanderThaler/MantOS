@@ -49,6 +49,7 @@ SECTIONS = {
         "programs/console": "Console",
         "programs/top": "Process monitor",
         "programs/taskmanager": "Task Manager",
+        "programs/control-panel": "Control Panel",
         "programs/status": "Status display",
     },
     "Programs/Examples and tests": {

@@ -107,6 +107,15 @@ class DiskUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "newprogram"):
             make_disk.load_manifest(root)
 
+    def test_manifest_names_hyphenated_program_image_target(self):
+        root = self.root / "manifest-root"
+        (root / "tools").mkdir(parents=True)
+        (root / "programs" / "new-program").mkdir(parents=True)
+        (root / "Makefile").write_text("new-program_image:\n")
+        (root / "tools" / "pc_disk_manifest.json").write_text(json.dumps({"programs": []}))
+        with self.assertRaisesRegex(ValueError, "new-program"):
+            make_disk.load_manifest(root)
+
     def test_existing_output_is_refused_without_update_or_force(self):
         with self.assertRaisesRegex(ValueError, "refusing to replace"):
             make_disk.make_disk(self.root, self.image, self.root / "kernel", "test",

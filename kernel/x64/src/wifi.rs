@@ -3,31 +3,45 @@
 //! A call only notes what is wanted and reads what is known, so no program
 //! waits for the radio. The thread does the work.
 
+#[cfg(qca_firmware)]
 use core::fmt::Write;
 use core::mem::offset_of;
+#[cfg(qca_firmware)]
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(qca_firmware)]
 use mantos_core::blocks::order_for;
 use mantos_core::net::wpa::wipe;
 use mantos_core::runtime::Target;
 use mantos_core::sched::EVENT_OTHER;
 use mantos_core::switching::Threads;
 use mantos_core::wifi::{
-    WifiCredentials, WifiNetwork, WifiStatus, ERROR_DEVICE, ERROR_LINK_LOST, SECURITY_WPA2_PSK,
-    STATE_CONNECTED, STATE_CONNECTING, STATE_ERROR, STATE_IDLE, STATE_SCANNING,
-    STATE_UNAVAILABLE,
+    WifiCredentials, WifiNetwork, WifiStatus, SECURITY_WPA2_PSK, STATE_CONNECTED, STATE_CONNECTING,
+    STATE_ERROR, STATE_IDLE, STATE_SCANNING, STATE_UNAVAILABLE,
 };
+#[cfg(qca_firmware)]
+use mantos_core::wifi::{ERROR_DEVICE, ERROR_LINK_LOST};
 use mantos_core::wifi_control::{Command, Control, KEPT};
 use mantos_core::wifi_driver_abi::*;
 
+#[cfg(qca_firmware)]
 use qca9377::client::Service;
+#[cfg(qca_firmware)]
 use qca9377::session::Session;
-use qca9377::station::{Network, Networks, Station, MAX_NETWORKS};
+use qca9377::station::MAX_NETWORKS;
+#[cfg(qca_firmware)]
+use qca9377::station::{Network, Networks, Station};
 
 use crate::drivers::timer;
-use crate::drivers::xhci::{self, QcaTransport};
+use crate::drivers::xhci;
+#[cfg(qca_firmware)]
+use crate::drivers::xhci::QcaTransport;
+#[cfg(qca_firmware)]
 use crate::fault::Console;
-use crate::process::{physical, Pc};
+#[cfg(qca_firmware)]
+use crate::process::physical;
+use crate::process::Pc;
+#[cfg(qca_firmware)]
 use crate::random;
 use crate::sched;
 
@@ -37,6 +51,7 @@ const MODULE: &str = "wifi";
 
 /// What a station works with. It is too large for the kernel image, so it gets
 /// pages of its own once the firmware runs.
+#[cfg(qca_firmware)]
 struct Buffers {
     frame: [u8; 4096],
     messages: [[u8; 4096]; 4],
@@ -44,15 +59,19 @@ struct Buffers {
 }
 
 /// The firmware of the stick. Only the holder of `DRIVER_TAKEN` uses it.
+#[cfg(qca_firmware)]
 struct Driver {
     session: Option<Session<'static, QcaTransport>>,
 }
 
+#[cfg(qca_firmware)]
 static DRIVER_TAKEN: AtomicBool = AtomicBool::new(false);
+#[cfg(qca_firmware)]
 static mut DRIVER: Driver = Driver { session: None };
 
 /// The one lock of the driver and of the buffers which its station borrows.
 /// The console's `wifi` command and the Wi-Fi thread both take it.
+#[cfg(qca_firmware)]
 fn driver<R>(operation: impl FnOnce(&mut Driver) -> R) -> R {
     while DRIVER_TAKEN.swap(true, Ordering::Acquire) {
         sched::yield_now();
@@ -266,10 +285,12 @@ pub fn process_ended(id: u32) {
 }
 
 /// The lines of the driver which do not go through a writer.
+#[cfg(qca_firmware)]
 fn report(line: core::fmt::Arguments) {
     let _ = Console.write_fmt(line);
 }
 
+#[cfg(qca_firmware)]
 fn publish(session: &Session<'static, QcaTransport>) {
     let mut found = [WifiNetwork::EMPTY; KEPT];
     let count = session.found(&mut found);
@@ -277,6 +298,7 @@ fn publish(session: &Session<'static, QcaTransport>) {
 }
 
 /// Looks around. Errors are reported and returned.
+#[cfg(qca_firmware)]
 fn look(driver: &mut Driver) -> Result<(), i32> {
     let session = driver.session.as_mut().ok_or(ERROR_DEVICE)?;
     let result = session.look(&mut Console);
@@ -285,12 +307,14 @@ fn look(driver: &mut Driver) -> Result<(), i32> {
 }
 
 /// Connects with this password, which is wiped as soon as the key is derived.
+#[cfg(qca_firmware)]
 fn join(driver: &mut Driver, credentials: &mut WifiCredentials) -> Result<[u8; 6], i32> {
     let session = driver.session.as_mut().ok_or(ERROR_DEVICE)?;
     session.join(credentials, random::hardware_bytes, &mut Console)
 }
 
 /// Reads what the stick sends between requests.
+#[cfg(qca_firmware)]
 fn listen(driver: &mut Driver) {
     let Some(session) = driver.session.as_mut() else {
         return;
@@ -303,11 +327,13 @@ fn listen(driver: &mut Driver) {
 }
 
 /// Ends the work of the thread with this state.
+#[cfg(qca_firmware)]
 fn finish(serial: u32, state: u32, error: i32, active: Option<[u8; 6]>) {
     locked(|control| control.finish(serial, state, error, active));
     sched::notify(EVENT_OTHER);
 }
 
+#[cfg(qca_firmware)]
 extern "C" fn thread() {
     loop {
         let (command, serial, mut credentials) = locked(|control| control.take());
@@ -330,6 +356,7 @@ extern "C" fn thread() {
 }
 
 /// Scans again if the firmware already runs. `false` if it does not.
+#[cfg(qca_firmware)]
 pub fn rescan() -> bool {
     driver(|driver| {
         if driver.session.is_none() {
@@ -342,6 +369,7 @@ pub fn rescan() -> bool {
 
 /// Starts the interface of the firmware which has just been uploaded, looks
 /// around and starts the Wi-Fi thread.
+#[cfg(qca_firmware)]
 pub fn start_station() {
     static mut TRANSPORT: QcaTransport = QcaTransport;
     static mut MESSAGE_SERVICES: [Service; 4] = [Service::Other(0); 4];

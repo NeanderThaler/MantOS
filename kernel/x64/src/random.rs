@@ -31,6 +31,7 @@ fn hardware_word() -> Option<u64> {
 }
 
 /// Random bytes that are good enough for secret keys, or nothing.
+#[cfg(qca_firmware)]
 pub fn hardware_bytes(output: &mut [u8]) -> bool {
     for part in output.chunks_mut(32) {
         let Some(bytes) = hardware() else {
