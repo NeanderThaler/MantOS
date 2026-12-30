@@ -3,6 +3,8 @@
 //! The boot keyboard report contains a modifier bitmap and six usage IDs. The
 //! boot mouse report contains three buttons and signed X/Y displacements.
 
+use crate::usb::Descriptors;
+
 pub const BOOT_KEYBOARD_REPORT_LEN: usize = 8;
 pub const BOOT_MOUSE_REPORT_LEN: usize = 3;
 /// Eight modifier changes, six released keys, and six pressed keys at most.
@@ -220,20 +222,16 @@ pub fn find_boot_hids(configuration: &[u8]) -> Result<HidConfigurations, HidErro
         return Err(HidError::InvalidDescriptor);
     }
     let total = usize::from(word(configuration, 2));
-    let mut descriptors = &configuration[9..total];
+    let mut descriptors = Descriptors::new(&configuration[9..total]);
     let mut found = HidConfigurations::new();
     let mut current: Option<(u8, u8, u8, u8, u8)> = None;
     let mut candidate: Option<Candidate> = None;
     let mut input = None;
     let mut output = None;
 
-    while !descriptors.is_empty() {
-        let length = usize::from(descriptors[0]);
-        if length < 2 || length > descriptors.len() {
-            return Err(HidError::InvalidDescriptor);
-        }
-        let (descriptor, rest) = descriptors.split_at(length);
-        descriptors = rest;
+    while let Some(descriptor) = descriptors.next() {
+        let descriptor = descriptor.map_err(|_| HidError::InvalidDescriptor)?;
+        let length = descriptor.len();
         match descriptor[1] {
             4 if length == 9 => {
                 if let Some(candidate) = candidate.take() {

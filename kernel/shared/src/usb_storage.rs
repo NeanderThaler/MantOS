@@ -3,7 +3,7 @@
 //! The same for every controller: a [`Transport`] names the device and makes its
 //! transfers, a [`StorageHost`] moves them.
 
-use crate::usb::{Error, Setup};
+use crate::usb::{Descriptors, Error, Setup};
 
 const CBW_SIGNATURE: u32 = 0x4342_5355;
 const CSW_SIGNATURE: u32 = 0x5342_5355;
@@ -639,19 +639,15 @@ pub fn find_storage(
     let Some(bytes) = configuration.get(9..) else {
         return Ok(None);
     };
-    let mut offset = 0;
+    let mut descriptors = Descriptors::new(bytes);
     let mut active = false;
     let mut interface = 0;
     let mut input = 0;
     let mut output = 0;
     let mut input_packet = 0;
     let mut output_packet = 0;
-    while offset < bytes.len() {
-        let len = usize::from(bytes[offset]);
-        if len < 2 || offset + len > bytes.len() {
-            return Err(Error::Descriptor);
-        }
-        let descriptor = &bytes[offset..offset + len];
+    while let Some(descriptor) = descriptors.next() {
+        let descriptor = descriptor?;
         if descriptor[1] == 4 {
             if active && input != 0 && output != 0 {
                 return Ok(Some(Endpoints {
@@ -700,7 +696,6 @@ pub fn find_storage(
                 output_packet = usize::from(packet);
             }
         }
-        offset += len;
     }
     if active && input != 0 && output != 0 {
         return Ok(Some(Endpoints {
