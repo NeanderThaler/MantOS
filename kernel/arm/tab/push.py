@@ -1,9 +1,11 @@
-"""Sends a tablet boot image to a running MantOS and starts it.
+"""Uploads a tablet boot image to a running MantOS.
 
-    push.py IMAGE HOST [--env FILE]
+    push.py IMAGE HOST [--env FILE] [--install]
 
-Logs in over telnet, starts the file server in the background, uploads IMAGE
-to /tmp with HTTP PUT, and runs "kernel reload" with the image's SHA-256.
+By default, logs in over telnet, starts the file server in the background,
+uploads IMAGE to /tmp with HTTP PUT, and runs "kernel reload" with the image's
+SHA-256. With --install, runs "kernel install" instead and stages one trial at
+the next restart without reloading or restarting the running kernel.
 The password comes from MANTOS_PASSWORD or from MANTOS_PASSWORD=... in FILE.
 The password is never printed. Uses only the Python standard library.
 """
@@ -22,6 +24,10 @@ HTTP_PORT = 8080
 REMOTE_NAME = "kernel.img"
 REMOTE_PATH = f"/tmp/{REMOTE_NAME}"
 MAX_UPLOAD = 16 * 1024 * 1024
+INSTALL_SUCCESS = (
+    b"kernel: written to the card. It gets one trial start at the next boot "
+    b"from recovery."
+)
 IAC = 255
 
 
@@ -149,6 +155,24 @@ def upload(host, password, data):
         raise PushError(f"upload failed: {first.decode(errors='replace')} {body}")
 
 
+def install_kernel(sock):
+    command = f"kernel install {REMOTE_PATH}"
+    output = shell_command(sock, command, timeout=120)
+    lines = []
+    for line in output.replace(b"\r", b"").split(b"\n"):
+        line = line.strip()
+        if line.startswith(b"msh>"):
+            line = line[4:].lstrip()
+        if line and line != command.encode("ascii"):
+            lines.append(line)
+            print(line.decode("utf-8", "replace"))
+    if lines != [INSTALL_SUCCESS]:
+        raise PushError(
+            "kernel install failed or was not confirmed; do not assume the image was staged"
+        )
+    print("staged for one trial at the next restart; the running kernel is unchanged")
+
+
 def reload_kernel(sock, digest):
     sock.sendall(f"kernel reload {REMOTE_PATH} {digest}\r\n".encode("ascii"))
     data = b""
@@ -221,6 +245,8 @@ def main(argv=None):
     parser.add_argument("image", type=pathlib.Path)
     parser.add_argument("host")
     parser.add_argument("--env", type=pathlib.Path, help="file with MANTOS_PASSWORD=...")
+    parser.add_argument("--install", action="store_true",
+                        help="stage one trial on the card; do not reload or restart")
     args = parser.parse_args(argv)
     try:
         password = read_password(args.env)
@@ -233,12 +259,17 @@ def main(argv=None):
         try:
             start_fileserver(shell)
             upload(args.host, password, data)
-            print("uploaded; starting the new kernel")
-            reload_kernel(shell, digest)
+            if args.install:
+                print("uploaded; staging the image for one trial at the next restart")
+                install_kernel(shell)
+            else:
+                print("uploaded; starting the new kernel")
+                reload_kernel(shell, digest)
         finally:
             shell.close()
-        wait_for_new_kernel(args.host, password)
-        print("the new kernel runs")
+        if not args.install:
+            wait_for_new_kernel(args.host, password)
+            print("the new kernel runs")
     except (PushError, OSError) as error:
         print(f"push.py: {error}", file=sys.stderr)
         return 1
