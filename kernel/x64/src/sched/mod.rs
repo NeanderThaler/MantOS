@@ -189,6 +189,7 @@ pub fn spawn(entry: ThreadEntry) -> usize {
     switching::spawn::<Pc>(entry)
 }
 
+#[cfg(qca_firmware)]
 pub fn yield_now() {
     Pc::yield_now();
 }

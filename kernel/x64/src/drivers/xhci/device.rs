@@ -6,7 +6,9 @@
 
 use core::sync::atomic::{compiler_fence, Ordering};
 
-use mantos_core::usb::{Descriptors, Error, Setup};
+#[cfg(qca_firmware)]
+use mantos_core::usb::Setup;
+use mantos_core::usb::{Descriptors, Error};
 use mantos_core::usb_abi::{USB_ENDPOINTS, USB_TRANSFER_BYTES};
 
 use super::*;
@@ -541,6 +543,7 @@ impl Controller {
         Ok(pending.as_ref().is_some_and(|transfer| transfer.result.is_none()))
     }
 
+    #[cfg(qca_firmware)]
     fn send(&mut self, address: u8, data: &[u8]) -> Result<usize, Error> {
         if data.is_empty() || data.len() > USB_TRANSFER_BYTES || address & 0x80 != 0 {
             return Err(Error::Unsupported);
@@ -627,6 +630,7 @@ impl Controller {
 
     /// What has arrived at an input endpoint, if anything. The buffer is then
     /// queued again.
+    #[cfg(qca_firmware)]
     fn receive(&mut self, address: u8, data: &mut [u8]) -> Result<Option<usize>, Error> {
         self.listen(address)?;
         self.poll_inner();
@@ -645,6 +649,7 @@ impl Controller {
     }
 
     /// A vendor request of the kernel's driver.
+    #[cfg(qca_firmware)]
     fn vendor_request(
         &mut self,
         request: u8,
@@ -705,6 +710,7 @@ impl Device {
 }
 
 /// Lets the kernel's driver use the controller, unless a module has the device.
+#[cfg(qca_firmware)]
 fn with_kernel<R>(
     operation: impl FnOnce(&mut Controller) -> Result<R, Error>,
 ) -> Result<R, Error> {
@@ -725,8 +731,10 @@ fn with_kernel<R>(
 }
 
 /// Adapter between the hardware-independent QCA protocols and this controller.
+#[cfg(qca_firmware)]
 pub struct QcaTransport;
 
+#[cfg(qca_firmware)]
 impl qca9377::Transport for QcaTransport {
     type Error = Error;
 

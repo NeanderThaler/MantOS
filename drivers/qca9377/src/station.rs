@@ -56,7 +56,6 @@ const MAX_RSNE: usize = super::ieee80211::MAX_RSNE;
 const RSN_ELEMENT: u8 = 48;
 const MODE_11A: u32 = 0;
 const MODE_11G: u32 = 1;
-const HT40_PLUS: u32 = 1 << 6;
 const PASSIVE: u32 = 1 << 7;
 const ADHOC_ALLOWED: u32 = 1 << 8;
 const RADAR: u32 = 1 << 10;
