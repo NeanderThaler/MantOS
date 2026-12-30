@@ -1,0 +1,19 @@
+[package]
+name = "mantos-control-panel"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "settings"
+path = "src/main.rs"
+
+[dependencies]
+mantos-sdk = { path = "../sdk" }
+mantos-settings = { path = "../settings" }
+mantos-gui = { path = "../gui" }
+mantos-desktop-common = { path = "../desktop-common" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
