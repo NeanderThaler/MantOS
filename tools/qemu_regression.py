@@ -847,6 +847,119 @@ def _qemu_command(qemu, serial, disk, port, telnet_port, fileserver_port=None):
     ]
 
 
+def _check_wifi_module(qemu, run_dir, disk, port, telnet_port, timeout):
+    """Calls 84 to 87 with a module as driver: missing, answering, crashed and hung."""
+    copy = run_dir / "wifi.img"
+    shutil.copy(disk, copy)
+    for name, text in (("modules.yml", "modules:\n  - wifi\n"),
+                       ("devices.yml", "wifi: usb 0403:6001\n")):
+        (run_dir / name).write_text(text)
+        _mcopy(copy, str(run_dir / name), f"::/MantOS/conf/{name}")
+    # The test module answers in place of the driver.
+    module = Path(__file__).resolve().parents[1] / (
+        "programs/testmodule/target/x86_64-unknown-none/release/testmodule")
+    for folder in ("current", "fallback"):
+        _mcopy(copy, str(module), f"::/MantOS/kernel/{folder}/wifi")
+    serial = run_dir / "serial-wifi.log"
+    command = _qemu_command(qemu, serial, copy, port, telnet_port) + [
+        "-device", "qemu-xhci,id=xhci"]
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        _wait_serial(serial, process, time.monotonic() + timeout,
+                     lambda data: b"DHCP: lease acquired" in data, "the network")
+        with _telnet(telnet_port, 30) as shell:
+            def run_command(command):
+                shell.sendall(command + b"\r\n")
+                return _read_until(shell, b"msh> ")
+
+            def expect(arguments, expected, seconds=0):
+                deadline = time.monotonic() + seconds
+                while True:
+                    output = run_command(b"/bin/testmodule wifi-probe " + arguments)
+                    if expected in output:
+                        return
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f"{arguments!r} got {output!r}, not {expected!r}")
+                    time.sleep(0.5)
+
+            idle = b"wifi state 0 error 0 count 1 active -1"
+            join = b"join %s test-password"
+            run_command(b"module stop wifi")
+            expect(b"status", b"wifi state 5 error 0 count 0", 10)
+            expect(b"scan", b"wifi scan -1")
+            expect(join % b"fake", b"wifi join -1")
+            run_command(b"module start wifi")
+            expect(b"status", idle, 10)
+            expect(b"driver", b"wifi driver -2")
+            expect(join % b"fake", b"wifi join 0")
+            expect(b"status", b"wifi state 3 error 0 count 1 active 0", 10)
+            expect(b"join fake wrong-password", b"wifi join 0")
+            expect(b"status", b"wifi state 4 error -7", 10)
+            expect(b"scan", b"wifi scan 0")
+            expect(b"status", idle, 10)
+            print("PASS: calls 84 to 87 reach the module, and without it they are refused")
+            for name in (b"crash", b"hang"):
+                expect(join % name, b"wifi join 0")
+                # The manager starts another one, which knows nothing of before.
+                expect(b"status", idle, 20)
+            print("PASS: a module which crashes or hangs is forgotten and started again")
+            expect(join % b"mute", b"wifi join 0")
+            expect(b"status", b"wifi state 2")
+            start = time.monotonic()
+            # A minute of the guest's clock, which may run slowly under load.
+            expect(b"status", b"wifi state 4 error -3", 150)
+            print(f"the command ran out of time after {time.monotonic() - start:.0f} s")
+            expect(b"scan", b"wifi scan 0")
+            expect(b"status", idle, 10)
+            if b"test-password" in run_command(b"log"):
+                raise RuntimeError("a password got into the log")
+            print("PASS: a module which does not answer runs out of time")
+
+            def logged(text):
+                deadline = time.monotonic() + 15
+                while text not in run_command(b"log"):
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f"the log lacks {text!r}")
+                    time.sleep(0.5)
+
+            # The driver itself, which finds no firmware and then a wrong one.
+            run_command(b"module replace wifi /bin/wifidriver")
+            logged(b"firmware.bin is missing")
+            expect(b"status", b"wifi state 5", 10)
+            expect(b"scan", b"wifi scan -1")
+            run_command(b"mkdir /MantOS/firmware")
+            run_command(b"mkdir /MantOS/firmware/qca9377")
+            for name in (b"firmware.bin", b"board.bin"):
+                run_command(b"cp /hello.txt /MantOS/firmware/qca9377/" + name)
+            run_command(b"module stop wifi")
+            run_command(b"module start wifi")
+            run_command(b"module replace wifi /bin/wifidriver")
+            logged(b"board.bin is not the file it should be")
+            expect(b"status", b"wifi state 5")
+            print("PASS: the Wi-Fi driver names a missing or wrong firmware file")
+        _monitor(process, "quit")
+        process.wait(timeout=5)
+    except Exception:
+        if serial.exists():
+            print(serial.read_text(errors="replace")[-8000:])
+        raise
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+
+def _check_e1000e_ping(disk, kernel, qemu, run_dir):
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run([
+        sys.executable, str(root / "tools/ping_qemu_test.py"),
+        "--disk", str(disk), "--kernel", str(kernel),
+        "--program", str(root / "programs/ping/target/x86_64-unknown-none/release/ping"),
+        "--mcopy", MCOPY, "--qemu", qemu,
+        "--machine", "q35", "--nic", "e1000e",
+        "--run-dir", str(run_dir / "ping-e1000e"),
+    ], check=True)
+
+
 def _prepare_modules(disk, run_dir):
     root = Path(__file__).resolve().parents[1]
     subprocess.run(["make", "largetest_program"], cwd=root, check=True, stdout=subprocess.DEVNULL)
@@ -928,6 +1041,12 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
             process.wait(timeout=5)
             process.stdin.close()
             _check_usb_module(qemu, run_dir, copy, port, telnet_port, timeout)
+            return
+        if only == "wifi":
+            _monitor(process, "quit")
+            process.wait(timeout=5)
+            process.stdin.close()
+            _check_wifi_module(qemu, run_dir, copy, port, telnet_port, timeout)
             return
         if only == "watchdog":
             _monitor(process, "quit")
@@ -1042,6 +1161,7 @@ def run(disk, kernel, qemu, timeout, run_dir, artifact_dir=None, only=None):
         _check_watchdog(qemu, run_dir, copy, port, telnet_port, timeout)
         print("PASS: the watchdog ends a reloaded kernel which hangs")
         _check_usb_module(qemu, run_dir, copy, port, telnet_port, timeout)
+        _check_wifi_module(qemu, run_dir, copy, port, telnet_port, timeout)
         _write_startup_list(copy, run_dir)
         serial = run_dir / "serial-startup-list.log"
         command = _qemu_command(qemu, serial, copy, port, telnet_port)
@@ -1104,15 +1224,22 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per step")
     parser.add_argument("--artifacts", type=Path)
-    parser.add_argument("--only", choices=["reload", "watchdog", "usb"], help="run one check after the start")
+    parser.add_argument("--only", choices=["reload", "watchdog", "usb", "wifi"], help="run one check after the start")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mantos-regression-") as directory:
+        failed = False
         try:
             run(args.disk, args.kernel, args.qemu, args.timeout, Path(directory), args.artifacts, args.only)
-        except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.TimeoutExpired) as error:
-            print(f"FAIL: {error}", file=sys.stderr)
-            return 1
-    return 0
+        except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.SubprocessError) as error:
+            print(f"FAIL: regression: {error}", file=sys.stderr)
+            failed = True
+        if args.only is None:
+            try:
+                _check_e1000e_ping(args.disk, args.kernel, args.qemu, Path(directory))
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"FAIL: e1000e ping: {error}", file=sys.stderr)
+                failed = True
+        return 1 if failed else 0
 
 
 if __name__ == "__main__":

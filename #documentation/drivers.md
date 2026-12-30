@@ -27,7 +27,7 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
 - [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
 - [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever of the two adapters is there.
-- [drivers/qca9377](../drivers/qca9377/src/lib.rs): the driver of the [QCA9377 USB Wi-Fi stick](qca9377-firmware.md), a crate of its own without any part of a kernel, so that a program can use it later. It reaches the stick only through its `Transport` trait; [xhci/device.rs](../kernel/x64/src/drivers/xhci/device.rs) implements that for the PC kernel.
+- [drivers/qca9377](../drivers/qca9377/src/lib.rs): the driver of the [QCA9377 USB Wi-Fi stick](qca9377-firmware.md), a crate of its own without any part of a kernel, so that a program can use it as well. It reaches the stick only through its `Transport` trait; [xhci/device.rs](../kernel/x64/src/drivers/xhci/device.rs) implements that for the PC kernel, and the [module `wifi`](qca9377-firmware.md#the-driver-as-a-module-pc) through its [USB access](modules.md#a-usb-device-for-a-module-pc).
 - [xhci.rs](../kernel/x64/src/drivers/xhci.rs): USB 3 host controller of the PC, see below. Tested in QEMU, and on an Intel 8 series board with a USB mouse.
 - [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.

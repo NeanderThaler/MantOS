@@ -13,6 +13,50 @@ pub struct PciDevice {
     pub command: u16,
 }
 
+fn decode_memory_bar(low: u32, high: u32) -> Option<u64> {
+    if low & 1 != 0 {
+        return None;
+    }
+    let high = match low & 0x6 {
+        0x0 => 0,
+        0x4 => high,
+        _ => return None,
+    };
+    let address = u64::from(low & !0xf) | (u64::from(high) << 32);
+    (address != 0 && address & 0xfff == 0).then_some(address)
+}
+
+/// Returns the page-aligned BAR0 memory address, including a 64-bit upper half.
+pub fn memory_bar(device: &PciDevice) -> Option<u64> {
+    let high = if device.bar0 & 0x6 == 0x4 {
+        read32(device.bus, device.slot, device.function, 0x14)
+    } else {
+        0
+    };
+    decode_memory_bar(device.bar0, high)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_memory_bar;
+
+    #[test]
+    fn memory_bar_accepts_only_32_bit_and_64_bit_memory_encodings() {
+        assert_eq!(decode_memory_bar(0x0000_1000, 0), Some(0x1000));
+        assert_eq!(decode_memory_bar(0x0000_1000, u32::MAX), Some(0x1000));
+        assert_eq!(decode_memory_bar(0x0000_1004, 1), Some(0x1_0000_1000));
+        assert_eq!(decode_memory_bar(0x0000_1002, 0), None);
+        assert_eq!(decode_memory_bar(0x0000_1006, 0), None);
+        assert_eq!(decode_memory_bar(0x0000_1001, 0), None);
+    }
+
+    #[test]
+    fn memory_bar_rejects_zero_and_unaligned_addresses() {
+        assert_eq!(decode_memory_bar(0, 0), None);
+        assert_eq!(decode_memory_bar(0x0000_1010, 0), None);
+    }
+}
+
 fn address(bus: u8, slot: u8, function: u8, offset: u8) -> u32 {
     0x8000_0000
         | (u32::from(bus) << 16)
@@ -53,6 +97,7 @@ pub fn write32(bus: u8, slot: u8, function: u8, offset: u8, value: u32) {
 
 /// Forbids every device but the bridges to read or write memory by itself. A
 /// driver allows it again when it sets its device up.
+#[cfg(all(not(test), target_os = "none"))]
 pub fn stop_dma() {
     const COMMAND: u8 = 0x04;
     const BUS_MASTER: u16 = 1 << 2;

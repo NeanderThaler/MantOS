@@ -5,3 +5,5 @@
 It registers `test-module` through `Service::register_module`, reports ready, and answers requests. A normal request returns `current` or `fallback`, according to the build variant. `crash` exits with a fault status, `hang` busy-loops without a heartbeat, and `end` returns normally. The module name `never-ready` loops before registration. The service uses a 400-tick receive timeout and calls `alive` after each timeout.
 
 The PC disk test installs current and fallback copies under `/MantOS/kernel/current` and `/MantOS/kernel/fallback`. The Pi test image adds them only with `kernel/arm/rust/build.py --system --test-modules`; normal Pi images omit them.
+
+Run as module `wifi`, it answers [calls 84–87](../syscalls.md) without a stick: the name of the network to join chooses whether it answers, crashes, hangs or stays silent. `testmodule wifi-probe status|scan|driver` and `wifi-probe join <name> <password>` make those calls. The [PC regression](../../tools/qemu_regression.py) uses both.

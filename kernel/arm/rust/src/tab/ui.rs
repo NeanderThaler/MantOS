@@ -226,8 +226,12 @@ pub fn switch_screen(on: bool) -> bool {
 
 /// How long the desktop took to draw and the screen to show it.
 fn log_timing() {
-    let (drawing, showing) = picture::take_timing();
-    for (what, timing) in [("drawn", drawing), ("shown", showing)] {
+    let (drawing, showing, repainting) = picture::take_timing();
+    for (what, timing) in [
+        ("drawn", drawing),
+        ("shown", showing),
+        ("repainted", repainting),
+    ] {
         if timing.calls != 0 {
             log!(
                 "desktop {what}: {} times, {} ms in total, at most {} us",
