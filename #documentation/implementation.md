@@ -78,6 +78,10 @@ cargo test --target x86_64-unknown-linux-gnu
 
 A host C toolchain is needed for crates that link hosted tests. The hosted entry
 shims are not used by the freestanding `x86_64-unknown-none` release build.
+The existing shared and x64 host-test commands use a per-command Cargo workspace
+wrapper to deny Rust warnings only in `mantos-core` and `mantos64`; dependencies,
+programs, normal developer builds, and other configurations keep their usual
+warning behavior.
 
 From the repository root, run the complete host-side suite with:
 

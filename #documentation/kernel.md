@@ -43,6 +43,21 @@ See [Processes and threads](process.md) for scheduling and address spaces, and
 | [net/](../kernel/x64/src/net/) | PC network adapter and shared-stack integration |
 | [shell.rs](../kernel/x64/src/shell.rs) | Rust kernel shell and `K>` prompt |
 
+## Static stack-frame report
+
+Run `make pc-stack-report` to build the final PC kernel binary with the normal
+Cargo release configuration and print functions whose LLVM static frame is
+strictly larger than 4096 bytes. Cargo artifacts and the stack report use an
+isolated temporary directory, but Make can create its usual `entry.o`
+prerequisite. Default `kernel64_image` build flags and artifacts are unchanged.
+The report requires multiple final-codegen function records. Symbol names can be
+mangled.
+
+Each number is one function's static frame, not its total stack depth. Calls,
+interrupt handlers, dynamic stack allocations, and the boot stack are not added
+together, so the report does not prove that the reserved stack is sufficient.
+Functions with dynamic frames are excluded because their size is not static.
+
 ## Faults and panics
 
 Reports go to serial and VGA output. They include the exception name, vector,

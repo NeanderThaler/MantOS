@@ -10,6 +10,7 @@ fn main() {
 }
 
 mod app;
+mod editor;
 
 #[cfg(all(not(test), target_os = "none"))]
 use core::panic::PanicInfo;
