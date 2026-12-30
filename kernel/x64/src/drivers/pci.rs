@@ -53,6 +53,7 @@ pub fn write32(bus: u8, slot: u8, function: u8, offset: u8, value: u32) {
 
 /// Forbids every device but the bridges to read or write memory by itself. A
 /// driver allows it again when it sets its device up.
+#[cfg(all(not(test), target_os = "none"))]
 pub fn stop_dma() {
     const COMMAND: u8 = 0x04;
     const BUS_MASTER: u16 = 1 << 2;
