@@ -136,6 +136,8 @@ run_unit() {
     run_item unit/programs/sdk/python \
         python3 -m unittest discover -s programs/sdk/tests -p 'test_*.py'
     run_item unit/kernel/arm/rust-host arm_host_tests
+    run_item unit/kernel/arm/tab/push \
+        python3 -m unittest discover -s kernel/arm/tab -p 'push_test.py'
 }
 
 run_pc_build() {
