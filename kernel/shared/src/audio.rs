@@ -220,6 +220,7 @@ impl Audio {
         }
     }
 
+    #[cfg(test)]
     fn write(&mut self, index: usize, input: &[u8]) -> Result<u64, AudioError> {
         let (requested, accepted, frame_size) = {
             let stream = &self.streams[index];
