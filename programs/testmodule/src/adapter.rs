@@ -153,6 +153,7 @@ fn run(service: &Service, device: &Device, network: &Adapter) -> Result<(), i64>
 }
 
 /// Runs as the module named `adapter`; the USB device is its test wire.
+#[inline(never)]
 pub fn serve(service: Service) -> u64 {
     let device = match Device::open() {
         Ok(device) => device,
