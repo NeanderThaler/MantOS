@@ -67,6 +67,7 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(TABLET_PROGRAMS, set(names))
         self.assertEqual(select(["programs/desktop/src/main.rs"]), ["docs", "unit", "pc-build", "pi-build"])
         self.assertEqual(select(["programs/explorer/src/main.rs"]), ["docs", "unit", "pc-build", "pi-build"])
+        self.assertEqual(select(["programs/control-panel/src/main.rs"]), ["docs", "unit", "pc-build", "pi-build"])
         self.assertEqual(select(["programs/desktop-common/src/lib.rs"]), ["docs", "unit", "pc-build", "pi-build"])
 
     def test_an_unknown_path_runs_everything(self):

@@ -262,6 +262,10 @@ impl Desktop {
         self.open_gui_application("/bin/wifi", WindowKind::Wifi);
     }
 
+    fn open_control_panel(&mut self) {
+        self.open_gui_application("/bin/control-panel", WindowKind::ControlPanel);
+    }
+
     fn open_task_manager(&mut self) {
         let mut buffer = [0u8; 10];
         let Some(length) = decimal(sdk::getpid(), &mut buffer) else {
@@ -285,6 +289,7 @@ impl Desktop {
             Command::FileExplorer => self.open_file_explorer(),
             Command::WifiSettings => self.open_wifi_settings(),
             Command::TaskManager => self.open_task_manager(),
+            Command::ControlPanel => self.open_control_panel(),
             Command::Program(command) => self.open_shell(Some(command)),
             Command::NextWindow => windows.focus_next(),
             Command::NextLayout => windows.arrange_next(),
@@ -695,7 +700,8 @@ impl Desktop {
                 | WindowKind::Notepad
                 | WindowKind::FileExplorer
                 | WindowKind::Wifi
-                | WindowKind::TaskManager => {
+                | WindowKind::TaskManager
+                | WindowKind::ControlPanel => {
                     let content = gui_content(window.rect);
                     let size = (
                         content.width.max(1) as usize,
@@ -756,7 +762,8 @@ impl Desktop {
                 | WindowKind::Notepad
                 | WindowKind::FileExplorer
                 | WindowKind::Wifi
-                | WindowKind::TaskManager => self.read_gui(id),
+                | WindowKind::TaskManager
+                | WindowKind::ControlPanel => self.read_gui(id),
             }
             let running = sdk::find_process(u64::from(pid)).is_some_and(|process| {
                 matches!(
@@ -868,6 +875,15 @@ mod tests {
         assert!(crate::scene::MENU
             .iter()
             .any(|(_, key, command)| *key == "F1" && *command == Command::TaskManager));
+    }
+
+    #[test]
+    fn control_panel_has_a_menu_launcher() {
+        assert!(crate::scene::MENU.iter().any(|(name, _, command)| {
+            *name == "Control Panel" && *command == Command::ControlPanel
+        }));
+        assert!(WindowKind::ControlPanel.is_gui());
+        assert!(WindowKind::ControlPanel.needs_large_gui());
     }
 
     #[test]

@@ -38,7 +38,7 @@ def manifest_files(root, manifest):
 
 def load_manifest(root):
     manifest = json.loads((root / "tools/pc_disk_manifest.json").read_text(encoding="utf-8"))
-    targets = set(re.findall(r"^([A-Za-z0-9_]+)_image\s*:", (root / "Makefile").read_text(), re.M))
+    targets = set(re.findall(r"^([A-Za-z0-9_-]+)_image\s*:", (root / "Makefile").read_text(), re.M))
     expected = {name for name in targets if (root / "programs" / name).is_dir()}
     listed = {item["name"] for item in manifest["programs"]}
     missing = sorted(expected - listed)
