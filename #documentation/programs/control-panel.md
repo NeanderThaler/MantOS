@@ -1,14 +1,15 @@
 # Control Panel
 
-`control-panel` is a read-only graphical desktop application, not a shell. The desktop launches `/bin/control-panel` directly from the **Control Panel** menu item and hosts it in an ordinary movable, resizable, hideable, and closable window. The desktop remains the framebuffer owner.
+`control-panel` is a graphical desktop application, not a shell. The desktop launches `/bin/control-panel` directly from the **Control Panel** menu item and hosts it in an ordinary movable, resizable, hideable, and closable window. The desktop remains the framebuffer owner.
 
-The window searches the shared settings catalog by name and description. **All**, **Screen**, **Keyboard**, **Network**, **System**, and **Remote** categories narrow the results. Secret settings are never listed. The application only displays catalog information; it does not read or write configuration files and offers no setting changes. Use the [shell settings command](msh.md#settings) or [Settings](../settings.md) for changes.
+The window searches the shared settings catalog by name and description. **All**, **Screen**, **Keyboard**, **Network**, **System**, and **Remote** categories narrow the results. Secret settings are never listed. The keyboard layout (`keyboard.layout`) can be changed with its combo box and **Save**; all other settings remain read-only in this slice. Changes go through the shared settings read, validation, and write APIs. Read, write, and validation errors are shown next to the editor. A successful save applies the keyboard layout at once; if applying it fails, the window says that the value was saved but could not be applied. The **Applies** line shows the catalog's apply behavior for every setting. Use the [shell settings command](msh.md#settings) or [Settings](../settings.md) for other changes.
 
 ## Controls
 
 - Type in the search field to filter settings; **Clear** or **Escape** clears the search.
 - **Tab** moves between search, categories, and results. Arrow keys, **Home**, and **End** navigate the lists.
 - Click or tap a category or result. The mouse wheel scrolls the list under the pointer.
+- For **Keyboard layout**, choose `de` or `en` and activate **Save**. **Tab** moves from the results to the combo box and Save button; **Enter** opens or commits the combo box and activates Save.
 - The title bar provides the usual hide, fill, close, move, and resize controls.
 
 ## GUI and build
@@ -28,4 +29,4 @@ cd programs/control-panel
 cargo test --locked --target x86_64-unknown-linux-gnu
 ```
 
-Host tests cover searching, categories, keyboard and pointer navigation, hidden secrets, narrow layouts, and drawing. PC and tablet runtime behavior still needs the separate system checks.
+Host tests cover searching, categories, keyboard and pointer navigation, hidden secrets, narrow layouts, drawing, and the editor's read, write, validation, and apply results. PC and tablet runtime behavior still needs the separate system checks.

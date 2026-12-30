@@ -24,7 +24,20 @@ cd "$C" || exit 1
 host=x86_64-unknown-linux-gnu
 disk_targets=$(python3 -c 'import json; print(" ".join(x["target"] for x in json.load(open("tools/pc_disk_manifest.json"))["programs"]))')
 source "$skill/results.sh"
-tests() { run "tests $1" bash -c "cd $1 && cargo test --target $host --no-fail-fast"; }
+tests() {
+  local directory=$1
+  case "$directory" in
+    kernel/shared|kernel/x64)
+      chmod +x "$C/tools/rustc_kernel_warnings.sh"
+      run "tests $directory" env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC_WRAPPER \
+        RUSTC_WORKSPACE_WRAPPER="$C/tools/rustc_kernel_warnings.sh" \
+        bash -c "cd $directory && cargo test --target $host --no-fail-fast"
+      ;;
+    *)
+      run "tests $directory" bash -c "cd $directory && cargo test --target $host --no-fail-fast"
+      ;;
+  esac
+}
 
 host_checks() {
   case "$mode" in pi-*) return ;; esac

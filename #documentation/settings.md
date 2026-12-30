@@ -17,7 +17,7 @@ On the PC the files are on the disk. `make copystuff` copies the examples from [
 
 ## Change settings
 
-The read-only [Control Panel](programs/control-panel.md) shows the same catalog in a searchable graphical window. The [shell](programs/msh.md) knows every setting by a name, which is the file and the names in it:
+The [Control Panel](programs/control-panel.md) shows the same catalog in a searchable graphical window and currently edits only `keyboard.layout`; its other settings stay read-only there. The [shell](programs/msh.md) knows every setting by a name, which is the file and the names in it:
 
 ```text
 settings                                      all settings

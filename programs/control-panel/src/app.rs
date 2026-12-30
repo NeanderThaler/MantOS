@@ -8,7 +8,11 @@ use mantos_gui::LARGE_FRAME_SIZE;
 use mantos_gui::{Canvas, Input, Key, KeyDecoder, KeyEvent, ListView, Rect, Theme};
 #[cfg(all(not(test), target_os = "none"))]
 use mantos_sdk as sdk;
+#[cfg(any(test, target_os = "none"))]
+use mantos_settings::Files;
 use mantos_settings::{Kind, Setting, SETTINGS};
+
+use crate::editor::{Editor, MessageKind, EDIT_NAME};
 
 const DEFAULT_WIDTH: i32 = 640;
 const DEFAULT_HEIGHT: i32 = 520;
@@ -20,6 +24,9 @@ const CONTENT_Y: i32 = 100;
 const CATEGORY_ROW_HEIGHT: i32 = 24;
 const RESULT_ROW_HEIGHT: i32 = 28;
 const MAX_VISIBLE_ROWS: usize = 10;
+const DETAILS_HEIGHT: i32 = 124;
+const COMPACT_DETAILS_HEIGHT: i32 = 122;
+const MIN_CATEGORY_HEIGHT: i32 = CATEGORY_ROW_HEIGHT;
 const MAX_CANVAS_COMMANDS: usize = 2048;
 const SEARCH_CAPACITY: usize = 128;
 const CATEGORY_COUNT: usize = 6;
@@ -76,6 +83,8 @@ enum Focus {
     Search,
     Categories,
     Results,
+    Editor,
+    Save,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,6 +93,8 @@ enum MouseTarget {
     Clear,
     Category(usize),
     Result(usize),
+    Editor,
+    Save,
 }
 
 fn contains_ignore_ascii_case(text: &str, needle: &str) -> bool {
@@ -120,6 +131,9 @@ pub struct App {
     pressed: Option<MouseTarget>,
     result_count: usize,
     result_slots: [Option<&'static Setting>; SETTINGS.len()],
+    editor: Editor,
+    editor_dirty: bool,
+    save_requested: bool,
     canvas: Canvas<MAX_CANVAS_COMMANDS>,
     #[cfg(all(not(test), target_os = "none"))]
     frame: [u8; LARGE_FRAME_SIZE],
@@ -146,6 +160,9 @@ impl App {
             pressed: None,
             result_count: 0,
             result_slots: [None; SETTINGS.len()],
+            editor: Editor::empty(),
+            editor_dirty: false,
+            save_requested: false,
             canvas: Canvas::with_capacity(),
             #[cfg(all(not(test), target_os = "none"))]
             frame: [0; LARGE_FRAME_SIZE],
@@ -192,6 +209,38 @@ impl App {
         )
     }
 
+    fn editor_selected(&self) -> bool {
+        self.selected_setting()
+            .is_some_and(|setting| setting.name == EDIT_NAME)
+    }
+
+    fn details_reservation(&self) -> i32 {
+        if !self.editor_selected() {
+            return 0;
+        }
+        let available = (self.height - CONTENT_Y - MARGIN).max(0);
+        let (full, compact) = if self.wide() {
+            (
+                RESULT_ROW_HEIGHT + DETAILS_HEIGHT + GAP,
+                RESULT_ROW_HEIGHT + COMPACT_DETAILS_HEIGHT + GAP,
+            )
+        } else {
+            (
+                MIN_CATEGORY_HEIGHT + RESULT_ROW_HEIGHT + DETAILS_HEIGHT + 2 * GAP,
+                MIN_CATEGORY_HEIGHT + RESULT_ROW_HEIGHT + COMPACT_DETAILS_HEIGHT + 2 * GAP,
+            )
+        };
+        // The fallback must not remove the one row which opens the editor.
+        let compact = compact.max(RESULT_ROW_HEIGHT + COMPACT_DETAILS_HEIGHT + 2 * GAP);
+        if available >= full {
+            DETAILS_HEIGHT
+        } else if available >= compact {
+            COMPACT_DETAILS_HEIGHT
+        } else {
+            0
+        }
+    }
+
     fn category_area(&self) -> Rect {
         let width = (self.width - 2 * MARGIN).max(0);
         let available = (self.height - CONTENT_Y - MARGIN).max(0);
@@ -203,7 +252,12 @@ impl App {
                 available.min(CATEGORY_COUNT as i32 * CATEGORY_ROW_HEIGHT),
             )
         } else {
-            let height = (available / 2).min(CATEGORY_COUNT as i32 * CATEGORY_ROW_HEIGHT);
+            let mut height = (available / 2).min(CATEGORY_COUNT as i32 * CATEGORY_ROW_HEIGHT);
+            let reservation = self.details_reservation();
+            if reservation > 0 {
+                let maximum = (available - RESULT_ROW_HEIGHT - reservation - 2 * GAP).max(0);
+                height = height.min(maximum);
+            }
             Rect::new(MARGIN, CONTENT_Y, width, height)
         }
     }
@@ -212,25 +266,34 @@ impl App {
         let width = (self.width - 2 * MARGIN).max(0);
         if self.wide() {
             let category = self.category_area();
+            let available = (self.height - CONTENT_Y - MARGIN).max(0);
+            let reservation = self.details_reservation();
+            let height = if reservation == 0 {
+                available.min(MAX_VISIBLE_ROWS as i32 * RESULT_ROW_HEIGHT)
+            } else {
+                (available - reservation - GAP)
+                    .max(0)
+                    .min(MAX_VISIBLE_ROWS as i32 * RESULT_ROW_HEIGHT)
+            };
             Rect::new(
                 category.right() + GAP,
                 CONTENT_Y,
                 (self.width - MARGIN - category.right() - GAP).max(0),
-                (self.height - CONTENT_Y - MARGIN)
-                    .max(0)
-                    .min(MAX_VISIBLE_ROWS as i32 * RESULT_ROW_HEIGHT),
+                height,
             )
         } else {
             let category = self.category_area();
             let y = category.bottom() + GAP;
-            Rect::new(
-                MARGIN,
-                y,
-                width,
-                (self.height - MARGIN - y)
+            let available = (self.height - MARGIN - y).max(0);
+            let reservation = self.details_reservation();
+            let height = if reservation == 0 {
+                available.min(MAX_VISIBLE_ROWS as i32 * RESULT_ROW_HEIGHT)
+            } else {
+                (available - reservation - GAP)
                     .max(0)
-                    .min(MAX_VISIBLE_ROWS as i32 * RESULT_ROW_HEIGHT),
-            )
+                    .min(MAX_VISIBLE_ROWS as i32 * RESULT_ROW_HEIGHT)
+            };
+            Rect::new(MARGIN, y, width, height)
         }
     }
 
@@ -242,6 +305,15 @@ impl App {
             results.width,
             (self.height - MARGIN - results.bottom() - GAP).max(0),
         )
+    }
+
+    fn layout_editor(&mut self) {
+        let details = self.details_area();
+        let client = Rect::new(0, 0, self.width, self.height);
+        self.editor
+            .layout(details, client, details.height < DETAILS_HEIGHT);
+        let focus = self.focus;
+        self.set_focus(focus);
     }
 
     fn category_rows(&self) -> usize {
@@ -260,6 +332,7 @@ impl App {
             .ensure_visible(CATEGORY_COUNT, self.category_rows().max(1));
         self.results
             .ensure_visible(self.result_count, self.result_rows().max(1));
+        self.layout_editor();
         self.dirty = true;
     }
 
@@ -284,12 +357,32 @@ impl App {
         self.results = ListView::new(RESULT_ROW_HEIGHT);
         self.results
             .ensure_visible(self.result_count, self.result_rows().max(1));
+        self.sync_editor();
+        self.layout_editor();
         self.dirty = true;
     }
 
+    fn sync_editor(&mut self) {
+        let setting = self
+            .selected_setting()
+            .filter(|setting| setting.name == EDIT_NAME);
+        if self.editor.select(setting) {
+            self.editor_dirty = true;
+        }
+    }
+
     fn set_focus(&mut self, focus: Focus) {
+        let focus = if !self.editor.interactive() && matches!(focus, Focus::Editor | Focus::Save) {
+            Focus::Results
+        } else {
+            focus
+        };
         self.focus = focus;
         self.search.set_focus(focus == Focus::Search);
+        self.editor.set_focus(focus == Focus::Editor);
+        self.editor
+            .save
+            .set_focus(focus == Focus::Save && self.editor.interactive());
         self.dirty = true;
     }
 
@@ -312,6 +405,8 @@ impl App {
         self.results.move_selection(delta, self.result_count);
         self.results
             .ensure_visible(self.result_count, self.result_rows().max(1));
+        self.sync_editor();
+        self.layout_editor();
         self.dirty = true;
     }
 
@@ -326,6 +421,8 @@ impl App {
         self.results.move_selection(delta, self.result_count);
         self.results
             .ensure_visible(self.result_count, self.result_rows().max(1));
+        self.sync_editor();
+        self.layout_editor();
         self.dirty = true;
     }
 
@@ -340,6 +437,23 @@ impl App {
             return None;
         }
         self.result_slots[self.results.selected()]
+    }
+
+    #[cfg(any(test, target_os = "none"))]
+    fn refresh_editor(&mut self, files: &dyn Files) {
+        if self.editor_dirty {
+            self.editor.load(files);
+            self.editor_dirty = false;
+            self.set_focus(self.focus);
+            self.dirty = true;
+        }
+    }
+
+    #[cfg(all(not(test), target_os = "none"))]
+    fn save_editor(&mut self, files: &mut dyn Files, apply: impl FnOnce() -> bool) {
+        self.save_requested = false;
+        self.editor.save(files, apply);
+        self.dirty = true;
     }
 
     fn target_at(&self, x: i16, y: i16) -> Option<MouseTarget> {
@@ -366,6 +480,27 @@ impl App {
                 return Some(MouseTarget::Result(index));
             }
         }
+        if self.editor.interactive() {
+            if self.editor.inline() {
+                if self
+                    .editor
+                    .choices
+                    .iter()
+                    .any(|choice| choice.contains(x, y))
+                {
+                    return Some(MouseTarget::Editor);
+                }
+            } else {
+                let client = Rect::new(0, 0, self.width, self.height);
+                let popup = self.editor.combo.popup_area().intersect(client);
+                if self.editor.combo.contains(x, y) || popup.contains(x, y) {
+                    return Some(MouseTarget::Editor);
+                }
+            }
+        }
+        if self.editor.interactive() && self.editor.save.contains(x, y) {
+            return Some(MouseTarget::Save);
+        }
         None
     }
 
@@ -381,12 +516,23 @@ impl App {
                 Some(MouseTarget::Search) => self.set_focus(Focus::Search),
                 Some(MouseTarget::Category(_)) => self.set_focus(Focus::Categories),
                 Some(MouseTarget::Result(_)) => self.set_focus(Focus::Results),
+                Some(MouseTarget::Editor) => self.set_focus(Focus::Editor),
+                Some(MouseTarget::Save) => self.set_focus(Focus::Save),
                 _ => {}
             }
         }
         self.search.mouse(i32::from(x), i32::from(y), left);
         if self.clear.mouse(i32::from(x), i32::from(y), left) {
             self.clear_search();
+        }
+        let client = Rect::new(0, 0, self.width, self.height);
+        let (editor_x, editor_y) = if client.contains(i32::from(x), i32::from(y)) {
+            (i32::from(x), i32::from(y))
+        } else {
+            (-1, -1)
+        };
+        if self.editor.mouse(editor_x, editor_y, left) {
+            self.save_requested = true;
         }
         if falling {
             if self.pressed == target {
@@ -417,7 +563,10 @@ impl App {
             self.set_focus(match self.focus {
                 Focus::Search => Focus::Categories,
                 Focus::Categories => Focus::Results,
+                Focus::Results if self.editor.interactive() => Focus::Editor,
                 Focus::Results => Focus::Search,
+                Focus::Editor => Focus::Save,
+                Focus::Save => Focus::Search,
             });
             return;
         }
@@ -447,6 +596,25 @@ impl App {
                 Key::End => self.select_result(self.result_count.saturating_sub(1)),
                 Key::Left => self.set_focus(Focus::Categories),
                 Key::Escape => self.set_focus(Focus::Search),
+                Key::Enter if self.editor.interactive() => self.set_focus(Focus::Editor),
+                _ => {}
+            },
+            Focus::Editor => {
+                if event.key == Key::Escape
+                    && (self.editor.inline() || !self.editor.combo.is_open())
+                {
+                    self.set_focus(Focus::Results);
+                } else {
+                    let _ = self.editor.key(event);
+                }
+            }
+            Focus::Save => match event.key {
+                Key::Enter | Key::Char(' ') => {
+                    if self.editor.interactive() && self.editor.save.key(event) {
+                        self.save_requested = true;
+                    }
+                }
+                Key::Escape | Key::Left => self.set_focus(Focus::Editor),
                 _ => {}
             },
         }
@@ -500,7 +668,7 @@ impl App {
             MARGIN,
             24,
             self.width - MARGIN,
-            "Search (read-only)",
+            "Search settings",
             theme.muted,
         );
         ok &= self.search.draw(&mut self.canvas, &theme);
@@ -557,6 +725,7 @@ impl App {
                 );
             }
         }
+        self.layout_editor();
         let details = self.details_area();
         if details.height >= 16 {
             if let Some(setting) = self.selected_setting() {
@@ -568,7 +737,7 @@ impl App {
                     setting.name,
                     theme.accent,
                 );
-                if details.height >= 32 {
+                if details.height >= 36 {
                     draw_text(
                         &mut self.canvas,
                         details.x,
@@ -577,6 +746,115 @@ impl App {
                         setting.text,
                         theme.muted,
                     );
+                }
+                if self.editor.active() {
+                    if details.height >= 56 {
+                        draw_text(
+                            &mut self.canvas,
+                            details.x,
+                            details.y + 40,
+                            details.x + 56,
+                            "Current",
+                            theme.muted,
+                        );
+                        draw_text(
+                            &mut self.canvas,
+                            details.x + 56,
+                            details.y + 40,
+                            details.right(),
+                            self.editor.value(),
+                            theme.text,
+                        );
+                    }
+                    if self.editor.controls_visible() {
+                        ok &= self.editor.save.draw(&mut self.canvas, &theme);
+                        if self.editor.inline() {
+                            for (index, choice) in self.editor.choices.iter().enumerate() {
+                                if !choice.area.is_empty() {
+                                    ok &= choice.draw(
+                                        &mut self.canvas,
+                                        &theme,
+                                        self.editor.choice_selected(index),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if details.height >= 104 {
+                        let message = self.editor.message();
+                        let (text, color) = if !message.is_empty() {
+                            let color = match self.editor.message_kind() {
+                                MessageKind::Error => theme.error,
+                                MessageKind::Success => theme.accent,
+                                MessageKind::None => theme.muted,
+                            };
+                            (message, color)
+                        } else if !self.editor.loaded() {
+                            ("Loading saved value...", theme.muted)
+                        } else {
+                            ("", theme.muted)
+                        };
+                        if !text.is_empty() {
+                            draw_text(
+                                &mut self.canvas,
+                                details.x,
+                                details.y + 88,
+                                details.right(),
+                                text,
+                                color,
+                            );
+                        }
+                    }
+                    if details.height >= 122 {
+                        draw_text(
+                            &mut self.canvas,
+                            details.x,
+                            details.y + 106,
+                            details.x + 48,
+                            "Applies",
+                            theme.muted,
+                        );
+                        draw_text(
+                            &mut self.canvas,
+                            details.x + 48,
+                            details.y + 106,
+                            details.right(),
+                            setting.applies.text(),
+                            theme.text,
+                        );
+                    }
+                    if self.editor.controls_visible() && !self.editor.inline() {
+                        ok &= self.editor.combo.draw(&mut self.canvas, &theme);
+                    }
+                } else {
+                    if details.height >= 56 {
+                        draw_text(
+                            &mut self.canvas,
+                            details.x,
+                            details.y + 40,
+                            details.right(),
+                            "Read-only in this slice",
+                            theme.muted,
+                        );
+                    }
+                    if details.height >= 76 {
+                        draw_text(
+                            &mut self.canvas,
+                            details.x,
+                            details.y + 60,
+                            details.x + 48,
+                            "Applies",
+                            theme.muted,
+                        );
+                        draw_text(
+                            &mut self.canvas,
+                            details.x + 48,
+                            details.y + 60,
+                            details.right(),
+                            setting.applies.text(),
+                            theme.text,
+                        );
+                    }
                 }
             }
         }
@@ -635,6 +913,12 @@ pub fn run(id: u64) -> ! {
                 app.handle(event);
             }
         }
+        app.refresh_editor(&mantos_settings::System);
+        if app.save_requested {
+            app.save_editor(&mut mantos_settings::System, || {
+                sdk::reload_layout().is_some()
+            });
+        }
         if app.dirty {
             let drawn = app.draw();
             let sent = drawn && app.send_frame(id);
@@ -661,12 +945,37 @@ pub fn smoke() -> bool {
 mod tests {
     use super::*;
 
+    const KEYBOARD: &str = "/MantOS/conf/keyboard.yml";
+    const KEYBOARD_TEXT: &[u8] = b"layout: de\n";
+
+    struct Memory;
+
+    impl Files for Memory {
+        fn read(&self, path: &str, output: &mut [u8]) -> Result<Option<usize>, ()> {
+            if path != KEYBOARD {
+                return Ok(None);
+            }
+            let length = KEYBOARD_TEXT.len().min(output.len());
+            output[..length].copy_from_slice(&KEYBOARD_TEXT[..length]);
+            Ok(Some(length))
+        }
+
+        fn write(&mut self, _path: &str, _content: &[u8]) -> bool {
+            true
+        }
+
+        fn delete(&mut self, _path: &str) -> bool {
+            true
+        }
+    }
+
     fn app(width: i32, height: i32) -> App {
         let mut app = App::new();
         app.handle(Input::Resize {
             width: width as u16,
             height: height as u16,
         });
+        app.refresh_editor(&Memory);
         app
     }
 
@@ -776,6 +1085,109 @@ mod tests {
         click(&mut app, clear);
         assert!(app.search.text().is_empty());
         assert_eq!(app.result_count, 2);
+    }
+
+    #[test]
+    fn only_keyboard_layout_has_an_editor_and_other_details_stay_read_only() {
+        let mut app = app(640, 520);
+        assert!(app.editor.active());
+        key(&mut app, Key::Tab);
+        key(&mut app, Key::Tab);
+        key(&mut app, Key::Tab);
+        assert_eq!(app.focus, Focus::Editor);
+        key(&mut app, Key::Tab);
+        assert_eq!(app.focus, Focus::Save);
+        app.select_result(1);
+        assert!(!app.editor.active());
+        assert!(!app.editor.save.enabled());
+        assert!(app.draw());
+        app.select_result(0);
+        assert!(app.editor.active());
+        assert!(app.draw());
+    }
+
+    #[test]
+    fn editor_keyboard_and_pointer_save_are_requested() {
+        let mut app = app(640, 520);
+        app.editor.combo.set_enabled(true);
+        app.editor.save.set_enabled(true);
+        app.set_focus(Focus::Save);
+        key(&mut app, Key::Enter);
+        assert!(app.save_requested);
+        app.save_requested = false;
+        let save = app.editor.save.area;
+        click(&mut app, save);
+        assert!(app.save_requested);
+    }
+
+    #[test]
+    fn minimum_gui_size_supports_pointer_choices_without_off_client_popup() {
+        // GUI_MIN_WIDTH/HEIGHT minus the desktop's 8px content margins and
+        // 38px title bar: the actual application client is 368x426.
+        let mut app = app(368, 426);
+        assert!(app.editor.controls_visible());
+        assert!(!app.editor.inline());
+        assert_eq!(app.result_rows(), 1);
+        let client = Rect::new(0, 0, 368, 426);
+        for index in 0..2 {
+            if !app.editor.combo.is_open() {
+                let combo = app.editor.combo.area;
+                click(&mut app, combo);
+            }
+            assert!(app.editor.combo.is_open());
+            let popup = app.editor.combo.popup_area();
+            assert!(client.encloses(popup));
+            let row = Rect::new(popup.x, popup.y + index as i32 * 24, popup.width, 24);
+            click(&mut app, row);
+            assert_eq!(app.editor.combo.selected_index(), Some(index));
+            assert!(app.editor.choice_selected(index));
+            assert!(app.draw());
+        }
+
+        let mut wide = self::app(640, 520);
+        assert_eq!(wide.result_rows(), 10);
+        wide.select_result(1);
+        assert_eq!(wide.result_rows(), 10);
+        let mut read_only = self::app(368, 426);
+        read_only.select_result(1);
+        assert_eq!(read_only.result_rows(), 5);
+        assert!(read_only.results_area().height > app.results_area().height);
+    }
+
+    #[test]
+    fn compact_editor_choices_are_pointer_reachable() {
+        let mut app = app(368, 298);
+        assert!(app.editor.controls_visible());
+        assert!(app.editor.inline());
+        for index in 0..2 {
+            let choice = app.editor.choices[index].area;
+            click(&mut app, choice);
+            assert!(app.editor.choice_selected(index));
+            assert!(app.editor.combo.selected_index() == Some(index));
+            assert!(app.draw());
+        }
+    }
+
+    #[test]
+    fn short_window_hides_editor_controls_and_their_input_targets() {
+        let mut app = app(384, 280);
+        assert!(app.editor.active());
+        assert!(!app.editor.controls_visible());
+        assert!(app.editor.combo.area.is_empty());
+        assert!(app.editor.save.area.is_empty());
+        assert!(app
+            .editor
+            .choices
+            .iter()
+            .all(|choice| choice.area.is_empty()));
+        assert!(!matches!(
+            app.target_at(20, 240),
+            Some(MouseTarget::Editor | MouseTarget::Save)
+        ));
+        app.set_focus(Focus::Results);
+        key(&mut app, Key::Tab);
+        assert_eq!(app.focus, Focus::Search);
+        assert!(app.draw());
     }
 
     #[test]
