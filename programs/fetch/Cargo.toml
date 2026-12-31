@@ -7,14 +7,12 @@ edition = "2021"
 name = "fetch"
 path = "src/main.rs"
 
-[dependencies]
-rustls = { version = "=0.23.49", default-features = false, features = ["std"] }
-rustls-pure = "=0.15.6"
-rustls-pemfile = "=2.2.0"
-getrandom = { version = "=0.4.4", default-features = false }
+[features]
+default = []
+std-https-test = ["mantos-sdk/std-https-test"]
 
-[target.'cfg(target_os = "mantos")'.dependencies]
-mantos-sdk = { path = "../sdk" }
+[dependencies]
+mantos-sdk = { path = "../sdk", features = ["std-https"] }
 
 [profile.release]
 panic = "unwind"

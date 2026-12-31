@@ -1,8 +1,8 @@
-mod http;
-mod tls;
-
+use mantos_sdk::https as http;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
+
+mantos_sdk::mantos_https_random_backend!();
 
 const LIMIT: usize = 16 * 1024 * 1024;
 

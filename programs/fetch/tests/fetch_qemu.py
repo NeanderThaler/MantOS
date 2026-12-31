@@ -184,9 +184,11 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let mut command = std::process::Command::new("/bin/fetch");
+    let https = url.starts_with("https://");
+    let binary = if https { "/bin/fetch-test" } else { "/bin/fetch" };
+    let mut command = std::process::Command::new(binary);
     command.arg(&url);
-    if url.starts_with("https://") {
+    if https {
         command.env("MANTOS_FETCH_ROOT_STORE", "/test-root.der");
     }
     match command.output() {
@@ -248,8 +250,34 @@ fn main() {
     return work / "fetch-qemu-launcher"
 
 
+def build_fetch(repo: Path, work: Path) -> Path:
+    """Build the private-CA variant; production fetch keeps embedded roots."""
+    environment = os.environ.copy()
+    environment.update({
+        "MANTOS_HTTPS_CRATE": str(repo / "programs/fetch"),
+        "MANTOS_HTTPS_BIN": "fetch",
+        "MANTOS_HTTPS_OUTPUT": str(work / "fetch-test"),
+        "MANTOS_HTTPS_CACHE": str(work / "std-cache"),
+        "MANTOS_HTTPS_WORK": str(work / "std-work"),
+        "MANTOS_HTTPS_LOCK": str(work / "std-work.lock"),
+        "MANTOS_HTTPS_FEATURES": "std-https-test",
+    })
+    subprocess.run(
+        [
+            "bash",
+            str(repo / "tools/std/https_build.sh"),
+            "x86_64-unknown-mantos",
+            "build",
+        ],
+        cwd=repo,
+        env=environment,
+        check=True,
+    )
+    return work / "fetch-test"
+
+
 def install_disk(repo: Path, args: argparse.Namespace, work: Path,
-                 launcher: Path, root: Path) -> Path:
+                 launcher: Path, fetch_test: Path, root: Path) -> Path:
     prepare_repo = args.prepare_src.resolve() if args.prepare_src else repo
     prepare = load_prepare(prepare_repo)
     disk = prepare(args.base_disk.resolve(), args.kernel.resolve(), work,
@@ -257,6 +285,7 @@ def install_disk(repo: Path, args: argparse.Namespace, work: Path,
     files = [
         (args.msh.resolve(), "/bin/msh"),
         (args.elf.resolve(), "/bin/fetch"),
+        (fetch_test, "/bin/fetch-test"),
         (launcher, "/bin/fetch-qemu-launcher"),
         (root.resolve(), "/test-root.der"),
     ]
@@ -317,10 +346,11 @@ def main() -> int:
     result = {"commands": commands, "responses": {}, "requests": requests}
     try:
         launcher = build_launcher(repo, run)
+        fetch_test = build_fetch(repo, run)
         certificate_dir = run / "certificates"
         certificate_dir.mkdir()
         root, cert, key = make_certificates(certificate_dir)
-        disk = install_disk(repo, args, run, launcher, root)
+        disk = install_disk(repo, args, run, launcher, fetch_test, root)
         tls = OneShotServer(8443, HTTPS_BODY, cert, key)
         http = OneShotServer(8080, HTTP_BODY)
         servers = [tls, http]

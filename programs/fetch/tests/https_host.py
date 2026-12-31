@@ -194,10 +194,12 @@ def main() -> None:
         require(invoke(binary, f"http://127.0.0.1:{http_port}/plain", without_tls_config), 0, b"plain")
         without_root = environment.copy()
         del without_root["MANTOS_FETCH_ROOT_STORE"]
+        # Without the test override, the embedded Mozilla roots must not trust
+        # this throwaway CA; this also checks the production default is used.
         require(
             invoke(binary, f"https://127.0.0.1:{tls_port}/content", without_root),
             1,
-            error=b"trust store",
+            error=b"certificate",
         )
         without_time = environment.copy()
         del without_time["MANTOS_FETCH_NOW"]

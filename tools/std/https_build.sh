@@ -16,6 +16,11 @@ MODE=${2:-build}
 CRATE=${MANTOS_HTTPS_CRATE:-$ROOT/programs/fetch}
 BIN=${MANTOS_HTTPS_BIN:-fetch}
 OUTPUT=${MANTOS_HTTPS_OUTPUT:-}
+FEATURES=${MANTOS_HTTPS_FEATURES:-}
+feature_args=()
+if [ -n "$FEATURES" ]; then
+    feature_args=(--features "$FEATURES")
+fi
 SYSROOT=$($RUSTC +$NIGHTLY --print sysroot)
 SOURCE=$SYSROOT/lib/rustlib/src/rust/library
 
@@ -135,6 +140,7 @@ if [ "$MODE" = check ]; then
     (
         cd "$CRATE"
         $CARGO +$NIGHTLY check --release --locked --bin "$BIN" \
+            "${feature_args[@]}" \
             -Zjson-target-spec -Zbuild-std=std,panic_unwind \
             -Zbuild-std-features=compiler-builtins-mem,panic-unwind \
             --target "$WORK/$TARGET.json" --target-dir "$WORK/target"
@@ -145,6 +151,7 @@ fi
 (
     cd "$CRATE"
     $CARGO +$NIGHTLY build --release --locked --bin "$BIN" \
+        "${feature_args[@]}" \
         -Zjson-target-spec -Zbuild-std=std,panic_unwind \
         -Zbuild-std-features=compiler-builtins-mem,panic-unwind \
         --target "$WORK/$TARGET.json" --target-dir "$WORK/target"

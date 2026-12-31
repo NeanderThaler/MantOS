@@ -1,16 +1,26 @@
-use crate::http::{Connection, Error, Result, Url};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use crate::https::{Connection, Error, Result, Url};
+#[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
+use std::format;
+#[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
+use std::vec::Vec;
+#[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::{ServerName, UnixTime};
 use rustls::time_provider::TimeProvider;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+#[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::string::ToString;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
 const ROOT_STORE_ENV: &str = "MANTOS_FETCH_ROOT_STORE";
-#[cfg(not(target_os = "mantos"))]
+#[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
 const NOW_ENV: &str = "MANTOS_FETCH_NOW";
+#[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
 const ROOT_STORE_LIMIT: usize = 1024 * 1024;
 
 #[derive(Debug)]
@@ -24,11 +34,20 @@ impl TimeProvider for UtcClock {
 
 #[cfg(target_os = "mantos")]
 fn current_utc() -> Option<u64> {
-    mantos_sdk::date().filter(|seconds| *seconds != 0)
+    #[cfg(any(test, feature = "std-https-test"))]
+    if let Some(seconds) = test_utc() {
+        return Some(seconds);
+    }
+    crate::date().filter(|seconds| *seconds != 0)
 }
 
 #[cfg(not(target_os = "mantos"))]
 fn current_utc() -> Option<u64> {
+    test_utc()
+}
+
+#[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
+fn test_utc() -> Option<u64> {
     std::env::var(NOW_ENV)
         .ok()?
         .parse()
@@ -37,25 +56,9 @@ fn current_utc() -> Option<u64> {
 }
 
 #[cfg(target_os = "mantos")]
-#[no_mangle]
-unsafe extern "Rust" fn __getrandom_v03_custom(
-    dest: *mut u8,
-    len: usize,
-) -> core::result::Result<(), getrandom::Error> {
-    unsafe { core::ptr::write_bytes(dest, 0, len) };
-    let output = unsafe { core::slice::from_raw_parts_mut(dest, len) };
-    for part in output.chunks_mut(256) {
-        if !mantos_sdk::secure_random(part) {
-            return Err(getrandom::Error::UNSUPPORTED);
-        }
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "mantos")]
 fn ensure_random() -> Result<()> {
     let mut bytes = [0u8; 32];
-    if mantos_sdk::secure_random(&mut bytes) {
+    if crate::secure_random(&mut bytes) {
         Ok(())
     } else {
         Err(Error::new("HTTPS hardware randomness is unavailable"))
@@ -68,14 +71,25 @@ fn ensure_random() -> Result<()> {
 }
 
 fn root_store() -> Result<RootCertStore> {
-    let path = std::env::var(ROOT_STORE_ENV).map_err(|_| {
-        Error::new("HTTPS trust store is not configured; set MANTOS_FETCH_ROOT_STORE")
-    })?;
+    #[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
+    if let Ok(path) = std::env::var(ROOT_STORE_ENV) {
+        return test_root_store(&path);
+    }
+
+    // webpki-roots maintains the compiled-in Mozilla trust anchors. Keep this
+    // as the production default on every target, including MantOS.
+    Ok(RootCertStore::from_iter(
+        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+    ))
+}
+
+#[cfg(any(test, feature = "std-https-test", not(target_os = "mantos")))]
+fn test_root_store(path: &str) -> Result<RootCertStore> {
     if path.is_empty() {
         return Err(Error::new("HTTPS trust store path is empty"));
     }
     let mut bytes = Vec::new();
-    fs::File::open(&path)
+    fs::File::open(path)
         .and_then(|file| {
             file.take(ROOT_STORE_LIMIT as u64 + 1)
                 .read_to_end(&mut bytes)
