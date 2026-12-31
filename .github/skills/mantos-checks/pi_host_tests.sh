@@ -9,6 +9,7 @@ mkdir -p "$copy/kernel/arm/rust"
 mkdir -p "$copy/drivers/rtl8188cus"
 cp -r drivers/rtl8188cus/{src,Cargo.toml} "$copy/drivers/rtl8188cus/"
 rsync -a --exclude target/ kernel/shared "$copy/kernel/"
+rsync -a --exclude target/ abi "$copy/"
 cp -r tools "$copy/"
 cp -r kernel/arm/rust/{src,tests,Cargo.lock,build.rs} "$copy/kernel/arm/rust/"
 python3 - "$copy" <<'EOF'

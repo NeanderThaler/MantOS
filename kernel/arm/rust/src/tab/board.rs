@@ -8,6 +8,8 @@ use super::gic::{self, Gic};
 use super::mct::{self, Mct, TICK_INTERRUPT};
 use super::ram_console::{self, RamConsole};
 use super::reload::{self, is_trial, set_trial};
+#[cfg(feature = "emmc-default-runtime")]
+use super::reload::Source;
 use super::screen::{self, Console};
 use super::watchdog::{self, Watchdog};
 use super::Mmio;
@@ -53,6 +55,15 @@ fn leave_to_watchdog() -> ! {
     loop {
         core::hint::spin_loop();
     }
+}
+
+/// Explicit stop for the default-boot candidate; recovery is selected by keys.
+#[cfg(feature = "emmc-default-runtime")]
+fn park_internal() -> ! {
+    extern "C" {
+        fn mantos_emmc_default_park() -> !;
+    }
+    unsafe { mantos_emmc_default_park() }
 }
 
 /// Runs `action` with the log, once it is open.
@@ -180,6 +191,9 @@ pub extern "Rust" fn mantos_tab_tick_acknowledge() -> bool {
 
 #[no_mangle]
 pub extern "Rust" fn mantos_tab_watchdog_feed() {
+    // RECOVERY acceptance has an absolute hardware deadline even if the UI
+    // keeps drawing or software time stops advancing. Entry arms it once.
+    #[cfg(not(feature = "emmc-runtime-trial-payload"))]
     // SAFETY: Nothing else uses the watchdog meanwhile.
     if let Some(watchdog) = unsafe { (*addr_of_mut!(WATCHDOG)).as_mut() } {
         watchdog.feed();
@@ -199,17 +213,34 @@ const CRASH_SECONDS: u32 = 10;
 
 #[no_mangle]
 pub extern "Rust" fn mantos_tab_crash_reset() -> ! {
-    // The crash message also goes to the PC.
-    super::usb_serial::flush();
-    mantos_tab_watchdog_feed();
-    super::ui::switch_screen(true);
-    crate::screen::show_log();
-    let start = mantos_tab_now();
-    while mantos_tab_now().wrapping_sub(start) < CRASH_SECONDS * 1_000_000 {}
-    if is_trial() {
-        leave_to_watchdog();
+    #[cfg(feature = "emmc-runtime-trial-payload")]
+    return_runtime_trial();
+    #[cfg(not(feature = "emmc-runtime-trial-payload"))]
+    {
+        // The crash message also goes to the PC.
+        super::usb_serial::flush();
+        mantos_tab_watchdog_feed();
+        super::ui::switch_screen(true);
+        crate::screen::show_log();
+        let start = mantos_tab_now();
+        while mantos_tab_now().wrapping_sub(start) < CRASH_SECONDS * 1_000_000 {}
+        #[cfg(feature = "emmc-default-runtime")]
+        park_internal();
+        #[cfg(not(feature = "emmc-default-runtime"))]
+        if is_trial() {
+            leave_to_watchdog();
+        }
+        #[cfg(not(feature = "emmc-default-runtime"))]
+        new_watchdog().reset()
     }
-    new_watchdog().reset()
+}
+
+#[cfg(feature = "emmc-runtime-trial-payload")]
+fn return_runtime_trial() -> ! {
+    unsafe extern "C" {
+        fn mantos_emmc_diagnostic_exit() -> !;
+    }
+    unsafe { mantos_emmc_diagnostic_exit() }
 }
 
 #[no_mangle]
@@ -220,25 +251,48 @@ pub extern "Rust" fn mantos_tab_report_finish(stage: u32) -> ! {
             _ => writeln!(log, "\nMANTOS failed at stage {stage}"),
         };
     });
-    // LineageOS expects a panel which shows its picture.
-    super::ui::switch_screen(true);
-    super::storage::flush_log(true);
-    super::usb_serial::flush();
-    if stage != 0 && is_trial() {
-        mantos_tab_watchdog_feed();
-        leave_to_watchdog();
-    }
-    #[cfg(all(target_arch = "arm", feature = "tab"))]
-    if stage == 0 {
-        // A kernel which waits starts instead of a reset. USB writes to memory by
-        // itself, so it stops first; the watchdog goes on.
-        mantos_tab_watchdog_feed();
-        if super::usb_dwc3::stop() {
-            set_trial(reload::is_waiting());
-            // SAFETY: Interrupts are off and MantOS has ended with USB stopped.
-            unsafe { reload::run_if_waiting() };
+    #[cfg(feature = "emmc-runtime-trial-payload")]
+    return_runtime_trial();
+    #[cfg(not(feature = "emmc-runtime-trial-payload"))]
+    {
+        // LineageOS expects a panel which shows its picture.
+        super::ui::switch_screen(true);
+        super::storage::flush_log(true);
+        super::usb_serial::flush();
+        #[cfg(feature = "emmc-default-runtime")]
+        {
+            if stage == 0 && reload::is_waiting() {
+                mantos_tab_watchdog_feed();
+                if super::usb_dwc3::stop() {
+                    set_trial(true);
+                    reload::set_source(Source::InternalReload);
+                    // SAFETY: Interrupts are off and USB DMA has stopped.
+                    unsafe { reload::run_if_waiting() };
+                } else {
+                    let _ = writeln!(crate::console::Console, "Kernel reload refused: USB DMA did not stop");
+                }
+            }
+            park_internal();
+        }
+        #[cfg(not(feature = "emmc-default-runtime"))]
+        {
+            if stage != 0 && is_trial() {
+                mantos_tab_watchdog_feed();
+                leave_to_watchdog();
+            }
+            #[cfg(all(target_arch = "arm", feature = "tab"))]
+            if stage == 0 {
+                // A kernel which waits starts instead of a reset. USB writes to memory by
+                // itself, so it stops first; the watchdog goes on.
+                mantos_tab_watchdog_feed();
+                if super::usb_dwc3::stop() {
+                    set_trial(reload::is_waiting());
+                    // SAFETY: Interrupts are off and MantOS has ended with USB stopped.
+                    unsafe { reload::run_if_waiting() };
+                }
+            }
+            set_trial(false);
+            new_watchdog().reset()
         }
     }
-    set_trial(false);
-    new_watchdog().reset()
 }

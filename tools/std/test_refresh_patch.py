@@ -17,9 +17,9 @@ class RefreshPatchTest(unittest.TestCase):
         self.base = Path(self.temporary.name)
         self.repository = self.base / "repository"
         (self.repository / "programs/sdk/src").mkdir(parents=True)
-        (self.repository / "kernel/shared/src/net").mkdir(parents=True)
+        (self.repository / "abi/src/net").mkdir(parents=True)
         (self.repository / "programs/sdk/src/heap.rs").write_text("heap\n")
-        (self.repository / "kernel/shared/src/net/dns.rs").write_text("dns\n")
+        (self.repository / "abi/src/net/dns.rs").write_text("dns\n")
         self.source = self.base / "source"
         (self.source / "std").mkdir(parents=True)
         (self.source / "std/lib.rs").write_text("upstream\n")

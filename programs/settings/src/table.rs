@@ -1,7 +1,7 @@
 //! What each setting is called, which values it takes and when it applies.
 
-use mantos_core::net::{sntp::TimeServer, stack::NetworkConfig};
-use mantos_core::{modules, settings};
+use mantos_abi::config as settings;
+use mantos_abi::config::{NetworkConfig, TimeServer};
 
 pub(crate) struct File {
     pub path: &'static str,
@@ -42,7 +42,7 @@ static USB: File = File {
 };
 static STARTUP: File =
     File { path: settings::STARTUP, strict: true, check: settings::check_programs };
-static MODULES: File = File { path: modules::CONFIG, strict: true, check: modules::check };
+static MODULES: File = File { path: settings::MODULES, strict: true, check: settings::check_modules };
 static DESKTOP: File =
     File { path: "/MantOS/conf/desktop.yml", strict: false, check: both_or_no_size };
 static TUNNEL: File =
@@ -54,7 +54,7 @@ static PASSWORD: File =
 
 fn both_or_no_size(text: &str) -> Result<(), usize> {
     let mut found = [false; 2];
-    mantos_core::yaml::read(text, &mut |path, _| {
+    mantos_abi::yaml::read(text, &mut |path, _| {
         match path {
             ["screen", "width"] => found[0] = true,
             ["screen", "height"] => found[1] = true,
@@ -127,7 +127,7 @@ impl Kind {
                 (value.starts_with('/'), "use full paths like /bin/top 5, with commas between them")
             }
             Self::Modules => (
-                modules::is_name(value),
+                settings::is_name(value),
                 "use names of a-z, 0-9 and -, with commas between them",
             ),
             Self::Secret => (false, "this is secret"),

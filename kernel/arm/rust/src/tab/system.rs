@@ -50,6 +50,7 @@ enum Stage {
     /// A kernel on trial got no network address.
     #[cfg_attr(not(wifi_firmware), allow(dead_code))]
     Unreachable = 4,
+    EmmcRead = 5,
 }
 
 macro_rules! program {
@@ -93,6 +94,7 @@ static FILES: [RamEntry; 5] = [
             program!("demo"),
             program!("desktop"),
             program!("fileserver"),
+            #[cfg(not(mantos_tab_disk_programs))]
             program!("hello"),
             program!("load"),
             program!("messages"),
@@ -129,11 +131,20 @@ static FILES: [RamEntry; 5] = [
 ];
 
 /// Programs that come and go: the second at which they start, and how.
+#[cfg(not(mantos_tab_disk_programs))]
 const SCHEDULE: [(u64, &str, &[&str]); 4] = [
     (3, "/bin/hello", &[]),
     (8, "/bin/load", &["35", "20"]),
     (15, "/bin/parent", &[]),
     (30, "/bin/hello", &[]),
+];
+
+/// The disk-program fixture is started by `storage::start_program`; do not
+/// schedule the embedded recovery path in this variant.
+#[cfg(mantos_tab_disk_programs)]
+const SCHEDULE: [(u64, &str, &[&str]); 2] = [
+    (8, "/bin/load", &["35", "20"]),
+    (15, "/bin/parent", &[]),
 ];
 
 fn ticks() -> u64 {
@@ -360,6 +371,7 @@ const NETWORK_TICKS: u64 = 180 * SECOND;
 ///
 /// # Safety
 /// Call once, after the card was mounted and before the first thread and USB.
+#[cfg(not(mantos_tab_disk_programs))]
 unsafe fn start_from_card() {
     use mantos_arm_smoke::tab::reload::{self, Source};
 
@@ -392,6 +404,7 @@ unsafe fn start_from_card() {
 }
 
 /// Keeps a new kernel from the card, which has shown that it works.
+#[cfg(not(mantos_tab_disk_programs))]
 fn confirm_card_kernel() {
     use mantos_arm_smoke::tab::reload::{self, Source};
 
@@ -400,6 +413,10 @@ fn confirm_card_kernel() {
         reload::set_source(Source::Card);
     }
 }
+
+/// Disk-program builds never confirm a trial kernel from the read-only fixture.
+#[cfg(mantos_tab_disk_programs)]
+fn confirm_card_kernel() {}
 
 /// Warns of a low battery, and switches off before it is empty.
 fn guard_battery(guard: &mut Guard, ui: &mut ui::Ui, now: u64) {
@@ -423,7 +440,11 @@ fn guard_battery(guard: &mut Guard, ui: &mut ui::Ui, now: u64) {
 }
 
 fn run() -> Result<(), Stage> {
+    #[cfg(feature = "emmc-runtime-trial-payload")]
+    let _ = writeln!(Console, "INTERNAL RUNTIME TRIAL: before screen init");
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
+    #[cfg(feature = "emmc-runtime-trial-payload")]
+    let _ = writeln!(Console, "INTERNAL RUNTIME TRIAL: screen init returned");
     let _ = writeln!(
         Console,
         "Memory for programs: {} MiB. Starting status.",
@@ -441,6 +462,8 @@ fn run() -> Result<(), Stage> {
         let _ = writeln!(Console, "Kernel: started by reload");
     }
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
+    #[cfg(feature = "emmc-runtime-trial-payload")]
+    let _ = writeln!(Console, "INTERNAL RUNTIME TRIAL: status spawned");
     #[cfg(wifi_firmware)]
     {
         let _ = runtime::start::<Pi>("/bin/webserver", &[]);
@@ -450,6 +473,8 @@ fn run() -> Result<(), Stage> {
     let mut guard = Guard::new();
     let mut scheduled = SCHEDULE.iter().peekable();
     let mut pictures = screen::pictures();
+    #[cfg(feature = "emmc-runtime-trial-payload")]
+    let mut drew = false;
     let mut answered = ticks();
     let mut second = 0;
     let mut address = 0;
@@ -460,11 +485,25 @@ fn run() -> Result<(), Stage> {
         if screen::pictures() != pictures {
             pictures = screen::pictures();
             answered = now;
+            #[cfg(feature = "emmc-runtime-trial-payload")]
+            if !drew {
+                drew = true;
+                let _ = writeln!(Console, "INTERNAL RUNTIME TRIAL: first UI frame");
+            }
         }
         if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
             return Err(Stage::Status);
         }
-        if now >= RUN_TICKS || native_card::restart_requested() || ui.poll(now) {
+        #[cfg(feature = "emmc-runtime-trial-payload")]
+        let expired = mantos_arm_smoke::tab::emmc::bootstrap::runtime_trial_expired(now, SECOND);
+        #[cfg(not(feature = "emmc-runtime-trial-payload"))]
+        let expired = now >= RUN_TICKS;
+        if expired {
+            #[cfg(feature = "emmc-runtime-trial-payload")]
+            let _ = writeln!(Console, "INTERNAL RUNTIME TRIAL: software deadline reached; first_frame={drew}");
+            return Ok(());
+        }
+        if native_card::restart_requested() || ui.poll(now) {
             return Ok(());
         }
         let ip = network::with_stack(|stack| stack.config().ip);
@@ -484,7 +523,8 @@ fn run() -> Result<(), Stage> {
         // which has had an address works, even if the Wi-Fi drops later, and a
         // confirmed one from the card may run where there is no network.
         #[cfg(wifi_firmware)]
-        if !reached
+        if !cfg!(feature = "emmc-default-runtime")
+            && !reached
             && now >= NETWORK_TICKS
             && mantos_arm_smoke::tab::reload::is_trial()
             && mantos_arm_smoke::tab::reload::source() != mantos_arm_smoke::tab::reload::Source::Card
@@ -533,6 +573,24 @@ fn finish(result: Result<(), Stage>) -> ! {
     unsafe { platform::report_finish(result.err().map_or(0, |stage| stage as u32)) }
 }
 
+#[cfg(feature = "emmc-exit-diagnostic")]
+fn diagnostic_exit() -> ! {
+    unsafe extern "C" {
+        fn mantos_emmc_diagnostic_exit() -> !;
+    }
+    // Runs before the MMU and services, with the entry watchdog still armed.
+    #[cfg(feature = "emmc-default-loader")]
+    park_default();
+    #[cfg(not(feature = "emmc-default-loader"))]
+    unsafe { mantos_emmc_diagnostic_exit() }
+}
+
+#[cfg(any(feature = "emmc-default-runtime", feature = "emmc-default-loader"))]
+fn park_default() -> ! {
+    unsafe extern "C" { fn mantos_emmc_default_park() -> !; }
+    unsafe { mantos_emmc_default_park() }
+}
+
 extern "C" fn first() {
     finish(run())
 }
@@ -542,6 +600,86 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
     unsafe {
         platform::report_start();
         console::initialize();
+        #[cfg(feature = "emmc-bootstrap-loader")]
+        {
+            use mantos_arm_smoke::tab::{emmc::bootstrap, reload::{self, Source}};
+            // The default assembly stamps TRIAL before touching the host,
+            // after filtering all stale/reloaded entries itself.
+            let trial = reload::is_trial() && !cfg!(any(feature = "emmc-default-loader", feature = "emmc-runtime-trial-loader"));
+            let fallback = reload::is_fallback();
+            if trial || fallback {
+                let _ = writeln!(Console, "EMMC INTERNAL SKIP: not a fresh entry");
+                diagnostic_exit();
+            }
+            let _ = writeln!(Console, "EMMC INTERNAL READ-ONLY begin");
+            let stage = reload::stage();
+            match bootstrap::tablet::load(include_bytes!(env!("MANTOS_TAB_BOOTSTRAP_PLAN")), stage) {
+                Ok(selected) => {
+                    if let Some(kernel) = bootstrap::handoff(trial, fallback, &selected) {
+                        let _ = writeln!(Console, "EMMC INTERNAL HANDOFF slot={} generation={} bytes={}",
+                            if selected.slot == 0 { 'A' } else { 'B' }, selected.generation, selected.image_length);
+                        reload::arm(kernel);
+                        reload::set_trial(true);
+                        reload::set_source(Source::InternalBootstrap);
+                        platform::feed_watchdog();
+                        reload::run_if_waiting();
+                        let _ = writeln!(Console, "EMMC INTERNAL ERROR: copier returned");
+                    } else {
+                        let _ = writeln!(Console, "EMMC INTERNAL REFUSED: handoff bounds");
+                    }
+                }
+                Err(error) => { let _ = writeln!(Console, "EMMC INTERNAL REFUSED: {error:?}"); }
+            }
+            diagnostic_exit();
+        }
+        #[cfg(feature = "emmc-bootstrap-payload")]
+        {
+            use mantos_arm_smoke::tab::{ram_console, reload::{self, Source}};
+            if reload::is_trial() && reload::source() == Source::InternalBootstrap {
+                if let Some(text) = ram_console::saved(ram_console::SAVED_LOG as *const u8)
+                    .and_then(|text| core::str::from_utf8(text).ok())
+                {
+                    for line in text.lines().filter(|line| line.starts_with("EMMC INTERNAL HANDOFF ")) {
+                        let _ = writeln!(Console, "{line}");
+                    }
+                }
+                let _ = writeln!(Console, "EMMC INTERNAL PAYLOAD ENTERED (read-only)");
+            } else {
+                let _ = writeln!(Console, "EMMC INTERNAL PAYLOAD REFUSED: no internal handoff");
+            }
+            diagnostic_exit();
+        }
+        #[cfg(not(feature = "emmc-exit-diagnostic"))]
+        {
+        #[cfg(any(feature = "emmc-default-runtime", feature = "emmc-runtime-trial-payload"))]
+        {
+            use mantos_arm_smoke::tab::reload;
+            #[cfg(feature = "emmc-default-runtime")]
+            let internal = reload::source().permits_internal_runtime();
+            #[cfg(feature = "emmc-runtime-trial-payload")]
+            let internal = reload::source() == reload::Source::InternalBootstrap;
+            if !reload::is_trial() || !internal {
+                let _ = writeln!(Console, "EMMC INTERNAL RUNTIME REFUSED: no internal handoff");
+                #[cfg(feature = "emmc-default-runtime")]
+                park_default();
+                #[cfg(feature = "emmc-runtime-trial-payload")]
+                finish(Err(Stage::Memory));
+            }
+            let _ = writeln!(Console, "EMMC INTERNAL RUNTIME ENTERED");
+            #[cfg(feature = "emmc-runtime-trial-payload")]
+            {
+                use mantos_arm_smoke::tab::ram_console;
+                if let Some(text) = ram_console::saved(ram_console::SAVED_LOG as *const u8)
+                    .and_then(|text| core::str::from_utf8(text).ok())
+                {
+                    for line in text.lines().filter(|line| line.starts_with("EMMC INTERNAL ")
+                        || line.contains("INTERNAL RUNTIME TRIAL: before MMC takeover")) {
+                        let _ = writeln!(Console, "{line}");
+                    }
+                }
+                let _ = writeln!(Console, "INTERNAL RUNTIME TRIAL: before memory init");
+            }
+        }
         process::mount(RamFileSystem::new(&FILES));
         if !memory::initialize(atags) {
             finish(Err(Stage::Memory));
@@ -550,8 +688,11 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         network::configure(wireless::NETWORK, Some(wireless::mac()));
         interrupts::initialize();
         // Before any thread, which may use the power chip as well.
-        storage::start();
-        start_from_card();
+        if !cfg!(any(feature = "emmc-default-runtime", feature = "emmc-runtime-trial-payload")) {
+            storage::start();
+            #[cfg(not(mantos_tab_disk_programs))]
+            start_from_card();
+        }
         ui::power_on();
         // A thread that does not start would only be missed much later.
         let spawn = |thread: extern "C" fn()| {
@@ -562,6 +703,7 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         #[cfg(wifi_firmware)]
         spawn(wireless::thread);
         sched::start()
+        }
     }
 }
 
