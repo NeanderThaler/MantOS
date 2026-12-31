@@ -78,6 +78,13 @@ class SelectTests(unittest.TestCase):
         names = ast.literal_eval(re.search(r"names = (\[[^\]]*?), \*extra\]", build)[1] + "]")
         self.assertEqual(PI_PROGRAMS, set(names) | {"testmodule"})
 
+    def test_fetch_selects_its_optional_pi_build_without_the_normal_system_image(self):
+        self.assertNotIn("fetch", PI_PROGRAMS)
+        self.assertEqual(
+            select(["programs/fetch/src/main.rs"]),
+            ["docs", "unit", "pc-build", "pi-build", "pc-http"],
+        )
+
     def test_a_program_of_the_tablet_is_built_for_it(self):
         build = (Path(__file__).resolve().parents[1] / "kernel/arm/tab/build.py").read_text(encoding="utf-8")
         names = ast.literal_eval(re.search(r"extra=(\([^)]*\))", build)[1])

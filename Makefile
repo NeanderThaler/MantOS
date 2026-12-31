@@ -134,8 +134,7 @@ PING_RS_SOURCES = $(wildcard $(PING_DIR)/src/*.rs) $(SDK_SOURCES)
 
 FETCH_DIR = programs/fetch
 FETCH_ELF = $(FETCH_DIR)/target/x86_64-unknown-none/release/fetch
-FETCH_ENTRY = $(FETCH_DIR)/target/entry.o
-FETCH_RS_SOURCES = $(wildcard $(FETCH_DIR)/src/*.rs) $(SDK_SOURCES)
+FETCH_RS_SOURCES = $(wildcard $(FETCH_DIR)/src/*.rs $(FETCH_DIR)/../sdk/src/*.rs) $(FETCH_DIR)/Cargo.toml $(FETCH_DIR)/Cargo.lock $(FETCH_DIR)/.cargo/config.toml tools/std/https_build.sh tools/std/mantos.patch tools/std/apply_threads.py tools/std/apply_unwind.py $(FETCH_DIR)/../sdk/linker_large.ld tools/std/x86_64-unknown-mantos.json $(SDK_SOURCES)
 
 LOAD_DIR = programs/load
 LOAD_ELF = $(LOAD_DIR)/target/x86_64-unknown-none/release/load
@@ -513,12 +512,8 @@ $(PING_ELF): $(PING_RS_SOURCES) $(PING_ENTRY) $(PING_DIR)/../sdk/linker.ld $(PIN
 .PHONY: fetch_image
 fetch_image: $(FETCH_ELF)
 
-$(FETCH_ENTRY): $(FETCH_DIR)/../sdk/src/entry.asm
-	mkdir -p $(FETCH_DIR)/target
-	nasm -f elf64 $< -o $@
-
-$(FETCH_ELF): $(FETCH_RS_SOURCES) $(FETCH_ENTRY) $(FETCH_DIR)/../sdk/linker.ld $(FETCH_DIR)/Cargo.toml $(FETCH_DIR)/.cargo/config.toml
-	cd $(FETCH_DIR) && cargo build --release --locked --features alloc
+$(FETCH_ELF): $(FETCH_RS_SOURCES)
+	cd $(FETCH_DIR) && MANTOS_HTTPS_CRATE=$(CURDIR)/$(FETCH_DIR) MANTOS_HTTPS_BIN=fetch MANTOS_HTTPS_OUTPUT=$(CURDIR)/$(FETCH_ELF) bash ../../tools/std/https_build.sh x86_64-unknown-mantos build
 
 .PHONY: load_image
 load_image: $(LOAD_ELF)

@@ -27,10 +27,10 @@ PI_AREAS = [
     (("ethernet", "network", "smsc"), PI_NETWORK),
     (("display", "hdmi", "spi", "st7789", "screen", "selftest"), PI_DISPLAY),
 ]
-# The programs in the image of the Pi (kernel/arm/rust/build.py), which its
-# emulated system check starts.
+# The programs in the normal image of the Pi (kernel/arm/rust/build.py), which
+# its emulated system check starts. The optional Wi-Fi HTTP trial adds fetch.
 PI_PROGRAMS = {
-    "console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent",
+    "console", "demo", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent",
     "passwd", "ping", "status", "telnetd", "testmodule", "top", "tunnel", "webserver", "worker",
 }
 # What the image of the tablet has besides (kernel/arm/tab/build.py).
@@ -86,6 +86,9 @@ def _for_path(path):
             groups.add(PC_HTTP if program == "fetch" else PC_REGRESSION)
         if program in PI_PROGRAMS:
             groups |= {PI_BUILD, PI_SYSTEM}
+        # The optional ARM HTTP trial builds fetch separately from normal images.
+        if program == "fetch":
+            groups.add(PI_BUILD)
         if program in TABLET_PROGRAMS:
             groups.add(PI_BUILD)
         return groups
