@@ -1,5 +1,5 @@
-//! The file system of a memory card, read-only: behind an MBR or GPT partition
-//! table or on the whole card, as FAT32, FAT16 or exFAT.
+//! The file system of a memory card behind an MBR or GPT partition table or on
+//! the whole card. FAT32 supports writes; FAT16 and exFAT remain read-only.
 
 use core::fmt;
 
@@ -314,7 +314,7 @@ fn scan_gpt<B: BlockDevice>(
     })
 }
 
-/// The sectors of one volume, which cannot be written.
+/// The sectors of one volume, translated to absolute device LBAs.
 pub struct Window<B> {
     device: B,
     start: u64,
@@ -334,6 +334,22 @@ impl<B: BlockDevice> BlockDevice for Window<B> {
             return Err(BlockError::OutOfBounds);
         }
         self.device.read_sector(self.start + lba, buffer)
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        let lba = lba.checked_sub(self.shift).ok_or(BlockError::OutOfBounds)?;
+        if lba >= self.sectors {
+            return Err(BlockError::OutOfBounds);
+        }
+        let absolute = self
+            .start
+            .checked_add(lba)
+            .ok_or(BlockError::OffsetOverflow)?;
+        self.device.write_sector_for_filesystem(absolute, buffer)
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.device.flush()
     }
 }
 
@@ -573,8 +589,53 @@ impl<B: BlockDevice> FileSystem for Volume<B> {
         }
     }
 
-    fn write(&mut self, _: &str, _: &[u8]) -> bool {
-        false
+    fn write(&mut self, path: &str, input: &[u8]) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::write(fs, path, input),
+            _ => false,
+        }
+    }
+
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::append(fs, path, input),
+            _ => false,
+        }
+    }
+
+    fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::write_at(fs, path, offset, input),
+            _ => false,
+        }
+    }
+
+    fn delete(&mut self, path: &str) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::delete(fs, path),
+            _ => false,
+        }
+    }
+
+    fn create_directory(&mut self, path: &str) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::create_directory(fs, path),
+            _ => false,
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::rename(fs, from, to),
+            _ => false,
+        }
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::set_length(fs, path, length),
+            _ => false,
+        }
     }
 
     fn identity(&mut self, path: &str) -> Option<u64> {
