@@ -1,11 +1,6 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum Layout {
-    English = 0,
-    German = 1,
-}
+pub use mantos_abi::config::Layout;
 
 static LAYOUT: AtomicUsize = AtomicUsize::new(Layout::German as usize);
 

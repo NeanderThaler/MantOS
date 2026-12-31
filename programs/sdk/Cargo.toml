@@ -20,6 +20,7 @@ std-https = [
 std-https-test = ["std-https"]
 
 [dependencies]
+mantos-abi = { path = "../../abi" }
 getrandom = { version = "=0.4.4", default-features = false, optional = true }
 rustls = { version = "=0.23.49", default-features = false, features = ["std"], optional = true }
 rustls-pemfile = { version = "=2.2.0", optional = true }

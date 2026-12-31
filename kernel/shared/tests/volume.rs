@@ -478,3 +478,33 @@ fn leaves_a_file_with_other_content_alone() {
     );
     assert!(card.device().written.is_empty());
 }
+
+#[test]
+fn fat32_filesystem_writes_do_not_open_raw_sector_access() {
+    let mut volume = mount(fat32().disk);
+    assert!(volume.write("mantos/bin/hello", b"new"));
+    assert_eq!(read(&mut volume, "mantos/bin/hello"), b"new");
+    assert!(volume.append("mantos/bin/hello", b"!"));
+    assert_eq!(read(&mut volume, "mantos/bin/hello"), b"new!");
+    assert!(volume.create_directory("mantos/new"));
+    assert!(volume.write("mantos/new/note.txt", b"note"));
+    assert!(volume.rename("mantos/new/note.txt", "mantos/new/renamed.txt"));
+    assert!(volume.set_length("mantos/new/renamed.txt", 6));
+    assert_eq!(read(&mut volume, "mantos/new/renamed.txt"), b"note\0\0");
+    assert!(volume.delete("mantos/new/renamed.txt"));
+    assert!(!volume.is_file("mantos/new/renamed.txt"));
+    let disk = volume.device_mut().device();
+    assert!(disk.written.iter().all(|&lba| (64..264).contains(&lba)));
+    assert_eq!(
+        volume.device_mut().write_sector(0, &[1; SECTOR_SIZE]),
+        Err(BlockError::WriteUnsupported)
+    );
+}
+
+#[test]
+fn fat16_and_exfat_remain_read_only_at_the_filesystem_layer() {
+    let mut fat16 = mount(fat16());
+    assert!(!fat16.write("mantos/hello", b"new"));
+    let mut exfat = mount(exfat().disk);
+    assert!(!exfat.write("mantos/bin/hello", b"new"));
+}

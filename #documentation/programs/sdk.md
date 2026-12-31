@@ -25,6 +25,8 @@ The SDK is a shared `no_std` Rust library by default, with an opt-in `std-https`
 | [validate_elf.py](../../programs/sdk/validate_elf.py) | Host-side MantOS ELF64 profile validator |
 | [tests/test_validate_elf.py](../../programs/sdk/tests/test_validate_elf.py) | Validator unit tests |
 
+Hardware-independent ABI records, settings and network-configuration parsers, the DNS codec, SHA-256, and the YAML parser live in the neutral [`mantos-abi` crate](../../abi/src/lib.rs). The SDK and kernel re-export the same modules; user programs should not import kernel source files directly.
+
 The startup stub clears the direction flag and calls `app_main()` with the kernel-provided stack pointer. It passes the returned value to the exit syscall. The linker script places the image in the user image window and discards unsupported metadata sections.
 
 ## Syscall wrappers

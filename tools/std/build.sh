@@ -66,7 +66,7 @@ cp "$ROOT/tools/std/armv6-unknown-mantos.json" "$WORK/armv6-unknown-mantos.json"
 mkdir -p "$WORK/library/std/src/sys/alloc/mantos"
 cp "$ROOT/programs/sdk/src/heap.rs" "$WORK/library/std/src/sys/alloc/mantos/mantos_heap.rs"
 mkdir -p "$WORK/library/std/src/sys/net/connection/mantos"
-cp "$ROOT/kernel/shared/src/net/dns.rs" "$WORK/library/std/src/sys/net/connection/mantos/mantos_dns_codec.rs"
+cp "$ROOT/abi/src/net/dns.rs" "$WORK/library/std/src/sys/net/connection/mantos/mantos_dns_codec.rs"
 (
     cd "$WORK/library"
     patch -p1 < "$ROOT/tools/std/mantos.patch"

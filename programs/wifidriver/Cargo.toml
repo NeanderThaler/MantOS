@@ -9,6 +9,7 @@ name = "wifidriver"
 path = "src/main.rs"
 
 [dependencies]
+mantos-abi = { path = "../../abi" }
 mantos-core = { path = "../../kernel/shared" }
 mantos-sdk = { path = "../sdk" }
 qca9377 = { package = "mantos-qca9377", path = "../../drivers/qca9377" }

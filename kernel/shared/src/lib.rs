@@ -1,9 +1,10 @@
 #![no_std]
 
 pub mod audio;
-pub mod audio_abi;
+pub use mantos_abi::audio_abi;
 pub mod audio_broker;
 pub mod block;
+pub mod dedicated_volume;
 pub mod blocks;
 pub mod boot;
 pub mod console;
@@ -30,13 +31,12 @@ pub mod loader;
 pub mod log;
 pub mod log_file;
 pub mod memory_files;
-#[path = "message_abi.rs"]
-pub mod message_abi;
+pub use mantos_abi::message_abi;
 pub mod messages;
 pub mod modules;
 pub mod mounted;
 pub mod net;
-pub mod net_adapter_abi;
+pub use mantos_abi::net_adapter_abi;
 pub mod pages;
 pub mod partition;
 pub mod process;
@@ -47,7 +47,7 @@ pub mod read_only;
 pub mod sched;
 pub mod screen;
 pub mod settings;
-pub mod sha256;
+pub use mantos_abi::sha256;
 pub mod switching;
 pub mod syscall;
 pub mod table;
@@ -55,16 +55,16 @@ pub mod terminal;
 pub mod terminal_calls;
 pub mod text_log;
 pub mod thread;
-pub mod time;
+pub use mantos_abi::time;
 pub mod usb;
-pub mod usb_abi;
+pub use mantos_abi::usb_abi;
 pub mod usb_storage;
 pub mod usb_volume;
 pub mod volume;
 pub mod wifi;
 pub mod wifi_control;
-pub mod wifi_driver_abi;
-pub mod yaml;
+pub use mantos_abi::wifi_driver_abi;
+pub use mantos_abi::yaml;
 
 /// A physical-memory range whose start and end addresses are inclusive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
